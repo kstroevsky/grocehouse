@@ -1153,5 +1153,115 @@ export function registerP1Routes(app: FastifyInstance, db: Database) {
 
     return { confirmation: result, pantry: await loadPantry(db) };
   });
+
+  app.get("/pantry", async () => ({ pantry: await loadPantry(db) }));
   app.get("/products", async () => ({ products: await loadProducts(db) }));
+  app.get("/history/purchases", async () => ({ purchases: await historyPurchases(db) }));
+  app.get("/history/movements", async () => ({ movements: await historyMovements(db) }));
+  app.get("/history/prices", async () => ({ prices: await historyPrices(db) }));
+
+  app.post<{ Params: { lotId: string } }>("/lots/:lotId/action", async (request) => {
+    const body = stockActionRequestSchema.parse(request.body);
+    const hash = payloadHash({ kind: body.kind, lotId: request.params.lotId, quantity: body.quantity, unit: body.unit });
+    const result = await db.transaction(async (tx) => {
+      const prior = await readExistingOperation(tx, body.operationId, hash);
+      if (prior) return prior;
+
+      const lotResult = await tx.query<{
+        remaining_quantity: number | string;
+        normalized_unit: "piece" | "g" | "ml";
+      } & Record<string, unknown>>(
+        `SELECT remaining_quantity, normalized_unit FROM stock_lots WHERE id=$1 FOR UPDATE`,
+        [request.params.lotId],
+      );
+      const lot = lotResult.rows[0];
+      if (!lot) throw apiError(404, `Lot ${request.params.lotId} was not found`);
+      const remaining = Number(lot.remaining_quantity);
+      if (lot.normalized_unit !== body.unit) throw apiError(400, `Lot uses ${lot.normalized_unit}, not ${body.unit}`);
+      if (body.quantity > remaining) throw apiError(409, `Requested ${body.quantity} exceeds remaining ${remaining}`);
+
+      const eventAt = body.eventAt ?? new Date().toISOString();
+      await tx.query(
+        `INSERT INTO operation_intents(id, kind, payload_hash, state, original_event_at)
+         VALUES($1,$2,$3,'started',$4)`,
+        [body.operationId, body.kind, hash, eventAt],
+      );
+      const nextRemaining = remaining - body.quantity;
+      await tx.query(`UPDATE stock_lots SET remaining_quantity=$2 WHERE id=$1`, [request.params.lotId, nextRemaining]);
+      const movementId = `${body.operationId}:movement`;
+      await tx.query(
+        `INSERT INTO stock_movements
+          (id, operation_id, kind, lot_id, quantity, normalized_unit, occurred_at)
+         VALUES($1,$2,$3,$4,$5,$6,$7)`,
+        [movementId, body.operationId, body.kind, request.params.lotId, body.quantity, body.unit, eventAt],
+      );
+      const summary = { movementId, lotId: request.params.lotId, remaining: nextRemaining, unit: body.unit, kind: body.kind };
+      await tx.query(
+        `UPDATE operation_intents SET state='committed', result_json=$2::jsonb, updated_at=now() WHERE id=$1`,
+        [body.operationId, JSON.stringify(summary)],
+      );
+      return summary;
+    });
+    return { result, pantry: await loadPantry(db) };
+  });
+
+  app.post<{ Params: { movementId: string } }>("/movements/:movementId/undo", async (request) => {
+    const body = undoMovementRequestSchema.parse(request.body);
+    const hash = payloadHash({ kind: "undo", movementId: request.params.movementId });
+    const result = await db.transaction(async (tx) => {
+      const prior = await readExistingOperation(tx, body.operationId, hash);
+      if (prior) return prior;
+
+      const movementResult = await tx.query<{
+        id: string;
+        kind: string;
+        lot_id: string;
+        quantity: number | string;
+        normalized_unit: "piece" | "g" | "ml";
+      } & Record<string, unknown>>(
+        `SELECT id, kind, lot_id, quantity, normalized_unit
+           FROM stock_movements WHERE id=$1 FOR UPDATE`,
+        [request.params.movementId],
+      );
+      const movement = movementResult.rows[0];
+      if (!movement) throw apiError(404, `Movement ${request.params.movementId} was not found`);
+      if (movement.kind !== "consume" && movement.kind !== "discard") {
+        throw apiError(409, `Movement ${movement.id} cannot be undone by this P1 flow`);
+      }
+      const reversal = await tx.query<{ id: string } & Record<string, unknown>>(
+        `SELECT id FROM stock_movements WHERE reverses_movement_id=$1`,
+        [movement.id],
+      );
+      if (reversal.rows[0]) throw apiError(409, `Movement ${movement.id} is already reversed`);
+
+      const lotResult = await tx.query<{ remaining_quantity: number | string } & Record<string, unknown>>(
+        `SELECT remaining_quantity FROM stock_lots WHERE id=$1 FOR UPDATE`,
+        [movement.lot_id],
+      );
+      const lot = lotResult.rows[0];
+      if (!lot) throw apiError(404, `Lot ${movement.lot_id} was not found`);
+      const restored = Number(lot.remaining_quantity) + Number(movement.quantity);
+      const eventAt = body.eventAt ?? new Date().toISOString();
+      await tx.query(
+        `INSERT INTO operation_intents(id, kind, payload_hash, state, original_event_at)
+         VALUES($1,'undo_movement',$2,'started',$3)`,
+        [body.operationId, hash, eventAt],
+      );
+      await tx.query(`UPDATE stock_lots SET remaining_quantity=$2 WHERE id=$1`, [movement.lot_id, restored]);
+      const reversalId = `${body.operationId}:movement`;
+      await tx.query(
+        `INSERT INTO stock_movements
+          (id, operation_id, kind, lot_id, quantity, normalized_unit, occurred_at, reverses_movement_id)
+         VALUES($1,$2,'reversal',$3,$4,$5,$6,$7)`,
+        [reversalId, body.operationId, movement.lot_id, movement.quantity, movement.normalized_unit, eventAt, movement.id],
+      );
+      const summary = { movementId: reversalId, reversesMovementId: movement.id, lotId: movement.lot_id, remaining: restored };
+      await tx.query(
+        `UPDATE operation_intents SET state='committed', result_json=$2::jsonb, updated_at=now() WHERE id=$1`,
+        [body.operationId, JSON.stringify(summary)],
+      );
+      return summary;
+    });
+    return { result, pantry: await loadPantry(db) };
+  });
 }
