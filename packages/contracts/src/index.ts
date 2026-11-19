@@ -1,0 +1,119 @@
+import { z } from "zod";
+
+export const moneySchema = z.object({ minor: z.number().int(), currency: z.literal("EUR") });
+export const unitSchema = z.enum(["piece", "g", "kg", "ml", "l"]);
+export const quantitySchema = z.object({ value: z.number().positive(), unit: unitSchema });
+export const receiptLineRoleSchema = z.enum(["stock", "discount", "deposit", "bag", "tax", "tender", "total", "other"]);
+
+export const priceBasisSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("line"), paid: moneySchema }),
+  z.object({ kind: z.literal("package"), paid: moneySchema, packages: z.number().positive() }),
+  z.object({ kind: z.literal("piece"), paid: moneySchema, pieces: z.number().positive() }),
+  z.object({ kind: z.literal("mass"), paid: moneySchema, quantity: quantitySchema }),
+  z.object({ kind: z.literal("volume"), paid: moneySchema, quantity: quantitySchema }),
+]);
+
+export const receiptLineCandidateSchema = z.object({
+  id: z.string().min(1),
+  sequence: z.number().int().nonnegative(),
+  rawText: z.string().min(1),
+  role: receiptLineRoleSchema,
+  paidAmount: moneySchema,
+  acquisitionQuantity: quantitySchema.optional(),
+  packageQuantity: quantitySchema.optional(),
+  explicitCount: z.number().positive().optional(),
+  priceBasis: priceBasisSchema.optional(),
+  productId: z.string().min(1).optional(),
+  productResolution: z.enum([
+    "retailer_alias",
+    "receipt_history",
+    "barcode",
+    "external_search",
+    "manual",
+    "new_product",
+    "generic",
+  ]).optional(),
+  confidence: z.number().min(0).max(1).optional(),
+});
+
+export const receiptDraftSchema = z.object({
+  id: z.string().min(1),
+  storeName: z.string().min(1),
+  purchasedAt: z.string().datetime(),
+  currency: z.literal("EUR"),
+  printedTotal: moneySchema,
+  parser: z.object({ provider: z.string().min(1), version: z.string().min(1) }),
+  lines: z.array(receiptLineCandidateSchema).min(1),
+  reviewRevision: z.number().int().nonnegative().optional(),
+  productMatchRevision: z.number().int().nonnegative().optional(),
+  productMatchesReviewedRevision: z.number().int().nonnegative().optional(),
+  duplicateReview: z.object({
+    state: z.enum(["clear", "needs_review", "same_purchase", "distinct_purchase"]),
+    matchedDraftId: z.string().min(1).optional(),
+    reason: z.enum(["source_hash", "content_fingerprint", "retailer_time_total", "fiscal_identity"]).optional(),
+  }).optional(),
+});
+
+export const confirmPurchaseRequestSchema = z.object({
+  operationId: z.string().min(8),
+  draft: receiptDraftSchema,
+});
+
+export type ConfirmPurchaseRequest = z.infer<typeof confirmPurchaseRequestSchema>;
+
+export const fixtureReceiptIdSchema = z.enum(["edeka", "kaufland"]);
+
+export const createFixtureDraftRequestSchema = z.object({
+  intakeId: z.string().min(8),
+  fixtureId: fixtureReceiptIdSchema,
+  originalName: z.string().min(1).max(500),
+});
+
+export const confirmDraftRequestSchema = z.object({
+  operationId: z.string().min(8),
+  eventAt: z.string().datetime().optional(),
+});
+
+export const resolveDuplicateReviewRequestSchema = z.object({
+  action: z.enum(["same_purchase", "distinct_purchase"]),
+});
+
+export const stockActionRequestSchema = z.object({
+  operationId: z.string().min(8),
+  kind: z.enum(["consume", "discard"]),
+  quantity: z.number().positive(),
+  unit: z.enum(["piece", "g", "ml"]),
+  eventAt: z.string().datetime().optional(),
+});
+
+export const undoMovementRequestSchema = z.object({
+  operationId: z.string().min(8),
+  eventAt: z.string().datetime().optional(),
+});
+
+export const updateDraftLineRequestSchema = z.object({
+  paidMinor: z.number().int(),
+});
+
+export const resolveDraftLineProductRequestSchema = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("create") }),
+  z.object({ action: z.literal("create_generic") }),
+  z.object({ action: z.literal("match"), productId: z.string().min(1), source: z.enum(["manual", "barcode", "external_search"]).optional() }),
+  z.object({ action: z.literal("reject") }),
+]);
+
+export const barcodeLookupRequestSchema = z.object({
+  barcode: z.string().trim().min(8).max(32),
+  barcodeType: z.enum(["upc_e"]).optional(),
+});
+export const externalProductSearchRequestSchema = z.object({ query: z.string().trim().min(2).max(100) });
+export const usdaSearchRequestSchema = z.object({ query: z.string().trim().min(2).max(100) });
+export const usdaMapRequestSchema = z.object({ fdcId: z.number().int().positive() });
+
+export type CreateFixtureDraftRequest = z.infer<typeof createFixtureDraftRequestSchema>;
+export type ConfirmDraftRequest = z.infer<typeof confirmDraftRequestSchema>;
+export type ResolveDuplicateReviewRequest = z.infer<typeof resolveDuplicateReviewRequestSchema>;
+export type StockActionRequest = z.infer<typeof stockActionRequestSchema>;
+export type UndoMovementRequest = z.infer<typeof undoMovementRequestSchema>;
+export type UpdateDraftLineRequest = z.infer<typeof updateDraftLineRequestSchema>;
+export type ResolveDraftLineProductRequest = z.infer<typeof resolveDraftLineProductRequestSchema>;
