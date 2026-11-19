@@ -1,0 +1,50 @@
+# Dependencies and package-manager caches
+node_modules/
+.pnpm-store/
+
+# Local environment configuration
+.env
+.env.*
+!.env.example
+
+# Build, test, and compiler output
+build/
+dist/
+coverage/
+.expo/
+.gradle/
+.kotlin/
+.cxx/
+.build/
+DerivedData/
+Pods/
+*.tsbuildinfo
+*.apk
+*.aab
+*.ipa
+*.hprof
+*.log
+packages/testing/fixtures/generated/
+
+# Local databases and downloaded OCR cache
+.pglite/
+/apps/api/deu.traineddata
+
+# Local runs, device captures, database clusters, and generated evidence
+/apps/api/work/
+/apps/api/apps/
+/work/*
+!/work/ocr-benchmark/
+/work/ocr-benchmark/*
+!/work/ocr-benchmark/*.py
+!/work/ocr-benchmark/*.swift
+!/work/ocr-benchmark/*.mjs
+!/work/ocr-benchmark/*.js
+!/work/ocr-benchmark/*.ts
+!/work/ocr-benchmark/*.sh
+
+# Machine-specific files and analysis caches
+.DS_Store
+local.properties
+*.iml
+.codegraph

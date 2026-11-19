@@ -1,0 +1,23 @@
+{
+  "name": "groceries-own-app",
+  "private": true,
+  "packageManager": "pnpm@11.24.0",
+  "scripts": {
+    "typecheck": "pnpm -r --if-present typecheck",
+    "test": "pnpm -r --if-present test",
+    "db:up": "docker compose up -d postgres",
+    "db:down": "docker compose down",
+    "db:migrate": "pnpm --filter @groceries/api db:migrate",
+    "db:seed": "pnpm --filter @groceries/api db:seed",
+    "db:reset": "pnpm --filter @groceries/api db:reset",
+    "db:smoke": "pnpm --filter @groceries/api db:smoke",
+    "fixtures:write": "pnpm --filter @groceries/testing fixtures:write",
+    "p0:verify": "bash scripts/p0-verify.sh",
+    "device:check": "bash scripts/android-target.sh get-state"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "tsx": "^4.20.0",
+    "typescript": "^5.9.0"
+  }
+}
