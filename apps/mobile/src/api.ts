@@ -1,0 +1,353 @@
+import type { PriceBasis, ReceiptDraft } from "@groceries/domain";
+
+const API_BASE = process.env.EXPO_PUBLIC_API_BASE_URL?.trim() || "http://127.0.0.1:4310";
+
+export interface PantryItem {
+  lotId: string;
+  productId: string;
+  displayName: string;
+  remaining: number;
+  acquired: number;
+  unit: "piece" | "g" | "ml";
+  purchaseLineId: string;
+  storeName: string;
+  purchasedAt: string;
+  paidMinor: number;
+}
+
+export interface MovementItem {
+  id: string;
+  kind: string;
+  operationId: string;
+  lotId: string;
+  productId: string;
+  displayName: string;
+  quantity: number;
+  unit: "piece" | "g" | "ml";
+  occurredAt: string;
+  reversesMovementId?: string;
+}
+
+export interface PurchaseItem {
+  id: string;
+  receiptDraftId: string;
+  storeName: string;
+  purchasedAt: string;
+  printedTotalMinor: number;
+  lineCount: number;
+}
+
+export interface PriceHistoryItem {
+  id: string;
+  purchaseLineId: string;
+  productId: string;
+  displayName: string;
+  rawText: string;
+  storeName: string;
+  observedAt: string;
+  paidMinor: number;
+  currency: "EUR";
+  basis: PriceBasis;
+}
+
+export interface ProductOption {
+  id: string;
+  kind: "packaged" | "generic";
+  displayName: string;
+  barcode?: string;
+}
+
+export interface ProductField {
+  fieldName: string;
+  value: unknown;
+  provider: string;
+  providerRecordId?: string | null;
+  fetchedAt: string;
+  confidence?: number;
+  userOverride: boolean;
+}
+
+export interface PublicPriceObservation {
+  id: string;
+  price: number;
+  currency: string;
+  date?: string | null;
+  pricePer?: string | null;
+  receiptQuantity?: number;
+  storeName?: string | null;
+  provider: string;
+  providerRecordId: string;
+}
+
+export interface ProductDetail {
+  product: {
+    id: string;
+    kind: "packaged" | "generic";
+    displayName: string;
+    barcode?: string | null;
+  };
+  fields: ProductField[];
+  publicPrices: PublicPriceObservation[];
+}
+
+export interface ExternalProductCandidate {
+  barcode: string;
+  displayName: string;
+  brand?: string;
+  quantityText?: string;
+  ingredients?: string;
+  allergens?: string;
+  imageUrl?: string;
+  categories?: string[];
+  nutriScore?: string;
+  novaGroup?: number;
+  lastModified?: string;
+}
+
+export interface UsdaFoodCandidate {
+  fdcId: number;
+  description: string;
+  dataType: string;
+  foodCategory?: string;
+  score?: number;
+}
+
+export interface MatchingMetrics {
+  sessions: number;
+  eligibleStockLines: number;
+  repeatAliasEligible: number;
+  repeatAliasHits: number;
+  repeatAliasHitRate: number | null;
+  automaticPreselections: number;
+  wrongPreselections: number;
+  falsePreselectionRate: number | null;
+  corrections: number;
+  barcodeScans: number;
+  externalSearches: number;
+  manualQueryCharacters: number;
+  completedReviews: number;
+  averageReviewDurationMs: number | null;
+}
+
+export type ReviewDraft = ReceiptDraft & { status: string };
+
+async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
+  const headers = new Headers(init?.headers);
+  if (init?.body !== undefined && !headers.has("content-type")) {
+    headers.set("content-type", "application/json");
+  }
+  const response = await fetch(`${API_BASE}${path}`, {
+    ...init,
+    headers,
+  });
+  const text = await response.text();
+  const body = text ? JSON.parse(text) as unknown : {};
+  if (!response.ok) {
+    const message = typeof body === "object" && body !== null && "message" in body
+      ? String((body as { message: unknown }).message)
+      : `${response.status} ${response.statusText}`;
+    throw new Error(message);
+  }
+  return body as T;
+}
+
+async function responseJson<T>(response: Response): Promise<T> {
+  const text = await response.text();
+  const body = text ? JSON.parse(text) as unknown : {};
+  if (!response.ok) {
+    const message = typeof body === "object" && body !== null && "message" in body
+      ? String((body as { message: unknown }).message)
+      : `${response.status} ${response.statusText}`;
+    throw new Error(message);
+  }
+  return body as T;
+}
+
+export async function createImageDraft(args: {
+  intakeId: string;
+  uri: string;
+  originalName: string;
+}): Promise<ReviewDraft> {
+  const form = new FormData();
+  const lowerName = args.originalName.toLowerCase();
+  const type = lowerName.endsWith(".png") ? "image/png" : "image/jpeg";
+  form.append("file", { uri: args.uri, name: args.originalName, type } as unknown as Blob);
+  const response = await fetch(`${API_BASE}/receipt-drafts/from-image?intakeId=${encodeURIComponent(args.intakeId)}`, {
+    method: "POST",
+    body: form,
+  });
+  return (await responseJson<{ draft: ReviewDraft }>(response)).draft;
+}
+
+export async function createFixtureDraft(args: {
+  intakeId: string;
+  fixtureId: "edeka" | "kaufland";
+  originalName: string;
+}): Promise<ReviewDraft> {
+  const result = await requestJson<{ draft: ReviewDraft }>("/receipt-drafts/from-fixture", {
+    method: "POST",
+    body: JSON.stringify(args),
+  });
+  return result.draft;
+}
+
+export async function fetchDraft(draftId: string): Promise<ReviewDraft> {
+  const result = await requestJson<{ draft: ReviewDraft }>(`/receipt-drafts/${encodeURIComponent(draftId)}`);
+  return result.draft;
+}
+
+export async function resolveDuplicateReview(
+  draftId: string,
+  action: "same_purchase" | "distinct_purchase",
+): Promise<ReviewDraft> {
+  const result = await requestJson<{ draft: ReviewDraft }>(
+    `/receipt-drafts/${encodeURIComponent(draftId)}/duplicate-review`,
+    { method: "PATCH", body: JSON.stringify({ action }) },
+  );
+  return result.draft;
+}
+
+export async function updateDraftLineAmount(draftId: string, lineId: string, paidMinor: number): Promise<ReviewDraft> {
+  const result = await requestJson<{ draft: ReviewDraft }>(
+    `/receipt-drafts/${encodeURIComponent(draftId)}/lines/${encodeURIComponent(lineId)}`,
+    { method: "PATCH", body: JSON.stringify({ paidMinor }) },
+  );
+  return result.draft;
+}
+
+export async function resolveDraftLineProduct(
+  draftId: string,
+  lineId: string,
+  choice: { action: "create" | "create_generic" } | { action: "match"; productId: string } | { action: "reject" },
+): Promise<ReviewDraft> {
+  const result = await requestJson<{ draft: ReviewDraft }>(
+    `/receipt-drafts/${encodeURIComponent(draftId)}/lines/${encodeURIComponent(lineId)}/product`,
+    { method: "PATCH", body: JSON.stringify(choice) },
+  );
+  return result.draft;
+}
+
+export async function lookupDraftLineBarcode(
+  draftId: string,
+  lineId: string,
+  barcode: string,
+  barcodeType?: "upc_e",
+): Promise<{ draft: ReviewDraft; product?: ProductDetail; cacheHit: boolean }> {
+  return requestJson(
+    `/receipt-drafts/${encodeURIComponent(draftId)}/lines/${encodeURIComponent(lineId)}/products/barcode`,
+    { method: "POST", body: JSON.stringify({ barcode, ...(barcodeType ? { barcodeType } : {}) }) },
+  );
+}
+
+export async function searchDraftLineProducts(
+  draftId: string,
+  lineId: string,
+  query: string,
+): Promise<{ products: ExternalProductCandidate[]; cacheHit: boolean }> {
+  return requestJson(
+    `/receipt-drafts/${encodeURIComponent(draftId)}/lines/${encodeURIComponent(lineId)}/products/search`,
+    { method: "POST", body: JSON.stringify({ query }) },
+  );
+}
+
+export async function chooseDraftLineSearchProduct(
+  draftId: string,
+  lineId: string,
+  barcode: string,
+): Promise<{ draft: ReviewDraft; product?: ProductDetail; cacheHit: boolean }> {
+  return requestJson(
+    `/receipt-drafts/${encodeURIComponent(draftId)}/lines/${encodeURIComponent(lineId)}/products/search/choose`,
+    { method: "POST", body: JSON.stringify({ barcode }) },
+  );
+}
+
+export async function fetchProductDetail(productId: string): Promise<ProductDetail> {
+  const result = await requestJson<{ detail: ProductDetail }>(`/products/${encodeURIComponent(productId)}`);
+  return result.detail;
+}
+
+export async function refreshOpenPrices(productId: string): Promise<ProductDetail> {
+  const result = await requestJson<{ detail: ProductDetail }>(
+    `/products/${encodeURIComponent(productId)}/open-prices/refresh`,
+    { method: "POST" },
+  );
+  return result.detail;
+}
+
+export async function searchUsdaFoods(productId: string, query: string): Promise<UsdaFoodCandidate[]> {
+  const result = await requestJson<{ candidates: UsdaFoodCandidate[] }>(
+    `/products/${encodeURIComponent(productId)}/usda/search`,
+    { method: "POST", body: JSON.stringify({ query }) },
+  );
+  return result.candidates;
+}
+
+export async function mapUsdaFood(productId: string, fdcId: number): Promise<ProductDetail> {
+  const result = await requestJson<{ detail: ProductDetail }>(
+    `/products/${encodeURIComponent(productId)}/usda/map`,
+    { method: "POST", body: JSON.stringify({ fdcId }) },
+  );
+  return result.detail;
+}
+
+export async function fetchMatchingMetrics(): Promise<MatchingMetrics> {
+  return requestJson("/matching-metrics");
+}
+
+export async function fetchPantry(): Promise<PantryItem[]> {
+  return (await requestJson<{ pantry: PantryItem[] }>("/pantry")).pantry;
+}
+
+export async function fetchMovements(): Promise<MovementItem[]> {
+  return (await requestJson<{ movements: MovementItem[] }>("/history/movements")).movements;
+}
+
+export async function fetchPurchases(): Promise<PurchaseItem[]> {
+  return (await requestJson<{ purchases: PurchaseItem[] }>("/history/purchases")).purchases;
+}
+
+export async function fetchPrices(): Promise<PriceHistoryItem[]> {
+  return (await requestJson<{ prices: PriceHistoryItem[] }>("/history/prices")).prices;
+}
+
+export async function fetchProducts(): Promise<ProductOption[]> {
+  return (await requestJson<{ products: ProductOption[] }>("/products")).products;
+}
+
+export async function confirmDraft(draftId: string, operationId: string): Promise<PantryItem[]> {
+  const result = await requestJson<{ pantry: PantryItem[] }>(`/receipt-drafts/${encodeURIComponent(draftId)}/confirm`, {
+    method: "POST",
+    body: JSON.stringify({ operationId }),
+  });
+  return result.pantry;
+}
+
+export async function stockAction(args: {
+  lotId: string;
+  operationId: string;
+  kind: "consume" | "discard";
+  quantity: number;
+  unit: "piece" | "g" | "ml";
+}): Promise<{ movementId: string; pantry: PantryItem[] }> {
+  const result = await requestJson<{ result: { movementId: string }; pantry: PantryItem[] }>(
+    `/lots/${encodeURIComponent(args.lotId)}/action`,
+    {
+      method: "POST",
+      body: JSON.stringify({
+        operationId: args.operationId,
+        kind: args.kind,
+        quantity: args.quantity,
+        unit: args.unit,
+      }),
+    },
+  );
+  return { movementId: result.result.movementId, pantry: result.pantry };
+}
+
+export async function undoMovement(movementId: string, operationId: string): Promise<PantryItem[]> {
+  const result = await requestJson<{ pantry: PantryItem[] }>(`/movements/${encodeURIComponent(movementId)}/undo`, {
+    method: "POST",
+    body: JSON.stringify({ operationId }),
+  });
+  return result.pantry;
+}

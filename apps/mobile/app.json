@@ -1,0 +1,31 @@
+{
+  "expo": {
+    "name": "Groceries",
+    "slug": "groceries-own-app",
+    "version": "0.0.1",
+    "orientation": "portrait",
+    "android": {
+      "package": "com.kstroevsky.groceries",
+      "versionCode": 1
+    },
+    "plugins": [
+      "expo-sqlite",
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Allow Groceries to scan product barcodes.",
+          "microphonePermission": false,
+          "barcodeScannerEnabled": true
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Allow Groceries to choose receipt photos from your library.",
+          "cameraPermission": "Allow Groceries to take photos of receipts.",
+          "microphonePermission": false
+        }
+      ]
+    ]
+  }
+}

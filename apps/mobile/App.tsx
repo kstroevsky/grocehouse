@@ -1,0 +1,1153 @@
+import { StatusBar } from "expo-status-bar";
+import { CameraView, useCameraPermissions, type BarcodeScanningResult } from "expo-camera";
+import * as ImagePicker from "expo-image-picker";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import type * as SQLite from "expo-sqlite";
+import type { ReceiptLineCandidate } from "@groceries/domain";
+import {
+  confirmDraft,
+  chooseDraftLineSearchProduct,
+  createImageDraft,
+  fetchMatchingMetrics,
+  fetchDraft,
+  fetchMovements,
+  fetchPantry,
+  fetchPrices,
+  fetchProductDetail,
+  fetchProducts,
+  fetchPurchases,
+  lookupDraftLineBarcode,
+  mapUsdaFood,
+  refreshOpenPrices,
+  resolveDuplicateReview,
+  resolveDraftLineProduct,
+  searchDraftLineProducts,
+  searchUsdaFoods,
+  stockAction,
+  undoMovement,
+  updateDraftLineAmount,
+  type MovementItem,
+  type ExternalProductCandidate,
+  type MatchingMetrics,
+  type PantryItem,
+  type PriceHistoryItem,
+  type ProductDetail,
+  type ProductOption,
+  type PurchaseItem,
+  type ReviewDraft,
+  type UsdaFoodCandidate,
+} from "./src/api";
+import {
+  activeReceiptSession,
+  clearOperation,
+  completeReceiptSession,
+  createReceiptSession,
+  enqueueOperation,
+  markReceiptForReview,
+  openLocalDatabase,
+  pendingOutbox,
+  receiptSession,
+  schemaVersion,
+  type ReceiptSessionRow,
+} from "./src/localDb";
+
+type Screen = "kitchen" | "intake" | "review" | "history" | "product";
+
+function euro(minor: number): string {
+  return new Intl.NumberFormat("de-DE", { style: "currency", currency: "EUR" }).format(minor / 100);
+}
+
+function quantity(value: number, unit: string): string {
+  const shown = Number.isInteger(value) ? String(value) : value.toFixed(2).replace(/0+$/, "").replace(/\.$/, "");
+  return unit === "piece" ? `${shown}×` : `${shown} ${unit}`;
+}
+
+function isUnresolvedProductId(productId?: string): boolean {
+  return !productId || productId.startsWith("ocr:") || productId.startsWith("fixture:");
+}
+
+function priceBasisLabel(item: PriceHistoryItem): string {
+  const basis = item.basis;
+  if (basis.kind === "line") return "receipt line";
+  if (basis.kind === "package") return `${basis.packages} package${basis.packages === 1 ? "" : "s"}`;
+  if (basis.kind === "piece") return `${basis.pieces} piece${basis.pieces === 1 ? "" : "s"}`;
+  return quantity(basis.quantity.value, basis.quantity.unit);
+}
+
+function formatProductValue(value: unknown): string {
+  if (value === null || value === undefined) return "Unknown";
+  if (typeof value === "string") return value;
+  if (typeof value === "number" || typeof value === "boolean") return String(value);
+  return JSON.stringify(value, null, 2) ?? String(value);
+}
+
+function operationId(prefix: string): string {
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function Button(props: { label: string; onPress: () => void; secondary?: boolean; disabled?: boolean }) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={props.label}
+      disabled={props.disabled}
+      onPress={props.onPress}
+      style={[styles.button, props.secondary && styles.buttonSecondary, props.disabled && styles.buttonDisabled]}
+    >
+      <Text style={[styles.buttonText, props.secondary && styles.buttonTextSecondary]}>{props.label}</Text>
+    </Pressable>
+  );
+}
+
+export default function App() {
+  const [db, setDb] = useState<SQLite.SQLiteDatabase | null>(null);
+  const [screen, setScreen] = useState<Screen>("kitchen");
+  const [session, setSession] = useState<ReceiptSessionRow | null>(null);
+  const [draft, setDraft] = useState<ReviewDraft | null>(null);
+  const [pantry, setPantry] = useState<PantryItem[]>([]);
+  const [movements, setMovements] = useState<MovementItem[]>([]);
+  const [purchases, setPurchases] = useState<PurchaseItem[]>([]);
+  const [prices, setPrices] = useState<PriceHistoryItem[]>([]);
+  const [products, setProducts] = useState<ProductOption[]>([]);
+  const [matchingMetrics, setMatchingMetrics] = useState<MatchingMetrics | null>(null);
+  const [productDetail, setProductDetail] = useState<ProductDetail | null>(null);
+  const [productReturnScreen, setProductReturnScreen] = useState<Screen>("kitchen");
+  const [usdaQuery, setUsdaQuery] = useState("");
+  const [usdaCandidates, setUsdaCandidates] = useState<UsdaFoodCandidate[]>([]);
+  const [schema, setSchema] = useState("starting");
+  const [pending, setPending] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [showProductMatching, setShowProductMatching] = useState(false);
+  const [matchingLineId, setMatchingLineId] = useState<string | null>(null);
+  const [productSearch, setProductSearch] = useState("");
+
+  async function refreshLocal(database: SQLite.SQLiteDatabase) {
+    setSchema(await schemaVersion(database));
+    setPending((await pendingOutbox(database)).length);
+    setSession(await activeReceiptSession(database));
+  }
+
+  async function refreshRemote() {
+    const [nextPantry, nextMovements, nextPurchases, nextPrices, nextProducts, nextMetrics] = await Promise.all([
+      fetchPantry(),
+      fetchMovements(),
+      fetchPurchases(),
+      fetchPrices(),
+      fetchProducts(),
+      fetchMatchingMetrics(),
+    ]);
+    setPantry(nextPantry);
+    setMovements(nextMovements);
+    setPurchases(nextPurchases);
+    setPrices(nextPrices);
+    setProducts(nextProducts);
+    setMatchingMetrics(nextMetrics);
+  }
+
+  useEffect(() => {
+    let active = true;
+    openLocalDatabase()
+      .then(async (database) => {
+        if (!active) return;
+        setDb(database);
+        await refreshLocal(database);
+        try {
+          await refreshRemote();
+        } catch (reason) {
+          if (active) setError(reason instanceof Error ? reason.message : String(reason));
+        }
+      })
+      .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : String(reason)));
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const reversedMovementIds = useMemo(
+    () => new Set(movements.map((movement) => movement.reversesMovementId).filter((id): id is string => Boolean(id))),
+    [movements],
+  );
+  const undoableMovement = movements.find(
+    (movement) => (movement.kind === "consume" || movement.kind === "discard") && !reversedMovementIds.has(movement.id),
+  );
+  const productOptions = useMemo(() => {
+    const options = new Map(products.map((product) => [product.id, product]));
+    for (const line of draft?.lines ?? []) {
+      if (line.role !== "stock" || !line.productId || isUnresolvedProductId(line.productId)) continue;
+      if (!options.has(line.productId)) {
+        options.set(line.productId, { id: line.productId, kind: "packaged", displayName: line.rawText });
+      }
+    }
+    return [...options.values()];
+  }, [products, draft]);
+
+  async function withBusy(work: () => Promise<void>) {
+    setBusy(true);
+    setError(null);
+    setMessage(null);
+    try {
+      await work();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function startReceiptSession(asset: ImagePicker.ImagePickerAsset) {
+    if (!db) return;
+    const next = await createReceiptSession(db, {
+      uri: asset.uri,
+      name: asset.fileName ?? `receipt-${Date.now()}.jpg`,
+    });
+    setSession(next);
+    setDraft(null);
+    setScreen("intake");
+    await refreshLocal(db);
+  }
+
+  async function chooseReceipt() {
+    if (!db) return;
+    await withBusy(async () => {
+      const result = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ["images"], quality: 1 });
+      if (result.canceled || !result.assets[0]) return;
+      await startReceiptSession(result.assets[0]);
+    });
+  }
+
+  async function takeReceipt() {
+    if (!db) return;
+    await withBusy(async () => {
+      const permission = await ImagePicker.requestCameraPermissionsAsync();
+      if (!permission.granted) throw new Error("Camera permission is required to take a receipt photo.");
+      const result = await ImagePicker.launchCameraAsync({ mediaTypes: ["images"], quality: 1 });
+      if (result.canceled || !result.assets[0]) return;
+      await startReceiptSession(result.assets[0]);
+    });
+  }
+
+  async function analyzeReceipt() {
+    if (!db || !session) return;
+    await withBusy(async () => {
+      const nextDraft = await createImageDraft({
+        intakeId: session.id,
+        uri: session.source_uri,
+        originalName: session.source_name,
+      });
+      await markReceiptForReview(db, { sessionId: session.id, serverDraftId: nextDraft.id });
+      setDraft(nextDraft);
+      setSession(await receiptSession(db, session.id));
+      setScreen("review");
+      await refreshLocal(db);
+    });
+  }
+
+  async function saveReviewedAmount(line: ReceiptLineCandidate, paidMinor: number) {
+    if (!draft) return;
+    await withBusy(async () => {
+      setDraft(await updateDraftLineAmount(draft.id, line.id, paidMinor));
+      setMessage(`Reviewed ${line.rawText}`);
+    });
+  }
+
+  async function rememberProductIdentity(line: ReceiptLineCandidate) {
+    if (!draft) return;
+    await withBusy(async () => {
+      setDraft(await resolveDraftLineProduct(draft.id, line.id, { action: "create" }));
+      setProductDetail(null);
+      setMatchingLineId(null);
+      setMessage(`${line.rawText} will be remembered after purchase confirmation`);
+    });
+  }
+
+  async function rememberGenericProductIdentity(line: ReceiptLineCandidate) {
+    if (!draft) return;
+    await withBusy(async () => {
+      setDraft(await resolveDraftLineProduct(draft.id, line.id, { action: "create_generic" }));
+      setProductDetail(null);
+      setMatchingLineId(null);
+      setMessage(`${line.rawText} will be saved as a generic food after purchase confirmation`);
+    });
+  }
+
+  async function matchProductIdentity(line: ReceiptLineCandidate, product: ProductOption) {
+    if (!draft) return;
+    await withBusy(async () => {
+      setDraft(await resolveDraftLineProduct(draft.id, line.id, { action: "match", productId: product.id }));
+      setProductDetail(await fetchProductDetail(product.id));
+      setMatchingLineId(null);
+      setProductSearch("");
+      setMessage(`Matched ${line.rawText} to ${product.displayName}`);
+    });
+  }
+
+  async function lookupProductBarcode(line: ReceiptLineCandidate, barcode: string, barcodeType?: "upc_e") {
+    if (!draft) return;
+    await withBusy(async () => {
+      const result = await lookupDraftLineBarcode(draft.id, line.id, barcode, barcodeType);
+      setDraft(result.draft);
+      setProductDetail(result.product ?? null);
+      setMatchingLineId(null);
+      if (result.product) {
+        setMessage(`Exact GTIN match · ${result.product.product.displayName}${result.cacheHit ? " · cached" : ""}`);
+      } else {
+        setMessage(`No exact product record for ${barcode}. ${line.rawText} remains unresolved.`);
+      }
+    });
+  }
+
+  async function searchExternalProducts(line: ReceiptLineCandidate, query: string): Promise<ExternalProductCandidate[]> {
+    if (!draft) return [];
+    let found: ExternalProductCandidate[] = [];
+    await withBusy(async () => {
+      const result = await searchDraftLineProducts(draft.id, line.id, query);
+      found = result.products;
+      setMessage(`${found.length} Open Food Facts candidate${found.length === 1 ? "" : "s"} found${result.cacheHit ? " · cached" : ""}`);
+    });
+    return found;
+  }
+
+  async function chooseExternalProduct(line: ReceiptLineCandidate, product: ExternalProductCandidate) {
+    if (!draft) return;
+    await withBusy(async () => {
+      const result = await chooseDraftLineSearchProduct(draft.id, line.id, product.barcode);
+      setDraft(result.draft);
+      setProductDetail(result.product ?? null);
+      setMatchingLineId(null);
+      setMessage(result.product
+        ? `Selected exact catalogue match · ${result.product.product.displayName}`
+        : `The catalogue record for ${product.barcode} could not be verified. The line remains unresolved.`);
+    });
+  }
+
+  async function rejectProductIdentity(line: ReceiptLineCandidate) {
+    if (!draft) return;
+    await withBusy(async () => {
+      setDraft(await resolveDraftLineProduct(draft.id, line.id, { action: "reject" }));
+      setProductDetail(null);
+      setMatchingLineId(line.id);
+      setProductSearch("");
+      setMessage(`${line.rawText} marked as the wrong product`);
+    });
+  }
+
+  async function openProductDetail(productId: string, returnTo: Screen) {
+    await withBusy(async () => {
+      const detail = await fetchProductDetail(productId);
+      setProductDetail(detail);
+      setProductReturnScreen(returnTo);
+      setUsdaQuery(detail.product.displayName);
+      setUsdaCandidates([]);
+      setScreen("product");
+    });
+  }
+
+  async function refreshProductPrices() {
+    if (!productDetail) return;
+    await withBusy(async () => {
+      setProductDetail(await refreshOpenPrices(productDetail.product.id));
+      setMessage("Public price observations refreshed");
+    });
+  }
+
+  async function searchGenericFood() {
+    if (!productDetail) return;
+    await withBusy(async () => {
+      const candidates = await searchUsdaFoods(productDetail.product.id, usdaQuery);
+      setUsdaCandidates(candidates);
+      setMessage(`${candidates.length} USDA food candidate${candidates.length === 1 ? "" : "s"} found`);
+    });
+  }
+
+  async function selectGenericFood(candidate: UsdaFoodCandidate) {
+    if (!productDetail) return;
+    await withBusy(async () => {
+      setProductDetail(await mapUsdaFood(productDetail.product.id, candidate.fdcId));
+      setUsdaCandidates([]);
+      setMessage(`USDA mapping saved · ${candidate.description}`);
+    });
+  }
+
+  async function resumeReview() {
+    if (!session?.server_draft_id) {
+      setScreen("intake");
+      return;
+    }
+    await withBusy(async () => {
+      setDraft(await fetchDraft(session.server_draft_id!));
+      setScreen("review");
+    });
+  }
+
+  async function confirmPurchase() {
+    if (!db || !session?.server_draft_id || !session.confirm_operation_id) return;
+    await withBusy(async () => {
+      const op = session.confirm_operation_id!;
+      await enqueueOperation(db, {
+        operationId: op,
+        kind: "confirm_purchase",
+        payload: { draftId: session.server_draft_id },
+      });
+      setPending((await pendingOutbox(db)).length);
+      const nextPantry = await confirmDraft(session.server_draft_id!, op);
+      await clearOperation(db, op);
+      await completeReceiptSession(db, session.id);
+      setPantry(nextPantry);
+      setDraft(null);
+      setSession(null);
+      setMessage("Purchase saved to Kitchen");
+      setScreen("kitchen");
+      await refreshLocal(db);
+      await refreshRemote();
+    });
+  }
+
+  async function decideDuplicate(action: "same_purchase" | "distinct_purchase") {
+    if (!draft) return;
+    await withBusy(async () => {
+      const updated = await resolveDuplicateReview(draft.id, action);
+      setDraft(updated);
+      setMessage(action === "same_purchase" ? "Marked as the same purchase" : "Marked as a different purchase");
+    });
+  }
+
+  async function applyStockAction(item: PantryItem, kind: "consume" | "discard", amount: number) {
+    if (!db) return;
+    await withBusy(async () => {
+      const op = operationId(kind);
+      const payload = { lotId: item.lotId, kind, quantity: amount, unit: item.unit };
+      await enqueueOperation(db, { operationId: op, kind, payload });
+      setPending((await pendingOutbox(db)).length);
+      const result = await stockAction({ operationId: op, ...payload });
+      await clearOperation(db, op);
+      setPantry(result.pantry);
+      setMessage(kind === "discard" ? `Discarded ${item.displayName}` : `Used ${item.displayName}`);
+      await refreshLocal(db);
+      await refreshRemote();
+    });
+  }
+
+  async function undoLast() {
+    if (!db || !undoableMovement) return;
+    await withBusy(async () => {
+      const op = operationId("undo");
+      await enqueueOperation(db, {
+        operationId: op,
+        kind: "undo_movement",
+        payload: { movementId: undoableMovement.id },
+      });
+      const nextPantry = await undoMovement(undoableMovement.id, op);
+      await clearOperation(db, op);
+      setPantry(nextPantry);
+      setMessage(`Undid ${undoableMovement.kind} for ${undoableMovement.displayName}`);
+      await refreshLocal(db);
+      await refreshRemote();
+    });
+  }
+
+  if (screen === "product" && productDetail) {
+    return (
+      <View style={styles.screen}>
+        <StatusBar style="dark" />
+        <ScrollView contentContainerStyle={styles.content}>
+          <Text accessibilityRole="header" style={styles.title}>Product details</Text>
+          <View style={styles.card}>
+            <Text style={styles.strong}>{productDetail.product.displayName}</Text>
+            <Text style={styles.note}>{productDetail.product.kind === "generic" ? "Generic food" : "Packaged product"}</Text>
+            <Text style={styles.note}>GTIN · {productDetail.product.barcode ?? "No verified barcode"}</Text>
+            {productDetail.product.kind === "packaged" ? (
+              <Button
+                label={busy ? "Refreshing prices…" : "Refresh public prices"}
+                secondary
+                disabled={busy || !productDetail.product.barcode}
+                onPress={refreshProductPrices}
+              />
+            ) : (
+              <View style={styles.productPicker}>
+                <Text style={styles.sectionTitle}>USDA FoodData Central</Text>
+                <TextInput
+                  accessibilityLabel="Search USDA generic foods"
+                  placeholder="Search a generic food"
+                  value={usdaQuery}
+                  onChangeText={setUsdaQuery}
+                  style={styles.productSearch}
+                />
+                <Button label="Search USDA foods" secondary disabled={busy} onPress={searchGenericFood} />
+                {usdaCandidates.map((candidate) => (
+                  <View style={styles.identityCard} key={candidate.fdcId}>
+                    <Text style={styles.strong}>{candidate.description}</Text>
+                    <Text style={styles.note}>{candidate.dataType}{candidate.foodCategory ? ` · ${candidate.foodCategory}` : ""}</Text>
+                    <Button
+                      label="Use this food and save nutrients"
+                      disabled={busy}
+                      onPress={() => selectGenericFood(candidate)}
+                    />
+                  </View>
+                ))}
+              </View>
+            )}
+          </View>
+
+          <Text style={styles.sectionTitle}>Public price observations</Text>
+          {productDetail.publicPrices.map((price) => (
+            <View style={styles.card} key={price.id}>
+              <Text style={styles.strong}>{price.price.toFixed(2)} {price.currency}</Text>
+              <Text style={styles.note}>{price.storeName ?? "Store not supplied"} · {price.date ?? "Date unknown"}</Text>
+              <Text style={styles.note}>{price.pricePer ?? "Price basis not supplied"} · {price.provider} · record {price.providerRecordId}</Text>
+            </View>
+          ))}
+          {productDetail.publicPrices.length === 0 ? <Text style={styles.empty}>No public price observations saved.</Text> : null}
+
+          <Text style={styles.sectionTitle}>Field provenance</Text>
+          {productDetail.fields.map((field) => (
+            <View style={styles.card} key={`${field.fieldName}:${field.provider}:${field.providerRecordId ?? ""}`}>
+              <Text style={styles.strong}>{field.fieldName.replace(/_/g, " ")}</Text>
+              <Text selectable style={styles.fieldValue}>{formatProductValue(field.value)}</Text>
+              <Text style={styles.note}>
+                {field.provider} · record {field.providerRecordId ?? "not supplied"} · {new Date(field.fetchedAt).toLocaleDateString("de-DE")}
+                {field.userOverride ? " · user override" : ""}
+              </Text>
+            </View>
+          ))}
+          {productDetail.fields.length === 0 ? <Text style={styles.empty}>No external product fields have been saved yet.</Text> : null}
+          {message ? <Text style={styles.success}>{message}</Text> : null}
+          {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
+          <Button label="Back" secondary disabled={busy} onPress={() => setScreen(productReturnScreen)} />
+        </ScrollView>
+      </View>
+    );
+  }
+
+  if (screen === "review" && draft && session) {
+    const needsReview = draft.lines.filter((line) => line.role === "stock" && (line.confidence ?? 0) < 0.4);
+    const ready = draft.lines.filter((line) => line.role === "stock" && !needsReview.some((candidate) => candidate.id === line.id));
+    const stockLines = draft.lines.filter((line) => line.role === "stock");
+    const unresolvedProductCount = stockLines.filter((line) => isUnresolvedProductId(line.productId)).length;
+    const computedMinor = draft.lines
+      .filter((line) => line.role !== "total")
+      .reduce((sum, line) => sum + line.paidAmount.minor, 0);
+    const duplicateState = draft.duplicateReview?.state ?? "clear";
+    const duplicateBlocksConfirmation = duplicateState === "needs_review" || duplicateState === "same_purchase";
+    return (
+      <View style={styles.screen}>
+        <StatusBar style="dark" />
+        <ScrollView contentContainerStyle={styles.content}>
+          <Text accessibilityRole="header" style={styles.title}>Review receipt</Text>
+          <Text style={styles.subtitle}>{draft.storeName} · {euro(draft.printedTotal.minor)}</Text>
+          <Image source={{ uri: session.source_uri }} style={styles.receiptImage} resizeMode="contain" />
+          {duplicateState !== "clear" ? (
+            <View style={styles.card}>
+              <Text style={styles.sectionTitle}>Possible duplicate purchase</Text>
+              <Text style={styles.warningText}>
+                {duplicateState === "needs_review"
+                  ? `This receipt looks like ${draft.duplicateReview?.matchedDraftId ?? "an earlier receipt"}. Confirm whether it is the same purchase.`
+                  : duplicateState === "same_purchase"
+                    ? "Marked as the same purchase. Purchase confirmation is blocked to prevent duplicate stock."
+                    : "Marked as a different purchase. You can continue reviewing and confirm it normally."}
+              </Text>
+              {duplicateState === "needs_review" ? (
+                <>
+                  <Button label="Same purchase" secondary disabled={busy} onPress={() => decideDuplicate("same_purchase")} />
+                  <Button label="Different purchase" disabled={busy} onPress={() => decideDuplicate("distinct_purchase")} />
+                </>
+              ) : null}
+            </View>
+          ) : null}
+          <View style={styles.card}>
+            <Text style={styles.sectionTitle}>Product matching</Text>
+            <Text style={styles.note}>Confirmed matches from this retailer are applied automatically. Save new labels or link them to an existing product. Changes are learned after purchase confirmation.</Text>
+            <Button
+              label={showProductMatching ? "Hide product matching" : `Review product matches · ${unresolvedProductCount} new`}
+              secondary
+              onPress={() => setShowProductMatching((shown) => !shown)}
+            />
+            {showProductMatching ? (
+              <ProductIdentitySection
+                lines={stockLines}
+                products={productOptions}
+                matchingLineId={matchingLineId}
+                search={productSearch}
+                disabled={busy}
+                onSearch={setProductSearch}
+                onToggleMatch={(line) => {
+                  setMatchingLineId((current) => current === line.id ? null : line.id);
+                  setProductSearch("");
+                }}
+                onCreate={rememberProductIdentity}
+                onCreateGeneric={rememberGenericProductIdentity}
+                onMatch={matchProductIdentity}
+                onReject={rejectProductIdentity}
+                onBarcodeLookup={lookupProductBarcode}
+                onSearchExternal={searchExternalProducts}
+                onChooseExternal={chooseExternalProduct}
+                onOpenProductDetail={(productId) => openProductDetail(productId, "review")}
+              />
+            ) : null}
+            {productDetail ? (
+              <ProductDetailPreview
+                detail={productDetail}
+                onOpen={() => openProductDetail(productDetail.product.id, "review")}
+              />
+            ) : null}
+          </View>
+          <ReviewSection title="Needs review" lines={needsReview} onSaveAmount={saveReviewedAmount} disabled={busy} />
+          <ReviewSection title="Ready" lines={ready} />
+          <ReviewSection title="Money only" lines={draft.lines.filter((line) => line.role !== "stock" && line.role !== "total")} />
+          <View style={styles.summaryRow}>
+            <Text style={styles.label}>Computed total</Text>
+            <Text style={styles.strong}>{euro(computedMinor)}</Text>
+          </View>
+          <Button
+            label={duplicateBlocksConfirmation
+              ? duplicateState === "same_purchase" ? "Same purchase · confirmation blocked" : "Resolve duplicate review first"
+              : needsReview.length > 0 ? "Review highlighted lines first" : busy ? "Saving purchase…" : "Confirm purchase"}
+            onPress={confirmPurchase}
+            disabled={busy || needsReview.length > 0 || duplicateBlocksConfirmation}
+          />
+          <Button label="Back to Kitchen" secondary onPress={() => setScreen("kitchen")} />
+          {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
+        </ScrollView>
+      </View>
+    );
+  }
+
+  if (screen === "intake") {
+    return (
+      <View style={styles.screen}>
+        <StatusBar style="dark" />
+        <ScrollView contentContainerStyle={styles.content}>
+          <Text accessibilityRole="header" style={styles.title}>Add purchase</Text>
+          {session ? (
+            <>
+              <Image source={{ uri: session.source_uri }} style={styles.receiptImage} resizeMode="contain" />
+              <Text style={styles.subtitle}>{session.source_name}</Text>
+              <Text style={styles.note}>Local receipt OCR with explicit review before purchase confirmation</Text>
+              <Button label={busy ? "Analyzing receipt…" : "Analyze receipt"} onPress={analyzeReceipt} disabled={busy} />
+            </>
+          ) : (
+            <>
+              <Button label="Take receipt photo" onPress={takeReceipt} disabled={busy || !db} />
+              <Button label="Choose receipt image" secondary onPress={chooseReceipt} disabled={busy || !db} />
+            </>
+          )}
+          <Button label="Take another receipt photo" secondary onPress={takeReceipt} disabled={busy || !db} />
+          <Button label="Choose another receipt image" secondary onPress={chooseReceipt} disabled={busy || !db} />
+          <Button label="Back to Kitchen" secondary onPress={() => setScreen("kitchen")} />
+          {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
+        </ScrollView>
+      </View>
+    );
+  }
+
+  if (screen === "history") {
+    return (
+      <View style={styles.screen}>
+        <StatusBar style="dark" />
+        <ScrollView contentContainerStyle={styles.content}>
+          <Text accessibilityRole="header" style={styles.title}>History</Text>
+          {matchingMetrics ? (
+            <View style={styles.card}>
+              <Text style={styles.sectionTitle}>Matching quality</Text>
+              <View style={styles.metricRow}>
+                <Text style={styles.note}>History-eligible lines</Text>
+                <Text style={styles.strong}>{matchingMetrics.repeatAliasEligible}</Text>
+              </View>
+              <View style={styles.metricRow}>
+                <Text style={styles.note}>History preselection hit rate</Text>
+                <Text style={styles.strong}>
+                  {matchingMetrics.repeatAliasHitRate === null ? "Not measured" : `${Math.round(matchingMetrics.repeatAliasHitRate * 100)}% (${matchingMetrics.repeatAliasHits}/${matchingMetrics.repeatAliasEligible})`}
+                </Text>
+              </View>
+              <View style={styles.metricRow}>
+                <Text style={styles.note}>False preselection</Text>
+                <Text style={styles.strong}>
+                  {matchingMetrics.falsePreselectionRate === null
+                    ? `Not measured (${matchingMetrics.automaticPreselections} automatic matches)`
+                    : `${Math.round(matchingMetrics.falsePreselectionRate * 100)}% (${matchingMetrics.wrongPreselections}/${matchingMetrics.automaticPreselections})`}
+                </Text>
+              </View>
+              <View style={styles.metricRow}>
+                <Text style={styles.note}>Corrections · barcode scans · online searches</Text>
+                <Text style={styles.strong}>{matchingMetrics.corrections} · {matchingMetrics.barcodeScans} · {matchingMetrics.externalSearches}</Text>
+              </View>
+              <View style={styles.metricRow}>
+                <Text style={styles.note}>Completed reviews · average review time</Text>
+                <Text style={styles.strong}>
+                  {matchingMetrics.completedReviews} · {matchingMetrics.averageReviewDurationMs === null ? "—" : `${Math.round(matchingMetrics.averageReviewDurationMs / 1000)} s`}
+                </Text>
+              </View>
+              <Text style={styles.note}>False preselection counts only rejected automatic retailer/history matches. A zero-denominator result is not a passed gate.</Text>
+            </View>
+          ) : null}
+          <Text style={styles.sectionTitle}>Purchases</Text>
+          {purchases.map((purchase) => (
+            <View style={styles.card} key={purchase.id}>
+              <Text style={styles.strong}>{purchase.storeName}</Text>
+              <Text>{euro(purchase.printedTotalMinor)} · {purchase.lineCount} lines</Text>
+            </View>
+          ))}
+          <Text style={styles.sectionTitle}>Paid prices</Text>
+          {prices.map((price) => (
+            <View style={styles.card} key={price.id}>
+              <View style={styles.itemHeader}>
+                <View style={styles.itemText}>
+                  <Text style={styles.strong}>{price.displayName}</Text>
+                  <Text style={styles.note}>{price.storeName} · {price.rawText}</Text>
+                </View>
+                <Text style={styles.quantity}>{euro(price.paidMinor)}</Text>
+              </View>
+              <Text style={styles.note}>Basis · {priceBasisLabel(price)}</Text>
+            </View>
+          ))}
+          <Text style={styles.sectionTitle}>Movements</Text>
+          {movements.map((movement) => (
+            <View style={styles.card} key={movement.id}>
+              <Text style={styles.strong}>{movement.kind} · {movement.displayName}</Text>
+              <Text>{quantity(movement.quantity, movement.unit)}</Text>
+            </View>
+          ))}
+          <Button label="Back to Kitchen" secondary onPress={() => setScreen("kitchen")} />
+        </ScrollView>
+      </View>
+    );
+  }
+
+  return (
+    <View style={styles.screen}>
+      <StatusBar style="dark" />
+      <ScrollView contentContainerStyle={styles.content}>
+        <View style={styles.headerRow}>
+          <View>
+            <Text accessibilityRole="header" style={styles.title}>Kitchen</Text>
+            <Text style={styles.subtitle}>What you have now</Text>
+          </View>
+          <Pressable accessibilityRole="button" accessibilityLabel="History" onPress={() => setScreen("history")}>
+            <Text style={styles.link}>History</Text>
+          </Pressable>
+        </View>
+
+        <Button label="Add purchase" onPress={() => setScreen("intake")} disabled={!db || busy} />
+        {!session ? <Button label="Take receipt photo" secondary onPress={takeReceipt} disabled={!db || busy} /> : null}
+        {!session ? <Button label="Choose receipt image" secondary onPress={chooseReceipt} disabled={!db || busy} /> : null}
+
+        {session ? (
+          <View style={styles.noticeCard}>
+            <Text style={styles.strong}>{session.status === "review" ? "Receipt ready to review" : "Receipt image selected"}</Text>
+            <Text style={styles.note}>{session.source_name}</Text>
+            <Button
+              label={session.status === "review" ? "Resume review" : "Continue receipt"}
+              onPress={resumeReview}
+              disabled={busy}
+            />
+          </View>
+        ) : null}
+
+        {message ? <Text style={styles.success}>{message}</Text> : null}
+        {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
+
+        <Text style={styles.sectionTitle}>Pantry</Text>
+        {pantry.length === 0 ? <Text style={styles.empty}>No stock yet. Add a receipt to begin.</Text> : null}
+        {pantry.map((item) => (
+          <View style={styles.card} key={item.lotId}>
+            <View style={styles.itemHeader}>
+              <View style={styles.itemText}>
+                <Text style={styles.itemName}>{item.displayName}</Text>
+                <Text style={styles.note}>{item.storeName} · {euro(item.paidMinor)}</Text>
+              </View>
+              <Text style={styles.quantity}>{quantity(item.remaining, item.unit)}</Text>
+            </View>
+            <View style={styles.actionRow}>
+              <SmallButton
+                label={`View product details for ${item.displayName}`}
+                text="Details"
+                onPress={() => openProductDetail(item.productId, "kitchen")}
+              />
+              <SmallButton
+                label={`Use one third of ${item.displayName}`}
+                text="⅓"
+                onPress={() => applyStockAction(item, "consume", item.remaining / 3)}
+              />
+              <SmallButton
+                label={`Use all of ${item.displayName}`}
+                text="All"
+                onPress={() => applyStockAction(item, "consume", item.remaining)}
+              />
+              <SmallButton
+                label={`Discard all of ${item.displayName}`}
+                text="Discard"
+                onPress={() => applyStockAction(item, "discard", item.remaining)}
+              />
+            </View>
+          </View>
+        ))}
+
+        {undoableMovement ? <Button label="Undo last action" secondary onPress={undoLast} disabled={busy} /> : null}
+        <Text testID="runtime-status" style={styles.runtime}>SQLite v{schema} · {pending} pending</Text>
+      </ScrollView>
+    </View>
+  );
+}
+
+function ReviewSection(props: {
+  title: string;
+  lines: ReceiptLineCandidate[];
+  onSaveAmount?: (line: ReceiptLineCandidate, paidMinor: number) => Promise<void>;
+  disabled?: boolean;
+}) {
+  if (props.lines.length === 0) return null;
+  return (
+    <View>
+      <Text style={styles.sectionTitle}>{props.title}</Text>
+      {props.lines.map((line) => (
+        props.onSaveAmount
+          ? <EditableReviewLine key={line.id} line={line} onSave={props.onSaveAmount} disabled={props.disabled} />
+          : (
+            <View style={styles.reviewLine} key={line.id}>
+              <View style={styles.itemText}>
+                <Text style={styles.strong}>{line.rawText}</Text>
+                <Text style={styles.note}>{line.role}{line.productId?.includes("unknown") ? " · generic" : ""}</Text>
+              </View>
+              <Text>{euro(line.paidAmount.minor)}</Text>
+            </View>
+          )
+      ))}
+    </View>
+  );
+}
+
+function ProductDetailPreview(props: { detail: ProductDetail; onOpen: () => void }) {
+  const previewFields = props.detail.fields.filter((field) =>
+    ["brand", "quantity_text", "ingredients", "allergens"].includes(field.fieldName),
+  ).slice(0, 3);
+
+  return (
+    <View style={styles.identityCard}>
+      <Text style={styles.strong}>{props.detail.product.displayName}</Text>
+      <Text style={styles.note}>GTIN · {props.detail.product.barcode ?? "No verified barcode"}</Text>
+      {previewFields.map((field) => (
+        <View key={`${field.fieldName}:${field.provider}:${field.providerRecordId ?? ""}`}>
+          <Text style={styles.note}>{field.fieldName.replace(/_/g, " ")}</Text>
+          <Text style={styles.fieldValue}>{formatProductValue(field.value)}</Text>
+          <Text style={styles.note}>{field.provider} · {new Date(field.fetchedAt).toLocaleDateString("de-DE")}</Text>
+        </View>
+      ))}
+      <Button label="View product details and sources" secondary onPress={props.onOpen} />
+    </View>
+  );
+}
+
+function ProductIdentitySection(props: {
+  lines: ReceiptLineCandidate[];
+  products: ProductOption[];
+  matchingLineId: string | null;
+  search: string;
+  disabled: boolean;
+  onSearch: (value: string) => void;
+  onToggleMatch: (line: ReceiptLineCandidate) => void;
+  onCreate: (line: ReceiptLineCandidate) => void;
+  onCreateGeneric: (line: ReceiptLineCandidate) => void;
+  onMatch: (line: ReceiptLineCandidate, product: ProductOption) => void;
+  onReject: (line: ReceiptLineCandidate) => void;
+  onBarcodeLookup: (line: ReceiptLineCandidate, barcode: string, barcodeType?: "upc_e") => Promise<void>;
+  onSearchExternal: (line: ReceiptLineCandidate, query: string) => Promise<ExternalProductCandidate[]>;
+  onChooseExternal: (line: ReceiptLineCandidate, product: ExternalProductCandidate) => void;
+  onOpenProductDetail: (productId: string) => void;
+}) {
+  const [barcode, setBarcode] = useState("");
+  const [externalQuery, setExternalQuery] = useState("");
+  const [externalResults, setExternalResults] = useState<ExternalProductCandidate[]>([]);
+  const [externalResultsLineId, setExternalResultsLineId] = useState<string | null>(null);
+  const [scannerLineId, setScannerLineId] = useState<string | null>(null);
+  const [scannerError, setScannerError] = useState<string | null>(null);
+  const [permission, requestPermission] = useCameraPermissions();
+  const scanLockedRef = useRef(false);
+  const lastScannedRef = useRef<string | null>(null);
+  const filteredProducts = props.products
+    .filter((product) => product.displayName.toLowerCase().includes(props.search.trim().toLowerCase()))
+    .slice(0, 8);
+
+  async function startScanner(line: ReceiptLineCandidate) {
+    const currentPermission = permission?.granted ? permission : await requestPermission();
+    if (!currentPermission.granted) {
+      setScannerError("Camera permission is required to scan a barcode.");
+      return;
+    }
+    scanLockedRef.current = false;
+    lastScannedRef.current = null;
+    setScannerError(null);
+    setScannerLineId(line.id);
+  }
+
+  function handleBarcodeScanned(line: ReceiptLineCandidate, result: BarcodeScanningResult) {
+    const scannedValue = result.data.trim();
+    if (!scannedValue || scanLockedRef.current || lastScannedRef.current === scannedValue) return;
+    scanLockedRef.current = true;
+    lastScannedRef.current = scannedValue;
+    setBarcode(scannedValue);
+    setScannerLineId(null);
+    const barcodeType = result.type === "upc_e" ? "upc_e" : undefined;
+    void props.onBarcodeLookup(line, scannedValue, barcodeType).finally(() => {
+      scanLockedRef.current = false;
+    });
+  }
+
+  async function searchExternal(line: ReceiptLineCandidate) {
+    const query = externalQuery.trim();
+    if (query.length < 2) return;
+    setExternalResultsLineId(line.id);
+    setExternalResults(await props.onSearchExternal(line, query));
+  }
+
+  return (
+    <View style={styles.identityList}>
+      {props.lines.map((line) => {
+        const unresolved = isUnresolvedProductId(line.productId);
+        const selectedProduct = props.products.find((product) => product.id === line.productId);
+        const isPicking = props.matchingLineId === line.id;
+        return (
+          <View style={styles.identityCard} key={line.id}>
+            <Text style={styles.strong}>{line.rawText}</Text>
+            <Text style={styles.note}>
+              {unresolved ? "New label · identity not saved" : `Matched to ${selectedProduct?.displayName ?? line.rawText}`}
+            </Text>
+            <View style={styles.actionRow}>
+              {unresolved ? (
+                <SmallButton
+                  label={`Remember ${line.rawText} as a new product after purchase confirmation`}
+                  text="New"
+                  disabled={props.disabled}
+                  onPress={() => props.onCreate(line)}
+                />
+              ) : null}
+              {unresolved ? (
+                <SmallButton
+                  label={`Save ${line.rawText} as a generic food after purchase confirmation`}
+                  text="Generic"
+                  disabled={props.disabled}
+                  onPress={() => props.onCreateGeneric(line)}
+                />
+              ) : null}
+              <SmallButton
+                label={`${isPicking ? "Close" : "Match"} product for ${line.rawText}`}
+                text={isPicking ? "Close" : "Match"}
+                disabled={props.disabled}
+                onPress={() => {
+                  if (isPicking) {
+                    setScannerLineId(null);
+                    setExternalResults([]);
+                    setExternalResultsLineId(null);
+                  } else {
+                    setExternalQuery(line.rawText);
+                    setBarcode("");
+                  }
+                  props.onToggleMatch(line);
+                }}
+              />
+              {!unresolved ? (
+                <SmallButton
+                  label={`Mark ${line.rawText} as the wrong product`}
+                  text="Wrong"
+                  disabled={props.disabled}
+                  onPress={() => props.onReject(line)}
+                />
+              ) : null}
+              {!unresolved ? (
+                <SmallButton
+                  label={`View details for ${selectedProduct?.displayName ?? line.rawText}`}
+                  text="Details"
+                  disabled={props.disabled || !line.productId}
+                  onPress={() => line.productId && props.onOpenProductDetail(line.productId)}
+                />
+              ) : null}
+            </View>
+            {isPicking ? (
+              <View style={styles.productPicker}>
+                <TextInput
+                  accessibilityLabel={`Search saved products for ${line.rawText}`}
+                  placeholder="Search saved products"
+                  value={props.search}
+                  onChangeText={props.onSearch}
+                  style={styles.productSearch}
+                />
+                {filteredProducts.length === 0 ? <Text style={styles.note}>No saved product matches this search.</Text> : null}
+                {filteredProducts.map((product) => (
+                  <Button
+                    key={product.id}
+                    label={`Use ${product.displayName}`}
+                    secondary
+                    disabled={props.disabled}
+                    onPress={() => props.onMatch(line, product)}
+                  />
+                ))}
+                <Text style={styles.sectionTitle}>Exact barcode lookup</Text>
+                <TextInput
+                  accessibilityLabel={`Barcode for ${line.rawText}`}
+                  placeholder="EAN / UPC / GTIN"
+                  value={barcode}
+                  onChangeText={setBarcode}
+                  keyboardType="number-pad"
+                  maxLength={32}
+                  style={styles.productSearch}
+                />
+                <View style={styles.actionRow}>
+                  <SmallButton
+                    label={`Scan barcode for ${line.rawText}`}
+                    text="Scan"
+                    disabled={props.disabled}
+                    onPress={() => void startScanner(line)}
+                  />
+                  <SmallButton
+                    label={`Look up exact barcode for ${line.rawText}`}
+                    text="Look up"
+                    disabled={props.disabled || barcode.trim().length < 8}
+                    onPress={() => props.onBarcodeLookup(line, barcode.trim())}
+                  />
+                </View>
+                {scannerError ? <Text accessibilityRole="alert" style={styles.error}>{scannerError}</Text> : null}
+                {scannerLineId === line.id ? (
+                  <View style={styles.scannerCard}>
+                    <CameraView
+                      style={styles.cameraPreview}
+                      facing="back"
+                      barcodeScannerSettings={{ barcodeTypes: ["ean13", "ean8", "upc_a", "upc_e", "itf14"] }}
+                      onBarcodeScanned={(result) => handleBarcodeScanned(line, result)}
+                    />
+                    <Text style={styles.note}>Center the product barcode in the camera view.</Text>
+                    <Button label="Close scanner" secondary onPress={() => setScannerLineId(null)} />
+                  </View>
+                ) : null}
+
+                <Text style={styles.sectionTitle}>Search product catalogue</Text>
+                <TextInput
+                  accessibilityLabel={`Search online products for ${line.rawText}`}
+                  placeholder="Product name or brand"
+                  value={externalQuery}
+                  onChangeText={setExternalQuery}
+                  style={styles.productSearch}
+                />
+                <Button
+                  label="Search Open Food Facts"
+                  secondary
+                  disabled={props.disabled || externalQuery.trim().length < 2}
+                  onPress={() => void searchExternal(line)}
+                />
+                {externalResultsLineId === line.id ? externalResults.map((product) => (
+                  <View style={styles.identityCard} key={product.barcode}>
+                    <Text style={styles.strong}>{product.displayName}</Text>
+                    <Text style={styles.note}>
+                      {[product.brand, product.quantityText, product.barcode].filter(Boolean).join(" · ")}
+                    </Text>
+                    <Button
+                      label="Verify exact barcode and use product"
+                      disabled={props.disabled}
+                      onPress={() => props.onChooseExternal(line, product)}
+                    />
+                  </View>
+                )) : null}
+                {externalResultsLineId === line.id && externalResults.length === 0 ? (
+                  <Text style={styles.note}>No exact catalogue candidates found.</Text>
+                ) : null}
+              </View>
+            ) : null}
+          </View>
+        );
+      })}
+    </View>
+  );
+}
+
+function EditableReviewLine(props: {
+  line: ReceiptLineCandidate;
+  onSave: (line: ReceiptLineCandidate, paidMinor: number) => Promise<void>;
+  disabled?: boolean;
+}) {
+  const [value, setValue] = useState((props.line.paidAmount.minor / 100).toFixed(2).replace(".", ","));
+  const parsed = Number(value.trim().replace(",", "."));
+  const paidMinor = Number.isFinite(parsed) ? Math.round(parsed * 100) : undefined;
+  return (
+    <View style={[styles.reviewLine, styles.reviewLineWarning]}>
+      <View style={styles.itemText}>
+        <Text style={styles.strong}>{props.line.rawText}</Text>
+        <Text style={styles.warningText}>Amount inferred from receipt reconciliation. Check it against the image.</Text>
+        <View style={styles.amountEditRow}>
+          <TextInput
+            accessibilityLabel={`Amount for ${props.line.rawText}`}
+            value={value}
+            onChangeText={setValue}
+            inputMode="decimal"
+            style={styles.amountInput}
+          />
+          <Text>€</Text>
+          <Button
+            label={`Save ${props.line.rawText} amount`}
+            onPress={() => paidMinor === undefined ? Promise.resolve() : props.onSave(props.line, paidMinor)}
+            disabled={props.disabled || paidMinor === undefined}
+          />
+        </View>
+      </View>
+    </View>
+  );
+}
+
+function SmallButton(props: { label: string; text: string; onPress: () => void; disabled?: boolean }) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={props.label}
+      disabled={props.disabled}
+      onPress={props.onPress}
+      style={[styles.smallButton, props.disabled && styles.buttonDisabled]}
+    >
+      <Text style={styles.smallButtonText}>{props.text}</Text>
+    </Pressable>
+  );
+}
+
+const styles = StyleSheet.create({
+  screen: { flex: 1, backgroundColor: "#f4f2ed" },
+  content: { paddingTop: 54, paddingHorizontal: 18, paddingBottom: 48, gap: 14 },
+  headerRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
+  title: { fontSize: 34, fontWeight: "800", color: "#1f241f" },
+  subtitle: { fontSize: 15, color: "#687067", marginTop: 2 },
+  sectionTitle: { fontSize: 19, fontWeight: "700", color: "#2f352f", marginTop: 10 },
+  button: { minHeight: 50, backgroundColor: "#26352b", borderRadius: 16, paddingHorizontal: 18, alignItems: "center", justifyContent: "center" },
+  buttonSecondary: { backgroundColor: "#e6e7e1", borderWidth: 1, borderColor: "#d2d4cc" },
+  buttonDisabled: { opacity: 0.45 },
+  buttonText: { color: "white", fontSize: 16, fontWeight: "700" },
+  buttonTextSecondary: { color: "#26352b" },
+  link: { color: "#355d43", fontSize: 16, fontWeight: "700", padding: 10 },
+  card: { backgroundColor: "white", borderRadius: 18, padding: 16, gap: 10 },
+  noticeCard: { backgroundColor: "#eef4ec", borderRadius: 18, padding: 16, gap: 10, borderWidth: 1, borderColor: "#d1dfcf" },
+  itemHeader: { flexDirection: "row", gap: 12, alignItems: "flex-start" },
+  itemText: { flex: 1, gap: 3 },
+  itemName: { fontSize: 17, fontWeight: "700", color: "#232823" },
+  quantity: { fontSize: 18, fontWeight: "800", color: "#2c4934" },
+  note: { color: "#717870", fontSize: 13 },
+  actionRow: { flexDirection: "row", gap: 8 },
+  smallButton: { minHeight: 40, minWidth: 54, borderRadius: 12, backgroundColor: "#edf0ea", alignItems: "center", justifyContent: "center", paddingHorizontal: 10 },
+  smallButtonText: { color: "#283c2f", fontWeight: "700" },
+  receiptImage: { width: "100%", height: 250, borderRadius: 16, backgroundColor: "#e8e5df" },
+  reviewLine: { flexDirection: "row", alignItems: "center", gap: 12, backgroundColor: "white", padding: 14, borderRadius: 14, marginBottom: 8 },
+  reviewLineWarning: { backgroundColor: "#fff7e6", borderWidth: 1, borderColor: "#e4c47b" },
+  warningText: { color: "#7c5b16", fontSize: 13 },
+  amountEditRow: { flexDirection: "row", alignItems: "center", gap: 8, marginTop: 8 },
+  amountInput: { minWidth: 84, borderWidth: 1, borderColor: "#c9ad70", borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10, backgroundColor: "white", fontSize: 16 },
+  identityList: { gap: 10 },
+  identityCard: { backgroundColor: "#f8f8f5", borderRadius: 14, padding: 12, gap: 8 },
+  productPicker: { gap: 8 },
+  productSearch: { minHeight: 44, borderWidth: 1, borderColor: "#d2d4cc", borderRadius: 10, paddingHorizontal: 12, backgroundColor: "white", fontSize: 15 },
+  scannerCard: { backgroundColor: "#f0f1ec", borderRadius: 14, padding: 10, gap: 8 },
+  cameraPreview: { width: "100%", height: 220, borderRadius: 10, overflow: "hidden" },
+  fieldValue: { color: "#343b34", fontSize: 14, lineHeight: 20 },
+  metricRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12 },
+  summaryRow: { flexDirection: "row", justifyContent: "space-between", paddingVertical: 8 },
+  label: { color: "#656b64" },
+  strong: { fontWeight: "700", color: "#252a25" },
+  success: { backgroundColor: "#e8f4e7", color: "#2e5b35", padding: 12, borderRadius: 12 },
+  error: { backgroundColor: "#fbe9e7", color: "#9b1c1c", padding: 12, borderRadius: 12 },
+  empty: { color: "#747a73", paddingVertical: 18 },
+  runtime: { fontSize: 12, color: "#858a84", textAlign: "center", marginTop: 8 },
+});
