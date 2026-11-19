@@ -1,0 +1,1157 @@
+import { createHash } from "node:crypto";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { extname, join } from "node:path";
+import type { FastifyInstance } from "fastify";
+import {
+  barcodeLookupRequestSchema,
+  confirmDraftRequestSchema,
+  createFixtureDraftRequestSchema,
+  externalProductSearchRequestSchema,
+  resolveDuplicateReviewRequestSchema,
+  resolveDraftLineProductRequestSchema,
+  stockActionRequestSchema,
+  usdaMapRequestSchema,
+  usdaSearchRequestSchema,
+  undoMovementRequestSchema,
+  updateDraftLineRequestSchema,
+} from "@groceries/contracts";
+import {
+  confirmPurchase,
+  createLedger,
+  type PriceBasis,
+  type ReceiptDraft,
+  type ReceiptLineCandidate,
+} from "@groceries/domain";
+import { edekaReceipt, kauflandReceipt } from "@groceries/testing";
+import type { Database, DatabaseSession } from "./db/client.js";
+import { extractReceiptFromImage } from "./ocr/receiptOcr.js";
+import {
+  fetchOpenPrices,
+  fetchUsdaFoodDetails,
+  lookupOpenFoodFactsProduct,
+  normalizeGtin,
+  searchOpenFoodFactsProducts,
+  searchUsdaFoods,
+  type OpenFoodFactsProduct,
+  type OpenPriceObservation,
+  type UsdaFoodCandidate,
+} from "./productData.js";
+import {
+  loadProductDetail,
+  persistOpenFoodFactsProduct,
+  persistOpenPrices,
+  persistUsdaFoodMapping,
+  readLookupCache,
+  writeLookupCache,
+} from "./productCatalog.js";
+import {
+  learnProductAliases,
+  normalizeProductAliasLabel,
+  normalizeRetailerScope,
+  provisionalProductId,
+  recordProductAliasRejection,
+  resolveProductAliasesWithStats,
+} from "./productAliases.js";
+
+const FOUND_LOOKUP_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const NOT_FOUND_LOOKUP_TTL_MS = 6 * 60 * 60 * 1000;
+const SEARCH_LOOKUP_TTL_MS = 24 * 60 * 60 * 1000;
+const OPEN_FOOD_FACTS_SEARCH_CACHE_PROVIDER = "openfoodfacts_search_v2";
+const OPEN_PRICES_LOOKUP_TTL_MS = 12 * 60 * 60 * 1000;
+const USDA_LOOKUP_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+type JsonObject = Record<string, unknown>;
+
+interface DraftRow extends Record<string, unknown> {
+  id: string;
+  store_name: string;
+  purchased_at: string | Date;
+  currency: "EUR";
+  printed_total_minor: number | string;
+  parser_provider: string;
+  parser_version: string;
+  status: string;
+  product_match_revision: number | string;
+  product_matches_reviewed_revision: number | string;
+  duplicate_review_state: "clear" | "needs_review" | "same_purchase" | "distinct_purchase";
+  duplicate_match_draft_id: string | null;
+  duplicate_match_reason: "source_hash" | "content_fingerprint" | "retailer_time_total" | "fiscal_identity" | null;
+}
+
+interface CandidateRow extends Record<string, unknown> {
+  id: string;
+  sequence: number | string;
+  raw_text: string;
+  role: ReceiptLineCandidate["role"];
+  paid_minor: number | string;
+  currency: "EUR";
+  acquisition_quantity: number | string | null;
+  acquisition_unit: ReceiptLineCandidate["acquisitionQuantity"] extends { unit: infer U } ? U : never;
+  package_quantity: number | string | null;
+  package_unit: ReceiptLineCandidate["packageQuantity"] extends { unit: infer U } ? U : never;
+  explicit_count: number | string | null;
+  product_id: string | null;
+  price_basis_json: PriceBasis | string | null;
+  confidence: number | string | null;
+  source_region: ReceiptLineCandidate["sourceRegion"] | string | null;
+  product_resolution: ReceiptLineCandidate["productResolution"] | null;
+}
+
+function apiError(statusCode: number, message: string): Error & { statusCode: number } {
+  return Object.assign(new Error(message), { statusCode });
+}
+
+function iso(value: string | Date): string {
+  return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
+}
+
+function jsonValue<T>(value: T | string | null): T | undefined {
+  if (value === null) return undefined;
+  if (typeof value !== "string") return value;
+  try {
+    return JSON.parse(value) as T;
+  } catch {
+    return value as T;
+  }
+}
+
+function payloadHash(value: unknown): string {
+  return createHash("sha256").update(JSON.stringify(value)).digest("hex");
+}
+
+function fixtureFor(id: "edeka" | "kaufland"): ReceiptDraft {
+  return id === "edeka" ? edekaReceipt : kauflandReceipt;
+}
+
+async function loadDraft(db: DatabaseSession, draftId: string): Promise<ReceiptDraft & { status: string }> {
+  const draftResult = await db.query<DraftRow>(
+    `SELECT id, store_name, purchased_at, currency, printed_total_minor, parser_provider, parser_version, status,
+            product_match_revision, product_matches_reviewed_revision,
+            duplicate_review_state, duplicate_match_draft_id, duplicate_match_reason
+       FROM receipt_drafts WHERE id=$1`,
+    [draftId],
+  );
+  const row = draftResult.rows[0];
+  if (!row) throw apiError(404, `Receipt draft ${draftId} was not found`);
+
+  const lineResult = await db.query<CandidateRow>(
+    `SELECT id, sequence, raw_text, role, paid_minor, currency,
+            acquisition_quantity, acquisition_unit, package_quantity, package_unit,
+            explicit_count, product_id, price_basis_json, confidence, source_region, product_resolution
+       FROM receipt_line_candidates
+      WHERE draft_id=$1
+      ORDER BY sequence`,
+    [draftId],
+  );
+
+  return {
+    id: row.id,
+    storeName: row.store_name,
+    purchasedAt: iso(row.purchased_at),
+    currency: row.currency,
+    printedTotal: { minor: Number(row.printed_total_minor), currency: row.currency },
+    parser: { provider: row.parser_provider, version: row.parser_version },
+    status: row.status,
+    productMatchRevision: Number(row.product_match_revision),
+    productMatchesReviewedRevision: Number(row.product_matches_reviewed_revision),
+    duplicateReview: {
+      state: row.duplicate_review_state,
+      ...(row.duplicate_match_draft_id ? { matchedDraftId: row.duplicate_match_draft_id } : {}),
+      ...(row.duplicate_match_reason ? { reason: row.duplicate_match_reason } : {}),
+    },
+    lines: lineResult.rows.map((line) => ({
+      id: line.id,
+      sequence: Number(line.sequence),
+      rawText: line.raw_text,
+      role: line.role,
+      paidAmount: { minor: Number(line.paid_minor), currency: line.currency },
+      acquisitionQuantity: line.acquisition_quantity === null || !line.acquisition_unit
+        ? undefined
+        : { value: Number(line.acquisition_quantity), unit: line.acquisition_unit },
+      packageQuantity: line.package_quantity === null || !line.package_unit
+        ? undefined
+        : { value: Number(line.package_quantity), unit: line.package_unit },
+      explicitCount: line.explicit_count === null ? undefined : Number(line.explicit_count),
+      productId: line.product_id ?? undefined,
+      productResolution: line.product_resolution ?? undefined,
+      priceBasis: jsonValue<PriceBasis>(line.price_basis_json),
+      confidence: line.confidence === null ? undefined : Number(line.confidence),
+      sourceRegion: jsonValue<ReceiptLineCandidate["sourceRegion"]>(line.source_region),
+    })),
+  };
+}
+
+interface ReceiptImportIdentity {
+  sourceSha256: string;
+  fiscalIdentityKey?: string;
+  retailerIdentityKey: string;
+  contentFingerprint: string;
+}
+
+function buildReceiptImportIdentity(draft: ReceiptDraft, sourceSha256: string): ReceiptImportIdentity {
+  const retailerIdentityKey = [
+    normalizeRetailerScope(draft.storeName),
+    draft.purchasedAt,
+    draft.currency,
+    draft.printedTotal.minor,
+  ].join("|");
+  const contentFingerprint = createHash("sha256").update(JSON.stringify({
+    retailerIdentityKey,
+    lines: [...draft.lines]
+      .sort((a, b) => a.sequence - b.sequence)
+      .map((line) => ({
+        role: line.role,
+        paidMinor: line.paidAmount.minor,
+        rawText: normalizeProductAliasLabel(line.rawText),
+      })),
+  })).digest("hex");
+  return { sourceSha256, retailerIdentityKey, contentFingerprint };
+}
+
+async function findDuplicateReceipt(
+  db: DatabaseSession,
+  identity: ReceiptImportIdentity,
+): Promise<{ draftId: string; reason: "source_hash" | "content_fingerprint" | "retailer_time_total" | "fiscal_identity" } | undefined> {
+  const result = await db.query<{
+    draft_id: string;
+    reason: "source_hash" | "content_fingerprint" | "retailer_time_total" | "fiscal_identity";
+  } & Record<string, unknown>>(
+    `SELECT draft_id,
+            CASE
+              WHEN $1::text IS NOT NULL AND fiscal_identity_key=$1 THEN 'fiscal_identity'
+              WHEN source_sha256=$2 THEN 'source_hash'
+              WHEN content_fingerprint=$3 THEN 'content_fingerprint'
+              ELSE 'retailer_time_total'
+            END AS reason
+       FROM receipt_import_identities
+      WHERE ($1::text IS NOT NULL AND fiscal_identity_key=$1)
+         OR source_sha256=$2
+         OR content_fingerprint=$3
+         OR retailer_identity_key=$4
+      ORDER BY CASE
+        WHEN $1::text IS NOT NULL AND fiscal_identity_key=$1 THEN 1
+        WHEN source_sha256=$2 THEN 2
+        WHEN content_fingerprint=$3 THEN 3
+        ELSE 4
+      END, created_at ASC
+      LIMIT 1`,
+    [identity.fiscalIdentityKey ?? null, identity.sourceSha256, identity.contentFingerprint, identity.retailerIdentityKey],
+  );
+  const row = result.rows[0];
+  return row ? { draftId: row.draft_id, reason: row.reason } : undefined;
+}
+
+async function saveReceiptImportIdentity(
+  db: DatabaseSession,
+  draftId: string,
+  identity: ReceiptImportIdentity,
+): Promise<void> {
+  await db.query(
+    `INSERT INTO receipt_import_identities
+      (draft_id, source_sha256, fiscal_identity_key, retailer_identity_key, content_fingerprint)
+     VALUES($1,$2,$3,$4,$5)`,
+    [draftId, identity.sourceSha256, identity.fiscalIdentityKey ?? null, identity.retailerIdentityKey, identity.contentFingerprint],
+  );
+}
+
+async function loadPantry(db: DatabaseSession) {
+  const result = await db.query<{
+    lot_id: string;
+    product_id: string;
+    display_name: string;
+    remaining_quantity: number | string;
+    acquired_quantity: number | string;
+    normalized_unit: "piece" | "g" | "ml";
+    purchase_line_id: string;
+    store_name: string;
+    purchased_at: string | Date;
+    paid_minor: number | string;
+  } & Record<string, unknown>>(
+    `SELECT l.id AS lot_id, l.product_id, p.display_name,
+            l.remaining_quantity, l.acquired_quantity, l.normalized_unit,
+            l.purchase_line_id, pu.store_name, pu.purchased_at, pl.paid_minor
+       FROM stock_lots l
+       JOIN products p ON p.id=l.product_id
+       JOIN purchase_lines pl ON pl.id=l.purchase_line_id
+       JOIN purchases pu ON pu.id=pl.purchase_id
+      WHERE l.remaining_quantity > 0
+      ORDER BY pu.purchased_at DESC, pl.sequence`,
+  );
+  return result.rows.map((row) => ({
+    lotId: row.lot_id,
+    productId: row.product_id,
+    displayName: row.display_name,
+    remaining: Number(row.remaining_quantity),
+    acquired: Number(row.acquired_quantity),
+    unit: row.normalized_unit,
+    purchaseLineId: row.purchase_line_id,
+    storeName: row.store_name,
+    purchasedAt: iso(row.purchased_at),
+    paidMinor: Number(row.paid_minor),
+  }));
+}
+
+async function loadProducts(db: DatabaseSession) {
+  const result = await db.query<{
+    id: string;
+    kind: "packaged" | "generic";
+    display_name: string;
+    barcode: string | null;
+  } & Record<string, unknown>>(
+    `SELECT id, kind, display_name, barcode
+       FROM products
+      WHERE id NOT LIKE 'ocr:%' AND id NOT LIKE 'fixture:%'
+      ORDER BY lower(display_name), id`,
+  );
+  return result.rows.map((row) => ({ id: row.id, kind: row.kind, displayName: row.display_name, barcode: row.barcode ?? undefined }));
+}
+
+function isProvisionalProductId(productId: string | null | undefined): boolean {
+  return !productId || productId.startsWith("ocr:") || productId.startsWith("fixture:");
+}
+
+async function initializeMatchingMetrics(
+  tx: DatabaseSession,
+  draftId: string,
+  storeName: string,
+  lines: ReceiptLineCandidate[],
+  repeatAliasEligible: number,
+  repeatAliasHits: number,
+): Promise<void> {
+  const stockLines = lines.filter((line) => line.role === "stock");
+  await tx.query(
+    `INSERT INTO matching_session_metrics
+      (receipt_draft_id, retailer_scope, eligible_stock_line_count, repeat_alias_eligible_count,
+       repeat_alias_hit_count, automatic_preselection_count, review_started_at)
+     VALUES($1,$2,$3,$4,$5,$5,now())
+     ON CONFLICT(receipt_draft_id) DO NOTHING`,
+    [draftId, normalizeRetailerScope(storeName), stockLines.length, repeatAliasEligible, repeatAliasHits],
+  );
+}
+
+async function matchingMetricsSummary(db: DatabaseSession) {
+  const result = await db.query<{
+    sessions: number | string;
+    eligible_stock_lines: number | string;
+    repeat_alias_eligible: number | string;
+    repeat_alias_hits: number | string;
+    automatic_preselections: number | string;
+    wrong_preselections: number | string;
+    corrections: number | string;
+    barcode_scans: number | string;
+    external_searches: number | string;
+    manual_query_chars: number | string;
+    completed_reviews: number | string;
+    average_review_duration_ms: number | string | null;
+  } & Record<string, unknown>>(
+    `SELECT count(*)::int AS sessions,
+            coalesce(sum(eligible_stock_line_count),0)::int AS eligible_stock_lines,
+            coalesce(sum(repeat_alias_eligible_count),0)::int AS repeat_alias_eligible,
+            coalesce(sum(repeat_alias_hit_count),0)::int AS repeat_alias_hits,
+            coalesce(sum(automatic_preselection_count),0)::int AS automatic_preselections,
+            coalesce(sum(wrong_preselection_count),0)::int AS wrong_preselections,
+            coalesce(sum(correction_count),0)::int AS corrections,
+            coalesce(sum(barcode_scan_count),0)::int AS barcode_scans,
+            coalesce(sum(external_search_count),0)::int AS external_searches,
+            coalesce(sum(manual_query_chars),0)::int AS manual_query_chars,
+            count(review_completed_at)::int AS completed_reviews,
+            avg(review_duration_ms) FILTER (WHERE review_duration_ms IS NOT NULL) AS average_review_duration_ms
+       FROM matching_session_metrics`,
+  );
+  const row = result.rows[0];
+  const eligible = Number(row?.repeat_alias_eligible ?? 0);
+  const automaticPreselections = Number(row?.automatic_preselections ?? 0);
+  const wrongPreselections = Number(row?.wrong_preselections ?? 0);
+  return {
+    sessions: Number(row?.sessions ?? 0),
+    eligibleStockLines: Number(row?.eligible_stock_lines ?? 0),
+    repeatAliasEligible: eligible,
+    repeatAliasHits: Number(row?.repeat_alias_hits ?? 0),
+    repeatAliasHitRate: eligible > 0 ? Number(row?.repeat_alias_hits ?? 0) / eligible : null,
+    automaticPreselections,
+    wrongPreselections,
+    falsePreselectionRate: automaticPreselections > 0 ? wrongPreselections / automaticPreselections : null,
+    corrections: Number(row?.corrections ?? 0),
+    barcodeScans: Number(row?.barcode_scans ?? 0),
+    externalSearches: Number(row?.external_searches ?? 0),
+    manualQueryCharacters: Number(row?.manual_query_chars ?? 0),
+    completedReviews: Number(row?.completed_reviews ?? 0),
+    averageReviewDurationMs: row?.average_review_duration_ms === null || row?.average_review_duration_ms === undefined
+      ? null
+      : Number(row.average_review_duration_ms),
+  };
+}
+
+interface UnresolvedProductLineRow extends Record<string, unknown> {
+  id: string;
+  status: string;
+  store_name: string;
+  role: string;
+  product_id: string | null;
+}
+
+async function requireUnresolvedProductLine(
+  tx: DatabaseSession,
+  draftId: string,
+  lineId: string,
+): Promise<UnresolvedProductLineRow> {
+  const result = await tx.query<UnresolvedProductLineRow>(
+    `SELECT l.id, d.status, d.store_name, l.role, l.product_id
+       FROM receipt_line_candidates l
+       JOIN receipt_drafts d ON d.id=l.draft_id
+      WHERE d.id=$1 AND l.id=$2`,
+    [draftId, lineId],
+  );
+  const line = result.rows[0];
+  if (!line) throw apiError(404, `Receipt line ${lineId} was not found`);
+  if (line.status === "confirmed") throw apiError(409, "Confirmed receipt lines cannot be changed");
+  if (line.role !== "stock") throw apiError(400, "Only stock lines can be matched to products");
+  if (!isProvisionalProductId(line.product_id)) {
+    throw apiError(409, "Reject the current product match before searching for another product");
+  }
+  return line;
+}
+
+async function lookupCachedOpenFoodFacts(
+  db: Database,
+  barcode: string,
+): Promise<{ product: OpenFoodFactsProduct | null; cacheHit: boolean }> {
+  const cached = await readLookupCache<OpenFoodFactsProduct | null>(db, "openfoodfacts", barcode);
+  if (cached?.status === "not_found") return { product: null, cacheHit: true };
+
+  let product = cached?.status === "found" ? cached.response : null;
+  if (!cached) product = await lookupOpenFoodFactsProduct(barcode);
+
+  if (product) {
+    await db.transaction(async (tx) => {
+      await persistOpenFoodFactsProduct(tx, product!);
+      if (!cached) {
+        await writeLookupCache(tx, "openfoodfacts", barcode, "found", product, FOUND_LOOKUP_TTL_MS);
+      }
+    });
+  } else if (!cached) {
+    await writeLookupCache(db, "openfoodfacts", barcode, "not_found", null, NOT_FOUND_LOOKUP_TTL_MS);
+  }
+
+  return { product, cacheHit: Boolean(cached) };
+}
+
+async function resolveDraftLineWithBarcode(
+  db: Database,
+  draftId: string,
+  lineId: string,
+  rawBarcode: string,
+  source: "barcode" | "external_search",
+  barcodeType?: "upc_e",
+): Promise<{ draft: ReceiptDraft & { status: string }; product?: Awaited<ReturnType<typeof loadProductDetail>>; cacheHit: boolean }> {
+  let barcode: string;
+  try {
+    barcode = normalizeGtin(rawBarcode, barcodeType);
+  } catch (error) {
+    throw apiError(400, error instanceof Error ? error.message : "Invalid barcode");
+  }
+
+  await db.transaction(async (tx) => {
+    await requireUnresolvedProductLine(tx, draftId, lineId);
+    if (source === "barcode") {
+      await tx.query(
+        `UPDATE matching_session_metrics
+            SET barcode_scan_count=barcode_scan_count+1
+          WHERE receipt_draft_id=$1`,
+        [draftId],
+      );
+    }
+  });
+
+  let lookup: { product: OpenFoodFactsProduct | null; cacheHit: boolean };
+  try {
+    lookup = await lookupCachedOpenFoodFacts(db, barcode);
+  } catch (error) {
+    throw apiError(502, error instanceof Error ? error.message : "Open Food Facts lookup failed");
+  }
+  if (!lookup.product) {
+    return { draft: await loadDraft(db, draftId), cacheHit: lookup.cacheHit };
+  }
+
+  const persisted = await db.transaction(async (tx) => {
+    await requireUnresolvedProductLine(tx, draftId, lineId);
+    const product = await persistOpenFoodFactsProduct(tx, lookup.product!);
+    await tx.query(
+      `UPDATE receipt_line_candidates
+          SET product_id=$1, product_resolution=$2
+        WHERE id=$3 AND draft_id=$4`,
+      [product.id, source, lineId, draftId],
+    );
+    await tx.query(
+      `UPDATE receipt_drafts
+          SET review_revision=review_revision+1,
+              product_match_revision=product_match_revision+1
+        WHERE id=$1`,
+      [draftId],
+    );
+    await tx.query(
+      `UPDATE matching_session_metrics
+          SET correction_count=correction_count+1
+        WHERE receipt_draft_id=$1`,
+      [draftId],
+    );
+    return product;
+  });
+
+  return {
+    draft: await loadDraft(db, draftId),
+    product: await loadProductDetail(db, persisted.id),
+    cacheHit: lookup.cacheHit,
+  };
+}
+
+async function readExistingOperation(db: DatabaseSession, operationId: string, expectedHash: string): Promise<JsonObject | undefined> {
+  const result = await db.query<{
+    payload_hash: string;
+    state: string;
+    result_json: JsonObject | string | null;
+  } & Record<string, unknown>>(
+    `SELECT payload_hash, state, result_json FROM operation_intents WHERE id=$1`,
+    [operationId],
+  );
+  const row = result.rows[0];
+  if (!row) return undefined;
+  if (row.payload_hash !== expectedHash) {
+    throw apiError(409, `Operation ${operationId} was already used with a different payload`);
+  }
+  if (row.state !== "committed") {
+    throw apiError(409, `Operation ${operationId} is ${row.state}`);
+  }
+  return jsonValue<JsonObject>(row.result_json) ?? {};
+}
+
+async function historyPurchases(db: DatabaseSession) {
+  const result = await db.query<{
+    id: string;
+    receipt_draft_id: string;
+    store_name: string;
+    purchased_at: string | Date;
+    printed_total_minor: number | string;
+    line_count: number | string;
+  } & Record<string, unknown>>(
+    `SELECT p.id, p.receipt_draft_id, p.store_name, p.purchased_at, p.printed_total_minor,
+            count(pl.id)::int AS line_count
+       FROM purchases p
+       JOIN purchase_lines pl ON pl.purchase_id=p.id
+      GROUP BY p.id
+      ORDER BY p.purchased_at DESC, p.created_at DESC`,
+  );
+  return result.rows.map((row) => ({
+    id: row.id,
+    receiptDraftId: row.receipt_draft_id,
+    storeName: row.store_name,
+    purchasedAt: iso(row.purchased_at),
+    printedTotalMinor: Number(row.printed_total_minor),
+    lineCount: Number(row.line_count),
+  }));
+}
+
+async function historyMovements(db: DatabaseSession) {
+  const result = await db.query<{
+    id: string;
+    kind: string;
+    operation_id: string;
+    lot_id: string;
+    product_id: string;
+    display_name: string;
+    quantity: number | string;
+    normalized_unit: "piece" | "g" | "ml";
+    occurred_at: string | Date;
+    reverses_movement_id: string | null;
+  } & Record<string, unknown>>(
+    `SELECT m.id, m.kind, m.operation_id, m.lot_id, l.product_id, p.display_name,
+            m.quantity, m.normalized_unit, m.occurred_at, m.reverses_movement_id
+       FROM stock_movements m
+       JOIN stock_lots l ON l.id=m.lot_id
+       JOIN products p ON p.id=l.product_id
+      ORDER BY m.occurred_at DESC, m.id DESC
+      LIMIT 100`,
+  );
+  return result.rows.map((row) => ({
+    id: row.id,
+    kind: row.kind,
+    operationId: row.operation_id,
+    lotId: row.lot_id,
+    productId: row.product_id,
+    displayName: row.display_name,
+    quantity: Number(row.quantity),
+    unit: row.normalized_unit,
+    occurredAt: iso(row.occurred_at),
+    reversesMovementId: row.reverses_movement_id ?? undefined,
+  }));
+}
+
+async function historyPrices(db: DatabaseSession) {
+  const result = await db.query<{
+    id: string;
+    purchase_line_id: string;
+    product_id: string;
+    display_name: string;
+    raw_text: string;
+    store_name: string;
+    observed_at: string | Date;
+    paid_minor: number | string;
+    currency: "EUR";
+    basis_json: PriceBasis | string;
+  } & Record<string, unknown>>(
+    `SELECT po.id, po.purchase_line_id, po.product_id, p.display_name, pl.raw_text,
+            po.store_name, po.observed_at, po.paid_minor, po.currency, po.basis_json
+       FROM price_observations po
+       JOIN products p ON p.id=po.product_id
+       JOIN purchase_lines pl ON pl.id=po.purchase_line_id
+      ORDER BY po.observed_at DESC, po.id DESC
+      LIMIT 200`,
+  );
+  return result.rows.map((row) => ({
+    id: row.id,
+    purchaseLineId: row.purchase_line_id,
+    productId: row.product_id,
+    displayName: row.display_name,
+    rawText: row.raw_text,
+    storeName: row.store_name,
+    observedAt: iso(row.observed_at),
+    paidMinor: Number(row.paid_minor),
+    currency: row.currency,
+    basis: jsonValue<PriceBasis>(row.basis_json)!,
+  }));
+}
+
+export function registerP1Routes(app: FastifyInstance, db: Database) {
+  app.post<{ Querystring: { intakeId?: string } }>("/receipt-drafts/from-image", async (request) => {
+    const intakeId = request.query.intakeId?.trim();
+    if (!intakeId || intakeId.length < 8 || intakeId.length > 200) {
+      throw apiError(400, "A stable intakeId is required");
+    }
+    const draftId = `draft:${intakeId}`;
+    const existing = await db.query<{ id: string } & Record<string, unknown>>(
+      `SELECT id FROM receipt_drafts WHERE id=$1`,
+      [draftId],
+    );
+    if (existing.rows.length > 0) return { draft: await loadDraft(db, draftId) };
+
+    const upload = await request.file();
+    if (!upload) throw apiError(400, "A receipt image is required");
+    if (!upload.mimetype.startsWith("image/")) throw apiError(415, "Receipt upload must be an image");
+    const buffer = await upload.toBuffer();
+    if (buffer.length === 0) throw apiError(400, "Receipt image is empty");
+
+    const workDir = await mkdtemp(join(tmpdir(), "groceries-receipt-"));
+    const suffix = extname(upload.filename).toLowerCase() || ".jpg";
+    const imagePath = join(workDir, `receipt${suffix}`);
+    try {
+      await writeFile(imagePath, buffer);
+      const extracted = await extractReceiptFromImage(imagePath, draftId);
+      const sourceId = `source:${intakeId}`;
+      const sha256 = createHash("sha256").update(buffer).digest("hex");
+      await db.transaction(async (tx) => {
+        const alreadyCreated = await tx.query<{ id: string } & Record<string, unknown>>(
+          `SELECT id FROM receipt_drafts WHERE id=$1`,
+          [draftId],
+        );
+        if (alreadyCreated.rows.length > 0) return;
+        const aliasResolution = await resolveProductAliasesWithStats(tx, extracted.storeName, extracted.lines);
+        const resolvedLines = aliasResolution.lines;
+        const importIdentity = buildReceiptImportIdentity(extracted, sha256);
+        const duplicate = await findDuplicateReceipt(tx, importIdentity);
+        await tx.query(
+          `INSERT INTO receipt_sources(id, kind, original_name, sha256, created_at)
+           VALUES($1, 'image-upload', $2, $3, $4)`,
+          [sourceId, upload.filename, sha256, new Date().toISOString()],
+        );
+        await tx.query(
+          `INSERT INTO receipt_drafts
+            (id, source_id, store_name, purchased_at, currency, printed_total_minor, parser_provider, parser_version, status,
+             duplicate_review_state, duplicate_match_draft_id, duplicate_match_reason)
+           VALUES($1,$2,$3,$4,$5,$6,$7,$8,'needs_review',$9,$10,$11)`,
+          [
+            draftId,
+            sourceId,
+            extracted.storeName,
+            extracted.purchasedAt,
+            extracted.currency,
+            extracted.printedTotal.minor,
+            extracted.parser.provider,
+            extracted.parser.version,
+            duplicate ? "needs_review" : "clear",
+            duplicate?.draftId ?? null,
+            duplicate?.reason ?? null,
+          ],
+        );
+        await saveReceiptImportIdentity(tx, draftId, importIdentity);
+        for (const line of resolvedLines) {
+          await tx.query(
+            `INSERT INTO receipt_line_candidates
+              (id, draft_id, sequence, raw_text, role, paid_minor, currency,
+               acquisition_quantity, acquisition_unit, package_quantity, package_unit,
+               explicit_count, product_id, price_basis_json, confidence, source_region, product_resolution)
+             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14::jsonb,$15,$16::jsonb,$17)`,
+            [
+              `candidate:${intakeId}:${line.id}`,
+              draftId,
+              line.sequence,
+              line.rawText,
+              line.role,
+              line.paidAmount.minor,
+              line.paidAmount.currency,
+              line.acquisitionQuantity?.value ?? null,
+              line.acquisitionQuantity?.unit ?? null,
+              line.packageQuantity?.value ?? null,
+              line.packageQuantity?.unit ?? null,
+              line.explicitCount ?? null,
+              line.productId ?? null,
+              line.priceBasis ? JSON.stringify(line.priceBasis) : null,
+              line.confidence ?? null,
+              line.sourceRegion ? JSON.stringify(line.sourceRegion) : null,
+              line.productResolution ?? null,
+            ],
+          );
+        }
+        await initializeMatchingMetrics(
+          tx,
+          draftId,
+          extracted.storeName,
+          resolvedLines,
+          aliasResolution.eligibleCount,
+          aliasResolution.hitCount,
+        );
+      });
+      return { draft: await loadDraft(db, draftId) };
+    } finally {
+      await rm(workDir, { recursive: true, force: true });
+    }
+  });
+
+  app.post("/receipt-drafts/from-fixture", async (request) => {
+    const body = createFixtureDraftRequestSchema.parse(request.body);
+    const fixture = fixtureFor(body.fixtureId);
+    const draftId = `draft:${body.intakeId}`;
+    const sourceId = `source:${body.intakeId}`;
+
+    await db.transaction(async (tx) => {
+      const existing = await tx.query<{ id: string } & Record<string, unknown>>(
+        `SELECT id FROM receipt_drafts WHERE id=$1`,
+        [draftId],
+      );
+      if (existing.rows.length > 0) return;
+      const aliasResolution = await resolveProductAliasesWithStats(tx, fixture.storeName, fixture.lines);
+      const resolvedLines = aliasResolution.lines;
+
+      const sourceFingerprint = createHash("sha256")
+        .update(`${body.intakeId}:${body.fixtureId}:${body.originalName}`)
+        .digest("hex");
+      const importIdentity = buildReceiptImportIdentity(fixture, sourceFingerprint);
+      const duplicate = await findDuplicateReceipt(tx, importIdentity);
+      await tx.query(
+        `INSERT INTO receipt_sources(id, kind, original_name, sha256, created_at)
+         VALUES($1, 'fixture-reference', $2, $3, $4)`,
+        [sourceId, body.originalName, sourceFingerprint, new Date().toISOString()],
+      );
+      await tx.query(
+        `INSERT INTO receipt_drafts
+          (id, source_id, store_name, purchased_at, currency, printed_total_minor, parser_provider, parser_version, status,
+           duplicate_review_state, duplicate_match_draft_id, duplicate_match_reason)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,'needs_review',$9,$10,$11)`,
+        [
+          draftId,
+          sourceId,
+          fixture.storeName,
+          fixture.purchasedAt,
+          fixture.currency,
+          fixture.printedTotal.minor,
+          "deterministic-fixture",
+          fixture.parser.version,
+          duplicate ? "needs_review" : "clear",
+          duplicate?.draftId ?? null,
+          duplicate?.reason ?? null,
+        ],
+      );
+      await saveReceiptImportIdentity(tx, draftId, importIdentity);
+      for (const line of resolvedLines) {
+        await tx.query(
+          `INSERT INTO receipt_line_candidates
+            (id, draft_id, sequence, raw_text, role, paid_minor, currency,
+             acquisition_quantity, acquisition_unit, package_quantity, package_unit,
+             explicit_count, product_id, price_basis_json, confidence, source_region, product_resolution)
+           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14::jsonb,$15,$16::jsonb,$17)`,
+          [
+            `candidate:${body.intakeId}:${line.id}`,
+            draftId,
+            line.sequence,
+            line.rawText,
+            line.role,
+            line.paidAmount.minor,
+            line.paidAmount.currency,
+            line.acquisitionQuantity?.value ?? null,
+            line.acquisitionQuantity?.unit ?? null,
+            line.packageQuantity?.value ?? null,
+            line.packageQuantity?.unit ?? null,
+            line.explicitCount ?? null,
+            line.productId ?? null,
+            line.priceBasis ? JSON.stringify(line.priceBasis) : null,
+            line.confidence ?? null,
+            line.sourceRegion ? JSON.stringify(line.sourceRegion) : null,
+            line.productResolution ?? null,
+          ],
+        );
+      }
+      await initializeMatchingMetrics(
+        tx,
+        draftId,
+        fixture.storeName,
+        resolvedLines,
+        aliasResolution.eligibleCount,
+        aliasResolution.hitCount,
+      );
+    });
+
+    return { draft: await loadDraft(db, draftId) };
+  });
+
+  app.get<{ Params: { draftId: string } }>("/receipt-drafts/:draftId", async (request) => ({
+    draft: await loadDraft(db, request.params.draftId),
+  }));
+
+  app.patch<{ Params: { draftId: string } }>("/receipt-drafts/:draftId/duplicate-review", async (request) => {
+    const body = resolveDuplicateReviewRequestSchema.parse(request.body);
+    await db.transaction(async (tx) => {
+      const draft = await tx.query<{
+        duplicate_review_state: string;
+        duplicate_match_draft_id: string | null;
+      } & Record<string, unknown>>(
+        `SELECT duplicate_review_state, duplicate_match_draft_id
+           FROM receipt_drafts WHERE id=$1`,
+        [request.params.draftId],
+      );
+      const row = draft.rows[0];
+      if (!row) throw apiError(404, `Receipt draft ${request.params.draftId} was not found`);
+      if (!row.duplicate_match_draft_id || row.duplicate_review_state === "clear") {
+        throw apiError(409, `Receipt draft ${request.params.draftId} has no duplicate candidate to review`);
+      }
+      if (row.duplicate_review_state === "same_purchase" || row.duplicate_review_state === "distinct_purchase") {
+        if (row.duplicate_review_state !== body.action) {
+          throw apiError(409, `Duplicate review for ${request.params.draftId} is already resolved`);
+        }
+        return;
+      }
+      await tx.query(
+        `UPDATE receipt_drafts SET duplicate_review_state=$2 WHERE id=$1`,
+        [request.params.draftId, body.action],
+      );
+    });
+    return { draft: await loadDraft(db, request.params.draftId) };
+  });
+
+  app.patch<{ Params: { draftId: string; lineId: string } }>("/receipt-drafts/:draftId/lines/:lineId", async (request) => {
+    const body = updateDraftLineRequestSchema.parse(request.body);
+    await db.transaction(async (tx) => {
+      const draft = await tx.query<{ status: string; store_name: string } & Record<string, unknown>>(
+        `SELECT status, store_name FROM receipt_drafts WHERE id=$1`,
+        [request.params.draftId],
+      );
+      if (!draft.rows[0]) throw apiError(404, `Receipt draft ${request.params.draftId} was not found`);
+      if (draft.rows[0].status === "confirmed") throw apiError(409, "Confirmed receipt lines cannot be edited");
+      const updated = await tx.query<{ id: string } & Record<string, unknown>>(
+        `UPDATE receipt_line_candidates
+            SET paid_minor=$1,
+                confidence=1,
+                price_basis_json=CASE
+                  WHEN price_basis_json IS NULL THEN NULL
+                  ELSE jsonb_set(price_basis_json, '{paid,minor}', to_jsonb($1::int), true)
+                END
+          WHERE id=$2 AND draft_id=$3
+          RETURNING id`,
+        [body.paidMinor, request.params.lineId, request.params.draftId],
+      );
+      if (!updated.rows[0]) throw apiError(404, `Receipt line ${request.params.lineId} was not found`);
+      await tx.query(
+        `UPDATE receipt_drafts SET review_revision=review_revision+1 WHERE id=$1`,
+        [request.params.draftId],
+      );
+    });
+    return { draft: await loadDraft(db, request.params.draftId) };
+  });
+
+  app.patch<{ Params: { draftId: string; lineId: string } }>("/receipt-drafts/:draftId/lines/:lineId/product", async (request) => {
+    const body = resolveDraftLineProductRequestSchema.parse(request.body);
+    await db.transaction(async (tx) => {
+      const draft = await tx.query<{ status: string; store_name: string } & Record<string, unknown>>(
+        `SELECT status, store_name FROM receipt_drafts WHERE id=$1`,
+        [request.params.draftId],
+      );
+      if (!draft.rows[0]) throw apiError(404, `Receipt draft ${request.params.draftId} was not found`);
+      if (draft.rows[0].status === "confirmed") throw apiError(409, "Confirmed receipt lines cannot be edited");
+
+      const line = await tx.query<{
+        id: string;
+        role: string;
+        raw_text: string;
+        product_id: string | null;
+        product_resolution: string | null;
+        package_quantity: number | string | null;
+        package_unit: NonNullable<ReceiptLineCandidate["packageQuantity"]>["unit"] | null;
+      } & Record<string, unknown>>(
+        `SELECT id, role, raw_text, product_id, product_resolution, package_quantity, package_unit
+           FROM receipt_line_candidates WHERE id=$1 AND draft_id=$2`,
+        [request.params.lineId, request.params.draftId],
+      );
+      if (!line.rows[0]) throw apiError(404, `Receipt line ${request.params.lineId} was not found`);
+      if (line.rows[0].role !== "stock") throw apiError(400, "Only stock lines can be assigned a product identity");
+
+      let productId: string;
+      let productResolution: ReceiptLineCandidate["productResolution"] | null = null;
+      if (body.action === "create") {
+        productId = `product:${request.params.lineId}`;
+        productResolution = "new_product";
+      } else if (body.action === "create_generic") {
+        productId = `generic:${request.params.lineId}`;
+        productResolution = "generic";
+      } else if (body.action === "reject") {
+        const currentProductId = line.rows[0].product_id;
+        if (!currentProductId || currentProductId.startsWith("ocr:") || currentProductId.startsWith("fixture:")) {
+          throw apiError(409, "This receipt line does not have a matched product to reject");
+        }
+        const persistedProduct = await tx.query<{ id: string } & Record<string, unknown>>(
+          `SELECT id FROM products WHERE id=$1 LIMIT 1`,
+          [currentProductId],
+        );
+        if (persistedProduct.rows[0]) {
+          await recordProductAliasRejection(
+            tx,
+            draft.rows[0].store_name,
+            {
+              id: line.rows[0].id,
+              rawText: line.rows[0].raw_text,
+              packageQuantity: line.rows[0].package_quantity === null || !line.rows[0].package_unit
+                ? undefined
+                : { value: Number(line.rows[0].package_quantity), unit: line.rows[0].package_unit },
+            },
+            currentProductId,
+            new Date().toISOString(),
+            request.params.draftId,
+          );
+        }
+        productId = provisionalProductId(draft.rows[0].store_name, line.rows[0].raw_text);
+      } else if (body.action === "match") {
+        const existingProduct = await tx.query<{ id: string } & Record<string, unknown>>(
+          `SELECT id FROM products
+            WHERE id=$1 AND id NOT LIKE 'ocr:%' AND id NOT LIKE 'fixture:%'
+           UNION
+           SELECT product_id AS id FROM receipt_line_candidates
+            WHERE draft_id=$2 AND id<>$3 AND product_id=$1
+              AND product_id NOT LIKE 'ocr:%' AND product_id NOT LIKE 'fixture:%'
+           LIMIT 1`,
+          [body.productId, request.params.draftId, request.params.lineId],
+        );
+        if (!existingProduct.rows[0]) throw apiError(404, `Product ${body.productId} was not found`);
+        productId = body.productId;
+        productResolution = body.source ?? "manual";
+      } else {
+        throw apiError(400, "Unsupported product resolution action");
+      }
+
+      const changed = line.rows[0].product_id !== productId;
+      const rejectedPreselection = body.action === "reject"
+        && (line.rows[0].product_resolution === "retailer_alias" || line.rows[0].product_resolution === "receipt_history");
+      await tx.query(
+        `UPDATE receipt_line_candidates SET product_id=$1, product_resolution=$2 WHERE id=$3 AND draft_id=$4`,
+        [productId, productResolution, request.params.lineId, request.params.draftId],
+      );
+      await tx.query(
+        `UPDATE receipt_drafts
+            SET review_revision=review_revision+1,
+                product_match_revision=product_match_revision+$2
+          WHERE id=$1`,
+        [request.params.draftId, changed ? 1 : 0],
+      );
+      await tx.query(
+        `UPDATE matching_session_metrics
+            SET correction_count=correction_count+$2,
+                wrong_preselection_count=wrong_preselection_count+$3
+          WHERE receipt_draft_id=$1`,
+        [request.params.draftId, changed ? 1 : 0, rejectedPreselection ? 1 : 0],
+      );
+    });
+    return { draft: await loadDraft(db, request.params.draftId) };
+  });
+
+  app.post<{ Params: { draftId: string } }>("/receipt-drafts/:draftId/confirm", async (request) => {
+    const body = confirmDraftRequestSchema.parse(request.body);
+    const hash = payloadHash({ kind: "confirm-purchase", draftId: request.params.draftId });
+
+    const result = await db.transaction(async (tx) => {
+      const prior = await readExistingOperation(tx, body.operationId, hash);
+      if (prior) return prior;
+
+      const alreadyConfirmed = await tx.query<{ operation_id: string } & Record<string, unknown>>(
+        `SELECT operation_id FROM purchases WHERE receipt_draft_id=$1`,
+        [request.params.draftId],
+      );
+      if (alreadyConfirmed.rows[0]) {
+        throw apiError(409, `Receipt draft ${request.params.draftId} is already confirmed`);
+      }
+
+      const duplicateReview = await tx.query<{
+        duplicate_review_state: "clear" | "needs_review" | "same_purchase" | "distinct_purchase";
+        duplicate_match_draft_id: string | null;
+      } & Record<string, unknown>>(
+        `SELECT duplicate_review_state, duplicate_match_draft_id
+           FROM receipt_drafts WHERE id=$1`,
+        [request.params.draftId],
+      );
+      const duplicateState = duplicateReview.rows[0];
+      if (!duplicateState) throw apiError(404, `Receipt draft ${request.params.draftId} was not found`);
+      if (duplicateState.duplicate_review_state === "needs_review") {
+        throw apiError(409, `Receipt draft ${request.params.draftId} must resolve duplicate review before confirmation`);
+      }
+      if (duplicateState.duplicate_review_state === "same_purchase") {
+        throw apiError(
+          409,
+          `Receipt draft ${request.params.draftId} is marked as the same purchase as ${duplicateState.duplicate_match_draft_id}`,
+        );
+      }
+
+      const draft = await loadDraft(tx, request.params.draftId);
+      const eventAt = body.eventAt ?? new Date().toISOString();
+      await tx.query(
+        `INSERT INTO operation_intents(id, kind, payload_hash, state, original_event_at)
+         VALUES($1,'confirm_purchase',$2,'started',$3)`,
+        [body.operationId, hash, eventAt],
+      );
+
+      for (const line of draft.lines) {
+        if (line.role !== "stock" || !line.productId) continue;
+        const kind = line.productId.startsWith("generic:") || line.productId.includes("unknown") ? "generic" : "packaged";
+        await tx.query(
+          `INSERT INTO products(id, kind, display_name)
+           VALUES($1,$2,$3)
+           ON CONFLICT(id) DO NOTHING`,
+          [line.productId, kind, line.rawText],
+        );
+      }
+
+      const confirmation = confirmPurchase({ operationId: body.operationId, draft, now: eventAt }, createLedger());
+      await tx.query(
+        `INSERT INTO purchases(id, operation_id, receipt_draft_id, store_name, purchased_at, currency, printed_total_minor)
+         VALUES($1,$2,$3,$4,$5,$6,$7)`,
+        [
+          confirmation.purchase.id,
+          confirmation.purchase.operationId,
+          confirmation.purchase.receiptDraftId,
+          confirmation.purchase.storeName,
+          confirmation.purchase.purchasedAt,
+          confirmation.purchase.printedTotal.currency,
+          confirmation.purchase.printedTotal.minor,
+        ],
+      );
+
+      for (const line of confirmation.purchase.lines) {
+        await tx.query(
+          `INSERT INTO purchase_lines
+            (id, purchase_id, source_candidate_id, sequence, raw_text, role, paid_minor, currency,
+             product_id, acquisition_quantity, acquisition_unit, package_quantity, package_unit, price_basis_json)
+           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14::jsonb)`,
+          [
+            line.id,
+            line.purchaseId,
+            line.sourceLineId,
+            line.sequence,
+            line.rawText,
+            line.role,
+            line.paidAmount.minor,
+            line.paidAmount.currency,
+            line.productId ?? null,
+            line.acquisitionQuantity?.value ?? null,
+            line.acquisitionQuantity?.unit ?? null,
+            line.packageQuantity?.value ?? null,
+            line.packageQuantity?.unit ?? null,
+            line.priceBasis ? JSON.stringify(line.priceBasis) : null,
+          ],
+        );
+      }
+
+      await learnProductAliases(tx, confirmation.purchase.storeName, confirmation.purchase.lines, eventAt);
+
+      for (const price of confirmation.prices) {
+        await tx.query(
+          `INSERT INTO price_observations
+            (id, purchase_line_id, product_id, store_name, observed_at, paid_minor, currency, basis_json)
+           VALUES($1,$2,$3,$4,$5,$6,$7,$8::jsonb)`,
+          [
+            price.id,
+            price.purchaseLineId,
+            price.productId,
+            price.storeName,
+            price.observedAt,
+            price.paid.minor,
+            price.paid.currency,
+            JSON.stringify(price.basis),
+          ],
+        );
+      }
+
+      for (const lot of confirmation.lots) {
+        await tx.query(
+          `INSERT INTO stock_lots
+            (id, product_id, purchase_line_id, acquired_quantity, remaining_quantity, normalized_unit)
+           VALUES($1,$2,$3,$4,$5,$6)`,
+          [lot.id, lot.productId, lot.purchaseLineId, lot.acquired.value, lot.remaining.value, lot.remaining.unit],
+        );
+      }
+
+      for (const movement of confirmation.movements) {
+        await tx.query(
+          `INSERT INTO stock_movements
+            (id, operation_id, kind, lot_id, purchase_line_id, quantity, normalized_unit, occurred_at, reverses_movement_id)
+           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+          [
+            movement.id,
+            movement.operationId,
+            movement.kind,
+            movement.lotId,
+            movement.purchaseLineId ?? null,
+            movement.quantity.value,
+            movement.quantity.unit,
+            movement.occurredAt,
+            movement.reversesMovementId ?? null,
+          ],
+        );
+      }
+
+      await tx.query(
+        `UPDATE receipt_drafts
+            SET status='confirmed',
+                product_matches_reviewed_revision=product_match_revision
+          WHERE id=$1`,
+        [request.params.draftId],
+      );
+      await tx.query(
+        `UPDATE matching_session_metrics
+            SET review_completed_at=now(),
+                review_duration_ms=GREATEST(0, floor(extract(epoch FROM (now()-coalesce(review_started_at, now()))) * 1000)::bigint)
+          WHERE receipt_draft_id=$1`,
+        [request.params.draftId],
+      );
+      const summary = {
+        purchaseId: confirmation.purchase.id,
+        receiptDraftId: request.params.draftId,
+        lotCount: confirmation.lots.length,
+        movementCount: confirmation.movements.length,
+        priceCount: confirmation.prices.length,
+      };
+      await tx.query(
+        `UPDATE operation_intents SET state='committed', result_json=$2::jsonb, updated_at=now() WHERE id=$1`,
+        [body.operationId, JSON.stringify(summary)],
+      );
+      return summary;
+    });
+
+    return { confirmation: result, pantry: await loadPantry(db) };
+  });
+  app.get("/products", async () => ({ products: await loadProducts(db) }));
+}
