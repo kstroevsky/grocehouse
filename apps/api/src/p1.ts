@@ -1154,8 +1154,187 @@ export function registerP1Routes(app: FastifyInstance, db: Database) {
     return { confirmation: result, pantry: await loadPantry(db) };
   });
 
+  app.post<{ Params: { draftId: string; lineId: string } }>(
+    "/receipt-drafts/:draftId/lines/:lineId/products/barcode",
+    async (request) => {
+      const parsed = barcodeLookupRequestSchema.safeParse(request.body);
+      if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "A barcode is required");
+      return resolveDraftLineWithBarcode(
+        db,
+        request.params.draftId,
+        request.params.lineId,
+        parsed.data.barcode,
+        "barcode",
+        parsed.data.barcodeType,
+      );
+    },
+  );
+
+  app.post<{ Params: { draftId: string; lineId: string } }>(
+    "/receipt-drafts/:draftId/lines/:lineId/products/search",
+    async (request) => {
+      const parsed = externalProductSearchRequestSchema.safeParse(request.body);
+      if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "A product search query is required");
+      const query = parsed.data.query.trim();
+      await db.transaction(async (tx) => {
+        await requireUnresolvedProductLine(tx, request.params.draftId, request.params.lineId);
+        await tx.query(
+          `UPDATE matching_session_metrics
+              SET external_search_count=external_search_count+1,
+                  manual_query_chars=manual_query_chars+$2
+            WHERE receipt_draft_id=$1`,
+          [request.params.draftId, query.length],
+        );
+      });
+
+      const lookupKey = query.toLocaleLowerCase("de-DE");
+      const cached = await readLookupCache<OpenFoodFactsProduct[]>(db, OPEN_FOOD_FACTS_SEARCH_CACHE_PROVIDER, lookupKey);
+      if (cached?.status === "not_found") return { products: [], cacheHit: true };
+      if (cached?.status === "found") return { products: cached.response, cacheHit: true };
+
+      try {
+        const products = await searchOpenFoodFactsProducts(query);
+        await writeLookupCache(
+          db,
+          OPEN_FOOD_FACTS_SEARCH_CACHE_PROVIDER,
+          lookupKey,
+          products.length > 0 ? "found" : "not_found",
+          products,
+          SEARCH_LOOKUP_TTL_MS,
+        );
+        return { products, cacheHit: false };
+      } catch (error) {
+        throw apiError(502, error instanceof Error ? error.message : "Open Food Facts search failed");
+      }
+    },
+  );
+
+  app.post<{ Params: { draftId: string; lineId: string } }>(
+    "/receipt-drafts/:draftId/lines/:lineId/products/search/choose",
+    async (request) => {
+      const parsed = barcodeLookupRequestSchema.safeParse(request.body);
+      if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "A product barcode is required");
+      return resolveDraftLineWithBarcode(
+        db,
+        request.params.draftId,
+        request.params.lineId,
+        parsed.data.barcode,
+        "external_search",
+        parsed.data.barcodeType,
+      );
+    },
+  );
+
+  app.get<{ Params: { productId: string } }>("/products/:productId", async (request) => {
+    const detail = await loadProductDetail(db, request.params.productId);
+    if (!detail) throw apiError(404, `Product ${request.params.productId} was not found`);
+    return { detail };
+  });
+
+  app.post<{ Params: { productId: string } }>("/products/:productId/open-prices/refresh", async (request) => {
+    const productResult = await db.query<{
+      id: string;
+      barcode: string | null;
+    } & Record<string, unknown>>(
+      `SELECT id, barcode FROM products WHERE id=$1 LIMIT 1`,
+      [request.params.productId],
+    );
+    const product = productResult.rows[0];
+    if (!product) throw apiError(404, `Product ${request.params.productId} was not found`);
+    if (!product.barcode) throw apiError(409, "Public product prices require a verified barcode");
+
+    const cached = await readLookupCache<OpenPriceObservation[]>(db, "open_prices", product.barcode);
+    let observations = cached?.status === "found" ? cached.response : [];
+    if (!cached) {
+      try {
+        observations = await fetchOpenPrices(product.barcode);
+      } catch (error) {
+        throw apiError(502, error instanceof Error ? error.message : "Open Prices lookup failed");
+      }
+      await writeLookupCache(
+        db,
+        "open_prices",
+        product.barcode,
+        observations.length > 0 ? "found" : "not_found",
+        observations,
+        OPEN_PRICES_LOOKUP_TTL_MS,
+      );
+    }
+    await db.transaction((tx) => persistOpenPrices(tx, product.id, product.barcode!, observations));
+    return { detail: await loadProductDetail(db, product.id), cacheHit: Boolean(cached) };
+  });
+
+  app.post<{ Params: { productId: string } }>("/products/:productId/usda/search", async (request) => {
+    const parsed = usdaSearchRequestSchema.safeParse(request.body);
+    if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "A generic-food search query is required");
+    const productResult = await db.query<{
+      id: string;
+      kind: "packaged" | "generic";
+    } & Record<string, unknown>>(
+      `SELECT id, kind FROM products WHERE id=$1 LIMIT 1`,
+      [request.params.productId],
+    );
+    const product = productResult.rows[0];
+    if (!product) throw apiError(404, `Product ${request.params.productId} was not found`);
+    if (product.kind !== "generic") throw apiError(409, "USDA mapping is intended for generic foods");
+    const apiKey = process.env.USDA_FDC_API_KEY?.trim();
+    if (!apiKey) throw apiError(503, "USDA_FDC_API_KEY is not configured");
+
+    const query = parsed.data.query.trim();
+    const lookupKey = query.toLocaleLowerCase("en-US");
+    const cached = await readLookupCache<UsdaFoodCandidate[]>(db, "usda_fooddata_central_search", lookupKey);
+    if (cached?.status === "not_found") return { candidates: [], cacheHit: true };
+    if (cached?.status === "found") return { candidates: cached.response, cacheHit: true };
+    try {
+      const candidates = await searchUsdaFoods(query, apiKey);
+      await writeLookupCache(
+        db,
+        "usda_fooddata_central_search",
+        lookupKey,
+        candidates.length > 0 ? "found" : "not_found",
+        candidates,
+        USDA_LOOKUP_TTL_MS,
+      );
+      return { candidates, cacheHit: false };
+    } catch (error) {
+      throw apiError(502, error instanceof Error ? error.message : "USDA search failed");
+    }
+  });
+
+  app.post<{ Params: { productId: string } }>("/products/:productId/usda/map", async (request) => {
+    const parsed = usdaMapRequestSchema.safeParse(request.body);
+    if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "A USDA food ID is required");
+    const productResult = await db.query<{
+      id: string;
+      kind: "packaged" | "generic";
+    } & Record<string, unknown>>(
+      `SELECT id, kind FROM products WHERE id=$1 LIMIT 1`,
+      [request.params.productId],
+    );
+    const product = productResult.rows[0];
+    if (!product) throw apiError(404, `Product ${request.params.productId} was not found`);
+    if (product.kind !== "generic") throw apiError(409, "USDA mapping is intended for generic foods");
+    const apiKey = process.env.USDA_FDC_API_KEY?.trim();
+    if (!apiKey) throw apiError(503, "USDA_FDC_API_KEY is not configured");
+
+    const lookupKey = `fdc:${parsed.data.fdcId}`;
+    const cached = await readLookupCache<Record<string, unknown>>(db, "usda_fooddata_central_detail", lookupKey);
+    let food = cached?.status === "found" ? cached.response : undefined;
+    if (!food) {
+      try {
+        food = await fetchUsdaFoodDetails(parsed.data.fdcId, apiKey);
+      } catch (error) {
+        throw apiError(502, error instanceof Error ? error.message : "USDA food details lookup failed");
+      }
+      await writeLookupCache(db, "usda_fooddata_central_detail", lookupKey, "found", food, USDA_LOOKUP_TTL_MS);
+    }
+    await persistUsdaFoodMapping(db, product.id, parsed.data.fdcId, food);
+    return { detail: await loadProductDetail(db, product.id), cacheHit: Boolean(cached) };
+  });
+
   app.get("/pantry", async () => ({ pantry: await loadPantry(db) }));
   app.get("/products", async () => ({ products: await loadProducts(db) }));
+  app.get("/matching-metrics", async () => matchingMetricsSummary(db));
   app.get("/history/purchases", async () => ({ purchases: await historyPurchases(db) }));
   app.get("/history/movements", async () => ({ movements: await historyMovements(db) }));
   app.get("/history/prices", async () => ({ prices: await historyPrices(db) }));
