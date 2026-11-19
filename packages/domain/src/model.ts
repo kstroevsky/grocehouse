@@ -1,0 +1,169 @@
+export type Currency = "EUR";
+
+export type Unit = "piece" | "g" | "kg" | "ml" | "l";
+export type QuantityDimension = "count" | "mass" | "volume";
+
+export interface Quantity {
+  value: number;
+  unit: Unit;
+}
+
+export interface NormalizedQuantity {
+  value: number;
+  unit: "piece" | "g" | "ml";
+  dimension: QuantityDimension;
+}
+
+export interface Money {
+  minor: number;
+  currency: Currency;
+}
+
+export type PriceBasis =
+  | { kind: "line"; paid: Money }
+  | { kind: "package"; paid: Money; packages: number }
+  | { kind: "piece"; paid: Money; pieces: number }
+  | { kind: "mass"; paid: Money; quantity: Quantity }
+  | { kind: "volume"; paid: Money; quantity: Quantity };
+
+export type ReceiptLineRole =
+  | "stock"
+  | "discount"
+  | "deposit"
+  | "bag"
+  | "tax"
+  | "tender"
+  | "total"
+  | "other";
+
+export interface SourceRegion {
+  page: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface ReceiptLineCandidate {
+  id: string;
+  sequence: number;
+  rawText: string;
+  role: ReceiptLineRole;
+  paidAmount: Money;
+  acquisitionQuantity?: Quantity;
+  packageQuantity?: Quantity;
+  explicitCount?: number;
+  priceBasis?: PriceBasis;
+  productId?: string;
+  productResolution?: ProductResolutionMethod;
+  sourceRegion?: SourceRegion;
+  confidence?: number;
+}
+
+export type ProductResolutionMethod =
+  | "retailer_alias"
+  | "receipt_history"
+  | "barcode"
+  | "external_search"
+  | "manual"
+  | "new_product"
+  | "generic";
+
+export interface ReceiptDraft {
+  id: string;
+  storeName: string;
+  purchasedAt: string;
+  currency: Currency;
+  printedTotal: Money;
+  parser: { provider: string; version: string };
+  lines: ReceiptLineCandidate[];
+  reviewRevision?: number;
+  productMatchRevision?: number;
+  productMatchesReviewedRevision?: number;
+  duplicateReview?: {
+    state: "clear" | "needs_review" | "same_purchase" | "distinct_purchase";
+    matchedDraftId?: string;
+    reason?: "source_hash" | "content_fingerprint" | "retailer_time_total" | "fiscal_identity";
+  };
+}
+
+export interface ProductIdentity {
+  id: string;
+  kind: "packaged" | "generic";
+  displayName: string;
+  barcode?: string;
+}
+
+export interface PurchaseLine {
+  id: string;
+  purchaseId: string;
+  sourceLineId: string;
+  sequence: number;
+  rawText: string;
+  role: ReceiptLineRole;
+  paidAmount: Money;
+  productId?: string;
+  acquisitionQuantity?: Quantity;
+  packageQuantity?: Quantity;
+  priceBasis?: PriceBasis;
+}
+
+export interface Purchase {
+  id: string;
+  operationId: string;
+  receiptDraftId: string;
+  storeName: string;
+  purchasedAt: string;
+  printedTotal: Money;
+  lines: PurchaseLine[];
+}
+
+export interface PriceObservation {
+  id: string;
+  purchaseLineId: string;
+  productId: string;
+  storeName: string;
+  observedAt: string;
+  paid: Money;
+  basis: PriceBasis;
+}
+
+export interface StockLot {
+  id: string;
+  productId: string;
+  purchaseLineId: string;
+  acquired: NormalizedQuantity;
+  remaining: NormalizedQuantity;
+}
+
+export type StockMovementKind =
+  | "purchase"
+  | "consume"
+  | "discard"
+  | "transfer"
+  | "correction"
+  | "prepared_input"
+  | "prepared_output"
+  | "reversal";
+
+export interface StockMovement {
+  id: string;
+  kind: StockMovementKind;
+  operationId: string;
+  lotId: string;
+  purchaseLineId?: string;
+  quantity: NormalizedQuantity;
+  occurredAt: string;
+  reversesMovementId?: string;
+}
+
+export interface ConfirmationResult {
+  purchase: Purchase;
+  lots: StockLot[];
+  movements: StockMovement[];
+  prices: PriceObservation[];
+}
+
+export interface InMemoryLedger {
+  confirmationsByOperationId: Map<string, ConfirmationResult>;
+}
