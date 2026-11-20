@@ -1,0 +1,188 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  assertOperationPayloadCompatible,
+  canonicalPayloadJson,
+  confirmationSessionTransition,
+  dispatchOutboxOperation,
+  isPermanentReplayFailure,
+  payloadDigest,
+  recoveredOutboxState,
+  replayFailureState,
+  serializeOutboxPayload,
+  type OutboxRecord,
+  type ReplayTransport,
+} from "./outbox";
+
+function row(overrides: Partial<OutboxRecord> = {}): OutboxRecord {
+  const payload = serializeOutboxPayload({
+    sessionId: "intake-1",
+    draftId: "draft-1",
+    reviewRevision: 3,
+    productMatchRevision: 4,
+    lineIds: ["line-1"],
+  });
+  return {
+    operation_id: "confirm-operation-1",
+    kind: "confirm_purchase",
+    payload_json: payload.payloadJson,
+    payload_hash: payload.payloadHash,
+    event_at: "2026-11-20T12:34:56.000Z",
+    state: "pending",
+    attempts: 0,
+    last_error: null,
+    ...overrides,
+  };
+}
+
+test("canonical payload and digest are stable across object key order", () => {
+  const a = canonicalPayloadJson({ z: 2, nested: { b: 2, a: 1 }, a: 1 });
+  const b = canonicalPayloadJson({ a: 1, nested: { a: 1, b: 2 }, z: 2 });
+  assert.equal(a, b);
+  assert.equal(payloadDigest(a), payloadDigest(b));
+});
+
+test("confirmation replay preserves operation id, event time, revisions and subset", async () => {
+  let observed: unknown;
+  const transport: ReplayTransport = {
+    confirmPurchase: async (args) => {
+      observed = args;
+      return { confirmation: { fullyConfirmed: false } };
+    },
+    stockAction: async () => { throw new Error("unexpected stock action"); },
+    undoMovement: async () => { throw new Error("unexpected undo"); },
+  };
+
+  const result = await dispatchOutboxOperation(row(), transport);
+  assert.equal(result.kind, "confirm_purchase");
+  assert.deepEqual(observed, {
+    sessionId: "intake-1",
+    draftId: "draft-1",
+    reviewRevision: 3,
+    productMatchRevision: 4,
+    lineIds: ["line-1"],
+    operationId: "confirm-operation-1",
+    eventAt: "2026-11-20T12:34:56.000Z",
+  });
+});
+
+test("lost confirmation response can be replayed after restart with the same operation identity", async () => {
+  const calls: Array<{ operationId: string; eventAt: string; lineIds: string[] }> = [];
+  let committed: unknown;
+  const transport: ReplayTransport = {
+    confirmPurchase: async (args) => {
+      calls.push({ operationId: args.operationId, eventAt: args.eventAt, lineIds: args.lineIds });
+      if (!committed) {
+        committed = { confirmation: { fullyConfirmed: false, purchaseId: "purchase-1" } };
+        throw new Error("response lost after commit");
+      }
+      return committed;
+    },
+    stockAction: async () => { throw new Error("unexpected stock action"); },
+    undoMovement: async () => { throw new Error("unexpected undo"); },
+  };
+
+  const persisted = row();
+  await assert.rejects(() => dispatchOutboxOperation(persisted, transport), /response lost after commit/);
+  const replayed = await dispatchOutboxOperation({ ...persisted, state: "pending", attempts: 1 }, transport);
+
+  assert.equal(replayed.kind, "confirm_purchase");
+  assert.deepEqual(calls, [
+    { operationId: "confirm-operation-1", eventAt: "2026-11-20T12:34:56.000Z", lineIds: ["line-1"] },
+    { operationId: "confirm-operation-1", eventAt: "2026-11-20T12:34:56.000Z", lineIds: ["line-1"] },
+  ]);
+  assert.equal(confirmationSessionTransition(replayed.result), "renew");
+});
+
+test("operation identity rejects changed payload reuse", () => {
+  const persisted = row();
+  assert.doesNotThrow(() => assertOperationPayloadCompatible(persisted, persisted.kind, persisted.payload_json));
+  const changed = serializeOutboxPayload({
+    sessionId: "intake-1",
+    draftId: "draft-1",
+    reviewRevision: 3,
+    productMatchRevision: 4,
+    lineIds: ["line-2"],
+  });
+  assert.throws(
+    () => assertOperationPayloadCompatible(persisted, persisted.kind, changed.payloadJson),
+    /different payload/,
+  );
+});
+
+test("startup recovery makes interrupted sends retryable without changing permanent failures", () => {
+  assert.equal(recoveredOutboxState("sending"), "pending");
+  assert.equal(recoveredOutboxState("pending"), "pending");
+  assert.equal(recoveredOutboxState("failed"), "failed");
+});
+
+test("stock and undo replay preserve original eventAt", async () => {
+  const events: string[] = [];
+  const transport: ReplayTransport = {
+    confirmPurchase: async () => { throw new Error("unexpected confirmation"); },
+    stockAction: async (args) => {
+      events.push(`${args.operationId}:${args.eventAt}`);
+      return {};
+    },
+    undoMovement: async (args) => {
+      events.push(`${args.operationId}:${args.eventAt}`);
+      return {};
+    },
+  };
+
+  const stockPayload = serializeOutboxPayload({ lotId: "lot-1", kind: "consume", quantity: 2, unit: "piece" });
+  await dispatchOutboxOperation(row({
+    operation_id: "consume-operation-1",
+    kind: "consume",
+    payload_json: stockPayload.payloadJson,
+    payload_hash: stockPayload.payloadHash,
+  }), transport);
+
+  const undoPayload = serializeOutboxPayload({ movementId: "movement-1" });
+  await dispatchOutboxOperation(row({
+    operation_id: "undo-operation-1",
+    kind: "undo_movement",
+    payload_json: undoPayload.payloadJson,
+    payload_hash: undoPayload.payloadHash,
+  }), transport);
+
+  assert.deepEqual(events, [
+    "consume-operation-1:2026-11-20T12:34:56.000Z",
+    "undo-operation-1:2026-11-20T12:34:56.000Z",
+  ]);
+});
+
+test("permanent replay failures exclude network-like retry statuses", () => {
+  assert.equal(isPermanentReplayFailure({ status: 409 }), true);
+  assert.equal(isPermanentReplayFailure({ status: 404 }), true);
+  assert.equal(isPermanentReplayFailure({ status: 408 }), false);
+  assert.equal(isPermanentReplayFailure({ status: 429 }), false);
+  assert.equal(isPermanentReplayFailure({ status: 503 }), false);
+  assert.equal(isPermanentReplayFailure(new Error("network unavailable")), false);
+  assert.equal(replayFailureState({ status: 409 }), "failed");
+  assert.equal(replayFailureState(new Error("network unavailable")), "pending");
+});
+
+test("corrupted persisted payload is rejected locally and becomes explicit failed recovery state", async () => {
+  const transport: ReplayTransport = {
+    confirmPurchase: async () => { throw new Error("transport should not be called"); },
+    stockAction: async () => { throw new Error("transport should not be called"); },
+    undoMovement: async () => { throw new Error("transport should not be called"); },
+  };
+  const corrupted = row({ payload_json: '{"draftId":"changed"}' });
+  let failure: unknown;
+  try {
+    await dispatchOutboxOperation(corrupted, transport);
+  } catch (reason) {
+    failure = reason;
+  }
+  assert.ok(failure instanceof Error);
+  assert.match(failure.message, /payload digest does not match/);
+  assert.equal(replayFailureState(failure), "failed");
+});
+
+test("confirmation results rotate only after partial success and complete only after final success", () => {
+  assert.equal(confirmationSessionTransition({ confirmation: { fullyConfirmed: false } }), "renew");
+  assert.equal(confirmationSessionTransition({ confirmation: { fullyConfirmed: true } }), "complete");
+  assert.throws(() => confirmationSessionTransition({ confirmation: {} }), /invalid confirmation result/);
+});
