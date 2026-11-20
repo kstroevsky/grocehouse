@@ -13,5 +13,6 @@ app.get("/health", async () => ({ status: "ok", service: "groceries-api", phase:
 registerP1Routes(app, db);
 app.addHook("onClose", async () => db.close());
 
+const host = process.env.HOST ?? "127.0.0.1";
 const port = Number(process.env.PORT ?? 4310);
-await app.listen({ host: "127.0.0.1", port });
+await app.listen({ host, port });
