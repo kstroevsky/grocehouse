@@ -10,7 +10,7 @@ import type { ReceiptDraft } from "@groceries/domain";
 import { edekaReceipt } from "@groceries/testing";
 import type { Database } from "./db/client.js";
 import { createTestDatabase } from "./db/testDatabase.js";
-import { registerP1Routes } from "./p1.js";
+import { registerP1Routes, type ReceiptExtractionStrategy } from "./p1.js";
 import { createLocalReceiptMediaStore } from "./receiptMediaStore.js";
 
 type ReceiptExtractor = (imagePath: string, draftId: string) => Promise<ReceiptDraft>;
@@ -29,12 +29,14 @@ async function createApp(
   mediaRoot: string,
   receiptExtractor: ReceiptExtractor,
   processingOwner?: string,
+  receiptFallbackExtractors: ReceiptExtractionStrategy[] = [],
 ): Promise<FastifyInstance> {
   const app = Fastify({ logger: false });
   await app.register(multipart, { limits: { files: 1, fileSize: 1024 * 1024 } });
   registerP1Routes(app, db, {
     receiptExtractor,
     receiptExtractorIdentity: { provider: "test-ocr", parserVersion: "test-parser-v1" },
+    receiptFallbackExtractors,
     receiptMediaStore: createLocalReceiptMediaStore(mediaRoot),
     processingOwner,
   });
@@ -70,6 +72,138 @@ async function uploadImage(
     payload: multipartBody.body,
   });
 }
+
+test("valid empty extraction falls back to a second durable extraction attempt", async () => {
+  const db = await createTestDatabase();
+  const mediaRoot = await mkdtemp(join(tmpdir(), "groceries-receipt-media-test-"));
+  const bytes = Buffer.from("receipt that needs parser fallback");
+  const primary: ReceiptExtractor = async (_imagePath, draftId) => ({
+    ...testDraft(draftId),
+    parser: { provider: "retailer-parser", version: "retailer-v1" },
+    lines: [],
+  });
+  const fallback: ReceiptExtractor = async (_imagePath, draftId) => ({
+    ...testDraft(draftId),
+    parser: { provider: "fallback-vision", version: "fallback-v2" },
+  });
+  const app = await createApp(
+    db,
+    mediaRoot,
+    primary,
+    "test-fallback-process",
+    [{
+      extractor: fallback,
+      identity: { provider: "fallback-vision", parserVersion: "fallback-v2" },
+    }],
+  );
+
+  try {
+    const response = await uploadImage(app, "fallback-empty-intake-001", bytes);
+    assert.equal(response.statusCode, 200, response.body);
+    assert.equal(
+      response.json<{ draft: ReceiptDraft }>().draft.parser.provider,
+      "fallback-vision",
+    );
+
+    const intake = await db.query<{
+      state: string;
+      attempt_count: number | string;
+    } & Record<string, unknown>>(
+      `SELECT state, attempt_count
+         FROM receipt_intakes
+        WHERE client_intake_id=$1`,
+      ["fallback-empty-intake-001"],
+    );
+    assert.equal(intake.rows[0]?.state, "completed");
+    assert.equal(Number(intake.rows[0]?.attempt_count), 2);
+
+    const attempts = await db.query<{
+      attempt_number: number | string;
+      state: string;
+      provider: string | null;
+      parser_version: string | null;
+      result_json: ReceiptDraft | string | null;
+    } & Record<string, unknown>>(
+      `SELECT attempt_number, state, provider, parser_version, result_json
+         FROM receipt_extraction_attempts
+        WHERE intake_id=(SELECT id FROM receipt_intakes WHERE client_intake_id=$1)
+        ORDER BY attempt_number`,
+      ["fallback-empty-intake-001"],
+    );
+    assert.equal(attempts.rows.length, 2);
+    assert.deepEqual(
+      attempts.rows.map((attempt) => [
+        Number(attempt.attempt_number),
+        attempt.state,
+        attempt.provider,
+        attempt.parser_version,
+      ]),
+      [
+        [1, "completed", "retailer-parser", "retailer-v1"],
+        [2, "completed", "fallback-vision", "fallback-v2"],
+      ],
+    );
+    const firstResult = typeof attempts.rows[0]?.result_json === "string"
+      ? JSON.parse(attempts.rows[0].result_json)
+      : attempts.rows[0]?.result_json;
+    assert.deepEqual(firstResult?.lines, []);
+  } finally {
+    await app.close();
+    await db.close();
+    await rm(mediaRoot, { recursive: true, force: true });
+  }
+});
+
+test("provider failure falls back while preserving the failed attempt", async () => {
+  const db = await createTestDatabase();
+  const mediaRoot = await mkdtemp(join(tmpdir(), "groceries-receipt-media-test-"));
+  const primary: ReceiptExtractor = async () => {
+    throw new Error("retailer parser unavailable");
+  };
+  const fallback: ReceiptExtractor = async (_imagePath, draftId) => ({
+    ...testDraft(draftId),
+    parser: { provider: "fallback-vision", version: "fallback-v2" },
+  });
+  const app = await createApp(
+    db,
+    mediaRoot,
+    primary,
+    "test-error-fallback-process",
+    [{
+      extractor: fallback,
+      identity: { provider: "fallback-vision", parserVersion: "fallback-v2" },
+    }],
+  );
+
+  try {
+    const response = await uploadImage(
+      app,
+      "fallback-error-intake-001",
+      Buffer.from("receipt with provider failure"),
+    );
+    assert.equal(response.statusCode, 200, response.body);
+
+    const attempts = await db.query<{
+      attempt_number: number | string;
+      state: string;
+      error_text: string | null;
+    } & Record<string, unknown>>(
+      `SELECT attempt_number, state, error_text
+         FROM receipt_extraction_attempts
+        WHERE intake_id=(SELECT id FROM receipt_intakes WHERE client_intake_id=$1)
+        ORDER BY attempt_number`,
+      ["fallback-error-intake-001"],
+    );
+    assert.equal(attempts.rows.length, 2);
+    assert.equal(attempts.rows[0]?.state, "failed");
+    assert.match(attempts.rows[0]?.error_text ?? "", /retailer parser unavailable/);
+    assert.equal(attempts.rows[1]?.state, "completed");
+  } finally {
+    await app.close();
+    await db.close();
+    await rm(mediaRoot, { recursive: true, force: true });
+  }
+});
 
 test("image intake survives extraction failure and retries with stable source identity", async () => {
   const db = await createTestDatabase();

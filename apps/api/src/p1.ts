@@ -138,9 +138,15 @@ interface ReceiptExtractorIdentity {
   parserVersion?: string;
 }
 
+export interface ReceiptExtractionStrategy {
+  extractor: ReceiptExtractor;
+  identity: ReceiptExtractorIdentity;
+}
+
 export interface P1RouteDependencies {
   receiptExtractor?: ReceiptExtractor;
   receiptExtractorIdentity?: ReceiptExtractorIdentity;
+  receiptFallbackExtractors?: ReceiptExtractionStrategy[];
   receiptMediaStore?: ReceiptMediaStore;
   processingOwner?: string;
 }
@@ -895,8 +901,7 @@ async function claimReceiptExtraction(
   access: AccessContext,
   clientIntakeId: string,
   processingOwner: string,
-  extractorIdentity: ReceiptExtractorIdentity,
-): Promise<{ row: ReceiptIntakeRow; attemptNumber?: number }> {
+): Promise<{ row: ReceiptIntakeRow; alreadyCompleted: boolean }> {
   return db.transaction(async (tx) => {
     const locked = await tx.query<ReceiptIntakeRow>(
       `SELECT i.id, i.client_intake_id, i.source_id, i.draft_id, i.state, i.attempt_count,
@@ -911,7 +916,7 @@ async function claimReceiptExtraction(
     );
     const row = locked.rows[0];
     if (!row) throw apiError(404, "Receipt intake was not found");
-    if (row.state === "completed") return { row };
+    if (row.state === "completed") return { row, alreadyCompleted: true };
     const now = new Date().toISOString();
     if (row.state === "processing") {
       const startedAt = row.processing_started_at ? new Date(row.processing_started_at).getTime() : Number.NaN;
@@ -926,13 +931,50 @@ async function claimReceiptExtraction(
       );
     }
 
-    const attemptNumber = Number(row.attempt_count) + 1;
     await tx.query(
       `UPDATE receipt_intakes
-          SET state='processing', attempt_count=$1, last_error=NULL,
-              processing_owner=$2, processing_started_at=$3, updated_at=$3
-        WHERE id=$4 AND household_id=$5`,
-      [attemptNumber, processingOwner, now, row.id, access.householdId],
+          SET state='processing', last_error=NULL,
+              processing_owner=$1, processing_started_at=$2, updated_at=$2
+        WHERE id=$3 AND household_id=$4`,
+      [processingOwner, now, row.id, access.householdId],
+    );
+    return {
+      row: await requireReceiptIntake(tx, access.householdId, clientIntakeId),
+      alreadyCompleted: false,
+    };
+  });
+}
+
+async function beginReceiptExtractionAttempt(
+  db: Database,
+  access: AccessContext,
+  intake: ReceiptIntakeRow,
+  processingOwner: string,
+  extractorIdentity: ReceiptExtractorIdentity,
+): Promise<number> {
+  return db.transaction(async (tx) => {
+    const locked = await tx.query<{
+      state: string;
+      attempt_count: number | string;
+      processing_owner: string | null;
+    } & Record<string, unknown>>(
+      `SELECT state, attempt_count, processing_owner
+         FROM receipt_intakes
+        WHERE id=$1 AND household_id=$2
+        FOR UPDATE`,
+      [intake.id, access.householdId],
+    );
+    const row = locked.rows[0];
+    if (!row || row.state !== "processing" || row.processing_owner !== processingOwner) {
+      throw apiError(409, "Receipt extraction claim is no longer current");
+    }
+    const attemptNumber = Number(row.attempt_count) + 1;
+    const now = new Date().toISOString();
+    await tx.query(
+      `UPDATE receipt_intakes
+          SET attempt_count=$1, updated_at=$2
+        WHERE id=$3 AND household_id=$4`,
+      [attemptNumber, now, intake.id, access.householdId],
     );
     await tx.query(
       `INSERT INTO receipt_extraction_attempts
@@ -940,9 +982,9 @@ async function claimReceiptExtraction(
          provider, provider_model, parser_version, started_at)
        VALUES($1,$2,$3,$4,$5,'processing',$6,$7,$8,$9)`,
       [
-        `${row.id}:attempt:${attemptNumber}`,
+        `${intake.id}:attempt:${attemptNumber}`,
         access.householdId,
-        row.id,
+        intake.id,
         attemptNumber,
         access.memberId,
         extractorIdentity.provider,
@@ -951,13 +993,64 @@ async function claimReceiptExtraction(
         now,
       ],
     );
-    return { row: await requireReceiptIntake(tx, access.householdId, clientIntakeId), attemptNumber };
+    return attemptNumber;
   });
 }
 
 function errorText(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
   return message.slice(0, 4000);
+}
+
+async function finishReceiptExtractionAttempt(
+  db: Database,
+  access: AccessContext,
+  intakeStorageId: string,
+  attemptNumber: number,
+  processingOwner: string,
+  args: { result?: ReceiptDraft; error?: unknown },
+): Promise<void> {
+  await db.transaction(async (tx) => {
+    const locked = await tx.query<{
+      state: string;
+      attempt_count: number | string;
+      processing_owner: string | null;
+    } & Record<string, unknown>>(
+      `SELECT state, attempt_count, processing_owner
+         FROM receipt_intakes
+        WHERE id=$1 AND household_id=$2
+        FOR UPDATE`,
+      [intakeStorageId, access.householdId],
+    );
+    const row = locked.rows[0];
+    if (!row || row.state !== "processing" || Number(row.attempt_count) !== attemptNumber || row.processing_owner !== processingOwner) {
+      throw apiError(409, "Receipt extraction attempt is no longer current");
+    }
+    const now = new Date().toISOString();
+    if (args.result) {
+      await tx.query(
+        `UPDATE receipt_extraction_attempts
+            SET state='completed', provider=$1, parser_version=$2,
+                result_json=$3::jsonb, error_text=NULL, completed_at=$4
+          WHERE intake_id=$5 AND attempt_number=$6 AND state='processing'`,
+        [
+          args.result.parser.provider,
+          args.result.parser.version,
+          JSON.stringify(args.result),
+          now,
+          intakeStorageId,
+          attemptNumber,
+        ],
+      );
+      return;
+    }
+    await tx.query(
+      `UPDATE receipt_extraction_attempts
+          SET state='failed', error_text=$1, completed_at=$2
+        WHERE intake_id=$3 AND attempt_number=$4 AND state='processing'`,
+      [errorText(args.error), now, intakeStorageId, attemptNumber],
+    );
+  });
 }
 
 async function markReceiptExtractionFailed(
@@ -1142,22 +1235,20 @@ async function completeReceiptExtraction(
 async function runReceiptExtraction(
   db: Database,
   mediaStore: ReceiptMediaStore,
-  extractor: ReceiptExtractor,
-  extractorIdentity: ReceiptExtractorIdentity,
+  strategies: ReceiptExtractionStrategy[],
   access: AccessContext,
   intakeId: string,
   processingOwner: string,
 ): Promise<ReceiptDraft> {
-  const claim = await claimReceiptExtraction(db, access, intakeId, processingOwner, extractorIdentity);
-  if (claim.attemptNumber === undefined) {
+  const claim = await claimReceiptExtraction(db, access, intakeId, processingOwner);
+  if (claim.alreadyCompleted) {
     return loadDraft(db, claim.row.draft_id, access.householdId);
   }
-  const attemptNumber = claim.attemptNumber;
   const intake = claim.row;
 
   if (!intake.media_storage_key) {
     const error = new Error("Receipt intake is missing retained source media");
-    await markReceiptExtractionFailed(db, access, intake.id, attemptNumber, processingOwner, error);
+    await markReceiptExtractionFailed(db, access, intake.id, Number(intake.attempt_count), processingOwner, error);
     throw apiError(500, "Stored receipt source is unavailable or corrupted");
   }
 
@@ -1165,30 +1256,82 @@ async function runReceiptExtraction(
   try {
     imagePath = await mediaStore.resolvePath(intake.media_storage_key, intake.sha256);
   } catch (error) {
-    await markReceiptExtractionFailed(db, access, intake.id, attemptNumber, processingOwner, error);
+    await db.query(
+      `UPDATE receipt_intakes
+          SET state='failed', last_error=$1, processing_owner=NULL,
+              processing_started_at=NULL, updated_at=$2
+        WHERE id=$3 AND household_id=$4 AND state='processing' AND processing_owner=$5`,
+      [errorText(error), new Date().toISOString(), intake.id, access.householdId, processingOwner],
+    );
     throw apiError(500, "Stored receipt source is unavailable or corrupted");
   }
 
-  let extracted: ReceiptDraft;
-  try {
-    extracted = await extractor(imagePath, intake.draft_id);
-  } catch (error) {
-    await markReceiptExtractionFailed(db, access, intake.id, attemptNumber, processingOwner, error);
-    throw apiError(422, "Receipt extraction failed; the retained intake can be retried");
-  }
+  let lastFailure: unknown = new Error("Receipt extraction produced no usable lines");
+  for (const [index, strategy] of strategies.entries()) {
+    const attemptNumber = await beginReceiptExtractionAttempt(
+      db,
+      access,
+      intake,
+      processingOwner,
+      strategy.identity,
+    );
+    let extracted: ReceiptDraft;
+    try {
+      extracted = await strategy.extractor(imagePath, intake.draft_id);
+    } catch (error) {
+      lastFailure = error;
+      if (index < strategies.length - 1) {
+        await finishReceiptExtractionAttempt(
+          db,
+          access,
+          intake.id,
+          attemptNumber,
+          processingOwner,
+          { error },
+        );
+        continue;
+      }
+      await markReceiptExtractionFailed(db, access, intake.id, attemptNumber, processingOwner, error);
+      throw apiError(422, "Receipt extraction failed; the retained intake can be retried");
+    }
 
-  try {
-    await completeReceiptExtraction(db, access, intake, attemptNumber, processingOwner, extracted);
-  } catch (error) {
-    await markReceiptExtractionFailed(db, access, intake.id, attemptNumber, processingOwner, error);
-    throw error;
+    if (extracted.lines.length === 0 && index < strategies.length - 1) {
+      lastFailure = new Error("Receipt extraction returned no line candidates");
+      await finishReceiptExtractionAttempt(
+        db,
+        access,
+        intake.id,
+        attemptNumber,
+        processingOwner,
+        { result: extracted },
+      );
+      continue;
+    }
+
+    if (extracted.lines.length === 0) {
+      const error = new Error("Receipt extraction returned no line candidates");
+      await markReceiptExtractionFailed(db, access, intake.id, attemptNumber, processingOwner, error);
+      throw apiError(422, "Receipt extraction failed; the retained intake can be retried");
+    }
+
+    try {
+      await completeReceiptExtraction(db, access, intake, attemptNumber, processingOwner, extracted);
+    } catch (error) {
+      await markReceiptExtractionFailed(db, access, intake.id, attemptNumber, processingOwner, error);
+      throw error;
+    }
+    return loadDraft(db, intake.draft_id, access.householdId);
   }
-  return loadDraft(db, intake.draft_id, access.householdId);
+  throw lastFailure;
 }
 
 export function registerP1Routes(app: FastifyInstance, db: Database, dependencies: P1RouteDependencies = {}) {
   const receiptExtractor = dependencies.receiptExtractor ?? extractReceiptFromImage;
   const receiptExtractorIdentity = dependencies.receiptExtractorIdentity ?? receiptOcrIdentity;
+  const receiptExtractionStrategies: ReceiptExtractionStrategy[] = [
+    { extractor: receiptExtractor, identity: receiptExtractorIdentity },
+    ...(dependencies.receiptFallbackExtractors ?? []),
+  ];
   const receiptMediaStore = dependencies.receiptMediaStore ?? createLocalReceiptMediaStore();
   const processingOwner = dependencies.processingOwner ?? randomUUID();
   const activeReceiptExtractions = new Map<string, Promise<ReceiptDraft>>();
@@ -1199,8 +1342,7 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
     const running = runReceiptExtraction(
       db,
       receiptMediaStore,
-      receiptExtractor,
-      receiptExtractorIdentity,
+      receiptExtractionStrategies,
       access,
       intakeId,
       processingOwner,
