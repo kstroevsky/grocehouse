@@ -17,6 +17,7 @@ import {
   confirmPurchase,
   confirmPurchaseSubset,
   createLedger,
+  evaluateReceiptIntegrity,
   type PriceBasis,
   type ReceiptDraft,
   type ReceiptLineCandidate,
@@ -239,7 +240,7 @@ async function loadDraft(
     [draftId],
   );
 
-  return {
+  const draft: ReceiptDraft & { status: string } = {
     id: row.id,
     storeName: row.store_name,
     purchasedAt: iso(row.purchased_at),
@@ -276,6 +277,8 @@ async function loadDraft(
       sourceRegion: jsonValue<ReceiptLineCandidate["sourceRegion"]>(line.source_region),
     })),
   };
+  draft.integrityChecks = evaluateReceiptIntegrity(draft);
+  return draft;
 }
 
 interface ReceiptImportIdentity {
@@ -1028,15 +1031,18 @@ async function finishReceiptExtractionAttempt(
     }
     const now = new Date().toISOString();
     if (args.result) {
+      const integrityChecks = evaluateReceiptIntegrity(args.result);
       await tx.query(
         `UPDATE receipt_extraction_attempts
             SET state='completed', provider=$1, parser_version=$2,
-                result_json=$3::jsonb, error_text=NULL, completed_at=$4
-          WHERE intake_id=$5 AND attempt_number=$6 AND state='processing'`,
+                result_json=$3::jsonb, integrity_checks_json=$4::jsonb,
+                error_text=NULL, completed_at=$5
+          WHERE intake_id=$6 AND attempt_number=$7 AND state='processing'`,
         [
           args.result.parser.provider,
           args.result.parser.version,
           JSON.stringify(args.result),
+          JSON.stringify(integrityChecks),
           now,
           intakeStorageId,
           attemptNumber,
@@ -1215,12 +1221,22 @@ async function completeReceiptExtraction(
       extracted,
     );
     const now = new Date().toISOString();
+    const integrityChecks = evaluateReceiptIntegrity(extracted);
     await tx.query(
       `UPDATE receipt_extraction_attempts
           SET state='completed', provider=$1, parser_version=$2,
-              result_json=$3::jsonb, error_text=NULL, completed_at=$4
-        WHERE intake_id=$5 AND attempt_number=$6 AND state='processing'`,
-      [extracted.parser.provider, extracted.parser.version, JSON.stringify(extracted), now, intake.id, attemptNumber],
+              result_json=$3::jsonb, integrity_checks_json=$4::jsonb,
+              error_text=NULL, completed_at=$5
+        WHERE intake_id=$6 AND attempt_number=$7 AND state='processing'`,
+      [
+        extracted.parser.provider,
+        extracted.parser.version,
+        JSON.stringify(extracted),
+        JSON.stringify(integrityChecks),
+        now,
+        intake.id,
+        attemptNumber,
+      ],
     );
     await tx.query(
       `UPDATE receipt_intakes

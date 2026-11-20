@@ -23,7 +23,46 @@ test("normalizes physical quantities without changing their dimension", () => {
 });
 
 test("reconciles signed receipt lines exactly in minor units", () => {
-  assert.deepEqual(reconcileReceipt(weighted), { computed: eur(410), printed: eur(410), residualMinor: 0, balanced: true });
+  assert.deepEqual(reconcileReceipt(weighted), {
+    computed: eur(410),
+    printed: eur(410),
+    residualMinor: 0,
+    balanced: true,
+    state: "pass",
+  });
+});
+
+test("reconciliation excludes tax, tender, and total summary rows", () => {
+  const withSummaries = structuredClone(weighted);
+  withSummaries.lines.push(
+    { id: "vat", sequence: 5, rawText: "MwSt 7%", role: "tax", paidAmount: eur(20) },
+    { id: "cash", sequence: 6, rawText: "BAR", role: "tender", paidAmount: eur(-410) },
+    { id: "printed-total", sequence: 7, rawText: "SUMME", role: "total", paidAmount: eur(410) },
+  );
+
+  assert.equal(reconcileReceipt(withSummaries).computed?.minor, 410);
+  assert.equal(reconcileReceipt(withSummaries).balanced, true);
+});
+
+test("reconciliation requires classified monetary lines", () => {
+  const withUnknownLine = structuredClone(weighted);
+  withUnknownLine.lines.push({
+    id: "unknown-fee",
+    sequence: 5,
+    rawText: "SERVICE",
+    role: "other",
+    paidAmount: eur(10),
+  });
+
+  const reconciliation = reconcileReceipt(withUnknownLine);
+  assert.equal(reconciliation.state, "insufficient_evidence");
+  assert.equal(reconciliation.balanced, false);
+  assert.equal(reconciliation.computed, null);
+  assert.equal(reconciliation.residualMinor, null);
+  assert.throws(
+    () => confirmPurchase({ operationId: "unknown-line-op", draft: withUnknownLine }, createLedger()),
+    /state=insufficient_evidence/,
+  );
 });
 
 test("confirmation creates exactly one purchase movement per stock-bearing line", () => {

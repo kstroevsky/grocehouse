@@ -1,20 +1,28 @@
-import { addMoney } from "./money.js";
-import type { Money, ReceiptDraft } from "./model.js";
+import type { Money, ReceiptDraft, ReceiptIntegrityState } from "./model.js";
+import { evaluateReceiptIntegrity } from "./receiptIntegrity.js";
 
 export interface Reconciliation {
-  computed: Money;
+  computed: Money | null;
   printed: Money;
-  residualMinor: number;
+  residualMinor: number | null;
   balanced: boolean;
+  state: ReceiptIntegrityState;
 }
 
 export function reconcileReceipt(draft: ReceiptDraft): Reconciliation {
-  const computed = addMoney(draft.lines.filter((line) => line.role !== "total").map((line) => line.paidAmount));
-  const residualMinor = draft.printedTotal.minor - computed.minor;
+  const itemSum = evaluateReceiptIntegrity(draft).find((check) => check.rule === "item_sum");
+  const computedMinor = itemSum?.evidence?.computedMinor;
+  const hasComputedTotal = typeof computedMinor === "number" && Number.isSafeInteger(computedMinor);
+  const computed = hasComputedTotal
+    ? { minor: computedMinor, currency: draft.currency }
+    : null;
+  const residualMinor = hasComputedTotal ? draft.printedTotal.minor - computedMinor : null;
+  const state = itemSum?.state ?? "insufficient_evidence";
   return {
     computed,
     printed: draft.printedTotal,
     residualMinor,
-    balanced: residualMinor === 0,
+    balanced: state === "pass",
+    state,
   };
 }

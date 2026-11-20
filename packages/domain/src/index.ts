@@ -4,3 +4,4 @@ export * from "./quantity.js";
 export * from "./reconcile.js";
 export * from "./confirmation.js";
 export * from "./inventory.js";
+export * from "./receiptIntegrity.js";

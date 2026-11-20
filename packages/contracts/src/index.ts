@@ -37,6 +37,13 @@ export const receiptLineCandidateSchema = z.object({
   confirmationState: z.enum(["pending", "confirmed"]).optional(),
 });
 
+export const receiptIntegrityCheckSchema = z.object({
+  rule: z.enum(["required_presence", "receipt_total", "item_sum", "quantity_unit_price"]),
+  state: z.enum(["pass", "fail", "insufficient_evidence"]),
+  message: z.string().min(1),
+  evidence: z.record(z.string(), z.unknown()).optional(),
+});
+
 export const receiptDraftSchema = z.object({
   id: z.string().min(1),
   storeName: z.string().min(1),
@@ -45,6 +52,7 @@ export const receiptDraftSchema = z.object({
   printedTotal: moneySchema,
   parser: z.object({ provider: z.string().min(1), version: z.string().min(1) }),
   lines: z.array(receiptLineCandidateSchema).min(1),
+  integrityChecks: z.array(receiptIntegrityCheckSchema).optional(),
   reviewRevision: z.number().int().nonnegative().optional(),
   productMatchRevision: z.number().int().nonnegative().optional(),
   productMatchesReviewedRevision: z.number().int().nonnegative().optional(),

@@ -108,8 +108,10 @@ export function confirmPurchase(input: ConfirmPurchaseInput, ledger: InMemoryLed
   if (existing) return existing;
 
   const reconciliation = reconcileReceipt(input.draft);
-  if (!reconciliation.balanced) {
-    throw new Error(`Receipt does not reconcile: residual=${reconciliation.residualMinor}`);
+  if (reconciliation.state !== "pass") {
+    throw new Error(
+      `Receipt does not reconcile: state=${reconciliation.state}, residual=${reconciliation.residualMinor ?? "unknown"}`,
+    );
   }
   const purchaseId = id(input.operationId, "purchase", "root");
   const result = createConfirmation(input, input.draft.lines, purchaseId, input.operationId);

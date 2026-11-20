@@ -61,6 +61,21 @@ export interface ReceiptLineCandidate {
   confirmationState?: "pending" | "confirmed";
 }
 
+export type ReceiptIntegrityState = "pass" | "fail" | "insufficient_evidence";
+
+export type ReceiptIntegrityRule =
+  | "required_presence"
+  | "receipt_total"
+  | "item_sum"
+  | "quantity_unit_price";
+
+export interface ReceiptIntegrityCheck {
+  rule: ReceiptIntegrityRule;
+  state: ReceiptIntegrityState;
+  message: string;
+  evidence?: Record<string, unknown>;
+}
+
 export type ProductResolutionMethod =
   | "retailer_alias"
   | "receipt_history"
@@ -78,6 +93,7 @@ export interface ReceiptDraft {
   printedTotal: Money;
   parser: { provider: string; version: string };
   lines: ReceiptLineCandidate[];
+  integrityChecks?: ReceiptIntegrityCheck[];
   reviewRevision?: number;
   productMatchRevision?: number;
   productMatchesReviewedRevision?: number;

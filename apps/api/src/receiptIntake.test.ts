@@ -123,8 +123,9 @@ test("valid empty extraction falls back to a second durable extraction attempt",
       provider: string | null;
       parser_version: string | null;
       result_json: ReceiptDraft | string | null;
+      integrity_checks_json: Array<{ rule: string; state: string }> | string | null;
     } & Record<string, unknown>>(
-      `SELECT attempt_number, state, provider, parser_version, result_json
+      `SELECT attempt_number, state, provider, parser_version, result_json, integrity_checks_json
          FROM receipt_extraction_attempts
         WHERE intake_id=(SELECT id FROM receipt_intakes WHERE client_intake_id=$1)
         ORDER BY attempt_number`,
@@ -147,6 +148,58 @@ test("valid empty extraction falls back to a second durable extraction attempt",
       ? JSON.parse(attempts.rows[0].result_json)
       : attempts.rows[0]?.result_json;
     assert.deepEqual(firstResult?.lines, []);
+    const firstChecks = typeof attempts.rows[0]?.integrity_checks_json === "string"
+      ? JSON.parse(attempts.rows[0].integrity_checks_json)
+      : attempts.rows[0]?.integrity_checks_json;
+    assert.equal(
+      firstChecks?.find((check: { rule: string; state: string }) => check.rule === "item_sum")?.state,
+      "insufficient_evidence",
+    );
+    const secondChecks = typeof attempts.rows[1]?.integrity_checks_json === "string"
+      ? JSON.parse(attempts.rows[1].integrity_checks_json)
+      : attempts.rows[1]?.integrity_checks_json;
+    assert.equal(
+      secondChecks?.find((check: { rule: string; state: string }) => check.rule === "item_sum")?.state,
+      "pass",
+    );
+  } finally {
+    await app.close();
+    await db.close();
+    await rm(mediaRoot, { recursive: true, force: true });
+  }
+});
+
+test("draft integrity checks follow reviewed line corrections", async () => {
+  const db = await createTestDatabase();
+  const mediaRoot = await mkdtemp(join(tmpdir(), "groceries-receipt-media-test-"));
+  const app = await createApp(db, mediaRoot, async (_imagePath, draftId) => testDraft(draftId));
+
+  try {
+    const created = await uploadImage(
+      app,
+      "integrity-review-intake-001",
+      Buffer.from("receipt for integrity review"),
+    );
+    assert.equal(created.statusCode, 200, created.body);
+    const draft = created.json<{ draft: ReceiptDraft }>().draft;
+    assert.equal(
+      draft.integrityChecks?.find((check) => check.rule === "item_sum")?.state,
+      "pass",
+    );
+
+    const stockLine = draft.lines.find((line) => line.role === "stock");
+    assert.ok(stockLine);
+    const corrected = await app.inject({
+      method: "PATCH",
+      url: `/receipt-drafts/${encodeURIComponent(draft.id)}/lines/${encodeURIComponent(stockLine.id)}`,
+      payload: { paidMinor: stockLine.paidAmount.minor + 1 },
+    });
+    assert.equal(corrected.statusCode, 200, corrected.body);
+    assert.equal(
+      corrected.json<{ draft: ReceiptDraft }>().draft.integrityChecks
+        ?.find((check) => check.rule === "item_sum")?.state,
+      "fail",
+    );
   } finally {
     await app.close();
     await db.close();
