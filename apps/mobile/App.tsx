@@ -4,7 +4,11 @@ import * as ImagePicker from "expo-image-picker";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import type * as SQLite from "expo-sqlite";
-import type { ReceiptLineCandidate } from "@groceries/domain";
+import {
+  evaluateReceiptIntegrity,
+  receiptLineApprovalState,
+  type ReceiptLineCandidate,
+} from "@groceries/domain";
 import { getMobileAccessContext } from "./src/accessContext";
 import {
   confirmDraft,
@@ -87,10 +91,6 @@ function isUnresolvedProductId(productId?: string): boolean {
 
 function isPendingReceiptLine(line: ReceiptLineCandidate): boolean {
   return line.confirmationState !== "confirmed";
-}
-
-function requiresReceiptLineReview(line: ReceiptLineCandidate): boolean {
-  return line.role === "stock" && (line.confidence ?? 0) < 0.4;
 }
 
 function priceBasisLabel(item: PriceHistoryItem): string {
@@ -476,7 +476,7 @@ export default function App() {
     if (!db || !draft || !session?.server_draft_id || !session.confirm_operation_id) return;
     if (draft.id !== session.server_draft_id) return;
     const lineIds = draft.lines
-      .filter((line) => isPendingReceiptLine(line) && !requiresReceiptLineReview(line))
+      .filter((line) => isPendingReceiptLine(line) && receiptLineApprovalState(draft, line) === "ready")
       .map((line) => line.id);
     if (lineIds.length === 0) return;
     await withBusy(async () => {
@@ -670,14 +670,17 @@ export default function App() {
   if (screen === "review" && draft && session) {
     const pendingLines = draft.lines.filter(isPendingReceiptLine);
     const confirmedLines = draft.lines.filter((line) => !isPendingReceiptLine(line));
-    const needsReview = pendingLines.filter(requiresReceiptLineReview);
-    const ready = pendingLines.filter((line) => line.role === "stock" && !requiresReceiptLineReview(line));
-    const readyForConfirmation = pendingLines.filter((line) => !requiresReceiptLineReview(line));
+    const approvalStates = new Map(pendingLines.map((line) => [line.id, receiptLineApprovalState(draft, line)]));
+    const needsReview = pendingLines.filter((line) => approvalStates.get(line.id) === "requires_review");
+    const unresolvedEvidence = pendingLines.filter((line) => approvalStates.get(line.id) === "unresolved_evidence");
+    const readyForConfirmation = pendingLines.filter((line) => approvalStates.get(line.id) === "ready");
     const pendingStockLines = pendingLines.filter((line) => line.role === "stock");
     const unresolvedProductCount = pendingStockLines.filter((line) => isUnresolvedProductId(line.productId)).length;
-    const computedMinor = draft.lines
-      .filter((line) => line.role !== "total")
-      .reduce((sum, line) => sum + line.paidAmount.minor, 0);
+    const integrityChecks = evaluateReceiptIntegrity(draft);
+    const itemSumCheck = integrityChecks.find((check) => check.rule === "item_sum");
+    const computedMinor = typeof itemSumCheck?.evidence?.computedMinor === "number"
+      ? itemSumCheck.evidence.computedMinor
+      : null;
     const duplicateState = draft.duplicateReview?.state ?? "clear";
     const duplicateBlocksConfirmation = duplicateState === "needs_review" || duplicateState === "same_purchase";
     return (
@@ -687,6 +690,27 @@ export default function App() {
           <Text accessibilityRole="header" style={styles.title}>Review receipt</Text>
           <Text style={styles.subtitle}>{draft.storeName} · {euro(draft.printedTotal.minor)}</Text>
           <Image source={{ uri: session.source_uri }} style={styles.receiptImage} resizeMode="contain" />
+          <View style={styles.card}>
+            <Text style={styles.sectionTitle}>Receipt integrity</Text>
+            <Text style={itemSumCheck?.state === "pass" ? styles.strong : styles.warningText}>
+              {itemSumCheck?.state === "pass"
+                ? "Reconciled"
+                : itemSumCheck?.state === "fail"
+                  ? "Discrepancy"
+                  : "Insufficient evidence"}
+            </Text>
+            <Text style={styles.note}>{itemSumCheck?.message ?? "Receipt total evidence is unavailable."}</Text>
+            {computedMinor !== null ? (
+              <View style={styles.summaryRow}>
+                <Text style={styles.label}>Verified line sum</Text>
+                <Text style={styles.strong}>{euro(computedMinor)}</Text>
+              </View>
+            ) : null}
+            <View style={styles.summaryRow}>
+              <Text style={styles.label}>Printed total</Text>
+              <Text style={styles.strong}>{euro(draft.printedTotal.minor)}</Text>
+            </View>
+          </View>
           {duplicateState !== "clear" ? (
             <View style={styles.card}>
               <Text style={styles.sectionTitle}>Possible duplicate purchase</Text>
@@ -743,13 +767,9 @@ export default function App() {
             ) : null}
           </View>
           <ReviewSection title="Needs review" lines={needsReview} onSaveAmount={saveReviewedAmount} disabled={busy} />
-          <ReviewSection title="Ready" lines={ready} />
-          <ReviewSection title="Money only" lines={pendingLines.filter((line) => line.role !== "stock" && line.role !== "total")} />
+          <ReviewSection title="Ready to approve" lines={readyForConfirmation} />
+          <ReviewSection title="Pending · unresolved evidence" lines={unresolvedEvidence} />
           <ReviewSection title="Confirmed" lines={confirmedLines} />
-          <View style={styles.summaryRow}>
-            <Text style={styles.label}>Computed total</Text>
-            <Text style={styles.strong}>{euro(computedMinor)}</Text>
-          </View>
           {confirmationNeedsRecovery ? (
             <>
               <Text accessibilityRole="alert" style={styles.error}>The previous confirmation conflicted with current server state and needs review.</Text>
@@ -762,7 +782,9 @@ export default function App() {
               : busy ? "Saving purchase…"
                 : readyForConfirmation.length > 0
                   ? `Confirm ${readyForConfirmation.length} ready line${readyForConfirmation.length === 1 ? "" : "s"}`
-                  : "Review remaining lines"}
+                  : unresolvedEvidence.length > 0
+                    ? "Resolve remaining evidence"
+                    : "Review remaining lines"}
             onPress={confirmPurchase}
             disabled={busy || readyForConfirmation.length === 0 || duplicateBlocksConfirmation || confirmationNeedsRecovery}
           />
@@ -1240,7 +1262,7 @@ function EditableReviewLine(props: {
     <View style={[styles.reviewLine, styles.reviewLineWarning]}>
       <View style={styles.itemText}>
         <Text style={styles.strong}>{props.line.rawText}</Text>
-        <Text style={styles.warningText}>Amount inferred from receipt reconciliation. Check it against the image.</Text>
+        <Text style={styles.warningText}>This line conflicts with receipt evidence or has low extraction confidence. Check it against the image.</Text>
         <View style={styles.amountEditRow}>
           <TextInput
             accessibilityLabel={`Amount for ${props.line.rawText}`}

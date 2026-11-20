@@ -1,5 +1,10 @@
 import { normalizeQuantity } from "./quantity.js";
 import { reconcileReceipt } from "./reconcile.js";
+import {
+  evaluateReceiptIntegrity,
+  receiptIntegrityAllowsCompletion,
+  receiptLineApprovalState,
+} from "./receiptIntegrity.js";
 import type {
   ConfirmationResult,
   InMemoryLedger,
@@ -124,6 +129,19 @@ export function confirmPurchaseSubset(input: ConfirmPurchaseSubsetInput): Confir
   const lines = input.draft.lines.filter((line) => selectedIds.has(line.id));
   if (lines.length !== selectedIds.size) {
     throw new Error("Receipt subset contains an unknown line identity");
+  }
+  const blockedLines = lines.filter((line) => receiptLineApprovalState(input.draft, line) !== "ready");
+  if (blockedLines.length > 0) {
+    throw new Error(`Receipt subset contains lines that are not ready for approval: ${blockedLines.map((line) => line.id).join(", ")}`);
+  }
+  const remainingPendingLines = input.draft.lines.filter((line) => (
+    line.confirmationState !== "confirmed" && !selectedIds.has(line.id)
+  ));
+  if (
+    remainingPendingLines.length === 0
+    && !receiptIntegrityAllowsCompletion(evaluateReceiptIntegrity(input.draft))
+  ) {
+    throw new Error("Receipt cannot be completed while receipt-level integrity evidence is unresolved");
   }
   const purchaseId = input.purchaseId ?? id(input.draft.id, "purchase", "root");
   return createConfirmation(input, lines, purchaseId, input.draft.id);

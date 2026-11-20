@@ -245,6 +245,21 @@ test("a valid subset can commit while the whole receipt is unbalanced", async (c
   const partial = await confirmSubset(app, draft, `partial-unbalanced-${randomUUID()}`, [selectedLine.id]);
   assert.equal(partial.statusCode, 200, partial.body);
   assert.equal(partial.json<{ confirmation: { fullyConfirmed: boolean } }>().confirmation.fullyConfirmed, false);
+
+  draft = await readDraft(app, draft.id);
+  const remainingLineIds = draft.lines
+    .filter((line) => line.confirmationState !== "confirmed")
+    .map((line) => line.id);
+  const prematureFinal = await confirmSubset(
+    app,
+    draft,
+    `partial-unbalanced-final-${randomUUID()}`,
+    remainingLineIds,
+  );
+  assert.equal(prematureFinal.statusCode, 409, prematureFinal.body);
+
+  const afterRejectedFinal = await readDraft(app, draft.id);
+  assert.ok(afterRejectedFinal.lines.some((line) => line.confirmationState !== "confirmed"));
 });
 
 test("concurrent first subsets converge on one purchase and overlapping approvals book a line once", async (context) => {

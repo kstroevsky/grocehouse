@@ -18,6 +18,8 @@ import {
   confirmPurchaseSubset,
   createLedger,
   evaluateReceiptIntegrity,
+  receiptIntegrityAllowsCompletion,
+  receiptLineApprovalState,
   type PriceBasis,
   type ReceiptDraft,
   type ReceiptLineCandidate,
@@ -1776,6 +1778,28 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
 
       if (requestedLineIds && selectedLines.some((line) => line.confirmationState === "confirmed")) {
         throw apiError(409, "One or more selected receipt lines are already confirmed");
+      }
+
+      if (requestedLineIds) {
+        const blockedLines = selectedLines
+          .map((line) => ({ line, state: receiptLineApprovalState(draft, line) }))
+          .filter(({ state }) => state !== "ready");
+        if (blockedLines.length > 0) {
+          throw apiError(
+            409,
+            `Receipt lines require review or unresolved evidence before approval: ${blockedLines.map(({ line, state }) => `${line.id} (${state})`).join(", ")}`,
+          );
+        }
+        const selectedIds = new Set(requestedLineIds);
+        const remainingAfterSelection = draft.lines.filter((line) => (
+          line.confirmationState !== "confirmed" && !selectedIds.has(line.id)
+        ));
+        if (
+          remainingAfterSelection.length === 0
+          && !receiptIntegrityAllowsCompletion(evaluateReceiptIntegrity(draft))
+        ) {
+          throw apiError(409, "Receipt-level integrity evidence must be resolved before final confirmation");
+        }
       }
 
       const existingPurchase = await tx.query<{ id: string; operation_id: string } & Record<string, unknown>>(

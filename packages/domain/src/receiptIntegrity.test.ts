@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { ReceiptDraft } from "./model.js";
-import { evaluateReceiptIntegrity, receiptIntegrityReviewLineIds } from "./receiptIntegrity.js";
+import {
+  evaluateReceiptIntegrity,
+  receiptIntegrityAllowsCompletion,
+  receiptIntegrityReviewLineIds,
+  receiptLineApprovalState,
+} from "./receiptIntegrity.js";
 
 const basicReceipt: ReceiptDraft = {
   id: "integrity-basic",
@@ -235,6 +240,23 @@ test("quantity and unit-price checks report incomplete line coverage", () => {
   assert.deepEqual(check?.evidence?.unverifiedLineIds, ["unpriced-stock"]);
 });
 
+test("package multipliers are not misread as quantity × unit-price evidence", () => {
+  const draft = structuredClone(basicReceipt);
+  draft.lines = [{
+    id: "multipack",
+    sequence: 1,
+    rawText: "COCA-COLA 6X1,25L",
+    role: "stock",
+    paidAmount: { minor: 666, currency: "EUR" },
+  }];
+  draft.printedTotal.minor = 666;
+
+  const check = evaluateReceiptIntegrity(draft)
+    .find((integrityCheck) => integrityCheck.rule === "quantity_unit_price");
+  assert.equal(check?.state, "insufficient_evidence");
+  assert.deepEqual(check?.evidence?.unverifiedLineIds, ["multipack"]);
+});
+
 test("receipt integrity routes only failed line-level arithmetic evidence to review", () => {
   const draft = structuredClone(weightedReceipt);
   draft.lines[0]!.paidAmount.minor = 140;
@@ -249,6 +271,37 @@ test("receipt integrity routes only failed line-level arithmetic evidence to rev
       evidence: { computedMinor: 140, printedTotalMinor: 149, includedLineIds: ["weighted-apples"] },
     },
   ]), []);
+});
+
+test("approval readiness keeps verified stock approvable while receipt-level discrepancy remains unresolved", () => {
+  const draft = structuredClone(basicReceipt);
+  const stock = draft.lines[0]!;
+  stock.confidence = 0.9;
+  stock.productId = "generic:product-a";
+  stock.acquisitionQuantity = { value: 1, unit: "piece" };
+  stock.priceBasis = { kind: "piece", paid: { ...stock.paidAmount }, pieces: 1 };
+  draft.printedTotal.minor += 10;
+
+  const checks = evaluateReceiptIntegrity(draft);
+  assert.equal(receiptIntegrityAllowsCompletion(checks), false);
+  assert.equal(receiptLineApprovalState(draft, stock), "ready");
+  assert.equal(receiptLineApprovalState(draft, draft.lines[1]!), "unresolved_evidence");
+});
+
+test("approval readiness distinguishes review failures from missing stock evidence", () => {
+  const draft = structuredClone(basicReceipt);
+  const stock = draft.lines[0]!;
+  stock.confidence = 0.2;
+  assert.equal(receiptLineApprovalState(draft, stock), "requires_review");
+
+  stock.confidence = 1;
+  assert.equal(receiptLineApprovalState(draft, stock), "unresolved_evidence");
+
+  stock.productId = "generic:product-a";
+  stock.acquisitionQuantity = { value: 1, unit: "piece" };
+  stock.priceBasis = { kind: "piece", paid: { ...stock.paidAmount }, pieces: 1 };
+  assert.equal(receiptLineApprovalState(draft, stock), "ready");
+  assert.equal(receiptIntegrityAllowsCompletion(evaluateReceiptIntegrity(draft)), true);
 });
 
 test("item sums detect aggregate overflow without rounding minor units", () => {

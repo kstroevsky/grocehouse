@@ -22,7 +22,7 @@ interface ParsedUnitPrice {
 const UNIT_TOKEN = "(?:stück|kg|g|l|ml|st(?:k)?|piece|pcs?)";
 const UNIT_PRICE_PATTERN = new RegExp(
   `(\\d+(?:[.,]\\d+)?)\\s*(${UNIT_TOKEN})?\\s*(?:x|×|\\*)\\s*`
-    + `(\\d+(?:[.,]\\d+)?)\\s*(?:€|eur)?\\s*\\/?\\s*(${UNIT_TOKEN})\\b`,
+    + `(\\d+(?:[.,]\\d+)?)\\s*(?:(?:€|eur)\\s*\\/?\\s*|\\/\\s*)(${UNIT_TOKEN})\\b`,
   "i",
 );
 const MAX_SAFE_MINOR = BigInt(Number.MAX_SAFE_INTEGER);
@@ -356,4 +356,38 @@ export function receiptIntegrityReviewLineIds(checks: readonly ReceiptIntegrityC
     }
   }
   return [...lineIds];
+}
+
+export type ReceiptLineApprovalState =
+  | "confirmed"
+  | "ready"
+  | "requires_review"
+  | "unresolved_evidence";
+
+export function receiptIntegrityAllowsCompletion(checks: readonly ReceiptIntegrityCheck[]): boolean {
+  return checks.every((check) => (
+    !["required_presence", "receipt_total", "item_sum"].includes(check.rule)
+    || check.state === "pass"
+  ));
+}
+
+export function receiptLineApprovalState(
+  draft: ReceiptDraft,
+  line: ReceiptLineCandidate,
+): ReceiptLineApprovalState {
+  if (line.confirmationState === "confirmed") return "confirmed";
+
+  const checks = evaluateReceiptIntegrity(draft);
+  if (receiptIntegrityReviewLineIds(checks).includes(line.id)) return "requires_review";
+  if (line.role === "stock" && line.confidence !== undefined && line.confidence < 0.4) {
+    return "requires_review";
+  }
+
+  if (line.role === "stock") {
+    if (!line.productId || !line.acquisitionQuantity || !line.priceBasis) return "unresolved_evidence";
+    return "ready";
+  }
+
+  if (line.role === "other") return "unresolved_evidence";
+  return receiptIntegrityAllowsCompletion(checks) ? "ready" : "unresolved_evidence";
 }
