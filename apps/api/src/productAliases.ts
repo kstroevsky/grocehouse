@@ -1,8 +1,7 @@
 import { createHash } from "node:crypto";
 import type { PurchaseLine, Quantity, ReceiptLineCandidate } from "@groceries/domain";
+import { LEGACY_HOUSEHOLD_ID } from "./accessContext.js";
 import type { DatabaseSession } from "./db/client.js";
-
-const DEFAULT_HOUSEHOLD_SCOPE = "default";
 
 interface AliasRow extends Record<string, unknown> {
   store_name: string | null;
@@ -101,8 +100,9 @@ export async function resolveProductAliases(
   db: DatabaseSession,
   storeName: string,
   lines: ReceiptLineCandidate[],
+  householdId = LEGACY_HOUSEHOLD_ID,
 ): Promise<ReceiptLineCandidate[]> {
-  return (await resolveProductAliasesWithStats(db, storeName, lines)).lines;
+  return (await resolveProductAliasesWithStats(db, storeName, lines, householdId)).lines;
 }
 
 export interface ProductAliasResolution {
@@ -115,6 +115,7 @@ export async function resolveProductAliasesWithStats(
   db: DatabaseSession,
   storeName: string,
   lines: ReceiptLineCandidate[],
+  householdId = LEGACY_HOUSEHOLD_ID,
 ): Promise<ProductAliasResolution> {
   const normalizedStoreName = normalizeRetailerScope(storeName);
   const stockLines = lines.filter(
@@ -127,9 +128,9 @@ export async function resolveProductAliasesWithStats(
   const rejections = await db.query<RejectionRow>(
     `SELECT normalized_store_name, normalized_label, product_id, package_signature
        FROM product_alias_rejections
-      WHERE household_scope=$1 AND normalized_store_name=$2
+      WHERE household_id=$1 AND normalized_store_name=$2
       ORDER BY rejected_at DESC, id DESC`,
-    [DEFAULT_HOUSEHOLD_SCOPE, normalizedStoreName],
+    [householdId, normalizedStoreName],
   );
   const rejectedMappings = new Map<string, Set<string>>();
   for (const rejection of rejections.rows) {
@@ -141,10 +142,10 @@ export async function resolveProductAliasesWithStats(
     `SELECT store_name, normalized_store_name, raw_label, normalized_label, product_id,
             package_signature, package_quantity, package_unit
        FROM product_aliases
-      WHERE household_scope=$1
+      WHERE household_id=$1
         AND (normalized_store_name=$2 OR normalized_store_name IS NULL)
       ORDER BY confirmed_at DESC, id DESC`,
-    [DEFAULT_HOUSEHOLD_SCOPE, normalizedStoreName],
+    [householdId, normalizedStoreName],
   );
 
   const aliasMappings = new Map<string, Set<string>>();
@@ -170,11 +171,11 @@ export async function resolveProductAliasesWithStats(
       `SELECT p.store_name, pl.raw_text, pl.product_id, pl.package_quantity, pl.package_unit
          FROM purchases p
          JOIN purchase_lines pl ON pl.purchase_id=p.id
-        WHERE lower(trim(p.store_name))=lower(trim($1))
+        WHERE lower(trim(p.store_name))=lower(trim($1)) AND p.household_id=$2
           AND pl.role='stock' AND pl.product_id IS NOT NULL
           AND pl.product_id NOT LIKE 'ocr:%' AND pl.product_id NOT LIKE 'fixture:%'
         ORDER BY p.purchased_at DESC, p.created_at DESC, pl.sequence`,
-      [storeName],
+      [storeName, householdId],
     );
 
     for (const line of history.rows) {
@@ -217,6 +218,7 @@ export async function recordProductAliasRejection(
   productId: string,
   rejectedAt: string,
   sourceDraftId: string,
+  householdId = LEGACY_HOUSEHOLD_ID,
 ): Promise<void> {
   const normalizedStoreName = normalizeRetailerScope(storeName);
   const normalizedLabel = normalizeProductAliasLabel(line.rawText);
@@ -224,16 +226,16 @@ export async function recordProductAliasRejection(
 
   const signature = productPackageSignature(line.packageQuantity);
   const rejectionId = `alias-rejection:${createHash("sha256")
-    .update(`${DEFAULT_HOUSEHOLD_SCOPE}\0${normalizedStoreName}\0${normalizedLabel}\0${signature}\0${productId}`)
+    .update(`${householdId}\0${normalizedStoreName}\0${normalizedLabel}\0${signature}\0${productId}`)
     .digest("hex")
     .slice(0, 24)}`;
 
   await tx.query(
     `INSERT INTO product_alias_rejections
-      (id, household_scope, store_name, normalized_store_name, raw_label, normalized_label,
+      (id, household_scope, household_id, store_name, normalized_store_name, raw_label, normalized_label,
        product_id, rejected_at, package_signature, package_quantity, package_unit,
        source_draft_id, source_line_id)
-     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+     VALUES($1,$2,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
      ON CONFLICT (household_scope, normalized_store_name, normalized_label, package_signature, product_id)
      DO UPDATE SET store_name=EXCLUDED.store_name,
                    raw_label=EXCLUDED.raw_label,
@@ -244,7 +246,7 @@ export async function recordProductAliasRejection(
                    source_line_id=EXCLUDED.source_line_id`,
     [
       rejectionId,
-      DEFAULT_HOUSEHOLD_SCOPE,
+      householdId,
       storeName,
       normalizedStoreName,
       line.rawText,
@@ -265,6 +267,7 @@ export async function learnProductAliases(
   storeName: string,
   lines: PurchaseLine[],
   confirmedAt: string,
+  householdId = LEGACY_HOUSEHOLD_ID,
 ): Promise<void> {
   const normalizedStoreName = normalizeRetailerScope(storeName);
   if (!normalizedStoreName) return;
@@ -286,15 +289,15 @@ export async function learnProductAliases(
     const productId = [...mapping.productIds][0];
     if (!productId) continue;
     const aliasId = `alias:${createHash("sha256")
-      .update(`${DEFAULT_HOUSEHOLD_SCOPE}\0${normalizedStoreName}\0${mapping.label}\0${mapping.signature}`)
+      .update(`${householdId}\0${normalizedStoreName}\0${mapping.label}\0${mapping.signature}`)
       .digest("hex")
       .slice(0, 24)}`;
 
     await tx.query(
       `INSERT INTO product_aliases
-        (id, household_scope, store_name, normalized_store_name, raw_label, normalized_label,
+        (id, household_scope, household_id, store_name, normalized_store_name, raw_label, normalized_label,
          product_id, confirmed_at, package_signature, package_quantity, package_unit)
-       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+       VALUES($1,$2,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
        ON CONFLICT (household_scope, normalized_store_name, normalized_label, package_signature)
        WHERE normalized_store_name IS NOT NULL AND normalized_label IS NOT NULL
        DO UPDATE SET store_name=EXCLUDED.store_name,
@@ -305,7 +308,7 @@ export async function learnProductAliases(
                      package_unit=EXCLUDED.package_unit`,
       [
         aliasId,
-        DEFAULT_HOUSEHOLD_SCOPE,
+        householdId,
         storeName,
         normalizedStoreName,
         mapping.line.rawText,
@@ -320,12 +323,12 @@ export async function learnProductAliases(
 
     await tx.query(
       `DELETE FROM product_alias_rejections
-        WHERE household_scope=$1
+        WHERE household_id=$1
           AND normalized_store_name=$2
           AND normalized_label=$3
           AND package_signature=$4
           AND product_id=$5`,
-      [DEFAULT_HOUSEHOLD_SCOPE, normalizedStoreName, mapping.label, mapping.signature, productId],
+      [householdId, normalizedStoreName, mapping.label, mapping.signature, productId],
     );
   }
 }

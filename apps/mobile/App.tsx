@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import type * as SQLite from "expo-sqlite";
 import type { ReceiptLineCandidate } from "@groceries/domain";
+import { getMobileAccessContext } from "./src/accessContext";
 import {
   confirmDraft,
   chooseDraftLineSearchProduct,
@@ -101,6 +102,7 @@ function Button(props: { label: string; onPress: () => void; secondary?: boolean
 }
 
 export default function App() {
+  const access = useMemo(() => getMobileAccessContext(), []);
   const [db, setDb] = useState<SQLite.SQLiteDatabase | null>(null);
   const [screen, setScreen] = useState<Screen>("kitchen");
   const [session, setSession] = useState<ReceiptSessionRow | null>(null);
@@ -126,8 +128,8 @@ export default function App() {
 
   async function refreshLocal(database: SQLite.SQLiteDatabase) {
     setSchema(await schemaVersion(database));
-    setPending((await pendingOutbox(database)).length);
-    setSession(await activeReceiptSession(database));
+    setPending((await pendingOutbox(database, access)).length);
+    setSession(await activeReceiptSession(database, access));
   }
 
   async function refreshRemote() {
@@ -199,7 +201,7 @@ export default function App() {
 
   async function startReceiptSession(asset: ImagePicker.ImagePickerAsset) {
     if (!db) return;
-    const next = await createReceiptSession(db, {
+    const next = await createReceiptSession(db, access, {
       uri: asset.uri,
       name: asset.fileName ?? `receipt-${Date.now()}.jpg`,
     });
@@ -237,9 +239,9 @@ export default function App() {
         uri: session.source_uri,
         originalName: session.source_name,
       });
-      await markReceiptForReview(db, { sessionId: session.id, serverDraftId: nextDraft.id });
+      await markReceiptForReview(db, access, { sessionId: session.id, serverDraftId: nextDraft.id });
       setDraft(nextDraft);
-      setSession(await receiptSession(db, session.id));
+      setSession(await receiptSession(db, access, session.id));
       setScreen("review");
       await refreshLocal(db);
     });
@@ -387,7 +389,7 @@ export default function App() {
     if (draft.id !== session.server_draft_id) return;
     await withBusy(async () => {
       const op = session.confirm_operation_id!;
-      await enqueueOperation(db, {
+      await enqueueOperation(db, access, {
         operationId: op,
         kind: "confirm_purchase",
         payload: {
@@ -396,10 +398,10 @@ export default function App() {
           productMatchRevision: draft.productMatchRevision,
         },
       });
-      setPending((await pendingOutbox(db)).length);
+      setPending((await pendingOutbox(db, access)).length);
       const nextPantry = await confirmDraft(draft, op);
-      await clearOperation(db, op);
-      await completeReceiptSession(db, session.id);
+      await clearOperation(db, access, op);
+      await completeReceiptSession(db, access, session.id);
       setPantry(nextPantry);
       setDraft(null);
       setSession(null);
@@ -424,10 +426,10 @@ export default function App() {
     await withBusy(async () => {
       const op = operationId(kind);
       const payload = { lotId: item.lotId, kind, quantity: amount, unit: item.unit };
-      await enqueueOperation(db, { operationId: op, kind, payload });
-      setPending((await pendingOutbox(db)).length);
+      await enqueueOperation(db, access, { operationId: op, kind, payload });
+      setPending((await pendingOutbox(db, access)).length);
       const result = await stockAction({ operationId: op, ...payload });
-      await clearOperation(db, op);
+      await clearOperation(db, access, op);
       setPantry(result.pantry);
       setMessage(kind === "discard" ? `Discarded ${item.displayName}` : `Used ${item.displayName}`);
       await refreshLocal(db);
@@ -439,13 +441,13 @@ export default function App() {
     if (!db || !undoableMovement) return;
     await withBusy(async () => {
       const op = operationId("undo");
-      await enqueueOperation(db, {
+      await enqueueOperation(db, access, {
         operationId: op,
         kind: "undo_movement",
         payload: { movementId: undoableMovement.id },
       });
       const nextPantry = await undoMovement(undoableMovement.id, op);
-      await clearOperation(db, op);
+      await clearOperation(db, access, op);
       setPantry(nextPantry);
       setMessage(`Undid ${undoableMovement.kind} for ${undoableMovement.displayName}`);
       await refreshLocal(db);

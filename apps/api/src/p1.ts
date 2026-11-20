@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { extname, join } from "node:path";
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyRequest } from "fastify";
 import {
   barcodeLookupRequestSchema,
   confirmDraftRequestSchema,
@@ -53,6 +53,13 @@ import {
   recordProductAliasRejection,
   resolveProductAliasesWithStats,
 } from "./productAliases.js";
+import {
+  type AccessContext,
+  householdScopedId,
+  LEGACY_HOUSEHOLD_ID,
+  operationStorageId,
+  requireRequestAccess,
+} from "./accessContext.js";
 
 const FOUND_LOOKUP_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const NOT_FOUND_LOOKUP_TTL_MS = 6 * 60 * 60 * 1000;
@@ -134,18 +141,44 @@ function reviewedDraftContent(draft: ReceiptDraft) {
   };
 }
 
+function scopeProvisionalProductId(householdId: string, productId: string | undefined): string | undefined {
+  if (!productId || householdId === LEGACY_HOUSEHOLD_ID) return productId;
+  if (productId.startsWith("ocr:")) {
+    return householdScopedId("ocr", householdId, productId.slice("ocr:".length));
+  }
+  if (productId.startsWith("fixture:")) {
+    return householdScopedId("fixture", householdId, productId.slice("fixture:".length));
+  }
+  return productId;
+}
+
+function scopeProvisionalProducts(householdId: string, lines: ReceiptLineCandidate[]): ReceiptLineCandidate[] {
+  return lines.map((line) => ({
+    ...line,
+    productId: scopeProvisionalProductId(householdId, line.productId),
+  }));
+}
+
+function candidateStorageId(householdId: string, intakeId: string, lineId: string): string {
+  return householdScopedId("candidate", householdId, `${intakeId}:${lineId}`);
+}
+
 function fixtureFor(id: "edeka" | "kaufland"): ReceiptDraft {
   return id === "edeka" ? edekaReceipt : kauflandReceipt;
 }
 
-async function loadDraft(db: DatabaseSession, draftId: string): Promise<ReceiptDraft & { status: string }> {
+async function loadDraft(
+  db: DatabaseSession,
+  draftId: string,
+  householdId: string,
+): Promise<ReceiptDraft & { status: string }> {
   const draftResult = await db.query<DraftRow>(
     `SELECT id, store_name, purchased_at, currency, printed_total_minor, parser_provider, parser_version, status,
             review_revision,
             product_match_revision, product_matches_reviewed_revision,
             duplicate_review_state, duplicate_match_draft_id, duplicate_match_reason
-       FROM receipt_drafts WHERE id=$1`,
-    [draftId],
+       FROM receipt_drafts WHERE id=$1 AND household_id=$2`,
+    [draftId, householdId],
   );
   const row = draftResult.rows[0];
   if (!row) throw apiError(404, `Receipt draft ${draftId} was not found`);
@@ -227,6 +260,7 @@ function buildReceiptImportIdentity(draft: ReceiptDraft, sourceSha256: string): 
 
 async function findDuplicateReceipt(
   db: DatabaseSession,
+  householdId: string,
   identity: ReceiptImportIdentity,
 ): Promise<{ draftId: string; reason: "source_hash" | "content_fingerprint" | "retailer_time_total" | "fiscal_identity" } | undefined> {
   const result = await db.query<{
@@ -241,10 +275,11 @@ async function findDuplicateReceipt(
               ELSE 'retailer_time_total'
             END AS reason
        FROM receipt_import_identities
-      WHERE ($1::text IS NOT NULL AND fiscal_identity_key=$1)
+      WHERE household_id=$5
+        AND (($1::text IS NOT NULL AND fiscal_identity_key=$1)
          OR source_sha256=$2
          OR content_fingerprint=$3
-         OR retailer_identity_key=$4
+         OR retailer_identity_key=$4)
       ORDER BY CASE
         WHEN $1::text IS NOT NULL AND fiscal_identity_key=$1 THEN 1
         WHEN source_sha256=$2 THEN 2
@@ -252,7 +287,13 @@ async function findDuplicateReceipt(
         ELSE 4
       END, created_at ASC
       LIMIT 1`,
-    [identity.fiscalIdentityKey ?? null, identity.sourceSha256, identity.contentFingerprint, identity.retailerIdentityKey],
+    [
+      identity.fiscalIdentityKey ?? null,
+      identity.sourceSha256,
+      identity.contentFingerprint,
+      identity.retailerIdentityKey,
+      householdId,
+    ],
   );
   const row = result.rows[0];
   return row ? { draftId: row.draft_id, reason: row.reason } : undefined;
@@ -260,18 +301,26 @@ async function findDuplicateReceipt(
 
 async function saveReceiptImportIdentity(
   db: DatabaseSession,
+  householdId: string,
   draftId: string,
   identity: ReceiptImportIdentity,
 ): Promise<void> {
   await db.query(
     `INSERT INTO receipt_import_identities
-      (draft_id, source_sha256, fiscal_identity_key, retailer_identity_key, content_fingerprint)
-     VALUES($1,$2,$3,$4,$5)`,
-    [draftId, identity.sourceSha256, identity.fiscalIdentityKey ?? null, identity.retailerIdentityKey, identity.contentFingerprint],
+      (draft_id, household_id, source_sha256, fiscal_identity_key, retailer_identity_key, content_fingerprint)
+     VALUES($1,$2,$3,$4,$5,$6)`,
+    [
+      draftId,
+      householdId,
+      identity.sourceSha256,
+      identity.fiscalIdentityKey ?? null,
+      identity.retailerIdentityKey,
+      identity.contentFingerprint,
+    ],
   );
 }
 
-async function loadPantry(db: DatabaseSession) {
+async function loadPantry(db: DatabaseSession, householdId: string) {
   const result = await db.query<{
     lot_id: string;
     product_id: string;
@@ -291,8 +340,9 @@ async function loadPantry(db: DatabaseSession) {
        JOIN products p ON p.id=l.product_id
        JOIN purchase_lines pl ON pl.id=l.purchase_line_id
        JOIN purchases pu ON pu.id=pl.purchase_id
-      WHERE l.remaining_quantity > 0
+      WHERE l.household_id=$1 AND l.remaining_quantity > 0
       ORDER BY pu.purchased_at DESC, pl.sequence`,
+    [householdId],
   );
   return result.rows.map((row) => ({
     lotId: row.lot_id,
@@ -308,7 +358,7 @@ async function loadPantry(db: DatabaseSession) {
   }));
 }
 
-async function loadProducts(db: DatabaseSession) {
+async function loadProducts(db: DatabaseSession, householdId: string) {
   const result = await db.query<{
     id: string;
     kind: "packaged" | "generic";
@@ -318,7 +368,9 @@ async function loadProducts(db: DatabaseSession) {
     `SELECT id, kind, display_name, barcode
        FROM products
       WHERE id NOT LIKE 'ocr:%' AND id NOT LIKE 'fixture:%'
+        AND (owner_household_id IS NULL OR owner_household_id=$1)
       ORDER BY lower(display_name), id`,
+    [householdId],
   );
   return result.rows.map((row) => ({ id: row.id, kind: row.kind, displayName: row.display_name, barcode: row.barcode ?? undefined }));
 }
@@ -327,8 +379,25 @@ function isProvisionalProductId(productId: string | null | undefined): boolean {
   return !productId || productId.startsWith("ocr:") || productId.startsWith("fixture:");
 }
 
+function isHouseholdOwnedProductId(productId: string): boolean {
+  return isProvisionalProductId(productId) || productId.startsWith("product:") || productId.startsWith("generic:");
+}
+
+async function requireAccessibleProduct(db: DatabaseSession, householdId: string, productId: string): Promise<void> {
+  const product = await db.query<{ id: string } & Record<string, unknown>>(
+    `SELECT id
+       FROM products
+      WHERE id=$1
+        AND (owner_household_id IS NULL OR owner_household_id=$2)
+      LIMIT 1`,
+    [productId, householdId],
+  );
+  if (!product.rows[0]) throw apiError(404, `Product ${productId} was not found`);
+}
+
 async function initializeMatchingMetrics(
   tx: DatabaseSession,
+  householdId: string,
   draftId: string,
   storeName: string,
   lines: ReceiptLineCandidate[],
@@ -338,15 +407,15 @@ async function initializeMatchingMetrics(
   const stockLines = lines.filter((line) => line.role === "stock");
   await tx.query(
     `INSERT INTO matching_session_metrics
-      (receipt_draft_id, retailer_scope, eligible_stock_line_count, repeat_alias_eligible_count,
+      (receipt_draft_id, household_id, retailer_scope, eligible_stock_line_count, repeat_alias_eligible_count,
        repeat_alias_hit_count, automatic_preselection_count, review_started_at)
-     VALUES($1,$2,$3,$4,$5,$5,now())
+     VALUES($1,$2,$3,$4,$5,$6,$6,now())
      ON CONFLICT(receipt_draft_id) DO NOTHING`,
-    [draftId, normalizeRetailerScope(storeName), stockLines.length, repeatAliasEligible, repeatAliasHits],
+    [draftId, householdId, normalizeRetailerScope(storeName), stockLines.length, repeatAliasEligible, repeatAliasHits],
   );
 }
 
-async function matchingMetricsSummary(db: DatabaseSession) {
+async function matchingMetricsSummary(db: DatabaseSession, householdId: string) {
   const result = await db.query<{
     sessions: number | string;
     eligible_stock_lines: number | string;
@@ -373,7 +442,9 @@ async function matchingMetricsSummary(db: DatabaseSession) {
             coalesce(sum(manual_query_chars),0)::int AS manual_query_chars,
             count(review_completed_at)::int AS completed_reviews,
             avg(review_duration_ms) FILTER (WHERE review_duration_ms IS NOT NULL) AS average_review_duration_ms
-       FROM matching_session_metrics`,
+       FROM matching_session_metrics
+      WHERE household_id=$1`,
+    [householdId],
   );
   const row = result.rows[0];
   const eligible = Number(row?.repeat_alias_eligible ?? 0);
@@ -409,12 +480,13 @@ interface UnresolvedProductLineRow extends Record<string, unknown> {
 
 async function requireUnresolvedProductLine(
   tx: DatabaseSession,
+  householdId: string,
   draftId: string,
   lineId: string,
 ): Promise<UnresolvedProductLineRow> {
   const draft = await tx.query<{ status: string } & Record<string, unknown>>(
-    `SELECT status FROM receipt_drafts WHERE id=$1 FOR UPDATE`,
-    [draftId],
+    `SELECT status FROM receipt_drafts WHERE id=$1 AND household_id=$2 FOR UPDATE`,
+    [draftId, householdId],
   );
   if (!draft.rows[0]) throw apiError(404, `Receipt draft ${draftId} was not found`);
   if (draft.rows[0].status === "confirmed") throw apiError(409, "Confirmed receipt lines cannot be changed");
@@ -423,8 +495,8 @@ async function requireUnresolvedProductLine(
     `SELECT l.id, d.status, d.store_name, l.role, l.product_id
        FROM receipt_line_candidates l
        JOIN receipt_drafts d ON d.id=l.draft_id
-      WHERE d.id=$1 AND l.id=$2`,
-    [draftId, lineId],
+      WHERE d.id=$1 AND d.household_id=$2 AND l.id=$3`,
+    [draftId, householdId, lineId],
   );
   const line = result.rows[0];
   if (!line) throw apiError(404, `Receipt line ${lineId} was not found`);
@@ -462,6 +534,7 @@ async function lookupCachedOpenFoodFacts(
 
 async function resolveDraftLineWithBarcode(
   db: Database,
+  householdId: string,
   draftId: string,
   lineId: string,
   rawBarcode: string,
@@ -476,13 +549,13 @@ async function resolveDraftLineWithBarcode(
   }
 
   await db.transaction(async (tx) => {
-    await requireUnresolvedProductLine(tx, draftId, lineId);
+    await requireUnresolvedProductLine(tx, householdId, draftId, lineId);
     if (source === "barcode") {
       await tx.query(
         `UPDATE matching_session_metrics
             SET barcode_scan_count=barcode_scan_count+1
-          WHERE receipt_draft_id=$1`,
-        [draftId],
+          WHERE receipt_draft_id=$1 AND household_id=$2`,
+        [draftId, householdId],
       );
     }
   });
@@ -494,11 +567,11 @@ async function resolveDraftLineWithBarcode(
     throw apiError(502, error instanceof Error ? error.message : "Open Food Facts lookup failed");
   }
   if (!lookup.product) {
-    return { draft: await loadDraft(db, draftId), cacheHit: lookup.cacheHit };
+    return { draft: await loadDraft(db, draftId, householdId), cacheHit: lookup.cacheHit };
   }
 
   const persisted = await db.transaction(async (tx) => {
-    await requireUnresolvedProductLine(tx, draftId, lineId);
+    await requireUnresolvedProductLine(tx, householdId, draftId, lineId);
     const product = await persistOpenFoodFactsProduct(tx, lookup.product!);
     await tx.query(
       `UPDATE receipt_line_candidates
@@ -510,33 +583,41 @@ async function resolveDraftLineWithBarcode(
       `UPDATE receipt_drafts
           SET review_revision=review_revision+1,
               product_match_revision=product_match_revision+1
-        WHERE id=$1`,
-      [draftId],
+        WHERE id=$1 AND household_id=$2`,
+      [draftId, householdId],
     );
     await tx.query(
       `UPDATE matching_session_metrics
           SET correction_count=correction_count+1
-        WHERE receipt_draft_id=$1`,
-      [draftId],
+        WHERE receipt_draft_id=$1 AND household_id=$2`,
+      [draftId, householdId],
     );
     return product;
   });
 
   return {
-    draft: await loadDraft(db, draftId),
+    draft: await loadDraft(db, draftId, householdId),
     product: await loadProductDetail(db, persisted.id),
     cacheHit: lookup.cacheHit,
   };
 }
 
-async function readExistingOperation(db: DatabaseSession, operationId: string, expectedHash: string): Promise<JsonObject | undefined> {
+async function readExistingOperation(
+  db: DatabaseSession,
+  householdId: string,
+  operationId: string,
+  expectedHash: string,
+): Promise<JsonObject | undefined> {
   const result = await db.query<{
     payload_hash: string;
     state: string;
     result_json: JsonObject | string | null;
   } & Record<string, unknown>>(
-    `SELECT payload_hash, state, result_json FROM operation_intents WHERE id=$1`,
-    [operationId],
+    `SELECT payload_hash, state, result_json
+       FROM operation_intents
+      WHERE household_id=$1
+        AND (client_operation_id=$2 OR (client_operation_id IS NULL AND id=$2))`,
+    [householdId, operationId],
   );
   const row = result.rows[0];
   if (!row) return undefined;
@@ -549,7 +630,7 @@ async function readExistingOperation(db: DatabaseSession, operationId: string, e
   return jsonValue<JsonObject>(row.result_json) ?? {};
 }
 
-async function historyPurchases(db: DatabaseSession) {
+async function historyPurchases(db: DatabaseSession, householdId: string) {
   const result = await db.query<{
     id: string;
     receipt_draft_id: string;
@@ -562,8 +643,10 @@ async function historyPurchases(db: DatabaseSession) {
             count(pl.id)::int AS line_count
        FROM purchases p
        JOIN purchase_lines pl ON pl.purchase_id=p.id
+      WHERE p.household_id=$1
       GROUP BY p.id
       ORDER BY p.purchased_at DESC, p.created_at DESC`,
+    [householdId],
   );
   return result.rows.map((row) => ({
     id: row.id,
@@ -575,7 +658,7 @@ async function historyPurchases(db: DatabaseSession) {
   }));
 }
 
-async function historyMovements(db: DatabaseSession) {
+async function historyMovements(db: DatabaseSession, householdId: string) {
   const result = await db.query<{
     id: string;
     kind: string;
@@ -588,13 +671,17 @@ async function historyMovements(db: DatabaseSession) {
     occurred_at: string | Date;
     reverses_movement_id: string | null;
   } & Record<string, unknown>>(
-    `SELECT m.id, m.kind, m.operation_id, m.lot_id, l.product_id, p.display_name,
+    `SELECT m.id, m.kind, coalesce(oi.client_operation_id, m.operation_id) AS operation_id,
+            m.lot_id, l.product_id, p.display_name,
             m.quantity, m.normalized_unit, m.occurred_at, m.reverses_movement_id
        FROM stock_movements m
        JOIN stock_lots l ON l.id=m.lot_id
        JOIN products p ON p.id=l.product_id
+       JOIN operation_intents oi ON oi.id=m.operation_id
+      WHERE m.household_id=$1
       ORDER BY m.occurred_at DESC, m.id DESC
       LIMIT 100`,
+    [householdId],
   );
   return result.rows.map((row) => ({
     id: row.id,
@@ -610,7 +697,7 @@ async function historyMovements(db: DatabaseSession) {
   }));
 }
 
-async function historyPrices(db: DatabaseSession) {
+async function historyPrices(db: DatabaseSession, householdId: string) {
   const result = await db.query<{
     id: string;
     purchase_line_id: string;
@@ -628,8 +715,10 @@ async function historyPrices(db: DatabaseSession) {
        FROM price_observations po
        JOIN products p ON p.id=po.product_id
        JOIN purchase_lines pl ON pl.id=po.purchase_line_id
+      WHERE po.household_id=$1
       ORDER BY po.observed_at DESC, po.id DESC
       LIMIT 200`,
+    [householdId],
   );
   return result.rows.map((row) => ({
     id: row.id,
@@ -646,17 +735,29 @@ async function historyPrices(db: DatabaseSession) {
 }
 
 export function registerP1Routes(app: FastifyInstance, db: Database) {
+  const accessByRequest = new WeakMap<FastifyRequest, AccessContext>();
+  app.addHook("preHandler", async (request) => {
+    if (request.url === "/health") return;
+    accessByRequest.set(request, await requireRequestAccess(db, request));
+  });
+  const accessFor = (request: FastifyRequest): AccessContext => {
+    const access = accessByRequest.get(request);
+    if (!access) throw apiError(500, "Request access context was not initialized");
+    return access;
+  };
+
   app.post<{ Querystring: { intakeId?: string } }>("/receipt-drafts/from-image", async (request) => {
+    const access = accessFor(request);
     const intakeId = request.query.intakeId?.trim();
     if (!intakeId || intakeId.length < 8 || intakeId.length > 200) {
       throw apiError(400, "A stable intakeId is required");
     }
-    const draftId = `draft:${intakeId}`;
+    const draftId = householdScopedId("draft", access.householdId, intakeId);
     const existing = await db.query<{ id: string } & Record<string, unknown>>(
-      `SELECT id FROM receipt_drafts WHERE id=$1`,
-      [draftId],
+      `SELECT id FROM receipt_drafts WHERE id=$1 AND household_id=$2`,
+      [draftId, access.householdId],
     );
-    if (existing.rows.length > 0) return { draft: await loadDraft(db, draftId) };
+    if (existing.rows.length > 0) return { draft: await loadDraft(db, draftId, access.householdId) };
 
     const upload = await request.file();
     if (!upload) throw apiError(400, "A receipt image is required");
@@ -670,30 +771,36 @@ export function registerP1Routes(app: FastifyInstance, db: Database) {
     try {
       await writeFile(imagePath, buffer);
       const extracted = await extractReceiptFromImage(imagePath, draftId);
-      const sourceId = `source:${intakeId}`;
+      const sourceId = householdScopedId("source", access.householdId, intakeId);
       const sha256 = createHash("sha256").update(buffer).digest("hex");
       await db.transaction(async (tx) => {
         const alreadyCreated = await tx.query<{ id: string } & Record<string, unknown>>(
-          `SELECT id FROM receipt_drafts WHERE id=$1`,
-          [draftId],
+          `SELECT id FROM receipt_drafts WHERE id=$1 AND household_id=$2`,
+          [draftId, access.householdId],
         );
         if (alreadyCreated.rows.length > 0) return;
-        const aliasResolution = await resolveProductAliasesWithStats(tx, extracted.storeName, extracted.lines);
-        const resolvedLines = aliasResolution.lines;
+        const aliasResolution = await resolveProductAliasesWithStats(
+          tx,
+          extracted.storeName,
+          extracted.lines,
+          access.householdId,
+        );
+        const resolvedLines = scopeProvisionalProducts(access.householdId, aliasResolution.lines);
         const importIdentity = buildReceiptImportIdentity(extracted, sha256);
-        const duplicate = await findDuplicateReceipt(tx, importIdentity);
+        const duplicate = await findDuplicateReceipt(tx, access.householdId, importIdentity);
         await tx.query(
-          `INSERT INTO receipt_sources(id, kind, original_name, sha256, created_at)
-           VALUES($1, 'image-upload', $2, $3, $4)`,
-          [sourceId, upload.filename, sha256, new Date().toISOString()],
+          `INSERT INTO receipt_sources(id, household_id, kind, original_name, sha256, created_at)
+           VALUES($1,$2,'image-upload',$3,$4,$5)`,
+          [sourceId, access.householdId, upload.filename, sha256, new Date().toISOString()],
         );
         await tx.query(
           `INSERT INTO receipt_drafts
-            (id, source_id, store_name, purchased_at, currency, printed_total_minor, parser_provider, parser_version, status,
+            (id, household_id, source_id, store_name, purchased_at, currency, printed_total_minor, parser_provider, parser_version, status,
              duplicate_review_state, duplicate_match_draft_id, duplicate_match_reason)
-           VALUES($1,$2,$3,$4,$5,$6,$7,$8,'needs_review',$9,$10,$11)`,
+           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'needs_review',$10,$11,$12)`,
           [
             draftId,
+            access.householdId,
             sourceId,
             extracted.storeName,
             extracted.purchasedAt,
@@ -706,7 +813,7 @@ export function registerP1Routes(app: FastifyInstance, db: Database) {
             duplicate?.reason ?? null,
           ],
         );
-        await saveReceiptImportIdentity(tx, draftId, importIdentity);
+        await saveReceiptImportIdentity(tx, access.householdId, draftId, importIdentity);
         for (const line of resolvedLines) {
           await tx.query(
             `INSERT INTO receipt_line_candidates
@@ -715,7 +822,7 @@ export function registerP1Routes(app: FastifyInstance, db: Database) {
                explicit_count, product_id, price_basis_json, confidence, source_region, product_resolution)
              VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14::jsonb,$15,$16::jsonb,$17)`,
             [
-              `candidate:${intakeId}:${line.id}`,
+              candidateStorageId(access.householdId, intakeId, line.id),
               draftId,
               line.sequence,
               line.rawText,
@@ -737,6 +844,7 @@ export function registerP1Routes(app: FastifyInstance, db: Database) {
         }
         await initializeMatchingMetrics(
           tx,
+          access.householdId,
           draftId,
           extracted.storeName,
           resolvedLines,
@@ -744,44 +852,51 @@ export function registerP1Routes(app: FastifyInstance, db: Database) {
           aliasResolution.hitCount,
         );
       });
-      return { draft: await loadDraft(db, draftId) };
+      return { draft: await loadDraft(db, draftId, access.householdId) };
     } finally {
       await rm(workDir, { recursive: true, force: true });
     }
   });
 
   app.post("/receipt-drafts/from-fixture", async (request) => {
+    const access = accessFor(request);
     const body = createFixtureDraftRequestSchema.parse(request.body);
     const fixture = fixtureFor(body.fixtureId);
-    const draftId = `draft:${body.intakeId}`;
-    const sourceId = `source:${body.intakeId}`;
+    const draftId = householdScopedId("draft", access.householdId, body.intakeId);
+    const sourceId = householdScopedId("source", access.householdId, body.intakeId);
 
     await db.transaction(async (tx) => {
       const existing = await tx.query<{ id: string } & Record<string, unknown>>(
-        `SELECT id FROM receipt_drafts WHERE id=$1`,
-        [draftId],
+        `SELECT id FROM receipt_drafts WHERE id=$1 AND household_id=$2`,
+        [draftId, access.householdId],
       );
       if (existing.rows.length > 0) return;
-      const aliasResolution = await resolveProductAliasesWithStats(tx, fixture.storeName, fixture.lines);
-      const resolvedLines = aliasResolution.lines;
+      const aliasResolution = await resolveProductAliasesWithStats(
+        tx,
+        fixture.storeName,
+        fixture.lines,
+        access.householdId,
+      );
+      const resolvedLines = scopeProvisionalProducts(access.householdId, aliasResolution.lines);
 
       const sourceFingerprint = createHash("sha256")
         .update(`${body.intakeId}:${body.fixtureId}:${body.originalName}`)
         .digest("hex");
       const importIdentity = buildReceiptImportIdentity(fixture, sourceFingerprint);
-      const duplicate = await findDuplicateReceipt(tx, importIdentity);
+      const duplicate = await findDuplicateReceipt(tx, access.householdId, importIdentity);
       await tx.query(
-        `INSERT INTO receipt_sources(id, kind, original_name, sha256, created_at)
-         VALUES($1, 'fixture-reference', $2, $3, $4)`,
-        [sourceId, body.originalName, sourceFingerprint, new Date().toISOString()],
+        `INSERT INTO receipt_sources(id, household_id, kind, original_name, sha256, created_at)
+         VALUES($1,$2,'fixture-reference',$3,$4,$5)`,
+        [sourceId, access.householdId, body.originalName, sourceFingerprint, new Date().toISOString()],
       );
       await tx.query(
         `INSERT INTO receipt_drafts
-          (id, source_id, store_name, purchased_at, currency, printed_total_minor, parser_provider, parser_version, status,
+          (id, household_id, source_id, store_name, purchased_at, currency, printed_total_minor, parser_provider, parser_version, status,
            duplicate_review_state, duplicate_match_draft_id, duplicate_match_reason)
-         VALUES($1,$2,$3,$4,$5,$6,$7,$8,'needs_review',$9,$10,$11)`,
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'needs_review',$10,$11,$12)`,
         [
           draftId,
+          access.householdId,
           sourceId,
           fixture.storeName,
           fixture.purchasedAt,
@@ -794,7 +909,7 @@ export function registerP1Routes(app: FastifyInstance, db: Database) {
           duplicate?.reason ?? null,
         ],
       );
-      await saveReceiptImportIdentity(tx, draftId, importIdentity);
+      await saveReceiptImportIdentity(tx, access.householdId, draftId, importIdentity);
       for (const line of resolvedLines) {
         await tx.query(
           `INSERT INTO receipt_line_candidates
@@ -803,7 +918,7 @@ export function registerP1Routes(app: FastifyInstance, db: Database) {
              explicit_count, product_id, price_basis_json, confidence, source_region, product_resolution)
            VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14::jsonb,$15,$16::jsonb,$17)`,
           [
-            `candidate:${body.intakeId}:${line.id}`,
+            candidateStorageId(access.householdId, body.intakeId, line.id),
             draftId,
             line.sequence,
             line.rawText,
@@ -825,6 +940,7 @@ export function registerP1Routes(app: FastifyInstance, db: Database) {
       }
       await initializeMatchingMetrics(
         tx,
+        access.householdId,
         draftId,
         fixture.storeName,
         resolvedLines,
@@ -833,14 +949,16 @@ export function registerP1Routes(app: FastifyInstance, db: Database) {
       );
     });
 
-    return { draft: await loadDraft(db, draftId) };
+    return { draft: await loadDraft(db, draftId, access.householdId) };
   });
 
-  app.get<{ Params: { draftId: string } }>("/receipt-drafts/:draftId", async (request) => ({
-    draft: await loadDraft(db, request.params.draftId),
-  }));
+  app.get<{ Params: { draftId: string } }>("/receipt-drafts/:draftId", async (request) => {
+    const access = accessFor(request);
+    return { draft: await loadDraft(db, request.params.draftId, access.householdId) };
+  });
 
   app.patch<{ Params: { draftId: string } }>("/receipt-drafts/:draftId/duplicate-review", async (request) => {
+    const access = accessFor(request);
     const body = resolveDuplicateReviewRequestSchema.parse(request.body);
     await db.transaction(async (tx) => {
       const draft = await tx.query<{
@@ -848,8 +966,8 @@ export function registerP1Routes(app: FastifyInstance, db: Database) {
         duplicate_match_draft_id: string | null;
       } & Record<string, unknown>>(
         `SELECT duplicate_review_state, duplicate_match_draft_id
-           FROM receipt_drafts WHERE id=$1 FOR UPDATE`,
-        [request.params.draftId],
+           FROM receipt_drafts WHERE id=$1 AND household_id=$2 FOR UPDATE`,
+        [request.params.draftId, access.householdId],
       );
       const row = draft.rows[0];
       if (!row) throw apiError(404, `Receipt draft ${request.params.draftId} was not found`);
@@ -866,19 +984,20 @@ export function registerP1Routes(app: FastifyInstance, db: Database) {
         `UPDATE receipt_drafts
             SET duplicate_review_state=$2,
                 review_revision=review_revision+1
-          WHERE id=$1`,
-        [request.params.draftId, body.action],
+          WHERE id=$1 AND household_id=$3`,
+        [request.params.draftId, body.action, access.householdId],
       );
     });
-    return { draft: await loadDraft(db, request.params.draftId) };
+    return { draft: await loadDraft(db, request.params.draftId, access.householdId) };
   });
 
   app.patch<{ Params: { draftId: string; lineId: string } }>("/receipt-drafts/:draftId/lines/:lineId", async (request) => {
+    const access = accessFor(request);
     const body = updateDraftLineRequestSchema.parse(request.body);
     await db.transaction(async (tx) => {
       const draft = await tx.query<{ status: string; store_name: string } & Record<string, unknown>>(
-        `SELECT status, store_name FROM receipt_drafts WHERE id=$1 FOR UPDATE`,
-        [request.params.draftId],
+        `SELECT status, store_name FROM receipt_drafts WHERE id=$1 AND household_id=$2 FOR UPDATE`,
+        [request.params.draftId, access.householdId],
       );
       if (!draft.rows[0]) throw apiError(404, `Receipt draft ${request.params.draftId} was not found`);
       if (draft.rows[0].status === "confirmed") throw apiError(409, "Confirmed receipt lines cannot be edited");
@@ -896,19 +1015,20 @@ export function registerP1Routes(app: FastifyInstance, db: Database) {
       );
       if (!updated.rows[0]) throw apiError(404, `Receipt line ${request.params.lineId} was not found`);
       await tx.query(
-        `UPDATE receipt_drafts SET review_revision=review_revision+1 WHERE id=$1`,
-        [request.params.draftId],
+        `UPDATE receipt_drafts SET review_revision=review_revision+1 WHERE id=$1 AND household_id=$2`,
+        [request.params.draftId, access.householdId],
       );
     });
-    return { draft: await loadDraft(db, request.params.draftId) };
+    return { draft: await loadDraft(db, request.params.draftId, access.householdId) };
   });
 
   app.patch<{ Params: { draftId: string; lineId: string } }>("/receipt-drafts/:draftId/lines/:lineId/product", async (request) => {
+    const access = accessFor(request);
     const body = resolveDraftLineProductRequestSchema.parse(request.body);
     await db.transaction(async (tx) => {
       const draft = await tx.query<{ status: string; store_name: string } & Record<string, unknown>>(
-        `SELECT status, store_name FROM receipt_drafts WHERE id=$1 FOR UPDATE`,
-        [request.params.draftId],
+        `SELECT status, store_name FROM receipt_drafts WHERE id=$1 AND household_id=$2 FOR UPDATE`,
+        [request.params.draftId, access.householdId],
       );
       if (!draft.rows[0]) throw apiError(404, `Receipt draft ${request.params.draftId} was not found`);
       if (draft.rows[0].status === "confirmed") throw apiError(409, "Confirmed receipt lines cannot be edited");
@@ -943,8 +1063,12 @@ export function registerP1Routes(app: FastifyInstance, db: Database) {
           throw apiError(409, "This receipt line does not have a matched product to reject");
         }
         const persistedProduct = await tx.query<{ id: string } & Record<string, unknown>>(
-          `SELECT id FROM products WHERE id=$1 LIMIT 1`,
-          [currentProductId],
+          `SELECT id
+             FROM products
+            WHERE id=$1
+              AND (owner_household_id IS NULL OR owner_household_id=$2)
+            LIMIT 1`,
+          [currentProductId, access.householdId],
         );
         if (persistedProduct.rows[0]) {
           await recordProductAliasRejection(
@@ -960,19 +1084,24 @@ export function registerP1Routes(app: FastifyInstance, db: Database) {
             currentProductId,
             new Date().toISOString(),
             request.params.draftId,
+            access.householdId,
           );
         }
-        productId = provisionalProductId(draft.rows[0].store_name, line.rows[0].raw_text);
+        productId = scopeProvisionalProductId(
+          access.householdId,
+          provisionalProductId(draft.rows[0].store_name, line.rows[0].raw_text),
+        )!;
       } else if (body.action === "match") {
         const existingProduct = await tx.query<{ id: string } & Record<string, unknown>>(
           `SELECT id FROM products
             WHERE id=$1 AND id NOT LIKE 'ocr:%' AND id NOT LIKE 'fixture:%'
+              AND (owner_household_id IS NULL OR owner_household_id=$4)
            UNION
            SELECT product_id AS id FROM receipt_line_candidates
             WHERE draft_id=$2 AND id<>$3 AND product_id=$1
               AND product_id NOT LIKE 'ocr:%' AND product_id NOT LIKE 'fixture:%'
            LIMIT 1`,
-          [body.productId, request.params.draftId, request.params.lineId],
+          [body.productId, request.params.draftId, request.params.lineId, access.householdId],
         );
         if (!existingProduct.rows[0]) throw apiError(404, `Product ${body.productId} was not found`);
         productId = body.productId;
@@ -992,34 +1121,39 @@ export function registerP1Routes(app: FastifyInstance, db: Database) {
         `UPDATE receipt_drafts
             SET review_revision=review_revision+1,
                 product_match_revision=product_match_revision+$2
-          WHERE id=$1`,
-        [request.params.draftId, changed ? 1 : 0],
+          WHERE id=$1 AND household_id=$3`,
+        [request.params.draftId, changed ? 1 : 0, access.householdId],
       );
       await tx.query(
         `UPDATE matching_session_metrics
             SET correction_count=correction_count+$2,
                 wrong_preselection_count=wrong_preselection_count+$3
-          WHERE receipt_draft_id=$1`,
-        [request.params.draftId, changed ? 1 : 0, rejectedPreselection ? 1 : 0],
+          WHERE receipt_draft_id=$1 AND household_id=$4`,
+        [request.params.draftId, changed ? 1 : 0, rejectedPreselection ? 1 : 0, access.householdId],
       );
     });
-    return { draft: await loadDraft(db, request.params.draftId) };
+    return { draft: await loadDraft(db, request.params.draftId, access.householdId) };
   });
 
   app.post<{ Params: { draftId: string } }>("/receipt-drafts/:draftId/confirm", async (request) => {
+    const access = accessFor(request);
     const body = confirmDraftRequestSchema.parse(request.body);
+    const storageOperationId = operationStorageId(access.householdId, body.operationId);
 
     const result = await db.transaction(async (tx) => {
       const lockedDraft = await tx.query<{ status: string } & Record<string, unknown>>(
-        `SELECT status FROM receipt_drafts WHERE id=$1 FOR UPDATE`,
-        [request.params.draftId],
+        `SELECT status
+           FROM receipt_drafts
+          WHERE id=$1 AND household_id=$2
+          FOR UPDATE`,
+        [request.params.draftId, access.householdId],
       );
       if (!lockedDraft.rows[0]) throw apiError(404, `Receipt draft ${request.params.draftId} was not found`);
 
-      const draft = await loadDraft(tx, request.params.draftId);
+      const draft = await loadDraft(tx, request.params.draftId, access.householdId);
       if (body.reviewRevision === undefined || body.productMatchRevision === undefined) {
         const legacyHash = payloadHash({ kind: "confirm-purchase", draftId: request.params.draftId });
-        const legacyPrior = await readExistingOperation(tx, body.operationId, legacyHash);
+        const legacyPrior = await readExistingOperation(tx, access.householdId, body.operationId, legacyHash);
         if (legacyPrior) return legacyPrior;
         throw apiError(409, "A new confirmation requires the revisions from the reviewed receipt draft");
       }
@@ -1032,7 +1166,7 @@ export function registerP1Routes(app: FastifyInstance, db: Database) {
         eventAt: body.eventAt ?? null,
         reviewedDraft: reviewedDraftContent(draft),
       });
-      const prior = await readExistingOperation(tx, body.operationId, hash);
+      const prior = await readExistingOperation(tx, access.householdId, body.operationId, hash);
       if (prior) return prior;
 
       if (draft.reviewRevision !== body.reviewRevision || draft.productMatchRevision !== body.productMatchRevision) {
@@ -1043,8 +1177,10 @@ export function registerP1Routes(app: FastifyInstance, db: Database) {
       }
 
       const alreadyConfirmed = await tx.query<{ operation_id: string } & Record<string, unknown>>(
-        `SELECT operation_id FROM purchases WHERE receipt_draft_id=$1`,
-        [request.params.draftId],
+        `SELECT operation_id
+           FROM purchases
+          WHERE receipt_draft_id=$1 AND household_id=$2`,
+        [request.params.draftId, access.householdId],
       );
       if (alreadyConfirmed.rows[0]) {
         throw apiError(409, `Receipt draft ${request.params.draftId} is already confirmed`);
@@ -1063,28 +1199,32 @@ export function registerP1Routes(app: FastifyInstance, db: Database) {
 
       const eventAt = body.eventAt ?? new Date().toISOString();
       await tx.query(
-        `INSERT INTO operation_intents(id, kind, payload_hash, state, original_event_at)
-         VALUES($1,'confirm_purchase',$2,'started',$3)`,
-        [body.operationId, hash, eventAt],
+        `INSERT INTO operation_intents
+          (id, household_id, client_operation_id, kind, payload_hash, state, original_event_at)
+         VALUES($1,$2,$3,'confirm_purchase',$4,'started',$5)`,
+        [storageOperationId, access.householdId, body.operationId, hash, eventAt],
       );
 
       for (const line of draft.lines) {
         if (line.role !== "stock" || !line.productId) continue;
         const kind = line.productId.startsWith("generic:") || line.productId.includes("unknown") ? "generic" : "packaged";
+        const ownerHouseholdId = isHouseholdOwnedProductId(line.productId) ? access.householdId : null;
         await tx.query(
-          `INSERT INTO products(id, kind, display_name)
-           VALUES($1,$2,$3)
+          `INSERT INTO products(id, kind, display_name, owner_household_id)
+           VALUES($1,$2,$3,$4)
            ON CONFLICT(id) DO NOTHING`,
-          [line.productId, kind, line.rawText],
+          [line.productId, kind, line.rawText, ownerHouseholdId],
         );
       }
 
-      const confirmation = confirmPurchase({ operationId: body.operationId, draft, now: eventAt }, createLedger());
+      const confirmation = confirmPurchase({ operationId: storageOperationId, draft, now: eventAt }, createLedger());
       await tx.query(
-        `INSERT INTO purchases(id, operation_id, receipt_draft_id, store_name, purchased_at, currency, printed_total_minor)
-         VALUES($1,$2,$3,$4,$5,$6,$7)`,
+        `INSERT INTO purchases
+          (id, household_id, operation_id, receipt_draft_id, store_name, purchased_at, currency, printed_total_minor)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,
         [
           confirmation.purchase.id,
+          access.householdId,
           confirmation.purchase.operationId,
           confirmation.purchase.receiptDraftId,
           confirmation.purchase.storeName,
@@ -1119,15 +1259,22 @@ export function registerP1Routes(app: FastifyInstance, db: Database) {
         );
       }
 
-      await learnProductAliases(tx, confirmation.purchase.storeName, confirmation.purchase.lines, eventAt);
+      await learnProductAliases(
+        tx,
+        confirmation.purchase.storeName,
+        confirmation.purchase.lines,
+        eventAt,
+        access.householdId,
+      );
 
       for (const price of confirmation.prices) {
         await tx.query(
           `INSERT INTO price_observations
-            (id, purchase_line_id, product_id, store_name, observed_at, paid_minor, currency, basis_json)
-           VALUES($1,$2,$3,$4,$5,$6,$7,$8::jsonb)`,
+            (id, household_id, purchase_line_id, product_id, store_name, observed_at, paid_minor, currency, basis_json)
+           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb)`,
           [
             price.id,
+            access.householdId,
             price.purchaseLineId,
             price.productId,
             price.storeName,
@@ -1142,19 +1289,28 @@ export function registerP1Routes(app: FastifyInstance, db: Database) {
       for (const lot of confirmation.lots) {
         await tx.query(
           `INSERT INTO stock_lots
-            (id, product_id, purchase_line_id, acquired_quantity, remaining_quantity, normalized_unit)
-           VALUES($1,$2,$3,$4,$5,$6)`,
-          [lot.id, lot.productId, lot.purchaseLineId, lot.acquired.value, lot.remaining.value, lot.remaining.unit],
+            (id, household_id, product_id, purchase_line_id, acquired_quantity, remaining_quantity, normalized_unit)
+           VALUES($1,$2,$3,$4,$5,$6,$7)`,
+          [
+            lot.id,
+            access.householdId,
+            lot.productId,
+            lot.purchaseLineId,
+            lot.acquired.value,
+            lot.remaining.value,
+            lot.remaining.unit,
+          ],
         );
       }
 
       for (const movement of confirmation.movements) {
         await tx.query(
           `INSERT INTO stock_movements
-            (id, operation_id, kind, lot_id, purchase_line_id, quantity, normalized_unit, occurred_at, reverses_movement_id)
-           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+            (id, household_id, operation_id, kind, lot_id, purchase_line_id, quantity, normalized_unit, occurred_at, reverses_movement_id)
+           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
           [
             movement.id,
+            access.householdId,
             movement.operationId,
             movement.kind,
             movement.lotId,
@@ -1171,15 +1327,15 @@ export function registerP1Routes(app: FastifyInstance, db: Database) {
         `UPDATE receipt_drafts
             SET status='confirmed',
                 product_matches_reviewed_revision=product_match_revision
-          WHERE id=$1`,
-        [request.params.draftId],
+          WHERE id=$1 AND household_id=$2`,
+        [request.params.draftId, access.householdId],
       );
       await tx.query(
         `UPDATE matching_session_metrics
             SET review_completed_at=now(),
                 review_duration_ms=GREATEST(0, floor(extract(epoch FROM (now()-coalesce(review_started_at, now()))) * 1000)::bigint)
-          WHERE receipt_draft_id=$1`,
-        [request.params.draftId],
+          WHERE receipt_draft_id=$1 AND household_id=$2`,
+        [request.params.draftId, access.householdId],
       );
       const summary = {
         purchaseId: confirmation.purchase.id,
@@ -1189,22 +1345,26 @@ export function registerP1Routes(app: FastifyInstance, db: Database) {
         priceCount: confirmation.prices.length,
       };
       await tx.query(
-        `UPDATE operation_intents SET state='committed', result_json=$2::jsonb, updated_at=now() WHERE id=$1`,
-        [body.operationId, JSON.stringify(summary)],
+        `UPDATE operation_intents
+            SET state='committed', result_json=$3::jsonb, updated_at=now()
+          WHERE id=$1 AND household_id=$2`,
+        [storageOperationId, access.householdId, JSON.stringify(summary)],
       );
       return summary;
     });
 
-    return { confirmation: result, pantry: await loadPantry(db) };
+    return { confirmation: result, pantry: await loadPantry(db, access.householdId) };
   });
 
   app.post<{ Params: { draftId: string; lineId: string } }>(
     "/receipt-drafts/:draftId/lines/:lineId/products/barcode",
     async (request) => {
+      const access = accessFor(request);
       const parsed = barcodeLookupRequestSchema.safeParse(request.body);
       if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "A barcode is required");
       return resolveDraftLineWithBarcode(
         db,
+        access.householdId,
         request.params.draftId,
         request.params.lineId,
         parsed.data.barcode,
@@ -1217,17 +1377,18 @@ export function registerP1Routes(app: FastifyInstance, db: Database) {
   app.post<{ Params: { draftId: string; lineId: string } }>(
     "/receipt-drafts/:draftId/lines/:lineId/products/search",
     async (request) => {
+      const access = accessFor(request);
       const parsed = externalProductSearchRequestSchema.safeParse(request.body);
       if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "A product search query is required");
       const query = parsed.data.query.trim();
       await db.transaction(async (tx) => {
-        await requireUnresolvedProductLine(tx, request.params.draftId, request.params.lineId);
+        await requireUnresolvedProductLine(tx, access.householdId, request.params.draftId, request.params.lineId);
         await tx.query(
           `UPDATE matching_session_metrics
               SET external_search_count=external_search_count+1,
                   manual_query_chars=manual_query_chars+$2
-            WHERE receipt_draft_id=$1`,
-          [request.params.draftId, query.length],
+            WHERE receipt_draft_id=$1 AND household_id=$3`,
+          [request.params.draftId, query.length, access.householdId],
         );
       });
 
@@ -1256,10 +1417,12 @@ export function registerP1Routes(app: FastifyInstance, db: Database) {
   app.post<{ Params: { draftId: string; lineId: string } }>(
     "/receipt-drafts/:draftId/lines/:lineId/products/search/choose",
     async (request) => {
+      const access = accessFor(request);
       const parsed = barcodeLookupRequestSchema.safeParse(request.body);
       if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "A product barcode is required");
       return resolveDraftLineWithBarcode(
         db,
+        access.householdId,
         request.params.draftId,
         request.params.lineId,
         parsed.data.barcode,
@@ -1270,18 +1433,25 @@ export function registerP1Routes(app: FastifyInstance, db: Database) {
   );
 
   app.get<{ Params: { productId: string } }>("/products/:productId", async (request) => {
+    const access = accessFor(request);
+    await requireAccessibleProduct(db, access.householdId, request.params.productId);
     const detail = await loadProductDetail(db, request.params.productId);
     if (!detail) throw apiError(404, `Product ${request.params.productId} was not found`);
     return { detail };
   });
 
   app.post<{ Params: { productId: string } }>("/products/:productId/open-prices/refresh", async (request) => {
+    const access = accessFor(request);
     const productResult = await db.query<{
       id: string;
       barcode: string | null;
     } & Record<string, unknown>>(
-      `SELECT id, barcode FROM products WHERE id=$1 LIMIT 1`,
-      [request.params.productId],
+      `SELECT id, barcode
+         FROM products
+        WHERE id=$1
+          AND (owner_household_id IS NULL OR owner_household_id=$2)
+        LIMIT 1`,
+      [request.params.productId, access.householdId],
     );
     const product = productResult.rows[0];
     if (!product) throw apiError(404, `Product ${request.params.productId} was not found`);
@@ -1309,14 +1479,19 @@ export function registerP1Routes(app: FastifyInstance, db: Database) {
   });
 
   app.post<{ Params: { productId: string } }>("/products/:productId/usda/search", async (request) => {
+    const access = accessFor(request);
     const parsed = usdaSearchRequestSchema.safeParse(request.body);
     if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "A generic-food search query is required");
     const productResult = await db.query<{
       id: string;
       kind: "packaged" | "generic";
     } & Record<string, unknown>>(
-      `SELECT id, kind FROM products WHERE id=$1 LIMIT 1`,
-      [request.params.productId],
+      `SELECT id, kind
+         FROM products
+        WHERE id=$1
+          AND (owner_household_id IS NULL OR owner_household_id=$2)
+        LIMIT 1`,
+      [request.params.productId, access.householdId],
     );
     const product = productResult.rows[0];
     if (!product) throw apiError(404, `Product ${request.params.productId} was not found`);
@@ -1346,14 +1521,19 @@ export function registerP1Routes(app: FastifyInstance, db: Database) {
   });
 
   app.post<{ Params: { productId: string } }>("/products/:productId/usda/map", async (request) => {
+    const access = accessFor(request);
     const parsed = usdaMapRequestSchema.safeParse(request.body);
     if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "A USDA food ID is required");
     const productResult = await db.query<{
       id: string;
       kind: "packaged" | "generic";
     } & Record<string, unknown>>(
-      `SELECT id, kind FROM products WHERE id=$1 LIMIT 1`,
-      [request.params.productId],
+      `SELECT id, kind
+         FROM products
+        WHERE id=$1
+          AND (owner_household_id IS NULL OR owner_household_id=$2)
+        LIMIT 1`,
+      [request.params.productId, access.householdId],
     );
     const product = productResult.rows[0];
     if (!product) throw apiError(404, `Product ${request.params.productId} was not found`);
@@ -1376,26 +1556,49 @@ export function registerP1Routes(app: FastifyInstance, db: Database) {
     return { detail: await loadProductDetail(db, product.id), cacheHit: Boolean(cached) };
   });
 
-  app.get("/pantry", async () => ({ pantry: await loadPantry(db) }));
-  app.get("/products", async () => ({ products: await loadProducts(db) }));
-  app.get("/matching-metrics", async () => matchingMetricsSummary(db));
-  app.get("/history/purchases", async () => ({ purchases: await historyPurchases(db) }));
-  app.get("/history/movements", async () => ({ movements: await historyMovements(db) }));
-  app.get("/history/prices", async () => ({ prices: await historyPrices(db) }));
+  app.get("/pantry", async (request) => {
+    const access = accessFor(request);
+    return { pantry: await loadPantry(db, access.householdId) };
+  });
+  app.get("/products", async (request) => {
+    const access = accessFor(request);
+    return { products: await loadProducts(db, access.householdId) };
+  });
+  app.get("/matching-metrics", async (request) => {
+    const access = accessFor(request);
+    return matchingMetricsSummary(db, access.householdId);
+  });
+  app.get("/history/purchases", async (request) => {
+    const access = accessFor(request);
+    return { purchases: await historyPurchases(db, access.householdId) };
+  });
+  app.get("/history/movements", async (request) => {
+    const access = accessFor(request);
+    return { movements: await historyMovements(db, access.householdId) };
+  });
+  app.get("/history/prices", async (request) => {
+    const access = accessFor(request);
+    return { prices: await historyPrices(db, access.householdId) };
+  });
 
   app.post<{ Params: { lotId: string } }>("/lots/:lotId/action", async (request) => {
+    const access = accessFor(request);
     const body = stockActionRequestSchema.parse(request.body);
+    const storageOperationId = operationStorageId(access.householdId, body.operationId);
     const hash = payloadHash({ kind: body.kind, lotId: request.params.lotId, quantity: body.quantity, unit: body.unit });
     const result = await db.transaction(async (tx) => {
-      const prior = await readExistingOperation(tx, body.operationId, hash);
+      const prior = await readExistingOperation(tx, access.householdId, body.operationId, hash);
       if (prior) return prior;
 
       const lotResult = await tx.query<{
         remaining_quantity: number | string;
         normalized_unit: "piece" | "g" | "ml";
       } & Record<string, unknown>>(
-        `SELECT remaining_quantity, normalized_unit FROM stock_lots WHERE id=$1 FOR UPDATE`,
-        [request.params.lotId],
+        `SELECT remaining_quantity, normalized_unit
+           FROM stock_lots
+          WHERE id=$1 AND household_id=$2
+          FOR UPDATE`,
+        [request.params.lotId, access.householdId],
       );
       const lot = lotResult.rows[0];
       if (!lot) throw apiError(404, `Lot ${request.params.lotId} was not found`);
@@ -1405,34 +1608,42 @@ export function registerP1Routes(app: FastifyInstance, db: Database) {
 
       const eventAt = body.eventAt ?? new Date().toISOString();
       await tx.query(
-        `INSERT INTO operation_intents(id, kind, payload_hash, state, original_event_at)
-         VALUES($1,$2,$3,'started',$4)`,
-        [body.operationId, body.kind, hash, eventAt],
+        `INSERT INTO operation_intents
+          (id, household_id, client_operation_id, kind, payload_hash, state, original_event_at)
+         VALUES($1,$2,$3,$4,$5,'started',$6)`,
+        [storageOperationId, access.householdId, body.operationId, body.kind, hash, eventAt],
       );
       const nextRemaining = remaining - body.quantity;
-      await tx.query(`UPDATE stock_lots SET remaining_quantity=$2 WHERE id=$1`, [request.params.lotId, nextRemaining]);
-      const movementId = `${body.operationId}:movement`;
+      await tx.query(
+        `UPDATE stock_lots SET remaining_quantity=$3 WHERE id=$1 AND household_id=$2`,
+        [request.params.lotId, access.householdId, nextRemaining],
+      );
+      const movementId = `${storageOperationId}:movement`;
       await tx.query(
         `INSERT INTO stock_movements
-          (id, operation_id, kind, lot_id, quantity, normalized_unit, occurred_at)
-         VALUES($1,$2,$3,$4,$5,$6,$7)`,
-        [movementId, body.operationId, body.kind, request.params.lotId, body.quantity, body.unit, eventAt],
+          (id, household_id, operation_id, kind, lot_id, quantity, normalized_unit, occurred_at)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,
+        [movementId, access.householdId, storageOperationId, body.kind, request.params.lotId, body.quantity, body.unit, eventAt],
       );
       const summary = { movementId, lotId: request.params.lotId, remaining: nextRemaining, unit: body.unit, kind: body.kind };
       await tx.query(
-        `UPDATE operation_intents SET state='committed', result_json=$2::jsonb, updated_at=now() WHERE id=$1`,
-        [body.operationId, JSON.stringify(summary)],
+        `UPDATE operation_intents
+            SET state='committed', result_json=$3::jsonb, updated_at=now()
+          WHERE id=$1 AND household_id=$2`,
+        [storageOperationId, access.householdId, JSON.stringify(summary)],
       );
       return summary;
     });
-    return { result, pantry: await loadPantry(db) };
+    return { result, pantry: await loadPantry(db, access.householdId) };
   });
 
   app.post<{ Params: { movementId: string } }>("/movements/:movementId/undo", async (request) => {
+    const access = accessFor(request);
     const body = undoMovementRequestSchema.parse(request.body);
+    const storageOperationId = operationStorageId(access.householdId, body.operationId);
     const hash = payloadHash({ kind: "undo", movementId: request.params.movementId });
     const result = await db.transaction(async (tx) => {
-      const prior = await readExistingOperation(tx, body.operationId, hash);
+      const prior = await readExistingOperation(tx, access.householdId, body.operationId, hash);
       if (prior) return prior;
 
       const movementResult = await tx.query<{
@@ -1443,8 +1654,10 @@ export function registerP1Routes(app: FastifyInstance, db: Database) {
         normalized_unit: "piece" | "g" | "ml";
       } & Record<string, unknown>>(
         `SELECT id, kind, lot_id, quantity, normalized_unit
-           FROM stock_movements WHERE id=$1 FOR UPDATE`,
-        [request.params.movementId],
+           FROM stock_movements
+          WHERE id=$1 AND household_id=$2
+          FOR UPDATE`,
+        [request.params.movementId, access.householdId],
       );
       const movement = movementResult.rows[0];
       if (!movement) throw apiError(404, `Movement ${request.params.movementId} was not found`);
@@ -1452,39 +1665,50 @@ export function registerP1Routes(app: FastifyInstance, db: Database) {
         throw apiError(409, `Movement ${movement.id} cannot be undone by this P1 flow`);
       }
       const reversal = await tx.query<{ id: string } & Record<string, unknown>>(
-        `SELECT id FROM stock_movements WHERE reverses_movement_id=$1`,
-        [movement.id],
+        `SELECT id
+           FROM stock_movements
+          WHERE reverses_movement_id=$1 AND household_id=$2`,
+        [movement.id, access.householdId],
       );
       if (reversal.rows[0]) throw apiError(409, `Movement ${movement.id} is already reversed`);
 
       const lotResult = await tx.query<{ remaining_quantity: number | string } & Record<string, unknown>>(
-        `SELECT remaining_quantity FROM stock_lots WHERE id=$1 FOR UPDATE`,
-        [movement.lot_id],
+        `SELECT remaining_quantity
+           FROM stock_lots
+          WHERE id=$1 AND household_id=$2
+          FOR UPDATE`,
+        [movement.lot_id, access.householdId],
       );
       const lot = lotResult.rows[0];
       if (!lot) throw apiError(404, `Lot ${movement.lot_id} was not found`);
       const restored = Number(lot.remaining_quantity) + Number(movement.quantity);
       const eventAt = body.eventAt ?? new Date().toISOString();
       await tx.query(
-        `INSERT INTO operation_intents(id, kind, payload_hash, state, original_event_at)
-         VALUES($1,'undo_movement',$2,'started',$3)`,
-        [body.operationId, hash, eventAt],
+        `INSERT INTO operation_intents
+          (id, household_id, client_operation_id, kind, payload_hash, state, original_event_at)
+         VALUES($1,$2,$3,'undo_movement',$4,'started',$5)`,
+        [storageOperationId, access.householdId, body.operationId, hash, eventAt],
       );
-      await tx.query(`UPDATE stock_lots SET remaining_quantity=$2 WHERE id=$1`, [movement.lot_id, restored]);
-      const reversalId = `${body.operationId}:movement`;
+      await tx.query(
+        `UPDATE stock_lots SET remaining_quantity=$3 WHERE id=$1 AND household_id=$2`,
+        [movement.lot_id, access.householdId, restored],
+      );
+      const reversalId = `${storageOperationId}:movement`;
       await tx.query(
         `INSERT INTO stock_movements
-          (id, operation_id, kind, lot_id, quantity, normalized_unit, occurred_at, reverses_movement_id)
-         VALUES($1,$2,'reversal',$3,$4,$5,$6,$7)`,
-        [reversalId, body.operationId, movement.lot_id, movement.quantity, movement.normalized_unit, eventAt, movement.id],
+          (id, household_id, operation_id, kind, lot_id, quantity, normalized_unit, occurred_at, reverses_movement_id)
+         VALUES($1,$2,$3,'reversal',$4,$5,$6,$7,$8)`,
+        [reversalId, access.householdId, storageOperationId, movement.lot_id, movement.quantity, movement.normalized_unit, eventAt, movement.id],
       );
       const summary = { movementId: reversalId, reversesMovementId: movement.id, lotId: movement.lot_id, remaining: restored };
       await tx.query(
-        `UPDATE operation_intents SET state='committed', result_json=$2::jsonb, updated_at=now() WHERE id=$1`,
-        [body.operationId, JSON.stringify(summary)],
+        `UPDATE operation_intents
+            SET state='committed', result_json=$3::jsonb, updated_at=now()
+          WHERE id=$1 AND household_id=$2`,
+        [storageOperationId, access.householdId, JSON.stringify(summary)],
       );
       return summary;
     });
-    return { result, pantry: await loadPantry(db) };
+    return { result, pantry: await loadPantry(db, access.householdId) };
   });
 }

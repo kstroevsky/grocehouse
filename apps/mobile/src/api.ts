@@ -1,4 +1,5 @@
 import type { PriceBasis, ReceiptDraft } from "@groceries/domain";
+import { accessHeaders } from "./accessContext";
 
 const API_BASE = process.env.EXPO_PUBLIC_API_BASE_URL?.trim() || "http://127.0.0.1:4310";
 
@@ -137,6 +138,7 @@ export type ReviewDraft = ReceiptDraft & {
 
 async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers);
+  for (const [name, value] of Object.entries(accessHeaders())) headers.set(name, value);
   if (init?.body !== undefined && !headers.has("content-type")) {
     headers.set("content-type", "application/json");
   }
@@ -178,6 +180,7 @@ export async function createImageDraft(args: {
   form.append("file", { uri: args.uri, name: args.originalName, type } as unknown as Blob);
   const response = await fetch(`${API_BASE}/receipt-drafts/from-image?intakeId=${encodeURIComponent(args.intakeId)}`, {
     method: "POST",
+    headers: accessHeaders(),
     body: form,
   });
   return (await responseJson<{ draft: ReviewDraft }>(response)).draft;
