@@ -129,7 +129,11 @@ export interface MatchingMetrics {
   averageReviewDurationMs: number | null;
 }
 
-export type ReviewDraft = ReceiptDraft & { status: string };
+export type ReviewDraft = ReceiptDraft & {
+  status: string;
+  reviewRevision: number;
+  productMatchRevision: number;
+};
 
 async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers);
@@ -314,10 +318,17 @@ export async function fetchProducts(): Promise<ProductOption[]> {
   return (await requestJson<{ products: ProductOption[] }>("/products")).products;
 }
 
-export async function confirmDraft(draftId: string, operationId: string): Promise<PantryItem[]> {
-  const result = await requestJson<{ pantry: PantryItem[] }>(`/receipt-drafts/${encodeURIComponent(draftId)}/confirm`, {
+export async function confirmDraft(
+  draft: Pick<ReviewDraft, "id" | "reviewRevision" | "productMatchRevision">,
+  operationId: string,
+): Promise<PantryItem[]> {
+  const result = await requestJson<{ pantry: PantryItem[] }>(`/receipt-drafts/${encodeURIComponent(draft.id)}/confirm`, {
     method: "POST",
-    body: JSON.stringify({ operationId }),
+    body: JSON.stringify({
+      operationId,
+      reviewRevision: draft.reviewRevision,
+      productMatchRevision: draft.productMatchRevision,
+    }),
   });
   return result.pantry;
 }

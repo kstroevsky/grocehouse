@@ -72,6 +72,7 @@ interface DraftRow extends Record<string, unknown> {
   parser_provider: string;
   parser_version: string;
   status: string;
+  review_revision: number | string;
   product_match_revision: number | string;
   product_matches_reviewed_revision: number | string;
   duplicate_review_state: "clear" | "needs_review" | "same_purchase" | "distinct_purchase";
@@ -120,6 +121,19 @@ function payloadHash(value: unknown): string {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
 }
 
+function reviewedDraftContent(draft: ReceiptDraft) {
+  return {
+    id: draft.id,
+    storeName: draft.storeName,
+    purchasedAt: draft.purchasedAt,
+    currency: draft.currency,
+    printedTotal: draft.printedTotal,
+    parser: draft.parser,
+    lines: draft.lines,
+    duplicateReview: draft.duplicateReview ?? null,
+  };
+}
+
 function fixtureFor(id: "edeka" | "kaufland"): ReceiptDraft {
   return id === "edeka" ? edekaReceipt : kauflandReceipt;
 }
@@ -127,6 +141,7 @@ function fixtureFor(id: "edeka" | "kaufland"): ReceiptDraft {
 async function loadDraft(db: DatabaseSession, draftId: string): Promise<ReceiptDraft & { status: string }> {
   const draftResult = await db.query<DraftRow>(
     `SELECT id, store_name, purchased_at, currency, printed_total_minor, parser_provider, parser_version, status,
+            review_revision,
             product_match_revision, product_matches_reviewed_revision,
             duplicate_review_state, duplicate_match_draft_id, duplicate_match_reason
        FROM receipt_drafts WHERE id=$1`,
@@ -153,6 +168,7 @@ async function loadDraft(db: DatabaseSession, draftId: string): Promise<ReceiptD
     printedTotal: { minor: Number(row.printed_total_minor), currency: row.currency },
     parser: { provider: row.parser_provider, version: row.parser_version },
     status: row.status,
+    reviewRevision: Number(row.review_revision),
     productMatchRevision: Number(row.product_match_revision),
     productMatchesReviewedRevision: Number(row.product_matches_reviewed_revision),
     duplicateReview: {
@@ -396,6 +412,13 @@ async function requireUnresolvedProductLine(
   draftId: string,
   lineId: string,
 ): Promise<UnresolvedProductLineRow> {
+  const draft = await tx.query<{ status: string } & Record<string, unknown>>(
+    `SELECT status FROM receipt_drafts WHERE id=$1 FOR UPDATE`,
+    [draftId],
+  );
+  if (!draft.rows[0]) throw apiError(404, `Receipt draft ${draftId} was not found`);
+  if (draft.rows[0].status === "confirmed") throw apiError(409, "Confirmed receipt lines cannot be changed");
+
   const result = await tx.query<UnresolvedProductLineRow>(
     `SELECT l.id, d.status, d.store_name, l.role, l.product_id
        FROM receipt_line_candidates l
@@ -825,7 +848,7 @@ export function registerP1Routes(app: FastifyInstance, db: Database) {
         duplicate_match_draft_id: string | null;
       } & Record<string, unknown>>(
         `SELECT duplicate_review_state, duplicate_match_draft_id
-           FROM receipt_drafts WHERE id=$1`,
+           FROM receipt_drafts WHERE id=$1 FOR UPDATE`,
         [request.params.draftId],
       );
       const row = draft.rows[0];
@@ -840,7 +863,10 @@ export function registerP1Routes(app: FastifyInstance, db: Database) {
         return;
       }
       await tx.query(
-        `UPDATE receipt_drafts SET duplicate_review_state=$2 WHERE id=$1`,
+        `UPDATE receipt_drafts
+            SET duplicate_review_state=$2,
+                review_revision=review_revision+1
+          WHERE id=$1`,
         [request.params.draftId, body.action],
       );
     });
@@ -851,7 +877,7 @@ export function registerP1Routes(app: FastifyInstance, db: Database) {
     const body = updateDraftLineRequestSchema.parse(request.body);
     await db.transaction(async (tx) => {
       const draft = await tx.query<{ status: string; store_name: string } & Record<string, unknown>>(
-        `SELECT status, store_name FROM receipt_drafts WHERE id=$1`,
+        `SELECT status, store_name FROM receipt_drafts WHERE id=$1 FOR UPDATE`,
         [request.params.draftId],
       );
       if (!draft.rows[0]) throw apiError(404, `Receipt draft ${request.params.draftId} was not found`);
@@ -881,7 +907,7 @@ export function registerP1Routes(app: FastifyInstance, db: Database) {
     const body = resolveDraftLineProductRequestSchema.parse(request.body);
     await db.transaction(async (tx) => {
       const draft = await tx.query<{ status: string; store_name: string } & Record<string, unknown>>(
-        `SELECT status, store_name FROM receipt_drafts WHERE id=$1`,
+        `SELECT status, store_name FROM receipt_drafts WHERE id=$1 FOR UPDATE`,
         [request.params.draftId],
       );
       if (!draft.rows[0]) throw apiError(404, `Receipt draft ${request.params.draftId} was not found`);
@@ -982,11 +1008,39 @@ export function registerP1Routes(app: FastifyInstance, db: Database) {
 
   app.post<{ Params: { draftId: string } }>("/receipt-drafts/:draftId/confirm", async (request) => {
     const body = confirmDraftRequestSchema.parse(request.body);
-    const hash = payloadHash({ kind: "confirm-purchase", draftId: request.params.draftId });
 
     const result = await db.transaction(async (tx) => {
+      const lockedDraft = await tx.query<{ status: string } & Record<string, unknown>>(
+        `SELECT status FROM receipt_drafts WHERE id=$1 FOR UPDATE`,
+        [request.params.draftId],
+      );
+      if (!lockedDraft.rows[0]) throw apiError(404, `Receipt draft ${request.params.draftId} was not found`);
+
+      const draft = await loadDraft(tx, request.params.draftId);
+      if (body.reviewRevision === undefined || body.productMatchRevision === undefined) {
+        const legacyHash = payloadHash({ kind: "confirm-purchase", draftId: request.params.draftId });
+        const legacyPrior = await readExistingOperation(tx, body.operationId, legacyHash);
+        if (legacyPrior) return legacyPrior;
+        throw apiError(409, "A new confirmation requires the revisions from the reviewed receipt draft");
+      }
+
+      const hash = payloadHash({
+        kind: "confirm-purchase",
+        draftId: request.params.draftId,
+        reviewRevision: body.reviewRevision,
+        productMatchRevision: body.productMatchRevision,
+        eventAt: body.eventAt ?? null,
+        reviewedDraft: reviewedDraftContent(draft),
+      });
       const prior = await readExistingOperation(tx, body.operationId, hash);
       if (prior) return prior;
+
+      if (draft.reviewRevision !== body.reviewRevision || draft.productMatchRevision !== body.productMatchRevision) {
+        throw apiError(409, "Receipt draft changed after it was reviewed. Review the updated receipt before confirming.");
+      }
+      if (draft.status === "confirmed") {
+        throw apiError(409, `Receipt draft ${request.params.draftId} is already confirmed`);
+      }
 
       const alreadyConfirmed = await tx.query<{ operation_id: string } & Record<string, unknown>>(
         `SELECT operation_id FROM purchases WHERE receipt_draft_id=$1`,
@@ -996,27 +1050,17 @@ export function registerP1Routes(app: FastifyInstance, db: Database) {
         throw apiError(409, `Receipt draft ${request.params.draftId} is already confirmed`);
       }
 
-      const duplicateReview = await tx.query<{
-        duplicate_review_state: "clear" | "needs_review" | "same_purchase" | "distinct_purchase";
-        duplicate_match_draft_id: string | null;
-      } & Record<string, unknown>>(
-        `SELECT duplicate_review_state, duplicate_match_draft_id
-           FROM receipt_drafts WHERE id=$1`,
-        [request.params.draftId],
-      );
-      const duplicateState = duplicateReview.rows[0];
-      if (!duplicateState) throw apiError(404, `Receipt draft ${request.params.draftId} was not found`);
-      if (duplicateState.duplicate_review_state === "needs_review") {
+      const duplicateState = draft.duplicateReview;
+      if (duplicateState?.state === "needs_review") {
         throw apiError(409, `Receipt draft ${request.params.draftId} must resolve duplicate review before confirmation`);
       }
-      if (duplicateState.duplicate_review_state === "same_purchase") {
+      if (duplicateState?.state === "same_purchase") {
         throw apiError(
           409,
-          `Receipt draft ${request.params.draftId} is marked as the same purchase as ${duplicateState.duplicate_match_draft_id}`,
+          `Receipt draft ${request.params.draftId} is marked as the same purchase as ${duplicateState.matchedDraftId}`,
         );
       }
 
-      const draft = await loadDraft(tx, request.params.draftId);
       const eventAt = body.eventAt ?? new Date().toISOString();
       await tx.query(
         `INSERT INTO operation_intents(id, kind, payload_hash, state, original_event_at)

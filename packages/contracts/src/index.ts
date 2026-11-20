@@ -71,8 +71,14 @@ export const createFixtureDraftRequestSchema = z.object({
 
 export const confirmDraftRequestSchema = z.object({
   operationId: z.string().min(8),
+  reviewRevision: z.number().int().nonnegative().optional(),
+  productMatchRevision: z.number().int().nonnegative().optional(),
   eventAt: z.string().datetime().optional(),
-});
+}).refine(
+  ({ reviewRevision, productMatchRevision }) =>
+    (reviewRevision === undefined) === (productMatchRevision === undefined),
+  { message: "reviewRevision and productMatchRevision must be provided together", path: ["reviewRevision"] },
+);
 
 export const resolveDuplicateReviewRequestSchema = z.object({
   action: z.enum(["same_purchase", "distinct_purchase"]),

@@ -383,16 +383,21 @@ export default function App() {
   }
 
   async function confirmPurchase() {
-    if (!db || !session?.server_draft_id || !session.confirm_operation_id) return;
+    if (!db || !draft || !session?.server_draft_id || !session.confirm_operation_id) return;
+    if (draft.id !== session.server_draft_id) return;
     await withBusy(async () => {
       const op = session.confirm_operation_id!;
       await enqueueOperation(db, {
         operationId: op,
         kind: "confirm_purchase",
-        payload: { draftId: session.server_draft_id },
+        payload: {
+          draftId: draft.id,
+          reviewRevision: draft.reviewRevision,
+          productMatchRevision: draft.productMatchRevision,
+        },
       });
       setPending((await pendingOutbox(db)).length);
-      const nextPantry = await confirmDraft(session.server_draft_id!, op);
+      const nextPantry = await confirmDraft(draft, op);
       await clearOperation(db, op);
       await completeReceiptSession(db, session.id);
       setPantry(nextPantry);

@@ -21,6 +21,26 @@ async function createHarness() {
   return { app, db };
 }
 
+async function confirmationPayload(
+  app: Fastify.FastifyInstance,
+  draftId: string,
+  operationId: string,
+  eventAt: string,
+) {
+  const response = await app.inject({
+    method: "GET",
+    url: `/receipt-drafts/${encodeURIComponent(draftId)}`,
+  });
+  assert.equal(response.statusCode, 200, response.body);
+  const draft = response.json<{ draft: { reviewRevision: number; productMatchRevision: number } }>().draft;
+  return {
+    operationId,
+    eventAt,
+    reviewRevision: draft.reviewRevision,
+    productMatchRevision: draft.productMatchRevision,
+  };
+}
+
 function candidate(args: {
   rawText: string;
   productId: string;
@@ -71,10 +91,16 @@ test("retailer aliases are learned on confirmation and reused with package and r
     assert.equal(beforeConfirmation.rows[0]?.count, 0);
 
     const operationId = "confirm-kaufland-alias-first";
+    const firstConfirmationPayload = await confirmationPayload(
+      app,
+      firstDraftId,
+      operationId,
+      "2026-11-15T10:00:00.000Z",
+    );
     const confirmed = await app.inject({
       method: "POST",
       url: `/receipt-drafts/${encodeURIComponent(firstDraftId)}/confirm`,
-      payload: { operationId, eventAt: "2026-11-15T10:00:00.000Z" },
+      payload: firstConfirmationPayload,
     });
     assert.equal(confirmed.statusCode, 200, confirmed.body);
 
@@ -173,14 +199,19 @@ test("retailer aliases are learned on confirmation and reused with package and r
     const replay = await app.inject({
       method: "POST",
       url: `/receipt-drafts/${encodeURIComponent(firstDraftId)}/confirm`,
-      payload: { operationId, eventAt: "2026-11-15T10:00:00.000Z" },
+      payload: firstConfirmationPayload,
     });
     assert.equal(replay.statusCode, 200, replay.body);
 
     const secondConfirmation = await app.inject({
       method: "POST",
       url: `/receipt-drafts/${encodeURIComponent(firstDraftId)}/confirm`,
-      payload: { operationId: "confirm-kaufland-alias-second", eventAt: "2026-11-15T10:01:00.000Z" },
+      payload: await confirmationPayload(
+        app,
+        firstDraftId,
+        "confirm-kaufland-alias-second",
+        "2026-11-15T10:01:00.000Z",
+      ),
     });
     assert.equal(secondConfirmation.statusCode, 409);
 
@@ -233,7 +264,12 @@ test("explicit retailer-scoped rejection suppresses a learned match until the pr
     assert.equal((await app.inject({
       method: "POST",
       url: `/receipt-drafts/${encodeURIComponent(firstDraftId)}/confirm`,
-      payload: { operationId: "confirm-rejection-alias-first", eventAt: "2026-11-15T11:00:00.000Z" },
+      payload: await confirmationPayload(
+        app,
+        firstDraftId,
+        "confirm-rejection-alias-first",
+        "2026-11-15T11:00:00.000Z",
+      ),
     })).statusCode, 200);
 
     const repeatDraftId = "draft:rejection-kaufland-repeat";
@@ -292,7 +328,12 @@ test("explicit retailer-scoped rejection suppresses a learned match until the pr
     assert.equal((await app.inject({
       method: "POST",
       url: `/receipt-drafts/${encodeURIComponent(suppressedDraftId)}/confirm`,
-      payload: { operationId: "confirm-rejection-alias-restored", eventAt: "2026-11-15T11:05:00.000Z" },
+      payload: await confirmationPayload(
+        app,
+        suppressedDraftId,
+        "confirm-rejection-alias-restored",
+        "2026-11-15T11:05:00.000Z",
+      ),
     })).statusCode, 200);
 
     const rejectionAfterConfirmation = await db.query<{ count: number } & Record<string, unknown>>(

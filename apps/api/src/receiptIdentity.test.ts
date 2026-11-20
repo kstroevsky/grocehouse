@@ -22,6 +22,8 @@ async function createFixture(app: Fastify.FastifyInstance, intakeId: string) {
   return response.json<{
     draft: {
       id: string;
+      reviewRevision: number;
+      productMatchRevision: number;
       duplicateReview?: {
         state: string;
         matchedDraftId?: string;
@@ -29,6 +31,18 @@ async function createFixture(app: Fastify.FastifyInstance, intakeId: string) {
       };
     };
   }>().draft;
+}
+
+function confirmationPayload(
+  draft: { reviewRevision: number; productMatchRevision: number },
+  operationId: string,
+) {
+  return {
+    operationId,
+    eventAt: "2026-11-16T10:00:00.000Z",
+    reviewRevision: draft.reviewRevision,
+    productMatchRevision: draft.productMatchRevision,
+  };
 }
 
 test("repeat receipt import is reviewable separately from confirmation idempotency", async () => {
@@ -45,7 +59,7 @@ test("repeat receipt import is reviewable separately from confirmation idempoten
     const blocked = await app.inject({
       method: "POST",
       url: `/receipt-drafts/${encodeURIComponent(repeated.id)}/confirm`,
-      payload: { operationId: "identity-repeat-confirm", eventAt: "2026-11-16T10:00:00.000Z" },
+      payload: confirmationPayload(repeated, "identity-repeat-confirm"),
     });
     assert.equal(blocked.statusCode, 409, blocked.body);
     assert.match(blocked.body, /duplicate review/i);
@@ -56,12 +70,19 @@ test("repeat receipt import is reviewable separately from confirmation idempoten
       payload: { action: "distinct_purchase" },
     });
     assert.equal(distinct.statusCode, 200, distinct.body);
-    assert.equal(distinct.json<{ draft: { duplicateReview: { state: string } } }>().draft.duplicateReview.state, "distinct_purchase");
+    const distinctDraft = distinct.json<{
+      draft: {
+        reviewRevision: number;
+        productMatchRevision: number;
+        duplicateReview: { state: string };
+      };
+    }>().draft;
+    assert.equal(distinctDraft.duplicateReview.state, "distinct_purchase");
 
     const confirmed = await app.inject({
       method: "POST",
       url: `/receipt-drafts/${encodeURIComponent(repeated.id)}/confirm`,
-      payload: { operationId: "identity-repeat-confirm", eventAt: "2026-11-16T10:00:00.000Z" },
+      payload: confirmationPayload(distinctDraft, "identity-repeat-confirm"),
     });
     assert.equal(confirmed.statusCode, 200, confirmed.body);
 
@@ -88,12 +109,19 @@ test("same-purchase resolution blocks a second authoritative purchase", async ()
       payload: { action: "same_purchase" },
     });
     assert.equal(reviewed.statusCode, 200, reviewed.body);
-    assert.equal(reviewed.json<{ draft: { duplicateReview: { state: string } } }>().draft.duplicateReview.state, "same_purchase");
+    const reviewedDraft = reviewed.json<{
+      draft: {
+        reviewRevision: number;
+        productMatchRevision: number;
+        duplicateReview: { state: string };
+      };
+    }>().draft;
+    assert.equal(reviewedDraft.duplicateReview.state, "same_purchase");
 
     const blocked = await app.inject({
       method: "POST",
       url: `/receipt-drafts/${encodeURIComponent(repeated.id)}/confirm`,
-      payload: { operationId: "identity-same-confirm", eventAt: "2026-11-16T10:00:00.000Z" },
+      payload: confirmationPayload(reviewedDraft, "identity-same-confirm"),
     });
     assert.equal(blocked.statusCode, 409, blocked.body);
     assert.match(blocked.body, /same purchase/i);
