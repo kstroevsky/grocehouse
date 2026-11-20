@@ -49,6 +49,7 @@ import {
   openLocalDatabase,
   pendingOutbox,
   receiptSession,
+  renewReceiptConfirmationOperation,
   schemaVersion,
   type ReceiptSessionRow,
 } from "./src/localDb";
@@ -66,6 +67,14 @@ function quantity(value: number, unit: string): string {
 
 function isUnresolvedProductId(productId?: string): boolean {
   return !productId || productId.startsWith("ocr:") || productId.startsWith("fixture:");
+}
+
+function isPendingReceiptLine(line: ReceiptLineCandidate): boolean {
+  return line.confirmationState !== "confirmed";
+}
+
+function requiresReceiptLineReview(line: ReceiptLineCandidate): boolean {
+  return line.role === "stock" && (line.confidence ?? 0) < 0.4;
 }
 
 function priceBasisLabel(item: PriceHistoryItem): string {
@@ -387,6 +396,10 @@ export default function App() {
   async function confirmPurchase() {
     if (!db || !draft || !session?.server_draft_id || !session.confirm_operation_id) return;
     if (draft.id !== session.server_draft_id) return;
+    const lineIds = draft.lines
+      .filter((line) => isPendingReceiptLine(line) && !requiresReceiptLineReview(line))
+      .map((line) => line.id);
+    if (lineIds.length === 0) return;
     await withBusy(async () => {
       const op = session.confirm_operation_id!;
       await enqueueOperation(db, access, {
@@ -396,13 +409,27 @@ export default function App() {
           draftId: draft.id,
           reviewRevision: draft.reviewRevision,
           productMatchRevision: draft.productMatchRevision,
+          lineIds,
         },
       });
       setPending((await pendingOutbox(db, access)).length);
-      const nextPantry = await confirmDraft(draft, op);
+      const result = await confirmDraft(draft, op, lineIds);
       await clearOperation(db, access, op);
+      setPantry(result.pantry);
+
+      if (result.confirmation.fullyConfirmed === false) {
+        await renewReceiptConfirmationOperation(db, access, session.id);
+        setSession(await receiptSession(db, access, session.id));
+        setDraft(await fetchDraft(draft.id));
+        setMessage(
+          `Saved ${result.confirmation.confirmedLineIds?.length ?? lineIds.length} lines · ${result.confirmation.remainingLineCount ?? 0} remaining`,
+        );
+        await refreshLocal(db);
+        await refreshRemote();
+        return;
+      }
+
       await completeReceiptSession(db, access, session.id);
-      setPantry(nextPantry);
       setDraft(null);
       setSession(null);
       setMessage("Purchase saved to Kitchen");
@@ -529,10 +556,13 @@ export default function App() {
   }
 
   if (screen === "review" && draft && session) {
-    const needsReview = draft.lines.filter((line) => line.role === "stock" && (line.confidence ?? 0) < 0.4);
-    const ready = draft.lines.filter((line) => line.role === "stock" && !needsReview.some((candidate) => candidate.id === line.id));
-    const stockLines = draft.lines.filter((line) => line.role === "stock");
-    const unresolvedProductCount = stockLines.filter((line) => isUnresolvedProductId(line.productId)).length;
+    const pendingLines = draft.lines.filter(isPendingReceiptLine);
+    const confirmedLines = draft.lines.filter((line) => !isPendingReceiptLine(line));
+    const needsReview = pendingLines.filter(requiresReceiptLineReview);
+    const ready = pendingLines.filter((line) => line.role === "stock" && !requiresReceiptLineReview(line));
+    const readyForConfirmation = pendingLines.filter((line) => !requiresReceiptLineReview(line));
+    const pendingStockLines = pendingLines.filter((line) => line.role === "stock");
+    const unresolvedProductCount = pendingStockLines.filter((line) => isUnresolvedProductId(line.productId)).length;
     const computedMinor = draft.lines
       .filter((line) => line.role !== "total")
       .reduce((sum, line) => sum + line.paidAmount.minor, 0);
@@ -573,7 +603,7 @@ export default function App() {
             />
             {showProductMatching ? (
               <ProductIdentitySection
-                lines={stockLines}
+                lines={pendingStockLines}
                 products={productOptions}
                 matchingLineId={matchingLineId}
                 search={productSearch}
@@ -602,7 +632,8 @@ export default function App() {
           </View>
           <ReviewSection title="Needs review" lines={needsReview} onSaveAmount={saveReviewedAmount} disabled={busy} />
           <ReviewSection title="Ready" lines={ready} />
-          <ReviewSection title="Money only" lines={draft.lines.filter((line) => line.role !== "stock" && line.role !== "total")} />
+          <ReviewSection title="Money only" lines={pendingLines.filter((line) => line.role !== "stock" && line.role !== "total")} />
+          <ReviewSection title="Confirmed" lines={confirmedLines} />
           <View style={styles.summaryRow}>
             <Text style={styles.label}>Computed total</Text>
             <Text style={styles.strong}>{euro(computedMinor)}</Text>
@@ -610,9 +641,12 @@ export default function App() {
           <Button
             label={duplicateBlocksConfirmation
               ? duplicateState === "same_purchase" ? "Same purchase · confirmation blocked" : "Resolve duplicate review first"
-              : needsReview.length > 0 ? "Review highlighted lines first" : busy ? "Saving purchase…" : "Confirm purchase"}
+              : busy ? "Saving purchase…"
+                : readyForConfirmation.length > 0
+                  ? `Confirm ${readyForConfirmation.length} ready line${readyForConfirmation.length === 1 ? "" : "s"}`
+                  : "Review remaining lines"}
             onPress={confirmPurchase}
-            disabled={busy || needsReview.length > 0 || duplicateBlocksConfirmation}
+            disabled={busy || readyForConfirmation.length === 0 || duplicateBlocksConfirmation}
           />
           <Button label="Back to Kitchen" secondary onPress={() => setScreen("kitchen")} />
           {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}

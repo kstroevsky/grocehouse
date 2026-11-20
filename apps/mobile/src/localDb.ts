@@ -245,6 +245,26 @@ export async function receiptSession(
   );
 }
 
+export async function renewReceiptConfirmationOperation(
+  db: SQLite.SQLiteDatabase,
+  access: AccessContext,
+  sessionId: string,
+): Promise<string> {
+  const nextOperationId = localId("confirm");
+  const result = await db.runAsync(
+    `UPDATE receipt_sessions
+        SET confirm_operation_id=?, updated_at=?
+      WHERE household_id=? AND member_id=? AND id=? AND status='review'`,
+    nextOperationId,
+    new Date().toISOString(),
+    access.householdId,
+    access.memberId,
+    sessionId,
+  );
+  if (result.changes !== 1) throw new Error(`Receipt session ${sessionId} is not available for confirmation`);
+  return nextOperationId;
+}
+
 export async function completeReceiptSession(
   db: SQLite.SQLiteDatabase,
   access: AccessContext,

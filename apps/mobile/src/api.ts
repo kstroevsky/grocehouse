@@ -136,6 +136,20 @@ export type ReviewDraft = ReceiptDraft & {
   productMatchRevision: number;
 };
 
+export interface ConfirmDraftResult {
+  confirmation: {
+    purchaseId: string;
+    receiptDraftId: string;
+    lotCount: number;
+    movementCount: number;
+    priceCount: number;
+    confirmedLineIds?: string[];
+    remainingLineCount?: number;
+    fullyConfirmed?: boolean;
+  };
+  pantry: PantryItem[];
+}
+
 async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers);
   for (const [name, value] of Object.entries(accessHeaders())) headers.set(name, value);
@@ -324,16 +338,17 @@ export async function fetchProducts(): Promise<ProductOption[]> {
 export async function confirmDraft(
   draft: Pick<ReviewDraft, "id" | "reviewRevision" | "productMatchRevision">,
   operationId: string,
-): Promise<PantryItem[]> {
-  const result = await requestJson<{ pantry: PantryItem[] }>(`/receipt-drafts/${encodeURIComponent(draft.id)}/confirm`, {
+  lineIds?: string[],
+): Promise<ConfirmDraftResult> {
+  return requestJson<ConfirmDraftResult>(`/receipt-drafts/${encodeURIComponent(draft.id)}/confirm`, {
     method: "POST",
     body: JSON.stringify({
       operationId,
       reviewRevision: draft.reviewRevision,
       productMatchRevision: draft.productMatchRevision,
+      ...(lineIds ? { lineIds } : {}),
     }),
   });
-  return result.pantry;
 }
 
 export async function stockAction(args: {

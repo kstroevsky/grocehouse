@@ -58,6 +58,7 @@ export interface ReceiptLineCandidate {
   productResolution?: ProductResolutionMethod;
   sourceRegion?: SourceRegion;
   confidence?: number;
+  confirmationState?: "pending" | "confirmed";
 }
 
 export type ProductResolutionMethod =

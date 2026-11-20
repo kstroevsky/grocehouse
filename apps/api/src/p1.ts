@@ -18,6 +18,7 @@ import {
 } from "@groceries/contracts";
 import {
   confirmPurchase,
+  confirmPurchaseSubset,
   createLedger,
   type PriceBasis,
   type ReceiptDraft,
@@ -104,6 +105,7 @@ interface CandidateRow extends Record<string, unknown> {
   confidence: number | string | null;
   source_region: ReceiptLineCandidate["sourceRegion"] | string | null;
   product_resolution: ReceiptLineCandidate["productResolution"] | null;
+  confirmation_state: "pending" | "confirmed";
 }
 
 function apiError(statusCode: number, message: string): Error & { statusCode: number } {
@@ -136,7 +138,7 @@ function reviewedDraftContent(draft: ReceiptDraft) {
     currency: draft.currency,
     printedTotal: draft.printedTotal,
     parser: draft.parser,
-    lines: draft.lines,
+    lines: draft.lines.map((line) => ({ ...line, confirmationState: undefined })),
     duplicateReview: draft.duplicateReview ?? null,
   };
 }
@@ -186,7 +188,8 @@ async function loadDraft(
   const lineResult = await db.query<CandidateRow>(
     `SELECT id, sequence, raw_text, role, paid_minor, currency,
             acquisition_quantity, acquisition_unit, package_quantity, package_unit,
-            explicit_count, product_id, price_basis_json, confidence, source_region, product_resolution
+            explicit_count, product_id, price_basis_json, confidence, source_region, product_resolution,
+            confirmation_state
        FROM receipt_line_candidates
       WHERE draft_id=$1
       ORDER BY sequence`,
@@ -224,6 +227,7 @@ async function loadDraft(
       explicitCount: line.explicit_count === null ? undefined : Number(line.explicit_count),
       productId: line.product_id ?? undefined,
       productResolution: line.product_resolution ?? undefined,
+      confirmationState: line.confirmation_state,
       priceBasis: jsonValue<PriceBasis>(line.price_basis_json),
       confidence: line.confidence === null ? undefined : Number(line.confidence),
       sourceRegion: jsonValue<ReceiptLineCandidate["sourceRegion"]>(line.source_region),
@@ -473,6 +477,7 @@ async function matchingMetricsSummary(db: DatabaseSession, householdId: string) 
 interface UnresolvedProductLineRow extends Record<string, unknown> {
   id: string;
   status: string;
+  confirmation_state: "pending" | "confirmed";
   store_name: string;
   role: string;
   product_id: string | null;
@@ -492,7 +497,7 @@ async function requireUnresolvedProductLine(
   if (draft.rows[0].status === "confirmed") throw apiError(409, "Confirmed receipt lines cannot be changed");
 
   const result = await tx.query<UnresolvedProductLineRow>(
-    `SELECT l.id, d.status, d.store_name, l.role, l.product_id
+    `SELECT l.id, d.status, l.confirmation_state, d.store_name, l.role, l.product_id
        FROM receipt_line_candidates l
        JOIN receipt_drafts d ON d.id=l.draft_id
       WHERE d.id=$1 AND d.household_id=$2 AND l.id=$3`,
@@ -500,7 +505,7 @@ async function requireUnresolvedProductLine(
   );
   const line = result.rows[0];
   if (!line) throw apiError(404, `Receipt line ${lineId} was not found`);
-  if (line.status === "confirmed") throw apiError(409, "Confirmed receipt lines cannot be changed");
+  if (line.confirmation_state === "confirmed") throw apiError(409, "Confirmed receipt lines cannot be changed");
   if (line.role !== "stock") throw apiError(400, "Only stock lines can be matched to products");
   if (!isProvisionalProductId(line.product_id)) {
     throw apiError(409, "Reject the current product match before searching for another product");
@@ -1001,6 +1006,14 @@ export function registerP1Routes(app: FastifyInstance, db: Database) {
       );
       if (!draft.rows[0]) throw apiError(404, `Receipt draft ${request.params.draftId} was not found`);
       if (draft.rows[0].status === "confirmed") throw apiError(409, "Confirmed receipt lines cannot be edited");
+      const line = await tx.query<{ confirmation_state: "pending" | "confirmed" } & Record<string, unknown>>(
+        `SELECT confirmation_state FROM receipt_line_candidates WHERE id=$1 AND draft_id=$2`,
+        [request.params.lineId, request.params.draftId],
+      );
+      if (!line.rows[0]) throw apiError(404, `Receipt line ${request.params.lineId} was not found`);
+      if (line.rows[0].confirmation_state === "confirmed") {
+        throw apiError(409, "Confirmed receipt lines cannot be edited");
+      }
       const updated = await tx.query<{ id: string } & Record<string, unknown>>(
         `UPDATE receipt_line_candidates
             SET paid_minor=$1,
@@ -1039,14 +1052,18 @@ export function registerP1Routes(app: FastifyInstance, db: Database) {
         raw_text: string;
         product_id: string | null;
         product_resolution: string | null;
+        confirmation_state: "pending" | "confirmed";
         package_quantity: number | string | null;
         package_unit: NonNullable<ReceiptLineCandidate["packageQuantity"]>["unit"] | null;
       } & Record<string, unknown>>(
-        `SELECT id, role, raw_text, product_id, product_resolution, package_quantity, package_unit
+        `SELECT id, role, raw_text, product_id, product_resolution, confirmation_state, package_quantity, package_unit
            FROM receipt_line_candidates WHERE id=$1 AND draft_id=$2`,
         [request.params.lineId, request.params.draftId],
       );
       if (!line.rows[0]) throw apiError(404, `Receipt line ${request.params.lineId} was not found`);
+      if (line.rows[0].confirmation_state === "confirmed") {
+        throw apiError(409, "Confirmed receipt lines cannot be edited");
+      }
       if (line.rows[0].role !== "stock") throw apiError(400, "Only stock lines can be assigned a product identity");
 
       let productId: string;
@@ -1139,6 +1156,7 @@ export function registerP1Routes(app: FastifyInstance, db: Database) {
     const access = accessFor(request);
     const body = confirmDraftRequestSchema.parse(request.body);
     const storageOperationId = operationStorageId(access.householdId, body.operationId);
+    const requestedLineIds = body.lineIds ? [...body.lineIds].sort() : undefined;
 
     const result = await db.transaction(async (tx) => {
       const lockedDraft = await tx.query<{ status: string } & Record<string, unknown>>(
@@ -1152,20 +1170,41 @@ export function registerP1Routes(app: FastifyInstance, db: Database) {
 
       const draft = await loadDraft(tx, request.params.draftId, access.householdId);
       if (body.reviewRevision === undefined || body.productMatchRevision === undefined) {
-        const legacyHash = payloadHash({ kind: "confirm-purchase", draftId: request.params.draftId });
-        const legacyPrior = await readExistingOperation(tx, access.householdId, body.operationId, legacyHash);
-        if (legacyPrior) return legacyPrior;
+        if (!requestedLineIds) {
+          const legacyHash = payloadHash({ kind: "confirm-purchase", draftId: request.params.draftId });
+          const legacyPrior = await readExistingOperation(tx, access.householdId, body.operationId, legacyHash);
+          if (legacyPrior) return legacyPrior;
+        }
         throw apiError(409, "A new confirmation requires the revisions from the reviewed receipt draft");
       }
 
-      const hash = payloadHash({
-        kind: "confirm-purchase",
-        draftId: request.params.draftId,
-        reviewRevision: body.reviewRevision,
-        productMatchRevision: body.productMatchRevision,
-        eventAt: body.eventAt ?? null,
-        reviewedDraft: reviewedDraftContent(draft),
-      });
+      let selectedLines = draft.lines;
+      if (requestedLineIds) {
+        const requested = new Set(requestedLineIds);
+        selectedLines = draft.lines.filter((line) => requested.has(line.id));
+        if (selectedLines.length !== requestedLineIds.length) {
+          throw apiError(404, "One or more selected receipt lines were not found");
+        }
+      }
+
+      const hash = requestedLineIds
+        ? payloadHash({
+            kind: "confirm-purchase",
+            draftId: request.params.draftId,
+            lineIds: requestedLineIds,
+            reviewRevision: body.reviewRevision,
+            productMatchRevision: body.productMatchRevision,
+            eventAt: body.eventAt ?? null,
+            reviewedDraft: reviewedDraftContent({ ...draft, lines: selectedLines }),
+          })
+        : payloadHash({
+            kind: "confirm-purchase",
+            draftId: request.params.draftId,
+            reviewRevision: body.reviewRevision,
+            productMatchRevision: body.productMatchRevision,
+            eventAt: body.eventAt ?? null,
+            reviewedDraft: reviewedDraftContent(draft),
+          });
       const prior = await readExistingOperation(tx, access.householdId, body.operationId, hash);
       if (prior) return prior;
 
@@ -1176,13 +1215,17 @@ export function registerP1Routes(app: FastifyInstance, db: Database) {
         throw apiError(409, `Receipt draft ${request.params.draftId} is already confirmed`);
       }
 
-      const alreadyConfirmed = await tx.query<{ operation_id: string } & Record<string, unknown>>(
-        `SELECT operation_id
+      if (requestedLineIds && selectedLines.some((line) => line.confirmationState === "confirmed")) {
+        throw apiError(409, "One or more selected receipt lines are already confirmed");
+      }
+
+      const existingPurchase = await tx.query<{ id: string; operation_id: string } & Record<string, unknown>>(
+        `SELECT id, operation_id
            FROM purchases
           WHERE receipt_draft_id=$1 AND household_id=$2`,
         [request.params.draftId, access.householdId],
       );
-      if (alreadyConfirmed.rows[0]) {
+      if (!requestedLineIds && existingPurchase.rows[0]) {
         throw apiError(409, `Receipt draft ${request.params.draftId} is already confirmed`);
       }
 
@@ -1205,7 +1248,7 @@ export function registerP1Routes(app: FastifyInstance, db: Database) {
         [storageOperationId, access.householdId, body.operationId, hash, eventAt],
       );
 
-      for (const line of draft.lines) {
+      for (const line of selectedLines) {
         if (line.role !== "stock" || !line.productId) continue;
         const kind = line.productId.startsWith("generic:") || line.productId.includes("unknown") ? "generic" : "packaged";
         const ownerHouseholdId = isHouseholdOwnedProductId(line.productId) ? access.householdId : null;
@@ -1217,22 +1260,33 @@ export function registerP1Routes(app: FastifyInstance, db: Database) {
         );
       }
 
-      const confirmation = confirmPurchase({ operationId: storageOperationId, draft, now: eventAt }, createLedger());
-      await tx.query(
-        `INSERT INTO purchases
-          (id, household_id, operation_id, receipt_draft_id, store_name, purchased_at, currency, printed_total_minor)
-         VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,
-        [
-          confirmation.purchase.id,
-          access.householdId,
-          confirmation.purchase.operationId,
-          confirmation.purchase.receiptDraftId,
-          confirmation.purchase.storeName,
-          confirmation.purchase.purchasedAt,
-          confirmation.purchase.printedTotal.currency,
-          confirmation.purchase.printedTotal.minor,
-        ],
-      );
+      const confirmation = requestedLineIds
+        ? confirmPurchaseSubset({
+            operationId: storageOperationId,
+            draft,
+            lineIds: requestedLineIds,
+            purchaseId: existingPurchase.rows[0]?.id,
+            now: eventAt,
+          })
+        : confirmPurchase({ operationId: storageOperationId, draft, now: eventAt }, createLedger());
+
+      if (!existingPurchase.rows[0]) {
+        await tx.query(
+          `INSERT INTO purchases
+            (id, household_id, operation_id, receipt_draft_id, store_name, purchased_at, currency, printed_total_minor)
+           VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,
+          [
+            confirmation.purchase.id,
+            access.householdId,
+            confirmation.purchase.operationId,
+            confirmation.purchase.receiptDraftId,
+            confirmation.purchase.storeName,
+            confirmation.purchase.purchasedAt,
+            confirmation.purchase.printedTotal.currency,
+            confirmation.purchase.printedTotal.minor,
+          ],
+        );
+      }
 
       for (const line of confirmation.purchase.lines) {
         await tx.query(
@@ -1323,26 +1377,60 @@ export function registerP1Routes(app: FastifyInstance, db: Database) {
         );
       }
 
-      await tx.query(
-        `UPDATE receipt_drafts
-            SET status='confirmed',
-                product_matches_reviewed_revision=product_match_revision
-          WHERE id=$1 AND household_id=$2`,
-        [request.params.draftId, access.householdId],
-      );
-      await tx.query(
-        `UPDATE matching_session_metrics
-            SET review_completed_at=now(),
-                review_duration_ms=GREATEST(0, floor(extract(epoch FROM (now()-coalesce(review_started_at, now()))) * 1000)::bigint)
-          WHERE receipt_draft_id=$1 AND household_id=$2`,
-        [request.params.draftId, access.householdId],
-      );
+      let remainingLineCount = 0;
+      if (requestedLineIds) {
+        for (const lineId of requestedLineIds) {
+          const updated = await tx.query<{ id: string } & Record<string, unknown>>(
+            `UPDATE receipt_line_candidates
+                SET confirmation_state='confirmed', confirmed_operation_id=$1
+              WHERE id=$2 AND draft_id=$3 AND confirmation_state='pending'
+              RETURNING id`,
+            [storageOperationId, lineId, request.params.draftId],
+          );
+          if (!updated.rows[0]) throw apiError(409, `Receipt line ${lineId} is already confirmed`);
+        }
+        const remaining = await tx.query<{ count: number | string } & Record<string, unknown>>(
+          `SELECT count(*) AS count
+             FROM receipt_line_candidates
+            WHERE draft_id=$1 AND confirmation_state='pending'`,
+          [request.params.draftId],
+        );
+        remainingLineCount = Number(remaining.rows[0]?.count ?? 0);
+      } else {
+        await tx.query(
+          `UPDATE receipt_line_candidates
+              SET confirmation_state='confirmed', confirmed_operation_id=$1
+            WHERE draft_id=$2`,
+          [storageOperationId, request.params.draftId],
+        );
+      }
+
+      const fullyConfirmed = !requestedLineIds || remainingLineCount === 0;
+      if (fullyConfirmed) {
+        await tx.query(
+          `UPDATE receipt_drafts
+              SET status='confirmed',
+                  product_matches_reviewed_revision=product_match_revision
+            WHERE id=$1 AND household_id=$2`,
+          [request.params.draftId, access.householdId],
+        );
+        await tx.query(
+          `UPDATE matching_session_metrics
+              SET review_completed_at=now(),
+                  review_duration_ms=GREATEST(0, floor(extract(epoch FROM (now()-coalesce(review_started_at, now()))) * 1000)::bigint)
+            WHERE receipt_draft_id=$1 AND household_id=$2`,
+          [request.params.draftId, access.householdId],
+        );
+      }
       const summary = {
         purchaseId: confirmation.purchase.id,
         receiptDraftId: request.params.draftId,
         lotCount: confirmation.lots.length,
         movementCount: confirmation.movements.length,
         priceCount: confirmation.prices.length,
+        ...(requestedLineIds
+          ? { confirmedLineIds: requestedLineIds, remainingLineCount, fullyConfirmed }
+          : {}),
       };
       await tx.query(
         `UPDATE operation_intents

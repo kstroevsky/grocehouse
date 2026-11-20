@@ -294,6 +294,54 @@ test("equal members share edits and confirmations while foreign households see 4
   assert.notEqual(operations.rows[0]?.id, operations.rows[1]?.id);
 });
 
+test("equal household members can approve separate receipt subsets while foreign households see 404", async (context) => {
+  const { app, db } = await createHarness();
+  context.after(() => app.close());
+
+  const draft = await createDraft(app, accessA, "partial-member-0001");
+  const stock = draft.lines.filter((line) => line.role === "stock");
+  assert.ok(stock[0] && stock[1] && stock[2]);
+  const url = `/receipt-drafts/${encodeURIComponent(draft.id)}/confirm`;
+  const revisions = {
+    reviewRevision: draft.reviewRevision,
+    productMatchRevision: draft.productMatchRevision,
+  };
+
+  const first = await app.inject({
+    method: "POST",
+    url,
+    headers: headers(accessA),
+    payload: { operationId: "partial-member-op-a", ...revisions, lineIds: [stock[0].id] },
+  });
+  assert.equal(first.statusCode, 200, first.body);
+
+  const second = await app.inject({
+    method: "POST",
+    url,
+    headers: headers(accessB),
+    payload: { operationId: "partial-member-op-b", ...revisions, lineIds: [stock[1].id] },
+  });
+  assert.equal(second.statusCode, 200, second.body);
+  assert.equal(
+    second.json<{ confirmation: { purchaseId: string } }>().confirmation.purchaseId,
+    first.json<{ confirmation: { purchaseId: string } }>().confirmation.purchaseId,
+  );
+
+  const foreign = await app.inject({
+    method: "POST",
+    url,
+    headers: headers(accessC),
+    payload: { operationId: "partial-member-op-c", ...revisions, lineIds: [stock[2].id] },
+  });
+  assert.equal(foreign.statusCode, 404, foreign.body);
+
+  const purchases = await db.query<{ count: number }>(
+    "SELECT count(*)::int AS count FROM purchases WHERE household_id=$1",
+    [householdOne],
+  );
+  assert.equal(purchases.rows[0]?.count, 1);
+});
+
 test("private products stay inside their household while global catalog products remain reusable", async (context) => {
   const { app, db } = await createHarness();
   context.after(() => app.close());

@@ -17,6 +17,11 @@ export interface ConfirmPurchaseInput {
   now?: string;
 }
 
+export interface ConfirmPurchaseSubsetInput extends ConfirmPurchaseInput {
+  lineIds: readonly string[];
+  purchaseId?: string;
+}
+
 function id(operationId: string, kind: string, suffix: string | number): string {
   return `${operationId}:${kind}:${suffix}`;
 }
@@ -25,19 +30,15 @@ export function createLedger(): InMemoryLedger {
   return { confirmationsByOperationId: new Map() };
 }
 
-export function confirmPurchase(input: ConfirmPurchaseInput, ledger: InMemoryLedger): ConfirmationResult {
-  const existing = ledger.confirmationsByOperationId.get(input.operationId);
-  if (existing) return existing;
-
-  const reconciliation = reconcileReceipt(input.draft);
-  if (!reconciliation.balanced) {
-    throw new Error(`Receipt does not reconcile: residual=${reconciliation.residualMinor}`);
-  }
-
+function createConfirmation(
+  input: ConfirmPurchaseInput,
+  lines: ReceiptDraft["lines"],
+  purchaseId: string,
+  identitySeed: string,
+): ConfirmationResult {
   const now = input.now ?? input.draft.purchasedAt;
-  const purchaseId = id(input.operationId, "purchase", "root");
-  const purchaseLines: PurchaseLine[] = input.draft.lines.map((line) => ({
-    id: id(input.operationId, "line", line.id),
+  const purchaseLines: PurchaseLine[] = lines.map((line) => ({
+    id: id(identitySeed, "line", line.id),
     purchaseId,
     sourceLineId: line.id,
     sequence: line.sequence,
@@ -71,7 +72,7 @@ export function confirmPurchase(input: ConfirmPurchaseInput, ledger: InMemoryLed
     if (!line.priceBasis) throw new Error(`Stock line ${line.sourceLineId} is missing price basis`);
 
     const acquired = normalizeQuantity(line.acquisitionQuantity);
-    const lotId = id(input.operationId, "lot", line.sourceLineId);
+    const lotId = id(identitySeed, "lot", line.sourceLineId);
     lots.push({
       id: lotId,
       productId: line.productId,
@@ -80,7 +81,7 @@ export function confirmPurchase(input: ConfirmPurchaseInput, ledger: InMemoryLed
       remaining: { ...acquired },
     });
     movements.push({
-      id: id(input.operationId, "movement", line.sourceLineId),
+      id: id(identitySeed, "movement", line.sourceLineId),
       kind: "purchase",
       operationId: input.operationId,
       lotId,
@@ -89,7 +90,7 @@ export function confirmPurchase(input: ConfirmPurchaseInput, ledger: InMemoryLed
       occurredAt: now,
     });
     prices.push({
-      id: id(input.operationId, "price", line.sourceLineId),
+      id: id(identitySeed, "price", line.sourceLineId),
       purchaseLineId: line.id,
       productId: line.productId,
       storeName: input.draft.storeName,
@@ -99,7 +100,29 @@ export function confirmPurchase(input: ConfirmPurchaseInput, ledger: InMemoryLed
     });
   }
 
-  const result = { purchase, lots, movements, prices };
+  return { purchase, lots, movements, prices };
+}
+
+export function confirmPurchase(input: ConfirmPurchaseInput, ledger: InMemoryLedger): ConfirmationResult {
+  const existing = ledger.confirmationsByOperationId.get(input.operationId);
+  if (existing) return existing;
+
+  const reconciliation = reconcileReceipt(input.draft);
+  if (!reconciliation.balanced) {
+    throw new Error(`Receipt does not reconcile: residual=${reconciliation.residualMinor}`);
+  }
+  const purchaseId = id(input.operationId, "purchase", "root");
+  const result = createConfirmation(input, input.draft.lines, purchaseId, input.operationId);
   ledger.confirmationsByOperationId.set(input.operationId, result);
   return result;
+}
+
+export function confirmPurchaseSubset(input: ConfirmPurchaseSubsetInput): ConfirmationResult {
+  const selectedIds = new Set(input.lineIds);
+  const lines = input.draft.lines.filter((line) => selectedIds.has(line.id));
+  if (lines.length !== selectedIds.size) {
+    throw new Error("Receipt subset contains an unknown line identity");
+  }
+  const purchaseId = input.purchaseId ?? id(input.draft.id, "purchase", "root");
+  return createConfirmation(input, lines, purchaseId, input.draft.id);
 }

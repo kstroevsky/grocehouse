@@ -34,6 +34,7 @@ export const receiptLineCandidateSchema = z.object({
     "generic",
   ]).optional(),
   confidence: z.number().min(0).max(1).optional(),
+  confirmationState: z.enum(["pending", "confirmed"]).optional(),
 });
 
 export const receiptDraftSchema = z.object({
@@ -73,6 +74,10 @@ export const confirmDraftRequestSchema = z.object({
   operationId: z.string().min(8),
   reviewRevision: z.number().int().nonnegative().optional(),
   productMatchRevision: z.number().int().nonnegative().optional(),
+  lineIds: z.array(z.string().min(1)).min(1).refine(
+    (lineIds) => new Set(lineIds).size === lineIds.length,
+    { message: "lineIds must not contain duplicates" },
+  ).optional(),
   eventAt: z.string().datetime().optional(),
 }).refine(
   ({ reviewRevision, productMatchRevision }) =>
