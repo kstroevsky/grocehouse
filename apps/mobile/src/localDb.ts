@@ -4,16 +4,17 @@ import {
   LEGACY_MEMBER_ID,
   type AccessContext,
 } from "./accessContext";
+import {
+  assertOperationPayloadCompatible,
+  recoveredOutboxState,
+  serializeOutboxPayload,
+  type OutboxRecord,
+  type OutboxState,
+} from "./outbox";
 
-const DB_VERSION = 3;
+const DB_VERSION = 4;
 
-export interface OutboxRow {
-  operation_id: string;
-  kind: string;
-  payload_json: string;
-  event_at: string;
-  state: "pending" | "sending" | "failed";
-}
+export interface OutboxRow extends OutboxRecord {}
 
 export type ReceiptSessionStatus = "selected" | "review" | "confirmed";
 
@@ -143,6 +144,58 @@ export async function openLocalDatabase(): Promise<SQLite.SQLiteDatabase> {
         );
       }
       await db.runAsync(`DELETE FROM local_meta WHERE key='active_receipt_session'`);
+    });
+  }
+  if (currentVersion < 4) {
+    await db.withTransactionAsync(async () => {
+      const legacyRows = await db.getAllAsync<{
+        household_id: string;
+        member_id: string;
+        operation_id: string;
+        kind: string;
+        payload_json: string;
+        event_at: string;
+        state: OutboxState;
+        attempts: number;
+        created_at: string;
+      }>(`SELECT * FROM outbox_items`);
+      await db.execAsync(`
+        ALTER TABLE outbox_items RENAME TO outbox_items_v3;
+        CREATE TABLE outbox_items (
+          household_id TEXT NOT NULL,
+          member_id TEXT NOT NULL,
+          operation_id TEXT NOT NULL,
+          kind TEXT NOT NULL,
+          payload_json TEXT NOT NULL,
+          payload_hash TEXT NOT NULL,
+          event_at TEXT NOT NULL,
+          state TEXT NOT NULL CHECK(state IN ('pending','sending','failed')),
+          attempts INTEGER NOT NULL DEFAULT 0,
+          last_error TEXT,
+          created_at TEXT NOT NULL,
+          PRIMARY KEY (household_id, member_id, operation_id)
+        );
+      `);
+      for (const row of legacyRows) {
+        const payload = serializeOutboxPayload(JSON.parse(row.payload_json) as unknown);
+        await db.runAsync(
+          `INSERT INTO outbox_items(
+            household_id,member_id,operation_id,kind,payload_json,payload_hash,
+            event_at,state,attempts,last_error,created_at
+          ) VALUES(?,?,?,?,?,?,?,?,?,NULL,?)`,
+          row.household_id,
+          row.member_id,
+          row.operation_id,
+          row.kind,
+          payload.payloadJson,
+          payload.payloadHash,
+          row.event_at,
+          recoveredOutboxState(row.state),
+          row.attempts,
+          row.created_at,
+        );
+      }
+      await db.execAsync(`DROP TABLE outbox_items_v3`);
     });
   }
   await db.runAsync(
@@ -292,20 +345,148 @@ export async function enqueueOperation(
   db: SQLite.SQLiteDatabase,
   access: AccessContext,
   args: { operationId: string; kind: string; payload: unknown; eventAt?: string },
-): Promise<void> {
+): Promise<OutboxRow> {
+  const serialized = serializeOutboxPayload(args.payload);
+  const existing = await outboxOperation(db, access, args.operationId);
+  if (existing) {
+    assertOperationPayloadCompatible(existing, args.kind, serialized.payloadJson);
+    return existing;
+  }
   const now = args.eventAt ?? new Date().toISOString();
   await db.runAsync(
-    `INSERT INTO outbox_items(household_id,member_id,operation_id,kind,payload_json,event_at,state,created_at)
-     VALUES(?,?,?,?,?,?, 'pending', ?)
-     ON CONFLICT(household_id,member_id,operation_id) DO NOTHING`,
+    `INSERT INTO outbox_items(
+      household_id,member_id,operation_id,kind,payload_json,payload_hash,event_at,state,attempts,last_error,created_at
+    ) VALUES(?,?,?,?,?,?,?,'pending',0,NULL,?)`,
     access.householdId,
     access.memberId,
     args.operationId,
     args.kind,
-    JSON.stringify(args.payload),
+    serialized.payloadJson,
+    serialized.payloadHash,
     now,
     now,
   );
+  const inserted = await outboxOperation(db, access, args.operationId);
+  if (!inserted) throw new Error(`Operation ${args.operationId} could not be queued`);
+  return inserted;
+}
+
+export async function outboxOperation(
+  db: SQLite.SQLiteDatabase,
+  access: AccessContext,
+  operationId: string,
+): Promise<OutboxRow | null> {
+  return db.getFirstAsync<OutboxRow>(
+    `SELECT operation_id,kind,payload_json,payload_hash,event_at,state,attempts,last_error
+       FROM outbox_items
+      WHERE household_id=? AND member_id=? AND operation_id=?`,
+    access.householdId,
+    access.memberId,
+    operationId,
+  );
+}
+
+export async function markOperationSending(
+  db: SQLite.SQLiteDatabase,
+  access: AccessContext,
+  operationId: string,
+): Promise<boolean> {
+  const result = await db.runAsync(
+    `UPDATE outbox_items
+        SET state='sending', attempts=attempts+1, last_error=NULL
+      WHERE household_id=? AND member_id=? AND operation_id=? AND state='pending'`,
+    access.householdId,
+    access.memberId,
+    operationId,
+  );
+  return result.changes === 1;
+}
+
+export async function markOperationPending(
+  db: SQLite.SQLiteDatabase,
+  access: AccessContext,
+  operationId: string,
+  error: string,
+): Promise<void> {
+  await db.runAsync(
+    `UPDATE outbox_items SET state='pending', last_error=?
+      WHERE household_id=? AND member_id=? AND operation_id=? AND state='sending'`,
+    error,
+    access.householdId,
+    access.memberId,
+    operationId,
+  );
+}
+
+export async function markOperationFailed(
+  db: SQLite.SQLiteDatabase,
+  access: AccessContext,
+  operationId: string,
+  error: string,
+): Promise<void> {
+  await db.runAsync(
+    `UPDATE outbox_items SET state='failed', last_error=?
+      WHERE household_id=? AND member_id=? AND operation_id=? AND state='sending'`,
+    error,
+    access.householdId,
+    access.memberId,
+    operationId,
+  );
+}
+
+export async function recoverInterruptedOperations(
+  db: SQLite.SQLiteDatabase,
+  access: AccessContext,
+): Promise<void> {
+  await db.runAsync(
+    `UPDATE outbox_items
+        SET state='pending', last_error=COALESCE(last_error, 'Interrupted while sending')
+      WHERE household_id=? AND member_id=? AND state='sending'`,
+    access.householdId,
+    access.memberId,
+  );
+}
+
+export async function recoverFailedReceiptConfirmation(
+  db: SQLite.SQLiteDatabase,
+  access: AccessContext,
+  sessionId: string,
+): Promise<string> {
+  const session = await receiptSession(db, access, sessionId);
+  if (!session || session.status !== "review" || !session.confirm_operation_id) {
+    throw new Error(`Receipt session ${sessionId} is not available for recovery`);
+  }
+
+  const previousOperationId = session.confirm_operation_id;
+  const nextOperationId = localId("confirm");
+  await db.withTransactionAsync(async () => {
+    const removed = await db.runAsync(
+      `DELETE FROM outbox_items
+        WHERE household_id=? AND member_id=? AND operation_id=? AND state='failed'`,
+      access.householdId,
+      access.memberId,
+      previousOperationId,
+    );
+    if (removed.changes !== 1) {
+      throw new Error(`Confirmation operation ${previousOperationId} no longer requires recovery`);
+    }
+
+    const updated = await db.runAsync(
+      `UPDATE receipt_sessions
+          SET confirm_operation_id=?, updated_at=?
+        WHERE household_id=? AND member_id=? AND id=? AND status='review' AND confirm_operation_id=?`,
+      nextOperationId,
+      new Date().toISOString(),
+      access.householdId,
+      access.memberId,
+      sessionId,
+      previousOperationId,
+    );
+    if (updated.changes !== 1) {
+      throw new Error(`Receipt session ${sessionId} changed while recovering confirmation`);
+    }
+  });
+  return nextOperationId;
 }
 
 export async function clearOperation(
@@ -324,17 +505,18 @@ export async function clearOperation(
 export async function enqueueSampleOperation(db: SQLite.SQLiteDatabase, access: AccessContext): Promise<string> {
   const operationId = `mi-a3-sample-${Date.now()}`;
   const now = new Date().toISOString();
+  const payload = serializeOutboxPayload({ source: "mobile-shell", quantity: 1 });
   await db.runAsync(
     `INSERT INTO outbox_items(
-      household_id,member_id,operation_id,kind,payload_json,event_at,state,created_at
-    ) VALUES (?,?,?,?,?,?,?,?)`,
+      household_id,member_id,operation_id,kind,payload_json,payload_hash,event_at,state,attempts,last_error,created_at
+    ) VALUES (?,?,?,?,?,?,?,'pending',0,NULL,?)`,
     access.householdId,
     access.memberId,
     operationId,
     "sample",
-    JSON.stringify({ source: "mobile-shell", quantity: 1 }),
+    payload.payloadJson,
+    payload.payloadHash,
     now,
-    "pending",
     now,
   );
   return operationId;
@@ -345,9 +527,23 @@ export async function pendingOutbox(
   access: AccessContext,
 ): Promise<OutboxRow[]> {
   return db.getAllAsync<OutboxRow>(
-    `SELECT operation_id,kind,payload_json,event_at,state
+    `SELECT operation_id,kind,payload_json,payload_hash,event_at,state,attempts,last_error
        FROM outbox_items
       WHERE household_id=? AND member_id=? AND state='pending'
+      ORDER BY created_at`,
+    access.householdId,
+    access.memberId,
+  );
+}
+
+export async function unresolvedOutbox(
+  db: SQLite.SQLiteDatabase,
+  access: AccessContext,
+): Promise<OutboxRow[]> {
+  return db.getAllAsync<OutboxRow>(
+    `SELECT operation_id,kind,payload_json,payload_hash,event_at,state,attempts,last_error
+       FROM outbox_items
+      WHERE household_id=? AND member_id=?
       ORDER BY created_at`,
     access.householdId,
     access.memberId,

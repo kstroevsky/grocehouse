@@ -150,6 +150,13 @@ export interface ConfirmDraftResult {
   pantry: PantryItem[];
 }
 
+export class ApiRequestError extends Error {
+  constructor(message: string, public readonly status: number) {
+    super(message);
+    this.name = "ApiRequestError";
+  }
+}
+
 async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers);
   for (const [name, value] of Object.entries(accessHeaders())) headers.set(name, value);
@@ -166,7 +173,7 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
     const message = typeof body === "object" && body !== null && "message" in body
       ? String((body as { message: unknown }).message)
       : `${response.status} ${response.statusText}`;
-    throw new Error(message);
+    throw new ApiRequestError(message, response.status);
   }
   return body as T;
 }
@@ -178,7 +185,7 @@ async function responseJson<T>(response: Response): Promise<T> {
     const message = typeof body === "object" && body !== null && "message" in body
       ? String((body as { message: unknown }).message)
       : `${response.status} ${response.statusText}`;
-    throw new Error(message);
+    throw new ApiRequestError(message, response.status);
   }
   return body as T;
 }
@@ -339,6 +346,7 @@ export async function confirmDraft(
   draft: Pick<ReviewDraft, "id" | "reviewRevision" | "productMatchRevision">,
   operationId: string,
   lineIds?: string[],
+  eventAt?: string,
 ): Promise<ConfirmDraftResult> {
   return requestJson<ConfirmDraftResult>(`/receipt-drafts/${encodeURIComponent(draft.id)}/confirm`, {
     method: "POST",
@@ -347,6 +355,7 @@ export async function confirmDraft(
       reviewRevision: draft.reviewRevision,
       productMatchRevision: draft.productMatchRevision,
       ...(lineIds ? { lineIds } : {}),
+      ...(eventAt ? { eventAt } : {}),
     }),
   });
 }
@@ -357,6 +366,7 @@ export async function stockAction(args: {
   kind: "consume" | "discard";
   quantity: number;
   unit: "piece" | "g" | "ml";
+  eventAt?: string;
 }): Promise<{ movementId: string; pantry: PantryItem[] }> {
   const result = await requestJson<{ result: { movementId: string }; pantry: PantryItem[] }>(
     `/lots/${encodeURIComponent(args.lotId)}/action`,
@@ -367,16 +377,17 @@ export async function stockAction(args: {
         kind: args.kind,
         quantity: args.quantity,
         unit: args.unit,
+        ...(args.eventAt ? { eventAt: args.eventAt } : {}),
       }),
     },
   );
   return { movementId: result.result.movementId, pantry: result.pantry };
 }
 
-export async function undoMovement(movementId: string, operationId: string): Promise<PantryItem[]> {
+export async function undoMovement(movementId: string, operationId: string, eventAt?: string): Promise<PantryItem[]> {
   const result = await requestJson<{ pantry: PantryItem[] }>(`/movements/${encodeURIComponent(movementId)}/undo`, {
     method: "POST",
-    body: JSON.stringify({ operationId }),
+    body: JSON.stringify({ operationId, ...(eventAt ? { eventAt } : {}) }),
   });
   return result.pantry;
 }

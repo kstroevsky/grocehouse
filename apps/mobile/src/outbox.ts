@@ -1,0 +1,216 @@
+export type OutboxState = "pending" | "sending" | "failed";
+
+export interface OutboxRecord {
+  operation_id: string;
+  kind: string;
+  payload_json: string;
+  payload_hash: string;
+  event_at: string;
+  state: OutboxState;
+  attempts: number;
+  last_error: string | null;
+}
+
+export interface ConfirmPurchasePayload {
+  sessionId: string;
+  draftId: string;
+  reviewRevision: number;
+  productMatchRevision: number;
+  lineIds: string[];
+}
+
+export interface StockActionPayload {
+  lotId: string;
+  kind: "consume" | "discard";
+  quantity: number;
+  unit: "piece" | "g" | "ml";
+}
+
+export interface UndoMovementPayload {
+  movementId: string;
+}
+
+export type ReplayDispatchResult =
+  | { kind: "confirm_purchase"; result: unknown; payload: ConfirmPurchasePayload }
+  | { kind: "stock_action"; result: unknown; payload: StockActionPayload }
+  | { kind: "undo_movement"; result: unknown; payload: UndoMovementPayload };
+
+export interface ReplayTransport {
+  confirmPurchase(args: ConfirmPurchasePayload & { operationId: string; eventAt: string }): Promise<unknown>;
+  stockAction(args: StockActionPayload & { operationId: string; eventAt: string }): Promise<unknown>;
+  undoMovement(args: UndoMovementPayload & { operationId: string; eventAt: string }): Promise<unknown>;
+}
+
+export class InvalidOutboxOperationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "InvalidOutboxOperationError";
+  }
+}
+
+function canonicalize(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalize);
+  if (value && typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    return Object.fromEntries(
+      Object.keys(record)
+        .filter((key) => record[key] !== undefined)
+        .sort()
+        .map((key) => [key, canonicalize(record[key])]),
+    );
+  }
+  return value;
+}
+
+export function canonicalPayloadJson(payload: unknown): string {
+  const json = JSON.stringify(canonicalize(payload));
+  if (json === undefined) throw new Error("Outbox payload must be JSON serializable");
+  return json;
+}
+
+export function payloadDigest(payloadJson: string): string {
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < payloadJson.length; index += 1) {
+    hash ^= payloadJson.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return `fnv1a32:${(hash >>> 0).toString(16).padStart(8, "0")}`;
+}
+
+export function serializeOutboxPayload(payload: unknown): { payloadJson: string; payloadHash: string } {
+  const payloadJson = canonicalPayloadJson(payload);
+  return { payloadJson, payloadHash: payloadDigest(payloadJson) };
+}
+
+export function assertOperationPayloadCompatible(
+  existing: Pick<OutboxRecord, "operation_id" | "kind" | "payload_json">,
+  kind: string,
+  payloadJson: string,
+): void {
+  if (existing.kind !== kind || existing.payload_json !== payloadJson) {
+    throw new Error(`Operation ${existing.operation_id} is already queued with a different payload`);
+  }
+}
+
+export function recoveredOutboxState(state: OutboxState): OutboxState {
+  return state === "sending" ? "pending" : state;
+}
+
+function parsePayload(row: Pick<OutboxRecord, "operation_id" | "payload_json">): unknown {
+  try {
+    return JSON.parse(row.payload_json) as unknown;
+  } catch {
+    throw new InvalidOutboxOperationError(`Outbox operation ${row.operation_id} has invalid JSON payload`);
+  }
+}
+
+function recordPayload(row: Pick<OutboxRecord, "operation_id" | "payload_json">): Record<string, unknown> {
+  const payload = parsePayload(row);
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    throw new InvalidOutboxOperationError(`Outbox operation ${row.operation_id} has invalid payload shape`);
+  }
+  return payload as Record<string, unknown>;
+}
+
+function requiredString(payload: Record<string, unknown>, key: string, operationId: string): string {
+  const value = payload[key];
+  if (typeof value !== "string" || value.length === 0) {
+    throw new InvalidOutboxOperationError(`Outbox operation ${operationId} is missing ${key}`);
+  }
+  return value;
+}
+
+function requiredNumber(payload: Record<string, unknown>, key: string, operationId: string): number {
+  const value = payload[key];
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    throw new InvalidOutboxOperationError(`Outbox operation ${operationId} is missing ${key}`);
+  }
+  return value;
+}
+
+export async function dispatchOutboxOperation(
+  row: OutboxRecord,
+  transport: ReplayTransport,
+): Promise<ReplayDispatchResult> {
+  if (row.payload_hash !== payloadDigest(row.payload_json)) {
+    throw new InvalidOutboxOperationError(`Outbox operation ${row.operation_id} payload digest does not match`);
+  }
+  const payload = recordPayload(row);
+  if (row.kind === "confirm_purchase") {
+    const lineIds = payload.lineIds;
+    if (!Array.isArray(lineIds) || lineIds.some((lineId) => typeof lineId !== "string" || lineId.length === 0)) {
+      throw new InvalidOutboxOperationError(`Outbox operation ${row.operation_id} has invalid lineIds`);
+    }
+    const command: ConfirmPurchasePayload = {
+      sessionId: requiredString(payload, "sessionId", row.operation_id),
+      draftId: requiredString(payload, "draftId", row.operation_id),
+      reviewRevision: requiredNumber(payload, "reviewRevision", row.operation_id),
+      productMatchRevision: requiredNumber(payload, "productMatchRevision", row.operation_id),
+      lineIds,
+    };
+    const result = await transport.confirmPurchase({
+      ...command,
+      operationId: row.operation_id,
+      eventAt: row.event_at,
+    });
+    return { kind: "confirm_purchase", result, payload: command };
+  }
+
+  if (row.kind === "consume" || row.kind === "discard") {
+    const unit = requiredString(payload, "unit", row.operation_id);
+    if (unit !== "piece" && unit !== "g" && unit !== "ml") {
+      throw new InvalidOutboxOperationError(`Outbox operation ${row.operation_id} has invalid unit`);
+    }
+    const command: StockActionPayload = {
+      lotId: requiredString(payload, "lotId", row.operation_id),
+      kind: row.kind,
+      quantity: requiredNumber(payload, "quantity", row.operation_id),
+      unit,
+    };
+    const result = await transport.stockAction({
+      ...command,
+      operationId: row.operation_id,
+      eventAt: row.event_at,
+    });
+    return { kind: "stock_action", result, payload: command };
+  }
+
+  if (row.kind === "undo_movement") {
+    const command: UndoMovementPayload = {
+      movementId: requiredString(payload, "movementId", row.operation_id),
+    };
+    const result = await transport.undoMovement({
+      ...command,
+      operationId: row.operation_id,
+      eventAt: row.event_at,
+    });
+    return { kind: "undo_movement", result, payload: command };
+  }
+
+  throw new InvalidOutboxOperationError(`Unsupported outbox operation kind ${row.kind}`);
+}
+
+export function isPermanentReplayFailure(error: unknown): boolean {
+  if (!error || typeof error !== "object" || !("status" in error)) return false;
+  const status = Number((error as { status?: unknown }).status);
+  return Number.isInteger(status) && status >= 400 && status < 500 && status !== 408 && status !== 429;
+}
+
+export function replayFailureState(error: unknown): Extract<OutboxState, "pending" | "failed"> {
+  return error instanceof InvalidOutboxOperationError || isPermanentReplayFailure(error) ? "failed" : "pending";
+}
+
+export function confirmationSessionTransition(result: unknown): "renew" | "complete" {
+  if (!result || typeof result !== "object" || !("confirmation" in result)) {
+    throw new Error("Confirmation replay returned an invalid result");
+  }
+  const confirmation = (result as { confirmation?: unknown }).confirmation;
+  if (!confirmation || typeof confirmation !== "object" || !("fullyConfirmed" in confirmation)) {
+    throw new Error("Confirmation replay returned an invalid confirmation result");
+  }
+  const fullyConfirmed = (confirmation as { fullyConfirmed?: unknown }).fullyConfirmed;
+  if (typeof fullyConfirmed !== "boolean") {
+    throw new Error("Confirmation replay returned an invalid fullyConfirmed value");
+  }
+  return fullyConfirmed ? "complete" : "renew";
+}

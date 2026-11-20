@@ -37,6 +37,7 @@ import {
   type ProductOption,
   type PurchaseItem,
   type ReviewDraft,
+  type ConfirmDraftResult,
   type UsdaFoodCandidate,
 } from "./src/api";
 import {
@@ -45,14 +46,29 @@ import {
   completeReceiptSession,
   createReceiptSession,
   enqueueOperation,
+  markOperationFailed,
+  markOperationPending,
+  markOperationSending,
   markReceiptForReview,
   openLocalDatabase,
+  outboxOperation,
   pendingOutbox,
+  recoverInterruptedOperations,
+  recoverFailedReceiptConfirmation,
   receiptSession,
   renewReceiptConfirmationOperation,
   schemaVersion,
+  unresolvedOutbox,
+  type OutboxRow,
   type ReceiptSessionRow,
 } from "./src/localDb";
+import {
+  confirmationSessionTransition,
+  dispatchOutboxOperation,
+  replayFailureState,
+  type ReplayDispatchResult,
+} from "./src/outbox";
+import { retainReceiptSource } from "./src/receiptSource";
 
 type Screen = "kitchen" | "intake" | "review" | "history" | "product";
 
@@ -128,6 +144,8 @@ export default function App() {
   const [usdaCandidates, setUsdaCandidates] = useState<UsdaFoodCandidate[]>([]);
   const [schema, setSchema] = useState("starting");
   const [pending, setPending] = useState(0);
+  const [failedQueued, setFailedQueued] = useState(0);
+  const [confirmationNeedsRecovery, setConfirmationNeedsRecovery] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -137,8 +155,17 @@ export default function App() {
 
   async function refreshLocal(database: SQLite.SQLiteDatabase) {
     setSchema(await schemaVersion(database));
-    setPending((await pendingOutbox(database, access)).length);
-    setSession(await activeReceiptSession(database, access));
+    const queued = await unresolvedOutbox(database, access);
+    setPending(queued.filter((item) => item.state === "pending").length);
+    setFailedQueued(queued.filter((item) => item.state === "failed").length);
+    const currentSession = await activeReceiptSession(database, access);
+    setSession(currentSession);
+    if (!currentSession?.confirm_operation_id) {
+      setConfirmationNeedsRecovery(false);
+      return;
+    }
+    const confirmationOperation = queued.find((item) => item.operation_id === currentSession.confirm_operation_id);
+    setConfirmationNeedsRecovery(confirmationOperation?.state === "failed");
   }
 
   async function refreshRemote() {
@@ -158,12 +185,60 @@ export default function App() {
     setMatchingMetrics(nextMetrics);
   }
 
+  async function sendQueuedOperation(database: SQLite.SQLiteDatabase, row: OutboxRow): Promise<ReplayDispatchResult> {
+    const claimed = await markOperationSending(database, access, row.operation_id);
+    if (!claimed) throw new Error(`Queued operation ${row.operation_id} is no longer pending`);
+    try {
+      const dispatched = await dispatchOutboxOperation(row, {
+        confirmPurchase: ({ draftId, reviewRevision, productMatchRevision, lineIds, operationId: op, eventAt }) =>
+          confirmDraft({ id: draftId, reviewRevision, productMatchRevision }, op, lineIds, eventAt),
+        stockAction: (args) => stockAction(args),
+        undoMovement: ({ movementId, operationId: op, eventAt }) => undoMovement(movementId, op, eventAt),
+      });
+
+      if (dispatched.kind === "confirm_purchase") {
+        const result = dispatched.result as ConfirmDraftResult;
+        if (confirmationSessionTransition(result) === "renew") {
+          await renewReceiptConfirmationOperation(database, access, dispatched.payload.sessionId);
+        } else {
+          await completeReceiptSession(database, access, dispatched.payload.sessionId);
+        }
+      }
+      await clearOperation(database, access, row.operation_id);
+      return dispatched;
+    } catch (reason) {
+      const message = reason instanceof Error ? reason.message : String(reason);
+      if (replayFailureState(reason) === "failed") {
+        await markOperationFailed(database, access, row.operation_id, message);
+      } else {
+        await markOperationPending(database, access, row.operation_id, message);
+      }
+      throw reason;
+    }
+  }
+
+  async function replayQueuedOperations(database: SQLite.SQLiteDatabase): Promise<{ succeeded: number; failed: number }> {
+    let succeeded = 0;
+    let failed = 0;
+    for (const row of await pendingOutbox(database, access)) {
+      try {
+        await sendQueuedOperation(database, row);
+        succeeded += 1;
+      } catch {
+        failed += 1;
+      }
+    }
+    return { succeeded, failed };
+  }
+
   useEffect(() => {
     let active = true;
     openLocalDatabase()
       .then(async (database) => {
         if (!active) return;
+        await recoverInterruptedOperations(database, access);
         setDb(database);
+        await replayQueuedOperations(database);
         await refreshLocal(database);
         try {
           await refreshRemote();
@@ -210,9 +285,13 @@ export default function App() {
 
   async function startReceiptSession(asset: ImagePicker.ImagePickerAsset) {
     if (!db) return;
-    const next = await createReceiptSession(db, access, {
+    const retained = retainReceiptSource({
       uri: asset.uri,
       name: asset.fileName ?? `receipt-${Date.now()}.jpg`,
+    });
+    const next = await createReceiptSession(db, access, {
+      uri: retained.uri,
+      name: retained.name,
     });
     setSession(next);
     setDraft(null);
@@ -402,23 +481,27 @@ export default function App() {
     if (lineIds.length === 0) return;
     await withBusy(async () => {
       const op = session.confirm_operation_id!;
-      await enqueueOperation(db, access, {
+      const prior = await outboxOperation(db, access, op);
+      if (prior?.state === "failed") {
+        throw new Error("This confirmation needs recovery before it can be tried again.");
+      }
+      const queued = await enqueueOperation(db, access, {
         operationId: op,
         kind: "confirm_purchase",
         payload: {
+          sessionId: session.id,
           draftId: draft.id,
           reviewRevision: draft.reviewRevision,
           productMatchRevision: draft.productMatchRevision,
           lineIds,
         },
       });
-      setPending((await pendingOutbox(db, access)).length);
-      const result = await confirmDraft(draft, op, lineIds);
-      await clearOperation(db, access, op);
+      await refreshLocal(db);
+      const dispatched = await sendQueuedOperation(db, queued);
+      const result = dispatched.result as ConfirmDraftResult;
       setPantry(result.pantry);
 
       if (result.confirmation.fullyConfirmed === false) {
-        await renewReceiptConfirmationOperation(db, access, session.id);
         setSession(await receiptSession(db, access, session.id));
         setDraft(await fetchDraft(draft.id));
         setMessage(
@@ -429,7 +512,6 @@ export default function App() {
         return;
       }
 
-      await completeReceiptSession(db, access, session.id);
       setDraft(null);
       setSession(null);
       setMessage("Purchase saved to Kitchen");
@@ -453,10 +535,10 @@ export default function App() {
     await withBusy(async () => {
       const op = operationId(kind);
       const payload = { lotId: item.lotId, kind, quantity: amount, unit: item.unit };
-      await enqueueOperation(db, access, { operationId: op, kind, payload });
-      setPending((await pendingOutbox(db, access)).length);
-      const result = await stockAction({ operationId: op, ...payload });
-      await clearOperation(db, access, op);
+      const queued = await enqueueOperation(db, access, { operationId: op, kind, payload });
+      await refreshLocal(db);
+      const dispatched = await sendQueuedOperation(db, queued);
+      const result = dispatched.result as Awaited<ReturnType<typeof stockAction>>;
       setPantry(result.pantry);
       setMessage(kind === "discard" ? `Discarded ${item.displayName}` : `Used ${item.displayName}`);
       await refreshLocal(db);
@@ -468,17 +550,47 @@ export default function App() {
     if (!db || !undoableMovement) return;
     await withBusy(async () => {
       const op = operationId("undo");
-      await enqueueOperation(db, access, {
+      const queued = await enqueueOperation(db, access, {
         operationId: op,
         kind: "undo_movement",
         payload: { movementId: undoableMovement.id },
       });
-      const nextPantry = await undoMovement(undoableMovement.id, op);
-      await clearOperation(db, access, op);
+      await refreshLocal(db);
+      const dispatched = await sendQueuedOperation(db, queued);
+      const nextPantry = dispatched.result as PantryItem[];
       setPantry(nextPantry);
       setMessage(`Undid ${undoableMovement.kind} for ${undoableMovement.displayName}`);
       await refreshLocal(db);
       await refreshRemote();
+    });
+  }
+
+  async function retryQueuedChanges() {
+    if (!db) return;
+    await withBusy(async () => {
+      const replay = await replayQueuedOperations(db);
+      await refreshLocal(db);
+      try {
+        await refreshRemote();
+      } catch {
+        // The queued operation state already records retry failures.
+      }
+      setMessage(
+        replay.failed === 0
+          ? `Recovered ${replay.succeeded} queued change${replay.succeeded === 1 ? "" : "s"}${failedQueued > 0 ? ` · ${failedQueued} failed change${failedQueued === 1 ? "" : "s"} still need review` : ""}`
+          : `Recovered ${replay.succeeded}; ${replay.failed} change${replay.failed === 1 ? "" : "s"} still need recovery`,
+      );
+    });
+  }
+
+  async function recoverReceiptConfirmation() {
+    if (!db || !session?.server_draft_id) return;
+    await withBusy(async () => {
+      const latestDraft = await fetchDraft(session.server_draft_id!);
+      await recoverFailedReceiptConfirmation(db, access, session.id);
+      setDraft(latestDraft);
+      await refreshLocal(db);
+      setMessage("Receipt refreshed. Review the current lines, then confirm again.");
     });
   }
 
@@ -638,6 +750,12 @@ export default function App() {
             <Text style={styles.label}>Computed total</Text>
             <Text style={styles.strong}>{euro(computedMinor)}</Text>
           </View>
+          {confirmationNeedsRecovery ? (
+            <>
+              <Text accessibilityRole="alert" style={styles.error}>The previous confirmation conflicted with current server state and needs review.</Text>
+              <Button label="Refresh receipt for recovery" secondary onPress={recoverReceiptConfirmation} disabled={busy} />
+            </>
+          ) : null}
           <Button
             label={duplicateBlocksConfirmation
               ? duplicateState === "same_purchase" ? "Same purchase · confirmation blocked" : "Resolve duplicate review first"
@@ -646,7 +764,7 @@ export default function App() {
                   ? `Confirm ${readyForConfirmation.length} ready line${readyForConfirmation.length === 1 ? "" : "s"}`
                   : "Review remaining lines"}
             onPress={confirmPurchase}
-            disabled={busy || readyForConfirmation.length === 0 || duplicateBlocksConfirmation}
+            disabled={busy || readyForConfirmation.length === 0 || duplicateBlocksConfirmation || confirmationNeedsRecovery}
           />
           <Button label="Back to Kitchen" secondary onPress={() => setScreen("kitchen")} />
           {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
@@ -826,7 +944,17 @@ export default function App() {
         ))}
 
         {undoableMovement ? <Button label="Undo last action" secondary onPress={undoLast} disabled={busy} /> : null}
-        <Text testID="runtime-status" style={styles.runtime}>SQLite v{schema} · {pending} pending</Text>
+        {pending > 0 ? (
+          <Button
+            label={`Retry queued changes · ${pending}`}
+            secondary
+            onPress={retryQueuedChanges}
+            disabled={busy}
+          />
+        ) : null}
+        <Text testID="runtime-status" style={styles.runtime}>
+          SQLite v{schema} · {pending} queued{failedQueued > 0 ? ` · ${failedQueued} failed · review required` : ""}
+        </Text>
       </ScrollView>
     </View>
   );
