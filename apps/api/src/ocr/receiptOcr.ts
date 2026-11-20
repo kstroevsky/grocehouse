@@ -9,6 +9,11 @@ const execFileAsync = promisify(execFile);
 const here = dirname(fileURLToPath(import.meta.url));
 const visionScript = resolve(here, "vision_ocr.swift");
 
+export const receiptOcrIdentity = {
+  provider: "vision-macos",
+  parserVersion: "p1-ordered-columns-v1",
+} as const;
+
 interface VisionObservation {
   text: string;
   confidence: number;
@@ -332,7 +337,7 @@ export function buildReceiptDraftFromVisionResult(result: VisionResult, draftId:
     purchasedAt: parsedCaptureTime(result.capturedAt),
     currency: "EUR",
     printedTotal: { minor: printedTotal.minor, currency: "EUR" },
-    parser: { provider: "vision-macos", version: "p1-ordered-columns-v1" },
+    parser: { provider: receiptOcrIdentity.provider, version: receiptOcrIdentity.parserVersion },
     lines,
   };
 }
