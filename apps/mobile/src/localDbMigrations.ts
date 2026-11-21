@@ -1,5 +1,6 @@
 import type { SQLiteDatabase } from "expo-sqlite";
-import { LEGACY_HOUSEHOLD_ID, LEGACY_MEMBER_ID, type AccessContext } from "./accessContext";
+import { LEGACY_HOUSEHOLD_ID, LEGACY_MEMBER_ID } from "./accessContext";
+import { activeReceiptSessionKey } from "./localDb/keys";
 import { recoveredOutboxState, serializeOutboxPayload, type OutboxState } from "./outbox";
 
 const DB_VERSION = 6;
@@ -15,9 +16,7 @@ export interface LocalMigrationDatabase extends LocalMigrationConnection {
   ): Promise<void>;
 }
 
-export function activeReceiptSessionKey(access: AccessContext): string {
-  return `active_receipt_session:${access.householdId}:${access.memberId}`;
-}
+export { activeReceiptSessionKey } from "./localDb/keys";
 
 async function writeSchemaVersion(db: LocalMigrationConnection, version: number): Promise<void> {
   await db.runAsync(

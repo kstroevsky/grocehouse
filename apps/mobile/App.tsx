@@ -69,7 +69,6 @@ import {
   markOperationPending,
   markOperationSending,
   markReceiptForReview,
-  openLocalDatabase,
   outboxOperation,
   pendingOutbox,
   householdSnapshotRevision,
@@ -89,6 +88,7 @@ import {
   type OutboxRow,
   type ReceiptSessionRow,
 } from "./src/localDb";
+import { openLocalDatabase } from "./src/localDb/database";
 import {
   confirmationSessionTransition,
   dispatchOutboxOperation,

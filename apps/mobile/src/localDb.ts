@@ -1,4 +1,4 @@
-import * as SQLite from "expo-sqlite";
+import type { SQLiteDatabase } from "expo-sqlite";
 import type { StocktakeSession } from "@groceries/domain";
 import type {
   MatchingMetrics,
@@ -16,7 +16,7 @@ import {
   type OutboxRecord,
 } from "./outbox";
 import { parseCachedPantryItem } from "./pantryCache";
-import { activeReceiptSessionKey, migrateLocalDatabase } from "./localDbMigrations";
+import { activeReceiptSessionKey } from "./localDb/keys";
 
 export interface OutboxRow extends OutboxRecord {}
 
@@ -42,12 +42,6 @@ export interface HouseholdReadSnapshot {
   matchingMetrics: MatchingMetrics | null;
 }
 
-export async function openLocalDatabase(): Promise<SQLite.SQLiteDatabase> {
-  const db = await SQLite.openDatabaseAsync("groceries.db");
-  await migrateLocalDatabase(db);
-  return db;
-}
-
 function localId(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
@@ -61,7 +55,7 @@ function householdSnapshotRevisionKey(access: AccessContext): string {
 }
 
 async function replacePantryCacheRows(
-  db: SQLite.SQLiteDatabase,
+  db: SQLiteDatabase,
   access: AccessContext,
   items: PantryItem[],
 ): Promise<void> {
@@ -87,7 +81,7 @@ async function replacePantryCacheRows(
 }
 
 export async function replacePantryCache(
-  db: SQLite.SQLiteDatabase,
+  db: SQLiteDatabase,
   access: AccessContext,
   items: PantryItem[],
 ): Promise<void> {
@@ -98,7 +92,7 @@ export async function replacePantryCache(
 }
 
 export async function householdSyncRevision(
-  db: SQLite.SQLiteDatabase,
+  db: SQLiteDatabase,
   access: AccessContext,
 ): Promise<string | undefined> {
   const row = await db.getFirstAsync<{ value: string }>(
@@ -109,7 +103,7 @@ export async function householdSyncRevision(
 }
 
 export async function householdSnapshotRevision(
-  db: SQLite.SQLiteDatabase,
+  db: SQLiteDatabase,
   access: AccessContext,
 ): Promise<string | undefined> {
   const row = await db.getFirstAsync<{ value: string }>(
@@ -120,7 +114,7 @@ export async function householdSnapshotRevision(
 }
 
 export async function replacePantryCacheFromSync(
-  db: SQLite.SQLiteDatabase,
+  db: SQLiteDatabase,
   access: AccessContext,
   items: PantryItem[],
   revision: string,
@@ -137,7 +131,7 @@ export async function replacePantryCacheFromSync(
 }
 
 export async function readPantryCache(
-  db: SQLite.SQLiteDatabase,
+  db: SQLiteDatabase,
   access: AccessContext,
 ): Promise<PantryItem[]> {
   const rows = await db.getAllAsync<{ payload_json: string }>(
@@ -171,7 +165,7 @@ function parseHouseholdReadSnapshot(payloadJson: string): HouseholdReadSnapshot 
 }
 
 export async function replaceHouseholdReadCache(
-  db: SQLite.SQLiteDatabase,
+  db: SQLiteDatabase,
   access: AccessContext,
   snapshot: HouseholdReadSnapshot,
 ): Promise<void> {
@@ -189,7 +183,7 @@ export async function replaceHouseholdReadCache(
 }
 
 export async function replaceHouseholdSnapshotFromSync(
-  db: SQLite.SQLiteDatabase,
+  db: SQLiteDatabase,
   access: AccessContext,
   pantry: PantryItem[],
   snapshot: HouseholdReadSnapshot,
@@ -214,7 +208,7 @@ export async function replaceHouseholdSnapshotFromSync(
 }
 
 export async function readHouseholdReadCache(
-  db: SQLite.SQLiteDatabase,
+  db: SQLiteDatabase,
   access: AccessContext,
 ): Promise<HouseholdReadSnapshot | null> {
   const row = await db.getFirstAsync<{ payload_json: string }>(
@@ -228,7 +222,7 @@ export async function readHouseholdReadCache(
 }
 
 export async function replaceCachedStocktake(
-  db: SQLite.SQLiteDatabase,
+  db: SQLiteDatabase,
   access: AccessContext,
   stocktake: StocktakeSession | null,
 ): Promise<void> {
@@ -244,7 +238,7 @@ export async function replaceCachedStocktake(
 }
 
 export async function createReceiptSession(
-  db: SQLite.SQLiteDatabase,
+  db: SQLiteDatabase,
   access: AccessContext,
   source: { uri: string; name: string },
 ): Promise<ReceiptSessionRow> {
@@ -280,7 +274,7 @@ export async function createReceiptSession(
 }
 
 export async function markReceiptForReview(
-  db: SQLite.SQLiteDatabase,
+  db: SQLiteDatabase,
   access: AccessContext,
   args: { sessionId: string; fixtureId?: "edeka" | "kaufland" | null; serverDraftId: string },
 ): Promise<void> {
@@ -300,7 +294,7 @@ export async function markReceiptForReview(
 }
 
 export async function activeReceiptSession(
-  db: SQLite.SQLiteDatabase,
+  db: SQLiteDatabase,
   access: AccessContext,
 ): Promise<ReceiptSessionRow | null> {
   return db.getFirstAsync<ReceiptSessionRow>(
@@ -316,7 +310,7 @@ export async function activeReceiptSession(
 }
 
 export async function receiptSession(
-  db: SQLite.SQLiteDatabase,
+  db: SQLiteDatabase,
   access: AccessContext,
   id: string,
 ): Promise<ReceiptSessionRow | null> {
@@ -329,7 +323,7 @@ export async function receiptSession(
 }
 
 export async function renewReceiptConfirmationOperation(
-  db: SQLite.SQLiteDatabase,
+  db: SQLiteDatabase,
   access: AccessContext,
   sessionId: string,
 ): Promise<string> {
@@ -349,7 +343,7 @@ export async function renewReceiptConfirmationOperation(
 }
 
 export async function completeReceiptSession(
-  db: SQLite.SQLiteDatabase,
+  db: SQLiteDatabase,
   access: AccessContext,
   sessionId: string,
 ): Promise<void> {
@@ -372,7 +366,7 @@ export async function completeReceiptSession(
 }
 
 export async function enqueueOperation(
-  db: SQLite.SQLiteDatabase,
+  db: SQLiteDatabase,
   access: AccessContext,
   args: { operationId: string; kind: string; payload: unknown; eventAt?: string },
 ): Promise<OutboxRow> {
@@ -402,7 +396,7 @@ export async function enqueueOperation(
 }
 
 export async function outboxOperation(
-  db: SQLite.SQLiteDatabase,
+  db: SQLiteDatabase,
   access: AccessContext,
   operationId: string,
 ): Promise<OutboxRow | null> {
@@ -417,7 +411,7 @@ export async function outboxOperation(
 }
 
 export async function markOperationSending(
-  db: SQLite.SQLiteDatabase,
+  db: SQLiteDatabase,
   access: AccessContext,
   operationId: string,
 ): Promise<boolean> {
@@ -433,7 +427,7 @@ export async function markOperationSending(
 }
 
 export async function markOperationPending(
-  db: SQLite.SQLiteDatabase,
+  db: SQLiteDatabase,
   access: AccessContext,
   operationId: string,
   error: string,
@@ -449,7 +443,7 @@ export async function markOperationPending(
 }
 
 export async function markOperationFailed(
-  db: SQLite.SQLiteDatabase,
+  db: SQLiteDatabase,
   access: AccessContext,
   operationId: string,
   error: string,
@@ -465,7 +459,7 @@ export async function markOperationFailed(
 }
 
 export async function recoverInterruptedOperations(
-  db: SQLite.SQLiteDatabase,
+  db: SQLiteDatabase,
   access: AccessContext,
 ): Promise<void> {
   await db.runAsync(
@@ -478,7 +472,7 @@ export async function recoverInterruptedOperations(
 }
 
 export async function recoverFailedReceiptConfirmation(
-  db: SQLite.SQLiteDatabase,
+  db: SQLiteDatabase,
   access: AccessContext,
   sessionId: string,
 ): Promise<string> {
@@ -520,7 +514,7 @@ export async function recoverFailedReceiptConfirmation(
 }
 
 export async function clearOperation(
-  db: SQLite.SQLiteDatabase,
+  db: SQLiteDatabase,
   access: AccessContext,
   operationId: string,
 ): Promise<void> {
@@ -533,7 +527,7 @@ export async function clearOperation(
 }
 
 export async function discardFailedOperation(
-  db: SQLite.SQLiteDatabase,
+  db: SQLiteDatabase,
   access: AccessContext,
   operationId: string,
 ): Promise<void> {
@@ -547,7 +541,7 @@ export async function discardFailedOperation(
   if (result.changes !== 1) throw new Error(`Failed operation ${operationId} is no longer available for recovery`);
 }
 
-export async function enqueueSampleOperation(db: SQLite.SQLiteDatabase, access: AccessContext): Promise<string> {
+export async function enqueueSampleOperation(db: SQLiteDatabase, access: AccessContext): Promise<string> {
   const operationId = `mi-a3-sample-${Date.now()}`;
   const now = new Date().toISOString();
   const payload = serializeOutboxPayload({ source: "mobile-shell", quantity: 1 });
@@ -568,14 +562,14 @@ export async function enqueueSampleOperation(db: SQLite.SQLiteDatabase, access: 
 }
 
 export async function pendingOutbox(
-  db: SQLite.SQLiteDatabase,
+  db: SQLiteDatabase,
   access: AccessContext,
 ): Promise<OutboxRow[]> {
   return replayablePendingPrefix(await unresolvedOutbox(db, access));
 }
 
 export async function unresolvedOutbox(
-  db: SQLite.SQLiteDatabase,
+  db: SQLiteDatabase,
   access: AccessContext,
 ): Promise<OutboxRow[]> {
   return db.getAllAsync<OutboxRow>(
@@ -588,7 +582,7 @@ export async function unresolvedOutbox(
   );
 }
 
-export async function schemaVersion(db: SQLite.SQLiteDatabase): Promise<string> {
+export async function schemaVersion(db: SQLiteDatabase): Promise<string> {
   const row = await db.getFirstAsync<{ value: string }>(`SELECT value FROM local_meta WHERE key='schema_version'`);
   return row?.value ?? "missing";
 }
