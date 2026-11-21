@@ -441,6 +441,9 @@ function validateReferences(backup: HouseholdBackupV1): void {
   );
 
   tables.receipt_drafts.forEach((row, index) => assertReference(row, "source_id", sourceIds, `receipt_drafts[${index}]`));
+  tables.receipt_drafts.forEach((row, index) =>
+    assertReference(row, "duplicate_match_draft_id", draftIds, `receipt_drafts[${index}]`, true),
+  );
   tables.receipt_line_candidates.forEach((row, index) =>
     assertReference(row, "draft_id", draftIds, `receipt_line_candidates[${index}]`),
   );

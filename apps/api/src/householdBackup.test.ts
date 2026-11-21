@@ -184,3 +184,73 @@ test("backup validator rejects cross-household, unsupported, and internally inco
   });
   assert.equal(foreignProductResponse.statusCode, 400, foreignProductResponse.body);
 });
+
+test("household backup import restores missing rows atomically and replays idempotently", async (context) => {
+  const { app, db } = await createTestServer();
+  context.after(() => app.close());
+  await seed(db);
+
+  const exported = await app.inject({ method: "GET", url: "/household/backup", headers: headers() });
+  assert.equal(exported.statusCode, 200, exported.body);
+  const backup = exported.json<{ backup: HouseholdBackupV1 }>().backup;
+
+  await db.query("DELETE FROM purchase_lines WHERE id='line:backup-one'");
+  await db.query("DELETE FROM enrichment_fields WHERE id='enrichment:backup-shared'");
+
+  const imported = await app.inject({
+    method: "POST",
+    url: "/household/backup/import",
+    headers: headers(),
+    payload: backup,
+  });
+  assert.equal(imported.statusCode, 200, imported.body);
+  assert.equal(imported.json().result.insertedRecords, 2);
+  assert.equal(imported.json().result.insertedByTable.purchase_lines, 1);
+  assert.equal(imported.json().result.insertedByTable.enrichment_fields, 1);
+
+  const restoredLine = await db.query<{ id: string }>("SELECT id FROM purchase_lines WHERE id='line:backup-one'");
+  assert.equal(restoredLine.rows[0]?.id, "line:backup-one");
+  const restoredEnrichment = await db.query<{ id: string }>(
+    "SELECT id FROM enrichment_fields WHERE id='enrichment:backup-shared'",
+  );
+  assert.equal(restoredEnrichment.rows[0]?.id, "enrichment:backup-shared");
+
+  const replay = await app.inject({
+    method: "POST",
+    url: "/household/backup/import",
+    headers: headers(),
+    payload: backup,
+  });
+  assert.equal(replay.statusCode, 200, replay.body);
+  assert.equal(replay.json().result.insertedRecords, 0);
+  assert.equal(replay.json().result.existingRecords, Object.values(backup.recordCounts).reduce((a, b) => a + b, 0));
+});
+
+test("household backup import detects every conflict before inserting any missing row", async (context) => {
+  const { app, db } = await createTestServer();
+  context.after(() => app.close());
+  await seed(db);
+
+  const exported = await app.inject({ method: "GET", url: "/household/backup", headers: headers() });
+  const backup = exported.json<{ backup: HouseholdBackupV1 }>().backup;
+
+  await db.query("DELETE FROM enrichment_fields WHERE id='enrichment:backup-shared'");
+  await db.query("UPDATE receipt_drafts SET store_name='Changed after backup' WHERE id='draft:backup-one'");
+
+  const imported = await app.inject({
+    method: "POST",
+    url: "/household/backup/import",
+    headers: headers(),
+    payload: backup,
+  });
+  assert.equal(imported.statusCode, 409, imported.body);
+
+  const stillMissing = await db.query<{ id: string }>(
+    "SELECT id FROM enrichment_fields WHERE id='enrichment:backup-shared'",
+  );
+  assert.equal(stillMissing.rows.length, 0);
+  const changedDraft = await db.query<{ store_name: string }>(
+    "SELECT store_name FROM receipt_drafts WHERE id='draft:backup-one'",
+  );
+  assert.equal(changedDraft.rows[0]?.store_name, "Changed after backup");
+});

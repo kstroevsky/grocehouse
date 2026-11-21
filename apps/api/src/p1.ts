@@ -115,6 +115,11 @@ import {
   householdBackupSummary,
 } from "./householdBackup.js";
 import {
+  HouseholdBackupImportConflictError,
+  HouseholdBackupSchemaError,
+  importHouseholdBackup,
+} from "./householdBackupImport.js";
+import {
   learnProductAliases,
   normalizeProductAliasLabel,
   normalizeRetailerScope,
@@ -2984,6 +2989,23 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
       return { valid: true, summary: householdBackupSummary(decodeHouseholdBackup(request.body, access.householdId)) };
     } catch (error) {
       throw apiError(400, error instanceof Error ? error.message : "Invalid household backup");
+    }
+  });
+
+  app.post("/household/backup/import", async (request) => {
+    const access = accessFor(request);
+    let backup;
+    try {
+      backup = decodeHouseholdBackup(request.body, access.householdId);
+    } catch (error) {
+      throw apiError(400, error instanceof Error ? error.message : "Invalid household backup");
+    }
+    try {
+      return { result: await importHouseholdBackup(db, backup) };
+    } catch (error) {
+      if (error instanceof HouseholdBackupImportConflictError) throw apiError(409, error.message);
+      if (error instanceof HouseholdBackupSchemaError) throw apiError(400, error.message);
+      throw error;
     }
   });
 
