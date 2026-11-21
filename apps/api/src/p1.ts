@@ -14,6 +14,7 @@ import {
   recordPrintedExpiryRequestSchema,
   productConversionEdgeRequestSchema,
   productUnitPreferencesRequestSchema,
+  recipeDefinitionRequestSchema,
   receiptRecoveryAssignmentRequestSchema,
   receiptRecoveryCandidateRequestSchema,
   resolveDuplicateReviewRequestSchema,
@@ -68,6 +69,13 @@ import {
   saveProductUnitPreferences,
   upsertProductConversionEdge,
 } from "./productConversions.js";
+import {
+  listLatestRecipes,
+  loadRecipeDefinition,
+  RecipeReferenceError,
+  RecipeVersionConflictError,
+  saveRecipeDefinition,
+} from "./recipes.js";
 import {
   learnProductAliases,
   normalizeProductAliasLabel,
@@ -2831,6 +2839,61 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
     await saveProductUnitPreferences(db, access.householdId, request.params.productId, parsed.data);
     return { settings: await loadProductConversionSettings(db, access.householdId, request.params.productId) };
   });
+
+  app.get("/recipes", async (request) => {
+    const access = accessFor(request);
+    return { recipes: await listLatestRecipes(db, access.householdId) };
+  });
+
+  app.get<{ Params: { recipeId: string } }>("/recipes/:recipeId", async (request) => {
+    const access = accessFor(request);
+    const recipeId = request.params.recipeId.trim();
+    if (!recipeId || recipeId.length > 200) throw apiError(400, "A recipe id is required");
+    const recipe = await loadRecipeDefinition(db, access.householdId, recipeId);
+    if (!recipe) throw apiError(404, `Recipe ${recipeId} was not found`);
+    return { recipe };
+  });
+
+  app.get<{ Params: { recipeId: string; version: string } }>(
+    "/recipes/:recipeId/versions/:version",
+    async (request) => {
+      const access = accessFor(request);
+      const recipeId = request.params.recipeId.trim();
+      const version = Number(request.params.version);
+      if (!recipeId || recipeId.length > 200) throw apiError(400, "A recipe id is required");
+      if (!Number.isSafeInteger(version) || version <= 0) throw apiError(400, "Recipe version must be a positive integer");
+      const recipe = await loadRecipeDefinition(db, access.householdId, recipeId, version);
+      if (!recipe) throw apiError(404, `Recipe ${recipeId}@${version} was not found`);
+      return { recipe };
+    },
+  );
+
+  app.put<{ Params: { recipeId: string; version: string } }>(
+    "/recipes/:recipeId/versions/:version",
+    async (request) => {
+      const access = accessFor(request);
+      const recipeId = request.params.recipeId.trim();
+      const version = Number(request.params.version);
+      if (!recipeId || recipeId.length > 200) throw apiError(400, "A recipe id is required");
+      if (!Number.isSafeInteger(version) || version <= 0) throw apiError(400, "Recipe version must be a positive integer");
+      const parsed = recipeDefinitionRequestSchema.safeParse(request.body);
+      if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "Invalid recipe definition");
+
+      try {
+        return await saveRecipeDefinition(db, access.householdId, {
+          id: recipeId,
+          version,
+          ...parsed.data,
+        });
+      } catch (error) {
+        if (error instanceof RecipeVersionConflictError) throw apiError(409, error.message);
+        if (error instanceof RecipeReferenceError) {
+          throw apiError(error.referenceKind === "product" ? 404 : 400, error.message);
+        }
+        throw error;
+      }
+    },
+  );
 
   app.post<{ Params: { productId: string } }>("/products/:productId/open-prices/refresh", async (request) => {
     const access = accessFor(request);

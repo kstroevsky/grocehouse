@@ -237,6 +237,62 @@ export const productUnitPreferencesRequestSchema = z.object({
   preferredShoppingUnit: unitSchema.nullable(),
 });
 
+export const recipeProductSubstitutionRequestSchema = z.object({
+  id: z.string().trim().min(1).max(200),
+  productId: z.string().trim().min(1).max(200),
+  quantity: quantitySchema,
+  status: z.enum(["exact", "estimated"]),
+  provenance: conversionProvenanceSchema,
+});
+
+export const recipeIngredientRequestSchema = z.discriminatedUnion("kind", [
+  z.object({
+    id: z.string().trim().min(1).max(200),
+    kind: z.literal("product"),
+    productId: z.string().trim().min(1).max(200),
+    quantity: quantitySchema,
+    substitutions: z.array(recipeProductSubstitutionRequestSchema).max(50).optional(),
+  }),
+  z.object({
+    id: z.string().trim().min(1).max(200),
+    kind: z.literal("recipe"),
+    recipeId: z.string().trim().min(1).max(200),
+    recipeVersion: z.number().int().positive(),
+    servings: z.number().positive().finite(),
+  }),
+]);
+
+export const recipeDefinitionRequestSchema = z.object({
+  name: z.string().trim().min(1).max(200),
+  servings: z.number().positive().finite(),
+  ingredients: z.array(recipeIngredientRequestSchema).max(200),
+}).superRefine((recipe, context) => {
+  const ingredientIds = new Set<string>();
+  for (const [ingredientIndex, ingredient] of recipe.ingredients.entries()) {
+    if (ingredientIds.has(ingredient.id)) {
+      context.addIssue({
+        code: "custom",
+        message: `Duplicate recipe ingredient id: ${ingredient.id}`,
+        path: ["ingredients", ingredientIndex, "id"],
+      });
+    }
+    ingredientIds.add(ingredient.id);
+    if (ingredient.kind !== "product") continue;
+
+    const substitutionIds = new Set<string>();
+    for (const [substitutionIndex, substitution] of (ingredient.substitutions ?? []).entries()) {
+      if (substitutionIds.has(substitution.id)) {
+        context.addIssue({
+          code: "custom",
+          message: `Duplicate substitution id: ${substitution.id}`,
+          path: ["ingredients", ingredientIndex, "substitutions", substitutionIndex, "id"],
+        });
+      }
+      substitutionIds.add(substitution.id);
+    }
+  }
+});
+
 export type CreateFixtureDraftRequest = z.infer<typeof createFixtureDraftRequestSchema>;
 export type ConfirmDraftRequest = z.infer<typeof confirmDraftRequestSchema>;
 export type ResolveDuplicateReviewRequest = z.infer<typeof resolveDuplicateReviewRequestSchema>;
@@ -252,3 +308,4 @@ export type ReceiptRecoveryCandidateRequest = z.infer<typeof receiptRecoveryCand
 export type ReceiptRecoveryAssignmentRequest = z.infer<typeof receiptRecoveryAssignmentRequestSchema>;
 export type ProductConversionEdgeRequest = z.infer<typeof productConversionEdgeRequestSchema>;
 export type ProductUnitPreferencesRequest = z.infer<typeof productUnitPreferencesRequestSchema>;
+export type RecipeDefinitionRequest = z.infer<typeof recipeDefinitionRequestSchema>;
