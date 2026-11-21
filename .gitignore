@@ -29,6 +29,7 @@ packages/testing/fixtures/generated/
 # Local databases and downloaded OCR cache
 .pglite/
 /apps/api/deu.traineddata
+/backups/
 
 # Local runs, device captures, database clusters, and generated evidence
 /apps/api/work/
