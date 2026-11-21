@@ -99,6 +99,21 @@ test("household sync revisions let two members converge after a stale read", asy
   });
   assert.equal(changed.statusCode, 200, changed.body);
 
+  const staleWrite = await app.inject({
+    method: "POST",
+    url: "/lots/lot%3Async-one/action",
+    headers: headers(householdOne, memberTwo),
+    payload: {
+      operationId: "sync-stale-consume-2",
+      kind: "consume",
+      expectedRemaining: 5,
+      quantity: 1,
+      unit: "piece",
+    },
+  });
+  assert.equal(staleWrite.statusCode, 409, staleWrite.body);
+  assert.match(staleWrite.body, /changed from expected/i);
+
   const staleRefresh = await app.inject({
     method: "GET",
     url: `/household/sync?revision=${encodeURIComponent(firstSync.revision)}`,

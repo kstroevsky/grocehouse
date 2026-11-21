@@ -292,6 +292,15 @@ export default function App() {
     return replayOutboxRowsInOrder(await pendingOutbox(database, access), (row) => sendQueuedOperation(database, row));
   }
 
+  async function refreshAfterFailedOperation(database: SQLite.SQLiteDatabase, row: OutboxRow | null): Promise<void> {
+    if (row?.state !== "failed") return;
+    try {
+      await refreshRemote(database);
+    } catch {
+      // The failed outbox row remains the durable recovery signal if refresh also fails.
+    }
+  }
+
   useEffect(() => {
     let active = true;
     openLocalDatabase()
@@ -743,6 +752,7 @@ export default function App() {
       await refreshLocal(db);
       const remaining = await outboxOperation(db, access, op);
       if (remaining) {
+        await refreshAfterFailedOperation(db, remaining);
         setMessage(
           remaining.state === "failed"
             ? `${item.displayName} change needs review`
@@ -771,13 +781,7 @@ export default function App() {
       await refreshLocal(db);
       const remaining = await outboxOperation(db, access, op);
       if (remaining) {
-        if (remaining.state === "failed") {
-          try {
-            await refreshRemote(db);
-          } catch {
-            // The failed outbox row remains the durable recovery signal if refresh also fails.
-          }
-        }
+        await refreshAfterFailedOperation(db, remaining);
         setMessage(
           remaining.state === "failed"
             ? `${item.displayName} correction needs review`
@@ -805,6 +809,7 @@ export default function App() {
       await refreshLocal(db);
       const remaining = await outboxOperation(db, access, op);
       if (remaining) {
+        await refreshAfterFailedOperation(db, remaining);
         setMessage(
           remaining.state === "failed"
             ? `${item.displayName} open state needs review`
@@ -831,6 +836,7 @@ export default function App() {
       await refreshLocal(db);
       const remaining = await outboxOperation(db, access, op);
       if (remaining) {
+        await refreshAfterFailedOperation(db, remaining);
         setMessage(
           remaining.state === "failed"
             ? `${item.displayName} printed expiry needs review`
@@ -865,6 +871,7 @@ export default function App() {
       await refreshLocal(db);
       const remaining = await outboxOperation(db, access, op);
       if (remaining) {
+        await refreshAfterFailedOperation(db, remaining);
         setMessage(
           remaining.state === "failed"
             ? `${item.displayName} freshness assessment needs review`
@@ -963,6 +970,7 @@ export default function App() {
       await refreshLocal(db);
       const remaining = await outboxOperation(db, access, op);
       if (remaining) {
+        await refreshAfterFailedOperation(db, remaining);
         setMessage(
           remaining.state === "failed"
             ? `Undo for ${undoableMovement.displayName} needs review`
