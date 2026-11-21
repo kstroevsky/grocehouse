@@ -330,6 +330,57 @@ export const recipePreviewRequestSchema = z.object({
   }
 });
 
+const stockUnitSchema = z.enum(["piece", "g", "ml"]);
+
+export const recipeCookInputRequestSchema = z.object({
+  ingredientPath: z.array(z.string().trim().min(1).max(200)).min(1).max(50),
+  lotId: z.string().trim().min(1).max(500),
+  expectedRemaining: z.number().nonnegative().finite(),
+  quantity: z.number().positive().finite(),
+  unit: stockUnitSchema,
+});
+
+export const recipeCookRequestSchema = z.object({
+  operationId: z.string().min(8),
+  servings: z.number().positive().finite(),
+  overrides: z.array(recipeBatchIngredientOverrideRequestSchema).max(200).optional(),
+  inputs: z.array(recipeCookInputRequestSchema).min(1).max(500),
+  output: z.object({
+    productId: z.string().trim().min(1).max(500).optional(),
+    displayName: z.string().trim().min(1).max(200).optional(),
+    quantity: z.number().positive().finite(),
+    unit: stockUnitSchema,
+    location: z.string().trim().min(1).max(200).optional(),
+  }),
+  eventAt: z.string().datetime().optional(),
+}).superRefine((request, context) => {
+  const overridePaths = new Set<string>();
+  for (const [index, override] of (request.overrides ?? []).entries()) {
+    const key = JSON.stringify(override.ingredientPath);
+    if (overridePaths.has(key)) {
+      context.addIssue({
+        code: "custom",
+        message: `Duplicate recipe override path: ${override.ingredientPath.join("/")}`,
+        path: ["overrides", index, "ingredientPath"],
+      });
+    }
+    overridePaths.add(key);
+  }
+
+  const inputKeys = new Set<string>();
+  for (const [index, input] of request.inputs.entries()) {
+    const key = JSON.stringify([input.ingredientPath, input.lotId]);
+    if (inputKeys.has(key)) {
+      context.addIssue({
+        code: "custom",
+        message: `Duplicate recipe input lot for path: ${input.ingredientPath.join("/")}`,
+        path: ["inputs", index, "lotId"],
+      });
+    }
+    inputKeys.add(key);
+  }
+});
+
 export type CreateFixtureDraftRequest = z.infer<typeof createFixtureDraftRequestSchema>;
 export type ConfirmDraftRequest = z.infer<typeof confirmDraftRequestSchema>;
 export type ResolveDuplicateReviewRequest = z.infer<typeof resolveDuplicateReviewRequestSchema>;
@@ -347,3 +398,4 @@ export type ProductConversionEdgeRequest = z.infer<typeof productConversionEdgeR
 export type ProductUnitPreferencesRequest = z.infer<typeof productUnitPreferencesRequestSchema>;
 export type RecipeDefinitionRequest = z.infer<typeof recipeDefinitionRequestSchema>;
 export type RecipePreviewRequest = z.infer<typeof recipePreviewRequestSchema>;
+export type RecipeCookRequest = z.infer<typeof recipeCookRequestSchema>;

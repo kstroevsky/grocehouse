@@ -14,6 +14,7 @@ import {
   recordPrintedExpiryRequestSchema,
   productConversionEdgeRequestSchema,
   productUnitPreferencesRequestSchema,
+  recipeCookRequestSchema,
   recipeDefinitionRequestSchema,
   recipePreviewRequestSchema,
   receiptRecoveryAssignmentRequestSchema,
@@ -78,6 +79,7 @@ import {
   saveRecipeDefinition,
 } from "./recipes.js";
 import { previewRecipe, RecipePreviewProductReferenceError } from "./recipePreview.js";
+import { cookRecipe } from "./recipeCooking.js";
 import {
   learnProductAliases,
   normalizeProductAliasLabel,
@@ -93,6 +95,7 @@ import {
   operationStorageId,
   requireRequestAccess,
 } from "./accessContext.js";
+import { lockOperationKey, payloadHash, readExistingOperation } from "./operationIntents.js";
 
 const FOUND_LOOKUP_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const NOT_FOUND_LOOKUP_TTL_MS = 6 * 60 * 60 * 1000;
@@ -264,10 +267,6 @@ function jsonValue<T>(value: T | string | null): T | undefined {
   } catch {
     return value as T;
   }
-}
-
-function payloadHash(value: unknown): string {
-  return createHash("sha256").update(JSON.stringify(value)).digest("hex");
 }
 
 function openedShelfLifeDays(value: unknown): number | undefined {
@@ -1067,38 +1066,6 @@ async function resolveDraftLineWithBarcode(
     product: await loadProductDetail(db, persisted.id),
     cacheHit: lookup.cacheHit,
   };
-}
-
-async function readExistingOperation(
-  db: DatabaseSession,
-  householdId: string,
-  operationId: string,
-  expectedHash: string,
-): Promise<JsonObject | undefined> {
-  const result = await db.query<{
-    payload_hash: string;
-    state: string;
-    result_json: JsonObject | string | null;
-  } & Record<string, unknown>>(
-    `SELECT payload_hash, state, result_json
-       FROM operation_intents
-      WHERE household_id=$1
-        AND (client_operation_id=$2 OR (client_operation_id IS NULL AND id=$2))`,
-    [householdId, operationId],
-  );
-  const row = result.rows[0];
-  if (!row) return undefined;
-  if (row.payload_hash !== expectedHash) {
-    throw apiError(409, `Operation ${operationId} was already used with a different payload`);
-  }
-  if (row.state !== "committed") {
-    throw apiError(409, `Operation ${operationId} is ${row.state}`);
-  }
-  return jsonValue<JsonObject>(row.result_json) ?? {};
-}
-
-async function lockOperationKey(db: DatabaseSession, storageOperationId: string): Promise<void> {
-  await db.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [storageOperationId]);
 }
 
 async function historyPurchases(db: DatabaseSession, householdId: string) {
@@ -2920,6 +2887,21 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
         if (error instanceof RecipePreviewProductReferenceError) throw apiError(404, error.message);
         throw error;
       }
+    },
+  );
+
+  app.post<{ Params: { recipeId: string; version: string } }>(
+    "/recipes/:recipeId/versions/:version/cook",
+    async (request) => {
+      const access = accessFor(request);
+      const recipeId = request.params.recipeId.trim();
+      const version = Number(request.params.version);
+      if (!recipeId || recipeId.length > 200) throw apiError(400, "A recipe id is required");
+      if (!Number.isSafeInteger(version) || version <= 0) throw apiError(400, "Recipe version must be a positive integer");
+      const parsed = recipeCookRequestSchema.safeParse(request.body);
+      if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "Invalid recipe cooking request");
+      const result = await cookRecipe(db, access, recipeId, version, parsed.data);
+      return { result, pantry: await loadPantry(db, access.householdId) };
     },
   );
 
