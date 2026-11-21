@@ -105,6 +105,14 @@ export const stockActionRequestSchema = z.object({
   eventAt: z.string().datetime().optional(),
 });
 
+export const correctStockRequestSchema = z.object({
+  operationId: z.string().min(8),
+  expectedRemaining: z.number().nonnegative(),
+  correctedRemaining: z.number().nonnegative(),
+  unit: z.enum(["piece", "g", "ml"]),
+  eventAt: z.string().datetime().optional(),
+});
+
 export const undoMovementRequestSchema = z.object({
   operationId: z.string().min(8),
   eventAt: z.string().datetime().optional(),
@@ -133,6 +141,7 @@ export type CreateFixtureDraftRequest = z.infer<typeof createFixtureDraftRequest
 export type ConfirmDraftRequest = z.infer<typeof confirmDraftRequestSchema>;
 export type ResolveDuplicateReviewRequest = z.infer<typeof resolveDuplicateReviewRequestSchema>;
 export type StockActionRequest = z.infer<typeof stockActionRequestSchema>;
+export type CorrectStockRequest = z.infer<typeof correctStockRequestSchema>;
 export type UndoMovementRequest = z.infer<typeof undoMovementRequestSchema>;
 export type UpdateDraftLineRequest = z.infer<typeof updateDraftLineRequestSchema>;
 export type ResolveDraftLineProductRequest = z.infer<typeof resolveDraftLineProductRequestSchema>;

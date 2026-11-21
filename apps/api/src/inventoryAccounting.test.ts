@@ -53,7 +53,8 @@ async function assertLotLedgerReconciles(
     `SELECT lot.remaining_quantity,
             lot.acquired_quantity
               - coalesce(sum(CASE WHEN movement.kind IN ('consume','discard') THEN movement.quantity ELSE 0 END), 0)
-              + coalesce(sum(CASE WHEN movement.kind='reversal' THEN movement.quantity ELSE 0 END), 0) AS ledger_quantity
+              + coalesce(sum(CASE WHEN movement.kind='correction' THEN (movement.metadata->>'delta')::numeric ELSE 0 END), 0)
+              + coalesce(sum(CASE WHEN movement.kind='reversal' THEN coalesce((movement.metadata->>'delta')::numeric, movement.quantity) ELSE 0 END), 0) AS ledger_quantity
        FROM stock_lots lot
        LEFT JOIN stock_movements movement ON movement.lot_id=lot.id
       WHERE lot.id=$1
@@ -243,4 +244,91 @@ test("concurrent retries are idempotent and concurrent consumption cannot overdr
   const finalLotRow = finalLot.rows[0];
   assert.ok(finalLotRow);
   assert.ok(Number(finalLotRow.remaining_quantity) >= 0);
+});
+
+test("reviewed stock corrections are stale-safe, replayable, ledger-backed, and undoable", async (context) => {
+  const { app, db } = await createHarness();
+  context.after(() => app.close());
+
+  const [lot] = await createConfirmedLots(app, "inventory-correction-1");
+  assert.ok(lot);
+  const increasedRemaining = lot.remaining + 2;
+  const increasePayload = {
+    operationId: "inventory-correction-increase-0001",
+    expectedRemaining: lot.remaining,
+    correctedRemaining: increasedRemaining,
+    unit: lot.unit,
+  };
+  const increased = await app.inject({
+    method: "POST",
+    url: `/lots/${encodeURIComponent(lot.lotId)}/correct`,
+    payload: increasePayload,
+  });
+  assert.equal(increased.statusCode, 200, increased.body);
+  const increaseResult = increased.json<{ result: { movementId: string; remaining: number } }>().result;
+  assert.equal(increaseResult.remaining, increasedRemaining);
+
+  const replayed = await app.inject({
+    method: "POST",
+    url: `/lots/${encodeURIComponent(lot.lotId)}/correct`,
+    payload: increasePayload,
+  });
+  assert.equal(replayed.statusCode, 200, replayed.body);
+  assert.deepEqual(replayed.json().result, increaseResult);
+
+  const changedReplay = await app.inject({
+    method: "POST",
+    url: `/lots/${encodeURIComponent(lot.lotId)}/correct`,
+    payload: { ...increasePayload, correctedRemaining: increasedRemaining + 1 },
+  });
+  assert.equal(changedReplay.statusCode, 409, changedReplay.body);
+
+  const stale = await app.inject({
+    method: "POST",
+    url: `/lots/${encodeURIComponent(lot.lotId)}/correct`,
+    payload: {
+      operationId: "inventory-correction-stale-0001",
+      expectedRemaining: lot.remaining,
+      correctedRemaining: 1,
+      unit: lot.unit,
+    },
+  });
+  assert.equal(stale.statusCode, 409, stale.body);
+
+  const decreasedRemaining = increasedRemaining / 2;
+  const decreased = await app.inject({
+    method: "POST",
+    url: `/lots/${encodeURIComponent(lot.lotId)}/correct`,
+    payload: {
+      operationId: "inventory-correction-decrease-0001",
+      expectedRemaining: increasedRemaining,
+      correctedRemaining: decreasedRemaining,
+      unit: lot.unit,
+    },
+  });
+  assert.equal(decreased.statusCode, 200, decreased.body);
+  const decreaseResult = decreased.json<{ result: { movementId: string; remaining: number } }>().result;
+  assert.equal(decreaseResult.remaining, decreasedRemaining);
+  await assertLotLedgerReconciles(db, lot.lotId);
+
+  const undoDecrease = await app.inject({
+    method: "POST",
+    url: `/movements/${encodeURIComponent(decreaseResult.movementId)}/undo`,
+    payload: { operationId: "inventory-correction-undo-decrease-0001" },
+  });
+  assert.equal(undoDecrease.statusCode, 200, undoDecrease.body);
+  const restoredAfterDecrease = undoDecrease.json<{ pantry: Array<{ lotId: string; remaining: number }> }>().pantry
+    .find((item) => item.lotId === lot.lotId);
+  assert.equal(restoredAfterDecrease?.remaining, increasedRemaining);
+
+  const undoIncrease = await app.inject({
+    method: "POST",
+    url: `/movements/${encodeURIComponent(increaseResult.movementId)}/undo`,
+    payload: { operationId: "inventory-correction-undo-increase-0001" },
+  });
+  assert.equal(undoIncrease.statusCode, 200, undoIncrease.body);
+  const restoredAfterIncrease = undoIncrease.json<{ pantry: Array<{ lotId: string; remaining: number }> }>().pantry
+    .find((item) => item.lotId === lot.lotId);
+  assert.equal(restoredAfterIncrease?.remaining, lot.remaining);
+  await assertLotLedgerReconciles(db, lot.lotId);
 });

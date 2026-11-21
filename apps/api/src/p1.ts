@@ -3,6 +3,7 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import {
   barcodeLookupRequestSchema,
   confirmDraftRequestSchema,
+  correctStockRequestSchema,
   createFixtureDraftRequestSchema,
   externalProductSearchRequestSchema,
   resolveDuplicateReviewRequestSchema,
@@ -2314,6 +2315,91 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
     return { result, pantry: await loadPantry(db, access.householdId) };
   });
 
+  app.post<{ Params: { lotId: string } }>("/lots/:lotId/correct", async (request) => {
+    const access = accessFor(request);
+    const body = correctStockRequestSchema.parse(request.body);
+    const storageOperationId = operationStorageId(access.householdId, body.operationId);
+    const hash = payloadHash({
+      kind: "correction",
+      lotId: request.params.lotId,
+      expectedRemaining: body.expectedRemaining,
+      correctedRemaining: body.correctedRemaining,
+      unit: body.unit,
+    });
+    const result = await db.transaction(async (tx) => {
+      await lockOperationKey(tx, storageOperationId);
+      const prior = await readExistingOperation(tx, access.householdId, body.operationId, hash);
+      if (prior) return prior;
+
+      const lotResult = await tx.query<{
+        remaining_quantity: number | string;
+        normalized_unit: "piece" | "g" | "ml";
+      } & Record<string, unknown>>(
+        `SELECT remaining_quantity, normalized_unit
+           FROM stock_lots
+          WHERE id=$1 AND household_id=$2
+          FOR UPDATE`,
+        [request.params.lotId, access.householdId],
+      );
+      const lot = lotResult.rows[0];
+      if (!lot) throw apiError(404, `Lot ${request.params.lotId} was not found`);
+      if (lot.normalized_unit !== body.unit) throw apiError(400, `Lot uses ${lot.normalized_unit}, not ${body.unit}`);
+
+      const remaining = Number(lot.remaining_quantity);
+      if (remaining !== body.expectedRemaining) {
+        throw apiError(409, `Lot changed from expected ${body.expectedRemaining} to ${remaining} ${body.unit}`);
+      }
+      if (body.correctedRemaining === remaining) {
+        throw apiError(400, "Corrected remaining quantity must differ from the current quantity");
+      }
+
+      const delta = body.correctedRemaining - remaining;
+      const eventAt = body.eventAt ?? new Date().toISOString();
+      await tx.query(
+        `INSERT INTO operation_intents
+          (id, household_id, client_operation_id, kind, payload_hash, state, original_event_at)
+         VALUES($1,$2,$3,'correction',$4,'started',$5)`,
+        [storageOperationId, access.householdId, body.operationId, hash, eventAt],
+      );
+      await tx.query(
+        `UPDATE stock_lots SET remaining_quantity=$3 WHERE id=$1 AND household_id=$2`,
+        [request.params.lotId, access.householdId, body.correctedRemaining],
+      );
+      const movementId = `${storageOperationId}:movement`;
+      await tx.query(
+        `INSERT INTO stock_movements
+          (id, household_id, operation_id, kind, lot_id, quantity, normalized_unit, occurred_at, metadata)
+         VALUES($1,$2,$3,'correction',$4,$5,$6,$7,$8::jsonb)`,
+        [
+          movementId,
+          access.householdId,
+          storageOperationId,
+          request.params.lotId,
+          Math.abs(delta),
+          body.unit,
+          eventAt,
+          JSON.stringify({ delta, previousRemaining: remaining, correctedRemaining: body.correctedRemaining }),
+        ],
+      );
+      const summary = {
+        movementId,
+        lotId: request.params.lotId,
+        previousRemaining: remaining,
+        remaining: body.correctedRemaining,
+        unit: body.unit,
+        kind: "correction",
+      };
+      await tx.query(
+        `UPDATE operation_intents
+            SET state='committed', result_json=$3::jsonb, updated_at=now()
+          WHERE id=$1 AND household_id=$2`,
+        [storageOperationId, access.householdId, JSON.stringify(summary)],
+      );
+      return summary;
+    });
+    return { result, pantry: await loadPantry(db, access.householdId) };
+  });
+
   app.post<{ Params: { movementId: string } }>("/movements/:movementId/undo", async (request) => {
     const access = accessFor(request);
     const body = undoMovementRequestSchema.parse(request.body);
@@ -2330,8 +2416,9 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
         lot_id: string;
         quantity: number | string;
         normalized_unit: "piece" | "g" | "ml";
+        metadata: JsonObject | string | null;
       } & Record<string, unknown>>(
-        `SELECT id, kind, lot_id, quantity, normalized_unit
+        `SELECT id, kind, lot_id, quantity, normalized_unit, metadata
            FROM stock_movements
           WHERE id=$1 AND household_id=$2
           FOR UPDATE`,
@@ -2339,7 +2426,7 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
       );
       const movement = movementResult.rows[0];
       if (!movement) throw apiError(404, `Movement ${request.params.movementId} was not found`);
-      if (movement.kind !== "consume" && movement.kind !== "discard") {
+      if (movement.kind !== "consume" && movement.kind !== "discard" && movement.kind !== "correction") {
         throw apiError(409, `Movement ${movement.id} cannot be undone by this P1 flow`);
       }
       const reversal = await tx.query<{ id: string } & Record<string, unknown>>(
@@ -2359,7 +2446,17 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
       );
       const lot = lotResult.rows[0];
       if (!lot) throw apiError(404, `Lot ${movement.lot_id} was not found`);
-      const restored = Number(lot.remaining_quantity) + Number(movement.quantity);
+      const movementQuantity = Number(movement.quantity);
+      const movementMetadata = jsonValue<JsonObject>(movement.metadata) ?? {};
+      const correctionDelta = movement.kind === "correction" ? Number(movementMetadata.delta) : undefined;
+      if (movement.kind === "correction" && (!Number.isFinite(correctionDelta) || correctionDelta === 0)) {
+        throw apiError(409, `Correction movement ${movement.id} does not contain a reversible delta`);
+      }
+      const reversalDelta = movement.kind === "correction" ? -correctionDelta! : movementQuantity;
+      const restored = Number(lot.remaining_quantity) + reversalDelta;
+      if (restored < 0) {
+        throw apiError(409, `Movement ${movement.id} cannot be undone because the lot changed afterward`);
+      }
       const eventAt = body.eventAt ?? new Date().toISOString();
       await tx.query(
         `INSERT INTO operation_intents
@@ -2374,9 +2471,19 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
       const reversalId = `${storageOperationId}:movement`;
       await tx.query(
         `INSERT INTO stock_movements
-          (id, household_id, operation_id, kind, lot_id, quantity, normalized_unit, occurred_at, reverses_movement_id)
-         VALUES($1,$2,$3,'reversal',$4,$5,$6,$7,$8)`,
-        [reversalId, access.householdId, storageOperationId, movement.lot_id, movement.quantity, movement.normalized_unit, eventAt, movement.id],
+          (id, household_id, operation_id, kind, lot_id, quantity, normalized_unit, occurred_at, reverses_movement_id, metadata)
+         VALUES($1,$2,$3,'reversal',$4,$5,$6,$7,$8,$9::jsonb)`,
+        [
+          reversalId,
+          access.householdId,
+          storageOperationId,
+          movement.lot_id,
+          movement.quantity,
+          movement.normalized_unit,
+          eventAt,
+          movement.id,
+          JSON.stringify({ delta: reversalDelta }),
+        ],
       );
       const summary = { movementId: reversalId, reversesMovementId: movement.id, lotId: movement.lot_id, remaining: restored };
       await tx.query(
