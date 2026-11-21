@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Database } from "./db/client.js";
+import { householdPantryRevision } from "./householdSync.js";
 import { createTestServer } from "./testServer.js";
 
 const householdOne = "household:sync-one";
@@ -54,6 +55,16 @@ interface SyncResponse {
   changed: boolean;
   pantry?: Array<{ lotId: string; remaining: number }>;
 }
+
+test("household sync revisions are stable across object key order", () => {
+  const first = householdPantryRevision(householdOne, [
+    { lotId: "lot:one", remaining: 3, nested: { unit: "piece", acquired: 5 } },
+  ]);
+  const reordered = householdPantryRevision(householdOne, [
+    { nested: { acquired: 5, unit: "piece" }, remaining: 3, lotId: "lot:one" },
+  ]);
+  assert.equal(first, reordered);
+});
 
 test("household sync revisions let two members converge after a stale read", async (context) => {
   const { app, db } = await createTestServer();

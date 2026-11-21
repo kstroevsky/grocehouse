@@ -1,4 +1,5 @@
 import type { Database, DatabaseSession } from "./db/client.js";
+import { canonicalJson } from "./canonicalJson.js";
 import {
   HOUSEHOLD_BACKUP_TABLES,
   type HouseholdBackupRow,
@@ -30,18 +31,6 @@ function blankCounts(): Record<HouseholdBackupTable, number> {
 
 function quoteIdentifier(identifier: string): string {
   return `"${identifier.replaceAll('"', '""')}"`;
-}
-
-function canonicalJson(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
-  if (value && typeof value === "object") {
-    const object = value as Record<string, unknown>;
-    return `{${Object.keys(object)
-      .sort()
-      .map((key) => `${JSON.stringify(key)}:${canonicalJson(object[key])}`)
-      .join(",")}}`;
-  }
-  return JSON.stringify(value);
 }
 
 async function loadTableSchemas(db: DatabaseSession): Promise<Record<HouseholdBackupTable, TableSchema>> {

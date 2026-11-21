@@ -1,11 +1,12 @@
 import { createHash } from "node:crypto";
+import { canonicalJson } from "./canonicalJson.js";
 
 export const HOUSEHOLD_SYNC_KIND = "groceries.household.pantry-sync";
 export const HOUSEHOLD_SYNC_FORMAT_VERSION = 1;
 
 export function householdPantryRevision(householdId: string, pantry: unknown[]): string {
   const digest = createHash("sha256")
-    .update(JSON.stringify({
+    .update(canonicalJson({
       kind: HOUSEHOLD_SYNC_KIND,
       formatVersion: HOUSEHOLD_SYNC_FORMAT_VERSION,
       householdId,
