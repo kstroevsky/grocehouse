@@ -192,7 +192,7 @@ export interface StocktakeItem {
 export interface StocktakeSession {
   id: string;
   locationScope?: string;
-  state: "open" | "applied";
+  state: "open" | "applied" | "cancelled";
   createdAt: string;
   appliedAt?: string;
   items: StocktakeItem[];

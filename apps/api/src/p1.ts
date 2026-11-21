@@ -189,7 +189,7 @@ interface StocktakeSessionRow extends Record<string, unknown> {
   id: string;
   client_session_id: string;
   location_scope: string | null;
-  state: "open" | "applied";
+  state: "open" | "applied" | "cancelled";
   created_at: string | Date;
   applied_at: string | Date | null;
 }
@@ -520,6 +520,19 @@ async function loadStocktake(db: DatabaseSession, householdId: string, clientSes
       countedRemaining: item.counted_quantity === null ? undefined : Number(item.counted_quantity),
     })),
   };
+}
+
+async function loadOpenStocktake(db: DatabaseSession, householdId: string) {
+  const result = await db.query<{ client_session_id: string } & Record<string, unknown>>(
+    `SELECT client_session_id
+       FROM stocktake_sessions
+      WHERE household_id=$1 AND state='open'
+      ORDER BY created_at DESC, id DESC
+      LIMIT 1`,
+    [householdId],
+  );
+  const row = result.rows[0];
+  return row ? loadStocktake(db, householdId, row.client_session_id) : undefined;
 }
 
 async function loadProducts(db: DatabaseSession, householdId: string) {
@@ -2854,6 +2867,11 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
     return { stocktake: await loadStocktake(db, access.householdId, request.params.sessionId) };
   });
 
+  app.get("/stocktakes/open", async (request) => {
+    const access = accessFor(request);
+    return { stocktake: await loadOpenStocktake(db, access.householdId) ?? null };
+  });
+
   app.patch<{ Params: { sessionId: string; itemId: string } }>(
     "/stocktakes/:sessionId/items/:itemId",
     async (request) => {
@@ -2862,7 +2880,7 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
       await db.transaction(async (tx) => {
         const sessionResult = await tx.query<{
           id: string;
-          state: "open" | "applied";
+          state: "open" | "applied" | "cancelled";
         } & Record<string, unknown>>(
           `SELECT id, state
              FROM stocktake_sessions
@@ -2903,6 +2921,31 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
     },
   );
 
+  app.post<{ Params: { sessionId: string } }>("/stocktakes/:sessionId/cancel", async (request) => {
+    const access = accessFor(request);
+    await db.transaction(async (tx) => {
+      const sessionResult = await tx.query<{
+        id: string;
+        state: "open" | "applied" | "cancelled";
+      } & Record<string, unknown>>(
+        `SELECT id, state
+           FROM stocktake_sessions
+          WHERE household_id=$1 AND client_session_id=$2
+          FOR UPDATE`,
+        [access.householdId, request.params.sessionId],
+      );
+      const session = sessionResult.rows[0];
+      if (!session) throw apiError(404, `Stocktake ${request.params.sessionId} was not found`);
+      if (session.state === "applied") throw apiError(409, "Applied stocktakes cannot be cancelled");
+      if (session.state === "cancelled") return;
+      await tx.query(
+        "UPDATE stocktake_sessions SET state='cancelled', updated_at=now() WHERE id=$1",
+        [session.id],
+      );
+    });
+    return { stocktake: await loadStocktake(db, access.householdId, request.params.sessionId) };
+  });
+
   app.post<{ Params: { sessionId: string } }>("/stocktakes/:sessionId/apply", async (request) => {
     const access = accessFor(request);
     const body = applyStocktakeRequestSchema.parse(request.body);
@@ -2915,7 +2958,7 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
 
       const sessionResult = await tx.query<{
         id: string;
-        state: "open" | "applied";
+        state: "open" | "applied" | "cancelled";
       } & Record<string, unknown>>(
         `SELECT id, state
            FROM stocktake_sessions

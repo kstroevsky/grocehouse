@@ -24,7 +24,7 @@ interface StocktakeItem {
 interface Stocktake {
   id: string;
   locationScope?: string;
-  state: "open" | "applied";
+  state: "open" | "applied" | "cancelled";
   items: StocktakeItem[];
 }
 
@@ -278,6 +278,43 @@ test("stocktake sessions and items remain household scoped", async (context) => 
   const legacyAgain = await app.inject({ method: "GET", url: `/stocktakes/${encodeURIComponent(legacy.id)}` });
   assert.equal(legacyAgain.statusCode, 200, legacyAgain.body);
   assert.equal(legacyAgain.json<{ stocktake: Stocktake }>().stocktake.items.length, legacy.items.length);
+});
+
+test("the latest open stocktake is resumable and cancellation is durable", async (context) => {
+  const { app } = await createHarness();
+  context.after(() => app.close());
+
+  await createConfirmedLots(app, "stocktake-resume-1");
+  const stocktake = await createStocktake(app, "stocktake-session-resume-0001");
+
+  const open = await app.inject({ method: "GET", url: "/stocktakes/open" });
+  assert.equal(open.statusCode, 200, open.body);
+  assert.equal(open.json<{ stocktake: Stocktake | null }>().stocktake?.id, stocktake.id);
+
+  const cancelled = await app.inject({
+    method: "POST",
+    url: `/stocktakes/${encodeURIComponent(stocktake.id)}/cancel`,
+  });
+  assert.equal(cancelled.statusCode, 200, cancelled.body);
+  assert.equal(cancelled.json<{ stocktake: Stocktake }>().stocktake.state, "cancelled");
+
+  const replayed = await app.inject({
+    method: "POST",
+    url: `/stocktakes/${encodeURIComponent(stocktake.id)}/cancel`,
+  });
+  assert.equal(replayed.statusCode, 200, replayed.body);
+  assert.equal(replayed.json<{ stocktake: Stocktake }>().stocktake.state, "cancelled");
+
+  const noOpen = await app.inject({ method: "GET", url: "/stocktakes/open" });
+  assert.equal(noOpen.statusCode, 200, noOpen.body);
+  assert.equal(noOpen.json<{ stocktake: Stocktake | null }>().stocktake, null);
+
+  const applyCancelled = await app.inject({
+    method: "POST",
+    url: `/stocktakes/${encodeURIComponent(stocktake.id)}/apply`,
+    payload: { operationId: "stocktake-cancelled-apply-0001" },
+  });
+  assert.equal(applyCancelled.statusCode, 409, applyCancelled.body);
 });
 
 test("concurrent PostgreSQL Apply retries converge and competing operations serialize", { skip: !postgresDatabaseUrl }, async (context) => {
