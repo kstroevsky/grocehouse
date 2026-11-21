@@ -30,6 +30,12 @@ export interface ConfirmPurchasePayload {
   lineIds: string[];
 }
 
+export interface ReceiptDraftCreatePayload {
+  sessionId: string;
+  uri: string;
+  originalName: string;
+}
+
 export interface StockActionPayload {
   lotId: string;
   kind: "consume" | "discard";
@@ -137,6 +143,7 @@ export interface ReceiptRecoveryRejectionPayload {
 
 export type ReplayDispatchResult =
   | { kind: "confirm_purchase"; result: unknown; payload: ConfirmPurchasePayload }
+  | { kind: "receipt_draft_create"; result: unknown; payload: ReceiptDraftCreatePayload }
   | { kind: "receipt_duplicate_review"; result: unknown; payload: ReceiptDuplicateReviewPayload }
   | { kind: "receipt_line_amount"; result: unknown; payload: ReceiptLineAmountPayload }
   | { kind: "receipt_product_resolution"; result: unknown; payload: ReceiptProductResolutionPayload }
@@ -156,6 +163,7 @@ export type ReplayDispatchResult =
 
 export interface ReplayTransport {
   confirmPurchase(args: ConfirmPurchasePayload & { operationId: string; eventAt: string }): Promise<unknown>;
+  createReceiptDraft(args: ReceiptDraftCreatePayload & { operationId: string; eventAt: string }): Promise<unknown>;
   resolveDuplicateReview(args: ReceiptDuplicateReviewPayload & { operationId: string; eventAt: string }): Promise<unknown>;
   updateDraftLineAmount(args: ReceiptLineAmountPayload & { operationId: string; eventAt: string }): Promise<unknown>;
   resolveDraftLineProduct(args: ReceiptProductResolutionPayload & { operationId: string; eventAt: string }): Promise<unknown>;
@@ -328,6 +336,20 @@ export async function dispatchOutboxOperation(
     throw new InvalidOutboxOperationError(`Outbox operation ${row.operation_id} payload digest does not match`);
   }
   const payload = recordPayload(row);
+  if (row.kind === "receipt_draft_create") {
+    const command: ReceiptDraftCreatePayload = {
+      sessionId: requiredString(payload, "sessionId", row.operation_id),
+      uri: requiredString(payload, "uri", row.operation_id),
+      originalName: requiredString(payload, "originalName", row.operation_id),
+    };
+    const result = await transport.createReceiptDraft({
+      ...command,
+      operationId: row.operation_id,
+      eventAt: row.event_at,
+    });
+    return { kind: "receipt_draft_create", result, payload: command };
+  }
+
   if (row.kind === "confirm_purchase") {
     const lineIds = payload.lineIds;
     if (!Array.isArray(lineIds) || lineIds.some((lineId) => typeof lineId !== "string" || lineId.length === 0)) {

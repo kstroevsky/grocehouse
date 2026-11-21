@@ -40,6 +40,7 @@ function row(overrides: Partial<OutboxRecord> = {}): OutboxRecord {
 }
 
 const unexpectedFreshnessTransport = {
+  createReceiptDraft: async () => { throw new Error("unexpected receipt draft creation"); },
   resolveDuplicateReview: async () => { throw new Error("unexpected duplicate review"); },
   updateDraftLineAmount: async () => { throw new Error("unexpected receipt amount edit"); },
   resolveDraftLineProduct: async () => { throw new Error("unexpected product resolution"); },
@@ -54,7 +55,7 @@ const unexpectedFreshnessTransport = {
   recordPrintedExpiry: async () => { throw new Error("unexpected printed expiry"); },
   recordFreshnessAssessment: async () => { throw new Error("unexpected freshness assessment"); },
 } satisfies Pick<ReplayTransport,
-  "resolveDuplicateReview" | "updateDraftLineAmount" | "resolveDraftLineProduct" | "uploadRecoveryPhoto"
+  "createReceiptDraft" | "resolveDuplicateReview" | "updateDraftLineAmount" | "resolveDraftLineProduct" | "uploadRecoveryPhoto"
   | "assignRecoveryCandidate" | "rejectRecoveryCandidate"
   | "createStocktake" | "applyStocktake" | "cancelStocktake" | "updateStocktakeItem"
   | "openLot" | "recordPrintedExpiry" | "recordFreshnessAssessment"
@@ -133,6 +134,59 @@ test("lost confirmation response can be replayed after restart with the same ope
     { operationId: "confirm-operation-1", eventAt: "2026-11-20T12:34:56.000Z", lineIds: ["line-1"] },
   ]);
   assert.equal(confirmationSessionTransition(replayed.result), "renew");
+});
+
+test("receipt draft creation survives restart metadata and lost-response replay", async () => {
+  const payload = serializeOutboxPayload({
+    sessionId: "intake-image-1",
+    uri: "file:///app/documents/receipt-sources/receipt-image-1.jpg",
+    originalName: "purchase.jpg",
+  });
+  const persisted = row({
+    operation_id: "receipt-draft:intake-image-1",
+    kind: "receipt_draft_create",
+    payload_json: payload.payloadJson,
+    payload_hash: payload.payloadHash,
+    event_at: "2026-11-21T15:20:00.000Z",
+  });
+  const observed: unknown[] = [];
+  let committed: unknown;
+  const transport: ReplayTransport = {
+    ...unexpectedFreshnessTransport,
+    confirmPurchase: async () => { throw new Error("unexpected confirmation"); },
+    createReceiptDraft: async (args) => {
+      observed.push(args);
+      if (!committed) {
+        committed = { id: "draft-image-1" };
+        throw new Error("response lost after commit");
+      }
+      return committed;
+    },
+    stockAction: async () => { throw new Error("unexpected stock action"); },
+    correctStock: async () => { throw new Error("unexpected stock correction"); },
+    undoMovement: async () => { throw new Error("unexpected undo"); },
+  };
+
+  await assert.rejects(() => dispatchOutboxOperation(persisted, transport), /response lost after commit/);
+  const replayed = await dispatchOutboxOperation({ ...persisted, state: "pending", attempts: 1 }, transport);
+
+  assert.equal(replayed.kind, "receipt_draft_create");
+  assert.deepEqual(observed, [
+    {
+      sessionId: "intake-image-1",
+      uri: "file:///app/documents/receipt-sources/receipt-image-1.jpg",
+      originalName: "purchase.jpg",
+      operationId: "receipt-draft:intake-image-1",
+      eventAt: "2026-11-21T15:20:00.000Z",
+    },
+    {
+      sessionId: "intake-image-1",
+      uri: "file:///app/documents/receipt-sources/receipt-image-1.jpg",
+      originalName: "purchase.jpg",
+      operationId: "receipt-draft:intake-image-1",
+      eventAt: "2026-11-21T15:20:00.000Z",
+    },
+  ]);
 });
 
 test("recovery photo upload survives restart metadata and lost-response replay", async () => {

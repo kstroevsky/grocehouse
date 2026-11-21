@@ -122,6 +122,7 @@ function quantity(value: number, unit: string): string {
 }
 
 function queuedChangeLabel(kind: string): string {
+  if (kind === "receipt_draft_create") return "receipt analysis";
   if (kind === "confirm_purchase") return "receipt confirmation";
   if (kind === "receipt_duplicate_review") return "duplicate decision";
   if (kind === "receipt_line_amount") return "receipt amount edit";
@@ -347,6 +348,11 @@ export default function App() {
       const dispatched = await dispatchOutboxOperation(row, {
         confirmPurchase: ({ draftId, reviewRevision, productMatchRevision, lineIds, operationId: op, eventAt }) =>
           confirmDraft({ id: draftId, reviewRevision, productMatchRevision }, op, lineIds, eventAt),
+        createReceiptDraft: ({ sessionId, uri, originalName }) => createImageDraft({
+          intakeId: sessionId,
+          uri,
+          originalName,
+        }),
         resolveDuplicateReview: ({ draftId, action, reviewRevision, operationId: op, eventAt }) =>
           resolveDuplicateReview({ id: draftId, reviewRevision }, action, op, eventAt),
         updateDraftLineAmount: ({ draftId, lineId, paidMinor, reviewRevision, operationId: op, eventAt }) =>
@@ -425,7 +431,15 @@ export default function App() {
         recordFreshnessAssessment: (args) => recordFreshnessAssessment(args),
       });
 
-      if (dispatched.kind === "confirm_purchase") {
+      if (dispatched.kind === "receipt_draft_create") {
+        const nextDraft = dispatched.result as ReviewDraft;
+        await markReceiptForReview(database, access, {
+          sessionId: dispatched.payload.sessionId,
+          serverDraftId: nextDraft.id,
+        });
+        setDraft(nextDraft);
+        setSession(await receiptSession(database, access, dispatched.payload.sessionId));
+      } else if (dispatched.kind === "confirm_purchase") {
         const result = dispatched.result as ConfirmDraftResult;
         await replacePantryCache(database, access, result.pantry);
         if (confirmationSessionTransition(result) === "renew") {
@@ -856,16 +870,37 @@ export default function App() {
   async function analyzeReceipt() {
     if (!db || !session) return;
     await withBusy(async () => {
-      const nextDraft = await createImageDraft({
-        intakeId: session.id,
-        uri: session.source_uri,
-        originalName: session.source_name,
+      const operationId = `receipt-draft:${session.id}`;
+      const queued = await enqueueOperation(db, access, {
+        operationId,
+        kind: "receipt_draft_create",
+        payload: {
+          sessionId: session.id,
+          uri: session.source_uri,
+          originalName: session.source_name,
+        },
       });
-      await markReceiptForReview(db, access, { sessionId: session.id, serverDraftId: nextDraft.id });
+      await refreshLocal(db);
+      let dispatched: ReplayDispatchResult | null;
+      try {
+        dispatched = await replayThroughOperation(db, queued.operation_id);
+      } finally {
+        await refreshLocal(db);
+      }
+      if (!dispatched) {
+        const remaining = await outboxOperation(db, access, operationId);
+        setMessage(
+          remaining?.state === "failed"
+            ? "Receipt analysis needs review before it can be tried again."
+            : "Receipt image retained locally and analysis queued for retry.",
+        );
+        return;
+      }
+      if (dispatched.kind !== "receipt_draft_create") throw new Error("Unexpected receipt analysis replay result");
+      const nextDraft = dispatched.result as ReviewDraft;
       setDraft(nextDraft);
       setSession(await receiptSession(db, access, session.id));
       setScreen("review");
-      await refreshLocal(db);
     });
   }
 
@@ -1872,6 +1907,7 @@ export default function App() {
           <Button label="Take another receipt photo" secondary onPress={takeReceipt} disabled={busy || !db} />
           <Button label="Choose another receipt image" secondary onPress={chooseReceipt} disabled={busy || !db} />
           <Button label="Back to Kitchen" secondary onPress={() => setScreen("kitchen")} />
+          {message ? <Text style={styles.success}>{message}</Text> : null}
           {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
         </ScrollView>
       </View>
