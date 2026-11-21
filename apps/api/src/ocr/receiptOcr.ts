@@ -110,7 +110,7 @@ function sourceRegion(observation: VisionObservation): SourceRegion {
   return {
     page: 0,
     x: observation.x,
-    y: observation.y,
+    y: 1 - observation.y - observation.height,
     width: observation.width,
     height: observation.height,
   };

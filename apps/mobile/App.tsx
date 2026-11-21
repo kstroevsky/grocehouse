@@ -99,6 +99,7 @@ import {
   type ReplayDispatchResult,
 } from "./src/outbox";
 import { projectPendingPantryMutations } from "./src/pantryCache";
+import { recoveryCropLayout } from "./src/recoveryCrop";
 import { releaseRecoveryPhotoSource, retainRecoveryPhotoSource } from "./src/recoveryMedia";
 import { retainReceiptSource } from "./src/receiptSource";
 
@@ -2363,6 +2364,81 @@ function ProductDetailPreview(props: { detail: ProductDetail; onOpen: () => void
   );
 }
 
+function RecoverySourceCrop(props: {
+  draftId: string;
+  photo: RecoveryPhoto;
+  candidate: RecoveryCandidate;
+}) {
+  const region = props.candidate.sourceRegion;
+  const [imageSize, setImageSize] = useState<{ width: number; height: number } | null>(null);
+  const [imageLoadError, setImageLoadError] = useState(false);
+  const mediaSource = useMemo(
+    () => recoveryPhotoMediaSource(props.draftId, props.photo.clientPhotoId),
+    [props.draftId, props.photo.clientPhotoId],
+  );
+  const page = region?.page;
+
+  useEffect(() => {
+    if (page !== 0) {
+      setImageSize(null);
+      setImageLoadError(false);
+      return;
+    }
+    let active = true;
+    setImageSize(null);
+    setImageLoadError(false);
+    void Image.getSizeWithHeaders(mediaSource.uri, mediaSource.headers)
+      .then((size) => {
+        if (!active) return;
+        if (Number.isFinite(size.width) && size.width > 0 && Number.isFinite(size.height) && size.height > 0) {
+          setImageSize(size);
+        } else {
+          setImageLoadError(true);
+        }
+      })
+      .catch(() => {
+        if (active) setImageLoadError(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, [mediaSource, page]);
+
+  if (!region) return null;
+  if (region.page !== 0) {
+    return <Text style={styles.note}>Source crop unavailable for page {region.page + 1}</Text>;
+  }
+  if (imageLoadError) return <Text style={styles.note}>Source crop unavailable</Text>;
+  if (!imageSize) return <Text style={styles.note}>Loading source crop…</Text>;
+  const layout = recoveryCropLayout(imageSize, region);
+  if (!layout) return <Text style={styles.note}>Source region is outside the retained image</Text>;
+
+  return (
+    <View>
+      <Text style={styles.note}>Source crop</Text>
+      <View
+        style={[
+          styles.recoveryCrop,
+          { width: layout.viewportWidth, height: layout.viewportHeight },
+        ]}
+      >
+        <Image
+          source={mediaSource}
+          resizeMode="stretch"
+          style={{
+            position: "absolute",
+            width: layout.imageWidth,
+            height: layout.imageHeight,
+            left: layout.imageLeft,
+            top: layout.imageTop,
+          }}
+          onError={() => setImageLoadError(true)}
+        />
+      </View>
+    </View>
+  );
+}
+
 function RecoveryEvidenceSection(props: {
   draftId: string;
   photos: RecoveryPhoto[];
@@ -2459,9 +2535,7 @@ function RecoveryEvidenceSection(props: {
                 {candidate.confidence !== undefined ? <Text style={styles.note}>Confidence · {Math.round(candidate.confidence * 100)}%</Text> : null}
                 <Text style={styles.note}>Source · {candidate.provider}{candidate.providerVersion ? ` ${candidate.providerVersion}` : ""}</Text>
                 {candidate.sourceRegion ? (
-                  <Text style={styles.note}>
-                    Image region · page {candidate.sourceRegion.page + 1}, x {candidate.sourceRegion.x}, y {candidate.sourceRegion.y}, {candidate.sourceRegion.width}×{candidate.sourceRegion.height}
-                  </Text>
+                  <RecoverySourceCrop draftId={props.draftId} photo={photo} candidate={candidate} />
                 ) : null}
                 {candidate.productId ? (
                   <Text style={styles.note}>Matched product · {matchedProduct?.displayName ?? candidate.productId}</Text>
@@ -2859,6 +2933,7 @@ const styles = StyleSheet.create({
   identityCard: { backgroundColor: "#f8f8f5", borderRadius: 14, padding: 12, gap: 8 },
   recoveryPhotoCard: { backgroundColor: "#f8f8f5", borderRadius: 14, padding: 12, gap: 10 },
   recoveryImage: { width: "100%", height: 210, borderRadius: 12, backgroundColor: "#e8e5df" },
+  recoveryCrop: { overflow: "hidden", borderRadius: 10, backgroundColor: "#e8e5df" },
   assignmentEditor: { gap: 8, paddingTop: 4 },
   choiceButton: { minHeight: 42, borderRadius: 10, borderWidth: 1, borderColor: "#d2d4cc", backgroundColor: "white", justifyContent: "center", paddingHorizontal: 12 },
   choiceButtonSelected: { backgroundColor: "#e5eee4", borderColor: "#78917d" },

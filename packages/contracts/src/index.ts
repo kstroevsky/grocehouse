@@ -210,10 +210,10 @@ export const receiptRecoveryCandidateRequestSchema = z.object({
   productId: z.string().min(1).optional(),
   sourceRegion: z.object({
     page: z.number().int().nonnegative(),
-    x: z.number().nonnegative(),
-    y: z.number().nonnegative(),
-    width: z.number().positive(),
-    height: z.number().positive(),
+    x: z.number().min(0).max(1),
+    y: z.number().min(0).max(1),
+    width: z.number().positive().max(1),
+    height: z.number().positive().max(1),
   }).optional(),
   confidence: z.number().min(0).max(1).optional(),
 });

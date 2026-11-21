@@ -260,12 +260,12 @@ test("grouped recovery uploads persist detector proposals once and replay them a
         label: "Lipton tea",
         brand: "Lipton",
         barcode: "0400000000100",
-        sourceRegion: { page: 0, x: 10, y: 20, width: 100, height: 80 },
+        sourceRegion: { page: 0, x: 0.01, y: 0.02, width: 0.1, height: 0.08 },
         confidence: 0.91,
       },
       {
         label: "Milk",
-        sourceRegion: { page: 0, x: 130, y: 20, width: 90, height: 80 },
+        sourceRegion: { page: 0, x: 0.13, y: 0.02, width: 0.09, height: 0.08 },
         confidence: 0.82,
       },
     ];
@@ -285,7 +285,9 @@ test("grouped recovery uploads persist detector proposals once and replay them a
     assert.equal(detectorCalls, 1);
     assert.equal(firstPhoto.candidates.length, 2);
     assert.deepEqual(
-      firstPhoto.candidates.map((candidate) => [candidate.provider, candidate.providerVersion, candidate.label]),
+      firstPhoto.candidates
+        .map((candidate) => [candidate.provider, candidate.providerVersion, candidate.label])
+        .sort((left, right) => String(left[2]).localeCompare(String(right[2]))),
       [
         ["test-package-vision", "v2", "Lipton tea"],
         ["test-package-vision", "v2", "Milk"],
@@ -509,7 +511,7 @@ test("photo candidates stay harmless until explicit assignment and rejection inv
       brand: "Lipton",
       productId: "gtin:0400000000100",
       packQuantity: { value: 1.5, unit: "l" },
-      sourceRegion: { page: 0, x: 10, y: 20, width: 100, height: 80 },
+      sourceRegion: { page: 0, x: 0.01, y: 0.02, width: 0.1, height: 0.08 },
       confidence: 0.91,
     };
     const firstCandidate = await addCandidate(app, accessA, draft.id, "photo-assignment-001", proposed);

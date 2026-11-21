@@ -291,6 +291,7 @@ export type RecoveryPhotoDetectionCandidate = Omit<
   "candidateId" | "provider" | "providerVersion"
 >;
 
+/** Detector regions use normalized [0, 1] coordinates in the EXIF-oriented image, with a top-left origin. */
 export type RecoveryPhotoDetector = (
   imagePath: string,
   context: {

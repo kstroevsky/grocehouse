@@ -52,6 +52,13 @@ test("real E-Center Vision fixture reconciles and keeps the inferred amount revi
   assert.equal(apples.paidAmount.minor, 100);
   assert.equal(apples.confidence, 0.3);
   assert.deepEqual(apples.priceBasis, { kind: "line", paid: { minor: 100, currency: "EUR" } });
+  assert.deepEqual(apples.sourceRegion, {
+    page: 0,
+    x: 0.2242,
+    y: 0.5581,
+    width: 0.0902,
+    height: 0.016,
+  });
 });
 
 test("real Kaufland Vision fixture preserves totals, money-only lines, and multipliers", () => {

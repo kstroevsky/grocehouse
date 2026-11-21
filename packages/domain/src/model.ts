@@ -71,6 +71,7 @@ export type ReceiptLineRole =
 
 export interface SourceRegion {
   page: number;
+  /** Normalized [0, 1] coordinates in the displayed page, with a top-left origin. */
   x: number;
   y: number;
   width: number;
