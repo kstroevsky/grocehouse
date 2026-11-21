@@ -68,6 +68,7 @@ import {
   clearOperation,
   completeReceiptSession,
   createReceiptSession,
+  discardFailedOperation,
   enqueueOperation,
   markOperationFailed,
   markOperationPending,
@@ -112,6 +113,18 @@ function euro(minor: number): string {
 function quantity(value: number, unit: string): string {
   const shown = Number.isInteger(value) ? String(value) : value.toFixed(2).replace(/0+$/, "").replace(/\.$/, "");
   return unit === "piece" ? `${shown}×` : `${shown} ${unit}`;
+}
+
+function queuedChangeLabel(kind: string): string {
+  if (kind === "confirm_purchase") return "receipt confirmation";
+  if (kind === "consume") return "stock use";
+  if (kind === "discard") return "stock discard";
+  if (kind === "correction") return "stock correction";
+  if (kind === "undo_movement") return "movement undo";
+  if (kind === "open_lot") return "opened-state change";
+  if (kind === "printed_expiry") return "printed-expiry change";
+  if (kind === "freshness_assessment") return "freshness assessment";
+  return kind.replaceAll("_", " ");
 }
 
 function isCalendarDate(value: string): boolean {
@@ -196,6 +209,7 @@ export default function App() {
   const [schema, setSchema] = useState("starting");
   const [pending, setPending] = useState(0);
   const [failedQueued, setFailedQueued] = useState(0);
+  const [failedOperations, setFailedOperations] = useState<OutboxRow[]>([]);
   const [confirmationNeedsRecovery, setConfirmationNeedsRecovery] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
@@ -212,8 +226,10 @@ export default function App() {
   async function refreshLocal(database: SQLite.SQLiteDatabase) {
     setSchema(await schemaVersion(database));
     const queued = await unresolvedOutbox(database, access);
+    const failed = queued.filter((item) => item.state === "failed");
     setPending(queued.filter((item) => item.state === "pending").length);
-    setFailedQueued(queued.filter((item) => item.state === "failed").length);
+    setFailedQueued(failed.length);
+    setFailedOperations(failed);
     setPantry(projectPendingPantryMutations(await readPantryCache(database, access), queued));
     const cachedHousehold = await readHouseholdReadCache(database, access);
     if (cachedHousehold) {
@@ -1062,15 +1078,37 @@ export default function App() {
     await withBusy(async () => {
       const replay = await replayQueuedOperations(db);
       await refreshLocal(db);
+      const unresolved = await unresolvedOutbox(db, access);
+      const failed = unresolved.filter((item) => item.state === "failed").length;
       try {
         await refreshRemote(db);
       } catch {
         // The queued operation state already records retry failures.
       }
       setMessage(
-        replay.failed === 0
-          ? `Recovered ${replay.succeeded} queued change${replay.succeeded === 1 ? "" : "s"}${failedQueued > 0 ? ` · ${failedQueued} failed change${failedQueued === 1 ? "" : "s"} still need review` : ""}`
-          : `Recovered ${replay.succeeded}; ${replay.failed} change${replay.failed === 1 ? "" : "s"} still need recovery`,
+        failed === 0
+          ? `Recovered ${replay.succeeded} queued change${replay.succeeded === 1 ? "" : "s"}`
+          : `Recovered ${replay.succeeded} · ${failed} failed change${failed === 1 ? "" : "s"} still need review`,
+      );
+    });
+  }
+
+  async function discardFailedQueuedChange(row: OutboxRow) {
+    if (!db || row.kind === "confirm_purchase") return;
+    await withBusy(async () => {
+      await refreshHouseholdPantry(db);
+      await discardFailedOperation(db, access, row.operation_id);
+      const replay = await replayQueuedOperations(db);
+      await refreshLocal(db);
+      try {
+        await refreshRemote(db);
+      } catch {
+        // Authoritative pantry refresh completed before the failed local intent was removed.
+      }
+      setMessage(
+        replay.succeeded > 0
+          ? `Discarded failed ${queuedChangeLabel(row.kind)} · recovered ${replay.succeeded} queued change${replay.succeeded === 1 ? "" : "s"}`
+          : `Discarded failed ${queuedChangeLabel(row.kind)}`,
       );
     });
   }
@@ -1570,6 +1608,30 @@ export default function App() {
         ) : (
           <Button label="Start stocktake" secondary onPress={startStocktake} disabled={!db || busy || pantry.length === 0} />
         )}
+
+        {failedOperations[0] ? (
+          <View style={styles.noticeCard}>
+            <Text style={styles.strong}>A household change needs recovery</Text>
+            <Text style={styles.note}>
+              {queuedChangeLabel(failedOperations[0].kind)} · {failedOperations[0].last_error ?? "The change was rejected."}
+            </Text>
+            {failedOperations[0].kind === "confirm_purchase" ? (
+              <Button
+                label="Review failed receipt confirmation"
+                secondary
+                onPress={resumeReview}
+                disabled={busy || !session?.server_draft_id}
+              />
+            ) : (
+              <Button
+                label="Discard failed change and continue"
+                secondary
+                onPress={() => discardFailedQueuedChange(failedOperations[0]!)}
+                disabled={busy}
+              />
+            )}
+          </View>
+        ) : null}
 
         {message ? <Text style={styles.success}>{message}</Text> : null}
         {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}

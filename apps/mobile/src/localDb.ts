@@ -695,6 +695,21 @@ export async function clearOperation(
   );
 }
 
+export async function discardFailedOperation(
+  db: SQLite.SQLiteDatabase,
+  access: AccessContext,
+  operationId: string,
+): Promise<void> {
+  const result = await db.runAsync(
+    `DELETE FROM outbox_items
+      WHERE household_id=? AND member_id=? AND operation_id=? AND state='failed'`,
+    access.householdId,
+    access.memberId,
+    operationId,
+  );
+  if (result.changes !== 1) throw new Error(`Failed operation ${operationId} is no longer available for recovery`);
+}
+
 export async function enqueueSampleOperation(db: SQLite.SQLiteDatabase, access: AccessContext): Promise<string> {
   const operationId = `mi-a3-sample-${Date.now()}`;
   const now = new Date().toISOString();
