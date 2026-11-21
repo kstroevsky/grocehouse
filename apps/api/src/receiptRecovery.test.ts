@@ -374,6 +374,143 @@ test("photo candidates stay harmless until explicit assignment and rejection inv
   }
 });
 
+test("guarded recovery assignment and rejection are replay-safe and reject stale or changed operations", async () => {
+  const db = await createTestDatabase();
+  const mediaRoot = await mkdtemp(join(tmpdir(), "groceries-recovery-guarded-"));
+  const app = await createApp(db, mediaRoot);
+  try {
+    await seedAccess(db);
+    await insertProduct(db, "gtin:0400000000209", "Guarded tea");
+    await insertProduct(db, "gtin:0400000000216", "Changed tea");
+    const draft = await createDraft(app, accessA, "recovery-guarded-001");
+    const line = stockLine(draft);
+    const photoId = "photo-guarded-001";
+    const assignmentCandidateId = "candidate-guarded-assign-001";
+    const rejectionCandidateId = "candidate-guarded-reject-001";
+    const assignmentUrl = `/receipt-drafts/${encodeURIComponent(draft.id)}/recovery-photos/${photoId}/candidates/${assignmentCandidateId}/assignment`;
+    const rejectionUrl = `/receipt-drafts/${encodeURIComponent(draft.id)}/recovery-photos/${photoId}/candidates/${rejectionCandidateId}/assignment`;
+
+    const photo = await uploadPhoto(app, accessA, draft.id, photoId, Buffer.from("guarded photo"));
+    assert.equal(photo.statusCode, 200, photo.body);
+    for (const candidateId of [assignmentCandidateId, rejectionCandidateId]) {
+      const proposed = await addCandidate(app, accessA, draft.id, photoId, {
+        candidateId,
+        provider: "test-vision",
+        label: candidateId,
+        confidence: 0.8,
+      });
+      assert.equal(proposed.statusCode, 200, proposed.body);
+    }
+
+    const assignmentPayload = {
+      action: "assign",
+      assignmentId: "assignment-guarded-001",
+      lineId: line.id,
+      productId: "gtin:0400000000209",
+      operationId: "recovery-assignment-operation-001",
+      reviewRevision: draft.reviewRevision,
+      productMatchRevision: draft.productMatchRevision,
+      eventAt: "2026-11-21T14:00:00.000Z",
+    };
+    const assigned = await app.inject({
+      method: "PATCH",
+      url: assignmentUrl,
+      headers: headers(accessA),
+      payload: assignmentPayload,
+    });
+    assert.equal(assigned.statusCode, 200, assigned.body);
+    const assignedResult = assigned.json<{ draft: Draft; recoveryPhotos: RecoveryPhoto[] }>();
+
+    const assignmentReplay = await app.inject({
+      method: "PATCH",
+      url: assignmentUrl,
+      headers: headers(accessA),
+      payload: assignmentPayload,
+    });
+    assert.equal(assignmentReplay.statusCode, 200, assignmentReplay.body);
+    assert.deepEqual(assignmentReplay.json(), assignedResult);
+
+    const changedAssignment = await app.inject({
+      method: "PATCH",
+      url: assignmentUrl,
+      headers: headers(accessA),
+      payload: { ...assignmentPayload, productId: "gtin:0400000000216" },
+    });
+    assert.equal(changedAssignment.statusCode, 409, changedAssignment.body);
+
+    const staleAssignment = await app.inject({
+      method: "PATCH",
+      url: assignmentUrl,
+      headers: headers(accessA),
+      payload: { ...assignmentPayload, operationId: "recovery-assignment-stale-001", assignmentId: "assignment-guarded-002" },
+    });
+    assert.equal(staleAssignment.statusCode, 409, staleAssignment.body);
+
+    const rejectionPayload = {
+      action: "reject",
+      operationId: "recovery-rejection-operation-001",
+      reviewRevision: assignedResult.draft.reviewRevision,
+      productMatchRevision: assignedResult.draft.productMatchRevision,
+      eventAt: "2026-11-21T14:05:00.000Z",
+    };
+    const rejected = await app.inject({
+      method: "PATCH",
+      url: rejectionUrl,
+      headers: headers(accessA),
+      payload: rejectionPayload,
+    });
+    assert.equal(rejected.statusCode, 200, rejected.body);
+    const rejectedResult = rejected.json<{ draft: Draft; recoveryPhotos: RecoveryPhoto[] }>();
+    const rejectionReplay = await app.inject({
+      method: "PATCH",
+      url: rejectionUrl,
+      headers: headers(accessA),
+      payload: rejectionPayload,
+    });
+    assert.equal(rejectionReplay.statusCode, 200, rejectionReplay.body);
+    assert.deepEqual(rejectionReplay.json(), rejectedResult);
+
+    const changedRejection = await app.inject({
+      method: "PATCH",
+      url: assignmentUrl,
+      headers: headers(accessA),
+      payload: rejectionPayload,
+    });
+    assert.equal(changedRejection.statusCode, 409, changedRejection.body);
+
+    const persisted = await db.query<{
+      client_operation_id: string;
+      state: string;
+      original_event_at: string | Date;
+    } & Record<string, unknown>>(
+      `SELECT client_operation_id, state, original_event_at
+         FROM operation_intents
+        WHERE household_id=$1
+          AND client_operation_id IN ($2,$3,$4)
+        ORDER BY client_operation_id`,
+      [
+        accessA.householdId,
+        assignmentPayload.operationId,
+        rejectionPayload.operationId,
+        "recovery-assignment-stale-001",
+      ],
+    );
+    assert.deepEqual(
+      persisted.rows.map((row) => [row.client_operation_id, row.state]),
+      [
+        ["recovery-assignment-operation-001", "committed"],
+        ["recovery-rejection-operation-001", "committed"],
+      ],
+    );
+    assert.equal(new Date(persisted.rows[0]!.original_event_at).toISOString(), assignmentPayload.eventAt);
+    assert.equal(new Date(persisted.rows[1]!.original_event_at).toISOString(), rejectionPayload.eventAt);
+  } finally {
+    await app.close();
+    await db.close();
+    await rm(mediaRoot, { recursive: true, force: true });
+  }
+});
+
 test("recovery assignment is limited to pending stock lines in the same draft", async () => {
   const db = await createTestDatabase();
   const mediaRoot = await mkdtemp(join(tmpdir(), "groceries-recovery-line-scope-"));

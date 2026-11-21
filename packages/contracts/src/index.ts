@@ -224,9 +224,25 @@ export const receiptRecoveryAssignmentRequestSchema = z.discriminatedUnion("acti
     assignmentId: z.string().trim().min(8).max(200),
     lineId: z.string().min(1),
     productId: z.string().min(1),
+    operationId: z.string().min(8).optional(),
+    reviewRevision: z.number().int().nonnegative().optional(),
+    productMatchRevision: z.number().int().nonnegative().optional(),
+    eventAt: z.string().datetime().optional(),
   }),
-  z.object({ action: z.literal("reject") }),
-]);
+  z.object({
+    action: z.literal("reject"),
+    operationId: z.string().min(8).optional(),
+    reviewRevision: z.number().int().nonnegative().optional(),
+    productMatchRevision: z.number().int().nonnegative().optional(),
+    eventAt: z.string().datetime().optional(),
+  }),
+]).refine(
+  ({ operationId, reviewRevision, productMatchRevision }) => {
+    const guarded = operationId !== undefined || reviewRevision !== undefined || productMatchRevision !== undefined;
+    return !guarded || (operationId !== undefined && reviewRevision !== undefined && productMatchRevision !== undefined);
+  },
+  { message: "operationId, reviewRevision and productMatchRevision must be provided together", path: ["operationId"] },
+);
 
 export const barcodeLookupRequestSchema = z.object({
   barcode: z.string().trim().min(8).max(32),

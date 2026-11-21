@@ -127,6 +127,8 @@ function queuedChangeLabel(kind: string): string {
   if (kind === "receipt_line_amount") return "receipt amount edit";
   if (kind === "receipt_product_resolution") return "product match edit";
   if (kind === "receipt_recovery_photo_upload") return "recovery photo upload";
+  if (kind === "receipt_recovery_assignment") return "recovery evidence assignment";
+  if (kind === "receipt_recovery_rejection") return "recovery evidence rejection";
   if (kind === "stocktake_create") return "stocktake start";
   if (kind === "stocktake_apply") return "stocktake apply";
   if (kind === "stocktake_cancel") return "stocktake cancellation";
@@ -371,6 +373,46 @@ export default function App() {
           uri,
           originalName,
         }),
+        assignRecoveryCandidate: ({
+          draftId,
+          photoId,
+          candidateId,
+          assignmentId,
+          lineId,
+          productId,
+          reviewRevision,
+          productMatchRevision,
+          operationId: op,
+          eventAt,
+        }) => assignRecoveryCandidate({
+          draftId,
+          photoId,
+          candidateId,
+          assignmentId,
+          lineId,
+          productId,
+          reviewRevision,
+          productMatchRevision,
+          operationId: op,
+          eventAt,
+        }),
+        rejectRecoveryCandidate: ({
+          draftId,
+          photoId,
+          candidateId,
+          reviewRevision,
+          productMatchRevision,
+          operationId: op,
+          eventAt,
+        }) => rejectRecoveryCandidate({
+          draftId,
+          photoId,
+          candidateId,
+          reviewRevision,
+          productMatchRevision,
+          operationId: op,
+          eventAt,
+        }),
         createStocktake: ({ sessionId, locationScope }) => createStocktake({ sessionId, locationScope }),
         applyStocktake: (args) => applyStocktake(args),
         cancelStocktake: ({ sessionId }) => cancelStocktake(sessionId),
@@ -419,6 +461,13 @@ export default function App() {
       ) {
         const updatedDraft = dispatched.result as ReviewDraft;
         setDraft((current) => current?.id === updatedDraft.id ? updatedDraft : current);
+      } else if (
+        dispatched.kind === "receipt_recovery_assignment"
+        || dispatched.kind === "receipt_recovery_rejection"
+      ) {
+        const result = dispatched.result as { draft: ReviewDraft; recoveryPhotos: RecoveryPhoto[] };
+        setDraft((current) => current?.id === result.draft.id ? result.draft : current);
+        setRecoveryPhotos(result.recoveryPhotos);
       } else if (dispatched.kind === "receipt_recovery_photo_upload") {
         const photo = dispatched.result as RecoveryPhoto;
         setRecoveryPhotos((current) => [
@@ -487,6 +536,38 @@ export default function App() {
       setMessage(`${queuedChangeLabel(kind)} queued for retry`);
     }
     return null;
+  }
+
+  async function queueRecoveryEvidenceMutation(
+    database: SQLite.SQLiteDatabase,
+    kind: "receipt_recovery_assignment" | "receipt_recovery_rejection",
+    payload: { draftId: string } & Record<string, unknown>,
+  ): Promise<boolean> {
+    const queued = await enqueueOperation(database, access, {
+      operationId: operationId(kind),
+      kind,
+      payload,
+    });
+    const dispatched = await replayThroughOperation(database, queued.operation_id);
+    if (dispatched) return true;
+
+    const remaining = await outboxOperation(database, access, queued.operation_id);
+    if (remaining?.state === "failed") {
+      try {
+        const [updatedDraft, updatedRecoveryPhotos] = await Promise.all([
+          fetchDraft(payload.draftId),
+          fetchRecoveryPhotos(payload.draftId),
+        ]);
+        setDraft(updatedDraft);
+        setRecoveryPhotos(updatedRecoveryPhotos);
+      } catch {
+        // The durable failed row remains visible even if the conflict refresh is unavailable.
+      }
+      setMessage(`${queuedChangeLabel(kind)} needs review`);
+    } else {
+      setMessage(`${queuedChangeLabel(kind)} queued for retry`);
+    }
+    return false;
   }
 
   async function synchronizeHouseholdState(database: SQLite.SQLiteDatabase): Promise<{ succeeded: number; failed: number }> {
@@ -735,36 +816,41 @@ export default function App() {
     candidate: RecoveryCandidate;
     line: ReceiptLineCandidate;
     productId: string;
-    assignmentId: string;
   }): Promise<boolean> {
-    if (!draft) return false;
-    return withBusy(async () => {
-      const result = await assignRecoveryCandidate({
+    if (!db || !draft) return false;
+    let assigned = false;
+    const completed = await withBusy(async () => {
+      assigned = await queueRecoveryEvidenceMutation(db, "receipt_recovery_assignment", {
         draftId: draft.id,
         photoId: args.photo.clientPhotoId,
         candidateId: args.candidate.clientCandidateId,
-        assignmentId: args.assignmentId,
+        assignmentId: recoveryClientId("assignment"),
         lineId: args.line.id,
         productId: args.productId,
+        reviewRevision: draft.reviewRevision,
+        productMatchRevision: draft.productMatchRevision,
       });
-      setDraft(result.draft);
-      setRecoveryPhotos(result.recoveryPhotos);
+      if (!assigned) return;
       setMessage(`Assigned package evidence to ${args.line.rawText}`);
     });
+    return completed && assigned;
   }
 
   async function rejectRecoveryEvidence(photo: RecoveryPhoto, candidate: RecoveryCandidate): Promise<boolean> {
-    if (!draft) return false;
-    return withBusy(async () => {
-      const result = await rejectRecoveryCandidate({
+    if (!db || !draft) return false;
+    let rejected = false;
+    const completed = await withBusy(async () => {
+      rejected = await queueRecoveryEvidenceMutation(db, "receipt_recovery_rejection", {
         draftId: draft.id,
         photoId: photo.clientPhotoId,
         candidateId: candidate.clientCandidateId,
+        reviewRevision: draft.reviewRevision,
+        productMatchRevision: draft.productMatchRevision,
       });
-      setDraft(result.draft);
-      setRecoveryPhotos(result.recoveryPhotos);
+      if (!rejected) return;
       setMessage("Package detection rejected");
     });
+    return completed && rejected;
   }
 
   async function analyzeReceipt() {
@@ -2171,7 +2257,6 @@ function RecoveryEvidenceSection(props: {
     candidate: RecoveryCandidate;
     line: ReceiptLineCandidate;
     productId: string;
-    assignmentId: string;
   }) => Promise<boolean>;
   onReject: (photo: RecoveryPhoto, candidate: RecoveryCandidate) => Promise<boolean>;
 }) {
@@ -2179,7 +2264,6 @@ function RecoveryEvidenceSection(props: {
   const [selectedLineId, setSelectedLineId] = useState("");
   const [selectedProductId, setSelectedProductId] = useState("");
   const [productSearch, setProductSearch] = useState("");
-  const [assignmentRetry, setAssignmentRetry] = useState<{ payloadKey: string; assignmentId: string } | null>(null);
 
   const productMap = useMemo(() => new Map(props.products.map((product) => [product.id, product])), [props.products]);
   const filteredProducts = props.products
@@ -2191,24 +2275,17 @@ function RecoveryEvidenceSection(props: {
     setSelectedLineId("");
     setSelectedProductId(candidate.productId ?? "");
     setProductSearch("");
-    setAssignmentRetry(null);
   }
 
   async function submitAssignment(photo: RecoveryPhoto, candidate: RecoveryCandidate) {
     const line = props.unresolvedLines.find((item) => item.id === selectedLineId);
     if (!line || !selectedProductId) return;
-    const payloadKey = `${photo.clientPhotoId}:${candidate.clientCandidateId}:${line.id}:${selectedProductId}`;
-    const assignmentId = assignmentRetry?.payloadKey === payloadKey
-      ? assignmentRetry.assignmentId
-      : recoveryClientId("assignment");
-    setAssignmentRetry({ payloadKey, assignmentId });
-    const succeeded = await props.onAssign({ photo, candidate, line, productId: selectedProductId, assignmentId });
+    const succeeded = await props.onAssign({ photo, candidate, line, productId: selectedProductId });
     if (succeeded) {
       setActiveCandidateId(null);
       setSelectedLineId("");
       setSelectedProductId("");
       setProductSearch("");
-      setAssignmentRetry(null);
     }
   }
 
@@ -2283,7 +2360,6 @@ function RecoveryEvidenceSection(props: {
                             style={[styles.choiceButton, selectedLineId === line.id && styles.choiceButtonSelected]}
                             onPress={() => {
                               setSelectedLineId(line.id);
-                              setAssignmentRetry(null);
                             }}
                           >
                             <Text style={styles.smallButtonText}>{line.rawText}</Text>
@@ -2296,7 +2372,6 @@ function RecoveryEvidenceSection(props: {
                             style={[styles.choiceButton, selectedProductId === candidate.productId && styles.choiceButtonSelected]}
                             onPress={() => {
                               setSelectedProductId(candidate.productId ?? "");
-                              setAssignmentRetry(null);
                             }}
                           >
                             <Text style={styles.smallButtonText}>Detected · {matchedProduct?.displayName ?? candidate.productId}</Text>
@@ -2316,14 +2391,13 @@ function RecoveryEvidenceSection(props: {
                             style={[styles.choiceButton, selectedProductId === product.id && styles.choiceButtonSelected]}
                             onPress={() => {
                               setSelectedProductId(product.id);
-                              setAssignmentRetry(null);
                             }}
                           >
                             <Text style={styles.smallButtonText}>{product.displayName}</Text>
                           </Pressable>
                         ))}
                         <Button
-                          label={assignmentRetry ? "Retry assignment" : "Assign to selected line"}
+                          label="Assign to selected line"
                           disabled={props.disabled || !selectedLineId || !selectedProductId}
                           onPress={() => void submitAssignment(photo, candidate)}
                         />

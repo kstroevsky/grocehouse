@@ -44,6 +44,8 @@ const unexpectedFreshnessTransport = {
   updateDraftLineAmount: async () => { throw new Error("unexpected receipt amount edit"); },
   resolveDraftLineProduct: async () => { throw new Error("unexpected product resolution"); },
   uploadRecoveryPhoto: async () => { throw new Error("unexpected recovery photo upload"); },
+  assignRecoveryCandidate: async () => { throw new Error("unexpected recovery assignment"); },
+  rejectRecoveryCandidate: async () => { throw new Error("unexpected recovery rejection"); },
   createStocktake: async () => { throw new Error("unexpected stocktake create"); },
   applyStocktake: async () => { throw new Error("unexpected stocktake apply"); },
   cancelStocktake: async () => { throw new Error("unexpected stocktake cancel"); },
@@ -53,6 +55,7 @@ const unexpectedFreshnessTransport = {
   recordFreshnessAssessment: async () => { throw new Error("unexpected freshness assessment"); },
 } satisfies Pick<ReplayTransport,
   "resolveDuplicateReview" | "updateDraftLineAmount" | "resolveDraftLineProduct" | "uploadRecoveryPhoto"
+  | "assignRecoveryCandidate" | "rejectRecoveryCandidate"
   | "createStocktake" | "applyStocktake" | "cancelStocktake" | "updateStocktakeItem"
   | "openLot" | "recordPrintedExpiry" | "recordFreshnessAssessment"
 >;
@@ -220,6 +223,96 @@ test("recovery photo operation identity rejects changed durable media metadata",
     ),
     /different payload/,
   );
+});
+
+test("recovery evidence decisions replay stable identities, event time, and revision guards", async () => {
+  const observed: unknown[] = [];
+  const transport: ReplayTransport = {
+    ...unexpectedFreshnessTransport,
+    confirmPurchase: async () => { throw new Error("unexpected confirmation"); },
+    assignRecoveryCandidate: async (args) => {
+      observed.push(args);
+      return { draft: { id: args.draftId }, recoveryPhotos: [] };
+    },
+    rejectRecoveryCandidate: async (args) => {
+      observed.push(args);
+      return { draft: { id: args.draftId }, recoveryPhotos: [] };
+    },
+    stockAction: async () => { throw new Error("unexpected stock action"); },
+    correctStock: async () => { throw new Error("unexpected stock correction"); },
+    undoMovement: async () => { throw new Error("unexpected undo"); },
+  };
+
+  const assignmentPayload = serializeOutboxPayload({
+    draftId: "draft-recovery-1",
+    photoId: "photo-recovery-1",
+    candidateId: "candidate-recovery-1",
+    assignmentId: "assignment-recovery-1",
+    lineId: "line-1",
+    productId: "product-1",
+    reviewRevision: 7,
+    productMatchRevision: 5,
+  });
+  const assignment = row({
+    operation_id: "recovery-assignment-operation-1",
+    kind: "receipt_recovery_assignment",
+    payload_json: assignmentPayload.payloadJson,
+    payload_hash: assignmentPayload.payloadHash,
+    event_at: "2026-11-21T12:34:56.000Z",
+  });
+  await dispatchOutboxOperation(assignment, transport);
+  await dispatchOutboxOperation({ ...assignment, state: "pending", attempts: 1 }, transport);
+
+  const rejectionPayload = serializeOutboxPayload({
+    draftId: "draft-recovery-2",
+    photoId: "photo-recovery-2",
+    candidateId: "candidate-recovery-2",
+    reviewRevision: 3,
+    productMatchRevision: 2,
+  });
+  await dispatchOutboxOperation(row({
+    operation_id: "recovery-rejection-operation-1",
+    kind: "receipt_recovery_rejection",
+    payload_json: rejectionPayload.payloadJson,
+    payload_hash: rejectionPayload.payloadHash,
+    event_at: "2026-11-21T13:45:00.000Z",
+  }), transport);
+
+  assert.deepEqual(observed, [
+    {
+      draftId: "draft-recovery-1",
+      photoId: "photo-recovery-1",
+      candidateId: "candidate-recovery-1",
+      assignmentId: "assignment-recovery-1",
+      lineId: "line-1",
+      productId: "product-1",
+      reviewRevision: 7,
+      productMatchRevision: 5,
+      operationId: "recovery-assignment-operation-1",
+      eventAt: "2026-11-21T12:34:56.000Z",
+    },
+    {
+      draftId: "draft-recovery-1",
+      photoId: "photo-recovery-1",
+      candidateId: "candidate-recovery-1",
+      assignmentId: "assignment-recovery-1",
+      lineId: "line-1",
+      productId: "product-1",
+      reviewRevision: 7,
+      productMatchRevision: 5,
+      operationId: "recovery-assignment-operation-1",
+      eventAt: "2026-11-21T12:34:56.000Z",
+    },
+    {
+      draftId: "draft-recovery-2",
+      photoId: "photo-recovery-2",
+      candidateId: "candidate-recovery-2",
+      reviewRevision: 3,
+      productMatchRevision: 2,
+      operationId: "recovery-rejection-operation-1",
+      eventAt: "2026-11-21T13:45:00.000Z",
+    },
+  ]);
 });
 
 test("receipt review replay preserves operation identity, event time, and revision guards", async () => {

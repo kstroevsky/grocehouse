@@ -357,6 +357,10 @@ export async function assignRecoveryCandidate(args: {
   assignmentId: string;
   lineId: string;
   productId: string;
+  operationId?: string;
+  reviewRevision?: number;
+  productMatchRevision?: number;
+  eventAt?: string;
 }): Promise<{ draft: ReviewDraft; recoveryPhotos: RecoveryPhoto[] }> {
   return requestJson(
     `/receipt-drafts/${encodeURIComponent(args.draftId)}/recovery-photos/${encodeURIComponent(args.photoId)}/candidates/${encodeURIComponent(args.candidateId)}/assignment`,
@@ -367,6 +371,10 @@ export async function assignRecoveryCandidate(args: {
         assignmentId: args.assignmentId,
         lineId: args.lineId,
         productId: args.productId,
+        operationId: args.operationId,
+        reviewRevision: args.reviewRevision,
+        productMatchRevision: args.productMatchRevision,
+        eventAt: args.eventAt,
       }),
     },
   );
@@ -376,10 +384,23 @@ export async function rejectRecoveryCandidate(args: {
   draftId: string;
   photoId: string;
   candidateId: string;
+  operationId?: string;
+  reviewRevision?: number;
+  productMatchRevision?: number;
+  eventAt?: string;
 }): Promise<{ draft: ReviewDraft; recoveryPhotos: RecoveryPhoto[] }> {
   return requestJson(
     `/receipt-drafts/${encodeURIComponent(args.draftId)}/recovery-photos/${encodeURIComponent(args.photoId)}/candidates/${encodeURIComponent(args.candidateId)}/assignment`,
-    { method: "PATCH", body: JSON.stringify({ action: "reject" }) },
+    {
+      method: "PATCH",
+      body: JSON.stringify({
+        action: "reject",
+        operationId: args.operationId,
+        reviewRevision: args.reviewRevision,
+        productMatchRevision: args.productMatchRevision,
+        eventAt: args.eventAt,
+      }),
+    },
   );
 }
 

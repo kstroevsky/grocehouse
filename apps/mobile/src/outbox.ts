@@ -116,12 +116,33 @@ export interface ReceiptRecoveryPhotoUploadPayload {
   originalName: string;
 }
 
+export interface ReceiptRecoveryAssignmentPayload {
+  draftId: string;
+  photoId: string;
+  candidateId: string;
+  assignmentId: string;
+  lineId: string;
+  productId: string;
+  reviewRevision: number;
+  productMatchRevision: number;
+}
+
+export interface ReceiptRecoveryRejectionPayload {
+  draftId: string;
+  photoId: string;
+  candidateId: string;
+  reviewRevision: number;
+  productMatchRevision: number;
+}
+
 export type ReplayDispatchResult =
   | { kind: "confirm_purchase"; result: unknown; payload: ConfirmPurchasePayload }
   | { kind: "receipt_duplicate_review"; result: unknown; payload: ReceiptDuplicateReviewPayload }
   | { kind: "receipt_line_amount"; result: unknown; payload: ReceiptLineAmountPayload }
   | { kind: "receipt_product_resolution"; result: unknown; payload: ReceiptProductResolutionPayload }
   | { kind: "receipt_recovery_photo_upload"; result: unknown; payload: ReceiptRecoveryPhotoUploadPayload }
+  | { kind: "receipt_recovery_assignment"; result: unknown; payload: ReceiptRecoveryAssignmentPayload }
+  | { kind: "receipt_recovery_rejection"; result: unknown; payload: ReceiptRecoveryRejectionPayload }
   | { kind: "stocktake_create"; result: unknown; payload: StocktakeCreatePayload }
   | { kind: "stocktake_apply"; result: unknown; payload: StocktakeApplyPayload }
   | { kind: "stocktake_cancel"; result: unknown; payload: StocktakeCancelPayload }
@@ -139,6 +160,8 @@ export interface ReplayTransport {
   updateDraftLineAmount(args: ReceiptLineAmountPayload & { operationId: string; eventAt: string }): Promise<unknown>;
   resolveDraftLineProduct(args: ReceiptProductResolutionPayload & { operationId: string; eventAt: string }): Promise<unknown>;
   uploadRecoveryPhoto(args: ReceiptRecoveryPhotoUploadPayload & { operationId: string; eventAt: string }): Promise<unknown>;
+  assignRecoveryCandidate(args: ReceiptRecoveryAssignmentPayload & { operationId: string; eventAt: string }): Promise<unknown>;
+  rejectRecoveryCandidate(args: ReceiptRecoveryRejectionPayload & { operationId: string; eventAt: string }): Promise<unknown>;
   createStocktake(args: StocktakeCreatePayload & { operationId: string; eventAt: string }): Promise<unknown>;
   applyStocktake(args: StocktakeApplyPayload & { operationId: string; eventAt: string }): Promise<unknown>;
   cancelStocktake(args: StocktakeCancelPayload & { operationId: string; eventAt: string }): Promise<unknown>;
@@ -383,6 +406,41 @@ export async function dispatchOutboxOperation(
       eventAt: row.event_at,
     });
     return { kind: "receipt_recovery_photo_upload", result, payload: command };
+  }
+
+  if (row.kind === "receipt_recovery_assignment") {
+    const command: ReceiptRecoveryAssignmentPayload = {
+      draftId: requiredString(payload, "draftId", row.operation_id),
+      photoId: requiredString(payload, "photoId", row.operation_id),
+      candidateId: requiredString(payload, "candidateId", row.operation_id),
+      assignmentId: requiredString(payload, "assignmentId", row.operation_id),
+      lineId: requiredString(payload, "lineId", row.operation_id),
+      productId: requiredString(payload, "productId", row.operation_id),
+      reviewRevision: requiredNumber(payload, "reviewRevision", row.operation_id),
+      productMatchRevision: requiredNumber(payload, "productMatchRevision", row.operation_id),
+    };
+    const result = await transport.assignRecoveryCandidate({
+      ...command,
+      operationId: row.operation_id,
+      eventAt: row.event_at,
+    });
+    return { kind: "receipt_recovery_assignment", result, payload: command };
+  }
+
+  if (row.kind === "receipt_recovery_rejection") {
+    const command: ReceiptRecoveryRejectionPayload = {
+      draftId: requiredString(payload, "draftId", row.operation_id),
+      photoId: requiredString(payload, "photoId", row.operation_id),
+      candidateId: requiredString(payload, "candidateId", row.operation_id),
+      reviewRevision: requiredNumber(payload, "reviewRevision", row.operation_id),
+      productMatchRevision: requiredNumber(payload, "productMatchRevision", row.operation_id),
+    };
+    const result = await transport.rejectRecoveryCandidate({
+      ...command,
+      operationId: row.operation_id,
+      eventAt: row.event_at,
+    });
+    return { kind: "receipt_recovery_rejection", result, payload: command };
   }
 
   if (row.kind === "stocktake_create") {
