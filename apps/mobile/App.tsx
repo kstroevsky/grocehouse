@@ -317,6 +317,22 @@ export default function App() {
     return replayOutboxRowsInOrder(await pendingOutbox(database, access), (row) => sendQueuedOperation(database, row));
   }
 
+  async function replayThroughOperation(
+    database: SQLite.SQLiteDatabase,
+    operationId: string,
+  ): Promise<ReplayDispatchResult | null> {
+    const rows = await pendingOutbox(database, access);
+    for (const row of rows) {
+      try {
+        const dispatched = await sendQueuedOperation(database, row);
+        if (row.operation_id === operationId) return dispatched;
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
+
   async function synchronizeHouseholdState(database: SQLite.SQLiteDatabase): Promise<{ succeeded: number; failed: number }> {
     const replay = await replayQueuedOperations(database);
     await refreshLocal(database);
@@ -742,11 +758,20 @@ export default function App() {
         },
       });
       await refreshLocal(db);
-      let dispatched: ReplayDispatchResult;
+      let dispatched: ReplayDispatchResult | null;
       try {
-        dispatched = await sendQueuedOperation(db, queued);
+        dispatched = await replayThroughOperation(db, queued.operation_id);
       } finally {
         await refreshLocal(db);
+      }
+      if (!dispatched) {
+        const remaining = await outboxOperation(db, access, op);
+        if (remaining?.state === "failed") {
+          setMessage("Receipt confirmation needs review before it can be tried again.");
+        } else {
+          setMessage("Receipt confirmation is queued behind earlier household changes.");
+        }
+        return;
       }
       const result = dispatched.result as ConfirmDraftResult;
       setPantry(result.pantry);
