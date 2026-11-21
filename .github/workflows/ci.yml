@@ -1,0 +1,78 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.24.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.22.0
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm test
+
+  postgres-concurrency:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: groceries
+          POSTGRES_PASSWORD: groceries
+          POSTGRES_DB: groceries
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U groceries -d groceries"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.24.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.22.0
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Apply PostgreSQL migrations
+        env:
+          DATABASE_URL: postgres://groceries:groceries@127.0.0.1:5432/groceries
+        run: pnpm --filter @groceries/api db:migrate
+      - name: PostgreSQL transaction isolation
+        env:
+          GROCERIES_TRANSACTION_POSTGRES_URL: postgres://groceries:groceries@127.0.0.1:5432/groceries
+        run: pnpm --filter @groceries/api exec node --import tsx --test src/db/client.test.ts
+      - name: PostgreSQL receipt extraction claims
+        env:
+          GROCERIES_TRANSACTION_POSTGRES_URL: postgres://groceries:groceries@127.0.0.1:5432/groceries
+        run: pnpm --filter @groceries/api exec node --import tsx --test src/receiptIntake.test.ts
+      - name: PostgreSQL household synchronization
+        env:
+          GROCERIES_HOUSEHOLD_POSTGRES_URL: postgres://groceries:groceries@127.0.0.1:5432/groceries
+        run: pnpm --filter @groceries/api exec node --import tsx --test src/householdSync.test.ts
+      - name: PostgreSQL stocktake concurrency
+        env:
+          GROCERIES_STOCKTAKE_TEST_DATABASE_URL: postgres://groceries:groceries@127.0.0.1:5432/groceries
+        run: pnpm --filter @groceries/api exec node --import tsx --test src/stocktake.test.ts
+      - name: PostgreSQL receipt recovery concurrency
+        env:
+          GROCERIES_RECOVERY_POSTGRES_URL: postgres://groceries:groceries@127.0.0.1:5432/groceries
+        run: pnpm --filter @groceries/api exec node --import tsx --test src/receiptRecovery.test.ts
