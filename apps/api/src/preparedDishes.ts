@@ -3,6 +3,7 @@ import type { AccessContext } from "./accessContext.js";
 import { operationStorageId } from "./accessContext.js";
 import type { Database, DatabaseSession } from "./db/client.js";
 import { lockOperationKey, payloadHash, readExistingOperation } from "./operationIntents.js";
+import { scalePreparationEvidence, type PreparationEvidenceSnapshot } from "./preparationEvidence.js";
 
 type StockUnit = "piece" | "g" | "ml";
 type ConversionStatus = "exact" | "estimated" | "incomplete";
@@ -38,6 +39,8 @@ interface PreparedDishRow extends Record<string, unknown> {
   prepared_by_member_id: string;
   meal_quantity: number | string;
   explicitly_closed: boolean;
+  cost_json: PreparationEvidenceSnapshot["cost"] | string | null;
+  nutrition_json: PreparationEvidenceSnapshot["nutrition"] | string | null;
 }
 
 export interface PreparedDishSummary {
@@ -60,6 +63,8 @@ export interface PreparedDishSummary {
   preparedByMemberId: string;
   active: boolean;
   explicitlyClosed: boolean;
+  evidence?: PreparationEvidenceSnapshot;
+  eatenEvidence?: Pick<PreparationEvidenceSnapshot, "cost" | "nutrition">;
 }
 
 export interface PreparedDishDetail extends PreparedDishSummary {
@@ -85,6 +90,7 @@ export interface PreparedDishDetail extends PreparedDishSummary {
     recordedByMemberId: string;
     reversed: boolean;
     reversalMovementId?: string;
+    evidence?: Pick<PreparationEvidenceSnapshot, "cost" | "nutrition">;
   }>;
   closures: Array<{
     closureId: string;
@@ -104,6 +110,10 @@ function iso(value: string | Date): string {
 
 function mapPreparedDish(row: PreparedDishRow): PreparedDishSummary {
   const remaining = Number(row.remaining_quantity);
+  const cost = row.cost_json ? jsonValue<PreparationEvidenceSnapshot["cost"]>(row.cost_json) : undefined;
+  const nutrition = row.nutrition_json ? jsonValue<PreparationEvidenceSnapshot["nutrition"]>(row.nutrition_json) : undefined;
+  const evidence = cost && nutrition ? { cost, nutrition } : undefined;
+  const eaten = Number(row.meal_quantity);
   return {
     preparationId: row.id,
     recipeId: row.recipe_id,
@@ -118,12 +128,16 @@ function mapPreparedDish(row: PreparedDishRow): PreparedDishSummary {
     outputQuantity: Number(row.output_quantity),
     unit: row.output_unit,
     remaining,
-    eaten: Number(row.meal_quantity),
+    eaten,
     ...(row.location ? { location: row.location } : {}),
     preparedAt: iso(row.prepared_at),
     preparedByMemberId: row.prepared_by_member_id,
     active: remaining > EPSILON,
     explicitlyClosed: row.explicitly_closed,
+    ...(evidence ? {
+      evidence,
+      eatenEvidence: scalePreparationEvidence(evidence, eaten / Number(row.output_quantity)),
+    } : {}),
   };
 }
 
@@ -160,7 +174,9 @@ async function queryPreparedDishes(
                 FROM recipe_preparation_closures closure
                WHERE closure.preparation_id=preparation.id
                  AND closure.reversal_movement_id IS NULL
-            ) AS explicitly_closed
+            ) AS explicitly_closed,
+            evidence.cost_json,
+            evidence.nutrition_json
        FROM recipe_preparations preparation
        JOIN recipe_versions recipe
          ON recipe.household_id=preparation.household_id
@@ -168,6 +184,8 @@ async function queryPreparedDishes(
         AND recipe.version=preparation.recipe_version
        JOIN products product ON product.id=preparation.output_product_id
        JOIN stock_lots lot ON lot.id=preparation.output_lot_id AND lot.household_id=preparation.household_id
+       LEFT JOIN recipe_preparation_evidence evidence
+         ON evidence.preparation_id=preparation.id
       WHERE preparation.household_id=$1
         AND ($2::text IS NULL OR preparation.id=$2)
       ORDER BY preparation.prepared_at DESC, preparation.id DESC`,
@@ -255,17 +273,23 @@ export async function loadPreparedDish(
       conversionStatus: row.conversion_status,
       conversionPath: jsonValue<unknown[]>(row.conversion_path),
     })),
-    meals: meals.rows.map((row) => ({
-      mealId: row.id,
-      movementId: row.movement_id,
-      quantity: Number(row.quantity),
-      unit: row.unit,
-      eatenAt: iso(row.eaten_at),
-      memberId: row.member_id,
-      recordedByMemberId: row.recorded_by_member_id,
-      reversed: row.reversal_movement_id !== null,
-      ...(row.reversal_movement_id ? { reversalMovementId: row.reversal_movement_id } : {}),
-    })),
+    meals: meals.rows.map((row) => {
+      const quantity = Number(row.quantity);
+      return {
+        mealId: row.id,
+        movementId: row.movement_id,
+        quantity,
+        unit: row.unit,
+        eatenAt: iso(row.eaten_at),
+        memberId: row.member_id,
+        recordedByMemberId: row.recorded_by_member_id,
+        reversed: row.reversal_movement_id !== null,
+        ...(row.reversal_movement_id ? { reversalMovementId: row.reversal_movement_id } : {}),
+        ...(summary.evidence
+          ? { evidence: scalePreparationEvidence(summary.evidence, quantity / summary.outputQuantity) }
+          : {}),
+      };
+    }),
     closures: closures.rows.map((row) => ({
       closureId: row.id,
       movementId: row.movement_id,

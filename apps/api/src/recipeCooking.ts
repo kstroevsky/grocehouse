@@ -9,6 +9,7 @@ import type { AccessContext } from "./accessContext.js";
 import { householdScopedId, operationStorageId } from "./accessContext.js";
 import type { Database, DatabaseSession } from "./db/client.js";
 import { lockOperationKey, payloadHash, readExistingOperation } from "./operationIntents.js";
+import { buildPreparationEvidenceSnapshot, type PreparationEvidenceSnapshot } from "./preparationEvidence.js";
 import { loadProductConversionSettings } from "./productConversions.js";
 import { previewRecipe } from "./recipePreview.js";
 import { loadRecipeDefinition } from "./recipes.js";
@@ -48,6 +49,7 @@ export interface RecipeCookingResult extends Record<string, unknown> {
     unit: "piece" | "g" | "ml";
     location?: string;
   };
+  evidence: PreparationEvidenceSnapshot;
   inputMovements: Array<{
     movementId: string;
     ingredientPath: string[];
@@ -261,6 +263,12 @@ export async function cookRecipe(
     const preparationId = `${storageOperationId}:preparation`;
     const outputLotId = `${storageOperationId}:prepared-lot`;
     const outputMovementId = `${storageOperationId}:prepared-output`;
+    const evidence = await buildPreparationEvidenceSnapshot(
+      tx,
+      access.householdId,
+      preparedInputs.map((input) => ({ lotId: input.lotId, quantity: input.quantity, unit: input.unit })),
+      { quantity: body.output.quantity, unit: body.output.unit },
+    );
 
     await tx.query(
       `INSERT INTO stock_lots
@@ -374,6 +382,23 @@ export async function cookRecipe(
       ],
     );
 
+    await tx.query(
+      `INSERT INTO recipe_preparation_evidence
+        (preparation_id, cost_status, cost_known_minor, cost_total_minor, cost_currency,
+         cost_json, nutrition_status, nutrition_json)
+       VALUES($1,$2,$3,$4,$5,$6::jsonb,$7,$8::jsonb)`,
+      [
+        preparationId,
+        evidence.cost.status,
+        evidence.cost.knownMinor,
+        evidence.cost.totalMinor,
+        evidence.cost.currency,
+        JSON.stringify(evidence.cost),
+        evidence.nutrition.status,
+        JSON.stringify(evidence.nutrition),
+      ],
+    );
+
     for (const [index, input] of preparedInputs.entries()) {
       const converted = input.conversion.output!;
       await tx.query(
@@ -413,6 +438,7 @@ export async function cookRecipe(
         unit: body.output.unit,
         ...(body.output.location ? { location: body.output.location } : {}),
       },
+      evidence,
       inputMovements,
     };
     await tx.query(
