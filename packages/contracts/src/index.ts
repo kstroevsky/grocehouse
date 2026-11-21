@@ -430,6 +430,39 @@ export const resolveShoppingIntentRequestSchema = z.object({
   eventAt: z.string().datetime().optional(),
 });
 
+export const minimumStockRuleRequestSchema = z.object({
+  operationId: z.string().min(8),
+  minimum: quantitySchema,
+  target: quantitySchema.optional(),
+  eventAt: z.string().datetime().optional(),
+}).superRefine((request, context) => {
+  if (!request.target) return;
+  if (request.target.unit !== request.minimum.unit) {
+    context.addIssue({
+      code: "custom",
+      message: "Minimum-stock target must use the same unit as the minimum",
+      path: ["target", "unit"],
+    });
+  }
+  if (request.target.value < request.minimum.value) {
+    context.addIssue({
+      code: "custom",
+      message: "Minimum-stock target cannot be lower than the minimum",
+      path: ["target", "value"],
+    });
+  }
+});
+
+export const deleteMinimumStockRuleRequestSchema = z.object({
+  operationId: z.string().min(8),
+  eventAt: z.string().datetime().optional(),
+});
+
+export const refreshMinimumStockRequestSchema = z.object({
+  operationId: z.string().min(8),
+  eventAt: z.string().datetime().optional(),
+});
+
 export type CreateFixtureDraftRequest = z.infer<typeof createFixtureDraftRequestSchema>;
 export type ConfirmDraftRequest = z.infer<typeof confirmDraftRequestSchema>;
 export type ResolveDuplicateReviewRequest = z.infer<typeof resolveDuplicateReviewRequestSchema>;
@@ -453,3 +486,6 @@ export type PreparedDishCloseRequest = z.infer<typeof preparedDishCloseRequestSc
 export type CreateShoppingIntentRequest = z.infer<typeof createShoppingIntentRequestSchema>;
 export type AddRecipeShoppingRequest = z.infer<typeof addRecipeShoppingRequestSchema>;
 export type ResolveShoppingIntentRequest = z.infer<typeof resolveShoppingIntentRequestSchema>;
+export type MinimumStockRuleRequest = z.infer<typeof minimumStockRuleRequestSchema>;
+export type DeleteMinimumStockRuleRequest = z.infer<typeof deleteMinimumStockRuleRequestSchema>;
+export type RefreshMinimumStockRequest = z.infer<typeof refreshMinimumStockRequestSchema>;

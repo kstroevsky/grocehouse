@@ -10,6 +10,7 @@ import {
   createShoppingIntentRequestSchema,
   createStocktakeRequestSchema,
   createFixtureDraftRequestSchema,
+  deleteMinimumStockRuleRequestSchema,
   externalProductSearchRequestSchema,
   openLotRequestSchema,
   preparedDishCloseRequestSchema,
@@ -18,6 +19,7 @@ import {
   recordPrintedExpiryRequestSchema,
   productConversionEdgeRequestSchema,
   productUnitPreferencesRequestSchema,
+  refreshMinimumStockRequestSchema,
   recipeCookRequestSchema,
   recipeDefinitionRequestSchema,
   recipePreviewRequestSchema,
@@ -32,6 +34,7 @@ import {
   undoMovementRequestSchema,
   updateDraftLineRequestSchema,
   updateStocktakeItemRequestSchema,
+  minimumStockRuleRequestSchema,
 } from "@groceries/contracts";
 import {
   confirmPurchase,
@@ -97,6 +100,12 @@ import {
   listShoppingIntents,
   resolveShoppingIntent,
 } from "./shoppingList.js";
+import {
+  deleteMinimumStockRule,
+  listMinimumStockRules,
+  refreshMinimumStockIntents,
+  upsertMinimumStockRule,
+} from "./minimumStock.js";
 import {
   learnProductAliases,
   normalizeProductAliasLabel,
@@ -2963,6 +2972,36 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
     const parsed = resolveShoppingIntentRequestSchema.safeParse(request.body);
     if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "Invalid shopping intent resolution");
     return { result: await resolveShoppingIntent(db, access, intentId, parsed.data) };
+  });
+
+  app.get("/shopping/minimum-stock-rules", async (request) => {
+    const access = accessFor(request);
+    return { rules: await listMinimumStockRules(db, access.householdId) };
+  });
+
+  app.put<{ Params: { productId: string } }>("/products/:productId/minimum-stock", async (request) => {
+    const access = accessFor(request);
+    const productId = request.params.productId.trim();
+    if (!productId || productId.length > 500) throw apiError(400, "A product id is required");
+    const parsed = minimumStockRuleRequestSchema.safeParse(request.body);
+    if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "Invalid minimum-stock rule");
+    return { result: await upsertMinimumStockRule(db, access, productId, parsed.data) };
+  });
+
+  app.delete<{ Params: { productId: string } }>("/products/:productId/minimum-stock", async (request) => {
+    const access = accessFor(request);
+    const productId = request.params.productId.trim();
+    if (!productId || productId.length > 500) throw apiError(400, "A product id is required");
+    const parsed = deleteMinimumStockRuleRequestSchema.safeParse(request.body);
+    if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "Invalid minimum-stock rule deletion");
+    return { result: await deleteMinimumStockRule(db, access, productId, parsed.data) };
+  });
+
+  app.post("/shopping/minimum-stock/refresh", async (request) => {
+    const access = accessFor(request);
+    const parsed = refreshMinimumStockRequestSchema.safeParse(request.body);
+    if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "Invalid minimum-stock refresh");
+    return { result: await refreshMinimumStockIntents(db, access, parsed.data) };
   });
 
   app.get("/preparations", async (request) => {
