@@ -44,6 +44,24 @@ export interface HouseholdPantrySync {
   pantry?: PantryItem[];
 }
 
+export interface HouseholdSnapshot {
+  pantry: PantryItem[];
+  stocktake: StocktakeSession | null;
+  movements: MovementItem[];
+  purchases: PurchaseItem[];
+  prices: PriceHistoryItem[];
+  products: ProductOption[];
+  matchingMetrics: MatchingMetrics;
+}
+
+export interface HouseholdSnapshotSync {
+  kind: "groceries.household.read-snapshot";
+  formatVersion: 1;
+  revision: string;
+  changed: boolean;
+  snapshot?: HouseholdSnapshot;
+}
+
 export interface MovementItem {
   id: string;
   kind: string;
@@ -527,6 +545,11 @@ export async function fetchPantry(): Promise<PantryItem[]> {
 export async function fetchHouseholdPantrySync(revision?: string): Promise<HouseholdPantrySync> {
   const query = revision ? `?revision=${encodeURIComponent(revision)}` : "";
   return (await requestJson<{ sync: HouseholdPantrySync }>(`/household/sync${query}`)).sync;
+}
+
+export async function fetchHouseholdSnapshot(revision?: string): Promise<HouseholdSnapshotSync> {
+  const query = revision ? `?revision=${encodeURIComponent(revision)}` : "";
+  return (await requestJson<{ sync: HouseholdSnapshotSync }>(`/household/snapshot${query}`)).sync;
 }
 
 export async function fetchOpenStocktake(): Promise<StocktakeSession | null> {

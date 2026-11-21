@@ -264,6 +264,10 @@ function householdSyncRevisionKey(access: AccessContext): string {
   return `household_sync_revision:${access.householdId}:${access.memberId}`;
 }
 
+function householdSnapshotRevisionKey(access: AccessContext): string {
+  return `household_snapshot_revision:${access.householdId}:${access.memberId}`;
+}
+
 async function replacePantryCacheRows(
   db: SQLite.SQLiteDatabase,
   access: AccessContext,
@@ -297,6 +301,7 @@ export async function replacePantryCache(
 ): Promise<void> {
   await db.withTransactionAsync(async () => {
     await replacePantryCacheRows(db, access, items);
+    await db.runAsync(`DELETE FROM local_meta WHERE key=?`, householdSnapshotRevisionKey(access));
   });
 }
 
@@ -307,6 +312,17 @@ export async function householdSyncRevision(
   const row = await db.getFirstAsync<{ value: string }>(
     `SELECT value FROM local_meta WHERE key=?`,
     householdSyncRevisionKey(access),
+  );
+  return row?.value;
+}
+
+export async function householdSnapshotRevision(
+  db: SQLite.SQLiteDatabase,
+  access: AccessContext,
+): Promise<string | undefined> {
+  const row = await db.getFirstAsync<{ value: string }>(
+    `SELECT value FROM local_meta WHERE key=?`,
+    householdSnapshotRevisionKey(access),
   );
   return row?.value;
 }
@@ -324,6 +340,7 @@ export async function replacePantryCacheFromSync(
       householdSyncRevisionKey(access),
       revision,
     );
+    await db.runAsync(`DELETE FROM local_meta WHERE key=?`, householdSnapshotRevisionKey(access));
   });
 }
 
@@ -366,14 +383,42 @@ export async function replaceHouseholdReadCache(
   access: AccessContext,
   snapshot: HouseholdReadSnapshot,
 ): Promise<void> {
-  await db.runAsync(
-    `INSERT OR REPLACE INTO household_read_cache(household_id,member_id,payload_json,updated_at)
-     VALUES(?,?,?,?)`,
-    access.householdId,
-    access.memberId,
-    JSON.stringify(snapshot),
-    new Date().toISOString(),
-  );
+  await db.withTransactionAsync(async () => {
+    await db.runAsync(
+      `INSERT OR REPLACE INTO household_read_cache(household_id,member_id,payload_json,updated_at)
+       VALUES(?,?,?,?)`,
+      access.householdId,
+      access.memberId,
+      JSON.stringify(snapshot),
+      new Date().toISOString(),
+    );
+    await db.runAsync(`DELETE FROM local_meta WHERE key=?`, householdSnapshotRevisionKey(access));
+  });
+}
+
+export async function replaceHouseholdSnapshotFromSync(
+  db: SQLite.SQLiteDatabase,
+  access: AccessContext,
+  pantry: PantryItem[],
+  snapshot: HouseholdReadSnapshot,
+  revision: string,
+): Promise<void> {
+  await db.withTransactionAsync(async () => {
+    await replacePantryCacheRows(db, access, pantry);
+    await db.runAsync(
+      `INSERT OR REPLACE INTO household_read_cache(household_id,member_id,payload_json,updated_at)
+       VALUES(?,?,?,?)`,
+      access.householdId,
+      access.memberId,
+      JSON.stringify(snapshot),
+      new Date().toISOString(),
+    );
+    await db.runAsync(
+      `INSERT OR REPLACE INTO local_meta(key,value) VALUES(?,?)`,
+      householdSnapshotRevisionKey(access),
+      revision,
+    );
+  });
 }
 
 export async function readHouseholdReadCache(

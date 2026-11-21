@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Database } from "./db/client.js";
-import { householdPantryRevision } from "./householdSync.js";
+import { householdPantryRevision, householdSnapshotRevision } from "./householdSync.js";
 import { createTestServer } from "./testServer.js";
 
 const householdOne = "household:sync-one";
@@ -57,6 +57,22 @@ interface SyncResponse {
   pantry?: Array<{ lotId: string; remaining: number }>;
 }
 
+interface SnapshotSyncResponse {
+  kind: "groceries.household.read-snapshot";
+  formatVersion: 1;
+  revision: string;
+  changed: boolean;
+  snapshot?: {
+    pantry: Array<{ lotId: string; remaining: number }>;
+    stocktake: unknown | null;
+    movements: Array<{ lotId: string; quantity: number }>;
+    purchases: unknown[];
+    prices: unknown[];
+    products: Array<{ id: string }>;
+    matchingMetrics: { sessions: number };
+  };
+}
+
 test("household sync revisions are stable across object key order", () => {
   const first = householdPantryRevision(householdOne, [
     { lotId: "lot:one", remaining: 3, nested: { unit: "piece", acquired: 5 } },
@@ -65,6 +81,92 @@ test("household sync revisions are stable across object key order", () => {
     { nested: { acquired: 5, unit: "piece" }, remaining: 3, lotId: "lot:one" },
   ]);
   assert.equal(first, reordered);
+});
+
+test("household snapshot revisions are stable across object key order", () => {
+  const first = householdSnapshotRevision(householdOne, {
+    pantry: [{ lotId: "lot:one", remaining: 3 }],
+    matchingMetrics: { sessions: 1, corrections: 2 },
+  });
+  const reordered = householdSnapshotRevision(householdOne, {
+    matchingMetrics: { corrections: 2, sessions: 1 },
+    pantry: [{ remaining: 3, lotId: "lot:one" }],
+  });
+  assert.equal(first, reordered);
+});
+
+test("household snapshot returns one revisioned read model and converges across members", async (context) => {
+  const { app, db } = await createTestServer();
+  context.after(() => app.close());
+  await seed(db);
+
+  const first = await app.inject({
+    method: "GET",
+    url: "/household/snapshot",
+    headers: headers(householdOne, memberOne),
+  });
+  assert.equal(first.statusCode, 200, first.body);
+  const initial = first.json<{ sync: SnapshotSyncResponse }>().sync;
+  assert.equal(initial.kind, "groceries.household.read-snapshot");
+  assert.equal(initial.formatVersion, 1);
+  assert.equal(initial.changed, true);
+  assert.match(initial.revision, /^sha256:[0-9a-f]{64}$/);
+  assert.deepEqual(initial.snapshot?.pantry.map((item) => item.lotId), ["lot:sync-one"]);
+  assert.equal(initial.snapshot?.stocktake, null);
+  assert.deepEqual(initial.snapshot?.movements, []);
+  assert.deepEqual(initial.snapshot?.purchases, []);
+  assert.deepEqual(initial.snapshot?.prices, []);
+  assert.deepEqual(initial.snapshot?.products.map((product) => product.id), ["product:sync-one"]);
+  assert.equal(initial.snapshot?.matchingMetrics.sessions, 0);
+
+  const unchanged = await app.inject({
+    method: "GET",
+    url: `/household/snapshot?revision=${encodeURIComponent(initial.revision)}`,
+    headers: headers(householdOne, memberTwo),
+  });
+  assert.equal(unchanged.statusCode, 200, unchanged.body);
+  const unchangedSync = unchanged.json<{ sync: SnapshotSyncResponse }>().sync;
+  assert.equal(unchangedSync.changed, false);
+  assert.equal("snapshot" in unchangedSync, false);
+
+  const changed = await app.inject({
+    method: "POST",
+    url: "/lots/lot%3Async-one/action",
+    headers: headers(householdOne, memberOne),
+    payload: {
+      operationId: "snapshot-consume-1",
+      kind: "consume",
+      expectedRemaining: 5,
+      quantity: 2,
+      unit: "piece",
+    },
+  });
+  assert.equal(changed.statusCode, 200, changed.body);
+
+  const refreshed = await app.inject({
+    method: "GET",
+    url: `/household/snapshot?revision=${encodeURIComponent(initial.revision)}`,
+    headers: headers(householdOne, memberTwo),
+  });
+  assert.equal(refreshed.statusCode, 200, refreshed.body);
+  const refreshedSync = refreshed.json<{ sync: SnapshotSyncResponse }>().sync;
+  assert.equal(refreshedSync.changed, true);
+  assert.notEqual(refreshedSync.revision, initial.revision);
+  assert.equal(refreshedSync.snapshot?.pantry[0]?.remaining, 3);
+  assert.equal(refreshedSync.snapshot?.movements[0]?.lotId, "lot:sync-one");
+  assert.equal(refreshedSync.snapshot?.movements[0]?.quantity, 2);
+
+  const otherHousehold = await app.inject({
+    method: "GET",
+    url: "/household/snapshot",
+    headers: headers(householdTwo, memberOther),
+  });
+  assert.equal(otherHousehold.statusCode, 200, otherHousehold.body);
+  const otherSync = otherHousehold.json<{ sync: SnapshotSyncResponse }>().sync;
+  assert.notEqual(otherSync.revision, refreshedSync.revision);
+  assert.deepEqual(otherSync.snapshot?.pantry.map((item) => item.lotId), ["lot:sync-two"]);
+  assert.deepEqual(otherSync.snapshot?.products.map((product) => product.id), ["product:sync-two"]);
+  assert.deepEqual(otherSync.snapshot?.movements, []);
 });
 
 test("household sync revisions let two members converge after a stale read", async (context) => {
