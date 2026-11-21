@@ -108,6 +108,7 @@ import {
   refreshMinimumStockIntents,
   upsertMinimumStockRule,
 } from "./minimumStock.js";
+import { listRecurringShoppingSuggestions } from "./recurringShopping.js";
 import {
   learnProductAliases,
   normalizeProductAliasLabel,
@@ -2958,6 +2959,13 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
     const access = accessFor(request);
     const includeResolved = request.query.includeResolved === "true";
     return { intents: await listShoppingIntents(db, access.householdId, includeResolved) };
+  });
+
+  app.get<{ Querystring: { asOf?: string } }>("/shopping/recurring-suggestions", async (request) => {
+    const access = accessFor(request);
+    const asOf = request.query.asOf === undefined ? new Date() : new Date(request.query.asOf);
+    if (Number.isNaN(asOf.getTime())) throw apiError(400, "Recurring-shopping asOf must be a valid date-time");
+    return { suggestions: await listRecurringShoppingSuggestions(db, access.householdId, asOf) };
   });
 
   app.post("/shopping/intents", async (request) => {
