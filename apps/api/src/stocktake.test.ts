@@ -89,6 +89,16 @@ test("stocktake creation snapshots positive lots, scopes by location, and retrie
   const replayed = await createStocktake(app, "stocktake-session-create-0001", "fridge");
   assert.deepEqual(replayed, created);
 
+  const converged = await createStocktake(app, "stocktake-session-create-0002", "fridge");
+  assert.deepEqual(converged, created);
+
+  const openCount = await db.query<{ count: number | string } & Record<string, unknown>>(
+    `SELECT count(*)::int AS count
+       FROM stocktake_sessions
+      WHERE state='open'`,
+  );
+  assert.equal(Number(openCount.rows[0]?.count), 1);
+
   const conflictingReplay = await app.inject({
     method: "POST",
     url: "/stocktakes",
@@ -96,11 +106,47 @@ test("stocktake creation snapshots positive lots, scopes by location, and retrie
   });
   assert.equal(conflictingReplay.statusCode, 409, conflictingReplay.body);
 
+  const conflictingOpen = await app.inject({
+    method: "POST",
+    url: "/stocktakes",
+    payload: { sessionId: "stocktake-session-create-0003", locationScope: "pantry" },
+  });
+  assert.equal(conflictingOpen.statusCode, 409, conflictingOpen.body);
+
   const remaining = await db.query<{ remaining_quantity: number | string } & Record<string, unknown>>(
     "SELECT remaining_quantity FROM stock_lots WHERE id=$1",
     [lots[0]!.lotId],
   );
   assert.equal(Number(remaining.rows[0]?.remaining_quantity), lots[0]!.remaining);
+});
+
+test("concurrent PostgreSQL stocktake creation converges on one household session", { skip: !postgresDatabaseUrl }, async (context) => {
+  const { app, db } = await createHarness();
+  context.after(() => app.close());
+
+  await createConfirmedLots(app, "stocktake-create-concurrent-1");
+  const responses = await Promise.all([
+    app.inject({
+      method: "POST",
+      url: "/stocktakes",
+      payload: { sessionId: "stocktake-session-create-concurrent-0001" },
+    }),
+    app.inject({
+      method: "POST",
+      url: "/stocktakes",
+      payload: { sessionId: "stocktake-session-create-concurrent-0002" },
+    }),
+  ]);
+  assert.deepEqual(responses.map((response) => response.statusCode), [200, 200]);
+  const sessionIds = responses.map((response) => response.json<{ stocktake: Stocktake }>().stocktake.id);
+  assert.equal(sessionIds[0], sessionIds[1]);
+
+  const openCount = await db.query<{ count: number | string } & Record<string, unknown>>(
+    `SELECT count(*)::int AS count
+       FROM stocktake_sessions
+      WHERE state='open'`,
+  );
+  assert.equal(Number(openCount.rows[0]?.count), 1);
 });
 
 test("stocktake item edits replay by operation id and reject stale same-item writes", async (context) => {

@@ -3235,9 +3235,10 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
     const access = accessFor(request);
     const body = createStocktakeRequestSchema.parse(request.body);
     const storageSessionId = householdScopedId("stocktake", access.householdId, body.sessionId);
+    const householdOpenLockId = householdScopedId("stocktake-open", access.householdId, "household");
 
-    await db.transaction(async (tx) => {
-      await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [storageSessionId]);
+    const resolvedSessionId = await db.transaction(async (tx) => {
+      await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [householdOpenLockId]);
       const existingResult = await tx.query<{
         id: string;
         location_scope: string | null;
@@ -3252,7 +3253,26 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
         if ((existing.location_scope ?? undefined) !== body.locationScope) {
           throw apiError(409, `Stocktake ${body.sessionId} already exists with a different location scope`);
         }
-        return;
+        return body.sessionId;
+      }
+
+      const openResult = await tx.query<{
+        client_session_id: string;
+        location_scope: string | null;
+      } & Record<string, unknown>>(
+        `SELECT client_session_id, location_scope
+           FROM stocktake_sessions
+          WHERE household_id=$1 AND state='open'
+          ORDER BY created_at, id
+          LIMIT 1`,
+        [access.householdId],
+      );
+      const open = openResult.rows[0];
+      if (open) {
+        if ((open.location_scope ?? undefined) !== body.locationScope) {
+          throw apiError(409, `An open stocktake already exists with a different location scope`);
+        }
+        return open.client_session_id;
       }
 
       await tx.query(
@@ -3308,9 +3328,10 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
           ],
         );
       }
+      return body.sessionId;
     });
 
-    return { stocktake: await loadStocktake(db, access.householdId, body.sessionId) };
+    return { stocktake: await loadStocktake(db, access.householdId, resolvedSessionId) };
   });
 
   app.get<{ Params: { sessionId: string } }>("/stocktakes/:sessionId", async (request) => {
