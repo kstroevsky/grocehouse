@@ -221,10 +221,20 @@ export default function App() {
     setConfirmationNeedsRecovery(confirmationOperation?.state === "failed");
   }
 
-  async function refreshRemote(database: SQLite.SQLiteDatabase) {
+  async function refreshHouseholdPantry(database: SQLite.SQLiteDatabase) {
     const knownRevision = await householdSyncRevision(database, access);
-    const [pantrySync, nextStocktake, nextMovements, nextPurchases, nextPrices, nextProducts, nextMetrics] = await Promise.all([
-      fetchHouseholdPantrySync(knownRevision),
+    const pantrySync = await fetchHouseholdPantrySync(knownRevision);
+    if (pantrySync.changed) {
+      if (!pantrySync.pantry) throw new Error("Household sync response omitted changed pantry data");
+      await replacePantryCacheFromSync(database, access, pantrySync.pantry, pantrySync.revision);
+    }
+    const cachedPantry = pantrySync.changed ? pantrySync.pantry! : await readPantryCache(database, access);
+    setPantry(projectPendingPantryMutations(cachedPantry, await unresolvedOutbox(database, access)));
+  }
+
+  async function refreshRemote(database: SQLite.SQLiteDatabase) {
+    const [, nextStocktake, nextMovements, nextPurchases, nextPrices, nextProducts, nextMetrics] = await Promise.all([
+      refreshHouseholdPantry(database),
       fetchOpenStocktake(),
       fetchMovements(),
       fetchPurchases(),
@@ -232,12 +242,6 @@ export default function App() {
       fetchProducts(),
       fetchMatchingMetrics(),
     ]);
-    if (pantrySync.changed) {
-      if (!pantrySync.pantry) throw new Error("Household sync response omitted changed pantry data");
-      await replacePantryCacheFromSync(database, access, pantrySync.pantry, pantrySync.revision);
-    }
-    const cachedPantry = pantrySync.changed ? pantrySync.pantry! : await readPantryCache(database, access);
-    setPantry(projectPendingPantryMutations(cachedPantry, await unresolvedOutbox(database, access)));
     setStocktake(nextStocktake);
     setMovements(nextMovements);
     setPurchases(nextPurchases);
@@ -295,7 +299,7 @@ export default function App() {
   async function refreshAfterFailedOperation(database: SQLite.SQLiteDatabase, row: OutboxRow | null): Promise<void> {
     if (row?.state !== "failed") return;
     try {
-      await refreshRemote(database);
+      await refreshHouseholdPantry(database);
     } catch {
       // The failed outbox row remains the durable recovery signal if refresh also fails.
     }
