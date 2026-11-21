@@ -26,6 +26,13 @@ export interface StockActionPayload {
   unit: "piece" | "g" | "ml";
 }
 
+export interface StockCorrectionPayload {
+  lotId: string;
+  expectedRemaining: number;
+  correctedRemaining: number;
+  unit: "piece" | "g" | "ml";
+}
+
 export interface UndoMovementPayload {
   movementId: string;
 }
@@ -33,11 +40,13 @@ export interface UndoMovementPayload {
 export type ReplayDispatchResult =
   | { kind: "confirm_purchase"; result: unknown; payload: ConfirmPurchasePayload }
   | { kind: "stock_action"; result: unknown; payload: StockActionPayload }
+  | { kind: "stock_correction"; result: unknown; payload: StockCorrectionPayload }
   | { kind: "undo_movement"; result: unknown; payload: UndoMovementPayload };
 
 export interface ReplayTransport {
   confirmPurchase(args: ConfirmPurchasePayload & { operationId: string; eventAt: string }): Promise<unknown>;
   stockAction(args: StockActionPayload & { operationId: string; eventAt: string }): Promise<unknown>;
+  correctStock(args: StockCorrectionPayload & { operationId: string; eventAt: string }): Promise<unknown>;
   undoMovement(args: UndoMovementPayload & { operationId: string; eventAt: string }): Promise<unknown>;
 }
 
@@ -175,6 +184,30 @@ export async function dispatchOutboxOperation(
     return { kind: "stock_action", result, payload: command };
   }
 
+  if (row.kind === "correction") {
+    const unit = requiredString(payload, "unit", row.operation_id);
+    if (unit !== "piece" && unit !== "g" && unit !== "ml") {
+      throw new InvalidOutboxOperationError(`Outbox operation ${row.operation_id} has invalid unit`);
+    }
+    const expectedRemaining = requiredNumber(payload, "expectedRemaining", row.operation_id);
+    const correctedRemaining = requiredNumber(payload, "correctedRemaining", row.operation_id);
+    if (expectedRemaining < 0 || correctedRemaining < 0) {
+      throw new InvalidOutboxOperationError(`Outbox operation ${row.operation_id} has invalid correction quantity`);
+    }
+    const command: StockCorrectionPayload = {
+      lotId: requiredString(payload, "lotId", row.operation_id),
+      expectedRemaining,
+      correctedRemaining,
+      unit,
+    };
+    const result = await transport.correctStock({
+      ...command,
+      operationId: row.operation_id,
+      eventAt: row.event_at,
+    });
+    return { kind: "stock_correction", result, payload: command };
+  }
+
   if (row.kind === "undo_movement") {
     const command: UndoMovementPayload = {
       movementId: requiredString(payload, "movementId", row.operation_id),
@@ -188,6 +221,22 @@ export async function dispatchOutboxOperation(
   }
 
   throw new InvalidOutboxOperationError(`Unsupported outbox operation kind ${row.kind}`);
+}
+
+export async function replayOutboxRowsInOrder<T extends OutboxRecord>(
+  rows: T[],
+  send: (row: T) => Promise<unknown>,
+): Promise<{ succeeded: number; failed: number }> {
+  let succeeded = 0;
+  for (const row of rows) {
+    try {
+      await send(row);
+      succeeded += 1;
+    } catch {
+      return { succeeded, failed: 1 };
+    }
+  }
+  return { succeeded, failed: 0 };
 }
 
 export function isPermanentReplayFailure(error: unknown): boolean {

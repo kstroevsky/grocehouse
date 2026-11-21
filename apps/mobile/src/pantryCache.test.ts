@@ -57,6 +57,44 @@ test("pending stock actions project on top of the cached snapshot in queue order
   assert.equal(apple.remaining, 5);
 });
 
+test("pending corrections replace the projected quantity only when their expected quantity matches", () => {
+  const projected = projectPendingStockActions([apple], [
+    row({ operationId: "consume-1", payload: { lotId: apple.lotId, kind: "consume", quantity: 1, unit: "piece" } }),
+    row({
+      operationId: "correction-1",
+      kind: "correction",
+      payload: { lotId: apple.lotId, expectedRemaining: 4, correctedRemaining: 7, unit: "piece" },
+    }),
+  ]);
+  assert.equal(projected[0]?.remaining, 7);
+
+  const stale = projectPendingStockActions([apple], [
+    row({ operationId: "consume-2", payload: { lotId: apple.lotId, kind: "consume", quantity: 1, unit: "piece" } }),
+    row({
+      operationId: "correction-stale",
+      kind: "correction",
+      payload: { lotId: apple.lotId, expectedRemaining: 5, correctedRemaining: 9, unit: "piece" },
+    }),
+  ]);
+  assert.equal(stale[0]?.remaining, 4);
+});
+
+test("queued corrections stay ordered even when an intermediate correction temporarily depletes the lot", () => {
+  const projected = projectPendingStockActions([apple], [
+    row({
+      operationId: "correction-zero",
+      kind: "correction",
+      payload: { lotId: apple.lotId, expectedRemaining: 5, correctedRemaining: 0, unit: "piece" },
+    }),
+    row({
+      operationId: "correction-restore",
+      kind: "correction",
+      payload: { lotId: apple.lotId, expectedRemaining: 0, correctedRemaining: 2, unit: "piece" },
+    }),
+  ]);
+  assert.equal(projected[0]?.remaining, 2);
+});
+
 test("depleted lots disappear from the projected offline pantry", () => {
   assert.deepEqual(projectPendingStockActions([apple], [
     row({ operationId: "consume-all", payload: { lotId: apple.lotId, kind: "consume", quantity: 5, unit: "piece" } }),

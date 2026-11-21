@@ -8,6 +8,7 @@ import {
   isPermanentReplayFailure,
   payloadDigest,
   recoveredOutboxState,
+  replayOutboxRowsInOrder,
   replayFailureState,
   serializeOutboxPayload,
   type OutboxRecord,
@@ -50,6 +51,7 @@ test("confirmation replay preserves operation id, event time, revisions and subs
       return { confirmation: { fullyConfirmed: false } };
     },
     stockAction: async () => { throw new Error("unexpected stock action"); },
+    correctStock: async () => { throw new Error("unexpected stock correction"); },
     undoMovement: async () => { throw new Error("unexpected undo"); },
   };
 
@@ -79,6 +81,7 @@ test("lost confirmation response can be replayed after restart with the same ope
       return committed;
     },
     stockAction: async () => { throw new Error("unexpected stock action"); },
+    correctStock: async () => { throw new Error("unexpected stock correction"); },
     undoMovement: async () => { throw new Error("unexpected undo"); },
   };
 
@@ -116,12 +119,16 @@ test("startup recovery makes interrupted sends retryable without changing perman
   assert.equal(recoveredOutboxState("failed"), "failed");
 });
 
-test("stock and undo replay preserve original eventAt", async () => {
+test("stock correction and undo replay preserve original eventAt", async () => {
   const events: string[] = [];
   const transport: ReplayTransport = {
     confirmPurchase: async () => { throw new Error("unexpected confirmation"); },
     stockAction: async (args) => {
       events.push(`${args.operationId}:${args.eventAt}`);
+      return {};
+    },
+    correctStock: async (args) => {
+      events.push(`${args.operationId}:${args.eventAt}:${args.expectedRemaining}->${args.correctedRemaining}`);
       return {};
     },
     undoMovement: async (args) => {
@@ -138,6 +145,20 @@ test("stock and undo replay preserve original eventAt", async () => {
     payload_hash: stockPayload.payloadHash,
   }), transport);
 
+  const correctionPayload = serializeOutboxPayload({
+    lotId: "lot-1",
+    expectedRemaining: 3,
+    correctedRemaining: 5.5,
+    unit: "piece",
+  });
+  const correction = await dispatchOutboxOperation(row({
+    operation_id: "correction-operation-1",
+    kind: "correction",
+    payload_json: correctionPayload.payloadJson,
+    payload_hash: correctionPayload.payloadHash,
+  }), transport);
+  assert.equal(correction.kind, "stock_correction");
+
   const undoPayload = serializeOutboxPayload({ movementId: "movement-1" });
   await dispatchOutboxOperation(row({
     operation_id: "undo-operation-1",
@@ -148,8 +169,20 @@ test("stock and undo replay preserve original eventAt", async () => {
 
   assert.deepEqual(events, [
     "consume-operation-1:2026-11-20T12:34:56.000Z",
+    "correction-operation-1:2026-11-20T12:34:56.000Z:3->5.5",
     "undo-operation-1:2026-11-20T12:34:56.000Z",
   ]);
+});
+
+test("queue replay stops after the first failure so dependent operations cannot overtake it", async () => {
+  const attempted: string[] = [];
+  const rows = [row({ operation_id: "first" }), row({ operation_id: "second" }), row({ operation_id: "third" })];
+  const result = await replayOutboxRowsInOrder(rows, async (item) => {
+    attempted.push(item.operation_id);
+    if (item.operation_id === "second") throw new Error("offline");
+  });
+  assert.deepEqual(result, { succeeded: 1, failed: 1 });
+  assert.deepEqual(attempted, ["first", "second"]);
 });
 
 test("permanent replay failures exclude network-like retry statuses", () => {
@@ -167,6 +200,7 @@ test("corrupted persisted payload is rejected locally and becomes explicit faile
   const transport: ReplayTransport = {
     confirmPurchase: async () => { throw new Error("transport should not be called"); },
     stockAction: async () => { throw new Error("transport should not be called"); },
+    correctStock: async () => { throw new Error("transport should not be called"); },
     undoMovement: async () => { throw new Error("transport should not be called"); },
   };
   const corrupted = row({ payload_json: '{"draftId":"changed"}' });

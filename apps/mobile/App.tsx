@@ -14,6 +14,7 @@ import {
   confirmDraft,
   chooseDraftLineSearchProduct,
   createImageDraft,
+  correctStock,
   fetchMatchingMetrics,
   fetchDraft,
   fetchMovements,
@@ -71,6 +72,7 @@ import {
 import {
   confirmationSessionTransition,
   dispatchOutboxOperation,
+  replayOutboxRowsInOrder,
   replayFailureState,
   type ReplayDispatchResult,
 } from "./src/outbox";
@@ -155,6 +157,7 @@ export default function App() {
   const [showProductMatching, setShowProductMatching] = useState(false);
   const [matchingLineId, setMatchingLineId] = useState<string | null>(null);
   const [productSearch, setProductSearch] = useState("");
+  const [correctionInputs, setCorrectionInputs] = useState<Record<string, string>>({});
 
   async function refreshLocal(database: SQLite.SQLiteDatabase) {
     setSchema(await schemaVersion(database));
@@ -198,6 +201,7 @@ export default function App() {
         confirmPurchase: ({ draftId, reviewRevision, productMatchRevision, lineIds, operationId: op, eventAt }) =>
           confirmDraft({ id: draftId, reviewRevision, productMatchRevision }, op, lineIds, eventAt),
         stockAction: (args) => stockAction(args),
+        correctStock: (args) => correctStock(args),
         undoMovement: ({ movementId, operationId: op, eventAt }) => undoMovement(movementId, op, eventAt),
       });
 
@@ -209,7 +213,7 @@ export default function App() {
         } else {
           await completeReceiptSession(database, access, dispatched.payload.sessionId);
         }
-      } else if (dispatched.kind === "stock_action") {
+      } else if (dispatched.kind === "stock_action" || dispatched.kind === "stock_correction") {
         const result = dispatched.result as Awaited<ReturnType<typeof stockAction>>;
         await replacePantryCache(database, access, result.pantry);
       } else {
@@ -229,17 +233,7 @@ export default function App() {
   }
 
   async function replayQueuedOperations(database: SQLite.SQLiteDatabase): Promise<{ succeeded: number; failed: number }> {
-    let succeeded = 0;
-    let failed = 0;
-    for (const row of await pendingOutbox(database, access)) {
-      try {
-        await sendQueuedOperation(database, row);
-        succeeded += 1;
-      } catch {
-        failed += 1;
-      }
-    }
-    return { succeeded, failed };
+    return replayOutboxRowsInOrder(await pendingOutbox(database, access), (row) => sendQueuedOperation(database, row));
   }
 
   useEffect(() => {
@@ -269,7 +263,9 @@ export default function App() {
     [movements],
   );
   const undoableMovement = movements.find(
-    (movement) => (movement.kind === "consume" || movement.kind === "discard") && !reversedMovementIds.has(movement.id),
+    (movement) =>
+      (movement.kind === "consume" || movement.kind === "discard" || movement.kind === "correction") &&
+      !reversedMovementIds.has(movement.id),
   );
   const productOptions = useMemo(() => {
     const options = new Map(products.map((product) => [product.id, product]));
@@ -552,18 +548,53 @@ export default function App() {
     await withBusy(async () => {
       const op = operationId(kind);
       const payload = { lotId: item.lotId, kind, quantity: amount, unit: item.unit };
-      const queued = await enqueueOperation(db, access, { operationId: op, kind, payload });
+      await enqueueOperation(db, access, { operationId: op, kind, payload });
       await refreshLocal(db);
-      let dispatched: ReplayDispatchResult;
-      try {
-        dispatched = await sendQueuedOperation(db, queued);
-      } finally {
-        await refreshLocal(db);
+      await replayQueuedOperations(db);
+      await refreshLocal(db);
+      const remaining = await outboxOperation(db, access, op);
+      if (remaining) {
+        setMessage(
+          remaining.state === "failed"
+            ? `${item.displayName} change needs review`
+            : `${item.displayName} change queued for retry`,
+        );
+        return;
       }
-      const result = dispatched.result as Awaited<ReturnType<typeof stockAction>>;
-      setPantry(result.pantry);
       setMessage(kind === "discard" ? `Discarded ${item.displayName}` : `Used ${item.displayName}`);
+      await refreshRemote(db);
+    });
+  }
+
+  async function applyStockCorrection(item: PantryItem, correctedRemaining: number) {
+    if (!db) return;
+    await withBusy(async () => {
+      const op = operationId("correction");
+      const payload = {
+        lotId: item.lotId,
+        expectedRemaining: item.remaining,
+        correctedRemaining,
+        unit: item.unit,
+      };
+      await enqueueOperation(db, access, { operationId: op, kind: "correction", payload });
       await refreshLocal(db);
+      await replayQueuedOperations(db);
+      await refreshLocal(db);
+      const remaining = await outboxOperation(db, access, op);
+      if (remaining) {
+        setMessage(
+          remaining.state === "failed"
+            ? `${item.displayName} correction needs review`
+            : `${item.displayName} correction queued for retry`,
+        );
+        return;
+      }
+      setCorrectionInputs((current) => {
+        const next = { ...current };
+        delete next[item.lotId];
+        return next;
+      });
+      setMessage(`Corrected ${item.displayName} to ${quantity(correctedRemaining, item.unit)}`);
       await refreshRemote(db);
     });
   }
@@ -572,22 +603,24 @@ export default function App() {
     if (!db || !undoableMovement) return;
     await withBusy(async () => {
       const op = operationId("undo");
-      const queued = await enqueueOperation(db, access, {
+      await enqueueOperation(db, access, {
         operationId: op,
         kind: "undo_movement",
         payload: { movementId: undoableMovement.id },
       });
       await refreshLocal(db);
-      let dispatched: ReplayDispatchResult;
-      try {
-        dispatched = await sendQueuedOperation(db, queued);
-      } finally {
-        await refreshLocal(db);
-      }
-      const nextPantry = dispatched.result as PantryItem[];
-      setPantry(nextPantry);
-      setMessage(`Undid ${undoableMovement.kind} for ${undoableMovement.displayName}`);
+      await replayQueuedOperations(db);
       await refreshLocal(db);
+      const remaining = await outboxOperation(db, access, op);
+      if (remaining) {
+        setMessage(
+          remaining.state === "failed"
+            ? `Undo for ${undoableMovement.displayName} needs review`
+            : `Undo for ${undoableMovement.displayName} queued for retry`,
+        );
+        return;
+      }
+      setMessage(`Undid ${undoableMovement.kind} for ${undoableMovement.displayName}`);
       await refreshRemote(db);
     });
   }
@@ -958,7 +991,13 @@ export default function App() {
 
         <Text style={styles.sectionTitle}>Pantry</Text>
         {pantry.length === 0 ? <Text style={styles.empty}>No stock yet. Add a receipt to begin.</Text> : null}
-        {pantry.map((item) => (
+        {pantry.map((item) => {
+          const correctionInput = correctionInputs[item.lotId] ?? String(item.remaining);
+          const correctedRemaining = correctionInput.trim() === ""
+            ? Number.NaN
+            : Number(correctionInput.trim().replace(",", "."));
+          const correctionIsValid = Number.isFinite(correctedRemaining) && correctedRemaining >= 0;
+          return (
           <View style={styles.card} key={item.lotId}>
             <View style={styles.itemHeader}>
               <View style={styles.itemText}>
@@ -989,8 +1028,26 @@ export default function App() {
                 onPress={() => applyStockAction(item, "discard", item.remaining)}
               />
             </View>
+            <View style={styles.correctionRow}>
+              <Text style={styles.note}>Actual</Text>
+              <TextInput
+                accessibilityLabel={`Actual remaining quantity for ${item.displayName}`}
+                keyboardType="decimal-pad"
+                value={correctionInput}
+                onChangeText={(value) => setCorrectionInputs((current) => ({ ...current, [item.lotId]: value }))}
+                style={styles.correctionInput}
+              />
+              <Text style={styles.note}>{item.unit === "piece" ? "×" : item.unit}</Text>
+              <SmallButton
+                label={`Set actual remaining quantity for ${item.displayName}`}
+                text="Set"
+                disabled={busy || !correctionIsValid || correctedRemaining === item.remaining}
+                onPress={() => applyStockCorrection(item, correctedRemaining)}
+              />
+            </View>
           </View>
-        ))}
+          );
+        })}
 
         {undoableMovement ? <Button label="Undo last action" secondary onPress={undoLast} disabled={busy} /> : null}
         {pending > 0 ? (
@@ -1345,6 +1402,8 @@ const styles = StyleSheet.create({
   quantity: { fontSize: 18, fontWeight: "800", color: "#2c4934" },
   note: { color: "#717870", fontSize: 13 },
   actionRow: { flexDirection: "row", gap: 8 },
+  correctionRow: { flexDirection: "row", alignItems: "center", gap: 8 },
+  correctionInput: { width: 92, borderWidth: 1, borderColor: "#d2d4cc", borderRadius: 10, paddingHorizontal: 12, paddingVertical: 9, backgroundColor: "white", fontSize: 15 },
   smallButton: { minHeight: 40, minWidth: 54, borderRadius: 12, backgroundColor: "#edf0ea", alignItems: "center", justifyContent: "center", paddingHorizontal: 10 },
   smallButtonText: { color: "#283c2f", fontWeight: "700" },
   receiptImage: { width: "100%", height: 250, borderRadius: 16, backgroundColor: "#e8e5df" },

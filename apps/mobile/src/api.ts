@@ -384,6 +384,30 @@ export async function stockAction(args: {
   return { movementId: result.result.movementId, pantry: result.pantry };
 }
 
+export async function correctStock(args: {
+  lotId: string;
+  operationId: string;
+  expectedRemaining: number;
+  correctedRemaining: number;
+  unit: "piece" | "g" | "ml";
+  eventAt?: string;
+}): Promise<{ movementId: string; pantry: PantryItem[] }> {
+  const result = await requestJson<{ result: { movementId: string }; pantry: PantryItem[] }>(
+    `/lots/${encodeURIComponent(args.lotId)}/correct`,
+    {
+      method: "POST",
+      body: JSON.stringify({
+        operationId: args.operationId,
+        expectedRemaining: args.expectedRemaining,
+        correctedRemaining: args.correctedRemaining,
+        unit: args.unit,
+        ...(args.eventAt ? { eventAt: args.eventAt } : {}),
+      }),
+    },
+  );
+  return { movementId: result.result.movementId, pantry: result.pantry };
+}
+
 export async function undoMovement(movementId: string, operationId: string, eventAt?: string): Promise<PantryItem[]> {
   const result = await requestJson<{ pantry: PantryItem[] }>(`/movements/${encodeURIComponent(movementId)}/undo`, {
     method: "POST",

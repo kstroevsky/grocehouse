@@ -594,7 +594,7 @@ export async function pendingOutbox(
     `SELECT operation_id,kind,payload_json,payload_hash,event_at,state,attempts,last_error
        FROM outbox_items
       WHERE household_id=? AND member_id=? AND state='pending'
-      ORDER BY created_at`,
+      ORDER BY created_at, rowid`,
     access.householdId,
     access.memberId,
   );
@@ -608,7 +608,7 @@ export async function unresolvedOutbox(
     `SELECT operation_id,kind,payload_json,payload_hash,event_at,state,attempts,last_error
        FROM outbox_items
       WHERE household_id=? AND member_id=?
-      ORDER BY created_at`,
+      ORDER BY created_at, rowid`,
     access.householdId,
     access.memberId,
   );
