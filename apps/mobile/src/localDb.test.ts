@@ -24,7 +24,9 @@ import {
   receiptSession,
   recoverFailedReceiptConfirmation,
   recoverInterruptedOperations,
+  replaceHouseholdReadCache,
   replaceHouseholdSnapshotFromSync,
+  replacePantryCache,
   replacePantryCacheFromSync,
   type HouseholdReadSnapshot,
 } from "./localDb";
@@ -63,31 +65,47 @@ const householdSnapshot: HouseholdReadSnapshot = {
 function createTestDatabase(filename = ":memory:"): TestDatabase {
   const native = new DatabaseSync(filename);
   let nextRunFailure: string | null = null;
+  let exclusiveTransactionActive = false;
 
-  const connection = {
-    execAsync: async (sql: string) => {
-      native.exec(sql);
-    },
-    getFirstAsync: async <T>(sql: string, ...params: SqliteValue[]) => {
-      const row = native.prepare(sql).get(...params);
-      return row === undefined ? null : row as T;
-    },
-    getAllAsync: async <T>(sql: string, ...params: SqliteValue[]) => {
-      return native.prepare(sql).all(...params) as T[];
-    },
-    runAsync: async (sql: string, ...params: SqliteValue[]) => {
-      if (nextRunFailure && sql.includes(nextRunFailure)) {
-        const fragment = nextRunFailure;
-        nextRunFailure = null;
-        throw new Error(`Injected SQLite failure for ${fragment}`);
+  function createConnection(isTransactionConnection: boolean) {
+    function assertConnectionAvailable(): void {
+      if (exclusiveTransactionActive && !isTransactionConnection) {
+        throw new Error("The base SQLite connection cannot be used during an exclusive transaction");
       }
-      const result = native.prepare(sql).run(...params);
-      return {
-        changes: Number(result.changes),
-        lastInsertRowId: Number(result.lastInsertRowid),
-      };
-    },
-  };
+    }
+
+    return {
+      execAsync: async (sql: string) => {
+        assertConnectionAvailable();
+        native.exec(sql);
+      },
+      getFirstAsync: async <T>(sql: string, ...params: SqliteValue[]) => {
+        assertConnectionAvailable();
+        const row = native.prepare(sql).get(...params);
+        return row === undefined ? null : row as T;
+      },
+      getAllAsync: async <T>(sql: string, ...params: SqliteValue[]) => {
+        assertConnectionAvailable();
+        return native.prepare(sql).all(...params) as T[];
+      },
+      runAsync: async (sql: string, ...params: SqliteValue[]) => {
+        assertConnectionAvailable();
+        if (nextRunFailure && sql.includes(nextRunFailure)) {
+          const fragment = nextRunFailure;
+          nextRunFailure = null;
+          throw new Error(`Injected SQLite failure for ${fragment}`);
+        }
+        const result = native.prepare(sql).run(...params);
+        return {
+          changes: Number(result.changes),
+          lastInsertRowId: Number(result.lastInsertRowid),
+        };
+      },
+    };
+  }
+
+  const connection = createConnection(false);
+  const transactionConnection = createConnection(true);
 
   async function inTransaction(work: () => Promise<void>): Promise<void> {
     native.exec("BEGIN");
@@ -104,8 +122,15 @@ function createTestDatabase(filename = ":memory:"): TestDatabase {
     ...connection,
     withTransactionAsync: async (work: () => Promise<void>) => inTransaction(work),
     withExclusiveTransactionAsync: async (
-      work: (transaction: typeof connection) => Promise<void>,
-    ) => inTransaction(() => work(connection)),
+      work: (transaction: typeof transactionConnection) => Promise<void>,
+    ) => {
+      exclusiveTransactionActive = true;
+      try {
+        await inTransaction(() => work(transactionConnection));
+      } finally {
+        exclusiveTransactionActive = false;
+      }
+    },
   } as unknown as SQLiteDatabase & LocalMigrationDatabase;
 
   return {
@@ -152,6 +177,15 @@ test("household snapshots persist atomically with scoped pantry and revision dat
     );
     assert.deepEqual(await readPantryCache(testDatabase.database, householdA), [apple]);
     assert.equal(await householdSnapshotRevision(testDatabase.database, householdA), "snapshot-1");
+
+    await replaceHouseholdReadCache(testDatabase.database, householdA, householdSnapshot);
+    assert.deepEqual(await readHouseholdReadCache(testDatabase.database, householdA), householdSnapshot);
+    assert.equal(await householdSnapshotRevision(testDatabase.database, householdA), undefined);
+
+    await replaceHouseholdSnapshotFromSync(testDatabase.database, householdA, [apple], householdSnapshot, "snapshot-3");
+    await replacePantryCache(testDatabase.database, householdA, [replacement]);
+    assert.deepEqual(await readPantryCache(testDatabase.database, householdA), [replacement]);
+    assert.equal(await householdSnapshotRevision(testDatabase.database, householdA), undefined);
 
     await replacePantryCacheFromSync(testDatabase.database, householdA, [replacement], "pantry-2");
     assert.deepEqual(await readPantryCache(testDatabase.database, householdA), [replacement]);

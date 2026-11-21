@@ -85,9 +85,9 @@ export async function replacePantryCache(
   access: AccessContext,
   items: PantryItem[],
 ): Promise<void> {
-  await db.withTransactionAsync(async () => {
-    await replacePantryCacheRows(db, access, items);
-    await db.runAsync(`DELETE FROM local_meta WHERE key=?`, householdSnapshotRevisionKey(access));
+  await db.withExclusiveTransactionAsync(async (transaction) => {
+    await replacePantryCacheRows(transaction, access, items);
+    await transaction.runAsync(`DELETE FROM local_meta WHERE key=?`, householdSnapshotRevisionKey(access));
   });
 }
 
@@ -119,14 +119,14 @@ export async function replacePantryCacheFromSync(
   items: PantryItem[],
   revision: string,
 ): Promise<void> {
-  await db.withTransactionAsync(async () => {
-    await replacePantryCacheRows(db, access, items);
-    await db.runAsync(
+  await db.withExclusiveTransactionAsync(async (transaction) => {
+    await replacePantryCacheRows(transaction, access, items);
+    await transaction.runAsync(
       `INSERT OR REPLACE INTO local_meta(key,value) VALUES(?,?)`,
       householdSyncRevisionKey(access),
       revision,
     );
-    await db.runAsync(`DELETE FROM local_meta WHERE key=?`, householdSnapshotRevisionKey(access));
+    await transaction.runAsync(`DELETE FROM local_meta WHERE key=?`, householdSnapshotRevisionKey(access));
   });
 }
 
@@ -169,8 +169,8 @@ export async function replaceHouseholdReadCache(
   access: AccessContext,
   snapshot: HouseholdReadSnapshot,
 ): Promise<void> {
-  await db.withTransactionAsync(async () => {
-    await db.runAsync(
+  await db.withExclusiveTransactionAsync(async (transaction) => {
+    await transaction.runAsync(
       `INSERT OR REPLACE INTO household_read_cache(household_id,member_id,payload_json,updated_at)
        VALUES(?,?,?,?)`,
       access.householdId,
@@ -178,7 +178,7 @@ export async function replaceHouseholdReadCache(
       JSON.stringify(snapshot),
       new Date().toISOString(),
     );
-    await db.runAsync(`DELETE FROM local_meta WHERE key=?`, householdSnapshotRevisionKey(access));
+    await transaction.runAsync(`DELETE FROM local_meta WHERE key=?`, householdSnapshotRevisionKey(access));
   });
 }
 
@@ -189,9 +189,9 @@ export async function replaceHouseholdSnapshotFromSync(
   snapshot: HouseholdReadSnapshot,
   revision: string,
 ): Promise<void> {
-  await db.withTransactionAsync(async () => {
-    await replacePantryCacheRows(db, access, pantry);
-    await db.runAsync(
+  await db.withExclusiveTransactionAsync(async (transaction) => {
+    await replacePantryCacheRows(transaction, access, pantry);
+    await transaction.runAsync(
       `INSERT OR REPLACE INTO household_read_cache(household_id,member_id,payload_json,updated_at)
        VALUES(?,?,?,?)`,
       access.householdId,
@@ -199,7 +199,7 @@ export async function replaceHouseholdSnapshotFromSync(
       JSON.stringify(snapshot),
       new Date().toISOString(),
     );
-    await db.runAsync(
+    await transaction.runAsync(
       `INSERT OR REPLACE INTO local_meta(key,value) VALUES(?,?)`,
       householdSnapshotRevisionKey(access),
       revision,
@@ -244,8 +244,8 @@ export async function createReceiptSession(
 ): Promise<ReceiptSessionRow> {
   const id = localId("intake");
   const now = new Date().toISOString();
-  await db.withTransactionAsync(async () => {
-    await db.runAsync(
+  await db.withExclusiveTransactionAsync(async (transaction) => {
+    await transaction.runAsync(
       `INSERT INTO receipt_sessions(household_id,member_id,id,source_uri,source_name,status,updated_at)
        VALUES(?,?,?,?,?,'selected',?)`,
       access.householdId,
@@ -255,7 +255,7 @@ export async function createReceiptSession(
       source.name,
       now,
     );
-    await db.runAsync(
+    await transaction.runAsync(
       `INSERT OR REPLACE INTO local_meta(key,value) VALUES(?,?)`,
       activeReceiptSessionKey(access),
       id,
@@ -347,8 +347,8 @@ export async function completeReceiptSession(
   access: AccessContext,
   sessionId: string,
 ): Promise<void> {
-  await db.withTransactionAsync(async () => {
-    await db.runAsync(
+  await db.withExclusiveTransactionAsync(async (transaction) => {
+    await transaction.runAsync(
       `UPDATE receipt_sessions
           SET status='confirmed', updated_at=?
         WHERE household_id=? AND member_id=? AND id=?`,
@@ -357,7 +357,7 @@ export async function completeReceiptSession(
       access.memberId,
       sessionId,
     );
-    await db.runAsync(
+    await transaction.runAsync(
       `DELETE FROM local_meta WHERE key=? AND value=?`,
       activeReceiptSessionKey(access),
       sessionId,
@@ -483,8 +483,8 @@ export async function recoverFailedReceiptConfirmation(
 
   const previousOperationId = session.confirm_operation_id;
   const nextOperationId = localId("confirm");
-  await db.withTransactionAsync(async () => {
-    const removed = await db.runAsync(
+  await db.withExclusiveTransactionAsync(async (transaction) => {
+    const removed = await transaction.runAsync(
       `DELETE FROM outbox_items
         WHERE household_id=? AND member_id=? AND operation_id=? AND state='failed'`,
       access.householdId,
@@ -495,7 +495,7 @@ export async function recoverFailedReceiptConfirmation(
       throw new Error(`Confirmation operation ${previousOperationId} no longer requires recovery`);
     }
 
-    const updated = await db.runAsync(
+    const updated = await transaction.runAsync(
       `UPDATE receipt_sessions
           SET confirm_operation_id=?, updated_at=?
         WHERE household_id=? AND member_id=? AND id=? AND status='review' AND confirm_operation_id=?`,
