@@ -93,15 +93,24 @@ import {
   confirmationSessionTransition,
   dispatchOutboxOperation,
   projectPendingStocktakeMutations,
+  recoveryPhotoUploadPayload,
   replayOutboxRowsInOrder,
   replayFailureState,
   type ReplayDispatchResult,
 } from "./src/outbox";
 import { projectPendingPantryMutations } from "./src/pantryCache";
+import { releaseRecoveryPhotoSource, retainRecoveryPhotoSource } from "./src/recoveryMedia";
 import { retainReceiptSource } from "./src/receiptSource";
 
 type Screen = "kitchen" | "intake" | "review" | "history" | "product" | "stocktake";
-type PendingRecoveryUpload = { photoId: string; uri: string; originalName: string };
+type PendingRecoveryUpload = {
+  operationId: string;
+  draftId: string;
+  photoId: string;
+  uri: string;
+  originalName: string;
+  state: "pending" | "failed";
+};
 
 function euro(minor: number): string {
   return new Intl.NumberFormat("de-DE", { style: "currency", currency: "EUR" }).format(minor / 100);
@@ -117,6 +126,7 @@ function queuedChangeLabel(kind: string): string {
   if (kind === "receipt_duplicate_review") return "duplicate decision";
   if (kind === "receipt_line_amount") return "receipt amount edit";
   if (kind === "receipt_product_resolution") return "product match edit";
+  if (kind === "receipt_recovery_photo_upload") return "recovery photo upload";
   if (kind === "stocktake_create") return "stocktake start";
   if (kind === "stocktake_apply") return "stocktake apply";
   if (kind === "stocktake_cancel") return "stocktake cancellation";
@@ -254,6 +264,24 @@ export default function App() {
       }
       const currentSession = await activeReceiptSession(database, access);
       setSession(currentSession);
+      const recoveryRow = queued.find((item) => {
+        if (item.kind !== "receipt_recovery_photo_upload") return false;
+        try {
+          return recoveryPhotoUploadPayload(item).draftId === currentSession?.server_draft_id;
+        } catch {
+          return false;
+        }
+      });
+      if (recoveryRow) {
+        const payload = recoveryPhotoUploadPayload(recoveryRow);
+        setRecoveryUpload({
+          operationId: recoveryRow.operation_id,
+          ...payload,
+          state: recoveryRow.state === "failed" ? "failed" : "pending",
+        });
+      } else {
+        setRecoveryUpload(null);
+      }
       if (!currentSession?.confirm_operation_id) {
         setConfirmationNeedsRecovery(false);
         return;
@@ -337,6 +365,12 @@ export default function App() {
           op,
           eventAt,
         ),
+        uploadRecoveryPhoto: ({ draftId, photoId, uri, originalName }) => uploadRecoveryPhoto({
+          draftId,
+          photoId,
+          uri,
+          originalName,
+        }),
         createStocktake: ({ sessionId, locationScope }) => createStocktake({ sessionId, locationScope }),
         applyStocktake: (args) => applyStocktake(args),
         cancelStocktake: ({ sessionId }) => cancelStocktake(sessionId),
@@ -385,10 +419,20 @@ export default function App() {
       ) {
         const updatedDraft = dispatched.result as ReviewDraft;
         setDraft((current) => current?.id === updatedDraft.id ? updatedDraft : current);
+      } else if (dispatched.kind === "receipt_recovery_photo_upload") {
+        const photo = dispatched.result as RecoveryPhoto;
+        setRecoveryPhotos((current) => [
+          ...current.filter((item) => item.clientPhotoId !== photo.clientPhotoId),
+          photo,
+        ]);
+        setRecoveryUpload((current) => current?.operationId === row.operation_id ? null : current);
       } else {
         await replacePantryCache(database, access, dispatched.result as PantryItem[]);
       }
       await clearOperation(database, access, row.operation_id);
+      if (dispatched.kind === "receipt_recovery_photo_upload") {
+        releaseRecoveryPhotoSource(dispatched.payload.uri);
+      }
       return dispatched;
     } catch (reason) {
       const message = reason instanceof Error ? reason.message : String(reason);
@@ -594,28 +638,67 @@ export default function App() {
   }
 
   function recoveryUploadForAsset(asset: ImagePicker.ImagePickerAsset): PendingRecoveryUpload {
+    if (!draft) throw new Error("Receipt review is not available for recovery evidence");
+    const photoId = recoveryClientId("photo");
+    const originalName = asset.fileName ?? `packages-${Date.now()}.jpg`;
+    const retained = retainRecoveryPhotoSource({ uri: asset.uri, originalName }, photoId);
     return {
-      photoId: recoveryClientId("photo"),
-      uri: asset.uri,
-      originalName: asset.fileName ?? `packages-${Date.now()}.jpg`,
+      operationId: `recovery-photo-${photoId}`,
+      draftId: draft.id,
+      photoId,
+      uri: retained.uri,
+      originalName: retained.originalName,
+      state: "pending",
     };
   }
 
-  async function submitRecoveryUpload(upload: PendingRecoveryUpload): Promise<boolean> {
-    if (!draft) return false;
-    return withBusy(async () => {
-      const photo = await uploadRecoveryPhoto({
-        draftId: draft.id,
-        photoId: upload.photoId,
-        uri: upload.uri,
-        originalName: upload.originalName,
-      });
-      setRecoveryPhotos((current) => [
-        ...current.filter((item) => item.clientPhotoId !== photo.clientPhotoId),
-        photo,
-      ]);
-      setRecoveryUpload(null);
+  async function replayRecoveryUpload(upload: PendingRecoveryUpload): Promise<void> {
+    if (!db) return;
+    const dispatched = await replayThroughOperation(db, upload.operationId);
+    await refreshLocal(db);
+    if (dispatched?.kind === "receipt_recovery_photo_upload") {
       setMessage("Grouped package photo retained for recovery review");
+      return;
+    }
+    const remaining = await outboxOperation(db, access, upload.operationId);
+    setMessage(
+      remaining?.state === "failed"
+        ? "Recovery photo upload needs review"
+        : "Recovery photo retained locally and queued for retry",
+    );
+  }
+
+  async function enqueueRecoveryUpload(asset: ImagePicker.ImagePickerAsset): Promise<void> {
+    if (!db || !draft) return;
+    const upload = recoveryUploadForAsset(asset);
+    try {
+      await enqueueOperation(db, access, {
+        operationId: upload.operationId,
+        kind: "receipt_recovery_photo_upload",
+        payload: {
+          draftId: upload.draftId,
+          photoId: upload.photoId,
+          uri: upload.uri,
+          originalName: upload.originalName,
+        },
+      });
+    } catch (reason) {
+      releaseRecoveryPhotoSource(upload.uri);
+      throw reason;
+    }
+    setRecoveryUpload(upload);
+    await refreshLocal(db);
+    await replayRecoveryUpload(upload);
+  }
+
+  async function submitRecoveryUpload(upload: PendingRecoveryUpload): Promise<boolean> {
+    if (!db) return false;
+    return withBusy(async () => {
+      if (upload.state === "failed") {
+        setMessage("This retained upload was rejected. Discard the failed change before choosing the photo again.");
+        return;
+      }
+      await replayRecoveryUpload(upload);
     });
   }
 
@@ -624,15 +707,7 @@ export default function App() {
     await withBusy(async () => {
       const result = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ["images"], quality: 1 });
       if (result.canceled || !result.assets[0]) return;
-      const upload = recoveryUploadForAsset(result.assets[0]);
-      setRecoveryUpload(upload);
-      const photo = await uploadRecoveryPhoto({ draftId: draft.id, ...upload });
-      setRecoveryPhotos((current) => [
-        ...current.filter((item) => item.clientPhotoId !== photo.clientPhotoId),
-        photo,
-      ]);
-      setRecoveryUpload(null);
-      setMessage("Grouped package photo retained for recovery review");
+      await enqueueRecoveryUpload(result.assets[0]);
     });
   }
 
@@ -643,15 +718,7 @@ export default function App() {
       if (!permission.granted) throw new Error("Camera permission is required to take a package photo.");
       const result = await ImagePicker.launchCameraAsync({ mediaTypes: ["images"], quality: 1 });
       if (result.canceled || !result.assets[0]) return;
-      const upload = recoveryUploadForAsset(result.assets[0]);
-      setRecoveryUpload(upload);
-      const photo = await uploadRecoveryPhoto({ draftId: draft.id, ...upload });
-      setRecoveryPhotos((current) => [
-        ...current.filter((item) => item.clientPhotoId !== photo.clientPhotoId),
-        photo,
-      ]);
-      setRecoveryUpload(null);
-      setMessage("Grouped package photo retained for recovery review");
+      await enqueueRecoveryUpload(result.assets[0]);
     });
   }
 

@@ -109,11 +109,19 @@ export interface ReceiptProductResolutionPayload {
   productMatchRevision: number;
 }
 
+export interface ReceiptRecoveryPhotoUploadPayload {
+  draftId: string;
+  photoId: string;
+  uri: string;
+  originalName: string;
+}
+
 export type ReplayDispatchResult =
   | { kind: "confirm_purchase"; result: unknown; payload: ConfirmPurchasePayload }
   | { kind: "receipt_duplicate_review"; result: unknown; payload: ReceiptDuplicateReviewPayload }
   | { kind: "receipt_line_amount"; result: unknown; payload: ReceiptLineAmountPayload }
   | { kind: "receipt_product_resolution"; result: unknown; payload: ReceiptProductResolutionPayload }
+  | { kind: "receipt_recovery_photo_upload"; result: unknown; payload: ReceiptRecoveryPhotoUploadPayload }
   | { kind: "stocktake_create"; result: unknown; payload: StocktakeCreatePayload }
   | { kind: "stocktake_apply"; result: unknown; payload: StocktakeApplyPayload }
   | { kind: "stocktake_cancel"; result: unknown; payload: StocktakeCancelPayload }
@@ -130,6 +138,7 @@ export interface ReplayTransport {
   resolveDuplicateReview(args: ReceiptDuplicateReviewPayload & { operationId: string; eventAt: string }): Promise<unknown>;
   updateDraftLineAmount(args: ReceiptLineAmountPayload & { operationId: string; eventAt: string }): Promise<unknown>;
   resolveDraftLineProduct(args: ReceiptProductResolutionPayload & { operationId: string; eventAt: string }): Promise<unknown>;
+  uploadRecoveryPhoto(args: ReceiptRecoveryPhotoUploadPayload & { operationId: string; eventAt: string }): Promise<unknown>;
   createStocktake(args: StocktakeCreatePayload & { operationId: string; eventAt: string }): Promise<unknown>;
   applyStocktake(args: StocktakeApplyPayload & { operationId: string; eventAt: string }): Promise<unknown>;
   cancelStocktake(args: StocktakeCancelPayload & { operationId: string; eventAt: string }): Promise<unknown>;
@@ -229,6 +238,24 @@ function requiredNumber(payload: Record<string, unknown>, key: string, operation
     throw new InvalidOutboxOperationError(`Outbox operation ${operationId} is missing ${key}`);
   }
   return value;
+}
+
+export function recoveryPhotoUploadPayload(
+  row: Pick<OutboxRecord, "operation_id" | "kind" | "payload_json" | "payload_hash">,
+): ReceiptRecoveryPhotoUploadPayload {
+  if (row.kind !== "receipt_recovery_photo_upload") {
+    throw new InvalidOutboxOperationError(`Outbox operation ${row.operation_id} is not a recovery photo upload`);
+  }
+  if (row.payload_hash !== payloadDigest(row.payload_json)) {
+    throw new InvalidOutboxOperationError(`Outbox operation ${row.operation_id} payload digest does not match`);
+  }
+  const payload = recordPayload(row);
+  return {
+    draftId: requiredString(payload, "draftId", row.operation_id),
+    photoId: requiredString(payload, "photoId", row.operation_id),
+    uri: requiredString(payload, "uri", row.operation_id),
+    originalName: requiredString(payload, "originalName", row.operation_id),
+  };
 }
 
 export function projectPendingStocktakeMutations(
@@ -346,6 +373,16 @@ export async function dispatchOutboxOperation(
     };
     const result = await transport.resolveDraftLineProduct({ ...command, operationId: row.operation_id, eventAt: row.event_at });
     return { kind: "receipt_product_resolution", result, payload: command };
+  }
+
+  if (row.kind === "receipt_recovery_photo_upload") {
+    const command = recoveryPhotoUploadPayload(row);
+    const result = await transport.uploadRecoveryPhoto({
+      ...command,
+      operationId: row.operation_id,
+      eventAt: row.event_at,
+    });
+    return { kind: "receipt_recovery_photo_upload", result, payload: command };
   }
 
   if (row.kind === "stocktake_create") {
