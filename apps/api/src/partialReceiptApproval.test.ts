@@ -104,6 +104,39 @@ test("partial approvals extend one purchase and only final approval completes th
   const purchaseLines = await db.query<{ count: number }>("SELECT count(*)::int AS count FROM purchase_lines");
   assert.equal(purchases.rows[0]?.count, 1);
   assert.equal(purchaseLines.rows[0]?.count, draft.lines.length);
+
+  const stockLineCount = stockLines(draft).length;
+  const stockLots = await db.query<{ count: number }>(
+    "SELECT count(*)::int AS count FROM stock_lots WHERE purchase_line_id IN (SELECT id FROM purchase_lines WHERE purchase_id=$1 AND role='stock')",
+    [firstSummary.purchaseId],
+  );
+  const purchaseMovements = await db.query<{ count: number }>(
+    "SELECT count(*)::int AS count FROM stock_movements WHERE kind='purchase' AND purchase_line_id IN (SELECT id FROM purchase_lines WHERE purchase_id=$1 AND role='stock')",
+    [firstSummary.purchaseId],
+  );
+  const priceObservations = await db.query<{ count: number }>(
+    "SELECT count(*)::int AS count FROM price_observations WHERE purchase_line_id IN (SELECT id FROM purchase_lines WHERE purchase_id=$1 AND role='stock')",
+    [firstSummary.purchaseId],
+  );
+  assert.equal(stockLots.rows[0]?.count, stockLineCount);
+  assert.equal(purchaseMovements.rows[0]?.count, stockLineCount);
+  assert.equal(priceObservations.rows[0]?.count, stockLineCount);
+
+  const inconsistentStockLines = await db.query<{ count: number }>(
+    `SELECT count(*)::int AS count
+       FROM purchase_lines line
+       LEFT JOIN stock_lots lot ON lot.purchase_line_id=line.id
+       LEFT JOIN stock_movements movement ON movement.purchase_line_id=line.id AND movement.kind='purchase'
+       LEFT JOIN price_observations price ON price.purchase_line_id=line.id
+      WHERE line.purchase_id=$1 AND line.role='stock'
+        AND (lot.id IS NULL OR movement.id IS NULL OR price.id IS NULL
+          OR lot.acquired_quantity <> movement.quantity
+          OR lot.remaining_quantity <> lot.acquired_quantity
+          OR lot.normalized_unit <> movement.normalized_unit
+          OR price.product_id <> line.product_id)`,
+    [firstSummary.purchaseId],
+  );
+  assert.equal(inconsistentStockLines.rows[0]?.count, 0);
 });
 
 test("review-ready subset can commit first and the receipt completes after low-confidence lines are reviewed", async (context) => {

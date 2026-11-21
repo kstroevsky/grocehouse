@@ -683,6 +683,10 @@ async function readExistingOperation(
   return jsonValue<JsonObject>(row.result_json) ?? {};
 }
 
+async function lockOperationKey(db: DatabaseSession, storageOperationId: string): Promise<void> {
+  await db.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [storageOperationId]);
+}
+
 async function historyPurchases(db: DatabaseSession, householdId: string) {
   const result = await db.query<{
     id: string;
@@ -1728,6 +1732,7 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
         [request.params.draftId, access.householdId],
       );
       if (!lockedDraft.rows[0]) throw apiError(404, `Receipt draft ${request.params.draftId} was not found`);
+      await lockOperationKey(tx, storageOperationId);
 
       const draft = await loadDraft(tx, request.params.draftId, access.householdId);
       if (body.reviewRevision === undefined || body.productMatchRevision === undefined) {
@@ -2258,6 +2263,7 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
     const storageOperationId = operationStorageId(access.householdId, body.operationId);
     const hash = payloadHash({ kind: body.kind, lotId: request.params.lotId, quantity: body.quantity, unit: body.unit });
     const result = await db.transaction(async (tx) => {
+      await lockOperationKey(tx, storageOperationId);
       const prior = await readExistingOperation(tx, access.householdId, body.operationId, hash);
       if (prior) return prior;
 
@@ -2314,6 +2320,7 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
     const storageOperationId = operationStorageId(access.householdId, body.operationId);
     const hash = payloadHash({ kind: "undo", movementId: request.params.movementId });
     const result = await db.transaction(async (tx) => {
+      await lockOperationKey(tx, storageOperationId);
       const prior = await readExistingOperation(tx, access.householdId, body.operationId, hash);
       if (prior) return prior;
 

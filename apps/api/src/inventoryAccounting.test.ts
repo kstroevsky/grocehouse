@@ -1,0 +1,246 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { createTestServer } from "./testServer.js";
+
+const postgresDatabaseUrl = process.env.GROCERIES_INVENTORY_TEST_DATABASE_URL;
+
+async function createHarness() {
+  return createTestServer({
+    databaseUrl: postgresDatabaseUrl ?? "pglite:",
+    resetDatabase: postgresDatabaseUrl !== undefined,
+  });
+}
+
+async function createConfirmedLots(
+  app: Awaited<ReturnType<typeof createHarness>>["app"],
+  intakeId: string,
+) {
+  const created = await app.inject({
+    method: "POST",
+    url: "/receipt-drafts/from-fixture",
+    payload: { intakeId, fixtureId: "edeka", originalName: `${intakeId}.jpg` },
+  });
+  assert.equal(created.statusCode, 200, created.body);
+  const draft = created.json<{ draft: { id: string; reviewRevision: number; productMatchRevision: number } }>().draft;
+
+  const confirmed = await app.inject({
+    method: "POST",
+    url: `/receipt-drafts/${encodeURIComponent(draft.id)}/confirm`,
+    payload: {
+      operationId: `confirm-${intakeId}`,
+      reviewRevision: draft.reviewRevision,
+      productMatchRevision: draft.productMatchRevision,
+    },
+  });
+  assert.equal(confirmed.statusCode, 200, confirmed.body);
+
+  const pantry = await app.inject({ method: "GET", url: "/pantry" });
+  assert.equal(pantry.statusCode, 200, pantry.body);
+  const lots = pantry.json<{ pantry: Array<{ lotId: string; remaining: number; unit: "piece" | "g" | "ml" }> }>().pantry;
+  const availableLots = lots.filter((candidate) => candidate.remaining > 0);
+  assert.ok(availableLots.length > 0, "The receipt fixture should create at least one stock lot");
+  return availableLots;
+}
+
+async function assertLotLedgerReconciles(
+  db: Awaited<ReturnType<typeof createHarness>>["db"],
+  lotId: string,
+) {
+  const result = await db.query<{
+    remaining_quantity: number | string;
+    ledger_quantity: number | string;
+  } & Record<string, unknown>>(
+    `SELECT lot.remaining_quantity,
+            lot.acquired_quantity
+              - coalesce(sum(CASE WHEN movement.kind IN ('consume','discard') THEN movement.quantity ELSE 0 END), 0)
+              + coalesce(sum(CASE WHEN movement.kind='reversal' THEN movement.quantity ELSE 0 END), 0) AS ledger_quantity
+       FROM stock_lots lot
+       LEFT JOIN stock_movements movement ON movement.lot_id=lot.id
+      WHERE lot.id=$1
+      GROUP BY lot.id`,
+    [lotId],
+  );
+  assert.equal(result.rows.length, 1);
+  const row = result.rows[0];
+  assert.ok(row);
+  assert.ok(
+    Math.abs(Number(row.remaining_quantity) - Number(row.ledger_quantity)) < 1e-9,
+    `Lot balance ${row.remaining_quantity} does not match ledger ${row.ledger_quantity}`,
+  );
+}
+
+test("stock actions and reversals preserve a replayable quantity ledger", async (context) => {
+  const { app, db } = await createHarness();
+  context.after(() => app.close());
+
+  const [lot] = await createConfirmedLots(app, "inventory-audit-1");
+  assert.ok(lot);
+  const quantity = lot.remaining / 4;
+  const consumePayload = {
+    operationId: "inventory-consume-0001",
+    kind: "consume" as const,
+    quantity,
+    unit: lot.unit,
+  };
+  const consumed = await app.inject({
+    method: "POST",
+    url: `/lots/${encodeURIComponent(lot.lotId)}/action`,
+    payload: consumePayload,
+  });
+  assert.equal(consumed.statusCode, 200, consumed.body);
+  const consumedResult = consumed.json<{ result: { movementId: string; remaining: number } }>().result;
+
+  const replayedConsume = await app.inject({
+    method: "POST",
+    url: `/lots/${encodeURIComponent(lot.lotId)}/action`,
+    payload: consumePayload,
+  });
+  assert.equal(replayedConsume.statusCode, 200, replayedConsume.body);
+  assert.deepEqual(replayedConsume.json().result, consumedResult);
+
+  const changedReplay = await app.inject({
+    method: "POST",
+    url: `/lots/${encodeURIComponent(lot.lotId)}/action`,
+    payload: { ...consumePayload, quantity: quantity / 2 },
+  });
+  assert.equal(changedReplay.statusCode, 409, changedReplay.body);
+
+  const discardPayload = {
+    operationId: "inventory-discard-0001",
+    kind: "discard" as const,
+    quantity,
+    unit: lot.unit,
+  };
+  const discarded = await app.inject({
+    method: "POST",
+    url: `/lots/${encodeURIComponent(lot.lotId)}/action`,
+    payload: discardPayload,
+  });
+  assert.equal(discarded.statusCode, 200, discarded.body);
+  await assertLotLedgerReconciles(db, lot.lotId);
+
+  const undoPayload = { operationId: "inventory-undo-0001" };
+  const duplicateUndos = await Promise.all([
+    app.inject({
+      method: "POST",
+      url: `/movements/${encodeURIComponent(consumedResult.movementId)}/undo`,
+      payload: undoPayload,
+    }),
+    app.inject({
+      method: "POST",
+      url: `/movements/${encodeURIComponent(consumedResult.movementId)}/undo`,
+      payload: undoPayload,
+    }),
+  ]);
+  assert.deepEqual(duplicateUndos.map((response) => response.statusCode), [200, 200]);
+  const undoResult = duplicateUndos[0].json<{ result: { movementId: string; reversesMovementId: string } }>().result;
+  assert.deepEqual(duplicateUndos[1].json().result, undoResult);
+
+  const secondUndo = await app.inject({
+    method: "POST",
+    url: `/movements/${encodeURIComponent(consumedResult.movementId)}/undo`,
+    payload: { operationId: "inventory-undo-0002" },
+  });
+  assert.equal(secondUndo.statusCode, 409, secondUndo.body);
+
+  const discardMovement = await db.query<{ id: string } & Record<string, unknown>>(
+    "SELECT id FROM stock_movements WHERE operation_id=(SELECT id FROM operation_intents WHERE client_operation_id=$1)",
+    [discardPayload.operationId],
+  );
+  assert.equal(discardMovement.rows.length, 1);
+  const discardMovementId = discardMovement.rows[0]?.id;
+  assert.ok(discardMovementId);
+  const competingDiscardUndos = await Promise.all([
+    app.inject({
+      method: "POST",
+      url: `/movements/${encodeURIComponent(discardMovementId)}/undo`,
+      payload: { operationId: "inventory-undo-discard-0001" },
+    }),
+    app.inject({
+      method: "POST",
+      url: `/movements/${encodeURIComponent(discardMovementId)}/undo`,
+      payload: { operationId: "inventory-undo-discard-0002" },
+    }),
+  ]);
+  assert.deepEqual(competingDiscardUndos.map((response) => response.statusCode).sort(), [200, 409]);
+  await assertLotLedgerReconciles(db, lot.lotId);
+});
+
+test("concurrent retries are idempotent and concurrent consumption cannot overdraw a lot", async (context) => {
+  const { app, db } = await createHarness();
+  context.after(() => app.close());
+
+  const lots = await createConfirmedLots(app, "inventory-audit-2");
+  assert.ok(lots.length >= 2, "The receipt fixture should create multiple stock lots");
+  const [lot, otherLot] = lots;
+  assert.ok(lot && otherLot);
+
+  const reusedOperationId = "inventory-reused-operation-0001";
+  const conflictingRequests = await Promise.all([
+    app.inject({
+      method: "POST",
+      url: `/lots/${encodeURIComponent(lot.lotId)}/action`,
+      payload: {
+        operationId: reusedOperationId,
+        kind: "consume",
+        quantity: lot.remaining / 10,
+        unit: lot.unit,
+      },
+    }),
+    app.inject({
+      method: "POST",
+      url: `/lots/${encodeURIComponent(otherLot.lotId)}/action`,
+      payload: {
+        operationId: reusedOperationId,
+        kind: "consume",
+        quantity: otherLot.remaining / 10,
+        unit: otherLot.unit,
+      },
+    }),
+  ]);
+  assert.deepEqual(conflictingRequests.map((response) => response.statusCode).sort(), [200, 409]);
+
+  const duplicatePayload = {
+    operationId: "inventory-concurrent-retry-0001",
+    kind: "consume" as const,
+    quantity: lot.remaining / 10,
+    unit: lot.unit,
+  };
+  const duplicateRequests = await Promise.all([
+    app.inject({ method: "POST", url: `/lots/${encodeURIComponent(lot.lotId)}/action`, payload: duplicatePayload }),
+    app.inject({ method: "POST", url: `/lots/${encodeURIComponent(lot.lotId)}/action`, payload: duplicatePayload }),
+  ]);
+  assert.deepEqual(duplicateRequests.map((response) => response.statusCode), [200, 200]);
+  const duplicateResults = duplicateRequests.map((response) => response.json<{ result: { movementId: string } }>().result);
+  assert.ok(duplicateResults[0]);
+  assert.ok(duplicateResults[1]);
+  assert.equal(duplicateResults[0].movementId, duplicateResults[1].movementId);
+
+  const remaining = await db.query<{ remaining_quantity: number | string } & Record<string, unknown>>(
+    "SELECT remaining_quantity FROM stock_lots WHERE id=$1",
+    [lot.lotId],
+  );
+  const remainingRow = remaining.rows[0];
+  assert.ok(remainingRow);
+  const available = Number(remainingRow.remaining_quantity);
+  const competingPayload = (operationId: string) => ({
+    operationId,
+    kind: "consume" as const,
+    quantity: available * 0.6,
+    unit: lot.unit,
+  });
+  const competingRequests = await Promise.all([
+    app.inject({ method: "POST", url: `/lots/${encodeURIComponent(lot.lotId)}/action`, payload: competingPayload("inventory-race-0001") }),
+    app.inject({ method: "POST", url: `/lots/${encodeURIComponent(lot.lotId)}/action`, payload: competingPayload("inventory-race-0002") }),
+  ]);
+  assert.deepEqual(competingRequests.map((response) => response.statusCode).sort(), [200, 409]);
+  await assertLotLedgerReconciles(db, lot.lotId);
+
+  const finalLot = await db.query<{ remaining_quantity: number | string } & Record<string, unknown>>(
+    "SELECT remaining_quantity FROM stock_lots WHERE id=$1",
+    [lot.lotId],
+  );
+  const finalLotRow = finalLot.rows[0];
+  assert.ok(finalLotRow);
+  assert.ok(Number(finalLotRow.remaining_quantity) >= 0);
+});
