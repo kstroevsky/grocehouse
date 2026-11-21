@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import type { SQLiteDatabase } from "expo-sqlite";
+import type { StocktakeSession } from "@groceries/domain";
 import type { PantryItem } from "./api";
 import type { AccessContext } from "./accessContext";
 import {
@@ -24,6 +25,7 @@ import {
   receiptSession,
   recoverFailedReceiptConfirmation,
   recoverInterruptedOperations,
+  replaceCachedStocktake,
   replaceHouseholdReadCache,
   replaceHouseholdSnapshotFromSync,
   replacePantryCache,
@@ -191,6 +193,40 @@ test("household snapshots persist atomically with scoped pantry and revision dat
     assert.deepEqual(await readPantryCache(testDatabase.database, householdA), [replacement]);
     assert.equal(await householdSyncRevision(testDatabase.database, householdA), "pantry-2");
     assert.equal(await householdSnapshotRevision(testDatabase.database, householdA), undefined);
+  } finally {
+    testDatabase.close();
+  }
+});
+
+test("stocktake cache updates preserve the other household snapshot fields", async () => {
+  const testDatabase = await openMigratedDatabase();
+  const stocktake: StocktakeSession = {
+    id: "stocktake-1",
+    state: "open",
+    createdAt: "2026-11-22T00:00:00.000Z",
+    items: [
+      {
+        id: "stocktake-item-1",
+        lotId: "lot-apple",
+        productId: "product-apple",
+        displayName: "Apple",
+        expectedRemaining: 5,
+        unit: "piece",
+        state: "unseen",
+      },
+    ],
+  };
+
+  try {
+    await replaceHouseholdReadCache(testDatabase.database, householdA, householdSnapshot);
+    await replaceCachedStocktake(testDatabase.database, householdA, stocktake);
+    assert.deepEqual(await readHouseholdReadCache(testDatabase.database, householdA), {
+      ...householdSnapshot,
+      stocktake,
+    });
+
+    await replaceCachedStocktake(testDatabase.database, householdA, null);
+    assert.deepEqual(await readHouseholdReadCache(testDatabase.database, householdA), householdSnapshot);
   } finally {
     testDatabase.close();
   }
