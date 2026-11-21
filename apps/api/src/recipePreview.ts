@@ -1,7 +1,9 @@
 import {
   deriveRecipeAvailability,
   deriveRecipeDemand,
+  deriveShoppingRequirements,
   normalizeQuantity,
+  type DerivedShoppingRequirementsResult,
   type RecipeAvailabilityResult,
   type RecipeBatchIngredientOverride,
   type RecipeDefinition,
@@ -23,6 +25,7 @@ export interface RecipePreviewResult {
   servings: number;
   demand: RecipeDemandResult;
   availability: RecipeAvailabilityResult;
+  shopping: DerivedShoppingRequirementsResult;
 }
 
 function recipeKey(ref: RecipeRef): string {
@@ -171,11 +174,24 @@ export async function previewRecipe(
     lots,
     conversionEdgesForProduct: (productId) => settings.get(productId)?.edges ?? [],
   });
+  const shopping = deriveShoppingRequirements({
+    sources: [{
+      recipe: { id: recipe.id, version: recipe.version },
+      recipeServings: recipe.servings,
+      servings,
+      demand,
+      availability,
+    }],
+    conversionEdgesForProduct: (productId) => settings.get(productId)?.edges ?? [],
+    preferredShoppingUnitForProduct: (productId) =>
+      settings.get(productId)?.preferences.preferredShoppingUnit ?? undefined,
+  });
 
   return {
     recipe: { id: recipe.id, version: recipe.version, name: recipe.name },
     servings,
     demand,
     availability,
+    shopping,
   };
 }

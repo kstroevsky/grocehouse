@@ -116,6 +116,13 @@ test("recipe preview compares recursive demand against edible stock without doub
     payload: { preferredUseUnit: "kg", preferredShoppingUnit: "kg" },
   });
   assert.equal(preferences.statusCode, 200, preferences.body);
+  const milkPreferences = await app.inject({
+    method: "PUT",
+    url: `/products/${encodeURIComponent("product:preview-milk")}/unit-preferences`,
+    headers: headers(),
+    payload: { preferredUseUnit: null, preferredShoppingUnit: "l" },
+  });
+  assert.equal(milkPreferences.statusCode, 200, milkPreferences.body);
 
   await addLot(db, { id: "lot:preview-flour", productId: "product:preview-flour", remaining: 750, unit: "g" });
   await addLot(db, { id: "lot:preview-milk", productId: "product:preview-milk", remaining: 400, unit: "ml" });
@@ -154,6 +161,12 @@ test("recipe preview compares recursive demand against edible stock without doub
     preview.availability.demands.flatMap((item: { candidateLots: Array<{ lotId: string }> }) => item.candidateLots.map((lot) => lot.lotId)),
     ["lot:preview-flour", "lot:preview-milk", "lot:preview-milk"],
   );
+  assert.equal(preview.shopping.status, "exact");
+  assert.equal(preview.shopping.requirements.length, 1);
+  assert.equal(preview.shopping.requirements[0].productId, "product:preview-milk");
+  assert.deepEqual(preview.shopping.requirements[0].quantity, { value: 0.1, unit: "l" });
+  assert.deepEqual(preview.shopping.requirements[0].contributions[0].ingredientPath, ["sauce", "milk"]);
+  assert.equal(preview.shopping.requirements[0].contributions[0].shoppingConversion.path[0].edgeId, "metric:ml:l");
 });
 
 test("recipe preview applies explicit substitutions and preserves their uncertainty", async (context) => {

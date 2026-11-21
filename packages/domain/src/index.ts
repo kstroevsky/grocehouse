@@ -4,6 +4,7 @@ export * from "./quantity.js";
 export * from "./conversion.js";
 export * from "./recipe.js";
 export * from "./recipeAvailability.js";
+export * from "./recipeShopping.js";
 export * from "./reconcile.js";
 export * from "./confirmation.js";
 export * from "./inventory.js";
