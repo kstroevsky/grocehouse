@@ -7,6 +7,7 @@ import {
   dispatchOutboxOperation,
   isPermanentReplayFailure,
   payloadDigest,
+  projectPendingStocktakeMutations,
   recoveredOutboxState,
   replayablePendingPrefix,
   replayOutboxRowsInOrder,
@@ -39,10 +40,11 @@ function row(overrides: Partial<OutboxRecord> = {}): OutboxRecord {
 
 const unexpectedFreshnessTransport = {
   applyStocktake: async () => { throw new Error("unexpected stocktake apply"); },
+  updateStocktakeItem: async () => { throw new Error("unexpected stocktake item update"); },
   openLot: async () => { throw new Error("unexpected open lot"); },
   recordPrintedExpiry: async () => { throw new Error("unexpected printed expiry"); },
   recordFreshnessAssessment: async () => { throw new Error("unexpected freshness assessment"); },
-} satisfies Pick<ReplayTransport, "applyStocktake" | "openLot" | "recordPrintedExpiry" | "recordFreshnessAssessment">;
+} satisfies Pick<ReplayTransport, "applyStocktake" | "updateStocktakeItem" | "openLot" | "recordPrintedExpiry" | "recordFreshnessAssessment">;
 
 test("canonical payload and digest are stable across object key order", () => {
   const a = canonicalPayloadJson({ z: 2, nested: { b: 2, a: 1 }, a: 1 });
@@ -127,6 +129,7 @@ test("stocktake apply replay preserves the durable operation identity", async ()
       observed = args;
       return { result: { sessionId: args.sessionId, corrections: [] }, pantry: [] };
     },
+    updateStocktakeItem: async () => { throw new Error("unexpected stocktake item update"); },
     stockAction: async () => { throw new Error("unexpected stock action"); },
     correctStock: async () => { throw new Error("unexpected stock correction"); },
     undoMovement: async () => { throw new Error("unexpected undo"); },
@@ -151,6 +154,96 @@ test("stocktake apply replay preserves the durable operation identity", async ()
     operationId: "stocktake-apply:stocktake-1",
     eventAt: "2026-11-20T12:34:56.000Z",
   });
+});
+
+test("stocktake item replay preserves preconditions, operation identity, and event time", async () => {
+  let observed: unknown;
+  const transport: ReplayTransport = {
+    confirmPurchase: async () => { throw new Error("unexpected confirmation"); },
+    applyStocktake: async () => { throw new Error("unexpected stocktake apply"); },
+    updateStocktakeItem: async (args) => {
+      observed = args;
+      return { id: args.sessionId, state: "open", items: [] };
+    },
+    stockAction: async () => { throw new Error("unexpected stock action"); },
+    correctStock: async () => { throw new Error("unexpected stock correction"); },
+    undoMovement: async () => { throw new Error("unexpected undo"); },
+    openLot: async () => { throw new Error("unexpected open lot"); },
+    recordPrintedExpiry: async () => { throw new Error("unexpected printed expiry"); },
+    recordFreshnessAssessment: async () => { throw new Error("unexpected freshness assessment"); },
+  };
+  const payload = serializeOutboxPayload({
+    sessionId: "stocktake-1",
+    itemId: "stocktake-item-1",
+    action: "count",
+    countedRemaining: 2,
+    expectedState: "counted",
+    expectedCountedRemaining: 1,
+  });
+  const result = await dispatchOutboxOperation(row({
+    operation_id: "stocktake-item-operation-1",
+    kind: "stocktake_item_update",
+    payload_json: payload.payloadJson,
+    payload_hash: payload.payloadHash,
+  }), transport);
+
+  assert.equal(result.kind, "stocktake_item_update");
+  assert.deepEqual(observed, {
+    sessionId: "stocktake-1",
+    itemId: "stocktake-item-1",
+    action: "count",
+    countedRemaining: 2,
+    expectedState: "counted",
+    expectedCountedRemaining: 1,
+    operationId: "stocktake-item-operation-1",
+    eventAt: "2026-11-20T12:34:56.000Z",
+  });
+});
+
+test("pending stocktake edits project in queue order while failed edits do not", () => {
+  const stocktake = {
+    id: "stocktake-1",
+    state: "open" as const,
+    createdAt: "2026-11-20T12:00:00.000Z",
+    items: [{
+      id: "stocktake-item-1",
+      lotId: "lot-1",
+      productId: "product-1",
+      displayName: "Milk",
+      expectedRemaining: 1,
+      unit: "piece" as const,
+      state: "unseen" as const,
+    }],
+  };
+  const firstPayload = serializeOutboxPayload({
+    sessionId: stocktake.id,
+    itemId: "stocktake-item-1",
+    action: "count",
+    countedRemaining: 2,
+    expectedState: "unseen",
+  });
+  const secondPayload = serializeOutboxPayload({
+    sessionId: stocktake.id,
+    itemId: "stocktake-item-1",
+    action: "skip",
+    expectedState: "counted",
+    expectedCountedRemaining: 2,
+  });
+  const failedPayload = serializeOutboxPayload({
+    sessionId: stocktake.id,
+    itemId: "stocktake-item-1",
+    action: "count",
+    countedRemaining: 9,
+    expectedState: "skipped",
+  });
+  const projected = projectPendingStocktakeMutations(stocktake, [
+    row({ operation_id: "stocktake-item-1", kind: "stocktake_item_update", payload_json: firstPayload.payloadJson, payload_hash: firstPayload.payloadHash }),
+    row({ operation_id: "stocktake-item-2", kind: "stocktake_item_update", payload_json: secondPayload.payloadJson, payload_hash: secondPayload.payloadHash }),
+    row({ operation_id: "stocktake-item-3", kind: "stocktake_item_update", payload_json: failedPayload.payloadJson, payload_hash: failedPayload.payloadHash, state: "failed" }),
+  ]);
+
+  assert.equal(projected?.items[0]?.state, "skipped");
+  assert.equal(projected?.items[0]?.countedRemaining, undefined);
 });
 
 test("operation identity rejects changed payload reuse", () => {
@@ -251,6 +344,7 @@ test("freshness replay preserves operation identity, event time, and evidence pa
   const transport: ReplayTransport = {
     confirmPurchase: async () => { throw new Error("unexpected confirmation"); },
     applyStocktake: async () => { throw new Error("unexpected stocktake apply"); },
+    updateStocktakeItem: async () => { throw new Error("unexpected stocktake item update"); },
     stockAction: async () => { throw new Error("unexpected stock action"); },
     correctStock: async () => { throw new Error("unexpected stock correction"); },
     undoMovement: async () => { throw new Error("unexpected undo"); },

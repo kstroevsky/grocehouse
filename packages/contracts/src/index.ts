@@ -144,10 +144,19 @@ export const createStocktakeRequestSchema = z.object({
   locationScope: z.string().trim().min(1).max(200).optional(),
 });
 
+const stocktakeItemExpectedStateSchema = z.discriminatedUnion("expectedState", [
+  z.object({ expectedState: z.literal("unseen") }),
+  z.object({ expectedState: z.literal("skipped") }),
+  z.object({ expectedState: z.literal("counted"), expectedCountedRemaining: z.number().nonnegative() }),
+]);
+
 export const updateStocktakeItemRequestSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("count"), countedRemaining: z.number().nonnegative() }),
   z.object({ action: z.literal("skip") }),
-]);
+]).and(stocktakeItemExpectedStateSchema).and(z.object({
+  operationId: z.string().min(8),
+  eventAt: z.string().datetime().optional(),
+}));
 
 export const applyStocktakeRequestSchema = z.object({
   operationId: z.string().min(8),

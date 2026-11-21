@@ -103,6 +103,81 @@ test("stocktake creation snapshots positive lots, scopes by location, and retrie
   assert.equal(Number(remaining.rows[0]?.remaining_quantity), lots[0]!.remaining);
 });
 
+test("stocktake item edits replay by operation id and reject stale same-item writes", async (context) => {
+  const { app, db } = await createHarness();
+  context.after(() => app.close());
+
+  await createConfirmedLots(app, "stocktake-item-replay-1");
+  const stocktake = await createStocktake(app, "stocktake-session-item-replay-0001");
+  const item = stocktake.items[0];
+  assert.ok(item);
+  const countedRemaining = item.expectedRemaining + 1;
+  const firstPayload = {
+    action: "count" as const,
+    countedRemaining,
+    expectedState: "unseen" as const,
+    operationId: "stocktake-item-replay-0001",
+    eventAt: "2026-11-20T12:34:56.000Z",
+  };
+
+  const first = await app.inject({
+    method: "PATCH",
+    url: `/stocktakes/${encodeURIComponent(stocktake.id)}/items/${encodeURIComponent(item.id)}`,
+    payload: firstPayload,
+  });
+  assert.equal(first.statusCode, 200, first.body);
+  assert.equal(first.json<{ stocktake: Stocktake }>().stocktake.items[0]?.state, "counted");
+
+  const replay = await app.inject({
+    method: "PATCH",
+    url: `/stocktakes/${encodeURIComponent(stocktake.id)}/items/${encodeURIComponent(item.id)}`,
+    payload: firstPayload,
+  });
+  assert.equal(replay.statusCode, 200, replay.body);
+  assert.equal(replay.json<{ stocktake: Stocktake }>().stocktake.items[0]?.countedRemaining, countedRemaining);
+
+  const changedReplay = await app.inject({
+    method: "PATCH",
+    url: `/stocktakes/${encodeURIComponent(stocktake.id)}/items/${encodeURIComponent(item.id)}`,
+    payload: { ...firstPayload, countedRemaining: countedRemaining + 1 },
+  });
+  assert.equal(changedReplay.statusCode, 409, changedReplay.body);
+  assert.match(changedReplay.body, /different payload/);
+
+  const stale = await app.inject({
+    method: "PATCH",
+    url: `/stocktakes/${encodeURIComponent(stocktake.id)}/items/${encodeURIComponent(item.id)}`,
+    payload: {
+      action: "skip",
+      expectedState: "unseen",
+      operationId: "stocktake-item-stale-write-0001",
+    },
+  });
+  assert.equal(stale.statusCode, 409, stale.body);
+  assert.match(stale.body, /changed from expected unseen to counted/);
+
+  const guarded = await app.inject({
+    method: "PATCH",
+    url: `/stocktakes/${encodeURIComponent(stocktake.id)}/items/${encodeURIComponent(item.id)}`,
+    payload: {
+      action: "skip",
+      expectedState: "counted",
+      expectedCountedRemaining: countedRemaining,
+      operationId: "stocktake-item-guarded-write-0001",
+    },
+  });
+  assert.equal(guarded.statusCode, 200, guarded.body);
+  assert.equal(guarded.json<{ stocktake: Stocktake }>().stocktake.items[0]?.state, "skipped");
+
+  const intents = await db.query<{ count: number | string } & Record<string, unknown>>(
+    `SELECT count(*)::int AS count
+       FROM operation_intents
+      WHERE client_operation_id IN ('stocktake-item-replay-0001', 'stocktake-item-guarded-write-0001')
+        AND kind='stocktake_item_update'`,
+  );
+  assert.equal(Number(intents.rows[0]?.count), 2);
+});
+
 test("count and skip remain read-only until an idempotent Apply writes correction movements", async (context) => {
   const { app, db } = await createHarness();
   context.after(() => app.close());
@@ -119,13 +194,22 @@ test("count and skip remain read-only until an idempotent Apply writes correctio
   const countedResponse = await app.inject({
     method: "PATCH",
     url: `/stocktakes/${encodeURIComponent(stocktake.id)}/items/${encodeURIComponent(counted.id)}`,
-    payload: { action: "count", countedRemaining: correctedRemaining },
+    payload: {
+      action: "count",
+      countedRemaining: correctedRemaining,
+      expectedState: counted.state,
+      operationId: "stocktake-item-count-0001",
+    },
   });
   assert.equal(countedResponse.statusCode, 200, countedResponse.body);
   const skippedResponse = await app.inject({
     method: "PATCH",
     url: `/stocktakes/${encodeURIComponent(stocktake.id)}/items/${encodeURIComponent(skipped.id)}`,
-    payload: { action: "skip" },
+    payload: {
+      action: "skip",
+      expectedState: skipped.state,
+      operationId: "stocktake-item-skip-0001",
+    },
   });
   assert.equal(skippedResponse.statusCode, 200, skippedResponse.body);
 
@@ -194,7 +278,12 @@ test("Apply is atomic and leaves an open session when a counted lot changed afte
   const reviewed = await app.inject({
     method: "PATCH",
     url: `/stocktakes/${encodeURIComponent(stocktake.id)}/items/${encodeURIComponent(item.id)}`,
-    payload: { action: "count", countedRemaining: item.expectedRemaining + 1 },
+    payload: {
+      action: "count",
+      countedRemaining: item.expectedRemaining + 1,
+      expectedState: item.state,
+      operationId: "stocktake-item-stale-0001",
+    },
   });
   assert.equal(reviewed.statusCode, 200, reviewed.body);
 
@@ -328,7 +417,12 @@ test("concurrent PostgreSQL Apply retries converge and competing operations seri
   const reviewedFirst = await app.inject({
     method: "PATCH",
     url: `/stocktakes/${encodeURIComponent(first.id)}/items/${encodeURIComponent(firstItem.id)}`,
-    payload: { action: "count", countedRemaining: firstItem.expectedRemaining + 1 },
+    payload: {
+      action: "count",
+      countedRemaining: firstItem.expectedRemaining + 1,
+      expectedState: firstItem.state,
+      operationId: "stocktake-item-concurrency-0001",
+    },
   });
   assert.equal(reviewedFirst.statusCode, 200, reviewedFirst.body);
 
@@ -353,7 +447,12 @@ test("concurrent PostgreSQL Apply retries converge and competing operations seri
   const reviewedSecond = await app.inject({
     method: "PATCH",
     url: `/stocktakes/${encodeURIComponent(second.id)}/items/${encodeURIComponent(secondItem.id)}`,
-    payload: { action: "count", countedRemaining: secondItem.expectedRemaining + 1 },
+    payload: {
+      action: "count",
+      countedRemaining: secondItem.expectedRemaining + 1,
+      expectedState: secondItem.state,
+      operationId: "stocktake-item-concurrency-0002",
+    },
   });
   assert.equal(reviewedSecond.statusCode, 200, reviewedSecond.body);
 

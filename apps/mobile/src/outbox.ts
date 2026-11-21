@@ -1,3 +1,5 @@
+import type { StocktakeSession } from "@groceries/domain";
+
 export type OutboxState = "pending" | "sending" | "failed";
 
 export interface OutboxRecord {
@@ -67,9 +69,19 @@ export interface StocktakeApplyPayload {
   sessionId: string;
 }
 
+export interface StocktakeItemUpdatePayload {
+  sessionId: string;
+  itemId: string;
+  action: "count" | "skip";
+  countedRemaining?: number;
+  expectedState: "unseen" | "counted" | "skipped";
+  expectedCountedRemaining?: number;
+}
+
 export type ReplayDispatchResult =
   | { kind: "confirm_purchase"; result: unknown; payload: ConfirmPurchasePayload }
   | { kind: "stocktake_apply"; result: unknown; payload: StocktakeApplyPayload }
+  | { kind: "stocktake_item_update"; result: unknown; payload: StocktakeItemUpdatePayload }
   | { kind: "stock_action"; result: unknown; payload: StockActionPayload }
   | { kind: "stock_correction"; result: unknown; payload: StockCorrectionPayload }
   | { kind: "undo_movement"; result: unknown; payload: UndoMovementPayload }
@@ -80,6 +92,7 @@ export type ReplayDispatchResult =
 export interface ReplayTransport {
   confirmPurchase(args: ConfirmPurchasePayload & { operationId: string; eventAt: string }): Promise<unknown>;
   applyStocktake(args: StocktakeApplyPayload & { operationId: string; eventAt: string }): Promise<unknown>;
+  updateStocktakeItem(args: StocktakeItemUpdatePayload & { operationId: string; eventAt: string }): Promise<unknown>;
   stockAction(args: StockActionPayload & { operationId: string; eventAt: string }): Promise<unknown>;
   correctStock(args: StockCorrectionPayload & { operationId: string; eventAt: string }): Promise<unknown>;
   undoMovement(args: UndoMovementPayload & { operationId: string; eventAt: string }): Promise<unknown>;
@@ -177,6 +190,37 @@ function requiredNumber(payload: Record<string, unknown>, key: string, operation
   return value;
 }
 
+export function projectPendingStocktakeMutations(
+  stocktake: StocktakeSession | null,
+  rows: OutboxRecord[],
+): StocktakeSession | null {
+  if (!stocktake) return null;
+  let projected = stocktake;
+  for (const row of rows) {
+    if (row.kind !== "stocktake_item_update" || row.state === "failed") continue;
+    try {
+      const payload = recordPayload(row);
+      if (requiredString(payload, "sessionId", row.operation_id) !== projected.id) continue;
+      const itemId = requiredString(payload, "itemId", row.operation_id);
+      const action = requiredString(payload, "action", row.operation_id);
+      if (action !== "count" && action !== "skip") continue;
+      const itemIndex = projected.items.findIndex((item) => item.id === itemId);
+      if (itemIndex < 0) continue;
+      const currentItem = projected.items[itemIndex]!;
+      const nextItem = action === "count"
+        ? { ...currentItem, state: "counted" as const, countedRemaining: requiredNumber(payload, "countedRemaining", row.operation_id) }
+        : { ...currentItem, state: "skipped" as const, countedRemaining: undefined };
+      projected = {
+        ...projected,
+        items: projected.items.map((item, index) => index === itemIndex ? nextItem : item),
+      };
+    } catch {
+      // Invalid rows remain visible to replay/recovery without breaking cached stocktake hydration.
+    }
+  }
+  return projected;
+}
+
 function calendarDate(value: unknown): value is string {
   if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
   const parsed = new Date(`${value}T00:00:00.000Z`);
@@ -221,6 +265,41 @@ export async function dispatchOutboxOperation(
       eventAt: row.event_at,
     });
     return { kind: "stocktake_apply", result, payload: command };
+  }
+
+  if (row.kind === "stocktake_item_update") {
+    const action = requiredString(payload, "action", row.operation_id);
+    if (action !== "count" && action !== "skip") {
+      throw new InvalidOutboxOperationError(`Outbox operation ${row.operation_id} has invalid stocktake action`);
+    }
+    const expectedState = requiredString(payload, "expectedState", row.operation_id);
+    if (expectedState !== "unseen" && expectedState !== "counted" && expectedState !== "skipped") {
+      throw new InvalidOutboxOperationError(`Outbox operation ${row.operation_id} has invalid expectedState`);
+    }
+    const countedRemaining = action === "count" ? requiredNumber(payload, "countedRemaining", row.operation_id) : undefined;
+    const expectedCountedRemaining = expectedState === "counted"
+      ? requiredNumber(payload, "expectedCountedRemaining", row.operation_id)
+      : undefined;
+    if (countedRemaining !== undefined && countedRemaining < 0) {
+      throw new InvalidOutboxOperationError(`Outbox operation ${row.operation_id} has invalid countedRemaining`);
+    }
+    if (expectedCountedRemaining !== undefined && expectedCountedRemaining < 0) {
+      throw new InvalidOutboxOperationError(`Outbox operation ${row.operation_id} has invalid expectedCountedRemaining`);
+    }
+    const command: StocktakeItemUpdatePayload = {
+      sessionId: requiredString(payload, "sessionId", row.operation_id),
+      itemId: requiredString(payload, "itemId", row.operation_id),
+      action,
+      ...(countedRemaining !== undefined ? { countedRemaining } : {}),
+      expectedState,
+      ...(expectedCountedRemaining !== undefined ? { expectedCountedRemaining } : {}),
+    };
+    const result = await transport.updateStocktakeItem({
+      ...command,
+      operationId: row.operation_id,
+      eventAt: row.event_at,
+    });
+    return { kind: "stocktake_item_update", result, payload: command };
   }
 
   if (row.kind === "consume" || row.kind === "discard") {

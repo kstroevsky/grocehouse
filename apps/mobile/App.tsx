@@ -95,6 +95,7 @@ import {
 import {
   confirmationSessionTransition,
   dispatchOutboxOperation,
+  projectPendingStocktakeMutations,
   replayOutboxRowsInOrder,
   replayFailureState,
   type ReplayDispatchResult,
@@ -233,7 +234,7 @@ export default function App() {
     setPantry(projectPendingPantryMutations(await readPantryCache(database, access), queued));
     const cachedHousehold = await readHouseholdReadCache(database, access);
     if (cachedHousehold) {
-      setStocktake(cachedHousehold.stocktake);
+      setStocktake(projectPendingStocktakeMutations(cachedHousehold.stocktake, queued));
       setMovements(cachedHousehold.movements);
       setPurchases(cachedHousehold.purchases);
       setPrices(cachedHousehold.prices);
@@ -295,6 +296,7 @@ export default function App() {
         confirmPurchase: ({ draftId, reviewRevision, productMatchRevision, lineIds, operationId: op, eventAt }) =>
           confirmDraft({ id: draftId, reviewRevision, productMatchRevision }, op, lineIds, eventAt),
         applyStocktake: (args) => applyStocktake(args),
+        updateStocktakeItem: (args) => updateStocktakeItem(args),
         stockAction: (args) => stockAction(args),
         correctStock: (args) => correctStock(args),
         undoMovement: ({ movementId, operationId: op, eventAt }) => undoMovement(movementId, op, eventAt),
@@ -315,6 +317,12 @@ export default function App() {
         const result = dispatched.result as Awaited<ReturnType<typeof applyStocktake>>;
         await replacePantryCache(database, access, result.pantry);
         await replaceCachedStocktake(database, access, null);
+      } else if (dispatched.kind === "stocktake_item_update") {
+        await replaceCachedStocktake(
+          database,
+          access,
+          dispatched.result as Awaited<ReturnType<typeof updateStocktakeItem>>,
+        );
       } else if (dispatched.kind === "stock_action" || dispatched.kind === "stock_correction") {
         const result = dispatched.result as Awaited<ReturnType<typeof stockAction>>;
         await replacePantryCache(database, access, result.pantry);
@@ -363,6 +371,14 @@ export default function App() {
 
   async function refreshAfterFailedOperation(database: SQLite.SQLiteDatabase, row: OutboxRow | null): Promise<void> {
     if (row?.state !== "failed") return;
+    if (row.kind === "stocktake_item_update") {
+      try {
+        await replaceCachedStocktake(database, access, await fetchOpenStocktake());
+      } catch {
+        // The failed outbox row remains the durable recovery signal if refresh also fails.
+      }
+      return;
+    }
     try {
       await refreshHouseholdPantry(database);
     } catch {
@@ -998,15 +1014,32 @@ export default function App() {
       return;
     }
     await withBusy(async () => {
-      const next = await updateStocktakeItem({
-        sessionId: stocktake.id,
-        itemId: item.id,
-        action,
-        ...(action === "count" ? { countedRemaining: parsedCount } : {}),
+      const op = operationId("stocktake-item");
+      await enqueueOperation(db, access, {
+        operationId: op,
+        kind: "stocktake_item_update",
+        payload: {
+          sessionId: stocktake.id,
+          itemId: item.id,
+          action,
+          ...(action === "count" ? { countedRemaining: parsedCount } : {}),
+          expectedState: item.state,
+          ...(item.state === "counted" ? { expectedCountedRemaining: item.countedRemaining } : {}),
+        },
       });
-      await replaceCachedStocktake(db, access, next);
-      setStocktake(next);
       setStocktakeInput("");
+      await refreshLocal(db);
+      const dispatched = await replayThroughOperation(db, op);
+      const remaining = await outboxOperation(db, access, op);
+      if (remaining?.state === "failed") {
+        await refreshAfterFailedOperation(db, remaining);
+        await refreshLocal(db);
+        throw new Error(remaining.last_error ?? `${item.displayName} stocktake update was rejected and needs recovery.`);
+      }
+      await refreshLocal(db);
+      if (!dispatched || dispatched.kind !== "stocktake_item_update") {
+        setMessage(`${item.displayName} stocktake update queued for retry`);
+      }
     });
   }
 

@@ -3328,7 +3328,21 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
     async (request) => {
       const access = accessFor(request);
       const body = updateStocktakeItemRequestSchema.parse(request.body);
-      await db.transaction(async (tx) => {
+      const storageOperationId = operationStorageId(access.householdId, body.operationId);
+      const hash = payloadHash({
+        kind: "stocktake_item_update",
+        sessionId: request.params.sessionId,
+        itemId: request.params.itemId,
+        action: body.action,
+        ...(body.action === "count" ? { countedRemaining: body.countedRemaining } : {}),
+        expectedState: body.expectedState,
+        ...(body.expectedState === "counted" ? { expectedCountedRemaining: body.expectedCountedRemaining } : {}),
+      });
+      const result = await db.transaction(async (tx) => {
+        await lockOperationKey(tx, storageOperationId);
+        const prior = await readExistingOperation(tx, access.householdId, body.operationId, hash);
+        if (prior) return prior;
+
         const sessionResult = await tx.query<{
           id: string;
           state: "open" | "applied" | "cancelled";
@@ -3343,32 +3357,70 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
         if (!session) throw apiError(404, `Stocktake ${request.params.sessionId} was not found`);
         if (session.state !== "open") throw apiError(409, "Applied stocktakes cannot be changed");
 
-        const itemResult = await tx.query<{ id: string } & Record<string, unknown>>(
-          `SELECT id
+        const itemResult = await tx.query<{
+          id: string;
+          state: "unseen" | "counted" | "skipped";
+          counted_quantity: number | string | null;
+        } & Record<string, unknown>>(
+          `SELECT id, state, counted_quantity
              FROM stocktake_items
             WHERE id=$1 AND session_id=$2`,
           [request.params.itemId, session.id],
         );
-        if (!itemResult.rows[0]) throw apiError(404, `Stocktake item ${request.params.itemId} was not found`);
+        const item = itemResult.rows[0];
+        if (!item) throw apiError(404, `Stocktake item ${request.params.itemId} was not found`);
+        const currentCountedRemaining = item.counted_quantity === null ? undefined : Number(item.counted_quantity);
+        if (
+          item.state !== body.expectedState
+          || (body.expectedState === "counted" && currentCountedRemaining !== body.expectedCountedRemaining)
+        ) {
+          const current = item.state === "counted" ? `counted at ${currentCountedRemaining}` : item.state;
+          const expected = body.expectedState === "counted" ? `counted at ${body.expectedCountedRemaining}` : body.expectedState;
+          throw apiError(409, `Stocktake item changed from expected ${expected} to ${current}`);
+        }
+
+        const eventAt = body.eventAt ?? new Date().toISOString();
+        await tx.query(
+          `INSERT INTO operation_intents
+            (id, household_id, client_operation_id, kind, payload_hash, state, original_event_at)
+           VALUES($1,$2,$3,'stocktake_item_update',$4,'started',$5)`,
+          [storageOperationId, access.householdId, body.operationId, hash, eventAt],
+        );
 
         if (body.action === "count") {
           await tx.query(
             `UPDATE stocktake_items
-                SET state='counted', counted_quantity=$3, reviewed_by_member_id=$4, reviewed_at=now()
+                SET state='counted', counted_quantity=$3, reviewed_by_member_id=$4, reviewed_at=$5
               WHERE id=$1 AND session_id=$2`,
-            [request.params.itemId, session.id, body.countedRemaining, access.memberId],
+            [request.params.itemId, session.id, body.countedRemaining, access.memberId, eventAt],
           );
         } else {
           await tx.query(
             `UPDATE stocktake_items
-                SET state='skipped', counted_quantity=NULL, reviewed_by_member_id=$3, reviewed_at=now()
+                SET state='skipped', counted_quantity=NULL, reviewed_by_member_id=$3, reviewed_at=$4
               WHERE id=$1 AND session_id=$2`,
-            [request.params.itemId, session.id, access.memberId],
+            [request.params.itemId, session.id, access.memberId, eventAt],
           );
         }
         await tx.query("UPDATE stocktake_sessions SET updated_at=now() WHERE id=$1", [session.id]);
+        const summary = {
+          sessionId: request.params.sessionId,
+          itemId: request.params.itemId,
+          state: body.action === "count" ? "counted" : "skipped",
+          ...(body.action === "count" ? { countedRemaining: body.countedRemaining } : {}),
+        };
+        await tx.query(
+          `UPDATE operation_intents
+              SET state='committed', result_json=$3::jsonb, updated_at=now()
+            WHERE id=$1 AND household_id=$2`,
+          [storageOperationId, access.householdId, JSON.stringify(summary)],
+        );
+        return summary;
       });
-      return { stocktake: await loadStocktake(db, access.householdId, request.params.sessionId) };
+      return {
+        result,
+        stocktake: await loadStocktake(db, access.householdId, request.params.sessionId),
+      };
     },
   );
 

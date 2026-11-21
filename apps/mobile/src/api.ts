@@ -552,13 +552,26 @@ export async function updateStocktakeItem(args: {
   itemId: string;
   action: "count" | "skip";
   countedRemaining?: number;
+  expectedState: StocktakeItem["state"];
+  expectedCountedRemaining?: number;
+  operationId: string;
+  eventAt?: string;
 }): Promise<StocktakeSession> {
   const body = args.action === "count"
     ? { action: "count" as const, countedRemaining: args.countedRemaining }
     : { action: "skip" as const };
   const result = await requestJson<{ stocktake: StocktakeSession }>(
     `/stocktakes/${encodeURIComponent(args.sessionId)}/items/${encodeURIComponent(args.itemId)}`,
-    { method: "PATCH", body: JSON.stringify(body) },
+    {
+      method: "PATCH",
+      body: JSON.stringify({
+        ...body,
+        expectedState: args.expectedState,
+        ...(args.expectedState === "counted" ? { expectedCountedRemaining: args.expectedCountedRemaining } : {}),
+        operationId: args.operationId,
+        ...(args.eventAt ? { eventAt: args.eventAt } : {}),
+      }),
+    },
   );
   return result.stocktake;
 }
