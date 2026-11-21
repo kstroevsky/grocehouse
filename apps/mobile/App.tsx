@@ -11,6 +11,7 @@ import {
 } from "@groceries/domain";
 import { getMobileAccessContext } from "./src/accessContext";
 import {
+  assignRecoveryCandidate,
   confirmDraft,
   chooseDraftLineSearchProduct,
   createImageDraft,
@@ -23,9 +24,12 @@ import {
   fetchProductDetail,
   fetchProducts,
   fetchPurchases,
+  fetchRecoveryPhotos,
   lookupDraftLineBarcode,
   mapUsdaFood,
+  recoveryPhotoMediaSource,
   refreshOpenPrices,
+  rejectRecoveryCandidate,
   resolveDuplicateReview,
   resolveDraftLineProduct,
   searchDraftLineProducts,
@@ -33,6 +37,7 @@ import {
   stockAction,
   undoMovement,
   updateDraftLineAmount,
+  uploadRecoveryPhoto,
   type MovementItem,
   type ExternalProductCandidate,
   type MatchingMetrics,
@@ -41,6 +46,8 @@ import {
   type ProductDetail,
   type ProductOption,
   type PurchaseItem,
+  type RecoveryCandidate,
+  type RecoveryPhoto,
   type ReviewDraft,
   type ConfirmDraftResult,
   type UsdaFoodCandidate,
@@ -80,6 +87,7 @@ import { projectPendingStockActions } from "./src/pantryCache";
 import { retainReceiptSource } from "./src/receiptSource";
 
 type Screen = "kitchen" | "intake" | "review" | "history" | "product";
+type PendingRecoveryUpload = { photoId: string; uri: string; originalName: string };
 
 function euro(minor: number): string {
   return new Intl.NumberFormat("de-DE", { style: "currency", currency: "EUR" }).format(minor / 100);
@@ -92,6 +100,10 @@ function quantity(value: number, unit: string): string {
 
 function isUnresolvedProductId(productId?: string): boolean {
   return !productId || productId.startsWith("ocr:") || productId.startsWith("fixture:");
+}
+
+function recoveryClientId(prefix: "photo" | "assignment"): string {
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
 function isPendingReceiptLine(line: ReceiptLineCandidate): boolean {
@@ -158,6 +170,8 @@ export default function App() {
   const [matchingLineId, setMatchingLineId] = useState<string | null>(null);
   const [productSearch, setProductSearch] = useState("");
   const [correctionInputs, setCorrectionInputs] = useState<Record<string, string>>({});
+  const [recoveryPhotos, setRecoveryPhotos] = useState<RecoveryPhoto[]>([]);
+  const [recoveryUpload, setRecoveryUpload] = useState<PendingRecoveryUpload | null>(null);
 
   async function refreshLocal(database: SQLite.SQLiteDatabase) {
     setSchema(await schemaVersion(database));
@@ -258,6 +272,21 @@ export default function App() {
     };
   }, []);
 
+  useEffect(() => {
+    if (screen !== "review" || !draft?.id) return;
+    let active = true;
+    fetchRecoveryPhotos(draft.id)
+      .then((photos) => {
+        if (active) setRecoveryPhotos(photos);
+      })
+      .catch((reason: unknown) => {
+        if (active) setError(reason instanceof Error ? reason.message : String(reason));
+      });
+    return () => {
+      active = false;
+    };
+  }, [screen, draft?.id]);
+
   const reversedMovementIds = useMemo(
     () => new Set(movements.map((movement) => movement.reversesMovementId).filter((id): id is string => Boolean(id))),
     [movements],
@@ -278,14 +307,16 @@ export default function App() {
     return [...options.values()];
   }, [products, draft]);
 
-  async function withBusy(work: () => Promise<void>) {
+  async function withBusy(work: () => Promise<void>): Promise<boolean> {
     setBusy(true);
     setError(null);
     setMessage(null);
     try {
       await work();
+      return true;
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
+      return false;
     } finally {
       setBusy(false);
     }
@@ -303,6 +334,8 @@ export default function App() {
     });
     setSession(next);
     setDraft(null);
+    setRecoveryPhotos([]);
+    setRecoveryUpload(null);
     setScreen("intake");
     await refreshLocal(db);
   }
@@ -324,6 +357,113 @@ export default function App() {
       const result = await ImagePicker.launchCameraAsync({ mediaTypes: ["images"], quality: 1 });
       if (result.canceled || !result.assets[0]) return;
       await startReceiptSession(result.assets[0]);
+    });
+  }
+
+  function recoveryUploadForAsset(asset: ImagePicker.ImagePickerAsset): PendingRecoveryUpload {
+    return {
+      photoId: recoveryClientId("photo"),
+      uri: asset.uri,
+      originalName: asset.fileName ?? `packages-${Date.now()}.jpg`,
+    };
+  }
+
+  async function submitRecoveryUpload(upload: PendingRecoveryUpload): Promise<boolean> {
+    if (!draft) return false;
+    return withBusy(async () => {
+      const photo = await uploadRecoveryPhoto({
+        draftId: draft.id,
+        photoId: upload.photoId,
+        uri: upload.uri,
+        originalName: upload.originalName,
+      });
+      setRecoveryPhotos((current) => [
+        ...current.filter((item) => item.clientPhotoId !== photo.clientPhotoId),
+        photo,
+      ]);
+      setRecoveryUpload(null);
+      setMessage("Grouped package photo retained for recovery review");
+    });
+  }
+
+  async function chooseRecoveryPhoto() {
+    if (!draft) return;
+    await withBusy(async () => {
+      const result = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ["images"], quality: 1 });
+      if (result.canceled || !result.assets[0]) return;
+      const upload = recoveryUploadForAsset(result.assets[0]);
+      setRecoveryUpload(upload);
+      const photo = await uploadRecoveryPhoto({ draftId: draft.id, ...upload });
+      setRecoveryPhotos((current) => [
+        ...current.filter((item) => item.clientPhotoId !== photo.clientPhotoId),
+        photo,
+      ]);
+      setRecoveryUpload(null);
+      setMessage("Grouped package photo retained for recovery review");
+    });
+  }
+
+  async function takeRecoveryPhoto() {
+    if (!draft) return;
+    await withBusy(async () => {
+      const permission = await ImagePicker.requestCameraPermissionsAsync();
+      if (!permission.granted) throw new Error("Camera permission is required to take a package photo.");
+      const result = await ImagePicker.launchCameraAsync({ mediaTypes: ["images"], quality: 1 });
+      if (result.canceled || !result.assets[0]) return;
+      const upload = recoveryUploadForAsset(result.assets[0]);
+      setRecoveryUpload(upload);
+      const photo = await uploadRecoveryPhoto({ draftId: draft.id, ...upload });
+      setRecoveryPhotos((current) => [
+        ...current.filter((item) => item.clientPhotoId !== photo.clientPhotoId),
+        photo,
+      ]);
+      setRecoveryUpload(null);
+      setMessage("Grouped package photo retained for recovery review");
+    });
+  }
+
+  async function refreshRecoveryEvidence(): Promise<boolean> {
+    if (!draft) return false;
+    return withBusy(async () => {
+      setRecoveryPhotos(await fetchRecoveryPhotos(draft.id));
+      setMessage("Recovery evidence refreshed");
+    });
+  }
+
+  async function assignRecoveryEvidence(args: {
+    photo: RecoveryPhoto;
+    candidate: RecoveryCandidate;
+    line: ReceiptLineCandidate;
+    productId: string;
+    assignmentId: string;
+  }): Promise<boolean> {
+    if (!draft) return false;
+    return withBusy(async () => {
+      const result = await assignRecoveryCandidate({
+        draftId: draft.id,
+        photoId: args.photo.clientPhotoId,
+        candidateId: args.candidate.clientCandidateId,
+        assignmentId: args.assignmentId,
+        lineId: args.line.id,
+        productId: args.productId,
+      });
+      setDraft(result.draft);
+      setRecoveryPhotos(result.recoveryPhotos);
+      setMessage(`Assigned package evidence to ${args.line.rawText}`);
+    });
+  }
+
+  async function rejectRecoveryEvidence(photo: RecoveryPhoto, candidate: RecoveryCandidate): Promise<boolean> {
+    if (!draft) return false;
+    return withBusy(async () => {
+      const result = await rejectRecoveryCandidate({
+        draftId: draft.id,
+        photoId: photo.clientPhotoId,
+        candidateId: candidate.clientCandidateId,
+      });
+      setDraft(result.draft);
+      setRecoveryPhotos(result.recoveryPhotos);
+      setMessage("Package detection rejected");
     });
   }
 
@@ -425,6 +565,7 @@ export default function App() {
     if (!draft) return;
     await withBusy(async () => {
       setDraft(await resolveDraftLineProduct(draft.id, line.id, { action: "reject" }));
+      if (recoveryPhotos.length > 0) setRecoveryPhotos(await fetchRecoveryPhotos(draft.id));
       setProductDetail(null);
       setMatchingLineId(line.id);
       setProductSearch("");
@@ -833,6 +974,23 @@ export default function App() {
               />
             ) : null}
           </View>
+          {(unresolvedProductCount > 0 || recoveryPhotos.length > 0 || recoveryUpload) ? (
+            <RecoveryEvidenceSection
+              draftId={draft.id}
+              photos={recoveryPhotos}
+              pendingUpload={recoveryUpload}
+              lines={draft.lines.filter((line) => line.role === "stock")}
+              unresolvedLines={pendingStockLines.filter((line) => isUnresolvedProductId(line.productId))}
+              products={productOptions}
+              disabled={busy}
+              onChoosePhoto={chooseRecoveryPhoto}
+              onTakePhoto={takeRecoveryPhoto}
+              onRetryUpload={() => recoveryUpload ? submitRecoveryUpload(recoveryUpload) : Promise.resolve(false)}
+              onRefresh={refreshRecoveryEvidence}
+              onAssign={assignRecoveryEvidence}
+              onReject={rejectRecoveryEvidence}
+            />
+          ) : null}
           <ReviewSection title="Needs review" lines={needsReview} onSaveAmount={saveReviewedAmount} disabled={busy} />
           <ReviewSection title="Ready to approve" lines={readyForConfirmation} />
           <ReviewSection title="Pending · unresolved evidence" lines={unresolvedEvidence} />
@@ -1117,6 +1275,194 @@ function ProductDetailPreview(props: { detail: ProductDetail; onOpen: () => void
         </View>
       ))}
       <Button label="View product details and sources" secondary onPress={props.onOpen} />
+    </View>
+  );
+}
+
+function RecoveryEvidenceSection(props: {
+  draftId: string;
+  photos: RecoveryPhoto[];
+  pendingUpload: PendingRecoveryUpload | null;
+  lines: ReceiptLineCandidate[];
+  unresolvedLines: ReceiptLineCandidate[];
+  products: ProductOption[];
+  disabled: boolean;
+  onChoosePhoto: () => void;
+  onTakePhoto: () => void;
+  onRetryUpload: () => Promise<boolean>;
+  onRefresh: () => Promise<boolean>;
+  onAssign: (args: {
+    photo: RecoveryPhoto;
+    candidate: RecoveryCandidate;
+    line: ReceiptLineCandidate;
+    productId: string;
+    assignmentId: string;
+  }) => Promise<boolean>;
+  onReject: (photo: RecoveryPhoto, candidate: RecoveryCandidate) => Promise<boolean>;
+}) {
+  const [activeCandidateId, setActiveCandidateId] = useState<string | null>(null);
+  const [selectedLineId, setSelectedLineId] = useState("");
+  const [selectedProductId, setSelectedProductId] = useState("");
+  const [productSearch, setProductSearch] = useState("");
+  const [assignmentRetry, setAssignmentRetry] = useState<{ payloadKey: string; assignmentId: string } | null>(null);
+
+  const productMap = useMemo(() => new Map(props.products.map((product) => [product.id, product])), [props.products]);
+  const filteredProducts = props.products
+    .filter((product) => product.displayName.toLowerCase().includes(productSearch.trim().toLowerCase()))
+    .slice(0, 8);
+
+  function startAssignment(candidate: RecoveryCandidate) {
+    setActiveCandidateId(candidate.id);
+    setSelectedLineId("");
+    setSelectedProductId(candidate.productId ?? "");
+    setProductSearch("");
+    setAssignmentRetry(null);
+  }
+
+  async function submitAssignment(photo: RecoveryPhoto, candidate: RecoveryCandidate) {
+    const line = props.unresolvedLines.find((item) => item.id === selectedLineId);
+    if (!line || !selectedProductId) return;
+    const payloadKey = `${photo.clientPhotoId}:${candidate.clientCandidateId}:${line.id}:${selectedProductId}`;
+    const assignmentId = assignmentRetry?.payloadKey === payloadKey
+      ? assignmentRetry.assignmentId
+      : recoveryClientId("assignment");
+    setAssignmentRetry({ payloadKey, assignmentId });
+    const succeeded = await props.onAssign({ photo, candidate, line, productId: selectedProductId, assignmentId });
+    if (succeeded) {
+      setActiveCandidateId(null);
+      setSelectedLineId("");
+      setSelectedProductId("");
+      setProductSearch("");
+      setAssignmentRetry(null);
+    }
+  }
+
+  return (
+    <View style={styles.card}>
+      <Text style={styles.sectionTitle}>Grouped package photo</Text>
+      <Text style={styles.note}>
+        Add one photo containing several unresolved packages. Photo evidence is retained separately and only an explicit assignment can change a receipt line.
+      </Text>
+      <View style={styles.actionRow}>
+        <View style={styles.flexAction}><Button label="Take photo" secondary disabled={props.disabled} onPress={props.onTakePhoto} /></View>
+        <View style={styles.flexAction}><Button label="Choose photo" secondary disabled={props.disabled} onPress={props.onChoosePhoto} /></View>
+      </View>
+      {props.pendingUpload ? (
+        <View style={styles.identityCard}>
+          <Text style={styles.strong}>Upload pending</Text>
+          <Image source={{ uri: props.pendingUpload.uri }} style={styles.recoveryImage} resizeMode="contain" />
+          <Text style={styles.note}>{props.pendingUpload.originalName}</Text>
+          <Button label="Retry same upload" disabled={props.disabled} onPress={() => void props.onRetryUpload()} />
+        </View>
+      ) : null}
+      {props.photos.length > 0 ? <Button label="Refresh retained evidence" secondary disabled={props.disabled} onPress={() => void props.onRefresh()} /> : null}
+      {props.photos.map((photo) => (
+        <View style={styles.recoveryPhotoCard} key={photo.id}>
+          <Image source={recoveryPhotoMediaSource(props.draftId, photo.clientPhotoId)} style={styles.recoveryImage} resizeMode="contain" />
+          <Text style={styles.note}>{photo.originalName} · {Math.max(1, Math.round(photo.sizeBytes / 1024))} KB</Text>
+          {photo.candidates.length === 0 ? (
+            <Text style={styles.empty}>No detections yet. The photo is retained, but no package detector/provider is connected yet.</Text>
+          ) : photo.candidates.map((candidate) => {
+            const accepted = candidate.assignments.find((assignment) => assignment.state === "accepted");
+            const assignedLine = accepted ? props.lines.find((line) => line.id === accepted.lineId) : undefined;
+            const matchedProduct = candidate.productId ? productMap.get(candidate.productId) : undefined;
+            const acceptedProduct = accepted ? productMap.get(accepted.productId) : undefined;
+            const assignmentOpen = activeCandidateId === candidate.id;
+            return (
+              <View style={styles.identityCard} key={candidate.id}>
+                <Text style={styles.strong}>{candidate.label ?? candidate.brand ?? candidate.barcode ?? "Detected package"}</Text>
+                {candidate.brand && candidate.label !== candidate.brand ? <Text style={styles.note}>Brand · {candidate.brand}</Text> : null}
+                {candidate.packQuantity ? <Text style={styles.note}>Pack · {quantity(candidate.packQuantity.value, candidate.packQuantity.unit)}</Text> : null}
+                {candidate.barcode ? <Text style={styles.note}>Barcode · {candidate.barcode}</Text> : null}
+                {candidate.confidence !== undefined ? <Text style={styles.note}>Confidence · {Math.round(candidate.confidence * 100)}%</Text> : null}
+                <Text style={styles.note}>Source · {candidate.provider}{candidate.providerVersion ? ` ${candidate.providerVersion}` : ""}</Text>
+                {candidate.sourceRegion ? (
+                  <Text style={styles.note}>
+                    Image region · page {candidate.sourceRegion.page + 1}, x {candidate.sourceRegion.x}, y {candidate.sourceRegion.y}, {candidate.sourceRegion.width}×{candidate.sourceRegion.height}
+                  </Text>
+                ) : null}
+                {candidate.productId ? (
+                  <Text style={styles.note}>Matched product · {matchedProduct?.displayName ?? candidate.productId}</Text>
+                ) : <Text style={styles.note}>No product identity proposed</Text>}
+                {accepted ? (
+                  <Text style={styles.success}>
+                    Assigned · {assignedLine?.rawText ?? accepted.lineId} · {acceptedProduct?.displayName ?? accepted.productId}
+                  </Text>
+                ) : candidate.state === "rejected" ? (
+                  <Text style={styles.warningText}>Detection rejected</Text>
+                ) : (
+                  <>
+                    <Button
+                      label={assignmentOpen ? "Close assignment" : "Assign detection"}
+                      secondary
+                      disabled={props.disabled || props.unresolvedLines.length === 0}
+                      onPress={() => assignmentOpen ? setActiveCandidateId(null) : startAssignment(candidate)}
+                    />
+                    {assignmentOpen ? (
+                      <View style={styles.assignmentEditor}>
+                        <Text style={styles.strong}>Receipt line</Text>
+                        {props.unresolvedLines.map((line) => (
+                          <Pressable
+                            key={line.id}
+                            accessibilityRole="button"
+                            style={[styles.choiceButton, selectedLineId === line.id && styles.choiceButtonSelected]}
+                            onPress={() => {
+                              setSelectedLineId(line.id);
+                              setAssignmentRetry(null);
+                            }}
+                          >
+                            <Text style={styles.smallButtonText}>{line.rawText}</Text>
+                          </Pressable>
+                        ))}
+                        <Text style={styles.strong}>Product</Text>
+                        {candidate.productId ? (
+                          <Pressable
+                            accessibilityRole="button"
+                            style={[styles.choiceButton, selectedProductId === candidate.productId && styles.choiceButtonSelected]}
+                            onPress={() => {
+                              setSelectedProductId(candidate.productId ?? "");
+                              setAssignmentRetry(null);
+                            }}
+                          >
+                            <Text style={styles.smallButtonText}>Detected · {matchedProduct?.displayName ?? candidate.productId}</Text>
+                          </Pressable>
+                        ) : null}
+                        <TextInput
+                          value={productSearch}
+                          onChangeText={setProductSearch}
+                          style={styles.productSearch}
+                          placeholder="Search existing products"
+                          editable={!props.disabled}
+                        />
+                        {filteredProducts.map((product) => (
+                          <Pressable
+                            key={product.id}
+                            accessibilityRole="button"
+                            style={[styles.choiceButton, selectedProductId === product.id && styles.choiceButtonSelected]}
+                            onPress={() => {
+                              setSelectedProductId(product.id);
+                              setAssignmentRetry(null);
+                            }}
+                          >
+                            <Text style={styles.smallButtonText}>{product.displayName}</Text>
+                          </Pressable>
+                        ))}
+                        <Button
+                          label={assignmentRetry ? "Retry assignment" : "Assign to selected line"}
+                          disabled={props.disabled || !selectedLineId || !selectedProductId}
+                          onPress={() => void submitAssignment(photo, candidate)}
+                        />
+                      </View>
+                    ) : null}
+                    <Button label="Reject detection" secondary disabled={props.disabled} onPress={() => void props.onReject(photo, candidate)} />
+                  </>
+                )}
+              </View>
+            );
+          })}
+        </View>
+      ))}
+      <Text style={styles.note}>Manual product selection, barcode scanning, and catalogue search remain available in Product matching.</Text>
     </View>
   );
 }
@@ -1409,6 +1755,7 @@ const styles = StyleSheet.create({
   quantity: { fontSize: 18, fontWeight: "800", color: "#2c4934" },
   note: { color: "#717870", fontSize: 13 },
   actionRow: { flexDirection: "row", gap: 8 },
+  flexAction: { flex: 1 },
   correctionRow: { flexDirection: "row", alignItems: "center", gap: 8 },
   correctionInput: { width: 92, borderWidth: 1, borderColor: "#d2d4cc", borderRadius: 10, paddingHorizontal: 12, paddingVertical: 9, backgroundColor: "white", fontSize: 15 },
   smallButton: { minHeight: 40, minWidth: 54, borderRadius: 12, backgroundColor: "#edf0ea", alignItems: "center", justifyContent: "center", paddingHorizontal: 10 },
@@ -1421,6 +1768,11 @@ const styles = StyleSheet.create({
   amountInput: { minWidth: 84, borderWidth: 1, borderColor: "#c9ad70", borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10, backgroundColor: "white", fontSize: 16 },
   identityList: { gap: 10 },
   identityCard: { backgroundColor: "#f8f8f5", borderRadius: 14, padding: 12, gap: 8 },
+  recoveryPhotoCard: { backgroundColor: "#f8f8f5", borderRadius: 14, padding: 12, gap: 10 },
+  recoveryImage: { width: "100%", height: 210, borderRadius: 12, backgroundColor: "#e8e5df" },
+  assignmentEditor: { gap: 8, paddingTop: 4 },
+  choiceButton: { minHeight: 42, borderRadius: 10, borderWidth: 1, borderColor: "#d2d4cc", backgroundColor: "white", justifyContent: "center", paddingHorizontal: 12 },
+  choiceButtonSelected: { backgroundColor: "#e5eee4", borderColor: "#78917d" },
   productPicker: { gap: 8 },
   productSearch: { minHeight: 44, borderWidth: 1, borderColor: "#d2d4cc", borderRadius: 10, paddingHorizontal: 12, backgroundColor: "white", fontSize: 15 },
   scannerCard: { backgroundColor: "#f0f1ec", borderRadius: 14, padding: 10, gap: 8 },

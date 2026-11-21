@@ -58,6 +58,46 @@ export interface ProductOption {
   barcode?: string;
 }
 
+export interface RecoveryAssignment {
+  id: string;
+  clientAssignmentId: string;
+  lineId: string;
+  productId: string;
+  state: "accepted" | "rejected" | "superseded";
+  confirmedByMemberId: string;
+  confirmedAt: string;
+  supersededAt?: string;
+}
+
+export interface RecoveryCandidate {
+  id: string;
+  clientCandidateId: string;
+  provider: string;
+  providerVersion?: string;
+  label?: string;
+  brand?: string;
+  barcode?: string;
+  packQuantity?: { value: number; unit: "piece" | "g" | "ml" };
+  productId?: string;
+  sourceRegion?: { page: number; x: number; y: number; width: number; height: number };
+  confidence?: number;
+  state: "proposed" | "assigned" | "rejected";
+  createdAt: string;
+  assignments: RecoveryAssignment[];
+}
+
+export interface RecoveryPhoto {
+  id: string;
+  clientPhotoId: string;
+  originalName: string;
+  contentType: string;
+  sizeBytes: number;
+  sha256: string;
+  createdByMemberId: string;
+  createdAt: string;
+  candidates: RecoveryCandidate[];
+}
+
 export interface ProductField {
   fieldName: string;
   value: unknown;
@@ -205,6 +245,75 @@ export async function createImageDraft(args: {
     body: form,
   });
   return (await responseJson<{ draft: ReviewDraft }>(response)).draft;
+}
+
+export async function uploadRecoveryPhoto(args: {
+  draftId: string;
+  photoId: string;
+  uri: string;
+  originalName: string;
+}): Promise<RecoveryPhoto> {
+  const form = new FormData();
+  const lowerName = args.originalName.toLowerCase();
+  const type = lowerName.endsWith(".png") ? "image/png" : "image/jpeg";
+  form.append("file", { uri: args.uri, name: args.originalName, type } as unknown as Blob);
+  const response = await fetch(
+    `${API_BASE}/receipt-drafts/${encodeURIComponent(args.draftId)}/recovery-photos?photoId=${encodeURIComponent(args.photoId)}`,
+    { method: "POST", headers: accessHeaders(), body: form },
+  );
+  const result = await responseJson<{ recoveryPhoto?: RecoveryPhoto }>(response);
+  if (!result.recoveryPhoto) throw new Error("Recovery photo upload completed without retained evidence");
+  return result.recoveryPhoto;
+}
+
+export async function fetchRecoveryPhotos(draftId: string): Promise<RecoveryPhoto[]> {
+  const result = await requestJson<{ recoveryPhotos: RecoveryPhoto[] }>(
+    `/receipt-drafts/${encodeURIComponent(draftId)}/recovery-photos`,
+  );
+  return result.recoveryPhotos;
+}
+
+export function recoveryPhotoMediaSource(draftId: string, photoId: string): {
+  uri: string;
+  headers: Record<string, string>;
+} {
+  return {
+    uri: `${API_BASE}/receipt-drafts/${encodeURIComponent(draftId)}/recovery-photos/${encodeURIComponent(photoId)}/media`,
+    headers: accessHeaders(),
+  };
+}
+
+export async function assignRecoveryCandidate(args: {
+  draftId: string;
+  photoId: string;
+  candidateId: string;
+  assignmentId: string;
+  lineId: string;
+  productId: string;
+}): Promise<{ draft: ReviewDraft; recoveryPhotos: RecoveryPhoto[] }> {
+  return requestJson(
+    `/receipt-drafts/${encodeURIComponent(args.draftId)}/recovery-photos/${encodeURIComponent(args.photoId)}/candidates/${encodeURIComponent(args.candidateId)}/assignment`,
+    {
+      method: "PATCH",
+      body: JSON.stringify({
+        action: "assign",
+        assignmentId: args.assignmentId,
+        lineId: args.lineId,
+        productId: args.productId,
+      }),
+    },
+  );
+}
+
+export async function rejectRecoveryCandidate(args: {
+  draftId: string;
+  photoId: string;
+  candidateId: string;
+}): Promise<{ draft: ReviewDraft; recoveryPhotos: RecoveryPhoto[] }> {
+  return requestJson(
+    `/receipt-drafts/${encodeURIComponent(args.draftId)}/recovery-photos/${encodeURIComponent(args.photoId)}/candidates/${encodeURIComponent(args.candidateId)}/assignment`,
+    { method: "PATCH", body: JSON.stringify({ action: "reject" }) },
+  );
 }
 
 export async function createFixtureDraft(args: {
