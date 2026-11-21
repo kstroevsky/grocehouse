@@ -64,6 +64,10 @@ export function parseCachedPantryItem(payloadJson: string): PantryItem | null {
   }
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const item = value as Record<string, unknown>;
+  const hasPurchaseOrigin = item.purchaseLineId !== undefined
+    || item.storeName !== undefined
+    || item.purchasedAt !== undefined
+    || item.paidMinor !== undefined;
   if (
     typeof item.lotId !== "string" ||
     typeof item.productId !== "string" ||
@@ -73,11 +77,13 @@ export function parseCachedPantryItem(payloadJson: string): PantryItem | null {
     typeof item.acquired !== "number" ||
     !Number.isFinite(item.acquired) ||
     !isPantryUnit(item.unit) ||
-    typeof item.purchaseLineId !== "string" ||
-    typeof item.storeName !== "string" ||
-    typeof item.purchasedAt !== "string" ||
-    typeof item.paidMinor !== "number" ||
-    !Number.isFinite(item.paidMinor) ||
+    (hasPurchaseOrigin && (
+      typeof item.purchaseLineId !== "string"
+      || typeof item.storeName !== "string"
+      || typeof item.purchasedAt !== "string"
+      || typeof item.paidMinor !== "number"
+      || !Number.isFinite(item.paidMinor)
+    )) ||
     !hasValidFreshnessFields(item)
   ) {
     return null;

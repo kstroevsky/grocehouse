@@ -182,7 +182,7 @@ export interface PriceObservation {
 export interface StockLot {
   id: string;
   productId: string;
-  purchaseLineId: string;
+  purchaseLineId?: string;
   acquired: NormalizedQuantity;
   remaining: NormalizedQuantity;
 }

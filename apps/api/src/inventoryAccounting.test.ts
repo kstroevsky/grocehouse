@@ -70,6 +70,35 @@ async function assertLotLedgerReconciles(
   );
 }
 
+test("pantry includes positive stock lots without a purchase origin", async (context) => {
+  const { app, db } = await createHarness();
+  context.after(() => app.close());
+
+  const [lot] = await createConfirmedLots(app, "inventory-non-purchase-1");
+  assert.ok(lot);
+  await db.query("UPDATE stock_lots SET purchase_line_id=NULL WHERE id=$1", [lot.lotId]);
+
+  const response = await app.inject({ method: "GET", url: "/pantry" });
+  assert.equal(response.statusCode, 200, response.body);
+  const item = response.json<{
+    pantry: Array<{
+      lotId: string;
+      remaining: number;
+      purchaseLineId?: string;
+      storeName?: string;
+      purchasedAt?: string;
+      paidMinor?: number;
+    }>;
+  }>().pantry.find((candidate) => candidate.lotId === lot.lotId);
+
+  assert.ok(item);
+  assert.equal(item.remaining, lot.remaining);
+  assert.equal("purchaseLineId" in item, false);
+  assert.equal("storeName" in item, false);
+  assert.equal("purchasedAt" in item, false);
+  assert.equal("paidMinor" in item, false);
+});
+
 test("stock actions and reversals preserve a replayable quantity ledger", async (context) => {
   const { app, db } = await createHarness();
   context.after(() => app.close());

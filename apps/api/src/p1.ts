@@ -503,10 +503,10 @@ async function loadPantry(db: DatabaseSession, householdId: string) {
     remaining_quantity: number | string;
     acquired_quantity: number | string;
     normalized_unit: "piece" | "g" | "ml";
-    purchase_line_id: string;
-    store_name: string;
-    purchased_at: string | Date;
-    paid_minor: number | string;
+    purchase_line_id: string | null;
+    store_name: string | null;
+    purchased_at: string | Date | null;
+    paid_minor: number | string | null;
     opened_at: string | Date | null;
     printed_expiry_value: unknown | null;
     printed_expiry_source: string | null;
@@ -567,10 +567,10 @@ async function loadPantry(db: DatabaseSession, householdId: string) {
               LIMIT 1) AS freshness_metadata
        FROM stock_lots l
        JOIN products p ON p.id=l.product_id
-       JOIN purchase_lines pl ON pl.id=l.purchase_line_id
-       JOIN purchases pu ON pu.id=pl.purchase_id
+       LEFT JOIN purchase_lines pl ON pl.id=l.purchase_line_id
+       LEFT JOIN purchases pu ON pu.id=pl.purchase_id
       WHERE l.household_id=$1 AND l.remaining_quantity > 0
-      ORDER BY pu.purchased_at DESC, pl.sequence`,
+      ORDER BY pu.purchased_at DESC NULLS LAST, pl.sequence NULLS LAST, l.created_at DESC, l.id`,
     [householdId],
   );
   return result.rows.map((row) => {
@@ -599,10 +599,14 @@ async function loadPantry(db: DatabaseSession, householdId: string) {
       remaining: Number(row.remaining_quantity),
       acquired: Number(row.acquired_quantity),
       unit: row.normalized_unit,
-      purchaseLineId: row.purchase_line_id,
-      storeName: row.store_name,
-      purchasedAt: iso(row.purchased_at),
-      paidMinor: Number(row.paid_minor),
+      ...(row.purchase_line_id && row.store_name && row.purchased_at && row.paid_minor !== null
+        ? {
+            purchaseLineId: row.purchase_line_id,
+            storeName: row.store_name,
+            purchasedAt: iso(row.purchased_at),
+            paidMinor: Number(row.paid_minor),
+          }
+        : {}),
       ...(openedAt ? { openedAt } : {}),
       ...(printedExpiry && row.printed_expiry_source && row.printed_expiry_observed_at
         ? {

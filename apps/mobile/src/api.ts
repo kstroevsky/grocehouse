@@ -10,10 +10,10 @@ export interface PantryItem {
   remaining: number;
   acquired: number;
   unit: "piece" | "g" | "ml";
-  purchaseLineId: string;
-  storeName: string;
-  purchasedAt: string;
-  paidMinor: number;
+  purchaseLineId?: string;
+  storeName?: string;
+  purchasedAt?: string;
+  paidMinor?: number;
   openedAt?: string;
   printedExpiry?: {
     date: string;

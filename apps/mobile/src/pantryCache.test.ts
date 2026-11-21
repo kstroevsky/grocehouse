@@ -43,6 +43,16 @@ function row(args: {
 
 test("cached pantry rows preserve the full lot record", () => {
   assert.deepEqual(parseCachedPantryItem(JSON.stringify(apple)), apple);
+  const prepared: PantryItem = {
+    lotId: "lot-prepared",
+    productId: "product-prepared",
+    displayName: "Prepared soup",
+    remaining: 3,
+    acquired: 4,
+    unit: "piece",
+  };
+  assert.deepEqual(parseCachedPantryItem(JSON.stringify(prepared)), prepared);
+  assert.equal(parseCachedPantryItem(JSON.stringify({ ...prepared, storeName: "Impossible partial origin" })), null);
   const freshnessApple: PantryItem = {
     ...apple,
     openedAt: "2026-11-21T08:00:00.000Z",

@@ -1486,7 +1486,11 @@ export default function App() {
             <View style={styles.itemHeader}>
               <View style={styles.itemText}>
                 <Text style={styles.itemName}>{item.displayName}</Text>
-                <Text style={styles.note}>{item.storeName} · {euro(item.paidMinor)}</Text>
+                <Text style={styles.note}>
+                  {item.storeName && item.paidMinor !== undefined
+                    ? `${item.storeName} · ${euro(item.paidMinor)}`
+                    : "Prepared / non-purchase stock"}
+                </Text>
               </View>
               <Text style={styles.quantity}>{quantity(item.remaining, item.unit)}</Text>
             </View>
