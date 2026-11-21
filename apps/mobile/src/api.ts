@@ -151,6 +151,27 @@ export interface ProductDetail {
   publicPrices: PublicPriceObservation[];
 }
 
+export interface ProductConversionEdge {
+  id: string;
+  fromUnit: "piece" | "g" | "kg" | "ml" | "l";
+  toUnit: "piece" | "g" | "kg" | "ml" | "l";
+  factor?: number;
+  status: "exact" | "estimated" | "incomplete";
+  provenance: {
+    kind: string;
+    reference?: string;
+    note?: string;
+  };
+}
+
+export interface ProductConversionSettings {
+  edges: ProductConversionEdge[];
+  preferences: {
+    preferredUseUnit: "piece" | "g" | "kg" | "ml" | "l" | null;
+    preferredShoppingUnit: "piece" | "g" | "kg" | "ml" | "l" | null;
+  };
+}
+
 export interface ExternalProductCandidate {
   barcode: string;
   displayName: string;
@@ -421,6 +442,46 @@ export async function chooseDraftLineSearchProduct(
 export async function fetchProductDetail(productId: string): Promise<ProductDetail> {
   const result = await requestJson<{ detail: ProductDetail }>(`/products/${encodeURIComponent(productId)}`);
   return result.detail;
+}
+
+export async function fetchProductConversionSettings(productId: string): Promise<ProductConversionSettings> {
+  const result = await requestJson<{ settings: ProductConversionSettings }>(
+    `/products/${encodeURIComponent(productId)}/conversions`,
+  );
+  return result.settings;
+}
+
+export async function saveProductConversionEdge(
+  productId: string,
+  edge: ProductConversionEdge,
+): Promise<ProductConversionSettings> {
+  const result = await requestJson<{ settings: ProductConversionSettings }>(
+    `/products/${encodeURIComponent(productId)}/conversions`,
+    { method: "PUT", body: JSON.stringify(edge) },
+  );
+  return result.settings;
+}
+
+export async function deleteProductConversionEdge(
+  productId: string,
+  edgeId: string,
+): Promise<ProductConversionSettings> {
+  const result = await requestJson<{ settings: ProductConversionSettings }>(
+    `/products/${encodeURIComponent(productId)}/conversions/${encodeURIComponent(edgeId)}`,
+    { method: "DELETE" },
+  );
+  return result.settings;
+}
+
+export async function saveProductUnitPreferences(
+  productId: string,
+  preferences: ProductConversionSettings["preferences"],
+): Promise<ProductConversionSettings> {
+  const result = await requestJson<{ settings: ProductConversionSettings }>(
+    `/products/${encodeURIComponent(productId)}/unit-preferences`,
+    { method: "PUT", body: JSON.stringify(preferences) },
+  );
+  return result.settings;
 }
 
 export async function refreshOpenPrices(productId: string): Promise<ProductDetail> {

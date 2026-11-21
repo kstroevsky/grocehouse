@@ -12,6 +12,8 @@ import {
   openLotRequestSchema,
   recordFreshnessAssessmentRequestSchema,
   recordPrintedExpiryRequestSchema,
+  productConversionEdgeRequestSchema,
+  productUnitPreferencesRequestSchema,
   receiptRecoveryAssignmentRequestSchema,
   receiptRecoveryCandidateRequestSchema,
   resolveDuplicateReviewRequestSchema,
@@ -60,6 +62,12 @@ import {
   readLookupCache,
   writeLookupCache,
 } from "./productCatalog.js";
+import {
+  deleteProductConversionEdge,
+  loadProductConversionSettings,
+  saveProductUnitPreferences,
+  upsertProductConversionEdge,
+} from "./productConversions.js";
 import {
   learnProductAliases,
   normalizeProductAliasLabel,
@@ -2786,6 +2794,42 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
     const detail = await loadProductDetail(db, request.params.productId);
     if (!detail) throw apiError(404, `Product ${request.params.productId} was not found`);
     return { detail };
+  });
+
+  app.get<{ Params: { productId: string } }>("/products/:productId/conversions", async (request) => {
+    const access = accessFor(request);
+    await requireAccessibleProduct(db, access.householdId, request.params.productId);
+    return { settings: await loadProductConversionSettings(db, access.householdId, request.params.productId) };
+  });
+
+  app.put<{ Params: { productId: string } }>("/products/:productId/conversions", async (request) => {
+    const access = accessFor(request);
+    await requireAccessibleProduct(db, access.householdId, request.params.productId);
+    const parsed = productConversionEdgeRequestSchema.safeParse(request.body);
+    if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "Invalid conversion edge");
+    await upsertProductConversionEdge(db, access.householdId, request.params.productId, parsed.data);
+    return { settings: await loadProductConversionSettings(db, access.householdId, request.params.productId) };
+  });
+
+  app.delete<{ Params: { productId: string; edgeId: string } }>(
+    "/products/:productId/conversions/:edgeId",
+    async (request) => {
+      const access = accessFor(request);
+      await requireAccessibleProduct(db, access.householdId, request.params.productId);
+      const edgeId = request.params.edgeId.trim();
+      if (!edgeId || edgeId.length > 200) throw apiError(400, "A conversion edge id is required");
+      await deleteProductConversionEdge(db, access.householdId, request.params.productId, edgeId);
+      return { settings: await loadProductConversionSettings(db, access.householdId, request.params.productId) };
+    },
+  );
+
+  app.put<{ Params: { productId: string } }>("/products/:productId/unit-preferences", async (request) => {
+    const access = accessFor(request);
+    await requireAccessibleProduct(db, access.householdId, request.params.productId);
+    const parsed = productUnitPreferencesRequestSchema.safeParse(request.body);
+    if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "Invalid unit preferences");
+    await saveProductUnitPreferences(db, access.householdId, request.params.productId, parsed.data);
+    return { settings: await loadProductConversionSettings(db, access.householdId, request.params.productId) };
   });
 
   app.post<{ Params: { productId: string } }>("/products/:productId/open-prices/refresh", async (request) => {
