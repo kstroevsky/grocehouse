@@ -15,6 +15,7 @@ import {
   productConversionEdgeRequestSchema,
   productUnitPreferencesRequestSchema,
   recipeDefinitionRequestSchema,
+  recipePreviewRequestSchema,
   receiptRecoveryAssignmentRequestSchema,
   receiptRecoveryCandidateRequestSchema,
   resolveDuplicateReviewRequestSchema,
@@ -76,6 +77,7 @@ import {
   RecipeVersionConflictError,
   saveRecipeDefinition,
 } from "./recipes.js";
+import { previewRecipe, RecipePreviewProductReferenceError } from "./recipePreview.js";
 import {
   learnProductAliases,
   normalizeProductAliasLabel,
@@ -2894,6 +2896,28 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
         if (error instanceof RecipeReferenceError) {
           throw apiError(error.referenceKind === "product" ? 404 : 400, error.message);
         }
+        throw error;
+      }
+    },
+  );
+
+  app.post<{ Params: { recipeId: string; version: string } }>(
+    "/recipes/:recipeId/versions/:version/preview",
+    async (request) => {
+      const access = accessFor(request);
+      const recipeId = request.params.recipeId.trim();
+      const version = Number(request.params.version);
+      if (!recipeId || recipeId.length > 200) throw apiError(400, "A recipe id is required");
+      if (!Number.isSafeInteger(version) || version <= 0) throw apiError(400, "Recipe version must be a positive integer");
+      const parsed = recipePreviewRequestSchema.safeParse(request.body);
+      if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "Invalid recipe preview request");
+
+      const recipe = await loadRecipeDefinition(db, access.householdId, recipeId, version);
+      if (!recipe) throw apiError(404, `Recipe ${recipeId}@${version} was not found`);
+      try {
+        return { preview: await previewRecipe(db, access.householdId, recipe, parsed.data.servings, parsed.data.overrides) };
+      } catch (error) {
+        if (error instanceof RecipePreviewProductReferenceError) throw apiError(404, error.message);
         throw error;
       }
     },

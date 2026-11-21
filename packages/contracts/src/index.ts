@@ -293,6 +293,43 @@ export const recipeDefinitionRequestSchema = z.object({
   }
 });
 
+export const recipeBatchSelectionRequestSchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("substitution"),
+    substitutionId: z.string().trim().min(1).max(200),
+  }),
+  z.object({
+    kind: z.literal("custom_product"),
+    productId: z.string().trim().min(1).max(200),
+    status: z.enum(["exact", "estimated"]),
+    provenance: conversionProvenanceSchema,
+  }),
+]);
+
+export const recipeBatchIngredientOverrideRequestSchema = z.object({
+  ingredientPath: z.array(z.string().trim().min(1).max(200)).min(1).max(50),
+  selection: recipeBatchSelectionRequestSchema.optional(),
+  quantity: quantitySchema.optional(),
+});
+
+export const recipePreviewRequestSchema = z.object({
+  servings: z.number().positive().finite(),
+  overrides: z.array(recipeBatchIngredientOverrideRequestSchema).max(200).optional(),
+}).superRefine((preview, context) => {
+  const paths = new Set<string>();
+  for (const [index, override] of (preview.overrides ?? []).entries()) {
+    const key = JSON.stringify(override.ingredientPath);
+    if (paths.has(key)) {
+      context.addIssue({
+        code: "custom",
+        message: `Duplicate recipe override path: ${override.ingredientPath.join("/")}`,
+        path: ["overrides", index, "ingredientPath"],
+      });
+    }
+    paths.add(key);
+  }
+});
+
 export type CreateFixtureDraftRequest = z.infer<typeof createFixtureDraftRequestSchema>;
 export type ConfirmDraftRequest = z.infer<typeof confirmDraftRequestSchema>;
 export type ResolveDuplicateReviewRequest = z.infer<typeof resolveDuplicateReviewRequestSchema>;
@@ -309,3 +346,4 @@ export type ReceiptRecoveryAssignmentRequest = z.infer<typeof receiptRecoveryAss
 export type ProductConversionEdgeRequest = z.infer<typeof productConversionEdgeRequestSchema>;
 export type ProductUnitPreferencesRequest = z.infer<typeof productUnitPreferencesRequestSchema>;
 export type RecipeDefinitionRequest = z.infer<typeof recipeDefinitionRequestSchema>;
+export type RecipePreviewRequest = z.infer<typeof recipePreviewRequestSchema>;
