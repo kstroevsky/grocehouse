@@ -115,6 +115,23 @@ export interface ReceiptProductResolutionPayload {
   productMatchRevision: number;
 }
 
+export interface ReceiptBarcodeLookupPayload {
+  draftId: string;
+  lineId: string;
+  barcode: string;
+  barcodeType?: "upc_e";
+  reviewRevision: number;
+  productMatchRevision: number;
+}
+
+export interface ReceiptExternalProductChoosePayload {
+  draftId: string;
+  lineId: string;
+  barcode: string;
+  reviewRevision: number;
+  productMatchRevision: number;
+}
+
 export interface ReceiptRecoveryPhotoUploadPayload {
   draftId: string;
   photoId: string;
@@ -147,6 +164,8 @@ export type ReplayDispatchResult =
   | { kind: "receipt_duplicate_review"; result: unknown; payload: ReceiptDuplicateReviewPayload }
   | { kind: "receipt_line_amount"; result: unknown; payload: ReceiptLineAmountPayload }
   | { kind: "receipt_product_resolution"; result: unknown; payload: ReceiptProductResolutionPayload }
+  | { kind: "receipt_barcode_lookup"; result: unknown; payload: ReceiptBarcodeLookupPayload }
+  | { kind: "receipt_external_product_choose"; result: unknown; payload: ReceiptExternalProductChoosePayload }
   | { kind: "receipt_recovery_photo_upload"; result: unknown; payload: ReceiptRecoveryPhotoUploadPayload }
   | { kind: "receipt_recovery_assignment"; result: unknown; payload: ReceiptRecoveryAssignmentPayload }
   | { kind: "receipt_recovery_rejection"; result: unknown; payload: ReceiptRecoveryRejectionPayload }
@@ -167,6 +186,8 @@ export interface ReplayTransport {
   resolveDuplicateReview(args: ReceiptDuplicateReviewPayload & { operationId: string; eventAt: string }): Promise<unknown>;
   updateDraftLineAmount(args: ReceiptLineAmountPayload & { operationId: string; eventAt: string }): Promise<unknown>;
   resolveDraftLineProduct(args: ReceiptProductResolutionPayload & { operationId: string; eventAt: string }): Promise<unknown>;
+  lookupDraftLineBarcode(args: ReceiptBarcodeLookupPayload & { operationId: string; eventAt: string }): Promise<unknown>;
+  chooseDraftLineSearchProduct(args: ReceiptExternalProductChoosePayload & { operationId: string; eventAt: string }): Promise<unknown>;
   uploadRecoveryPhoto(args: ReceiptRecoveryPhotoUploadPayload & { operationId: string; eventAt: string }): Promise<unknown>;
   assignRecoveryCandidate(args: ReceiptRecoveryAssignmentPayload & { operationId: string; eventAt: string }): Promise<unknown>;
   rejectRecoveryCandidate(args: ReceiptRecoveryRejectionPayload & { operationId: string; eventAt: string }): Promise<unknown>;
@@ -418,6 +439,35 @@ export async function dispatchOutboxOperation(
     };
     const result = await transport.resolveDraftLineProduct({ ...command, operationId: row.operation_id, eventAt: row.event_at });
     return { kind: "receipt_product_resolution", result, payload: command };
+  }
+
+  if (row.kind === "receipt_barcode_lookup") {
+    const barcodeType = payload.barcodeType;
+    if (barcodeType !== undefined && barcodeType !== "upc_e") {
+      throw new InvalidOutboxOperationError(`Outbox operation ${row.operation_id} has invalid barcodeType`);
+    }
+    const command: ReceiptBarcodeLookupPayload = {
+      draftId: requiredString(payload, "draftId", row.operation_id),
+      lineId: requiredString(payload, "lineId", row.operation_id),
+      barcode: requiredString(payload, "barcode", row.operation_id),
+      ...(barcodeType ? { barcodeType } : {}),
+      reviewRevision: requiredNumber(payload, "reviewRevision", row.operation_id),
+      productMatchRevision: requiredNumber(payload, "productMatchRevision", row.operation_id),
+    };
+    const result = await transport.lookupDraftLineBarcode({ ...command, operationId: row.operation_id, eventAt: row.event_at });
+    return { kind: "receipt_barcode_lookup", result, payload: command };
+  }
+
+  if (row.kind === "receipt_external_product_choose") {
+    const command: ReceiptExternalProductChoosePayload = {
+      draftId: requiredString(payload, "draftId", row.operation_id),
+      lineId: requiredString(payload, "lineId", row.operation_id),
+      barcode: requiredString(payload, "barcode", row.operation_id),
+      reviewRevision: requiredNumber(payload, "reviewRevision", row.operation_id),
+      productMatchRevision: requiredNumber(payload, "productMatchRevision", row.operation_id),
+    };
+    const result = await transport.chooseDraftLineSearchProduct({ ...command, operationId: row.operation_id, eventAt: row.event_at });
+    return { kind: "receipt_external_product_choose", result, payload: command };
   }
 
   if (row.kind === "receipt_recovery_photo_upload") {

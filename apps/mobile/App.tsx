@@ -127,6 +127,8 @@ function queuedChangeLabel(kind: string): string {
   if (kind === "receipt_duplicate_review") return "duplicate decision";
   if (kind === "receipt_line_amount") return "receipt amount edit";
   if (kind === "receipt_product_resolution") return "product match edit";
+  if (kind === "receipt_barcode_lookup") return "barcode product match";
+  if (kind === "receipt_external_product_choose") return "catalogue product match";
   if (kind === "receipt_recovery_photo_upload") return "recovery photo upload";
   if (kind === "receipt_recovery_assignment") return "recovery evidence assignment";
   if (kind === "receipt_recovery_rejection") return "recovery evidence rejection";
@@ -373,6 +375,36 @@ export default function App() {
           op,
           eventAt,
         ),
+        lookupDraftLineBarcode: ({
+          draftId,
+          lineId,
+          barcode,
+          barcodeType,
+          reviewRevision,
+          productMatchRevision,
+          operationId: op,
+          eventAt,
+        }) => lookupDraftLineBarcode(
+          draftId,
+          lineId,
+          barcode,
+          barcodeType,
+          { operationId: op, eventAt, reviewRevision, productMatchRevision },
+        ),
+        chooseDraftLineSearchProduct: ({
+          draftId,
+          lineId,
+          barcode,
+          reviewRevision,
+          productMatchRevision,
+          operationId: op,
+          eventAt,
+        }) => chooseDraftLineSearchProduct(
+          draftId,
+          lineId,
+          barcode,
+          { operationId: op, eventAt, reviewRevision, productMatchRevision },
+        ),
         uploadRecoveryPhoto: ({ draftId, photoId, uri, originalName }) => uploadRecoveryPhoto({
           draftId,
           photoId,
@@ -476,6 +508,12 @@ export default function App() {
         const updatedDraft = dispatched.result as ReviewDraft;
         setDraft((current) => current?.id === updatedDraft.id ? updatedDraft : current);
       } else if (
+        dispatched.kind === "receipt_barcode_lookup"
+        || dispatched.kind === "receipt_external_product_choose"
+      ) {
+        const result = dispatched.result as Awaited<ReturnType<typeof lookupDraftLineBarcode>>;
+        setDraft((current) => current?.id === result.draft.id ? result.draft : current);
+      } else if (
         dispatched.kind === "receipt_recovery_assignment"
         || dispatched.kind === "receipt_recovery_rejection"
       ) {
@@ -537,6 +575,40 @@ export default function App() {
     const queued = await enqueueOperation(database, access, { operationId: op, kind, payload });
     const dispatched = await replayThroughOperation(database, queued.operation_id);
     if (dispatched) return dispatched.result as ReviewDraft;
+
+    const remaining = await outboxOperation(database, access, queued.operation_id);
+    if (remaining?.state === "failed") {
+      try {
+        setDraft(await fetchDraft(payload.draftId));
+      } catch {
+        // The durable failed row remains visible even if the conflict refresh is unavailable.
+      }
+      setMessage(`${queuedChangeLabel(kind)} needs review`);
+    } else {
+      setMessage(`${queuedChangeLabel(kind)} queued for retry`);
+    }
+    return null;
+  }
+
+  async function queueReceiptProductLookup(
+    database: SQLite.SQLiteDatabase,
+    kind: "receipt_barcode_lookup" | "receipt_external_product_choose",
+    payload: {
+      draftId: string;
+      lineId: string;
+      barcode: string;
+      barcodeType?: "upc_e";
+      reviewRevision: number;
+      productMatchRevision: number;
+    },
+  ): Promise<Awaited<ReturnType<typeof lookupDraftLineBarcode>> | null> {
+    const queued = await enqueueOperation(database, access, {
+      operationId: operationId(kind),
+      kind,
+      payload,
+    });
+    const dispatched = await replayThroughOperation(database, queued.operation_id);
+    if (dispatched) return dispatched.result as Awaited<ReturnType<typeof lookupDraftLineBarcode>>;
 
     const remaining = await outboxOperation(database, access, queued.operation_id);
     if (remaining?.state === "failed") {
@@ -976,9 +1048,17 @@ export default function App() {
   }
 
   async function lookupProductBarcode(line: ReceiptLineCandidate, barcode: string, barcodeType?: "upc_e") {
-    if (!draft) return;
+    if (!db || !draft) return;
     await withBusy(async () => {
-      const result = await lookupDraftLineBarcode(draft.id, line.id, barcode, barcodeType);
+      const result = await queueReceiptProductLookup(db, "receipt_barcode_lookup", {
+        draftId: draft.id,
+        lineId: line.id,
+        barcode,
+        ...(barcodeType ? { barcodeType } : {}),
+        reviewRevision: draft.reviewRevision,
+        productMatchRevision: draft.productMatchRevision,
+      });
+      if (!result) return;
       setDraft(result.draft);
       setProductDetail(result.product ?? null);
       setMatchingLineId(null);
@@ -1002,9 +1082,16 @@ export default function App() {
   }
 
   async function chooseExternalProduct(line: ReceiptLineCandidate, product: ExternalProductCandidate) {
-    if (!draft) return;
+    if (!db || !draft) return;
     await withBusy(async () => {
-      const result = await chooseDraftLineSearchProduct(draft.id, line.id, product.barcode);
+      const result = await queueReceiptProductLookup(db, "receipt_external_product_choose", {
+        draftId: draft.id,
+        lineId: line.id,
+        barcode: product.barcode,
+        reviewRevision: draft.reviewRevision,
+        productMatchRevision: draft.productMatchRevision,
+      });
+      if (!result) return;
       setDraft(result.draft);
       setProductDetail(result.product ?? null);
       setMatchingLineId(null);

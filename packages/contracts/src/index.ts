@@ -247,7 +247,15 @@ export const receiptRecoveryAssignmentRequestSchema = z.discriminatedUnion("acti
 export const barcodeLookupRequestSchema = z.object({
   barcode: z.string().trim().min(8).max(32),
   barcodeType: z.enum(["upc_e"]).optional(),
-});
+  ...receiptReviewMutationGuardShape,
+  productMatchRevision: z.number().int().nonnegative().optional(),
+}).refine(
+  ({ operationId, reviewRevision, productMatchRevision }) => {
+    const guarded = operationId !== undefined || reviewRevision !== undefined || productMatchRevision !== undefined;
+    return !guarded || (operationId !== undefined && reviewRevision !== undefined && productMatchRevision !== undefined);
+  },
+  { message: "operationId, reviewRevision and productMatchRevision must be provided together", path: ["operationId"] },
+);
 export const externalProductSearchRequestSchema = z.object({ query: z.string().trim().min(2).max(100) });
 export const usdaSearchRequestSchema = z.object({ query: z.string().trim().min(2).max(100) });
 export const usdaMapRequestSchema = z.object({ fdcId: z.number().int().positive() });

@@ -30,7 +30,14 @@ async function createKauflandDraft(app: Fastify.FastifyInstance, intakeId: strin
     payload: { intakeId, fixtureId: "kaufland", originalName: `${intakeId}.jpg` },
   });
   assert.equal(response.statusCode, 200, response.body);
-  const draft = response.json<{ draft: { id: string; lines: Array<{ id: string; rawText: string; productId?: string }> } }>().draft;
+  const draft = response.json<{
+    draft: {
+      id: string;
+      reviewRevision: number;
+      productMatchRevision: number;
+      lines: Array<{ id: string; rawText: string; productId?: string }>;
+    };
+  }>().draft;
   const line = draft.lines.find((candidate) => candidate.rawText.toLowerCase().includes("lipton"));
   assert.ok(line, "Kaufland fixture must include an unresolved Lipton line");
   return { draft, line };
@@ -144,6 +151,130 @@ test("UPC-E barcode lookup expands the scanner value before exact provider match
   }
 });
 
+test("guarded barcode lookup replays committed results and rejects stale receipt revisions", async () => {
+  const { app, db } = await createHarness();
+  const originalFetch = globalThis.fetch;
+  let providerCalls = 0;
+  globalThis.fetch = (async () => {
+    providerCalls += 1;
+    return jsonResponse({
+      status: "success",
+      product: { code: barcode, product_name: "Guarded barcode product", brands: "Example" },
+    });
+  }) as typeof fetch;
+
+  try {
+    const first = await createKauflandDraft(app, "guarded-barcode-replay");
+    const payload = {
+      barcode,
+      operationId: "receipt-barcode-operation-1",
+      reviewRevision: first.draft.reviewRevision,
+      productMatchRevision: first.draft.productMatchRevision,
+      eventAt: "2026-11-21T16:20:00.000Z",
+    };
+    const firstResponse = await app.inject({
+      method: "POST",
+      url: `/receipt-drafts/${first.draft.id}/lines/${first.line.id}/products/barcode`,
+      payload,
+    });
+    assert.equal(firstResponse.statusCode, 200, firstResponse.body);
+    const laterEdit = await app.inject({
+      method: "PATCH",
+      url: `/receipt-drafts/${first.draft.id}/lines/${first.line.id}`,
+      payload: { paidMinor: 321 },
+    });
+    assert.equal(laterEdit.statusCode, 200, laterEdit.body);
+    const replay = await app.inject({
+      method: "POST",
+      url: `/receipt-drafts/${first.draft.id}/lines/${first.line.id}/products/barcode`,
+      payload,
+    });
+    assert.equal(replay.statusCode, 200, replay.body);
+    assert.deepEqual(replay.json(), firstResponse.json());
+    assert.equal(providerCalls, 1);
+
+    const changedPayload = await app.inject({
+      method: "POST",
+      url: `/receipt-drafts/${first.draft.id}/lines/${first.line.id}/products/barcode`,
+      payload: { ...payload, barcode: "4006381333931" },
+    });
+    assert.equal(changedPayload.statusCode, 409, changedPayload.body);
+
+    const stale = await createKauflandDraft(app, "guarded-barcode-stale");
+    const edit = await app.inject({
+      method: "PATCH",
+      url: `/receipt-drafts/${stale.draft.id}/lines/${stale.line.id}`,
+      payload: { paidMinor: 123 },
+    });
+    assert.equal(edit.statusCode, 200, edit.body);
+    const staleLookup = await app.inject({
+      method: "POST",
+      url: `/receipt-drafts/${stale.draft.id}/lines/${stale.line.id}/products/barcode`,
+      payload: {
+        barcode,
+        operationId: "receipt-barcode-operation-stale",
+        reviewRevision: stale.draft.reviewRevision,
+        productMatchRevision: stale.draft.productMatchRevision,
+        eventAt: "2026-11-21T16:21:00.000Z",
+      },
+    });
+    assert.equal(staleLookup.statusCode, 409, staleLookup.body);
+    assert.match(staleLookup.body, /Receipt draft changed/);
+    assert.equal(providerCalls, 1);
+
+    const metrics = await app.inject({ method: "GET", url: "/matching-metrics" });
+    assert.equal(metrics.json<{ barcodeScans: number }>().barcodeScans, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+    await app.close();
+    await db.close();
+  }
+});
+
+test("guarded negative barcode lookup replays without repeating scan telemetry", async () => {
+  const { app, db } = await createHarness();
+  const originalFetch = globalThis.fetch;
+  let providerCalls = 0;
+  globalThis.fetch = (async () => {
+    providerCalls += 1;
+    return jsonResponse({ status: "failure" });
+  }) as typeof fetch;
+
+  try {
+    const { draft, line } = await createKauflandDraft(app, "guarded-barcode-negative");
+    const payload = {
+      barcode,
+      operationId: "receipt-barcode-operation-negative",
+      reviewRevision: draft.reviewRevision,
+      productMatchRevision: draft.productMatchRevision,
+      eventAt: "2026-11-21T16:22:00.000Z",
+    };
+    const firstResponse = await app.inject({
+      method: "POST",
+      url: `/receipt-drafts/${draft.id}/lines/${line.id}/products/barcode`,
+      payload,
+    });
+    assert.equal(firstResponse.statusCode, 200, firstResponse.body);
+    assert.equal(firstResponse.json<{ product?: unknown }>().product, undefined);
+
+    const replay = await app.inject({
+      method: "POST",
+      url: `/receipt-drafts/${draft.id}/lines/${line.id}/products/barcode`,
+      payload,
+    });
+    assert.equal(replay.statusCode, 200, replay.body);
+    assert.deepEqual(replay.json(), firstResponse.json());
+    assert.equal(providerCalls, 1);
+
+    const metrics = await app.inject({ method: "GET", url: "/matching-metrics" });
+    assert.equal(metrics.json<{ barcodeScans: number }>().barcodeScans, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+    await app.close();
+    await db.close();
+  }
+});
+
 test("mismatched provider barcode stays unresolved and negative results are cached", async () => {
   const { app, db } = await createHarness();
   const originalFetch = globalThis.fetch;
@@ -214,10 +345,17 @@ test("external product search is limited to unresolved receipt lines and selecti
     assert.equal(search.statusCode, 200, search.body);
     assert.equal(search.json<{ products: Array<{ barcode: string }> }>().products[0]?.barcode, barcode);
 
+    const choosePayload = {
+      barcode,
+      operationId: "external-product-choose-1",
+      reviewRevision: draft.reviewRevision,
+      productMatchRevision: draft.productMatchRevision,
+      eventAt: "2026-11-21T16:30:00.000Z",
+    };
     const choose = await app.inject({
       method: "POST",
       url: `/receipt-drafts/${draft.id}/lines/${line.id}/products/search/choose`,
-      payload: { barcode },
+      payload: choosePayload,
     });
     assert.equal(choose.statusCode, 200, choose.body);
     assert.equal(
@@ -225,6 +363,14 @@ test("external product search is limited to unresolved receipt lines and selecti
         .find((candidate) => candidate.id === line.id)?.productResolution,
       "external_search",
     );
+
+    const replayChoose = await app.inject({
+      method: "POST",
+      url: `/receipt-drafts/${draft.id}/lines/${line.id}/products/search/choose`,
+      payload: choosePayload,
+    });
+    assert.equal(replayChoose.statusCode, 200, replayChoose.body);
+    assert.deepEqual(replayChoose.json(), choose.json());
 
     const blockedRepeatSearch = await app.inject({
       method: "POST",

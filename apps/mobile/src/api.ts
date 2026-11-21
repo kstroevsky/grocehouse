@@ -490,10 +490,14 @@ export async function lookupDraftLineBarcode(
   lineId: string,
   barcode: string,
   barcodeType?: "upc_e",
+  guard?: { operationId: string; eventAt: string; reviewRevision: number; productMatchRevision: number },
 ): Promise<{ draft: ReviewDraft; product?: ProductDetail; cacheHit: boolean }> {
   return requestJson(
     `/receipt-drafts/${encodeURIComponent(draftId)}/lines/${encodeURIComponent(lineId)}/products/barcode`,
-    { method: "POST", body: JSON.stringify({ barcode, ...(barcodeType ? { barcodeType } : {}) }) },
+    {
+      method: "POST",
+      body: JSON.stringify({ barcode, ...(barcodeType ? { barcodeType } : {}), ...(guard ?? {}) }),
+    },
   );
 }
 
@@ -512,10 +516,11 @@ export async function chooseDraftLineSearchProduct(
   draftId: string,
   lineId: string,
   barcode: string,
+  guard?: { operationId: string; eventAt: string; reviewRevision: number; productMatchRevision: number },
 ): Promise<{ draft: ReviewDraft; product?: ProductDetail; cacheHit: boolean }> {
   return requestJson(
     `/receipt-drafts/${encodeURIComponent(draftId)}/lines/${encodeURIComponent(lineId)}/products/search/choose`,
-    { method: "POST", body: JSON.stringify({ barcode }) },
+    { method: "POST", body: JSON.stringify({ barcode, ...(guard ?? {}) }) },
   );
 }
 

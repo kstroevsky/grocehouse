@@ -44,6 +44,8 @@ const unexpectedFreshnessTransport = {
   resolveDuplicateReview: async () => { throw new Error("unexpected duplicate review"); },
   updateDraftLineAmount: async () => { throw new Error("unexpected receipt amount edit"); },
   resolveDraftLineProduct: async () => { throw new Error("unexpected product resolution"); },
+  lookupDraftLineBarcode: async () => { throw new Error("unexpected barcode lookup"); },
+  chooseDraftLineSearchProduct: async () => { throw new Error("unexpected catalogue selection"); },
   uploadRecoveryPhoto: async () => { throw new Error("unexpected recovery photo upload"); },
   assignRecoveryCandidate: async () => { throw new Error("unexpected recovery assignment"); },
   rejectRecoveryCandidate: async () => { throw new Error("unexpected recovery rejection"); },
@@ -55,7 +57,8 @@ const unexpectedFreshnessTransport = {
   recordPrintedExpiry: async () => { throw new Error("unexpected printed expiry"); },
   recordFreshnessAssessment: async () => { throw new Error("unexpected freshness assessment"); },
 } satisfies Pick<ReplayTransport,
-  "createReceiptDraft" | "resolveDuplicateReview" | "updateDraftLineAmount" | "resolveDraftLineProduct" | "uploadRecoveryPhoto"
+  "createReceiptDraft" | "resolveDuplicateReview" | "updateDraftLineAmount" | "resolveDraftLineProduct"
+  | "lookupDraftLineBarcode" | "chooseDraftLineSearchProduct" | "uploadRecoveryPhoto"
   | "assignRecoveryCandidate" | "rejectRecoveryCandidate"
   | "createStocktake" | "applyStocktake" | "cancelStocktake" | "updateStocktakeItem"
   | "openLot" | "recordPrintedExpiry" | "recordFreshnessAssessment"
@@ -185,6 +188,103 @@ test("receipt draft creation survives restart metadata and lost-response replay"
       originalName: "purchase.jpg",
       operationId: "receipt-draft:intake-image-1",
       eventAt: "2026-11-21T15:20:00.000Z",
+    },
+  ]);
+});
+
+test("receipt barcode and catalogue selection replay preserve revision guards and operation identity", async () => {
+  const barcodePayload = serializeOutboxPayload({
+    draftId: "draft-barcode-1",
+    lineId: "line-barcode-1",
+    barcode: "04252614",
+    barcodeType: "upc_e",
+    reviewRevision: 7,
+    productMatchRevision: 3,
+  });
+  const cataloguePayload = serializeOutboxPayload({
+    draftId: "draft-search-1",
+    lineId: "line-search-1",
+    barcode: "8711327624511",
+    reviewRevision: 9,
+    productMatchRevision: 5,
+  });
+  const barcodeRow = row({
+    operation_id: "receipt-barcode-lookup-1",
+    kind: "receipt_barcode_lookup",
+    payload_json: barcodePayload.payloadJson,
+    payload_hash: barcodePayload.payloadHash,
+    event_at: "2026-11-21T16:10:00.000Z",
+  });
+  const catalogueRow = row({
+    operation_id: "receipt-catalogue-choose-1",
+    kind: "receipt_external_product_choose",
+    payload_json: cataloguePayload.payloadJson,
+    payload_hash: cataloguePayload.payloadHash,
+    event_at: "2026-11-21T16:11:00.000Z",
+  });
+  const observedBarcode: unknown[] = [];
+  const observedCatalogue: unknown[] = [];
+  const transport: ReplayTransport = {
+    ...unexpectedFreshnessTransport,
+    confirmPurchase: async () => { throw new Error("unexpected confirmation"); },
+    lookupDraftLineBarcode: async (args) => {
+      observedBarcode.push(args);
+      return { draft: { id: args.draftId }, cacheHit: false };
+    },
+    chooseDraftLineSearchProduct: async (args) => {
+      observedCatalogue.push(args);
+      return { draft: { id: args.draftId }, cacheHit: true };
+    },
+    stockAction: async () => { throw new Error("unexpected stock action"); },
+    correctStock: async () => { throw new Error("unexpected stock correction"); },
+    undoMovement: async () => { throw new Error("unexpected undo"); },
+  };
+
+  await dispatchOutboxOperation(barcodeRow, transport);
+  await dispatchOutboxOperation({ ...barcodeRow, attempts: 1 }, transport);
+  await dispatchOutboxOperation(catalogueRow, transport);
+  await dispatchOutboxOperation({ ...catalogueRow, attempts: 1 }, transport);
+
+  assert.deepEqual(observedBarcode, [
+    {
+      draftId: "draft-barcode-1",
+      lineId: "line-barcode-1",
+      barcode: "04252614",
+      barcodeType: "upc_e",
+      reviewRevision: 7,
+      productMatchRevision: 3,
+      operationId: "receipt-barcode-lookup-1",
+      eventAt: "2026-11-21T16:10:00.000Z",
+    },
+    {
+      draftId: "draft-barcode-1",
+      lineId: "line-barcode-1",
+      barcode: "04252614",
+      barcodeType: "upc_e",
+      reviewRevision: 7,
+      productMatchRevision: 3,
+      operationId: "receipt-barcode-lookup-1",
+      eventAt: "2026-11-21T16:10:00.000Z",
+    },
+  ]);
+  assert.deepEqual(observedCatalogue, [
+    {
+      draftId: "draft-search-1",
+      lineId: "line-search-1",
+      barcode: "8711327624511",
+      reviewRevision: 9,
+      productMatchRevision: 5,
+      operationId: "receipt-catalogue-choose-1",
+      eventAt: "2026-11-21T16:11:00.000Z",
+    },
+    {
+      draftId: "draft-search-1",
+      lineId: "line-search-1",
+      barcode: "8711327624511",
+      reviewRevision: 9,
+      productMatchRevision: 5,
+      operationId: "receipt-catalogue-choose-1",
+      eventAt: "2026-11-21T16:11:00.000Z",
     },
   ]);
 });
