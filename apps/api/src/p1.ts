@@ -2,9 +2,11 @@ import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import {
+  applyStocktakeRequestSchema,
   barcodeLookupRequestSchema,
   confirmDraftRequestSchema,
   correctStockRequestSchema,
+  createStocktakeRequestSchema,
   createFixtureDraftRequestSchema,
   externalProductSearchRequestSchema,
   receiptRecoveryAssignmentRequestSchema,
@@ -16,6 +18,7 @@ import {
   usdaSearchRequestSchema,
   undoMovementRequestSchema,
   updateDraftLineRequestSchema,
+  updateStocktakeItemRequestSchema,
 } from "@groceries/contracts";
 import {
   confirmPurchase,
@@ -180,6 +183,27 @@ interface RecoveryAssignmentRow extends Record<string, unknown> {
   confirmed_by_member_id: string;
   confirmed_at: string | Date;
   superseded_at: string | Date | null;
+}
+
+interface StocktakeSessionRow extends Record<string, unknown> {
+  id: string;
+  client_session_id: string;
+  location_scope: string | null;
+  state: "open" | "applied";
+  created_at: string | Date;
+  applied_at: string | Date | null;
+}
+
+interface StocktakeItemRow extends Record<string, unknown> {
+  id: string;
+  lot_id: string;
+  product_id: string;
+  display_name: string;
+  expected_quantity: number | string;
+  normalized_unit: "piece" | "g" | "ml";
+  location: string | null;
+  state: "unseen" | "counted" | "skipped";
+  counted_quantity: number | string | null;
 }
 
 type ReceiptExtractor = (imagePath: string, draftId: string) => Promise<ReceiptDraft>;
@@ -457,6 +481,45 @@ async function loadPantry(db: DatabaseSession, householdId: string) {
     purchasedAt: iso(row.purchased_at),
     paidMinor: Number(row.paid_minor),
   }));
+}
+
+async function loadStocktake(db: DatabaseSession, householdId: string, clientSessionId: string) {
+  const sessionResult = await db.query<StocktakeSessionRow>(
+    `SELECT id, client_session_id, location_scope, state, created_at, applied_at
+       FROM stocktake_sessions
+      WHERE household_id=$1 AND client_session_id=$2`,
+    [householdId, clientSessionId],
+  );
+  const session = sessionResult.rows[0];
+  if (!session) throw apiError(404, `Stocktake ${clientSessionId} was not found`);
+
+  const itemResult = await db.query<StocktakeItemRow>(
+    `SELECT i.id, i.lot_id, i.product_id, p.display_name, i.expected_quantity,
+            i.normalized_unit, i.location, i.state, i.counted_quantity
+       FROM stocktake_items i
+       JOIN products p ON p.id=i.product_id
+      WHERE i.session_id=$1
+      ORDER BY p.display_name, i.id`,
+    [session.id],
+  );
+  return {
+    id: session.client_session_id,
+    locationScope: session.location_scope ?? undefined,
+    state: session.state,
+    createdAt: iso(session.created_at),
+    appliedAt: session.applied_at ? iso(session.applied_at) : undefined,
+    items: itemResult.rows.map((item) => ({
+      id: item.id,
+      lotId: item.lot_id,
+      productId: item.product_id,
+      displayName: item.display_name,
+      expectedRemaining: Number(item.expected_quantity),
+      unit: item.normalized_unit,
+      location: item.location ?? undefined,
+      state: item.state,
+      countedRemaining: item.counted_quantity === null ? undefined : Number(item.counted_quantity),
+    })),
+  };
 }
 
 async function loadProducts(db: DatabaseSession, householdId: string) {
@@ -2703,6 +2766,274 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
     const access = accessFor(request);
     return { pantry: await loadPantry(db, access.householdId) };
   });
+
+  app.post("/stocktakes", async (request) => {
+    const access = accessFor(request);
+    const body = createStocktakeRequestSchema.parse(request.body);
+    const storageSessionId = householdScopedId("stocktake", access.householdId, body.sessionId);
+
+    await db.transaction(async (tx) => {
+      await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [storageSessionId]);
+      const existingResult = await tx.query<{
+        id: string;
+        location_scope: string | null;
+      } & Record<string, unknown>>(
+        `SELECT id, location_scope
+           FROM stocktake_sessions
+          WHERE household_id=$1 AND client_session_id=$2`,
+        [access.householdId, body.sessionId],
+      );
+      const existing = existingResult.rows[0];
+      if (existing) {
+        if ((existing.location_scope ?? undefined) !== body.locationScope) {
+          throw apiError(409, `Stocktake ${body.sessionId} already exists with a different location scope`);
+        }
+        return;
+      }
+
+      await tx.query(
+        `INSERT INTO stocktake_sessions
+          (id, household_id, client_session_id, location_scope, created_by_member_id)
+         VALUES($1,$2,$3,$4,$5)`,
+        [storageSessionId, access.householdId, body.sessionId, body.locationScope ?? null, access.memberId],
+      );
+
+      const lots = body.locationScope === undefined
+        ? await tx.query<{
+            id: string;
+            product_id: string;
+            remaining_quantity: number | string;
+            normalized_unit: "piece" | "g" | "ml";
+            location: string | null;
+          } & Record<string, unknown>>(
+            `SELECT id, product_id, remaining_quantity, normalized_unit, location
+               FROM stock_lots
+              WHERE household_id=$1 AND remaining_quantity > 0
+              ORDER BY created_at, id`,
+            [access.householdId],
+          )
+        : await tx.query<{
+            id: string;
+            product_id: string;
+            remaining_quantity: number | string;
+            normalized_unit: "piece" | "g" | "ml";
+            location: string | null;
+          } & Record<string, unknown>>(
+            `SELECT id, product_id, remaining_quantity, normalized_unit, location
+               FROM stock_lots
+              WHERE household_id=$1 AND remaining_quantity > 0 AND location=$2
+              ORDER BY created_at, id`,
+            [access.householdId, body.locationScope],
+          );
+
+      for (const lot of lots.rows) {
+        const itemKey = createHash("sha256").update(`${body.sessionId}\0${lot.id}`).digest("hex").slice(0, 32);
+        const itemId = householdScopedId("stocktake-item", access.householdId, itemKey);
+        await tx.query(
+          `INSERT INTO stocktake_items
+            (id, session_id, lot_id, product_id, expected_quantity, normalized_unit, location)
+           VALUES($1,$2,$3,$4,$5,$6,$7)`,
+          [
+            itemId,
+            storageSessionId,
+            lot.id,
+            lot.product_id,
+            lot.remaining_quantity,
+            lot.normalized_unit,
+            lot.location,
+          ],
+        );
+      }
+    });
+
+    return { stocktake: await loadStocktake(db, access.householdId, body.sessionId) };
+  });
+
+  app.get<{ Params: { sessionId: string } }>("/stocktakes/:sessionId", async (request) => {
+    const access = accessFor(request);
+    return { stocktake: await loadStocktake(db, access.householdId, request.params.sessionId) };
+  });
+
+  app.patch<{ Params: { sessionId: string; itemId: string } }>(
+    "/stocktakes/:sessionId/items/:itemId",
+    async (request) => {
+      const access = accessFor(request);
+      const body = updateStocktakeItemRequestSchema.parse(request.body);
+      await db.transaction(async (tx) => {
+        const sessionResult = await tx.query<{
+          id: string;
+          state: "open" | "applied";
+        } & Record<string, unknown>>(
+          `SELECT id, state
+             FROM stocktake_sessions
+            WHERE household_id=$1 AND client_session_id=$2
+            FOR UPDATE`,
+          [access.householdId, request.params.sessionId],
+        );
+        const session = sessionResult.rows[0];
+        if (!session) throw apiError(404, `Stocktake ${request.params.sessionId} was not found`);
+        if (session.state !== "open") throw apiError(409, "Applied stocktakes cannot be changed");
+
+        const itemResult = await tx.query<{ id: string } & Record<string, unknown>>(
+          `SELECT id
+             FROM stocktake_items
+            WHERE id=$1 AND session_id=$2`,
+          [request.params.itemId, session.id],
+        );
+        if (!itemResult.rows[0]) throw apiError(404, `Stocktake item ${request.params.itemId} was not found`);
+
+        if (body.action === "count") {
+          await tx.query(
+            `UPDATE stocktake_items
+                SET state='counted', counted_quantity=$3, reviewed_by_member_id=$4, reviewed_at=now()
+              WHERE id=$1 AND session_id=$2`,
+            [request.params.itemId, session.id, body.countedRemaining, access.memberId],
+          );
+        } else {
+          await tx.query(
+            `UPDATE stocktake_items
+                SET state='skipped', counted_quantity=NULL, reviewed_by_member_id=$3, reviewed_at=now()
+              WHERE id=$1 AND session_id=$2`,
+            [request.params.itemId, session.id, access.memberId],
+          );
+        }
+        await tx.query("UPDATE stocktake_sessions SET updated_at=now() WHERE id=$1", [session.id]);
+      });
+      return { stocktake: await loadStocktake(db, access.householdId, request.params.sessionId) };
+    },
+  );
+
+  app.post<{ Params: { sessionId: string } }>("/stocktakes/:sessionId/apply", async (request) => {
+    const access = accessFor(request);
+    const body = applyStocktakeRequestSchema.parse(request.body);
+    const storageOperationId = operationStorageId(access.householdId, body.operationId);
+    const hash = payloadHash({ kind: "stocktake_apply", sessionId: request.params.sessionId });
+    const result = await db.transaction(async (tx) => {
+      await lockOperationKey(tx, storageOperationId);
+      const prior = await readExistingOperation(tx, access.householdId, body.operationId, hash);
+      if (prior) return prior;
+
+      const sessionResult = await tx.query<{
+        id: string;
+        state: "open" | "applied";
+      } & Record<string, unknown>>(
+        `SELECT id, state
+           FROM stocktake_sessions
+          WHERE household_id=$1 AND client_session_id=$2
+          FOR UPDATE`,
+        [access.householdId, request.params.sessionId],
+      );
+      const session = sessionResult.rows[0];
+      if (!session) throw apiError(404, `Stocktake ${request.params.sessionId} was not found`);
+      if (session.state !== "open") throw apiError(409, "Stocktake has already been applied");
+
+      const itemResult = await tx.query<{
+        id: string;
+        lot_id: string;
+        expected_quantity: number | string;
+        counted_quantity: number | string;
+        normalized_unit: "piece" | "g" | "ml";
+        remaining_quantity: number | string;
+        current_unit: "piece" | "g" | "ml";
+      } & Record<string, unknown>>(
+        `SELECT i.id, i.lot_id, i.expected_quantity, i.counted_quantity, i.normalized_unit,
+                l.remaining_quantity, l.normalized_unit AS current_unit
+           FROM stocktake_items i
+           JOIN stock_lots l ON l.id=i.lot_id AND l.household_id=$2
+          WHERE i.session_id=$1 AND i.state='counted'
+          ORDER BY i.id
+          FOR UPDATE`,
+        [session.id, access.householdId],
+      );
+
+      const conflicts = itemResult.rows.filter((item) =>
+        item.current_unit !== item.normalized_unit
+        || Number(item.remaining_quantity) !== Number(item.expected_quantity));
+      if (conflicts.length > 0) {
+        const details = conflicts
+          .map((item) => `${item.lot_id} expected ${Number(item.expected_quantity)} ${item.normalized_unit}, current ${Number(item.remaining_quantity)} ${item.current_unit}`)
+          .join("; ");
+        throw apiError(409, `Stocktake snapshot is stale: ${details}`);
+      }
+
+      const eventAt = body.eventAt ?? new Date().toISOString();
+      await tx.query(
+        `INSERT INTO operation_intents
+          (id, household_id, client_operation_id, kind, payload_hash, state, original_event_at)
+         VALUES($1,$2,$3,'stocktake_apply',$4,'started',$5)`,
+        [storageOperationId, access.householdId, body.operationId, hash, eventAt],
+      );
+
+      const corrections: Array<{
+        movementId: string;
+        lotId: string;
+        previousRemaining: number;
+        remaining: number;
+        unit: "piece" | "g" | "ml";
+      }> = [];
+      for (const [index, item] of itemResult.rows.entries()) {
+        const previousRemaining = Number(item.expected_quantity);
+        const correctedRemaining = Number(item.counted_quantity);
+        if (correctedRemaining === previousRemaining) continue;
+        const delta = correctedRemaining - previousRemaining;
+        await tx.query(
+          `UPDATE stock_lots SET remaining_quantity=$3 WHERE id=$1 AND household_id=$2`,
+          [item.lot_id, access.householdId, correctedRemaining],
+        );
+        const movementId = `${storageOperationId}:movement:${index + 1}`;
+        await tx.query(
+          `INSERT INTO stock_movements
+            (id, household_id, operation_id, kind, lot_id, quantity, normalized_unit, occurred_at, metadata)
+           VALUES($1,$2,$3,'correction',$4,$5,$6,$7,$8::jsonb)`,
+          [
+            movementId,
+            access.householdId,
+            storageOperationId,
+            item.lot_id,
+            Math.abs(delta),
+            item.normalized_unit,
+            eventAt,
+            JSON.stringify({
+              delta,
+              previousRemaining,
+              correctedRemaining,
+              stocktakeSessionId: request.params.sessionId,
+              stocktakeItemId: item.id,
+            }),
+          ],
+        );
+        corrections.push({
+          movementId,
+          lotId: item.lot_id,
+          previousRemaining,
+          remaining: correctedRemaining,
+          unit: item.normalized_unit,
+        });
+      }
+
+      const summary = { sessionId: request.params.sessionId, corrections };
+      await tx.query(
+        `UPDATE stocktake_sessions
+            SET state='applied', updated_at=now(), applied_by_member_id=$2, applied_at=now(), apply_operation_id=$3
+          WHERE id=$1`,
+        [session.id, access.memberId, storageOperationId],
+      );
+      await tx.query(
+        `UPDATE operation_intents
+            SET state='committed', result_json=$3::jsonb, updated_at=now()
+          WHERE id=$1 AND household_id=$2`,
+        [storageOperationId, access.householdId, JSON.stringify(summary)],
+      );
+      return summary;
+    });
+
+    return {
+      result,
+      stocktake: await loadStocktake(db, access.householdId, request.params.sessionId),
+      pantry: await loadPantry(db, access.householdId),
+    };
+  });
+
   app.get("/products", async (request) => {
     const access = accessFor(request);
     return { products: await loadProducts(db, access.householdId) };

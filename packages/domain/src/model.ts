@@ -175,6 +175,29 @@ export interface StockMovement {
   reversesMovementId?: string;
 }
 
+export type StocktakeItemState = "unseen" | "counted" | "skipped";
+
+export interface StocktakeItem {
+  id: string;
+  lotId: string;
+  productId: string;
+  displayName: string;
+  expectedRemaining: number;
+  unit: "piece" | "g" | "ml";
+  location?: string;
+  state: StocktakeItemState;
+  countedRemaining?: number;
+}
+
+export interface StocktakeSession {
+  id: string;
+  locationScope?: string;
+  state: "open" | "applied";
+  createdAt: string;
+  appliedAt?: string;
+  items: StocktakeItem[];
+}
+
 export interface ConfirmationResult {
   purchase: Purchase;
   lots: StockLot[];

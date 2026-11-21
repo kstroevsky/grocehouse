@@ -114,6 +114,21 @@ export const correctStockRequestSchema = z.object({
   eventAt: z.string().datetime().optional(),
 });
 
+export const createStocktakeRequestSchema = z.object({
+  sessionId: z.string().trim().min(8).max(80).regex(/^[A-Za-z0-9._:-]+$/),
+  locationScope: z.string().trim().min(1).max(200).optional(),
+});
+
+export const updateStocktakeItemRequestSchema = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("count"), countedRemaining: z.number().nonnegative() }),
+  z.object({ action: z.literal("skip") }),
+]);
+
+export const applyStocktakeRequestSchema = z.object({
+  operationId: z.string().min(8),
+  eventAt: z.string().datetime().optional(),
+});
+
 export const undoMovementRequestSchema = z.object({
   operationId: z.string().min(8),
   eventAt: z.string().datetime().optional(),
@@ -172,6 +187,9 @@ export type ConfirmDraftRequest = z.infer<typeof confirmDraftRequestSchema>;
 export type ResolveDuplicateReviewRequest = z.infer<typeof resolveDuplicateReviewRequestSchema>;
 export type StockActionRequest = z.infer<typeof stockActionRequestSchema>;
 export type CorrectStockRequest = z.infer<typeof correctStockRequestSchema>;
+export type CreateStocktakeRequest = z.infer<typeof createStocktakeRequestSchema>;
+export type UpdateStocktakeItemRequest = z.infer<typeof updateStocktakeItemRequestSchema>;
+export type ApplyStocktakeRequest = z.infer<typeof applyStocktakeRequestSchema>;
 export type UndoMovementRequest = z.infer<typeof undoMovementRequestSchema>;
 export type UpdateDraftLineRequest = z.infer<typeof updateDraftLineRequestSchema>;
 export type ResolveDraftLineProductRequest = z.infer<typeof resolveDraftLineProductRequestSchema>;
