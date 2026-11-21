@@ -110,6 +110,11 @@ import {
 } from "./minimumStock.js";
 import { listRecurringShoppingSuggestions } from "./recurringShopping.js";
 import {
+  decodeHouseholdBackup,
+  exportHouseholdBackup,
+  householdBackupSummary,
+} from "./householdBackup.js";
+import {
   learnProductAliases,
   normalizeProductAliasLabel,
   normalizeRetailerScope,
@@ -2966,6 +2971,20 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
     const asOf = request.query.asOf === undefined ? new Date() : new Date(request.query.asOf);
     if (Number.isNaN(asOf.getTime())) throw apiError(400, "Recurring-shopping asOf must be a valid date-time");
     return { suggestions: await listRecurringShoppingSuggestions(db, access.householdId, asOf) };
+  });
+
+  app.get("/household/backup", async (request) => {
+    const access = accessFor(request);
+    return { backup: await exportHouseholdBackup(db, access.householdId) };
+  });
+
+  app.post("/household/backup/validate", async (request) => {
+    const access = accessFor(request);
+    try {
+      return { valid: true, summary: householdBackupSummary(decodeHouseholdBackup(request.body, access.householdId)) };
+    } catch (error) {
+      throw apiError(400, error instanceof Error ? error.message : "Invalid household backup");
+    }
   });
 
   app.post("/shopping/intents", async (request) => {
