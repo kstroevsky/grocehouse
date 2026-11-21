@@ -6,9 +6,10 @@ import {
   type HouseholdBackupTable,
   type HouseholdBackupV1,
 } from "./householdBackup.js";
+import { HOUSEHOLD_BACKUP_V1_TABLE_SCHEMAS } from "./householdBackupV1Schema.js";
 
-interface TableSchema {
-  columns: string[];
+interface LiveTableSchema {
+  columns: Set<string>;
   primaryKey: string[];
 }
 
@@ -33,7 +34,7 @@ function quoteIdentifier(identifier: string): string {
   return `"${identifier.replaceAll('"', '""')}"`;
 }
 
-async function loadTableSchemas(db: DatabaseSession): Promise<Record<HouseholdBackupTable, TableSchema>> {
+async function loadTableSchemas(db: DatabaseSession): Promise<Record<HouseholdBackupTable, LiveTableSchema>> {
   const columns = await db.query<{ table_name: string; column_name: string; ordinal_position: number }>(
     `SELECT table_name,column_name,ordinal_position
        FROM information_schema.columns
@@ -59,11 +60,11 @@ async function loadTableSchemas(db: DatabaseSession): Promise<Record<HouseholdBa
     [HOUSEHOLD_BACKUP_TABLES],
   );
 
-  const schemas = {} as Record<HouseholdBackupTable, TableSchema>;
-  for (const table of HOUSEHOLD_BACKUP_TABLES) schemas[table] = { columns: [], primaryKey: [] };
+  const schemas = {} as Record<HouseholdBackupTable, LiveTableSchema>;
+  for (const table of HOUSEHOLD_BACKUP_TABLES) schemas[table] = { columns: new Set(), primaryKey: [] };
   for (const row of columns.rows) {
     if (HOUSEHOLD_BACKUP_TABLES.includes(row.table_name as HouseholdBackupTable)) {
-      schemas[row.table_name as HouseholdBackupTable].columns.push(row.column_name);
+      schemas[row.table_name as HouseholdBackupTable].columns.add(row.column_name);
     }
   }
   for (const row of primaryKeys.rows) {
@@ -72,26 +73,35 @@ async function loadTableSchemas(db: DatabaseSession): Promise<Record<HouseholdBa
     }
   }
   for (const table of HOUSEHOLD_BACKUP_TABLES) {
-    if (schemas[table].columns.length === 0) throw new HouseholdBackupSchemaError(`Backup table ${table} is missing`);
-    if (schemas[table].primaryKey.length === 0) {
-      throw new HouseholdBackupSchemaError(`Backup table ${table} has no primary key`);
+    const live = schemas[table];
+    const frozen = HOUSEHOLD_BACKUP_V1_TABLE_SCHEMAS[table];
+    if (live.columns.size === 0) throw new HouseholdBackupSchemaError(`Backup table ${table} is missing`);
+    const missingColumns = frozen.columns.filter((column) => !live.columns.has(column));
+    if (missingColumns.length > 0) {
+      throw new HouseholdBackupSchemaError(
+        `Backup table ${table} is missing format-v1 columns: ${missingColumns.join(",")}`,
+      );
+    }
+    if (
+      live.primaryKey.length !== frozen.primaryKey.length ||
+      live.primaryKey.some((column, index) => column !== frozen.primaryKey[index])
+    ) {
+      throw new HouseholdBackupSchemaError(`Backup table ${table} primary key is incompatible with format v1`);
     }
   }
   return schemas;
 }
 
-function validateRowShape(table: HouseholdBackupTable, row: HouseholdBackupRow, schema: TableSchema, index: number): void {
+function validateRowShape(table: HouseholdBackupTable, row: HouseholdBackupRow, index: number): void {
   const actual = Object.keys(row).sort();
-  const expected = [...schema.columns].sort();
+  const expected = [...HOUSEHOLD_BACKUP_V1_TABLE_SCHEMAS[table].columns].sort();
   if (actual.length !== expected.length || actual.some((column, position) => column !== expected[position])) {
-    throw new HouseholdBackupSchemaError(
-      `Backup ${table}[${index}] columns do not match the current format-v1 schema`,
-    );
+    throw new HouseholdBackupSchemaError(`Backup ${table}[${index}] columns do not match format v1`);
   }
 }
 
-function primaryKeyValues(table: HouseholdBackupTable, row: HouseholdBackupRow, schema: TableSchema): unknown[] {
-  return schema.primaryKey.map((column) => {
+function primaryKeyValues(table: HouseholdBackupTable, row: HouseholdBackupRow): unknown[] {
+  return HOUSEHOLD_BACKUP_V1_TABLE_SCHEMAS[table].primaryKey.map((column) => {
     const value = row[column];
     if (value === null || value === undefined) {
       throw new HouseholdBackupSchemaError(`Backup ${table}.${column} primary key is missing`);
@@ -100,8 +110,10 @@ function primaryKeyValues(table: HouseholdBackupTable, row: HouseholdBackupRow, 
   });
 }
 
-function primaryKeyLabel(table: HouseholdBackupTable, row: HouseholdBackupRow, schema: TableSchema): string {
-  return schema.primaryKey.map((column) => `${column}=${String(row[column])}`).join(",");
+function primaryKeyLabel(table: HouseholdBackupTable, row: HouseholdBackupRow): string {
+  return HOUSEHOLD_BACKUP_V1_TABLE_SCHEMAS[table].primaryKey
+    .map((column) => `${column}=${String(row[column])}`)
+    .join(",");
 }
 
 function orderSelfReferentialRows(
@@ -146,14 +158,14 @@ async function existingRow(
   db: DatabaseSession,
   table: HouseholdBackupTable,
   row: HouseholdBackupRow,
-  schema: TableSchema,
 ): Promise<HouseholdBackupRow | undefined> {
+  const schema = HOUSEHOLD_BACKUP_V1_TABLE_SCHEMAS[table];
   const where = schema.primaryKey.map((column, index) => `${quoteIdentifier(column)}=$${index + 1}`).join(" AND ");
+  const columns = schema.columns.map(quoteIdentifier).join(",");
   const result = await db.query<{ data: HouseholdBackupRow }>(
-    `SELECT to_jsonb(existing_row) AS data
-       FROM ${quoteIdentifier(table)} existing_row
-      WHERE ${where}`,
-    primaryKeyValues(table, row, schema),
+    `SELECT to_jsonb(existing_v1) AS data
+       FROM (SELECT ${columns} FROM ${quoteIdentifier(table)} WHERE ${where}) existing_v1`,
+    primaryKeyValues(table, row),
   );
   return result.rows[0]?.data;
 }
@@ -162,9 +174,8 @@ async function insertRow(
   db: DatabaseSession,
   table: HouseholdBackupTable,
   row: HouseholdBackupRow,
-  schema: TableSchema,
 ): Promise<void> {
-  const columns = schema.columns;
+  const columns = HOUSEHOLD_BACKUP_V1_TABLE_SCHEMAS[table].columns;
   const placeholders = columns.map((_, index) => `$${index + 1}`).join(",");
   await db.query(
     `INSERT INTO ${quoteIdentifier(table)}(${columns.map(quoteIdentifier).join(",")}) VALUES(${placeholders})`,
@@ -176,30 +187,29 @@ export async function importHouseholdBackup(db: Database, backup: HouseholdBacku
   return db.transaction(async (tx) => {
     await tx.exec("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE");
     await tx.query("SELECT id FROM households WHERE id=$1 FOR UPDATE", [backup.householdId]);
-    const schemas = await loadTableSchemas(tx);
+    await loadTableSchemas(tx);
     const existingByTable = blankCounts();
     const insertedByTable = blankCounts();
     const missing = new Map<HouseholdBackupTable, HouseholdBackupRow[]>();
 
     for (const table of HOUSEHOLD_BACKUP_TABLES) {
-      const schema = schemas[table];
       const seenPrimaryKeys = new Set<string>();
       const missingRows: HouseholdBackupRow[] = [];
       for (const [index, row] of backup.tables[table].entries()) {
-        validateRowShape(table, row, schema, index);
-        const key = canonicalJson(primaryKeyValues(table, row, schema));
+        validateRowShape(table, row, index);
+        const key = canonicalJson(primaryKeyValues(table, row));
         if (seenPrimaryKeys.has(key)) {
           throw new HouseholdBackupSchemaError(`Backup ${table} contains a duplicate primary key`);
         }
         seenPrimaryKeys.add(key);
-        const existing = await existingRow(tx, table, row, schema);
+        const existing = await existingRow(tx, table, row);
         if (!existing) {
           missingRows.push(row);
           continue;
         }
         if (canonicalJson(existing) !== canonicalJson(row)) {
           throw new HouseholdBackupImportConflictError(
-            `Backup ${table} conflicts with existing ${primaryKeyLabel(table, row, schema)}`,
+            `Backup ${table} conflicts with existing ${primaryKeyLabel(table, row)}`,
           );
         }
         existingByTable[table] += 1;
@@ -208,10 +218,9 @@ export async function importHouseholdBackup(db: Database, backup: HouseholdBacku
     }
 
     for (const table of HOUSEHOLD_BACKUP_TABLES) {
-      const schema = schemas[table];
       const rows = rowsForInsert(table, missing.get(table) ?? []);
       for (const row of rows) {
-        await insertRow(tx, table, row, schema);
+        await insertRow(tx, table, row);
         insertedByTable[table] += 1;
       }
     }

@@ -183,6 +183,16 @@ test("backup validator rejects cross-household, unsupported, and internally inco
     payload: foreignProduct,
   });
   assert.equal(foreignProductResponse.statusCode, 400, foreignProductResponse.body);
+
+  const extraColumn = structuredClone(backup);
+  extraColumn.tables.purchase_lines[0]!.future_column = "future";
+  const extraColumnResponse = await app.inject({
+    method: "POST",
+    url: "/household/backup/validate",
+    headers: headers(),
+    payload: extraColumn,
+  });
+  assert.equal(extraColumnResponse.statusCode, 400, extraColumnResponse.body);
 });
 
 test("household backup import restores missing rows atomically and replays idempotently", async (context) => {
@@ -224,6 +234,49 @@ test("household backup import restores missing rows atomically and replays idemp
   assert.equal(replay.statusCode, 200, replay.body);
   assert.equal(replay.json().result.insertedRecords, 0);
   assert.equal(replay.json().result.existingRecords, Object.values(backup.recordCounts).reduce((a, b) => a + b, 0));
+});
+
+test("format-v1 backup remains importable after additive live-schema columns", async (context) => {
+  const { app, db } = await createTestServer();
+  context.after(() => app.close());
+  await seed(db);
+
+  const exported = await app.inject({ method: "GET", url: "/household/backup", headers: headers() });
+  assert.equal(exported.statusCode, 200, exported.body);
+  const oldBackup = exported.json<{ backup: HouseholdBackupV1 }>().backup;
+
+  await db.query(
+    "ALTER TABLE purchase_lines ADD COLUMN backup_future_note text NOT NULL DEFAULT 'future-default'",
+  );
+
+  const newExport = await app.inject({ method: "GET", url: "/household/backup", headers: headers() });
+  assert.equal(newExport.statusCode, 200, newExport.body);
+  const newBackup = newExport.json<{ backup: HouseholdBackupV1 }>().backup;
+  assert.equal(Object.prototype.hasOwnProperty.call(newBackup.tables.purchase_lines[0], "backup_future_note"), false);
+
+  await db.query("DELETE FROM purchase_lines WHERE id='line:backup-one'");
+  const imported = await app.inject({
+    method: "POST",
+    url: "/household/backup/import",
+    headers: headers(),
+    payload: oldBackup,
+  });
+  assert.equal(imported.statusCode, 200, imported.body);
+  assert.equal(imported.json().result.insertedByTable.purchase_lines, 1);
+
+  const restored = await db.query<{ backup_future_note: string }>(
+    "SELECT backup_future_note FROM purchase_lines WHERE id='line:backup-one'",
+  );
+  assert.equal(restored.rows[0]?.backup_future_note, "future-default");
+
+  const replay = await app.inject({
+    method: "POST",
+    url: "/household/backup/import",
+    headers: headers(),
+    payload: oldBackup,
+  });
+  assert.equal(replay.statusCode, 200, replay.body);
+  assert.equal(replay.json().result.insertedRecords, 0);
 });
 
 test("household backup import detects every conflict before inserting any missing row", async (context) => {

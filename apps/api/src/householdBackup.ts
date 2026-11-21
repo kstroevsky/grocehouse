@@ -1,52 +1,16 @@
 import type { Database, DatabaseSession } from "./db/client.js";
+import {
+  HOUSEHOLD_BACKUP_TABLES,
+  HOUSEHOLD_BACKUP_V1_TABLE_SCHEMAS,
+  type HouseholdBackupTable,
+} from "./householdBackupV1Schema.js";
+
+export { HOUSEHOLD_BACKUP_TABLES } from "./householdBackupV1Schema.js";
+export type { HouseholdBackupTable } from "./householdBackupV1Schema.js";
 
 export const HOUSEHOLD_BACKUP_KIND = "groceries.household.logical-backup";
 export const HOUSEHOLD_BACKUP_FORMAT_VERSION = 1;
 export const HOUSEHOLD_BACKUP_MEDIA_CONTENT = "descriptors_only";
-
-export const HOUSEHOLD_BACKUP_TABLES = [
-  "households",
-  "members",
-  "household_memberships",
-  "products",
-  "enrichment_fields",
-  "receipt_sources",
-  "receipt_drafts",
-  "receipt_line_candidates",
-  "operation_intents",
-  "purchases",
-  "purchase_lines",
-  "price_observations",
-  "stock_lots",
-  "stock_movements",
-  "product_aliases",
-  "product_alias_rejections",
-  "matching_session_metrics",
-  "receipt_import_identities",
-  "receipt_intakes",
-  "receipt_extraction_attempts",
-  "receipt_recovery_photos",
-  "receipt_recovery_candidates",
-  "receipt_recovery_assignments",
-  "product_conversion_edges",
-  "product_unit_preferences",
-  "stocktake_sessions",
-  "stocktake_items",
-  "stock_lot_events",
-  "stock_lot_evidence",
-  "recipe_versions",
-  "recipe_ingredients",
-  "recipe_substitutions",
-  "recipe_preparations",
-  "recipe_preparation_inputs",
-  "recipe_preparation_evidence",
-  "recipe_meals",
-  "recipe_preparation_closures",
-  "shopping_intents",
-  "shopping_minimum_rules",
-] as const;
-
-export type HouseholdBackupTable = (typeof HOUSEHOLD_BACKUP_TABLES)[number];
 export type HouseholdBackupRow = Record<string, unknown>;
 
 export interface HouseholdBackupV1 {
@@ -190,11 +154,27 @@ function blankTables(): Record<HouseholdBackupTable, HouseholdBackupRow[]> {
   >;
 }
 
-async function queryJsonRows(db: DatabaseSession, sql: string, householdId: string): Promise<HouseholdBackupRow[]> {
+function projectV1Row(table: HouseholdBackupTable, row: HouseholdBackupRow): HouseholdBackupRow {
+  const projected: HouseholdBackupRow = {};
+  for (const column of HOUSEHOLD_BACKUP_V1_TABLE_SCHEMAS[table].columns) {
+    if (!Object.prototype.hasOwnProperty.call(row, column)) {
+      throw new Error(`Backup format-v1 column ${table}.${column} is missing from the live schema`);
+    }
+    projected[column] = row[column];
+  }
+  return projected;
+}
+
+async function queryJsonRows(
+  db: DatabaseSession,
+  table: HouseholdBackupTable,
+  sql: string,
+  householdId: string,
+): Promise<HouseholdBackupRow[]> {
   const result = await db.query<{ data: HouseholdBackupRow }>(`SELECT to_jsonb(row_data) AS data FROM (${sql}) row_data`, [
     householdId,
   ]);
-  return result.rows.map((row) => row.data);
+  return result.rows.map((row) => projectV1Row(table, row.data));
 }
 
 function referencedProductIds(tables: Record<HouseholdBackupTable, HouseholdBackupRow[]>): string[] {
@@ -221,7 +201,7 @@ async function exportHouseholdBackupSnapshot(
 ): Promise<HouseholdBackupV1> {
   const tables = blankTables();
   for (const query of TABLE_QUERIES) {
-    tables[query.table] = await queryJsonRows(db, query.sql, householdId);
+    tables[query.table] = await queryJsonRows(db, query.table, query.sql, householdId);
   }
   if (tables.households.length !== 1) throw new Error(`Household ${householdId} was not found`);
 
@@ -233,7 +213,7 @@ async function exportHouseholdBackupSnapshot(
       ORDER BY p.id`,
     [householdId, productIds],
   );
-  tables.products = productResult.rows.map((row) => row.data);
+  tables.products = productResult.rows.map((row) => projectV1Row("products", row.data));
 
   const includedProductIds = tables.products.map((row) => row.id).filter((id): id is string => typeof id === "string");
   const enrichmentResult = await db.query<{ data: HouseholdBackupRow }>(
@@ -243,7 +223,7 @@ async function exportHouseholdBackupSnapshot(
       ORDER BY e.id`,
     [includedProductIds],
   );
-  tables.enrichment_fields = enrichmentResult.rows.map((row) => row.data);
+  tables.enrichment_fields = enrichmentResult.rows.map((row) => projectV1Row("enrichment_fields", row.data));
 
   const recordCounts = Object.fromEntries(
     HOUSEHOLD_BACKUP_TABLES.map((table) => [table, tables[table].length]),
@@ -612,7 +592,18 @@ export function decodeHouseholdBackup(input: unknown, expectedHouseholdId?: stri
   for (const table of HOUSEHOLD_BACKUP_TABLES) {
     const rows = tablesObject[table];
     if (!Array.isArray(rows)) throw backupError(`tables.${table} must be an array`);
-    tables[table] = rows.map((row, index) => asObject(row, `tables.${table}[${index}]`));
+    tables[table] = rows.map((row, index) => {
+      const decoded = asObject(row, `tables.${table}[${index}]`);
+      const actualColumns = Object.keys(decoded).sort();
+      const expectedColumns = [...HOUSEHOLD_BACKUP_V1_TABLE_SCHEMAS[table].columns].sort();
+      if (
+        actualColumns.length !== expectedColumns.length ||
+        actualColumns.some((column, position) => column !== expectedColumns[position])
+      ) {
+        throw backupError(`tables.${table}[${index}] columns do not match formatVersion 1`);
+      }
+      return decoded;
+    });
     const count = countsObject[table];
     if (typeof count !== "number" || !Number.isSafeInteger(count) || count < 0 || count !== rows.length) {
       throw backupError(`recordCounts.${table} does not match tables.${table}`);
