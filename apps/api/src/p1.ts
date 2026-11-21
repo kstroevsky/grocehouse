@@ -129,7 +129,7 @@ import {
   recordProductAliasRejection,
   resolveProductAliasesWithStats,
 } from "./productAliases.js";
-import { suggestRecoveryReceiptLine } from "./recoveryMatching.js";
+import { suggestRecoveryReceiptLines } from "./recoveryMatching.js";
 import {
   type AccessContext,
   householdScopedId,
@@ -1162,6 +1162,20 @@ async function loadRecoveryPhotos(
       ORDER BY c.created_at, c.id`,
     [householdId, draftId],
   );
+  const suggestionsByCandidateId = suggestRecoveryReceiptLines(
+    candidates.rows
+      .filter((candidate) => candidate.state === "proposed")
+      .map((candidate) => ({
+        id: candidate.id,
+        label: candidate.label ?? undefined,
+        brand: candidate.brand ?? undefined,
+        barcode: candidate.barcode ?? undefined,
+        packQuantity: candidate.pack_quantity === null || !candidate.pack_unit
+          ? undefined
+          : { value: Number(candidate.pack_quantity), unit: candidate.pack_unit },
+      })),
+    unresolvedLines,
+  );
   const assignments = await db.query<RecoveryAssignmentRow>(
     `SELECT a.id, a.client_assignment_id, a.recovery_candidate_id, a.receipt_line_id,
             a.product_id, a.payload_hash, a.state, a.confirmed_by_member_id,
@@ -1189,17 +1203,7 @@ async function loadRecoveryPhotos(
         const packQuantity = candidate.pack_quantity === null || !candidate.pack_unit
           ? undefined
           : { value: Number(candidate.pack_quantity), unit: candidate.pack_unit };
-        const suggestion = candidate.state === "proposed"
-          ? suggestRecoveryReceiptLine(
-            {
-              label: candidate.label ?? undefined,
-              brand: candidate.brand ?? undefined,
-              barcode: candidate.barcode ?? undefined,
-              packQuantity,
-            },
-            unresolvedLines,
-          )
-          : undefined;
+        const suggestion = suggestionsByCandidateId.get(candidate.id);
         return {
           id: candidate.id,
           clientCandidateId: candidate.client_candidate_id,

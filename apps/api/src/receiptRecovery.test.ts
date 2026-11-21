@@ -491,6 +491,54 @@ test("recovery candidates expose conservative receipt-line suggestions without m
   }
 });
 
+test("receipt recovery matches candidates globally across photos", async () => {
+  const db = await createTestDatabase();
+  const mediaRoot = await mkdtemp(join(tmpdir(), "groceries-recovery-global-suggestion-"));
+  const app = await createApp(db, mediaRoot);
+  try {
+    await seedAccess(db);
+    const draft = await createDraft(app, accessA, "recovery-global-suggestion-001");
+    const line = stockLine(draft);
+    await db.query(
+      `UPDATE receipt_line_candidates
+          SET raw_text='LIPTON ICE TEA LEMON 1,5L', package_quantity=1.5, package_unit='l'
+        WHERE id=$1`,
+      [line.id],
+    );
+
+    const firstPhoto = await uploadPhoto(app, accessA, draft.id, "photo-global-strong", Buffer.from("first photo"));
+    assert.equal(firstPhoto.statusCode, 200, firstPhoto.body);
+    const secondPhoto = await uploadPhoto(app, accessA, draft.id, "photo-global-weak", Buffer.from("second photo"));
+    assert.equal(secondPhoto.statusCode, 200, secondPhoto.body);
+
+    const strongCandidate = await addCandidate(app, accessA, draft.id, "photo-global-strong", {
+      candidateId: "candidate-global-strong",
+      provider: "test-vision",
+      label: "Lipton Ice Tea Lemon",
+      brand: "Lipton",
+      packQuantity: { value: 1.5, unit: "l" },
+    });
+    assert.equal(strongCandidate.statusCode, 200, strongCandidate.body);
+    const weakCandidate = await addCandidate(app, accessA, draft.id, "photo-global-weak", {
+      candidateId: "candidate-global-weak",
+      provider: "test-vision",
+      label: "Lipton Ice Tea Lemon",
+    });
+    assert.equal(weakCandidate.statusCode, 200, weakCandidate.body);
+
+    const photos = await readRecovery(app, accessA, draft.id);
+    const candidates = photos.flatMap((photo) => photo.candidates);
+    const strong = candidates.find((candidate) => candidate.clientCandidateId === "candidate-global-strong");
+    const weak = candidates.find((candidate) => candidate.clientCandidateId === "candidate-global-weak");
+    assert.equal(strong?.suggestedLineId, line.id);
+    assert.equal(weak?.suggestedLineId, undefined);
+  } finally {
+    await app.close();
+    await db.close();
+    await rm(mediaRoot, { recursive: true, force: true });
+  }
+});
+
 test("photo candidates stay harmless until explicit assignment and rejection invalidates stale evidence", async () => {
   const db = await createTestDatabase();
   const mediaRoot = await mkdtemp(join(tmpdir(), "groceries-recovery-candidate-"));
