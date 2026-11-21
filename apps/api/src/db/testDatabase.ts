@@ -1,23 +1,25 @@
 import { readdir, readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { Database } from "./client.js";
+import { openDatabase, type Database } from "./client.js";
 
 const migrationsDirectory = resolve(dirname(fileURLToPath(import.meta.url)), "../../db/migrations");
 
-export async function createTestDatabase(): Promise<Database> {
-  const previousDatabaseUrl = process.env.DATABASE_URL;
-  process.env.DATABASE_URL = "pglite:";
-  let db: Database;
-  try {
-    const { openDatabase } = await import("./client.js");
-    db = await openDatabase();
-  } finally {
-    if (previousDatabaseUrl === undefined) delete process.env.DATABASE_URL;
-    else process.env.DATABASE_URL = previousDatabaseUrl;
-  }
+interface TestDatabaseOptions {
+  databaseUrl?: string;
+  resetDatabase?: boolean;
+}
 
+export async function createTestDatabase(options: TestDatabaseOptions = {}): Promise<Database> {
+  const db = await openDatabase(options.databaseUrl ?? "pglite:");
   try {
+    if (options.resetDatabase) {
+      if (db.kind !== "postgres") {
+        throw new Error("resetDatabase is only supported for PostgreSQL test databases");
+      }
+      await db.exec("DROP SCHEMA public CASCADE; CREATE SCHEMA public");
+    }
+
     const migrations = (await readdir(migrationsDirectory))
       .filter((name) => name.endsWith(".sql"))
       .sort();

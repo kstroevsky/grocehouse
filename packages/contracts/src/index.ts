@@ -32,6 +32,7 @@ export const receiptLineCandidateSchema = z.object({
     "manual",
     "new_product",
     "generic",
+    "recovery_photo",
   ]).optional(),
   confidence: z.number().min(0).max(1).optional(),
   confirmationState: z.enum(["pending", "confirmed"]).optional(),
@@ -129,6 +130,35 @@ export const resolveDraftLineProductRequestSchema = z.discriminatedUnion("action
   z.object({ action: z.literal("reject") }),
 ]);
 
+export const receiptRecoveryCandidateRequestSchema = z.object({
+  candidateId: z.string().trim().min(8).max(200),
+  provider: z.string().trim().min(1).max(100),
+  providerVersion: z.string().trim().min(1).max(100).optional(),
+  label: z.string().trim().min(1).max(300).optional(),
+  brand: z.string().trim().min(1).max(200).optional(),
+  barcode: z.string().trim().min(1).max(64).optional(),
+  packQuantity: quantitySchema.optional(),
+  productId: z.string().min(1).optional(),
+  sourceRegion: z.object({
+    page: z.number().int().nonnegative(),
+    x: z.number().nonnegative(),
+    y: z.number().nonnegative(),
+    width: z.number().positive(),
+    height: z.number().positive(),
+  }).optional(),
+  confidence: z.number().min(0).max(1).optional(),
+});
+
+export const receiptRecoveryAssignmentRequestSchema = z.discriminatedUnion("action", [
+  z.object({
+    action: z.literal("assign"),
+    assignmentId: z.string().trim().min(8).max(200),
+    lineId: z.string().min(1),
+    productId: z.string().min(1),
+  }),
+  z.object({ action: z.literal("reject") }),
+]);
+
 export const barcodeLookupRequestSchema = z.object({
   barcode: z.string().trim().min(8).max(32),
   barcodeType: z.enum(["upc_e"]).optional(),
@@ -145,3 +175,5 @@ export type CorrectStockRequest = z.infer<typeof correctStockRequestSchema>;
 export type UndoMovementRequest = z.infer<typeof undoMovementRequestSchema>;
 export type UpdateDraftLineRequest = z.infer<typeof updateDraftLineRequestSchema>;
 export type ResolveDraftLineProductRequest = z.infer<typeof resolveDraftLineProductRequestSchema>;
+export type ReceiptRecoveryCandidateRequest = z.infer<typeof receiptRecoveryCandidateRequestSchema>;
+export type ReceiptRecoveryAssignmentRequest = z.infer<typeof receiptRecoveryAssignmentRequestSchema>;

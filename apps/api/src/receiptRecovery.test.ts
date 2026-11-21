@@ -1,0 +1,594 @@
+import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import multipart from "@fastify/multipart";
+import Fastify, { type FastifyInstance } from "fastify";
+import type { Database } from "./db/client.js";
+import { createTestDatabase } from "./db/testDatabase.js";
+import { registerP1Routes } from "./p1.js";
+import { createLocalReceiptMediaStore } from "./receiptMediaStore.js";
+
+interface Access {
+  householdId: string;
+  memberId: string;
+}
+
+interface DraftLine {
+  id: string;
+  rawText: string;
+  role: string;
+  productId?: string;
+  productResolution?: string;
+  confirmationState?: "pending" | "confirmed";
+}
+
+interface Draft {
+  id: string;
+  status: string;
+  reviewRevision: number;
+  productMatchRevision: number;
+  lines: DraftLine[];
+}
+
+interface RecoveryAssignment {
+  clientAssignmentId: string;
+  lineId: string;
+  productId: string;
+  state: "accepted" | "rejected" | "superseded";
+}
+
+interface RecoveryCandidate {
+  clientCandidateId: string;
+  productId?: string;
+  state: "proposed" | "assigned" | "rejected";
+  assignments: RecoveryAssignment[];
+}
+
+interface RecoveryPhoto {
+  clientPhotoId: string;
+  sha256: string;
+  candidates: RecoveryCandidate[];
+}
+
+const accessA: Access = { householdId: "household:recovery-a", memberId: "member:recovery-a" };
+const accessB: Access = { householdId: "household:recovery-b", memberId: "member:recovery-b" };
+const postgresDatabaseUrl = process.env.GROCERIES_RECOVERY_POSTGRES_URL;
+
+function headers(access: Access) {
+  return {
+    "x-groceries-household-id": access.householdId,
+    "x-groceries-member-id": access.memberId,
+  };
+}
+
+async function seedAccess(db: Database) {
+  await db.query(
+    `INSERT INTO households(id, display_name) VALUES($1,'Recovery A'),($2,'Recovery B')`,
+    [accessA.householdId, accessB.householdId],
+  );
+  await db.query(
+    `INSERT INTO members(id, display_name) VALUES($1,'Recovery A'),($2,'Recovery B')`,
+    [accessA.memberId, accessB.memberId],
+  );
+  await db.query(
+    `INSERT INTO household_memberships(household_id, member_id) VALUES($1,$2),($3,$4)`,
+    [accessA.householdId, accessA.memberId, accessB.householdId, accessB.memberId],
+  );
+}
+
+async function createApp(db: Database, mediaRoot: string): Promise<FastifyInstance> {
+  const app = Fastify({ logger: false });
+  await app.register(multipart, { limits: { files: 1, fileSize: 1024 * 1024 } });
+  registerP1Routes(app, db, { receiptMediaStore: createLocalReceiptMediaStore(mediaRoot) });
+  await app.ready();
+  return app;
+}
+
+function multipartPayload(bytes: Buffer, filename = "packages.jpg") {
+  const boundary = "----groceries-recovery-test";
+  return {
+    contentType: `multipart/form-data; boundary=${boundary}`,
+    body: Buffer.concat([
+      Buffer.from(
+        `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${filename}"\r\nContent-Type: image/jpeg\r\n\r\n`,
+      ),
+      bytes,
+      Buffer.from(`\r\n--${boundary}--\r\n`),
+    ]),
+  };
+}
+
+async function createDraft(app: FastifyInstance, access: Access, intakeId: string): Promise<Draft> {
+  const response = await app.inject({
+    method: "POST",
+    url: "/receipt-drafts/from-fixture",
+    headers: headers(access),
+    payload: { intakeId, fixtureId: "kaufland", originalName: `${intakeId}.jpg` },
+  });
+  assert.equal(response.statusCode, 200, response.body);
+  return response.json<{ draft: Draft }>().draft;
+}
+
+async function uploadPhoto(
+  app: FastifyInstance,
+  access: Access,
+  draftId: string,
+  photoId: string,
+  bytes: Buffer,
+) {
+  const multipartBody = multipartPayload(bytes);
+  return app.inject({
+    method: "POST",
+    url: `/receipt-drafts/${encodeURIComponent(draftId)}/recovery-photos?photoId=${encodeURIComponent(photoId)}`,
+    headers: { ...headers(access), "content-type": multipartBody.contentType },
+    payload: multipartBody.body,
+  });
+}
+
+async function addCandidate(
+  app: FastifyInstance,
+  access: Access,
+  draftId: string,
+  photoId: string,
+  payload: Record<string, unknown>,
+) {
+  return app.inject({
+    method: "POST",
+    url: `/receipt-drafts/${encodeURIComponent(draftId)}/recovery-photos/${encodeURIComponent(photoId)}/candidates`,
+    headers: headers(access),
+    payload,
+  });
+}
+
+async function readRecovery(app: FastifyInstance, access: Access, draftId: string): Promise<RecoveryPhoto[]> {
+  const response = await app.inject({
+    method: "GET",
+    url: `/receipt-drafts/${encodeURIComponent(draftId)}/recovery-photos`,
+    headers: headers(access),
+  });
+  assert.equal(response.statusCode, 200, response.body);
+  return response.json<{ recoveryPhotos: RecoveryPhoto[] }>().recoveryPhotos;
+}
+
+async function insertProduct(db: Database, id: string, name: string) {
+  await db.query(
+    `INSERT INTO products(id, kind, display_name, owner_household_id)
+     VALUES($1,'packaged',$2,NULL)`,
+    [id, name],
+  );
+}
+
+function stockLine(draft: Draft): DraftLine {
+  const line = draft.lines.find((candidate) => candidate.role === "stock");
+  assert.ok(line, "Fixture must contain a stock line");
+  return line;
+}
+
+test("grouped recovery photos are durable, retry-safe, readable, and household scoped", async () => {
+  const db = await createTestDatabase();
+  const mediaRoot = await mkdtemp(join(tmpdir(), "groceries-recovery-media-"));
+  let app = await createApp(db, mediaRoot);
+  try {
+    await seedAccess(db);
+    const draft = await createDraft(app, accessA, "recovery-photo-durable-001");
+    const bytes = Buffer.from("grouped package photo bytes");
+
+    const first = await uploadPhoto(app, accessA, draft.id, "photo-durable-001", bytes);
+    assert.equal(first.statusCode, 200, first.body);
+    const repeated = await uploadPhoto(app, accessA, draft.id, "photo-durable-001", bytes);
+    assert.equal(repeated.statusCode, 200, repeated.body);
+
+    const count = await db.query<{ count: number | string } & Record<string, unknown>>(
+      `SELECT count(*)::int AS count FROM receipt_recovery_photos WHERE receipt_draft_id=$1`,
+      [draft.id],
+    );
+    assert.equal(Number(count.rows[0]?.count), 1);
+
+    const changedRetry = await uploadPhoto(
+      app,
+      accessA,
+      draft.id,
+      "photo-durable-001",
+      Buffer.from("different package photo"),
+    );
+    assert.equal(changedRetry.statusCode, 409, changedRetry.body);
+
+    const media = await app.inject({
+      method: "GET",
+      url: `/receipt-drafts/${encodeURIComponent(draft.id)}/recovery-photos/photo-durable-001/media`,
+      headers: headers(accessA),
+    });
+    assert.equal(media.statusCode, 200, media.body);
+    assert.deepEqual(media.rawPayload, bytes);
+
+    const otherHousehold = await app.inject({
+      method: "GET",
+      url: `/receipt-drafts/${encodeURIComponent(draft.id)}/recovery-photos`,
+      headers: headers(accessB),
+    });
+    assert.equal(otherHousehold.statusCode, 404, otherHousehold.body);
+
+    await app.close();
+    app = await createApp(db, mediaRoot);
+    const afterRestart = await readRecovery(app, accessA, draft.id);
+    assert.equal(afterRestart.length, 1);
+    assert.equal(afterRestart[0]?.clientPhotoId, "photo-durable-001");
+
+    const mediaAfterRestart = await app.inject({
+      method: "GET",
+      url: `/receipt-drafts/${encodeURIComponent(draft.id)}/recovery-photos/photo-durable-001/media`,
+      headers: headers(accessA),
+    });
+    assert.equal(mediaAfterRestart.statusCode, 200, mediaAfterRestart.body);
+    assert.deepEqual(mediaAfterRestart.rawPayload, bytes);
+  } finally {
+    await app.close();
+    await db.close();
+    await rm(mediaRoot, { recursive: true, force: true });
+  }
+});
+
+test("photo candidates stay harmless until explicit assignment and rejection invalidates stale evidence", async () => {
+  const db = await createTestDatabase();
+  const mediaRoot = await mkdtemp(join(tmpdir(), "groceries-recovery-candidate-"));
+  const app = await createApp(db, mediaRoot);
+  try {
+    await seedAccess(db);
+    await insertProduct(db, "gtin:0400000000100", "Detected tea");
+    const draft = await createDraft(app, accessA, "recovery-assignment-001");
+    const line = stockLine(draft);
+    const photo = await uploadPhoto(app, accessA, draft.id, "photo-assignment-001", Buffer.from("photo"));
+    assert.equal(photo.statusCode, 200, photo.body);
+
+    const proposed = {
+      candidateId: "candidate-tea-001",
+      provider: "test-vision",
+      providerVersion: "v1",
+      label: "Lipton tea",
+      brand: "Lipton",
+      productId: "gtin:0400000000100",
+      packQuantity: { value: 1.5, unit: "l" },
+      sourceRegion: { page: 0, x: 10, y: 20, width: 100, height: 80 },
+      confidence: 0.91,
+    };
+    const firstCandidate = await addCandidate(app, accessA, draft.id, "photo-assignment-001", proposed);
+    assert.equal(firstCandidate.statusCode, 200, firstCandidate.body);
+    const repeatedCandidate = await addCandidate(app, accessA, draft.id, "photo-assignment-001", proposed);
+    assert.equal(repeatedCandidate.statusCode, 200, repeatedCandidate.body);
+    const changedCandidate = await addCandidate(app, accessA, draft.id, "photo-assignment-001", {
+      ...proposed,
+      label: "Changed label",
+    });
+    assert.equal(changedCandidate.statusCode, 409, changedCandidate.body);
+
+    const extra = await addCandidate(app, accessA, draft.id, "photo-assignment-001", {
+      candidateId: "candidate-extra-001",
+      provider: "test-vision",
+      label: "Unrelated package",
+      confidence: 0.55,
+    });
+    assert.equal(extra.statusCode, 200, extra.body);
+
+    const beforeAssignment = await db.query<{
+      purchases: number | string;
+      lots: number | string;
+      movements: number | string;
+    } & Record<string, unknown>>(
+      `SELECT (SELECT count(*)::int FROM purchases) AS purchases,
+              (SELECT count(*)::int FROM stock_lots) AS lots,
+              (SELECT count(*)::int FROM stock_movements) AS movements`,
+    );
+    assert.deepEqual(
+      [
+        Number(beforeAssignment.rows[0]?.purchases),
+        Number(beforeAssignment.rows[0]?.lots),
+        Number(beforeAssignment.rows[0]?.movements),
+      ],
+      [0, 0, 0],
+    );
+
+    const assignPayload = {
+      action: "assign",
+      assignmentId: "assignment-tea-001",
+      lineId: line.id,
+      productId: "gtin:0400000000100",
+    };
+    const assigned = await app.inject({
+      method: "PATCH",
+      url: `/receipt-drafts/${encodeURIComponent(draft.id)}/recovery-photos/photo-assignment-001/candidates/candidate-tea-001/assignment`,
+      headers: headers(accessA),
+      payload: assignPayload,
+    });
+    assert.equal(assigned.statusCode, 200, assigned.body);
+    const assignedDraft = assigned.json<{ draft: Draft }>().draft;
+    const assignedLine = assignedDraft.lines.find((candidate) => candidate.id === line.id);
+    assert.equal(assignedLine?.productId, "gtin:0400000000100");
+    assert.equal(assignedLine?.productResolution, "recovery_photo");
+    assert.equal(assignedDraft.reviewRevision, draft.reviewRevision + 1);
+    assert.equal(assignedDraft.productMatchRevision, draft.productMatchRevision + 1);
+
+    const repeatedAssignment = await app.inject({
+      method: "PATCH",
+      url: `/receipt-drafts/${encodeURIComponent(draft.id)}/recovery-photos/photo-assignment-001/candidates/candidate-tea-001/assignment`,
+      headers: headers(accessA),
+      payload: assignPayload,
+    });
+    assert.equal(repeatedAssignment.statusCode, 200, repeatedAssignment.body);
+    const assignmentCount = await db.query<{ count: number | string } & Record<string, unknown>>(
+      `SELECT count(*)::int AS count FROM receipt_recovery_assignments`,
+    );
+    assert.equal(Number(assignmentCount.rows[0]?.count), 1);
+
+    const afterAssignment = await db.query<{
+      purchases: number | string;
+      lots: number | string;
+      movements: number | string;
+    } & Record<string, unknown>>(
+      `SELECT (SELECT count(*)::int FROM purchases) AS purchases,
+              (SELECT count(*)::int FROM stock_lots) AS lots,
+              (SELECT count(*)::int FROM stock_movements) AS movements`,
+    );
+    assert.deepEqual(
+      [
+        Number(afterAssignment.rows[0]?.purchases),
+        Number(afterAssignment.rows[0]?.lots),
+        Number(afterAssignment.rows[0]?.movements),
+      ],
+      [0, 0, 0],
+    );
+
+    const rejected = await app.inject({
+      method: "PATCH",
+      url: `/receipt-drafts/${encodeURIComponent(draft.id)}/lines/${encodeURIComponent(line.id)}/product`,
+      headers: headers(accessA),
+      payload: { action: "reject" },
+    });
+    assert.equal(rejected.statusCode, 200, rejected.body);
+
+    const recovery = await readRecovery(app, accessA, draft.id);
+    const candidates = recovery[0]?.candidates ?? [];
+    const rejectedCandidate = candidates.find((candidate) => candidate.clientCandidateId === "candidate-tea-001");
+    const extraCandidate = candidates.find((candidate) => candidate.clientCandidateId === "candidate-extra-001");
+    assert.equal(rejectedCandidate?.state, "rejected");
+    assert.equal(rejectedCandidate?.assignments[0]?.state, "rejected");
+    assert.equal(extraCandidate?.state, "proposed");
+
+    const reassignRejected = await app.inject({
+      method: "PATCH",
+      url: `/receipt-drafts/${encodeURIComponent(draft.id)}/recovery-photos/photo-assignment-001/candidates/candidate-tea-001/assignment`,
+      headers: headers(accessA),
+      payload: {
+        action: "assign",
+        assignmentId: "assignment-tea-002",
+        lineId: line.id,
+        productId: "gtin:0400000000100",
+      },
+    });
+    assert.equal(reassignRejected.statusCode, 409, reassignRejected.body);
+  } finally {
+    await app.close();
+    await db.close();
+    await rm(mediaRoot, { recursive: true, force: true });
+  }
+});
+
+test("recovery assignment is limited to pending stock lines in the same draft", async () => {
+  const db = await createTestDatabase();
+  const mediaRoot = await mkdtemp(join(tmpdir(), "groceries-recovery-line-scope-"));
+  const app = await createApp(db, mediaRoot);
+  try {
+    await seedAccess(db);
+    await insertProduct(db, "gtin:0400000000200", "Scoped product");
+    const draft = await createDraft(app, accessA, "recovery-scope-001");
+    const otherDraft = await createDraft(app, accessA, "recovery-scope-002");
+    const line = stockLine(draft);
+    const otherLine = stockLine(otherDraft);
+    const nonStockLine = draft.lines.find((candidate) => candidate.role !== "stock");
+    assert.ok(nonStockLine, "Fixture must contain a non-stock line");
+
+    const photo = await uploadPhoto(app, accessA, draft.id, "photo-scope-001", Buffer.from("scope photo"));
+    assert.equal(photo.statusCode, 200, photo.body);
+    for (const candidateId of ["candidate-scope-a", "candidate-scope-b", "candidate-scope-c"]) {
+      const candidate = await addCandidate(app, accessA, draft.id, "photo-scope-001", {
+        candidateId,
+        provider: "test-vision",
+        productId: "gtin:0400000000200",
+      });
+      assert.equal(candidate.statusCode, 200, candidate.body);
+    }
+
+    const wrongDraft = await app.inject({
+      method: "PATCH",
+      url: `/receipt-drafts/${encodeURIComponent(draft.id)}/recovery-photos/photo-scope-001/candidates/candidate-scope-a/assignment`,
+      headers: headers(accessA),
+      payload: {
+        action: "assign",
+        assignmentId: "assignment-wrong-draft",
+        lineId: otherLine.id,
+        productId: "gtin:0400000000200",
+      },
+    });
+    assert.equal(wrongDraft.statusCode, 404, wrongDraft.body);
+
+    const nonStock = await app.inject({
+      method: "PATCH",
+      url: `/receipt-drafts/${encodeURIComponent(draft.id)}/recovery-photos/photo-scope-001/candidates/candidate-scope-b/assignment`,
+      headers: headers(accessA),
+      payload: {
+        action: "assign",
+        assignmentId: "assignment-non-stock",
+        lineId: nonStockLine.id,
+        productId: "gtin:0400000000200",
+      },
+    });
+    assert.equal(nonStock.statusCode, 400, nonStock.body);
+
+    const assigned = await app.inject({
+      method: "PATCH",
+      url: `/receipt-drafts/${encodeURIComponent(draft.id)}/recovery-photos/photo-scope-001/candidates/candidate-scope-c/assignment`,
+      headers: headers(accessA),
+      payload: {
+        action: "assign",
+        assignmentId: "assignment-confirmed-line",
+        lineId: line.id,
+        productId: "gtin:0400000000200",
+      },
+    });
+    assert.equal(assigned.statusCode, 200, assigned.body);
+    const assignedDraft = assigned.json<{ draft: Draft }>().draft;
+
+    const confirmed = await app.inject({
+      method: "POST",
+      url: `/receipt-drafts/${encodeURIComponent(draft.id)}/confirm`,
+      headers: headers(accessA),
+      payload: {
+        operationId: "confirm-recovery-line-001",
+        reviewRevision: assignedDraft.reviewRevision,
+        productMatchRevision: assignedDraft.productMatchRevision,
+        lineIds: [line.id],
+      },
+    });
+    assert.equal(confirmed.statusCode, 200, confirmed.body);
+
+    const fourth = await addCandidate(app, accessA, draft.id, "photo-scope-001", {
+      candidateId: "candidate-scope-d",
+      provider: "test-vision",
+      productId: "gtin:0400000000200",
+    });
+    assert.equal(fourth.statusCode, 200, fourth.body);
+    const confirmedLine = await app.inject({
+      method: "PATCH",
+      url: `/receipt-drafts/${encodeURIComponent(draft.id)}/recovery-photos/photo-scope-001/candidates/candidate-scope-d/assignment`,
+      headers: headers(accessA),
+      payload: {
+        action: "assign",
+        assignmentId: "assignment-after-confirm",
+        lineId: line.id,
+        productId: "gtin:0400000000200",
+      },
+    });
+    assert.equal(confirmedLine.statusCode, 409, confirmedLine.body);
+  } finally {
+    await app.close();
+    await db.close();
+    await rm(mediaRoot, { recursive: true, force: true });
+  }
+});
+
+test("concurrent PostgreSQL recovery retries stay idempotent and same-line assignments conflict cleanly", { skip: !postgresDatabaseUrl }, async () => {
+  const db = await createTestDatabase({ databaseUrl: postgresDatabaseUrl!, resetDatabase: true });
+  const mediaRoot = await mkdtemp(join(tmpdir(), "groceries-recovery-postgres-"));
+  const app = await createApp(db, mediaRoot);
+  try {
+    await seedAccess(db);
+    await insertProduct(db, "gtin:0400000000300", "Concurrent product A");
+    await insertProduct(db, "gtin:0400000000301", "Concurrent product B");
+    const draft = await createDraft(app, accessA, "recovery-postgres-concurrency-001");
+    const line = stockLine(draft);
+
+    const photoBytes = Buffer.from("concurrent grouped photo");
+    const photoResponses = await Promise.all([
+      uploadPhoto(app, accessA, draft.id, "photo-concurrent-001", photoBytes),
+      uploadPhoto(app, accessA, draft.id, "photo-concurrent-001", photoBytes),
+    ]);
+    assert.deepEqual(photoResponses.map((response) => response.statusCode).sort(), [200, 200]);
+
+    const candidatePayload = {
+      candidateId: "candidate-concurrent-a",
+      provider: "test-vision",
+      productId: "gtin:0400000000300",
+      confidence: 0.9,
+    };
+    const candidateResponses = await Promise.all([
+      addCandidate(app, accessA, draft.id, "photo-concurrent-001", candidatePayload),
+      addCandidate(app, accessA, draft.id, "photo-concurrent-001", candidatePayload),
+    ]);
+    assert.deepEqual(candidateResponses.map((response) => response.statusCode).sort(), [200, 200]);
+
+    const assignmentUrl = `/receipt-drafts/${encodeURIComponent(draft.id)}/recovery-photos/photo-concurrent-001/candidates/candidate-concurrent-a/assignment`;
+    const assignmentPayload = {
+      action: "assign",
+      assignmentId: "assignment-concurrent-a",
+      lineId: line.id,
+      productId: "gtin:0400000000300",
+    };
+    const assignmentResponses = await Promise.all([
+      app.inject({ method: "PATCH", url: assignmentUrl, headers: headers(accessA), payload: assignmentPayload }),
+      app.inject({ method: "PATCH", url: assignmentUrl, headers: headers(accessA), payload: assignmentPayload }),
+    ]);
+    assert.deepEqual(assignmentResponses.map((response) => response.statusCode).sort(), [200, 200]);
+
+    const secondDraft = await createDraft(app, accessA, "recovery-postgres-concurrency-002");
+    const secondLine = stockLine(secondDraft);
+    assert.equal(
+      (await uploadPhoto(app, accessA, secondDraft.id, "photo-concurrent-002", Buffer.from("second grouped photo"))).statusCode,
+      200,
+    );
+    for (const [candidateId, productId] of [
+      ["candidate-concurrent-b", "gtin:0400000000300"],
+      ["candidate-concurrent-c", "gtin:0400000000301"],
+    ] as const) {
+      const response = await addCandidate(app, accessA, secondDraft.id, "photo-concurrent-002", {
+        candidateId,
+        provider: "test-vision",
+        productId,
+      });
+      assert.equal(response.statusCode, 200, response.body);
+    }
+
+    const competingAssignments = await Promise.all([
+      app.inject({
+        method: "PATCH",
+        url: `/receipt-drafts/${encodeURIComponent(secondDraft.id)}/recovery-photos/photo-concurrent-002/candidates/candidate-concurrent-b/assignment`,
+        headers: headers(accessA),
+        payload: {
+          action: "assign",
+          assignmentId: "assignment-concurrent-b",
+          lineId: secondLine.id,
+          productId: "gtin:0400000000300",
+        },
+      }),
+      app.inject({
+        method: "PATCH",
+        url: `/receipt-drafts/${encodeURIComponent(secondDraft.id)}/recovery-photos/photo-concurrent-002/candidates/candidate-concurrent-c/assignment`,
+        headers: headers(accessA),
+        payload: {
+          action: "assign",
+          assignmentId: "assignment-concurrent-c",
+          lineId: secondLine.id,
+          productId: "gtin:0400000000301",
+        },
+      }),
+    ]);
+    assert.deepEqual(competingAssignments.map((response) => response.statusCode).sort(), [200, 409]);
+    assert.ok(
+      competingAssignments.find((response) => response.statusCode === 409)?.body.includes("Reject the current product match"),
+      "The losing assignment should fail at the API invariant instead of surfacing a database uniqueness error",
+    );
+
+    const counts = await db.query<{
+      photos: number | string;
+      candidates: number | string;
+      accepted_assignments: number | string;
+    } & Record<string, unknown>>(
+      `SELECT
+         (SELECT count(*)::int FROM receipt_recovery_photos) AS photos,
+         (SELECT count(*)::int FROM receipt_recovery_candidates) AS candidates,
+         (SELECT count(*)::int FROM receipt_recovery_assignments WHERE state='accepted') AS accepted_assignments`,
+    );
+    assert.deepEqual(
+      [
+        Number(counts.rows[0]?.photos),
+        Number(counts.rows[0]?.candidates),
+        Number(counts.rows[0]?.accepted_assignments),
+      ],
+      [2, 3, 2],
+    );
+  } finally {
+    await app.close();
+    await db.close();
+    await rm(mediaRoot, { recursive: true, force: true });
+  }
+});

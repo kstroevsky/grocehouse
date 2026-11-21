@@ -83,7 +83,8 @@ export type ProductResolutionMethod =
   | "external_search"
   | "manual"
   | "new_product"
-  | "generic";
+  | "generic"
+  | "recovery_photo";
 
 export interface ReceiptDraft {
   id: string;

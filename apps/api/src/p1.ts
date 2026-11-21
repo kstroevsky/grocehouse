@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import {
   barcodeLookupRequestSchema,
@@ -6,6 +7,8 @@ import {
   correctStockRequestSchema,
   createFixtureDraftRequestSchema,
   externalProductSearchRequestSchema,
+  receiptRecoveryAssignmentRequestSchema,
+  receiptRecoveryCandidateRequestSchema,
   resolveDuplicateReviewRequestSchema,
   resolveDraftLineProductRequestSchema,
   stockActionRequestSchema,
@@ -132,6 +135,51 @@ interface ReceiptIntakeRow extends Record<string, unknown> {
   media_storage_key: string | null;
   media_content_type: string | null;
   media_size_bytes: number | string | null;
+}
+
+interface RecoveryPhotoRow extends Record<string, unknown> {
+  id: string;
+  client_photo_id: string;
+  receipt_draft_id: string;
+  media_storage_key: string;
+  original_name: string;
+  content_type: string;
+  size_bytes: number | string;
+  sha256: string;
+  created_by_member_id: string;
+  created_at: string | Date;
+}
+
+interface RecoveryCandidateRow extends Record<string, unknown> {
+  id: string;
+  recovery_photo_id: string;
+  client_candidate_id: string;
+  provider: string;
+  provider_version: string | null;
+  label: string | null;
+  brand: string | null;
+  barcode: string | null;
+  pack_quantity: number | string | null;
+  pack_unit: NonNullable<ReceiptLineCandidate["packageQuantity"]>["unit"] | null;
+  product_id: string | null;
+  source_region: ReceiptLineCandidate["sourceRegion"] | string | null;
+  confidence: number | string | null;
+  payload_hash: string;
+  state: "proposed" | "assigned" | "rejected";
+  created_at: string | Date;
+}
+
+interface RecoveryAssignmentRow extends Record<string, unknown> {
+  id: string;
+  client_assignment_id: string;
+  recovery_candidate_id: string;
+  receipt_line_id: string;
+  product_id: string;
+  payload_hash: string;
+  state: "accepted" | "rejected" | "superseded";
+  confirmed_by_member_id: string;
+  confirmed_at: string | Date;
+  superseded_at: string | Date | null;
 }
 
 type ReceiptExtractor = (imagePath: string, draftId: string) => Promise<ReceiptDraft>;
@@ -446,6 +494,144 @@ async function requireAccessibleProduct(db: DatabaseSession, householdId: string
     [productId, householdId],
   );
   if (!product.rows[0]) throw apiError(404, `Product ${productId} was not found`);
+}
+
+async function requireEditableRecoveryDraft(
+  db: DatabaseSession,
+  householdId: string,
+  draftId: string,
+): Promise<void> {
+  const draft = await db.query<{ status: string } & Record<string, unknown>>(
+    `SELECT status FROM receipt_drafts WHERE id=$1 AND household_id=$2 FOR UPDATE`,
+    [draftId, householdId],
+  );
+  if (!draft.rows[0]) throw apiError(404, `Receipt draft ${draftId} was not found`);
+  if (draft.rows[0].status === "confirmed") throw apiError(409, "Confirmed receipts cannot accept recovery evidence");
+}
+
+async function requireRecoveryPhoto(
+  db: DatabaseSession,
+  householdId: string,
+  draftId: string,
+  clientPhotoId: string,
+): Promise<RecoveryPhotoRow> {
+  const result = await db.query<RecoveryPhotoRow>(
+    `SELECT p.id, p.client_photo_id, p.receipt_draft_id, p.media_storage_key,
+            p.original_name, p.content_type, p.size_bytes, p.sha256,
+            p.created_by_member_id, p.created_at
+       FROM receipt_recovery_photos p
+      WHERE p.household_id=$1 AND p.receipt_draft_id=$2 AND p.client_photo_id=$3`,
+    [householdId, draftId, clientPhotoId],
+  );
+  const photo = result.rows[0];
+  if (!photo) throw apiError(404, `Recovery photo ${clientPhotoId} was not found`);
+  return photo;
+}
+
+async function loadRecoveryPhotos(
+  db: DatabaseSession,
+  householdId: string,
+  draftId: string,
+) {
+  const draft = await db.query<{ id: string } & Record<string, unknown>>(
+    `SELECT id FROM receipt_drafts WHERE id=$1 AND household_id=$2`,
+    [draftId, householdId],
+  );
+  if (!draft.rows[0]) throw apiError(404, `Receipt draft ${draftId} was not found`);
+
+  const photos = await db.query<RecoveryPhotoRow>(
+    `SELECT id, client_photo_id, receipt_draft_id, media_storage_key, original_name,
+            content_type, size_bytes, sha256, created_by_member_id, created_at
+       FROM receipt_recovery_photos
+      WHERE household_id=$1 AND receipt_draft_id=$2
+      ORDER BY created_at, id`,
+    [householdId, draftId],
+  );
+  if (photos.rows.length === 0) return [];
+
+  const candidates = await db.query<RecoveryCandidateRow>(
+    `SELECT c.id, c.recovery_photo_id, c.client_candidate_id, c.provider, c.provider_version,
+            c.label, c.brand, c.barcode, c.pack_quantity, c.pack_unit, c.product_id,
+            c.source_region, c.confidence, c.payload_hash, c.state, c.created_at
+       FROM receipt_recovery_candidates c
+       JOIN receipt_recovery_photos p ON p.id=c.recovery_photo_id
+      WHERE p.household_id=$1 AND p.receipt_draft_id=$2
+      ORDER BY c.created_at, c.id`,
+    [householdId, draftId],
+  );
+  const assignments = await db.query<RecoveryAssignmentRow>(
+    `SELECT a.id, a.client_assignment_id, a.recovery_candidate_id, a.receipt_line_id,
+            a.product_id, a.payload_hash, a.state, a.confirmed_by_member_id,
+            a.confirmed_at, a.superseded_at
+       FROM receipt_recovery_assignments a
+       JOIN receipt_recovery_candidates c ON c.id=a.recovery_candidate_id
+       JOIN receipt_recovery_photos p ON p.id=c.recovery_photo_id
+      WHERE p.household_id=$1 AND p.receipt_draft_id=$2
+      ORDER BY a.confirmed_at, a.id`,
+    [householdId, draftId],
+  );
+
+  return photos.rows.map((photo) => ({
+    id: photo.id,
+    clientPhotoId: photo.client_photo_id,
+    originalName: photo.original_name,
+    contentType: photo.content_type,
+    sizeBytes: Number(photo.size_bytes),
+    sha256: photo.sha256,
+    createdByMemberId: photo.created_by_member_id,
+    createdAt: iso(photo.created_at),
+    candidates: candidates.rows
+      .filter((candidate) => candidate.recovery_photo_id === photo.id)
+      .map((candidate) => ({
+        id: candidate.id,
+        clientCandidateId: candidate.client_candidate_id,
+        provider: candidate.provider,
+        providerVersion: candidate.provider_version ?? undefined,
+        label: candidate.label ?? undefined,
+        brand: candidate.brand ?? undefined,
+        barcode: candidate.barcode ?? undefined,
+        packQuantity: candidate.pack_quantity === null || !candidate.pack_unit
+          ? undefined
+          : { value: Number(candidate.pack_quantity), unit: candidate.pack_unit },
+        productId: candidate.product_id ?? undefined,
+        sourceRegion: jsonValue<ReceiptLineCandidate["sourceRegion"]>(candidate.source_region),
+        confidence: candidate.confidence === null ? undefined : Number(candidate.confidence),
+        state: candidate.state,
+        createdAt: iso(candidate.created_at),
+        assignments: assignments.rows
+          .filter((assignment) => assignment.recovery_candidate_id === candidate.id)
+          .map((assignment) => ({
+            id: assignment.id,
+            clientAssignmentId: assignment.client_assignment_id,
+            lineId: assignment.receipt_line_id,
+            productId: assignment.product_id,
+            state: assignment.state,
+            confirmedByMemberId: assignment.confirmed_by_member_id,
+            confirmedAt: iso(assignment.confirmed_at),
+            supersededAt: assignment.superseded_at ? iso(assignment.superseded_at) : undefined,
+          })),
+      })),
+  }));
+}
+
+async function supersedeRecoveryAssignmentsForLine(
+  tx: DatabaseSession,
+  lineId: string,
+  candidateState: "proposed" | "rejected",
+): Promise<void> {
+  const active = await tx.query<{ recovery_candidate_id: string } & Record<string, unknown>>(
+    `UPDATE receipt_recovery_assignments
+        SET state=$2, superseded_at=now()
+      WHERE receipt_line_id=$1 AND state='accepted'
+      RETURNING recovery_candidate_id`,
+    [lineId, candidateState === "rejected" ? "rejected" : "superseded"],
+  );
+  for (const assignment of active.rows) {
+    await tx.query(
+      `UPDATE receipt_recovery_candidates SET state=$2 WHERE id=$1`,
+      [assignment.recovery_candidate_id, candidateState],
+    );
+  }
 }
 
 async function initializeMatchingMetrics(
@@ -1523,6 +1709,279 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
     return { draft: await loadDraft(db, draftId, access.householdId) };
   });
 
+  app.post<{ Params: { draftId: string }; Querystring: { photoId?: string } }>(
+    "/receipt-drafts/:draftId/recovery-photos",
+    async (request) => {
+      const access = accessFor(request);
+      const clientPhotoId = request.query.photoId?.trim();
+      if (!clientPhotoId || clientPhotoId.length < 8 || clientPhotoId.length > 200) {
+        throw apiError(400, "A stable photoId is required");
+      }
+      const upload = await request.file();
+      if (!upload) throw apiError(400, "A grouped recovery image is required");
+      if (!upload.mimetype.startsWith("image/")) throw apiError(415, "Recovery upload must be an image");
+      const buffer = await upload.toBuffer();
+      if (buffer.length === 0) throw apiError(400, "Recovery image is empty");
+
+      const sha256 = createHash("sha256").update(buffer).digest("hex");
+      const persisted = await receiptMediaStore.persist(buffer, sha256);
+      const photoStorageId = householdScopedId(
+        "recovery-photo",
+        access.householdId,
+        `${request.params.draftId}:${clientPhotoId}`,
+      );
+
+      await db.transaction(async (tx) => {
+        await requireEditableRecoveryDraft(tx, access.householdId, request.params.draftId);
+        const existing = await tx.query<{ sha256: string } & Record<string, unknown>>(
+          `SELECT sha256
+             FROM receipt_recovery_photos
+            WHERE household_id=$1 AND receipt_draft_id=$2 AND client_photo_id=$3`,
+          [access.householdId, request.params.draftId, clientPhotoId],
+        );
+        if (existing.rows[0]) {
+          if (existing.rows[0].sha256 !== sha256) {
+            throw apiError(409, `Recovery photo ${clientPhotoId} was already used for different image evidence`);
+          }
+          return;
+        }
+        await tx.query(
+          `INSERT INTO receipt_recovery_photos
+            (id, household_id, receipt_draft_id, client_photo_id, media_storage_key,
+             original_name, content_type, size_bytes, sha256, created_by_member_id)
+           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+          [
+            photoStorageId,
+            access.householdId,
+            request.params.draftId,
+            clientPhotoId,
+            persisted.storageKey,
+            upload.filename,
+            upload.mimetype,
+            persisted.sizeBytes,
+            sha256,
+            access.memberId,
+          ],
+        );
+      });
+
+      const recoveryPhotos = await loadRecoveryPhotos(db, access.householdId, request.params.draftId);
+      return { recoveryPhoto: recoveryPhotos.find((photo) => photo.clientPhotoId === clientPhotoId) };
+    },
+  );
+
+  app.get<{ Params: { draftId: string } }>("/receipt-drafts/:draftId/recovery-photos", async (request) => {
+    const access = accessFor(request);
+    return { recoveryPhotos: await loadRecoveryPhotos(db, access.householdId, request.params.draftId) };
+  });
+
+  app.get<{ Params: { draftId: string; photoId: string } }>(
+    "/receipt-drafts/:draftId/recovery-photos/:photoId/media",
+    async (request, reply) => {
+      const access = accessFor(request);
+      const photo = await requireRecoveryPhoto(
+        db,
+        access.householdId,
+        request.params.draftId,
+        request.params.photoId,
+      );
+      const path = await receiptMediaStore.resolvePath(photo.media_storage_key, photo.sha256);
+      const buffer = await readFile(path);
+      return reply.type(photo.content_type).send(buffer);
+    },
+  );
+
+  app.post<{ Params: { draftId: string; photoId: string } }>(
+    "/receipt-drafts/:draftId/recovery-photos/:photoId/candidates",
+    async (request) => {
+      const access = accessFor(request);
+      const body = receiptRecoveryCandidateRequestSchema.parse(request.body);
+      const candidatePayloadHash = payloadHash(body);
+
+      await db.transaction(async (tx) => {
+        await requireEditableRecoveryDraft(tx, access.householdId, request.params.draftId);
+        const photo = await requireRecoveryPhoto(
+          tx,
+          access.householdId,
+          request.params.draftId,
+          request.params.photoId,
+        );
+        if (body.productId) await requireAccessibleProduct(tx, access.householdId, body.productId);
+
+        const existing = await tx.query<{ payload_hash: string } & Record<string, unknown>>(
+          `SELECT payload_hash
+             FROM receipt_recovery_candidates
+            WHERE recovery_photo_id=$1 AND client_candidate_id=$2`,
+          [photo.id, body.candidateId],
+        );
+        if (existing.rows[0]) {
+          if (existing.rows[0].payload_hash !== candidatePayloadHash) {
+            throw apiError(409, `Recovery candidate ${body.candidateId} was retried with different evidence`);
+          }
+          return;
+        }
+
+        const candidateStorageId = householdScopedId(
+          "recovery-candidate",
+          access.householdId,
+          `${photo.id}:${body.candidateId}`,
+        );
+        await tx.query(
+          `INSERT INTO receipt_recovery_candidates
+            (id, recovery_photo_id, client_candidate_id, provider, provider_version,
+             label, brand, barcode, pack_quantity, pack_unit, product_id, source_region,
+             confidence, payload_hash)
+           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13,$14)`,
+          [
+            candidateStorageId,
+            photo.id,
+            body.candidateId,
+            body.provider,
+            body.providerVersion ?? null,
+            body.label ?? null,
+            body.brand ?? null,
+            body.barcode ?? null,
+            body.packQuantity?.value ?? null,
+            body.packQuantity?.unit ?? null,
+            body.productId ?? null,
+            body.sourceRegion ? JSON.stringify(body.sourceRegion) : null,
+            body.confidence ?? null,
+            candidatePayloadHash,
+          ],
+        );
+      });
+
+      return { recoveryPhotos: await loadRecoveryPhotos(db, access.householdId, request.params.draftId) };
+    },
+  );
+
+  app.patch<{ Params: { draftId: string; photoId: string; candidateId: string } }>(
+    "/receipt-drafts/:draftId/recovery-photos/:photoId/candidates/:candidateId/assignment",
+    async (request) => {
+      const access = accessFor(request);
+      const body = receiptRecoveryAssignmentRequestSchema.parse(request.body);
+
+      await db.transaction(async (tx) => {
+        await requireEditableRecoveryDraft(tx, access.householdId, request.params.draftId);
+        const photo = await requireRecoveryPhoto(
+          tx,
+          access.householdId,
+          request.params.draftId,
+          request.params.photoId,
+        );
+        const candidateResult = await tx.query<RecoveryCandidateRow>(
+          `SELECT id, recovery_photo_id, client_candidate_id, provider, provider_version,
+                  label, brand, barcode, pack_quantity, pack_unit, product_id,
+                  source_region, confidence, payload_hash, state, created_at
+             FROM receipt_recovery_candidates
+            WHERE recovery_photo_id=$1 AND client_candidate_id=$2
+            FOR UPDATE`,
+          [photo.id, request.params.candidateId],
+        );
+        const candidate = candidateResult.rows[0];
+        if (!candidate) throw apiError(404, `Recovery candidate ${request.params.candidateId} was not found`);
+
+        if (body.action === "reject") {
+          const active = await tx.query<{ id: string } & Record<string, unknown>>(
+            `SELECT id FROM receipt_recovery_assignments
+              WHERE recovery_candidate_id=$1 AND state='accepted'`,
+            [candidate.id],
+          );
+          if (active.rows[0]) {
+            throw apiError(409, "Reject the current receipt-line product match before rejecting assigned photo evidence");
+          }
+          await tx.query(
+            `UPDATE receipt_recovery_candidates SET state='rejected' WHERE id=$1`,
+            [candidate.id],
+          );
+          return;
+        }
+
+        const assignmentPayloadHash = payloadHash({ lineId: body.lineId, productId: body.productId });
+        const existing = await tx.query<RecoveryAssignmentRow>(
+          `SELECT id, client_assignment_id, recovery_candidate_id, receipt_line_id, product_id,
+                  payload_hash, state, confirmed_by_member_id, confirmed_at, superseded_at
+             FROM receipt_recovery_assignments
+            WHERE recovery_candidate_id=$1 AND client_assignment_id=$2`,
+          [candidate.id, body.assignmentId],
+        );
+        if (existing.rows[0]) {
+          if (existing.rows[0].payload_hash !== assignmentPayloadHash) {
+            throw apiError(409, `Recovery assignment ${body.assignmentId} was retried with different evidence`);
+          }
+          return;
+        }
+        if (candidate.state === "rejected") throw apiError(409, "Rejected photo evidence cannot be assigned");
+
+        const activeCandidate = await tx.query<{ id: string } & Record<string, unknown>>(
+          `SELECT id FROM receipt_recovery_assignments
+            WHERE recovery_candidate_id=$1 AND state='accepted'`,
+          [candidate.id],
+        );
+        if (activeCandidate.rows[0]) {
+          throw apiError(409, "This recovery candidate is already assigned to a receipt line");
+        }
+
+        await requireAccessibleProduct(tx, access.householdId, body.productId);
+        await requireUnresolvedProductLine(
+          tx,
+          access.householdId,
+          request.params.draftId,
+          body.lineId,
+        );
+
+        const assignmentStorageId = householdScopedId(
+          "recovery-assignment",
+          access.householdId,
+          `${candidate.id}:${body.assignmentId}`,
+        );
+        await tx.query(
+          `INSERT INTO receipt_recovery_assignments
+            (id, client_assignment_id, recovery_candidate_id, receipt_line_id, product_id,
+             payload_hash, state, confirmed_by_member_id)
+           VALUES($1,$2,$3,$4,$5,$6,'accepted',$7)`,
+          [
+            assignmentStorageId,
+            body.assignmentId,
+            candidate.id,
+            body.lineId,
+            body.productId,
+            assignmentPayloadHash,
+            access.memberId,
+          ],
+        );
+        await tx.query(
+          `UPDATE receipt_recovery_candidates SET state='assigned' WHERE id=$1`,
+          [candidate.id],
+        );
+        await tx.query(
+          `UPDATE receipt_line_candidates
+              SET product_id=$1, product_resolution='recovery_photo'
+            WHERE id=$2 AND draft_id=$3`,
+          [body.productId, body.lineId, request.params.draftId],
+        );
+        await tx.query(
+          `UPDATE receipt_drafts
+              SET review_revision=review_revision+1,
+                  product_match_revision=product_match_revision+1
+            WHERE id=$1 AND household_id=$2`,
+          [request.params.draftId, access.householdId],
+        );
+        await tx.query(
+          `UPDATE matching_session_metrics
+              SET correction_count=correction_count+1
+            WHERE receipt_draft_id=$1 AND household_id=$2`,
+          [request.params.draftId, access.householdId],
+        );
+      });
+
+      return {
+        draft: await loadDraft(db, request.params.draftId, access.householdId),
+        recoveryPhotos: await loadRecoveryPhotos(db, access.householdId, request.params.draftId),
+      };
+    },
+  );
+
   app.get<{ Params: { draftId: string } }>("/receipt-drafts/:draftId", async (request) => {
     const access = accessFor(request);
     return { draft: await loadDraft(db, request.params.draftId, access.householdId) };
@@ -1696,6 +2155,13 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
       const changed = line.rows[0].product_id !== productId;
       const rejectedPreselection = body.action === "reject"
         && (line.rows[0].product_resolution === "retailer_alias" || line.rows[0].product_resolution === "receipt_history");
+      if (changed) {
+        await supersedeRecoveryAssignmentsForLine(
+          tx,
+          request.params.lineId,
+          body.action === "reject" ? "rejected" : "proposed",
+        );
+      }
       await tx.query(
         `UPDATE receipt_line_candidates SET product_id=$1, product_resolution=$2 WHERE id=$3 AND draft_id=$4`,
         [productId, productResolution, request.params.lineId, request.params.draftId],
