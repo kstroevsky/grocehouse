@@ -1,5 +1,13 @@
 import * as SQLite from "expo-sqlite";
-import type { PantryItem } from "./api";
+import type { StocktakeSession } from "@groceries/domain";
+import type {
+  MatchingMetrics,
+  MovementItem,
+  PantryItem,
+  PriceHistoryItem,
+  ProductOption,
+  PurchaseItem,
+} from "./api";
 import {
   LEGACY_HOUSEHOLD_ID,
   LEGACY_MEMBER_ID,
@@ -15,7 +23,7 @@ import {
 } from "./outbox";
 import { parseCachedPantryItem } from "./pantryCache";
 
-const DB_VERSION = 5;
+const DB_VERSION = 6;
 
 export interface OutboxRow extends OutboxRecord {}
 
@@ -30,6 +38,15 @@ export interface ReceiptSessionRow {
   status: ReceiptSessionStatus;
   confirm_operation_id: string | null;
   updated_at: string;
+}
+
+export interface HouseholdReadSnapshot {
+  stocktake: StocktakeSession | null;
+  movements: MovementItem[];
+  purchases: PurchaseItem[];
+  prices: PriceHistoryItem[];
+  products: ProductOption[];
+  matchingMetrics: MatchingMetrics | null;
 }
 
 export async function openLocalDatabase(): Promise<SQLite.SQLiteDatabase> {
@@ -217,6 +234,17 @@ export async function openLocalDatabase(): Promise<SQLite.SQLiteDatabase> {
       `);
     });
   }
+  if (currentVersion < 6) {
+    await db.execAsync(`
+      CREATE TABLE IF NOT EXISTS household_read_cache (
+        household_id TEXT NOT NULL,
+        member_id TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (household_id, member_id)
+      );
+    `);
+  }
   await db.runAsync(
     `INSERT OR REPLACE INTO local_meta(key,value) VALUES('schema_version',?)`,
     String(DB_VERSION),
@@ -315,6 +343,67 @@ export async function readPantryCache(
     const item = parseCachedPantryItem(row.payload_json);
     return item ? [item] : [];
   });
+}
+
+function parseHouseholdReadSnapshot(payloadJson: string): HouseholdReadSnapshot | null {
+  try {
+    const parsed = JSON.parse(payloadJson) as Partial<HouseholdReadSnapshot> | null;
+    if (!parsed || typeof parsed !== "object") return null;
+    if (!Array.isArray(parsed.movements)) return null;
+    if (!Array.isArray(parsed.purchases)) return null;
+    if (!Array.isArray(parsed.prices)) return null;
+    if (!Array.isArray(parsed.products)) return null;
+    if (parsed.stocktake !== null && typeof parsed.stocktake !== "object") return null;
+    if (parsed.matchingMetrics !== null && typeof parsed.matchingMetrics !== "object") return null;
+    return parsed as HouseholdReadSnapshot;
+  } catch {
+    return null;
+  }
+}
+
+export async function replaceHouseholdReadCache(
+  db: SQLite.SQLiteDatabase,
+  access: AccessContext,
+  snapshot: HouseholdReadSnapshot,
+): Promise<void> {
+  await db.runAsync(
+    `INSERT OR REPLACE INTO household_read_cache(household_id,member_id,payload_json,updated_at)
+     VALUES(?,?,?,?)`,
+    access.householdId,
+    access.memberId,
+    JSON.stringify(snapshot),
+    new Date().toISOString(),
+  );
+}
+
+export async function readHouseholdReadCache(
+  db: SQLite.SQLiteDatabase,
+  access: AccessContext,
+): Promise<HouseholdReadSnapshot | null> {
+  const row = await db.getFirstAsync<{ payload_json: string }>(
+    `SELECT payload_json
+       FROM household_read_cache
+      WHERE household_id=? AND member_id=?`,
+    access.householdId,
+    access.memberId,
+  );
+  return row ? parseHouseholdReadSnapshot(row.payload_json) : null;
+}
+
+export async function replaceCachedStocktake(
+  db: SQLite.SQLiteDatabase,
+  access: AccessContext,
+  stocktake: StocktakeSession | null,
+): Promise<void> {
+  const cached = await readHouseholdReadCache(db, access) ?? {
+    stocktake: null,
+    movements: [],
+    purchases: [],
+    prices: [],
+    products: [],
+    matchingMetrics: null,
+  };
+  await replaceHouseholdReadCache(db, access, { ...cached, stocktake });
 }
 
 export async function createReceiptSession(

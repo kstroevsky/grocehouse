@@ -77,12 +77,15 @@ import {
   outboxOperation,
   pendingOutbox,
   householdSyncRevision,
+  readHouseholdReadCache,
   readPantryCache,
   recoverInterruptedOperations,
   recoverFailedReceiptConfirmation,
   receiptSession,
   replacePantryCache,
   replacePantryCacheFromSync,
+  replaceCachedStocktake,
+  replaceHouseholdReadCache,
   renewReceiptConfirmationOperation,
   schemaVersion,
   unresolvedOutbox,
@@ -212,6 +215,15 @@ export default function App() {
     setPending(queued.filter((item) => item.state === "pending").length);
     setFailedQueued(queued.filter((item) => item.state === "failed").length);
     setPantry(projectPendingPantryMutations(await readPantryCache(database, access), queued));
+    const cachedHousehold = await readHouseholdReadCache(database, access);
+    if (cachedHousehold) {
+      setStocktake(cachedHousehold.stocktake);
+      setMovements(cachedHousehold.movements);
+      setPurchases(cachedHousehold.purchases);
+      setPrices(cachedHousehold.prices);
+      setProducts(cachedHousehold.products);
+      setMatchingMetrics(cachedHousehold.matchingMetrics);
+    }
     const currentSession = await activeReceiptSession(database, access);
     setSession(currentSession);
     if (!currentSession?.confirm_operation_id) {
@@ -243,6 +255,14 @@ export default function App() {
       fetchProducts(),
       fetchMatchingMetrics(),
     ]);
+    await replaceHouseholdReadCache(database, access, {
+      stocktake: nextStocktake,
+      movements: nextMovements,
+      purchases: nextPurchases,
+      prices: nextPrices,
+      products: nextProducts,
+      matchingMetrics: nextMetrics,
+    });
     setStocktake(nextStocktake);
     setMovements(nextMovements);
     setPurchases(nextPurchases);
@@ -914,6 +934,7 @@ export default function App() {
     await withBusy(async () => {
       const existing = await fetchOpenStocktake();
       const next = existing ?? await createStocktake({ sessionId: operationId("stocktake") });
+      await replaceCachedStocktake(db, access, next);
       setStocktake(next);
       setStocktakeInput("");
       setScreen("stocktake");
@@ -922,7 +943,7 @@ export default function App() {
   }
 
   async function reviewStocktakeItem(item: StocktakeItem, action: "count" | "skip") {
-    if (!stocktake) return;
+    if (!db || !stocktake) return;
     const parsedCount = stocktakeInput.trim() === ""
       ? Number.NaN
       : Number(stocktakeInput.trim().replace(",", "."));
@@ -937,15 +958,17 @@ export default function App() {
         action,
         ...(action === "count" ? { countedRemaining: parsedCount } : {}),
       });
+      await replaceCachedStocktake(db, access, next);
       setStocktake(next);
       setStocktakeInput("");
     });
   }
 
   async function cancelActiveStocktake() {
-    if (!stocktake) return;
+    if (!db || !stocktake) return;
     await withBusy(async () => {
       await cancelStocktake(stocktake.id);
+      await replaceCachedStocktake(db, access, null);
       setStocktake(null);
       setStocktakeInput("");
       setScreen("kitchen");
@@ -962,6 +985,7 @@ export default function App() {
           operationId: `stocktake-apply:${stocktake.id}`,
         });
         await replacePantryCache(db, access, applied.pantry);
+        await replaceCachedStocktake(db, access, null);
         setPantry(applied.pantry);
         setStocktake(null);
         setStocktakeInput("");
