@@ -9,6 +9,9 @@ import {
   createStocktakeRequestSchema,
   createFixtureDraftRequestSchema,
   externalProductSearchRequestSchema,
+  openLotRequestSchema,
+  recordFreshnessAssessmentRequestSchema,
+  recordPrintedExpiryRequestSchema,
   receiptRecoveryAssignmentRequestSchema,
   receiptRecoveryCandidateRequestSchema,
   resolveDuplicateReviewRequestSchema,
@@ -249,6 +252,37 @@ function payloadHash(value: unknown): string {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
 }
 
+function openedShelfLifeDays(value: unknown): number | undefined {
+  const parsed = jsonValue<unknown>(value as string | null);
+  const days = typeof parsed === "number"
+    ? parsed
+    : parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>).days
+      : undefined;
+  return typeof days === "number" && Number.isInteger(days) && days > 0 ? days : undefined;
+}
+
+function addUtcDays(value: string, days: number): string {
+  const date = new Date(value);
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
+}
+
+function effectiveExpiry(args: {
+  printedExpiry?: string;
+  openedAt?: string;
+  openedShelfLifeDays?: number;
+}): { date: string; basis: Array<"printed_expiry" | "opened_shelf_life"> } | undefined {
+  const candidates: Array<{ date: string; basis: "printed_expiry" | "opened_shelf_life" }> = [];
+  if (args.printedExpiry) candidates.push({ date: args.printedExpiry, basis: "printed_expiry" });
+  if (args.openedAt && args.openedShelfLifeDays) {
+    candidates.push({ date: addUtcDays(args.openedAt, args.openedShelfLifeDays), basis: "opened_shelf_life" });
+  }
+  if (candidates.length === 0) return undefined;
+  const date = candidates.reduce((earliest, candidate) => candidate.date < earliest ? candidate.date : earliest, candidates[0]!.date);
+  return { date, basis: candidates.filter((candidate) => candidate.date === date).map((candidate) => candidate.basis) };
+}
+
 function reviewedDraftContent(draft: ReceiptDraft) {
   return {
     id: draft.id,
@@ -457,10 +491,64 @@ async function loadPantry(db: DatabaseSession, householdId: string) {
     store_name: string;
     purchased_at: string | Date;
     paid_minor: number | string;
+    opened_at: string | Date | null;
+    printed_expiry_value: unknown | null;
+    printed_expiry_source: string | null;
+    printed_expiry_observed_at: string | Date | null;
+    opened_shelf_life_value: unknown | null;
+    opened_shelf_life_provider: string | null;
+    opened_shelf_life_fetched_at: string | Date | null;
+    freshness_at: string | Date | null;
+    freshness_metadata: unknown | null;
   } & Record<string, unknown>>(
     `SELECT l.id AS lot_id, l.product_id, p.display_name,
             l.remaining_quantity, l.acquired_quantity, l.normalized_unit,
-            l.purchase_line_id, pu.store_name, pu.purchased_at, pl.paid_minor
+            l.purchase_line_id, pu.store_name, pu.purchased_at, pl.paid_minor,
+            (SELECT e.occurred_at
+               FROM stock_lot_events e
+              WHERE e.household_id=l.household_id AND e.lot_id=l.id AND e.kind='opened'
+              ORDER BY e.occurred_at, e.id
+              LIMIT 1) AS opened_at,
+            (SELECT evidence.value_json
+               FROM stock_lot_evidence evidence
+              WHERE evidence.household_id=l.household_id AND evidence.lot_id=l.id AND evidence.kind='printed_expiry'
+              ORDER BY evidence.observed_at, evidence.id
+              LIMIT 1) AS printed_expiry_value,
+            (SELECT evidence.source_kind
+               FROM stock_lot_evidence evidence
+              WHERE evidence.household_id=l.household_id AND evidence.lot_id=l.id AND evidence.kind='printed_expiry'
+              ORDER BY evidence.observed_at, evidence.id
+              LIMIT 1) AS printed_expiry_source,
+            (SELECT evidence.observed_at
+               FROM stock_lot_evidence evidence
+              WHERE evidence.household_id=l.household_id AND evidence.lot_id=l.id AND evidence.kind='printed_expiry'
+              ORDER BY evidence.observed_at, evidence.id
+              LIMIT 1) AS printed_expiry_observed_at,
+            (SELECT field.value_json
+               FROM enrichment_fields field
+              WHERE field.product_id=l.product_id AND field.field_name='opened_shelf_life_days'
+              ORDER BY field.user_override DESC, field.fetched_at DESC, field.id DESC
+              LIMIT 1) AS opened_shelf_life_value,
+            (SELECT field.provider
+               FROM enrichment_fields field
+              WHERE field.product_id=l.product_id AND field.field_name='opened_shelf_life_days'
+              ORDER BY field.user_override DESC, field.fetched_at DESC, field.id DESC
+              LIMIT 1) AS opened_shelf_life_provider,
+            (SELECT field.fetched_at
+               FROM enrichment_fields field
+              WHERE field.product_id=l.product_id AND field.field_name='opened_shelf_life_days'
+              ORDER BY field.user_override DESC, field.fetched_at DESC, field.id DESC
+              LIMIT 1) AS opened_shelf_life_fetched_at,
+            (SELECT e.occurred_at
+               FROM stock_lot_events e
+              WHERE e.household_id=l.household_id AND e.lot_id=l.id AND e.kind='freshness_assessment'
+              ORDER BY e.occurred_at DESC, e.id DESC
+              LIMIT 1) AS freshness_at,
+            (SELECT e.metadata
+               FROM stock_lot_events e
+              WHERE e.household_id=l.household_id AND e.lot_id=l.id AND e.kind='freshness_assessment'
+              ORDER BY e.occurred_at DESC, e.id DESC
+              LIMIT 1) AS freshness_metadata
        FROM stock_lots l
        JOIN products p ON p.id=l.product_id
        JOIN purchase_lines pl ON pl.id=l.purchase_line_id
@@ -469,18 +557,59 @@ async function loadPantry(db: DatabaseSession, householdId: string) {
       ORDER BY pu.purchased_at DESC, pl.sequence`,
     [householdId],
   );
-  return result.rows.map((row) => ({
-    lotId: row.lot_id,
-    productId: row.product_id,
-    displayName: row.display_name,
-    remaining: Number(row.remaining_quantity),
-    acquired: Number(row.acquired_quantity),
-    unit: row.normalized_unit,
-    purchaseLineId: row.purchase_line_id,
-    storeName: row.store_name,
-    purchasedAt: iso(row.purchased_at),
-    paidMinor: Number(row.paid_minor),
-  }));
+  return result.rows.map((row) => {
+    const printedValue = jsonValue<{ date?: unknown }>(row.printed_expiry_value as { date?: unknown } | string | null);
+    const printedExpiry = typeof printedValue?.date === "string" ? printedValue.date : undefined;
+    const openedAt = row.opened_at ? iso(row.opened_at) : undefined;
+    const shelfLifeDays = openedShelfLifeDays(row.opened_shelf_life_value);
+    const expiry = effectiveExpiry({ printedExpiry, openedAt, openedShelfLifeDays: shelfLifeDays });
+    const freshness = jsonValue<{ assessment?: unknown; note?: unknown }>(
+      row.freshness_metadata as { assessment?: unknown; note?: unknown } | string | null,
+    );
+    const freshnessAssessment = freshness
+      && (freshness.assessment === "fresh" || freshness.assessment === "use_soon" || freshness.assessment === "spoiled")
+      && row.freshness_at
+      ? {
+          assessment: freshness.assessment,
+          ...(typeof freshness.note === "string" ? { note: freshness.note } : {}),
+          assessedAt: iso(row.freshness_at),
+        }
+      : undefined;
+
+    return {
+      lotId: row.lot_id,
+      productId: row.product_id,
+      displayName: row.display_name,
+      remaining: Number(row.remaining_quantity),
+      acquired: Number(row.acquired_quantity),
+      unit: row.normalized_unit,
+      purchaseLineId: row.purchase_line_id,
+      storeName: row.store_name,
+      purchasedAt: iso(row.purchased_at),
+      paidMinor: Number(row.paid_minor),
+      ...(openedAt ? { openedAt } : {}),
+      ...(printedExpiry && row.printed_expiry_source && row.printed_expiry_observed_at
+        ? {
+            printedExpiry: {
+              date: printedExpiry,
+              source: row.printed_expiry_source,
+              observedAt: iso(row.printed_expiry_observed_at),
+            },
+          }
+        : {}),
+      ...(shelfLifeDays && row.opened_shelf_life_provider && row.opened_shelf_life_fetched_at
+        ? {
+            openedShelfLife: {
+              days: shelfLifeDays,
+              provider: row.opened_shelf_life_provider,
+              fetchedAt: iso(row.opened_shelf_life_fetched_at),
+            },
+          }
+        : {}),
+      ...(expiry ? { effectiveExpiry: expiry } : {}),
+      ...(freshnessAssessment ? { freshnessAssessment } : {}),
+    };
+  });
 }
 
 async function loadStocktake(db: DatabaseSession, householdId: string, clientSessionId: string) {
@@ -3096,6 +3225,210 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
   app.get("/history/prices", async (request) => {
     const access = accessFor(request);
     return { prices: await historyPrices(db, access.householdId) };
+  });
+
+  app.post<{ Params: { lotId: string } }>("/lots/:lotId/open", async (request) => {
+    const access = accessFor(request);
+    const body = openLotRequestSchema.parse(request.body);
+    const storageOperationId = operationStorageId(access.householdId, body.operationId);
+    const hash = payloadHash({ kind: "open_lot", lotId: request.params.lotId });
+    const result = await db.transaction(async (tx) => {
+      await lockOperationKey(tx, storageOperationId);
+      const prior = await readExistingOperation(tx, access.householdId, body.operationId, hash);
+      if (prior) return prior;
+
+      const lotResult = await tx.query<{ id: string } & Record<string, unknown>>(
+        `SELECT id
+           FROM stock_lots
+          WHERE id=$1 AND household_id=$2
+          FOR UPDATE`,
+        [request.params.lotId, access.householdId],
+      );
+      if (!lotResult.rows[0]) throw apiError(404, `Lot ${request.params.lotId} was not found`);
+
+      const opened = await tx.query<{ id: string; occurred_at: string | Date } & Record<string, unknown>>(
+        `SELECT id, occurred_at
+           FROM stock_lot_events
+          WHERE household_id=$1 AND lot_id=$2 AND kind='opened'
+          LIMIT 1`,
+        [access.householdId, request.params.lotId],
+      );
+      if (opened.rows[0]) {
+        throw apiError(409, `Lot ${request.params.lotId} was already opened at ${iso(opened.rows[0].occurred_at)}`);
+      }
+
+      const eventAt = body.eventAt ?? new Date().toISOString();
+      await tx.query(
+        `INSERT INTO operation_intents
+          (id, household_id, client_operation_id, kind, payload_hash, state, original_event_at)
+         VALUES($1,$2,$3,'open_lot',$4,'started',$5)`,
+        [storageOperationId, access.householdId, body.operationId, hash, eventAt],
+      );
+      const eventId = `${storageOperationId}:lot-event`;
+      await tx.query(
+        `INSERT INTO stock_lot_events
+          (id, household_id, lot_id, operation_id, kind, occurred_at, created_by_member_id)
+         VALUES($1,$2,$3,$4,'opened',$5,$6)`,
+        [eventId, access.householdId, request.params.lotId, storageOperationId, eventAt, access.memberId],
+      );
+      const summary = { eventId, lotId: request.params.lotId, openedAt: eventAt };
+      await tx.query(
+        `UPDATE operation_intents
+            SET state='committed', result_json=$3::jsonb, updated_at=now()
+          WHERE id=$1 AND household_id=$2`,
+        [storageOperationId, access.householdId, JSON.stringify(summary)],
+      );
+      return summary;
+    });
+    return { result, pantry: await loadPantry(db, access.householdId) };
+  });
+
+  app.post<{ Params: { lotId: string } }>("/lots/:lotId/printed-expiry", async (request) => {
+    const access = accessFor(request);
+    const body = recordPrintedExpiryRequestSchema.parse(request.body);
+    const storageOperationId = operationStorageId(access.householdId, body.operationId);
+    const hash = payloadHash({
+      kind: "record_printed_expiry",
+      lotId: request.params.lotId,
+      date: body.date,
+      source: body.source,
+    });
+    const result = await db.transaction(async (tx) => {
+      await lockOperationKey(tx, storageOperationId);
+      const prior = await readExistingOperation(tx, access.householdId, body.operationId, hash);
+      if (prior) return prior;
+
+      const lotResult = await tx.query<{ id: string } & Record<string, unknown>>(
+        `SELECT id
+           FROM stock_lots
+          WHERE id=$1 AND household_id=$2
+          FOR UPDATE`,
+        [request.params.lotId, access.householdId],
+      );
+      if (!lotResult.rows[0]) throw apiError(404, `Lot ${request.params.lotId} was not found`);
+
+      const existing = await tx.query<{
+        source_kind: string;
+        value_json: unknown;
+      } & Record<string, unknown>>(
+        `SELECT source_kind, value_json
+           FROM stock_lot_evidence
+          WHERE household_id=$1 AND lot_id=$2 AND kind='printed_expiry'
+          LIMIT 1`,
+        [access.householdId, request.params.lotId],
+      );
+      if (existing.rows[0]) {
+        const value = jsonValue<{ date?: unknown }>(existing.rows[0].value_json as { date?: unknown } | string | null);
+        const existingDate = typeof value?.date === "string" ? value.date : "unknown";
+        throw apiError(
+          409,
+          `Lot ${request.params.lotId} already has printed expiry ${existingDate} from ${existing.rows[0].source_kind}`,
+        );
+      }
+
+      const eventAt = body.eventAt ?? new Date().toISOString();
+      await tx.query(
+        `INSERT INTO operation_intents
+          (id, household_id, client_operation_id, kind, payload_hash, state, original_event_at)
+         VALUES($1,$2,$3,'record_printed_expiry',$4,'started',$5)`,
+        [storageOperationId, access.householdId, body.operationId, hash, eventAt],
+      );
+      const evidenceId = `${storageOperationId}:lot-evidence`;
+      await tx.query(
+        `INSERT INTO stock_lot_evidence
+          (id, household_id, lot_id, operation_id, kind, source_kind, value_json, observed_at, recorded_by_member_id)
+         VALUES($1,$2,$3,$4,'printed_expiry',$5,$6::jsonb,$7,$8)`,
+        [
+          evidenceId,
+          access.householdId,
+          request.params.lotId,
+          storageOperationId,
+          body.source,
+          JSON.stringify({ date: body.date }),
+          eventAt,
+          access.memberId,
+        ],
+      );
+      const summary = {
+        evidenceId,
+        lotId: request.params.lotId,
+        date: body.date,
+        source: body.source,
+        observedAt: eventAt,
+      };
+      await tx.query(
+        `UPDATE operation_intents
+            SET state='committed', result_json=$3::jsonb, updated_at=now()
+          WHERE id=$1 AND household_id=$2`,
+        [storageOperationId, access.householdId, JSON.stringify(summary)],
+      );
+      return summary;
+    });
+    return { result, pantry: await loadPantry(db, access.householdId) };
+  });
+
+  app.post<{ Params: { lotId: string } }>("/lots/:lotId/freshness-assessment", async (request) => {
+    const access = accessFor(request);
+    const body = recordFreshnessAssessmentRequestSchema.parse(request.body);
+    const storageOperationId = operationStorageId(access.householdId, body.operationId);
+    const hash = payloadHash({
+      kind: "freshness_assessment",
+      lotId: request.params.lotId,
+      assessment: body.assessment,
+      ...(body.note !== undefined ? { note: body.note } : {}),
+    });
+    const result = await db.transaction(async (tx) => {
+      await lockOperationKey(tx, storageOperationId);
+      const prior = await readExistingOperation(tx, access.householdId, body.operationId, hash);
+      if (prior) return prior;
+
+      const lotResult = await tx.query<{ id: string } & Record<string, unknown>>(
+        `SELECT id
+           FROM stock_lots
+          WHERE id=$1 AND household_id=$2
+          FOR UPDATE`,
+        [request.params.lotId, access.householdId],
+      );
+      if (!lotResult.rows[0]) throw apiError(404, `Lot ${request.params.lotId} was not found`);
+
+      const eventAt = body.eventAt ?? new Date().toISOString();
+      await tx.query(
+        `INSERT INTO operation_intents
+          (id, household_id, client_operation_id, kind, payload_hash, state, original_event_at)
+         VALUES($1,$2,$3,'freshness_assessment',$4,'started',$5)`,
+        [storageOperationId, access.householdId, body.operationId, hash, eventAt],
+      );
+      const eventId = `${storageOperationId}:lot-event`;
+      await tx.query(
+        `INSERT INTO stock_lot_events
+          (id, household_id, lot_id, operation_id, kind, occurred_at, created_by_member_id, metadata)
+         VALUES($1,$2,$3,$4,'freshness_assessment',$5,$6,$7::jsonb)`,
+        [
+          eventId,
+          access.householdId,
+          request.params.lotId,
+          storageOperationId,
+          eventAt,
+          access.memberId,
+          JSON.stringify({ assessment: body.assessment, ...(body.note !== undefined ? { note: body.note } : {}) }),
+        ],
+      );
+      const summary = {
+        eventId,
+        lotId: request.params.lotId,
+        assessment: body.assessment,
+        ...(body.note !== undefined ? { note: body.note } : {}),
+        assessedAt: eventAt,
+      };
+      await tx.query(
+        `UPDATE operation_intents
+            SET state='committed', result_json=$3::jsonb, updated_at=now()
+          WHERE id=$1 AND household_id=$2`,
+        [storageOperationId, access.householdId, JSON.stringify(summary)],
+      );
+      return summary;
+    });
+    return { result, pantry: await loadPantry(db, access.householdId) };
   });
 
   app.post<{ Params: { lotId: string } }>("/lots/:lotId/action", async (request) => {
