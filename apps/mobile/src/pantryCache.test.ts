@@ -1,0 +1,76 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import type { PantryItem } from "./api";
+import { payloadDigest, serializeOutboxPayload, type OutboxRecord } from "./outbox";
+import { parseCachedPantryItem, projectPendingStockActions } from "./pantryCache";
+
+const apple: PantryItem = {
+  lotId: "lot-apple",
+  productId: "product-apple",
+  displayName: "Apple",
+  remaining: 5,
+  acquired: 5,
+  unit: "piece",
+  purchaseLineId: "line-apple",
+  storeName: "Penny",
+  purchasedAt: "2026-11-20T10:00:00.000Z",
+  paidMinor: 199,
+};
+
+function row(args: {
+  operationId: string;
+  kind?: string;
+  payload?: unknown;
+  state?: OutboxRecord["state"];
+}): OutboxRecord {
+  const serialized = serializeOutboxPayload(args.payload ?? {
+    lotId: apple.lotId,
+    kind: args.kind ?? "consume",
+    quantity: 1,
+    unit: apple.unit,
+  });
+  return {
+    operation_id: args.operationId,
+    kind: args.kind ?? "consume",
+    payload_json: serialized.payloadJson,
+    payload_hash: serialized.payloadHash,
+    event_at: "2026-11-21T08:00:00.000Z",
+    state: args.state ?? "pending",
+    attempts: 0,
+    last_error: null,
+  };
+}
+
+test("cached pantry rows preserve the full lot record", () => {
+  assert.deepEqual(parseCachedPantryItem(JSON.stringify(apple)), apple);
+  assert.equal(parseCachedPantryItem('{"lotId":"broken"}'), null);
+  assert.equal(parseCachedPantryItem("not-json"), null);
+});
+
+test("pending stock actions project on top of the cached snapshot in queue order", () => {
+  const projected = projectPendingStockActions([apple], [
+    row({ operationId: "consume-1", payload: { lotId: apple.lotId, kind: "consume", quantity: 2, unit: "piece" } }),
+    row({ operationId: "discard-1", kind: "discard", payload: { lotId: apple.lotId, kind: "discard", quantity: 1, unit: "piece" } }),
+  ]);
+  assert.equal(projected.length, 1);
+  assert.equal(projected[0]?.remaining, 2);
+  assert.equal(apple.remaining, 5);
+});
+
+test("depleted lots disappear from the projected offline pantry", () => {
+  assert.deepEqual(projectPendingStockActions([apple], [
+    row({ operationId: "consume-all", payload: { lotId: apple.lotId, kind: "consume", quantity: 5, unit: "piece" } }),
+  ]), []);
+});
+
+test("failed, unrelated, mismatched, and corrupted operations do not alter the cached pantry", () => {
+  const corrupted = row({ operationId: "corrupted" });
+  corrupted.payload_hash = payloadDigest(`${corrupted.payload_json}changed`);
+  const projected = projectPendingStockActions([apple], [
+    row({ operationId: "failed", state: "failed" }),
+    row({ operationId: "confirm", kind: "confirm_purchase", payload: { draftId: "draft-1" } }),
+    row({ operationId: "wrong-unit", payload: { lotId: apple.lotId, quantity: 2, unit: "g" } }),
+    corrupted,
+  ]);
+  assert.deepEqual(projected, [apple]);
+});

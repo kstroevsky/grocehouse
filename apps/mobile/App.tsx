@@ -57,9 +57,11 @@ import {
   openLocalDatabase,
   outboxOperation,
   pendingOutbox,
+  readPantryCache,
   recoverInterruptedOperations,
   recoverFailedReceiptConfirmation,
   receiptSession,
+  replacePantryCache,
   renewReceiptConfirmationOperation,
   schemaVersion,
   unresolvedOutbox,
@@ -72,6 +74,7 @@ import {
   replayFailureState,
   type ReplayDispatchResult,
 } from "./src/outbox";
+import { projectPendingStockActions } from "./src/pantryCache";
 import { retainReceiptSource } from "./src/receiptSource";
 
 type Screen = "kitchen" | "intake" | "review" | "history" | "product";
@@ -158,6 +161,7 @@ export default function App() {
     const queued = await unresolvedOutbox(database, access);
     setPending(queued.filter((item) => item.state === "pending").length);
     setFailedQueued(queued.filter((item) => item.state === "failed").length);
+    setPantry(projectPendingStockActions(await readPantryCache(database, access), queued));
     const currentSession = await activeReceiptSession(database, access);
     setSession(currentSession);
     if (!currentSession?.confirm_operation_id) {
@@ -168,7 +172,7 @@ export default function App() {
     setConfirmationNeedsRecovery(confirmationOperation?.state === "failed");
   }
 
-  async function refreshRemote() {
+  async function refreshRemote(database: SQLite.SQLiteDatabase) {
     const [nextPantry, nextMovements, nextPurchases, nextPrices, nextProducts, nextMetrics] = await Promise.all([
       fetchPantry(),
       fetchMovements(),
@@ -177,6 +181,7 @@ export default function App() {
       fetchProducts(),
       fetchMatchingMetrics(),
     ]);
+    await replacePantryCache(database, access, nextPantry);
     setPantry(nextPantry);
     setMovements(nextMovements);
     setPurchases(nextPurchases);
@@ -198,11 +203,17 @@ export default function App() {
 
       if (dispatched.kind === "confirm_purchase") {
         const result = dispatched.result as ConfirmDraftResult;
+        await replacePantryCache(database, access, result.pantry);
         if (confirmationSessionTransition(result) === "renew") {
           await renewReceiptConfirmationOperation(database, access, dispatched.payload.sessionId);
         } else {
           await completeReceiptSession(database, access, dispatched.payload.sessionId);
         }
+      } else if (dispatched.kind === "stock_action") {
+        const result = dispatched.result as Awaited<ReturnType<typeof stockAction>>;
+        await replacePantryCache(database, access, result.pantry);
+      } else {
+        await replacePantryCache(database, access, dispatched.result as PantryItem[]);
       }
       await clearOperation(database, access, row.operation_id);
       return dispatched;
@@ -237,14 +248,15 @@ export default function App() {
       .then(async (database) => {
         if (!active) return;
         await recoverInterruptedOperations(database, access);
-        setDb(database);
+        await refreshLocal(database);
         await replayQueuedOperations(database);
         await refreshLocal(database);
         try {
-          await refreshRemote();
+          await refreshRemote(database);
         } catch (reason) {
           if (active) setError(reason instanceof Error ? reason.message : String(reason));
         }
+        if (active) setDb(database);
       })
       .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : String(reason)));
     return () => {
@@ -497,7 +509,12 @@ export default function App() {
         },
       });
       await refreshLocal(db);
-      const dispatched = await sendQueuedOperation(db, queued);
+      let dispatched: ReplayDispatchResult;
+      try {
+        dispatched = await sendQueuedOperation(db, queued);
+      } finally {
+        await refreshLocal(db);
+      }
       const result = dispatched.result as ConfirmDraftResult;
       setPantry(result.pantry);
 
@@ -508,7 +525,7 @@ export default function App() {
           `Saved ${result.confirmation.confirmedLineIds?.length ?? lineIds.length} lines · ${result.confirmation.remainingLineCount ?? 0} remaining`,
         );
         await refreshLocal(db);
-        await refreshRemote();
+        await refreshRemote(db);
         return;
       }
 
@@ -517,7 +534,7 @@ export default function App() {
       setMessage("Purchase saved to Kitchen");
       setScreen("kitchen");
       await refreshLocal(db);
-      await refreshRemote();
+      await refreshRemote(db);
     });
   }
 
@@ -537,12 +554,17 @@ export default function App() {
       const payload = { lotId: item.lotId, kind, quantity: amount, unit: item.unit };
       const queued = await enqueueOperation(db, access, { operationId: op, kind, payload });
       await refreshLocal(db);
-      const dispatched = await sendQueuedOperation(db, queued);
+      let dispatched: ReplayDispatchResult;
+      try {
+        dispatched = await sendQueuedOperation(db, queued);
+      } finally {
+        await refreshLocal(db);
+      }
       const result = dispatched.result as Awaited<ReturnType<typeof stockAction>>;
       setPantry(result.pantry);
       setMessage(kind === "discard" ? `Discarded ${item.displayName}` : `Used ${item.displayName}`);
       await refreshLocal(db);
-      await refreshRemote();
+      await refreshRemote(db);
     });
   }
 
@@ -556,12 +578,17 @@ export default function App() {
         payload: { movementId: undoableMovement.id },
       });
       await refreshLocal(db);
-      const dispatched = await sendQueuedOperation(db, queued);
+      let dispatched: ReplayDispatchResult;
+      try {
+        dispatched = await sendQueuedOperation(db, queued);
+      } finally {
+        await refreshLocal(db);
+      }
       const nextPantry = dispatched.result as PantryItem[];
       setPantry(nextPantry);
       setMessage(`Undid ${undoableMovement.kind} for ${undoableMovement.displayName}`);
       await refreshLocal(db);
-      await refreshRemote();
+      await refreshRemote(db);
     });
   }
 
@@ -571,7 +598,7 @@ export default function App() {
       const replay = await replayQueuedOperations(db);
       await refreshLocal(db);
       try {
-        await refreshRemote();
+        await refreshRemote(db);
       } catch {
         // The queued operation state already records retry failures.
       }

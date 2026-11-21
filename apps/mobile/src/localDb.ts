@@ -1,4 +1,5 @@
 import * as SQLite from "expo-sqlite";
+import type { PantryItem } from "./api";
 import {
   LEGACY_HOUSEHOLD_ID,
   LEGACY_MEMBER_ID,
@@ -11,8 +12,9 @@ import {
   type OutboxRecord,
   type OutboxState,
 } from "./outbox";
+import { parseCachedPantryItem } from "./pantryCache";
 
-const DB_VERSION = 4;
+const DB_VERSION = 5;
 
 export interface OutboxRow extends OutboxRecord {}
 
@@ -198,6 +200,22 @@ export async function openLocalDatabase(): Promise<SQLite.SQLiteDatabase> {
       await db.execAsync(`DROP TABLE outbox_items_v3`);
     });
   }
+  if (currentVersion < 5) {
+    await db.withTransactionAsync(async () => {
+      await db.execAsync(`
+        DROP TABLE pantry_cache;
+        CREATE TABLE pantry_cache (
+          household_id TEXT NOT NULL,
+          member_id TEXT NOT NULL,
+          lot_id TEXT NOT NULL,
+          sort_index INTEGER NOT NULL,
+          payload_json TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          PRIMARY KEY (household_id, member_id, lot_id)
+        );
+      `);
+    });
+  }
   await db.runAsync(
     `INSERT OR REPLACE INTO local_meta(key,value) VALUES('schema_version',?)`,
     String(DB_VERSION),
@@ -211,6 +229,52 @@ function localId(prefix: string): string {
 
 function activeReceiptSessionKey(access: AccessContext): string {
   return `active_receipt_session:${access.householdId}:${access.memberId}`;
+}
+
+export async function replacePantryCache(
+  db: SQLite.SQLiteDatabase,
+  access: AccessContext,
+  items: PantryItem[],
+): Promise<void> {
+  const updatedAt = new Date().toISOString();
+  await db.withTransactionAsync(async () => {
+    await db.runAsync(
+      `DELETE FROM pantry_cache WHERE household_id=? AND member_id=?`,
+      access.householdId,
+      access.memberId,
+    );
+    for (let index = 0; index < items.length; index += 1) {
+      const item = items[index]!;
+      await db.runAsync(
+        `INSERT INTO pantry_cache(household_id,member_id,lot_id,sort_index,payload_json,updated_at)
+         VALUES(?,?,?,?,?,?)`,
+        access.householdId,
+        access.memberId,
+        item.lotId,
+        index,
+        JSON.stringify(item),
+        updatedAt,
+      );
+    }
+  });
+}
+
+export async function readPantryCache(
+  db: SQLite.SQLiteDatabase,
+  access: AccessContext,
+): Promise<PantryItem[]> {
+  const rows = await db.getAllAsync<{ payload_json: string }>(
+    `SELECT payload_json
+       FROM pantry_cache
+      WHERE household_id=? AND member_id=?
+      ORDER BY sort_index`,
+    access.householdId,
+    access.memberId,
+  );
+  return rows.flatMap((row) => {
+    const item = parseCachedPantryItem(row.payload_json);
+    return item ? [item] : [];
+  });
 }
 
 export async function createReceiptSession(
