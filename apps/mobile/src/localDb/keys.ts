@@ -3,3 +3,11 @@ import type { AccessContext } from "../accessContext";
 export function activeReceiptSessionKey(access: AccessContext): string {
   return `active_receipt_session:${access.householdId}:${access.memberId}`;
 }
+
+export function householdSyncRevisionKey(access: AccessContext): string {
+  return `household_sync_revision:${access.householdId}:${access.memberId}`;
+}
+
+export function householdSnapshotRevisionKey(access: AccessContext): string {
+  return `household_snapshot_revision:${access.householdId}:${access.memberId}`;
+}
