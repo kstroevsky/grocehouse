@@ -69,6 +69,11 @@ export interface StocktakeApplyPayload {
   sessionId: string;
 }
 
+export interface StocktakeCreatePayload {
+  sessionId: string;
+  locationScope?: string;
+}
+
 export interface StocktakeCancelPayload {
   sessionId: string;
 }
@@ -84,6 +89,7 @@ export interface StocktakeItemUpdatePayload {
 
 export type ReplayDispatchResult =
   | { kind: "confirm_purchase"; result: unknown; payload: ConfirmPurchasePayload }
+  | { kind: "stocktake_create"; result: unknown; payload: StocktakeCreatePayload }
   | { kind: "stocktake_apply"; result: unknown; payload: StocktakeApplyPayload }
   | { kind: "stocktake_cancel"; result: unknown; payload: StocktakeCancelPayload }
   | { kind: "stocktake_item_update"; result: unknown; payload: StocktakeItemUpdatePayload }
@@ -96,6 +102,7 @@ export type ReplayDispatchResult =
 
 export interface ReplayTransport {
   confirmPurchase(args: ConfirmPurchasePayload & { operationId: string; eventAt: string }): Promise<unknown>;
+  createStocktake(args: StocktakeCreatePayload & { operationId: string; eventAt: string }): Promise<unknown>;
   applyStocktake(args: StocktakeApplyPayload & { operationId: string; eventAt: string }): Promise<unknown>;
   cancelStocktake(args: StocktakeCancelPayload & { operationId: string; eventAt: string }): Promise<unknown>;
   updateStocktakeItem(args: StocktakeItemUpdatePayload & { operationId: string; eventAt: string }): Promise<unknown>;
@@ -261,6 +268,23 @@ export async function dispatchOutboxOperation(
       eventAt: row.event_at,
     });
     return { kind: "confirm_purchase", result, payload: command };
+  }
+
+  if (row.kind === "stocktake_create") {
+    const locationScope = payload.locationScope;
+    if (locationScope !== undefined && (typeof locationScope !== "string" || locationScope.trim().length === 0)) {
+      throw new InvalidOutboxOperationError(`Outbox operation ${row.operation_id} has invalid locationScope`);
+    }
+    const command: StocktakeCreatePayload = {
+      sessionId: requiredString(payload, "sessionId", row.operation_id),
+      ...(locationScope !== undefined ? { locationScope } : {}),
+    };
+    const result = await transport.createStocktake({
+      ...command,
+      operationId: row.operation_id,
+      eventAt: row.event_at,
+    });
+    return { kind: "stocktake_create", result, payload: command };
   }
 
   if (row.kind === "stocktake_apply") {

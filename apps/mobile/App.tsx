@@ -117,6 +117,7 @@ function quantity(value: number, unit: string): string {
 
 function queuedChangeLabel(kind: string): string {
   if (kind === "confirm_purchase") return "receipt confirmation";
+  if (kind === "stocktake_create") return "stocktake start";
   if (kind === "stocktake_apply") return "stocktake apply";
   if (kind === "stocktake_cancel") return "stocktake cancellation";
   if (kind === "stocktake_item_update") return "stocktake item update";
@@ -297,6 +298,7 @@ export default function App() {
       const dispatched = await dispatchOutboxOperation(row, {
         confirmPurchase: ({ draftId, reviewRevision, productMatchRevision, lineIds, operationId: op, eventAt }) =>
           confirmDraft({ id: draftId, reviewRevision, productMatchRevision }, op, lineIds, eventAt),
+        createStocktake: ({ sessionId, locationScope }) => createStocktake({ sessionId, locationScope }),
         applyStocktake: (args) => applyStocktake(args),
         cancelStocktake: ({ sessionId }) => cancelStocktake(sessionId),
         updateStocktakeItem: (args) => updateStocktakeItem(args),
@@ -316,6 +318,12 @@ export default function App() {
         } else {
           await completeReceiptSession(database, access, dispatched.payload.sessionId);
         }
+      } else if (dispatched.kind === "stocktake_create") {
+        await replaceCachedStocktake(
+          database,
+          access,
+          dispatched.result as Awaited<ReturnType<typeof createStocktake>>,
+        );
       } else if (dispatched.kind === "stocktake_apply") {
         const result = dispatched.result as Awaited<ReturnType<typeof applyStocktake>>;
         await replacePantryCache(database, access, result.pantry);
@@ -1000,13 +1008,46 @@ export default function App() {
   async function startStocktake() {
     if (!db) return;
     await withBusy(async () => {
-      const existing = await fetchOpenStocktake();
-      const next = existing ?? await createStocktake({ sessionId: operationId("stocktake") });
-      await replaceCachedStocktake(db, access, next);
+      const unresolved = await unresolvedOutbox(db, access);
+      const existingCreate = unresolved.find((row) => row.kind === "stocktake_create");
+      if (existingCreate?.state === "failed") {
+        setMessage("Stocktake start needs recovery before it can be tried again.");
+        return;
+      }
+      const sessionId = operationId("stocktake");
+      const queued = existingCreate ?? await enqueueOperation(db, access, {
+        operationId: operationId("stocktake-create"),
+        kind: "stocktake_create",
+        payload: { sessionId },
+      });
+      await refreshLocal(db);
+      let dispatched: ReplayDispatchResult | null;
+      try {
+        dispatched = await replayThroughOperation(db, queued.operation_id);
+      } finally {
+        await refreshLocal(db);
+      }
+      if (!dispatched) {
+        const remaining = await outboxOperation(db, access, queued.operation_id);
+        if (remaining?.state === "failed") {
+          try {
+            await replaceCachedStocktake(db, access, await fetchOpenStocktake());
+          } catch {
+            // The failed outbox row remains the durable recovery signal if refresh also fails.
+          }
+          await refreshLocal(db);
+          setMessage("Stocktake start needs review before it can be tried again.");
+        } else {
+          setMessage("Stocktake start queued and will retry automatically when household changes can sync.");
+        }
+        return;
+      }
+      if (dispatched.kind !== "stocktake_create") throw new Error("Unexpected stocktake start replay result");
+      const next = dispatched.result as Awaited<ReturnType<typeof createStocktake>>;
       setStocktake(next);
       setStocktakeInput("");
       setScreen("stocktake");
-      setMessage(existing ? "Open stocktake resumed" : "Stocktake started");
+      setMessage(next.id === dispatched.payload.sessionId ? "Stocktake started" : "Open stocktake resumed");
     });
   }
 
