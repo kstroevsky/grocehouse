@@ -36,6 +36,14 @@ export interface PantryItem {
   };
 }
 
+export interface HouseholdPantrySync {
+  kind: "groceries.household.pantry-sync";
+  formatVersion: 1;
+  revision: string;
+  changed: boolean;
+  pantry?: PantryItem[];
+}
+
 export interface MovementItem {
   id: string;
   kind: string;
@@ -514,6 +522,11 @@ export async function fetchMatchingMetrics(): Promise<MatchingMetrics> {
 
 export async function fetchPantry(): Promise<PantryItem[]> {
   return (await requestJson<{ pantry: PantryItem[] }>("/pantry")).pantry;
+}
+
+export async function fetchHouseholdPantrySync(revision?: string): Promise<HouseholdPantrySync> {
+  const query = revision ? `?revision=${encodeURIComponent(revision)}` : "";
+  return (await requestJson<{ sync: HouseholdPantrySync }>(`/household/sync${query}`)).sync;
 }
 
 export async function fetchOpenStocktake(): Promise<StocktakeSession | null> {

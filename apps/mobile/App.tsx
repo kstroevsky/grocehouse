@@ -22,11 +22,11 @@ import {
   createStocktake,
   createImageDraft,
   correctStock,
+  fetchHouseholdPantrySync,
   fetchMatchingMetrics,
   fetchDraft,
   fetchMovements,
   fetchOpenStocktake,
-  fetchPantry,
   fetchPrices,
   fetchProductDetail,
   fetchProducts,
@@ -76,11 +76,13 @@ import {
   openLocalDatabase,
   outboxOperation,
   pendingOutbox,
+  householdSyncRevision,
   readPantryCache,
   recoverInterruptedOperations,
   recoverFailedReceiptConfirmation,
   receiptSession,
   replacePantryCache,
+  replacePantryCacheFromSync,
   renewReceiptConfirmationOperation,
   schemaVersion,
   unresolvedOutbox,
@@ -220,8 +222,9 @@ export default function App() {
   }
 
   async function refreshRemote(database: SQLite.SQLiteDatabase) {
-    const [nextPantry, nextStocktake, nextMovements, nextPurchases, nextPrices, nextProducts, nextMetrics] = await Promise.all([
-      fetchPantry(),
+    const knownRevision = await householdSyncRevision(database, access);
+    const [pantrySync, nextStocktake, nextMovements, nextPurchases, nextPrices, nextProducts, nextMetrics] = await Promise.all([
+      fetchHouseholdPantrySync(knownRevision),
       fetchOpenStocktake(),
       fetchMovements(),
       fetchPurchases(),
@@ -229,8 +232,12 @@ export default function App() {
       fetchProducts(),
       fetchMatchingMetrics(),
     ]);
-    await replacePantryCache(database, access, nextPantry);
-    setPantry(nextPantry);
+    if (pantrySync.changed) {
+      if (!pantrySync.pantry) throw new Error("Household sync response omitted changed pantry data");
+      await replacePantryCacheFromSync(database, access, pantrySync.pantry, pantrySync.revision);
+    }
+    const cachedPantry = pantrySync.changed ? pantrySync.pantry! : await readPantryCache(database, access);
+    setPantry(projectPendingPantryMutations(cachedPantry, await unresolvedOutbox(database, access)));
     setStocktake(nextStocktake);
     setMovements(nextMovements);
     setPurchases(nextPurchases);

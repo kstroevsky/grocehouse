@@ -231,31 +231,70 @@ function activeReceiptSessionKey(access: AccessContext): string {
   return `active_receipt_session:${access.householdId}:${access.memberId}`;
 }
 
-export async function replacePantryCache(
+function householdSyncRevisionKey(access: AccessContext): string {
+  return `household_sync_revision:${access.householdId}:${access.memberId}`;
+}
+
+async function replacePantryCacheRows(
   db: SQLite.SQLiteDatabase,
   access: AccessContext,
   items: PantryItem[],
 ): Promise<void> {
   const updatedAt = new Date().toISOString();
-  await db.withTransactionAsync(async () => {
+  await db.runAsync(
+    `DELETE FROM pantry_cache WHERE household_id=? AND member_id=?`,
+    access.householdId,
+    access.memberId,
+  );
+  for (let index = 0; index < items.length; index += 1) {
+    const item = items[index]!;
     await db.runAsync(
-      `DELETE FROM pantry_cache WHERE household_id=? AND member_id=?`,
+      `INSERT INTO pantry_cache(household_id,member_id,lot_id,sort_index,payload_json,updated_at)
+       VALUES(?,?,?,?,?,?)`,
       access.householdId,
       access.memberId,
+      item.lotId,
+      index,
+      JSON.stringify(item),
+      updatedAt,
     );
-    for (let index = 0; index < items.length; index += 1) {
-      const item = items[index]!;
-      await db.runAsync(
-        `INSERT INTO pantry_cache(household_id,member_id,lot_id,sort_index,payload_json,updated_at)
-         VALUES(?,?,?,?,?,?)`,
-        access.householdId,
-        access.memberId,
-        item.lotId,
-        index,
-        JSON.stringify(item),
-        updatedAt,
-      );
-    }
+  }
+}
+
+export async function replacePantryCache(
+  db: SQLite.SQLiteDatabase,
+  access: AccessContext,
+  items: PantryItem[],
+): Promise<void> {
+  await db.withTransactionAsync(async () => {
+    await replacePantryCacheRows(db, access, items);
+  });
+}
+
+export async function householdSyncRevision(
+  db: SQLite.SQLiteDatabase,
+  access: AccessContext,
+): Promise<string | undefined> {
+  const row = await db.getFirstAsync<{ value: string }>(
+    `SELECT value FROM local_meta WHERE key=?`,
+    householdSyncRevisionKey(access),
+  );
+  return row?.value;
+}
+
+export async function replacePantryCacheFromSync(
+  db: SQLite.SQLiteDatabase,
+  access: AccessContext,
+  items: PantryItem[],
+  revision: string,
+): Promise<void> {
+  await db.withTransactionAsync(async () => {
+    await replacePantryCacheRows(db, access, items);
+    await db.runAsync(
+      `INSERT OR REPLACE INTO local_meta(key,value) VALUES(?,?)`,
+      householdSyncRevisionKey(access),
+      revision,
+    );
   });
 }
 
