@@ -14,6 +14,26 @@ export interface PantryItem {
   storeName: string;
   purchasedAt: string;
   paidMinor: number;
+  openedAt?: string;
+  printedExpiry?: {
+    date: string;
+    source: string;
+    observedAt: string;
+  };
+  openedShelfLife?: {
+    days: number;
+    provider: string;
+    fetchedAt: string;
+  };
+  effectiveExpiry?: {
+    date: string;
+    basis: Array<"printed_expiry" | "opened_shelf_life">;
+  };
+  freshnessAssessment?: {
+    assessment: "fresh" | "use_soon" | "spoiled";
+    note?: string;
+    assessedAt: string;
+  };
 }
 
 export interface MovementItem {
@@ -562,6 +582,65 @@ export async function stockAction(args: {
     },
   );
   return { movementId: result.result.movementId, pantry: result.pantry };
+}
+
+export async function openLot(args: {
+  lotId: string;
+  operationId: string;
+  eventAt?: string;
+}): Promise<PantryItem[]> {
+  const result = await requestJson<{ pantry: PantryItem[] }>(`/lots/${encodeURIComponent(args.lotId)}/open`, {
+    method: "POST",
+    body: JSON.stringify({
+      operationId: args.operationId,
+      ...(args.eventAt ? { eventAt: args.eventAt } : {}),
+    }),
+  });
+  return result.pantry;
+}
+
+export async function recordPrintedExpiry(args: {
+  lotId: string;
+  operationId: string;
+  date: string;
+  source: string;
+  eventAt?: string;
+}): Promise<PantryItem[]> {
+  const result = await requestJson<{ pantry: PantryItem[] }>(
+    `/lots/${encodeURIComponent(args.lotId)}/printed-expiry`,
+    {
+      method: "POST",
+      body: JSON.stringify({
+        operationId: args.operationId,
+        date: args.date,
+        source: args.source,
+        ...(args.eventAt ? { eventAt: args.eventAt } : {}),
+      }),
+    },
+  );
+  return result.pantry;
+}
+
+export async function recordFreshnessAssessment(args: {
+  lotId: string;
+  operationId: string;
+  assessment: "fresh" | "use_soon" | "spoiled";
+  note?: string;
+  eventAt?: string;
+}): Promise<PantryItem[]> {
+  const result = await requestJson<{ pantry: PantryItem[] }>(
+    `/lots/${encodeURIComponent(args.lotId)}/freshness-assessment`,
+    {
+      method: "POST",
+      body: JSON.stringify({
+        operationId: args.operationId,
+        assessment: args.assessment,
+        ...(args.note ? { note: args.note } : {}),
+        ...(args.eventAt ? { eventAt: args.eventAt } : {}),
+      }),
+    },
+  );
+  return result.pantry;
 }
 
 export async function correctStock(args: {

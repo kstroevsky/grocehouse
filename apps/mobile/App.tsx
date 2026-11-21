@@ -34,7 +34,10 @@ import {
   fetchRecoveryPhotos,
   lookupDraftLineBarcode,
   mapUsdaFood,
+  openLot,
   recoveryPhotoMediaSource,
+  recordFreshnessAssessment,
+  recordPrintedExpiry,
   refreshOpenPrices,
   rejectRecoveryCandidate,
   resolveDuplicateReview,
@@ -104,6 +107,22 @@ function euro(minor: number): string {
 function quantity(value: number, unit: string): string {
   const shown = Number.isInteger(value) ? String(value) : value.toFixed(2).replace(/0+$/, "").replace(/\.$/, "");
   return unit === "piece" ? `${shown}×` : `${shown} ${unit}`;
+}
+
+function isCalendarDate(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const parsed = new Date(`${value}T00:00:00.000Z`);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+}
+
+function calendarDateLabel(value: string): string {
+  const [year, month, day] = value.split("-");
+  return year && month && day ? `${day}.${month}.${year}` : value;
+}
+
+function freshnessLabel(value: NonNullable<PantryItem["freshnessAssessment"]>["assessment"]): string {
+  if (value === "use_soon") return "Use soon";
+  return value === "fresh" ? "Fresh" : "Spoiled";
 }
 
 function isUnresolvedProductId(productId?: string): boolean {
@@ -180,6 +199,7 @@ export default function App() {
   const [matchingLineId, setMatchingLineId] = useState<string | null>(null);
   const [productSearch, setProductSearch] = useState("");
   const [correctionInputs, setCorrectionInputs] = useState<Record<string, string>>({});
+  const [expiryInputs, setExpiryInputs] = useState<Record<string, string>>({});
   const [recoveryPhotos, setRecoveryPhotos] = useState<RecoveryPhoto[]>([]);
   const [recoveryUpload, setRecoveryUpload] = useState<PendingRecoveryUpload | null>(null);
 
@@ -762,6 +782,53 @@ export default function App() {
       });
       setMessage(`Corrected ${item.displayName} to ${quantity(correctedRemaining, item.unit)}`);
       await refreshRemote(db);
+    });
+  }
+
+  async function markLotOpened(item: PantryItem) {
+    if (!db || item.openedAt) return;
+    await withBusy(async () => {
+      const nextPantry = await openLot({ lotId: item.lotId, operationId: operationId("open-lot") });
+      await replacePantryCache(db, access, nextPantry);
+      setPantry(nextPantry);
+      setMessage(`Opened ${item.displayName}`);
+    });
+  }
+
+  async function savePrintedExpiry(item: PantryItem, date: string) {
+    if (!db || item.printedExpiry || !isCalendarDate(date)) return;
+    await withBusy(async () => {
+      const nextPantry = await recordPrintedExpiry({
+        lotId: item.lotId,
+        operationId: operationId("printed-expiry"),
+        date,
+        source: "manual_entry",
+      });
+      await replacePantryCache(db, access, nextPantry);
+      setPantry(nextPantry);
+      setExpiryInputs((current) => {
+        const next = { ...current };
+        delete next[item.lotId];
+        return next;
+      });
+      setMessage(`Saved printed expiry for ${item.displayName}`);
+    });
+  }
+
+  async function assessLotFreshness(
+    item: PantryItem,
+    assessment: NonNullable<PantryItem["freshnessAssessment"]>["assessment"],
+  ) {
+    if (!db) return;
+    await withBusy(async () => {
+      const nextPantry = await recordFreshnessAssessment({
+        lotId: item.lotId,
+        operationId: operationId("freshness"),
+        assessment,
+      });
+      await replacePantryCache(db, access, nextPantry);
+      setPantry(nextPantry);
+      setMessage(`${item.displayName} marked ${freshnessLabel(assessment).toLowerCase()}`);
     });
   }
 
@@ -1367,10 +1434,15 @@ export default function App() {
         {pantry.length === 0 ? <Text style={styles.empty}>No stock yet. Add a receipt to begin.</Text> : null}
         {pantry.map((item) => {
           const correctionInput = correctionInputs[item.lotId] ?? String(item.remaining);
+          const expiryInput = expiryInputs[item.lotId] ?? "";
           const correctedRemaining = correctionInput.trim() === ""
             ? Number.NaN
             : Number(correctionInput.trim().replace(",", "."));
           const correctionIsValid = Number.isFinite(correctedRemaining) && correctedRemaining >= 0;
+          const expiryIsValid = isCalendarDate(expiryInput.trim());
+          const expiryBasis = item.effectiveExpiry?.basis
+            .map((basis) => basis === "printed_expiry" ? "printed date" : "opened shelf life")
+            .join(" + ");
           return (
           <View style={styles.card} key={item.lotId}>
             <View style={styles.itemHeader}>
@@ -1380,6 +1452,31 @@ export default function App() {
               </View>
               <Text style={styles.quantity}>{quantity(item.remaining, item.unit)}</Text>
             </View>
+            {(item.openedAt || item.printedExpiry || item.openedShelfLife || item.effectiveExpiry || item.freshnessAssessment) ? (
+              <View style={styles.freshnessInfo}>
+                {item.openedAt ? <Text style={styles.note}>Opened · {new Date(item.openedAt).toLocaleDateString("de-DE")}</Text> : null}
+                {item.printedExpiry ? (
+                  <Text style={styles.note}>
+                    Printed expiry · {calendarDateLabel(item.printedExpiry.date)} · {item.printedExpiry.source.replace(/_/g, " ")}
+                  </Text>
+                ) : null}
+                {item.openedShelfLife ? (
+                  <Text style={styles.note}>
+                    After opening · {item.openedShelfLife.days} days · {item.openedShelfLife.provider}
+                  </Text>
+                ) : null}
+                {item.effectiveExpiry ? (
+                  <Text style={styles.strong}>
+                    Effective expiry · {calendarDateLabel(item.effectiveExpiry.date)}{expiryBasis ? ` · ${expiryBasis}` : ""}
+                  </Text>
+                ) : null}
+                {item.freshnessAssessment ? (
+                  <Text style={styles.note}>
+                    Latest check · {freshnessLabel(item.freshnessAssessment.assessment)} · {new Date(item.freshnessAssessment.assessedAt).toLocaleDateString("de-DE")}
+                  </Text>
+                ) : null}
+              </View>
+            ) : null}
             <View style={styles.actionRow}>
               <SmallButton
                 label={`View product details for ${item.displayName}`}
@@ -1400,6 +1497,54 @@ export default function App() {
                 label={`Discard all of ${item.displayName}`}
                 text="Discard"
                 onPress={() => applyStockAction(item, "discard", item.remaining)}
+              />
+            </View>
+            {!item.openedAt ? (
+              <View style={styles.actionRow}>
+                <SmallButton
+                  label={`Mark ${item.displayName} as opened`}
+                  text="Open package"
+                  disabled={busy}
+                  onPress={() => markLotOpened(item)}
+                />
+              </View>
+            ) : null}
+            {!item.printedExpiry ? (
+              <View style={styles.correctionRow}>
+                <TextInput
+                  accessibilityLabel={`Printed expiry date for ${item.displayName}`}
+                  autoCapitalize="none"
+                  placeholder="YYYY-MM-DD"
+                  value={expiryInput}
+                  onChangeText={(value) => setExpiryInputs((current) => ({ ...current, [item.lotId]: value }))}
+                  style={styles.expiryInput}
+                />
+                <SmallButton
+                  label={`Save printed expiry date for ${item.displayName}`}
+                  text="Save expiry"
+                  disabled={busy || !expiryIsValid}
+                  onPress={() => savePrintedExpiry(item, expiryInput.trim())}
+                />
+              </View>
+            ) : null}
+            <View style={styles.actionRow}>
+              <SmallButton
+                label={`Mark ${item.displayName} as fresh`}
+                text="Fresh"
+                disabled={busy}
+                onPress={() => assessLotFreshness(item, "fresh")}
+              />
+              <SmallButton
+                label={`Mark ${item.displayName} to use soon`}
+                text="Use soon"
+                disabled={busy}
+                onPress={() => assessLotFreshness(item, "use_soon")}
+              />
+              <SmallButton
+                label={`Mark ${item.displayName} as spoiled`}
+                text="Spoiled"
+                disabled={busy}
+                onPress={() => assessLotFreshness(item, "spoiled")}
               />
             </View>
             <View style={styles.correctionRow}>
@@ -1965,8 +2110,10 @@ const styles = StyleSheet.create({
   note: { color: "#717870", fontSize: 13 },
   actionRow: { flexDirection: "row", gap: 8 },
   flexAction: { flex: 1 },
+  freshnessInfo: { gap: 3 },
   correctionRow: { flexDirection: "row", alignItems: "center", gap: 8 },
   correctionInput: { width: 92, borderWidth: 1, borderColor: "#d2d4cc", borderRadius: 10, paddingHorizontal: 12, paddingVertical: 9, backgroundColor: "white", fontSize: 15 },
+  expiryInput: { width: 132, borderWidth: 1, borderColor: "#d2d4cc", borderRadius: 10, paddingHorizontal: 12, paddingVertical: 9, backgroundColor: "white", fontSize: 15 },
   smallButton: { minHeight: 40, minWidth: 54, borderRadius: 12, backgroundColor: "#edf0ea", alignItems: "center", justifyContent: "center", paddingHorizontal: 10 },
   smallButtonText: { color: "#283c2f", fontWeight: "700" },
   receiptImage: { width: "100%", height: 250, borderRadius: 16, backgroundColor: "#e8e5df" },

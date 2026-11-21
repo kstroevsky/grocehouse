@@ -43,6 +43,33 @@ function row(args: {
 
 test("cached pantry rows preserve the full lot record", () => {
   assert.deepEqual(parseCachedPantryItem(JSON.stringify(apple)), apple);
+  const freshnessApple: PantryItem = {
+    ...apple,
+    openedAt: "2026-11-21T08:00:00.000Z",
+    printedExpiry: {
+      date: "2026-11-30",
+      source: "package_print",
+      observedAt: "2026-11-21T08:00:00.000Z",
+    },
+    openedShelfLife: {
+      days: 5,
+      provider: "manual-catalog",
+      fetchedAt: "2026-11-20T08:00:00.000Z",
+    },
+    effectiveExpiry: {
+      date: "2026-11-26",
+      basis: ["opened_shelf_life"],
+    },
+    freshnessAssessment: {
+      assessment: "use_soon",
+      note: "Softer than yesterday",
+      assessedAt: "2026-11-22T08:00:00.000Z",
+    },
+  };
+  assert.deepEqual(parseCachedPantryItem(JSON.stringify(freshnessApple)), freshnessApple);
+  assert.equal(parseCachedPantryItem(JSON.stringify({ ...apple, openedAt: 123 })), null);
+  assert.equal(parseCachedPantryItem(JSON.stringify({ ...apple, effectiveExpiry: { date: "2026-11-26", basis: ["guess"] } })), null);
+  assert.equal(parseCachedPantryItem(JSON.stringify({ ...apple, openedShelfLife: { days: 0, provider: "x", fetchedAt: "now" } })), null);
   assert.equal(parseCachedPantryItem('{"lotId":"broken"}'), null);
   assert.equal(parseCachedPantryItem("not-json"), null);
 });

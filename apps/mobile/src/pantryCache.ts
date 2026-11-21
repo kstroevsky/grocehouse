@@ -5,6 +5,56 @@ function isPantryUnit(value: unknown): value is PantryItem["unit"] {
   return value === "piece" || value === "g" || value === "ml";
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function hasValidFreshnessFields(item: Record<string, unknown>): boolean {
+  if (item.openedAt !== undefined && typeof item.openedAt !== "string") return false;
+
+  if (item.printedExpiry !== undefined) {
+    if (!isRecord(item.printedExpiry)) return false;
+    if (
+      typeof item.printedExpiry.date !== "string"
+      || typeof item.printedExpiry.source !== "string"
+      || typeof item.printedExpiry.observedAt !== "string"
+    ) return false;
+  }
+
+  if (item.openedShelfLife !== undefined) {
+    if (!isRecord(item.openedShelfLife)) return false;
+    if (
+      typeof item.openedShelfLife.days !== "number"
+      || !Number.isInteger(item.openedShelfLife.days)
+      || item.openedShelfLife.days <= 0
+      || typeof item.openedShelfLife.provider !== "string"
+      || typeof item.openedShelfLife.fetchedAt !== "string"
+    ) return false;
+  }
+
+  if (item.effectiveExpiry !== undefined) {
+    if (!isRecord(item.effectiveExpiry) || typeof item.effectiveExpiry.date !== "string") return false;
+    if (
+      !Array.isArray(item.effectiveExpiry.basis)
+      || item.effectiveExpiry.basis.length === 0
+      || item.effectiveExpiry.basis.some((basis) => basis !== "printed_expiry" && basis !== "opened_shelf_life")
+    ) return false;
+  }
+
+  if (item.freshnessAssessment !== undefined) {
+    if (!isRecord(item.freshnessAssessment)) return false;
+    if (
+      item.freshnessAssessment.assessment !== "fresh"
+      && item.freshnessAssessment.assessment !== "use_soon"
+      && item.freshnessAssessment.assessment !== "spoiled"
+    ) return false;
+    if (item.freshnessAssessment.note !== undefined && typeof item.freshnessAssessment.note !== "string") return false;
+    if (typeof item.freshnessAssessment.assessedAt !== "string") return false;
+  }
+
+  return true;
+}
+
 export function parseCachedPantryItem(payloadJson: string): PantryItem | null {
   let value: unknown;
   try {
@@ -27,7 +77,8 @@ export function parseCachedPantryItem(payloadJson: string): PantryItem | null {
     typeof item.storeName !== "string" ||
     typeof item.purchasedAt !== "string" ||
     typeof item.paidMinor !== "number" ||
-    !Number.isFinite(item.paidMinor)
+    !Number.isFinite(item.paidMinor) ||
+    !hasValidFreshnessFields(item)
   ) {
     return null;
   }
