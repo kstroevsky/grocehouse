@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createTestServer } from "./testServer.js";
 
-test("P0 API test harness is active", () => {
-  assert.equal(1 + 1, 2);
+test("test server cannot skip migrations while resetting the database", async () => {
+  await assert.rejects(
+    createTestServer({ resetDatabase: true, applyMigrations: false }),
+    /applyMigrations cannot be disabled when resetDatabase is enabled/,
+  );
 });

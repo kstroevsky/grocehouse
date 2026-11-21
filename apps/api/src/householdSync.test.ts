@@ -273,7 +273,7 @@ test(
     const primary = await createTestServer({ databaseUrl: postgresDatabaseUrl!, resetDatabase: true });
     context.after(() => primary.app.close());
     await seed(primary.db);
-    const secondary = await createTestServer({ databaseUrl: postgresDatabaseUrl! });
+    const secondary = await createTestServer({ databaseUrl: postgresDatabaseUrl!, applyMigrations: false });
     context.after(() => secondary.app.close());
 
     const initialResponse = await primary.app.inject({
