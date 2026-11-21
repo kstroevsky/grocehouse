@@ -10,6 +10,8 @@ import {
   createFixtureDraftRequestSchema,
   externalProductSearchRequestSchema,
   openLotRequestSchema,
+  preparedDishCloseRequestSchema,
+  preparedDishEatRequestSchema,
   recordFreshnessAssessmentRequestSchema,
   recordPrintedExpiryRequestSchema,
   productConversionEdgeRequestSchema,
@@ -80,6 +82,12 @@ import {
 } from "./recipes.js";
 import { previewRecipe, RecipePreviewProductReferenceError } from "./recipePreview.js";
 import { cookRecipe } from "./recipeCooking.js";
+import {
+  closePreparedDish,
+  eatPreparedDish,
+  listPreparedDishes,
+  loadPreparedDish,
+} from "./preparedDishes.js";
 import {
   learnProductAliases,
   normalizeProductAliasLabel,
@@ -2905,6 +2913,40 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
     },
   );
 
+  app.get("/preparations", async (request) => {
+    const access = accessFor(request);
+    return { preparations: await listPreparedDishes(db, access.householdId) };
+  });
+
+  app.get<{ Params: { preparationId: string } }>("/preparations/:preparationId", async (request) => {
+    const access = accessFor(request);
+    const preparationId = request.params.preparationId.trim();
+    if (!preparationId || preparationId.length > 500) throw apiError(400, "A preparation id is required");
+    const preparation = await loadPreparedDish(db, access.householdId, preparationId);
+    if (!preparation) throw apiError(404, `Preparation ${preparationId} was not found`);
+    return { preparation };
+  });
+
+  app.post<{ Params: { preparationId: string } }>("/preparations/:preparationId/eat", async (request) => {
+    const access = accessFor(request);
+    const preparationId = request.params.preparationId.trim();
+    if (!preparationId || preparationId.length > 500) throw apiError(400, "A preparation id is required");
+    const parsed = preparedDishEatRequestSchema.safeParse(request.body);
+    if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "Invalid prepared dish meal request");
+    const result = await eatPreparedDish(db, access, preparationId, parsed.data);
+    return { result, pantry: await loadPantry(db, access.householdId) };
+  });
+
+  app.post<{ Params: { preparationId: string } }>("/preparations/:preparationId/close", async (request) => {
+    const access = accessFor(request);
+    const preparationId = request.params.preparationId.trim();
+    if (!preparationId || preparationId.length > 500) throw apiError(400, "A preparation id is required");
+    const parsed = preparedDishCloseRequestSchema.safeParse(request.body);
+    if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "Invalid prepared dish close request");
+    const result = await closePreparedDish(db, access, preparationId, parsed.data);
+    return { result, pantry: await loadPantry(db, access.householdId) };
+  });
+
   app.post<{ Params: { productId: string } }>("/products/:productId/open-prices/refresh", async (request) => {
     const access = accessFor(request);
     const productResult = await db.query<{
@@ -3747,6 +3789,24 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
       if (!lot) throw apiError(404, `Lot ${movement.lot_id} was not found`);
       const movementQuantity = Number(movement.quantity);
       const movementMetadata = jsonValue<JsonObject>(movement.metadata) ?? {};
+      const preparationId = typeof movementMetadata.preparationId === "string"
+        ? movementMetadata.preparationId
+        : undefined;
+      if (movementMetadata.reason === "prepared_dish_meal" && preparationId) {
+        const activeClosure = await tx.query<{ id: string } & Record<string, unknown>>(
+          `SELECT id
+             FROM recipe_preparation_closures
+            WHERE household_id=$1 AND preparation_id=$2 AND reversal_movement_id IS NULL
+            LIMIT 1`,
+          [access.householdId, preparationId],
+        );
+        if (activeClosure.rows[0]) {
+          throw apiError(409, "Undo the prepared dish closure before undoing an earlier meal");
+        }
+      }
+      if (movementMetadata.reason === "prepared_dish_close" && Number(lot.remaining_quantity) !== 0) {
+        throw apiError(409, "Prepared dish stock changed after closure; reconcile the later movement before undoing closure");
+      }
       const correctionDelta = movement.kind === "correction" ? Number(movementMetadata.delta) : undefined;
       if (movement.kind === "correction" && (!Number.isFinite(correctionDelta) || correctionDelta === 0)) {
         throw apiError(409, `Correction movement ${movement.id} does not contain a reversible delta`);
@@ -3783,6 +3843,18 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
           movement.id,
           JSON.stringify({ delta: reversalDelta }),
         ],
+      );
+      await tx.query(
+        `UPDATE recipe_meals
+            SET reversal_movement_id=$3
+          WHERE household_id=$1 AND movement_id=$2 AND reversal_movement_id IS NULL`,
+        [access.householdId, movement.id, reversalId],
+      );
+      await tx.query(
+        `UPDATE recipe_preparation_closures
+            SET reversal_movement_id=$3
+          WHERE household_id=$1 AND movement_id=$2 AND reversal_movement_id IS NULL`,
+        [access.householdId, movement.id, reversalId],
       );
       const summary = { movementId: reversalId, reversesMovementId: movement.id, lotId: movement.lot_id, remaining: restored };
       await tx.query(

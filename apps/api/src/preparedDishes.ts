@@ -1,0 +1,554 @@
+import type { PreparedDishCloseRequest, PreparedDishEatRequest } from "@groceries/contracts";
+import type { AccessContext } from "./accessContext.js";
+import { operationStorageId } from "./accessContext.js";
+import type { Database, DatabaseSession } from "./db/client.js";
+import { lockOperationKey, payloadHash, readExistingOperation } from "./operationIntents.js";
+
+type StockUnit = "piece" | "g" | "ml";
+type ConversionStatus = "exact" | "estimated" | "incomplete";
+type JsonObject = Record<string, unknown>;
+
+const EPSILON = 1e-9;
+
+function apiError(statusCode: number, message: string): Error & { statusCode: number } {
+  return Object.assign(new Error(message), { statusCode });
+}
+
+function jsonValue<T>(value: T | string): T {
+  if (typeof value !== "string") return value;
+  return JSON.parse(value) as T;
+}
+
+interface PreparedDishRow extends Record<string, unknown> {
+  id: string;
+  recipe_id: string;
+  recipe_version: number | string;
+  recipe_name: string;
+  servings: number | string;
+  status: ConversionStatus;
+  overrides_json: unknown[] | string;
+  output_product_id: string;
+  output_product_name: string;
+  output_lot_id: string;
+  output_quantity: number | string;
+  output_unit: StockUnit;
+  remaining_quantity: number | string;
+  location: string | null;
+  prepared_at: string | Date;
+  prepared_by_member_id: string;
+  meal_quantity: number | string;
+  explicitly_closed: boolean;
+}
+
+export interface PreparedDishSummary {
+  preparationId: string;
+  recipeId: string;
+  recipeVersion: number;
+  recipeName: string;
+  servings: number;
+  status: ConversionStatus;
+  overrides: unknown[];
+  outputProductId: string;
+  outputProductName: string;
+  outputLotId: string;
+  outputQuantity: number;
+  unit: StockUnit;
+  remaining: number;
+  eaten: number;
+  location?: string;
+  preparedAt: string;
+  preparedByMemberId: string;
+  active: boolean;
+  explicitlyClosed: boolean;
+}
+
+export interface PreparedDishDetail extends PreparedDishSummary {
+  inputs: Array<{
+    position: number;
+    ingredientPath: string[];
+    lotId: string;
+    movementId: string;
+    quantity: number;
+    unit: StockUnit;
+    convertedQuantity: number;
+    convertedUnit: string;
+    conversionStatus: "exact" | "estimated";
+    conversionPath: unknown[];
+  }>;
+  meals: Array<{
+    mealId: string;
+    movementId: string;
+    quantity: number;
+    unit: StockUnit;
+    eatenAt: string;
+    memberId: string;
+    recordedByMemberId: string;
+    reversed: boolean;
+    reversalMovementId?: string;
+  }>;
+  closures: Array<{
+    closureId: string;
+    movementId: string;
+    discardedQuantity: number;
+    unit: StockUnit;
+    closedAt: string;
+    closedByMemberId: string;
+    reversed: boolean;
+    reversalMovementId?: string;
+  }>;
+}
+
+function iso(value: string | Date): string {
+  return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
+}
+
+function mapPreparedDish(row: PreparedDishRow): PreparedDishSummary {
+  const remaining = Number(row.remaining_quantity);
+  return {
+    preparationId: row.id,
+    recipeId: row.recipe_id,
+    recipeVersion: Number(row.recipe_version),
+    recipeName: row.recipe_name,
+    servings: Number(row.servings),
+    status: row.status,
+    overrides: jsonValue<unknown[]>(row.overrides_json),
+    outputProductId: row.output_product_id,
+    outputProductName: row.output_product_name,
+    outputLotId: row.output_lot_id,
+    outputQuantity: Number(row.output_quantity),
+    unit: row.output_unit,
+    remaining,
+    eaten: Number(row.meal_quantity),
+    ...(row.location ? { location: row.location } : {}),
+    preparedAt: iso(row.prepared_at),
+    preparedByMemberId: row.prepared_by_member_id,
+    active: remaining > EPSILON,
+    explicitlyClosed: row.explicitly_closed,
+  };
+}
+
+async function queryPreparedDishes(
+  db: DatabaseSession,
+  householdId: string,
+  preparationId?: string,
+): Promise<PreparedDishSummary[]> {
+  const result = await db.query<PreparedDishRow>(
+    `SELECT preparation.id,
+            preparation.recipe_id,
+            preparation.recipe_version,
+            recipe.name AS recipe_name,
+            preparation.servings,
+            preparation.status,
+            preparation.overrides_json,
+            preparation.output_product_id,
+            product.display_name AS output_product_name,
+            preparation.output_lot_id,
+            preparation.output_quantity,
+            preparation.output_unit,
+            lot.remaining_quantity,
+            lot.location,
+            preparation.prepared_at,
+            preparation.prepared_by_member_id,
+            COALESCE((
+              SELECT SUM(meal.quantity)
+                FROM recipe_meals meal
+               WHERE meal.preparation_id=preparation.id
+                 AND meal.reversal_movement_id IS NULL
+            ), 0) AS meal_quantity,
+            EXISTS(
+              SELECT 1
+                FROM recipe_preparation_closures closure
+               WHERE closure.preparation_id=preparation.id
+                 AND closure.reversal_movement_id IS NULL
+            ) AS explicitly_closed
+       FROM recipe_preparations preparation
+       JOIN recipe_versions recipe
+         ON recipe.household_id=preparation.household_id
+        AND recipe.id=preparation.recipe_id
+        AND recipe.version=preparation.recipe_version
+       JOIN products product ON product.id=preparation.output_product_id
+       JOIN stock_lots lot ON lot.id=preparation.output_lot_id AND lot.household_id=preparation.household_id
+      WHERE preparation.household_id=$1
+        AND ($2::text IS NULL OR preparation.id=$2)
+      ORDER BY preparation.prepared_at DESC, preparation.id DESC`,
+    [householdId, preparationId ?? null],
+  );
+  return result.rows.map(mapPreparedDish);
+}
+
+export async function listPreparedDishes(db: DatabaseSession, householdId: string): Promise<PreparedDishSummary[]> {
+  return queryPreparedDishes(db, householdId);
+}
+
+export async function loadPreparedDish(
+  db: DatabaseSession,
+  householdId: string,
+  preparationId: string,
+): Promise<PreparedDishDetail | undefined> {
+  const summary = (await queryPreparedDishes(db, householdId, preparationId))[0];
+  if (!summary) return undefined;
+
+  const [inputs, meals, closures] = await Promise.all([
+    db.query<{
+      position: number | string;
+      ingredient_path: string[] | string;
+      lot_id: string;
+      movement_id: string;
+      quantity: number | string;
+      unit: StockUnit;
+      converted_quantity: number | string;
+      converted_unit: string;
+      conversion_status: "exact" | "estimated";
+      conversion_path: unknown[] | string;
+    } & Record<string, unknown>>(
+      `SELECT position, ingredient_path, lot_id, movement_id, quantity, unit,
+              converted_quantity, converted_unit, conversion_status, conversion_path
+         FROM recipe_preparation_inputs
+        WHERE preparation_id=$1
+        ORDER BY position`,
+      [preparationId],
+    ),
+    db.query<{
+      id: string;
+      movement_id: string;
+      quantity: number | string;
+      unit: StockUnit;
+      eaten_at: string | Date;
+      member_id: string;
+      recorded_by_member_id: string;
+      reversal_movement_id: string | null;
+    } & Record<string, unknown>>(
+      `SELECT id, movement_id, quantity, unit, eaten_at, member_id, recorded_by_member_id, reversal_movement_id
+         FROM recipe_meals
+        WHERE household_id=$1 AND preparation_id=$2
+        ORDER BY eaten_at, id`,
+      [householdId, preparationId],
+    ),
+    db.query<{
+      id: string;
+      movement_id: string;
+      discarded_quantity: number | string;
+      unit: StockUnit;
+      closed_at: string | Date;
+      closed_by_member_id: string;
+      reversal_movement_id: string | null;
+    } & Record<string, unknown>>(
+      `SELECT id, movement_id, discarded_quantity, unit, closed_at, closed_by_member_id, reversal_movement_id
+         FROM recipe_preparation_closures
+        WHERE household_id=$1 AND preparation_id=$2
+        ORDER BY closed_at, id`,
+      [householdId, preparationId],
+    ),
+  ]);
+
+  return {
+    ...summary,
+    inputs: inputs.rows.map((row) => ({
+      position: Number(row.position),
+      ingredientPath: jsonValue<string[]>(row.ingredient_path),
+      lotId: row.lot_id,
+      movementId: row.movement_id,
+      quantity: Number(row.quantity),
+      unit: row.unit,
+      convertedQuantity: Number(row.converted_quantity),
+      convertedUnit: row.converted_unit,
+      conversionStatus: row.conversion_status,
+      conversionPath: jsonValue<unknown[]>(row.conversion_path),
+    })),
+    meals: meals.rows.map((row) => ({
+      mealId: row.id,
+      movementId: row.movement_id,
+      quantity: Number(row.quantity),
+      unit: row.unit,
+      eatenAt: iso(row.eaten_at),
+      memberId: row.member_id,
+      recordedByMemberId: row.recorded_by_member_id,
+      reversed: row.reversal_movement_id !== null,
+      ...(row.reversal_movement_id ? { reversalMovementId: row.reversal_movement_id } : {}),
+    })),
+    closures: closures.rows.map((row) => ({
+      closureId: row.id,
+      movementId: row.movement_id,
+      discardedQuantity: Number(row.discarded_quantity),
+      unit: row.unit,
+      closedAt: iso(row.closed_at),
+      closedByMemberId: row.closed_by_member_id,
+      reversed: row.reversal_movement_id !== null,
+      ...(row.reversal_movement_id ? { reversalMovementId: row.reversal_movement_id } : {}),
+    })),
+  };
+}
+
+interface LockedPreparedDish extends Record<string, unknown> {
+  output_lot_id: string;
+  remaining_quantity: number | string;
+  normalized_unit: StockUnit;
+}
+
+async function lockPreparedDish(
+  db: DatabaseSession,
+  householdId: string,
+  preparationId: string,
+): Promise<LockedPreparedDish> {
+  const result = await db.query<LockedPreparedDish>(
+    `SELECT preparation.output_lot_id, lot.remaining_quantity, lot.normalized_unit
+       FROM recipe_preparations preparation
+       JOIN stock_lots lot
+         ON lot.id=preparation.output_lot_id
+        AND lot.household_id=preparation.household_id
+      WHERE preparation.id=$1 AND preparation.household_id=$2
+      FOR UPDATE OF preparation, lot`,
+    [preparationId, householdId],
+  );
+  const row = result.rows[0];
+  if (!row) throw apiError(404, `Preparation ${preparationId} was not found`);
+  return row;
+}
+
+async function requireHouseholdMember(db: DatabaseSession, householdId: string, memberId: string): Promise<void> {
+  const membership = await db.query<{ member_id: string } & Record<string, unknown>>(
+    "SELECT member_id FROM household_memberships WHERE household_id=$1 AND member_id=$2",
+    [householdId, memberId],
+  );
+  if (!membership.rows[0]) throw apiError(404, `Household member ${memberId} was not found`);
+}
+
+export interface PreparedDishEatResult extends JsonObject {
+  mealId: string;
+  preparationId: string;
+  movementId: string;
+  lotId: string;
+  quantity: number;
+  unit: StockUnit;
+  remaining: number;
+  eatenAt: string;
+  memberId: string;
+  recordedByMemberId: string;
+}
+
+export async function eatPreparedDish(
+  db: Database,
+  access: AccessContext,
+  preparationId: string,
+  body: PreparedDishEatRequest,
+): Promise<PreparedDishEatResult> {
+  const storageOperationId = operationStorageId(access.householdId, body.operationId);
+  const assignedMemberId = body.memberId ?? access.memberId;
+  const hash = payloadHash({
+    kind: "prepared_dish_eat",
+    preparationId,
+    expectedRemaining: body.expectedRemaining,
+    quantity: body.quantity,
+    unit: body.unit,
+    memberId: assignedMemberId,
+    eventAt: body.eventAt ?? null,
+  });
+
+  return db.transaction(async (tx) => {
+    await lockOperationKey(tx, storageOperationId);
+    const prior = await readExistingOperation(tx, access.householdId, body.operationId, hash);
+    if (prior) return prior as PreparedDishEatResult;
+
+    const preparedDish = await lockPreparedDish(tx, access.householdId, preparationId);
+    const remaining = Number(preparedDish.remaining_quantity);
+    if (preparedDish.normalized_unit !== body.unit) {
+      throw apiError(400, `Prepared dish uses ${preparedDish.normalized_unit}, not ${body.unit}`);
+    }
+    if (Math.abs(remaining - body.expectedRemaining) > EPSILON) {
+      throw apiError(409, `Prepared dish changed from expected ${body.expectedRemaining} to ${remaining} ${body.unit}`);
+    }
+    if (body.quantity - remaining > EPSILON) {
+      throw apiError(409, `Requested ${body.quantity} exceeds remaining ${remaining}`);
+    }
+    await requireHouseholdMember(tx, access.householdId, assignedMemberId);
+
+    const eatenAt = body.eventAt ?? new Date().toISOString();
+    const nextRemaining = remaining - body.quantity;
+    const mealId = `${storageOperationId}:meal`;
+    const movementId = `${storageOperationId}:movement`;
+
+    await tx.query(
+      `INSERT INTO operation_intents
+        (id, household_id, client_operation_id, kind, payload_hash, state, original_event_at)
+       VALUES($1,$2,$3,'prepared_dish_eat',$4,'started',$5)`,
+      [storageOperationId, access.householdId, body.operationId, hash, eatenAt],
+    );
+    await tx.query(
+      "UPDATE stock_lots SET remaining_quantity=$3 WHERE id=$1 AND household_id=$2",
+      [preparedDish.output_lot_id, access.householdId, nextRemaining],
+    );
+    await tx.query(
+      `INSERT INTO stock_movements
+        (id, household_id, operation_id, kind, lot_id, quantity, normalized_unit, occurred_at, metadata)
+       VALUES($1,$2,$3,'consume',$4,$5,$6,$7,$8::jsonb)`,
+      [
+        movementId,
+        access.householdId,
+        storageOperationId,
+        preparedDish.output_lot_id,
+        body.quantity,
+        body.unit,
+        eatenAt,
+        JSON.stringify({ preparationId, mealId, memberId: assignedMemberId, reason: "prepared_dish_meal" }),
+      ],
+    );
+    await tx.query(
+      `INSERT INTO recipe_meals
+        (id, household_id, operation_id, preparation_id, lot_id, movement_id,
+         quantity, unit, eaten_at, member_id, recorded_by_member_id)
+       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+      [
+        mealId,
+        access.householdId,
+        storageOperationId,
+        preparationId,
+        preparedDish.output_lot_id,
+        movementId,
+        body.quantity,
+        body.unit,
+        eatenAt,
+        assignedMemberId,
+        access.memberId,
+      ],
+    );
+
+    const result: PreparedDishEatResult = {
+      mealId,
+      preparationId,
+      movementId,
+      lotId: preparedDish.output_lot_id,
+      quantity: body.quantity,
+      unit: body.unit,
+      remaining: nextRemaining,
+      eatenAt,
+      memberId: assignedMemberId,
+      recordedByMemberId: access.memberId,
+    };
+    await tx.query(
+      `UPDATE operation_intents
+          SET state='committed', result_json=$3::jsonb, updated_at=now()
+        WHERE id=$1 AND household_id=$2`,
+      [storageOperationId, access.householdId, JSON.stringify(result)],
+    );
+    return result;
+  });
+}
+
+export interface PreparedDishCloseResult extends JsonObject {
+  closureId: string;
+  preparationId: string;
+  movementId: string;
+  lotId: string;
+  discardedQuantity: number;
+  unit: StockUnit;
+  remaining: 0;
+  closedAt: string;
+  closedByMemberId: string;
+}
+
+export async function closePreparedDish(
+  db: Database,
+  access: AccessContext,
+  preparationId: string,
+  body: PreparedDishCloseRequest,
+): Promise<PreparedDishCloseResult> {
+  const storageOperationId = operationStorageId(access.householdId, body.operationId);
+  const hash = payloadHash({
+    kind: "prepared_dish_close",
+    preparationId,
+    expectedRemaining: body.expectedRemaining,
+    eventAt: body.eventAt ?? null,
+  });
+
+  return db.transaction(async (tx) => {
+    await lockOperationKey(tx, storageOperationId);
+    const prior = await readExistingOperation(tx, access.householdId, body.operationId, hash);
+    if (prior) return prior as PreparedDishCloseResult;
+
+    const preparedDish = await lockPreparedDish(tx, access.householdId, preparationId);
+    const remaining = Number(preparedDish.remaining_quantity);
+    if (Math.abs(remaining - body.expectedRemaining) > EPSILON) {
+      throw apiError(
+        409,
+        `Prepared dish changed from expected ${body.expectedRemaining} to ${remaining} ${preparedDish.normalized_unit}`,
+      );
+    }
+    if (remaining <= EPSILON) throw apiError(409, `Preparation ${preparationId} has no remaining food to close`);
+
+    const existingClosure = await tx.query<{ id: string } & Record<string, unknown>>(
+      `SELECT id
+         FROM recipe_preparation_closures
+        WHERE preparation_id=$1 AND household_id=$2 AND reversal_movement_id IS NULL
+        LIMIT 1`,
+      [preparationId, access.householdId],
+    );
+    if (existingClosure.rows[0]) throw apiError(409, `Preparation ${preparationId} is already closed`);
+
+    const closedAt = body.eventAt ?? new Date().toISOString();
+    const closureId = `${storageOperationId}:closure`;
+    const movementId = `${storageOperationId}:movement`;
+
+    await tx.query(
+      `INSERT INTO operation_intents
+        (id, household_id, client_operation_id, kind, payload_hash, state, original_event_at)
+       VALUES($1,$2,$3,'prepared_dish_close',$4,'started',$5)`,
+      [storageOperationId, access.householdId, body.operationId, hash, closedAt],
+    );
+    await tx.query(
+      "UPDATE stock_lots SET remaining_quantity=0 WHERE id=$1 AND household_id=$2",
+      [preparedDish.output_lot_id, access.householdId],
+    );
+    await tx.query(
+      `INSERT INTO stock_movements
+        (id, household_id, operation_id, kind, lot_id, quantity, normalized_unit, occurred_at, metadata)
+       VALUES($1,$2,$3,'discard',$4,$5,$6,$7,$8::jsonb)`,
+      [
+        movementId,
+        access.householdId,
+        storageOperationId,
+        preparedDish.output_lot_id,
+        remaining,
+        preparedDish.normalized_unit,
+        closedAt,
+        JSON.stringify({ preparationId, closureId, reason: "prepared_dish_close" }),
+      ],
+    );
+    await tx.query(
+      `INSERT INTO recipe_preparation_closures
+        (id, household_id, operation_id, preparation_id, lot_id, movement_id,
+         discarded_quantity, unit, closed_at, closed_by_member_id)
+       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+      [
+        closureId,
+        access.householdId,
+        storageOperationId,
+        preparationId,
+        preparedDish.output_lot_id,
+        movementId,
+        remaining,
+        preparedDish.normalized_unit,
+        closedAt,
+        access.memberId,
+      ],
+    );
+
+    const result: PreparedDishCloseResult = {
+      closureId,
+      preparationId,
+      movementId,
+      lotId: preparedDish.output_lot_id,
+      discardedQuantity: remaining,
+      unit: preparedDish.normalized_unit,
+      remaining: 0,
+      closedAt,
+      closedByMemberId: access.memberId,
+    };
+    await tx.query(
+      `UPDATE operation_intents
+          SET state='committed', result_json=$3::jsonb, updated_at=now()
+        WHERE id=$1 AND household_id=$2`,
+      [storageOperationId, access.householdId, JSON.stringify(result)],
+    );
+    return result;
+  });
+}

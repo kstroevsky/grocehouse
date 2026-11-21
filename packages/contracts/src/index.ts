@@ -381,6 +381,21 @@ export const recipeCookRequestSchema = z.object({
   }
 });
 
+export const preparedDishEatRequestSchema = z.object({
+  operationId: z.string().min(8),
+  expectedRemaining: z.number().nonnegative().finite(),
+  quantity: z.number().positive().finite(),
+  unit: stockUnitSchema,
+  memberId: z.string().trim().min(1).max(500).optional(),
+  eventAt: z.string().datetime().optional(),
+});
+
+export const preparedDishCloseRequestSchema = z.object({
+  operationId: z.string().min(8),
+  expectedRemaining: z.number().positive().finite(),
+  eventAt: z.string().datetime().optional(),
+});
+
 export type CreateFixtureDraftRequest = z.infer<typeof createFixtureDraftRequestSchema>;
 export type ConfirmDraftRequest = z.infer<typeof confirmDraftRequestSchema>;
 export type ResolveDuplicateReviewRequest = z.infer<typeof resolveDuplicateReviewRequestSchema>;
@@ -399,3 +414,5 @@ export type ProductUnitPreferencesRequest = z.infer<typeof productUnitPreference
 export type RecipeDefinitionRequest = z.infer<typeof recipeDefinitionRequestSchema>;
 export type RecipePreviewRequest = z.infer<typeof recipePreviewRequestSchema>;
 export type RecipeCookRequest = z.infer<typeof recipeCookRequestSchema>;
+export type PreparedDishEatRequest = z.infer<typeof preparedDishEatRequestSchema>;
+export type PreparedDishCloseRequest = z.infer<typeof preparedDishCloseRequestSchema>;
