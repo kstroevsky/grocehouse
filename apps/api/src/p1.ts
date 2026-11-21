@@ -119,6 +119,7 @@ import {
   HouseholdBackupSchemaError,
   importHouseholdBackup,
 } from "./householdBackupImport.js";
+import { householdPantrySyncResult } from "./householdSync.js";
 import {
   learnProductAliases,
   normalizeProductAliasLabel,
@@ -2981,6 +2982,17 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
   app.get("/household/backup", async (request) => {
     const access = accessFor(request);
     return { backup: await exportHouseholdBackup(db, access.householdId) };
+  });
+
+  app.get<{ Querystring: { revision?: string } }>("/household/sync", async (request) => {
+    const access = accessFor(request);
+    const knownRevision = request.query.revision?.trim();
+    if (knownRevision && knownRevision.length > 200) throw apiError(400, "Household sync revision is too long");
+    return db.transaction(async (tx) => {
+      await tx.exec("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
+      const pantry = await loadPantry(tx, access.householdId);
+      return { sync: householdPantrySyncResult(access.householdId, pantry, knownRevision) };
+    });
   });
 
   app.post("/household/backup/validate", async (request) => {
