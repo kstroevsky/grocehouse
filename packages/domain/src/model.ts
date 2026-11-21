@@ -3,6 +3,39 @@ export type Currency = "EUR";
 export type Unit = "piece" | "g" | "kg" | "ml" | "l";
 export type QuantityDimension = "count" | "mass" | "volume";
 
+export type ConversionStatus = "exact" | "estimated" | "incomplete";
+
+export interface ConversionProvenance {
+  kind: string;
+  reference?: string;
+  note?: string;
+}
+
+export interface QuantityConversionEdge {
+  id: string;
+  fromUnit: Unit;
+  toUnit: Unit;
+  factor?: number;
+  status: ConversionStatus;
+  provenance: ConversionProvenance;
+}
+
+export interface QuantityConversionStep {
+  edgeId: string;
+  fromUnit: Unit;
+  toUnit: Unit;
+  factor: number;
+  status: Exclude<ConversionStatus, "incomplete">;
+  provenance: ConversionProvenance;
+}
+
+export interface QuantityConversionResult {
+  status: ConversionStatus;
+  input: Quantity;
+  output?: Quantity;
+  path: QuantityConversionStep[];
+}
+
 export interface Quantity {
   value: number;
   unit: Unit;
