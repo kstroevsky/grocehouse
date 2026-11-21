@@ -7,6 +7,7 @@ import {
   barcodeLookupRequestSchema,
   confirmDraftRequestSchema,
   correctStockRequestSchema,
+  createDepletionShoppingIntentRequestSchema,
   createShoppingIntentRequestSchema,
   createStocktakeRequestSchema,
   createFixtureDraftRequestSchema,
@@ -95,6 +96,7 @@ import {
   loadPreparedDish,
 } from "./preparedDishes.js";
 import {
+  createDepletionShoppingIntent,
   createExplicitShoppingIntent,
   createRecipeShoppingIntents,
   listShoppingIntents,
@@ -2963,6 +2965,15 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
     const parsed = createShoppingIntentRequestSchema.safeParse(request.body);
     if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "Invalid shopping intent request");
     return { result: await createExplicitShoppingIntent(db, access, parsed.data) };
+  });
+
+  app.post<{ Params: { movementId: string } }>("/movements/:movementId/shopping-intent", async (request) => {
+    const access = accessFor(request);
+    const movementId = request.params.movementId.trim();
+    if (!movementId || movementId.length > 500) throw apiError(400, "A stock movement id is required");
+    const parsed = createDepletionShoppingIntentRequestSchema.safeParse(request.body);
+    if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "Invalid depletion shopping request");
+    return { result: await createDepletionShoppingIntent(db, access, movementId, parsed.data) };
   });
 
   app.post<{ Params: { intentId: string } }>("/shopping/intents/:intentId/resolve", async (request) => {

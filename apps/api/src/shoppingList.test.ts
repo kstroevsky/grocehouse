@@ -300,3 +300,202 @@ test("recipe shopping persists an incomplete quantity with its known target unit
   assert.equal(intent.origin.contributions[0].availability.missing.value, 1);
   assert.equal(intent.origin.contributions[0].availability.missing.unit, "piece");
 });
+
+test("depletion movements can be explicitly materialized once with durable provenance", async (context) => {
+  const { app, db } = await createTestServer();
+  context.after(() => app.close());
+  await seed(db);
+  await db.query(
+    `INSERT INTO stock_lots
+      (id, household_id, product_id, acquired_quantity, remaining_quantity, normalized_unit, created_at)
+     VALUES('lot:shopping-eggs',$1,'product:shopping-eggs',6,6,'piece','2026-11-21T09:00:00.000Z')`,
+    [householdOne],
+  );
+
+  const consumed = await app.inject({
+    method: "POST",
+    url: "/lots/lot%3Ashopping-eggs/action",
+    headers: headers(),
+    payload: {
+      operationId: "shopping-deplete-consume-0001",
+      kind: "consume",
+      expectedRemaining: 6,
+      quantity: 2,
+      unit: "piece",
+      eventAt: "2026-11-21T10:00:00.000Z",
+    },
+  });
+  assert.equal(consumed.statusCode, 200, consumed.body);
+  const movementId = consumed.json().result.movementId as string;
+
+  const foreign = await app.inject({
+    method: "POST",
+    url: `/movements/${encodeURIComponent(movementId)}/shopping-intent`,
+    headers: headers(householdTwo, memberTwo),
+    payload: { operationId: "shopping-deplete-foreign-0001" },
+  });
+  assert.equal(foreign.statusCode, 404, foreign.body);
+
+  const materializePayload = {
+    operationId: "shopping-deplete-create-0001",
+    note: "Replace the eggs we used",
+    eventAt: "2026-11-21T10:05:00.000Z",
+  };
+  const created = await app.inject({
+    method: "POST",
+    url: `/movements/${encodeURIComponent(movementId)}/shopping-intent`,
+    headers: headers(),
+    payload: materializePayload,
+  });
+  assert.equal(created.statusCode, 200, created.body);
+  const intent = created.json().result.intents[0];
+  assert.equal(intent.productId, "product:shopping-eggs");
+  assert.equal(intent.sourceMovementId, movementId);
+  assert.deepEqual(intent.quantity, { value: 2, unit: "piece" });
+  assert.equal(intent.quantityStatus, "exact");
+  assert.equal(intent.origin.kind, "depletion_event");
+  assert.equal(intent.origin.householdId, householdOne);
+  assert.deepEqual(intent.origin.sourceMovement, {
+    id: movementId,
+    lotId: "lot:shopping-eggs",
+    productId: "product:shopping-eggs",
+    kind: "consume",
+    quantity: { value: 2, unit: "piece" },
+    occurredAt: "2026-11-21T10:00:00.000Z",
+  });
+  assert.equal(intent.origin.materialization.memberId, memberOne);
+  assert.equal(intent.origin.materialization.note, materializePayload.note);
+
+  const replay = await app.inject({
+    method: "POST",
+    url: `/movements/${encodeURIComponent(movementId)}/shopping-intent`,
+    headers: headers(),
+    payload: materializePayload,
+  });
+  assert.equal(replay.statusCode, 200, replay.body);
+  assert.deepEqual(replay.json().result, created.json().result);
+
+  const changedReplay = await app.inject({
+    method: "POST",
+    url: `/movements/${encodeURIComponent(movementId)}/shopping-intent`,
+    headers: headers(),
+    payload: { ...materializePayload, note: "Different note" },
+  });
+  assert.equal(changedReplay.statusCode, 409, changedReplay.body);
+
+  const duplicateSource = await app.inject({
+    method: "POST",
+    url: `/movements/${encodeURIComponent(movementId)}/shopping-intent`,
+    headers: headers(),
+    payload: { operationId: "shopping-deplete-create-0002" },
+  });
+  assert.equal(duplicateSource.statusCode, 409, duplicateSource.body);
+
+  const resolved = await app.inject({
+    method: "POST",
+    url: `/shopping/intents/${encodeURIComponent(intent.id)}/resolve`,
+    headers: headers(),
+    payload: {
+      operationId: "shopping-deplete-resolve-0001",
+      resolution: "completed",
+      eventAt: "2026-11-21T10:10:00.000Z",
+    },
+  });
+  assert.equal(resolved.statusCode, 200, resolved.body);
+  assert.equal(resolved.json().result.intent.resolution, "completed");
+  const purchases = await db.query<{ count: number | string } & Record<string, unknown>>(
+    "SELECT count(*)::int AS count FROM purchases WHERE household_id=$1",
+    [householdOne],
+  );
+  assert.equal(Number(purchases.rows[0]?.count ?? 0), 0);
+
+  const discarded = await app.inject({
+    method: "POST",
+    url: "/lots/lot%3Ashopping-eggs/action",
+    headers: headers(),
+    payload: {
+      operationId: "shopping-deplete-discard-0001",
+      kind: "discard",
+      expectedRemaining: 4,
+      quantity: 1,
+      unit: "piece",
+      eventAt: "2026-11-21T10:20:00.000Z",
+    },
+  });
+  assert.equal(discarded.statusCode, 200, discarded.body);
+  const discardedMovementId = discarded.json().result.movementId as string;
+  const undone = await app.inject({
+    method: "POST",
+    url: `/movements/${encodeURIComponent(discardedMovementId)}/undo`,
+    headers: headers(),
+    payload: { operationId: "shopping-deplete-undo-0001", eventAt: "2026-11-21T10:25:00.000Z" },
+  });
+  assert.equal(undone.statusCode, 200, undone.body);
+  const reversalMovementId = undone.json().result.movementId as string;
+
+  const reversedSource = await app.inject({
+    method: "POST",
+    url: `/movements/${encodeURIComponent(discardedMovementId)}/shopping-intent`,
+    headers: headers(),
+    payload: { operationId: "shopping-deplete-reversed-0001" },
+  });
+  assert.equal(reversedSource.statusCode, 409, reversedSource.body);
+
+  const reversalSource = await app.inject({
+    method: "POST",
+    url: `/movements/${encodeURIComponent(reversalMovementId)}/shopping-intent`,
+    headers: headers(),
+    payload: { operationId: "shopping-deplete-reversal-0001" },
+  });
+  assert.equal(reversalSource.statusCode, 400, reversalSource.body);
+
+  const correctedDown = await app.inject({
+    method: "POST",
+    url: "/lots/lot%3Ashopping-eggs/correct",
+    headers: headers(),
+    payload: {
+      operationId: "shopping-deplete-correct-down-0001",
+      expectedRemaining: 4,
+      correctedRemaining: 2,
+      unit: "piece",
+      eventAt: "2026-11-21T10:30:00.000Z",
+    },
+  });
+  assert.equal(correctedDown.statusCode, 200, correctedDown.body);
+  const correctedDownMovementId = correctedDown.json().result.movementId as string;
+  const correctionIntent = await app.inject({
+    method: "POST",
+    url: `/movements/${encodeURIComponent(correctedDownMovementId)}/shopping-intent`,
+    headers: headers(),
+    payload: {
+      operationId: "shopping-deplete-correction-0001",
+      quantity: { value: 6, unit: "piece" },
+      eventAt: "2026-11-21T10:35:00.000Z",
+    },
+  });
+  assert.equal(correctionIntent.statusCode, 200, correctionIntent.body);
+  assert.deepEqual(correctionIntent.json().result.intents[0].quantity, { value: 6, unit: "piece" });
+  assert.equal(correctionIntent.json().result.intents[0].origin.sourceMovement.correctionDelta, -2);
+
+  const correctedUp = await app.inject({
+    method: "POST",
+    url: "/lots/lot%3Ashopping-eggs/correct",
+    headers: headers(),
+    payload: {
+      operationId: "shopping-deplete-correct-up-0001",
+      expectedRemaining: 2,
+      correctedRemaining: 3,
+      unit: "piece",
+      eventAt: "2026-11-21T10:40:00.000Z",
+    },
+  });
+  assert.equal(correctedUp.statusCode, 200, correctedUp.body);
+  const correctedUpMovementId = correctedUp.json().result.movementId as string;
+  const positiveCorrection = await app.inject({
+    method: "POST",
+    url: `/movements/${encodeURIComponent(correctedUpMovementId)}/shopping-intent`,
+    headers: headers(),
+    payload: { operationId: "shopping-deplete-positive-0001" },
+  });
+  assert.equal(positiveCorrection.statusCode, 400, positiveCorrection.body);
+});

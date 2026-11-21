@@ -1,5 +1,6 @@
 import type {
   AddRecipeShoppingRequest,
+  CreateDepletionShoppingIntentRequest,
   CreateShoppingIntentRequest,
   ResolveShoppingIntentRequest,
 } from "@groceries/contracts";
@@ -24,6 +25,7 @@ interface ShoppingIntentRow extends Record<string, unknown> {
   id: string;
   product_id: string;
   product_name: string;
+  source_movement_id: string | null;
   origin_kind: ShoppingOriginKind;
   origin_json: JsonObject | string;
   quantity: number | string | null;
@@ -42,6 +44,7 @@ export interface ShoppingIntent extends JsonObject {
   id: string;
   productId: string;
   productName: string;
+  sourceMovementId: string | null;
   origin: JsonObject & { kind: ShoppingOriginKind };
   quantity: { value: number; unit: Unit } | null;
   unit: Unit | null;
@@ -82,6 +85,7 @@ function mapIntent(row: ShoppingIntentRow): ShoppingIntent {
     id: row.id,
     productId: row.product_id,
     productName: row.product_name,
+    sourceMovementId: row.source_movement_id,
     origin,
     quantity: row.quantity === null || row.unit === null
       ? null
@@ -113,6 +117,7 @@ async function queryShoppingIntents(
     `SELECT intent.id,
             intent.product_id,
             product.display_name AS product_name,
+            intent.source_movement_id,
             intent.origin_kind,
             intent.origin_json,
             intent.quantity,
@@ -224,6 +229,138 @@ export async function createExplicitShoppingIntent(
         body.quantity?.value ?? null,
         body.quantity?.unit ?? null,
         body.quantity ? "exact" : "incomplete",
+        access.memberId,
+        eventAt,
+      ],
+    );
+    const intents = await queryShoppingIntents(tx, access.householdId, { includeResolved: true, ids: [intentId] });
+    const result: ShoppingIntentCreateResult = { intents };
+    await commitOperation(tx, storageOperationId, access.householdId, result);
+    return result;
+  });
+}
+
+interface DepletionMovementRow extends Record<string, unknown> {
+  id: string;
+  lot_id: string;
+  product_id: string;
+  kind: string;
+  quantity: number | string;
+  normalized_unit: "piece" | "g" | "ml";
+  occurred_at: string | Date;
+  metadata: JsonObject | string | null;
+  reversed: boolean;
+}
+
+function movementMetadata(value: JsonObject | string | null): JsonObject {
+  if (value === null) return {};
+  return typeof value === "string" ? JSON.parse(value) as JsonObject : value;
+}
+
+function assertDepletionMovement(movement: DepletionMovementRow): JsonObject {
+  if (["consume", "discard", "prepared_input"].includes(movement.kind)) return {};
+  if (movement.kind !== "correction") {
+    throw apiError(400, `Movement ${movement.id} does not represent stock depletion`);
+  }
+  const metadata = movementMetadata(movement.metadata);
+  const delta = Number(metadata.delta);
+  if (!Number.isFinite(delta) || delta >= 0) {
+    throw apiError(400, `Correction movement ${movement.id} does not represent stock depletion`);
+  }
+  return { correctionDelta: delta };
+}
+
+export async function createDepletionShoppingIntent(
+  db: Database,
+  access: AccessContext,
+  movementId: string,
+  body: CreateDepletionShoppingIntentRequest,
+): Promise<ShoppingIntentCreateResult> {
+  const storageOperationId = operationStorageId(access.householdId, body.operationId);
+  const hash = payloadHash({
+    kind: "shopping_intent_create_depletion",
+    movementId,
+    quantity: body.quantity ?? null,
+    note: body.note ?? null,
+    eventAt: body.eventAt ?? null,
+  });
+
+  return db.transaction(async (tx) => {
+    await lockOperationKey(tx, storageOperationId);
+    const prior = await readExistingOperation(tx, access.householdId, body.operationId, hash);
+    if (prior) return prior as ShoppingIntentCreateResult;
+    await lockOperationKey(tx, householdScopedId("shopping-depletion-source", access.householdId, movementId));
+
+    const existing = await tx.query<{ id: string } & Record<string, unknown>>(
+      `SELECT id
+         FROM shopping_intents
+        WHERE household_id=$1 AND source_movement_id=$2
+        LIMIT 1`,
+      [access.householdId, movementId],
+    );
+    if (existing.rows[0]) throw apiError(409, `Movement ${movementId} already has a shopping intent`);
+
+    const movementResult = await tx.query<DepletionMovementRow>(
+      `SELECT movement.id, movement.lot_id, lot.product_id, movement.kind,
+              movement.quantity, movement.normalized_unit, movement.occurred_at, movement.metadata,
+              EXISTS(
+                SELECT 1 FROM stock_movements reversal
+                 WHERE reversal.household_id=movement.household_id
+                   AND reversal.reverses_movement_id=movement.id
+              ) AS reversed
+         FROM stock_movements movement
+         JOIN stock_lots lot
+           ON lot.id=movement.lot_id AND lot.household_id=movement.household_id
+        WHERE movement.id=$1 AND movement.household_id=$2
+        LIMIT 1`,
+      [movementId, access.householdId],
+    );
+    const movement = movementResult.rows[0];
+    if (!movement) throw apiError(404, `Movement ${movementId} was not found`);
+    if (movement.reversed) throw apiError(409, `Movement ${movementId} is already reversed`);
+    const movementEvidence = assertDepletionMovement(movement);
+
+    const eventAt = body.eventAt ?? new Date().toISOString();
+    const quantity = body.quantity ?? {
+      value: Number(movement.quantity),
+      unit: movement.normalized_unit,
+    };
+    const intentId = householdScopedId("shopping", access.householdId, body.operationId);
+    const origin = {
+      kind: "depletion_event",
+      householdId: access.householdId,
+      sourceMovement: {
+        id: movement.id,
+        lotId: movement.lot_id,
+        productId: movement.product_id,
+        kind: movement.kind,
+        quantity: { value: Number(movement.quantity), unit: movement.normalized_unit },
+        occurredAt: iso(movement.occurred_at),
+        ...movementEvidence,
+      },
+      materialization: {
+        memberId: access.memberId,
+        eventAt,
+        quantity,
+        ...(body.note ? { note: body.note } : {}),
+      },
+    };
+
+    await insertOperation(tx, storageOperationId, access, body.operationId, "shopping_intent_create_depletion", hash, eventAt);
+    await tx.query(
+      `INSERT INTO shopping_intents
+        (id, household_id, create_operation_id, product_id, source_movement_id, origin_kind, origin_json,
+         quantity, unit, quantity_status, created_by_member_id, created_at, updated_at)
+       VALUES($1,$2,$3,$4,$5,'depletion_event',$6::jsonb,$7,$8,'exact',$9,$10,$10)`,
+      [
+        intentId,
+        access.householdId,
+        storageOperationId,
+        movement.product_id,
+        movement.id,
+        JSON.stringify(origin),
+        quantity.value,
+        quantity.unit,
         access.memberId,
         eventAt,
       ],

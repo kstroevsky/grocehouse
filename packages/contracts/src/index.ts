@@ -404,6 +404,13 @@ export const createShoppingIntentRequestSchema = z.object({
   eventAt: z.string().datetime().optional(),
 });
 
+export const createDepletionShoppingIntentRequestSchema = z.object({
+  operationId: z.string().min(8),
+  quantity: quantitySchema.optional(),
+  note: z.string().trim().min(1).max(1000).optional(),
+  eventAt: z.string().datetime().optional(),
+});
+
 export const addRecipeShoppingRequestSchema = z.object({
   operationId: z.string().min(8),
   servings: z.number().positive().finite(),
@@ -484,6 +491,7 @@ export type RecipeCookRequest = z.infer<typeof recipeCookRequestSchema>;
 export type PreparedDishEatRequest = z.infer<typeof preparedDishEatRequestSchema>;
 export type PreparedDishCloseRequest = z.infer<typeof preparedDishCloseRequestSchema>;
 export type CreateShoppingIntentRequest = z.infer<typeof createShoppingIntentRequestSchema>;
+export type CreateDepletionShoppingIntentRequest = z.infer<typeof createDepletionShoppingIntentRequestSchema>;
 export type AddRecipeShoppingRequest = z.infer<typeof addRecipeShoppingRequestSchema>;
 export type ResolveShoppingIntentRequest = z.infer<typeof resolveShoppingIntentRequestSchema>;
 export type MinimumStockRuleRequest = z.infer<typeof minimumStockRuleRequestSchema>;
