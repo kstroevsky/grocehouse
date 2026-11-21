@@ -582,6 +582,13 @@ export default function App() {
       await refreshLocal(db);
       const remaining = await outboxOperation(db, access, op);
       if (remaining) {
+        if (remaining.state === "failed") {
+          try {
+            await refreshRemote(db);
+          } catch {
+            // The failed outbox row remains the durable recovery signal if refresh also fails.
+          }
+        }
         setMessage(
           remaining.state === "failed"
             ? `${item.displayName} correction needs review`
