@@ -13,7 +13,6 @@ import {
 } from "@groceries/domain";
 import { getMobileAccessContext } from "./src/accessContext";
 import {
-  ApiRequestError,
   applyStocktake,
   assignRecoveryCandidate,
   cancelStocktake,
@@ -117,6 +116,7 @@ function quantity(value: number, unit: string): string {
 
 function queuedChangeLabel(kind: string): string {
   if (kind === "confirm_purchase") return "receipt confirmation";
+  if (kind === "stocktake_apply") return "stocktake apply";
   if (kind === "consume") return "stock use";
   if (kind === "discard") return "stock discard";
   if (kind === "correction") return "stock correction";
@@ -294,6 +294,7 @@ export default function App() {
       const dispatched = await dispatchOutboxOperation(row, {
         confirmPurchase: ({ draftId, reviewRevision, productMatchRevision, lineIds, operationId: op, eventAt }) =>
           confirmDraft({ id: draftId, reviewRevision, productMatchRevision }, op, lineIds, eventAt),
+        applyStocktake: (args) => applyStocktake(args),
         stockAction: (args) => stockAction(args),
         correctStock: (args) => correctStock(args),
         undoMovement: ({ movementId, operationId: op, eventAt }) => undoMovement(movementId, op, eventAt),
@@ -310,6 +311,10 @@ export default function App() {
         } else {
           await completeReceiptSession(database, access, dispatched.payload.sessionId);
         }
+      } else if (dispatched.kind === "stocktake_apply") {
+        const result = dispatched.result as Awaited<ReturnType<typeof applyStocktake>>;
+        await replacePantryCache(database, access, result.pantry);
+        await replaceCachedStocktake(database, access, null);
       } else if (dispatched.kind === "stock_action" || dispatched.kind === "stock_correction") {
         const result = dispatched.result as Awaited<ReturnType<typeof stockAction>>;
         await replacePantryCache(database, access, result.pantry);
@@ -1008,40 +1013,59 @@ export default function App() {
   async function cancelActiveStocktake() {
     if (!db || !stocktake) return;
     await withBusy(async () => {
+      const applyOperationId = `stocktake-apply:${stocktake.id}`;
       await cancelStocktake(stocktake.id);
+      await clearOperation(db, access, applyOperationId);
       await replaceCachedStocktake(db, access, null);
       setStocktake(null);
       setStocktakeInput("");
       setScreen("kitchen");
       setMessage("Stocktake cancelled. Pantry was unchanged.");
+      await replayQueuedOperations(db);
+      await refreshLocal(db);
     });
   }
 
   async function applyActiveStocktake() {
     if (!db || !stocktake) return;
     await withBusy(async () => {
-      try {
-        const applied = await applyStocktake({
-          sessionId: stocktake.id,
-          operationId: `stocktake-apply:${stocktake.id}`,
-        });
-        await replacePantryCache(db, access, applied.pantry);
-        await replaceCachedStocktake(db, access, null);
-        setPantry(applied.pantry);
-        setStocktake(null);
-        setStocktakeInput("");
-        setScreen("kitchen");
-        setMessage(
-          applied.result.corrections.length === 0
-            ? "Stocktake applied. No quantity changes were needed."
-            : `Stocktake applied with ${applied.result.corrections.length} correction${applied.result.corrections.length === 1 ? "" : "s"}.`,
-        );
-        await refreshRemote(db);
-      } catch (reason) {
-        if (reason instanceof ApiRequestError && reason.status === 409 && reason.message.includes("snapshot is stale")) {
-          throw new Error("Stock changed since this stocktake began. The stocktake is still open. Review or cancel it before applying changes.");
+      const op = `stocktake-apply:${stocktake.id}`;
+      await enqueueOperation(db, access, {
+        operationId: op,
+        kind: "stocktake_apply",
+        payload: { sessionId: stocktake.id },
+      });
+      await refreshLocal(db);
+      const dispatched = await replayThroughOperation(db, op);
+      const remaining = await outboxOperation(db, access, op);
+      if (remaining?.state === "failed") {
+        await refreshAfterFailedOperation(db, remaining);
+        await refreshLocal(db);
+        if (remaining.last_error?.includes("snapshot is stale")) {
+          throw new Error("Stock changed since this stocktake began. Cancel this stocktake and start a new one before applying changes.");
         }
-        throw reason;
+        throw new Error(remaining.last_error ?? "Stocktake apply was rejected and needs recovery.");
+      }
+
+      await refreshLocal(db);
+      if (!dispatched || dispatched.kind !== "stocktake_apply") {
+        setScreen("kitchen");
+        setMessage("Stocktake apply is queued and will retry automatically when household changes can sync.");
+        return;
+      }
+
+      const applied = dispatched.result as Awaited<ReturnType<typeof applyStocktake>>;
+      setStocktakeInput("");
+      setScreen("kitchen");
+      setMessage(
+        applied.result.corrections.length === 0
+          ? "Stocktake applied. No quantity changes were needed."
+          : `Stocktake applied with ${applied.result.corrections.length} correction${applied.result.corrections.length === 1 ? "" : "s"}.`,
+      );
+      try {
+        await refreshRemote(db);
+      } catch {
+        // The committed stocktake and pantry cache are already durable locally.
       }
     });
   }
@@ -1621,6 +1645,13 @@ export default function App() {
                 secondary
                 onPress={resumeReview}
                 disabled={busy || !session?.server_draft_id}
+              />
+            ) : failedOperations[0].kind === "stocktake_apply" && stocktake ? (
+              <Button
+                label="Review or cancel stocktake"
+                secondary
+                onPress={() => setScreen("stocktake")}
+                disabled={busy}
               />
             ) : (
               <Button

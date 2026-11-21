@@ -63,8 +63,13 @@ export interface FreshnessAssessmentPayload {
   note?: string;
 }
 
+export interface StocktakeApplyPayload {
+  sessionId: string;
+}
+
 export type ReplayDispatchResult =
   | { kind: "confirm_purchase"; result: unknown; payload: ConfirmPurchasePayload }
+  | { kind: "stocktake_apply"; result: unknown; payload: StocktakeApplyPayload }
   | { kind: "stock_action"; result: unknown; payload: StockActionPayload }
   | { kind: "stock_correction"; result: unknown; payload: StockCorrectionPayload }
   | { kind: "undo_movement"; result: unknown; payload: UndoMovementPayload }
@@ -74,6 +79,7 @@ export type ReplayDispatchResult =
 
 export interface ReplayTransport {
   confirmPurchase(args: ConfirmPurchasePayload & { operationId: string; eventAt: string }): Promise<unknown>;
+  applyStocktake(args: StocktakeApplyPayload & { operationId: string; eventAt: string }): Promise<unknown>;
   stockAction(args: StockActionPayload & { operationId: string; eventAt: string }): Promise<unknown>;
   correctStock(args: StockCorrectionPayload & { operationId: string; eventAt: string }): Promise<unknown>;
   undoMovement(args: UndoMovementPayload & { operationId: string; eventAt: string }): Promise<unknown>;
@@ -203,6 +209,18 @@ export async function dispatchOutboxOperation(
       eventAt: row.event_at,
     });
     return { kind: "confirm_purchase", result, payload: command };
+  }
+
+  if (row.kind === "stocktake_apply") {
+    const command: StocktakeApplyPayload = {
+      sessionId: requiredString(payload, "sessionId", row.operation_id),
+    };
+    const result = await transport.applyStocktake({
+      ...command,
+      operationId: row.operation_id,
+      eventAt: row.event_at,
+    });
+    return { kind: "stocktake_apply", result, payload: command };
   }
 
   if (row.kind === "consume" || row.kind === "discard") {

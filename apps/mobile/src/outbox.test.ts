@@ -38,10 +38,11 @@ function row(overrides: Partial<OutboxRecord> = {}): OutboxRecord {
 }
 
 const unexpectedFreshnessTransport = {
+  applyStocktake: async () => { throw new Error("unexpected stocktake apply"); },
   openLot: async () => { throw new Error("unexpected open lot"); },
   recordPrintedExpiry: async () => { throw new Error("unexpected printed expiry"); },
   recordFreshnessAssessment: async () => { throw new Error("unexpected freshness assessment"); },
-} satisfies Pick<ReplayTransport, "openLot" | "recordPrintedExpiry" | "recordFreshnessAssessment">;
+} satisfies Pick<ReplayTransport, "applyStocktake" | "openLot" | "recordPrintedExpiry" | "recordFreshnessAssessment">;
 
 test("canonical payload and digest are stable across object key order", () => {
   const a = canonicalPayloadJson({ z: 2, nested: { b: 2, a: 1 }, a: 1 });
@@ -116,6 +117,40 @@ test("lost confirmation response can be replayed after restart with the same ope
     { operationId: "confirm-operation-1", eventAt: "2026-11-20T12:34:56.000Z", lineIds: ["line-1"] },
   ]);
   assert.equal(confirmationSessionTransition(replayed.result), "renew");
+});
+
+test("stocktake apply replay preserves the durable operation identity", async () => {
+  let observed: unknown;
+  const transport: ReplayTransport = {
+    confirmPurchase: async () => { throw new Error("unexpected confirmation"); },
+    applyStocktake: async (args) => {
+      observed = args;
+      return { result: { sessionId: args.sessionId, corrections: [] }, pantry: [] };
+    },
+    stockAction: async () => { throw new Error("unexpected stock action"); },
+    correctStock: async () => { throw new Error("unexpected stock correction"); },
+    undoMovement: async () => { throw new Error("unexpected undo"); },
+    openLot: async () => { throw new Error("unexpected open lot"); },
+    recordPrintedExpiry: async () => { throw new Error("unexpected printed expiry"); },
+    recordFreshnessAssessment: async () => { throw new Error("unexpected freshness assessment"); },
+  };
+  const payload = serializeOutboxPayload({ sessionId: "stocktake-1" });
+  const result = await dispatchOutboxOperation(
+    row({
+      operation_id: "stocktake-apply:stocktake-1",
+      kind: "stocktake_apply",
+      payload_json: payload.payloadJson,
+      payload_hash: payload.payloadHash,
+    }),
+    transport,
+  );
+
+  assert.equal(result.kind, "stocktake_apply");
+  assert.deepEqual(observed, {
+    sessionId: "stocktake-1",
+    operationId: "stocktake-apply:stocktake-1",
+    eventAt: "2026-11-20T12:34:56.000Z",
+  });
 });
 
 test("operation identity rejects changed payload reuse", () => {
@@ -215,6 +250,7 @@ test("freshness replay preserves operation identity, event time, and evidence pa
   const observed: unknown[] = [];
   const transport: ReplayTransport = {
     confirmPurchase: async () => { throw new Error("unexpected confirmation"); },
+    applyStocktake: async () => { throw new Error("unexpected stocktake apply"); },
     stockAction: async () => { throw new Error("unexpected stock action"); },
     correctStock: async () => { throw new Error("unexpected stock correction"); },
     undoMovement: async () => { throw new Error("unexpected undo"); },
