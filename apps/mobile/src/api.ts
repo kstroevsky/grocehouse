@@ -1,4 +1,4 @@
-import type { PriceBasis, ReceiptDraft } from "@groceries/domain";
+import type { PriceBasis, ReceiptDraft, StocktakeItem, StocktakeSession } from "@groceries/domain";
 import { accessHeaders } from "./accessContext";
 
 const API_BASE = process.env.EXPO_PUBLIC_API_BASE_URL?.trim() || "http://127.0.0.1:4310";
@@ -433,6 +433,75 @@ export async function fetchMatchingMetrics(): Promise<MatchingMetrics> {
 
 export async function fetchPantry(): Promise<PantryItem[]> {
   return (await requestJson<{ pantry: PantryItem[] }>("/pantry")).pantry;
+}
+
+export async function fetchOpenStocktake(): Promise<StocktakeSession | null> {
+  return (await requestJson<{ stocktake: StocktakeSession | null }>("/stocktakes/open")).stocktake;
+}
+
+export async function createStocktake(args: {
+  sessionId: string;
+  locationScope?: string;
+}): Promise<StocktakeSession> {
+  const result = await requestJson<{ stocktake: StocktakeSession }>("/stocktakes", {
+    method: "POST",
+    body: JSON.stringify({
+      sessionId: args.sessionId,
+      ...(args.locationScope ? { locationScope: args.locationScope } : {}),
+    }),
+  });
+  return result.stocktake;
+}
+
+export async function updateStocktakeItem(args: {
+  sessionId: string;
+  itemId: string;
+  action: "count" | "skip";
+  countedRemaining?: number;
+}): Promise<StocktakeSession> {
+  const body = args.action === "count"
+    ? { action: "count" as const, countedRemaining: args.countedRemaining }
+    : { action: "skip" as const };
+  const result = await requestJson<{ stocktake: StocktakeSession }>(
+    `/stocktakes/${encodeURIComponent(args.sessionId)}/items/${encodeURIComponent(args.itemId)}`,
+    { method: "PATCH", body: JSON.stringify(body) },
+  );
+  return result.stocktake;
+}
+
+export async function cancelStocktake(sessionId: string): Promise<StocktakeSession> {
+  const result = await requestJson<{ stocktake: StocktakeSession }>(
+    `/stocktakes/${encodeURIComponent(sessionId)}/cancel`,
+    { method: "POST" },
+  );
+  return result.stocktake;
+}
+
+export async function applyStocktake(args: {
+  sessionId: string;
+  operationId: string;
+  eventAt?: string;
+}): Promise<{
+  stocktake: StocktakeSession;
+  pantry: PantryItem[];
+  result: {
+    sessionId: string;
+    corrections: Array<{
+      movementId: string;
+      lotId: string;
+      previousRemaining: number;
+      remaining: number;
+      unit: StocktakeItem["unit"];
+    }>;
+  };
+}> {
+  return requestJson(`/stocktakes/${encodeURIComponent(args.sessionId)}/apply`, {
+    method: "POST",
+    body: JSON.stringify({
+      operationId: args.operationId,
+      ...(args.eventAt ? { eventAt: args.eventAt } : {}),
+    }),
+  });
 }
 
 export async function fetchMovements(): Promise<MovementItem[]> {

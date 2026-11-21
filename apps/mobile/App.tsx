@@ -8,17 +8,24 @@ import {
   evaluateReceiptIntegrity,
   receiptLineApprovalState,
   type ReceiptLineCandidate,
+  type StocktakeItem,
+  type StocktakeSession,
 } from "@groceries/domain";
 import { getMobileAccessContext } from "./src/accessContext";
 import {
+  ApiRequestError,
+  applyStocktake,
   assignRecoveryCandidate,
+  cancelStocktake,
   confirmDraft,
   chooseDraftLineSearchProduct,
+  createStocktake,
   createImageDraft,
   correctStock,
   fetchMatchingMetrics,
   fetchDraft,
   fetchMovements,
+  fetchOpenStocktake,
   fetchPantry,
   fetchPrices,
   fetchProductDetail,
@@ -36,6 +43,7 @@ import {
   searchUsdaFoods,
   stockAction,
   undoMovement,
+  updateStocktakeItem,
   updateDraftLineAmount,
   uploadRecoveryPhoto,
   type MovementItem,
@@ -86,7 +94,7 @@ import {
 import { projectPendingStockActions } from "./src/pantryCache";
 import { retainReceiptSource } from "./src/receiptSource";
 
-type Screen = "kitchen" | "intake" | "review" | "history" | "product";
+type Screen = "kitchen" | "intake" | "review" | "history" | "product" | "stocktake";
 type PendingRecoveryUpload = { photoId: string; uri: string; originalName: string };
 
 function euro(minor: number): string {
@@ -150,6 +158,8 @@ export default function App() {
   const [session, setSession] = useState<ReceiptSessionRow | null>(null);
   const [draft, setDraft] = useState<ReviewDraft | null>(null);
   const [pantry, setPantry] = useState<PantryItem[]>([]);
+  const [stocktake, setStocktake] = useState<StocktakeSession | null>(null);
+  const [stocktakeInput, setStocktakeInput] = useState("");
   const [movements, setMovements] = useState<MovementItem[]>([]);
   const [purchases, setPurchases] = useState<PurchaseItem[]>([]);
   const [prices, setPrices] = useState<PriceHistoryItem[]>([]);
@@ -190,8 +200,9 @@ export default function App() {
   }
 
   async function refreshRemote(database: SQLite.SQLiteDatabase) {
-    const [nextPantry, nextMovements, nextPurchases, nextPrices, nextProducts, nextMetrics] = await Promise.all([
+    const [nextPantry, nextStocktake, nextMovements, nextPurchases, nextPrices, nextProducts, nextMetrics] = await Promise.all([
       fetchPantry(),
+      fetchOpenStocktake(),
       fetchMovements(),
       fetchPurchases(),
       fetchPrices(),
@@ -200,6 +211,7 @@ export default function App() {
     ]);
     await replacePantryCache(database, access, nextPantry);
     setPantry(nextPantry);
+    setStocktake(nextStocktake);
     setMovements(nextMovements);
     setPurchases(nextPurchases);
     setPrices(nextPrices);
@@ -747,6 +759,78 @@ export default function App() {
     });
   }
 
+  async function startStocktake() {
+    if (!db) return;
+    await withBusy(async () => {
+      const existing = await fetchOpenStocktake();
+      const next = existing ?? await createStocktake({ sessionId: operationId("stocktake") });
+      setStocktake(next);
+      setStocktakeInput("");
+      setScreen("stocktake");
+      setMessage(existing ? "Open stocktake resumed" : "Stocktake started");
+    });
+  }
+
+  async function reviewStocktakeItem(item: StocktakeItem, action: "count" | "skip") {
+    if (!stocktake) return;
+    const parsedCount = stocktakeInput.trim() === ""
+      ? Number.NaN
+      : Number(stocktakeInput.trim().replace(",", "."));
+    if (action === "count" && (!Number.isFinite(parsedCount) || parsedCount < 0)) {
+      setError("Enter a valid quantity of zero or more.");
+      return;
+    }
+    await withBusy(async () => {
+      const next = await updateStocktakeItem({
+        sessionId: stocktake.id,
+        itemId: item.id,
+        action,
+        ...(action === "count" ? { countedRemaining: parsedCount } : {}),
+      });
+      setStocktake(next);
+      setStocktakeInput("");
+    });
+  }
+
+  async function cancelActiveStocktake() {
+    if (!stocktake) return;
+    await withBusy(async () => {
+      await cancelStocktake(stocktake.id);
+      setStocktake(null);
+      setStocktakeInput("");
+      setScreen("kitchen");
+      setMessage("Stocktake cancelled. Pantry was unchanged.");
+    });
+  }
+
+  async function applyActiveStocktake() {
+    if (!db || !stocktake) return;
+    await withBusy(async () => {
+      try {
+        const applied = await applyStocktake({
+          sessionId: stocktake.id,
+          operationId: `stocktake-apply:${stocktake.id}`,
+        });
+        await replacePantryCache(db, access, applied.pantry);
+        setPantry(applied.pantry);
+        setStocktake(null);
+        setStocktakeInput("");
+        setScreen("kitchen");
+        setMessage(
+          applied.result.corrections.length === 0
+            ? "Stocktake applied. No quantity changes were needed."
+            : `Stocktake applied with ${applied.result.corrections.length} correction${applied.result.corrections.length === 1 ? "" : "s"}.`,
+        );
+        await refreshRemote(db);
+      } catch (reason) {
+        if (reason instanceof ApiRequestError && reason.status === 409 && reason.message.includes("snapshot is stale")) {
+          throw new Error("Stock changed since this stocktake began. The stocktake is still open. Review or cancel it before applying changes.");
+        }
+        throw reason;
+      }
+    });
+  }
+
   async function undoLast() {
     if (!db || !undoableMovement) return;
     await withBusy(async () => {
@@ -800,6 +884,113 @@ export default function App() {
       await refreshLocal(db);
       setMessage("Receipt refreshed. Review the current lines, then confirm again.");
     });
+  }
+
+  if (screen === "stocktake" && stocktake) {
+    const unseenItems = stocktake.items.filter((item) => item.state === "unseen");
+    const countedItems = stocktake.items.filter((item) => item.state === "counted");
+    const skippedItems = stocktake.items.filter((item) => item.state === "skipped");
+    const corrections = countedItems.filter((item) => item.countedRemaining !== item.expectedRemaining);
+    const unchanged = countedItems.filter((item) => item.countedRemaining === item.expectedRemaining);
+    const currentItem = unseenItems[0];
+    const parsedCount = stocktakeInput.trim() === ""
+      ? Number.NaN
+      : Number(stocktakeInput.trim().replace(",", "."));
+    const countIsValid = Number.isFinite(parsedCount) && parsedCount >= 0;
+    const reviewedCount = countedItems.length + skippedItems.length;
+
+    return (
+      <View style={styles.screen}>
+        <StatusBar style="dark" />
+        <ScrollView contentContainerStyle={styles.content}>
+          <View style={styles.headerRow}>
+            <View>
+              <Text accessibilityRole="header" style={styles.title}>Stocktake</Text>
+              <Text style={styles.subtitle}>{reviewedCount} of {stocktake.items.length} reviewed</Text>
+            </View>
+            <Pressable accessibilityRole="button" accessibilityLabel="Back to Kitchen" onPress={() => setScreen("kitchen")}>
+              <Text style={styles.link}>Kitchen</Text>
+            </Pressable>
+          </View>
+
+          {currentItem ? (
+            <>
+              <Text style={styles.sectionTitle}>Check next item</Text>
+              <View style={styles.card}>
+                <Text style={styles.itemName}>{currentItem.displayName}</Text>
+                <Text style={styles.note}>Expected · {quantity(currentItem.expectedRemaining, currentItem.unit)}</Text>
+                {currentItem.location ? <Text style={styles.note}>Location · {currentItem.location}</Text> : null}
+                <View style={styles.correctionRow}>
+                  <Text style={styles.note}>Actual</Text>
+                  <TextInput
+                    autoFocus
+                    accessibilityLabel={`Actual remaining quantity for ${currentItem.displayName}`}
+                    keyboardType="decimal-pad"
+                    value={stocktakeInput}
+                    onChangeText={setStocktakeInput}
+                    style={styles.correctionInput}
+                    editable={!busy}
+                  />
+                  <Text style={styles.note}>{currentItem.unit === "piece" ? "×" : currentItem.unit}</Text>
+                </View>
+                <Button
+                  label="Save count"
+                  disabled={busy || !countIsValid}
+                  onPress={() => reviewStocktakeItem(currentItem, "count")}
+                />
+                <Button
+                  label="Skip this item"
+                  secondary
+                  disabled={busy}
+                  onPress={() => reviewStocktakeItem(currentItem, "skip")}
+                />
+                <Text style={styles.note}>Skipped items stay unchanged. They are never treated as zero.</Text>
+              </View>
+            </>
+          ) : (
+            <>
+              <View style={styles.noticeCard}>
+                <Text style={styles.strong}>Review complete</Text>
+                <Text style={styles.note}>{countedItems.length} counted · {skippedItems.length} skipped</Text>
+              </View>
+
+              <Text style={styles.sectionTitle}>Corrections</Text>
+              {corrections.length === 0 ? <Text style={styles.empty}>No quantity corrections.</Text> : null}
+              {corrections.map((item) => (
+                <View style={styles.card} key={item.id}>
+                  <Text style={styles.strong}>{item.displayName}</Text>
+                  <Text>{quantity(item.expectedRemaining, item.unit)} → {quantity(item.countedRemaining ?? item.expectedRemaining, item.unit)}</Text>
+                </View>
+              ))}
+
+              <Text style={styles.sectionTitle}>Unchanged counts</Text>
+              {unchanged.length === 0 ? <Text style={styles.empty}>No unchanged counted items.</Text> : null}
+              {unchanged.map((item) => (
+                <View style={styles.card} key={item.id}>
+                  <Text style={styles.strong}>{item.displayName}</Text>
+                  <Text>{quantity(item.expectedRemaining, item.unit)}</Text>
+                </View>
+              ))}
+
+              <Text style={styles.sectionTitle}>Skipped</Text>
+              {skippedItems.length === 0 ? <Text style={styles.empty}>No skipped items.</Text> : null}
+              {skippedItems.map((item) => (
+                <View style={styles.card} key={item.id}>
+                  <Text style={styles.strong}>{item.displayName}</Text>
+                  <Text style={styles.note}>Left unchanged at {quantity(item.expectedRemaining, item.unit)}</Text>
+                </View>
+              ))}
+
+              <Button label={`Apply ${corrections.length} correction${corrections.length === 1 ? "" : "s"}`} disabled={busy} onPress={applyActiveStocktake} />
+            </>
+          )}
+
+          {message ? <Text style={styles.success}>{message}</Text> : null}
+          {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
+          <Button label="Cancel stocktake" secondary disabled={busy} onPress={cancelActiveStocktake} />
+        </ScrollView>
+      </View>
+    );
   }
 
   if (screen === "product" && productDetail) {
@@ -1150,6 +1341,18 @@ export default function App() {
             />
           </View>
         ) : null}
+
+        {stocktake ? (
+          <View style={styles.noticeCard}>
+            <Text style={styles.strong}>Stocktake in progress</Text>
+            <Text style={styles.note}>
+              {stocktake.items.filter((item) => item.state !== "unseen").length} of {stocktake.items.length} reviewed
+            </Text>
+            <Button label="Resume stocktake" onPress={() => setScreen("stocktake")} disabled={busy} />
+          </View>
+        ) : (
+          <Button label="Start stocktake" secondary onPress={startStocktake} disabled={!db || busy || pantry.length === 0} />
+        )}
 
         {message ? <Text style={styles.success}>{message}</Text> : null}
         {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
