@@ -7,7 +7,7 @@ import multipart from "@fastify/multipart";
 import Fastify, { type FastifyInstance } from "fastify";
 import type { Database } from "./db/client.js";
 import { createTestDatabase } from "./db/testDatabase.js";
-import { registerP1Routes } from "./p1.js";
+import { registerP1Routes, type P1RouteDependencies } from "./p1.js";
 import { createLocalReceiptMediaStore } from "./receiptMediaStore.js";
 
 interface Access {
@@ -41,6 +41,12 @@ interface RecoveryAssignment {
 
 interface RecoveryCandidate {
   clientCandidateId: string;
+  provider: string;
+  providerVersion?: string;
+  label?: string;
+  brand?: string;
+  barcode?: string;
+  confidence?: number;
   productId?: string;
   state: "proposed" | "assigned" | "rejected";
   assignments: RecoveryAssignment[];
@@ -78,10 +84,17 @@ async function seedAccess(db: Database) {
   );
 }
 
-async function createApp(db: Database, mediaRoot: string): Promise<FastifyInstance> {
+async function createApp(
+  db: Database,
+  mediaRoot: string,
+  dependencies: Omit<P1RouteDependencies, "receiptMediaStore"> = {},
+): Promise<FastifyInstance> {
   const app = Fastify({ logger: false });
   await app.register(multipart, { limits: { files: 1, fileSize: 1024 * 1024 } });
-  registerP1Routes(app, db, { receiptMediaStore: createLocalReceiptMediaStore(mediaRoot) });
+  registerP1Routes(app, db, {
+    ...dependencies,
+    receiptMediaStore: createLocalReceiptMediaStore(mediaRoot),
+  });
   await app.ready();
   return app;
 }
@@ -223,6 +236,179 @@ test("grouped recovery photos are durable, retry-safe, readable, and household s
     });
     assert.equal(mediaAfterRestart.statusCode, 200, mediaAfterRestart.body);
     assert.deepEqual(mediaAfterRestart.rawPayload, bytes);
+  } finally {
+    await app.close();
+    await db.close();
+    await rm(mediaRoot, { recursive: true, force: true });
+  }
+});
+
+test("grouped recovery uploads persist detector proposals once and replay them after restart", async () => {
+  const db = await createTestDatabase();
+  const mediaRoot = await mkdtemp(join(tmpdir(), "groceries-recovery-detector-"));
+  let detectorCalls = 0;
+  const detectorIdentity = { provider: "test-package-vision", providerVersion: "v2" };
+  const detector: NonNullable<P1RouteDependencies["recoveryPhotoDetector"]> = async (_imagePath, context) => {
+    detectorCalls += 1;
+    assert.equal(context.photoId, "photo-detector-001");
+    assert.equal(context.contentType, "image/jpeg");
+    return [
+      {
+        label: "Lipton tea",
+        brand: "Lipton",
+        barcode: "0400000000100",
+        sourceRegion: { page: 0, x: 10, y: 20, width: 100, height: 80 },
+        confidence: 0.91,
+      },
+      {
+        label: "Milk",
+        sourceRegion: { page: 0, x: 130, y: 20, width: 90, height: 80 },
+        confidence: 0.82,
+      },
+    ];
+  };
+  let app = await createApp(db, mediaRoot, {
+    recoveryPhotoDetector: detector,
+    recoveryPhotoDetectorIdentity: detectorIdentity,
+  });
+  try {
+    await seedAccess(db);
+    const draft = await createDraft(app, accessA, "recovery-detector-001");
+    const bytes = Buffer.from("grouped detector photo bytes");
+
+    const first = await uploadPhoto(app, accessA, draft.id, "photo-detector-001", bytes);
+    assert.equal(first.statusCode, 200, first.body);
+    const firstPhoto = first.json<{ recoveryPhoto: RecoveryPhoto }>().recoveryPhoto;
+    assert.equal(detectorCalls, 1);
+    assert.equal(firstPhoto.candidates.length, 2);
+    assert.deepEqual(
+      firstPhoto.candidates.map((candidate) => [candidate.provider, candidate.providerVersion, candidate.label]),
+      [
+        ["test-package-vision", "v2", "Lipton tea"],
+        ["test-package-vision", "v2", "Milk"],
+      ],
+    );
+    assert.ok(firstPhoto.candidates.every((candidate) => candidate.clientCandidateId.startsWith("detected:")));
+    const firstCandidateIds = firstPhoto.candidates.map((candidate) => candidate.clientCandidateId);
+
+    const repeated = await uploadPhoto(app, accessA, draft.id, "photo-detector-001", bytes);
+    assert.equal(repeated.statusCode, 200, repeated.body);
+    assert.equal(detectorCalls, 1);
+    assert.deepEqual(
+      repeated.json<{ recoveryPhoto: RecoveryPhoto }>().recoveryPhoto.candidates.map((candidate) => candidate.clientCandidateId),
+      firstCandidateIds,
+    );
+
+    await app.close();
+    app = await createApp(db, mediaRoot, {
+      recoveryPhotoDetector: async () => {
+        detectorCalls += 1;
+        throw new Error("committed detection must replay without provider access");
+      },
+      recoveryPhotoDetectorIdentity: detectorIdentity,
+    });
+    const afterRestart = await uploadPhoto(app, accessA, draft.id, "photo-detector-001", bytes);
+    assert.equal(afterRestart.statusCode, 200, afterRestart.body);
+    assert.equal(detectorCalls, 1);
+    assert.deepEqual(
+      afterRestart.json<{ recoveryPhoto: RecoveryPhoto }>().recoveryPhoto.candidates.map((candidate) => candidate.clientCandidateId),
+      firstCandidateIds,
+    );
+
+    const operations = await db.query<{
+      state: string;
+      kind: string;
+      result_json: { candidateIds?: string[] } | string | null;
+    } & Record<string, unknown>>(
+      `SELECT state, kind, result_json
+         FROM operation_intents
+        WHERE household_id=$1 AND kind='receipt-recovery-photo-detection'`,
+      [accessA.householdId],
+    );
+    assert.equal(operations.rows.length, 1);
+    assert.equal(operations.rows[0]?.state, "committed");
+  } finally {
+    await app.close();
+    await db.close();
+    await rm(mediaRoot, { recursive: true, force: true });
+  }
+});
+
+test("empty recovery detections are durable and do not call the provider again", async () => {
+  const db = await createTestDatabase();
+  const mediaRoot = await mkdtemp(join(tmpdir(), "groceries-recovery-empty-detector-"));
+  let detectorCalls = 0;
+  const app = await createApp(db, mediaRoot, {
+    recoveryPhotoDetector: async () => {
+      detectorCalls += 1;
+      return [];
+    },
+    recoveryPhotoDetectorIdentity: { provider: "test-package-vision", providerVersion: "empty-v1" },
+  });
+  try {
+    await seedAccess(db);
+    const draft = await createDraft(app, accessA, "recovery-empty-detector-001");
+    const bytes = Buffer.from("photo with no detected packages");
+
+    const first = await uploadPhoto(app, accessA, draft.id, "photo-empty-detector-001", bytes);
+    assert.equal(first.statusCode, 200, first.body);
+    assert.equal(first.json<{ recoveryPhoto: RecoveryPhoto }>().recoveryPhoto.candidates.length, 0);
+    const repeated = await uploadPhoto(app, accessA, draft.id, "photo-empty-detector-001", bytes);
+    assert.equal(repeated.statusCode, 200, repeated.body);
+    assert.equal(detectorCalls, 1);
+
+    const operation = await db.query<{ state: string; result_json: { candidateIds?: string[] } | string | null } & Record<string, unknown>>(
+      `SELECT state, result_json
+         FROM operation_intents
+        WHERE household_id=$1 AND kind='receipt-recovery-photo-detection'`,
+      [accessA.householdId],
+    );
+    assert.equal(operation.rows[0]?.state, "committed");
+    const result = operation.rows[0]?.result_json;
+    const parsed = typeof result === "string" ? JSON.parse(result) as { candidateIds?: string[] } : result;
+    assert.deepEqual(parsed?.candidateIds, []);
+  } finally {
+    await app.close();
+    await db.close();
+    await rm(mediaRoot, { recursive: true, force: true });
+  }
+});
+
+test("failed recovery detection keeps the photo durable and can be retried", async () => {
+  const db = await createTestDatabase();
+  const mediaRoot = await mkdtemp(join(tmpdir(), "groceries-recovery-detector-retry-"));
+  let detectorCalls = 0;
+  const app = await createApp(db, mediaRoot, {
+    recoveryPhotoDetector: async () => {
+      detectorCalls += 1;
+      if (detectorCalls === 1) throw new Error("temporary detector failure");
+      return [{ label: "Recovered package", confidence: 0.77 }];
+    },
+    recoveryPhotoDetectorIdentity: { provider: "test-package-vision", providerVersion: "retry-v1" },
+  });
+  try {
+    await seedAccess(db);
+    const draft = await createDraft(app, accessA, "recovery-detector-retry-001");
+    const bytes = Buffer.from("retryable recovery photo");
+
+    const failed = await uploadPhoto(app, accessA, draft.id, "photo-detector-retry-001", bytes);
+    assert.equal(failed.statusCode, 500, failed.body);
+    const retained = await readRecovery(app, accessA, draft.id);
+    assert.equal(retained.length, 1);
+    assert.equal(retained[0]?.candidates.length, 0);
+
+    const retried = await uploadPhoto(app, accessA, draft.id, "photo-detector-retry-001", bytes);
+    assert.equal(retried.statusCode, 200, retried.body);
+    assert.equal(detectorCalls, 2);
+    assert.equal(retried.json<{ recoveryPhoto: RecoveryPhoto }>().recoveryPhoto.candidates.length, 1);
+
+    const operation = await db.query<{ state: string } & Record<string, unknown>>(
+      `SELECT state
+         FROM operation_intents
+        WHERE household_id=$1 AND kind='receipt-recovery-photo-detection'`,
+      [accessA.householdId],
+    );
+    assert.equal(operation.rows[0]?.state, "committed");
   } finally {
     await app.close();
     await db.close();

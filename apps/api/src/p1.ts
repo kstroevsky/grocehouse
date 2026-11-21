@@ -36,6 +36,7 @@ import {
   updateDraftLineRequestSchema,
   updateStocktakeItemRequestSchema,
   minimumStockRuleRequestSchema,
+  type ReceiptRecoveryCandidateRequest,
 } from "@groceries/contracts";
 import {
   confirmPurchase,
@@ -144,6 +145,7 @@ const OPEN_FOOD_FACTS_SEARCH_CACHE_PROVIDER = "openfoodfacts_search_v2";
 const OPEN_PRICES_LOOKUP_TTL_MS = 12 * 60 * 60 * 1000;
 const USDA_LOOKUP_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const RECEIPT_EXTRACTION_STALE_AFTER_MS = 60_000;
+const RECOVERY_PHOTO_DETECTION_STALE_AFTER_MS = 60_000;
 
 type JsonObject = Record<string, unknown>;
 
@@ -283,11 +285,34 @@ export interface ReceiptExtractionStrategy {
   identity: ReceiptExtractorIdentity;
 }
 
+export type RecoveryPhotoDetectionCandidate = Omit<
+  ReceiptRecoveryCandidateRequest,
+  "candidateId" | "provider" | "providerVersion"
+>;
+
+export type RecoveryPhotoDetector = (
+  imagePath: string,
+  context: {
+    draftId: string;
+    photoId: string;
+    sha256: string;
+    originalName: string;
+    contentType: string;
+  },
+) => Promise<RecoveryPhotoDetectionCandidate[]>;
+
+export interface RecoveryPhotoDetectorIdentity {
+  provider: string;
+  providerVersion?: string;
+}
+
 export interface P1RouteDependencies {
   receiptExtractor?: ReceiptExtractor;
   receiptExtractorIdentity?: ReceiptExtractorIdentity;
   receiptFallbackExtractors?: ReceiptExtractionStrategy[];
   receiptMediaStore?: ReceiptMediaStore;
+  recoveryPhotoDetector?: RecoveryPhotoDetector;
+  recoveryPhotoDetectorIdentity?: RecoveryPhotoDetectorIdentity;
   processingOwner?: string;
 }
 
@@ -792,6 +817,293 @@ async function requireRecoveryPhoto(
   const photo = result.rows[0];
   if (!photo) throw apiError(404, `Recovery photo ${clientPhotoId} was not found`);
   return photo;
+}
+
+function recoveryPhotoDetectionClientOperationId(
+  photo: RecoveryPhotoRow,
+  identity: RecoveryPhotoDetectorIdentity,
+): string {
+  const digest = createHash("sha256")
+    .update(`${photo.id}\0${identity.provider}\0${identity.providerVersion ?? ""}`)
+    .digest("hex")
+    .slice(0, 32);
+  return `recovery-detect:${digest}`;
+}
+
+function normalizeDetectedRecoveryCandidates(
+  detected: RecoveryPhotoDetectionCandidate[],
+  identity: RecoveryPhotoDetectorIdentity,
+): ReceiptRecoveryCandidateRequest[] {
+  const occurrences = new Map<string, number>();
+  return detected.map((candidate) => {
+    const parsed = receiptRecoveryCandidateRequestSchema.parse({
+      candidateId: "detected-placeholder",
+      ...candidate,
+      provider: identity.provider,
+      providerVersion: identity.providerVersion,
+    });
+    const { candidateId: _placeholder, ...evidence } = parsed;
+    const digest = payloadHash(evidence).slice(0, 32);
+    const occurrence = (occurrences.get(digest) ?? 0) + 1;
+    occurrences.set(digest, occurrence);
+    return receiptRecoveryCandidateRequestSchema.parse({
+      ...evidence,
+      candidateId: `detected:${digest}:${occurrence}`,
+    });
+  });
+}
+
+async function persistRecoveryCandidate(
+  tx: DatabaseSession,
+  householdId: string,
+  photo: RecoveryPhotoRow,
+  body: ReceiptRecoveryCandidateRequest,
+): Promise<void> {
+  const candidatePayloadHash = payloadHash(body);
+  if (body.productId) await requireAccessibleProduct(tx, householdId, body.productId);
+
+  const existing = await tx.query<{ payload_hash: string } & Record<string, unknown>>(
+    `SELECT payload_hash
+       FROM receipt_recovery_candidates
+      WHERE recovery_photo_id=$1 AND client_candidate_id=$2`,
+    [photo.id, body.candidateId],
+  );
+  if (existing.rows[0]) {
+    if (existing.rows[0].payload_hash !== candidatePayloadHash) {
+      throw apiError(409, `Recovery candidate ${body.candidateId} was retried with different evidence`);
+    }
+    return;
+  }
+
+  const candidateStorageId = householdScopedId(
+    "recovery-candidate",
+    householdId,
+    `${photo.id}:${body.candidateId}`,
+  );
+  await tx.query(
+    `INSERT INTO receipt_recovery_candidates
+      (id, recovery_photo_id, client_candidate_id, provider, provider_version,
+       label, brand, barcode, pack_quantity, pack_unit, product_id, source_region,
+       confidence, payload_hash)
+     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13,$14)`,
+    [
+      candidateStorageId,
+      photo.id,
+      body.candidateId,
+      body.provider,
+      body.providerVersion ?? null,
+      body.label ?? null,
+      body.brand ?? null,
+      body.barcode ?? null,
+      body.packQuantity?.value ?? null,
+      body.packQuantity?.unit ?? null,
+      body.productId ?? null,
+      body.sourceRegion ? JSON.stringify(body.sourceRegion) : null,
+      body.confidence ?? null,
+      candidatePayloadHash,
+    ],
+  );
+}
+
+async function claimRecoveryPhotoDetection(
+  db: Database,
+  access: AccessContext,
+  photo: RecoveryPhotoRow,
+  identity: RecoveryPhotoDetectorIdentity,
+): Promise<{ alreadyCompleted: boolean; storageOperationId: string; operationHash: string; runToken?: string }> {
+  const clientOperationId = recoveryPhotoDetectionClientOperationId(photo, identity);
+  const storageOperationId = operationStorageId(access.householdId, clientOperationId);
+  const operationHash = payloadHash({
+    kind: "receipt-recovery-photo-detection",
+    draftId: photo.receipt_draft_id,
+    photoId: photo.client_photo_id,
+    sha256: photo.sha256,
+    provider: identity.provider,
+    providerVersion: identity.providerVersion ?? null,
+  });
+  const runToken = randomUUID();
+
+  return db.transaction(async (tx) => {
+    await lockOperationKey(tx, storageOperationId);
+    const existing = await tx.query<{
+      payload_hash: string;
+      state: "started" | "committed" | "failed";
+      result_json: JsonObject | string | null;
+      updated_at: string | Date;
+    } & Record<string, unknown>>(
+      `SELECT payload_hash, state, result_json, updated_at
+         FROM operation_intents
+        WHERE id=$1 AND household_id=$2`,
+      [storageOperationId, access.householdId],
+    );
+    const row = existing.rows[0];
+    if (row) {
+      if (row.payload_hash !== operationHash) {
+        throw apiError(409, `Recovery photo detection operation ${clientOperationId} has conflicting evidence`);
+      }
+      if (row.state === "committed") {
+        return { alreadyCompleted: true, storageOperationId, operationHash };
+      }
+      if (
+        row.state === "started"
+        && Date.now() - new Date(row.updated_at).getTime() < RECOVERY_PHOTO_DETECTION_STALE_AFTER_MS
+      ) {
+        throw apiError(409, "Recovery photo detection is already in progress");
+      }
+      await tx.query(
+        `UPDATE operation_intents
+            SET state='started', result_json=$3::jsonb, updated_at=now()
+          WHERE id=$1 AND household_id=$2`,
+        [storageOperationId, access.householdId, JSON.stringify({ runToken })],
+      );
+      return { alreadyCompleted: false, storageOperationId, operationHash, runToken };
+    }
+
+    await tx.query(
+      `INSERT INTO operation_intents
+        (id, household_id, client_operation_id, kind, payload_hash, state, result_json, original_event_at)
+       VALUES($1,$2,$3,'receipt-recovery-photo-detection',$4,'started',$5::jsonb,$6)`,
+      [
+        storageOperationId,
+        access.householdId,
+        clientOperationId,
+        operationHash,
+        JSON.stringify({ runToken }),
+        iso(photo.created_at),
+      ],
+    );
+    return { alreadyCompleted: false, storageOperationId, operationHash, runToken };
+  });
+}
+
+async function finishRecoveryPhotoDetection(
+  db: Database,
+  access: AccessContext,
+  photo: RecoveryPhotoRow,
+  claim: { storageOperationId: string; operationHash: string; runToken: string },
+  candidates: ReceiptRecoveryCandidateRequest[],
+): Promise<void> {
+  await db.transaction(async (tx) => {
+    await lockOperationKey(tx, claim.storageOperationId);
+    const current = await tx.query<{
+      payload_hash: string;
+      state: "started" | "committed" | "failed";
+      result_json: JsonObject | string | null;
+    } & Record<string, unknown>>(
+      `SELECT payload_hash, state, result_json
+         FROM operation_intents
+        WHERE id=$1 AND household_id=$2`,
+      [claim.storageOperationId, access.householdId],
+    );
+    const operation = current.rows[0];
+    if (!operation || operation.payload_hash !== claim.operationHash) {
+      throw apiError(409, "Recovery photo detection operation changed before completion");
+    }
+    if (operation.state === "committed") return;
+    const started = jsonValue<{ runToken?: string }>(operation.result_json);
+    if (operation.state !== "started" || started?.runToken !== claim.runToken) {
+      throw apiError(409, "Recovery photo detection attempt was superseded");
+    }
+
+    await requireEditableRecoveryDraft(tx, access.householdId, photo.receipt_draft_id);
+    const currentPhoto = await requireRecoveryPhoto(
+      tx,
+      access.householdId,
+      photo.receipt_draft_id,
+      photo.client_photo_id,
+    );
+    if (currentPhoto.sha256 !== photo.sha256) {
+      throw apiError(409, "Recovery photo changed before detection completed");
+    }
+    for (const candidate of candidates) {
+      await persistRecoveryCandidate(tx, access.householdId, currentPhoto, candidate);
+    }
+    await tx.query(
+      `UPDATE operation_intents
+          SET state='committed', result_json=$3::jsonb, updated_at=now()
+        WHERE id=$1 AND household_id=$2`,
+      [
+        claim.storageOperationId,
+        access.householdId,
+        JSON.stringify({ candidateIds: candidates.map((candidate) => candidate.candidateId) }),
+      ],
+    );
+  });
+}
+
+async function failRecoveryPhotoDetection(
+  db: Database,
+  access: AccessContext,
+  claim: { storageOperationId: string; runToken: string },
+  error: unknown,
+): Promise<void> {
+  await db.transaction(async (tx) => {
+    await lockOperationKey(tx, claim.storageOperationId);
+    const current = await tx.query<{
+      state: string;
+      result_json: JsonObject | string | null;
+    } & Record<string, unknown>>(
+      `SELECT state, result_json
+         FROM operation_intents
+        WHERE id=$1 AND household_id=$2`,
+      [claim.storageOperationId, access.householdId],
+    );
+    const operation = current.rows[0];
+    const started = operation ? jsonValue<{ runToken?: string }>(operation.result_json) : undefined;
+    if (!operation || operation.state !== "started" || started?.runToken !== claim.runToken) return;
+    await tx.query(
+      `UPDATE operation_intents
+          SET state='failed', result_json=$3::jsonb, updated_at=now()
+        WHERE id=$1 AND household_id=$2`,
+      [claim.storageOperationId, access.householdId, JSON.stringify({ error: errorText(error) })],
+    );
+  });
+}
+
+async function runRecoveryPhotoDetection(
+  db: Database,
+  mediaStore: ReceiptMediaStore,
+  detector: RecoveryPhotoDetector,
+  identity: RecoveryPhotoDetectorIdentity,
+  access: AccessContext,
+  draftId: string,
+  clientPhotoId: string,
+): Promise<void> {
+  const photo = await requireRecoveryPhoto(db, access.householdId, draftId, clientPhotoId);
+  const claim = await claimRecoveryPhotoDetection(db, access, photo, identity);
+  if (claim.alreadyCompleted) return;
+  if (!claim.runToken) throw new Error("Recovery photo detection claim did not allocate an attempt token");
+
+  try {
+    const imagePath = await mediaStore.resolvePath(photo.media_storage_key, photo.sha256);
+    const detected = await detector(imagePath, {
+      draftId,
+      photoId: clientPhotoId,
+      sha256: photo.sha256,
+      originalName: photo.original_name,
+      contentType: photo.content_type,
+    });
+    const candidates = normalizeDetectedRecoveryCandidates(detected, identity);
+    await finishRecoveryPhotoDetection(
+      db,
+      access,
+      photo,
+      {
+        storageOperationId: claim.storageOperationId,
+        operationHash: claim.operationHash,
+        runToken: claim.runToken,
+      },
+      candidates,
+    );
+  } catch (error) {
+    await failRecoveryPhotoDetection(
+      db,
+      access,
+      { storageOperationId: claim.storageOperationId, runToken: claim.runToken },
+      error,
+    );
+    throw error;
+  }
 }
 
 async function loadRecoveryPhotos(
@@ -1893,8 +2205,14 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
     ...(dependencies.receiptFallbackExtractors ?? []),
   ];
   const receiptMediaStore = dependencies.receiptMediaStore ?? createLocalReceiptMediaStore();
+  const recoveryPhotoDetector = dependencies.recoveryPhotoDetector;
+  const recoveryPhotoDetectorIdentity = dependencies.recoveryPhotoDetectorIdentity;
+  if ((recoveryPhotoDetector === undefined) !== (recoveryPhotoDetectorIdentity === undefined)) {
+    throw new Error("Recovery photo detector and identity must be configured together");
+  }
   const processingOwner = dependencies.processingOwner ?? randomUUID();
   const activeReceiptExtractions = new Map<string, Promise<ReceiptDraft>>();
+  const activeRecoveryPhotoDetections = new Map<string, Promise<void>>();
   const extractAcceptedReceipt = (access: AccessContext, intakeId: string): Promise<ReceiptDraft> => {
     const key = `${access.householdId}\0${intakeId}`;
     const active = activeReceiptExtractions.get(key);
@@ -1914,6 +2232,35 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
       },
       () => {
         if (activeReceiptExtractions.get(key) === running) activeReceiptExtractions.delete(key);
+      },
+    );
+    return running;
+  };
+  const detectRecoveryPhoto = (
+    access: AccessContext,
+    draftId: string,
+    clientPhotoId: string,
+  ): Promise<void> | undefined => {
+    if (!recoveryPhotoDetector || !recoveryPhotoDetectorIdentity) return undefined;
+    const key = `${access.householdId}\0${draftId}\0${clientPhotoId}\0${recoveryPhotoDetectorIdentity.provider}\0${recoveryPhotoDetectorIdentity.providerVersion ?? ""}`;
+    const active = activeRecoveryPhotoDetections.get(key);
+    if (active) return active;
+    const running = runRecoveryPhotoDetection(
+      db,
+      receiptMediaStore,
+      recoveryPhotoDetector,
+      recoveryPhotoDetectorIdentity,
+      access,
+      draftId,
+      clientPhotoId,
+    );
+    activeRecoveryPhotoDetections.set(key, running);
+    running.then(
+      () => {
+        if (activeRecoveryPhotoDetections.get(key) === running) activeRecoveryPhotoDetections.delete(key);
+      },
+      () => {
+        if (activeRecoveryPhotoDetections.get(key) === running) activeRecoveryPhotoDetections.delete(key);
       },
     );
     return running;
@@ -2116,6 +2463,8 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
         );
       });
 
+      await detectRecoveryPhoto(access, request.params.draftId, clientPhotoId);
+
       const recoveryPhotos = await loadRecoveryPhotos(db, access.householdId, request.params.draftId);
       return { recoveryPhoto: recoveryPhotos.find((photo) => photo.clientPhotoId === clientPhotoId) };
     },
@@ -2147,7 +2496,6 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
     async (request) => {
       const access = accessFor(request);
       const body = receiptRecoveryCandidateRequestSchema.parse(request.body);
-      const candidatePayloadHash = payloadHash(body);
 
       await db.transaction(async (tx) => {
         await requireEditableRecoveryDraft(tx, access.householdId, request.params.draftId);
@@ -2157,49 +2505,7 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
           request.params.draftId,
           request.params.photoId,
         );
-        if (body.productId) await requireAccessibleProduct(tx, access.householdId, body.productId);
-
-        const existing = await tx.query<{ payload_hash: string } & Record<string, unknown>>(
-          `SELECT payload_hash
-             FROM receipt_recovery_candidates
-            WHERE recovery_photo_id=$1 AND client_candidate_id=$2`,
-          [photo.id, body.candidateId],
-        );
-        if (existing.rows[0]) {
-          if (existing.rows[0].payload_hash !== candidatePayloadHash) {
-            throw apiError(409, `Recovery candidate ${body.candidateId} was retried with different evidence`);
-          }
-          return;
-        }
-
-        const candidateStorageId = householdScopedId(
-          "recovery-candidate",
-          access.householdId,
-          `${photo.id}:${body.candidateId}`,
-        );
-        await tx.query(
-          `INSERT INTO receipt_recovery_candidates
-            (id, recovery_photo_id, client_candidate_id, provider, provider_version,
-             label, brand, barcode, pack_quantity, pack_unit, product_id, source_region,
-             confidence, payload_hash)
-           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13,$14)`,
-          [
-            candidateStorageId,
-            photo.id,
-            body.candidateId,
-            body.provider,
-            body.providerVersion ?? null,
-            body.label ?? null,
-            body.brand ?? null,
-            body.barcode ?? null,
-            body.packQuantity?.value ?? null,
-            body.packQuantity?.unit ?? null,
-            body.productId ?? null,
-            body.sourceRegion ? JSON.stringify(body.sourceRegion) : null,
-            body.confidence ?? null,
-            candidatePayloadHash,
-          ],
-        );
+        await persistRecoveryCandidate(tx, access.householdId, photo, body);
       });
 
       return { recoveryPhotos: await loadRecoveryPhotos(db, access.householdId, request.params.draftId) };
