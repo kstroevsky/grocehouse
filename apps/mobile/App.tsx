@@ -283,7 +283,8 @@ export default function App() {
       products: nextProducts,
       matchingMetrics: nextMetrics,
     });
-    setStocktake(nextStocktake);
+    const queued = await unresolvedOutbox(database, access);
+    setStocktake(projectPendingStocktakeMutations(nextStocktake, queued));
     setMovements(nextMovements);
     setPurchases(nextPurchases);
     setPrices(nextPrices);
@@ -428,7 +429,7 @@ export default function App() {
       const becameActive = appState.current !== "active" && nextState === "active";
       appState.current = nextState;
       if (!becameActive) return;
-      void refreshRemote(db).catch((reason: unknown) => {
+      void synchronizeHouseholdState(db).catch((reason: unknown) => {
         setError(reason instanceof Error ? reason.message : String(reason));
       });
     });
