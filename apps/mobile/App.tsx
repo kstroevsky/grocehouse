@@ -118,6 +118,8 @@ function quantity(value: number, unit: string): string {
 function queuedChangeLabel(kind: string): string {
   if (kind === "confirm_purchase") return "receipt confirmation";
   if (kind === "stocktake_apply") return "stocktake apply";
+  if (kind === "stocktake_cancel") return "stocktake cancellation";
+  if (kind === "stocktake_item_update") return "stocktake item update";
   if (kind === "consume") return "stock use";
   if (kind === "discard") return "stock discard";
   if (kind === "correction") return "stock correction";
@@ -296,6 +298,7 @@ export default function App() {
         confirmPurchase: ({ draftId, reviewRevision, productMatchRevision, lineIds, operationId: op, eventAt }) =>
           confirmDraft({ id: draftId, reviewRevision, productMatchRevision }, op, lineIds, eventAt),
         applyStocktake: (args) => applyStocktake(args),
+        cancelStocktake: ({ sessionId }) => cancelStocktake(sessionId),
         updateStocktakeItem: (args) => updateStocktakeItem(args),
         stockAction: (args) => stockAction(args),
         correctStock: (args) => correctStock(args),
@@ -316,6 +319,8 @@ export default function App() {
       } else if (dispatched.kind === "stocktake_apply") {
         const result = dispatched.result as Awaited<ReturnType<typeof applyStocktake>>;
         await replacePantryCache(database, access, result.pantry);
+        await replaceCachedStocktake(database, access, null);
+      } else if (dispatched.kind === "stocktake_cancel") {
         await replaceCachedStocktake(database, access, null);
       } else if (dispatched.kind === "stocktake_item_update") {
         await replaceCachedStocktake(
@@ -371,9 +376,10 @@ export default function App() {
 
   async function refreshAfterFailedOperation(database: SQLite.SQLiteDatabase, row: OutboxRow | null): Promise<void> {
     if (row?.state !== "failed") return;
-    if (row.kind === "stocktake_item_update") {
+    if (row.kind === "stocktake_item_update" || row.kind === "stocktake_cancel") {
       try {
         await replaceCachedStocktake(database, access, await fetchOpenStocktake());
+        if (row.kind === "stocktake_cancel") await refreshHouseholdPantry(database);
       } catch {
         // The failed outbox row remains the durable recovery signal if refresh also fails.
       }
@@ -1046,16 +1052,28 @@ export default function App() {
   async function cancelActiveStocktake() {
     if (!db || !stocktake) return;
     await withBusy(async () => {
-      const applyOperationId = `stocktake-apply:${stocktake.id}`;
-      await cancelStocktake(stocktake.id);
-      await clearOperation(db, access, applyOperationId);
-      await replaceCachedStocktake(db, access, null);
-      setStocktake(null);
+      const op = `stocktake-cancel:${stocktake.id}`;
+      await enqueueOperation(db, access, {
+        operationId: op,
+        kind: "stocktake_cancel",
+        payload: { sessionId: stocktake.id },
+      });
       setStocktakeInput("");
       setScreen("kitchen");
-      setMessage("Stocktake cancelled. Pantry was unchanged.");
-      await replayQueuedOperations(db);
       await refreshLocal(db);
+      const dispatched = await replayThroughOperation(db, op);
+      const remaining = await outboxOperation(db, access, op);
+      if (remaining?.state === "failed") {
+        await refreshAfterFailedOperation(db, remaining);
+        await refreshLocal(db);
+        throw new Error(remaining.last_error ?? "Stocktake cancellation was rejected and needs recovery.");
+      }
+      await refreshLocal(db);
+      setMessage(
+        dispatched?.kind === "stocktake_cancel"
+          ? "Stocktake cancelled. Pantry was unchanged."
+          : "Stocktake cancellation queued and will retry automatically when earlier household changes can sync.",
+      );
     });
   }
 

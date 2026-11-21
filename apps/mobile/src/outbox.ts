@@ -69,6 +69,10 @@ export interface StocktakeApplyPayload {
   sessionId: string;
 }
 
+export interface StocktakeCancelPayload {
+  sessionId: string;
+}
+
 export interface StocktakeItemUpdatePayload {
   sessionId: string;
   itemId: string;
@@ -81,6 +85,7 @@ export interface StocktakeItemUpdatePayload {
 export type ReplayDispatchResult =
   | { kind: "confirm_purchase"; result: unknown; payload: ConfirmPurchasePayload }
   | { kind: "stocktake_apply"; result: unknown; payload: StocktakeApplyPayload }
+  | { kind: "stocktake_cancel"; result: unknown; payload: StocktakeCancelPayload }
   | { kind: "stocktake_item_update"; result: unknown; payload: StocktakeItemUpdatePayload }
   | { kind: "stock_action"; result: unknown; payload: StockActionPayload }
   | { kind: "stock_correction"; result: unknown; payload: StockCorrectionPayload }
@@ -92,6 +97,7 @@ export type ReplayDispatchResult =
 export interface ReplayTransport {
   confirmPurchase(args: ConfirmPurchasePayload & { operationId: string; eventAt: string }): Promise<unknown>;
   applyStocktake(args: StocktakeApplyPayload & { operationId: string; eventAt: string }): Promise<unknown>;
+  cancelStocktake(args: StocktakeCancelPayload & { operationId: string; eventAt: string }): Promise<unknown>;
   updateStocktakeItem(args: StocktakeItemUpdatePayload & { operationId: string; eventAt: string }): Promise<unknown>;
   stockAction(args: StockActionPayload & { operationId: string; eventAt: string }): Promise<unknown>;
   correctStock(args: StockCorrectionPayload & { operationId: string; eventAt: string }): Promise<unknown>;
@@ -197,10 +203,12 @@ export function projectPendingStocktakeMutations(
   if (!stocktake) return null;
   let projected = stocktake;
   for (const row of rows) {
-    if (row.kind !== "stocktake_item_update" || row.state === "failed") continue;
+    if (row.state === "failed") continue;
+    if (row.kind !== "stocktake_item_update" && row.kind !== "stocktake_cancel") continue;
     try {
       const payload = recordPayload(row);
       if (requiredString(payload, "sessionId", row.operation_id) !== projected.id) continue;
+      if (row.kind === "stocktake_cancel") return null;
       const itemId = requiredString(payload, "itemId", row.operation_id);
       const action = requiredString(payload, "action", row.operation_id);
       if (action !== "count" && action !== "skip") continue;
@@ -265,6 +273,18 @@ export async function dispatchOutboxOperation(
       eventAt: row.event_at,
     });
     return { kind: "stocktake_apply", result, payload: command };
+  }
+
+  if (row.kind === "stocktake_cancel") {
+    const command: StocktakeCancelPayload = {
+      sessionId: requiredString(payload, "sessionId", row.operation_id),
+    };
+    const result = await transport.cancelStocktake({
+      ...command,
+      operationId: row.operation_id,
+      eventAt: row.event_at,
+    });
+    return { kind: "stocktake_cancel", result, payload: command };
   }
 
   if (row.kind === "stocktake_item_update") {

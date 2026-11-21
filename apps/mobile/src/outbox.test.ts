@@ -40,11 +40,12 @@ function row(overrides: Partial<OutboxRecord> = {}): OutboxRecord {
 
 const unexpectedFreshnessTransport = {
   applyStocktake: async () => { throw new Error("unexpected stocktake apply"); },
+  cancelStocktake: async () => { throw new Error("unexpected stocktake cancel"); },
   updateStocktakeItem: async () => { throw new Error("unexpected stocktake item update"); },
   openLot: async () => { throw new Error("unexpected open lot"); },
   recordPrintedExpiry: async () => { throw new Error("unexpected printed expiry"); },
   recordFreshnessAssessment: async () => { throw new Error("unexpected freshness assessment"); },
-} satisfies Pick<ReplayTransport, "applyStocktake" | "updateStocktakeItem" | "openLot" | "recordPrintedExpiry" | "recordFreshnessAssessment">;
+} satisfies Pick<ReplayTransport, "applyStocktake" | "cancelStocktake" | "updateStocktakeItem" | "openLot" | "recordPrintedExpiry" | "recordFreshnessAssessment">;
 
 test("canonical payload and digest are stable across object key order", () => {
   const a = canonicalPayloadJson({ z: 2, nested: { b: 2, a: 1 }, a: 1 });
@@ -129,6 +130,7 @@ test("stocktake apply replay preserves the durable operation identity", async ()
       observed = args;
       return { result: { sessionId: args.sessionId, corrections: [] }, pantry: [] };
     },
+    cancelStocktake: async () => { throw new Error("unexpected stocktake cancel"); },
     updateStocktakeItem: async () => { throw new Error("unexpected stocktake item update"); },
     stockAction: async () => { throw new Error("unexpected stock action"); },
     correctStock: async () => { throw new Error("unexpected stock correction"); },
@@ -156,11 +158,45 @@ test("stocktake apply replay preserves the durable operation identity", async ()
   });
 });
 
+test("stocktake cancellation replay preserves the durable queue identity", async () => {
+  let observed: unknown;
+  const transport: ReplayTransport = {
+    confirmPurchase: async () => { throw new Error("unexpected confirmation"); },
+    applyStocktake: async () => { throw new Error("unexpected stocktake apply"); },
+    cancelStocktake: async (args) => {
+      observed = args;
+      return { id: args.sessionId, state: "cancelled", items: [] };
+    },
+    updateStocktakeItem: async () => { throw new Error("unexpected stocktake item update"); },
+    stockAction: async () => { throw new Error("unexpected stock action"); },
+    correctStock: async () => { throw new Error("unexpected stock correction"); },
+    undoMovement: async () => { throw new Error("unexpected undo"); },
+    openLot: async () => { throw new Error("unexpected open lot"); },
+    recordPrintedExpiry: async () => { throw new Error("unexpected printed expiry"); },
+    recordFreshnessAssessment: async () => { throw new Error("unexpected freshness assessment"); },
+  };
+  const payload = serializeOutboxPayload({ sessionId: "stocktake-1" });
+  const result = await dispatchOutboxOperation(row({
+    operation_id: "stocktake-cancel:stocktake-1",
+    kind: "stocktake_cancel",
+    payload_json: payload.payloadJson,
+    payload_hash: payload.payloadHash,
+  }), transport);
+
+  assert.equal(result.kind, "stocktake_cancel");
+  assert.deepEqual(observed, {
+    sessionId: "stocktake-1",
+    operationId: "stocktake-cancel:stocktake-1",
+    eventAt: "2026-11-20T12:34:56.000Z",
+  });
+});
+
 test("stocktake item replay preserves preconditions, operation identity, and event time", async () => {
   let observed: unknown;
   const transport: ReplayTransport = {
     confirmPurchase: async () => { throw new Error("unexpected confirmation"); },
     applyStocktake: async () => { throw new Error("unexpected stocktake apply"); },
+    cancelStocktake: async () => { throw new Error("unexpected stocktake cancel"); },
     updateStocktakeItem: async (args) => {
       observed = args;
       return { id: args.sessionId, state: "open", items: [] };
@@ -244,6 +280,16 @@ test("pending stocktake edits project in queue order while failed edits do not",
 
   assert.equal(projected?.items[0]?.state, "skipped");
   assert.equal(projected?.items[0]?.countedRemaining, undefined);
+
+  const cancelPayload = serializeOutboxPayload({ sessionId: stocktake.id });
+  assert.equal(projectPendingStocktakeMutations(stocktake, [
+    row({
+      operation_id: "stocktake-cancel:stocktake-1",
+      kind: "stocktake_cancel",
+      payload_json: cancelPayload.payloadJson,
+      payload_hash: cancelPayload.payloadHash,
+    }),
+  ]), null);
 });
 
 test("operation identity rejects changed payload reuse", () => {
@@ -344,6 +390,7 @@ test("freshness replay preserves operation identity, event time, and evidence pa
   const transport: ReplayTransport = {
     confirmPurchase: async () => { throw new Error("unexpected confirmation"); },
     applyStocktake: async () => { throw new Error("unexpected stocktake apply"); },
+    cancelStocktake: async () => { throw new Error("unexpected stocktake cancel"); },
     updateStocktakeItem: async () => { throw new Error("unexpected stocktake item update"); },
     stockAction: async () => { throw new Error("unexpected stock action"); },
     correctStock: async () => { throw new Error("unexpected stock correction"); },
