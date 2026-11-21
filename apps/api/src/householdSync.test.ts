@@ -9,6 +9,7 @@ const householdTwo = "household:sync-two";
 const memberOne = "member:sync-one";
 const memberTwo = "member:sync-two";
 const memberOther = "member:sync-other";
+const postgresDatabaseUrl = process.env.GROCERIES_HOUSEHOLD_POSTGRES_URL;
 
 function headers(householdId: string, memberId: string) {
   return {
@@ -162,3 +163,81 @@ test("household sync is isolated and revisions are household scoped", async (con
   assert.deepEqual(twoSync.pantry?.map((item) => item.lotId), ["lot:sync-two"]);
   assert.notEqual(oneSync.revision, twoSync.revision);
 });
+
+test(
+  "two PostgreSQL API instances reject competing stale writes and converge on one household revision",
+  { skip: !postgresDatabaseUrl },
+  async (context) => {
+    const primary = await createTestServer({ databaseUrl: postgresDatabaseUrl!, resetDatabase: true });
+    context.after(() => primary.app.close());
+    await seed(primary.db);
+    const secondary = await createTestServer({ databaseUrl: postgresDatabaseUrl! });
+    context.after(() => secondary.app.close());
+
+    const initialResponse = await primary.app.inject({
+      method: "GET",
+      url: "/household/sync",
+      headers: headers(householdOne, memberOne),
+    });
+    assert.equal(initialResponse.statusCode, 200, initialResponse.body);
+    const initial = initialResponse.json<{ sync: SyncResponse }>().sync;
+
+    const [firstWrite, secondWrite] = await Promise.all([
+      primary.app.inject({
+        method: "POST",
+        url: "/lots/lot%3Async-one/action",
+        headers: headers(householdOne, memberOne),
+        payload: {
+          operationId: "postgres-sync-consume-1",
+          kind: "consume",
+          expectedRemaining: 5,
+          quantity: 2,
+          unit: "piece",
+        },
+      }),
+      secondary.app.inject({
+        method: "POST",
+        url: "/lots/lot%3Async-one/action",
+        headers: headers(householdOne, memberTwo),
+        payload: {
+          operationId: "postgres-sync-consume-2",
+          kind: "consume",
+          expectedRemaining: 5,
+          quantity: 1,
+          unit: "piece",
+        },
+      }),
+    ]);
+    assert.deepEqual([firstWrite.statusCode, secondWrite.statusCode].sort((a, b) => a - b), [200, 409]);
+
+    const [firstRefresh, secondRefresh] = await Promise.all([
+      primary.app.inject({
+        method: "GET",
+        url: `/household/sync?revision=${encodeURIComponent(initial.revision)}`,
+        headers: headers(householdOne, memberOne),
+      }),
+      secondary.app.inject({
+        method: "GET",
+        url: `/household/sync?revision=${encodeURIComponent(initial.revision)}`,
+        headers: headers(householdOne, memberTwo),
+      }),
+    ]);
+    assert.equal(firstRefresh.statusCode, 200, firstRefresh.body);
+    assert.equal(secondRefresh.statusCode, 200, secondRefresh.body);
+    const firstSync = firstRefresh.json<{ sync: SyncResponse }>().sync;
+    const secondSync = secondRefresh.json<{ sync: SyncResponse }>().sync;
+    assert.equal(firstSync.changed, true);
+    assert.equal(secondSync.changed, true);
+    assert.equal(firstSync.revision, secondSync.revision);
+    assert.equal(firstSync.pantry?.[0]?.remaining, secondSync.pantry?.[0]?.remaining);
+    assert.ok(firstSync.pantry?.[0]?.remaining === 3 || firstSync.pantry?.[0]?.remaining === 4);
+
+    const converged = await secondary.app.inject({
+      method: "GET",
+      url: `/household/sync?revision=${encodeURIComponent(firstSync.revision)}`,
+      headers: headers(householdOne, memberTwo),
+    });
+    assert.equal(converged.statusCode, 200, converged.body);
+    assert.equal(converged.json<{ sync: SyncResponse }>().sync.changed, false);
+  },
+);
