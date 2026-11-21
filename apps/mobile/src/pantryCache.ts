@@ -35,7 +35,13 @@ export function parseCachedPantryItem(payloadJson: string): PantryItem | null {
 }
 
 type PendingStockMutation =
-  | { kind: "stock_action"; lotId: string; quantity: number; unit: PantryItem["unit"] }
+  | {
+      kind: "stock_action";
+      lotId: string;
+      expectedRemaining?: number;
+      quantity: number;
+      unit: PantryItem["unit"];
+    }
   | {
       kind: "correction";
       lotId: string;
@@ -85,7 +91,20 @@ function pendingStockMutation(row: OutboxRecord): PendingStockMutation | null {
   ) {
     return null;
   }
-  return { kind: "stock_action", lotId: payload.lotId, quantity: payload.quantity, unit: payload.unit };
+  const expectedRemaining = payload.expectedRemaining;
+  if (
+    expectedRemaining !== undefined
+    && (typeof expectedRemaining !== "number" || !Number.isFinite(expectedRemaining) || expectedRemaining < 0)
+  ) {
+    return null;
+  }
+  return {
+    kind: "stock_action",
+    lotId: payload.lotId,
+    ...(expectedRemaining !== undefined ? { expectedRemaining } : {}),
+    quantity: payload.quantity,
+    unit: payload.unit,
+  };
 }
 
 export function projectPendingStockActions(items: PantryItem[], rows: OutboxRecord[]): PantryItem[] {
@@ -100,6 +119,7 @@ export function projectPendingStockActions(items: PantryItem[], rows: OutboxReco
       item.remaining = action.correctedRemaining;
       continue;
     }
+    if (action.expectedRemaining !== undefined && item.remaining !== action.expectedRemaining) continue;
     item.remaining = Math.max(0, item.remaining - action.quantity);
   }
   return items.flatMap((item) => {

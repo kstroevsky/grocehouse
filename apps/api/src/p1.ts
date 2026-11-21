@@ -3102,7 +3102,13 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
     const access = accessFor(request);
     const body = stockActionRequestSchema.parse(request.body);
     const storageOperationId = operationStorageId(access.householdId, body.operationId);
-    const hash = payloadHash({ kind: body.kind, lotId: request.params.lotId, quantity: body.quantity, unit: body.unit });
+    const hash = payloadHash({
+      kind: body.kind,
+      lotId: request.params.lotId,
+      ...(body.expectedRemaining !== undefined ? { expectedRemaining: body.expectedRemaining } : {}),
+      quantity: body.quantity,
+      unit: body.unit,
+    });
     const result = await db.transaction(async (tx) => {
       await lockOperationKey(tx, storageOperationId);
       const prior = await readExistingOperation(tx, access.householdId, body.operationId, hash);
@@ -3122,6 +3128,9 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
       if (!lot) throw apiError(404, `Lot ${request.params.lotId} was not found`);
       const remaining = Number(lot.remaining_quantity);
       if (lot.normalized_unit !== body.unit) throw apiError(400, `Lot uses ${lot.normalized_unit}, not ${body.unit}`);
+      if (body.expectedRemaining !== undefined && remaining !== body.expectedRemaining) {
+        throw apiError(409, `Lot changed from expected ${body.expectedRemaining} to ${remaining} ${body.unit}`);
+      }
       if (body.quantity > remaining) throw apiError(409, `Requested ${body.quantity} exceeds remaining ${remaining}`);
 
       const eventAt = body.eventAt ?? new Date().toISOString();

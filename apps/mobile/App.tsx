@@ -700,7 +700,13 @@ export default function App() {
     if (!db) return;
     await withBusy(async () => {
       const op = operationId(kind);
-      const payload = { lotId: item.lotId, kind, quantity: amount, unit: item.unit };
+      const payload = {
+        lotId: item.lotId,
+        kind,
+        expectedRemaining: item.remaining,
+        quantity: amount,
+        unit: item.unit,
+      };
       await enqueueOperation(db, access, { operationId: op, kind, payload });
       await refreshLocal(db);
       await replayQueuedOperations(db);

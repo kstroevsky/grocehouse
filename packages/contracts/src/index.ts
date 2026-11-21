@@ -101,6 +101,7 @@ export const resolveDuplicateReviewRequestSchema = z.object({
 export const stockActionRequestSchema = z.object({
   operationId: z.string().min(8),
   kind: z.enum(["consume", "discard"]),
+  expectedRemaining: z.number().nonnegative().optional(),
   quantity: z.number().positive(),
   unit: z.enum(["piece", "g", "ml"]),
   eventAt: z.string().datetime().optional(),

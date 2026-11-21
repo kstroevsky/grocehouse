@@ -542,6 +542,7 @@ export async function stockAction(args: {
   lotId: string;
   operationId: string;
   kind: "consume" | "discard";
+  expectedRemaining?: number;
   quantity: number;
   unit: "piece" | "g" | "ml";
   eventAt?: string;
@@ -553,6 +554,7 @@ export async function stockAction(args: {
       body: JSON.stringify({
         operationId: args.operationId,
         kind: args.kind,
+        ...(args.expectedRemaining !== undefined ? { expectedRemaining: args.expectedRemaining } : {}),
         quantity: args.quantity,
         unit: args.unit,
         ...(args.eventAt ? { eventAt: args.eventAt } : {}),

@@ -80,6 +80,7 @@ test("stock actions and reversals preserve a replayable quantity ledger", async 
   const consumePayload = {
     operationId: "inventory-consume-0001",
     kind: "consume" as const,
+    expectedRemaining: lot.remaining,
     quantity,
     unit: lot.unit,
   };
@@ -106,9 +107,24 @@ test("stock actions and reversals preserve a replayable quantity ledger", async 
   });
   assert.equal(changedReplay.statusCode, 409, changedReplay.body);
 
+  const staleDiscard = await app.inject({
+    method: "POST",
+    url: `/lots/${encodeURIComponent(lot.lotId)}/action`,
+    payload: {
+      operationId: "inventory-stale-discard-0001",
+      kind: "discard",
+      expectedRemaining: lot.remaining,
+      quantity,
+      unit: lot.unit,
+    },
+  });
+  assert.equal(staleDiscard.statusCode, 409, staleDiscard.body);
+  assert.match(staleDiscard.body, /changed from expected/i);
+
   const discardPayload = {
     operationId: "inventory-discard-0001",
     kind: "discard" as const,
+    expectedRemaining: consumedResult.remaining,
     quantity,
     unit: lot.unit,
   };
@@ -227,7 +243,8 @@ test("concurrent retries are idempotent and concurrent consumption cannot overdr
   const competingPayload = (operationId: string) => ({
     operationId,
     kind: "consume" as const,
-    quantity: available * 0.6,
+    expectedRemaining: available,
+    quantity: available * 0.25,
     unit: lot.unit,
   });
   const competingRequests = await Promise.all([

@@ -57,6 +57,20 @@ test("pending stock actions project on top of the cached snapshot in queue order
   assert.equal(apple.remaining, 5);
 });
 
+test("stale stock-action preconditions do not change the optimistic pantry projection", () => {
+  const projected = projectPendingStockActions([apple], [
+    row({
+      operationId: "consume-stale",
+      payload: { lotId: apple.lotId, kind: "consume", expectedRemaining: 4, quantity: 1, unit: "piece" },
+    }),
+    row({
+      operationId: "consume-current",
+      payload: { lotId: apple.lotId, kind: "consume", expectedRemaining: 5, quantity: 2, unit: "piece" },
+    }),
+  ]);
+  assert.equal(projected[0]?.remaining, 3);
+});
+
 test("pending corrections replace the projected quantity only when their expected quantity matches", () => {
   const projected = projectPendingStockActions([apple], [
     row({ operationId: "consume-1", payload: { lotId: apple.lotId, kind: "consume", quantity: 1, unit: "piece" } }),

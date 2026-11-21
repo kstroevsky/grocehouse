@@ -22,6 +22,7 @@ export interface ConfirmPurchasePayload {
 export interface StockActionPayload {
   lotId: string;
   kind: "consume" | "discard";
+  expectedRemaining?: number;
   quantity: number;
   unit: "piece" | "g" | "ml";
 }
@@ -170,9 +171,17 @@ export async function dispatchOutboxOperation(
     if (unit !== "piece" && unit !== "g" && unit !== "ml") {
       throw new InvalidOutboxOperationError(`Outbox operation ${row.operation_id} has invalid unit`);
     }
+    const expectedRemaining = payload.expectedRemaining;
+    if (
+      expectedRemaining !== undefined
+      && (typeof expectedRemaining !== "number" || !Number.isFinite(expectedRemaining) || expectedRemaining < 0)
+    ) {
+      throw new InvalidOutboxOperationError(`Outbox operation ${row.operation_id} has invalid expectedRemaining`);
+    }
     const command: StockActionPayload = {
       lotId: requiredString(payload, "lotId", row.operation_id),
       kind: row.kind,
+      ...(expectedRemaining !== undefined ? { expectedRemaining } : {}),
       quantity: requiredNumber(payload, "quantity", row.operation_id),
       unit,
     };

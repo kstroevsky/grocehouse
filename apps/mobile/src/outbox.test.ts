@@ -119,12 +119,12 @@ test("startup recovery makes interrupted sends retryable without changing perman
   assert.equal(recoveredOutboxState("failed"), "failed");
 });
 
-test("stock correction and undo replay preserve original eventAt", async () => {
+test("stock action preconditions, correction, and undo replay preserve original eventAt", async () => {
   const events: string[] = [];
   const transport: ReplayTransport = {
     confirmPurchase: async () => { throw new Error("unexpected confirmation"); },
     stockAction: async (args) => {
-      events.push(`${args.operationId}:${args.eventAt}`);
+      events.push(`${args.operationId}:${args.eventAt}:${args.expectedRemaining ?? "legacy"}`);
       return {};
     },
     correctStock: async (args) => {
@@ -143,6 +143,20 @@ test("stock correction and undo replay preserve original eventAt", async () => {
     kind: "consume",
     payload_json: stockPayload.payloadJson,
     payload_hash: stockPayload.payloadHash,
+  }), transport);
+
+  const guardedStockPayload = serializeOutboxPayload({
+    lotId: "lot-1",
+    kind: "discard",
+    expectedRemaining: 3,
+    quantity: 1,
+    unit: "piece",
+  });
+  await dispatchOutboxOperation(row({
+    operation_id: "discard-operation-1",
+    kind: "discard",
+    payload_json: guardedStockPayload.payloadJson,
+    payload_hash: guardedStockPayload.payloadHash,
   }), transport);
 
   const correctionPayload = serializeOutboxPayload({
@@ -168,7 +182,8 @@ test("stock correction and undo replay preserve original eventAt", async () => {
   }), transport);
 
   assert.deepEqual(events, [
-    "consume-operation-1:2026-11-20T12:34:56.000Z",
+    "consume-operation-1:2026-11-20T12:34:56.000Z:legacy",
+    "discard-operation-1:2026-11-20T12:34:56.000Z:3",
     "correction-operation-1:2026-11-20T12:34:56.000Z:3->5.5",
     "undo-operation-1:2026-11-20T12:34:56.000Z",
   ]);
