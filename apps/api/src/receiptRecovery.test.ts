@@ -49,6 +49,9 @@ interface RecoveryCandidate {
   confidence?: number;
   productId?: string;
   state: "proposed" | "assigned" | "rejected";
+  suggestedLineId?: string;
+  suggestedLineScore?: number;
+  suggestedLineReasons?: Array<"barcode" | "label" | "brand" | "package_quantity">;
   assignments: RecoveryAssignment[];
 }
 
@@ -409,6 +412,76 @@ test("failed recovery detection keeps the photo durable and can be retried", asy
       [accessA.householdId],
     );
     assert.equal(operation.rows[0]?.state, "committed");
+  } finally {
+    await app.close();
+    await db.close();
+    await rm(mediaRoot, { recursive: true, force: true });
+  }
+});
+
+test("recovery candidates expose conservative receipt-line suggestions without mutating the draft", async () => {
+  const db = await createTestDatabase();
+  const mediaRoot = await mkdtemp(join(tmpdir(), "groceries-recovery-suggestion-"));
+  const app = await createApp(db, mediaRoot);
+  try {
+    await seedAccess(db);
+    const draft = await createDraft(app, accessA, "recovery-suggestion-001");
+    const line = stockLine(draft);
+    await db.query(
+      `UPDATE receipt_line_candidates
+          SET raw_text='LIPTON ICE TEA LEMON 1,5L', package_quantity=1.5, package_unit='l'
+        WHERE id=$1`,
+      [line.id],
+    );
+    const photo = await uploadPhoto(app, accessA, draft.id, "photo-suggestion-001", Buffer.from("photo"));
+    assert.equal(photo.statusCode, 200, photo.body);
+    const candidate = await addCandidate(app, accessA, draft.id, "photo-suggestion-001", {
+      candidateId: "candidate-suggestion-001",
+      provider: "test-vision",
+      label: "Lipton Ice Tea Lemon",
+      brand: "Lipton",
+      packQuantity: { value: 1.5, unit: "l" },
+      confidence: 0.93,
+    });
+    assert.equal(candidate.statusCode, 200, candidate.body);
+
+    const suggested = (await readRecovery(app, accessA, draft.id))[0]?.candidates[0];
+    assert.equal(suggested?.suggestedLineId, line.id);
+    assert.ok((suggested?.suggestedLineScore ?? 0) >= 0.55);
+    assert.deepEqual(suggested?.suggestedLineReasons, ["label", "brand", "package_quantity"]);
+
+    const unchanged = await db.query<{
+      product_id: string | null;
+      product_resolution: string | null;
+      confirmation_state: string;
+    } & Record<string, unknown>>(
+      `SELECT product_id, product_resolution, confirmation_state
+         FROM receipt_line_candidates
+        WHERE id=$1`,
+      [line.id],
+    );
+    assert.equal(unchanged.rows[0]?.product_id, line.productId);
+    assert.equal(unchanged.rows[0]?.product_resolution, line.productResolution ?? null);
+    assert.equal(unchanged.rows[0]?.confirmation_state, "pending");
+
+    await db.query(
+      `INSERT INTO receipt_line_candidates(
+         id, draft_id, sequence, raw_text, role, paid_minor, currency,
+         acquisition_quantity, acquisition_unit, package_quantity, package_unit,
+         explicit_count, product_id, price_basis_json, product_resolution, confirmation_state
+       )
+       SELECT $1, draft_id, 999, raw_text, role, paid_minor, currency,
+              acquisition_quantity, acquisition_unit, package_quantity, package_unit,
+              explicit_count, NULL, price_basis_json, NULL, 'pending'
+         FROM receipt_line_candidates
+        WHERE id=$2`,
+      ["recovery-suggestion-duplicate-line", line.id],
+    );
+
+    const ambiguous = (await readRecovery(app, accessA, draft.id))[0]?.candidates[0];
+    assert.equal(ambiguous?.suggestedLineId, undefined);
+    assert.equal(ambiguous?.suggestedLineScore, undefined);
+    assert.equal(ambiguous?.suggestedLineReasons, undefined);
   } finally {
     await app.close();
     await db.close();

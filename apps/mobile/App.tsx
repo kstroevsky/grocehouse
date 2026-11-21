@@ -2395,7 +2395,11 @@ function RecoveryEvidenceSection(props: {
 
   function startAssignment(candidate: RecoveryCandidate) {
     setActiveCandidateId(candidate.id);
-    setSelectedLineId("");
+    setSelectedLineId(
+      candidate.suggestedLineId && props.unresolvedLines.some((line) => line.id === candidate.suggestedLineId)
+        ? candidate.suggestedLineId
+        : "",
+    );
     setSelectedProductId(candidate.productId ?? "");
     setProductSearch("");
   }
@@ -2436,12 +2440,15 @@ function RecoveryEvidenceSection(props: {
           <Image source={recoveryPhotoMediaSource(props.draftId, photo.clientPhotoId)} style={styles.recoveryImage} resizeMode="contain" />
           <Text style={styles.note}>{photo.originalName} · {Math.max(1, Math.round(photo.sizeBytes / 1024))} KB</Text>
           {photo.candidates.length === 0 ? (
-            <Text style={styles.empty}>No detections yet. The photo is retained, but no package detector/provider is connected yet.</Text>
+            <Text style={styles.empty}>No package detections were proposed. The photo is retained for retry or manual reconciliation.</Text>
           ) : photo.candidates.map((candidate) => {
             const accepted = candidate.assignments.find((assignment) => assignment.state === "accepted");
             const assignedLine = accepted ? props.lines.find((line) => line.id === accepted.lineId) : undefined;
             const matchedProduct = candidate.productId ? productMap.get(candidate.productId) : undefined;
             const acceptedProduct = accepted ? productMap.get(accepted.productId) : undefined;
+            const suggestedLine = candidate.suggestedLineId
+              ? props.unresolvedLines.find((line) => line.id === candidate.suggestedLineId)
+              : undefined;
             const assignmentOpen = activeCandidateId === candidate.id;
             return (
               <View style={styles.identityCard} key={candidate.id}>
@@ -2459,6 +2466,12 @@ function RecoveryEvidenceSection(props: {
                 {candidate.productId ? (
                   <Text style={styles.note}>Matched product · {matchedProduct?.displayName ?? candidate.productId}</Text>
                 ) : <Text style={styles.note}>No product identity proposed</Text>}
+                {suggestedLine ? (
+                  <Text style={styles.note}>
+                    Suggested receipt line · {suggestedLine.rawText}
+                    {candidate.suggestedLineScore !== undefined ? ` · ${Math.round(candidate.suggestedLineScore * 100)}%` : ""}
+                  </Text>
+                ) : null}
                 {accepted ? (
                   <Text style={styles.success}>
                     Assigned · {assignedLine?.rawText ?? accepted.lineId} · {acceptedProduct?.displayName ?? accepted.productId}
@@ -2485,7 +2498,9 @@ function RecoveryEvidenceSection(props: {
                               setSelectedLineId(line.id);
                             }}
                           >
-                            <Text style={styles.smallButtonText}>{line.rawText}</Text>
+                            <Text style={styles.smallButtonText}>
+                              {line.id === candidate.suggestedLineId ? "Suggested · " : ""}{line.rawText}
+                            </Text>
                           </Pressable>
                         ))}
                         <Text style={styles.strong}>Product</Text>

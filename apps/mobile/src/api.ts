@@ -123,12 +123,15 @@ export interface RecoveryCandidate {
   label?: string;
   brand?: string;
   barcode?: string;
-  packQuantity?: { value: number; unit: "piece" | "g" | "ml" };
+  packQuantity?: { value: number; unit: "piece" | "g" | "kg" | "ml" | "l" };
   productId?: string;
   sourceRegion?: { page: number; x: number; y: number; width: number; height: number };
   confidence?: number;
   state: "proposed" | "assigned" | "rejected";
   createdAt: string;
+  suggestedLineId?: string;
+  suggestedLineScore?: number;
+  suggestedLineReasons?: Array<"barcode" | "label" | "brand" | "package_quantity">;
   assignments: RecoveryAssignment[];
 }
 

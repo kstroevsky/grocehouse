@@ -129,6 +129,7 @@ import {
   recordProductAliasRejection,
   resolveProductAliasesWithStats,
 } from "./productAliases.js";
+import { suggestRecoveryReceiptLine } from "./recoveryMatching.js";
 import {
   type AccessContext,
   householdScopedId,
@@ -1117,6 +1118,29 @@ async function loadRecoveryPhotos(
   );
   if (!draft.rows[0]) throw apiError(404, `Receipt draft ${draftId} was not found`);
 
+  const recoveryLines = await db.query<{
+    id: string;
+    raw_text: string;
+    package_quantity: number | string | null;
+    package_unit: NonNullable<ReceiptLineCandidate["packageQuantity"]>["unit"] | null;
+    product_id: string | null;
+  } & Record<string, unknown>>(
+    `SELECT id, raw_text, package_quantity, package_unit, product_id
+       FROM receipt_line_candidates
+      WHERE draft_id=$1 AND role='stock' AND confirmation_state='pending'
+      ORDER BY sequence`,
+    [draftId],
+  );
+  const unresolvedLines = recoveryLines.rows
+    .filter((line) => isProvisionalProductId(line.product_id))
+    .map((line) => ({
+      id: line.id,
+      rawText: line.raw_text,
+      packageQuantity: line.package_quantity === null || !line.package_unit
+        ? undefined
+        : { value: Number(line.package_quantity), unit: line.package_unit },
+    }));
+
   const photos = await db.query<RecoveryPhotoRow>(
     `SELECT id, client_photo_id, receipt_draft_id, media_storage_key, original_name,
             content_type, size_bytes, sha256, created_by_member_id, created_at
@@ -1160,35 +1184,52 @@ async function loadRecoveryPhotos(
     createdAt: iso(photo.created_at),
     candidates: candidates.rows
       .filter((candidate) => candidate.recovery_photo_id === photo.id)
-      .map((candidate) => ({
-        id: candidate.id,
-        clientCandidateId: candidate.client_candidate_id,
-        provider: candidate.provider,
-        providerVersion: candidate.provider_version ?? undefined,
-        label: candidate.label ?? undefined,
-        brand: candidate.brand ?? undefined,
-        barcode: candidate.barcode ?? undefined,
-        packQuantity: candidate.pack_quantity === null || !candidate.pack_unit
+      .map((candidate) => {
+        const packQuantity = candidate.pack_quantity === null || !candidate.pack_unit
           ? undefined
-          : { value: Number(candidate.pack_quantity), unit: candidate.pack_unit },
-        productId: candidate.product_id ?? undefined,
-        sourceRegion: jsonValue<ReceiptLineCandidate["sourceRegion"]>(candidate.source_region),
-        confidence: candidate.confidence === null ? undefined : Number(candidate.confidence),
-        state: candidate.state,
-        createdAt: iso(candidate.created_at),
-        assignments: assignments.rows
-          .filter((assignment) => assignment.recovery_candidate_id === candidate.id)
-          .map((assignment) => ({
-            id: assignment.id,
-            clientAssignmentId: assignment.client_assignment_id,
-            lineId: assignment.receipt_line_id,
-            productId: assignment.product_id,
-            state: assignment.state,
-            confirmedByMemberId: assignment.confirmed_by_member_id,
-            confirmedAt: iso(assignment.confirmed_at),
-            supersededAt: assignment.superseded_at ? iso(assignment.superseded_at) : undefined,
-          })),
-      })),
+          : { value: Number(candidate.pack_quantity), unit: candidate.pack_unit };
+        const suggestion = candidate.state === "proposed"
+          ? suggestRecoveryReceiptLine(
+            {
+              label: candidate.label ?? undefined,
+              brand: candidate.brand ?? undefined,
+              barcode: candidate.barcode ?? undefined,
+              packQuantity,
+            },
+            unresolvedLines,
+          )
+          : undefined;
+        return {
+          id: candidate.id,
+          clientCandidateId: candidate.client_candidate_id,
+          provider: candidate.provider,
+          providerVersion: candidate.provider_version ?? undefined,
+          label: candidate.label ?? undefined,
+          brand: candidate.brand ?? undefined,
+          barcode: candidate.barcode ?? undefined,
+          packQuantity,
+          productId: candidate.product_id ?? undefined,
+          sourceRegion: jsonValue<ReceiptLineCandidate["sourceRegion"]>(candidate.source_region),
+          confidence: candidate.confidence === null ? undefined : Number(candidate.confidence),
+          state: candidate.state,
+          createdAt: iso(candidate.created_at),
+          suggestedLineId: suggestion?.lineId,
+          suggestedLineScore: suggestion?.score,
+          suggestedLineReasons: suggestion?.reasons,
+          assignments: assignments.rows
+            .filter((assignment) => assignment.recovery_candidate_id === candidate.id)
+            .map((assignment) => ({
+              id: assignment.id,
+              clientAssignmentId: assignment.client_assignment_id,
+              lineId: assignment.receipt_line_id,
+              productId: assignment.product_id,
+              state: assignment.state,
+              confirmedByMemberId: assignment.confirmed_by_member_id,
+              confirmedAt: iso(assignment.confirmed_at),
+              supersededAt: assignment.superseded_at ? iso(assignment.superseded_at) : undefined,
+            })),
+        };
+      }),
   }));
 }
 
