@@ -38,17 +38,41 @@ export interface UndoMovementPayload {
   movementId: string;
 }
 
+export interface OpenLotPayload {
+  lotId: string;
+}
+
+export interface PrintedExpiryPayload {
+  lotId: string;
+  date: string;
+  source: string;
+}
+
+export interface FreshnessAssessmentPayload {
+  lotId: string;
+  assessment: "fresh" | "use_soon" | "spoiled";
+  note?: string;
+}
+
 export type ReplayDispatchResult =
   | { kind: "confirm_purchase"; result: unknown; payload: ConfirmPurchasePayload }
   | { kind: "stock_action"; result: unknown; payload: StockActionPayload }
   | { kind: "stock_correction"; result: unknown; payload: StockCorrectionPayload }
-  | { kind: "undo_movement"; result: unknown; payload: UndoMovementPayload };
+  | { kind: "undo_movement"; result: unknown; payload: UndoMovementPayload }
+  | { kind: "open_lot"; result: unknown; payload: OpenLotPayload }
+  | { kind: "printed_expiry"; result: unknown; payload: PrintedExpiryPayload }
+  | { kind: "freshness_assessment"; result: unknown; payload: FreshnessAssessmentPayload };
 
 export interface ReplayTransport {
   confirmPurchase(args: ConfirmPurchasePayload & { operationId: string; eventAt: string }): Promise<unknown>;
   stockAction(args: StockActionPayload & { operationId: string; eventAt: string }): Promise<unknown>;
   correctStock(args: StockCorrectionPayload & { operationId: string; eventAt: string }): Promise<unknown>;
   undoMovement(args: UndoMovementPayload & { operationId: string; eventAt: string }): Promise<unknown>;
+  openLot(args: OpenLotPayload & { operationId: string; eventAt: string }): Promise<unknown>;
+  recordPrintedExpiry(args: PrintedExpiryPayload & { operationId: string; eventAt: string }): Promise<unknown>;
+  recordFreshnessAssessment(
+    args: FreshnessAssessmentPayload & { operationId: string; eventAt: string },
+  ): Promise<unknown>;
 }
 
 export class InvalidOutboxOperationError extends Error {
@@ -136,6 +160,12 @@ function requiredNumber(payload: Record<string, unknown>, key: string, operation
     throw new InvalidOutboxOperationError(`Outbox operation ${operationId} is missing ${key}`);
   }
   return value;
+}
+
+function calendarDate(value: unknown): value is string {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const parsed = new Date(`${value}T00:00:00.000Z`);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
 }
 
 export async function dispatchOutboxOperation(
@@ -227,6 +257,57 @@ export async function dispatchOutboxOperation(
       eventAt: row.event_at,
     });
     return { kind: "undo_movement", result, payload: command };
+  }
+
+  if (row.kind === "open_lot") {
+    const command: OpenLotPayload = {
+      lotId: requiredString(payload, "lotId", row.operation_id),
+    };
+    const result = await transport.openLot({
+      ...command,
+      operationId: row.operation_id,
+      eventAt: row.event_at,
+    });
+    return { kind: "open_lot", result, payload: command };
+  }
+
+  if (row.kind === "printed_expiry") {
+    if (!calendarDate(payload.date)) {
+      throw new InvalidOutboxOperationError(`Outbox operation ${row.operation_id} has invalid date`);
+    }
+    const command: PrintedExpiryPayload = {
+      lotId: requiredString(payload, "lotId", row.operation_id),
+      date: payload.date,
+      source: requiredString(payload, "source", row.operation_id),
+    };
+    const result = await transport.recordPrintedExpiry({
+      ...command,
+      operationId: row.operation_id,
+      eventAt: row.event_at,
+    });
+    return { kind: "printed_expiry", result, payload: command };
+  }
+
+  if (row.kind === "freshness_assessment") {
+    const assessment = payload.assessment;
+    if (assessment !== "fresh" && assessment !== "use_soon" && assessment !== "spoiled") {
+      throw new InvalidOutboxOperationError(`Outbox operation ${row.operation_id} has invalid freshness assessment`);
+    }
+    const note = payload.note;
+    if (note !== undefined && (typeof note !== "string" || note.trim().length === 0 || note.length > 500)) {
+      throw new InvalidOutboxOperationError(`Outbox operation ${row.operation_id} has invalid freshness note`);
+    }
+    const command: FreshnessAssessmentPayload = {
+      lotId: requiredString(payload, "lotId", row.operation_id),
+      assessment,
+      ...(note !== undefined ? { note } : {}),
+    };
+    const result = await transport.recordFreshnessAssessment({
+      ...command,
+      operationId: row.operation_id,
+      eventAt: row.event_at,
+    });
+    return { kind: "freshness_assessment", result, payload: command };
   }
 
   throw new InvalidOutboxOperationError(`Unsupported outbox operation kind ${row.kind}`);

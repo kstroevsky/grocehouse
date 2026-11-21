@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { PantryItem } from "./api";
 import { payloadDigest, serializeOutboxPayload, type OutboxRecord } from "./outbox";
-import { parseCachedPantryItem, projectPendingStockActions } from "./pantryCache";
+import { parseCachedPantryItem, projectPendingPantryMutations, projectPendingStockActions } from "./pantryCache";
 
 const apple: PantryItem = {
   lotId: "lot-apple",
@@ -152,4 +152,61 @@ test("failed, unrelated, mismatched, and corrupted operations do not alter the c
     corrupted,
   ]);
   assert.deepEqual(projected, [apple]);
+});
+
+test("pending freshness mutations project from cached evidence in queue order", () => {
+  const cached: PantryItem = {
+    ...apple,
+    openedShelfLife: {
+      days: 5,
+      provider: "manual-catalog",
+      fetchedAt: "2026-11-20T08:00:00.000Z",
+    },
+  };
+  const projected = projectPendingPantryMutations([cached], [
+    row({ operationId: "open-1", kind: "open_lot", payload: { lotId: apple.lotId } }),
+    row({
+      operationId: "expiry-1",
+      kind: "printed_expiry",
+      payload: { lotId: apple.lotId, date: "2026-11-24", source: "manual_entry" },
+    }),
+    row({
+      operationId: "freshness-1",
+      kind: "freshness_assessment",
+      payload: { lotId: apple.lotId, assessment: "use_soon", note: "softening" },
+    }),
+  ]);
+
+  assert.deepEqual(projected[0], {
+    ...cached,
+    openedAt: "2026-11-21T08:00:00.000Z",
+    printedExpiry: {
+      date: "2026-11-24",
+      source: "manual_entry",
+      observedAt: "2026-11-21T08:00:00.000Z",
+    },
+    effectiveExpiry: {
+      date: "2026-11-24",
+      basis: ["printed_expiry"],
+    },
+    freshnessAssessment: {
+      assessment: "use_soon",
+      note: "softening",
+      assessedAt: "2026-11-21T08:00:00.000Z",
+    },
+  });
+  assert.equal(cached.openedAt, undefined);
+});
+
+test("failed and corrupted freshness mutations do not alter the cached pantry", () => {
+  const corrupted = row({ operationId: "freshness-corrupt", kind: "freshness_assessment", payload: {
+    lotId: apple.lotId,
+    assessment: "spoiled",
+  } });
+  corrupted.payload_hash = payloadDigest(`${corrupted.payload_json}changed`);
+
+  assert.deepEqual(projectPendingPantryMutations([apple], [
+    row({ operationId: "open-failed", kind: "open_lot", payload: { lotId: apple.lotId }, state: "failed" }),
+    corrupted,
+  ]), [apple]);
 });

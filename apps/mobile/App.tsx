@@ -94,7 +94,7 @@ import {
   replayFailureState,
   type ReplayDispatchResult,
 } from "./src/outbox";
-import { projectPendingStockActions } from "./src/pantryCache";
+import { projectPendingPantryMutations } from "./src/pantryCache";
 import { retainReceiptSource } from "./src/receiptSource";
 
 type Screen = "kitchen" | "intake" | "review" | "history" | "product" | "stocktake";
@@ -208,7 +208,7 @@ export default function App() {
     const queued = await unresolvedOutbox(database, access);
     setPending(queued.filter((item) => item.state === "pending").length);
     setFailedQueued(queued.filter((item) => item.state === "failed").length);
-    setPantry(projectPendingStockActions(await readPantryCache(database, access), queued));
+    setPantry(projectPendingPantryMutations(await readPantryCache(database, access), queued));
     const currentSession = await activeReceiptSession(database, access);
     setSession(currentSession);
     if (!currentSession?.confirm_operation_id) {
@@ -249,6 +249,9 @@ export default function App() {
         stockAction: (args) => stockAction(args),
         correctStock: (args) => correctStock(args),
         undoMovement: ({ movementId, operationId: op, eventAt }) => undoMovement(movementId, op, eventAt),
+        openLot: (args) => openLot(args),
+        recordPrintedExpiry: (args) => recordPrintedExpiry(args),
+        recordFreshnessAssessment: (args) => recordFreshnessAssessment(args),
       });
 
       if (dispatched.kind === "confirm_purchase") {
@@ -788,30 +791,53 @@ export default function App() {
   async function markLotOpened(item: PantryItem) {
     if (!db || item.openedAt) return;
     await withBusy(async () => {
-      const nextPantry = await openLot({ lotId: item.lotId, operationId: operationId("open-lot") });
-      await replacePantryCache(db, access, nextPantry);
-      setPantry(nextPantry);
+      const op = operationId("open-lot");
+      await enqueueOperation(db, access, { operationId: op, kind: "open_lot", payload: { lotId: item.lotId } });
+      await refreshLocal(db);
+      await replayQueuedOperations(db);
+      await refreshLocal(db);
+      const remaining = await outboxOperation(db, access, op);
+      if (remaining) {
+        setMessage(
+          remaining.state === "failed"
+            ? `${item.displayName} open state needs review`
+            : `${item.displayName} open state queued for retry`,
+        );
+        return;
+      }
       setMessage(`Opened ${item.displayName}`);
+      await refreshRemote(db);
     });
   }
 
   async function savePrintedExpiry(item: PantryItem, date: string) {
     if (!db || item.printedExpiry || !isCalendarDate(date)) return;
     await withBusy(async () => {
-      const nextPantry = await recordPrintedExpiry({
-        lotId: item.lotId,
-        operationId: operationId("printed-expiry"),
-        date,
-        source: "manual_entry",
+      const op = operationId("printed-expiry");
+      await enqueueOperation(db, access, {
+        operationId: op,
+        kind: "printed_expiry",
+        payload: { lotId: item.lotId, date, source: "manual_entry" },
       });
-      await replacePantryCache(db, access, nextPantry);
-      setPantry(nextPantry);
+      await refreshLocal(db);
+      await replayQueuedOperations(db);
+      await refreshLocal(db);
+      const remaining = await outboxOperation(db, access, op);
+      if (remaining) {
+        setMessage(
+          remaining.state === "failed"
+            ? `${item.displayName} printed expiry needs review`
+            : `${item.displayName} printed expiry queued for retry`,
+        );
+        return;
+      }
       setExpiryInputs((current) => {
         const next = { ...current };
         delete next[item.lotId];
         return next;
       });
       setMessage(`Saved printed expiry for ${item.displayName}`);
+      await refreshRemote(db);
     });
   }
 
@@ -821,14 +847,26 @@ export default function App() {
   ) {
     if (!db) return;
     await withBusy(async () => {
-      const nextPantry = await recordFreshnessAssessment({
-        lotId: item.lotId,
-        operationId: operationId("freshness"),
-        assessment,
+      const op = operationId("freshness");
+      await enqueueOperation(db, access, {
+        operationId: op,
+        kind: "freshness_assessment",
+        payload: { lotId: item.lotId, assessment },
       });
-      await replacePantryCache(db, access, nextPantry);
-      setPantry(nextPantry);
+      await refreshLocal(db);
+      await replayQueuedOperations(db);
+      await refreshLocal(db);
+      const remaining = await outboxOperation(db, access, op);
+      if (remaining) {
+        setMessage(
+          remaining.state === "failed"
+            ? `${item.displayName} freshness assessment needs review`
+            : `${item.displayName} freshness assessment queued for retry`,
+        );
+        return;
+      }
       setMessage(`${item.displayName} marked ${freshnessLabel(assessment).toLowerCase()}`);
+      await refreshRemote(db);
     });
   }
 

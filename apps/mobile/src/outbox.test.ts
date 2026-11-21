@@ -36,6 +36,12 @@ function row(overrides: Partial<OutboxRecord> = {}): OutboxRecord {
   };
 }
 
+const unexpectedFreshnessTransport = {
+  openLot: async () => { throw new Error("unexpected open lot"); },
+  recordPrintedExpiry: async () => { throw new Error("unexpected printed expiry"); },
+  recordFreshnessAssessment: async () => { throw new Error("unexpected freshness assessment"); },
+} satisfies Pick<ReplayTransport, "openLot" | "recordPrintedExpiry" | "recordFreshnessAssessment">;
+
 test("canonical payload and digest are stable across object key order", () => {
   const a = canonicalPayloadJson({ z: 2, nested: { b: 2, a: 1 }, a: 1 });
   const b = canonicalPayloadJson({ a: 1, nested: { a: 1, b: 2 }, z: 2 });
@@ -53,6 +59,7 @@ test("confirmation replay preserves operation id, event time, revisions and subs
     stockAction: async () => { throw new Error("unexpected stock action"); },
     correctStock: async () => { throw new Error("unexpected stock correction"); },
     undoMovement: async () => { throw new Error("unexpected undo"); },
+    ...unexpectedFreshnessTransport,
   };
 
   const result = await dispatchOutboxOperation(row(), transport);
@@ -83,6 +90,7 @@ test("lost confirmation response can be replayed after restart with the same ope
     stockAction: async () => { throw new Error("unexpected stock action"); },
     correctStock: async () => { throw new Error("unexpected stock correction"); },
     undoMovement: async () => { throw new Error("unexpected undo"); },
+    ...unexpectedFreshnessTransport,
   };
 
   const persisted = row();
@@ -135,6 +143,7 @@ test("stock action preconditions, correction, and undo replay preserve original 
       events.push(`${args.operationId}:${args.eventAt}`);
       return {};
     },
+    ...unexpectedFreshnessTransport,
   };
 
   const stockPayload = serializeOutboxPayload({ lotId: "lot-1", kind: "consume", quantity: 2, unit: "piece" });
@@ -189,6 +198,65 @@ test("stock action preconditions, correction, and undo replay preserve original 
   ]);
 });
 
+test("freshness replay preserves operation identity, event time, and evidence payload", async () => {
+  const observed: unknown[] = [];
+  const transport: ReplayTransport = {
+    confirmPurchase: async () => { throw new Error("unexpected confirmation"); },
+    stockAction: async () => { throw new Error("unexpected stock action"); },
+    correctStock: async () => { throw new Error("unexpected stock correction"); },
+    undoMovement: async () => { throw new Error("unexpected undo"); },
+    openLot: async (args) => { observed.push(args); return []; },
+    recordPrintedExpiry: async (args) => { observed.push(args); return []; },
+    recordFreshnessAssessment: async (args) => { observed.push(args); return []; },
+  };
+
+  const opened = serializeOutboxPayload({ lotId: "lot-1" });
+  await dispatchOutboxOperation(row({
+    operation_id: "open-lot-operation-1",
+    kind: "open_lot",
+    payload_json: opened.payloadJson,
+    payload_hash: opened.payloadHash,
+  }), transport);
+
+  const expiry = serializeOutboxPayload({ lotId: "lot-1", date: "2026-11-30", source: "manual_entry" });
+  await dispatchOutboxOperation(row({
+    operation_id: "printed-expiry-operation-1",
+    kind: "printed_expiry",
+    payload_json: expiry.payloadJson,
+    payload_hash: expiry.payloadHash,
+  }), transport);
+
+  const freshness = serializeOutboxPayload({ lotId: "lot-1", assessment: "use_soon", note: "softening" });
+  await dispatchOutboxOperation(row({
+    operation_id: "freshness-operation-1",
+    kind: "freshness_assessment",
+    payload_json: freshness.payloadJson,
+    payload_hash: freshness.payloadHash,
+  }), transport);
+
+  assert.deepEqual(observed, [
+    {
+      lotId: "lot-1",
+      operationId: "open-lot-operation-1",
+      eventAt: "2026-11-20T12:34:56.000Z",
+    },
+    {
+      lotId: "lot-1",
+      date: "2026-11-30",
+      source: "manual_entry",
+      operationId: "printed-expiry-operation-1",
+      eventAt: "2026-11-20T12:34:56.000Z",
+    },
+    {
+      lotId: "lot-1",
+      assessment: "use_soon",
+      note: "softening",
+      operationId: "freshness-operation-1",
+      eventAt: "2026-11-20T12:34:56.000Z",
+    },
+  ]);
+});
+
 test("queue replay stops after the first failure so dependent operations cannot overtake it", async () => {
   const attempted: string[] = [];
   const rows = [row({ operation_id: "first" }), row({ operation_id: "second" }), row({ operation_id: "third" })];
@@ -217,6 +285,7 @@ test("corrupted persisted payload is rejected locally and becomes explicit faile
     stockAction: async () => { throw new Error("transport should not be called"); },
     correctStock: async () => { throw new Error("transport should not be called"); },
     undoMovement: async () => { throw new Error("transport should not be called"); },
+    ...unexpectedFreshnessTransport,
   };
   const corrupted = row({ payload_json: '{"draftId":"changed"}' });
   let failure: unknown;

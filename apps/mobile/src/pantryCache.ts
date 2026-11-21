@@ -178,3 +178,85 @@ export function projectPendingStockActions(items: PantryItem[], rows: OutboxReco
     return projected && projected.remaining > 0 ? [projected] : [];
   });
 }
+
+function pendingPayload(row: OutboxRecord): Record<string, unknown> | null {
+  if (row.state !== "pending" || row.payload_hash !== payloadDigest(row.payload_json)) return null;
+  try {
+    const value = JSON.parse(row.payload_json) as unknown;
+    return isRecord(value) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+function addUtcDays(value: string, days: number): string | undefined {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return undefined;
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
+}
+
+function projectedEffectiveExpiry(item: PantryItem): PantryItem["effectiveExpiry"] {
+  const candidates: Array<{ date: string; basis: "printed_expiry" | "opened_shelf_life" }> = [];
+  if (item.printedExpiry) candidates.push({ date: item.printedExpiry.date, basis: "printed_expiry" });
+  if (item.openedAt && item.openedShelfLife) {
+    const openedExpiry = addUtcDays(item.openedAt, item.openedShelfLife.days);
+    if (openedExpiry) candidates.push({ date: openedExpiry, basis: "opened_shelf_life" });
+  }
+  if (candidates.length === 0) return undefined;
+  const date = candidates.reduce(
+    (earliest, candidate) => candidate.date < earliest ? candidate.date : earliest,
+    candidates[0]!.date,
+  );
+  return {
+    date,
+    basis: candidates.filter((candidate) => candidate.date === date).map((candidate) => candidate.basis),
+  };
+}
+
+export function projectPendingPantryMutations(items: PantryItem[], rows: OutboxRecord[]): PantryItem[] {
+  const projected = projectPendingStockActions(items, rows);
+  const byLot = new Map(projected.map((item) => [item.lotId, { ...item }]));
+
+  for (const row of rows) {
+    const payload = pendingPayload(row);
+    if (!payload || typeof payload.lotId !== "string") continue;
+    const item = byLot.get(payload.lotId);
+    if (!item) continue;
+
+    if (row.kind === "open_lot") {
+      if (!item.openedAt) item.openedAt = row.event_at;
+      item.effectiveExpiry = projectedEffectiveExpiry(item);
+      continue;
+    }
+
+    if (row.kind === "printed_expiry") {
+      if (
+        !item.printedExpiry
+        && typeof payload.date === "string"
+        && typeof payload.source === "string"
+      ) {
+        item.printedExpiry = {
+          date: payload.date,
+          source: payload.source,
+          observedAt: row.event_at,
+        };
+        item.effectiveExpiry = projectedEffectiveExpiry(item);
+      }
+      continue;
+    }
+
+    if (row.kind === "freshness_assessment") {
+      const assessment = payload.assessment;
+      if (assessment !== "fresh" && assessment !== "use_soon" && assessment !== "spoiled") continue;
+      const note = typeof payload.note === "string" ? payload.note : undefined;
+      item.freshnessAssessment = {
+        assessment,
+        ...(note ? { note } : {}),
+        assessedAt: row.event_at,
+      };
+    }
+  }
+
+  return projected.map((item) => byLot.get(item.lotId) ?? item);
+}
