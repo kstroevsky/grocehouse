@@ -80,7 +80,8 @@ function compareStates(a: TraversalState, b: TraversalState): number {
   if (length !== 0) return length;
   const aKey = a.path.map((step) => `${step.edgeId}:${step.fromUnit}:${step.toUnit}`).join("|");
   const bKey = b.path.map((step) => `${step.edgeId}:${step.fromUnit}:${step.toUnit}`).join("|");
-  return aKey.localeCompare(bKey);
+  if (aKey === bKey) return 0;
+  return aKey < bKey ? -1 : 1;
 }
 
 export function convertQuantity(
