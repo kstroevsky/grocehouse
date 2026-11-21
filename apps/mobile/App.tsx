@@ -2,7 +2,7 @@ import { StatusBar } from "expo-status-bar";
 import { CameraView, useCameraPermissions, type BarcodeScanningResult } from "expo-camera";
 import * as ImagePicker from "expo-image-picker";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { AppState, Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import type * as SQLite from "expo-sqlite";
 import {
   evaluateReceiptIntegrity,
@@ -204,6 +204,7 @@ export default function App() {
   const [expiryInputs, setExpiryInputs] = useState<Record<string, string>>({});
   const [recoveryPhotos, setRecoveryPhotos] = useState<RecoveryPhoto[]>([]);
   const [recoveryUpload, setRecoveryUpload] = useState<PendingRecoveryUpload | null>(null);
+  const appState = useRef(AppState.currentState);
 
   async function refreshLocal(database: SQLite.SQLiteDatabase) {
     setSchema(await schemaVersion(database));
@@ -296,6 +297,13 @@ export default function App() {
     return replayOutboxRowsInOrder(await pendingOutbox(database, access), (row) => sendQueuedOperation(database, row));
   }
 
+  async function synchronizeHouseholdState(database: SQLite.SQLiteDatabase): Promise<{ succeeded: number; failed: number }> {
+    const replay = await replayQueuedOperations(database);
+    await refreshLocal(database);
+    await refreshRemote(database);
+    return replay;
+  }
+
   async function refreshAfterFailedOperation(database: SQLite.SQLiteDatabase, row: OutboxRow | null): Promise<void> {
     if (row?.state !== "failed") return;
     try {
@@ -326,6 +334,19 @@ export default function App() {
       active = false;
     };
   }, []);
+
+  useEffect(() => {
+    if (!db) return;
+    const subscription = AppState.addEventListener("change", (nextState) => {
+      const becameActive = appState.current !== "active" && nextState === "active";
+      appState.current = nextState;
+      if (!becameActive) return;
+      void refreshRemote(db).catch((reason: unknown) => {
+        setError(reason instanceof Error ? reason.message : String(reason));
+      });
+    });
+    return () => subscription.remove();
+  }, [db]);
 
   useEffect(() => {
     if (screen !== "review" || !draft?.id) return;
@@ -1005,6 +1026,23 @@ export default function App() {
     });
   }
 
+  async function syncHouseholdNow() {
+    if (!db) return;
+    await withBusy(async () => {
+      await synchronizeHouseholdState(db);
+      const queued = await unresolvedOutbox(db, access);
+      const failed = queued.filter((item) => item.state === "failed").length;
+      const stillPending = queued.filter((item) => item.state === "pending").length;
+      setMessage(
+        failed > 0
+          ? `Household refreshed · ${failed} failed change${failed === 1 ? "" : "s"} still need review`
+          : stillPending > 0
+            ? `Household refreshed · ${stillPending} change${stillPending === 1 ? "" : "s"} still queued`
+            : "Household data synced",
+      );
+    });
+  }
+
   async function recoverReceiptConfirmation() {
     if (!db || !session?.server_draft_id) return;
     await withBusy(async () => {
@@ -1638,6 +1676,12 @@ export default function App() {
             disabled={busy}
           />
         ) : null}
+        <Button
+          label={busy ? "Syncing household…" : "Sync household"}
+          secondary
+          onPress={syncHouseholdNow}
+          disabled={busy}
+        />
         <Text testID="runtime-status" style={styles.runtime}>
           SQLite v{schema} · {pending} queued{failedQueued > 0 ? ` · ${failedQueued} failed · review required` : ""}
         </Text>
