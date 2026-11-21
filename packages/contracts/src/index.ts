@@ -396,6 +396,40 @@ export const preparedDishCloseRequestSchema = z.object({
   eventAt: z.string().datetime().optional(),
 });
 
+export const createShoppingIntentRequestSchema = z.object({
+  operationId: z.string().min(8),
+  productId: z.string().trim().min(1).max(500),
+  quantity: quantitySchema.optional(),
+  note: z.string().trim().min(1).max(1000).optional(),
+  eventAt: z.string().datetime().optional(),
+});
+
+export const addRecipeShoppingRequestSchema = z.object({
+  operationId: z.string().min(8),
+  servings: z.number().positive().finite(),
+  overrides: z.array(recipeBatchIngredientOverrideRequestSchema).max(200).optional(),
+  eventAt: z.string().datetime().optional(),
+}).superRefine((request, context) => {
+  const paths = new Set<string>();
+  for (const [index, override] of (request.overrides ?? []).entries()) {
+    const key = JSON.stringify(override.ingredientPath);
+    if (paths.has(key)) {
+      context.addIssue({
+        code: "custom",
+        message: `Duplicate recipe override path: ${override.ingredientPath.join("/")}`,
+        path: ["overrides", index, "ingredientPath"],
+      });
+    }
+    paths.add(key);
+  }
+});
+
+export const resolveShoppingIntentRequestSchema = z.object({
+  operationId: z.string().min(8),
+  resolution: z.enum(["completed", "no_longer_needed", "dismissed"]),
+  eventAt: z.string().datetime().optional(),
+});
+
 export type CreateFixtureDraftRequest = z.infer<typeof createFixtureDraftRequestSchema>;
 export type ConfirmDraftRequest = z.infer<typeof confirmDraftRequestSchema>;
 export type ResolveDuplicateReviewRequest = z.infer<typeof resolveDuplicateReviewRequestSchema>;
@@ -416,3 +450,6 @@ export type RecipePreviewRequest = z.infer<typeof recipePreviewRequestSchema>;
 export type RecipeCookRequest = z.infer<typeof recipeCookRequestSchema>;
 export type PreparedDishEatRequest = z.infer<typeof preparedDishEatRequestSchema>;
 export type PreparedDishCloseRequest = z.infer<typeof preparedDishCloseRequestSchema>;
+export type CreateShoppingIntentRequest = z.infer<typeof createShoppingIntentRequestSchema>;
+export type AddRecipeShoppingRequest = z.infer<typeof addRecipeShoppingRequestSchema>;
+export type ResolveShoppingIntentRequest = z.infer<typeof resolveShoppingIntentRequestSchema>;

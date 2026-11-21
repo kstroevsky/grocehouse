@@ -3,9 +3,11 @@ import { readFile } from "node:fs/promises";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import {
   applyStocktakeRequestSchema,
+  addRecipeShoppingRequestSchema,
   barcodeLookupRequestSchema,
   confirmDraftRequestSchema,
   correctStockRequestSchema,
+  createShoppingIntentRequestSchema,
   createStocktakeRequestSchema,
   createFixtureDraftRequestSchema,
   externalProductSearchRequestSchema,
@@ -22,6 +24,7 @@ import {
   receiptRecoveryAssignmentRequestSchema,
   receiptRecoveryCandidateRequestSchema,
   resolveDuplicateReviewRequestSchema,
+  resolveShoppingIntentRequestSchema,
   resolveDraftLineProductRequestSchema,
   stockActionRequestSchema,
   usdaMapRequestSchema,
@@ -88,6 +91,12 @@ import {
   listPreparedDishes,
   loadPreparedDish,
 } from "./preparedDishes.js";
+import {
+  createExplicitShoppingIntent,
+  createRecipeShoppingIntents,
+  listShoppingIntents,
+  resolveShoppingIntent,
+} from "./shoppingList.js";
 import {
   learnProductAliases,
   normalizeProductAliasLabel,
@@ -2912,6 +2921,49 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
       return { result, pantry: await loadPantry(db, access.householdId) };
     },
   );
+
+  app.post<{ Params: { recipeId: string; version: string } }>(
+    "/recipes/:recipeId/versions/:version/shopping-intents",
+    async (request) => {
+      const access = accessFor(request);
+      const recipeId = request.params.recipeId.trim();
+      const version = Number(request.params.version);
+      if (!recipeId || recipeId.length > 200) throw apiError(400, "A recipe id is required");
+      if (!Number.isSafeInteger(version) || version <= 0) throw apiError(400, "Recipe version must be a positive integer");
+      const parsed = addRecipeShoppingRequestSchema.safeParse(request.body);
+      if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "Invalid recipe shopping request");
+      const recipe = await loadRecipeDefinition(db, access.householdId, recipeId, version);
+      if (!recipe) throw apiError(404, `Recipe ${recipeId}@${version} was not found`);
+      try {
+        return { result: await createRecipeShoppingIntents(db, access, recipe, parsed.data) };
+      } catch (error) {
+        if (error instanceof RecipePreviewProductReferenceError) throw apiError(404, error.message);
+        throw error;
+      }
+    },
+  );
+
+  app.get<{ Querystring: { includeResolved?: string } }>("/shopping/intents", async (request) => {
+    const access = accessFor(request);
+    const includeResolved = request.query.includeResolved === "true";
+    return { intents: await listShoppingIntents(db, access.householdId, includeResolved) };
+  });
+
+  app.post("/shopping/intents", async (request) => {
+    const access = accessFor(request);
+    const parsed = createShoppingIntentRequestSchema.safeParse(request.body);
+    if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "Invalid shopping intent request");
+    return { result: await createExplicitShoppingIntent(db, access, parsed.data) };
+  });
+
+  app.post<{ Params: { intentId: string } }>("/shopping/intents/:intentId/resolve", async (request) => {
+    const access = accessFor(request);
+    const intentId = request.params.intentId.trim();
+    if (!intentId || intentId.length > 500) throw apiError(400, "A shopping intent id is required");
+    const parsed = resolveShoppingIntentRequestSchema.safeParse(request.body);
+    if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "Invalid shopping intent resolution");
+    return { result: await resolveShoppingIntent(db, access, intentId, parsed.data) };
+  });
 
   app.get("/preparations", async (request) => {
     const access = accessFor(request);
