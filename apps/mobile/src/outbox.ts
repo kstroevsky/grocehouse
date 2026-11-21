@@ -11,6 +11,15 @@ export interface OutboxRecord {
   last_error: string | null;
 }
 
+export function replayablePendingPrefix<T extends OutboxRecord>(rows: T[]): T[] {
+  const replayable: T[] = [];
+  for (const row of rows) {
+    if (row.state !== "pending") break;
+    replayable.push(row);
+  }
+  return replayable;
+}
+
 export interface ConfirmPurchasePayload {
   sessionId: string;
   draftId: string;

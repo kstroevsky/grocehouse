@@ -8,6 +8,7 @@ import {
   isPermanentReplayFailure,
   payloadDigest,
   recoveredOutboxState,
+  replayablePendingPrefix,
   replayOutboxRowsInOrder,
   replayFailureState,
   serializeOutboxPayload,
@@ -47,6 +48,18 @@ test("canonical payload and digest are stable across object key order", () => {
   const b = canonicalPayloadJson({ a: 1, nested: { a: 1, b: 2 }, z: 2 });
   assert.equal(a, b);
   assert.equal(payloadDigest(a), payloadDigest(b));
+});
+
+test("replayable pending rows stop at the first unresolved queue barrier", () => {
+  const rows = [
+    row({ operation_id: "one" }),
+    row({ operation_id: "two", state: "failed", last_error: "stale conflict" }),
+    row({ operation_id: "three" }),
+  ];
+  assert.deepEqual(replayablePendingPrefix(rows).map((item) => item.operation_id), ["one"]);
+
+  rows[1] = row({ operation_id: "two", state: "sending" });
+  assert.deepEqual(replayablePendingPrefix(rows).map((item) => item.operation_id), ["one"]);
 });
 
 test("confirmation replay preserves operation id, event time, revisions and subset", async () => {

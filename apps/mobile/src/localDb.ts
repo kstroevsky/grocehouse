@@ -7,6 +7,7 @@ import {
 } from "./accessContext";
 import {
   assertOperationPayloadCompatible,
+  replayablePendingPrefix,
   recoveredOutboxState,
   serializeOutboxPayload,
   type OutboxRecord,
@@ -629,14 +630,7 @@ export async function pendingOutbox(
   db: SQLite.SQLiteDatabase,
   access: AccessContext,
 ): Promise<OutboxRow[]> {
-  return db.getAllAsync<OutboxRow>(
-    `SELECT operation_id,kind,payload_json,payload_hash,event_at,state,attempts,last_error
-       FROM outbox_items
-      WHERE household_id=? AND member_id=? AND state='pending'
-      ORDER BY created_at, rowid`,
-    access.householdId,
-    access.memberId,
-  );
+  return replayablePendingPrefix(await unresolvedOutbox(db, access));
 }
 
 export async function unresolvedOutbox(
