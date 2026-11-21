@@ -114,6 +114,9 @@ function quantity(value: number, unit: string): string {
 
 function queuedChangeLabel(kind: string): string {
   if (kind === "confirm_purchase") return "receipt confirmation";
+  if (kind === "receipt_duplicate_review") return "duplicate decision";
+  if (kind === "receipt_line_amount") return "receipt amount edit";
+  if (kind === "receipt_product_resolution") return "product match edit";
   if (kind === "stocktake_create") return "stocktake start";
   if (kind === "stocktake_apply") return "stocktake apply";
   if (kind === "stocktake_cancel") return "stocktake cancellation";
@@ -314,6 +317,26 @@ export default function App() {
       const dispatched = await dispatchOutboxOperation(row, {
         confirmPurchase: ({ draftId, reviewRevision, productMatchRevision, lineIds, operationId: op, eventAt }) =>
           confirmDraft({ id: draftId, reviewRevision, productMatchRevision }, op, lineIds, eventAt),
+        resolveDuplicateReview: ({ draftId, action, reviewRevision, operationId: op, eventAt }) =>
+          resolveDuplicateReview({ id: draftId, reviewRevision }, action, op, eventAt),
+        updateDraftLineAmount: ({ draftId, lineId, paidMinor, reviewRevision, operationId: op, eventAt }) =>
+          updateDraftLineAmount({ id: draftId, reviewRevision }, lineId, paidMinor, op, eventAt),
+        resolveDraftLineProduct: ({
+          draftId,
+          lineId,
+          action,
+          productId,
+          reviewRevision,
+          productMatchRevision,
+          operationId: op,
+          eventAt,
+        }) => resolveDraftLineProduct(
+          { id: draftId, reviewRevision, productMatchRevision },
+          lineId,
+          action === "match" ? { action, productId: productId! } : { action },
+          op,
+          eventAt,
+        ),
         createStocktake: ({ sessionId, locationScope }) => createStocktake({ sessionId, locationScope }),
         applyStocktake: (args) => applyStocktake(args),
         cancelStocktake: ({ sessionId }) => cancelStocktake(sessionId),
@@ -355,6 +378,13 @@ export default function App() {
       } else if (dispatched.kind === "stock_action" || dispatched.kind === "stock_correction") {
         const result = dispatched.result as Awaited<ReturnType<typeof stockAction>>;
         await replacePantryCache(database, access, result.pantry);
+      } else if (
+        dispatched.kind === "receipt_duplicate_review"
+        || dispatched.kind === "receipt_line_amount"
+        || dispatched.kind === "receipt_product_resolution"
+      ) {
+        const updatedDraft = dispatched.result as ReviewDraft;
+        setDraft((current) => current?.id === updatedDraft.id ? updatedDraft : current);
       } else {
         await replacePantryCache(database, access, dispatched.result as PantryItem[]);
       }
@@ -387,6 +417,30 @@ export default function App() {
       } catch {
         return null;
       }
+    }
+    return null;
+  }
+
+  async function queueReceiptReviewEdit(
+    database: SQLite.SQLiteDatabase,
+    kind: "receipt_duplicate_review" | "receipt_line_amount" | "receipt_product_resolution",
+    payload: { draftId: string } & Record<string, unknown>,
+  ): Promise<ReviewDraft | null> {
+    const op = operationId(kind);
+    const queued = await enqueueOperation(database, access, { operationId: op, kind, payload });
+    const dispatched = await replayThroughOperation(database, queued.operation_id);
+    if (dispatched) return dispatched.result as ReviewDraft;
+
+    const remaining = await outboxOperation(database, access, queued.operation_id);
+    if (remaining?.state === "failed") {
+      try {
+        setDraft(await fetchDraft(payload.draftId));
+      } catch {
+        // The durable failed row remains visible even if the conflict refresh is unavailable.
+      }
+      setMessage(`${queuedChangeLabel(kind)} needs review`);
+    } else {
+      setMessage(`${queuedChangeLabel(kind)} queued for retry`);
     }
     return null;
   }
@@ -663,17 +717,32 @@ export default function App() {
   }
 
   async function saveReviewedAmount(line: ReceiptLineCandidate, paidMinor: number) {
-    if (!draft) return;
+    if (!db || !draft) return;
     await withBusy(async () => {
-      setDraft(await updateDraftLineAmount(draft.id, line.id, paidMinor));
+      const updated = await queueReceiptReviewEdit(db, "receipt_line_amount", {
+        draftId: draft.id,
+        lineId: line.id,
+        paidMinor,
+        reviewRevision: draft.reviewRevision,
+      });
+      if (!updated) return;
+      setDraft(updated);
       setMessage(`Reviewed ${line.rawText}`);
     });
   }
 
   async function rememberProductIdentity(line: ReceiptLineCandidate) {
-    if (!draft) return;
+    if (!db || !draft) return;
     await withBusy(async () => {
-      setDraft(await resolveDraftLineProduct(draft.id, line.id, { action: "create" }));
+      const updated = await queueReceiptReviewEdit(db, "receipt_product_resolution", {
+        draftId: draft.id,
+        lineId: line.id,
+        action: "create",
+        reviewRevision: draft.reviewRevision,
+        productMatchRevision: draft.productMatchRevision,
+      });
+      if (!updated) return;
+      setDraft(updated);
       setProductDetail(null);
       setMatchingLineId(null);
       setMessage(`${line.rawText} will be remembered after purchase confirmation`);
@@ -681,9 +750,17 @@ export default function App() {
   }
 
   async function rememberGenericProductIdentity(line: ReceiptLineCandidate) {
-    if (!draft) return;
+    if (!db || !draft) return;
     await withBusy(async () => {
-      setDraft(await resolveDraftLineProduct(draft.id, line.id, { action: "create_generic" }));
+      const updated = await queueReceiptReviewEdit(db, "receipt_product_resolution", {
+        draftId: draft.id,
+        lineId: line.id,
+        action: "create_generic",
+        reviewRevision: draft.reviewRevision,
+        productMatchRevision: draft.productMatchRevision,
+      });
+      if (!updated) return;
+      setDraft(updated);
       setProductDetail(null);
       setMatchingLineId(null);
       setMessage(`${line.rawText} will be saved as a generic food after purchase confirmation`);
@@ -691,9 +768,18 @@ export default function App() {
   }
 
   async function matchProductIdentity(line: ReceiptLineCandidate, product: ProductOption) {
-    if (!draft) return;
+    if (!db || !draft) return;
     await withBusy(async () => {
-      setDraft(await resolveDraftLineProduct(draft.id, line.id, { action: "match", productId: product.id }));
+      const updated = await queueReceiptReviewEdit(db, "receipt_product_resolution", {
+        draftId: draft.id,
+        lineId: line.id,
+        action: "match",
+        productId: product.id,
+        reviewRevision: draft.reviewRevision,
+        productMatchRevision: draft.productMatchRevision,
+      });
+      if (!updated) return;
+      setDraft(updated);
       setProductDetail(await fetchProductDetail(product.id));
       setMatchingLineId(null);
       setProductSearch("");
@@ -741,9 +827,17 @@ export default function App() {
   }
 
   async function rejectProductIdentity(line: ReceiptLineCandidate) {
-    if (!draft) return;
+    if (!db || !draft) return;
     await withBusy(async () => {
-      setDraft(await resolveDraftLineProduct(draft.id, line.id, { action: "reject" }));
+      const updated = await queueReceiptReviewEdit(db, "receipt_product_resolution", {
+        draftId: draft.id,
+        lineId: line.id,
+        action: "reject",
+        reviewRevision: draft.reviewRevision,
+        productMatchRevision: draft.productMatchRevision,
+      });
+      if (!updated) return;
+      setDraft(updated);
       if (recoveryPhotos.length > 0) setRecoveryPhotos(await fetchRecoveryPhotos(draft.id));
       setProductDetail(null);
       setMatchingLineId(line.id);
@@ -864,9 +958,14 @@ export default function App() {
   }
 
   async function decideDuplicate(action: "same_purchase" | "distinct_purchase") {
-    if (!draft) return;
+    if (!db || !draft) return;
     await withBusy(async () => {
-      const updated = await resolveDuplicateReview(draft.id, action);
+      const updated = await queueReceiptReviewEdit(db, "receipt_duplicate_review", {
+        draftId: draft.id,
+        action,
+        reviewRevision: draft.reviewRevision,
+      });
+      if (!updated) return;
       setDraft(updated);
       setMessage(action === "same_purchase" ? "Marked as the same purchase" : "Marked as a different purchase");
     });

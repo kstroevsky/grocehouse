@@ -87,8 +87,33 @@ export interface StocktakeItemUpdatePayload {
   expectedCountedRemaining?: number;
 }
 
+export interface ReceiptDuplicateReviewPayload {
+  draftId: string;
+  action: "same_purchase" | "distinct_purchase";
+  reviewRevision: number;
+}
+
+export interface ReceiptLineAmountPayload {
+  draftId: string;
+  lineId: string;
+  paidMinor: number;
+  reviewRevision: number;
+}
+
+export interface ReceiptProductResolutionPayload {
+  draftId: string;
+  lineId: string;
+  action: "create" | "create_generic" | "match" | "reject";
+  productId?: string;
+  reviewRevision: number;
+  productMatchRevision: number;
+}
+
 export type ReplayDispatchResult =
   | { kind: "confirm_purchase"; result: unknown; payload: ConfirmPurchasePayload }
+  | { kind: "receipt_duplicate_review"; result: unknown; payload: ReceiptDuplicateReviewPayload }
+  | { kind: "receipt_line_amount"; result: unknown; payload: ReceiptLineAmountPayload }
+  | { kind: "receipt_product_resolution"; result: unknown; payload: ReceiptProductResolutionPayload }
   | { kind: "stocktake_create"; result: unknown; payload: StocktakeCreatePayload }
   | { kind: "stocktake_apply"; result: unknown; payload: StocktakeApplyPayload }
   | { kind: "stocktake_cancel"; result: unknown; payload: StocktakeCancelPayload }
@@ -102,6 +127,9 @@ export type ReplayDispatchResult =
 
 export interface ReplayTransport {
   confirmPurchase(args: ConfirmPurchasePayload & { operationId: string; eventAt: string }): Promise<unknown>;
+  resolveDuplicateReview(args: ReceiptDuplicateReviewPayload & { operationId: string; eventAt: string }): Promise<unknown>;
+  updateDraftLineAmount(args: ReceiptLineAmountPayload & { operationId: string; eventAt: string }): Promise<unknown>;
+  resolveDraftLineProduct(args: ReceiptProductResolutionPayload & { operationId: string; eventAt: string }): Promise<unknown>;
   createStocktake(args: StocktakeCreatePayload & { operationId: string; eventAt: string }): Promise<unknown>;
   applyStocktake(args: StocktakeApplyPayload & { operationId: string; eventAt: string }): Promise<unknown>;
   cancelStocktake(args: StocktakeCancelPayload & { operationId: string; eventAt: string }): Promise<unknown>;
@@ -268,6 +296,56 @@ export async function dispatchOutboxOperation(
       eventAt: row.event_at,
     });
     return { kind: "confirm_purchase", result, payload: command };
+  }
+
+  if (row.kind === "receipt_duplicate_review") {
+    const action = requiredString(payload, "action", row.operation_id);
+    if (action !== "same_purchase" && action !== "distinct_purchase") {
+      throw new InvalidOutboxOperationError(`Outbox operation ${row.operation_id} has invalid duplicate review action`);
+    }
+    const command: ReceiptDuplicateReviewPayload = {
+      draftId: requiredString(payload, "draftId", row.operation_id),
+      action,
+      reviewRevision: requiredNumber(payload, "reviewRevision", row.operation_id),
+    };
+    const result = await transport.resolveDuplicateReview({ ...command, operationId: row.operation_id, eventAt: row.event_at });
+    return { kind: "receipt_duplicate_review", result, payload: command };
+  }
+
+  if (row.kind === "receipt_line_amount") {
+    const paidMinor = requiredNumber(payload, "paidMinor", row.operation_id);
+    if (!Number.isInteger(paidMinor)) {
+      throw new InvalidOutboxOperationError(`Outbox operation ${row.operation_id} has invalid paidMinor`);
+    }
+    const command: ReceiptLineAmountPayload = {
+      draftId: requiredString(payload, "draftId", row.operation_id),
+      lineId: requiredString(payload, "lineId", row.operation_id),
+      paidMinor,
+      reviewRevision: requiredNumber(payload, "reviewRevision", row.operation_id),
+    };
+    const result = await transport.updateDraftLineAmount({ ...command, operationId: row.operation_id, eventAt: row.event_at });
+    return { kind: "receipt_line_amount", result, payload: command };
+  }
+
+  if (row.kind === "receipt_product_resolution") {
+    const action = requiredString(payload, "action", row.operation_id);
+    if (action !== "create" && action !== "create_generic" && action !== "match" && action !== "reject") {
+      throw new InvalidOutboxOperationError(`Outbox operation ${row.operation_id} has invalid product resolution action`);
+    }
+    const productId = payload.productId;
+    if (action === "match" && (typeof productId !== "string" || productId.length === 0)) {
+      throw new InvalidOutboxOperationError(`Outbox operation ${row.operation_id} has invalid productId`);
+    }
+    const command: ReceiptProductResolutionPayload = {
+      draftId: requiredString(payload, "draftId", row.operation_id),
+      lineId: requiredString(payload, "lineId", row.operation_id),
+      action,
+      ...(action === "match" ? { productId: productId as string } : {}),
+      reviewRevision: requiredNumber(payload, "reviewRevision", row.operation_id),
+      productMatchRevision: requiredNumber(payload, "productMatchRevision", row.operation_id),
+    };
+    const result = await transport.resolveDraftLineProduct({ ...command, operationId: row.operation_id, eventAt: row.event_at });
+    return { kind: "receipt_product_resolution", result, payload: command };
   }
 
   if (row.kind === "stocktake_create") {

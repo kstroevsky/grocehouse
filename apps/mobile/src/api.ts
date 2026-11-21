@@ -401,32 +401,65 @@ export async function fetchDraft(draftId: string): Promise<ReviewDraft> {
 }
 
 export async function resolveDuplicateReview(
-  draftId: string,
+  draft: Pick<ReviewDraft, "id" | "reviewRevision">,
   action: "same_purchase" | "distinct_purchase",
+  operationId?: string,
+  eventAt?: string,
 ): Promise<ReviewDraft> {
   const result = await requestJson<{ draft: ReviewDraft }>(
-    `/receipt-drafts/${encodeURIComponent(draftId)}/duplicate-review`,
-    { method: "PATCH", body: JSON.stringify({ action }) },
+    `/receipt-drafts/${encodeURIComponent(draft.id)}/duplicate-review`,
+    {
+      method: "PATCH",
+      body: JSON.stringify({
+        action,
+        ...(operationId ? { operationId, reviewRevision: draft.reviewRevision, ...(eventAt ? { eventAt } : {}) } : {}),
+      }),
+    },
   );
   return result.draft;
 }
 
-export async function updateDraftLineAmount(draftId: string, lineId: string, paidMinor: number): Promise<ReviewDraft> {
+export async function updateDraftLineAmount(
+  draft: Pick<ReviewDraft, "id" | "reviewRevision">,
+  lineId: string,
+  paidMinor: number,
+  operationId?: string,
+  eventAt?: string,
+): Promise<ReviewDraft> {
   const result = await requestJson<{ draft: ReviewDraft }>(
-    `/receipt-drafts/${encodeURIComponent(draftId)}/lines/${encodeURIComponent(lineId)}`,
-    { method: "PATCH", body: JSON.stringify({ paidMinor }) },
+    `/receipt-drafts/${encodeURIComponent(draft.id)}/lines/${encodeURIComponent(lineId)}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify({
+        paidMinor,
+        ...(operationId ? { operationId, reviewRevision: draft.reviewRevision, ...(eventAt ? { eventAt } : {}) } : {}),
+      }),
+    },
   );
   return result.draft;
 }
 
 export async function resolveDraftLineProduct(
-  draftId: string,
+  draft: Pick<ReviewDraft, "id" | "reviewRevision" | "productMatchRevision">,
   lineId: string,
   choice: { action: "create" | "create_generic" } | { action: "match"; productId: string } | { action: "reject" },
+  operationId?: string,
+  eventAt?: string,
 ): Promise<ReviewDraft> {
   const result = await requestJson<{ draft: ReviewDraft }>(
-    `/receipt-drafts/${encodeURIComponent(draftId)}/lines/${encodeURIComponent(lineId)}/product`,
-    { method: "PATCH", body: JSON.stringify(choice) },
+    `/receipt-drafts/${encodeURIComponent(draft.id)}/lines/${encodeURIComponent(lineId)}/product`,
+    {
+      method: "PATCH",
+      body: JSON.stringify({
+        ...choice,
+        ...(operationId ? {
+          operationId,
+          reviewRevision: draft.reviewRevision,
+          productMatchRevision: draft.productMatchRevision,
+          ...(eventAt ? { eventAt } : {}),
+        } : {}),
+      }),
+    },
   );
   return result.draft;
 }

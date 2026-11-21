@@ -39,6 +39,9 @@ function row(overrides: Partial<OutboxRecord> = {}): OutboxRecord {
 }
 
 const unexpectedFreshnessTransport = {
+  resolveDuplicateReview: async () => { throw new Error("unexpected duplicate review"); },
+  updateDraftLineAmount: async () => { throw new Error("unexpected receipt amount edit"); },
+  resolveDraftLineProduct: async () => { throw new Error("unexpected product resolution"); },
   createStocktake: async () => { throw new Error("unexpected stocktake create"); },
   applyStocktake: async () => { throw new Error("unexpected stocktake apply"); },
   cancelStocktake: async () => { throw new Error("unexpected stocktake cancel"); },
@@ -46,7 +49,11 @@ const unexpectedFreshnessTransport = {
   openLot: async () => { throw new Error("unexpected open lot"); },
   recordPrintedExpiry: async () => { throw new Error("unexpected printed expiry"); },
   recordFreshnessAssessment: async () => { throw new Error("unexpected freshness assessment"); },
-} satisfies Pick<ReplayTransport, "createStocktake" | "applyStocktake" | "cancelStocktake" | "updateStocktakeItem" | "openLot" | "recordPrintedExpiry" | "recordFreshnessAssessment">;
+} satisfies Pick<ReplayTransport,
+  "resolveDuplicateReview" | "updateDraftLineAmount" | "resolveDraftLineProduct"
+  | "createStocktake" | "applyStocktake" | "cancelStocktake" | "updateStocktakeItem"
+  | "openLot" | "recordPrintedExpiry" | "recordFreshnessAssessment"
+>;
 
 test("canonical payload and digest are stable across object key order", () => {
   const a = canonicalPayloadJson({ z: 2, nested: { b: 2, a: 1 }, a: 1 });
@@ -123,6 +130,88 @@ test("lost confirmation response can be replayed after restart with the same ope
   assert.equal(confirmationSessionTransition(replayed.result), "renew");
 });
 
+test("receipt review replay preserves operation identity, event time, and revision guards", async () => {
+  const observed: unknown[] = [];
+  const transport: ReplayTransport = {
+    ...unexpectedFreshnessTransport,
+    confirmPurchase: async () => { throw new Error("unexpected confirmation"); },
+    resolveDuplicateReview: async (args) => { observed.push(args); return { id: args.draftId }; },
+    updateDraftLineAmount: async (args) => { observed.push(args); return { id: args.draftId }; },
+    resolveDraftLineProduct: async (args) => { observed.push(args); return { id: args.draftId }; },
+    stockAction: async () => { throw new Error("unexpected stock action"); },
+    correctStock: async () => { throw new Error("unexpected stock correction"); },
+    undoMovement: async () => { throw new Error("unexpected undo"); },
+  };
+
+  const duplicate = serializeOutboxPayload({
+    draftId: "draft-1",
+    action: "distinct_purchase",
+    reviewRevision: 3,
+  });
+  await dispatchOutboxOperation(row({
+    operation_id: "duplicate-review-operation-1",
+    kind: "receipt_duplicate_review",
+    payload_json: duplicate.payloadJson,
+    payload_hash: duplicate.payloadHash,
+  }), transport);
+
+  const amount = serializeOutboxPayload({
+    draftId: "draft-1",
+    lineId: "line-1",
+    paidMinor: 199,
+    reviewRevision: 4,
+  });
+  await dispatchOutboxOperation(row({
+    operation_id: "line-amount-operation-1",
+    kind: "receipt_line_amount",
+    payload_json: amount.payloadJson,
+    payload_hash: amount.payloadHash,
+  }), transport);
+
+  const product = serializeOutboxPayload({
+    draftId: "draft-1",
+    lineId: "line-1",
+    action: "match",
+    productId: "product-1",
+    reviewRevision: 5,
+    productMatchRevision: 2,
+  });
+  await dispatchOutboxOperation(row({
+    operation_id: "product-resolution-operation-1",
+    kind: "receipt_product_resolution",
+    payload_json: product.payloadJson,
+    payload_hash: product.payloadHash,
+  }), transport);
+
+  assert.deepEqual(observed, [
+    {
+      draftId: "draft-1",
+      action: "distinct_purchase",
+      reviewRevision: 3,
+      operationId: "duplicate-review-operation-1",
+      eventAt: "2026-11-20T12:34:56.000Z",
+    },
+    {
+      draftId: "draft-1",
+      lineId: "line-1",
+      paidMinor: 199,
+      reviewRevision: 4,
+      operationId: "line-amount-operation-1",
+      eventAt: "2026-11-20T12:34:56.000Z",
+    },
+    {
+      draftId: "draft-1",
+      lineId: "line-1",
+      action: "match",
+      productId: "product-1",
+      reviewRevision: 5,
+      productMatchRevision: 2,
+      operationId: "product-resolution-operation-1",
+      eventAt: "2026-11-20T12:34:56.000Z",
+    },
+  ]);
+});
+
 test("stocktake creation replay preserves the requested session and scope", async () => {
   let observed: unknown;
   const transport: ReplayTransport = {
@@ -156,6 +245,7 @@ test("stocktake creation replay preserves the requested session and scope", asyn
 test("stocktake apply replay preserves the durable operation identity", async () => {
   let observed: unknown;
   const transport: ReplayTransport = {
+    ...unexpectedFreshnessTransport,
     confirmPurchase: async () => { throw new Error("unexpected confirmation"); },
     createStocktake: async () => { throw new Error("unexpected stocktake create"); },
     applyStocktake: async (args) => {
@@ -193,6 +283,7 @@ test("stocktake apply replay preserves the durable operation identity", async ()
 test("stocktake cancellation replay preserves the durable queue identity", async () => {
   let observed: unknown;
   const transport: ReplayTransport = {
+    ...unexpectedFreshnessTransport,
     confirmPurchase: async () => { throw new Error("unexpected confirmation"); },
     createStocktake: async () => { throw new Error("unexpected stocktake create"); },
     applyStocktake: async () => { throw new Error("unexpected stocktake apply"); },
@@ -227,6 +318,7 @@ test("stocktake cancellation replay preserves the durable queue identity", async
 test("stocktake item replay preserves preconditions, operation identity, and event time", async () => {
   let observed: unknown;
   const transport: ReplayTransport = {
+    ...unexpectedFreshnessTransport,
     confirmPurchase: async () => { throw new Error("unexpected confirmation"); },
     createStocktake: async () => { throw new Error("unexpected stocktake create"); },
     applyStocktake: async () => { throw new Error("unexpected stocktake apply"); },
@@ -422,6 +514,7 @@ test("stock action preconditions, correction, and undo replay preserve original 
 test("freshness replay preserves operation identity, event time, and evidence payload", async () => {
   const observed: unknown[] = [];
   const transport: ReplayTransport = {
+    ...unexpectedFreshnessTransport,
     confirmPurchase: async () => { throw new Error("unexpected confirmation"); },
     createStocktake: async () => { throw new Error("unexpected stocktake create"); },
     applyStocktake: async () => { throw new Error("unexpected stocktake apply"); },

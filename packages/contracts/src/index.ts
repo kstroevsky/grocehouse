@@ -94,9 +94,19 @@ export const confirmDraftRequestSchema = z.object({
   { message: "reviewRevision and productMatchRevision must be provided together", path: ["reviewRevision"] },
 );
 
+const receiptReviewMutationGuardShape = {
+  operationId: z.string().min(8).optional(),
+  reviewRevision: z.number().int().nonnegative().optional(),
+  eventAt: z.string().datetime().optional(),
+};
+
 export const resolveDuplicateReviewRequestSchema = z.object({
   action: z.enum(["same_purchase", "distinct_purchase"]),
-});
+  ...receiptReviewMutationGuardShape,
+}).refine(
+  ({ operationId, reviewRevision }) => (operationId === undefined) === (reviewRevision === undefined),
+  { message: "operationId and reviewRevision must be provided together", path: ["operationId"] },
+);
 
 export const stockActionRequestSchema = z.object({
   operationId: z.string().min(8),
@@ -170,14 +180,24 @@ export const undoMovementRequestSchema = z.object({
 
 export const updateDraftLineRequestSchema = z.object({
   paidMinor: z.number().int(),
-});
+  ...receiptReviewMutationGuardShape,
+}).refine(
+  ({ operationId, reviewRevision }) => (operationId === undefined) === (reviewRevision === undefined),
+  { message: "operationId and reviewRevision must be provided together", path: ["operationId"] },
+);
 
 export const resolveDraftLineProductRequestSchema = z.discriminatedUnion("action", [
-  z.object({ action: z.literal("create") }),
-  z.object({ action: z.literal("create_generic") }),
-  z.object({ action: z.literal("match"), productId: z.string().min(1), source: z.enum(["manual", "barcode", "external_search"]).optional() }),
-  z.object({ action: z.literal("reject") }),
-]);
+  z.object({ action: z.literal("create"), ...receiptReviewMutationGuardShape, productMatchRevision: z.number().int().nonnegative().optional() }),
+  z.object({ action: z.literal("create_generic"), ...receiptReviewMutationGuardShape, productMatchRevision: z.number().int().nonnegative().optional() }),
+  z.object({ action: z.literal("match"), productId: z.string().min(1), source: z.enum(["manual", "barcode", "external_search"]).optional(), ...receiptReviewMutationGuardShape, productMatchRevision: z.number().int().nonnegative().optional() }),
+  z.object({ action: z.literal("reject"), ...receiptReviewMutationGuardShape, productMatchRevision: z.number().int().nonnegative().optional() }),
+]).refine(
+  ({ operationId, reviewRevision, productMatchRevision }) => {
+    const guarded = operationId !== undefined || reviewRevision !== undefined || productMatchRevision !== undefined;
+    return !guarded || (operationId !== undefined && reviewRevision !== undefined && productMatchRevision !== undefined);
+  },
+  { message: "operationId, reviewRevision and productMatchRevision must be provided together", path: ["operationId"] },
+);
 
 export const receiptRecoveryCandidateRequestSchema = z.object({
   candidateId: z.string().trim().min(8).max(200),
