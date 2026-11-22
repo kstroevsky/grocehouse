@@ -71,14 +71,10 @@ import {
 } from "./src/localDb";
 import { openLocalDatabase } from "./src/localDb/database";
 import { initializeHouseholdDatabase, subscribeToForegroundSync } from "./src/householdLifecycle";
-import {
-  projectPendingStocktakeMutations,
-  recoveryPhotoUploadPayload,
-  type ReplayDispatchResult,
-} from "./src/outbox";
+import { type ReplayDispatchResult } from "./src/outbox";
 import { createOutboxReplayCoordinator, dispatchMobileOutboxOperation } from "./src/outboxReplay";
 import { createOutboxReplayApplication } from "./src/outboxReplayApplication";
-import { projectPendingPantryMutations } from "./src/pantryCache";
+import { createHouseholdSyncWorkflow } from "./src/householdSyncWorkflow";
 import { useProductWorkflow } from "./src/productWorkflow";
 import { recoveryCropLayout } from "./src/recoveryCrop";
 import { releaseRecoveryPhotoSource, retainRecoveryPhotoSource } from "./src/recoveryMedia";
@@ -268,107 +264,65 @@ export default function App() {
     );
   }
 
-  function serializeStateRefresh(work: () => Promise<void>): Promise<void> {
-    const refresh = stateRefreshTail.current.catch(() => undefined).then(work);
-    stateRefreshTail.current = refresh;
-    return refresh;
-  }
-
-  async function refreshLocal(database: SQLite.SQLiteDatabase) {
-    await serializeStateRefresh(async () => {
-      const sessionGeneration = sessionGenerationRef.current;
-      setSchema(await schemaVersion(database));
-      const queued = await unresolvedOutbox(database, access);
-      const failed = queued.filter((item) => item.state === "failed");
-      setPending(queued.filter((item) => item.state === "pending").length);
-      setFailedQueued(failed.length);
-      setFailedOperations(failed);
-      setPantry(projectPendingPantryMutations(await readPantryCache(database, access), queued));
-      const cachedHousehold = await readHouseholdReadCache(database, access);
-      if (cachedHousehold) {
-        setStocktake(projectPendingStocktakeMutations(cachedHousehold.stocktake, queued));
-        setMovements(cachedHousehold.movements);
-        setPurchases(cachedHousehold.purchases);
-        setPrices(cachedHousehold.prices);
-        setProducts(cachedHousehold.products);
-        setMatchingMetrics(cachedHousehold.matchingMetrics);
-      }
-      const currentSession = await activeReceiptSession(database, access);
-      if (sessionGeneration === sessionGenerationRef.current && !sessionTransitionRef.current) {
-        setActiveSession(currentSession);
-        const recoveryRow = queued.find((item) => {
-          if (item.kind !== "receipt_recovery_photo_upload") return false;
-          try {
-            return recoveryPhotoUploadPayload(item).draftId === currentSession?.server_draft_id;
-          } catch {
-            return false;
-          }
-        });
-        if (recoveryRow) {
-          const payload = recoveryPhotoUploadPayload(recoveryRow);
-          setRecoveryUpload({
-            operationId: recoveryRow.operation_id,
-            ...payload,
-            state: recoveryRow.state === "failed" ? "failed" : "pending",
-          });
-        } else {
-          setRecoveryUpload(null);
-        }
-        if (!currentSession?.confirm_operation_id) {
-          setConfirmationNeedsRecovery(false);
-          return;
-        }
-        const confirmationOperation = queued.find((item) => item.operation_id === currentSession.confirm_operation_id);
-        setConfirmationNeedsRecovery(confirmationOperation?.state === "failed");
-      }
-    });
-  }
-
-  async function refreshHouseholdPantry(database: SQLite.SQLiteDatabase) {
-    await serializeStateRefresh(async () => {
-      const knownRevision = await householdSyncRevision(database, access);
-      const pantrySync = await fetchHouseholdPantrySync(knownRevision);
-      if (pantrySync.changed) {
-        if (!pantrySync.pantry) throw new Error("Household sync response omitted changed pantry data");
-        await replacePantryCacheFromSync(database, access, pantrySync.pantry, pantrySync.revision);
-      }
-      const cachedPantry = pantrySync.changed ? pantrySync.pantry! : await readPantryCache(database, access);
-      setPantry(projectPendingPantryMutations(cachedPantry, await unresolvedOutbox(database, access)));
-    });
-  }
-
-  async function refreshRemote(database: SQLite.SQLiteDatabase) {
-    await serializeStateRefresh(async () => {
-      const knownRevision = await householdSnapshotRevision(database, access);
-      const synced = await fetchHouseholdSnapshot(knownRevision);
-      let snapshot = synced.snapshot;
-      if (synced.changed) {
-        if (!snapshot) throw new Error("Household snapshot response omitted changed data");
-        await replaceHouseholdSnapshotFromSync(database, access, snapshot.pantry, {
+  function householdSyncWorkflow(database: SQLite.SQLiteDatabase) {
+    return createHouseholdSyncWorkflow<ReceiptSessionRow, OutboxRow>({
+      refreshTail: stateRefreshTail,
+      sessionGeneration: () => sessionGenerationRef.current,
+      sessionTransitioning: () => sessionTransitionRef.current,
+      schemaVersion: () => schemaVersion(database),
+      unresolvedOutbox: () => unresolvedOutbox(database, access),
+      readPantryCache: () => readPantryCache(database, access),
+      readHouseholdReadCache: () => readHouseholdReadCache(database, access),
+      activeReceiptSession: () => activeReceiptSession(database, access),
+      householdSyncRevision: () => householdSyncRevision(database, access),
+      fetchHouseholdPantrySync,
+      replacePantryCacheFromSync: (pantry, revision) => replacePantryCacheFromSync(database, access, pantry, revision),
+      householdSnapshotRevision: () => householdSnapshotRevision(database, access),
+      fetchHouseholdSnapshot,
+      replaceHouseholdSnapshotFromSync: (snapshot, revision) => replaceHouseholdSnapshotFromSync(
+        database,
+        access,
+        snapshot.pantry,
+        {
           stocktake: snapshot.stocktake,
           movements: snapshot.movements,
           purchases: snapshot.purchases,
           prices: snapshot.prices,
           products: snapshot.products,
           matchingMetrics: snapshot.matchingMetrics,
-        }, synced.revision);
-      } else {
-        const [pantry, cached] = await Promise.all([
-          readPantryCache(database, access),
-          readHouseholdReadCache(database, access),
-        ]);
-        if (!cached?.matchingMetrics) throw new Error("Household snapshot cache is incomplete for an unchanged revision");
-        snapshot = { pantry, ...cached, matchingMetrics: cached.matchingMetrics };
-      }
-      const queued = await unresolvedOutbox(database, access);
-      setPantry(projectPendingPantryMutations(snapshot.pantry, queued));
-      setStocktake(projectPendingStocktakeMutations(snapshot.stocktake, queued));
-      setMovements(snapshot.movements);
-      setPurchases(snapshot.purchases);
-      setPrices(snapshot.prices);
-      setProducts(snapshot.products);
-      setMatchingMetrics(snapshot.matchingMetrics);
+        },
+        revision,
+      ),
+      replayQueuedOperations: () => replayQueuedOperations(database),
+      replaceCachedStocktake: (stocktake) => replaceCachedStocktake(database, access, stocktake),
+      fetchOpenStocktake,
+      setSchema,
+      setPending,
+      setFailedQueued,
+      setFailedOperations,
+      setPantry,
+      setStocktake,
+      setMovements,
+      setPurchases,
+      setPrices,
+      setProducts,
+      setMatchingMetrics,
+      setActiveSession,
+      setRecoveryUpload,
+      setConfirmationNeedsRecovery,
     });
+  }
+
+  function refreshLocal(database: SQLite.SQLiteDatabase): Promise<void> {
+    return householdSyncWorkflow(database).refreshLocal();
+  }
+
+  function refreshHouseholdPantry(database: SQLite.SQLiteDatabase): Promise<void> {
+    return householdSyncWorkflow(database).refreshHouseholdPantry();
+  }
+
+  function refreshRemote(database: SQLite.SQLiteDatabase): Promise<void> {
+    return householdSyncWorkflow(database).refreshRemote();
   }
 
   function createReplayCoordinator(database: SQLite.SQLiteDatabase) {
@@ -537,29 +491,12 @@ export default function App() {
     });
   }
 
-  async function synchronizeHouseholdState(database: SQLite.SQLiteDatabase): Promise<{ succeeded: number; failed: number }> {
-    const replay = await replayQueuedOperations(database);
-    await refreshLocal(database);
-    await refreshRemote(database);
-    return replay;
+  function synchronizeHouseholdState(database: SQLite.SQLiteDatabase): Promise<{ succeeded: number; failed: number }> {
+    return householdSyncWorkflow(database).synchronize();
   }
 
-  async function refreshAfterFailedOperation(database: SQLite.SQLiteDatabase, row: OutboxRow | null): Promise<void> {
-    if (row?.state !== "failed") return;
-    if (row.kind === "stocktake_item_update" || row.kind === "stocktake_cancel") {
-      try {
-        await replaceCachedStocktake(database, access, await fetchOpenStocktake());
-        if (row.kind === "stocktake_cancel") await refreshHouseholdPantry(database);
-      } catch {
-        // The failed outbox row remains the durable recovery signal if refresh also fails.
-      }
-      return;
-    }
-    try {
-      await refreshHouseholdPantry(database);
-    } catch {
-      // The failed outbox row remains the durable recovery signal if refresh also fails.
-    }
+  function refreshAfterFailedOperation(database: SQLite.SQLiteDatabase, row: OutboxRow | null): Promise<void> {
+    return householdSyncWorkflow(database).refreshAfterFailedOperation(row);
   }
 
   function stocktakeWorkflow(database: SQLite.SQLiteDatabase) {
