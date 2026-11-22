@@ -77,6 +77,7 @@ import { createOutboxReplayApplication } from "./src/outboxReplayApplication";
 import { createHouseholdSyncWorkflow } from "./src/householdSyncWorkflow";
 import { createInventoryMutationWorkflow } from "./src/inventoryMutationWorkflow";
 import { useProductWorkflow } from "./src/productWorkflow";
+import { createQueuedChangesWorkflow, queuedChangeLabel } from "./src/queuedChangesWorkflow";
 import { recoveryCropLayout } from "./src/recoveryCrop";
 import { releaseRecoveryPhotoSource, retainRecoveryPhotoSource } from "./src/recoveryMedia";
 import { createReceiptQueue } from "./src/receiptQueue";
@@ -100,31 +101,6 @@ function euro(minor: number): string {
 function quantity(value: number, unit: string): string {
   const shown = Number.isInteger(value) ? String(value) : value.toFixed(2).replace(/0+$/, "").replace(/\.$/, "");
   return unit === "piece" ? `${shown}×` : `${shown} ${unit}`;
-}
-
-function queuedChangeLabel(kind: string): string {
-  if (kind === "receipt_draft_create") return "receipt analysis";
-  if (kind === "confirm_purchase") return "receipt confirmation";
-  if (kind === "receipt_duplicate_review") return "duplicate decision";
-  if (kind === "receipt_line_amount") return "receipt amount edit";
-  if (kind === "receipt_product_resolution") return "product match edit";
-  if (kind === "receipt_barcode_lookup") return "barcode product match";
-  if (kind === "receipt_external_product_choose") return "catalogue product match";
-  if (kind === "receipt_recovery_photo_upload") return "recovery photo upload";
-  if (kind === "receipt_recovery_assignment") return "recovery evidence assignment";
-  if (kind === "receipt_recovery_rejection") return "recovery evidence rejection";
-  if (kind === "stocktake_create") return "stocktake start";
-  if (kind === "stocktake_apply") return "stocktake apply";
-  if (kind === "stocktake_cancel") return "stocktake cancellation";
-  if (kind === "stocktake_item_update") return "stocktake item update";
-  if (kind === "consume") return "stock use";
-  if (kind === "discard") return "stock discard";
-  if (kind === "correction") return "stock correction";
-  if (kind === "undo_movement") return "movement undo";
-  if (kind === "open_lot") return "opened-state change";
-  if (kind === "printed_expiry") return "printed-expiry change";
-  if (kind === "freshness_assessment") return "freshness assessment";
-  return kind.replaceAll("_", " ");
 }
 
 function isCalendarDate(value: string): boolean {
@@ -524,6 +500,18 @@ export default function App() {
       refreshUnresolved: (row) => refreshAfterFailedOperation(database, row),
       refreshRemote: () => refreshRemote(database),
       nextOperationId: operationId,
+    });
+  }
+
+  function queuedChangesWorkflow(database: SQLite.SQLiteDatabase) {
+    return createQueuedChangesWorkflow<OutboxRow>({
+      replayQueuedOperations: () => replayQueuedOperations(database),
+      refreshLocal: () => refreshLocal(database),
+      unresolvedRows: () => unresolvedOutbox(database, access),
+      refreshRemote: () => refreshRemote(database),
+      refreshHouseholdPantry: () => refreshHouseholdPantry(database),
+      discardFailedOperation: (operationId) => discardFailedOperation(database, access, operationId),
+      synchronizeHouseholdState: () => synchronizeHouseholdState(database),
     });
   }
 
@@ -944,38 +932,23 @@ export default function App() {
   async function retryQueuedChanges() {
     if (!db) return;
     await withBusy(async () => {
-      const replay = await replayQueuedOperations(db);
-      await refreshLocal(db);
-      const unresolved = await unresolvedOutbox(db, access);
-      const failed = unresolved.filter((item) => item.state === "failed").length;
-      try {
-        await refreshRemote(db);
-      } catch {
-        // The queued operation state already records retry failures.
-      }
+      const { recovered, failed } = await queuedChangesWorkflow(db).retryQueuedChanges();
       setMessage(
         failed === 0
-          ? `Recovered ${replay.succeeded} queued change${replay.succeeded === 1 ? "" : "s"}`
-          : `Recovered ${replay.succeeded} · ${failed} failed change${failed === 1 ? "" : "s"} still need review`,
+          ? `Recovered ${recovered} queued change${recovered === 1 ? "" : "s"}`
+          : `Recovered ${recovered} · ${failed} failed change${failed === 1 ? "" : "s"} still need review`,
       );
     });
   }
 
   async function discardFailedQueuedChange(row: OutboxRow) {
-    if (!db || row.kind === "confirm_purchase") return;
+    if (!db) return;
     await withBusy(async () => {
-      await refreshHouseholdPantry(db);
-      await discardFailedOperation(db, access, row.operation_id);
-      const replay = await replayQueuedOperations(db);
-      await refreshLocal(db);
-      try {
-        await refreshRemote(db);
-      } catch {
-        // Authoritative pantry refresh completed before the failed local intent was removed.
-      }
+      const result = await queuedChangesWorkflow(db).discardFailedQueuedChange(row);
+      if (result.status === "protected") return;
       setMessage(
-        replay.succeeded > 0
-          ? `Discarded failed ${queuedChangeLabel(row.kind)} · recovered ${replay.succeeded} queued change${replay.succeeded === 1 ? "" : "s"}`
+        result.recovered > 0
+          ? `Discarded failed ${queuedChangeLabel(row.kind)} · recovered ${result.recovered} queued change${result.recovered === 1 ? "" : "s"}`
           : `Discarded failed ${queuedChangeLabel(row.kind)}`,
       );
     });
@@ -984,10 +957,7 @@ export default function App() {
   async function syncHouseholdNow() {
     if (!db) return;
     await withBusy(async () => {
-      await synchronizeHouseholdState(db);
-      const queued = await unresolvedOutbox(db, access);
-      const failed = queued.filter((item) => item.state === "failed").length;
-      const stillPending = queued.filter((item) => item.state === "pending").length;
+      const { failed, pending: stillPending } = await queuedChangesWorkflow(db).syncHouseholdNow();
       setMessage(
         failed > 0
           ? `Household refreshed · ${failed} failed change${failed === 1 ? "" : "s"} still need review`
