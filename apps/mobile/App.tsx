@@ -37,7 +37,6 @@ import {
   type RecoveryCandidate,
   type RecoveryPhoto,
   type ReviewDraft,
-  type ConfirmDraftResult,
   type UsdaFoodCandidate,
 } from "./src/api";
 import {
@@ -73,12 +72,12 @@ import {
 import { openLocalDatabase } from "./src/localDb/database";
 import { initializeHouseholdDatabase, subscribeToForegroundSync } from "./src/householdLifecycle";
 import {
-  confirmationSessionTransition,
   projectPendingStocktakeMutations,
   recoveryPhotoUploadPayload,
   type ReplayDispatchResult,
 } from "./src/outbox";
 import { createOutboxReplayCoordinator, dispatchMobileOutboxOperation } from "./src/outboxReplay";
+import { createOutboxReplayApplication } from "./src/outboxReplayApplication";
 import { projectPendingPantryMutations } from "./src/pantryCache";
 import { useProductWorkflow } from "./src/productWorkflow";
 import { recoveryCropLayout } from "./src/recoveryCrop";
@@ -89,7 +88,6 @@ import { createReceiptIntakeWorkflow, type PendingRecoveryUpload } from "./src/r
 import { createReceiptReviewWorkflow } from "./src/receiptReviewWorkflow";
 import { releaseReceiptSource, retainReceiptSource } from "./src/receiptSource";
 import {
-  appendRecoveryPhotoForDraft,
   isActiveReceiptDraft,
   isActiveReceiptSession,
   replaceDraftForActiveDraft,
@@ -373,116 +371,36 @@ export default function App() {
     });
   }
 
-  async function applyDispatchedOperation(
-    database: SQLite.SQLiteDatabase,
-    dispatched: ReplayDispatchResult,
-    row: OutboxRow,
-  ): Promise<void> {
-    if (dispatched.kind === "receipt_draft_create") {
-      const nextDraft = dispatched.result as ReviewDraft;
-      await markReceiptForReview(database, access, {
-        sessionId: dispatched.payload.sessionId,
-        serverDraftId: nextDraft.id,
-      });
-      const [nextSession, currentSession] = await Promise.all([
-        receiptSession(database, access, dispatched.payload.sessionId),
-        activeReceiptSession(database, access),
-      ]);
-      if (
-        isActiveReceiptSession(activeSessionIdRef.current, dispatched.payload.sessionId)
-        && currentSession?.id === dispatched.payload.sessionId
-        && nextSession?.server_draft_id === nextDraft.id
-      ) {
-        setActiveDraft(nextDraft);
-        setActiveSession(nextSession);
-      }
-    } else if (dispatched.kind === "confirm_purchase") {
-      const result = dispatched.result as ConfirmDraftResult;
-      await replacePantryCache(database, access, result.pantry);
-      if (confirmationSessionTransition(result) === "renew") {
-        await renewReceiptConfirmationOperation(database, access, dispatched.payload.sessionId);
-      } else {
-        await completeReceiptSession(database, access, dispatched.payload.sessionId);
-        if (isActiveReceiptDraft(
-          activeSessionIdRef.current,
-          activeDraftIdRef.current,
-          dispatched.payload.sessionId,
-          dispatched.payload.draftId,
-        )) {
-          setActiveDraft(null);
-          setActiveSession(null);
-          setRecoveryPhotos([]);
-          setRecoveryUpload(null);
-          setMessage("Purchase saved to Kitchen");
-          setScreen("kitchen");
-        }
-      }
-    } else if (dispatched.kind === "stocktake_create") {
-      await replaceCachedStocktake(
-        database,
-        access,
-        dispatched.result as Awaited<ReturnType<typeof createStocktake>>,
-      );
-    } else if (dispatched.kind === "stocktake_apply") {
-      const result = dispatched.result as Awaited<ReturnType<typeof applyStocktake>>;
-      await replacePantryCache(database, access, result.pantry);
-      await replaceCachedStocktake(database, access, null);
-    } else if (dispatched.kind === "stocktake_cancel") {
-      await replaceCachedStocktake(database, access, null);
-    } else if (dispatched.kind === "stocktake_item_update") {
-      await replaceCachedStocktake(
-        database,
-        access,
-        dispatched.result as Awaited<ReturnType<typeof updateStocktakeItem>>,
-      );
-    } else if (dispatched.kind === "stock_action" || dispatched.kind === "stock_correction") {
-      const result = dispatched.result as Awaited<ReturnType<typeof stockAction>>;
-      await replacePantryCache(database, access, result.pantry);
-    } else if (
-      dispatched.kind === "receipt_duplicate_review"
-      || dispatched.kind === "receipt_line_amount"
-      || dispatched.kind === "receipt_product_resolution"
-    ) {
-      const updatedDraft = dispatched.result as ReviewDraft;
-      updateActiveDraft(updatedDraft);
-    } else if (
-      dispatched.kind === "receipt_barcode_lookup"
-      || dispatched.kind === "receipt_external_product_choose"
-    ) {
-      const result = dispatched.result as Awaited<ReturnType<typeof lookupDraftLineBarcode>>;
-      updateActiveDraft(result.draft);
-    } else if (
-      dispatched.kind === "receipt_recovery_assignment"
-      || dispatched.kind === "receipt_recovery_rejection"
-    ) {
-      const result = dispatched.result as { draft: ReviewDraft; recoveryPhotos: RecoveryPhoto[] };
-      updateActiveDraft(result.draft);
-      setRecoveryPhotos((current) => replaceRecoveryPhotosForDraft(
-        activeDraftIdRef.current,
-        result.draft.id,
-        current,
-        result.recoveryPhotos,
-      ));
-    } else if (dispatched.kind === "receipt_recovery_photo_upload") {
-      const photo = dispatched.result as RecoveryPhoto;
-      setRecoveryPhotos((current) => appendRecoveryPhotoForDraft(
-        activeDraftIdRef.current,
-        dispatched.payload.draftId,
-        current,
-        photo,
-      ));
-      setRecoveryUpload((current) => current?.operationId === row.operation_id ? null : current);
-    } else {
-      await replacePantryCache(database, access, dispatched.result as PantryItem[]);
-    }
-  }
-
   function createReplayCoordinator(database: SQLite.SQLiteDatabase) {
+    const application = createOutboxReplayApplication<ReceiptSessionRow, PendingRecoveryUpload>({
+      markReceiptForReview: (args) => markReceiptForReview(database, access, args),
+      receiptSession: (sessionId) => receiptSession(database, access, sessionId),
+      activeReceiptSession: () => activeReceiptSession(database, access),
+      isActiveReceiptSession: (sessionId) => isActiveReceiptSession(activeSessionIdRef.current, sessionId),
+      replacePantryCache: (pantry) => replacePantryCache(database, access, pantry),
+      renewReceiptConfirmationOperation: (sessionId) => renewReceiptConfirmationOperation(database, access, sessionId),
+      completeReceiptSession: (sessionId) => completeReceiptSession(database, access, sessionId),
+      isActiveReceiptDraft: (sessionId, draftId) => isActiveReceiptDraft(
+        activeSessionIdRef.current,
+        activeDraftIdRef.current,
+        sessionId,
+        draftId,
+      ),
+      replaceCachedStocktake: (stocktake) => replaceCachedStocktake(database, access, stocktake),
+      activeDraftId: () => activeDraftIdRef.current,
+      setActiveDraft,
+      setActiveSession,
+      updateActiveDraft,
+      updateRecoveryPhotos: (update) => setRecoveryPhotos(update),
+      updateRecoveryUpload: (update) => setRecoveryUpload(update),
+      setMessage,
+      setScreen,
+    });
     return createOutboxReplayCoordinator({
       pendingRows: () => pendingOutbox(database, access),
       claim: (operationId) => markOperationSending(database, access, operationId),
       dispatch: dispatchMobileOutboxOperation,
-      apply: (dispatched, row) => applyDispatchedOperation(database, dispatched, row),
+      apply: application.apply,
       clear: (operationId) => clearOperation(database, access, operationId),
       markFailed: (operationId, error) => markOperationFailed(database, access, operationId, error),
       markPending: (operationId, error) => markOperationPending(database, access, operationId, error),
