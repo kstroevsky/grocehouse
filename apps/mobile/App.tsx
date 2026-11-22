@@ -84,6 +84,7 @@ import { useProductWorkflow } from "./src/productWorkflow";
 import { recoveryCropLayout } from "./src/recoveryCrop";
 import { releaseRecoveryPhotoSource, retainRecoveryPhotoSource } from "./src/recoveryMedia";
 import { createReceiptQueue } from "./src/receiptQueue";
+import { createReceiptConfirmationWorkflow, isPendingReceiptLine } from "./src/receiptConfirmationWorkflow";
 import { createReceiptIntakeWorkflow, type PendingRecoveryUpload } from "./src/receiptIntakeWorkflow";
 import { createReceiptReviewWorkflow } from "./src/receiptReviewWorkflow";
 import { releaseReceiptSource, retainReceiptSource } from "./src/receiptSource";
@@ -153,10 +154,6 @@ function isUnresolvedProductId(productId?: string): boolean {
 
 function recoveryClientId(prefix: "photo" | "assignment"): string {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-}
-
-function isPendingReceiptLine(line: ReceiptLineCandidate): boolean {
-  return line.confirmationState !== "confirmed";
 }
 
 function priceBasisLabel(item: PriceHistoryItem): string {
@@ -598,6 +595,30 @@ export default function App() {
     });
   }
 
+  function receiptConfirmationWorkflow(database: SQLite.SQLiteDatabase) {
+    return createReceiptConfirmationWorkflow<ReceiptSessionRow, OutboxRow>({
+      currentSession: () => session,
+      currentDraft: () => draft,
+      isCurrentSession: (sessionId) => isActiveReceiptSession(activeSessionIdRef.current, sessionId),
+      isCurrentDraft: isCurrentReceiptDraft,
+      activeReceiptSession: () => activeReceiptSession(database, access),
+      receiptSession: (sessionId) => receiptSession(database, access, sessionId),
+      fetchDraft,
+      enqueueOperation: (operation) => enqueueOperation(database, access, operation),
+      replayThrough: (operationId) => replayThroughOperation(database, operationId),
+      getOperation: (operationId) => outboxOperation(database, access, operationId),
+      recoverFailedConfirmation: (sessionId) => recoverFailedReceiptConfirmation(database, access, sessionId),
+      refreshLocal: () => refreshLocal(database),
+      refreshRemote: () => refreshRemote(database),
+      setActiveSession,
+      setActiveDraft,
+      updateActiveDraft,
+      setPantry,
+      setMessage,
+      setScreen,
+    });
+  }
+
   async function synchronizeHouseholdState(database: SQLite.SQLiteDatabase): Promise<{ succeeded: number; failed: number }> {
     const replay = await replayQueuedOperations(database);
     await refreshLocal(database);
@@ -853,100 +874,13 @@ export default function App() {
   }
 
   async function resumeReview() {
-    if (!db || !session?.server_draft_id) {
-      setScreen("intake");
-      return;
-    }
-    const sessionId = session.id;
-    const draftId = session.server_draft_id;
-    await withBusy(async () => {
-      const [nextDraft, currentSession] = await Promise.all([
-        fetchDraft(draftId),
-        activeReceiptSession(db, access),
-      ]);
-      if (
-        !isActiveReceiptSession(activeSessionIdRef.current, sessionId)
-        || currentSession?.id !== sessionId
-        || currentSession.server_draft_id !== draftId
-      ) return;
-      setActiveSession(currentSession);
-      setActiveDraft(nextDraft);
-      setScreen("review");
-    });
+    if (!db) return;
+    await withBusy(() => receiptConfirmationWorkflow(db).resumeReview());
   }
 
   async function confirmPurchase() {
-    if (!db || !draft || !session?.server_draft_id || !session.confirm_operation_id) return;
-    if (draft.id !== session.server_draft_id) return;
-    const sessionId = session.id;
-    const draftId = draft.id;
-    const confirmationOperationId = session.confirm_operation_id;
-    if (!isActiveReceiptDraft(activeSessionIdRef.current, activeDraftIdRef.current, sessionId, draftId)) return;
-    const lineIds = draft.lines
-      .filter((line) => isPendingReceiptLine(line) && receiptLineApprovalState(draft, line) === "ready")
-      .map((line) => line.id);
-    if (lineIds.length === 0) return;
-    await withBusy(async () => {
-      const op = confirmationOperationId;
-      const prior = await outboxOperation(db, access, op);
-      if (prior?.state === "failed") {
-        throw new Error("This confirmation needs recovery before it can be tried again.");
-      }
-      const queued = await enqueueOperation(db, access, {
-        operationId: op,
-        kind: "confirm_purchase",
-        payload: {
-          sessionId,
-          draftId,
-          reviewRevision: draft.reviewRevision,
-          productMatchRevision: draft.productMatchRevision,
-          lineIds,
-        },
-      });
-      await refreshLocal(db);
-      let dispatched: ReplayDispatchResult | null;
-      try {
-        dispatched = await replayThroughOperation(db, queued.operation_id);
-      } finally {
-        await refreshLocal(db);
-      }
-      if (!dispatched) {
-        const remaining = await outboxOperation(db, access, op);
-        if (isActiveReceiptDraft(activeSessionIdRef.current, activeDraftIdRef.current, sessionId, draftId)) {
-          if (remaining?.state === "failed") {
-            setMessage("Receipt confirmation needs review before it can be tried again.");
-          } else {
-            setMessage("Receipt confirmation is queued behind earlier household changes.");
-          }
-        }
-        return;
-      }
-      const result = dispatched.result as ConfirmDraftResult;
-      setPantry(result.pantry);
-
-      if (result.confirmation.fullyConfirmed === false) {
-        const [nextSession, nextDraft] = await Promise.all([
-          receiptSession(db, access, sessionId),
-          fetchDraft(draftId),
-        ]);
-        if (
-          nextSession
-          && isActiveReceiptDraft(activeSessionIdRef.current, activeDraftIdRef.current, sessionId, draftId)
-        ) {
-          setActiveSession(nextSession);
-          setActiveDraft(nextDraft);
-          setMessage(
-            `Saved ${result.confirmation.confirmedLineIds?.length ?? lineIds.length} lines · ${result.confirmation.remainingLineCount ?? 0} remaining`,
-          );
-        }
-        await refreshLocal(db);
-        await refreshRemote(db);
-        return;
-      }
-
-      await refreshLocal(db);
-      await refreshRemote(db);
-    });
+    if (!db) return;
+    await withBusy(() => receiptConfirmationWorkflow(db).confirmPurchase());
   }
 
   async function decideDuplicate(action: "same_purchase" | "distinct_purchase") {
@@ -1276,18 +1210,8 @@ export default function App() {
   }
 
   async function recoverReceiptConfirmation() {
-    if (!db || !session?.server_draft_id) return;
-    const sessionId = session.id;
-    const draftId = session.server_draft_id;
-    await withBusy(async () => {
-      await recoverFailedReceiptConfirmation(db, access, sessionId);
-      await refreshLocal(db);
-      if (!isActiveReceiptDraft(activeSessionIdRef.current, activeDraftIdRef.current, sessionId, draftId)) return;
-      const latestDraft = await fetchDraft(draftId);
-      if (!isCurrentReceiptDraft(sessionId, draftId)) return;
-      updateActiveDraft(latestDraft);
-      setMessage("Receipt refreshed. Review the current lines, then confirm again.");
-    });
+    if (!db) return;
+    await withBusy(() => receiptConfirmationWorkflow(db).recoverConfirmation());
   }
 
   if (screen === "stocktake" && stocktake) {
