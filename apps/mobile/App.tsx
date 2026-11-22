@@ -23,6 +23,7 @@ import {
 import { openLocalDatabase } from "./src/localDb/database";
 import { createMobileHouseholdLifecycle } from "./src/mobileHouseholdLifecycle";
 import { createMobileHouseholdRuntime } from "./src/mobileHouseholdRuntime";
+import { useMobileActionFeedback } from "./src/mobileActionFeedback";
 import { createMobileInventoryActions } from "./src/mobileInventory";
 import { useMobileInventoryUiState } from "./src/mobileInventoryUiState";
 import { createMobileQueuedChangesActions } from "./src/mobileQueuedChanges";
@@ -63,9 +64,7 @@ export default function App() {
   const [pending, setPending] = useState(0);
   const [failedQueued, setFailedQueued] = useState(0);
   const [failedOperations, setFailedOperations] = useState<OutboxRow[]>([]);
-  const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const actionFeedback = useMobileActionFeedback();
   const {
     productDetail,
     productReturnScreen,
@@ -79,8 +78,8 @@ export default function App() {
     selectGenericFood,
   } = useProductWorkflow<Screen>({
     initialReturnTo: "kitchen",
-    runBusy: withBusy,
-    setMessage,
+    runBusy: actionFeedback.runBusy,
+    setMessage: actionFeedback.setMessage,
     showProductScreen: () => setScreen("product"),
   });
   const receiptReviewUiState = useReceiptReviewUiState(products, receiptState.draft);
@@ -114,7 +113,7 @@ export default function App() {
       updateRecoveryPhotos: receiptState.updateRecoveryPhotos,
       updateRecoveryUpload: receiptState.updateRecoveryUpload,
       releaseRecoveryPhotoSource,
-      setMessage,
+      setMessage: actionFeedback.setMessage,
       setScreen,
     });
   }
@@ -127,7 +126,7 @@ export default function App() {
     appStateRef: appState,
     activeState: "active",
     onDatabase: setDb,
-    onError: (reason) => setError(reason instanceof Error ? reason.message : String(reason)),
+    onError: actionFeedback.reportError,
   });
 
   useEffect(householdLifecycle.initialize, []);
@@ -136,21 +135,6 @@ export default function App() {
     if (!db) return;
     return householdLifecycle.subscribeForeground(db);
   }, [db]);
-
-  async function withBusy(work: () => Promise<void>): Promise<boolean> {
-    setBusy(true);
-    setError(null);
-    setMessage(null);
-    try {
-      await work();
-      return true;
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason));
-      return false;
-    } finally {
-      setBusy(false);
-    }
-  }
 
   const household = db ? householdRuntime(db) : null;
   const receiptRuntime = createMobileReceiptRuntime(db, access, household, {
@@ -170,15 +154,15 @@ export default function App() {
     setMatchingLineId: receiptReviewUiState.setMatchingLineId,
     setProductSearch: receiptReviewUiState.setProductSearch,
     setPantry,
-    setMessage,
+    setMessage: actionFeedback.setMessage,
     setScreen: (next) => setScreen(next),
     retainReceiptSource,
     releaseReceiptSource,
     retainRecoveryPhotoSource,
     releaseRecoveryPhotoSource,
     nextOperationId: operationId,
-    runBusy: withBusy,
-    reportError: (reason) => setError(reason instanceof Error ? reason.message : String(reason)),
+    runBusy: actionFeedback.runBusy,
+    reportError: actionFeedback.reportError,
   }, {
     requestCameraPermission: ImagePicker.requestCameraPermissionsAsync,
     chooseImage: () => ImagePicker.launchImageLibraryAsync({ mediaTypes: ["images"], quality: 1 }),
@@ -205,7 +189,7 @@ export default function App() {
     receiptState.session?.server_draft_id,
   ]);
   const stocktakeActions = db && household ? createMobileStocktakeActions(db, access, {
-    runBusy: withBusy,
+    runBusy: actionFeedback.runBusy,
     currentStocktake: () => stocktake,
     stocktakeInput: () => stocktakeInput,
     replayThroughOperation: household.replayThroughOperation,
@@ -215,12 +199,12 @@ export default function App() {
     setStocktake,
     setStocktakeInput,
     setScreen: (next) => setScreen(next),
-    setMessage,
-    setError,
+    setMessage: actionFeedback.setMessage,
+    setError: actionFeedback.setError,
     nextOperationId: operationId,
   }) : null;
   const inventoryActions = db && household ? createMobileInventoryActions(db, access, {
-    runBusy: withBusy,
+    runBusy: actionFeedback.runBusy,
     replayQueuedOperations: household.replayQueuedOperations,
     refreshLocal: household.refreshLocal,
     refreshUnresolved: household.refreshAfterFailedOperation,
@@ -229,25 +213,25 @@ export default function App() {
     currentUndoableMovement: () => inventoryUiState.undoableMovement,
     clearCorrectionInput: inventoryUiState.clearCorrectionInput,
     clearExpiryInput: inventoryUiState.clearExpiryInput,
-    setMessage,
+    setMessage: actionFeedback.setMessage,
   }) : null;
   const queuedChangesActions = db && household ? createMobileQueuedChangesActions(db, access, {
-    runBusy: withBusy,
+    runBusy: actionFeedback.runBusy,
     replayQueuedOperations: household.replayQueuedOperations,
     refreshLocal: household.refreshLocal,
     refreshRemote: household.refreshRemote,
     refreshHouseholdPantry: household.refreshHouseholdPantry,
     synchronizeHouseholdState: household.synchronizeHouseholdState,
-    setMessage,
+    setMessage: actionFeedback.setMessage,
   }) : null;
 
   if (screen === "stocktake" && stocktake) {
     return <StocktakeScreen
       stocktake={stocktake}
       input={stocktakeInput}
-      busy={busy}
-      message={message}
-      error={error}
+      busy={actionFeedback.busy}
+      message={actionFeedback.message}
+      error={actionFeedback.error}
       onInputChange={setStocktakeInput}
       onReviewItem={(item, action) => void stocktakeActions?.reviewItem(item, action)}
       onApply={() => void stocktakeActions?.apply()}
@@ -259,11 +243,11 @@ export default function App() {
   if (screen === "product" && productDetail) {
     return <ProductDetailScreen
       detail={productDetail}
-      busy={busy}
+      busy={actionFeedback.busy}
       usdaQuery={usdaQuery}
       usdaCandidates={usdaCandidates}
-      message={message}
-      error={error}
+      message={actionFeedback.message}
+      error={actionFeedback.error}
       onRefreshPrices={refreshProductPrices}
       onUsdaQueryChange={setUsdaQuery}
       onSearchGenericFood={searchGenericFood}
@@ -276,8 +260,8 @@ export default function App() {
     return <ReceiptReviewScreen
       draft={receiptState.draft}
       sourceUri={receiptState.session.source_uri}
-      busy={busy}
-      error={error}
+      busy={actionFeedback.busy}
+      error={actionFeedback.error}
       productOptions={receiptReviewUiState.productOptions}
       showProductMatching={receiptReviewUiState.showProductMatching}
       matchingLineId={receiptReviewUiState.matchingLineId}
@@ -328,10 +312,10 @@ export default function App() {
   if (screen === "intake") {
     return <ReceiptIntakeScreen
       session={receiptState.session}
-      busy={busy}
+      busy={actionFeedback.busy}
       databaseReady={Boolean(db)}
-      message={message}
-      error={error}
+      message={actionFeedback.message}
+      error={actionFeedback.error}
       onAnalyze={() => receiptMediaActions?.analyzeReceipt()}
       onTakePhoto={() => receiptMediaActions?.takeReceipt()}
       onChooseImage={() => receiptMediaActions?.chooseReceipt()}
@@ -351,12 +335,12 @@ export default function App() {
 
   return <KitchenScreen
     databaseReady={Boolean(db)}
-    busy={busy}
+    busy={actionFeedback.busy}
     session={receiptState.session}
     stocktake={stocktake}
     failedOperations={failedOperations}
-    message={message}
-    error={error}
+    message={actionFeedback.message}
+    error={actionFeedback.error}
     pantry={pantry}
     correctionInputs={inventoryUiState.correctionInputs}
     expiryInputs={inventoryUiState.expiryInputs}
