@@ -38,7 +38,7 @@ import {
   type ReviewDraft,
   type UsdaFoodCandidate,
 } from "./src/api";
-import { euro, formatProductValue, isUnresolvedProductId, quantity } from "./src/displayFormatting";
+import { euro, isUnresolvedProductId, quantity } from "./src/displayFormatting";
 import {
   activeReceiptSession,
   clearOperation,
@@ -77,6 +77,7 @@ import { createOutboxReplayApplication } from "./src/outboxReplayApplication";
 import { createHouseholdSyncWorkflow } from "./src/householdSyncWorkflow";
 import { HistoryScreen } from "./src/historyScreen";
 import { createInventoryMutationWorkflow } from "./src/inventoryMutationWorkflow";
+import { ProductDetailScreen } from "./src/productDetailScreen";
 import { useProductWorkflow } from "./src/productWorkflow";
 import { createQueuedChangesWorkflow, queuedChangeLabel } from "./src/queuedChangesWorkflow";
 import { releaseRecoveryPhotoSource, retainRecoveryPhotoSource } from "./src/recoveryMedia";
@@ -1038,76 +1039,19 @@ export default function App() {
   }
 
   if (screen === "product" && productDetail) {
-    return (
-      <View style={styles.screen}>
-        <StatusBar style="dark" />
-        <ScrollView contentContainerStyle={styles.content}>
-          <Text accessibilityRole="header" style={styles.title}>Product details</Text>
-          <View style={styles.card}>
-            <Text style={styles.strong}>{productDetail.product.displayName}</Text>
-            <Text style={styles.note}>{productDetail.product.kind === "generic" ? "Generic food" : "Packaged product"}</Text>
-            <Text style={styles.note}>GTIN · {productDetail.product.barcode ?? "No verified barcode"}</Text>
-            {productDetail.product.kind === "packaged" ? (
-              <Button
-                label={busy ? "Refreshing prices…" : "Refresh public prices"}
-                secondary
-                disabled={busy || !productDetail.product.barcode}
-                onPress={refreshProductPrices}
-              />
-            ) : (
-              <View style={styles.productPicker}>
-                <Text style={styles.sectionTitle}>USDA FoodData Central</Text>
-                <TextInput
-                  accessibilityLabel="Search USDA generic foods"
-                  placeholder="Search a generic food"
-                  value={usdaQuery}
-                  onChangeText={setUsdaQuery}
-                  style={styles.productSearch}
-                />
-                <Button label="Search USDA foods" secondary disabled={busy} onPress={searchGenericFood} />
-                {usdaCandidates.map((candidate) => (
-                  <View style={styles.identityCard} key={candidate.fdcId}>
-                    <Text style={styles.strong}>{candidate.description}</Text>
-                    <Text style={styles.note}>{candidate.dataType}{candidate.foodCategory ? ` · ${candidate.foodCategory}` : ""}</Text>
-                    <Button
-                      label="Use this food and save nutrients"
-                      disabled={busy}
-                      onPress={() => selectGenericFood(candidate)}
-                    />
-                  </View>
-                ))}
-              </View>
-            )}
-          </View>
-
-          <Text style={styles.sectionTitle}>Public price observations</Text>
-          {productDetail.publicPrices.map((price) => (
-            <View style={styles.card} key={price.id}>
-              <Text style={styles.strong}>{price.price.toFixed(2)} {price.currency}</Text>
-              <Text style={styles.note}>{price.storeName ?? "Store not supplied"} · {price.date ?? "Date unknown"}</Text>
-              <Text style={styles.note}>{price.pricePer ?? "Price basis not supplied"} · {price.provider} · record {price.providerRecordId}</Text>
-            </View>
-          ))}
-          {productDetail.publicPrices.length === 0 ? <Text style={styles.empty}>No public price observations saved.</Text> : null}
-
-          <Text style={styles.sectionTitle}>Field provenance</Text>
-          {productDetail.fields.map((field) => (
-            <View style={styles.card} key={`${field.fieldName}:${field.provider}:${field.providerRecordId ?? ""}`}>
-              <Text style={styles.strong}>{field.fieldName.replace(/_/g, " ")}</Text>
-              <Text selectable style={styles.fieldValue}>{formatProductValue(field.value)}</Text>
-              <Text style={styles.note}>
-                {field.provider} · record {field.providerRecordId ?? "not supplied"} · {new Date(field.fetchedAt).toLocaleDateString("de-DE")}
-                {field.userOverride ? " · user override" : ""}
-              </Text>
-            </View>
-          ))}
-          {productDetail.fields.length === 0 ? <Text style={styles.empty}>No external product fields have been saved yet.</Text> : null}
-          {message ? <Text style={styles.success}>{message}</Text> : null}
-          {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
-          <Button label="Back" secondary disabled={busy} onPress={() => setScreen(productReturnScreen)} />
-        </ScrollView>
-      </View>
-    );
+    return <ProductDetailScreen
+      detail={productDetail}
+      busy={busy}
+      usdaQuery={usdaQuery}
+      usdaCandidates={usdaCandidates}
+      message={message}
+      error={error}
+      onRefreshPrices={refreshProductPrices}
+      onUsdaQueryChange={setUsdaQuery}
+      onSearchGenericFood={searchGenericFood}
+      onSelectGenericFood={selectGenericFood}
+      onBack={() => setScreen(productReturnScreen)}
+    />;
   }
 
   if (screen === "review" && draft && session) {
