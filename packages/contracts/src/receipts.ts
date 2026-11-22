@@ -1,0 +1,203 @@
+import { z } from "zod";
+
+import { moneySchema, quantitySchema } from "./common.js";
+
+
+
+export const receiptLineRoleSchema = z.enum(["stock", "discount", "deposit", "bag", "tax", "tender", "total", "other"]);
+
+export const priceBasisSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("line"), paid: moneySchema }),
+  z.object({ kind: z.literal("package"), paid: moneySchema, packages: z.number().positive() }),
+  z.object({ kind: z.literal("piece"), paid: moneySchema, pieces: z.number().positive() }),
+  z.object({ kind: z.literal("mass"), paid: moneySchema, quantity: quantitySchema }),
+  z.object({ kind: z.literal("volume"), paid: moneySchema, quantity: quantitySchema }),
+]);
+
+export const receiptLineCandidateSchema = z.object({
+  id: z.string().min(1),
+  sequence: z.number().int().nonnegative(),
+  rawText: z.string().min(1),
+  role: receiptLineRoleSchema,
+  paidAmount: moneySchema,
+  acquisitionQuantity: quantitySchema.optional(),
+  packageQuantity: quantitySchema.optional(),
+  explicitCount: z.number().positive().optional(),
+  priceBasis: priceBasisSchema.optional(),
+  productId: z.string().min(1).optional(),
+  productResolution: z.enum([
+    "retailer_alias",
+    "receipt_history",
+    "barcode",
+    "external_search",
+    "manual",
+    "new_product",
+    "generic",
+    "recovery_photo",
+  ]).optional(),
+  confidence: z.number().min(0).max(1).optional(),
+  confirmationState: z.enum(["pending", "confirmed"]).optional(),
+});
+
+export const receiptIntegrityCheckSchema = z.object({
+  rule: z.enum(["required_presence", "receipt_total", "item_sum", "quantity_unit_price"]),
+  state: z.enum(["pass", "fail", "insufficient_evidence"]),
+  message: z.string().min(1),
+  evidence: z.record(z.string(), z.unknown()).optional(),
+});
+
+export const receiptDraftSchema = z.object({
+  id: z.string().min(1),
+  storeName: z.string().min(1),
+  purchasedAt: z.string().datetime(),
+  currency: z.literal("EUR"),
+  printedTotal: moneySchema,
+  parser: z.object({ provider: z.string().min(1), version: z.string().min(1) }),
+  lines: z.array(receiptLineCandidateSchema).min(1),
+  integrityChecks: z.array(receiptIntegrityCheckSchema).optional(),
+  reviewRevision: z.number().int().nonnegative().optional(),
+  productMatchRevision: z.number().int().nonnegative().optional(),
+  productMatchesReviewedRevision: z.number().int().nonnegative().optional(),
+  duplicateReview: z.object({
+    state: z.enum(["clear", "needs_review", "same_purchase", "distinct_purchase"]),
+    matchedDraftId: z.string().min(1).optional(),
+    reason: z.enum(["source_hash", "content_fingerprint", "retailer_time_total", "fiscal_identity"]).optional(),
+  }).optional(),
+});
+
+export const confirmPurchaseRequestSchema = z.object({
+  operationId: z.string().min(8),
+  draft: receiptDraftSchema,
+});
+
+export type ConfirmPurchaseRequest = z.infer<typeof confirmPurchaseRequestSchema>;
+
+export const fixtureReceiptIdSchema = z.enum(["edeka", "kaufland"]);
+
+export const createFixtureDraftRequestSchema = z.object({
+  intakeId: z.string().min(8),
+  fixtureId: fixtureReceiptIdSchema,
+  originalName: z.string().min(1).max(500),
+});
+
+export type CreateFixtureDraftRequest = z.infer<typeof createFixtureDraftRequestSchema>;
+
+export const confirmDraftRequestSchema = z.object({
+  operationId: z.string().min(8),
+  reviewRevision: z.number().int().nonnegative().optional(),
+  productMatchRevision: z.number().int().nonnegative().optional(),
+  lineIds: z.array(z.string().min(1)).min(1).refine(
+    (lineIds) => new Set(lineIds).size === lineIds.length,
+    { message: "lineIds must not contain duplicates" },
+  ).optional(),
+  eventAt: z.string().datetime().optional(),
+}).refine(
+  ({ reviewRevision, productMatchRevision }) =>
+    (reviewRevision === undefined) === (productMatchRevision === undefined),
+  { message: "reviewRevision and productMatchRevision must be provided together", path: ["reviewRevision"] },
+);
+
+export type ConfirmDraftRequest = z.infer<typeof confirmDraftRequestSchema>;
+
+const receiptReviewMutationGuardShape = {
+  operationId: z.string().min(8).optional(),
+  reviewRevision: z.number().int().nonnegative().optional(),
+  eventAt: z.string().datetime().optional(),
+};
+
+export const resolveDuplicateReviewRequestSchema = z.object({
+  action: z.enum(["same_purchase", "distinct_purchase"]),
+  ...receiptReviewMutationGuardShape,
+}).refine(
+  ({ operationId, reviewRevision }) => (operationId === undefined) === (reviewRevision === undefined),
+  { message: "operationId and reviewRevision must be provided together", path: ["operationId"] },
+);
+
+export type ResolveDuplicateReviewRequest = z.infer<typeof resolveDuplicateReviewRequestSchema>;
+
+export const updateDraftLineRequestSchema = z.object({
+  paidMinor: z.number().int(),
+  ...receiptReviewMutationGuardShape,
+}).refine(
+  ({ operationId, reviewRevision }) => (operationId === undefined) === (reviewRevision === undefined),
+  { message: "operationId and reviewRevision must be provided together", path: ["operationId"] },
+);
+
+export type UpdateDraftLineRequest = z.infer<typeof updateDraftLineRequestSchema>;
+
+export const resolveDraftLineProductRequestSchema = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("create"), ...receiptReviewMutationGuardShape, productMatchRevision: z.number().int().nonnegative().optional() }),
+  z.object({ action: z.literal("create_generic"), ...receiptReviewMutationGuardShape, productMatchRevision: z.number().int().nonnegative().optional() }),
+  z.object({ action: z.literal("match"), productId: z.string().min(1), source: z.enum(["manual", "barcode", "external_search"]).optional(), ...receiptReviewMutationGuardShape, productMatchRevision: z.number().int().nonnegative().optional() }),
+  z.object({ action: z.literal("reject"), ...receiptReviewMutationGuardShape, productMatchRevision: z.number().int().nonnegative().optional() }),
+]).refine(
+  ({ operationId, reviewRevision, productMatchRevision }) => {
+    const guarded = operationId !== undefined || reviewRevision !== undefined || productMatchRevision !== undefined;
+    return !guarded || (operationId !== undefined && reviewRevision !== undefined && productMatchRevision !== undefined);
+  },
+  { message: "operationId, reviewRevision and productMatchRevision must be provided together", path: ["operationId"] },
+);
+
+export type ResolveDraftLineProductRequest = z.infer<typeof resolveDraftLineProductRequestSchema>;
+
+export const receiptRecoveryCandidateRequestSchema = z.object({
+  candidateId: z.string().trim().min(8).max(200),
+  provider: z.string().trim().min(1).max(100),
+  providerVersion: z.string().trim().min(1).max(100).optional(),
+  label: z.string().trim().min(1).max(300).optional(),
+  brand: z.string().trim().min(1).max(200).optional(),
+  barcode: z.string().trim().min(1).max(64).optional(),
+  packQuantity: quantitySchema.optional(),
+  productId: z.string().min(1).optional(),
+  sourceRegion: z.object({
+    page: z.number().int().nonnegative(),
+    x: z.number().min(0).max(1),
+    y: z.number().min(0).max(1),
+    width: z.number().positive().max(1),
+    height: z.number().positive().max(1),
+  }).optional(),
+  confidence: z.number().min(0).max(1).optional(),
+});
+
+export type ReceiptRecoveryCandidateRequest = z.infer<typeof receiptRecoveryCandidateRequestSchema>;
+
+export const receiptRecoveryAssignmentRequestSchema = z.discriminatedUnion("action", [
+  z.object({
+    action: z.literal("assign"),
+    assignmentId: z.string().trim().min(8).max(200),
+    lineId: z.string().min(1),
+    productId: z.string().min(1),
+    operationId: z.string().min(8).optional(),
+    reviewRevision: z.number().int().nonnegative().optional(),
+    productMatchRevision: z.number().int().nonnegative().optional(),
+    eventAt: z.string().datetime().optional(),
+  }),
+  z.object({
+    action: z.literal("reject"),
+    operationId: z.string().min(8).optional(),
+    reviewRevision: z.number().int().nonnegative().optional(),
+    productMatchRevision: z.number().int().nonnegative().optional(),
+    eventAt: z.string().datetime().optional(),
+  }),
+]).refine(
+  ({ operationId, reviewRevision, productMatchRevision }) => {
+    const guarded = operationId !== undefined || reviewRevision !== undefined || productMatchRevision !== undefined;
+    return !guarded || (operationId !== undefined && reviewRevision !== undefined && productMatchRevision !== undefined);
+  },
+  { message: "operationId, reviewRevision and productMatchRevision must be provided together", path: ["operationId"] },
+);
+
+export type ReceiptRecoveryAssignmentRequest = z.infer<typeof receiptRecoveryAssignmentRequestSchema>;
+
+export const barcodeLookupRequestSchema = z.object({
+  barcode: z.string().trim().min(8).max(32),
+  barcodeType: z.enum(["upc_e"]).optional(),
+  ...receiptReviewMutationGuardShape,
+  productMatchRevision: z.number().int().nonnegative().optional(),
+}).refine(
+  ({ operationId, reviewRevision, productMatchRevision }) => {
+    const guarded = operationId !== undefined || reviewRevision !== undefined || productMatchRevision !== undefined;
+    return !guarded || (operationId !== undefined && reviewRevision !== undefined && productMatchRevision !== undefined);
+  },
+  { message: "operationId, reviewRevision and productMatchRevision must be provided together", path: ["operationId"] },
+);
