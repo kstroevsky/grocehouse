@@ -1,0 +1,135 @@
+import { requestJson } from "./request";
+import type { MovementItem, PantryItem, PriceHistoryItem, PurchaseItem } from "./types";
+
+export async function fetchPantry(): Promise<PantryItem[]> {
+  return (await requestJson<{ pantry: PantryItem[] }>("/pantry")).pantry;
+}
+
+export async function fetchMovements(): Promise<MovementItem[]> {
+  return (await requestJson<{ movements: MovementItem[] }>("/history/movements")).movements;
+}
+
+export async function fetchPurchases(): Promise<PurchaseItem[]> {
+  return (await requestJson<{ purchases: PurchaseItem[] }>("/history/purchases")).purchases;
+}
+
+export async function fetchPrices(): Promise<PriceHistoryItem[]> {
+  return (await requestJson<{ prices: PriceHistoryItem[] }>("/history/prices")).prices;
+}
+
+export async function stockAction(args: {
+  lotId: string;
+  operationId: string;
+  kind: "consume" | "discard";
+  expectedRemaining?: number;
+  quantity: number;
+  unit: "piece" | "g" | "ml";
+  eventAt?: string;
+}): Promise<{ movementId: string; pantry: PantryItem[] }> {
+  const result = await requestJson<{ result: { movementId: string }; pantry: PantryItem[] }>(
+    `/lots/${encodeURIComponent(args.lotId)}/action`,
+    {
+      method: "POST",
+      body: JSON.stringify({
+        operationId: args.operationId,
+        kind: args.kind,
+        ...(args.expectedRemaining !== undefined ? { expectedRemaining: args.expectedRemaining } : {}),
+        quantity: args.quantity,
+        unit: args.unit,
+        ...(args.eventAt ? { eventAt: args.eventAt } : {}),
+      }),
+    },
+  );
+  return { movementId: result.result.movementId, pantry: result.pantry };
+}
+
+export async function openLot(args: {
+  lotId: string;
+  operationId: string;
+  eventAt?: string;
+}): Promise<PantryItem[]> {
+  const result = await requestJson<{ pantry: PantryItem[] }>(`/lots/${encodeURIComponent(args.lotId)}/open`, {
+    method: "POST",
+    body: JSON.stringify({
+      operationId: args.operationId,
+      ...(args.eventAt ? { eventAt: args.eventAt } : {}),
+    }),
+  });
+  return result.pantry;
+}
+
+export async function recordPrintedExpiry(args: {
+  lotId: string;
+  operationId: string;
+  date: string;
+  source: string;
+  eventAt?: string;
+}): Promise<PantryItem[]> {
+  const result = await requestJson<{ pantry: PantryItem[] }>(
+    `/lots/${encodeURIComponent(args.lotId)}/printed-expiry`,
+    {
+      method: "POST",
+      body: JSON.stringify({
+        operationId: args.operationId,
+        date: args.date,
+        source: args.source,
+        ...(args.eventAt ? { eventAt: args.eventAt } : {}),
+      }),
+    },
+  );
+  return result.pantry;
+}
+
+export async function recordFreshnessAssessment(args: {
+  lotId: string;
+  operationId: string;
+  assessment: "fresh" | "use_soon" | "spoiled";
+  note?: string;
+  eventAt?: string;
+}): Promise<PantryItem[]> {
+  const result = await requestJson<{ pantry: PantryItem[] }>(
+    `/lots/${encodeURIComponent(args.lotId)}/freshness-assessment`,
+    {
+      method: "POST",
+      body: JSON.stringify({
+        operationId: args.operationId,
+        assessment: args.assessment,
+        ...(args.note ? { note: args.note } : {}),
+        ...(args.eventAt ? { eventAt: args.eventAt } : {}),
+      }),
+    },
+  );
+  return result.pantry;
+}
+
+export async function correctStock(args: {
+  lotId: string;
+  operationId: string;
+  expectedRemaining: number;
+  correctedRemaining: number;
+  unit: "piece" | "g" | "ml";
+  eventAt?: string;
+}): Promise<{ movementId: string; pantry: PantryItem[] }> {
+  const result = await requestJson<{ result: { movementId: string }; pantry: PantryItem[] }>(
+    `/lots/${encodeURIComponent(args.lotId)}/correct`,
+    {
+      method: "POST",
+      body: JSON.stringify({
+        operationId: args.operationId,
+        expectedRemaining: args.expectedRemaining,
+        correctedRemaining: args.correctedRemaining,
+        unit: args.unit,
+        ...(args.eventAt ? { eventAt: args.eventAt } : {}),
+      }),
+    },
+  );
+  return { movementId: result.result.movementId, pantry: result.pantry };
+}
+
+export async function undoMovement(movementId: string, operationId: string, eventAt?: string): Promise<PantryItem[]> {
+  const result = await requestJson<{ pantry: PantryItem[] }>(`/movements/${encodeURIComponent(movementId)}/undo`, {
+    method: "POST",
+    body: JSON.stringify({ operationId, ...(eventAt ? { eventAt } : {}) }),
+  });
+  return result.pantry;
+}
