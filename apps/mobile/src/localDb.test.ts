@@ -10,12 +10,15 @@ import type { PantryItem } from "./api";
 import type { AccessContext } from "./accessContext";
 import {
   activeReceiptSession,
+  clearOperation,
   completeReceiptSession,
   createReceiptSession,
+  discardFailedOperation,
   enqueueOperation,
   householdSnapshotRevision,
   householdSyncRevision,
   markOperationFailed,
+  markOperationPending,
   markOperationSending,
   markReceiptForReview,
   outboxOperation,
@@ -31,6 +34,8 @@ import {
   replaceHouseholdSnapshotFromSync,
   replacePantryCache,
   replacePantryCacheFromSync,
+  schemaVersion,
+  unresolvedOutbox,
   type HouseholdReadSnapshot,
 } from "./localDb";
 import { migrateLocalDatabase, type LocalMigrationDatabase } from "./localDbMigrations";
@@ -150,6 +155,15 @@ async function openMigratedDatabase(filename = ":memory:"): Promise<TestDatabase
   await migrateLocalDatabase(testDatabase.database);
   return testDatabase;
 }
+
+test("database facade reports the persisted schema version", async () => {
+  const testDatabase = await openMigratedDatabase();
+  try {
+    assert.equal(await schemaVersion(testDatabase.database), "6");
+  } finally {
+    testDatabase.close();
+  }
+});
 
 function temporaryDatabasePath(): { filename: string; cleanup(): void } {
   const directory = mkdtempSync(join(tmpdir(), "groceries-local-db-"));
@@ -442,6 +456,93 @@ test("outbox restart recovery preserves cross-operation order and household isol
   } finally {
     testDatabase.close();
     temporary.cleanup();
+  }
+});
+
+test("outbox persistence preserves scoped identity, retry transitions, and failed-operation barriers", async () => {
+  const testDatabase = await openMigratedDatabase();
+  try {
+    const first = await enqueueOperation(testDatabase.database, householdA, {
+      operationId: "stock-action-first",
+      kind: "stock_action",
+      payload: { lotId: "lot-apple", quantity: 1, unit: "piece" },
+      eventAt: "2026-11-21T09:00:00.000Z",
+    });
+    const duplicate = await enqueueOperation(testDatabase.database, householdA, {
+      operationId: "stock-action-first",
+      kind: "stock_action",
+      payload: { unit: "piece", quantity: 1, lotId: "lot-apple" },
+      eventAt: "2026-11-21T09:05:00.000Z",
+    });
+
+    assert.equal(duplicate.payload_json, first.payload_json);
+    assert.equal(duplicate.event_at, first.event_at);
+    await assert.rejects(
+      enqueueOperation(testDatabase.database, householdA, {
+        operationId: "stock-action-first",
+        kind: "stock_action",
+        payload: { lotId: "lot-apple", quantity: 2, unit: "piece" },
+      }),
+      /already queued with a different payload/,
+    );
+
+    await enqueueOperation(testDatabase.database, householdAOtherMember, {
+      operationId: "stock-action-first",
+      kind: "stock_action",
+      payload: { lotId: "lot-apple", quantity: 1, unit: "piece" },
+    });
+    await enqueueOperation(testDatabase.database, householdA, {
+      operationId: "stock-action-second",
+      kind: "stock_action",
+      payload: { lotId: "lot-banana", quantity: 1, unit: "piece" },
+      eventAt: "2026-11-21T09:01:00.000Z",
+    });
+    await enqueueOperation(testDatabase.database, householdA, {
+      operationId: "stock-action-third",
+      kind: "stock_action",
+      payload: { lotId: "lot-orange", quantity: 1, unit: "piece" },
+      eventAt: "2026-11-21T09:02:00.000Z",
+    });
+
+    assert.equal(await markOperationSending(testDatabase.database, householdA, "stock-action-first"), true);
+    assert.equal(await markOperationSending(testDatabase.database, householdA, "stock-action-first"), false);
+    await markOperationPending(testDatabase.database, householdA, "stock-action-first", "Temporary network error");
+    await markOperationPending(testDatabase.database, householdA, "stock-action-first", "Must not replace current error");
+
+    const retried = await outboxOperation(testDatabase.database, householdA, "stock-action-first");
+    assert.equal(retried?.state, "pending");
+    assert.equal(retried?.attempts, 1);
+    assert.equal(retried?.last_error, "Temporary network error");
+
+    assert.equal(await markOperationSending(testDatabase.database, householdA, "stock-action-second"), true);
+    await markOperationFailed(testDatabase.database, householdA, "stock-action-second", "Revision conflict");
+    assert.equal(await markOperationSending(testDatabase.database, householdA, "stock-action-second"), false);
+
+    assert.equal(await markOperationSending(testDatabase.database, householdA, "stock-action-third"), true);
+    await recoverInterruptedOperations(testDatabase.database, householdA);
+
+    const unresolved = await unresolvedOutbox(testDatabase.database, householdA);
+    assert.deepEqual(unresolved.map((row) => [row.operation_id, row.state, row.attempts, row.last_error]), [
+      ["stock-action-first", "pending", 1, "Temporary network error"],
+      ["stock-action-second", "failed", 1, "Revision conflict"],
+      ["stock-action-third", "pending", 1, "Interrupted while sending"],
+    ]);
+    assert.deepEqual((await pendingOutbox(testDatabase.database, householdA)).map((row) => row.operation_id), [
+      "stock-action-first",
+    ]);
+    assert.equal((await outboxOperation(testDatabase.database, householdAOtherMember, "stock-action-first"))?.state, "pending");
+
+    await assert.rejects(
+      discardFailedOperation(testDatabase.database, householdA, "stock-action-first"),
+      /no longer available for recovery/,
+    );
+    await discardFailedOperation(testDatabase.database, householdA, "stock-action-second");
+    assert.equal(await outboxOperation(testDatabase.database, householdA, "stock-action-second"), null);
+
+    await clearOperation(testDatabase.database, householdA, "stock-action-third");
+    assert.equal(await outboxOperation(testDatabase.database, householdA, "stock-action-third"), null);
+  } finally {
+    testDatabase.close();
   }
 });
 
