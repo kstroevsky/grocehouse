@@ -32,17 +32,10 @@ import {
 import { isUnresolvedProductId } from "./src/displayFormatting";
 import {
   activeReceiptSession,
-  clearOperation,
-  completeReceiptSession,
   createReceiptSession,
   discardFailedOperation,
   enqueueOperation,
-  markOperationFailed,
-  markOperationPending,
-  markOperationSending,
-  markReceiptForReview,
   outboxOperation,
-  pendingOutbox,
   householdSnapshotRevision,
   householdSyncRevision,
   readHouseholdReadCache,
@@ -50,11 +43,9 @@ import {
   recoverInterruptedOperations,
   recoverFailedReceiptConfirmation,
   receiptSession,
-  replacePantryCache,
   replacePantryCacheFromSync,
   replaceCachedStocktake,
   replaceHouseholdSnapshotFromSync,
-  renewReceiptConfirmationOperation,
   schemaVersion,
   unresolvedOutbox,
   type OutboxRow,
@@ -63,8 +54,7 @@ import {
 import { openLocalDatabase } from "./src/localDb/database";
 import { initializeHouseholdDatabase, subscribeToForegroundSync } from "./src/householdLifecycle";
 import { type ReplayDispatchResult } from "./src/outbox";
-import { createOutboxReplayCoordinator, dispatchMobileOutboxOperation } from "./src/outboxReplay";
-import { createOutboxReplayApplication } from "./src/outboxReplayApplication";
+import { createMobileOutboxReplayCoordinator } from "./src/mobileOutboxReplay";
 import { createHouseholdSyncWorkflow } from "./src/householdSyncWorkflow";
 import { HistoryScreen } from "./src/historyScreen";
 import { createInventoryActions } from "./src/inventoryActions";
@@ -249,39 +239,17 @@ export default function App() {
   }
 
   function createReplayCoordinator(database: SQLite.SQLiteDatabase) {
-    const application = createOutboxReplayApplication<ReceiptSessionRow, PendingRecoveryUpload>({
-      markReceiptForReview: (args) => markReceiptForReview(database, access, args),
-      receiptSession: (sessionId) => receiptSession(database, access, sessionId),
-      activeReceiptSession: () => activeReceiptSession(database, access),
-      isActiveReceiptSession: (sessionId) => isActiveReceiptSession(activeSessionIdRef.current, sessionId),
-      replacePantryCache: (pantry) => replacePantryCache(database, access, pantry),
-      renewReceiptConfirmationOperation: (sessionId) => renewReceiptConfirmationOperation(database, access, sessionId),
-      completeReceiptSession: (sessionId) => completeReceiptSession(database, access, sessionId),
-      isActiveReceiptDraft: (sessionId, draftId) => isActiveReceiptDraft(
-        activeSessionIdRef.current,
-        activeDraftIdRef.current,
-        sessionId,
-        draftId,
-      ),
-      replaceCachedStocktake: (stocktake) => replaceCachedStocktake(database, access, stocktake),
+    return createMobileOutboxReplayCoordinator(database, access, {
+      activeSessionId: () => activeSessionIdRef.current,
       activeDraftId: () => activeDraftIdRef.current,
       setActiveDraft,
       setActiveSession,
       updateActiveDraft,
       updateRecoveryPhotos: (update) => setRecoveryPhotos(update),
       updateRecoveryUpload: (update) => setRecoveryUpload(update),
+      releaseRecoveryPhotoSource,
       setMessage,
       setScreen,
-    });
-    return createOutboxReplayCoordinator({
-      pendingRows: () => pendingOutbox(database, access),
-      claim: (operationId) => markOperationSending(database, access, operationId),
-      dispatch: dispatchMobileOutboxOperation,
-      apply: application.apply,
-      clear: (operationId) => clearOperation(database, access, operationId),
-      markFailed: (operationId, error) => markOperationFailed(database, access, operationId, error),
-      markPending: (operationId, error) => markOperationPending(database, access, operationId, error),
-      releaseRecoveryPhotoSource,
     });
   }
 
