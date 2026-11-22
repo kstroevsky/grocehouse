@@ -14,14 +14,11 @@ import {
   type PriceHistoryItem,
   type ProductOption,
   type PurchaseItem,
-  type RecoveryPhoto,
-  type ReviewDraft,
   type UsdaFoodCandidate,
 } from "./src/api";
 import {
   recoverInterruptedOperations,
   type OutboxRow,
-  type ReceiptSessionRow,
 } from "./src/localDb";
 import { openLocalDatabase } from "./src/localDb/database";
 import { createMobileHouseholdLifecycle } from "./src/mobileHouseholdLifecycle";
@@ -30,18 +27,17 @@ import { createMobileInventoryActions } from "./src/mobileInventory";
 import { useMobileInventoryUiState } from "./src/mobileInventoryUiState";
 import { createMobileQueuedChangesActions } from "./src/mobileQueuedChanges";
 import { createMobileReceiptRuntime } from "./src/mobileReceiptRuntime";
+import { useMobileReceiptState } from "./src/mobileReceiptState";
 import { createMobileStocktakeActions } from "./src/mobileStocktake";
 import { HistoryScreen } from "./src/historyScreen";
 import { KitchenScreen } from "./src/kitchenScreen";
 import { ProductDetailScreen } from "./src/productDetailScreen";
 import { useProductWorkflow } from "./src/productWorkflow";
 import { releaseRecoveryPhotoSource, retainRecoveryPhotoSource } from "./src/recoveryMedia";
-import { type PendingRecoveryUpload } from "./src/receiptIntakeWorkflow";
 import { ReceiptIntakeScreen } from "./src/receiptIntakeScreen";
 import { ReceiptReviewScreen } from "./src/receiptReviewScreen";
 import { useReceiptReviewUiState } from "./src/receiptReviewUiState";
 import { releaseReceiptSource, retainReceiptSource } from "./src/receiptSource";
-import { replaceDraftForActiveDraft } from "./src/receiptRecoveryState";
 import { StocktakeScreen } from "./src/stocktakeScreen";
 
 type Screen = "kitchen" | "intake" | "review" | "history" | "product" | "stocktake";
@@ -54,12 +50,7 @@ export default function App() {
   const access = useMemo(() => getMobileAccessContext(), []);
   const [db, setDb] = useState<SQLite.SQLiteDatabase | null>(null);
   const [screen, setScreen] = useState<Screen>("kitchen");
-  const [session, setSession] = useState<ReceiptSessionRow | null>(null);
-  const activeSessionIdRef = useRef<string | null>(null);
-  const sessionGenerationRef = useRef(0);
-  const sessionTransitionRef = useRef(false);
-  const [draft, setDraftState] = useState<ReviewDraft | null>(null);
-  const activeDraftIdRef = useRef<string | null>(null);
+  const receiptState = useMobileReceiptState();
   const [pantry, setPantry] = useState<PantryItem[]>([]);
   const [stocktake, setStocktake] = useState<StocktakeSession | null>(null);
   const [stocktakeInput, setStocktakeInput] = useState("");
@@ -72,7 +63,6 @@ export default function App() {
   const [pending, setPending] = useState(0);
   const [failedQueued, setFailedQueued] = useState(0);
   const [failedOperations, setFailedOperations] = useState<OutboxRow[]>([]);
-  const [confirmationNeedsRecovery, setConfirmationNeedsRecovery] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -93,39 +83,18 @@ export default function App() {
     setMessage,
     showProductScreen: () => setScreen("product"),
   });
-  const receiptReviewUiState = useReceiptReviewUiState(products, draft);
+  const receiptReviewUiState = useReceiptReviewUiState(products, receiptState.draft);
   const inventoryUiState = useMobileInventoryUiState(movements);
-  const [recoveryPhotos, setRecoveryPhotos] = useState<RecoveryPhoto[]>([]);
-  const [recoveryUpload, setRecoveryUpload] = useState<PendingRecoveryUpload | null>(null);
   const appState = useRef(AppState.currentState);
   const stateRefreshTail = useRef<Promise<void>>(Promise.resolve());
-
-  function setActiveSession(nextSession: ReceiptSessionRow | null) {
-    sessionGenerationRef.current += 1;
-    activeSessionIdRef.current = nextSession?.id ?? null;
-    setSession(nextSession);
-  }
-
-  function setActiveDraft(nextDraft: ReviewDraft | null) {
-    activeDraftIdRef.current = nextDraft?.id ?? null;
-    setDraftState(nextDraft);
-  }
-
-  function updateActiveDraft(nextDraft: ReviewDraft) {
-    setDraftState((current) => replaceDraftForActiveDraft(
-      activeDraftIdRef.current,
-      current,
-      nextDraft,
-    ));
-  }
 
   function householdRuntime(database: SQLite.SQLiteDatabase) {
     return createMobileHouseholdRuntime(database, access, {
       refreshTail: stateRefreshTail,
-      sessionGeneration: () => sessionGenerationRef.current,
-      sessionTransitioning: () => sessionTransitionRef.current,
-      activeSessionId: () => activeSessionIdRef.current,
-      activeDraftId: () => activeDraftIdRef.current,
+      sessionGeneration: () => receiptState.sessionGenerationRef.current,
+      sessionTransitioning: () => receiptState.sessionTransitionRef.current,
+      activeSessionId: () => receiptState.activeSessionIdRef.current,
+      activeDraftId: () => receiptState.activeDraftIdRef.current,
       setSchema,
       setPending,
       setFailedQueued,
@@ -137,13 +106,13 @@ export default function App() {
       setPrices,
       setProducts,
       setMatchingMetrics,
-      setActiveSession,
-      setRecoveryUpload,
-      setConfirmationNeedsRecovery,
-      setActiveDraft,
-      updateActiveDraft,
-      updateRecoveryPhotos: (update) => setRecoveryPhotos(update),
-      updateRecoveryUpload: (update) => setRecoveryUpload(update),
+      setActiveSession: receiptState.setActiveSession,
+      setRecoveryUpload: receiptState.setRecoveryUpload,
+      setConfirmationNeedsRecovery: receiptState.setConfirmationNeedsRecovery,
+      setActiveDraft: receiptState.setActiveDraft,
+      updateActiveDraft: receiptState.updateActiveDraft,
+      updateRecoveryPhotos: receiptState.updateRecoveryPhotos,
+      updateRecoveryUpload: receiptState.updateRecoveryUpload,
       releaseRecoveryPhotoSource,
       setMessage,
       setScreen,
@@ -185,18 +154,18 @@ export default function App() {
 
   const household = db ? householdRuntime(db) : null;
   const receiptRuntime = createMobileReceiptRuntime(db, access, household, {
-    currentSession: () => session,
-    currentDraft: () => draft,
-    activeSessionIdRef,
-    activeDraftIdRef,
-    sessionGenerationRef,
-    sessionTransitionRef,
-    recoveryPhotoCount: () => recoveryPhotos.length,
-    setActiveSession,
-    setActiveDraft,
-    updateActiveDraft,
-    updateRecoveryPhotos: (update) => setRecoveryPhotos(update),
-    setRecoveryUpload,
+    currentSession: () => receiptState.session,
+    currentDraft: () => receiptState.draft,
+    activeSessionIdRef: receiptState.activeSessionIdRef,
+    activeDraftIdRef: receiptState.activeDraftIdRef,
+    sessionGenerationRef: receiptState.sessionGenerationRef,
+    sessionTransitionRef: receiptState.sessionTransitionRef,
+    recoveryPhotoCount: () => receiptState.recoveryPhotos.length,
+    setActiveSession: receiptState.setActiveSession,
+    setActiveDraft: receiptState.setActiveDraft,
+    updateActiveDraft: receiptState.updateActiveDraft,
+    updateRecoveryPhotos: receiptState.updateRecoveryPhotos,
+    setRecoveryUpload: receiptState.setRecoveryUpload,
     setProductDetail,
     setMatchingLineId: receiptReviewUiState.setMatchingLineId,
     setProductSearch: receiptReviewUiState.setProductSearch,
@@ -219,9 +188,22 @@ export default function App() {
   const receiptReviewActions = receiptRuntime.reviewActions;
 
   useEffect(() => {
-    if (screen !== "review" || !draft?.id || !session || draft.id !== session.server_draft_id) return;
-    return receiptRuntime.loadRecoveryEvidence({ sessionId: session.id, draftId: draft.id });
-  }, [screen, draft?.id, session?.id, session?.server_draft_id]);
+    if (
+      screen !== "review"
+      || !receiptState.draft?.id
+      || !receiptState.session
+      || receiptState.draft.id !== receiptState.session.server_draft_id
+    ) return;
+    return receiptRuntime.loadRecoveryEvidence({
+      sessionId: receiptState.session.id,
+      draftId: receiptState.draft.id,
+    });
+  }, [
+    screen,
+    receiptState.draft?.id,
+    receiptState.session?.id,
+    receiptState.session?.server_draft_id,
+  ]);
   const stocktakeActions = db && household ? createMobileStocktakeActions(db, access, {
     runBusy: withBusy,
     currentStocktake: () => stocktake,
@@ -290,10 +272,10 @@ export default function App() {
     />;
   }
 
-  if (screen === "review" && draft && session) {
+  if (screen === "review" && receiptState.draft && receiptState.session) {
     return <ReceiptReviewScreen
-      draft={draft}
-      sourceUri={session.source_uri}
+      draft={receiptState.draft}
+      sourceUri={receiptState.session.source_uri}
       busy={busy}
       error={error}
       productOptions={receiptReviewUiState.productOptions}
@@ -301,9 +283,9 @@ export default function App() {
       matchingLineId={receiptReviewUiState.matchingLineId}
       productSearch={receiptReviewUiState.productSearch}
       productDetail={productDetail}
-      recoveryPhotos={recoveryPhotos}
-      recoveryUpload={recoveryUpload}
-      confirmationNeedsRecovery={confirmationNeedsRecovery}
+      recoveryPhotos={receiptState.recoveryPhotos}
+      recoveryUpload={receiptState.recoveryUpload}
+      confirmationNeedsRecovery={receiptState.confirmationNeedsRecovery}
       onToggleProductMatching={receiptReviewUiState.toggleProductMatching}
       onProductSearchChange={receiptReviewUiState.setProductSearch}
       onToggleMatch={(line) => receiptReviewUiState.toggleMatch(line.id)}
@@ -321,8 +303,8 @@ export default function App() {
       onOpenProductDetail={(productId) => openProductDetail(productId, "review")}
       onChooseRecoveryPhoto={() => receiptMediaActions?.chooseRecoveryPhoto()}
       onTakeRecoveryPhoto={() => receiptMediaActions?.takeRecoveryPhoto()}
-      onRetryRecoveryUpload={() => recoveryUpload && receiptMediaActions
-        ? receiptMediaActions.submitRecoveryUpload(recoveryUpload)
+      onRetryRecoveryUpload={() => receiptState.recoveryUpload && receiptMediaActions
+        ? receiptMediaActions.submitRecoveryUpload(receiptState.recoveryUpload)
         : Promise.resolve(false)}
       onRefreshRecoveryEvidence={() => receiptReviewActions
         ? receiptReviewActions.refreshRecoveryEvidence()
@@ -345,7 +327,7 @@ export default function App() {
 
   if (screen === "intake") {
     return <ReceiptIntakeScreen
-      session={session}
+      session={receiptState.session}
       busy={busy}
       databaseReady={Boolean(db)}
       message={message}
@@ -370,7 +352,7 @@ export default function App() {
   return <KitchenScreen
     databaseReady={Boolean(db)}
     busy={busy}
-    session={session}
+    session={receiptState.session}
     stocktake={stocktake}
     failedOperations={failedOperations}
     message={message}
