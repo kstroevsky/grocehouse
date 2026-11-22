@@ -22,11 +22,8 @@ import {
   fetchProductDetail,
   fetchRecoveryPhotos,
   lookupDraftLineBarcode,
-  mapUsdaFood,
   recoveryPhotoMediaSource,
-  refreshOpenPrices,
   searchDraftLineProducts,
-  searchUsdaFoods,
   stockAction,
   updateStocktakeItem,
   type MovementItem,
@@ -83,6 +80,7 @@ import {
 } from "./src/outbox";
 import { createOutboxReplayCoordinator, dispatchMobileOutboxOperation } from "./src/outboxReplay";
 import { projectPendingPantryMutations } from "./src/pantryCache";
+import { useProductWorkflow } from "./src/productWorkflow";
 import { recoveryCropLayout } from "./src/recoveryCrop";
 import { releaseRecoveryPhotoSource, retainRecoveryPhotoSource } from "./src/recoveryMedia";
 import { retainReceiptSource } from "./src/receiptSource";
@@ -218,10 +216,6 @@ export default function App() {
   const [prices, setPrices] = useState<PriceHistoryItem[]>([]);
   const [products, setProducts] = useState<ProductOption[]>([]);
   const [matchingMetrics, setMatchingMetrics] = useState<MatchingMetrics | null>(null);
-  const [productDetail, setProductDetail] = useState<ProductDetail | null>(null);
-  const [productReturnScreen, setProductReturnScreen] = useState<Screen>("kitchen");
-  const [usdaQuery, setUsdaQuery] = useState("");
-  const [usdaCandidates, setUsdaCandidates] = useState<UsdaFoodCandidate[]>([]);
   const [schema, setSchema] = useState("starting");
   const [pending, setPending] = useState(0);
   const [failedQueued, setFailedQueued] = useState(0);
@@ -230,6 +224,24 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const {
+    productDetail,
+    productReturnScreen,
+    usdaQuery,
+    usdaCandidates,
+    setUsdaQuery,
+    setProductDetail,
+    clearProductDetail,
+    openProductDetail,
+    refreshProductPrices,
+    searchGenericFood,
+    selectGenericFood,
+  } = useProductWorkflow<Screen>({
+    initialReturnTo: "kitchen",
+    runBusy: withBusy,
+    setMessage,
+    showProductScreen: () => setScreen("product"),
+  });
   const [showProductMatching, setShowProductMatching] = useState(false);
   const [matchingLineId, setMatchingLineId] = useState<string | null>(null);
   const [productSearch, setProductSearch] = useState("");
@@ -1003,7 +1015,7 @@ export default function App() {
       });
       if (!updated || !isCurrentReceiptDraft(sessionId, draftId)) return;
       updateActiveDraft(updated);
-      setProductDetail(null);
+      clearProductDetail();
       setMatchingLineId(null);
       setMessage(`${line.rawText} will be remembered after purchase confirmation`);
     });
@@ -1142,43 +1154,6 @@ export default function App() {
       setMatchingLineId(line.id);
       setProductSearch("");
       setMessage(`${line.rawText} marked as the wrong product`);
-    });
-  }
-
-  async function openProductDetail(productId: string, returnTo: Screen) {
-    await withBusy(async () => {
-      const detail = await fetchProductDetail(productId);
-      setProductDetail(detail);
-      setProductReturnScreen(returnTo);
-      setUsdaQuery(detail.product.displayName);
-      setUsdaCandidates([]);
-      setScreen("product");
-    });
-  }
-
-  async function refreshProductPrices() {
-    if (!productDetail) return;
-    await withBusy(async () => {
-      setProductDetail(await refreshOpenPrices(productDetail.product.id));
-      setMessage("Public price observations refreshed");
-    });
-  }
-
-  async function searchGenericFood() {
-    if (!productDetail) return;
-    await withBusy(async () => {
-      const candidates = await searchUsdaFoods(productDetail.product.id, usdaQuery);
-      setUsdaCandidates(candidates);
-      setMessage(`${candidates.length} USDA food candidate${candidates.length === 1 ? "" : "s"} found`);
-    });
-  }
-
-  async function selectGenericFood(candidate: UsdaFoodCandidate) {
-    if (!productDetail) return;
-    await withBusy(async () => {
-      setProductDetail(await mapUsdaFood(productDetail.product.id, candidate.fdcId));
-      setUsdaCandidates([]);
-      setMessage(`USDA mapping saved · ${candidate.description}`);
     });
   }
 
