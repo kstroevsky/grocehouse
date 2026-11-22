@@ -3,7 +3,6 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { AppState } from "react-native";
 import type * as SQLite from "expo-sqlite";
 import {
-  type ReceiptLineCandidate,
   type StocktakeItem,
   type StocktakeSession,
 } from "@groceries/domain";
@@ -22,13 +21,11 @@ import {
   stockAction,
   updateStocktakeItem,
   type MovementItem,
-  type ExternalProductCandidate,
   type MatchingMetrics,
   type PantryItem,
   type PriceHistoryItem,
   type ProductOption,
   type PurchaseItem,
-  type RecoveryCandidate,
   type RecoveryPhoto,
   type ReviewDraft,
   type UsdaFoodCandidate,
@@ -83,6 +80,7 @@ import { createReceiptConfirmationWorkflow } from "./src/receiptConfirmationWork
 import { createReceiptIntakeWorkflow, type PendingRecoveryUpload } from "./src/receiptIntakeWorkflow";
 import { ReceiptIntakeScreen } from "./src/receiptIntakeScreen";
 import { createReceiptMediaActions } from "./src/receiptMediaActions";
+import { createReceiptReviewActions } from "./src/receiptReviewActions";
 import { createReceiptReviewWorkflow } from "./src/receiptReviewWorkflow";
 import { ReceiptReviewScreen } from "./src/receiptReviewScreen";
 import { startReceiptRecoveryEvidenceLoad } from "./src/receiptRecoveryEvidence";
@@ -550,96 +548,11 @@ export default function App() {
     takeImage: () => ImagePicker.launchCameraAsync({ mediaTypes: ["images"], quality: 1 }),
     intake: receiptIntakeWorkflow(db),
   }) : null;
-
-  async function refreshRecoveryEvidence(): Promise<boolean> {
-    if (!db) return false;
-    return withBusy(async () => {
-      await receiptReviewCoordinator(db).refreshRecoveryEvidence();
-    });
-  }
-
-  async function assignRecoveryEvidence(args: {
-    photo: RecoveryPhoto;
-    candidate: RecoveryCandidate;
-    line: ReceiptLineCandidate;
-    productId: string;
-  }): Promise<boolean> {
-    if (!db) return false;
-    let assigned = false;
-    const completed = await withBusy(async () => {
-      assigned = await receiptReviewCoordinator(db).assignRecoveryEvidence(args);
-    });
-    return completed && assigned;
-  }
-
-
-  async function rejectRecoveryEvidence(photo: RecoveryPhoto, candidate: RecoveryCandidate): Promise<boolean> {
-    if (!db) return false;
-    let rejected = false;
-    const completed = await withBusy(async () => {
-      rejected = await receiptReviewCoordinator(db).rejectRecoveryEvidence(photo, candidate);
-    });
-    return completed && rejected;
-  }
-
-  async function saveReviewedAmount(line: ReceiptLineCandidate, paidMinor: number) {
-    if (!db) return;
-    await withBusy(() => receiptReviewCoordinator(db).saveReviewedAmount(line, paidMinor));
-  }
-
-  async function rememberProductIdentity(line: ReceiptLineCandidate) {
-    if (!db) return;
-    await withBusy(() => receiptReviewCoordinator(db).rememberProductIdentity(line, "create"));
-  }
-
-  async function rememberGenericProductIdentity(line: ReceiptLineCandidate) {
-    if (!db) return;
-    await withBusy(() => receiptReviewCoordinator(db).rememberProductIdentity(line, "create_generic"));
-  }
-
-  async function matchProductIdentity(line: ReceiptLineCandidate, product: ProductOption) {
-    if (!db) return;
-    await withBusy(() => receiptReviewCoordinator(db).matchProductIdentity(line, product));
-  }
-
-  async function lookupProductBarcode(line: ReceiptLineCandidate, barcode: string, barcodeType?: "upc_e") {
-    if (!db) return;
-    await withBusy(() => receiptReviewCoordinator(db).lookupProductBarcode(line, barcode, barcodeType));
-  }
-
-  async function searchExternalProducts(line: ReceiptLineCandidate, query: string): Promise<ExternalProductCandidate[]> {
-    if (!db) return [];
-    let found: ExternalProductCandidate[] = [];
-    await withBusy(async () => {
-      found = await receiptReviewCoordinator(db).searchExternalProducts(line, query);
-    });
-    return found;
-  }
-
-  async function chooseExternalProduct(line: ReceiptLineCandidate, product: ExternalProductCandidate) {
-    if (!db) return;
-    await withBusy(() => receiptReviewCoordinator(db).chooseExternalProduct(line, product));
-  }
-
-  async function rejectProductIdentity(line: ReceiptLineCandidate) {
-    if (!db) return;
-    await withBusy(() => receiptReviewCoordinator(db).rejectProductIdentity(line));
-  }
-
-  async function resumeReview() {
-    if (!db) return;
-    await withBusy(() => receiptConfirmationWorkflow(db).resumeReview());
-  }
-
-  async function confirmPurchase() {
-    if (!db) return;
-    await withBusy(() => receiptConfirmationWorkflow(db).confirmPurchase());
-  }
-
-  async function decideDuplicate(action: "same_purchase" | "distinct_purchase") {
-    if (!db) return;
-    await withBusy(() => receiptReviewCoordinator(db).decideDuplicate(action));
-  }
+  const receiptReviewActions = db ? createReceiptReviewActions({
+    runBusy: withBusy,
+    review: receiptReviewCoordinator(db),
+    confirmation: receiptConfirmationWorkflow(db),
+  }) : null;
 
   async function applyStockAction(item: PantryItem, kind: "consume" | "discard", amount: number) {
     if (!db) return;
@@ -863,11 +776,6 @@ export default function App() {
     });
   }
 
-  async function recoverReceiptConfirmation() {
-    if (!db) return;
-    await withBusy(() => receiptConfirmationWorkflow(db).recoverConfirmation());
-  }
-
   if (screen === "stocktake" && stocktake) {
     return <StocktakeScreen
       stocktake={stocktake}
@@ -919,26 +827,38 @@ export default function App() {
         setMatchingLineId((current) => current === line.id ? null : line.id);
         setProductSearch("");
       }}
-      onCreateProduct={rememberProductIdentity}
-      onCreateGenericProduct={rememberGenericProductIdentity}
-      onMatchProduct={matchProductIdentity}
-      onRejectProduct={rejectProductIdentity}
-      onBarcodeLookup={lookupProductBarcode}
-      onSearchExternal={searchExternalProducts}
-      onChooseExternal={chooseExternalProduct}
+      onCreateProduct={(line) => receiptReviewActions?.rememberProductIdentity(line)}
+      onCreateGenericProduct={(line) => receiptReviewActions?.rememberGenericProductIdentity(line)}
+      onMatchProduct={(line, product) => receiptReviewActions?.matchProductIdentity(line, product)}
+      onRejectProduct={(line) => receiptReviewActions?.rejectProductIdentity(line)}
+      onBarcodeLookup={(line, barcode, barcodeType) => receiptReviewActions
+        ? receiptReviewActions.lookupProductBarcode(line, barcode, barcodeType)
+        : Promise.resolve()}
+      onSearchExternal={(line, query) => receiptReviewActions
+        ? receiptReviewActions.searchExternalProducts(line, query)
+        : Promise.resolve([])}
+      onChooseExternal={(line, product) => receiptReviewActions?.chooseExternalProduct(line, product)}
       onOpenProductDetail={(productId) => openProductDetail(productId, "review")}
       onChooseRecoveryPhoto={() => receiptMediaActions?.chooseRecoveryPhoto()}
       onTakeRecoveryPhoto={() => receiptMediaActions?.takeRecoveryPhoto()}
       onRetryRecoveryUpload={() => recoveryUpload && receiptMediaActions
         ? receiptMediaActions.submitRecoveryUpload(recoveryUpload)
         : Promise.resolve(false)}
-      onRefreshRecoveryEvidence={refreshRecoveryEvidence}
-      onAssignRecoveryEvidence={assignRecoveryEvidence}
-      onRejectRecoveryEvidence={rejectRecoveryEvidence}
-      onSaveReviewedAmount={saveReviewedAmount}
-      onDecideDuplicate={decideDuplicate}
-      onRecoverConfirmation={recoverReceiptConfirmation}
-      onConfirmPurchase={confirmPurchase}
+      onRefreshRecoveryEvidence={() => receiptReviewActions
+        ? receiptReviewActions.refreshRecoveryEvidence()
+        : Promise.resolve(false)}
+      onAssignRecoveryEvidence={(args) => receiptReviewActions
+        ? receiptReviewActions.assignRecoveryEvidence(args)
+        : Promise.resolve(false)}
+      onRejectRecoveryEvidence={(photo, candidate) => receiptReviewActions
+        ? receiptReviewActions.rejectRecoveryEvidence(photo, candidate)
+        : Promise.resolve(false)}
+      onSaveReviewedAmount={(line, paidMinor) => receiptReviewActions
+        ? receiptReviewActions.saveReviewedAmount(line, paidMinor)
+        : Promise.resolve()}
+      onDecideDuplicate={(action) => receiptReviewActions?.decideDuplicate(action)}
+      onRecoverConfirmation={() => receiptReviewActions?.recoverConfirmation()}
+      onConfirmPurchase={() => receiptReviewActions?.confirmPurchase()}
       onBack={() => setScreen("kitchen")}
     />;
   }
@@ -986,7 +906,7 @@ export default function App() {
     onAddPurchase={() => setScreen("intake")}
     onTakeReceipt={() => receiptMediaActions?.takeReceipt()}
     onChooseReceipt={() => receiptMediaActions?.chooseReceipt()}
-    onResumeReview={resumeReview}
+    onResumeReview={() => receiptReviewActions?.resumeReview()}
     onResumeStocktake={() => setScreen("stocktake")}
     onStartStocktake={startStocktake}
     onDiscardFailedChange={discardFailedQueuedChange}
