@@ -7,13 +7,9 @@ import {
 } from "@groceries/domain";
 import { getMobileAccessContext } from "./src/accessContext";
 import {
-  applyStocktake,
-  createStocktake,
-  fetchOpenStocktake,
   fetchRecoveryPhotos,
   lookupDraftLineBarcode,
   stockAction,
-  updateStocktakeItem,
   type MovementItem,
   type MatchingMetrics,
   type PantryItem,
@@ -30,7 +26,6 @@ import {
   enqueueOperation,
   outboxOperation,
   recoverInterruptedOperations,
-  replaceCachedStocktake,
   unresolvedOutbox,
   type OutboxRow,
   type ReceiptSessionRow,
@@ -40,6 +35,7 @@ import { initializeHouseholdDatabase, subscribeToForegroundSync } from "./src/ho
 import { type ReplayDispatchResult } from "./src/outbox";
 import { createMobileOutboxReplayCoordinator } from "./src/mobileOutboxReplay";
 import { createMobileHouseholdSyncWorkflow } from "./src/mobileHouseholdSync";
+import { createMobileStocktakeActions } from "./src/mobileStocktake";
 import { HistoryScreen } from "./src/historyScreen";
 import { createInventoryActions } from "./src/inventoryActions";
 import { createInventoryMutationWorkflow } from "./src/inventoryMutationWorkflow";
@@ -62,10 +58,7 @@ import {
   replaceDraftForActiveDraft,
   replaceRecoveryPhotosForDraft,
 } from "./src/receiptRecoveryState";
-import { createStocktakeWorkflow } from "./src/stocktakeWorkflow";
-import { createStocktakeActions } from "./src/stocktakeActions";
 import { StocktakeScreen } from "./src/stocktakeScreen";
-import { parseStocktakeCount } from "./src/stocktakeScreenModel";
 
 type Screen = "kitchen" | "intake" | "review" | "history" | "product" | "stocktake";
 
@@ -223,21 +216,6 @@ export default function App() {
     return householdSyncWorkflow(database).refreshAfterFailedOperation(row);
   }
 
-  function stocktakeWorkflow(database: SQLite.SQLiteDatabase) {
-    return createStocktakeWorkflow({
-      unresolvedRows: () => unresolvedOutbox(database, access),
-      enqueue: (operation) => enqueueOperation(database, access, operation),
-      replayThrough: (operationId) => replayThroughOperation(database, operationId),
-      getOperation: (operationId) => outboxOperation(database, access, operationId),
-      refreshLocal: () => refreshLocal(database),
-      refreshFailed: (row) => refreshAfterFailedOperation(database, row),
-      refreshOpenStocktakeCache: async () => {
-        await replaceCachedStocktake(database, access, await fetchOpenStocktake());
-      },
-      nextOperationId: operationId,
-    });
-  }
-
   function inventoryMutationWorkflow(database: SQLite.SQLiteDatabase) {
     return createInventoryMutationWorkflow<OutboxRow>({
       enqueue: (operation) => enqueueOperation(database, access, operation),
@@ -383,18 +361,20 @@ export default function App() {
     review: receiptWorkflows.review,
     confirmation: receiptWorkflows.confirmation,
   }) : null;
-  const stocktakeActions = db ? createStocktakeActions({
+  const stocktakeActions = db ? createMobileStocktakeActions(db, access, {
     runBusy: withBusy,
     currentStocktake: () => stocktake,
     stocktakeInput: () => stocktakeInput,
-    parseCount: parseStocktakeCount,
-    workflow: stocktakeWorkflow(db),
+    replayThroughOperation: (operationId) => replayThroughOperation(db, operationId),
+    refreshLocal: () => refreshLocal(db),
+    refreshFailed: (row) => refreshAfterFailedOperation(db, row),
     refreshRemote: () => refreshRemote(db),
     setStocktake,
     setStocktakeInput,
     setScreen: (next) => setScreen(next),
     setMessage,
     setError,
+    nextOperationId: operationId,
   }) : null;
   const inventoryActions = db ? createInventoryActions({
     runBusy: withBusy,
