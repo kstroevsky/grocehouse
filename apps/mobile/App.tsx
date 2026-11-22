@@ -82,6 +82,7 @@ import { createReceiptQueue } from "./src/receiptQueue";
 import { createReceiptConfirmationWorkflow } from "./src/receiptConfirmationWorkflow";
 import { createReceiptIntakeWorkflow, type PendingRecoveryUpload } from "./src/receiptIntakeWorkflow";
 import { ReceiptIntakeScreen } from "./src/receiptIntakeScreen";
+import { createReceiptMediaActions } from "./src/receiptMediaActions";
 import { createReceiptReviewWorkflow } from "./src/receiptReviewWorkflow";
 import { ReceiptReviewScreen } from "./src/receiptReviewScreen";
 import { startReceiptRecoveryEvidenceLoad } from "./src/receiptRecoveryEvidence";
@@ -541,50 +542,14 @@ export default function App() {
     }
   }
 
-  async function chooseReceipt() {
-    if (!db) return;
-    await withBusy(async () => {
-      const result = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ["images"], quality: 1 });
-      if (result.canceled || !result.assets[0]) return;
-      await receiptIntakeWorkflow(db).startReceiptSession(result.assets[0]);
-    });
-  }
-
-  async function takeReceipt() {
-    if (!db) return;
-    await withBusy(async () => {
-      const permission = await ImagePicker.requestCameraPermissionsAsync();
-      if (!permission.granted) throw new Error("Camera permission is required to take a receipt photo.");
-      const result = await ImagePicker.launchCameraAsync({ mediaTypes: ["images"], quality: 1 });
-      if (result.canceled || !result.assets[0]) return;
-      await receiptIntakeWorkflow(db).startReceiptSession(result.assets[0]);
-    });
-  }
-
-  async function submitRecoveryUpload(upload: PendingRecoveryUpload): Promise<boolean> {
-    if (!db) return false;
-    return withBusy(() => receiptIntakeWorkflow(db).submitRecoveryUpload(upload));
-  }
-
-  async function chooseRecoveryPhoto() {
-    if (!db || !draft) return;
-    await withBusy(async () => {
-      const result = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ["images"], quality: 1 });
-      if (result.canceled || !result.assets[0]) return;
-      await receiptIntakeWorkflow(db).enqueueRecoveryUpload(result.assets[0]);
-    });
-  }
-
-  async function takeRecoveryPhoto() {
-    if (!db || !draft) return;
-    await withBusy(async () => {
-      const permission = await ImagePicker.requestCameraPermissionsAsync();
-      if (!permission.granted) throw new Error("Camera permission is required to take a package photo.");
-      const result = await ImagePicker.launchCameraAsync({ mediaTypes: ["images"], quality: 1 });
-      if (result.canceled || !result.assets[0]) return;
-      await receiptIntakeWorkflow(db).enqueueRecoveryUpload(result.assets[0]);
-    });
-  }
+  const receiptMediaActions = db ? createReceiptMediaActions({
+    runBusy: withBusy,
+    hasDraft: () => Boolean(draft),
+    requestCameraPermission: ImagePicker.requestCameraPermissionsAsync,
+    chooseImage: () => ImagePicker.launchImageLibraryAsync({ mediaTypes: ["images"], quality: 1 }),
+    takeImage: () => ImagePicker.launchCameraAsync({ mediaTypes: ["images"], quality: 1 }),
+    intake: receiptIntakeWorkflow(db),
+  }) : null;
 
   async function refreshRecoveryEvidence(): Promise<boolean> {
     if (!db) return false;
@@ -615,11 +580,6 @@ export default function App() {
       rejected = await receiptReviewCoordinator(db).rejectRecoveryEvidence(photo, candidate);
     });
     return completed && rejected;
-  }
-
-  async function analyzeReceipt() {
-    if (!db) return;
-    await withBusy(() => receiptIntakeWorkflow(db).analyzeReceipt());
   }
 
   async function saveReviewedAmount(line: ReceiptLineCandidate, paidMinor: number) {
@@ -967,9 +927,11 @@ export default function App() {
       onSearchExternal={searchExternalProducts}
       onChooseExternal={chooseExternalProduct}
       onOpenProductDetail={(productId) => openProductDetail(productId, "review")}
-      onChooseRecoveryPhoto={chooseRecoveryPhoto}
-      onTakeRecoveryPhoto={takeRecoveryPhoto}
-      onRetryRecoveryUpload={() => recoveryUpload ? submitRecoveryUpload(recoveryUpload) : Promise.resolve(false)}
+      onChooseRecoveryPhoto={() => receiptMediaActions?.chooseRecoveryPhoto()}
+      onTakeRecoveryPhoto={() => receiptMediaActions?.takeRecoveryPhoto()}
+      onRetryRecoveryUpload={() => recoveryUpload && receiptMediaActions
+        ? receiptMediaActions.submitRecoveryUpload(recoveryUpload)
+        : Promise.resolve(false)}
       onRefreshRecoveryEvidence={refreshRecoveryEvidence}
       onAssignRecoveryEvidence={assignRecoveryEvidence}
       onRejectRecoveryEvidence={rejectRecoveryEvidence}
@@ -988,9 +950,9 @@ export default function App() {
       databaseReady={Boolean(db)}
       message={message}
       error={error}
-      onAnalyze={analyzeReceipt}
-      onTakePhoto={takeReceipt}
-      onChooseImage={chooseReceipt}
+      onAnalyze={() => receiptMediaActions?.analyzeReceipt()}
+      onTakePhoto={() => receiptMediaActions?.takeReceipt()}
+      onChooseImage={() => receiptMediaActions?.chooseReceipt()}
       onBack={() => setScreen("kitchen")}
     />;
   }
@@ -1022,8 +984,8 @@ export default function App() {
     schema={schema}
     onShowHistory={() => setScreen("history")}
     onAddPurchase={() => setScreen("intake")}
-    onTakeReceipt={takeReceipt}
-    onChooseReceipt={chooseReceipt}
+    onTakeReceipt={() => receiptMediaActions?.takeReceipt()}
+    onChooseReceipt={() => receiptMediaActions?.chooseReceipt()}
     onResumeReview={resumeReview}
     onResumeStocktake={() => setScreen("stocktake")}
     onStartStocktake={startStocktake}
