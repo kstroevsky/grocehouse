@@ -7,7 +7,6 @@ import {
 } from "@groceries/domain";
 import { getMobileAccessContext } from "./src/accessContext";
 import {
-  fetchRecoveryPhotos,
   lookupDraftLineBarcode,
   type MovementItem,
   type MatchingMetrics,
@@ -30,6 +29,7 @@ import { createMobileHouseholdLifecycle } from "./src/mobileHouseholdLifecycle";
 import { createMobileHouseholdRuntime } from "./src/mobileHouseholdRuntime";
 import { createMobileInventoryActions } from "./src/mobileInventory";
 import { createMobileQueuedChangesActions } from "./src/mobileQueuedChanges";
+import { createMobileReceiptRuntime } from "./src/mobileReceiptRuntime";
 import { createMobileStocktakeActions } from "./src/mobileStocktake";
 import { HistoryScreen } from "./src/historyScreen";
 import { KitchenScreen } from "./src/kitchenScreen";
@@ -38,17 +38,9 @@ import { useProductWorkflow } from "./src/productWorkflow";
 import { releaseRecoveryPhotoSource, retainRecoveryPhotoSource } from "./src/recoveryMedia";
 import { type PendingRecoveryUpload } from "./src/receiptIntakeWorkflow";
 import { ReceiptIntakeScreen } from "./src/receiptIntakeScreen";
-import { createReceiptMediaActions } from "./src/receiptMediaActions";
-import { createMobileReceiptWorkflows } from "./src/mobileReceiptWorkflows";
-import { createReceiptReviewActions } from "./src/receiptReviewActions";
 import { ReceiptReviewScreen } from "./src/receiptReviewScreen";
-import { startReceiptRecoveryEvidenceLoad } from "./src/receiptRecoveryEvidence";
 import { releaseReceiptSource, retainReceiptSource } from "./src/receiptSource";
-import {
-  isActiveReceiptDraft,
-  replaceDraftForActiveDraft,
-  replaceRecoveryPhotosForDraft,
-} from "./src/receiptRecoveryState";
+import { replaceDraftForActiveDraft } from "./src/receiptRecoveryState";
 import { StocktakeScreen } from "./src/stocktakeScreen";
 
 type Screen = "kitchen" | "intake" | "review" | "history" | "product" | "stocktake";
@@ -129,15 +121,6 @@ export default function App() {
     ));
   }
 
-  function isCurrentReceiptDraft(sessionId: string, draftId: string): boolean {
-    return isActiveReceiptDraft(
-      activeSessionIdRef.current,
-      activeDraftIdRef.current,
-      sessionId,
-      draftId,
-    );
-  }
-
   function householdRuntime(database: SQLite.SQLiteDatabase) {
     return createMobileHouseholdRuntime(database, access, {
       refreshTail: stateRefreshTail,
@@ -187,22 +170,6 @@ export default function App() {
     return householdLifecycle.subscribeForeground(db);
   }, [db]);
 
-  useEffect(() => {
-    if (screen !== "review" || !draft?.id || !session || draft.id !== session.server_draft_id) return;
-    const sessionId = session.id;
-    return startReceiptRecoveryEvidenceLoad({
-      fetchRecoveryPhotos,
-      isCurrentDraft: isCurrentReceiptDraft,
-      replaceRecoveryPhotos: (draftId, photos) => setRecoveryPhotos((current) => replaceRecoveryPhotosForDraft(
-        activeDraftIdRef.current,
-        draftId,
-        current,
-        photos,
-      )),
-      reportError: (reason) => setError(reason instanceof Error ? reason.message : String(reason)),
-    }, { sessionId, draftId: draft.id });
-  }, [screen, draft?.id, session?.id, session?.server_draft_id]);
-
   const reversedMovementIds = useMemo(
     () => new Set(movements.map((movement) => movement.reversesMovementId).filter((id): id is string => Boolean(id))),
     [movements],
@@ -239,7 +206,7 @@ export default function App() {
   }
 
   const household = db ? householdRuntime(db) : null;
-  const receiptWorkflows = db && household ? createMobileReceiptWorkflows(db, access, {
+  const receiptRuntime = createMobileReceiptRuntime(db, access, household, {
     currentSession: () => session,
     currentDraft: () => draft,
     activeSessionIdRef,
@@ -262,24 +229,21 @@ export default function App() {
     releaseReceiptSource,
     retainRecoveryPhotoSource,
     releaseRecoveryPhotoSource,
-    replayThroughOperation: household.replayThroughOperation,
-    refreshLocal: household.refreshLocal,
-    refreshRemote: household.refreshRemote,
     nextOperationId: operationId,
-  }) : null;
-  const receiptMediaActions = receiptWorkflows ? createReceiptMediaActions({
     runBusy: withBusy,
-    hasDraft: () => Boolean(draft),
+    reportError: (reason) => setError(reason instanceof Error ? reason.message : String(reason)),
+  }, {
     requestCameraPermission: ImagePicker.requestCameraPermissionsAsync,
     chooseImage: () => ImagePicker.launchImageLibraryAsync({ mediaTypes: ["images"], quality: 1 }),
     takeImage: () => ImagePicker.launchCameraAsync({ mediaTypes: ["images"], quality: 1 }),
-    intake: receiptWorkflows.intake,
-  }) : null;
-  const receiptReviewActions = receiptWorkflows ? createReceiptReviewActions({
-    runBusy: withBusy,
-    review: receiptWorkflows.review,
-    confirmation: receiptWorkflows.confirmation,
-  }) : null;
+  });
+  const receiptMediaActions = receiptRuntime.mediaActions;
+  const receiptReviewActions = receiptRuntime.reviewActions;
+
+  useEffect(() => {
+    if (screen !== "review" || !draft?.id || !session || draft.id !== session.server_draft_id) return;
+    return receiptRuntime.loadRecoveryEvidence({ sessionId: session.id, draftId: draft.id });
+  }, [screen, draft?.id, session?.id, session?.server_draft_id]);
   const stocktakeActions = db && household ? createMobileStocktakeActions(db, access, {
     runBusy: withBusy,
     currentStocktake: () => stocktake,
