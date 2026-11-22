@@ -25,6 +25,7 @@ import {
   receiptSession,
   recoverFailedReceiptConfirmation,
   recoverInterruptedOperations,
+  renewReceiptConfirmationOperation,
   replaceCachedStocktake,
   replaceHouseholdReadCache,
   replaceHouseholdSnapshotFromSync,
@@ -336,6 +337,47 @@ test("receipt review sessions survive closing and reopening the SQLite database"
   } finally {
     testDatabase.close();
     temporary.cleanup();
+  }
+});
+
+test("receipt confirmation renewal rotates only a review session in its household scope", async () => {
+  const testDatabase = await openMigratedDatabase();
+  try {
+    const session = await createReceiptSession(testDatabase.database, householdA, {
+      uri: "file:///receipts/receipt-renewal.jpg",
+      name: "receipt-renewal.jpg",
+    });
+
+    await assert.rejects(
+      renewReceiptConfirmationOperation(testDatabase.database, householdA, session.id),
+      /not available for confirmation/,
+    );
+
+    await markReceiptForReview(testDatabase.database, householdA, {
+      sessionId: session.id,
+      serverDraftId: "draft-renewal",
+    });
+    const originalOperationId = (await receiptSession(testDatabase.database, householdA, session.id))?.confirm_operation_id;
+    assert.equal(originalOperationId, "confirm:draft-renewal");
+
+    await assert.rejects(
+      renewReceiptConfirmationOperation(testDatabase.database, householdAOtherMember, session.id),
+      /not available for confirmation/,
+    );
+    assert.equal(
+      (await receiptSession(testDatabase.database, householdA, session.id))?.confirm_operation_id,
+      originalOperationId,
+    );
+
+    const nextOperationId = await renewReceiptConfirmationOperation(testDatabase.database, householdA, session.id);
+    assert.notEqual(nextOperationId, originalOperationId);
+    assert.equal(
+      (await receiptSession(testDatabase.database, householdA, session.id))?.confirm_operation_id,
+      nextOperationId,
+    );
+    assert.equal((await activeReceiptSession(testDatabase.database, householdA))?.id, session.id);
+  } finally {
+    testDatabase.close();
   }
 });
 
