@@ -2,27 +2,16 @@ import * as ImagePicker from "expo-image-picker";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AppState } from "react-native";
 import type * as SQLite from "expo-sqlite";
-import {
-  type StocktakeSession,
-} from "@groceries/domain";
 import { getMobileAccessContext } from "./src/accessContext";
 import {
   lookupDraftLineBarcode,
-  type MovementItem,
-  type MatchingMetrics,
-  type PantryItem,
-  type PriceHistoryItem,
-  type ProductOption,
-  type PurchaseItem,
   type UsdaFoodCandidate,
 } from "./src/api";
-import {
-  recoverInterruptedOperations,
-  type OutboxRow,
-} from "./src/localDb";
+import { recoverInterruptedOperations } from "./src/localDb";
 import { openLocalDatabase } from "./src/localDb/database";
 import { createMobileHouseholdLifecycle } from "./src/mobileHouseholdLifecycle";
 import { createMobileHouseholdRuntime } from "./src/mobileHouseholdRuntime";
+import { useMobileHouseholdState } from "./src/mobileHouseholdState";
 import { useMobileActionFeedback } from "./src/mobileActionFeedback";
 import { createMobileInventoryActions } from "./src/mobileInventory";
 import { useMobileInventoryUiState } from "./src/mobileInventoryUiState";
@@ -52,18 +41,8 @@ export default function App() {
   const [db, setDb] = useState<SQLite.SQLiteDatabase | null>(null);
   const [screen, setScreen] = useState<Screen>("kitchen");
   const receiptState = useMobileReceiptState();
-  const [pantry, setPantry] = useState<PantryItem[]>([]);
-  const [stocktake, setStocktake] = useState<StocktakeSession | null>(null);
+  const householdState = useMobileHouseholdState();
   const [stocktakeInput, setStocktakeInput] = useState("");
-  const [movements, setMovements] = useState<MovementItem[]>([]);
-  const [purchases, setPurchases] = useState<PurchaseItem[]>([]);
-  const [prices, setPrices] = useState<PriceHistoryItem[]>([]);
-  const [products, setProducts] = useState<ProductOption[]>([]);
-  const [matchingMetrics, setMatchingMetrics] = useState<MatchingMetrics | null>(null);
-  const [schema, setSchema] = useState("starting");
-  const [pending, setPending] = useState(0);
-  const [failedQueued, setFailedQueued] = useState(0);
-  const [failedOperations, setFailedOperations] = useState<OutboxRow[]>([]);
   const actionFeedback = useMobileActionFeedback();
   const {
     productDetail,
@@ -82,29 +61,28 @@ export default function App() {
     setMessage: actionFeedback.setMessage,
     showProductScreen: () => setScreen("product"),
   });
-  const receiptReviewUiState = useReceiptReviewUiState(products, receiptState.draft);
-  const inventoryUiState = useMobileInventoryUiState(movements);
+  const receiptReviewUiState = useReceiptReviewUiState(householdState.products, receiptState.draft);
+  const inventoryUiState = useMobileInventoryUiState(householdState.movements);
   const appState = useRef(AppState.currentState);
-  const stateRefreshTail = useRef<Promise<void>>(Promise.resolve());
 
   function householdRuntime(database: SQLite.SQLiteDatabase) {
     return createMobileHouseholdRuntime(database, access, {
-      refreshTail: stateRefreshTail,
+      refreshTail: householdState.refreshTail,
       sessionGeneration: () => receiptState.sessionGenerationRef.current,
       sessionTransitioning: () => receiptState.sessionTransitionRef.current,
       activeSessionId: () => receiptState.activeSessionIdRef.current,
       activeDraftId: () => receiptState.activeDraftIdRef.current,
-      setSchema,
-      setPending,
-      setFailedQueued,
-      setFailedOperations,
-      setPantry,
-      setStocktake,
-      setMovements,
-      setPurchases,
-      setPrices,
-      setProducts,
-      setMatchingMetrics,
+      setSchema: householdState.setSchema,
+      setPending: householdState.setPending,
+      setFailedQueued: householdState.setFailedQueued,
+      setFailedOperations: householdState.setFailedOperations,
+      setPantry: householdState.setPantry,
+      setStocktake: householdState.setStocktake,
+      setMovements: householdState.setMovements,
+      setPurchases: householdState.setPurchases,
+      setPrices: householdState.setPrices,
+      setProducts: householdState.setProducts,
+      setMatchingMetrics: householdState.setMatchingMetrics,
       setActiveSession: receiptState.setActiveSession,
       setRecoveryUpload: receiptState.setRecoveryUpload,
       setConfirmationNeedsRecovery: receiptState.setConfirmationNeedsRecovery,
@@ -153,7 +131,7 @@ export default function App() {
     setProductDetail,
     setMatchingLineId: receiptReviewUiState.setMatchingLineId,
     setProductSearch: receiptReviewUiState.setProductSearch,
-    setPantry,
+    setPantry: householdState.setPantry,
     setMessage: actionFeedback.setMessage,
     setScreen: (next) => setScreen(next),
     retainReceiptSource,
@@ -190,13 +168,13 @@ export default function App() {
   ]);
   const stocktakeActions = db && household ? createMobileStocktakeActions(db, access, {
     runBusy: actionFeedback.runBusy,
-    currentStocktake: () => stocktake,
+    currentStocktake: () => householdState.stocktake,
     stocktakeInput: () => stocktakeInput,
     replayThroughOperation: household.replayThroughOperation,
     refreshLocal: household.refreshLocal,
     refreshFailed: household.refreshAfterFailedOperation,
     refreshRemote: household.refreshRemote,
-    setStocktake,
+    setStocktake: householdState.setStocktake,
     setStocktakeInput,
     setScreen: (next) => setScreen(next),
     setMessage: actionFeedback.setMessage,
@@ -225,9 +203,9 @@ export default function App() {
     setMessage: actionFeedback.setMessage,
   }) : null;
 
-  if (screen === "stocktake" && stocktake) {
+  if (screen === "stocktake" && householdState.stocktake) {
     return <StocktakeScreen
-      stocktake={stocktake}
+      stocktake={householdState.stocktake}
       input={stocktakeInput}
       busy={actionFeedback.busy}
       message={actionFeedback.message}
@@ -325,10 +303,10 @@ export default function App() {
 
   if (screen === "history") {
     return <HistoryScreen
-      matchingMetrics={matchingMetrics}
-      purchases={purchases}
-      prices={prices}
-      movements={movements}
+      matchingMetrics={householdState.matchingMetrics}
+      purchases={householdState.purchases}
+      prices={householdState.prices}
+      movements={householdState.movements}
       onBack={() => setScreen("kitchen")}
     />;
   }
@@ -337,17 +315,17 @@ export default function App() {
     databaseReady={Boolean(db)}
     busy={actionFeedback.busy}
     session={receiptState.session}
-    stocktake={stocktake}
-    failedOperations={failedOperations}
+    stocktake={householdState.stocktake}
+    failedOperations={householdState.failedOperations}
     message={actionFeedback.message}
     error={actionFeedback.error}
-    pantry={pantry}
+    pantry={householdState.pantry}
     correctionInputs={inventoryUiState.correctionInputs}
     expiryInputs={inventoryUiState.expiryInputs}
     canUndo={Boolean(inventoryUiState.undoableMovement)}
-    pending={pending}
-    failedQueued={failedQueued}
-    schema={schema}
+    pending={householdState.pending}
+    failedQueued={householdState.failedQueued}
+    schema={householdState.schema}
     onShowHistory={() => setScreen("history")}
     onAddPurchase={() => setScreen("intake")}
     onTakeReceipt={() => receiptMediaActions?.takeReceipt()}

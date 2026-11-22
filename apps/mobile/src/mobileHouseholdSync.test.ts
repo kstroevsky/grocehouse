@@ -50,6 +50,16 @@ test("mobile household sync bridge replays durable work before publishing a chan
   };
   const events: string[] = [];
   const pantryWrites: PantryItem[][] = [];
+  const stocktakeWrites: Array<HouseholdSnapshot["stocktake"]> = [];
+  const movementWrites: Array<HouseholdSnapshot["movements"]> = [];
+  const purchaseWrites: Array<HouseholdSnapshot["purchases"]> = [];
+  const priceWrites: Array<HouseholdSnapshot["prices"]> = [];
+  const productWrites: Array<HouseholdSnapshot["products"]> = [];
+  const matchingMetricWrites: Array<HouseholdSnapshot["matchingMetrics"] | null> = [];
+  const schemaWrites: string[] = [];
+  const pendingWrites: number[] = [];
+  const failedQueuedWrites: number[] = [];
+  const failedOperationWrites: unknown[][] = [];
 
   const data: MobileHouseholdSyncData = {
     schemaVersion: async () => "1",
@@ -91,20 +101,20 @@ test("mobile household sync bridge replays durable work before publishing a chan
       events.push("replay");
       return { succeeded: 1, failed: 0 };
     },
-    setSchema: () => undefined,
-    setPending: () => undefined,
-    setFailedQueued: () => undefined,
-    setFailedOperations: () => undefined,
+    setSchema: (next) => { schemaWrites.push(next); },
+    setPending: (next) => { pendingWrites.push(next); },
+    setFailedQueued: (next) => { failedQueuedWrites.push(next); },
+    setFailedOperations: (next) => { failedOperationWrites.push(next); },
     setPantry: (next) => {
       pantryWrites.push(next);
       events.push(`publish:${next.length}`);
     },
-    setStocktake: () => undefined,
-    setMovements: () => undefined,
-    setPurchases: () => undefined,
-    setPrices: () => undefined,
-    setProducts: () => undefined,
-    setMatchingMetrics: () => undefined,
+    setStocktake: (next) => { stocktakeWrites.push(next); },
+    setMovements: (next) => { movementWrites.push(next); },
+    setPurchases: (next) => { purchaseWrites.push(next); },
+    setPrices: (next) => { priceWrites.push(next); },
+    setProducts: (next) => { productWrites.push(next); },
+    setMatchingMetrics: (next) => { matchingMetricWrites.push(next); },
     setActiveSession: () => undefined,
     setRecoveryUpload: () => undefined,
     setConfirmationNeedsRecovery: () => undefined,
@@ -121,4 +131,14 @@ test("mobile household sync bridge replays durable work before publishing a chan
     "publish:1",
   ]);
   assert.deepEqual(pantryWrites.at(-1), remotePantry);
+  assert.equal(stocktakeWrites.at(-1), remoteSnapshot.stocktake);
+  assert.equal(movementWrites.at(-1), remoteSnapshot.movements);
+  assert.equal(purchaseWrites.at(-1), remoteSnapshot.purchases);
+  assert.equal(priceWrites.at(-1), remoteSnapshot.prices);
+  assert.equal(productWrites.at(-1), remoteSnapshot.products);
+  assert.equal(matchingMetricWrites.at(-1), remoteSnapshot.matchingMetrics);
+  assert.equal(schemaWrites.at(-1), "1");
+  assert.equal(pendingWrites.at(-1), 0);
+  assert.equal(failedQueuedWrites.at(-1), 0);
+  assert.deepEqual(failedOperationWrites.at(-1), []);
 });
