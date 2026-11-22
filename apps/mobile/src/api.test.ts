@@ -1,0 +1,374 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  ApiRequestError,
+  assignRecoveryCandidate,
+  confirmDraft,
+  createImageDraft,
+  deleteProductConversionEdge,
+  fetchHouseholdSnapshot,
+  fetchPantry,
+  recoveryPhotoMediaSource,
+  updateStocktakeItem,
+  uploadRecoveryPhoto,
+} from "./api";
+import { getMobileAccessContext } from "./accessContext";
+import { replayFailureState } from "./outbox";
+
+interface CapturedRequest {
+  input: RequestInfo | URL;
+  init?: RequestInit;
+}
+
+type FetchHandler = (request: CapturedRequest) => Response | Promise<Response>;
+
+class RecordingFormData {
+  readonly entries: Array<{ name: string; value: unknown }> = [];
+
+  append(name: string, value: unknown): void {
+    this.entries.push({ name, value });
+  }
+}
+
+async function withFetch<T>(handler: FetchHandler, run: (requests: CapturedRequest[]) => Promise<T>): Promise<T> {
+  const originalFetch = globalThis.fetch;
+  const requests: CapturedRequest[] = [];
+  globalThis.fetch = (async (input, init) => {
+    const request = { input, init };
+    requests.push(request);
+    return handler(request);
+  }) as typeof fetch;
+
+  try {
+    return await run(requests);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+}
+
+async function withRecordingFormData<T>(run: () => Promise<T>): Promise<T> {
+  const originalFormData = globalThis.FormData;
+  globalThis.FormData = RecordingFormData as unknown as typeof FormData;
+
+  try {
+    return await run();
+  } finally {
+    globalThis.FormData = originalFormData;
+  }
+}
+
+function jsonResponse(body: unknown, status = 200, statusText = "OK"): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    statusText,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+function requestUrl(request: CapturedRequest): URL {
+  return new URL(String(request.input));
+}
+
+function requestHeaders(request: CapturedRequest): Headers {
+  return new Headers(request.init?.headers);
+}
+
+function requestBody(request: CapturedRequest): Record<string, unknown> {
+  return JSON.parse(String(request.init?.body)) as Record<string, unknown>;
+}
+
+function restoreEnvironment(name: string, value: string | undefined): void {
+  if (value === undefined) delete process.env[name];
+  else process.env[name] = value;
+}
+
+test("GET requests preserve configured household identity and omit body headers", async () => {
+  const previousHousehold = process.env.EXPO_PUBLIC_GROCERIES_HOUSEHOLD_ID;
+  const previousMember = process.env.EXPO_PUBLIC_GROCERIES_MEMBER_ID;
+  process.env.EXPO_PUBLIC_GROCERIES_HOUSEHOLD_ID = "household:custom";
+  process.env.EXPO_PUBLIC_GROCERIES_MEMBER_ID = "member:custom";
+
+  try {
+    await withFetch(() => jsonResponse({ pantry: [] }), async (requests) => {
+      assert.deepEqual(await fetchPantry(), []);
+      assert.equal(requests.length, 1);
+      assert.ok(requestUrl(requests[0]).pathname.endsWith("/pantry"));
+      assert.equal(requests[0].init?.method, undefined);
+      assert.equal(requests[0].init?.body, undefined);
+      assert.equal(requestHeaders(requests[0]).get("content-type"), null);
+      assert.equal(requestHeaders(requests[0]).get("x-groceries-household-id"), "household:custom");
+      assert.equal(requestHeaders(requests[0]).get("x-groceries-member-id"), "member:custom");
+    });
+  } finally {
+    restoreEnvironment("EXPO_PUBLIC_GROCERIES_HOUSEHOLD_ID", previousHousehold);
+    restoreEnvironment("EXPO_PUBLIC_GROCERIES_MEMBER_ID", previousMember);
+  }
+});
+
+test("household snapshot revision is encoded and omitted when absent", async () => {
+  await withFetch(() => jsonResponse({ sync: { revision: "revision-1" } }), async (requests) => {
+    const revision = "rev/1 ?&";
+    assert.deepEqual(await fetchHouseholdSnapshot(revision), { revision: "revision-1" });
+    assert.ok(requestUrl(requests[0]).pathname.endsWith("/household/snapshot"));
+    assert.equal(requestUrl(requests[0]).searchParams.get("revision"), revision);
+
+    await fetchHouseholdSnapshot();
+    assert.equal(requestUrl(requests[1]).search, "");
+  });
+});
+
+test("stocktake item updates preserve encoded identifiers and omit irrelevant fields", async () => {
+  await withFetch(() => jsonResponse({ stocktake: { id: "stocktake-1" } }), async (requests) => {
+    await updateStocktakeItem({
+      sessionId: "session/one",
+      itemId: "item ?one",
+      action: "count",
+      countedRemaining: 0,
+      expectedState: "counted",
+      expectedCountedRemaining: 2,
+      operationId: "count-op-1",
+      eventAt: "2026-11-22T00:00:00.000Z",
+    });
+    await updateStocktakeItem({
+      sessionId: "session/one",
+      itemId: "item-two",
+      action: "skip",
+      expectedState: "unseen",
+      operationId: "skip-op-1",
+    });
+
+    assert.equal(requestUrl(requests[0]).pathname.endsWith("/stocktakes/session%2Fone/items/item%20%3Fone"), true);
+    assert.equal(requests[0].init?.method, "PATCH");
+    assert.equal(requestHeaders(requests[0]).get("content-type"), "application/json");
+    assert.deepEqual(requestBody(requests[0]), {
+      action: "count",
+      countedRemaining: 0,
+      expectedState: "counted",
+      expectedCountedRemaining: 2,
+      operationId: "count-op-1",
+      eventAt: "2026-11-22T00:00:00.000Z",
+    });
+    assert.deepEqual(requestBody(requests[1]), {
+      action: "skip",
+      expectedState: "unseen",
+      operationId: "skip-op-1",
+    });
+  });
+});
+
+test("receipt confirmation preserves revision guards and an optional line subset", async () => {
+  const draft = { id: "draft/one", reviewRevision: 7, productMatchRevision: 9 };
+  await withFetch(() => jsonResponse({ confirmation: {}, pantry: [] }), async (requests) => {
+    await confirmDraft(draft, "confirm-op-1", ["line-2", "line-1"], "2026-11-22T00:00:00.000Z");
+    await confirmDraft(draft, "confirm-op-2");
+
+    assert.equal(requestUrl(requests[0]).pathname.endsWith("/receipt-drafts/draft%2Fone/confirm"), true);
+    assert.equal(requests[0].init?.method, "POST");
+    assert.deepEqual(requestBody(requests[0]), {
+      operationId: "confirm-op-1",
+      reviewRevision: 7,
+      productMatchRevision: 9,
+      lineIds: ["line-2", "line-1"],
+      eventAt: "2026-11-22T00:00:00.000Z",
+    });
+    assert.deepEqual(requestBody(requests[1]), {
+      operationId: "confirm-op-2",
+      reviewRevision: 7,
+      productMatchRevision: 9,
+    });
+  });
+});
+
+test("receipt intake uses multipart upload with an encoded intake identifier", async () => {
+  await withRecordingFormData(() => withFetch(() => jsonResponse({ draft: { id: "draft-1" } }), async (requests) => {
+    assert.deepEqual(await createImageDraft({
+      intakeId: "intake /one",
+      uri: "file:///receipts/receipt.PNG",
+      originalName: "Receipt.PNG",
+    }), { id: "draft-1" });
+
+    const request = requests[0];
+    const url = requestUrl(request);
+    assert.ok(url.pathname.endsWith("/receipt-drafts/from-image"));
+    assert.equal(url.searchParams.get("intakeId"), "intake /one");
+    assert.equal(request.init?.method, "POST");
+    assert.equal(requestHeaders(request).get("content-type"), null);
+    assert.equal(requestHeaders(request).has("x-groceries-household-id"), true);
+    const form = request.init?.body as unknown as RecordingFormData;
+    assert.ok(form instanceof RecordingFormData);
+    assert.deepEqual(form.entries, [{
+      name: "file",
+      value: { uri: "file:///receipts/receipt.PNG", name: "Receipt.PNG", type: "image/png" },
+    }]);
+  }));
+});
+
+test("recovery photo upload and streamed media access retain encoded IDs and identity headers", async () => {
+  await withRecordingFormData(() => withFetch(() => jsonResponse({ recoveryPhoto: { id: "photo-1" } }), async (requests) => {
+    assert.deepEqual(await uploadRecoveryPhoto({
+      draftId: "draft /one",
+      photoId: "photo?one",
+      uri: "file:///recovery/photo.jpg",
+      originalName: "Photo.JPG",
+    }), { id: "photo-1" });
+
+    const request = requests[0];
+    const url = requestUrl(request);
+    assert.ok(url.pathname.endsWith("/receipt-drafts/draft%20%2Fone/recovery-photos"));
+    assert.equal(url.searchParams.get("photoId"), "photo?one");
+    assert.equal(request.init?.method, "POST");
+    assert.equal(requestHeaders(request).get("content-type"), null);
+    const form = request.init?.body as unknown as RecordingFormData;
+    assert.deepEqual(form.entries, [{
+      name: "file",
+      value: { uri: "file:///recovery/photo.jpg", name: "Photo.JPG", type: "image/jpeg" },
+    }]);
+
+    const source = recoveryPhotoMediaSource("draft /one", "photo?one");
+    const sourceUrl = new URL(source.uri);
+    const access = getMobileAccessContext();
+    assert.ok(sourceUrl.pathname.endsWith("/receipt-drafts/draft%20%2Fone/recovery-photos/photo%3Fone/media"));
+    assert.equal(source.headers["x-groceries-household-id"], access.householdId);
+    assert.equal(source.headers["x-groceries-member-id"], access.memberId);
+  }));
+});
+
+test("recovery candidate assignment preserves operation and revision metadata", async () => {
+  await withFetch(() => jsonResponse({ draft: {}, recoveryPhotos: [] }), async (requests) => {
+    await assignRecoveryCandidate({
+      draftId: "draft-1",
+      photoId: "photo-1",
+      candidateId: "candidate-1",
+      assignmentId: "assignment-1",
+      lineId: "line-1",
+      productId: "product-1",
+      operationId: "assign-op-1",
+      reviewRevision: 4,
+      productMatchRevision: 6,
+      eventAt: "2026-11-22T00:00:00.000Z",
+    });
+
+    assert.equal(requests[0].init?.method, "PATCH");
+    assert.deepEqual(requestBody(requests[0]), {
+      action: "assign",
+      assignmentId: "assignment-1",
+      lineId: "line-1",
+      productId: "product-1",
+      operationId: "assign-op-1",
+      reviewRevision: 4,
+      productMatchRevision: 6,
+      eventAt: "2026-11-22T00:00:00.000Z",
+    });
+  });
+});
+
+test("DELETE requests omit JSON body and content type", async () => {
+  await withFetch(() => jsonResponse({ settings: { edges: [], preferences: {} } }), async (requests) => {
+    await deleteProductConversionEdge("product/one", "edge ?one");
+    assert.ok(requestUrl(requests[0]).pathname.endsWith("/products/product%2Fone/conversions/edge%20%3Fone"));
+    assert.equal(requests[0].init?.method, "DELETE");
+    assert.equal(requests[0].init?.body, undefined);
+    assert.equal(requestHeaders(requests[0]).get("content-type"), null);
+  });
+});
+
+test("HTTP errors retain status and message for outbox replay classification", async () => {
+  await withFetch(() => jsonResponse({ message: "Revision conflict" }, 409, "Conflict"), async () => {
+    await assert.rejects(fetchPantry(), (error: unknown) => {
+      assert.ok(error instanceof ApiRequestError);
+      assert.equal(error.status, 409);
+      assert.equal(error.message, "Revision conflict");
+      assert.equal(replayFailureState(error), "failed");
+      return true;
+    });
+  });
+
+  await withFetch(() => jsonResponse({ message: "Temporary service failure" }, 503, "Service Unavailable"), async () => {
+    await assert.rejects(fetchPantry(), (error: unknown) => {
+      assert.ok(error instanceof ApiRequestError);
+      assert.equal(error.status, 503);
+      assert.equal(replayFailureState(error), "pending");
+      return true;
+    });
+  });
+});
+
+test("network failures remain retryable and preserve the original error", async () => {
+  const networkError = new TypeError("Network request failed");
+  await withFetch(() => {
+    throw networkError;
+  }, async () => {
+    await assert.rejects(fetchPantry(), (error: unknown) => error === networkError);
+    assert.equal(replayFailureState(networkError), "pending");
+  });
+});
+
+test("non-JSON HTTP errors retain status for outbox replay classification", async () => {
+  await withFetch(
+    () => new Response("upstream unavailable", { status: 409, statusText: "Conflict" }),
+    async () => {
+      await assert.rejects(fetchPantry(), (error: unknown) => {
+        assert.ok(error instanceof ApiRequestError);
+        assert.equal(error.status, 409);
+        assert.equal(error.message, "409 Conflict");
+        assert.equal(replayFailureState(error), "failed");
+        return true;
+      });
+    },
+  );
+});
+
+test("multipart non-JSON HTTP errors retain their status", async () => {
+  await withRecordingFormData(() => withFetch(
+    () => new Response("gateway unavailable", { status: 503, statusText: "Service Unavailable" }),
+    async () => {
+      await assert.rejects(uploadRecoveryPhoto({
+        draftId: "draft-1",
+        photoId: "photo-1",
+        uri: "file:///recovery/photo.jpg",
+        originalName: "Photo.jpg",
+      }), (error: unknown) => {
+        assert.ok(error instanceof ApiRequestError);
+        assert.equal(error.status, 503);
+        assert.equal(replayFailureState(error), "pending");
+        return true;
+      });
+    },
+  ));
+});
+
+test("successful responses still reject malformed JSON", async () => {
+  await withFetch(() => new Response("unexpected response", { status: 200 }), async () => {
+    await assert.rejects(fetchPantry(), SyntaxError);
+  });
+});
+
+test("multipart HTTP errors preserve their API status", async () => {
+  await withRecordingFormData(() => withFetch(
+    () => jsonResponse({ message: "Detector is temporarily unavailable" }, 503, "Service Unavailable"),
+    async () => {
+      await assert.rejects(uploadRecoveryPhoto({
+        draftId: "draft-1",
+        photoId: "photo-1",
+        uri: "file:///recovery/photo.jpg",
+        originalName: "Photo.jpg",
+      }), (error: unknown) => {
+        assert.ok(error instanceof ApiRequestError);
+        assert.equal(error.status, 503);
+        assert.equal(replayFailureState(error), "pending");
+        return true;
+      });
+    },
+  ));
+});
+
+test("recovery upload rejects a successful response without retained photo evidence", async () => {
+  await withRecordingFormData(() => withFetch(() => jsonResponse({}), async () => {
+    await assert.rejects(uploadRecoveryPhoto({
+      draftId: "draft-1",
+      photoId: "photo-1",
+      uri: "file:///recovery/photo.jpg",
+      originalName: "Photo.jpg",
+    }), /without retained evidence/);
+  }));
+});

@@ -267,6 +267,16 @@ export class ApiRequestError extends Error {
   }
 }
 
+function parseResponseBody(text: string, response: Response): unknown {
+  if (!text) return {};
+  try {
+    return JSON.parse(text) as unknown;
+  } catch (error) {
+    if (response.ok) throw error;
+    return {};
+  }
+}
+
 async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers);
   for (const [name, value] of Object.entries(accessHeaders())) headers.set(name, value);
@@ -278,7 +288,7 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
     headers,
   });
   const text = await response.text();
-  const body = text ? JSON.parse(text) as unknown : {};
+  const body = parseResponseBody(text, response);
   if (!response.ok) {
     const message = typeof body === "object" && body !== null && "message" in body
       ? String((body as { message: unknown }).message)
@@ -290,7 +300,7 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
 
 async function responseJson<T>(response: Response): Promise<T> {
   const text = await response.text();
-  const body = text ? JSON.parse(text) as unknown : {};
+  const body = parseResponseBody(text, response);
   if (!response.ok) {
     const message = typeof body === "object" && body !== null && "message" in body
       ? String((body as { message: unknown }).message)
