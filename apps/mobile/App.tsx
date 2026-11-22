@@ -75,6 +75,7 @@ import { type ReplayDispatchResult } from "./src/outbox";
 import { createOutboxReplayCoordinator, dispatchMobileOutboxOperation } from "./src/outboxReplay";
 import { createOutboxReplayApplication } from "./src/outboxReplayApplication";
 import { createHouseholdSyncWorkflow } from "./src/householdSyncWorkflow";
+import { HistoryScreen } from "./src/historyScreen";
 import { createInventoryMutationWorkflow } from "./src/inventoryMutationWorkflow";
 import { useProductWorkflow } from "./src/productWorkflow";
 import { createQueuedChangesWorkflow, queuedChangeLabel } from "./src/queuedChangesWorkflow";
@@ -82,6 +83,7 @@ import { releaseRecoveryPhotoSource, retainRecoveryPhotoSource } from "./src/rec
 import { createReceiptQueue } from "./src/receiptQueue";
 import { createReceiptConfirmationWorkflow, isPendingReceiptLine } from "./src/receiptConfirmationWorkflow";
 import { createReceiptIntakeWorkflow, type PendingRecoveryUpload } from "./src/receiptIntakeWorkflow";
+import { ReceiptIntakeScreen } from "./src/receiptIntakeScreen";
 import { createReceiptReviewWorkflow } from "./src/receiptReviewWorkflow";
 import { startReceiptRecoveryEvidenceLoad } from "./src/receiptRecoveryEvidence";
 import {
@@ -118,14 +120,6 @@ function freshnessLabel(value: NonNullable<PantryItem["freshnessAssessment"]>["a
 
 function recoveryClientId(prefix: "photo" | "assignment"): string {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-}
-
-function priceBasisLabel(item: PriceHistoryItem): string {
-  const basis = item.basis;
-  if (basis.kind === "line") return "receipt line";
-  if (basis.kind === "package") return `${basis.packages} package${basis.packages === 1 ? "" : "s"}`;
-  if (basis.kind === "piece") return `${basis.pieces} piece${basis.pieces === 1 ? "" : "s"}`;
-  return quantity(basis.quantity.value, basis.quantity.unit);
 }
 
 function operationId(prefix: string): string {
@@ -1262,105 +1256,27 @@ export default function App() {
   }
 
   if (screen === "intake") {
-    return (
-      <View style={styles.screen}>
-        <StatusBar style="dark" />
-        <ScrollView contentContainerStyle={styles.content}>
-          <Text accessibilityRole="header" style={styles.title}>Add purchase</Text>
-          {session ? (
-            <>
-              <Image source={{ uri: session.source_uri }} style={styles.receiptImage} resizeMode="contain" />
-              <Text style={styles.subtitle}>{session.source_name}</Text>
-              <Text style={styles.note}>Local receipt OCR with explicit review before purchase confirmation</Text>
-              <Button label={busy ? "Analyzing receipt…" : "Analyze receipt"} onPress={analyzeReceipt} disabled={busy} />
-            </>
-          ) : (
-            <>
-              <Button label="Take receipt photo" onPress={takeReceipt} disabled={busy || !db} />
-              <Button label="Choose receipt image" secondary onPress={chooseReceipt} disabled={busy || !db} />
-            </>
-          )}
-          <Button label="Take another receipt photo" secondary onPress={takeReceipt} disabled={busy || !db} />
-          <Button label="Choose another receipt image" secondary onPress={chooseReceipt} disabled={busy || !db} />
-          <Button label="Back to Kitchen" secondary onPress={() => setScreen("kitchen")} />
-          {message ? <Text style={styles.success}>{message}</Text> : null}
-          {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
-        </ScrollView>
-      </View>
-    );
+    return <ReceiptIntakeScreen
+      session={session}
+      busy={busy}
+      databaseReady={Boolean(db)}
+      message={message}
+      error={error}
+      onAnalyze={analyzeReceipt}
+      onTakePhoto={takeReceipt}
+      onChooseImage={chooseReceipt}
+      onBack={() => setScreen("kitchen")}
+    />;
   }
 
   if (screen === "history") {
-    return (
-      <View style={styles.screen}>
-        <StatusBar style="dark" />
-        <ScrollView contentContainerStyle={styles.content}>
-          <Text accessibilityRole="header" style={styles.title}>History</Text>
-          {matchingMetrics ? (
-            <View style={styles.card}>
-              <Text style={styles.sectionTitle}>Matching quality</Text>
-              <View style={styles.metricRow}>
-                <Text style={styles.note}>History-eligible lines</Text>
-                <Text style={styles.strong}>{matchingMetrics.repeatAliasEligible}</Text>
-              </View>
-              <View style={styles.metricRow}>
-                <Text style={styles.note}>History preselection hit rate</Text>
-                <Text style={styles.strong}>
-                  {matchingMetrics.repeatAliasHitRate === null ? "Not measured" : `${Math.round(matchingMetrics.repeatAliasHitRate * 100)}% (${matchingMetrics.repeatAliasHits}/${matchingMetrics.repeatAliasEligible})`}
-                </Text>
-              </View>
-              <View style={styles.metricRow}>
-                <Text style={styles.note}>False preselection</Text>
-                <Text style={styles.strong}>
-                  {matchingMetrics.falsePreselectionRate === null
-                    ? `Not measured (${matchingMetrics.automaticPreselections} automatic matches)`
-                    : `${Math.round(matchingMetrics.falsePreselectionRate * 100)}% (${matchingMetrics.wrongPreselections}/${matchingMetrics.automaticPreselections})`}
-                </Text>
-              </View>
-              <View style={styles.metricRow}>
-                <Text style={styles.note}>Corrections · barcode scans · online searches</Text>
-                <Text style={styles.strong}>{matchingMetrics.corrections} · {matchingMetrics.barcodeScans} · {matchingMetrics.externalSearches}</Text>
-              </View>
-              <View style={styles.metricRow}>
-                <Text style={styles.note}>Completed reviews · average review time</Text>
-                <Text style={styles.strong}>
-                  {matchingMetrics.completedReviews} · {matchingMetrics.averageReviewDurationMs === null ? "—" : `${Math.round(matchingMetrics.averageReviewDurationMs / 1000)} s`}
-                </Text>
-              </View>
-              <Text style={styles.note}>False preselection counts only rejected automatic retailer/history matches. A zero-denominator result is not a passed gate.</Text>
-            </View>
-          ) : null}
-          <Text style={styles.sectionTitle}>Purchases</Text>
-          {purchases.map((purchase) => (
-            <View style={styles.card} key={purchase.id}>
-              <Text style={styles.strong}>{purchase.storeName}</Text>
-              <Text>{euro(purchase.printedTotalMinor)} · {purchase.lineCount} lines</Text>
-            </View>
-          ))}
-          <Text style={styles.sectionTitle}>Paid prices</Text>
-          {prices.map((price) => (
-            <View style={styles.card} key={price.id}>
-              <View style={styles.itemHeader}>
-                <View style={styles.itemText}>
-                  <Text style={styles.strong}>{price.displayName}</Text>
-                  <Text style={styles.note}>{price.storeName} · {price.rawText}</Text>
-                </View>
-                <Text style={styles.quantity}>{euro(price.paidMinor)}</Text>
-              </View>
-              <Text style={styles.note}>Basis · {priceBasisLabel(price)}</Text>
-            </View>
-          ))}
-          <Text style={styles.sectionTitle}>Movements</Text>
-          {movements.map((movement) => (
-            <View style={styles.card} key={movement.id}>
-              <Text style={styles.strong}>{movement.kind} · {movement.displayName}</Text>
-              <Text>{quantity(movement.quantity, movement.unit)}</Text>
-            </View>
-          ))}
-          <Button label="Back to Kitchen" secondary onPress={() => setScreen("kitchen")} />
-        </ScrollView>
-      </View>
-    );
+    return <HistoryScreen
+      matchingMetrics={matchingMetrics}
+      purchases={purchases}
+      prices={prices}
+      movements={movements}
+      onBack={() => setScreen("kitchen")}
+    />;
   }
 
   return (

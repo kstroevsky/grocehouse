@@ -1,3 +1,5 @@
+import type { PriceHistoryItem } from "./api";
+
 export function euro(minor: number): string {
   return new Intl.NumberFormat("de-DE", { style: "currency", currency: "EUR" }).format(minor / 100);
 }
@@ -16,4 +18,12 @@ export function formatProductValue(value: unknown): string {
   if (typeof value === "string") return value;
   if (typeof value === "number" || typeof value === "boolean") return String(value);
   return JSON.stringify(value, null, 2) ?? String(value);
+}
+
+export function priceBasisLabel(item: PriceHistoryItem): string {
+  const basis = item.basis;
+  if (basis.kind === "line") return "receipt line";
+  if (basis.kind === "package") return `${basis.packages} package${basis.packages === 1 ? "" : "s"}`;
+  if (basis.kind === "piece") return `${basis.pieces} piece${basis.pieces === 1 ? "" : "s"}`;
+  return quantity(basis.quantity.value, basis.quantity.unit);
 }
