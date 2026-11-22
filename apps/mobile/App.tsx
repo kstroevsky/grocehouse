@@ -9,8 +9,6 @@ import { getMobileAccessContext } from "./src/accessContext";
 import {
   applyStocktake,
   createStocktake,
-  fetchHouseholdPantrySync,
-  fetchHouseholdSnapshot,
   fetchDraft,
   fetchOpenStocktake,
   fetchProductDetail,
@@ -36,17 +34,10 @@ import {
   discardFailedOperation,
   enqueueOperation,
   outboxOperation,
-  householdSnapshotRevision,
-  householdSyncRevision,
-  readHouseholdReadCache,
-  readPantryCache,
   recoverInterruptedOperations,
   recoverFailedReceiptConfirmation,
   receiptSession,
-  replacePantryCacheFromSync,
   replaceCachedStocktake,
-  replaceHouseholdSnapshotFromSync,
-  schemaVersion,
   unresolvedOutbox,
   type OutboxRow,
   type ReceiptSessionRow,
@@ -55,7 +46,7 @@ import { openLocalDatabase } from "./src/localDb/database";
 import { initializeHouseholdDatabase, subscribeToForegroundSync } from "./src/householdLifecycle";
 import { type ReplayDispatchResult } from "./src/outbox";
 import { createMobileOutboxReplayCoordinator } from "./src/mobileOutboxReplay";
-import { createHouseholdSyncWorkflow } from "./src/householdSyncWorkflow";
+import { createMobileHouseholdSyncWorkflow } from "./src/mobileHouseholdSync";
 import { HistoryScreen } from "./src/historyScreen";
 import { createInventoryActions } from "./src/inventoryActions";
 import { createInventoryMutationWorkflow } from "./src/inventoryMutationWorkflow";
@@ -178,37 +169,11 @@ export default function App() {
   }
 
   function householdSyncWorkflow(database: SQLite.SQLiteDatabase) {
-    return createHouseholdSyncWorkflow<ReceiptSessionRow, OutboxRow>({
+    return createMobileHouseholdSyncWorkflow(database, access, {
       refreshTail: stateRefreshTail,
       sessionGeneration: () => sessionGenerationRef.current,
       sessionTransitioning: () => sessionTransitionRef.current,
-      schemaVersion: () => schemaVersion(database),
-      unresolvedOutbox: () => unresolvedOutbox(database, access),
-      readPantryCache: () => readPantryCache(database, access),
-      readHouseholdReadCache: () => readHouseholdReadCache(database, access),
-      activeReceiptSession: () => activeReceiptSession(database, access),
-      householdSyncRevision: () => householdSyncRevision(database, access),
-      fetchHouseholdPantrySync,
-      replacePantryCacheFromSync: (pantry, revision) => replacePantryCacheFromSync(database, access, pantry, revision),
-      householdSnapshotRevision: () => householdSnapshotRevision(database, access),
-      fetchHouseholdSnapshot,
-      replaceHouseholdSnapshotFromSync: (snapshot, revision) => replaceHouseholdSnapshotFromSync(
-        database,
-        access,
-        snapshot.pantry,
-        {
-          stocktake: snapshot.stocktake,
-          movements: snapshot.movements,
-          purchases: snapshot.purchases,
-          prices: snapshot.prices,
-          products: snapshot.products,
-          matchingMetrics: snapshot.matchingMetrics,
-        },
-        revision,
-      ),
       replayQueuedOperations: () => replayQueuedOperations(database),
-      replaceCachedStocktake: (stocktake) => replaceCachedStocktake(database, access, stocktake),
-      fetchOpenStocktake,
       setSchema,
       setPending,
       setFailedQueued,
