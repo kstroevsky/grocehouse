@@ -9,9 +9,6 @@ import {
   createStocktakeRequestSchema,
   createFixtureDraftRequestSchema,
   externalProductSearchRequestSchema,
-  openLotRequestSchema,
-  recordFreshnessAssessmentRequestSchema,
-  recordPrintedExpiryRequestSchema,
   receiptRecoveryAssignmentRequestSchema,
   receiptRecoveryCandidateRequestSchema,
   resolveDuplicateReviewRequestSchema,
@@ -60,6 +57,11 @@ import {
 import { registerRecipeRoutes } from "./routes/recipes/recipeRoutes.js";
 import { registerPreparationRoutes } from "./routes/preparations/preparationRoutes.js";
 import { registerShoppingRoutes } from "./routes/shopping/shoppingRoutes.js";
+import {
+  registerHistoryRoutes,
+  registerLotEventRoutes,
+  registerPantryRoutes,
+} from "./routes/inventory/inventoryRoutes.js";
 import {
   decodeHouseholdBackup,
   exportHouseholdBackup,
@@ -3501,10 +3503,7 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
 
   registerExternalProductDataRoutes(app, { db, accessFor, apiError });
 
-  app.get("/pantry", async (request) => {
-    const access = accessFor(request);
-    return { pantry: await loadPantry(db, access.householdId) };
-  });
+  registerPantryRoutes(app, { db, accessFor, loadPantry });
 
   app.post("/stocktakes", async (request) => {
     const access = accessFor(request);
@@ -3877,222 +3876,14 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
   });
 
   registerProductCatalogRoutes(app, { db, accessFor, loadProducts, matchingMetricsSummary });
-  app.get("/history/purchases", async (request) => {
-    const access = accessFor(request);
-    return { purchases: await historyPurchases(db, access.householdId) };
+  registerHistoryRoutes(app, {
+    db,
+    accessFor,
+    historyPurchases,
+    historyMovements,
+    historyPrices,
   });
-  app.get("/history/movements", async (request) => {
-    const access = accessFor(request);
-    return { movements: await historyMovements(db, access.householdId) };
-  });
-  app.get("/history/prices", async (request) => {
-    const access = accessFor(request);
-    return { prices: await historyPrices(db, access.householdId) };
-  });
-
-  app.post<{ Params: { lotId: string } }>("/lots/:lotId/open", async (request) => {
-    const access = accessFor(request);
-    const body = openLotRequestSchema.parse(request.body);
-    const storageOperationId = operationStorageId(access.householdId, body.operationId);
-    const hash = payloadHash({ kind: "open_lot", lotId: request.params.lotId });
-    const result = await db.transaction(async (tx) => {
-      await lockOperationKey(tx, storageOperationId);
-      const prior = await readExistingOperation(tx, access.householdId, body.operationId, hash);
-      if (prior) return prior;
-
-      const lotResult = await tx.query<{ id: string } & Record<string, unknown>>(
-        `SELECT id
-           FROM stock_lots
-          WHERE id=$1 AND household_id=$2
-          FOR UPDATE`,
-        [request.params.lotId, access.householdId],
-      );
-      if (!lotResult.rows[0]) throw apiError(404, `Lot ${request.params.lotId} was not found`);
-
-      const opened = await tx.query<{ id: string; occurred_at: string | Date } & Record<string, unknown>>(
-        `SELECT id, occurred_at
-           FROM stock_lot_events
-          WHERE household_id=$1 AND lot_id=$2 AND kind='opened'
-          LIMIT 1`,
-        [access.householdId, request.params.lotId],
-      );
-      if (opened.rows[0]) {
-        throw apiError(409, `Lot ${request.params.lotId} was already opened at ${iso(opened.rows[0].occurred_at)}`);
-      }
-
-      const eventAt = body.eventAt ?? new Date().toISOString();
-      await tx.query(
-        `INSERT INTO operation_intents
-          (id, household_id, client_operation_id, kind, payload_hash, state, original_event_at)
-         VALUES($1,$2,$3,'open_lot',$4,'started',$5)`,
-        [storageOperationId, access.householdId, body.operationId, hash, eventAt],
-      );
-      const eventId = `${storageOperationId}:lot-event`;
-      await tx.query(
-        `INSERT INTO stock_lot_events
-          (id, household_id, lot_id, operation_id, kind, occurred_at, created_by_member_id)
-         VALUES($1,$2,$3,$4,'opened',$5,$6)`,
-        [eventId, access.householdId, request.params.lotId, storageOperationId, eventAt, access.memberId],
-      );
-      const summary = { eventId, lotId: request.params.lotId, openedAt: eventAt };
-      await tx.query(
-        `UPDATE operation_intents
-            SET state='committed', result_json=$3::jsonb, updated_at=now()
-          WHERE id=$1 AND household_id=$2`,
-        [storageOperationId, access.householdId, JSON.stringify(summary)],
-      );
-      return summary;
-    });
-    return { result, pantry: await loadPantry(db, access.householdId) };
-  });
-
-  app.post<{ Params: { lotId: string } }>("/lots/:lotId/printed-expiry", async (request) => {
-    const access = accessFor(request);
-    const body = recordPrintedExpiryRequestSchema.parse(request.body);
-    const storageOperationId = operationStorageId(access.householdId, body.operationId);
-    const hash = payloadHash({
-      kind: "record_printed_expiry",
-      lotId: request.params.lotId,
-      date: body.date,
-      source: body.source,
-    });
-    const result = await db.transaction(async (tx) => {
-      await lockOperationKey(tx, storageOperationId);
-      const prior = await readExistingOperation(tx, access.householdId, body.operationId, hash);
-      if (prior) return prior;
-
-      const lotResult = await tx.query<{ id: string } & Record<string, unknown>>(
-        `SELECT id
-           FROM stock_lots
-          WHERE id=$1 AND household_id=$2
-          FOR UPDATE`,
-        [request.params.lotId, access.householdId],
-      );
-      if (!lotResult.rows[0]) throw apiError(404, `Lot ${request.params.lotId} was not found`);
-
-      const existing = await tx.query<{
-        source_kind: string;
-        value_json: unknown;
-      } & Record<string, unknown>>(
-        `SELECT source_kind, value_json
-           FROM stock_lot_evidence
-          WHERE household_id=$1 AND lot_id=$2 AND kind='printed_expiry'
-          LIMIT 1`,
-        [access.householdId, request.params.lotId],
-      );
-      if (existing.rows[0]) {
-        const value = jsonValue<{ date?: unknown }>(existing.rows[0].value_json as { date?: unknown } | string | null);
-        const existingDate = typeof value?.date === "string" ? value.date : "unknown";
-        throw apiError(
-          409,
-          `Lot ${request.params.lotId} already has printed expiry ${existingDate} from ${existing.rows[0].source_kind}`,
-        );
-      }
-
-      const eventAt = body.eventAt ?? new Date().toISOString();
-      await tx.query(
-        `INSERT INTO operation_intents
-          (id, household_id, client_operation_id, kind, payload_hash, state, original_event_at)
-         VALUES($1,$2,$3,'record_printed_expiry',$4,'started',$5)`,
-        [storageOperationId, access.householdId, body.operationId, hash, eventAt],
-      );
-      const evidenceId = `${storageOperationId}:lot-evidence`;
-      await tx.query(
-        `INSERT INTO stock_lot_evidence
-          (id, household_id, lot_id, operation_id, kind, source_kind, value_json, observed_at, recorded_by_member_id)
-         VALUES($1,$2,$3,$4,'printed_expiry',$5,$6::jsonb,$7,$8)`,
-        [
-          evidenceId,
-          access.householdId,
-          request.params.lotId,
-          storageOperationId,
-          body.source,
-          JSON.stringify({ date: body.date }),
-          eventAt,
-          access.memberId,
-        ],
-      );
-      const summary = {
-        evidenceId,
-        lotId: request.params.lotId,
-        date: body.date,
-        source: body.source,
-        observedAt: eventAt,
-      };
-      await tx.query(
-        `UPDATE operation_intents
-            SET state='committed', result_json=$3::jsonb, updated_at=now()
-          WHERE id=$1 AND household_id=$2`,
-        [storageOperationId, access.householdId, JSON.stringify(summary)],
-      );
-      return summary;
-    });
-    return { result, pantry: await loadPantry(db, access.householdId) };
-  });
-
-  app.post<{ Params: { lotId: string } }>("/lots/:lotId/freshness-assessment", async (request) => {
-    const access = accessFor(request);
-    const body = recordFreshnessAssessmentRequestSchema.parse(request.body);
-    const storageOperationId = operationStorageId(access.householdId, body.operationId);
-    const hash = payloadHash({
-      kind: "freshness_assessment",
-      lotId: request.params.lotId,
-      assessment: body.assessment,
-      ...(body.note !== undefined ? { note: body.note } : {}),
-    });
-    const result = await db.transaction(async (tx) => {
-      await lockOperationKey(tx, storageOperationId);
-      const prior = await readExistingOperation(tx, access.householdId, body.operationId, hash);
-      if (prior) return prior;
-
-      const lotResult = await tx.query<{ id: string } & Record<string, unknown>>(
-        `SELECT id
-           FROM stock_lots
-          WHERE id=$1 AND household_id=$2
-          FOR UPDATE`,
-        [request.params.lotId, access.householdId],
-      );
-      if (!lotResult.rows[0]) throw apiError(404, `Lot ${request.params.lotId} was not found`);
-
-      const eventAt = body.eventAt ?? new Date().toISOString();
-      await tx.query(
-        `INSERT INTO operation_intents
-          (id, household_id, client_operation_id, kind, payload_hash, state, original_event_at)
-         VALUES($1,$2,$3,'freshness_assessment',$4,'started',$5)`,
-        [storageOperationId, access.householdId, body.operationId, hash, eventAt],
-      );
-      const eventId = `${storageOperationId}:lot-event`;
-      await tx.query(
-        `INSERT INTO stock_lot_events
-          (id, household_id, lot_id, operation_id, kind, occurred_at, created_by_member_id, metadata)
-         VALUES($1,$2,$3,$4,'freshness_assessment',$5,$6,$7::jsonb)`,
-        [
-          eventId,
-          access.householdId,
-          request.params.lotId,
-          storageOperationId,
-          eventAt,
-          access.memberId,
-          JSON.stringify({ assessment: body.assessment, ...(body.note !== undefined ? { note: body.note } : {}) }),
-        ],
-      );
-      const summary = {
-        eventId,
-        lotId: request.params.lotId,
-        assessment: body.assessment,
-        ...(body.note !== undefined ? { note: body.note } : {}),
-        assessedAt: eventAt,
-      };
-      await tx.query(
-        `UPDATE operation_intents
-            SET state='committed', result_json=$3::jsonb, updated_at=now()
-          WHERE id=$1 AND household_id=$2`,
-        [storageOperationId, access.householdId, JSON.stringify(summary)],
-      );
-      return summary;
-    });
-    return { result, pantry: await loadPantry(db, access.householdId) };
-  });
+  registerLotEventRoutes(app, { db, accessFor, apiError, iso, jsonValue, loadPantry });
 
   app.post<{ Params: { lotId: string } }>("/lots/:lotId/action", async (request) => {
     const access = accessFor(request);
