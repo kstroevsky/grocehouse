@@ -60,17 +60,7 @@ import {
   registerLotEventRoutes,
   registerPantryRoutes,
 } from "./routes/inventory/inventoryRoutes.js";
-import {
-  decodeHouseholdBackup,
-  exportHouseholdBackup,
-  householdBackupSummary,
-} from "./householdBackup.js";
-import {
-  HouseholdBackupImportConflictError,
-  HouseholdBackupSchemaError,
-  importHouseholdBackup,
-} from "./householdBackupImport.js";
-import { householdPantrySyncResult, householdSnapshotSyncResult } from "./householdSync.js";
+import { registerHouseholdRoutes } from "./routes/household/householdRoutes.js";
 import {
   learnProductAliases,
   normalizeProductAliasLabel,
@@ -3436,65 +3426,17 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
 
   registerShoppingRoutes(app, { db, accessFor, apiError });
 
-  app.get("/household/backup", async (request) => {
-    const access = accessFor(request);
-    return { backup: await exportHouseholdBackup(db, access.householdId) };
-  });
-
-  app.get<{ Querystring: { revision?: string } }>("/household/sync", async (request) => {
-    const access = accessFor(request);
-    const knownRevision = request.query.revision?.trim();
-    if (knownRevision && knownRevision.length > 200) throw apiError(400, "Household sync revision is too long");
-    return db.transaction(async (tx) => {
-      await tx.exec("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
-      const pantry = await loadPantry(tx, access.householdId);
-      return { sync: householdPantrySyncResult(access.householdId, pantry, knownRevision) };
-    });
-  });
-
-  app.get<{ Querystring: { revision?: string } }>("/household/snapshot", async (request) => {
-    const access = accessFor(request);
-    const knownRevision = request.query.revision?.trim();
-    if (knownRevision && knownRevision.length > 200) throw apiError(400, "Household snapshot revision is too long");
-    return db.transaction(async (tx) => {
-      await tx.exec("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
-      const snapshot = {
-        pantry: await loadPantry(tx, access.householdId),
-        stocktake: await loadOpenStocktake(tx, access.householdId) ?? null,
-        movements: await historyMovements(tx, access.householdId),
-        purchases: await historyPurchases(tx, access.householdId),
-        prices: await historyPrices(tx, access.householdId),
-        products: await loadProducts(tx, access.householdId),
-        matchingMetrics: await matchingMetricsSummary(tx, access.householdId),
-      };
-      return { sync: householdSnapshotSyncResult(access.householdId, snapshot, knownRevision) };
-    });
-  });
-
-  app.post("/household/backup/validate", async (request) => {
-    const access = accessFor(request);
-    try {
-      return { valid: true, summary: householdBackupSummary(decodeHouseholdBackup(request.body, access.householdId)) };
-    } catch (error) {
-      throw apiError(400, error instanceof Error ? error.message : "Invalid household backup");
-    }
-  });
-
-  app.post("/household/backup/import", async (request) => {
-    const access = accessFor(request);
-    let backup;
-    try {
-      backup = decodeHouseholdBackup(request.body, access.householdId);
-    } catch (error) {
-      throw apiError(400, error instanceof Error ? error.message : "Invalid household backup");
-    }
-    try {
-      return { result: await importHouseholdBackup(db, backup) };
-    } catch (error) {
-      if (error instanceof HouseholdBackupImportConflictError) throw apiError(409, error.message);
-      if (error instanceof HouseholdBackupSchemaError) throw apiError(400, error.message);
-      throw error;
-    }
+  registerHouseholdRoutes(app, {
+    db,
+    accessFor,
+    apiError,
+    loadPantry,
+    loadOpenStocktake,
+    historyMovements,
+    historyPurchases,
+    historyPrices,
+    loadProducts,
+    matchingMetricsSummary,
   });
 
   registerPreparationRoutes(app, { db, accessFor, loadPantry, apiError });

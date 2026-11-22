@@ -266,6 +266,28 @@ test("household sync is isolated and revisions are household scoped", async (con
   assert.notEqual(oneSync.revision, twoSync.revision);
 });
 
+test("household sync and snapshot reject revisions longer than 200 characters", async (context) => {
+  const { app, db } = await createTestServer();
+  context.after(() => app.close());
+  await seed(db);
+
+  const revision = "r".repeat(201);
+  const cases = [
+    { url: `/household/sync?revision=${revision}`, message: "Household sync revision is too long" },
+    { url: `/household/snapshot?revision=${revision}`, message: "Household snapshot revision is too long" },
+  ];
+
+  for (const route of cases) {
+    const response = await app.inject({
+      method: "GET",
+      url: route.url,
+      headers: headers(householdOne, memberOne),
+    });
+    assert.equal(response.statusCode, 400, response.body);
+    assert.ok(response.body.includes(route.message), response.body);
+  }
+});
+
 test(
   "two PostgreSQL API instances reject competing stale writes and converge on one household revision",
   { skip: !postgresDatabaseUrl },
