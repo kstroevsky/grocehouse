@@ -2,13 +2,22 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   ApiRequestError,
+  applyStocktake,
   assignRecoveryCandidate,
   confirmDraft,
+  correctStock,
+  createStocktake,
   createImageDraft,
   deleteProductConversionEdge,
+  fetchHouseholdPantrySync,
   fetchHouseholdSnapshot,
   fetchPantry,
+  fetchProductDetail,
   recoveryPhotoMediaSource,
+  saveProductConversionEdge,
+  saveProductUnitPreferences,
+  stockAction,
+  undoMovement,
   updateStocktakeItem,
   uploadRecoveryPhoto,
 } from "./api";
@@ -108,12 +117,16 @@ test("GET requests preserve configured household identity and omit body headers"
 test("household snapshot revision is encoded and omitted when absent", async () => {
   await withFetch(() => jsonResponse({ sync: { revision: "revision-1" } }), async (requests) => {
     const revision = "rev/1 ?&";
-    assert.deepEqual(await fetchHouseholdSnapshot(revision), { revision: "revision-1" });
-    assert.ok(requestUrl(requests[0]).pathname.endsWith("/household/snapshot"));
+    assert.deepEqual(await fetchHouseholdPantrySync(revision), { revision: "revision-1" });
+    assert.ok(requestUrl(requests[0]).pathname.endsWith("/household/sync"));
     assert.equal(requestUrl(requests[0]).searchParams.get("revision"), revision);
 
+    assert.deepEqual(await fetchHouseholdSnapshot(revision), { revision: "revision-1" });
+    assert.ok(requestUrl(requests[1]).pathname.endsWith("/household/snapshot"));
+    assert.equal(requestUrl(requests[1]).searchParams.get("revision"), revision);
+
     await fetchHouseholdSnapshot();
-    assert.equal(requestUrl(requests[1]).search, "");
+    assert.equal(requestUrl(requests[2]).search, "");
   });
 });
 
@@ -153,6 +166,26 @@ test("stocktake item updates preserve encoded identifiers and omit irrelevant fi
       expectedState: "unseen",
       operationId: "skip-op-1",
     });
+  });
+});
+
+test("stocktake creation and apply preserve encoded session IDs and operation metadata", async () => {
+  let responseCount = 0;
+  await withFetch(() => {
+    responseCount += 1;
+    return responseCount === 1
+      ? jsonResponse({ stocktake: { id: "session/one" } })
+      : jsonResponse({ stocktake: { id: "session/one" }, pantry: [], result: { corrections: [] } });
+  }, async (requests) => {
+    assert.deepEqual(await createStocktake({ sessionId: "session/one", locationScope: "fridge" }), { id: "session/one" });
+    await applyStocktake({ sessionId: "session/one", operationId: "apply-op-1", eventAt: "2026-11-22T00:00:00.000Z" });
+
+    assert.ok(requestUrl(requests[0]).pathname.endsWith("/stocktakes"));
+    assert.equal(requests[0].init?.method, "POST");
+    assert.deepEqual(requestBody(requests[0]), { sessionId: "session/one", locationScope: "fridge" });
+    assert.ok(requestUrl(requests[1]).pathname.endsWith("/stocktakes/session%2Fone/apply"));
+    assert.equal(requests[1].init?.method, "POST");
+    assert.deepEqual(requestBody(requests[1]), { operationId: "apply-op-1", eventAt: "2026-11-22T00:00:00.000Z" });
   });
 });
 
@@ -269,6 +302,72 @@ test("DELETE requests omit JSON body and content type", async () => {
     assert.equal(requests[0].init?.method, "DELETE");
     assert.equal(requests[0].init?.body, undefined);
     assert.equal(requestHeaders(requests[0]).get("content-type"), null);
+  });
+});
+
+test("product detail and conversion writes preserve encoded IDs and request bodies", async () => {
+  const edge = {
+    id: "edge-1",
+    fromUnit: "piece" as const,
+    toUnit: "g" as const,
+    factor: 500,
+    status: "exact" as const,
+    provenance: { kind: "user" },
+  };
+  const preferences = { preferredUseUnit: "g" as const, preferredShoppingUnit: "piece" as const };
+
+  await withFetch(() => jsonResponse({ detail: {}, settings: { edges: [edge], preferences } }), async (requests) => {
+    await fetchProductDetail("product/one");
+    await saveProductConversionEdge("product/one", edge);
+    await saveProductUnitPreferences("product/one", preferences);
+
+    assert.ok(requestUrl(requests[0]).pathname.endsWith("/products/product%2Fone"));
+    assert.equal(requests[0].init?.method, undefined);
+    assert.ok(requestUrl(requests[1]).pathname.endsWith("/products/product%2Fone/conversions"));
+    assert.equal(requests[1].init?.method, "PUT");
+    assert.deepEqual(requestBody(requests[1]), edge);
+    assert.ok(requestUrl(requests[2]).pathname.endsWith("/products/product%2Fone/unit-preferences"));
+    assert.equal(requests[2].init?.method, "PUT");
+    assert.deepEqual(requestBody(requests[2]), preferences);
+  });
+});
+
+test("inventory writes preserve zero-valued guards, operation IDs, and encoded movement IDs", async () => {
+  await withFetch(() => jsonResponse({ result: { movementId: "movement-1" }, pantry: [] }), async (requests) => {
+    assert.deepEqual(await stockAction({
+      lotId: "lot/one",
+      operationId: "consume-op-1",
+      kind: "consume",
+      expectedRemaining: 0,
+      quantity: 1,
+      unit: "piece",
+    }), { movementId: "movement-1", pantry: [] });
+    assert.deepEqual(await correctStock({
+      lotId: "lot/one",
+      operationId: "correct-op-1",
+      expectedRemaining: 0,
+      correctedRemaining: 3,
+      unit: "piece",
+    }), { movementId: "movement-1", pantry: [] });
+    assert.deepEqual(await undoMovement("movement/one", "undo-op-1"), []);
+
+    assert.ok(requestUrl(requests[0]).pathname.endsWith("/lots/lot%2Fone/action"));
+    assert.deepEqual(requestBody(requests[0]), {
+      operationId: "consume-op-1",
+      kind: "consume",
+      expectedRemaining: 0,
+      quantity: 1,
+      unit: "piece",
+    });
+    assert.ok(requestUrl(requests[1]).pathname.endsWith("/lots/lot%2Fone/correct"));
+    assert.deepEqual(requestBody(requests[1]), {
+      operationId: "correct-op-1",
+      expectedRemaining: 0,
+      correctedRemaining: 3,
+      unit: "piece",
+    });
+    assert.ok(requestUrl(requests[2]).pathname.endsWith("/movements/movement%2Fone/undo"));
+    assert.deepEqual(requestBody(requests[2]), { operationId: "undo-op-1" });
   });
 });
 
