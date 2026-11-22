@@ -26,7 +26,7 @@ import {
   type ReceiptSessionRow,
 } from "./src/localDb";
 import { openLocalDatabase } from "./src/localDb/database";
-import { initializeHouseholdDatabase, subscribeToForegroundSync } from "./src/householdLifecycle";
+import { createMobileHouseholdLifecycle } from "./src/mobileHouseholdLifecycle";
 import { createMobileHouseholdRuntime } from "./src/mobileHouseholdRuntime";
 import { createMobileInventoryActions } from "./src/mobileInventory";
 import { createMobileQueuedChangesActions } from "./src/mobileQueuedChanges";
@@ -169,33 +169,22 @@ export default function App() {
     });
   }
 
-  useEffect(() => {
-    let active = true;
-    void initializeHouseholdDatabase<SQLite.SQLiteDatabase>({
-      openDatabase: openLocalDatabase,
-      isActive: () => active,
-      recoverInterruptedOperations: (database) => recoverInterruptedOperations(database, access),
-      refreshLocal: (database) => householdRuntime(database).refreshLocal(),
-      replayQueuedOperations: (database) => householdRuntime(database).replayQueuedOperations(),
-      refreshRemote: (database) => householdRuntime(database).refreshRemote(),
-      onDatabase: setDb,
-      onError: (reason) => setError(reason instanceof Error ? reason.message : String(reason)),
-    });
-    return () => {
-      active = false;
-    };
-  }, []);
+  const householdLifecycle = createMobileHouseholdLifecycle({
+    openDatabase: openLocalDatabase,
+    recoverInterruptedOperations: (database: SQLite.SQLiteDatabase) => recoverInterruptedOperations(database, access),
+    createRuntime: householdRuntime,
+    appState: AppState,
+    appStateRef: appState,
+    activeState: "active",
+    onDatabase: setDb,
+    onError: (reason) => setError(reason instanceof Error ? reason.message : String(reason)),
+  });
+
+  useEffect(householdLifecycle.initialize, []);
 
   useEffect(() => {
     if (!db) return;
-    return subscribeToForegroundSync({
-      appState: AppState,
-      appStateRef: appState,
-      activeState: "active",
-      database: db,
-      synchronize: (database) => householdRuntime(database).synchronizeHouseholdState(),
-      onError: (reason) => setError(reason instanceof Error ? reason.message : String(reason)),
-    });
+    return householdLifecycle.subscribeForeground(db);
   }, [db]);
 
   useEffect(() => {
