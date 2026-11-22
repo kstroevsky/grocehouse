@@ -83,6 +83,7 @@ import { projectPendingPantryMutations } from "./src/pantryCache";
 import { useProductWorkflow } from "./src/productWorkflow";
 import { recoveryCropLayout } from "./src/recoveryCrop";
 import { releaseRecoveryPhotoSource, retainRecoveryPhotoSource } from "./src/recoveryMedia";
+import { createReceiptQueue } from "./src/receiptQueue";
 import { retainReceiptSource } from "./src/receiptSource";
 import {
   appendRecoveryPhotoForDraft,
@@ -511,104 +512,25 @@ export default function App() {
     return createReplayCoordinator(database).replayThroughOperation(operationId);
   }
 
-  async function queueReceiptReviewEdit(
-    database: SQLite.SQLiteDatabase,
-    kind: "receipt_duplicate_review" | "receipt_line_amount" | "receipt_product_resolution",
-    payload: { draftId: string } & Record<string, unknown>,
-  ): Promise<ReviewDraft | null> {
-    const draftId = payload.draftId;
-    const op = operationId(kind);
-    const queued = await enqueueOperation(database, access, { operationId: op, kind, payload });
-    const dispatched = await replayThroughOperation(database, queued.operation_id);
-    if (dispatched) return dispatched.result as ReviewDraft;
-
-    const remaining = await outboxOperation(database, access, queued.operation_id);
-    if (activeDraftIdRef.current !== draftId) return null;
-    if (remaining?.state === "failed") {
-      try {
-        updateActiveDraft(await fetchDraft(payload.draftId));
-      } catch {
-        // The durable failed row remains visible even if the conflict refresh is unavailable.
-      }
-      setMessage(`${queuedChangeLabel(kind)} needs review`);
-    } else {
-      setMessage(`${queuedChangeLabel(kind)} queued for retry`);
-    }
-    return null;
-  }
-
-  async function queueReceiptProductLookup(
-    database: SQLite.SQLiteDatabase,
-    kind: "receipt_barcode_lookup" | "receipt_external_product_choose",
-    payload: {
-      draftId: string;
-      lineId: string;
-      barcode: string;
-      barcodeType?: "upc_e";
-      reviewRevision: number;
-      productMatchRevision: number;
-    },
-  ): Promise<Awaited<ReturnType<typeof lookupDraftLineBarcode>> | null> {
-    const queued = await enqueueOperation(database, access, {
-      operationId: operationId(kind),
-      kind,
-      payload,
+  function receiptQueue(database: SQLite.SQLiteDatabase) {
+    return createReceiptQueue({
+      enqueue: (operation) => enqueueOperation(database, access, operation),
+      replayThrough: (operationId) => replayThroughOperation(database, operationId),
+      getOperation: (operationId) => outboxOperation(database, access, operationId),
+      activeDraftId: () => activeDraftIdRef.current,
+      fetchDraft,
+      fetchRecoveryPhotos,
+      updateActiveDraft,
+      replaceRecoveryPhotos: (draftId, photos) => setRecoveryPhotos((current) => replaceRecoveryPhotosForDraft(
+        activeDraftIdRef.current,
+        draftId,
+        current,
+        photos,
+      )),
+      setMessage,
+      nextOperationId: operationId,
+      queuedChangeLabel,
     });
-    const dispatched = await replayThroughOperation(database, queued.operation_id);
-    if (dispatched) return dispatched.result as Awaited<ReturnType<typeof lookupDraftLineBarcode>>;
-
-    const remaining = await outboxOperation(database, access, queued.operation_id);
-    if (activeDraftIdRef.current !== payload.draftId) return null;
-    if (remaining?.state === "failed") {
-      try {
-        updateActiveDraft(await fetchDraft(payload.draftId));
-      } catch {
-        // The durable failed row remains visible even if the conflict refresh is unavailable.
-      }
-      setMessage(`${queuedChangeLabel(kind)} needs review`);
-    } else {
-      setMessage(`${queuedChangeLabel(kind)} queued for retry`);
-    }
-    return null;
-  }
-
-  async function queueRecoveryEvidenceMutation(
-    database: SQLite.SQLiteDatabase,
-    kind: "receipt_recovery_assignment" | "receipt_recovery_rejection",
-    payload: { draftId: string } & Record<string, unknown>,
-  ): Promise<boolean> {
-    const queued = await enqueueOperation(database, access, {
-      operationId: operationId(kind),
-      kind,
-      payload,
-    });
-    const dispatched = await replayThroughOperation(database, queued.operation_id);
-    if (dispatched) return true;
-
-    const remaining = await outboxOperation(database, access, queued.operation_id);
-    if (activeDraftIdRef.current !== payload.draftId) return false;
-    if (remaining?.state === "failed") {
-      try {
-        const [updatedDraft, updatedRecoveryPhotos] = await Promise.all([
-          fetchDraft(payload.draftId),
-          fetchRecoveryPhotos(payload.draftId),
-        ]);
-        if (activeDraftIdRef.current !== payload.draftId) return false;
-        updateActiveDraft(updatedDraft);
-        setRecoveryPhotos((current) => replaceRecoveryPhotosForDraft(
-          activeDraftIdRef.current,
-          payload.draftId,
-          current,
-          updatedRecoveryPhotos,
-        ));
-      } catch {
-        // The durable failed row remains visible even if the conflict refresh is unavailable.
-      }
-      setMessage(`${queuedChangeLabel(kind)} needs review`);
-    } else {
-      setMessage(`${queuedChangeLabel(kind)} queued for retry`);
-    }
-    return false;
   }
 
   async function synchronizeHouseholdState(database: SQLite.SQLiteDatabase): Promise<{ succeeded: number; failed: number }> {
@@ -910,7 +832,7 @@ export default function App() {
     const draftId = draft.id;
     let assigned = false;
     const completed = await withBusy(async () => {
-      assigned = await queueRecoveryEvidenceMutation(db, "receipt_recovery_assignment", {
+      assigned = await receiptQueue(db).queueRecoveryEvidenceMutation("receipt_recovery_assignment", {
         draftId,
         photoId: args.photo.clientPhotoId,
         candidateId: args.candidate.clientCandidateId,
@@ -932,7 +854,7 @@ export default function App() {
     const draftId = draft.id;
     let rejected = false;
     const completed = await withBusy(async () => {
-      rejected = await queueRecoveryEvidenceMutation(db, "receipt_recovery_rejection", {
+      rejected = await receiptQueue(db).queueRecoveryEvidenceMutation("receipt_recovery_rejection", {
         draftId,
         photoId: photo.clientPhotoId,
         candidateId: candidate.clientCandidateId,
@@ -989,7 +911,7 @@ export default function App() {
     const sessionId = session.id;
     const draftId = draft.id;
     await withBusy(async () => {
-      const updated = await queueReceiptReviewEdit(db, "receipt_line_amount", {
+      const updated = await receiptQueue(db).queueReviewEdit("receipt_line_amount", {
         draftId,
         lineId: line.id,
         paidMinor,
@@ -1006,7 +928,7 @@ export default function App() {
     const sessionId = session.id;
     const draftId = draft.id;
     await withBusy(async () => {
-      const updated = await queueReceiptReviewEdit(db, "receipt_product_resolution", {
+      const updated = await receiptQueue(db).queueReviewEdit("receipt_product_resolution", {
         draftId,
         lineId: line.id,
         action: "create",
@@ -1026,7 +948,7 @@ export default function App() {
     const sessionId = session.id;
     const draftId = draft.id;
     await withBusy(async () => {
-      const updated = await queueReceiptReviewEdit(db, "receipt_product_resolution", {
+      const updated = await receiptQueue(db).queueReviewEdit("receipt_product_resolution", {
         draftId,
         lineId: line.id,
         action: "create_generic",
@@ -1046,7 +968,7 @@ export default function App() {
     const sessionId = session.id;
     const draftId = draft.id;
     await withBusy(async () => {
-      const updated = await queueReceiptReviewEdit(db, "receipt_product_resolution", {
+      const updated = await receiptQueue(db).queueReviewEdit("receipt_product_resolution", {
         draftId,
         lineId: line.id,
         action: "match",
@@ -1070,7 +992,7 @@ export default function App() {
     const sessionId = session.id;
     const draftId = draft.id;
     await withBusy(async () => {
-      const result = await queueReceiptProductLookup(db, "receipt_barcode_lookup", {
+      const result = await receiptQueue(db).queueProductLookup("receipt_barcode_lookup", {
         draftId,
         lineId: line.id,
         barcode,
@@ -1109,7 +1031,7 @@ export default function App() {
     const sessionId = session.id;
     const draftId = draft.id;
     await withBusy(async () => {
-      const result = await queueReceiptProductLookup(db, "receipt_external_product_choose", {
+      const result = await receiptQueue(db).queueProductLookup("receipt_external_product_choose", {
         draftId,
         lineId: line.id,
         barcode: product.barcode,
@@ -1131,7 +1053,7 @@ export default function App() {
     const sessionId = session.id;
     const draftId = draft.id;
     await withBusy(async () => {
-      const updated = await queueReceiptReviewEdit(db, "receipt_product_resolution", {
+      const updated = await receiptQueue(db).queueReviewEdit("receipt_product_resolution", {
         draftId,
         lineId: line.id,
         action: "reject",
@@ -1259,7 +1181,7 @@ export default function App() {
     const sessionId = session.id;
     const draftId = draft.id;
     await withBusy(async () => {
-      const updated = await queueReceiptReviewEdit(db, "receipt_duplicate_review", {
+      const updated = await receiptQueue(db).queueReviewEdit("receipt_duplicate_review", {
         draftId,
         action,
         reviewRevision: draft.reviewRevision,
