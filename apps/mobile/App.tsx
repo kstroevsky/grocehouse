@@ -84,8 +84,9 @@ import { useProductWorkflow } from "./src/productWorkflow";
 import { recoveryCropLayout } from "./src/recoveryCrop";
 import { releaseRecoveryPhotoSource, retainRecoveryPhotoSource } from "./src/recoveryMedia";
 import { createReceiptQueue } from "./src/receiptQueue";
+import { createReceiptIntakeWorkflow, type PendingRecoveryUpload } from "./src/receiptIntakeWorkflow";
 import { createReceiptReviewWorkflow } from "./src/receiptReviewWorkflow";
-import { retainReceiptSource } from "./src/receiptSource";
+import { releaseReceiptSource, retainReceiptSource } from "./src/receiptSource";
 import {
   appendRecoveryPhotoForDraft,
   isActiveReceiptDraft,
@@ -96,15 +97,6 @@ import {
 import { createStocktakeWorkflow } from "./src/stocktakeWorkflow";
 
 type Screen = "kitchen" | "intake" | "review" | "history" | "product" | "stocktake";
-type PendingRecoveryUpload = {
-  operationId: string;
-  draftId: string;
-  photoId: string;
-  uri: string;
-  originalName: string;
-  state: "pending" | "failed";
-};
-
 function euro(minor: number): string {
   return new Intl.NumberFormat("de-DE", { style: "currency", currency: "EUR" }).format(minor / 100);
 }
@@ -512,6 +504,54 @@ export default function App() {
     return createReplayCoordinator(database).replayThroughOperation(operationId);
   }
 
+  function receiptIntakeWorkflow(database: SQLite.SQLiteDatabase) {
+    return createReceiptIntakeWorkflow({
+      currentSession: () => session,
+      currentDraft: () => draft,
+      activeSessionId: () => activeSessionIdRef.current,
+      activeDraftId: () => activeDraftIdRef.current,
+      beginSessionTransition: () => {
+        const previous = {
+          sessionId: activeSessionIdRef.current,
+          draftId: activeDraftIdRef.current,
+        };
+        sessionTransitionRef.current = true;
+        sessionGenerationRef.current += 1;
+        activeSessionIdRef.current = null;
+        activeDraftIdRef.current = null;
+        return previous;
+      },
+      restoreSessionTransition: (previous) => {
+        sessionTransitionRef.current = false;
+        sessionGenerationRef.current += 1;
+        activeSessionIdRef.current = previous.sessionId;
+        activeDraftIdRef.current = previous.draftId;
+      },
+      activateSession: (next) => {
+        sessionTransitionRef.current = false;
+        setActiveSession(next);
+        setActiveDraft(null);
+        setRecoveryPhotos([]);
+        setRecoveryUpload(null);
+        setScreen("intake");
+      },
+      createSession: (source) => createReceiptSession(database, access, source),
+      retainReceiptSource,
+      releaseReceiptSource,
+      retainRecoveryPhotoSource,
+      releaseRecoveryPhotoSource,
+      nextClientId: recoveryClientId,
+      now: Date.now,
+      enqueueOperation: (operation) => enqueueOperation(database, access, operation),
+      replayThroughOperation: (operationId) => replayThroughOperation(database, operationId),
+      outboxOperation: (operationId) => outboxOperation(database, access, operationId),
+      refreshLocal: () => refreshLocal(database),
+      setRecoveryUpload,
+      setMessage,
+      setScreen,
+    });
+  }
+
   function receiptQueue(database: SQLite.SQLiteDatabase) {
     return createReceiptQueue({
       enqueue: (operation) => enqueueOperation(database, access, operation),
@@ -687,46 +727,12 @@ export default function App() {
     }
   }
 
-  async function startReceiptSession(asset: ImagePicker.ImagePickerAsset) {
-    if (!db) return;
-    const retained = retainReceiptSource({
-      uri: asset.uri,
-      name: asset.fileName ?? `receipt-${Date.now()}.jpg`,
-    });
-    const previousSessionId = activeSessionIdRef.current;
-    const previousDraftId = activeDraftIdRef.current;
-    sessionTransitionRef.current = true;
-    sessionGenerationRef.current += 1;
-    activeSessionIdRef.current = null;
-    activeDraftIdRef.current = null;
-    let next: ReceiptSessionRow;
-    try {
-      next = await createReceiptSession(db, access, {
-        uri: retained.uri,
-        name: retained.name,
-      });
-    } catch (reason) {
-      sessionTransitionRef.current = false;
-      sessionGenerationRef.current += 1;
-      activeSessionIdRef.current = previousSessionId;
-      activeDraftIdRef.current = previousDraftId;
-      throw reason;
-    }
-    sessionTransitionRef.current = false;
-    setActiveSession(next);
-    setActiveDraft(null);
-    setRecoveryPhotos([]);
-    setRecoveryUpload(null);
-    setScreen("intake");
-    await refreshLocal(db);
-  }
-
   async function chooseReceipt() {
     if (!db) return;
     await withBusy(async () => {
       const result = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ["images"], quality: 1 });
       if (result.canceled || !result.assets[0]) return;
-      await startReceiptSession(result.assets[0]);
+      await receiptIntakeWorkflow(db).startReceiptSession(result.assets[0]);
     });
   }
 
@@ -737,95 +743,32 @@ export default function App() {
       if (!permission.granted) throw new Error("Camera permission is required to take a receipt photo.");
       const result = await ImagePicker.launchCameraAsync({ mediaTypes: ["images"], quality: 1 });
       if (result.canceled || !result.assets[0]) return;
-      await startReceiptSession(result.assets[0]);
+      await receiptIntakeWorkflow(db).startReceiptSession(result.assets[0]);
     });
-  }
-
-  function recoveryUploadForAsset(asset: ImagePicker.ImagePickerAsset): PendingRecoveryUpload {
-    if (!draft) throw new Error("Receipt review is not available for recovery evidence");
-    const photoId = recoveryClientId("photo");
-    const originalName = asset.fileName ?? `packages-${Date.now()}.jpg`;
-    const retained = retainRecoveryPhotoSource({ uri: asset.uri, originalName }, photoId);
-    return {
-      operationId: `recovery-photo-${photoId}`,
-      draftId: draft.id,
-      photoId,
-      uri: retained.uri,
-      originalName: retained.originalName,
-      state: "pending",
-    };
-  }
-
-  async function replayRecoveryUpload(upload: PendingRecoveryUpload): Promise<void> {
-    if (!db) return;
-    const dispatched = await replayThroughOperation(db, upload.operationId);
-    await refreshLocal(db);
-    if (dispatched?.kind === "receipt_recovery_photo_upload") {
-      if (activeDraftIdRef.current === upload.draftId) {
-        setMessage("Grouped package photo retained for recovery review");
-      }
-      return;
-    }
-    if (activeDraftIdRef.current !== upload.draftId) return;
-    const remaining = await outboxOperation(db, access, upload.operationId);
-    setMessage(
-      remaining?.state === "failed"
-        ? "Recovery photo upload needs review"
-        : "Recovery photo retained locally and queued for retry",
-    );
-  }
-
-  async function enqueueRecoveryUpload(asset: ImagePicker.ImagePickerAsset): Promise<void> {
-    if (!db || !draft) return;
-    const upload = recoveryUploadForAsset(asset);
-    try {
-      await enqueueOperation(db, access, {
-        operationId: upload.operationId,
-        kind: "receipt_recovery_photo_upload",
-        payload: {
-          draftId: upload.draftId,
-          photoId: upload.photoId,
-          uri: upload.uri,
-          originalName: upload.originalName,
-        },
-      });
-    } catch (reason) {
-      releaseRecoveryPhotoSource(upload.uri);
-      throw reason;
-    }
-    if (activeDraftIdRef.current === upload.draftId) setRecoveryUpload(upload);
-    await refreshLocal(db);
-    await replayRecoveryUpload(upload);
   }
 
   async function submitRecoveryUpload(upload: PendingRecoveryUpload): Promise<boolean> {
     if (!db) return false;
-    return withBusy(async () => {
-      if (upload.state === "failed") {
-        setMessage("This retained upload was rejected. Discard the failed change before choosing the photo again.");
-        return;
-      }
-      await replayRecoveryUpload(upload);
-    });
+    return withBusy(() => receiptIntakeWorkflow(db).submitRecoveryUpload(upload));
   }
 
   async function chooseRecoveryPhoto() {
-    if (!draft) return;
+    if (!db || !draft) return;
     await withBusy(async () => {
       const result = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ["images"], quality: 1 });
       if (result.canceled || !result.assets[0]) return;
-      await enqueueRecoveryUpload(result.assets[0]);
+      await receiptIntakeWorkflow(db).enqueueRecoveryUpload(result.assets[0]);
     });
   }
 
   async function takeRecoveryPhoto() {
-    if (!draft) return;
+    if (!db || !draft) return;
     await withBusy(async () => {
       const permission = await ImagePicker.requestCameraPermissionsAsync();
       if (!permission.granted) throw new Error("Camera permission is required to take a package photo.");
       const result = await ImagePicker.launchCameraAsync({ mediaTypes: ["images"], quality: 1 });
       if (result.canceled || !result.assets[0]) return;
-      await enqueueRecoveryUpload(result.assets[0]);
+      await receiptIntakeWorkflow(db).enqueueRecoveryUpload(result.assets[0]);
     });
   }
 
@@ -861,42 +804,8 @@ export default function App() {
   }
 
   async function analyzeReceipt() {
-    if (!db || !session) return;
-    const sessionId = session.id;
-    await withBusy(async () => {
-      const operationId = `receipt-draft:${sessionId}`;
-      const queued = await enqueueOperation(db, access, {
-        operationId,
-        kind: "receipt_draft_create",
-        payload: {
-          sessionId,
-          uri: session.source_uri,
-          originalName: session.source_name,
-        },
-      });
-      await refreshLocal(db);
-      let dispatched: ReplayDispatchResult | null;
-      try {
-        dispatched = await replayThroughOperation(db, queued.operation_id);
-      } finally {
-        await refreshLocal(db);
-      }
-      if (!dispatched) {
-        const remaining = await outboxOperation(db, access, operationId);
-        if (!isActiveReceiptSession(activeSessionIdRef.current, sessionId)) return;
-        setMessage(
-          remaining?.state === "failed"
-            ? "Receipt analysis needs review before it can be tried again."
-            : "Receipt image retained locally and analysis queued for retry.",
-        );
-        return;
-      }
-      if (dispatched.kind !== "receipt_draft_create") throw new Error("Unexpected receipt analysis replay result");
-      const nextDraft = dispatched.result as ReviewDraft;
-      if (isActiveReceiptSession(activeSessionIdRef.current, sessionId) && activeDraftIdRef.current === nextDraft.id) {
-        setScreen("review");
-      }
-    });
+    if (!db) return;
+    await withBusy(() => receiptIntakeWorkflow(db).analyzeReceipt());
   }
 
   async function saveReviewedAmount(line: ReceiptLineCandidate, paidMinor: number) {
