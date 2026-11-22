@@ -29,7 +29,7 @@ import {
   type ReviewDraft,
   type UsdaFoodCandidate,
 } from "./src/api";
-import { isUnresolvedProductId, quantity } from "./src/displayFormatting";
+import { isUnresolvedProductId } from "./src/displayFormatting";
 import {
   activeReceiptSession,
   clearOperation,
@@ -67,9 +67,9 @@ import { createOutboxReplayCoordinator, dispatchMobileOutboxOperation } from "./
 import { createOutboxReplayApplication } from "./src/outboxReplayApplication";
 import { createHouseholdSyncWorkflow } from "./src/householdSyncWorkflow";
 import { HistoryScreen } from "./src/historyScreen";
+import { createInventoryActions } from "./src/inventoryActions";
 import { createInventoryMutationWorkflow } from "./src/inventoryMutationWorkflow";
 import { KitchenScreen } from "./src/kitchenScreen";
-import { freshnessLabel, isCalendarDate } from "./src/kitchenScreenModel";
 import { ProductDetailScreen } from "./src/productDetailScreen";
 import { useProductWorkflow } from "./src/productWorkflow";
 import { createQueuedChangesWorkflow, queuedChangeLabel } from "./src/queuedChangesWorkflow";
@@ -566,103 +566,22 @@ export default function App() {
     setMessage,
     setError,
   }) : null;
-
-  async function applyStockAction(item: PantryItem, kind: "consume" | "discard", amount: number) {
-    if (!db) return;
-    await withBusy(async () => {
-      const outcome = await inventoryMutationWorkflow(db).applyStockAction(item, kind, amount, () => {
-        setMessage(kind === "discard" ? `Discarded ${item.displayName}` : `Used ${item.displayName}`);
-      });
-      if (outcome.status !== "applied") {
-        setMessage(outcome.status === "needs_review"
-          ? `${item.displayName} change needs review`
-          : `${item.displayName} change queued for retry`);
-      }
-    });
-  }
-
-  async function applyStockCorrection(item: PantryItem, correctedRemaining: number) {
-    if (!db) return;
-    await withBusy(async () => {
-      const outcome = await inventoryMutationWorkflow(db).applyStockCorrection(item, correctedRemaining, () => {
-        setCorrectionInputs((current) => {
-          const next = { ...current };
-          delete next[item.lotId];
-          return next;
-        });
-        setMessage(`Corrected ${item.displayName} to ${quantity(correctedRemaining, item.unit)}`);
-      });
-      if (outcome.status !== "applied") {
-        setMessage(outcome.status === "needs_review"
-          ? `${item.displayName} correction needs review`
-          : `${item.displayName} correction queued for retry`);
-      }
-    });
-  }
-
-  async function markLotOpened(item: PantryItem) {
-    if (!db || item.openedAt) return;
-    await withBusy(async () => {
-      const outcome = await inventoryMutationWorkflow(db).markLotOpened(item, () => {
-        setMessage(`Opened ${item.displayName}`);
-      });
-      if (outcome.status !== "applied") {
-        setMessage(outcome.status === "needs_review"
-          ? `${item.displayName} open state needs review`
-          : `${item.displayName} open state queued for retry`);
-      }
-    });
-  }
-
-  async function savePrintedExpiry(item: PantryItem, date: string) {
-    if (!db || item.printedExpiry || !isCalendarDate(date)) return;
-    await withBusy(async () => {
-      const outcome = await inventoryMutationWorkflow(db).savePrintedExpiry(item, date, () => {
-        setExpiryInputs((current) => {
-          const next = { ...current };
-          delete next[item.lotId];
-          return next;
-        });
-        setMessage(`Saved printed expiry for ${item.displayName}`);
-      });
-      if (outcome.status !== "applied") {
-        setMessage(outcome.status === "needs_review"
-          ? `${item.displayName} printed expiry needs review`
-          : `${item.displayName} printed expiry queued for retry`);
-      }
-    });
-  }
-
-  async function assessLotFreshness(
-    item: PantryItem,
-    assessment: NonNullable<PantryItem["freshnessAssessment"]>["assessment"],
-  ) {
-    if (!db) return;
-    await withBusy(async () => {
-      const outcome = await inventoryMutationWorkflow(db).assessLotFreshness(item, assessment, () => {
-        setMessage(`${item.displayName} marked ${freshnessLabel(assessment).toLowerCase()}`);
-      });
-      if (outcome.status !== "applied") {
-        setMessage(outcome.status === "needs_review"
-          ? `${item.displayName} freshness assessment needs review`
-          : `${item.displayName} freshness assessment queued for retry`);
-      }
-    });
-  }
-
-  async function undoLast() {
-    if (!db || !undoableMovement) return;
-    await withBusy(async () => {
-      const outcome = await inventoryMutationWorkflow(db).undoMovement(undoableMovement, () => {
-        setMessage(`Undid ${undoableMovement.kind} for ${undoableMovement.displayName}`);
-      });
-      if (outcome.status !== "applied") {
-        setMessage(outcome.status === "needs_review"
-          ? `Undo for ${undoableMovement.displayName} needs review`
-          : `Undo for ${undoableMovement.displayName} queued for retry`);
-      }
-    });
-  }
+  const inventoryActions = db ? createInventoryActions({
+    runBusy: withBusy,
+    workflow: inventoryMutationWorkflow(db),
+    currentUndoableMovement: () => undoableMovement ?? null,
+    clearCorrectionInput: (lotId) => setCorrectionInputs((current) => {
+      const next = { ...current };
+      delete next[lotId];
+      return next;
+    }),
+    clearExpiryInput: (lotId) => setExpiryInputs((current) => {
+      const next = { ...current };
+      delete next[lotId];
+      return next;
+    }),
+    setMessage,
+  }) : null;
 
   async function retryQueuedChanges() {
     if (!db) return;
@@ -838,14 +757,14 @@ export default function App() {
     onStartStocktake={() => void stocktakeActions?.start()}
     onDiscardFailedChange={discardFailedQueuedChange}
     onOpenProductDetail={(productId) => openProductDetail(productId, "kitchen")}
-    onStockAction={applyStockAction}
-    onMarkOpened={markLotOpened}
+    onStockAction={(item, kind, amount) => void inventoryActions?.applyStockAction(item, kind, amount)}
+    onMarkOpened={(item) => void inventoryActions?.markLotOpened(item)}
     onExpiryInputChange={(lotId, value) => setExpiryInputs((current) => ({ ...current, [lotId]: value }))}
-    onSavePrintedExpiry={savePrintedExpiry}
-    onAssessFreshness={assessLotFreshness}
+    onSavePrintedExpiry={(item, date) => void inventoryActions?.savePrintedExpiry(item, date)}
+    onAssessFreshness={(item, assessment) => void inventoryActions?.assessLotFreshness(item, assessment)}
     onCorrectionInputChange={(lotId, value) => setCorrectionInputs((current) => ({ ...current, [lotId]: value }))}
-    onApplyCorrection={applyStockCorrection}
-    onUndoLast={undoLast}
+    onApplyCorrection={(item, correctedRemaining) => void inventoryActions?.applyStockCorrection(item, correctedRemaining)}
+    onUndoLast={() => void inventoryActions?.undoLast()}
     onRetryQueuedChanges={retryQueuedChanges}
     onSyncHousehold={syncHouseholdNow}
   />;
