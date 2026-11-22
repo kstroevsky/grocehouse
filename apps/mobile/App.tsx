@@ -93,6 +93,7 @@ import {
   replaceDraftForActiveDraft,
   replaceRecoveryPhotosForDraft,
 } from "./src/receiptRecoveryState";
+import { createStocktakeWorkflow } from "./src/stocktakeWorkflow";
 
 type Screen = "kitchen" | "intake" | "review" | "history" | "product" | "stocktake";
 type PendingRecoveryUpload = {
@@ -621,6 +622,21 @@ export default function App() {
     } catch {
       // The failed outbox row remains the durable recovery signal if refresh also fails.
     }
+  }
+
+  function stocktakeWorkflow(database: SQLite.SQLiteDatabase) {
+    return createStocktakeWorkflow({
+      unresolvedRows: () => unresolvedOutbox(database, access),
+      enqueue: (operation) => enqueueOperation(database, access, operation),
+      replayThrough: (operationId) => replayThroughOperation(database, operationId),
+      getOperation: (operationId) => outboxOperation(database, access, operationId),
+      refreshLocal: () => refreshLocal(database),
+      refreshFailed: (row) => refreshAfterFailedOperation(database, row),
+      refreshOpenStocktakeCache: async () => {
+        await replaceCachedStocktake(database, access, await fetchOpenStocktake());
+      },
+      nextOperationId: operationId,
+    });
   }
 
   useEffect(() => {
@@ -1431,46 +1447,23 @@ export default function App() {
   async function startStocktake() {
     if (!db) return;
     await withBusy(async () => {
-      const unresolved = await unresolvedOutbox(db, access);
-      const existingCreate = unresolved.find((row) => row.kind === "stocktake_create");
-      if (existingCreate?.state === "failed") {
+      const outcome = await stocktakeWorkflow(db).start();
+      if (outcome.status === "blocked") {
         setMessage("Stocktake start needs recovery before it can be tried again.");
         return;
       }
-      const sessionId = operationId("stocktake");
-      const queued = existingCreate ?? await enqueueOperation(db, access, {
-        operationId: operationId("stocktake-create"),
-        kind: "stocktake_create",
-        payload: { sessionId },
-      });
-      await refreshLocal(db);
-      let dispatched: ReplayDispatchResult | null;
-      try {
-        dispatched = await replayThroughOperation(db, queued.operation_id);
-      } finally {
-        await refreshLocal(db);
-      }
-      if (!dispatched) {
-        const remaining = await outboxOperation(db, access, queued.operation_id);
-        if (remaining?.state === "failed") {
-          try {
-            await replaceCachedStocktake(db, access, await fetchOpenStocktake());
-          } catch {
-            // The failed outbox row remains the durable recovery signal if refresh also fails.
-          }
-          await refreshLocal(db);
-          setMessage("Stocktake start needs review before it can be tried again.");
-        } else {
-          setMessage("Stocktake start queued and will retry automatically when household changes can sync.");
-        }
+      if (outcome.status === "needs_review") {
+        setMessage("Stocktake start needs review before it can be tried again.");
         return;
       }
-      if (dispatched.kind !== "stocktake_create") throw new Error("Unexpected stocktake start replay result");
-      const next = dispatched.result as Awaited<ReturnType<typeof createStocktake>>;
-      setStocktake(next);
+      if (outcome.status === "queued") {
+        setMessage("Stocktake start queued and will retry automatically when household changes can sync.");
+        return;
+      }
+      setStocktake(outcome.stocktake);
       setStocktakeInput("");
       setScreen("stocktake");
-      setMessage(next.id === dispatched.payload.sessionId ? "Stocktake started" : "Open stocktake resumed");
+      setMessage(outcome.resumed ? "Open stocktake resumed" : "Stocktake started");
     });
   }
 
@@ -1484,30 +1477,14 @@ export default function App() {
       return;
     }
     await withBusy(async () => {
-      const op = operationId("stocktake-item");
-      await enqueueOperation(db, access, {
-        operationId: op,
-        kind: "stocktake_item_update",
-        payload: {
-          sessionId: stocktake.id,
-          itemId: item.id,
-          action,
-          ...(action === "count" ? { countedRemaining: parsedCount } : {}),
-          expectedState: item.state,
-          ...(item.state === "counted" ? { expectedCountedRemaining: item.countedRemaining } : {}),
-        },
+      const outcome = await stocktakeWorkflow(db).reviewItem({
+        stocktakeId: stocktake.id,
+        item,
+        action,
+        ...(action === "count" ? { countedRemaining: parsedCount } : {}),
+        afterEnqueue: () => setStocktakeInput(""),
       });
-      setStocktakeInput("");
-      await refreshLocal(db);
-      const dispatched = await replayThroughOperation(db, op);
-      const remaining = await outboxOperation(db, access, op);
-      if (remaining?.state === "failed") {
-        await refreshAfterFailedOperation(db, remaining);
-        await refreshLocal(db);
-        throw new Error(remaining.last_error ?? `${item.displayName} stocktake update was rejected and needs recovery.`);
-      }
-      await refreshLocal(db);
-      if (!dispatched || dispatched.kind !== "stocktake_item_update") {
+      if (outcome.status === "queued") {
         setMessage(`${item.displayName} stocktake update queued for retry`);
       }
     });
@@ -1516,25 +1493,15 @@ export default function App() {
   async function cancelActiveStocktake() {
     if (!db || !stocktake) return;
     await withBusy(async () => {
-      const op = `stocktake-cancel:${stocktake.id}`;
-      await enqueueOperation(db, access, {
-        operationId: op,
-        kind: "stocktake_cancel",
-        payload: { sessionId: stocktake.id },
+      const outcome = await stocktakeWorkflow(db).cancel({
+        stocktakeId: stocktake.id,
+        afterEnqueue: () => {
+          setStocktakeInput("");
+          setScreen("kitchen");
+        },
       });
-      setStocktakeInput("");
-      setScreen("kitchen");
-      await refreshLocal(db);
-      const dispatched = await replayThroughOperation(db, op);
-      const remaining = await outboxOperation(db, access, op);
-      if (remaining?.state === "failed") {
-        await refreshAfterFailedOperation(db, remaining);
-        await refreshLocal(db);
-        throw new Error(remaining.last_error ?? "Stocktake cancellation was rejected and needs recovery.");
-      }
-      await refreshLocal(db);
       setMessage(
-        dispatched?.kind === "stocktake_cancel"
+        outcome.status === "cancelled"
           ? "Stocktake cancelled. Pantry was unchanged."
           : "Stocktake cancellation queued and will retry automatically when earlier household changes can sync.",
       );
@@ -1544,38 +1511,18 @@ export default function App() {
   async function applyActiveStocktake() {
     if (!db || !stocktake) return;
     await withBusy(async () => {
-      const op = `stocktake-apply:${stocktake.id}`;
-      await enqueueOperation(db, access, {
-        operationId: op,
-        kind: "stocktake_apply",
-        payload: { sessionId: stocktake.id },
-      });
-      await refreshLocal(db);
-      const dispatched = await replayThroughOperation(db, op);
-      const remaining = await outboxOperation(db, access, op);
-      if (remaining?.state === "failed") {
-        await refreshAfterFailedOperation(db, remaining);
-        await refreshLocal(db);
-        if (remaining.last_error?.includes("snapshot is stale")) {
-          throw new Error("Stock changed since this stocktake began. Cancel this stocktake and start a new one before applying changes.");
-        }
-        throw new Error(remaining.last_error ?? "Stocktake apply was rejected and needs recovery.");
-      }
-
-      await refreshLocal(db);
-      if (!dispatched || dispatched.kind !== "stocktake_apply") {
+      const outcome = await stocktakeWorkflow(db).apply(stocktake.id);
+      if (outcome.status === "queued") {
         setScreen("kitchen");
         setMessage("Stocktake apply is queued and will retry automatically when household changes can sync.");
         return;
       }
-
-      const applied = dispatched.result as Awaited<ReturnType<typeof applyStocktake>>;
       setStocktakeInput("");
       setScreen("kitchen");
       setMessage(
-        applied.result.corrections.length === 0
+        outcome.correctionCount === 0
           ? "Stocktake applied. No quantity changes were needed."
-          : `Stocktake applied with ${applied.result.corrections.length} correction${applied.result.corrections.length === 1 ? "" : "s"}.`,
+          : `Stocktake applied with ${outcome.correctionCount} correction${outcome.correctionCount === 1 ? "" : "s"}.`,
       );
       try {
         await refreshRemote(db);
