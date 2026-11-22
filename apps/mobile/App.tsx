@@ -103,6 +103,13 @@ import { projectPendingPantryMutations } from "./src/pantryCache";
 import { recoveryCropLayout } from "./src/recoveryCrop";
 import { releaseRecoveryPhotoSource, retainRecoveryPhotoSource } from "./src/recoveryMedia";
 import { retainReceiptSource } from "./src/receiptSource";
+import {
+  appendRecoveryPhotoForDraft,
+  isActiveReceiptDraft,
+  isActiveReceiptSession,
+  replaceDraftForActiveDraft,
+  replaceRecoveryPhotosForDraft,
+} from "./src/receiptRecoveryState";
 
 type Screen = "kitchen" | "intake" | "review" | "history" | "product" | "stocktake";
 type PendingRecoveryUpload = {
@@ -214,7 +221,11 @@ export default function App() {
   const [db, setDb] = useState<SQLite.SQLiteDatabase | null>(null);
   const [screen, setScreen] = useState<Screen>("kitchen");
   const [session, setSession] = useState<ReceiptSessionRow | null>(null);
-  const [draft, setDraft] = useState<ReviewDraft | null>(null);
+  const activeSessionIdRef = useRef<string | null>(null);
+  const sessionGenerationRef = useRef(0);
+  const sessionTransitionRef = useRef(false);
+  const [draft, setDraftState] = useState<ReviewDraft | null>(null);
+  const activeDraftIdRef = useRef<string | null>(null);
   const [pantry, setPantry] = useState<PantryItem[]>([]);
   const [stocktake, setStocktake] = useState<StocktakeSession | null>(null);
   const [stocktakeInput, setStocktakeInput] = useState("");
@@ -245,6 +256,34 @@ export default function App() {
   const appState = useRef(AppState.currentState);
   const stateRefreshTail = useRef<Promise<void>>(Promise.resolve());
 
+  function setActiveSession(nextSession: ReceiptSessionRow | null) {
+    sessionGenerationRef.current += 1;
+    activeSessionIdRef.current = nextSession?.id ?? null;
+    setSession(nextSession);
+  }
+
+  function setActiveDraft(nextDraft: ReviewDraft | null) {
+    activeDraftIdRef.current = nextDraft?.id ?? null;
+    setDraftState(nextDraft);
+  }
+
+  function updateActiveDraft(nextDraft: ReviewDraft) {
+    setDraftState((current) => replaceDraftForActiveDraft(
+      activeDraftIdRef.current,
+      current,
+      nextDraft,
+    ));
+  }
+
+  function isCurrentReceiptDraft(sessionId: string, draftId: string): boolean {
+    return isActiveReceiptDraft(
+      activeSessionIdRef.current,
+      activeDraftIdRef.current,
+      sessionId,
+      draftId,
+    );
+  }
+
   function serializeStateRefresh(work: () => Promise<void>): Promise<void> {
     const refresh = stateRefreshTail.current.catch(() => undefined).then(work);
     stateRefreshTail.current = refresh;
@@ -253,6 +292,7 @@ export default function App() {
 
   async function refreshLocal(database: SQLite.SQLiteDatabase) {
     await serializeStateRefresh(async () => {
+      const sessionGeneration = sessionGenerationRef.current;
       setSchema(await schemaVersion(database));
       const queued = await unresolvedOutbox(database, access);
       const failed = queued.filter((item) => item.state === "failed");
@@ -270,31 +310,33 @@ export default function App() {
         setMatchingMetrics(cachedHousehold.matchingMetrics);
       }
       const currentSession = await activeReceiptSession(database, access);
-      setSession(currentSession);
-      const recoveryRow = queued.find((item) => {
-        if (item.kind !== "receipt_recovery_photo_upload") return false;
-        try {
-          return recoveryPhotoUploadPayload(item).draftId === currentSession?.server_draft_id;
-        } catch {
-          return false;
-        }
-      });
-      if (recoveryRow) {
-        const payload = recoveryPhotoUploadPayload(recoveryRow);
-        setRecoveryUpload({
-          operationId: recoveryRow.operation_id,
-          ...payload,
-          state: recoveryRow.state === "failed" ? "failed" : "pending",
+      if (sessionGeneration === sessionGenerationRef.current && !sessionTransitionRef.current) {
+        setActiveSession(currentSession);
+        const recoveryRow = queued.find((item) => {
+          if (item.kind !== "receipt_recovery_photo_upload") return false;
+          try {
+            return recoveryPhotoUploadPayload(item).draftId === currentSession?.server_draft_id;
+          } catch {
+            return false;
+          }
         });
-      } else {
-        setRecoveryUpload(null);
+        if (recoveryRow) {
+          const payload = recoveryPhotoUploadPayload(recoveryRow);
+          setRecoveryUpload({
+            operationId: recoveryRow.operation_id,
+            ...payload,
+            state: recoveryRow.state === "failed" ? "failed" : "pending",
+          });
+        } else {
+          setRecoveryUpload(null);
+        }
+        if (!currentSession?.confirm_operation_id) {
+          setConfirmationNeedsRecovery(false);
+          return;
+        }
+        const confirmationOperation = queued.find((item) => item.operation_id === currentSession.confirm_operation_id);
+        setConfirmationNeedsRecovery(confirmationOperation?.state === "failed");
       }
-      if (!currentSession?.confirm_operation_id) {
-        setConfirmationNeedsRecovery(false);
-        return;
-      }
-      const confirmationOperation = queued.find((item) => item.operation_id === currentSession.confirm_operation_id);
-      setConfirmationNeedsRecovery(confirmationOperation?.state === "failed");
     });
   }
 
@@ -471,8 +513,18 @@ export default function App() {
           sessionId: dispatched.payload.sessionId,
           serverDraftId: nextDraft.id,
         });
-        setDraft(nextDraft);
-        setSession(await receiptSession(database, access, dispatched.payload.sessionId));
+        const [nextSession, currentSession] = await Promise.all([
+          receiptSession(database, access, dispatched.payload.sessionId),
+          activeReceiptSession(database, access),
+        ]);
+        if (
+          isActiveReceiptSession(activeSessionIdRef.current, dispatched.payload.sessionId)
+          && currentSession?.id === dispatched.payload.sessionId
+          && nextSession?.server_draft_id === nextDraft.id
+        ) {
+          setActiveDraft(nextDraft);
+          setActiveSession(nextSession);
+        }
       } else if (dispatched.kind === "confirm_purchase") {
         const result = dispatched.result as ConfirmDraftResult;
         await replacePantryCache(database, access, result.pantry);
@@ -480,6 +532,19 @@ export default function App() {
           await renewReceiptConfirmationOperation(database, access, dispatched.payload.sessionId);
         } else {
           await completeReceiptSession(database, access, dispatched.payload.sessionId);
+          if (isActiveReceiptDraft(
+            activeSessionIdRef.current,
+            activeDraftIdRef.current,
+            dispatched.payload.sessionId,
+            dispatched.payload.draftId,
+          )) {
+            setActiveDraft(null);
+            setActiveSession(null);
+            setRecoveryPhotos([]);
+            setRecoveryUpload(null);
+            setMessage("Purchase saved to Kitchen");
+            setScreen("kitchen");
+          }
         }
       } else if (dispatched.kind === "stocktake_create") {
         await replaceCachedStocktake(
@@ -508,26 +573,33 @@ export default function App() {
         || dispatched.kind === "receipt_product_resolution"
       ) {
         const updatedDraft = dispatched.result as ReviewDraft;
-        setDraft((current) => current?.id === updatedDraft.id ? updatedDraft : current);
+        updateActiveDraft(updatedDraft);
       } else if (
         dispatched.kind === "receipt_barcode_lookup"
         || dispatched.kind === "receipt_external_product_choose"
       ) {
         const result = dispatched.result as Awaited<ReturnType<typeof lookupDraftLineBarcode>>;
-        setDraft((current) => current?.id === result.draft.id ? result.draft : current);
+        updateActiveDraft(result.draft);
       } else if (
         dispatched.kind === "receipt_recovery_assignment"
         || dispatched.kind === "receipt_recovery_rejection"
       ) {
         const result = dispatched.result as { draft: ReviewDraft; recoveryPhotos: RecoveryPhoto[] };
-        setDraft((current) => current?.id === result.draft.id ? result.draft : current);
-        setRecoveryPhotos(result.recoveryPhotos);
+        updateActiveDraft(result.draft);
+        setRecoveryPhotos((current) => replaceRecoveryPhotosForDraft(
+          activeDraftIdRef.current,
+          result.draft.id,
+          current,
+          result.recoveryPhotos,
+        ));
       } else if (dispatched.kind === "receipt_recovery_photo_upload") {
         const photo = dispatched.result as RecoveryPhoto;
-        setRecoveryPhotos((current) => [
-          ...current.filter((item) => item.clientPhotoId !== photo.clientPhotoId),
+        setRecoveryPhotos((current) => appendRecoveryPhotoForDraft(
+          activeDraftIdRef.current,
+          dispatched.payload.draftId,
+          current,
           photo,
-        ]);
+        ));
         setRecoveryUpload((current) => current?.operationId === row.operation_id ? null : current);
       } else {
         await replacePantryCache(database, access, dispatched.result as PantryItem[]);
@@ -573,15 +645,17 @@ export default function App() {
     kind: "receipt_duplicate_review" | "receipt_line_amount" | "receipt_product_resolution",
     payload: { draftId: string } & Record<string, unknown>,
   ): Promise<ReviewDraft | null> {
+    const draftId = payload.draftId;
     const op = operationId(kind);
     const queued = await enqueueOperation(database, access, { operationId: op, kind, payload });
     const dispatched = await replayThroughOperation(database, queued.operation_id);
     if (dispatched) return dispatched.result as ReviewDraft;
 
     const remaining = await outboxOperation(database, access, queued.operation_id);
+    if (activeDraftIdRef.current !== draftId) return null;
     if (remaining?.state === "failed") {
       try {
-        setDraft(await fetchDraft(payload.draftId));
+        updateActiveDraft(await fetchDraft(payload.draftId));
       } catch {
         // The durable failed row remains visible even if the conflict refresh is unavailable.
       }
@@ -613,9 +687,10 @@ export default function App() {
     if (dispatched) return dispatched.result as Awaited<ReturnType<typeof lookupDraftLineBarcode>>;
 
     const remaining = await outboxOperation(database, access, queued.operation_id);
+    if (activeDraftIdRef.current !== payload.draftId) return null;
     if (remaining?.state === "failed") {
       try {
-        setDraft(await fetchDraft(payload.draftId));
+        updateActiveDraft(await fetchDraft(payload.draftId));
       } catch {
         // The durable failed row remains visible even if the conflict refresh is unavailable.
       }
@@ -640,14 +715,21 @@ export default function App() {
     if (dispatched) return true;
 
     const remaining = await outboxOperation(database, access, queued.operation_id);
+    if (activeDraftIdRef.current !== payload.draftId) return false;
     if (remaining?.state === "failed") {
       try {
         const [updatedDraft, updatedRecoveryPhotos] = await Promise.all([
           fetchDraft(payload.draftId),
           fetchRecoveryPhotos(payload.draftId),
         ]);
-        setDraft(updatedDraft);
-        setRecoveryPhotos(updatedRecoveryPhotos);
+        if (activeDraftIdRef.current !== payload.draftId) return false;
+        updateActiveDraft(updatedDraft);
+        setRecoveryPhotos((current) => replaceRecoveryPhotosForDraft(
+          activeDraftIdRef.current,
+          payload.draftId,
+          current,
+          updatedRecoveryPhotos,
+        ));
       } catch {
         // The durable failed row remains visible even if the conflict refresh is unavailable.
       }
@@ -713,19 +795,29 @@ export default function App() {
   }, [db]);
 
   useEffect(() => {
-    if (screen !== "review" || !draft?.id) return;
+    if (screen !== "review" || !draft?.id || !session || draft.id !== session.server_draft_id) return;
+    const sessionId = session.id;
     let active = true;
     fetchRecoveryPhotos(draft.id)
       .then((photos) => {
-        if (active) setRecoveryPhotos(photos);
+        if (active && isCurrentReceiptDraft(sessionId, draft.id)) {
+          setRecoveryPhotos((current) => replaceRecoveryPhotosForDraft(
+            activeDraftIdRef.current,
+            draft.id,
+            current,
+            photos,
+          ));
+        }
       })
       .catch((reason: unknown) => {
-        if (active) setError(reason instanceof Error ? reason.message : String(reason));
+        if (active && isCurrentReceiptDraft(sessionId, draft.id)) {
+          setError(reason instanceof Error ? reason.message : String(reason));
+        }
       });
     return () => {
       active = false;
     };
-  }, [screen, draft?.id]);
+  }, [screen, draft?.id, session?.id, session?.server_draft_id]);
 
   const reversedMovementIds = useMemo(
     () => new Set(movements.map((movement) => movement.reversesMovementId).filter((id): id is string => Boolean(id))),
@@ -768,12 +860,28 @@ export default function App() {
       uri: asset.uri,
       name: asset.fileName ?? `receipt-${Date.now()}.jpg`,
     });
-    const next = await createReceiptSession(db, access, {
-      uri: retained.uri,
-      name: retained.name,
-    });
-    setSession(next);
-    setDraft(null);
+    const previousSessionId = activeSessionIdRef.current;
+    const previousDraftId = activeDraftIdRef.current;
+    sessionTransitionRef.current = true;
+    sessionGenerationRef.current += 1;
+    activeSessionIdRef.current = null;
+    activeDraftIdRef.current = null;
+    let next: ReceiptSessionRow;
+    try {
+      next = await createReceiptSession(db, access, {
+        uri: retained.uri,
+        name: retained.name,
+      });
+    } catch (reason) {
+      sessionTransitionRef.current = false;
+      sessionGenerationRef.current += 1;
+      activeSessionIdRef.current = previousSessionId;
+      activeDraftIdRef.current = previousDraftId;
+      throw reason;
+    }
+    sessionTransitionRef.current = false;
+    setActiveSession(next);
+    setActiveDraft(null);
     setRecoveryPhotos([]);
     setRecoveryUpload(null);
     setScreen("intake");
@@ -820,9 +928,12 @@ export default function App() {
     const dispatched = await replayThroughOperation(db, upload.operationId);
     await refreshLocal(db);
     if (dispatched?.kind === "receipt_recovery_photo_upload") {
-      setMessage("Grouped package photo retained for recovery review");
+      if (activeDraftIdRef.current === upload.draftId) {
+        setMessage("Grouped package photo retained for recovery review");
+      }
       return;
     }
+    if (activeDraftIdRef.current !== upload.draftId) return;
     const remaining = await outboxOperation(db, access, upload.operationId);
     setMessage(
       remaining?.state === "failed"
@@ -849,7 +960,7 @@ export default function App() {
       releaseRecoveryPhotoSource(upload.uri);
       throw reason;
     }
-    setRecoveryUpload(upload);
+    if (activeDraftIdRef.current === upload.draftId) setRecoveryUpload(upload);
     await refreshLocal(db);
     await replayRecoveryUpload(upload);
   }
@@ -886,10 +997,19 @@ export default function App() {
   }
 
   async function refreshRecoveryEvidence(): Promise<boolean> {
-    if (!draft) return false;
+    if (!draft || !session || draft.id !== session.server_draft_id) return false;
+    const sessionId = session.id;
+    const draftId = draft.id;
     return withBusy(async () => {
-      setRecoveryPhotos(await fetchRecoveryPhotos(draft.id));
-      setMessage("Recovery evidence refreshed");
+      const photos = await fetchRecoveryPhotos(draftId);
+      if (!isCurrentReceiptDraft(sessionId, draftId)) return;
+      setRecoveryPhotos((current) => replaceRecoveryPhotosForDraft(
+        activeDraftIdRef.current,
+        draftId,
+        current,
+        photos,
+      ));
+      if (activeDraftIdRef.current === draftId) setMessage("Recovery evidence refreshed");
     });
   }
 
@@ -899,11 +1019,13 @@ export default function App() {
     line: ReceiptLineCandidate;
     productId: string;
   }): Promise<boolean> {
-    if (!db || !draft) return false;
+    if (!db || !draft || !session || draft.id !== session.server_draft_id) return false;
+    const sessionId = session.id;
+    const draftId = draft.id;
     let assigned = false;
     const completed = await withBusy(async () => {
       assigned = await queueRecoveryEvidenceMutation(db, "receipt_recovery_assignment", {
-        draftId: draft.id,
+        draftId,
         photoId: args.photo.clientPhotoId,
         candidateId: args.candidate.clientCandidateId,
         assignmentId: recoveryClientId("assignment"),
@@ -912,24 +1034,26 @@ export default function App() {
         reviewRevision: draft.reviewRevision,
         productMatchRevision: draft.productMatchRevision,
       });
-      if (!assigned) return;
+      if (!assigned || !isCurrentReceiptDraft(sessionId, draftId)) return;
       setMessage(`Assigned package evidence to ${args.line.rawText}`);
     });
     return completed && assigned;
   }
 
   async function rejectRecoveryEvidence(photo: RecoveryPhoto, candidate: RecoveryCandidate): Promise<boolean> {
-    if (!db || !draft) return false;
+    if (!db || !draft || !session || draft.id !== session.server_draft_id) return false;
+    const sessionId = session.id;
+    const draftId = draft.id;
     let rejected = false;
     const completed = await withBusy(async () => {
       rejected = await queueRecoveryEvidenceMutation(db, "receipt_recovery_rejection", {
-        draftId: draft.id,
+        draftId,
         photoId: photo.clientPhotoId,
         candidateId: candidate.clientCandidateId,
         reviewRevision: draft.reviewRevision,
         productMatchRevision: draft.productMatchRevision,
       });
-      if (!rejected) return;
+      if (!rejected || !isCurrentReceiptDraft(sessionId, draftId)) return;
       setMessage("Package detection rejected");
     });
     return completed && rejected;
@@ -937,13 +1061,14 @@ export default function App() {
 
   async function analyzeReceipt() {
     if (!db || !session) return;
+    const sessionId = session.id;
     await withBusy(async () => {
-      const operationId = `receipt-draft:${session.id}`;
+      const operationId = `receipt-draft:${sessionId}`;
       const queued = await enqueueOperation(db, access, {
         operationId,
         kind: "receipt_draft_create",
         payload: {
-          sessionId: session.id,
+          sessionId,
           uri: session.source_uri,
           originalName: session.source_name,
         },
@@ -957,6 +1082,7 @@ export default function App() {
       }
       if (!dispatched) {
         const remaining = await outboxOperation(db, access, operationId);
+        if (!isActiveReceiptSession(activeSessionIdRef.current, sessionId)) return;
         setMessage(
           remaining?.state === "failed"
             ? "Receipt analysis needs review before it can be tried again."
@@ -966,39 +1092,43 @@ export default function App() {
       }
       if (dispatched.kind !== "receipt_draft_create") throw new Error("Unexpected receipt analysis replay result");
       const nextDraft = dispatched.result as ReviewDraft;
-      setDraft(nextDraft);
-      setSession(await receiptSession(db, access, session.id));
-      setScreen("review");
+      if (isActiveReceiptSession(activeSessionIdRef.current, sessionId) && activeDraftIdRef.current === nextDraft.id) {
+        setScreen("review");
+      }
     });
   }
 
   async function saveReviewedAmount(line: ReceiptLineCandidate, paidMinor: number) {
-    if (!db || !draft) return;
+    if (!db || !draft || !session || draft.id !== session.server_draft_id) return;
+    const sessionId = session.id;
+    const draftId = draft.id;
     await withBusy(async () => {
       const updated = await queueReceiptReviewEdit(db, "receipt_line_amount", {
-        draftId: draft.id,
+        draftId,
         lineId: line.id,
         paidMinor,
         reviewRevision: draft.reviewRevision,
       });
-      if (!updated) return;
-      setDraft(updated);
+      if (!updated || !isCurrentReceiptDraft(sessionId, draftId)) return;
+      updateActiveDraft(updated);
       setMessage(`Reviewed ${line.rawText}`);
     });
   }
 
   async function rememberProductIdentity(line: ReceiptLineCandidate) {
-    if (!db || !draft) return;
+    if (!db || !draft || !session || draft.id !== session.server_draft_id) return;
+    const sessionId = session.id;
+    const draftId = draft.id;
     await withBusy(async () => {
       const updated = await queueReceiptReviewEdit(db, "receipt_product_resolution", {
-        draftId: draft.id,
+        draftId,
         lineId: line.id,
         action: "create",
         reviewRevision: draft.reviewRevision,
         productMatchRevision: draft.productMatchRevision,
       });
-      if (!updated) return;
-      setDraft(updated);
+      if (!updated || !isCurrentReceiptDraft(sessionId, draftId)) return;
+      updateActiveDraft(updated);
       setProductDetail(null);
       setMatchingLineId(null);
       setMessage(`${line.rawText} will be remembered after purchase confirmation`);
@@ -1006,17 +1136,19 @@ export default function App() {
   }
 
   async function rememberGenericProductIdentity(line: ReceiptLineCandidate) {
-    if (!db || !draft) return;
+    if (!db || !draft || !session || draft.id !== session.server_draft_id) return;
+    const sessionId = session.id;
+    const draftId = draft.id;
     await withBusy(async () => {
       const updated = await queueReceiptReviewEdit(db, "receipt_product_resolution", {
-        draftId: draft.id,
+        draftId,
         lineId: line.id,
         action: "create_generic",
         reviewRevision: draft.reviewRevision,
         productMatchRevision: draft.productMatchRevision,
       });
-      if (!updated) return;
-      setDraft(updated);
+      if (!updated || !isCurrentReceiptDraft(sessionId, draftId)) return;
+      updateActiveDraft(updated);
       setProductDetail(null);
       setMatchingLineId(null);
       setMessage(`${line.rawText} will be saved as a generic food after purchase confirmation`);
@@ -1024,19 +1156,23 @@ export default function App() {
   }
 
   async function matchProductIdentity(line: ReceiptLineCandidate, product: ProductOption) {
-    if (!db || !draft) return;
+    if (!db || !draft || !session || draft.id !== session.server_draft_id) return;
+    const sessionId = session.id;
+    const draftId = draft.id;
     await withBusy(async () => {
       const updated = await queueReceiptReviewEdit(db, "receipt_product_resolution", {
-        draftId: draft.id,
+        draftId,
         lineId: line.id,
         action: "match",
         productId: product.id,
         reviewRevision: draft.reviewRevision,
         productMatchRevision: draft.productMatchRevision,
       });
-      if (!updated) return;
-      setDraft(updated);
-      setProductDetail(await fetchProductDetail(product.id));
+      if (!updated || !isCurrentReceiptDraft(sessionId, draftId)) return;
+      updateActiveDraft(updated);
+      const detail = await fetchProductDetail(product.id);
+      if (!isCurrentReceiptDraft(sessionId, draftId)) return;
+      setProductDetail(detail);
       setMatchingLineId(null);
       setProductSearch("");
       setMessage(`Matched ${line.rawText} to ${product.displayName}`);
@@ -1044,18 +1180,20 @@ export default function App() {
   }
 
   async function lookupProductBarcode(line: ReceiptLineCandidate, barcode: string, barcodeType?: "upc_e") {
-    if (!db || !draft) return;
+    if (!db || !draft || !session || draft.id !== session.server_draft_id) return;
+    const sessionId = session.id;
+    const draftId = draft.id;
     await withBusy(async () => {
       const result = await queueReceiptProductLookup(db, "receipt_barcode_lookup", {
-        draftId: draft.id,
+        draftId,
         lineId: line.id,
         barcode,
         ...(barcodeType ? { barcodeType } : {}),
         reviewRevision: draft.reviewRevision,
         productMatchRevision: draft.productMatchRevision,
       });
-      if (!result) return;
-      setDraft(result.draft);
+      if (!result || !isCurrentReceiptDraft(sessionId, draftId)) return;
+      updateActiveDraft(result.draft);
       setProductDetail(result.product ?? null);
       setMatchingLineId(null);
       if (result.product) {
@@ -1067,10 +1205,13 @@ export default function App() {
   }
 
   async function searchExternalProducts(line: ReceiptLineCandidate, query: string): Promise<ExternalProductCandidate[]> {
-    if (!draft) return [];
+    if (!draft || !session || draft.id !== session.server_draft_id) return [];
+    const sessionId = session.id;
+    const draftId = draft.id;
     let found: ExternalProductCandidate[] = [];
     await withBusy(async () => {
-      const result = await searchDraftLineProducts(draft.id, line.id, query);
+      const result = await searchDraftLineProducts(draftId, line.id, query);
+      if (!isCurrentReceiptDraft(sessionId, draftId)) return;
       found = result.products;
       setMessage(`${found.length} Open Food Facts candidate${found.length === 1 ? "" : "s"} found${result.cacheHit ? " · cached" : ""}`);
     });
@@ -1078,17 +1219,19 @@ export default function App() {
   }
 
   async function chooseExternalProduct(line: ReceiptLineCandidate, product: ExternalProductCandidate) {
-    if (!db || !draft) return;
+    if (!db || !draft || !session || draft.id !== session.server_draft_id) return;
+    const sessionId = session.id;
+    const draftId = draft.id;
     await withBusy(async () => {
       const result = await queueReceiptProductLookup(db, "receipt_external_product_choose", {
-        draftId: draft.id,
+        draftId,
         lineId: line.id,
         barcode: product.barcode,
         reviewRevision: draft.reviewRevision,
         productMatchRevision: draft.productMatchRevision,
       });
-      if (!result) return;
-      setDraft(result.draft);
+      if (!result || !isCurrentReceiptDraft(sessionId, draftId)) return;
+      updateActiveDraft(result.draft);
       setProductDetail(result.product ?? null);
       setMatchingLineId(null);
       setMessage(result.product
@@ -1098,18 +1241,29 @@ export default function App() {
   }
 
   async function rejectProductIdentity(line: ReceiptLineCandidate) {
-    if (!db || !draft) return;
+    if (!db || !draft || !session || draft.id !== session.server_draft_id) return;
+    const sessionId = session.id;
+    const draftId = draft.id;
     await withBusy(async () => {
       const updated = await queueReceiptReviewEdit(db, "receipt_product_resolution", {
-        draftId: draft.id,
+        draftId,
         lineId: line.id,
         action: "reject",
         reviewRevision: draft.reviewRevision,
         productMatchRevision: draft.productMatchRevision,
       });
-      if (!updated) return;
-      setDraft(updated);
-      if (recoveryPhotos.length > 0) setRecoveryPhotos(await fetchRecoveryPhotos(draft.id));
+      if (!updated || !isCurrentReceiptDraft(sessionId, draftId)) return;
+      updateActiveDraft(updated);
+      if (recoveryPhotos.length > 0) {
+        const photos = await fetchRecoveryPhotos(draftId);
+        if (!isCurrentReceiptDraft(sessionId, draftId)) return;
+        setRecoveryPhotos((current) => replaceRecoveryPhotosForDraft(
+          activeDraftIdRef.current,
+          draftId,
+          current,
+          photos,
+        ));
+      }
       setProductDetail(null);
       setMatchingLineId(line.id);
       setProductSearch("");
@@ -1155,12 +1309,24 @@ export default function App() {
   }
 
   async function resumeReview() {
-    if (!session?.server_draft_id) {
+    if (!db || !session?.server_draft_id) {
       setScreen("intake");
       return;
     }
+    const sessionId = session.id;
+    const draftId = session.server_draft_id;
     await withBusy(async () => {
-      setDraft(await fetchDraft(session.server_draft_id!));
+      const [nextDraft, currentSession] = await Promise.all([
+        fetchDraft(draftId),
+        activeReceiptSession(db, access),
+      ]);
+      if (
+        !isActiveReceiptSession(activeSessionIdRef.current, sessionId)
+        || currentSession?.id !== sessionId
+        || currentSession.server_draft_id !== draftId
+      ) return;
+      setActiveSession(currentSession);
+      setActiveDraft(nextDraft);
       setScreen("review");
     });
   }
@@ -1168,12 +1334,16 @@ export default function App() {
   async function confirmPurchase() {
     if (!db || !draft || !session?.server_draft_id || !session.confirm_operation_id) return;
     if (draft.id !== session.server_draft_id) return;
+    const sessionId = session.id;
+    const draftId = draft.id;
+    const confirmationOperationId = session.confirm_operation_id;
+    if (!isActiveReceiptDraft(activeSessionIdRef.current, activeDraftIdRef.current, sessionId, draftId)) return;
     const lineIds = draft.lines
       .filter((line) => isPendingReceiptLine(line) && receiptLineApprovalState(draft, line) === "ready")
       .map((line) => line.id);
     if (lineIds.length === 0) return;
     await withBusy(async () => {
-      const op = session.confirm_operation_id!;
+      const op = confirmationOperationId;
       const prior = await outboxOperation(db, access, op);
       if (prior?.state === "failed") {
         throw new Error("This confirmation needs recovery before it can be tried again.");
@@ -1182,8 +1352,8 @@ export default function App() {
         operationId: op,
         kind: "confirm_purchase",
         payload: {
-          sessionId: session.id,
-          draftId: draft.id,
+          sessionId,
+          draftId,
           reviewRevision: draft.reviewRevision,
           productMatchRevision: draft.productMatchRevision,
           lineIds,
@@ -1198,10 +1368,12 @@ export default function App() {
       }
       if (!dispatched) {
         const remaining = await outboxOperation(db, access, op);
-        if (remaining?.state === "failed") {
-          setMessage("Receipt confirmation needs review before it can be tried again.");
-        } else {
-          setMessage("Receipt confirmation is queued behind earlier household changes.");
+        if (isActiveReceiptDraft(activeSessionIdRef.current, activeDraftIdRef.current, sessionId, draftId)) {
+          if (remaining?.state === "failed") {
+            setMessage("Receipt confirmation needs review before it can be tried again.");
+          } else {
+            setMessage("Receipt confirmation is queued behind earlier household changes.");
+          }
         }
         return;
       }
@@ -1209,35 +1381,42 @@ export default function App() {
       setPantry(result.pantry);
 
       if (result.confirmation.fullyConfirmed === false) {
-        setSession(await receiptSession(db, access, session.id));
-        setDraft(await fetchDraft(draft.id));
-        setMessage(
-          `Saved ${result.confirmation.confirmedLineIds?.length ?? lineIds.length} lines · ${result.confirmation.remainingLineCount ?? 0} remaining`,
-        );
+        const [nextSession, nextDraft] = await Promise.all([
+          receiptSession(db, access, sessionId),
+          fetchDraft(draftId),
+        ]);
+        if (
+          nextSession
+          && isActiveReceiptDraft(activeSessionIdRef.current, activeDraftIdRef.current, sessionId, draftId)
+        ) {
+          setActiveSession(nextSession);
+          setActiveDraft(nextDraft);
+          setMessage(
+            `Saved ${result.confirmation.confirmedLineIds?.length ?? lineIds.length} lines · ${result.confirmation.remainingLineCount ?? 0} remaining`,
+          );
+        }
         await refreshLocal(db);
         await refreshRemote(db);
         return;
       }
 
-      setDraft(null);
-      setSession(null);
-      setMessage("Purchase saved to Kitchen");
-      setScreen("kitchen");
       await refreshLocal(db);
       await refreshRemote(db);
     });
   }
 
   async function decideDuplicate(action: "same_purchase" | "distinct_purchase") {
-    if (!db || !draft) return;
+    if (!db || !draft || !session) return;
+    const sessionId = session.id;
+    const draftId = draft.id;
     await withBusy(async () => {
       const updated = await queueReceiptReviewEdit(db, "receipt_duplicate_review", {
-        draftId: draft.id,
+        draftId,
         action,
         reviewRevision: draft.reviewRevision,
       });
-      if (!updated) return;
-      setDraft(updated);
+      if (!updated || !isActiveReceiptDraft(activeSessionIdRef.current, activeDraftIdRef.current, sessionId, draftId)) return;
+      updateActiveDraft(updated);
       setMessage(action === "same_purchase" ? "Marked as the same purchase" : "Marked as a different purchase");
     });
   }
@@ -1634,11 +1813,15 @@ export default function App() {
 
   async function recoverReceiptConfirmation() {
     if (!db || !session?.server_draft_id) return;
+    const sessionId = session.id;
+    const draftId = session.server_draft_id;
     await withBusy(async () => {
-      const latestDraft = await fetchDraft(session.server_draft_id!);
-      await recoverFailedReceiptConfirmation(db, access, session.id);
-      setDraft(latestDraft);
+      await recoverFailedReceiptConfirmation(db, access, sessionId);
       await refreshLocal(db);
+      if (!isActiveReceiptDraft(activeSessionIdRef.current, activeDraftIdRef.current, sessionId, draftId)) return;
+      const latestDraft = await fetchDraft(draftId);
+      if (!isCurrentReceiptDraft(sessionId, draftId)) return;
+      updateActiveDraft(latestDraft);
       setMessage("Receipt refreshed. Review the current lines, then confirm again.");
     });
   }
