@@ -872,7 +872,7 @@ async function claimRecoveryPhotoDetection(
         row.state === "started"
         && Date.now() - new Date(row.updated_at).getTime() < RECOVERY_PHOTO_DETECTION_STALE_AFTER_MS
       ) {
-        throw apiError(409, "Recovery photo detection is already in progress");
+        throw apiError(503, "Recovery photo detection is already in progress");
       }
       await tx.query(
         `UPDATE operation_intents
@@ -926,7 +926,7 @@ async function finishRecoveryPhotoDetection(
     if (operation.state === "committed") return;
     const started = jsonValue<{ runToken?: string }>(operation.result_json);
     if (operation.state !== "started" || started?.runToken !== claim.runToken) {
-      throw apiError(409, "Recovery photo detection attempt was superseded");
+      throw apiError(503, "Recovery photo detection attempt was superseded");
     }
 
     await requireEditableRecoveryDraft(tx, access.householdId, photo.receipt_draft_id);

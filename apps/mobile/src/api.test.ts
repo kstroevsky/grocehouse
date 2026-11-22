@@ -442,9 +442,9 @@ test("successful responses still reject malformed JSON", async () => {
   });
 });
 
-test("multipart HTTP errors preserve their API status", async () => {
+test("recovery upload keeps in-progress detection retryable", async () => {
   await withRecordingFormData(() => withFetch(
-    () => jsonResponse({ message: "Detector is temporarily unavailable" }, 503, "Service Unavailable"),
+    () => jsonResponse({ message: "Recovery photo detection is already in progress" }, 503, "Service Unavailable"),
     async () => {
       await assert.rejects(uploadRecoveryPhoto({
         draftId: "draft-1",
@@ -454,6 +454,7 @@ test("multipart HTTP errors preserve their API status", async () => {
       }), (error: unknown) => {
         assert.ok(error instanceof ApiRequestError);
         assert.equal(error.status, 503);
+        assert.equal(error.message, "Recovery photo detection is already in progress");
         assert.equal(replayFailureState(error), "pending");
         return true;
       });
