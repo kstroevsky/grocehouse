@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import Fastify from "fastify";
 import test from "node:test";
-import { registerP1Routes } from "./p1.js";
+import { registerTestP1Routes } from "./testRoutes.js";
 import { createTestDatabase } from "./db/testDatabase.js";
 
 async function createHarness() {
   const db = await createTestDatabase();
   const app = Fastify();
-  registerP1Routes(app, db);
+  registerTestP1Routes(app, db);
   await app.ready();
   return { app, db };
 }

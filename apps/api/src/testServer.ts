@@ -3,7 +3,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import Fastify from "fastify";
 import { openDatabase } from "./db/client.js";
-import { registerP1Routes } from "./p1.js";
+import { registerTestP1Routes } from "./testRoutes.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -36,7 +36,7 @@ export async function createTestServer(options: TestServerOptions = {}) {
     }
 
     const app = Fastify({ logger: false });
-    registerP1Routes(app, db);
+    registerTestP1Routes(app, db);
     app.addHook("onClose", async () => db.close());
     await app.ready();
     return { app, db };

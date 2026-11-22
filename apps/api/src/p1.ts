@@ -49,7 +49,6 @@ import {
   type ReceiptDraft,
   type ReceiptLineCandidate,
 } from "@groceries/domain";
-import { edekaReceipt, kauflandReceipt } from "@groceries/testing";
 import type { Database, DatabaseSession } from "./db/client.js";
 import { extractReceiptFromImage, receiptOcrIdentity } from "./ocr/receiptOcr.js";
 import {
@@ -316,6 +315,7 @@ export interface P1RouteDependencies {
   recoveryPhotoDetector?: RecoveryPhotoDetector;
   recoveryPhotoDetectorIdentity?: RecoveryPhotoDetectorIdentity;
   processingOwner?: string;
+  fixtureReceipts?: Readonly<Record<"edeka" | "kaufland", ReceiptDraft>>;
 }
 
 function apiError(statusCode: number, message: string): Error & { statusCode: number } {
@@ -400,10 +400,6 @@ function scopeProvisionalProducts(householdId: string, lines: ReceiptLineCandida
 
 function candidateStorageId(householdId: string, intakeId: string, lineId: string): string {
   return householdScopedId("candidate", householdId, `${intakeId}:${lineId}`);
-}
-
-function fixtureFor(id: "edeka" | "kaufland"): ReceiptDraft {
-  return id === "edeka" ? edekaReceipt : kauflandReceipt;
 }
 
 async function loadDraft(
@@ -2359,10 +2355,11 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
     return { draft: await extractAcceptedReceipt(access, intakeId) };
   });
 
-  app.post("/receipt-drafts/from-fixture", async (request) => {
+  const fixtureReceipts = dependencies.fixtureReceipts;
+  if (fixtureReceipts) app.post("/receipt-drafts/from-fixture", async (request) => {
     const access = accessFor(request);
     const body = createFixtureDraftRequestSchema.parse(request.body);
-    const fixture = fixtureFor(body.fixtureId);
+    const fixture = fixtureReceipts[body.fixtureId];
     const draftId = householdScopedId("draft", access.householdId, body.intakeId);
     const sourceId = householdScopedId("source", access.householdId, body.intakeId);
 

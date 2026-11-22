@@ -7,7 +7,8 @@ import multipart from "@fastify/multipart";
 import Fastify, { type FastifyInstance } from "fastify";
 import type { Database } from "./db/client.js";
 import { createTestDatabase } from "./db/testDatabase.js";
-import { registerP1Routes, type P1RouteDependencies } from "./p1.js";
+import type { P1RouteDependencies } from "./p1.js";
+import { registerTestP1Routes } from "./testRoutes.js";
 import { createLocalReceiptMediaStore } from "./receiptMediaStore.js";
 
 interface Access {
@@ -94,7 +95,7 @@ async function createApp(
 ): Promise<FastifyInstance> {
   const app = Fastify({ logger: false });
   await app.register(multipart, { limits: { files: 1, fileSize: 1024 * 1024 } });
-  registerP1Routes(app, db, {
+  registerTestP1Routes(app, db, {
     ...dependencies,
     receiptMediaStore: createLocalReceiptMediaStore(mediaRoot),
   });

@@ -32,9 +32,6 @@ importers:
       '@groceries/domain':
         specifier: workspace:*
         version: link:../../packages/domain
-      '@groceries/testing':
-        specifier: workspace:*
-        version: link:../../packages/testing
       '@tesseract.js-data/deu':
         specifier: ^1.0.0
         version: 1.0.0
@@ -48,6 +45,9 @@ importers:
         specifier: ^7.0.0
         version: 7.0.0
     devDependencies:
+      '@groceries/testing':
+        specifier: workspace:*
+        version: link:../../packages/testing
       '@types/pg':
         specifier: ^8.11.0
         version: 8.23.1
