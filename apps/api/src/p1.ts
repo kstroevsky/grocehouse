@@ -12,6 +12,12 @@ import {
   type ReceiptLineCandidate,
 } from "@groceries/domain";
 import type { Database, DatabaseSession } from "./db/client.js";
+import {
+  createReceiptExtractionService,
+  type ReceiptExtractionStrategy,
+  type ReceiptExtractor,
+  type ReceiptExtractorIdentity,
+} from "./receiptExtraction.js";
 import { extractReceiptFromImage, receiptOcrIdentity } from "./ocr/receiptOcr.js";
 import {
   createLocalReceiptMediaStore,
@@ -73,7 +79,6 @@ import { lockOperationKey, payloadHash, readExistingOperation } from "./operatio
 
 const FOUND_LOOKUP_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const NOT_FOUND_LOOKUP_TTL_MS = 6 * 60 * 60 * 1000;
-const RECEIPT_EXTRACTION_STALE_AFTER_MS = 60_000;
 const RECOVERY_PHOTO_DETECTION_STALE_AFTER_MS = 60_000;
 
 type JsonObject = Record<string, unknown>;
@@ -115,26 +120,6 @@ interface CandidateRow extends Record<string, unknown> {
   confirmation_state: "pending" | "confirmed";
 }
 
-interface ReceiptIntakeRow extends Record<string, unknown> {
-  id: string;
-  client_intake_id: string;
-  source_id: string;
-  draft_id: string;
-  state: "pending" | "processing" | "failed" | "completed";
-  attempt_count: number | string;
-  last_error: string | null;
-  processing_owner: string | null;
-  processing_started_at: string | Date | null;
-  created_at: string | Date;
-  updated_at: string | Date;
-  completed_at: string | Date | null;
-  original_name: string;
-  sha256: string;
-  media_storage_key: string | null;
-  media_content_type: string | null;
-  media_size_bytes: number | string | null;
-}
-
 interface RecoveryPhotoRow extends Record<string, unknown> {
   id: string;
   client_photo_id: string;
@@ -167,19 +152,6 @@ interface StocktakeItemRow extends Record<string, unknown> {
   location: string | null;
   state: "unseen" | "counted" | "skipped";
   counted_quantity: number | string | null;
-}
-
-type ReceiptExtractor = (imagePath: string, draftId: string) => Promise<ReceiptDraft>;
-
-interface ReceiptExtractorIdentity {
-  provider: string;
-  model?: string;
-  parserVersion?: string;
-}
-
-export interface ReceiptExtractionStrategy {
-  extractor: ReceiptExtractor;
-  identity: ReceiptExtractorIdentity;
 }
 
 export type RecoveryPhotoDetectionCandidate = Omit<
@@ -215,12 +187,19 @@ export interface P1RouteDependencies {
   fixtureReceipts?: Readonly<Record<"edeka" | "kaufland", ReceiptDraft>>;
 }
 
+export type { ReceiptExtractionStrategy } from "./receiptExtraction.js";
+
 function apiError(statusCode: number, message: string): Error & { statusCode: number } {
   return Object.assign(new Error(message), { statusCode });
 }
 
 function iso(value: string | Date): string {
   return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
+}
+
+function errorText(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  return message.slice(0, 4000);
 }
 
 function jsonValue<T>(value: T | string | null): T | undefined {
@@ -1580,322 +1559,6 @@ async function historyPrices(db: DatabaseSession, householdId: string) {
   }));
 }
 
-function receiptIntakeResponse(row: ReceiptIntakeRow) {
-  return {
-    intakeId: row.client_intake_id,
-    state: row.state,
-    attempts: Number(row.attempt_count),
-    lastError: row.last_error ?? undefined,
-    draftId: row.state === "completed" ? row.draft_id : undefined,
-    source: {
-      originalName: row.original_name,
-      sha256: row.sha256,
-      contentType: row.media_content_type ?? undefined,
-      sizeBytes: row.media_size_bytes === null ? undefined : Number(row.media_size_bytes),
-    },
-    createdAt: iso(row.created_at),
-    updatedAt: iso(row.updated_at),
-    completedAt: row.completed_at === null ? undefined : iso(row.completed_at),
-  };
-}
-
-async function loadReceiptIntake(
-  db: DatabaseSession,
-  householdId: string,
-  clientIntakeId: string,
-): Promise<ReceiptIntakeRow | undefined> {
-  const result = await db.query<ReceiptIntakeRow>(
-    `SELECT i.id, i.client_intake_id, i.source_id, i.draft_id, i.state, i.attempt_count,
-            i.last_error, i.processing_owner, i.processing_started_at, i.created_at,
-            i.updated_at, i.completed_at, s.original_name, s.sha256,
-            s.media_storage_key, s.media_content_type, s.media_size_bytes
-       FROM receipt_intakes i
-       JOIN receipt_sources s ON s.id=i.source_id
-      WHERE i.household_id=$1 AND i.client_intake_id=$2`,
-    [householdId, clientIntakeId],
-  );
-  return result.rows[0];
-}
-
-async function requireReceiptIntake(
-  db: DatabaseSession,
-  householdId: string,
-  clientIntakeId: string,
-): Promise<ReceiptIntakeRow> {
-  const row = await loadReceiptIntake(db, householdId, clientIntakeId);
-  if (!row) throw apiError(404, "Receipt intake was not found");
-  return row;
-}
-
-async function acceptReceiptImageIntake(
-  db: Database,
-  mediaStore: ReceiptMediaStore,
-  access: AccessContext,
-  args: { intakeId: string; originalName: string; contentType: string; buffer: Buffer },
-): Promise<ReceiptIntakeRow> {
-  const sourceId = householdScopedId("source", access.householdId, args.intakeId);
-  const draftId = householdScopedId("draft", access.householdId, args.intakeId);
-  const intakeStorageId = householdScopedId("intake", access.householdId, args.intakeId);
-  const sourceSha256 = createHash("sha256").update(args.buffer).digest("hex");
-  const existing = await loadReceiptIntake(db, access.householdId, args.intakeId);
-  if (existing && existing.sha256 !== sourceSha256) {
-    throw apiError(409, "intakeId is already bound to a different receipt image");
-  }
-  const media = await mediaStore.persist(args.buffer, sourceSha256);
-  const now = new Date().toISOString();
-
-  return db.transaction(async (tx) => {
-    await tx.query(
-      `INSERT INTO receipt_sources
-        (id, household_id, kind, original_name, sha256, media_storage_key, media_content_type, media_size_bytes, created_at)
-       VALUES($1,$2,'image-upload',$3,$4,$5,$6,$7,$8)
-       ON CONFLICT(id) DO NOTHING`,
-      [sourceId, access.householdId, args.originalName, sourceSha256, media.storageKey, args.contentType, media.sizeBytes, now],
-    );
-    await tx.query(
-      `UPDATE receipt_sources
-          SET media_storage_key=coalesce(media_storage_key,$1),
-              media_content_type=coalesce(media_content_type,$2),
-              media_size_bytes=coalesce(media_size_bytes,$3)
-        WHERE id=$4 AND household_id=$5 AND sha256=$6`,
-      [media.storageKey, args.contentType, media.sizeBytes, sourceId, access.householdId, sourceSha256],
-    );
-    await tx.query(
-      `INSERT INTO receipt_intakes
-        (id, household_id, client_intake_id, source_id, draft_id, created_by_member_id, state, created_at, updated_at)
-       VALUES($1,$2,$3,$4,$5,$6,'pending',$7,$7)
-       ON CONFLICT(household_id, client_intake_id) DO NOTHING`,
-      [intakeStorageId, access.householdId, args.intakeId, sourceId, draftId, access.memberId, now],
-    );
-
-    const accepted = await loadReceiptIntake(tx, access.householdId, args.intakeId);
-    if (!accepted) throw new Error("Receipt intake acceptance did not persist");
-    if (accepted.source_id !== sourceId || accepted.draft_id !== draftId || accepted.sha256 !== sourceSha256) {
-      throw apiError(409, "intakeId is already bound to a different receipt image");
-    }
-    if (accepted.media_storage_key !== media.storageKey) {
-      throw apiError(409, "intakeId is already bound to different retained source media");
-    }
-    const existingDraft = await tx.query<{ id: string } & Record<string, unknown>>(
-      `SELECT id FROM receipt_drafts WHERE id=$1 AND household_id=$2`,
-      [draftId, access.householdId],
-    );
-    if (existingDraft.rows[0] && accepted.state !== "completed") {
-      await tx.query(
-        `UPDATE receipt_intakes
-            SET state='completed', last_error=NULL, processing_owner=NULL,
-                processing_started_at=NULL, updated_at=$1, completed_at=coalesce(completed_at,$1)
-          WHERE id=$2 AND household_id=$3`,
-        [now, intakeStorageId, access.householdId],
-      );
-      return requireReceiptIntake(tx, access.householdId, args.intakeId);
-    }
-    return accepted;
-  });
-}
-
-async function claimReceiptExtraction(
-  db: Database,
-  access: AccessContext,
-  clientIntakeId: string,
-  processingOwner: string,
-): Promise<{ row: ReceiptIntakeRow; alreadyCompleted: boolean }> {
-  return db.transaction(async (tx) => {
-    const locked = await tx.query<ReceiptIntakeRow>(
-      `SELECT i.id, i.client_intake_id, i.source_id, i.draft_id, i.state, i.attempt_count,
-              i.last_error, i.processing_owner, i.processing_started_at, i.created_at,
-              i.updated_at, i.completed_at, s.original_name, s.sha256,
-              s.media_storage_key, s.media_content_type, s.media_size_bytes
-         FROM receipt_intakes i
-         JOIN receipt_sources s ON s.id=i.source_id
-        WHERE i.household_id=$1 AND i.client_intake_id=$2
-        FOR UPDATE OF i`,
-      [access.householdId, clientIntakeId],
-    );
-    const row = locked.rows[0];
-    if (!row) throw apiError(404, "Receipt intake was not found");
-    if (row.state === "completed") return { row, alreadyCompleted: true };
-    const now = new Date().toISOString();
-    if (row.state === "processing") {
-      const startedAt = row.processing_started_at ? new Date(row.processing_started_at).getTime() : Number.NaN;
-      if (Number.isFinite(startedAt) && Date.now() - startedAt < RECEIPT_EXTRACTION_STALE_AFTER_MS) {
-        throw apiError(409, "Receipt intake extraction is already in progress");
-      }
-      await tx.query(
-        `UPDATE receipt_extraction_attempts
-            SET state='failed', error_text=$1, completed_at=$2
-          WHERE intake_id=$3 AND state='processing'`,
-        ["Interrupted extraction recovered by a later server process", now, row.id],
-      );
-    }
-
-    await tx.query(
-      `UPDATE receipt_intakes
-          SET state='processing', last_error=NULL,
-              processing_owner=$1, processing_started_at=$2, updated_at=$2
-        WHERE id=$3 AND household_id=$4`,
-      [processingOwner, now, row.id, access.householdId],
-    );
-    return {
-      row: await requireReceiptIntake(tx, access.householdId, clientIntakeId),
-      alreadyCompleted: false,
-    };
-  });
-}
-
-async function beginReceiptExtractionAttempt(
-  db: Database,
-  access: AccessContext,
-  intake: ReceiptIntakeRow,
-  processingOwner: string,
-  extractorIdentity: ReceiptExtractorIdentity,
-): Promise<number> {
-  return db.transaction(async (tx) => {
-    const locked = await tx.query<{
-      state: string;
-      attempt_count: number | string;
-      processing_owner: string | null;
-    } & Record<string, unknown>>(
-      `SELECT state, attempt_count, processing_owner
-         FROM receipt_intakes
-        WHERE id=$1 AND household_id=$2
-        FOR UPDATE`,
-      [intake.id, access.householdId],
-    );
-    const row = locked.rows[0];
-    if (!row || row.state !== "processing" || row.processing_owner !== processingOwner) {
-      throw apiError(409, "Receipt extraction claim is no longer current");
-    }
-    const attemptNumber = Number(row.attempt_count) + 1;
-    const now = new Date().toISOString();
-    await tx.query(
-      `UPDATE receipt_intakes
-          SET attempt_count=$1, updated_at=$2
-        WHERE id=$3 AND household_id=$4`,
-      [attemptNumber, now, intake.id, access.householdId],
-    );
-    await tx.query(
-      `INSERT INTO receipt_extraction_attempts
-        (id, household_id, intake_id, attempt_number, triggered_by_member_id, state,
-         provider, provider_model, parser_version, started_at)
-       VALUES($1,$2,$3,$4,$5,'processing',$6,$7,$8,$9)`,
-      [
-        `${intake.id}:attempt:${attemptNumber}`,
-        access.householdId,
-        intake.id,
-        attemptNumber,
-        access.memberId,
-        extractorIdentity.provider,
-        extractorIdentity.model ?? null,
-        extractorIdentity.parserVersion ?? null,
-        now,
-      ],
-    );
-    return attemptNumber;
-  });
-}
-
-function errorText(error: unknown): string {
-  const message = error instanceof Error ? error.message : String(error);
-  return message.slice(0, 4000);
-}
-
-async function finishReceiptExtractionAttempt(
-  db: Database,
-  access: AccessContext,
-  intakeStorageId: string,
-  attemptNumber: number,
-  processingOwner: string,
-  args: { result?: ReceiptDraft; error?: unknown },
-): Promise<void> {
-  await db.transaction(async (tx) => {
-    const locked = await tx.query<{
-      state: string;
-      attempt_count: number | string;
-      processing_owner: string | null;
-    } & Record<string, unknown>>(
-      `SELECT state, attempt_count, processing_owner
-         FROM receipt_intakes
-        WHERE id=$1 AND household_id=$2
-        FOR UPDATE`,
-      [intakeStorageId, access.householdId],
-    );
-    const row = locked.rows[0];
-    if (!row || row.state !== "processing" || Number(row.attempt_count) !== attemptNumber || row.processing_owner !== processingOwner) {
-      throw apiError(409, "Receipt extraction attempt is no longer current");
-    }
-    const now = new Date().toISOString();
-    if (args.result) {
-      const integrityChecks = evaluateReceiptIntegrity(args.result);
-      await tx.query(
-        `UPDATE receipt_extraction_attempts
-            SET state='completed', provider=$1, parser_version=$2,
-                result_json=$3::jsonb, integrity_checks_json=$4::jsonb,
-                error_text=NULL, completed_at=$5
-          WHERE intake_id=$6 AND attempt_number=$7 AND state='processing'`,
-        [
-          args.result.parser.provider,
-          args.result.parser.version,
-          JSON.stringify(args.result),
-          JSON.stringify(integrityChecks),
-          now,
-          intakeStorageId,
-          attemptNumber,
-        ],
-      );
-      return;
-    }
-    await tx.query(
-      `UPDATE receipt_extraction_attempts
-          SET state='failed', error_text=$1, completed_at=$2
-        WHERE intake_id=$3 AND attempt_number=$4 AND state='processing'`,
-      [errorText(args.error), now, intakeStorageId, attemptNumber],
-    );
-  });
-}
-
-async function markReceiptExtractionFailed(
-  db: Database,
-  access: AccessContext,
-  intakeStorageId: string,
-  attemptNumber: number,
-  processingOwner: string,
-  error: unknown,
-): Promise<void> {
-  const message = errorText(error);
-  await db.transaction(async (tx) => {
-    const locked = await tx.query<{
-      state: string;
-      attempt_count: number | string;
-      processing_owner: string | null;
-    } & Record<string, unknown>>(
-      `SELECT state, attempt_count, processing_owner
-         FROM receipt_intakes
-        WHERE id=$1 AND household_id=$2
-        FOR UPDATE`,
-      [intakeStorageId, access.householdId],
-    );
-    const row = locked.rows[0];
-    if (!row || row.state !== "processing" || Number(row.attempt_count) !== attemptNumber || row.processing_owner !== processingOwner) {
-      return;
-    }
-    const now = new Date().toISOString();
-    await tx.query(
-      `UPDATE receipt_extraction_attempts
-          SET state='failed', error_text=$1, completed_at=$2
-        WHERE intake_id=$3 AND attempt_number=$4 AND state='processing'`,
-      [message, now, intakeStorageId, attemptNumber],
-    );
-    await tx.query(
-      `UPDATE receipt_intakes
-          SET state='failed', last_error=$1, processing_owner=NULL,
-              processing_started_at=NULL, updated_at=$2
-        WHERE id=$3 AND household_id=$4`,
-      [message, now, intakeStorageId, access.householdId],
-    );
-  });
-}
-
 async function persistExtractedImageDraft(
   tx: DatabaseSession,
   access: AccessContext,
@@ -1982,160 +1645,6 @@ async function persistExtractedImageDraft(
   );
 }
 
-async function completeReceiptExtraction(
-  db: Database,
-  access: AccessContext,
-  intake: ReceiptIntakeRow,
-  attemptNumber: number,
-  processingOwner: string,
-  extracted: ReceiptDraft,
-): Promise<void> {
-  await db.transaction(async (tx) => {
-    const locked = await tx.query<{
-      state: string;
-      attempt_count: number | string;
-      processing_owner: string | null;
-    } & Record<string, unknown>>(
-      `SELECT state, attempt_count, processing_owner
-         FROM receipt_intakes
-        WHERE id=$1 AND household_id=$2
-        FOR UPDATE`,
-      [intake.id, access.householdId],
-    );
-    const row = locked.rows[0];
-    if (!row || row.state !== "processing" || Number(row.attempt_count) !== attemptNumber || row.processing_owner !== processingOwner) {
-      throw apiError(409, "Receipt extraction attempt is no longer current");
-    }
-
-    await persistExtractedImageDraft(
-      tx,
-      access,
-      intake.client_intake_id,
-      intake.source_id,
-      intake.sha256,
-      extracted,
-    );
-    const now = new Date().toISOString();
-    const integrityChecks = evaluateReceiptIntegrity(extracted);
-    await tx.query(
-      `UPDATE receipt_extraction_attempts
-          SET state='completed', provider=$1, parser_version=$2,
-              result_json=$3::jsonb, integrity_checks_json=$4::jsonb,
-              error_text=NULL, completed_at=$5
-        WHERE intake_id=$6 AND attempt_number=$7 AND state='processing'`,
-      [
-        extracted.parser.provider,
-        extracted.parser.version,
-        JSON.stringify(extracted),
-        JSON.stringify(integrityChecks),
-        now,
-        intake.id,
-        attemptNumber,
-      ],
-    );
-    await tx.query(
-      `UPDATE receipt_intakes
-          SET state='completed', last_error=NULL, processing_owner=NULL,
-              processing_started_at=NULL, updated_at=$1, completed_at=$1
-        WHERE id=$2 AND household_id=$3`,
-      [now, intake.id, access.householdId],
-    );
-  });
-}
-
-async function runReceiptExtraction(
-  db: Database,
-  mediaStore: ReceiptMediaStore,
-  strategies: ReceiptExtractionStrategy[],
-  access: AccessContext,
-  intakeId: string,
-  processingOwner: string,
-): Promise<ReceiptDraft> {
-  const claim = await claimReceiptExtraction(db, access, intakeId, processingOwner);
-  if (claim.alreadyCompleted) {
-    return loadDraft(db, claim.row.draft_id, access.householdId);
-  }
-  const intake = claim.row;
-
-  if (!intake.media_storage_key) {
-    const error = new Error("Receipt intake is missing retained source media");
-    await markReceiptExtractionFailed(db, access, intake.id, Number(intake.attempt_count), processingOwner, error);
-    throw apiError(500, "Stored receipt source is unavailable or corrupted");
-  }
-
-  let imagePath: string;
-  try {
-    imagePath = await mediaStore.resolvePath(intake.media_storage_key, intake.sha256);
-  } catch (error) {
-    await db.query(
-      `UPDATE receipt_intakes
-          SET state='failed', last_error=$1, processing_owner=NULL,
-              processing_started_at=NULL, updated_at=$2
-        WHERE id=$3 AND household_id=$4 AND state='processing' AND processing_owner=$5`,
-      [errorText(error), new Date().toISOString(), intake.id, access.householdId, processingOwner],
-    );
-    throw apiError(500, "Stored receipt source is unavailable or corrupted");
-  }
-
-  let lastFailure: unknown = new Error("Receipt extraction produced no usable lines");
-  for (const [index, strategy] of strategies.entries()) {
-    const attemptNumber = await beginReceiptExtractionAttempt(
-      db,
-      access,
-      intake,
-      processingOwner,
-      strategy.identity,
-    );
-    let extracted: ReceiptDraft;
-    try {
-      extracted = await strategy.extractor(imagePath, intake.draft_id);
-    } catch (error) {
-      lastFailure = error;
-      if (index < strategies.length - 1) {
-        await finishReceiptExtractionAttempt(
-          db,
-          access,
-          intake.id,
-          attemptNumber,
-          processingOwner,
-          { error },
-        );
-        continue;
-      }
-      await markReceiptExtractionFailed(db, access, intake.id, attemptNumber, processingOwner, error);
-      throw apiError(422, "Receipt extraction failed; the retained intake can be retried");
-    }
-
-    if (extracted.lines.length === 0 && index < strategies.length - 1) {
-      lastFailure = new Error("Receipt extraction returned no line candidates");
-      await finishReceiptExtractionAttempt(
-        db,
-        access,
-        intake.id,
-        attemptNumber,
-        processingOwner,
-        { result: extracted },
-      );
-      continue;
-    }
-
-    if (extracted.lines.length === 0) {
-      const error = new Error("Receipt extraction returned no line candidates");
-      await markReceiptExtractionFailed(db, access, intake.id, attemptNumber, processingOwner, error);
-      throw apiError(422, "Receipt extraction failed; the retained intake can be retried");
-    }
-
-    try {
-      await completeReceiptExtraction(db, access, intake, attemptNumber, processingOwner, extracted);
-    } catch (error) {
-      await markReceiptExtractionFailed(db, access, intake.id, attemptNumber, processingOwner, error);
-      throw error;
-    }
-    return loadDraft(db, intake.draft_id, access.householdId);
-  }
-  throw lastFailure;
-}
-
 export function registerP1Routes(app: FastifyInstance, db: Database, dependencies: P1RouteDependencies = {}) {
   const receiptExtractor = dependencies.receiptExtractor ?? extractReceiptFromImage;
   const receiptExtractorIdentity = dependencies.receiptExtractorIdentity ?? receiptOcrIdentity;
@@ -2150,31 +1659,15 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
     throw new Error("Recovery photo detector and identity must be configured together");
   }
   const processingOwner = dependencies.processingOwner ?? randomUUID();
-  const activeReceiptExtractions = new Map<string, Promise<ReceiptDraft>>();
+  const receiptExtraction = createReceiptExtractionService({
+    db,
+    mediaStore: receiptMediaStore,
+    strategies: receiptExtractionStrategies,
+    processingOwner,
+    loadDraft,
+    persistExtractedDraft: persistExtractedImageDraft,
+  });
   const activeRecoveryPhotoDetections = new Map<string, Promise<void>>();
-  const extractAcceptedReceipt = (access: AccessContext, intakeId: string): Promise<ReceiptDraft> => {
-    const key = `${access.householdId}\0${intakeId}`;
-    const active = activeReceiptExtractions.get(key);
-    if (active) return active;
-    const running = runReceiptExtraction(
-      db,
-      receiptMediaStore,
-      receiptExtractionStrategies,
-      access,
-      intakeId,
-      processingOwner,
-    );
-    activeReceiptExtractions.set(key, running);
-    running.then(
-      () => {
-        if (activeReceiptExtractions.get(key) === running) activeReceiptExtractions.delete(key);
-      },
-      () => {
-        if (activeReceiptExtractions.get(key) === running) activeReceiptExtractions.delete(key);
-      },
-    );
-    return running;
-  };
   const detectRecoveryPhoto = (
     access: AccessContext,
     draftId: string,
@@ -2227,29 +1720,28 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
     const buffer = await upload.toBuffer();
     if (buffer.length === 0) throw apiError(400, "Receipt image is empty");
 
-    await acceptReceiptImageIntake(db, receiptMediaStore, access, {
+    await receiptExtraction.acceptImageIntake(access, {
       intakeId,
       originalName: upload.filename,
       contentType: upload.mimetype,
       buffer,
     });
-    return { draft: await extractAcceptedReceipt(access, intakeId) };
+    return { draft: await receiptExtraction.extractAcceptedReceipt(access, intakeId) };
   });
 
   app.get<{ Params: { intakeId: string } }>("/receipt-intakes/:intakeId", async (request) => {
     const access = accessFor(request);
     const intakeId = request.params.intakeId.trim();
     if (!intakeId) throw apiError(400, "Receipt intake ID is required");
-    const intake = await requireReceiptIntake(db, access.householdId, intakeId);
-    return { intake: receiptIntakeResponse(intake) };
+    return { intake: await receiptExtraction.readIntake(access.householdId, intakeId) };
   });
 
   app.post<{ Params: { intakeId: string } }>("/receipt-intakes/:intakeId/retry", async (request) => {
     const access = accessFor(request);
     const intakeId = request.params.intakeId.trim();
     if (!intakeId) throw apiError(400, "Receipt intake ID is required");
-    await requireReceiptIntake(db, access.householdId, intakeId);
-    return { draft: await extractAcceptedReceipt(access, intakeId) };
+    await receiptExtraction.ensureIntake(access.householdId, intakeId);
+    return { draft: await receiptExtraction.extractAcceptedReceipt(access, intakeId) };
   });
 
   const fixtureReceipts = dependencies.fixtureReceipts;
