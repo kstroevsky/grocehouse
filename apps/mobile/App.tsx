@@ -84,6 +84,7 @@ import { createReceiptQueue } from "./src/receiptQueue";
 import { createReceiptConfirmationWorkflow, isPendingReceiptLine } from "./src/receiptConfirmationWorkflow";
 import { createReceiptIntakeWorkflow, type PendingRecoveryUpload } from "./src/receiptIntakeWorkflow";
 import { createReceiptReviewWorkflow } from "./src/receiptReviewWorkflow";
+import { startReceiptRecoveryEvidenceLoad } from "./src/receiptRecoveryEvidence";
 import { releaseReceiptSource, retainReceiptSource } from "./src/receiptSource";
 import {
   isActiveReceiptDraft,
@@ -547,26 +548,17 @@ export default function App() {
   useEffect(() => {
     if (screen !== "review" || !draft?.id || !session || draft.id !== session.server_draft_id) return;
     const sessionId = session.id;
-    let active = true;
-    fetchRecoveryPhotos(draft.id)
-      .then((photos) => {
-        if (active && isCurrentReceiptDraft(sessionId, draft.id)) {
-          setRecoveryPhotos((current) => replaceRecoveryPhotosForDraft(
-            activeDraftIdRef.current,
-            draft.id,
-            current,
-            photos,
-          ));
-        }
-      })
-      .catch((reason: unknown) => {
-        if (active && isCurrentReceiptDraft(sessionId, draft.id)) {
-          setError(reason instanceof Error ? reason.message : String(reason));
-        }
-      });
-    return () => {
-      active = false;
-    };
+    return startReceiptRecoveryEvidenceLoad({
+      fetchRecoveryPhotos,
+      isCurrentDraft: isCurrentReceiptDraft,
+      replaceRecoveryPhotos: (draftId, photos) => setRecoveryPhotos((current) => replaceRecoveryPhotosForDraft(
+        activeDraftIdRef.current,
+        draftId,
+        current,
+        photos,
+      )),
+      reportError: (reason) => setError(reason instanceof Error ? reason.message : String(reason)),
+    }, { sessionId, draftId: draft.id });
   }, [screen, draft?.id, session?.id, session?.server_draft_id]);
 
   const reversedMovementIds = useMemo(
