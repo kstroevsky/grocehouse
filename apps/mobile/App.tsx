@@ -75,6 +75,7 @@ import { type ReplayDispatchResult } from "./src/outbox";
 import { createOutboxReplayCoordinator, dispatchMobileOutboxOperation } from "./src/outboxReplay";
 import { createOutboxReplayApplication } from "./src/outboxReplayApplication";
 import { createHouseholdSyncWorkflow } from "./src/householdSyncWorkflow";
+import { createInventoryMutationWorkflow } from "./src/inventoryMutationWorkflow";
 import { useProductWorkflow } from "./src/productWorkflow";
 import { recoveryCropLayout } from "./src/recoveryCrop";
 import { releaseRecoveryPhotoSource, retainRecoveryPhotoSource } from "./src/recoveryMedia";
@@ -514,6 +515,18 @@ export default function App() {
     });
   }
 
+  function inventoryMutationWorkflow(database: SQLite.SQLiteDatabase) {
+    return createInventoryMutationWorkflow<OutboxRow>({
+      enqueue: (operation) => enqueueOperation(database, access, operation),
+      replayQueuedOperations: () => replayQueuedOperations(database),
+      getOperation: (operationId) => outboxOperation(database, access, operationId),
+      refreshLocal: () => refreshLocal(database),
+      refreshUnresolved: (row) => refreshAfterFailedOperation(database, row),
+      refreshRemote: () => refreshRemote(database),
+      nextOperationId: operationId,
+    });
+  }
+
   useEffect(() => {
     let active = true;
     void initializeHouseholdDatabase<SQLite.SQLiteDatabase>({
@@ -746,119 +759,66 @@ export default function App() {
   async function applyStockAction(item: PantryItem, kind: "consume" | "discard", amount: number) {
     if (!db) return;
     await withBusy(async () => {
-      const op = operationId(kind);
-      const payload = {
-        lotId: item.lotId,
-        kind,
-        expectedRemaining: item.remaining,
-        quantity: amount,
-        unit: item.unit,
-      };
-      await enqueueOperation(db, access, { operationId: op, kind, payload });
-      await refreshLocal(db);
-      await replayQueuedOperations(db);
-      await refreshLocal(db);
-      const remaining = await outboxOperation(db, access, op);
-      if (remaining) {
-        await refreshAfterFailedOperation(db, remaining);
-        setMessage(
-          remaining.state === "failed"
-            ? `${item.displayName} change needs review`
-            : `${item.displayName} change queued for retry`,
-        );
-        return;
+      const outcome = await inventoryMutationWorkflow(db).applyStockAction(item, kind, amount, () => {
+        setMessage(kind === "discard" ? `Discarded ${item.displayName}` : `Used ${item.displayName}`);
+      });
+      if (outcome.status !== "applied") {
+        setMessage(outcome.status === "needs_review"
+          ? `${item.displayName} change needs review`
+          : `${item.displayName} change queued for retry`);
       }
-      setMessage(kind === "discard" ? `Discarded ${item.displayName}` : `Used ${item.displayName}`);
-      await refreshRemote(db);
     });
   }
 
   async function applyStockCorrection(item: PantryItem, correctedRemaining: number) {
     if (!db) return;
     await withBusy(async () => {
-      const op = operationId("correction");
-      const payload = {
-        lotId: item.lotId,
-        expectedRemaining: item.remaining,
-        correctedRemaining,
-        unit: item.unit,
-      };
-      await enqueueOperation(db, access, { operationId: op, kind: "correction", payload });
-      await refreshLocal(db);
-      await replayQueuedOperations(db);
-      await refreshLocal(db);
-      const remaining = await outboxOperation(db, access, op);
-      if (remaining) {
-        await refreshAfterFailedOperation(db, remaining);
-        setMessage(
-          remaining.state === "failed"
-            ? `${item.displayName} correction needs review`
-            : `${item.displayName} correction queued for retry`,
-        );
-        return;
-      }
-      setCorrectionInputs((current) => {
-        const next = { ...current };
-        delete next[item.lotId];
-        return next;
+      const outcome = await inventoryMutationWorkflow(db).applyStockCorrection(item, correctedRemaining, () => {
+        setCorrectionInputs((current) => {
+          const next = { ...current };
+          delete next[item.lotId];
+          return next;
+        });
+        setMessage(`Corrected ${item.displayName} to ${quantity(correctedRemaining, item.unit)}`);
       });
-      setMessage(`Corrected ${item.displayName} to ${quantity(correctedRemaining, item.unit)}`);
-      await refreshRemote(db);
+      if (outcome.status !== "applied") {
+        setMessage(outcome.status === "needs_review"
+          ? `${item.displayName} correction needs review`
+          : `${item.displayName} correction queued for retry`);
+      }
     });
   }
 
   async function markLotOpened(item: PantryItem) {
     if (!db || item.openedAt) return;
     await withBusy(async () => {
-      const op = operationId("open-lot");
-      await enqueueOperation(db, access, { operationId: op, kind: "open_lot", payload: { lotId: item.lotId } });
-      await refreshLocal(db);
-      await replayQueuedOperations(db);
-      await refreshLocal(db);
-      const remaining = await outboxOperation(db, access, op);
-      if (remaining) {
-        await refreshAfterFailedOperation(db, remaining);
-        setMessage(
-          remaining.state === "failed"
-            ? `${item.displayName} open state needs review`
-            : `${item.displayName} open state queued for retry`,
-        );
-        return;
+      const outcome = await inventoryMutationWorkflow(db).markLotOpened(item, () => {
+        setMessage(`Opened ${item.displayName}`);
+      });
+      if (outcome.status !== "applied") {
+        setMessage(outcome.status === "needs_review"
+          ? `${item.displayName} open state needs review`
+          : `${item.displayName} open state queued for retry`);
       }
-      setMessage(`Opened ${item.displayName}`);
-      await refreshRemote(db);
     });
   }
 
   async function savePrintedExpiry(item: PantryItem, date: string) {
     if (!db || item.printedExpiry || !isCalendarDate(date)) return;
     await withBusy(async () => {
-      const op = operationId("printed-expiry");
-      await enqueueOperation(db, access, {
-        operationId: op,
-        kind: "printed_expiry",
-        payload: { lotId: item.lotId, date, source: "manual_entry" },
+      const outcome = await inventoryMutationWorkflow(db).savePrintedExpiry(item, date, () => {
+        setExpiryInputs((current) => {
+          const next = { ...current };
+          delete next[item.lotId];
+          return next;
+        });
+        setMessage(`Saved printed expiry for ${item.displayName}`);
       });
-      await refreshLocal(db);
-      await replayQueuedOperations(db);
-      await refreshLocal(db);
-      const remaining = await outboxOperation(db, access, op);
-      if (remaining) {
-        await refreshAfterFailedOperation(db, remaining);
-        setMessage(
-          remaining.state === "failed"
-            ? `${item.displayName} printed expiry needs review`
-            : `${item.displayName} printed expiry queued for retry`,
-        );
-        return;
+      if (outcome.status !== "applied") {
+        setMessage(outcome.status === "needs_review"
+          ? `${item.displayName} printed expiry needs review`
+          : `${item.displayName} printed expiry queued for retry`);
       }
-      setExpiryInputs((current) => {
-        const next = { ...current };
-        delete next[item.lotId];
-        return next;
-      });
-      setMessage(`Saved printed expiry for ${item.displayName}`);
-      await refreshRemote(db);
     });
   }
 
@@ -868,27 +828,14 @@ export default function App() {
   ) {
     if (!db) return;
     await withBusy(async () => {
-      const op = operationId("freshness");
-      await enqueueOperation(db, access, {
-        operationId: op,
-        kind: "freshness_assessment",
-        payload: { lotId: item.lotId, assessment },
+      const outcome = await inventoryMutationWorkflow(db).assessLotFreshness(item, assessment, () => {
+        setMessage(`${item.displayName} marked ${freshnessLabel(assessment).toLowerCase()}`);
       });
-      await refreshLocal(db);
-      await replayQueuedOperations(db);
-      await refreshLocal(db);
-      const remaining = await outboxOperation(db, access, op);
-      if (remaining) {
-        await refreshAfterFailedOperation(db, remaining);
-        setMessage(
-          remaining.state === "failed"
-            ? `${item.displayName} freshness assessment needs review`
-            : `${item.displayName} freshness assessment queued for retry`,
-        );
-        return;
+      if (outcome.status !== "applied") {
+        setMessage(outcome.status === "needs_review"
+          ? `${item.displayName} freshness assessment needs review`
+          : `${item.displayName} freshness assessment queued for retry`);
       }
-      setMessage(`${item.displayName} marked ${freshnessLabel(assessment).toLowerCase()}`);
-      await refreshRemote(db);
     });
   }
 
@@ -983,27 +930,14 @@ export default function App() {
   async function undoLast() {
     if (!db || !undoableMovement) return;
     await withBusy(async () => {
-      const op = operationId("undo");
-      await enqueueOperation(db, access, {
-        operationId: op,
-        kind: "undo_movement",
-        payload: { movementId: undoableMovement.id },
+      const outcome = await inventoryMutationWorkflow(db).undoMovement(undoableMovement, () => {
+        setMessage(`Undid ${undoableMovement.kind} for ${undoableMovement.displayName}`);
       });
-      await refreshLocal(db);
-      await replayQueuedOperations(db);
-      await refreshLocal(db);
-      const remaining = await outboxOperation(db, access, op);
-      if (remaining) {
-        await refreshAfterFailedOperation(db, remaining);
-        setMessage(
-          remaining.state === "failed"
-            ? `Undo for ${undoableMovement.displayName} needs review`
-            : `Undo for ${undoableMovement.displayName} queued for retry`,
-        );
-        return;
+      if (outcome.status !== "applied") {
+        setMessage(outcome.status === "needs_review"
+          ? `Undo for ${undoableMovement.displayName} needs review`
+          : `Undo for ${undoableMovement.displayName} queued for retry`);
       }
-      setMessage(`Undid ${undoableMovement.kind} for ${undoableMovement.displayName}`);
-      await refreshRemote(db);
     });
   }
 
