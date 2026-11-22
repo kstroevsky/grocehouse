@@ -232,6 +232,74 @@ test("stocktake cache updates preserve the other household snapshot fields", asy
   }
 });
 
+test("stocktake cache updates read the latest snapshot inside their write transaction", async () => {
+  const testDatabase = await openMigratedDatabase();
+  const initialSnapshot: HouseholdReadSnapshot = {
+    ...householdSnapshot,
+    movements: [{
+      id: "movement-before-sync",
+      kind: "consume",
+      operationId: "operation-before-sync",
+      lotId: "lot-apple",
+      productId: "product-apple",
+      displayName: "Apple",
+      quantity: 1,
+      unit: "piece",
+      occurredAt: "2026-11-21T10:00:00.000Z",
+    }],
+  };
+  const latestSnapshot: HouseholdReadSnapshot = {
+    ...householdSnapshot,
+    movements: [{
+      id: "movement-after-sync",
+      kind: "consume",
+      operationId: "operation-after-sync",
+      lotId: "lot-apple",
+      productId: "product-apple",
+      displayName: "Apple",
+      quantity: 2,
+      unit: "piece",
+      occurredAt: "2026-11-21T11:00:00.000Z",
+    }],
+  };
+  const stocktake: StocktakeSession = {
+    id: "stocktake-concurrent-1",
+    state: "open",
+    createdAt: "2026-11-22T00:00:00.000Z",
+    items: [],
+  };
+
+  try {
+    await replaceHouseholdSnapshotFromSync(testDatabase.database, householdA, [apple], initialSnapshot, "snapshot-1");
+
+    const interleavingDatabase = {
+      ...testDatabase.database,
+      withExclusiveTransactionAsync: async (
+        work: (transaction: SQLiteDatabase) => Promise<void>,
+      ) => {
+        await replaceHouseholdSnapshotFromSync(
+          testDatabase.database,
+          householdA,
+          [apple],
+          latestSnapshot,
+          "snapshot-2",
+        );
+        await testDatabase.database.withExclusiveTransactionAsync(work);
+      },
+    } as SQLiteDatabase;
+
+    await replaceCachedStocktake(interleavingDatabase, householdA, stocktake);
+
+    assert.deepEqual(await readHouseholdReadCache(testDatabase.database, householdA), {
+      ...latestSnapshot,
+      stocktake,
+    });
+    assert.equal(await householdSnapshotRevision(testDatabase.database, householdA), undefined);
+  } finally {
+    testDatabase.close();
+  }
+});
+
 test("receipt review sessions survive closing and reopening the SQLite database", async () => {
   const temporary = temporaryDatabasePath();
   let testDatabase = await openMigratedDatabase(temporary.filename);

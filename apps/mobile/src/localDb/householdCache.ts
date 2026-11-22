@@ -21,6 +21,8 @@ export interface HouseholdReadSnapshot {
   matchingMetrics: MatchingMetrics | null;
 }
 
+type HouseholdCacheConnection = Pick<SQLiteDatabase, "getFirstAsync" | "runAsync">;
+
 export async function householdSyncRevision(
   db: SQLiteDatabase,
   access: AccessContext,
@@ -59,21 +61,43 @@ function parseHouseholdReadSnapshot(payloadJson: string): HouseholdReadSnapshot 
   }
 }
 
+async function readHouseholdReadCacheFrom(
+  db: Pick<HouseholdCacheConnection, "getFirstAsync">,
+  access: AccessContext,
+): Promise<HouseholdReadSnapshot | null> {
+  const row = await db.getFirstAsync<{ payload_json: string }>(
+    `SELECT payload_json
+       FROM household_read_cache
+      WHERE household_id=? AND member_id=?`,
+    access.householdId,
+    access.memberId,
+  );
+  return row ? parseHouseholdReadSnapshot(row.payload_json) : null;
+}
+
+async function writeHouseholdReadCache(
+  db: Pick<HouseholdCacheConnection, "runAsync">,
+  access: AccessContext,
+  snapshot: HouseholdReadSnapshot,
+): Promise<void> {
+  await db.runAsync(
+    `INSERT OR REPLACE INTO household_read_cache(household_id,member_id,payload_json,updated_at)
+     VALUES(?,?,?,?)`,
+    access.householdId,
+    access.memberId,
+    JSON.stringify(snapshot),
+    new Date().toISOString(),
+  );
+  await db.runAsync(`DELETE FROM local_meta WHERE key=?`, householdSnapshotRevisionKey(access));
+}
+
 export async function replaceHouseholdReadCache(
   db: SQLiteDatabase,
   access: AccessContext,
   snapshot: HouseholdReadSnapshot,
 ): Promise<void> {
   await db.withExclusiveTransactionAsync(async (transaction) => {
-    await transaction.runAsync(
-      `INSERT OR REPLACE INTO household_read_cache(household_id,member_id,payload_json,updated_at)
-       VALUES(?,?,?,?)`,
-      access.householdId,
-      access.memberId,
-      JSON.stringify(snapshot),
-      new Date().toISOString(),
-    );
-    await transaction.runAsync(`DELETE FROM local_meta WHERE key=?`, householdSnapshotRevisionKey(access));
+    await writeHouseholdReadCache(transaction, access, snapshot);
   });
 }
 
@@ -106,14 +130,7 @@ export async function readHouseholdReadCache(
   db: SQLiteDatabase,
   access: AccessContext,
 ): Promise<HouseholdReadSnapshot | null> {
-  const row = await db.getFirstAsync<{ payload_json: string }>(
-    `SELECT payload_json
-       FROM household_read_cache
-      WHERE household_id=? AND member_id=?`,
-    access.householdId,
-    access.memberId,
-  );
-  return row ? parseHouseholdReadSnapshot(row.payload_json) : null;
+  return readHouseholdReadCacheFrom(db, access);
 }
 
 export async function replaceCachedStocktake(
@@ -121,13 +138,15 @@ export async function replaceCachedStocktake(
   access: AccessContext,
   stocktake: StocktakeSession | null,
 ): Promise<void> {
-  const cached = await readHouseholdReadCache(db, access) ?? {
-    stocktake: null,
-    movements: [],
-    purchases: [],
-    prices: [],
-    products: [],
-    matchingMetrics: null,
-  };
-  await replaceHouseholdReadCache(db, access, { ...cached, stocktake });
+  await db.withExclusiveTransactionAsync(async (transaction) => {
+    const cached = await readHouseholdReadCacheFrom(transaction, access) ?? {
+      stocktake: null,
+      movements: [],
+      purchases: [],
+      prices: [],
+      products: [],
+      matchingMetrics: null,
+    };
+    await writeHouseholdReadCache(transaction, access, { ...cached, stocktake });
+  });
 }
