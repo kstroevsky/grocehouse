@@ -9,7 +9,6 @@ import { getMobileAccessContext } from "./src/accessContext";
 import {
   fetchRecoveryPhotos,
   lookupDraftLineBarcode,
-  stockAction,
   type MovementItem,
   type MatchingMetrics,
   type PantryItem,
@@ -23,8 +22,6 @@ import {
 import { isUnresolvedProductId } from "./src/displayFormatting";
 import {
   discardFailedOperation,
-  enqueueOperation,
-  outboxOperation,
   recoverInterruptedOperations,
   unresolvedOutbox,
   type OutboxRow,
@@ -35,10 +32,9 @@ import { initializeHouseholdDatabase, subscribeToForegroundSync } from "./src/ho
 import { type ReplayDispatchResult } from "./src/outbox";
 import { createMobileOutboxReplayCoordinator } from "./src/mobileOutboxReplay";
 import { createMobileHouseholdSyncWorkflow } from "./src/mobileHouseholdSync";
+import { createMobileInventoryActions } from "./src/mobileInventory";
 import { createMobileStocktakeActions } from "./src/mobileStocktake";
 import { HistoryScreen } from "./src/historyScreen";
-import { createInventoryActions } from "./src/inventoryActions";
-import { createInventoryMutationWorkflow } from "./src/inventoryMutationWorkflow";
 import { KitchenScreen } from "./src/kitchenScreen";
 import { ProductDetailScreen } from "./src/productDetailScreen";
 import { useProductWorkflow } from "./src/productWorkflow";
@@ -216,18 +212,6 @@ export default function App() {
     return householdSyncWorkflow(database).refreshAfterFailedOperation(row);
   }
 
-  function inventoryMutationWorkflow(database: SQLite.SQLiteDatabase) {
-    return createInventoryMutationWorkflow<OutboxRow>({
-      enqueue: (operation) => enqueueOperation(database, access, operation),
-      replayQueuedOperations: () => replayQueuedOperations(database),
-      getOperation: (operationId) => outboxOperation(database, access, operationId),
-      refreshLocal: () => refreshLocal(database),
-      refreshUnresolved: (row) => refreshAfterFailedOperation(database, row),
-      refreshRemote: () => refreshRemote(database),
-      nextOperationId: operationId,
-    });
-  }
-
   function queuedChangesWorkflow(database: SQLite.SQLiteDatabase) {
     return createQueuedChangesWorkflow<OutboxRow>({
       replayQueuedOperations: () => replayQueuedOperations(database),
@@ -376,9 +360,13 @@ export default function App() {
     setError,
     nextOperationId: operationId,
   }) : null;
-  const inventoryActions = db ? createInventoryActions({
+  const inventoryActions = db ? createMobileInventoryActions(db, access, {
     runBusy: withBusy,
-    workflow: inventoryMutationWorkflow(db),
+    replayQueuedOperations: () => replayQueuedOperations(db),
+    refreshLocal: () => refreshLocal(db),
+    refreshUnresolved: (row) => refreshAfterFailedOperation(db, row),
+    refreshRemote: () => refreshRemote(db),
+    nextOperationId: operationId,
     currentUndoableMovement: () => undoableMovement ?? null,
     clearCorrectionInput: (lotId) => setCorrectionInputs((current) => {
       const next = { ...current };
