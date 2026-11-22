@@ -9,12 +9,9 @@ import { getMobileAccessContext } from "./src/accessContext";
 import {
   applyStocktake,
   createStocktake,
-  fetchDraft,
   fetchOpenStocktake,
-  fetchProductDetail,
   fetchRecoveryPhotos,
   lookupDraftLineBarcode,
-  searchDraftLineProducts,
   stockAction,
   updateStocktakeItem,
   type MovementItem,
@@ -29,14 +26,10 @@ import {
 } from "./src/api";
 import { isUnresolvedProductId } from "./src/displayFormatting";
 import {
-  activeReceiptSession,
-  createReceiptSession,
   discardFailedOperation,
   enqueueOperation,
   outboxOperation,
   recoverInterruptedOperations,
-  recoverFailedReceiptConfirmation,
-  receiptSession,
   replaceCachedStocktake,
   unresolvedOutbox,
   type OutboxRow,
@@ -54,21 +47,18 @@ import { KitchenScreen } from "./src/kitchenScreen";
 import { ProductDetailScreen } from "./src/productDetailScreen";
 import { useProductWorkflow } from "./src/productWorkflow";
 import { createQueuedChangesActions } from "./src/queuedChangesActions";
-import { createQueuedChangesWorkflow, queuedChangeLabel } from "./src/queuedChangesWorkflow";
+import { createQueuedChangesWorkflow } from "./src/queuedChangesWorkflow";
 import { releaseRecoveryPhotoSource, retainRecoveryPhotoSource } from "./src/recoveryMedia";
-import { createReceiptQueue } from "./src/receiptQueue";
-import { createReceiptConfirmationWorkflow } from "./src/receiptConfirmationWorkflow";
-import { createReceiptIntakeWorkflow, type PendingRecoveryUpload } from "./src/receiptIntakeWorkflow";
+import { type PendingRecoveryUpload } from "./src/receiptIntakeWorkflow";
 import { ReceiptIntakeScreen } from "./src/receiptIntakeScreen";
 import { createReceiptMediaActions } from "./src/receiptMediaActions";
+import { createMobileReceiptWorkflows } from "./src/mobileReceiptWorkflows";
 import { createReceiptReviewActions } from "./src/receiptReviewActions";
-import { createReceiptReviewWorkflow } from "./src/receiptReviewWorkflow";
 import { ReceiptReviewScreen } from "./src/receiptReviewScreen";
 import { startReceiptRecoveryEvidenceLoad } from "./src/receiptRecoveryEvidence";
 import { releaseReceiptSource, retainReceiptSource } from "./src/receiptSource";
 import {
   isActiveReceiptDraft,
-  isActiveReceiptSession,
   replaceDraftForActiveDraft,
   replaceRecoveryPhotosForDraft,
 } from "./src/receiptRecoveryState";
@@ -78,10 +68,6 @@ import { StocktakeScreen } from "./src/stocktakeScreen";
 import { parseStocktakeCount } from "./src/stocktakeScreenModel";
 
 type Screen = "kitchen" | "intake" | "review" | "history" | "product" | "stocktake";
-
-function recoveryClientId(prefix: "photo" | "assignment"): string {
-  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-}
 
 function operationId(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -229,124 +215,6 @@ export default function App() {
     return createReplayCoordinator(database).replayThroughOperation(operationId);
   }
 
-  function receiptIntakeWorkflow(database: SQLite.SQLiteDatabase) {
-    return createReceiptIntakeWorkflow({
-      currentSession: () => session,
-      currentDraft: () => draft,
-      activeSessionId: () => activeSessionIdRef.current,
-      activeDraftId: () => activeDraftIdRef.current,
-      beginSessionTransition: () => {
-        const previous = {
-          sessionId: activeSessionIdRef.current,
-          draftId: activeDraftIdRef.current,
-        };
-        sessionTransitionRef.current = true;
-        sessionGenerationRef.current += 1;
-        activeSessionIdRef.current = null;
-        activeDraftIdRef.current = null;
-        return previous;
-      },
-      restoreSessionTransition: (previous) => {
-        sessionTransitionRef.current = false;
-        sessionGenerationRef.current += 1;
-        activeSessionIdRef.current = previous.sessionId;
-        activeDraftIdRef.current = previous.draftId;
-      },
-      activateSession: (next) => {
-        sessionTransitionRef.current = false;
-        setActiveSession(next);
-        setActiveDraft(null);
-        setRecoveryPhotos([]);
-        setRecoveryUpload(null);
-        setScreen("intake");
-      },
-      createSession: (source) => createReceiptSession(database, access, source),
-      retainReceiptSource,
-      releaseReceiptSource,
-      retainRecoveryPhotoSource,
-      releaseRecoveryPhotoSource,
-      nextClientId: recoveryClientId,
-      now: Date.now,
-      enqueueOperation: (operation) => enqueueOperation(database, access, operation),
-      replayThroughOperation: (operationId) => replayThroughOperation(database, operationId),
-      outboxOperation: (operationId) => outboxOperation(database, access, operationId),
-      refreshLocal: () => refreshLocal(database),
-      setRecoveryUpload,
-      setMessage,
-      setScreen,
-    });
-  }
-
-  function receiptQueue(database: SQLite.SQLiteDatabase) {
-    return createReceiptQueue({
-      enqueue: (operation) => enqueueOperation(database, access, operation),
-      replayThrough: (operationId) => replayThroughOperation(database, operationId),
-      getOperation: (operationId) => outboxOperation(database, access, operationId),
-      activeDraftId: () => activeDraftIdRef.current,
-      fetchDraft,
-      fetchRecoveryPhotos,
-      updateActiveDraft,
-      replaceRecoveryPhotos: (draftId, photos) => setRecoveryPhotos((current) => replaceRecoveryPhotosForDraft(
-        activeDraftIdRef.current,
-        draftId,
-        current,
-        photos,
-      )),
-      setMessage,
-      nextOperationId: operationId,
-      queuedChangeLabel,
-    });
-  }
-
-  function receiptReviewCoordinator(database: SQLite.SQLiteDatabase) {
-    return createReceiptReviewWorkflow({
-      currentSession: () => session,
-      currentDraft: () => draft,
-      isCurrentDraft: isCurrentReceiptDraft,
-      queue: receiptQueue(database),
-      fetchProductDetail,
-      searchExternalProducts: searchDraftLineProducts,
-      fetchRecoveryPhotos,
-      hasRecoveryPhotos: () => recoveryPhotos.length > 0,
-      updateActiveDraft,
-      replaceRecoveryPhotos: (draftId, photos) => setRecoveryPhotos((current) => replaceRecoveryPhotosForDraft(
-        activeDraftIdRef.current,
-        draftId,
-        current,
-        photos,
-      )),
-      setProductDetail,
-      setMatchingLineId,
-      setProductSearch,
-      setMessage,
-      nextClientId: recoveryClientId,
-    });
-  }
-
-  function receiptConfirmationWorkflow(database: SQLite.SQLiteDatabase) {
-    return createReceiptConfirmationWorkflow<ReceiptSessionRow, OutboxRow>({
-      currentSession: () => session,
-      currentDraft: () => draft,
-      isCurrentSession: (sessionId) => isActiveReceiptSession(activeSessionIdRef.current, sessionId),
-      isCurrentDraft: isCurrentReceiptDraft,
-      activeReceiptSession: () => activeReceiptSession(database, access),
-      receiptSession: (sessionId) => receiptSession(database, access, sessionId),
-      fetchDraft,
-      enqueueOperation: (operation) => enqueueOperation(database, access, operation),
-      replayThrough: (operationId) => replayThroughOperation(database, operationId),
-      getOperation: (operationId) => outboxOperation(database, access, operationId),
-      recoverFailedConfirmation: (sessionId) => recoverFailedReceiptConfirmation(database, access, sessionId),
-      refreshLocal: () => refreshLocal(database),
-      refreshRemote: () => refreshRemote(database),
-      setActiveSession,
-      setActiveDraft,
-      updateActiveDraft,
-      setPantry,
-      setMessage,
-      setScreen,
-    });
-  }
-
   function synchronizeHouseholdState(database: SQLite.SQLiteDatabase): Promise<{ succeeded: number; failed: number }> {
     return householdSyncWorkflow(database).synchronize();
   }
@@ -474,18 +342,46 @@ export default function App() {
     }
   }
 
-  const receiptMediaActions = db ? createReceiptMediaActions({
+  const receiptWorkflows = db ? createMobileReceiptWorkflows(db, access, {
+    currentSession: () => session,
+    currentDraft: () => draft,
+    activeSessionIdRef,
+    activeDraftIdRef,
+    sessionGenerationRef,
+    sessionTransitionRef,
+    recoveryPhotoCount: () => recoveryPhotos.length,
+    setActiveSession,
+    setActiveDraft,
+    updateActiveDraft,
+    updateRecoveryPhotos: (update) => setRecoveryPhotos(update),
+    setRecoveryUpload,
+    setProductDetail,
+    setMatchingLineId,
+    setProductSearch,
+    setPantry,
+    setMessage,
+    setScreen: (next) => setScreen(next),
+    retainReceiptSource,
+    releaseReceiptSource,
+    retainRecoveryPhotoSource,
+    releaseRecoveryPhotoSource,
+    replayThroughOperation: (operationId) => replayThroughOperation(db, operationId),
+    refreshLocal: () => refreshLocal(db),
+    refreshRemote: () => refreshRemote(db),
+    nextOperationId: operationId,
+  }) : null;
+  const receiptMediaActions = receiptWorkflows ? createReceiptMediaActions({
     runBusy: withBusy,
     hasDraft: () => Boolean(draft),
     requestCameraPermission: ImagePicker.requestCameraPermissionsAsync,
     chooseImage: () => ImagePicker.launchImageLibraryAsync({ mediaTypes: ["images"], quality: 1 }),
     takeImage: () => ImagePicker.launchCameraAsync({ mediaTypes: ["images"], quality: 1 }),
-    intake: receiptIntakeWorkflow(db),
+    intake: receiptWorkflows.intake,
   }) : null;
-  const receiptReviewActions = db ? createReceiptReviewActions({
+  const receiptReviewActions = receiptWorkflows ? createReceiptReviewActions({
     runBusy: withBusy,
-    review: receiptReviewCoordinator(db),
-    confirmation: receiptConfirmationWorkflow(db),
+    review: receiptWorkflows.review,
+    confirmation: receiptWorkflows.confirmation,
   }) : null;
   const stocktakeActions = db ? createStocktakeActions({
     runBusy: withBusy,
