@@ -101,6 +101,8 @@ import {
   replaceRecoveryPhotosForDraft,
 } from "./src/receiptRecoveryState";
 import { createStocktakeWorkflow } from "./src/stocktakeWorkflow";
+import { StocktakeScreen } from "./src/stocktakeScreen";
+import { parseStocktakeCount } from "./src/stocktakeScreenModel";
 
 type Screen = "kitchen" | "intake" | "review" | "history" | "product" | "stocktake";
 function isCalendarDate(value: string): boolean {
@@ -810,9 +812,7 @@ export default function App() {
 
   async function reviewStocktakeItem(item: StocktakeItem, action: "count" | "skip") {
     if (!db || !stocktake) return;
-    const parsedCount = stocktakeInput.trim() === ""
-      ? Number.NaN
-      : Number(stocktakeInput.trim().replace(",", "."));
+    const parsedCount = parseStocktakeCount(stocktakeInput);
     if (action === "count" && (!Number.isFinite(parsedCount) || parsedCount < 0)) {
       setError("Enter a valid quantity of zero or more.");
       return;
@@ -932,110 +932,18 @@ export default function App() {
   }
 
   if (screen === "stocktake" && stocktake) {
-    const unseenItems = stocktake.items.filter((item) => item.state === "unseen");
-    const countedItems = stocktake.items.filter((item) => item.state === "counted");
-    const skippedItems = stocktake.items.filter((item) => item.state === "skipped");
-    const corrections = countedItems.filter((item) => item.countedRemaining !== item.expectedRemaining);
-    const unchanged = countedItems.filter((item) => item.countedRemaining === item.expectedRemaining);
-    const currentItem = unseenItems[0];
-    const parsedCount = stocktakeInput.trim() === ""
-      ? Number.NaN
-      : Number(stocktakeInput.trim().replace(",", "."));
-    const countIsValid = Number.isFinite(parsedCount) && parsedCount >= 0;
-    const reviewedCount = countedItems.length + skippedItems.length;
-
-    return (
-      <View style={styles.screen}>
-        <StatusBar style="dark" />
-        <ScrollView contentContainerStyle={styles.content}>
-          <View style={styles.headerRow}>
-            <View>
-              <Text accessibilityRole="header" style={styles.title}>Stocktake</Text>
-              <Text style={styles.subtitle}>{reviewedCount} of {stocktake.items.length} reviewed</Text>
-            </View>
-            <Pressable accessibilityRole="button" accessibilityLabel="Back to Kitchen" onPress={() => setScreen("kitchen")}>
-              <Text style={styles.link}>Kitchen</Text>
-            </Pressable>
-          </View>
-
-          {currentItem ? (
-            <>
-              <Text style={styles.sectionTitle}>Check next item</Text>
-              <View style={styles.card}>
-                <Text style={styles.itemName}>{currentItem.displayName}</Text>
-                <Text style={styles.note}>Expected · {quantity(currentItem.expectedRemaining, currentItem.unit)}</Text>
-                {currentItem.location ? <Text style={styles.note}>Location · {currentItem.location}</Text> : null}
-                <View style={styles.correctionRow}>
-                  <Text style={styles.note}>Actual</Text>
-                  <TextInput
-                    autoFocus
-                    accessibilityLabel={`Actual remaining quantity for ${currentItem.displayName}`}
-                    keyboardType="decimal-pad"
-                    value={stocktakeInput}
-                    onChangeText={setStocktakeInput}
-                    style={styles.correctionInput}
-                    editable={!busy}
-                  />
-                  <Text style={styles.note}>{currentItem.unit === "piece" ? "×" : currentItem.unit}</Text>
-                </View>
-                <Button
-                  label="Save count"
-                  disabled={busy || !countIsValid}
-                  onPress={() => reviewStocktakeItem(currentItem, "count")}
-                />
-                <Button
-                  label="Skip this item"
-                  secondary
-                  disabled={busy}
-                  onPress={() => reviewStocktakeItem(currentItem, "skip")}
-                />
-                <Text style={styles.note}>Skipped items stay unchanged. They are never treated as zero.</Text>
-              </View>
-            </>
-          ) : (
-            <>
-              <View style={styles.noticeCard}>
-                <Text style={styles.strong}>Review complete</Text>
-                <Text style={styles.note}>{countedItems.length} counted · {skippedItems.length} skipped</Text>
-              </View>
-
-              <Text style={styles.sectionTitle}>Corrections</Text>
-              {corrections.length === 0 ? <Text style={styles.empty}>No quantity corrections.</Text> : null}
-              {corrections.map((item) => (
-                <View style={styles.card} key={item.id}>
-                  <Text style={styles.strong}>{item.displayName}</Text>
-                  <Text>{quantity(item.expectedRemaining, item.unit)} → {quantity(item.countedRemaining ?? item.expectedRemaining, item.unit)}</Text>
-                </View>
-              ))}
-
-              <Text style={styles.sectionTitle}>Unchanged counts</Text>
-              {unchanged.length === 0 ? <Text style={styles.empty}>No unchanged counted items.</Text> : null}
-              {unchanged.map((item) => (
-                <View style={styles.card} key={item.id}>
-                  <Text style={styles.strong}>{item.displayName}</Text>
-                  <Text>{quantity(item.expectedRemaining, item.unit)}</Text>
-                </View>
-              ))}
-
-              <Text style={styles.sectionTitle}>Skipped</Text>
-              {skippedItems.length === 0 ? <Text style={styles.empty}>No skipped items.</Text> : null}
-              {skippedItems.map((item) => (
-                <View style={styles.card} key={item.id}>
-                  <Text style={styles.strong}>{item.displayName}</Text>
-                  <Text style={styles.note}>Left unchanged at {quantity(item.expectedRemaining, item.unit)}</Text>
-                </View>
-              ))}
-
-              <Button label={`Apply ${corrections.length} correction${corrections.length === 1 ? "" : "s"}`} disabled={busy} onPress={applyActiveStocktake} />
-            </>
-          )}
-
-          {message ? <Text style={styles.success}>{message}</Text> : null}
-          {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
-          <Button label="Cancel stocktake" secondary disabled={busy} onPress={cancelActiveStocktake} />
-        </ScrollView>
-      </View>
-    );
+    return <StocktakeScreen
+      stocktake={stocktake}
+      input={stocktakeInput}
+      busy={busy}
+      message={message}
+      error={error}
+      onInputChange={setStocktakeInput}
+      onReviewItem={reviewStocktakeItem}
+      onApply={applyActiveStocktake}
+      onCancel={cancelActiveStocktake}
+      onBack={() => setScreen("kitchen")}
+    />;
   }
 
   if (screen === "product" && productDetail) {
