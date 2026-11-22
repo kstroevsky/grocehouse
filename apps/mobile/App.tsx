@@ -72,6 +72,7 @@ import { createInventoryMutationWorkflow } from "./src/inventoryMutationWorkflow
 import { KitchenScreen } from "./src/kitchenScreen";
 import { ProductDetailScreen } from "./src/productDetailScreen";
 import { useProductWorkflow } from "./src/productWorkflow";
+import { createQueuedChangesActions } from "./src/queuedChangesActions";
 import { createQueuedChangesWorkflow, queuedChangeLabel } from "./src/queuedChangesWorkflow";
 import { releaseRecoveryPhotoSource, retainRecoveryPhotoSource } from "./src/recoveryMedia";
 import { createReceiptQueue } from "./src/receiptQueue";
@@ -582,45 +583,11 @@ export default function App() {
     }),
     setMessage,
   }) : null;
-
-  async function retryQueuedChanges() {
-    if (!db) return;
-    await withBusy(async () => {
-      const { recovered, failed } = await queuedChangesWorkflow(db).retryQueuedChanges();
-      setMessage(
-        failed === 0
-          ? `Recovered ${recovered} queued change${recovered === 1 ? "" : "s"}`
-          : `Recovered ${recovered} · ${failed} failed change${failed === 1 ? "" : "s"} still need review`,
-      );
-    });
-  }
-
-  async function discardFailedQueuedChange(row: OutboxRow) {
-    if (!db) return;
-    await withBusy(async () => {
-      const result = await queuedChangesWorkflow(db).discardFailedQueuedChange(row);
-      if (result.status === "protected") return;
-      setMessage(
-        result.recovered > 0
-          ? `Discarded failed ${queuedChangeLabel(row.kind)} · recovered ${result.recovered} queued change${result.recovered === 1 ? "" : "s"}`
-          : `Discarded failed ${queuedChangeLabel(row.kind)}`,
-      );
-    });
-  }
-
-  async function syncHouseholdNow() {
-    if (!db) return;
-    await withBusy(async () => {
-      const { failed, pending: stillPending } = await queuedChangesWorkflow(db).syncHouseholdNow();
-      setMessage(
-        failed > 0
-          ? `Household refreshed · ${failed} failed change${failed === 1 ? "" : "s"} still need review`
-          : stillPending > 0
-            ? `Household refreshed · ${stillPending} change${stillPending === 1 ? "" : "s"} still queued`
-            : "Household data synced",
-      );
-    });
-  }
+  const queuedChangesActions = db ? createQueuedChangesActions<OutboxRow>({
+    runBusy: withBusy,
+    workflow: queuedChangesWorkflow(db),
+    setMessage,
+  }) : null;
 
   if (screen === "stocktake" && stocktake) {
     return <StocktakeScreen
@@ -755,7 +722,7 @@ export default function App() {
     onResumeReview={() => receiptReviewActions?.resumeReview()}
     onResumeStocktake={() => setScreen("stocktake")}
     onStartStocktake={() => void stocktakeActions?.start()}
-    onDiscardFailedChange={discardFailedQueuedChange}
+    onDiscardFailedChange={(row) => void queuedChangesActions?.discardFailedQueuedChange(row)}
     onOpenProductDetail={(productId) => openProductDetail(productId, "kitchen")}
     onStockAction={(item, kind, amount) => void inventoryActions?.applyStockAction(item, kind, amount)}
     onMarkOpened={(item) => void inventoryActions?.markLotOpened(item)}
@@ -765,7 +732,7 @@ export default function App() {
     onCorrectionInputChange={(lotId, value) => setCorrectionInputs((current) => ({ ...current, [lotId]: value }))}
     onApplyCorrection={(item, correctedRemaining) => void inventoryActions?.applyStockCorrection(item, correctedRemaining)}
     onUndoLast={() => void inventoryActions?.undoLast()}
-    onRetryQueuedChanges={retryQueuedChanges}
-    onSyncHousehold={syncHouseholdNow}
+    onRetryQueuedChanges={() => void queuedChangesActions?.retryQueuedChanges()}
+    onSyncHousehold={() => void queuedChangesActions?.syncHouseholdNow()}
   />;
 }
