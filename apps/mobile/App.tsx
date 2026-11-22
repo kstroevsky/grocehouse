@@ -27,9 +27,7 @@ import {
 } from "./src/localDb";
 import { openLocalDatabase } from "./src/localDb/database";
 import { initializeHouseholdDatabase, subscribeToForegroundSync } from "./src/householdLifecycle";
-import { type ReplayDispatchResult } from "./src/outbox";
-import { createMobileOutboxReplayCoordinator } from "./src/mobileOutboxReplay";
-import { createMobileHouseholdSyncWorkflow } from "./src/mobileHouseholdSync";
+import { createMobileHouseholdRuntime } from "./src/mobileHouseholdRuntime";
 import { createMobileInventoryActions } from "./src/mobileInventory";
 import { createMobileQueuedChangesActions } from "./src/mobileQueuedChanges";
 import { createMobileStocktakeActions } from "./src/mobileStocktake";
@@ -140,12 +138,13 @@ export default function App() {
     );
   }
 
-  function householdSyncWorkflow(database: SQLite.SQLiteDatabase) {
-    return createMobileHouseholdSyncWorkflow(database, access, {
+  function householdRuntime(database: SQLite.SQLiteDatabase) {
+    return createMobileHouseholdRuntime(database, access, {
       refreshTail: stateRefreshTail,
       sessionGeneration: () => sessionGenerationRef.current,
       sessionTransitioning: () => sessionTransitionRef.current,
-      replayQueuedOperations: () => replayQueuedOperations(database),
+      activeSessionId: () => activeSessionIdRef.current,
+      activeDraftId: () => activeDraftIdRef.current,
       setSchema,
       setPending,
       setFailedQueued,
@@ -160,27 +159,7 @@ export default function App() {
       setActiveSession,
       setRecoveryUpload,
       setConfirmationNeedsRecovery,
-    });
-  }
-
-  function refreshLocal(database: SQLite.SQLiteDatabase): Promise<void> {
-    return householdSyncWorkflow(database).refreshLocal();
-  }
-
-  function refreshHouseholdPantry(database: SQLite.SQLiteDatabase): Promise<void> {
-    return householdSyncWorkflow(database).refreshHouseholdPantry();
-  }
-
-  function refreshRemote(database: SQLite.SQLiteDatabase): Promise<void> {
-    return householdSyncWorkflow(database).refreshRemote();
-  }
-
-  function createReplayCoordinator(database: SQLite.SQLiteDatabase) {
-    return createMobileOutboxReplayCoordinator(database, access, {
-      activeSessionId: () => activeSessionIdRef.current,
-      activeDraftId: () => activeDraftIdRef.current,
       setActiveDraft,
-      setActiveSession,
       updateActiveDraft,
       updateRecoveryPhotos: (update) => setRecoveryPhotos(update),
       updateRecoveryUpload: (update) => setRecoveryUpload(update),
@@ -190,34 +169,15 @@ export default function App() {
     });
   }
 
-  async function replayQueuedOperations(database: SQLite.SQLiteDatabase): Promise<{ succeeded: number; failed: number }> {
-    return createReplayCoordinator(database).replayQueuedOperations();
-  }
-
-  async function replayThroughOperation(
-    database: SQLite.SQLiteDatabase,
-    operationId: string,
-  ): Promise<ReplayDispatchResult | null> {
-    return createReplayCoordinator(database).replayThroughOperation(operationId);
-  }
-
-  function synchronizeHouseholdState(database: SQLite.SQLiteDatabase): Promise<{ succeeded: number; failed: number }> {
-    return householdSyncWorkflow(database).synchronize();
-  }
-
-  function refreshAfterFailedOperation(database: SQLite.SQLiteDatabase, row: OutboxRow | null): Promise<void> {
-    return householdSyncWorkflow(database).refreshAfterFailedOperation(row);
-  }
-
   useEffect(() => {
     let active = true;
     void initializeHouseholdDatabase<SQLite.SQLiteDatabase>({
       openDatabase: openLocalDatabase,
       isActive: () => active,
       recoverInterruptedOperations: (database) => recoverInterruptedOperations(database, access),
-      refreshLocal,
-      replayQueuedOperations,
-      refreshRemote,
+      refreshLocal: (database) => householdRuntime(database).refreshLocal(),
+      replayQueuedOperations: (database) => householdRuntime(database).replayQueuedOperations(),
+      refreshRemote: (database) => householdRuntime(database).refreshRemote(),
       onDatabase: setDb,
       onError: (reason) => setError(reason instanceof Error ? reason.message : String(reason)),
     });
@@ -233,7 +193,7 @@ export default function App() {
       appStateRef: appState,
       activeState: "active",
       database: db,
-      synchronize: synchronizeHouseholdState,
+      synchronize: (database) => householdRuntime(database).synchronizeHouseholdState(),
       onError: (reason) => setError(reason instanceof Error ? reason.message : String(reason)),
     });
   }, [db]);
@@ -289,7 +249,8 @@ export default function App() {
     }
   }
 
-  const receiptWorkflows = db ? createMobileReceiptWorkflows(db, access, {
+  const household = db ? householdRuntime(db) : null;
+  const receiptWorkflows = db && household ? createMobileReceiptWorkflows(db, access, {
     currentSession: () => session,
     currentDraft: () => draft,
     activeSessionIdRef,
@@ -312,9 +273,9 @@ export default function App() {
     releaseReceiptSource,
     retainRecoveryPhotoSource,
     releaseRecoveryPhotoSource,
-    replayThroughOperation: (operationId) => replayThroughOperation(db, operationId),
-    refreshLocal: () => refreshLocal(db),
-    refreshRemote: () => refreshRemote(db),
+    replayThroughOperation: household.replayThroughOperation,
+    refreshLocal: household.refreshLocal,
+    refreshRemote: household.refreshRemote,
     nextOperationId: operationId,
   }) : null;
   const receiptMediaActions = receiptWorkflows ? createReceiptMediaActions({
@@ -330,14 +291,14 @@ export default function App() {
     review: receiptWorkflows.review,
     confirmation: receiptWorkflows.confirmation,
   }) : null;
-  const stocktakeActions = db ? createMobileStocktakeActions(db, access, {
+  const stocktakeActions = db && household ? createMobileStocktakeActions(db, access, {
     runBusy: withBusy,
     currentStocktake: () => stocktake,
     stocktakeInput: () => stocktakeInput,
-    replayThroughOperation: (operationId) => replayThroughOperation(db, operationId),
-    refreshLocal: () => refreshLocal(db),
-    refreshFailed: (row) => refreshAfterFailedOperation(db, row),
-    refreshRemote: () => refreshRemote(db),
+    replayThroughOperation: household.replayThroughOperation,
+    refreshLocal: household.refreshLocal,
+    refreshFailed: household.refreshAfterFailedOperation,
+    refreshRemote: household.refreshRemote,
     setStocktake,
     setStocktakeInput,
     setScreen: (next) => setScreen(next),
@@ -345,12 +306,12 @@ export default function App() {
     setError,
     nextOperationId: operationId,
   }) : null;
-  const inventoryActions = db ? createMobileInventoryActions(db, access, {
+  const inventoryActions = db && household ? createMobileInventoryActions(db, access, {
     runBusy: withBusy,
-    replayQueuedOperations: () => replayQueuedOperations(db),
-    refreshLocal: () => refreshLocal(db),
-    refreshUnresolved: (row) => refreshAfterFailedOperation(db, row),
-    refreshRemote: () => refreshRemote(db),
+    replayQueuedOperations: household.replayQueuedOperations,
+    refreshLocal: household.refreshLocal,
+    refreshUnresolved: household.refreshAfterFailedOperation,
+    refreshRemote: household.refreshRemote,
     nextOperationId: operationId,
     currentUndoableMovement: () => undoableMovement ?? null,
     clearCorrectionInput: (lotId) => setCorrectionInputs((current) => {
@@ -365,13 +326,13 @@ export default function App() {
     }),
     setMessage,
   }) : null;
-  const queuedChangesActions = db ? createMobileQueuedChangesActions(db, access, {
+  const queuedChangesActions = db && household ? createMobileQueuedChangesActions(db, access, {
     runBusy: withBusy,
-    replayQueuedOperations: () => replayQueuedOperations(db),
-    refreshLocal: () => refreshLocal(db),
-    refreshRemote: () => refreshRemote(db),
-    refreshHouseholdPantry: () => refreshHouseholdPantry(db),
-    synchronizeHouseholdState: () => synchronizeHouseholdState(db),
+    replayQueuedOperations: household.replayQueuedOperations,
+    refreshLocal: household.refreshLocal,
+    refreshRemote: household.refreshRemote,
+    refreshHouseholdPantry: household.refreshHouseholdPantry,
+    synchronizeHouseholdState: household.synchronizeHouseholdState,
     setMessage,
   }) : null;
 
