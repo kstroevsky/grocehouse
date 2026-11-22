@@ -1,8 +1,7 @@
 import { StatusBar } from "expo-status-bar";
-import { CameraView, useCameraPermissions, type BarcodeScanningResult } from "expo-camera";
 import * as ImagePicker from "expo-image-picker";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { AppState, Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { AppState, Image, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import type * as SQLite from "expo-sqlite";
 import {
   evaluateReceiptIntegrity,
@@ -12,6 +11,8 @@ import {
   type StocktakeSession,
 } from "@groceries/domain";
 import { getMobileAccessContext } from "./src/accessContext";
+import { Button, SmallButton } from "./src/appControls";
+import { styles } from "./src/appStyles";
 import {
   applyStocktake,
   createStocktake,
@@ -22,7 +23,6 @@ import {
   fetchProductDetail,
   fetchRecoveryPhotos,
   lookupDraftLineBarcode,
-  recoveryPhotoMediaSource,
   searchDraftLineProducts,
   stockAction,
   updateStocktakeItem,
@@ -31,7 +31,6 @@ import {
   type MatchingMetrics,
   type PantryItem,
   type PriceHistoryItem,
-  type ProductDetail,
   type ProductOption,
   type PurchaseItem,
   type RecoveryCandidate,
@@ -39,6 +38,7 @@ import {
   type ReviewDraft,
   type UsdaFoodCandidate,
 } from "./src/api";
+import { euro, formatProductValue, isUnresolvedProductId, quantity } from "./src/displayFormatting";
 import {
   activeReceiptSession,
   clearOperation,
@@ -78,13 +78,18 @@ import { createHouseholdSyncWorkflow } from "./src/householdSyncWorkflow";
 import { createInventoryMutationWorkflow } from "./src/inventoryMutationWorkflow";
 import { useProductWorkflow } from "./src/productWorkflow";
 import { createQueuedChangesWorkflow, queuedChangeLabel } from "./src/queuedChangesWorkflow";
-import { recoveryCropLayout } from "./src/recoveryCrop";
 import { releaseRecoveryPhotoSource, retainRecoveryPhotoSource } from "./src/recoveryMedia";
 import { createReceiptQueue } from "./src/receiptQueue";
 import { createReceiptConfirmationWorkflow, isPendingReceiptLine } from "./src/receiptConfirmationWorkflow";
 import { createReceiptIntakeWorkflow, type PendingRecoveryUpload } from "./src/receiptIntakeWorkflow";
 import { createReceiptReviewWorkflow } from "./src/receiptReviewWorkflow";
 import { startReceiptRecoveryEvidenceLoad } from "./src/receiptRecoveryEvidence";
+import {
+  ProductDetailPreview,
+  ProductIdentitySection,
+  RecoveryEvidenceSection,
+  ReviewSection,
+} from "./src/receiptReviewPresentation";
 import { releaseReceiptSource, retainReceiptSource } from "./src/receiptSource";
 import {
   isActiveReceiptDraft,
@@ -95,15 +100,6 @@ import {
 import { createStocktakeWorkflow } from "./src/stocktakeWorkflow";
 
 type Screen = "kitchen" | "intake" | "review" | "history" | "product" | "stocktake";
-function euro(minor: number): string {
-  return new Intl.NumberFormat("de-DE", { style: "currency", currency: "EUR" }).format(minor / 100);
-}
-
-function quantity(value: number, unit: string): string {
-  const shown = Number.isInteger(value) ? String(value) : value.toFixed(2).replace(/0+$/, "").replace(/\.$/, "");
-  return unit === "piece" ? `${shown}×` : `${shown} ${unit}`;
-}
-
 function isCalendarDate(value: string): boolean {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
   const parsed = new Date(`${value}T00:00:00.000Z`);
@@ -120,10 +116,6 @@ function freshnessLabel(value: NonNullable<PantryItem["freshnessAssessment"]>["a
   return value === "fresh" ? "Fresh" : "Spoiled";
 }
 
-function isUnresolvedProductId(productId?: string): boolean {
-  return !productId || productId.startsWith("ocr:") || productId.startsWith("fixture:");
-}
-
 function recoveryClientId(prefix: "photo" | "assignment"): string {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
@@ -136,29 +128,8 @@ function priceBasisLabel(item: PriceHistoryItem): string {
   return quantity(basis.quantity.value, basis.quantity.unit);
 }
 
-function formatProductValue(value: unknown): string {
-  if (value === null || value === undefined) return "Unknown";
-  if (typeof value === "string") return value;
-  if (typeof value === "number" || typeof value === "boolean") return String(value);
-  return JSON.stringify(value, null, 2) ?? String(value);
-}
-
 function operationId(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-}
-
-function Button(props: { label: string; onPress: () => void; secondary?: boolean; disabled?: boolean }) {
-  return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={props.label}
-      disabled={props.disabled}
-      onPress={props.onPress}
-      style={[styles.button, props.secondary && styles.buttonSecondary, props.disabled && styles.buttonDisabled]}
-    >
-      <Text style={[styles.buttonText, props.secondary && styles.buttonTextSecondary]}>{props.label}</Text>
-    </Pressable>
-  );
 }
 
 export default function App() {
@@ -1632,639 +1603,3 @@ export default function App() {
     </View>
   );
 }
-
-function ReviewSection(props: {
-  title: string;
-  lines: ReceiptLineCandidate[];
-  onSaveAmount?: (line: ReceiptLineCandidate, paidMinor: number) => Promise<void>;
-  disabled?: boolean;
-}) {
-  if (props.lines.length === 0) return null;
-  return (
-    <View>
-      <Text style={styles.sectionTitle}>{props.title}</Text>
-      {props.lines.map((line) => (
-        props.onSaveAmount
-          ? <EditableReviewLine key={line.id} line={line} onSave={props.onSaveAmount} disabled={props.disabled} />
-          : (
-            <View style={styles.reviewLine} key={line.id}>
-              <View style={styles.itemText}>
-                <Text style={styles.strong}>{line.rawText}</Text>
-                <Text style={styles.note}>{line.role}{line.productId?.includes("unknown") ? " · generic" : ""}</Text>
-              </View>
-              <Text>{euro(line.paidAmount.minor)}</Text>
-            </View>
-          )
-      ))}
-    </View>
-  );
-}
-
-function ProductDetailPreview(props: { detail: ProductDetail; onOpen: () => void }) {
-  const previewFields = props.detail.fields.filter((field) =>
-    ["brand", "quantity_text", "ingredients", "allergens"].includes(field.fieldName),
-  ).slice(0, 3);
-
-  return (
-    <View style={styles.identityCard}>
-      <Text style={styles.strong}>{props.detail.product.displayName}</Text>
-      <Text style={styles.note}>GTIN · {props.detail.product.barcode ?? "No verified barcode"}</Text>
-      {previewFields.map((field) => (
-        <View key={`${field.fieldName}:${field.provider}:${field.providerRecordId ?? ""}`}>
-          <Text style={styles.note}>{field.fieldName.replace(/_/g, " ")}</Text>
-          <Text style={styles.fieldValue}>{formatProductValue(field.value)}</Text>
-          <Text style={styles.note}>{field.provider} · {new Date(field.fetchedAt).toLocaleDateString("de-DE")}</Text>
-        </View>
-      ))}
-      <Button label="View product details and sources" secondary onPress={props.onOpen} />
-    </View>
-  );
-}
-
-function RecoverySourceCrop(props: {
-  draftId: string;
-  photo: RecoveryPhoto;
-  candidate: RecoveryCandidate;
-}) {
-  const region = props.candidate.sourceRegion;
-  const [imageSize, setImageSize] = useState<{ width: number; height: number } | null>(null);
-  const [imageLoadError, setImageLoadError] = useState(false);
-  const mediaSource = useMemo(
-    () => recoveryPhotoMediaSource(props.draftId, props.photo.clientPhotoId),
-    [props.draftId, props.photo.clientPhotoId],
-  );
-  const page = region?.page;
-
-  useEffect(() => {
-    if (page !== 0) {
-      setImageSize(null);
-      setImageLoadError(false);
-      return;
-    }
-    let active = true;
-    setImageSize(null);
-    setImageLoadError(false);
-    void Image.getSizeWithHeaders(mediaSource.uri, mediaSource.headers)
-      .then((size) => {
-        if (!active) return;
-        if (Number.isFinite(size.width) && size.width > 0 && Number.isFinite(size.height) && size.height > 0) {
-          setImageSize(size);
-        } else {
-          setImageLoadError(true);
-        }
-      })
-      .catch(() => {
-        if (active) setImageLoadError(true);
-      });
-    return () => {
-      active = false;
-    };
-  }, [mediaSource, page]);
-
-  if (!region) return null;
-  if (region.page !== 0) {
-    return <Text style={styles.note}>Source crop unavailable for page {region.page + 1}</Text>;
-  }
-  if (imageLoadError) return <Text style={styles.note}>Source crop unavailable</Text>;
-  if (!imageSize) return <Text style={styles.note}>Loading source crop…</Text>;
-  const layout = recoveryCropLayout(imageSize, region);
-  if (!layout) return <Text style={styles.note}>Source region is outside the retained image</Text>;
-
-  return (
-    <View>
-      <Text style={styles.note}>Source crop</Text>
-      <View
-        style={[
-          styles.recoveryCrop,
-          { width: layout.viewportWidth, height: layout.viewportHeight },
-        ]}
-      >
-        <Image
-          source={mediaSource}
-          resizeMode="stretch"
-          style={{
-            position: "absolute",
-            width: layout.imageWidth,
-            height: layout.imageHeight,
-            left: layout.imageLeft,
-            top: layout.imageTop,
-          }}
-          onError={() => setImageLoadError(true)}
-        />
-      </View>
-    </View>
-  );
-}
-
-function RecoveryEvidenceSection(props: {
-  draftId: string;
-  photos: RecoveryPhoto[];
-  pendingUpload: PendingRecoveryUpload | null;
-  lines: ReceiptLineCandidate[];
-  unresolvedLines: ReceiptLineCandidate[];
-  products: ProductOption[];
-  disabled: boolean;
-  onChoosePhoto: () => void;
-  onTakePhoto: () => void;
-  onRetryUpload: () => Promise<boolean>;
-  onRefresh: () => Promise<boolean>;
-  onAssign: (args: {
-    photo: RecoveryPhoto;
-    candidate: RecoveryCandidate;
-    line: ReceiptLineCandidate;
-    productId: string;
-  }) => Promise<boolean>;
-  onReject: (photo: RecoveryPhoto, candidate: RecoveryCandidate) => Promise<boolean>;
-}) {
-  const [activeCandidateId, setActiveCandidateId] = useState<string | null>(null);
-  const [selectedLineId, setSelectedLineId] = useState("");
-  const [selectedProductId, setSelectedProductId] = useState("");
-  const [productSearch, setProductSearch] = useState("");
-
-  const productMap = useMemo(() => new Map(props.products.map((product) => [product.id, product])), [props.products]);
-  const filteredProducts = props.products
-    .filter((product) => product.displayName.toLowerCase().includes(productSearch.trim().toLowerCase()))
-    .slice(0, 8);
-
-  function startAssignment(candidate: RecoveryCandidate) {
-    setActiveCandidateId(candidate.id);
-    setSelectedLineId(
-      candidate.suggestedLineId && props.unresolvedLines.some((line) => line.id === candidate.suggestedLineId)
-        ? candidate.suggestedLineId
-        : "",
-    );
-    setSelectedProductId(candidate.productId ?? "");
-    setProductSearch("");
-  }
-
-  async function submitAssignment(photo: RecoveryPhoto, candidate: RecoveryCandidate) {
-    const line = props.unresolvedLines.find((item) => item.id === selectedLineId);
-    if (!line || !selectedProductId) return;
-    const succeeded = await props.onAssign({ photo, candidate, line, productId: selectedProductId });
-    if (succeeded) {
-      setActiveCandidateId(null);
-      setSelectedLineId("");
-      setSelectedProductId("");
-      setProductSearch("");
-    }
-  }
-
-  return (
-    <View style={styles.card}>
-      <Text style={styles.sectionTitle}>Grouped package photo</Text>
-      <Text style={styles.note}>
-        Add one photo containing several unresolved packages. Photo evidence is retained separately and only an explicit assignment can change a receipt line.
-      </Text>
-      <View style={styles.actionRow}>
-        <View style={styles.flexAction}><Button label="Take photo" secondary disabled={props.disabled} onPress={props.onTakePhoto} /></View>
-        <View style={styles.flexAction}><Button label="Choose photo" secondary disabled={props.disabled} onPress={props.onChoosePhoto} /></View>
-      </View>
-      {props.pendingUpload ? (
-        <View style={styles.identityCard}>
-          <Text style={styles.strong}>Upload pending</Text>
-          <Image source={{ uri: props.pendingUpload.uri }} style={styles.recoveryImage} resizeMode="contain" />
-          <Text style={styles.note}>{props.pendingUpload.originalName}</Text>
-          <Button label="Retry same upload" disabled={props.disabled} onPress={() => void props.onRetryUpload()} />
-        </View>
-      ) : null}
-      {props.photos.length > 0 ? <Button label="Refresh retained evidence" secondary disabled={props.disabled} onPress={() => void props.onRefresh()} /> : null}
-      {props.photos.map((photo) => (
-        <View style={styles.recoveryPhotoCard} key={photo.id}>
-          <Image source={recoveryPhotoMediaSource(props.draftId, photo.clientPhotoId)} style={styles.recoveryImage} resizeMode="contain" />
-          <Text style={styles.note}>{photo.originalName} · {Math.max(1, Math.round(photo.sizeBytes / 1024))} KB</Text>
-          {photo.candidates.length === 0 ? (
-            <Text style={styles.empty}>No package detections were proposed. The photo is retained for retry or manual reconciliation.</Text>
-          ) : photo.candidates.map((candidate) => {
-            const accepted = candidate.assignments.find((assignment) => assignment.state === "accepted");
-            const assignedLine = accepted ? props.lines.find((line) => line.id === accepted.lineId) : undefined;
-            const matchedProduct = candidate.productId ? productMap.get(candidate.productId) : undefined;
-            const acceptedProduct = accepted ? productMap.get(accepted.productId) : undefined;
-            const suggestedLine = candidate.suggestedLineId
-              ? props.unresolvedLines.find((line) => line.id === candidate.suggestedLineId)
-              : undefined;
-            const assignmentOpen = activeCandidateId === candidate.id;
-            return (
-              <View style={styles.identityCard} key={candidate.id}>
-                <Text style={styles.strong}>{candidate.label ?? candidate.brand ?? candidate.barcode ?? "Detected package"}</Text>
-                {candidate.brand && candidate.label !== candidate.brand ? <Text style={styles.note}>Brand · {candidate.brand}</Text> : null}
-                {candidate.packQuantity ? <Text style={styles.note}>Pack · {quantity(candidate.packQuantity.value, candidate.packQuantity.unit)}</Text> : null}
-                {candidate.barcode ? <Text style={styles.note}>Barcode · {candidate.barcode}</Text> : null}
-                {candidate.confidence !== undefined ? <Text style={styles.note}>Confidence · {Math.round(candidate.confidence * 100)}%</Text> : null}
-                <Text style={styles.note}>Source · {candidate.provider}{candidate.providerVersion ? ` ${candidate.providerVersion}` : ""}</Text>
-                {candidate.sourceRegion ? (
-                  <RecoverySourceCrop draftId={props.draftId} photo={photo} candidate={candidate} />
-                ) : null}
-                {candidate.productId ? (
-                  <Text style={styles.note}>Matched product · {matchedProduct?.displayName ?? candidate.productId}</Text>
-                ) : <Text style={styles.note}>No product identity proposed</Text>}
-                {suggestedLine ? (
-                  <Text style={styles.note}>
-                    Suggested receipt line · {suggestedLine.rawText}
-                    {candidate.suggestedLineScore !== undefined ? ` · ${Math.round(candidate.suggestedLineScore * 100)}%` : ""}
-                  </Text>
-                ) : null}
-                {accepted ? (
-                  <Text style={styles.success}>
-                    Assigned · {assignedLine?.rawText ?? accepted.lineId} · {acceptedProduct?.displayName ?? accepted.productId}
-                  </Text>
-                ) : candidate.state === "rejected" ? (
-                  <Text style={styles.warningText}>Detection rejected</Text>
-                ) : (
-                  <>
-                    <Button
-                      label={assignmentOpen ? "Close assignment" : "Assign detection"}
-                      secondary
-                      disabled={props.disabled || props.unresolvedLines.length === 0}
-                      onPress={() => assignmentOpen ? setActiveCandidateId(null) : startAssignment(candidate)}
-                    />
-                    {assignmentOpen ? (
-                      <View style={styles.assignmentEditor}>
-                        <Text style={styles.strong}>Receipt line</Text>
-                        {props.unresolvedLines.map((line) => (
-                          <Pressable
-                            key={line.id}
-                            accessibilityRole="button"
-                            style={[styles.choiceButton, selectedLineId === line.id && styles.choiceButtonSelected]}
-                            onPress={() => {
-                              setSelectedLineId(line.id);
-                            }}
-                          >
-                            <Text style={styles.smallButtonText}>
-                              {line.id === candidate.suggestedLineId ? "Suggested · " : ""}{line.rawText}
-                            </Text>
-                          </Pressable>
-                        ))}
-                        <Text style={styles.strong}>Product</Text>
-                        {candidate.productId ? (
-                          <Pressable
-                            accessibilityRole="button"
-                            style={[styles.choiceButton, selectedProductId === candidate.productId && styles.choiceButtonSelected]}
-                            onPress={() => {
-                              setSelectedProductId(candidate.productId ?? "");
-                            }}
-                          >
-                            <Text style={styles.smallButtonText}>Detected · {matchedProduct?.displayName ?? candidate.productId}</Text>
-                          </Pressable>
-                        ) : null}
-                        <TextInput
-                          value={productSearch}
-                          onChangeText={setProductSearch}
-                          style={styles.productSearch}
-                          placeholder="Search existing products"
-                          editable={!props.disabled}
-                        />
-                        {filteredProducts.map((product) => (
-                          <Pressable
-                            key={product.id}
-                            accessibilityRole="button"
-                            style={[styles.choiceButton, selectedProductId === product.id && styles.choiceButtonSelected]}
-                            onPress={() => {
-                              setSelectedProductId(product.id);
-                            }}
-                          >
-                            <Text style={styles.smallButtonText}>{product.displayName}</Text>
-                          </Pressable>
-                        ))}
-                        <Button
-                          label="Assign to selected line"
-                          disabled={props.disabled || !selectedLineId || !selectedProductId}
-                          onPress={() => void submitAssignment(photo, candidate)}
-                        />
-                      </View>
-                    ) : null}
-                    <Button label="Reject detection" secondary disabled={props.disabled} onPress={() => void props.onReject(photo, candidate)} />
-                  </>
-                )}
-              </View>
-            );
-          })}
-        </View>
-      ))}
-      <Text style={styles.note}>Manual product selection, barcode scanning, and catalogue search remain available in Product matching.</Text>
-    </View>
-  );
-}
-
-function ProductIdentitySection(props: {
-  lines: ReceiptLineCandidate[];
-  products: ProductOption[];
-  matchingLineId: string | null;
-  search: string;
-  disabled: boolean;
-  onSearch: (value: string) => void;
-  onToggleMatch: (line: ReceiptLineCandidate) => void;
-  onCreate: (line: ReceiptLineCandidate) => void;
-  onCreateGeneric: (line: ReceiptLineCandidate) => void;
-  onMatch: (line: ReceiptLineCandidate, product: ProductOption) => void;
-  onReject: (line: ReceiptLineCandidate) => void;
-  onBarcodeLookup: (line: ReceiptLineCandidate, barcode: string, barcodeType?: "upc_e") => Promise<void>;
-  onSearchExternal: (line: ReceiptLineCandidate, query: string) => Promise<ExternalProductCandidate[]>;
-  onChooseExternal: (line: ReceiptLineCandidate, product: ExternalProductCandidate) => void;
-  onOpenProductDetail: (productId: string) => void;
-}) {
-  const [barcode, setBarcode] = useState("");
-  const [externalQuery, setExternalQuery] = useState("");
-  const [externalResults, setExternalResults] = useState<ExternalProductCandidate[]>([]);
-  const [externalResultsLineId, setExternalResultsLineId] = useState<string | null>(null);
-  const [scannerLineId, setScannerLineId] = useState<string | null>(null);
-  const [scannerError, setScannerError] = useState<string | null>(null);
-  const [permission, requestPermission] = useCameraPermissions();
-  const scanLockedRef = useRef(false);
-  const lastScannedRef = useRef<string | null>(null);
-  const filteredProducts = props.products
-    .filter((product) => product.displayName.toLowerCase().includes(props.search.trim().toLowerCase()))
-    .slice(0, 8);
-
-  async function startScanner(line: ReceiptLineCandidate) {
-    const currentPermission = permission?.granted ? permission : await requestPermission();
-    if (!currentPermission.granted) {
-      setScannerError("Camera permission is required to scan a barcode.");
-      return;
-    }
-    scanLockedRef.current = false;
-    lastScannedRef.current = null;
-    setScannerError(null);
-    setScannerLineId(line.id);
-  }
-
-  function handleBarcodeScanned(line: ReceiptLineCandidate, result: BarcodeScanningResult) {
-    const scannedValue = result.data.trim();
-    if (!scannedValue || scanLockedRef.current || lastScannedRef.current === scannedValue) return;
-    scanLockedRef.current = true;
-    lastScannedRef.current = scannedValue;
-    setBarcode(scannedValue);
-    setScannerLineId(null);
-    const barcodeType = result.type === "upc_e" ? "upc_e" : undefined;
-    void props.onBarcodeLookup(line, scannedValue, barcodeType).finally(() => {
-      scanLockedRef.current = false;
-    });
-  }
-
-  async function searchExternal(line: ReceiptLineCandidate) {
-    const query = externalQuery.trim();
-    if (query.length < 2) return;
-    setExternalResultsLineId(line.id);
-    setExternalResults(await props.onSearchExternal(line, query));
-  }
-
-  return (
-    <View style={styles.identityList}>
-      {props.lines.map((line) => {
-        const unresolved = isUnresolvedProductId(line.productId);
-        const selectedProduct = props.products.find((product) => product.id === line.productId);
-        const isPicking = props.matchingLineId === line.id;
-        return (
-          <View style={styles.identityCard} key={line.id}>
-            <Text style={styles.strong}>{line.rawText}</Text>
-            <Text style={styles.note}>
-              {unresolved ? "New label · identity not saved" : `Matched to ${selectedProduct?.displayName ?? line.rawText}`}
-            </Text>
-            <View style={styles.actionRow}>
-              {unresolved ? (
-                <SmallButton
-                  label={`Remember ${line.rawText} as a new product after purchase confirmation`}
-                  text="New"
-                  disabled={props.disabled}
-                  onPress={() => props.onCreate(line)}
-                />
-              ) : null}
-              {unresolved ? (
-                <SmallButton
-                  label={`Save ${line.rawText} as a generic food after purchase confirmation`}
-                  text="Generic"
-                  disabled={props.disabled}
-                  onPress={() => props.onCreateGeneric(line)}
-                />
-              ) : null}
-              <SmallButton
-                label={`${isPicking ? "Close" : "Match"} product for ${line.rawText}`}
-                text={isPicking ? "Close" : "Match"}
-                disabled={props.disabled}
-                onPress={() => {
-                  if (isPicking) {
-                    setScannerLineId(null);
-                    setExternalResults([]);
-                    setExternalResultsLineId(null);
-                  } else {
-                    setExternalQuery(line.rawText);
-                    setBarcode("");
-                  }
-                  props.onToggleMatch(line);
-                }}
-              />
-              {!unresolved ? (
-                <SmallButton
-                  label={`Mark ${line.rawText} as the wrong product`}
-                  text="Wrong"
-                  disabled={props.disabled}
-                  onPress={() => props.onReject(line)}
-                />
-              ) : null}
-              {!unresolved ? (
-                <SmallButton
-                  label={`View details for ${selectedProduct?.displayName ?? line.rawText}`}
-                  text="Details"
-                  disabled={props.disabled || !line.productId}
-                  onPress={() => line.productId && props.onOpenProductDetail(line.productId)}
-                />
-              ) : null}
-            </View>
-            {isPicking ? (
-              <View style={styles.productPicker}>
-                <TextInput
-                  accessibilityLabel={`Search saved products for ${line.rawText}`}
-                  placeholder="Search saved products"
-                  value={props.search}
-                  onChangeText={props.onSearch}
-                  style={styles.productSearch}
-                />
-                {filteredProducts.length === 0 ? <Text style={styles.note}>No saved product matches this search.</Text> : null}
-                {filteredProducts.map((product) => (
-                  <Button
-                    key={product.id}
-                    label={`Use ${product.displayName}`}
-                    secondary
-                    disabled={props.disabled}
-                    onPress={() => props.onMatch(line, product)}
-                  />
-                ))}
-                <Text style={styles.sectionTitle}>Exact barcode lookup</Text>
-                <TextInput
-                  accessibilityLabel={`Barcode for ${line.rawText}`}
-                  placeholder="EAN / UPC / GTIN"
-                  value={barcode}
-                  onChangeText={setBarcode}
-                  keyboardType="number-pad"
-                  maxLength={32}
-                  style={styles.productSearch}
-                />
-                <View style={styles.actionRow}>
-                  <SmallButton
-                    label={`Scan barcode for ${line.rawText}`}
-                    text="Scan"
-                    disabled={props.disabled}
-                    onPress={() => void startScanner(line)}
-                  />
-                  <SmallButton
-                    label={`Look up exact barcode for ${line.rawText}`}
-                    text="Look up"
-                    disabled={props.disabled || barcode.trim().length < 8}
-                    onPress={() => props.onBarcodeLookup(line, barcode.trim())}
-                  />
-                </View>
-                {scannerError ? <Text accessibilityRole="alert" style={styles.error}>{scannerError}</Text> : null}
-                {scannerLineId === line.id ? (
-                  <View style={styles.scannerCard}>
-                    <CameraView
-                      style={styles.cameraPreview}
-                      facing="back"
-                      barcodeScannerSettings={{ barcodeTypes: ["ean13", "ean8", "upc_a", "upc_e", "itf14"] }}
-                      onBarcodeScanned={(result) => handleBarcodeScanned(line, result)}
-                    />
-                    <Text style={styles.note}>Center the product barcode in the camera view.</Text>
-                    <Button label="Close scanner" secondary onPress={() => setScannerLineId(null)} />
-                  </View>
-                ) : null}
-
-                <Text style={styles.sectionTitle}>Search product catalogue</Text>
-                <TextInput
-                  accessibilityLabel={`Search online products for ${line.rawText}`}
-                  placeholder="Product name or brand"
-                  value={externalQuery}
-                  onChangeText={setExternalQuery}
-                  style={styles.productSearch}
-                />
-                <Button
-                  label="Search Open Food Facts"
-                  secondary
-                  disabled={props.disabled || externalQuery.trim().length < 2}
-                  onPress={() => void searchExternal(line)}
-                />
-                {externalResultsLineId === line.id ? externalResults.map((product) => (
-                  <View style={styles.identityCard} key={product.barcode}>
-                    <Text style={styles.strong}>{product.displayName}</Text>
-                    <Text style={styles.note}>
-                      {[product.brand, product.quantityText, product.barcode].filter(Boolean).join(" · ")}
-                    </Text>
-                    <Button
-                      label="Verify exact barcode and use product"
-                      disabled={props.disabled}
-                      onPress={() => props.onChooseExternal(line, product)}
-                    />
-                  </View>
-                )) : null}
-                {externalResultsLineId === line.id && externalResults.length === 0 ? (
-                  <Text style={styles.note}>No exact catalogue candidates found.</Text>
-                ) : null}
-              </View>
-            ) : null}
-          </View>
-        );
-      })}
-    </View>
-  );
-}
-
-function EditableReviewLine(props: {
-  line: ReceiptLineCandidate;
-  onSave: (line: ReceiptLineCandidate, paidMinor: number) => Promise<void>;
-  disabled?: boolean;
-}) {
-  const [value, setValue] = useState((props.line.paidAmount.minor / 100).toFixed(2).replace(".", ","));
-  const parsed = Number(value.trim().replace(",", "."));
-  const paidMinor = Number.isFinite(parsed) ? Math.round(parsed * 100) : undefined;
-  return (
-    <View style={[styles.reviewLine, styles.reviewLineWarning]}>
-      <View style={styles.itemText}>
-        <Text style={styles.strong}>{props.line.rawText}</Text>
-        <Text style={styles.warningText}>This line conflicts with receipt evidence or has low extraction confidence. Check it against the image.</Text>
-        <View style={styles.amountEditRow}>
-          <TextInput
-            accessibilityLabel={`Amount for ${props.line.rawText}`}
-            value={value}
-            onChangeText={setValue}
-            inputMode="decimal"
-            style={styles.amountInput}
-          />
-          <Text>€</Text>
-          <Button
-            label={`Save ${props.line.rawText} amount`}
-            onPress={() => paidMinor === undefined ? Promise.resolve() : props.onSave(props.line, paidMinor)}
-            disabled={props.disabled || paidMinor === undefined}
-          />
-        </View>
-      </View>
-    </View>
-  );
-}
-
-function SmallButton(props: { label: string; text: string; onPress: () => void; disabled?: boolean }) {
-  return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={props.label}
-      disabled={props.disabled}
-      onPress={props.onPress}
-      style={[styles.smallButton, props.disabled && styles.buttonDisabled]}
-    >
-      <Text style={styles.smallButtonText}>{props.text}</Text>
-    </Pressable>
-  );
-}
-
-const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: "#f4f2ed" },
-  content: { paddingTop: 54, paddingHorizontal: 18, paddingBottom: 48, gap: 14 },
-  headerRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
-  title: { fontSize: 34, fontWeight: "800", color: "#1f241f" },
-  subtitle: { fontSize: 15, color: "#687067", marginTop: 2 },
-  sectionTitle: { fontSize: 19, fontWeight: "700", color: "#2f352f", marginTop: 10 },
-  button: { minHeight: 50, backgroundColor: "#26352b", borderRadius: 16, paddingHorizontal: 18, alignItems: "center", justifyContent: "center" },
-  buttonSecondary: { backgroundColor: "#e6e7e1", borderWidth: 1, borderColor: "#d2d4cc" },
-  buttonDisabled: { opacity: 0.45 },
-  buttonText: { color: "white", fontSize: 16, fontWeight: "700" },
-  buttonTextSecondary: { color: "#26352b" },
-  link: { color: "#355d43", fontSize: 16, fontWeight: "700", padding: 10 },
-  card: { backgroundColor: "white", borderRadius: 18, padding: 16, gap: 10 },
-  noticeCard: { backgroundColor: "#eef4ec", borderRadius: 18, padding: 16, gap: 10, borderWidth: 1, borderColor: "#d1dfcf" },
-  itemHeader: { flexDirection: "row", gap: 12, alignItems: "flex-start" },
-  itemText: { flex: 1, gap: 3 },
-  itemName: { fontSize: 17, fontWeight: "700", color: "#232823" },
-  quantity: { fontSize: 18, fontWeight: "800", color: "#2c4934" },
-  note: { color: "#717870", fontSize: 13 },
-  actionRow: { flexDirection: "row", gap: 8 },
-  flexAction: { flex: 1 },
-  freshnessInfo: { gap: 3 },
-  correctionRow: { flexDirection: "row", alignItems: "center", gap: 8 },
-  correctionInput: { width: 92, borderWidth: 1, borderColor: "#d2d4cc", borderRadius: 10, paddingHorizontal: 12, paddingVertical: 9, backgroundColor: "white", fontSize: 15 },
-  expiryInput: { width: 132, borderWidth: 1, borderColor: "#d2d4cc", borderRadius: 10, paddingHorizontal: 12, paddingVertical: 9, backgroundColor: "white", fontSize: 15 },
-  smallButton: { minHeight: 40, minWidth: 54, borderRadius: 12, backgroundColor: "#edf0ea", alignItems: "center", justifyContent: "center", paddingHorizontal: 10 },
-  smallButtonText: { color: "#283c2f", fontWeight: "700" },
-  receiptImage: { width: "100%", height: 250, borderRadius: 16, backgroundColor: "#e8e5df" },
-  reviewLine: { flexDirection: "row", alignItems: "center", gap: 12, backgroundColor: "white", padding: 14, borderRadius: 14, marginBottom: 8 },
-  reviewLineWarning: { backgroundColor: "#fff7e6", borderWidth: 1, borderColor: "#e4c47b" },
-  warningText: { color: "#7c5b16", fontSize: 13 },
-  amountEditRow: { flexDirection: "row", alignItems: "center", gap: 8, marginTop: 8 },
-  amountInput: { minWidth: 84, borderWidth: 1, borderColor: "#c9ad70", borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10, backgroundColor: "white", fontSize: 16 },
-  identityList: { gap: 10 },
-  identityCard: { backgroundColor: "#f8f8f5", borderRadius: 14, padding: 12, gap: 8 },
-  recoveryPhotoCard: { backgroundColor: "#f8f8f5", borderRadius: 14, padding: 12, gap: 10 },
-  recoveryImage: { width: "100%", height: 210, borderRadius: 12, backgroundColor: "#e8e5df" },
-  recoveryCrop: { overflow: "hidden", borderRadius: 10, backgroundColor: "#e8e5df" },
-  assignmentEditor: { gap: 8, paddingTop: 4 },
-  choiceButton: { minHeight: 42, borderRadius: 10, borderWidth: 1, borderColor: "#d2d4cc", backgroundColor: "white", justifyContent: "center", paddingHorizontal: 12 },
-  choiceButtonSelected: { backgroundColor: "#e5eee4", borderColor: "#78917d" },
-  productPicker: { gap: 8 },
-  productSearch: { minHeight: 44, borderWidth: 1, borderColor: "#d2d4cc", borderRadius: 10, paddingHorizontal: 12, backgroundColor: "white", fontSize: 15 },
-  scannerCard: { backgroundColor: "#f0f1ec", borderRadius: 14, padding: 10, gap: 8 },
-  cameraPreview: { width: "100%", height: 220, borderRadius: 10, overflow: "hidden" },
-  fieldValue: { color: "#343b34", fontSize: 14, lineHeight: 20 },
-  metricRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12 },
-  summaryRow: { flexDirection: "row", justifyContent: "space-between", paddingVertical: 8 },
-  label: { color: "#656b64" },
-  strong: { fontWeight: "700", color: "#252a25" },
-  success: { backgroundColor: "#e8f4e7", color: "#2e5b35", padding: 12, borderRadius: 12 },
-  error: { backgroundColor: "#fbe9e7", color: "#9b1c1c", padding: 12, borderRadius: 12 },
-  empty: { color: "#747a73", paddingVertical: 18 },
-  runtime: { fontSize: 12, color: "#858a84", textAlign: "center", marginTop: 8 },
-});
