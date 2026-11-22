@@ -28,6 +28,7 @@ import { openLocalDatabase } from "./src/localDb/database";
 import { createMobileHouseholdLifecycle } from "./src/mobileHouseholdLifecycle";
 import { createMobileHouseholdRuntime } from "./src/mobileHouseholdRuntime";
 import { createMobileInventoryActions } from "./src/mobileInventory";
+import { useMobileInventoryUiState } from "./src/mobileInventoryUiState";
 import { createMobileQueuedChangesActions } from "./src/mobileQueuedChanges";
 import { createMobileReceiptRuntime } from "./src/mobileReceiptRuntime";
 import { createMobileStocktakeActions } from "./src/mobileStocktake";
@@ -95,8 +96,7 @@ export default function App() {
   const [showProductMatching, setShowProductMatching] = useState(false);
   const [matchingLineId, setMatchingLineId] = useState<string | null>(null);
   const [productSearch, setProductSearch] = useState("");
-  const [correctionInputs, setCorrectionInputs] = useState<Record<string, string>>({});
-  const [expiryInputs, setExpiryInputs] = useState<Record<string, string>>({});
+  const inventoryUiState = useMobileInventoryUiState(movements);
   const [recoveryPhotos, setRecoveryPhotos] = useState<RecoveryPhoto[]>([]);
   const [recoveryUpload, setRecoveryUpload] = useState<PendingRecoveryUpload | null>(null);
   const appState = useRef(AppState.currentState);
@@ -170,15 +170,6 @@ export default function App() {
     return householdLifecycle.subscribeForeground(db);
   }, [db]);
 
-  const reversedMovementIds = useMemo(
-    () => new Set(movements.map((movement) => movement.reversesMovementId).filter((id): id is string => Boolean(id))),
-    [movements],
-  );
-  const undoableMovement = movements.find(
-    (movement) =>
-      (movement.kind === "consume" || movement.kind === "discard" || movement.kind === "correction") &&
-      !reversedMovementIds.has(movement.id),
-  );
   const productOptions = useMemo(() => {
     const options = new Map(products.map((product) => [product.id, product]));
     for (const line of draft?.lines ?? []) {
@@ -266,17 +257,9 @@ export default function App() {
     refreshUnresolved: household.refreshAfterFailedOperation,
     refreshRemote: household.refreshRemote,
     nextOperationId: operationId,
-    currentUndoableMovement: () => undoableMovement ?? null,
-    clearCorrectionInput: (lotId) => setCorrectionInputs((current) => {
-      const next = { ...current };
-      delete next[lotId];
-      return next;
-    }),
-    clearExpiryInput: (lotId) => setExpiryInputs((current) => {
-      const next = { ...current };
-      delete next[lotId];
-      return next;
-    }),
+    currentUndoableMovement: () => inventoryUiState.undoableMovement,
+    clearCorrectionInput: inventoryUiState.clearCorrectionInput,
+    clearExpiryInput: inventoryUiState.clearExpiryInput,
     setMessage,
   }) : null;
   const queuedChangesActions = db && household ? createMobileQueuedChangesActions(db, access, {
@@ -409,9 +392,9 @@ export default function App() {
     message={message}
     error={error}
     pantry={pantry}
-    correctionInputs={correctionInputs}
-    expiryInputs={expiryInputs}
-    canUndo={Boolean(undoableMovement)}
+    correctionInputs={inventoryUiState.correctionInputs}
+    expiryInputs={inventoryUiState.expiryInputs}
+    canUndo={Boolean(inventoryUiState.undoableMovement)}
     pending={pending}
     failedQueued={failedQueued}
     schema={schema}
@@ -426,10 +409,10 @@ export default function App() {
     onOpenProductDetail={(productId) => openProductDetail(productId, "kitchen")}
     onStockAction={(item, kind, amount) => void inventoryActions?.applyStockAction(item, kind, amount)}
     onMarkOpened={(item) => void inventoryActions?.markLotOpened(item)}
-    onExpiryInputChange={(lotId, value) => setExpiryInputs((current) => ({ ...current, [lotId]: value }))}
+    onExpiryInputChange={inventoryUiState.updateExpiryInput}
     onSavePrintedExpiry={(item, date) => void inventoryActions?.savePrintedExpiry(item, date)}
     onAssessFreshness={(item, assessment) => void inventoryActions?.assessLotFreshness(item, assessment)}
-    onCorrectionInputChange={(lotId, value) => setCorrectionInputs((current) => ({ ...current, [lotId]: value }))}
+    onCorrectionInputChange={inventoryUiState.updateCorrectionInput}
     onApplyCorrection={(item, correctedRemaining) => void inventoryActions?.applyStockCorrection(item, correctedRemaining)}
     onUndoLast={() => void inventoryActions?.undoLast()}
     onRetryQueuedChanges={() => void queuedChangesActions?.retryQueuedChanges()}
