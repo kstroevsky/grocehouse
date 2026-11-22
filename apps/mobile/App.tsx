@@ -14,13 +14,7 @@ import {
 import { getMobileAccessContext } from "./src/accessContext";
 import {
   applyStocktake,
-  assignRecoveryCandidate,
-  cancelStocktake,
-  confirmDraft,
-  chooseDraftLineSearchProduct,
   createStocktake,
-  createImageDraft,
-  correctStock,
   fetchHouseholdPantrySync,
   fetchHouseholdSnapshot,
   fetchDraft,
@@ -29,21 +23,12 @@ import {
   fetchRecoveryPhotos,
   lookupDraftLineBarcode,
   mapUsdaFood,
-  openLot,
   recoveryPhotoMediaSource,
-  recordFreshnessAssessment,
-  recordPrintedExpiry,
   refreshOpenPrices,
-  rejectRecoveryCandidate,
-  resolveDuplicateReview,
-  resolveDraftLineProduct,
   searchDraftLineProducts,
   searchUsdaFoods,
   stockAction,
-  undoMovement,
   updateStocktakeItem,
-  updateDraftLineAmount,
-  uploadRecoveryPhoto,
   type MovementItem,
   type ExternalProductCandidate,
   type MatchingMetrics,
@@ -92,13 +77,11 @@ import { openLocalDatabase } from "./src/localDb/database";
 import { initializeHouseholdDatabase, subscribeToForegroundSync } from "./src/householdLifecycle";
 import {
   confirmationSessionTransition,
-  dispatchOutboxOperation,
   projectPendingStocktakeMutations,
   recoveryPhotoUploadPayload,
-  replayOutboxRowsInOrder,
-  replayFailureState,
   type ReplayDispatchResult,
 } from "./src/outbox";
+import { createOutboxReplayCoordinator, dispatchMobileOutboxOperation } from "./src/outboxReplay";
 import { projectPendingPantryMutations } from "./src/pantryCache";
 import { recoveryCropLayout } from "./src/recoveryCrop";
 import { releaseRecoveryPhotoSource, retainRecoveryPhotoSource } from "./src/recoveryMedia";
@@ -387,257 +370,132 @@ export default function App() {
     });
   }
 
-  async function sendQueuedOperation(database: SQLite.SQLiteDatabase, row: OutboxRow): Promise<ReplayDispatchResult> {
-    const claimed = await markOperationSending(database, access, row.operation_id);
-    if (!claimed) throw new Error(`Queued operation ${row.operation_id} is no longer pending`);
-    try {
-      const dispatched = await dispatchOutboxOperation(row, {
-        confirmPurchase: ({ draftId, reviewRevision, productMatchRevision, lineIds, operationId: op, eventAt }) =>
-          confirmDraft({ id: draftId, reviewRevision, productMatchRevision }, op, lineIds, eventAt),
-        createReceiptDraft: ({ sessionId, uri, originalName }) => createImageDraft({
-          intakeId: sessionId,
-          uri,
-          originalName,
-        }),
-        resolveDuplicateReview: ({ draftId, action, reviewRevision, operationId: op, eventAt }) =>
-          resolveDuplicateReview({ id: draftId, reviewRevision }, action, op, eventAt),
-        updateDraftLineAmount: ({ draftId, lineId, paidMinor, reviewRevision, operationId: op, eventAt }) =>
-          updateDraftLineAmount({ id: draftId, reviewRevision }, lineId, paidMinor, op, eventAt),
-        resolveDraftLineProduct: ({
-          draftId,
-          lineId,
-          action,
-          productId,
-          reviewRevision,
-          productMatchRevision,
-          operationId: op,
-          eventAt,
-        }) => resolveDraftLineProduct(
-          { id: draftId, reviewRevision, productMatchRevision },
-          lineId,
-          action === "match" ? { action, productId: productId! } : { action },
-          op,
-          eventAt,
-        ),
-        lookupDraftLineBarcode: ({
-          draftId,
-          lineId,
-          barcode,
-          barcodeType,
-          reviewRevision,
-          productMatchRevision,
-          operationId: op,
-          eventAt,
-        }) => lookupDraftLineBarcode(
-          draftId,
-          lineId,
-          barcode,
-          barcodeType,
-          { operationId: op, eventAt, reviewRevision, productMatchRevision },
-        ),
-        chooseDraftLineSearchProduct: ({
-          draftId,
-          lineId,
-          barcode,
-          reviewRevision,
-          productMatchRevision,
-          operationId: op,
-          eventAt,
-        }) => chooseDraftLineSearchProduct(
-          draftId,
-          lineId,
-          barcode,
-          { operationId: op, eventAt, reviewRevision, productMatchRevision },
-        ),
-        uploadRecoveryPhoto: ({ draftId, photoId, uri, originalName }) => uploadRecoveryPhoto({
-          draftId,
-          photoId,
-          uri,
-          originalName,
-        }),
-        assignRecoveryCandidate: ({
-          draftId,
-          photoId,
-          candidateId,
-          assignmentId,
-          lineId,
-          productId,
-          reviewRevision,
-          productMatchRevision,
-          operationId: op,
-          eventAt,
-        }) => assignRecoveryCandidate({
-          draftId,
-          photoId,
-          candidateId,
-          assignmentId,
-          lineId,
-          productId,
-          reviewRevision,
-          productMatchRevision,
-          operationId: op,
-          eventAt,
-        }),
-        rejectRecoveryCandidate: ({
-          draftId,
-          photoId,
-          candidateId,
-          reviewRevision,
-          productMatchRevision,
-          operationId: op,
-          eventAt,
-        }) => rejectRecoveryCandidate({
-          draftId,
-          photoId,
-          candidateId,
-          reviewRevision,
-          productMatchRevision,
-          operationId: op,
-          eventAt,
-        }),
-        createStocktake: ({ sessionId, locationScope }) => createStocktake({ sessionId, locationScope }),
-        applyStocktake: (args) => applyStocktake(args),
-        cancelStocktake: ({ sessionId }) => cancelStocktake(sessionId),
-        updateStocktakeItem: (args) => updateStocktakeItem(args),
-        stockAction: (args) => stockAction(args),
-        correctStock: (args) => correctStock(args),
-        undoMovement: ({ movementId, operationId: op, eventAt }) => undoMovement(movementId, op, eventAt),
-        openLot: (args) => openLot(args),
-        recordPrintedExpiry: (args) => recordPrintedExpiry(args),
-        recordFreshnessAssessment: (args) => recordFreshnessAssessment(args),
+  async function applyDispatchedOperation(
+    database: SQLite.SQLiteDatabase,
+    dispatched: ReplayDispatchResult,
+    row: OutboxRow,
+  ): Promise<void> {
+    if (dispatched.kind === "receipt_draft_create") {
+      const nextDraft = dispatched.result as ReviewDraft;
+      await markReceiptForReview(database, access, {
+        sessionId: dispatched.payload.sessionId,
+        serverDraftId: nextDraft.id,
       });
-
-      if (dispatched.kind === "receipt_draft_create") {
-        const nextDraft = dispatched.result as ReviewDraft;
-        await markReceiptForReview(database, access, {
-          sessionId: dispatched.payload.sessionId,
-          serverDraftId: nextDraft.id,
-        });
-        const [nextSession, currentSession] = await Promise.all([
-          receiptSession(database, access, dispatched.payload.sessionId),
-          activeReceiptSession(database, access),
-        ]);
-        if (
-          isActiveReceiptSession(activeSessionIdRef.current, dispatched.payload.sessionId)
-          && currentSession?.id === dispatched.payload.sessionId
-          && nextSession?.server_draft_id === nextDraft.id
-        ) {
-          setActiveDraft(nextDraft);
-          setActiveSession(nextSession);
-        }
-      } else if (dispatched.kind === "confirm_purchase") {
-        const result = dispatched.result as ConfirmDraftResult;
-        await replacePantryCache(database, access, result.pantry);
-        if (confirmationSessionTransition(result) === "renew") {
-          await renewReceiptConfirmationOperation(database, access, dispatched.payload.sessionId);
-        } else {
-          await completeReceiptSession(database, access, dispatched.payload.sessionId);
-          if (isActiveReceiptDraft(
-            activeSessionIdRef.current,
-            activeDraftIdRef.current,
-            dispatched.payload.sessionId,
-            dispatched.payload.draftId,
-          )) {
-            setActiveDraft(null);
-            setActiveSession(null);
-            setRecoveryPhotos([]);
-            setRecoveryUpload(null);
-            setMessage("Purchase saved to Kitchen");
-            setScreen("kitchen");
-          }
-        }
-      } else if (dispatched.kind === "stocktake_create") {
-        await replaceCachedStocktake(
-          database,
-          access,
-          dispatched.result as Awaited<ReturnType<typeof createStocktake>>,
-        );
-      } else if (dispatched.kind === "stocktake_apply") {
-        const result = dispatched.result as Awaited<ReturnType<typeof applyStocktake>>;
-        await replacePantryCache(database, access, result.pantry);
-        await replaceCachedStocktake(database, access, null);
-      } else if (dispatched.kind === "stocktake_cancel") {
-        await replaceCachedStocktake(database, access, null);
-      } else if (dispatched.kind === "stocktake_item_update") {
-        await replaceCachedStocktake(
-          database,
-          access,
-          dispatched.result as Awaited<ReturnType<typeof updateStocktakeItem>>,
-        );
-      } else if (dispatched.kind === "stock_action" || dispatched.kind === "stock_correction") {
-        const result = dispatched.result as Awaited<ReturnType<typeof stockAction>>;
-        await replacePantryCache(database, access, result.pantry);
-      } else if (
-        dispatched.kind === "receipt_duplicate_review"
-        || dispatched.kind === "receipt_line_amount"
-        || dispatched.kind === "receipt_product_resolution"
+      const [nextSession, currentSession] = await Promise.all([
+        receiptSession(database, access, dispatched.payload.sessionId),
+        activeReceiptSession(database, access),
+      ]);
+      if (
+        isActiveReceiptSession(activeSessionIdRef.current, dispatched.payload.sessionId)
+        && currentSession?.id === dispatched.payload.sessionId
+        && nextSession?.server_draft_id === nextDraft.id
       ) {
-        const updatedDraft = dispatched.result as ReviewDraft;
-        updateActiveDraft(updatedDraft);
-      } else if (
-        dispatched.kind === "receipt_barcode_lookup"
-        || dispatched.kind === "receipt_external_product_choose"
-      ) {
-        const result = dispatched.result as Awaited<ReturnType<typeof lookupDraftLineBarcode>>;
-        updateActiveDraft(result.draft);
-      } else if (
-        dispatched.kind === "receipt_recovery_assignment"
-        || dispatched.kind === "receipt_recovery_rejection"
-      ) {
-        const result = dispatched.result as { draft: ReviewDraft; recoveryPhotos: RecoveryPhoto[] };
-        updateActiveDraft(result.draft);
-        setRecoveryPhotos((current) => replaceRecoveryPhotosForDraft(
+        setActiveDraft(nextDraft);
+        setActiveSession(nextSession);
+      }
+    } else if (dispatched.kind === "confirm_purchase") {
+      const result = dispatched.result as ConfirmDraftResult;
+      await replacePantryCache(database, access, result.pantry);
+      if (confirmationSessionTransition(result) === "renew") {
+        await renewReceiptConfirmationOperation(database, access, dispatched.payload.sessionId);
+      } else {
+        await completeReceiptSession(database, access, dispatched.payload.sessionId);
+        if (isActiveReceiptDraft(
+          activeSessionIdRef.current,
           activeDraftIdRef.current,
-          result.draft.id,
-          current,
-          result.recoveryPhotos,
-        ));
-      } else if (dispatched.kind === "receipt_recovery_photo_upload") {
-        const photo = dispatched.result as RecoveryPhoto;
-        setRecoveryPhotos((current) => appendRecoveryPhotoForDraft(
-          activeDraftIdRef.current,
+          dispatched.payload.sessionId,
           dispatched.payload.draftId,
-          current,
-          photo,
-        ));
-        setRecoveryUpload((current) => current?.operationId === row.operation_id ? null : current);
-      } else {
-        await replacePantryCache(database, access, dispatched.result as PantryItem[]);
+        )) {
+          setActiveDraft(null);
+          setActiveSession(null);
+          setRecoveryPhotos([]);
+          setRecoveryUpload(null);
+          setMessage("Purchase saved to Kitchen");
+          setScreen("kitchen");
+        }
       }
-      await clearOperation(database, access, row.operation_id);
-      if (dispatched.kind === "receipt_recovery_photo_upload") {
-        releaseRecoveryPhotoSource(dispatched.payload.uri);
-      }
-      return dispatched;
-    } catch (reason) {
-      const message = reason instanceof Error ? reason.message : String(reason);
-      if (replayFailureState(reason) === "failed") {
-        await markOperationFailed(database, access, row.operation_id, message);
-      } else {
-        await markOperationPending(database, access, row.operation_id, message);
-      }
-      throw reason;
+    } else if (dispatched.kind === "stocktake_create") {
+      await replaceCachedStocktake(
+        database,
+        access,
+        dispatched.result as Awaited<ReturnType<typeof createStocktake>>,
+      );
+    } else if (dispatched.kind === "stocktake_apply") {
+      const result = dispatched.result as Awaited<ReturnType<typeof applyStocktake>>;
+      await replacePantryCache(database, access, result.pantry);
+      await replaceCachedStocktake(database, access, null);
+    } else if (dispatched.kind === "stocktake_cancel") {
+      await replaceCachedStocktake(database, access, null);
+    } else if (dispatched.kind === "stocktake_item_update") {
+      await replaceCachedStocktake(
+        database,
+        access,
+        dispatched.result as Awaited<ReturnType<typeof updateStocktakeItem>>,
+      );
+    } else if (dispatched.kind === "stock_action" || dispatched.kind === "stock_correction") {
+      const result = dispatched.result as Awaited<ReturnType<typeof stockAction>>;
+      await replacePantryCache(database, access, result.pantry);
+    } else if (
+      dispatched.kind === "receipt_duplicate_review"
+      || dispatched.kind === "receipt_line_amount"
+      || dispatched.kind === "receipt_product_resolution"
+    ) {
+      const updatedDraft = dispatched.result as ReviewDraft;
+      updateActiveDraft(updatedDraft);
+    } else if (
+      dispatched.kind === "receipt_barcode_lookup"
+      || dispatched.kind === "receipt_external_product_choose"
+    ) {
+      const result = dispatched.result as Awaited<ReturnType<typeof lookupDraftLineBarcode>>;
+      updateActiveDraft(result.draft);
+    } else if (
+      dispatched.kind === "receipt_recovery_assignment"
+      || dispatched.kind === "receipt_recovery_rejection"
+    ) {
+      const result = dispatched.result as { draft: ReviewDraft; recoveryPhotos: RecoveryPhoto[] };
+      updateActiveDraft(result.draft);
+      setRecoveryPhotos((current) => replaceRecoveryPhotosForDraft(
+        activeDraftIdRef.current,
+        result.draft.id,
+        current,
+        result.recoveryPhotos,
+      ));
+    } else if (dispatched.kind === "receipt_recovery_photo_upload") {
+      const photo = dispatched.result as RecoveryPhoto;
+      setRecoveryPhotos((current) => appendRecoveryPhotoForDraft(
+        activeDraftIdRef.current,
+        dispatched.payload.draftId,
+        current,
+        photo,
+      ));
+      setRecoveryUpload((current) => current?.operationId === row.operation_id ? null : current);
+    } else {
+      await replacePantryCache(database, access, dispatched.result as PantryItem[]);
     }
   }
 
+  function createReplayCoordinator(database: SQLite.SQLiteDatabase) {
+    return createOutboxReplayCoordinator({
+      pendingRows: () => pendingOutbox(database, access),
+      claim: (operationId) => markOperationSending(database, access, operationId),
+      dispatch: dispatchMobileOutboxOperation,
+      apply: (dispatched, row) => applyDispatchedOperation(database, dispatched, row),
+      clear: (operationId) => clearOperation(database, access, operationId),
+      markFailed: (operationId, error) => markOperationFailed(database, access, operationId, error),
+      markPending: (operationId, error) => markOperationPending(database, access, operationId, error),
+      releaseRecoveryPhotoSource,
+    });
+  }
+
   async function replayQueuedOperations(database: SQLite.SQLiteDatabase): Promise<{ succeeded: number; failed: number }> {
-    return replayOutboxRowsInOrder(await pendingOutbox(database, access), (row) => sendQueuedOperation(database, row));
+    return createReplayCoordinator(database).replayQueuedOperations();
   }
 
   async function replayThroughOperation(
     database: SQLite.SQLiteDatabase,
     operationId: string,
   ): Promise<ReplayDispatchResult | null> {
-    const rows = await pendingOutbox(database, access);
-    for (const row of rows) {
-      try {
-        const dispatched = await sendQueuedOperation(database, row);
-        if (row.operation_id === operationId) return dispatched;
-      } catch {
-        return null;
-      }
-    }
-    return null;
+    return createReplayCoordinator(database).replayThroughOperation(operationId);
   }
 
   async function queueReceiptReviewEdit(
