@@ -18,7 +18,6 @@ import {
   type ReviewDraft,
   type UsdaFoodCandidate,
 } from "./src/api";
-import { isUnresolvedProductId } from "./src/displayFormatting";
 import {
   recoverInterruptedOperations,
   type OutboxRow,
@@ -40,6 +39,7 @@ import { releaseRecoveryPhotoSource, retainRecoveryPhotoSource } from "./src/rec
 import { type PendingRecoveryUpload } from "./src/receiptIntakeWorkflow";
 import { ReceiptIntakeScreen } from "./src/receiptIntakeScreen";
 import { ReceiptReviewScreen } from "./src/receiptReviewScreen";
+import { useReceiptReviewUiState } from "./src/receiptReviewUiState";
 import { releaseReceiptSource, retainReceiptSource } from "./src/receiptSource";
 import { replaceDraftForActiveDraft } from "./src/receiptRecoveryState";
 import { StocktakeScreen } from "./src/stocktakeScreen";
@@ -93,9 +93,7 @@ export default function App() {
     setMessage,
     showProductScreen: () => setScreen("product"),
   });
-  const [showProductMatching, setShowProductMatching] = useState(false);
-  const [matchingLineId, setMatchingLineId] = useState<string | null>(null);
-  const [productSearch, setProductSearch] = useState("");
+  const receiptReviewUiState = useReceiptReviewUiState(products, draft);
   const inventoryUiState = useMobileInventoryUiState(movements);
   const [recoveryPhotos, setRecoveryPhotos] = useState<RecoveryPhoto[]>([]);
   const [recoveryUpload, setRecoveryUpload] = useState<PendingRecoveryUpload | null>(null);
@@ -170,17 +168,6 @@ export default function App() {
     return householdLifecycle.subscribeForeground(db);
   }, [db]);
 
-  const productOptions = useMemo(() => {
-    const options = new Map(products.map((product) => [product.id, product]));
-    for (const line of draft?.lines ?? []) {
-      if (line.role !== "stock" || !line.productId || isUnresolvedProductId(line.productId)) continue;
-      if (!options.has(line.productId)) {
-        options.set(line.productId, { id: line.productId, kind: "packaged", displayName: line.rawText });
-      }
-    }
-    return [...options.values()];
-  }, [products, draft]);
-
   async function withBusy(work: () => Promise<void>): Promise<boolean> {
     setBusy(true);
     setError(null);
@@ -211,8 +198,8 @@ export default function App() {
     updateRecoveryPhotos: (update) => setRecoveryPhotos(update),
     setRecoveryUpload,
     setProductDetail,
-    setMatchingLineId,
-    setProductSearch,
+    setMatchingLineId: receiptReviewUiState.setMatchingLineId,
+    setProductSearch: receiptReviewUiState.setProductSearch,
     setPantry,
     setMessage,
     setScreen: (next) => setScreen(next),
@@ -309,20 +296,17 @@ export default function App() {
       sourceUri={session.source_uri}
       busy={busy}
       error={error}
-      productOptions={productOptions}
-      showProductMatching={showProductMatching}
-      matchingLineId={matchingLineId}
-      productSearch={productSearch}
+      productOptions={receiptReviewUiState.productOptions}
+      showProductMatching={receiptReviewUiState.showProductMatching}
+      matchingLineId={receiptReviewUiState.matchingLineId}
+      productSearch={receiptReviewUiState.productSearch}
       productDetail={productDetail}
       recoveryPhotos={recoveryPhotos}
       recoveryUpload={recoveryUpload}
       confirmationNeedsRecovery={confirmationNeedsRecovery}
-      onToggleProductMatching={() => setShowProductMatching((shown) => !shown)}
-      onProductSearchChange={setProductSearch}
-      onToggleMatch={(line) => {
-        setMatchingLineId((current) => current === line.id ? null : line.id);
-        setProductSearch("");
-      }}
+      onToggleProductMatching={receiptReviewUiState.toggleProductMatching}
+      onProductSearchChange={receiptReviewUiState.setProductSearch}
+      onToggleMatch={(line) => receiptReviewUiState.toggleMatch(line.id)}
       onCreateProduct={(line) => receiptReviewActions?.rememberProductIdentity(line)}
       onCreateGenericProduct={(line) => receiptReviewActions?.rememberGenericProductIdentity(line)}
       onMatchProduct={(line, product) => receiptReviewActions?.matchProductIdentity(line, product)}
