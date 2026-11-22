@@ -21,9 +21,7 @@ import {
 } from "./src/api";
 import { isUnresolvedProductId } from "./src/displayFormatting";
 import {
-  discardFailedOperation,
   recoverInterruptedOperations,
-  unresolvedOutbox,
   type OutboxRow,
   type ReceiptSessionRow,
 } from "./src/localDb";
@@ -33,13 +31,12 @@ import { type ReplayDispatchResult } from "./src/outbox";
 import { createMobileOutboxReplayCoordinator } from "./src/mobileOutboxReplay";
 import { createMobileHouseholdSyncWorkflow } from "./src/mobileHouseholdSync";
 import { createMobileInventoryActions } from "./src/mobileInventory";
+import { createMobileQueuedChangesActions } from "./src/mobileQueuedChanges";
 import { createMobileStocktakeActions } from "./src/mobileStocktake";
 import { HistoryScreen } from "./src/historyScreen";
 import { KitchenScreen } from "./src/kitchenScreen";
 import { ProductDetailScreen } from "./src/productDetailScreen";
 import { useProductWorkflow } from "./src/productWorkflow";
-import { createQueuedChangesActions } from "./src/queuedChangesActions";
-import { createQueuedChangesWorkflow } from "./src/queuedChangesWorkflow";
 import { releaseRecoveryPhotoSource, retainRecoveryPhotoSource } from "./src/recoveryMedia";
 import { type PendingRecoveryUpload } from "./src/receiptIntakeWorkflow";
 import { ReceiptIntakeScreen } from "./src/receiptIntakeScreen";
@@ -212,18 +209,6 @@ export default function App() {
     return householdSyncWorkflow(database).refreshAfterFailedOperation(row);
   }
 
-  function queuedChangesWorkflow(database: SQLite.SQLiteDatabase) {
-    return createQueuedChangesWorkflow<OutboxRow>({
-      replayQueuedOperations: () => replayQueuedOperations(database),
-      refreshLocal: () => refreshLocal(database),
-      unresolvedRows: () => unresolvedOutbox(database, access),
-      refreshRemote: () => refreshRemote(database),
-      refreshHouseholdPantry: () => refreshHouseholdPantry(database),
-      discardFailedOperation: (operationId) => discardFailedOperation(database, access, operationId),
-      synchronizeHouseholdState: () => synchronizeHouseholdState(database),
-    });
-  }
-
   useEffect(() => {
     let active = true;
     void initializeHouseholdDatabase<SQLite.SQLiteDatabase>({
@@ -380,9 +365,13 @@ export default function App() {
     }),
     setMessage,
   }) : null;
-  const queuedChangesActions = db ? createQueuedChangesActions<OutboxRow>({
+  const queuedChangesActions = db ? createMobileQueuedChangesActions(db, access, {
     runBusy: withBusy,
-    workflow: queuedChangesWorkflow(db),
+    replayQueuedOperations: () => replayQueuedOperations(db),
+    refreshLocal: () => refreshLocal(db),
+    refreshRemote: () => refreshRemote(db),
+    refreshHouseholdPantry: () => refreshHouseholdPantry(db),
+    synchronizeHouseholdState: () => synchronizeHouseholdState(db),
     setMessage,
   }) : null;
 
