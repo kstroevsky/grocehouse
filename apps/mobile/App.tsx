@@ -89,6 +89,7 @@ import {
   type ReceiptSessionRow,
 } from "./src/localDb";
 import { openLocalDatabase } from "./src/localDb/database";
+import { initializeHouseholdDatabase, subscribeToForegroundSync } from "./src/householdLifecycle";
 import {
   confirmationSessionTransition,
   dispatchOutboxOperation,
@@ -684,21 +685,16 @@ export default function App() {
 
   useEffect(() => {
     let active = true;
-    openLocalDatabase()
-      .then(async (database) => {
-        if (!active) return;
-        await recoverInterruptedOperations(database, access);
-        await refreshLocal(database);
-        await replayQueuedOperations(database);
-        await refreshLocal(database);
-        try {
-          await refreshRemote(database);
-        } catch (reason) {
-          if (active) setError(reason instanceof Error ? reason.message : String(reason));
-        }
-        if (active) setDb(database);
-      })
-      .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : String(reason)));
+    void initializeHouseholdDatabase<SQLite.SQLiteDatabase>({
+      openDatabase: openLocalDatabase,
+      isActive: () => active,
+      recoverInterruptedOperations: (database) => recoverInterruptedOperations(database, access),
+      refreshLocal,
+      replayQueuedOperations,
+      refreshRemote,
+      onDatabase: setDb,
+      onError: (reason) => setError(reason instanceof Error ? reason.message : String(reason)),
+    });
     return () => {
       active = false;
     };
@@ -706,15 +702,14 @@ export default function App() {
 
   useEffect(() => {
     if (!db) return;
-    const subscription = AppState.addEventListener("change", (nextState) => {
-      const becameActive = appState.current !== "active" && nextState === "active";
-      appState.current = nextState;
-      if (!becameActive) return;
-      void synchronizeHouseholdState(db).catch((reason: unknown) => {
-        setError(reason instanceof Error ? reason.message : String(reason));
-      });
+    return subscribeToForegroundSync({
+      appState: AppState,
+      appStateRef: appState,
+      activeState: "active",
+      database: db,
+      synchronize: synchronizeHouseholdState,
+      onError: (reason) => setError(reason instanceof Error ? reason.message : String(reason)),
     });
-    return () => subscription.remove();
   }, [db]);
 
   useEffect(() => {
