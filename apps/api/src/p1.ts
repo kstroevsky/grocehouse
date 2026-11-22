@@ -17,8 +17,6 @@ import {
   resolveDuplicateReviewRequestSchema,
   resolveDraftLineProductRequestSchema,
   stockActionRequestSchema,
-  usdaMapRequestSchema,
-  usdaSearchRequestSchema,
   undoMovementRequestSchema,
   updateDraftLineRequestSchema,
   updateStocktakeItemRequestSchema,
@@ -42,25 +40,23 @@ import {
   type ReceiptMediaStore,
 } from "./receiptMediaStore.js";
 import {
-  fetchOpenPrices,
-  fetchUsdaFoodDetails,
   lookupOpenFoodFactsProduct,
   normalizeGtin,
   searchOpenFoodFactsProducts,
-  searchUsdaFoods,
   type OpenFoodFactsProduct,
-  type OpenPriceObservation,
-  type UsdaFoodCandidate,
 } from "./productData.js";
 import {
   loadProductDetail,
   persistOpenFoodFactsProduct,
-  persistOpenPrices,
-  persistUsdaFoodMapping,
   readLookupCache,
   writeLookupCache,
 } from "./productCatalog.js";
 import { registerProductConversionRoutes } from "./routes/products/conversionRoutes.js";
+import {
+  registerExternalProductDataRoutes,
+  registerProductCatalogRoutes,
+  registerProductDetailRoutes,
+} from "./routes/products/productRoutes.js";
 import { registerRecipeRoutes } from "./routes/recipes/recipeRoutes.js";
 import { registerPreparationRoutes } from "./routes/preparations/preparationRoutes.js";
 import { registerShoppingRoutes } from "./routes/shopping/shoppingRoutes.js";
@@ -97,8 +93,6 @@ const FOUND_LOOKUP_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const NOT_FOUND_LOOKUP_TTL_MS = 6 * 60 * 60 * 1000;
 const SEARCH_LOOKUP_TTL_MS = 24 * 60 * 60 * 1000;
 const OPEN_FOOD_FACTS_SEARCH_CACHE_PROVIDER = "openfoodfacts_search_v2";
-const OPEN_PRICES_LOOKUP_TTL_MS = 12 * 60 * 60 * 1000;
-const USDA_LOOKUP_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const RECEIPT_EXTRACTION_STALE_AFTER_MS = 60_000;
 const RECOVERY_PHOTO_DETECTION_STALE_AFTER_MS = 60_000;
 
@@ -3434,13 +3428,7 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
     },
   );
 
-  app.get<{ Params: { productId: string } }>("/products/:productId", async (request) => {
-    const access = accessFor(request);
-    await requireAccessibleProduct(db, access.householdId, request.params.productId);
-    const detail = await loadProductDetail(db, request.params.productId);
-    if (!detail) throw apiError(404, `Product ${request.params.productId} was not found`);
-    return { detail };
-  });
+  registerProductDetailRoutes(app, { db, accessFor, requireAccessibleProduct, apiError });
 
   registerProductConversionRoutes(app, { db, accessFor, requireAccessibleProduct, apiError });
 
@@ -3511,121 +3499,7 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
 
   registerPreparationRoutes(app, { db, accessFor, loadPantry, apiError });
 
-  app.post<{ Params: { productId: string } }>("/products/:productId/open-prices/refresh", async (request) => {
-    const access = accessFor(request);
-    const productResult = await db.query<{
-      id: string;
-      barcode: string | null;
-    } & Record<string, unknown>>(
-      `SELECT id, barcode
-         FROM products
-        WHERE id=$1
-          AND (owner_household_id IS NULL OR owner_household_id=$2)
-        LIMIT 1`,
-      [request.params.productId, access.householdId],
-    );
-    const product = productResult.rows[0];
-    if (!product) throw apiError(404, `Product ${request.params.productId} was not found`);
-    if (!product.barcode) throw apiError(409, "Public product prices require a verified barcode");
-
-    const cached = await readLookupCache<OpenPriceObservation[]>(db, "open_prices", product.barcode);
-    let observations = cached?.status === "found" ? cached.response : [];
-    if (!cached) {
-      try {
-        observations = await fetchOpenPrices(product.barcode);
-      } catch (error) {
-        throw apiError(502, error instanceof Error ? error.message : "Open Prices lookup failed");
-      }
-      await writeLookupCache(
-        db,
-        "open_prices",
-        product.barcode,
-        observations.length > 0 ? "found" : "not_found",
-        observations,
-        OPEN_PRICES_LOOKUP_TTL_MS,
-      );
-    }
-    await db.transaction((tx) => persistOpenPrices(tx, product.id, product.barcode!, observations));
-    return { detail: await loadProductDetail(db, product.id), cacheHit: Boolean(cached) };
-  });
-
-  app.post<{ Params: { productId: string } }>("/products/:productId/usda/search", async (request) => {
-    const access = accessFor(request);
-    const parsed = usdaSearchRequestSchema.safeParse(request.body);
-    if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "A generic-food search query is required");
-    const productResult = await db.query<{
-      id: string;
-      kind: "packaged" | "generic";
-    } & Record<string, unknown>>(
-      `SELECT id, kind
-         FROM products
-        WHERE id=$1
-          AND (owner_household_id IS NULL OR owner_household_id=$2)
-        LIMIT 1`,
-      [request.params.productId, access.householdId],
-    );
-    const product = productResult.rows[0];
-    if (!product) throw apiError(404, `Product ${request.params.productId} was not found`);
-    if (product.kind !== "generic") throw apiError(409, "USDA mapping is intended for generic foods");
-    const apiKey = process.env.USDA_FDC_API_KEY?.trim();
-    if (!apiKey) throw apiError(503, "USDA_FDC_API_KEY is not configured");
-
-    const query = parsed.data.query.trim();
-    const lookupKey = query.toLocaleLowerCase("en-US");
-    const cached = await readLookupCache<UsdaFoodCandidate[]>(db, "usda_fooddata_central_search", lookupKey);
-    if (cached?.status === "not_found") return { candidates: [], cacheHit: true };
-    if (cached?.status === "found") return { candidates: cached.response, cacheHit: true };
-    try {
-      const candidates = await searchUsdaFoods(query, apiKey);
-      await writeLookupCache(
-        db,
-        "usda_fooddata_central_search",
-        lookupKey,
-        candidates.length > 0 ? "found" : "not_found",
-        candidates,
-        USDA_LOOKUP_TTL_MS,
-      );
-      return { candidates, cacheHit: false };
-    } catch (error) {
-      throw apiError(502, error instanceof Error ? error.message : "USDA search failed");
-    }
-  });
-
-  app.post<{ Params: { productId: string } }>("/products/:productId/usda/map", async (request) => {
-    const access = accessFor(request);
-    const parsed = usdaMapRequestSchema.safeParse(request.body);
-    if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "A USDA food ID is required");
-    const productResult = await db.query<{
-      id: string;
-      kind: "packaged" | "generic";
-    } & Record<string, unknown>>(
-      `SELECT id, kind
-         FROM products
-        WHERE id=$1
-          AND (owner_household_id IS NULL OR owner_household_id=$2)
-        LIMIT 1`,
-      [request.params.productId, access.householdId],
-    );
-    const product = productResult.rows[0];
-    if (!product) throw apiError(404, `Product ${request.params.productId} was not found`);
-    if (product.kind !== "generic") throw apiError(409, "USDA mapping is intended for generic foods");
-    const apiKey = process.env.USDA_FDC_API_KEY?.trim();
-    if (!apiKey) throw apiError(503, "USDA_FDC_API_KEY is not configured");
-
-    const lookupKey = `fdc:${parsed.data.fdcId}`;
-    const cached = await readLookupCache<Record<string, unknown>>(db, "usda_fooddata_central_detail", lookupKey);
-    let food = cached?.status === "found" ? cached.response : undefined;
-    if (!food) {
-      try {
-        food = await fetchUsdaFoodDetails(parsed.data.fdcId, apiKey);
-      } catch (error) {
-        throw apiError(502, error instanceof Error ? error.message : "USDA food details lookup failed");
-      }
-      await writeLookupCache(db, "usda_fooddata_central_detail", lookupKey, "found", food, USDA_LOOKUP_TTL_MS);
-    }
-    await persistUsdaFoodMapping(db, product.id, parsed.data.fdcId, food);
-    return { detail: await loadProductDetail(db, product.id), cacheHit: Boolean(cached) };
-  });
+  registerExternalProductDataRoutes(app, { db, accessFor, apiError });
 
   app.get("/pantry", async (request) => {
     const access = accessFor(request);
@@ -4002,14 +3876,7 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
     };
   });
 
-  app.get("/products", async (request) => {
-    const access = accessFor(request);
-    return { products: await loadProducts(db, access.householdId) };
-  });
-  app.get("/matching-metrics", async (request) => {
-    const access = accessFor(request);
-    return matchingMetricsSummary(db, access.householdId);
-  });
+  registerProductCatalogRoutes(app, { db, accessFor, loadProducts, matchingMetricsSummary });
   app.get("/history/purchases", async (request) => {
     const access = accessFor(request);
     return { purchases: await historyPurchases(db, access.householdId) };
