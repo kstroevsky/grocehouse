@@ -10,8 +10,6 @@ import {
   createFixtureDraftRequestSchema,
   externalProductSearchRequestSchema,
   openLotRequestSchema,
-  preparedDishCloseRequestSchema,
-  preparedDishEatRequestSchema,
   recordFreshnessAssessmentRequestSchema,
   recordPrintedExpiryRequestSchema,
   receiptRecoveryAssignmentRequestSchema,
@@ -64,13 +62,8 @@ import {
 } from "./productCatalog.js";
 import { registerProductConversionRoutes } from "./routes/products/conversionRoutes.js";
 import { registerRecipeRoutes } from "./routes/recipes/recipeRoutes.js";
+import { registerPreparationRoutes } from "./routes/preparations/preparationRoutes.js";
 import { registerShoppingRoutes } from "./routes/shopping/shoppingRoutes.js";
-import {
-  closePreparedDish,
-  eatPreparedDish,
-  listPreparedDishes,
-  loadPreparedDish,
-} from "./preparedDishes.js";
 import {
   decodeHouseholdBackup,
   exportHouseholdBackup,
@@ -3516,39 +3509,7 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
     }
   });
 
-  app.get("/preparations", async (request) => {
-    const access = accessFor(request);
-    return { preparations: await listPreparedDishes(db, access.householdId) };
-  });
-
-  app.get<{ Params: { preparationId: string } }>("/preparations/:preparationId", async (request) => {
-    const access = accessFor(request);
-    const preparationId = request.params.preparationId.trim();
-    if (!preparationId || preparationId.length > 500) throw apiError(400, "A preparation id is required");
-    const preparation = await loadPreparedDish(db, access.householdId, preparationId);
-    if (!preparation) throw apiError(404, `Preparation ${preparationId} was not found`);
-    return { preparation };
-  });
-
-  app.post<{ Params: { preparationId: string } }>("/preparations/:preparationId/eat", async (request) => {
-    const access = accessFor(request);
-    const preparationId = request.params.preparationId.trim();
-    if (!preparationId || preparationId.length > 500) throw apiError(400, "A preparation id is required");
-    const parsed = preparedDishEatRequestSchema.safeParse(request.body);
-    if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "Invalid prepared dish meal request");
-    const result = await eatPreparedDish(db, access, preparationId, parsed.data);
-    return { result, pantry: await loadPantry(db, access.householdId) };
-  });
-
-  app.post<{ Params: { preparationId: string } }>("/preparations/:preparationId/close", async (request) => {
-    const access = accessFor(request);
-    const preparationId = request.params.preparationId.trim();
-    if (!preparationId || preparationId.length > 500) throw apiError(400, "A preparation id is required");
-    const parsed = preparedDishCloseRequestSchema.safeParse(request.body);
-    if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "Invalid prepared dish close request");
-    const result = await closePreparedDish(db, access, preparationId, parsed.data);
-    return { result, pantry: await loadPantry(db, access.householdId) };
-  });
+  registerPreparationRoutes(app, { db, accessFor, loadPantry, apiError });
 
   app.post<{ Params: { productId: string } }>("/products/:productId/open-prices/refresh", async (request) => {
     const access = accessFor(request);
