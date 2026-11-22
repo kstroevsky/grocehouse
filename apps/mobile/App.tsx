@@ -3,7 +3,6 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { AppState } from "react-native";
 import type * as SQLite from "expo-sqlite";
 import {
-  type StocktakeItem,
   type StocktakeSession,
 } from "@groceries/domain";
 import { getMobileAccessContext } from "./src/accessContext";
@@ -92,6 +91,7 @@ import {
   replaceRecoveryPhotosForDraft,
 } from "./src/receiptRecoveryState";
 import { createStocktakeWorkflow } from "./src/stocktakeWorkflow";
+import { createStocktakeActions } from "./src/stocktakeActions";
 import { StocktakeScreen } from "./src/stocktakeScreen";
 import { parseStocktakeCount } from "./src/stocktakeScreenModel";
 
@@ -553,6 +553,19 @@ export default function App() {
     review: receiptReviewCoordinator(db),
     confirmation: receiptConfirmationWorkflow(db),
   }) : null;
+  const stocktakeActions = db ? createStocktakeActions({
+    runBusy: withBusy,
+    currentStocktake: () => stocktake,
+    stocktakeInput: () => stocktakeInput,
+    parseCount: parseStocktakeCount,
+    workflow: stocktakeWorkflow(db),
+    refreshRemote: () => refreshRemote(db),
+    setStocktake,
+    setStocktakeInput,
+    setScreen: (next) => setScreen(next),
+    setMessage,
+    setError,
+  }) : null;
 
   async function applyStockAction(item: PantryItem, kind: "consume" | "discard", amount: number) {
     if (!db) return;
@@ -637,92 +650,6 @@ export default function App() {
     });
   }
 
-  async function startStocktake() {
-    if (!db) return;
-    await withBusy(async () => {
-      const outcome = await stocktakeWorkflow(db).start();
-      if (outcome.status === "blocked") {
-        setMessage("Stocktake start needs recovery before it can be tried again.");
-        return;
-      }
-      if (outcome.status === "needs_review") {
-        setMessage("Stocktake start needs review before it can be tried again.");
-        return;
-      }
-      if (outcome.status === "queued") {
-        setMessage("Stocktake start queued and will retry automatically when household changes can sync.");
-        return;
-      }
-      setStocktake(outcome.stocktake);
-      setStocktakeInput("");
-      setScreen("stocktake");
-      setMessage(outcome.resumed ? "Open stocktake resumed" : "Stocktake started");
-    });
-  }
-
-  async function reviewStocktakeItem(item: StocktakeItem, action: "count" | "skip") {
-    if (!db || !stocktake) return;
-    const parsedCount = parseStocktakeCount(stocktakeInput);
-    if (action === "count" && (!Number.isFinite(parsedCount) || parsedCount < 0)) {
-      setError("Enter a valid quantity of zero or more.");
-      return;
-    }
-    await withBusy(async () => {
-      const outcome = await stocktakeWorkflow(db).reviewItem({
-        stocktakeId: stocktake.id,
-        item,
-        action,
-        ...(action === "count" ? { countedRemaining: parsedCount } : {}),
-        afterEnqueue: () => setStocktakeInput(""),
-      });
-      if (outcome.status === "queued") {
-        setMessage(`${item.displayName} stocktake update queued for retry`);
-      }
-    });
-  }
-
-  async function cancelActiveStocktake() {
-    if (!db || !stocktake) return;
-    await withBusy(async () => {
-      const outcome = await stocktakeWorkflow(db).cancel({
-        stocktakeId: stocktake.id,
-        afterEnqueue: () => {
-          setStocktakeInput("");
-          setScreen("kitchen");
-        },
-      });
-      setMessage(
-        outcome.status === "cancelled"
-          ? "Stocktake cancelled. Pantry was unchanged."
-          : "Stocktake cancellation queued and will retry automatically when earlier household changes can sync.",
-      );
-    });
-  }
-
-  async function applyActiveStocktake() {
-    if (!db || !stocktake) return;
-    await withBusy(async () => {
-      const outcome = await stocktakeWorkflow(db).apply(stocktake.id);
-      if (outcome.status === "queued") {
-        setScreen("kitchen");
-        setMessage("Stocktake apply is queued and will retry automatically when household changes can sync.");
-        return;
-      }
-      setStocktakeInput("");
-      setScreen("kitchen");
-      setMessage(
-        outcome.correctionCount === 0
-          ? "Stocktake applied. No quantity changes were needed."
-          : `Stocktake applied with ${outcome.correctionCount} correction${outcome.correctionCount === 1 ? "" : "s"}.`,
-      );
-      try {
-        await refreshRemote(db);
-      } catch {
-        // The committed stocktake and pantry cache are already durable locally.
-      }
-    });
-  }
-
   async function undoLast() {
     if (!db || !undoableMovement) return;
     await withBusy(async () => {
@@ -784,9 +711,9 @@ export default function App() {
       message={message}
       error={error}
       onInputChange={setStocktakeInput}
-      onReviewItem={reviewStocktakeItem}
-      onApply={applyActiveStocktake}
-      onCancel={cancelActiveStocktake}
+      onReviewItem={(item, action) => void stocktakeActions?.reviewItem(item, action)}
+      onApply={() => void stocktakeActions?.apply()}
+      onCancel={() => void stocktakeActions?.cancel()}
       onBack={() => setScreen("kitchen")}
     />;
   }
@@ -908,7 +835,7 @@ export default function App() {
     onChooseReceipt={() => receiptMediaActions?.chooseReceipt()}
     onResumeReview={() => receiptReviewActions?.resumeReview()}
     onResumeStocktake={() => setScreen("stocktake")}
-    onStartStocktake={startStocktake}
+    onStartStocktake={() => void stocktakeActions?.start()}
     onDiscardFailedChange={discardFailedQueuedChange}
     onOpenProductDetail={(productId) => openProductDetail(productId, "kitchen")}
     onStockAction={applyStockAction}
