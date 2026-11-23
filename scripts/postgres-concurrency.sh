@@ -43,7 +43,7 @@ DATABASE_URL="$GROCERIES_TRANSACTION_POSTGRES_URL" pnpm --filter @groceries/api 
 cd apps/api
 test_log="$(mktemp)"
 trap 'rm -f "$test_log"' EXIT
-node --import tsx --test --test-concurrency=1 src/*.test.ts src/**/*.test.ts 2>&1 | tee "$test_log"
+node --import tsx --test --test-concurrency=1 $(find src -type f -name '*.test.ts' -print | sort) 2>&1 | tee "$test_log"
 
 skipped_count="$(awk '/^# skipped / { count = $3 } END { print count }' "$test_log")"
 if [[ "$skipped_count" != "0" ]]; then
