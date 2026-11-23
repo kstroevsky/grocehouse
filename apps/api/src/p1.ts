@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { FastifyInstance, FastifyRequest } from "fastify";
-import { createFixtureDraftRequestSchema } from "@groceries/contracts";
+import type { CreateFixtureDraftRequest } from "@groceries/contracts";
 import {
   evaluateReceiptIntegrity,
   type PriceBasis,
@@ -57,6 +57,7 @@ import { registerStocktakeRoutes } from "./routes/inventory/stocktakeRoutes.js";
 import { registerReceiptReviewRoutes } from "./routes/receipts/receiptReviewRoutes.js";
 import { registerReceiptRecoveryRoutes } from "./routes/receipts/receiptRecoveryRoutes.js";
 import { registerReceiptConfirmationRoutes } from "./routes/receipts/receiptConfirmationRoutes.js";
+import { registerReceiptIntakeRoutes } from "./routes/receipts/receiptIntakeRoutes.js";
 import {
   registerReceiptProductDecisionRoutes,
   registerReceiptProductLookupRoutes,
@@ -1032,6 +1033,103 @@ async function persistExtractedImageDraft(
   );
 }
 
+async function createDeterministicFixtureDraft(
+  db: Database,
+  access: AccessContext,
+  fixtureReceipts: NonNullable<P1RouteDependencies["fixtureReceipts"]>,
+  body: CreateFixtureDraftRequest,
+): Promise<ReceiptDraft> {
+  const fixture = fixtureReceipts[body.fixtureId];
+  const draftId = householdScopedId("draft", access.householdId, body.intakeId);
+  const sourceId = householdScopedId("source", access.householdId, body.intakeId);
+
+  await db.transaction(async (tx) => {
+    const existing = await tx.query<{ id: string } & Record<string, unknown>>(
+      `SELECT id FROM receipt_drafts WHERE id=$1 AND household_id=$2`,
+      [draftId, access.householdId],
+    );
+    if (existing.rows.length > 0) return;
+    const aliasResolution = await resolveProductAliasesWithStats(
+      tx,
+      fixture.storeName,
+      fixture.lines,
+      access.householdId,
+    );
+    const resolvedLines = scopeProvisionalProducts(access.householdId, aliasResolution.lines);
+
+    const sourceFingerprint = createHash("sha256")
+      .update(`${body.intakeId}:${body.fixtureId}:${body.originalName}`)
+      .digest("hex");
+    const importIdentity = buildReceiptImportIdentity(fixture, sourceFingerprint);
+    const duplicate = await findDuplicateReceipt(tx, access.householdId, importIdentity);
+    await tx.query(
+      `INSERT INTO receipt_sources(id, household_id, kind, original_name, sha256, created_at)
+       VALUES($1,$2,'fixture-reference',$3,$4,$5)`,
+      [sourceId, access.householdId, body.originalName, sourceFingerprint, new Date().toISOString()],
+    );
+    await tx.query(
+      `INSERT INTO receipt_drafts
+        (id, household_id, source_id, store_name, purchased_at, currency, printed_total_minor, parser_provider, parser_version, status,
+         duplicate_review_state, duplicate_match_draft_id, duplicate_match_reason)
+       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'needs_review',$10,$11,$12)`,
+      [
+        draftId,
+        access.householdId,
+        sourceId,
+        fixture.storeName,
+        fixture.purchasedAt,
+        fixture.currency,
+        fixture.printedTotal.minor,
+        "deterministic-fixture",
+        fixture.parser.version,
+        duplicate ? "needs_review" : "clear",
+        duplicate?.draftId ?? null,
+        duplicate?.reason ?? null,
+      ],
+    );
+    await saveReceiptImportIdentity(tx, access.householdId, draftId, importIdentity);
+    for (const line of resolvedLines) {
+      await tx.query(
+        `INSERT INTO receipt_line_candidates
+          (id, draft_id, sequence, raw_text, role, paid_minor, currency,
+           acquisition_quantity, acquisition_unit, package_quantity, package_unit,
+           explicit_count, product_id, price_basis_json, confidence, source_region, product_resolution)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14::jsonb,$15,$16::jsonb,$17)`,
+        [
+          candidateStorageId(access.householdId, body.intakeId, line.id),
+          draftId,
+          line.sequence,
+          line.rawText,
+          line.role,
+          line.paidAmount.minor,
+          line.paidAmount.currency,
+          line.acquisitionQuantity?.value ?? null,
+          line.acquisitionQuantity?.unit ?? null,
+          line.packageQuantity?.value ?? null,
+          line.packageQuantity?.unit ?? null,
+          line.explicitCount ?? null,
+          line.productId ?? null,
+          line.priceBasis ? JSON.stringify(line.priceBasis) : null,
+          line.confidence ?? null,
+          line.sourceRegion ? JSON.stringify(line.sourceRegion) : null,
+          line.productResolution ?? null,
+        ],
+      );
+    }
+    await initializeMatchingMetrics(
+      tx,
+      access.householdId,
+      draftId,
+      fixture.storeName,
+      resolvedLines,
+      aliasResolution.eligibleCount,
+      aliasResolution.hitCount,
+    );
+  });
+
+  return loadDraft(db, draftId, access.householdId);
+}
+
 export function registerP1Routes(app: FastifyInstance, db: Database, dependencies: P1RouteDependencies = {}) {
   const receiptExtractor = dependencies.receiptExtractor ?? extractReceiptFromImage;
   const receiptExtractorIdentity = dependencies.receiptExtractorIdentity ?? receiptOcrIdentity;
@@ -1073,135 +1171,21 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
     return access;
   };
 
-  app.post<{ Querystring: { intakeId?: string } }>("/receipt-drafts/from-image", async (request) => {
-    const access = accessFor(request);
-    const intakeId = request.query.intakeId?.trim();
-    if (!intakeId || intakeId.length < 8 || intakeId.length > 200) {
-      throw apiError(400, "A stable intakeId is required");
-    }
-    const upload = await request.file();
-    if (!upload) throw apiError(400, "A receipt image is required");
-    if (!upload.mimetype.startsWith("image/")) throw apiError(415, "Receipt upload must be an image");
-    const buffer = await upload.toBuffer();
-    if (buffer.length === 0) throw apiError(400, "Receipt image is empty");
-
-    await receiptExtraction.acceptImageIntake(access, {
-      intakeId,
-      originalName: upload.filename,
-      contentType: upload.mimetype,
-      buffer,
-    });
-    return { draft: await receiptExtraction.extractAcceptedReceipt(access, intakeId) };
-  });
-
-  app.get<{ Params: { intakeId: string } }>("/receipt-intakes/:intakeId", async (request) => {
-    const access = accessFor(request);
-    const intakeId = request.params.intakeId.trim();
-    if (!intakeId) throw apiError(400, "Receipt intake ID is required");
-    return { intake: await receiptExtraction.readIntake(access.householdId, intakeId) };
-  });
-
-  app.post<{ Params: { intakeId: string } }>("/receipt-intakes/:intakeId/retry", async (request) => {
-    const access = accessFor(request);
-    const intakeId = request.params.intakeId.trim();
-    if (!intakeId) throw apiError(400, "Receipt intake ID is required");
-    await receiptExtraction.ensureIntake(access.householdId, intakeId);
-    return { draft: await receiptExtraction.extractAcceptedReceipt(access, intakeId) };
-  });
-
   const fixtureReceipts = dependencies.fixtureReceipts;
-  if (fixtureReceipts) app.post("/receipt-drafts/from-fixture", async (request) => {
-    const access = accessFor(request);
-    const body = createFixtureDraftRequestSchema.parse(request.body);
-    const fixture = fixtureReceipts[body.fixtureId];
-    const draftId = householdScopedId("draft", access.householdId, body.intakeId);
-    const sourceId = householdScopedId("source", access.householdId, body.intakeId);
-
-    await db.transaction(async (tx) => {
-      const existing = await tx.query<{ id: string } & Record<string, unknown>>(
-        `SELECT id FROM receipt_drafts WHERE id=$1 AND household_id=$2`,
-        [draftId, access.householdId],
-      );
-      if (existing.rows.length > 0) return;
-      const aliasResolution = await resolveProductAliasesWithStats(
-        tx,
-        fixture.storeName,
-        fixture.lines,
-        access.householdId,
-      );
-      const resolvedLines = scopeProvisionalProducts(access.householdId, aliasResolution.lines);
-
-      const sourceFingerprint = createHash("sha256")
-        .update(`${body.intakeId}:${body.fixtureId}:${body.originalName}`)
-        .digest("hex");
-      const importIdentity = buildReceiptImportIdentity(fixture, sourceFingerprint);
-      const duplicate = await findDuplicateReceipt(tx, access.householdId, importIdentity);
-      await tx.query(
-        `INSERT INTO receipt_sources(id, household_id, kind, original_name, sha256, created_at)
-         VALUES($1,$2,'fixture-reference',$3,$4,$5)`,
-        [sourceId, access.householdId, body.originalName, sourceFingerprint, new Date().toISOString()],
-      );
-      await tx.query(
-        `INSERT INTO receipt_drafts
-          (id, household_id, source_id, store_name, purchased_at, currency, printed_total_minor, parser_provider, parser_version, status,
-           duplicate_review_state, duplicate_match_draft_id, duplicate_match_reason)
-         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'needs_review',$10,$11,$12)`,
-        [
-          draftId,
-          access.householdId,
-          sourceId,
-          fixture.storeName,
-          fixture.purchasedAt,
-          fixture.currency,
-          fixture.printedTotal.minor,
-          "deterministic-fixture",
-          fixture.parser.version,
-          duplicate ? "needs_review" : "clear",
-          duplicate?.draftId ?? null,
-          duplicate?.reason ?? null,
-        ],
-      );
-      await saveReceiptImportIdentity(tx, access.householdId, draftId, importIdentity);
-      for (const line of resolvedLines) {
-        await tx.query(
-          `INSERT INTO receipt_line_candidates
-            (id, draft_id, sequence, raw_text, role, paid_minor, currency,
-             acquisition_quantity, acquisition_unit, package_quantity, package_unit,
-             explicit_count, product_id, price_basis_json, confidence, source_region, product_resolution)
-           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14::jsonb,$15,$16::jsonb,$17)`,
-          [
-            candidateStorageId(access.householdId, body.intakeId, line.id),
-            draftId,
-            line.sequence,
-            line.rawText,
-            line.role,
-            line.paidAmount.minor,
-            line.paidAmount.currency,
-            line.acquisitionQuantity?.value ?? null,
-            line.acquisitionQuantity?.unit ?? null,
-            line.packageQuantity?.value ?? null,
-            line.packageQuantity?.unit ?? null,
-            line.explicitCount ?? null,
-            line.productId ?? null,
-            line.priceBasis ? JSON.stringify(line.priceBasis) : null,
-            line.confidence ?? null,
-            line.sourceRegion ? JSON.stringify(line.sourceRegion) : null,
-            line.productResolution ?? null,
-          ],
-        );
-      }
-      await initializeMatchingMetrics(
-        tx,
-        access.householdId,
-        draftId,
-        fixture.storeName,
-        resolvedLines,
-        aliasResolution.eligibleCount,
-        aliasResolution.hitCount,
-      );
-    });
-
-    return { draft: await loadDraft(db, draftId, access.householdId) };
+  registerReceiptIntakeRoutes(app, {
+    accessFor,
+    apiError,
+    receiptExtraction,
+    ...(fixtureReceipts
+      ? {
+          createFixtureDraft: (access, body) => createDeterministicFixtureDraft(
+            db,
+            access,
+            fixtureReceipts,
+            body,
+          ),
+        }
+      : {}),
   });
 
   registerReceiptRecoveryRoutes(app, {

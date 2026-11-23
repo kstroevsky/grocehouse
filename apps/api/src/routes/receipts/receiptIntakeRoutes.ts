@@ -1,0 +1,82 @@
+import {
+  createFixtureDraftRequestSchema,
+  type CreateFixtureDraftRequest,
+} from "@groceries/contracts";
+import type { ReceiptDraft } from "@groceries/domain";
+import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { AccessContext } from "../../accessContext.js";
+import type { ReceiptImageIntakeInput } from "../../receiptExtraction.js";
+
+type ApiError = (statusCode: number, message: string) => Error & { statusCode: number };
+type FixtureDraftCreator = (
+  access: AccessContext,
+  body: CreateFixtureDraftRequest,
+) => Promise<ReceiptDraft>;
+
+export interface ReceiptIntakeRoutesService {
+  acceptImageIntake(access: AccessContext, input: ReceiptImageIntakeInput): Promise<void>;
+  readIntake(householdId: string, intakeId: string): Promise<unknown>;
+  ensureIntake(householdId: string, intakeId: string): Promise<void>;
+  extractAcceptedReceipt(access: AccessContext, intakeId: string): Promise<ReceiptDraft>;
+}
+
+interface ReceiptIntakeRouteDependencies {
+  accessFor(request: FastifyRequest): AccessContext;
+  apiError: ApiError;
+  receiptExtraction: ReceiptIntakeRoutesService;
+  createFixtureDraft?: FixtureDraftCreator;
+}
+
+export function registerReceiptIntakeRoutes(
+  app: FastifyInstance,
+  {
+    accessFor,
+    apiError,
+    receiptExtraction,
+    createFixtureDraft,
+  }: ReceiptIntakeRouteDependencies,
+): void {
+  app.post<{ Querystring: { intakeId?: string } }>("/receipt-drafts/from-image", async (request) => {
+    const access = accessFor(request);
+    const intakeId = request.query.intakeId?.trim();
+    if (!intakeId || intakeId.length < 8 || intakeId.length > 200) {
+      throw apiError(400, "A stable intakeId is required");
+    }
+    const upload = await request.file();
+    if (!upload) throw apiError(400, "A receipt image is required");
+    if (!upload.mimetype.startsWith("image/")) throw apiError(415, "Receipt upload must be an image");
+    const buffer = await upload.toBuffer();
+    if (buffer.length === 0) throw apiError(400, "Receipt image is empty");
+
+    await receiptExtraction.acceptImageIntake(access, {
+      intakeId,
+      originalName: upload.filename,
+      contentType: upload.mimetype,
+      buffer,
+    });
+    return { draft: await receiptExtraction.extractAcceptedReceipt(access, intakeId) };
+  });
+
+  app.get<{ Params: { intakeId: string } }>("/receipt-intakes/:intakeId", async (request) => {
+    const access = accessFor(request);
+    const intakeId = request.params.intakeId.trim();
+    if (!intakeId) throw apiError(400, "Receipt intake ID is required");
+    return { intake: await receiptExtraction.readIntake(access.householdId, intakeId) };
+  });
+
+  app.post<{ Params: { intakeId: string } }>("/receipt-intakes/:intakeId/retry", async (request) => {
+    const access = accessFor(request);
+    const intakeId = request.params.intakeId.trim();
+    if (!intakeId) throw apiError(400, "Receipt intake ID is required");
+    await receiptExtraction.ensureIntake(access.householdId, intakeId);
+    return { draft: await receiptExtraction.extractAcceptedReceipt(access, intakeId) };
+  });
+
+  if (createFixtureDraft) {
+    app.post("/receipt-drafts/from-fixture", async (request) => {
+      const access = accessFor(request);
+      const body = createFixtureDraftRequestSchema.parse(request.body);
+      return { draft: await createFixtureDraft(access, body) };
+    });
+  }
+}
