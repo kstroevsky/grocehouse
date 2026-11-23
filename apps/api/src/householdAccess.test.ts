@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { FastifyInstance } from "fastify";
 import type { Database } from "./db/client.js";
+import { matchingMetricsSummary } from "./matchingMetricsRead.js";
 import { createTestServer } from "./testServer.js";
 
 interface Access {
@@ -647,20 +648,79 @@ test("receipt-history fallback stays household-scoped when no alias is available
   assert.notEqual(otherHouseholdLine.productResolution, "retailer_alias");
 });
 
-test("matching metrics are scoped to the current household", async (context) => {
-  const { app } = await createHarness();
+test("matching metrics read model matches public reads and stays household scoped", async (context) => {
+  const { app, db } = await createHarness();
   context.after(() => app.close());
 
-  await createDraft(app, accessA, "metrics-household-0001");
+  const firstDraft = await createDraft(app, accessA, "metrics-household-0001");
   await createDraft(app, accessA, "metrics-household-0002", "kaufland");
   await createDraft(app, accessC, "metrics-household-0003");
+
+  await db.query(
+    `UPDATE matching_session_metrics
+        SET eligible_stock_line_count=0,
+            repeat_alias_eligible_count=0,
+            repeat_alias_hit_count=0,
+            automatic_preselection_count=0,
+            wrong_preselection_count=0,
+            correction_count=0,
+            barcode_scan_count=0,
+            external_search_count=0,
+            manual_query_chars=0,
+            review_completed_at=NULL,
+            review_duration_ms=NULL
+      WHERE household_id=$1`,
+    [householdOne],
+  );
+  await db.query(
+    `UPDATE matching_session_metrics
+        SET eligible_stock_line_count=5,
+            repeat_alias_eligible_count=4,
+            repeat_alias_hit_count=3,
+            automatic_preselection_count=2,
+            wrong_preselection_count=1,
+            correction_count=6,
+            barcode_scan_count=7,
+            external_search_count=8,
+            manual_query_chars=9,
+            review_completed_at=now(),
+            review_duration_ms=2000
+      WHERE receipt_draft_id=$1 AND household_id=$2`,
+    [firstDraft.id, householdOne],
+  );
 
   const first = await app.inject({ method: "GET", url: "/matching-metrics", headers: headers(accessB) });
   const second = await app.inject({ method: "GET", url: "/matching-metrics", headers: headers(accessC) });
   assert.equal(first.statusCode, 200, first.body);
   assert.equal(second.statusCode, 200, second.body);
-  assert.equal(first.json<{ sessions: number }>().sessions, 2);
-  assert.equal(second.json<{ sessions: number }>().sessions, 1);
+  const firstDirect = await matchingMetricsSummary(db, householdOne);
+  const secondDirect = await matchingMetricsSummary(db, householdTwo);
+  assert.deepEqual(first.json(), firstDirect);
+  assert.deepEqual(second.json(), secondDirect);
+  assert.deepEqual(firstDirect, {
+    sessions: 2,
+    eligibleStockLines: 5,
+    repeatAliasEligible: 4,
+    repeatAliasHits: 3,
+    repeatAliasHitRate: 0.75,
+    automaticPreselections: 2,
+    wrongPreselections: 1,
+    falsePreselectionRate: 0.5,
+    corrections: 6,
+    barcodeScans: 7,
+    externalSearches: 8,
+    manualQueryCharacters: 9,
+    completedReviews: 1,
+    averageReviewDurationMs: 2000,
+  });
+  assert.equal(secondDirect.sessions, 1);
+
+  const snapshot = await app.inject({ method: "GET", url: "/household/snapshot", headers: headers(accessB) });
+  assert.equal(snapshot.statusCode, 200, snapshot.body);
+  assert.deepEqual(
+    snapshot.json<{ sync: { snapshot: { matchingMetrics: unknown } } }>().sync.snapshot.matchingMetrics,
+    firstDirect,
+  );
 });
 
 test("headerless legacy requests explicitly persist household:legacy ownership", async (context) => {
