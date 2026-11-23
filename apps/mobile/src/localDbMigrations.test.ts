@@ -456,6 +456,67 @@ test("legacy migration stranded after pantry replacement recovers durable state"
   }
 });
 
+test("legacy migration stranded after pantry replacement without a schema marker recovers durable state", async () => {
+  const database = createLegacyDatabase();
+  try {
+    strandLegacyDatabaseAfterPantryReplacement(database, { includeReadCache: true });
+    database.prepare("DELETE FROM local_meta WHERE key='schema_version'").run();
+    assert.equal(schemaVersion(database), null);
+
+    await migrateLocalDatabase(createMigrationAdapter(database));
+    assertVersionSixState(database);
+
+    await migrateLocalDatabase(createMigrationAdapter(database));
+    assertVersionSixState(database);
+  } finally {
+    database.close();
+  }
+});
+
+test("inconsistent stranded schema is rejected without changing durable data", async () => {
+  const database = createLegacyDatabase();
+  try {
+    strandLegacyDatabaseAfterPantryReplacement(database, { includeReadCache: true });
+    database.exec("ALTER TABLE outbox_items RENAME COLUMN last_error TO last_failure");
+
+    const receiptBefore = database.prepare(`
+      SELECT household_id,member_id,id,source_uri,source_name,fixture_id,
+             server_draft_id,status,confirm_operation_id,updated_at
+        FROM receipt_sessions
+       ORDER BY household_id,member_id,id
+    `).all();
+    const outboxBefore = database.prepare(`
+      SELECT household_id,member_id,operation_id,kind,payload_json,payload_hash,
+             event_at,state,attempts,created_at
+        FROM outbox_items
+       ORDER BY household_id,member_id,operation_id
+    `).all();
+    const metaBefore = database.prepare("SELECT key,value FROM local_meta ORDER BY key").all();
+
+    await assert.rejects(
+      migrateLocalDatabase(createMigrationAdapter(database)),
+      /Unsupported stranded local database durable schema for version 2/,
+    );
+
+    assert.equal(schemaVersion(database), "2");
+    assert.deepEqual(database.prepare(`
+      SELECT household_id,member_id,id,source_uri,source_name,fixture_id,
+             server_draft_id,status,confirm_operation_id,updated_at
+        FROM receipt_sessions
+       ORDER BY household_id,member_id,id
+    `).all(), receiptBefore);
+    assert.deepEqual(database.prepare(`
+      SELECT household_id,member_id,operation_id,kind,payload_json,payload_hash,
+             event_at,state,attempts,created_at
+        FROM outbox_items
+       ORDER BY household_id,member_id,operation_id
+    `).all(), outboxBefore);
+    assert.deepEqual(database.prepare("SELECT key,value FROM local_meta ORDER BY key").all(), metaBefore);
+  } finally {
+    database.close();
+  }
+});
+
 test("a fresh database initializes directly to the current schema", async () => {
   const database = new DatabaseSync(":memory:");
   try {
