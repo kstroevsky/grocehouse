@@ -40,7 +40,9 @@ export function registerStocktakeRoutes(
 ): void {
   app.post("/stocktakes", async (request) => {
     const access = accessFor(request);
-    const body = createStocktakeRequestSchema.parse(request.body);
+    const parsed = createStocktakeRequestSchema.safeParse(request.body);
+    if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "Invalid stocktake request");
+    const body = parsed.data;
     const storageSessionId = householdScopedId("stocktake", access.householdId, body.sessionId);
     const householdOpenLockId = householdScopedId("stocktake-open", access.householdId, "household");
 

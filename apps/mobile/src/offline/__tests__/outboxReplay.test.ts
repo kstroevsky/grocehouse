@@ -135,11 +135,11 @@ test("retryable replay failures return the claimed row to pending", async () => 
   ]);
 });
 
-test("permanent HTTP replay failures mark the row failed", async () => {
-  const { events, runtime } = makeRuntime([row("conflict")]);
+test("malformed HTTP replay failures mark the row failed", async () => {
+  const { events, runtime } = makeRuntime([row("malformed")]);
   runtime.dispatch = async (queued) => {
     events.push(`dispatch:${queued.operation_id}`);
-    throw Object.assign(new Error("conflict"), { status: 409 });
+    throw Object.assign(new Error("bad request"), { status: 400 });
   };
 
   const result = await createOutboxReplayCoordinator(runtime).replayQueuedOperations();
@@ -147,9 +147,27 @@ test("permanent HTTP replay failures mark the row failed", async () => {
   assert.deepEqual(result, { succeeded: 0, failed: 1 });
   assert.deepEqual(events, [
     "pendingRows",
-    "claim:conflict",
-    "dispatch:conflict",
-    "failed:conflict:conflict",
+    "claim:malformed",
+    "dispatch:malformed",
+    "failed:malformed:bad request",
+  ]);
+});
+
+test("retryable HTTP replay failures return the claimed row to pending", async () => {
+  const { events, runtime } = makeRuntime([row("unavailable")]);
+  runtime.dispatch = async (queued) => {
+    events.push(`dispatch:${queued.operation_id}`);
+    throw Object.assign(new Error("unavailable"), { status: 503 });
+  };
+
+  const result = await createOutboxReplayCoordinator(runtime).replayQueuedOperations();
+
+  assert.deepEqual(result, { succeeded: 0, failed: 1 });
+  assert.deepEqual(events, [
+    "pendingRows",
+    "claim:unavailable",
+    "dispatch:unavailable",
+    "pending:unavailable:unavailable",
   ]);
 });
 

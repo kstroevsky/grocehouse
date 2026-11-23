@@ -70,6 +70,19 @@ async function createStocktake(
   return response.json<{ stocktake: Stocktake }>().stocktake;
 }
 
+test("stocktake creation rejects malformed requests without writing stocktake state", async (context) => {
+  const { app, db } = await createHarness();
+  context.after(() => app.close());
+
+  const response = await app.inject({ method: "POST", url: "/stocktakes", payload: {} });
+  assert.equal(response.statusCode, 400, response.body);
+
+  for (const table of ["stocktake_sessions", "stocktake_items"]) {
+    const count = await db.query<{ count: number }>(`SELECT count(*)::int AS count FROM ${table}`);
+    assert.equal(count.rows[0]?.count, 0, `${table} should stay empty after malformed create`);
+  }
+});
+
 test("stocktake creation snapshots positive lots, scopes by location, and retries by stable session id", async (context) => {
   const { app, db } = await createHarness();
   context.after(() => app.close());

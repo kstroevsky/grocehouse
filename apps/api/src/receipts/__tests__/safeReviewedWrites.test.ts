@@ -50,6 +50,31 @@ test("draft reads expose the revision used by confirmation", async (context) => 
   assert.equal(draft.productMatchRevision, 0);
 });
 
+test("confirmation rejects malformed requests without durable write side effects", async (context) => {
+  const { app, db } = await createSafeWritesTestServer();
+  context.after(() => app.close());
+  const draft = await createDraft(app);
+  const tables = ["operation_intents", "purchases", "purchase_lines", "stock_lots", "stock_movements", "price_observations"];
+  const before = new Map<string, number>();
+
+  for (const table of tables) {
+    const count = await db.query<{ count: number }>(`SELECT count(*)::int AS count FROM ${table}`);
+    before.set(table, count.rows[0]?.count ?? 0);
+  }
+
+  const response = await app.inject({
+    method: "POST",
+    url: `/receipt-drafts/${encodeURIComponent(draft.id)}/confirm`,
+    payload: {},
+  });
+  assert.equal(response.statusCode, 400, response.body);
+
+  for (const table of tables) {
+    const count = await db.query<{ count: number }>(`SELECT count(*)::int AS count FROM ${table}`);
+    assert.equal(count.rows[0]?.count, before.get(table), `${table} changed after malformed confirmation`);
+  }
+});
+
 test("confirmation rejects a receipt whose money changed after review", async (context) => {
   const { app, db } = await createSafeWritesTestServer();
   context.after(() => app.close());
