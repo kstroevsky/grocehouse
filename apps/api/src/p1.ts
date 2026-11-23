@@ -31,8 +31,10 @@ import {
 } from "./productData.js";
 import {
   loadProductDetail,
+  loadProducts,
   persistOpenFoodFactsProduct,
   readLookupCache,
+  requireAccessibleProduct,
   writeLookupCache,
 } from "./productCatalog.js";
 import { registerProductConversionRoutes } from "./routes/products/conversionRoutes.js";
@@ -125,41 +127,12 @@ function reviewedDraftContent(draft: ReceiptDraft) {
   };
 }
 
-async function loadProducts(db: DatabaseSession, householdId: string) {
-  const result = await db.query<{
-    id: string;
-    kind: "packaged" | "generic";
-    display_name: string;
-    barcode: string | null;
-  } & Record<string, unknown>>(
-    `SELECT id, kind, display_name, barcode
-       FROM products
-      WHERE id NOT LIKE 'ocr:%' AND id NOT LIKE 'fixture:%'
-        AND (owner_household_id IS NULL OR owner_household_id=$1)
-      ORDER BY lower(display_name), id`,
-    [householdId],
-  );
-  return result.rows.map((row) => ({ id: row.id, kind: row.kind, displayName: row.display_name, barcode: row.barcode ?? undefined }));
-}
-
 function isProvisionalProductId(productId: string | null | undefined): boolean {
   return !productId || productId.startsWith("ocr:") || productId.startsWith("fixture:");
 }
 
 function isHouseholdOwnedProductId(productId: string): boolean {
   return isProvisionalProductId(productId) || productId.startsWith("product:") || productId.startsWith("generic:");
-}
-
-async function requireAccessibleProduct(db: DatabaseSession, householdId: string, productId: string): Promise<void> {
-  const product = await db.query<{ id: string } & Record<string, unknown>>(
-    `SELECT id
-       FROM products
-      WHERE id=$1
-        AND (owner_household_id IS NULL OR owner_household_id=$2)
-      LIMIT 1`,
-    [productId, householdId],
-  );
-  if (!product.rows[0]) throw apiError(404, `Product ${productId} was not found`);
 }
 
 async function matchingMetricsSummary(db: DatabaseSession, householdId: string) {

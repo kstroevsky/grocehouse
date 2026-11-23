@@ -15,6 +15,10 @@ interface ProductRow extends Record<string, unknown> {
   barcode: string | null;
 }
 
+function apiError(statusCode: number, message: string): Error & { statusCode: number } {
+  return Object.assign(new Error(message), { statusCode });
+}
+
 export interface PersistedProduct {
   id: string;
   kind: "packaged" | "generic";
@@ -35,6 +39,39 @@ export interface CachedLookup<T> {
   status: "found" | "not_found";
   response: T;
   fetchedAt: string;
+}
+
+export async function loadProducts(db: DatabaseSession, householdId: string) {
+  const result = await db.query<ProductRow>(
+    `SELECT id, kind, display_name, barcode
+       FROM products
+      WHERE id NOT LIKE 'ocr:%' AND id NOT LIKE 'fixture:%'
+        AND (owner_household_id IS NULL OR owner_household_id=$1)
+      ORDER BY lower(display_name), id`,
+    [householdId],
+  );
+  return result.rows.map((row) => ({
+    id: row.id,
+    kind: row.kind,
+    displayName: row.display_name,
+    barcode: row.barcode ?? undefined,
+  }));
+}
+
+export async function requireAccessibleProduct(
+  db: DatabaseSession,
+  householdId: string,
+  productId: string,
+): Promise<void> {
+  const product = await db.query<{ id: string } & Record<string, unknown>>(
+    `SELECT id
+       FROM products
+      WHERE id=$1
+        AND (owner_household_id IS NULL OR owner_household_id=$2)
+      LIMIT 1`,
+    [productId, householdId],
+  );
+  if (!product.rows[0]) throw apiError(404, `Product ${productId} was not found`);
 }
 
 export async function readLookupCache<T>(
