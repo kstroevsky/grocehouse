@@ -1,4 +1,4 @@
-# Backend agent rules — apps/backend/
+# Backend agent rules — apps/api/
 
 Apply the root `AGENTS.md` too. Read `../../docs/ARCHITECTURE.md` for structural decisions; open `../../docs/API_AND_SYNC.md` for public API, auth, retries or client-compatibility changes. Keep existing framework conventions (NestJS, Fastify, other) rather than inventing a parallel pattern.
 

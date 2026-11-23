@@ -10,7 +10,7 @@ The first refactor established the main ownership boundaries. The second should 
 
 ## Audit baseline and staged guidance
 
-I read the staged root and scoped agent files, the three reference documents and the installation guide from the Git index, and read the application README. The staged architecture guidance supersedes the old root architecture document. I checked the previous draft against the merged implementation and carried forward the requirements that still apply. The prior draft was an audit deliverable with open gates. This is a new candidate scoped to the current tree. [Baseline and verification](verification-round-2.md)
+I read the staged root and scoped agent files, the three reference documents and the installation guide from the Git index, and read the application README. The staged architecture guidance supersedes the old root architecture document. I checked the previous draft against the merged implementation and carried forward the requirements that still apply. The prior draft was an audit deliverable with open gates. This is a new candidate scoped to the current tree. [Baseline and verification](round-2-verification.md)
 
 | Guidance | Current result and implications |
 | --- | --- |
@@ -30,9 +30,9 @@ I read the staged root and scoped agent files, the three reference documents and
 
 ### Adopting the staged instructions
 
-- Use `INSTALL.md` as the adoption checklist. Apply the root plus the actual `apps/api/AGENTS.md` or `apps/mobile/AGENTS.md` when auditing those sources. Correct the root's `apps/backend/AGENTS.md` reference and the scoped API document's directory heading in Phase 0. Example paths inside the template can stay generic while the template is kept outside the app. [Installation guide](/Users/kstroevsky/Desktop/dev/groceries-app/INSTALL.md:16) · [Root instructions](/Users/kstroevsky/Desktop/dev/groceries-app/AGENTS.md:3) · [API instructions](/Users/kstroevsky/Desktop/dev/groceries-app/apps/api/AGENTS.md:1)
+- The audit used an external/template `INSTALL.md` adoption checklist, but this repository does not track `INSTALL.md`. Apply the root plus the actual `apps/api/AGENTS.md` or `apps/mobile/AGENTS.md` when auditing those sources. Correct the root's `apps/backend/AGENTS.md` reference and the scoped API document's directory heading in Phase 0. [Root instructions](../AGENTS.md) · [API instructions](../apps/api/AGENTS.md)
 - Keep the application's README. Refresh its P0-era overview with current entry points, pins, environment variable names and the commands already configured. Link to the scope and reference docs without copying them. Distinguish non-reset checks from `p0:verify`, which rewrites generated fixtures and resets the selected database. Record that Android is tracked, iOS has a command but no tracked native project, and the supported distribution and old-client policy need confirmation. [Application README](/Users/kstroevsky/Desktop/dev/groceries-app/README.md) · [P0 script](/Users/kstroevsky/Desktop/dev/groceries-app/scripts/p0-verify.sh)
-- Customize the ownership map using existing Fastify routes, Expo/React Native entry points and screen state, Zod request schemas, manual mobile wire types, PostgreSQL/PGlite migrations, and Expo SQLite queues. Distinguish configured CI checks from handbook guidance and record that no API-client generator is configured. Use the file-size guidance for cohesion review. Phase 0 can finish adoption by moving the template guide outside the working repository as its final section suggests. [Installation guide](/Users/kstroevsky/Desktop/dev/groceries-app/INSTALL.md:44) · [CI](/Users/kstroevsky/Desktop/dev/groceries-app/.github/workflows/ci.yml)
+- Customize the ownership map using existing Fastify routes, Expo/React Native entry points and screen state, Zod request schemas, manual mobile wire types, PostgreSQL/PGlite migrations, and Expo SQLite queues. Distinguish configured CI checks from handbook guidance and record that no API-client generator is configured. Use the file-size guidance for cohesion review. The template guide is already outside the working repository, so Phase 0 has no tracked `INSTALL.md` file to move. [CI](../.github/workflows/ci.yml)
 
 ## Residual risks and safeguards
 
@@ -163,4 +163,4 @@ I read the staged root and scoped agent files, the three reference documents and
 
 **Measuring benefit.** If the project wants agent-efficiency evidence, compare representative maintenance tasks before and after with the same model, harness and verification gates. Measure accepted behavior, regressions, retries, time, tokens/cost per verified success and unrelated or repeated file visits. Use lines and import fan-in as context for reviewing responsibility.
 
-[Verification and first-round carryover](verification-round-2.md)
+[Verification and first-round carryover](round-2-verification.md)

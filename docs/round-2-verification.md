@@ -2,11 +2,11 @@
 
 **23 November 2026 · Commit `84d56d33cb0151ed6ad716094c3a6e42ed692958` on `main`**
 
-[Audit and refactor plan](round-2-audit-and-refactor-plan.md)
+[Audit and refactor plan](round-2-refactor.md)
 
 ## Scope and checks
 
-I applied the index versions of root `AGENTS.md`, `apps/api/AGENTS.md`, `apps/mobile/AGENTS.md`, `INSTALL.md`, `docs/ARCHITECTURE.md`, `docs/API_AND_SYNC.md`, and `docs/ADVANCED_REFERENCE.md`, plus the current README. The staged index also removes the former root `ARCHITECTURE.md`. Application source matches HEAD. The first-round draft used for carryover has SHA-256 `47e64940f7b2eefd6fe3cac5f6828b64ddb0e8913266bbc53500292e9ca8af89`. [Exact staged records](evidence-round-2/staged-baseline.txt) · [First-round draft](/Users/kstroevsky/Documents/Codex/2026-11-21/groceries-refactor-review/groceries-refactor-audit-and-plan.md)
+The original audit applied the staged root `AGENTS.md`, `apps/api/AGENTS.md`, `apps/mobile/AGENTS.md`, an external/template `INSTALL.md`, `docs/ARCHITECTURE.md`, `docs/API_AND_SYNC.md`, and `docs/ADVANCED_REFERENCE.md`, plus the application README. The current repository does not track `INSTALL.md`; Phase 0 records project-specific adoption in the root/scoped agent files and README instead. The staged index also removed the former root `ARCHITECTURE.md`. The first-round draft used for carryover has SHA-256 `47e64940f7b2eefd6fe3cac5f6828b64ddb0e8913266bbc53500292e9ca8af89`. [Exact staged records](evidence-round-2/staged-baseline.txt) · [First-round draft](/Users/kstroevsky/Documents/Codex/2026-11-21/groceries-refactor-review/groceries-refactor-audit-and-plan.md)
 
 | Check | Result and scope |
 | --- | --- |

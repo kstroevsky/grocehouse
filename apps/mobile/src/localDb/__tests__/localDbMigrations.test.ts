@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { LEGACY_HOUSEHOLD_ID, LEGACY_MEMBER_ID } from "../../household/accessContext";
 import {
   activeReceiptSessionKey,
@@ -19,53 +22,8 @@ interface MigrationAdapterOptions {
 
 function createLegacyDatabase(): DatabaseSync {
   const database = new DatabaseSync(":memory:");
-  database.exec(`
-    CREATE TABLE local_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-    CREATE TABLE pantry_cache (
-      product_id TEXT PRIMARY KEY,
-      display_name TEXT NOT NULL,
-      remaining_value REAL NOT NULL,
-      remaining_unit TEXT NOT NULL,
-      updated_at TEXT NOT NULL
-    );
-    CREATE TABLE outbox_items (
-      operation_id TEXT PRIMARY KEY,
-      kind TEXT NOT NULL,
-      payload_json TEXT NOT NULL,
-      event_at TEXT NOT NULL,
-      state TEXT NOT NULL CHECK(state IN ('pending','sending','failed')),
-      attempts INTEGER NOT NULL DEFAULT 0,
-      created_at TEXT NOT NULL
-    );
-    CREATE TABLE receipt_sessions (
-      id TEXT PRIMARY KEY,
-      source_uri TEXT NOT NULL,
-      source_name TEXT NOT NULL,
-      fixture_id TEXT CHECK(fixture_id IN ('edeka','kaufland')),
-      server_draft_id TEXT,
-      status TEXT NOT NULL CHECK(status IN ('selected','review','confirmed')),
-      confirm_operation_id TEXT,
-      updated_at TEXT NOT NULL
-    );
-    INSERT INTO local_meta(key,value) VALUES
-      ('schema_version','2'),
-      ('active_receipt_session','legacy-session');
-    INSERT INTO pantry_cache VALUES
-      ('product:legacy','Legacy product',4,'piece','2026-11-20T10:00:00.000Z');
-    INSERT INTO outbox_items VALUES
-      ('operation-legacy','stock_action',
-       '{"lotId":"lot:legacy","kind":"consume","quantity":1,"unit":"piece"}',
-       '2026-11-20T10:00:00.000Z','sending',3,'2026-11-20T10:00:00.000Z'),
-      ('operation-pending','stock_action',
-       '{"lotId":"lot:pending","kind":"discard","quantity":2,"unit":"piece"}',
-       '2026-11-20T11:00:00.000Z','pending',1,'2026-11-20T11:00:00.000Z'),
-      ('operation-failed','stock_action',
-       '{"lotId":"lot:failed","kind":"consume","quantity":3,"unit":"piece"}',
-       '2026-11-20T12:00:00.000Z','failed',4,'2026-11-20T12:00:00.000Z');
-    INSERT INTO receipt_sessions VALUES
-      ('legacy-session','file:///legacy-receipt.jpg','legacy-receipt.jpg','edeka',
-       'draft:legacy','review','confirm:legacy','2026-11-20T10:00:00.000Z');
-  `);
+  const fixturePath = resolve(dirname(fileURLToPath(import.meta.url)), "fixtures/v2-source-history.sql");
+  database.exec(readFileSync(fixturePath, "utf8"));
   return database;
 }
 
@@ -318,9 +276,10 @@ function assertCommittedMigrationState(database: DatabaseSync, version: string):
 
   assert.ok(outboxColumns.some((column) => column.name === "payload_hash"));
   const recoveredOperation = database.prepare(
-    "SELECT payload_json,payload_hash,state FROM outbox_items WHERE operation_id='operation-legacy'",
-  ).get() as { payload_json: string; payload_hash: string; state: string } | undefined;
+    "SELECT kind,payload_json,payload_hash,state FROM outbox_items WHERE operation_id='operation-legacy'",
+  ).get() as { kind: string; payload_json: string; payload_hash: string; state: string } | undefined;
   assert.ok(recoveredOperation);
+  assert.equal(recoveredOperation.kind, "confirm_purchase");
   assert.equal(recoveredOperation.payload_hash, payloadDigest(recoveredOperation.payload_json));
   assert.equal(recoveredOperation.state, "pending");
 
@@ -374,9 +333,10 @@ function assertVersionSixState(database: DatabaseSync): void {
   );
 
   const outboxRows = database.prepare(
-    "SELECT operation_id,payload_json,payload_hash,event_at,state,attempts FROM outbox_items ORDER BY created_at",
+    "SELECT operation_id,kind,payload_json,payload_hash,event_at,state,attempts FROM outbox_items ORDER BY created_at",
   ).all() as {
     operation_id: string;
+    kind: string;
     payload_json: string;
     payload_hash: string;
     event_at: string;
@@ -385,6 +345,7 @@ function assertVersionSixState(database: DatabaseSync): void {
   }[];
   assert.deepEqual(outboxRows.map((row) => ({
     operation_id: row.operation_id,
+    kind: row.kind,
     payload: JSON.parse(row.payload_json) as unknown,
     payload_hash_matches: row.payload_hash === payloadDigest(row.payload_json),
     event_at: row.event_at,
@@ -393,7 +354,8 @@ function assertVersionSixState(database: DatabaseSync): void {
   })), [
     {
       operation_id: "operation-legacy",
-      payload: { lotId: "lot:legacy", kind: "consume", quantity: 1, unit: "piece" },
+      kind: "confirm_purchase",
+      payload: { draftId: "draft:legacy" },
       payload_hash_matches: true,
       event_at: "2026-11-20T10:00:00.000Z",
       state: "pending",
@@ -401,7 +363,8 @@ function assertVersionSixState(database: DatabaseSync): void {
     },
     {
       operation_id: "operation-pending",
-      payload: { lotId: "lot:pending", kind: "discard", quantity: 2, unit: "piece" },
+      kind: "consume",
+      payload: { lotId: "lot:pending", kind: "consume", quantity: 1, unit: "piece" },
       payload_hash_matches: true,
       event_at: "2026-11-20T11:00:00.000Z",
       state: "pending",
@@ -409,7 +372,8 @@ function assertVersionSixState(database: DatabaseSync): void {
     },
     {
       operation_id: "operation-failed",
-      payload: { lotId: "lot:failed", kind: "consume", quantity: 3, unit: "piece" },
+      kind: "undo_movement",
+      payload: { movementId: "movement:legacy" },
       payload_hash_matches: true,
       event_at: "2026-11-20T12:00:00.000Z",
       state: "failed",

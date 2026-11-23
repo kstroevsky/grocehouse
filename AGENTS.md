@@ -1,6 +1,6 @@
 # Coding-agent rules — entire repository
 
-Use these rules together with `apps/backend/AGENTS.md` or `apps/mobile/AGENTS.md` for files in that app. Verify that your agent tool actually loads scoped files. Preserve the existing stack, conventions, package manager and user changes; this template is not a request to restructure an existing project.
+Use these rules together with `apps/api/AGENTS.md` or `apps/mobile/AGENTS.md` for files in that app. Verify that your agent tool actually loads scoped files. Preserve the existing stack, conventions, package manager and user changes; this template is not a request to restructure an existing project.
 
 ## Working approach
 
