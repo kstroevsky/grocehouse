@@ -104,6 +104,7 @@ test("mobile receipt runtime composes media and review actions from one workflow
 test("mobile receipt recovery evidence stays available without database-backed workflows", async () => {
   const fetch = deferred<RecoveryPhoto[]>();
   const replaced: Array<{ draftId: string; photos: RecoveryPhoto[] }> = [];
+  let fetchCount = 0;
   let active = true;
   const runtime = createMobileReceiptRuntimeFromBindings({
     workflows: null,
@@ -114,7 +115,10 @@ test("mobile receipt recovery evidence stays available without database-backed w
       chooseImage: async () => ({ canceled: true }),
       takeImage: async () => ({ canceled: true }),
     },
-    fetchRecoveryPhotos: () => fetch.promise,
+    fetchRecoveryPhotos: () => {
+      fetchCount += 1;
+      return fetch.promise;
+    },
     isCurrentDraft: () => active,
     replaceRecoveryPhotos: (draftId, photos) => replaced.push({ draftId, photos }),
     reportError: (reason) => assert.fail(`Unexpected receipt runtime error: ${String(reason)}`),
@@ -122,7 +126,39 @@ test("mobile receipt recovery evidence stays available without database-backed w
 
   assert.equal(runtime.mediaActions, null);
   assert.equal(runtime.reviewActions, null);
-  runtime.loadRecoveryEvidence({ sessionId: "session-1", draftId: "draft-1" });
+  assert.equal(runtime.loadRecoveryEvidence({
+    reviewVisible: false,
+    sessionId: "session-1",
+    sessionDraftId: "draft-1",
+    draftId: "draft-1",
+  }), undefined);
+  assert.equal(runtime.loadRecoveryEvidence({
+    reviewVisible: true,
+    sessionId: undefined,
+    sessionDraftId: undefined,
+    draftId: "draft-1",
+  }), undefined);
+  assert.equal(runtime.loadRecoveryEvidence({
+    reviewVisible: true,
+    sessionId: "session-1",
+    sessionDraftId: "draft-1",
+    draftId: undefined,
+  }), undefined);
+  assert.equal(runtime.loadRecoveryEvidence({
+    reviewVisible: true,
+    sessionId: "session-1",
+    sessionDraftId: "different-draft",
+    draftId: "draft-1",
+  }), undefined);
+  assert.equal(fetchCount, 0);
+
+  runtime.loadRecoveryEvidence({
+    reviewVisible: true,
+    sessionId: "session-1",
+    sessionDraftId: "draft-1",
+    draftId: "draft-1",
+  });
+  assert.equal(fetchCount, 1);
   fetch.resolve([photo("photo-1")]);
   await fetch.promise;
   await Promise.resolve();
@@ -137,7 +173,12 @@ test("mobile receipt recovery evidence stays available without database-backed w
     isCurrentDraft: () => active,
     replaceRecoveryPhotos: (draftId, photos) => replaced.push({ draftId, photos }),
   });
-  staleRuntime.loadRecoveryEvidence({ sessionId: "session-2", draftId: "draft-2" });
+  staleRuntime.loadRecoveryEvidence({
+    reviewVisible: true,
+    sessionId: "session-2",
+    sessionDraftId: "draft-2",
+    draftId: "draft-2",
+  });
   active = false;
   staleFetch.resolve([photo("stale")]);
   await staleFetch.promise;

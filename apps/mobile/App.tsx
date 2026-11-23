@@ -150,15 +150,11 @@ export default function App() {
   const receiptReviewActions = receiptRuntime.reviewActions;
 
   useEffect(() => {
-    if (
-      screen !== "review"
-      || !receiptState.draft?.id
-      || !receiptState.session
-      || receiptState.draft.id !== receiptState.session.server_draft_id
-    ) return;
     return receiptRuntime.loadRecoveryEvidence({
-      sessionId: receiptState.session.id,
-      draftId: receiptState.draft.id,
+      reviewVisible: screen === "review",
+      sessionId: receiptState.session?.id,
+      sessionDraftId: receiptState.session?.server_draft_id,
+      draftId: receiptState.draft?.id,
     });
   }, [
     screen,

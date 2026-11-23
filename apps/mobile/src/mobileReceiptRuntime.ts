@@ -56,6 +56,13 @@ export interface MobileReceiptRuntimeBindings {
   reportError(reason: unknown): void;
 }
 
+interface MobileReceiptRecoveryEvidenceState {
+  reviewVisible: boolean;
+  sessionId: string | undefined;
+  sessionDraftId: string | null | undefined;
+  draftId: string | undefined;
+}
+
 export function createMobileReceiptRuntimeFromBindings(bindings: MobileReceiptRuntimeBindings) {
   const mediaActions = bindings.workflows ? createReceiptMediaActions({
     runBusy: bindings.runBusy,
@@ -72,13 +79,20 @@ export function createMobileReceiptRuntimeFromBindings(bindings: MobileReceiptRu
     confirmation: bindings.workflows.confirmation,
   }) : null;
 
-  function loadRecoveryEvidence(args: { sessionId: string; draftId: string }): () => void {
+  function loadRecoveryEvidence(state: MobileReceiptRecoveryEvidenceState): (() => void) | undefined {
+    if (
+      !state.reviewVisible
+      || state.sessionId === undefined
+      || !state.draftId
+      || state.draftId !== state.sessionDraftId
+    ) return undefined;
+
     return startReceiptRecoveryEvidenceLoad({
       fetchRecoveryPhotos: bindings.fetchRecoveryPhotos,
       isCurrentDraft: bindings.isCurrentDraft,
       replaceRecoveryPhotos: bindings.replaceRecoveryPhotos,
       reportError: bindings.reportError,
-    }, args);
+    }, { sessionId: state.sessionId, draftId: state.draftId });
   }
 
   return { mediaActions, reviewActions, loadRecoveryEvidence };
