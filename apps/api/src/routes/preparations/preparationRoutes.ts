@@ -3,14 +3,14 @@ import {
   preparedDishCloseRequestSchema,
   preparedDishEatRequestSchema,
 } from "@groceries/contracts";
-import type { AccessContext } from "../../accessContext.js";
+import type { AccessContext } from "../../household/accessContext.js";
 import type { Database, DatabaseSession } from "../../db/client.js";
 import {
   closePreparedDish,
   eatPreparedDish,
   listPreparedDishes,
   loadPreparedDish,
-} from "../../preparedDishes.js";
+} from "../../preparations/preparedDishes.js";
 
 interface PreparationRouteDependencies {
   db: Database;

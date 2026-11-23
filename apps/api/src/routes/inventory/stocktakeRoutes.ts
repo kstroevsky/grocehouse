@@ -9,7 +9,7 @@ import {
   householdScopedId,
   operationStorageId,
   type AccessContext,
-} from "../../accessContext.js";
+} from "../../household/accessContext.js";
 import type { Database, DatabaseSession } from "../../db/client.js";
 import { lockOperationKey, payloadHash, readExistingOperation } from "../../operationIntents.js";
 

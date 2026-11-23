@@ -9,10 +9,10 @@ import {
   type ReceiptDraft,
 } from "@groceries/domain";
 import type { FastifyInstance, FastifyRequest } from "fastify";
-import { operationStorageId, type AccessContext } from "../../accessContext.js";
+import { operationStorageId, type AccessContext } from "../../household/accessContext.js";
 import type { Database, DatabaseSession } from "../../db/client.js";
 import { lockOperationKey, payloadHash, readExistingOperation } from "../../operationIntents.js";
-import { learnProductAliases } from "../../productAliases.js";
+import { learnProductAliases } from "../../products/productAliases.js";
 
 type ApiError = (statusCode: number, message: string) => Error & { statusCode: number };
 type DraftReader = (

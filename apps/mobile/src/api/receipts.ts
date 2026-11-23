@@ -1,4 +1,4 @@
-import { accessHeaders } from "../accessContext";
+import { accessHeaders } from "../household/accessContext";
 import { API_BASE, requestJson, responseJson } from "./request";
 import type { ConfirmDraftResult, ExternalProductCandidate, ProductDetail, RecoveryPhoto, ReviewDraft } from "./types";
 

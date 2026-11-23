@@ -1,7 +1,7 @@
 import { resolveDuplicateReviewRequestSchema, updateDraftLineRequestSchema } from "@groceries/contracts";
 import type { ReceiptDraft } from "@groceries/domain";
 import type { FastifyInstance, FastifyRequest } from "fastify";
-import { operationStorageId, type AccessContext } from "../../accessContext.js";
+import { operationStorageId, type AccessContext } from "../../household/accessContext.js";
 import type { Database, DatabaseSession } from "../../db/client.js";
 import { lockOperationKey, payloadHash, readExistingOperation } from "../../operationIntents.js";
 

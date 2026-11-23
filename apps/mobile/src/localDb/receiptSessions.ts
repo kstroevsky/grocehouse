@@ -1,5 +1,5 @@
 import type { SQLiteDatabase } from "expo-sqlite";
-import type { AccessContext } from "../accessContext";
+import type { AccessContext } from "../household/accessContext";
 import { activeReceiptSessionKey } from "./keys";
 
 export type ReceiptSessionStatus = "selected" | "review" | "confirmed";

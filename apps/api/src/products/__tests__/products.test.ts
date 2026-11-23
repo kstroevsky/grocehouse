@@ -1,0 +1,675 @@
+import assert from "node:assert/strict";
+import multipart from "@fastify/multipart";
+import Fastify from "fastify";
+import test from "node:test";
+import { registerTestP1Routes } from "../../testing/testRoutes.js";
+import { createTestDatabase } from "../../db/testDatabase.js";
+
+const barcode = "8711327624511";
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+async function createHarness() {
+  const db = await createTestDatabase();
+  const app = Fastify();
+  await app.register(multipart, { limits: { files: 1, fileSize: 1024 * 1024 } });
+  registerTestP1Routes(app, db);
+  await app.ready();
+  return { app, db };
+}
+
+async function createKauflandDraft(app: Fastify.FastifyInstance, intakeId: string) {
+  const response = await app.inject({
+    method: "POST",
+    url: "/receipt-drafts/from-fixture",
+    payload: { intakeId, fixtureId: "kaufland", originalName: `${intakeId}.jpg` },
+  });
+  assert.equal(response.statusCode, 200, response.body);
+  const draft = response.json<{
+    draft: {
+      id: string;
+      reviewRevision: number;
+      productMatchRevision: number;
+      lines: Array<{ id: string; rawText: string; productId?: string }>;
+    };
+  }>().draft;
+  const line = draft.lines.find((candidate) => candidate.rawText.toLowerCase().includes("lipton"));
+  assert.ok(line, "Kaufland fixture must include an unresolved Lipton line");
+  return { draft, line };
+}
+
+test("barcode lookup validates GTIN, persists exact identity and reuses the positive cache", async () => {
+  const { app, db } = await createHarness();
+  const originalFetch = globalThis.fetch;
+  let providerCalls = 0;
+  globalThis.fetch = (async () => {
+    providerCalls += 1;
+    return jsonResponse({
+      status: "success",
+      product: {
+        code: barcode,
+        product_name_de: "Green ice tea strawberry",
+        brands: "Lipton",
+        quantity: "1,5 l",
+        product_quantity: 1.5,
+        product_quantity_unit: "l",
+        ingredients_text: "Water, tea extract",
+        allergens: "en:unknown",
+        nutriments: { energy_kcal_100g: 19 },
+      },
+    });
+  }) as typeof fetch;
+
+  try {
+    const first = await createKauflandDraft(app, "barcode-lookup-first");
+    const invalid = await app.inject({
+      method: "POST",
+      url: `/receipt-drafts/${first.draft.id}/lines/${first.line.id}/products/barcode`,
+      payload: { barcode: "8711327624512" },
+    });
+    assert.equal(invalid.statusCode, 400, invalid.body);
+    assert.equal(providerCalls, 0);
+
+    const lookup = await app.inject({
+      method: "POST",
+      url: `/receipt-drafts/${first.draft.id}/lines/${first.line.id}/products/barcode`,
+      payload: { barcode },
+    });
+    assert.equal(lookup.statusCode, 200, lookup.body);
+    const resolved = lookup.json<{
+      draft: { lines: Array<{ id: string; productId?: string; productResolution?: string }> };
+      product: { product: { barcode: string }; fields: Array<{ fieldName: string; provider: string }> };
+      cacheHit: boolean;
+    }>();
+    assert.equal(resolved.draft.lines.find((line) => line.id === first.line.id)?.productId, `gtin:${barcode}`);
+    assert.equal(resolved.draft.lines.find((line) => line.id === first.line.id)?.productResolution, "barcode");
+    assert.equal(resolved.product.product.barcode, barcode);
+    assert.ok(resolved.product.fields.some((field) => field.fieldName === "ingredients" && field.provider === "openfoodfacts"));
+    assert.equal(resolved.cacheHit, false);
+
+    const second = await createKauflandDraft(app, "barcode-lookup-second");
+    const cached = await app.inject({
+      method: "POST",
+      url: `/receipt-drafts/${second.draft.id}/lines/${second.line.id}/products/barcode`,
+      payload: { barcode },
+    });
+    assert.equal(cached.statusCode, 200, cached.body);
+    assert.equal(cached.json<{ cacheHit: boolean }>().cacheHit, true);
+    assert.equal(providerCalls, 1);
+
+    const metrics = await app.inject({ method: "GET", url: "/matching-metrics" });
+    assert.equal(metrics.statusCode, 200, metrics.body);
+    assert.equal(metrics.json<{ barcodeScans: number; corrections: number }>().barcodeScans, 2);
+    assert.equal(metrics.json<{ corrections: number }>().corrections, 2);
+  } finally {
+    globalThis.fetch = originalFetch;
+    await app.close();
+    await db.close();
+  }
+});
+
+test("UPC-E barcode lookup expands the scanner value before exact provider matching", async () => {
+  const { app, db } = await createHarness();
+  const originalFetch = globalThis.fetch;
+  const upce = "04252614";
+  const upca = "042100005264";
+  let requestedUrl = "";
+  globalThis.fetch = (async (input) => {
+    requestedUrl = String(input);
+    return jsonResponse({
+      status: "success",
+      product: { code: upca, product_name: "UPC-E test product", brands: "Example" },
+    });
+  }) as typeof fetch;
+
+  try {
+    const { draft, line } = await createKauflandDraft(app, "upce-barcode-lookup");
+    const response = await app.inject({
+      method: "POST",
+      url: `/receipt-drafts/${draft.id}/lines/${line.id}/products/barcode`,
+      payload: { barcode: upce, barcodeType: "upc_e" },
+    });
+    assert.equal(response.statusCode, 200, response.body);
+    const result = response.json<{
+      draft: { lines: Array<{ id: string; productId?: string; productResolution?: string }> };
+      product: { product: { barcode: string; displayName: string } };
+    }>();
+    assert.equal(new URL(requestedUrl).pathname, `/api/v3/product/${upca}.json`);
+    assert.equal(result.product.product.barcode, upca);
+    assert.equal(result.product.product.displayName, "UPC-E test product");
+    assert.equal(result.draft.lines.find((candidate) => candidate.id === line.id)?.productId, `gtin:${upca}`);
+    assert.equal(result.draft.lines.find((candidate) => candidate.id === line.id)?.productResolution, "barcode");
+  } finally {
+    globalThis.fetch = originalFetch;
+    await app.close();
+    await db.close();
+  }
+});
+
+test("guarded barcode lookup replays committed results and rejects stale receipt revisions", async () => {
+  const { app, db } = await createHarness();
+  const originalFetch = globalThis.fetch;
+  let providerCalls = 0;
+  globalThis.fetch = (async () => {
+    providerCalls += 1;
+    return jsonResponse({
+      status: "success",
+      product: { code: barcode, product_name: "Guarded barcode product", brands: "Example" },
+    });
+  }) as typeof fetch;
+
+  try {
+    const first = await createKauflandDraft(app, "guarded-barcode-replay");
+    const payload = {
+      barcode,
+      operationId: "receipt-barcode-operation-1",
+      reviewRevision: first.draft.reviewRevision,
+      productMatchRevision: first.draft.productMatchRevision,
+      eventAt: "2026-11-21T16:20:00.000Z",
+    };
+    const firstResponse = await app.inject({
+      method: "POST",
+      url: `/receipt-drafts/${first.draft.id}/lines/${first.line.id}/products/barcode`,
+      payload,
+    });
+    assert.equal(firstResponse.statusCode, 200, firstResponse.body);
+    const laterEdit = await app.inject({
+      method: "PATCH",
+      url: `/receipt-drafts/${first.draft.id}/lines/${first.line.id}`,
+      payload: { paidMinor: 321 },
+    });
+    assert.equal(laterEdit.statusCode, 200, laterEdit.body);
+    const replay = await app.inject({
+      method: "POST",
+      url: `/receipt-drafts/${first.draft.id}/lines/${first.line.id}/products/barcode`,
+      payload,
+    });
+    assert.equal(replay.statusCode, 200, replay.body);
+    assert.deepEqual(replay.json(), firstResponse.json());
+    assert.equal(providerCalls, 1);
+
+    const changedPayload = await app.inject({
+      method: "POST",
+      url: `/receipt-drafts/${first.draft.id}/lines/${first.line.id}/products/barcode`,
+      payload: { ...payload, barcode: "4006381333931" },
+    });
+    assert.equal(changedPayload.statusCode, 409, changedPayload.body);
+
+    const stale = await createKauflandDraft(app, "guarded-barcode-stale");
+    const edit = await app.inject({
+      method: "PATCH",
+      url: `/receipt-drafts/${stale.draft.id}/lines/${stale.line.id}`,
+      payload: { paidMinor: 123 },
+    });
+    assert.equal(edit.statusCode, 200, edit.body);
+    const staleLookup = await app.inject({
+      method: "POST",
+      url: `/receipt-drafts/${stale.draft.id}/lines/${stale.line.id}/products/barcode`,
+      payload: {
+        barcode,
+        operationId: "receipt-barcode-operation-stale",
+        reviewRevision: stale.draft.reviewRevision,
+        productMatchRevision: stale.draft.productMatchRevision,
+        eventAt: "2026-11-21T16:21:00.000Z",
+      },
+    });
+    assert.equal(staleLookup.statusCode, 409, staleLookup.body);
+    assert.match(staleLookup.body, /Receipt draft changed/);
+    assert.equal(providerCalls, 1);
+
+    const metrics = await app.inject({ method: "GET", url: "/matching-metrics" });
+    assert.equal(metrics.json<{ barcodeScans: number }>().barcodeScans, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+    await app.close();
+    await db.close();
+  }
+});
+
+test("guarded negative barcode lookup replays without repeating scan telemetry", async () => {
+  const { app, db } = await createHarness();
+  const originalFetch = globalThis.fetch;
+  let providerCalls = 0;
+  globalThis.fetch = (async () => {
+    providerCalls += 1;
+    return jsonResponse({ status: "failure" });
+  }) as typeof fetch;
+
+  try {
+    const { draft, line } = await createKauflandDraft(app, "guarded-barcode-negative");
+    const payload = {
+      barcode,
+      operationId: "receipt-barcode-operation-negative",
+      reviewRevision: draft.reviewRevision,
+      productMatchRevision: draft.productMatchRevision,
+      eventAt: "2026-11-21T16:22:00.000Z",
+    };
+    const firstResponse = await app.inject({
+      method: "POST",
+      url: `/receipt-drafts/${draft.id}/lines/${line.id}/products/barcode`,
+      payload,
+    });
+    assert.equal(firstResponse.statusCode, 200, firstResponse.body);
+    assert.equal(firstResponse.json<{ product?: unknown }>().product, undefined);
+
+    const replay = await app.inject({
+      method: "POST",
+      url: `/receipt-drafts/${draft.id}/lines/${line.id}/products/barcode`,
+      payload,
+    });
+    assert.equal(replay.statusCode, 200, replay.body);
+    assert.deepEqual(replay.json(), firstResponse.json());
+    assert.equal(providerCalls, 1);
+
+    const metrics = await app.inject({ method: "GET", url: "/matching-metrics" });
+    assert.equal(metrics.json<{ barcodeScans: number }>().barcodeScans, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+    await app.close();
+    await db.close();
+  }
+});
+
+test("mismatched provider barcode stays unresolved and negative results are cached", async () => {
+  const { app, db } = await createHarness();
+  const originalFetch = globalThis.fetch;
+  let providerCalls = 0;
+  globalThis.fetch = (async () => {
+    providerCalls += 1;
+    return jsonResponse({
+      status: "success",
+      product: { code: "8711327624528", product_name: "Different product" },
+    });
+  }) as typeof fetch;
+
+  try {
+    const { draft, line } = await createKauflandDraft(app, "barcode-mismatch");
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const response = await app.inject({
+        method: "POST",
+        url: `/receipt-drafts/${draft.id}/lines/${line.id}/products/barcode`,
+        payload: { barcode },
+      });
+      assert.equal(response.statusCode, 200, response.body);
+      const result = response.json<{ draft: { lines: Array<{ id: string; productId?: string }> }; cacheHit: boolean }>();
+      assert.notEqual(result.draft.lines.find((candidate) => candidate.id === line.id)?.productId, `gtin:${barcode}`);
+      assert.equal(result.cacheHit, attempt === 1);
+    }
+    assert.equal(providerCalls, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+    await app.close();
+    await db.close();
+  }
+});
+
+test("external product search is limited to unresolved receipt lines and selection uses exact barcode lookup", async () => {
+  const { app, db } = await createHarness();
+  const originalFetch = globalThis.fetch;
+  const calls: string[] = [];
+  globalThis.fetch = (async (input) => {
+    const url = String(input);
+    if (url.includes("search.openfoodfacts.org/search")) {
+      calls.push(url);
+      return jsonResponse({ hits: [
+        { code: barcode, product_name: "Green ice tea strawberry", brands: ["Lipton"], quantity: "1,5 l" },
+        { code: "4006381333931", product_name: "Strawberry yogurt", brands: ["Milky"] },
+      ] });
+    }
+    return jsonResponse({
+      status: "success",
+      product: { code: barcode, product_name: "Green ice tea strawberry", brands: "Lipton", quantity: "1,5 l" },
+    });
+  }) as typeof fetch;
+
+  try {
+    const { draft, line } = await createKauflandDraft(app, "external-search");
+    await db.query(
+      `INSERT INTO external_lookup_cache(provider, lookup_key, result_status, response_json, fetched_at, expires_at)
+       VALUES('openfoodfacts_search','lipton strawberry','found',$1::jsonb,now(),now()+interval '1 hour')`,
+      [JSON.stringify([{
+        barcode: "4006381333931",
+        displayName: "Stale pre-filter cache entry",
+      }])],
+    );
+    const search = await app.inject({
+      method: "POST",
+      url: `/receipt-drafts/${draft.id}/lines/${line.id}/products/search`,
+      payload: { query: "Lipton strawberry" },
+    });
+    assert.equal(search.statusCode, 200, search.body);
+    assert.equal(search.json<{ products: Array<{ barcode: string }> }>().products[0]?.barcode, barcode);
+
+    const choosePayload = {
+      barcode,
+      operationId: "external-product-choose-1",
+      reviewRevision: draft.reviewRevision,
+      productMatchRevision: draft.productMatchRevision,
+      eventAt: "2026-11-21T16:30:00.000Z",
+    };
+    const choose = await app.inject({
+      method: "POST",
+      url: `/receipt-drafts/${draft.id}/lines/${line.id}/products/search/choose`,
+      payload: choosePayload,
+    });
+    assert.equal(choose.statusCode, 200, choose.body);
+    assert.equal(
+      choose.json<{ draft: { lines: Array<{ id: string; productResolution?: string }> } }>().draft.lines
+        .find((candidate) => candidate.id === line.id)?.productResolution,
+      "external_search",
+    );
+
+    const replayChoose = await app.inject({
+      method: "POST",
+      url: `/receipt-drafts/${draft.id}/lines/${line.id}/products/search/choose`,
+      payload: choosePayload,
+    });
+    assert.equal(replayChoose.statusCode, 200, replayChoose.body);
+    assert.deepEqual(replayChoose.json(), choose.json());
+
+    const blockedRepeatSearch = await app.inject({
+      method: "POST",
+      url: `/receipt-drafts/${draft.id}/lines/${line.id}/products/search`,
+      payload: { query: "Lipton strawberry" },
+    });
+    assert.equal(blockedRepeatSearch.statusCode, 409);
+    assert.equal(calls.length, 1);
+
+    const metrics = await app.inject({ method: "GET", url: "/matching-metrics" });
+    assert.equal(metrics.json<{ externalSearches: number; manualQueryCharacters: number }>().externalSearches, 1);
+    assert.equal(metrics.json<{ manualQueryCharacters: number }>().manualQueryCharacters, "Lipton strawberry".length);
+  } finally {
+    globalThis.fetch = originalFetch;
+    await app.close();
+    await db.close();
+  }
+});
+
+test("Open Prices and USDA enrichment persist provider provenance on the product", async () => {
+  const { app, db } = await createHarness();
+  const originalFetch = globalThis.fetch;
+  const previousApiKey = process.env.USDA_FDC_API_KEY;
+  process.env.USDA_FDC_API_KEY = "test-usda-key";
+  let openPricesCalls = 0;
+  let usdaSearchCalls = 0;
+  let usdaDetailsCalls = 0;
+  globalThis.fetch = (async (input) => {
+    const url = String(input);
+    if (url.includes("prices.openfoodfacts.org")) {
+      openPricesCalls += 1;
+      return jsonResponse({
+        items: [{
+          id: 44,
+          product_code: barcode,
+          price: 1.79,
+          currency: "EUR",
+          date: "2026-11-14",
+          price_per: "1.5 l",
+          location: { osm_name: "Kaufland" },
+          proof: { type: "receipt" },
+        }],
+      });
+    }
+    if (url.includes("/foods/search")) {
+      usdaSearchCalls += 1;
+      return jsonResponse({ foods: [{ fdcId: 123, description: "Tomatoes, red, ripe, raw", dataType: "Foundation" }] });
+    }
+    if (url.includes("/food/123")) {
+      usdaDetailsCalls += 1;
+      return jsonResponse({
+        fdcId: 123,
+        description: "Tomatoes, red, ripe, raw",
+        dataType: "Foundation",
+        foodCategory: "Vegetables and Vegetable Products",
+        foodNutrients: [{ nutrient: { name: "Vitamin C", unitName: "mg" }, amount: 13.7 }],
+      });
+    }
+    return jsonResponse({}, 404);
+  }) as typeof fetch;
+
+  try {
+    const product = await db.transaction(async (tx) => {
+      await tx.query("INSERT INTO products(id, kind, display_name, barcode) VALUES($1,'packaged',$2,$3)", [
+        `gtin:${barcode}`,
+        "Green ice tea strawberry",
+        barcode,
+      ]);
+      return `gtin:${barcode}`;
+    });
+    const prices = await app.inject({ method: "POST", url: `/products/${encodeURIComponent(product)}/open-prices/refresh` });
+    assert.equal(prices.statusCode, 200, prices.body);
+    assert.equal(prices.json<{ detail: { publicPrices: Array<{ provider: string; price: number }> } }>().detail.publicPrices[0]?.provider, "open_prices");
+    assert.equal(prices.json<{ detail: { publicPrices: Array<{ price: number }> } }>().detail.publicPrices[0]?.price, 1.79);
+    assert.equal(prices.json<{ cacheHit: boolean }>().cacheHit, false);
+    const cachedPrices = await app.inject({
+      method: "POST",
+      url: `/products/${encodeURIComponent(product)}/open-prices/refresh`,
+    });
+    assert.equal(cachedPrices.statusCode, 200, cachedPrices.body);
+    assert.equal(cachedPrices.json<{ cacheHit: boolean }>().cacheHit, true);
+    assert.equal(openPricesCalls, 1);
+
+    const genericProductId = "generic:tomatoes";
+    await db.query("INSERT INTO products(id, kind, display_name) VALUES($1,'generic',$2)", [genericProductId, "Tomatoes"]);
+    const search = await app.inject({
+      method: "POST",
+      url: `/products/${encodeURIComponent(genericProductId)}/usda/search`,
+      payload: { query: "raw tomatoes" },
+    });
+    assert.equal(search.statusCode, 200, search.body);
+    assert.equal(search.json<{ candidates: Array<{ fdcId: number }> }>().candidates[0]?.fdcId, 123);
+    assert.equal(search.json<{ cacheHit: boolean }>().cacheHit, false);
+    const cachedSearch = await app.inject({
+      method: "POST",
+      url: `/products/${encodeURIComponent(genericProductId)}/usda/search`,
+      payload: { query: "raw tomatoes" },
+    });
+    assert.equal(cachedSearch.statusCode, 200, cachedSearch.body);
+    assert.equal(cachedSearch.json<{ cacheHit: boolean }>().cacheHit, true);
+    assert.equal(usdaSearchCalls, 1);
+
+    const mapping = await app.inject({
+      method: "POST",
+      url: `/products/${encodeURIComponent(genericProductId)}/usda/map`,
+      payload: { fdcId: 123 },
+    });
+    assert.equal(mapping.statusCode, 200, mapping.body);
+    assert.equal(mapping.json<{ cacheHit: boolean }>().cacheHit, false);
+    const detail = mapping.json<{ detail: { fields: Array<{ fieldName: string; provider: string; value: unknown }> } }>().detail;
+    assert.equal(detail.fields.find((field) => field.fieldName === "usda_description")?.provider, "usda_fooddata_central");
+    assert.deepEqual(detail.fields.find((field) => field.fieldName === "usda_nutrients")?.value, [
+      { name: "Vitamin C", value: 13.7, unit: "mg" },
+    ]);
+    const cachedMapping = await app.inject({
+      method: "POST",
+      url: `/products/${encodeURIComponent(genericProductId)}/usda/map`,
+      payload: { fdcId: 123 },
+    });
+    assert.equal(cachedMapping.statusCode, 200, cachedMapping.body);
+    assert.equal(cachedMapping.json<{ cacheHit: boolean }>().cacheHit, true);
+    assert.equal(usdaDetailsCalls, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (previousApiKey === undefined) delete process.env.USDA_FDC_API_KEY;
+    else process.env.USDA_FDC_API_KEY = previousApiKey;
+    await app.close();
+    await db.close();
+  }
+});
+
+test("external product data routes cache empty provider results", async () => {
+  const { app, db } = await createHarness();
+  const originalFetch = globalThis.fetch;
+  const previousApiKey = process.env.USDA_FDC_API_KEY;
+  process.env.USDA_FDC_API_KEY = "test-usda-key";
+  let openPricesCalls = 0;
+  let usdaSearchCalls = 0;
+  globalThis.fetch = (async (input) => {
+    const url = String(input);
+    if (url.includes("prices.openfoodfacts.org")) {
+      openPricesCalls += 1;
+      return jsonResponse({ items: [] });
+    }
+    if (url.includes("/foods/search")) {
+      usdaSearchCalls += 1;
+      return jsonResponse({ foods: [] });
+    }
+    return jsonResponse({}, 404);
+  }) as typeof fetch;
+
+  try {
+    await db.query(
+      `INSERT INTO products(id, kind, display_name, barcode)
+       VALUES('gtin:4006381333931','packaged','Empty price result','4006381333931'),
+             ('generic:empty-usda','generic','Empty USDA result',NULL)`,
+    );
+
+    const firstPrices = await app.inject({
+      method: "POST",
+      url: "/products/gtin%3A4006381333931/open-prices/refresh",
+    });
+    const cachedPrices = await app.inject({
+      method: "POST",
+      url: "/products/gtin%3A4006381333931/open-prices/refresh",
+    });
+    assert.equal(firstPrices.statusCode, 200, firstPrices.body);
+    assert.equal(firstPrices.json<{ cacheHit: boolean }>().cacheHit, false);
+    assert.equal(cachedPrices.statusCode, 200, cachedPrices.body);
+    assert.equal(cachedPrices.json<{ cacheHit: boolean }>().cacheHit, true);
+    assert.equal(cachedPrices.json<{ detail: { publicPrices: unknown[] } }>().detail.publicPrices.length, 0);
+    assert.equal(openPricesCalls, 1);
+
+    const firstSearch = await app.inject({
+      method: "POST",
+      url: "/products/generic%3Aempty-usda/usda/search",
+      payload: { query: "empty oats" },
+    });
+    const cachedSearch = await app.inject({
+      method: "POST",
+      url: "/products/generic%3Aempty-usda/usda/search",
+      payload: { query: "empty oats" },
+    });
+    assert.equal(firstSearch.statusCode, 200, firstSearch.body);
+    assert.deepEqual(firstSearch.json<{ candidates: unknown[]; cacheHit: boolean }>(), {
+      candidates: [],
+      cacheHit: false,
+    });
+    assert.deepEqual(cachedSearch.json<{ candidates: unknown[]; cacheHit: boolean }>(), {
+      candidates: [],
+      cacheHit: true,
+    });
+    assert.equal(usdaSearchCalls, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (previousApiKey === undefined) delete process.env.USDA_FDC_API_KEY;
+    else process.env.USDA_FDC_API_KEY = previousApiKey;
+    await app.close();
+    await db.close();
+  }
+});
+
+test("external product data routes enforce product eligibility and map provider failures", async () => {
+  const { app, db } = await createHarness();
+  const originalFetch = globalThis.fetch;
+  const previousApiKey = process.env.USDA_FDC_API_KEY;
+
+  try {
+    await db.query("INSERT INTO households(id, display_name) VALUES('household:external-other','External other')");
+    await db.query(
+      `INSERT INTO products(id, kind, display_name, barcode, owner_household_id)
+       VALUES
+         ('product:external-private','packaged','Private tea',NULL,'household:external-other'),
+         ('product:external-no-barcode','packaged','Unbarcoded tea',NULL,NULL),
+         ('product:external-packaged','packaged','Packaged tea',NULL,NULL),
+         ('product:external-failure','packaged','Provider failure tea','4006381333931',NULL),
+         ('generic:external-private','generic','Private oats',NULL,'household:external-other'),
+         ('generic:external-failure','generic','Provider failure oats',NULL,NULL)`,
+    );
+
+    const missingProduct = await app.inject({
+      method: "POST",
+      url: "/products/product%3Amissing/open-prices/refresh",
+    });
+    assert.equal(missingProduct.statusCode, 404);
+
+    const privateProduct = await app.inject({
+      method: "POST",
+      url: "/products/product%3Aexternal-private/open-prices/refresh",
+    });
+    assert.equal(privateProduct.statusCode, 404);
+
+    const missingBarcode = await app.inject({
+      method: "POST",
+      url: "/products/product%3Aexternal-no-barcode/open-prices/refresh",
+    });
+    assert.equal(missingBarcode.statusCode, 409);
+
+    const privateUsdaProduct = await app.inject({
+      method: "POST",
+      url: "/products/generic%3Aexternal-private/usda/search",
+      payload: { query: "private oats" },
+    });
+    assert.equal(privateUsdaProduct.statusCode, 404);
+
+    const invalidSearch = await app.inject({
+      method: "POST",
+      url: "/products/generic%3Aexternal-failure/usda/search",
+      payload: { query: " " },
+    });
+    assert.equal(invalidSearch.statusCode, 400);
+
+    const wrongProductKind = await app.inject({
+      method: "POST",
+      url: "/products/product%3Aexternal-packaged/usda/search",
+      payload: { query: "rolled oats" },
+    });
+    assert.equal(wrongProductKind.statusCode, 409);
+
+    delete process.env.USDA_FDC_API_KEY;
+    const missingApiKey = await app.inject({
+      method: "POST",
+      url: "/products/generic%3Aexternal-failure/usda/search",
+      payload: { query: "rolled oats" },
+    });
+    assert.equal(missingApiKey.statusCode, 503);
+
+    process.env.USDA_FDC_API_KEY = "test-usda-key";
+    globalThis.fetch = (async () => {
+      throw new Error("provider offline");
+    }) as typeof fetch;
+
+    const openPricesFailure = await app.inject({
+      method: "POST",
+      url: "/products/product%3Aexternal-failure/open-prices/refresh",
+    });
+    assert.equal(openPricesFailure.statusCode, 502);
+    assert.match(openPricesFailure.json<{ message: string }>().message, /provider offline/);
+
+    const usdaSearchFailure = await app.inject({
+      method: "POST",
+      url: "/products/generic%3Aexternal-failure/usda/search",
+      payload: { query: "provider failure" },
+    });
+    assert.equal(usdaSearchFailure.statusCode, 502);
+    assert.match(usdaSearchFailure.json<{ message: string }>().message, /provider offline/);
+
+    const usdaMapFailure = await app.inject({
+      method: "POST",
+      url: "/products/generic%3Aexternal-failure/usda/map",
+      payload: { fdcId: 123456 },
+    });
+    assert.equal(usdaMapFailure.statusCode, 502);
+    assert.match(usdaMapFailure.json<{ message: string }>().message, /provider offline/);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (previousApiKey === undefined) delete process.env.USDA_FDC_API_KEY;
+    else process.env.USDA_FDC_API_KEY = previousApiKey;
+    await app.close();
+    await db.close();
+  }
+});

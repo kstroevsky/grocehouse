@@ -1,0 +1,155 @@
+import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import type { ReceiptDraft } from "@groceries/domain";
+import { edekaReceipt } from "@groceries/testing";
+import { createTestDatabase } from "../../db/testDatabase.js";
+import { createApiApp } from "../../apiApp.js";
+import { createLocalReceiptMediaStore } from "../../receipts/receiptMediaStore.js";
+
+const productionRouteTree = `├── /health (GET, HEAD)
+├── /household/backup (GET, HEAD)
+│   ├── /validate (POST)
+│   └── /import (POST)
+├── /household/sync (GET, HEAD)
+├── /household/snapshot (GET, HEAD)
+├── /history/purchases (GET, HEAD)
+├── /history/prices (GET, HEAD)
+├── /history/movements (GET, HEAD)
+├── /receipt-drafts/from-image (POST)
+├── /receipt-drafts/:draftId (GET, HEAD)
+│   ├── /recovery-photos (POST, GET, HEAD)
+│   │   ├── /:photoId/media (GET, HEAD)
+│   │   └── /:photoId/candidates (POST)
+│   │       └── /:candidateId/assignment (PATCH)
+│   ├── /duplicate-review (PATCH)
+│   ├── /lines/:lineId (PATCH)
+│   │   └── /product (PATCH)
+│   │       ├── s/barcode (POST)
+│   │       └── s/search (POST)
+│   │           └── /choose (POST)
+│   └── /confirm (POST)
+├── /receipt-intakes/:intakeId (GET, HEAD)
+│   └── /retry (POST)
+├── /recipes (GET, HEAD)
+│   └── /:recipeId (GET, HEAD)
+│       └── /versions/:version (GET, HEAD, PUT)
+│           ├── /preview (POST)
+│           ├── /cook (POST)
+│           └── /shopping-intents (POST)
+├── /products (GET, HEAD)
+│   └── /:productId (GET, HEAD)
+│       ├── /conversions (GET, HEAD, PUT)
+│       │   └── /:edgeId (DELETE)
+│       ├── /unit-preferences (PUT)
+│       ├── /usda/search (POST)
+│       ├── /usda/map (POST)
+│       ├── /minimum-stock (PUT, DELETE)
+│       └── /open-prices/refresh (POST)
+├── /preparations (GET, HEAD)
+│   └── /:preparationId (GET, HEAD)
+│       ├── /eat (POST)
+│       └── /close (POST)
+├── /pantry (GET, HEAD)
+├── /shopping/intents (GET, HEAD, POST)
+│   └── /:intentId/resolve (POST)
+├── /shopping/recurring-suggestions (GET, HEAD)
+├── /shopping/minimum-stock-rules (GET, HEAD)
+├── /shopping/minimum-stock/refresh (POST)
+├── /stocktakes (POST)
+│   ├── /open (GET, HEAD)
+│   └── /:sessionId (GET, HEAD)
+│       ├── /items/:itemId (PATCH)
+│       ├── /cancel (POST)
+│       └── /apply (POST)
+├── /movements/:movementId/shopping-intent (POST)
+├── /movements/:movementId/undo (POST)
+├── /matching-metrics (GET, HEAD)
+├── /lots/:lotId/open (POST)
+├── /lots/:lotId/printed-expiry (POST)
+├── /lots/:lotId/freshness-assessment (POST)
+├── /lots/:lotId/action (POST)
+└── /lots/:lotId/correct (POST)
+`;
+
+test("production API composition preserves the route inventory and excludes fixture routes", async () => {
+  const db = await createTestDatabase();
+  const app = await createApiApp(db);
+
+  try {
+    await app.ready();
+
+    assert.equal(app.printRoutes({ commonPrefix: false }), productionRouteTree);
+    assert.equal(app.hasRoute({ method: "POST", url: "/receipt-drafts/from-fixture" }), false);
+
+    const health = await app.inject({ method: "GET", url: "/health" });
+    assert.equal(health.statusCode, 200, health.body);
+    assert.deepEqual(health.json(), {
+      status: "ok",
+      service: "groceries-api",
+      phase: "P2",
+      database: "pglite",
+    });
+  } finally {
+    await app.close();
+  }
+});
+
+test("production API composition accepts multipart receipt uploads and retains their source", async () => {
+  const db = await createTestDatabase();
+  const mediaRoot = await mkdtemp(join(tmpdir(), "groceries-api-app-test-"));
+  const mediaStore = createLocalReceiptMediaStore(mediaRoot);
+  const bytes = Buffer.from("synthetic receipt image bytes");
+  const boundary = "----groceries-api-app-test";
+  const app = await createApiApp(db, {
+    routeDependencies: {
+      receiptExtractor: async (_imagePath, draftId) => ({
+        ...edekaReceipt,
+        id: draftId,
+        parser: { provider: "api-app-test", version: "test-v1" },
+        lines: edekaReceipt.lines.map((line) => ({ ...line })),
+      } satisfies ReceiptDraft),
+      receiptExtractorIdentity: { provider: "api-app-test", parserVersion: "test-v1" },
+      receiptMediaStore: mediaStore,
+    },
+  });
+
+  try {
+    const response = await app.inject({
+      method: "POST",
+      url: "/receipt-drafts/from-image?intakeId=api-app-upload-001",
+      headers: { "content-type": `multipart/form-data; boundary=${boundary}` },
+      payload: Buffer.concat([
+        Buffer.from(
+          `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="receipt.png"\r\nContent-Type: image/png\r\n\r\n`,
+        ),
+        bytes,
+        Buffer.from(`\r\n--${boundary}--\r\n`),
+      ]),
+    });
+
+    assert.equal(response.statusCode, 200, response.body);
+    const draft = response.json<{ draft: ReceiptDraft }>().draft;
+    assert.equal(draft.parser.provider, "api-app-test");
+
+    const intake = await db.query<{
+      media_storage_key: string;
+      sha256: string;
+    } & Record<string, unknown>>(
+      `SELECT source.media_storage_key, source.sha256
+         FROM receipt_intakes AS intake
+         JOIN receipt_sources AS source ON source.id=intake.source_id
+        WHERE intake.client_intake_id=$1`,
+      ["api-app-upload-001"],
+    );
+    const storedIntake = intake.rows[0];
+    assert.ok(storedIntake);
+    const mediaPath = await mediaStore.resolvePath(storedIntake.media_storage_key, storedIntake.sha256);
+    assert.deepEqual(await readFile(mediaPath), bytes);
+  } finally {
+    await app.close();
+    await rm(mediaRoot, { recursive: true, force: true });
+  }
+});

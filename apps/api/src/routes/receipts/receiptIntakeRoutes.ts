@@ -4,8 +4,8 @@ import {
 } from "@groceries/contracts";
 import type { ReceiptDraft } from "@groceries/domain";
 import type { FastifyInstance, FastifyRequest } from "fastify";
-import type { AccessContext } from "../../accessContext.js";
-import type { ReceiptImageIntakeInput } from "../../receiptExtraction.js";
+import type { AccessContext } from "../../household/accessContext.js";
+import type { ReceiptImageIntakeInput } from "../../receipts/receiptExtraction.js";
 
 type ApiError = (statusCode: number, message: string) => Error & { statusCode: number };
 type FixtureDraftCreator = (

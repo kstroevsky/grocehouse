@@ -1,0 +1,164 @@
+import type { StocktakeSession } from "@groceries/domain";
+import type { ConfirmDraftResult, PantryItem, RecoveryPhoto, ReviewDraft } from "../api";
+import { confirmationSessionTransition, type ReplayDispatchResult } from "./outbox";
+import { appendRecoveryPhotoForDraft, replaceRecoveryPhotosForDraft } from "../receipts/intake/receiptRecoveryState";
+
+export interface ReplayApplicationSession {
+  id: string;
+  server_draft_id: string | null;
+}
+
+export interface ReplayApplicationUpload {
+  operationId: string;
+}
+
+export interface OutboxReplayApplicationRuntime<
+  Session extends ReplayApplicationSession = ReplayApplicationSession,
+  RecoveryUpload extends ReplayApplicationUpload = ReplayApplicationUpload,
+> {
+  markReceiptForReview(args: { sessionId: string; serverDraftId: string }): Promise<void>;
+  receiptSession(sessionId: string): Promise<Session | null>;
+  activeReceiptSession(): Promise<Session | null>;
+  isActiveReceiptSession(sessionId: string): boolean;
+  replacePantryCache(pantry: PantryItem[]): Promise<void>;
+  renewReceiptConfirmationOperation(sessionId: string): Promise<unknown>;
+  completeReceiptSession(sessionId: string): Promise<void>;
+  isActiveReceiptDraft(sessionId: string, draftId: string): boolean;
+  replaceCachedStocktake(stocktake: StocktakeSession | null): Promise<void>;
+  activeDraftId(): string | null;
+  setActiveDraft(draft: ReviewDraft | null): void;
+  setActiveSession(session: Session | null): void;
+  updateActiveDraft(draft: ReviewDraft): void;
+  updateRecoveryPhotos(update: (current: RecoveryPhoto[]) => RecoveryPhoto[]): void;
+  updateRecoveryUpload(update: (current: RecoveryUpload | null) => RecoveryUpload | null): void;
+  setMessage(message: string): void;
+  setScreen(screen: "kitchen"): void;
+}
+
+export function createOutboxReplayApplication<
+  Session extends ReplayApplicationSession,
+  RecoveryUpload extends ReplayApplicationUpload,
+>(runtime: OutboxReplayApplicationRuntime<Session, RecoveryUpload>) {
+  async function apply(
+    dispatched: ReplayDispatchResult,
+    row: { operation_id: string },
+  ): Promise<void> {
+    if (dispatched.kind === "receipt_draft_create") {
+      const nextDraft = dispatched.result as ReviewDraft;
+      await runtime.markReceiptForReview({
+        sessionId: dispatched.payload.sessionId,
+        serverDraftId: nextDraft.id,
+      });
+      const [nextSession, currentSession] = await Promise.all([
+        runtime.receiptSession(dispatched.payload.sessionId),
+        runtime.activeReceiptSession(),
+      ]);
+      if (
+        runtime.isActiveReceiptSession(dispatched.payload.sessionId)
+        && currentSession?.id === dispatched.payload.sessionId
+        && nextSession?.server_draft_id === nextDraft.id
+      ) {
+        runtime.setActiveDraft(nextDraft);
+        runtime.setActiveSession(nextSession);
+      }
+      return;
+    }
+
+    if (dispatched.kind === "confirm_purchase") {
+      const result = dispatched.result as ConfirmDraftResult;
+      await runtime.replacePantryCache(result.pantry);
+      if (confirmationSessionTransition(result) === "renew") {
+        await runtime.renewReceiptConfirmationOperation(dispatched.payload.sessionId);
+        return;
+      }
+
+      await runtime.completeReceiptSession(dispatched.payload.sessionId);
+      if (runtime.isActiveReceiptDraft(dispatched.payload.sessionId, dispatched.payload.draftId)) {
+        runtime.setActiveDraft(null);
+        runtime.setActiveSession(null);
+        runtime.updateRecoveryPhotos(() => []);
+        runtime.updateRecoveryUpload(() => null);
+        runtime.setMessage("Purchase saved to Kitchen");
+        runtime.setScreen("kitchen");
+      }
+      return;
+    }
+
+    if (dispatched.kind === "stocktake_create") {
+      await runtime.replaceCachedStocktake(dispatched.result as StocktakeSession);
+      return;
+    }
+
+    if (dispatched.kind === "stocktake_apply") {
+      const result = dispatched.result as { pantry: PantryItem[] };
+      await runtime.replacePantryCache(result.pantry);
+      await runtime.replaceCachedStocktake(null);
+      return;
+    }
+
+    if (dispatched.kind === "stocktake_cancel") {
+      await runtime.replaceCachedStocktake(null);
+      return;
+    }
+
+    if (dispatched.kind === "stocktake_item_update") {
+      await runtime.replaceCachedStocktake(dispatched.result as StocktakeSession);
+      return;
+    }
+
+    if (dispatched.kind === "stock_action" || dispatched.kind === "stock_correction") {
+      const result = dispatched.result as { pantry: PantryItem[] };
+      await runtime.replacePantryCache(result.pantry);
+      return;
+    }
+
+    if (
+      dispatched.kind === "receipt_duplicate_review"
+      || dispatched.kind === "receipt_line_amount"
+      || dispatched.kind === "receipt_product_resolution"
+    ) {
+      runtime.updateActiveDraft(dispatched.result as ReviewDraft);
+      return;
+    }
+
+    if (
+      dispatched.kind === "receipt_barcode_lookup"
+      || dispatched.kind === "receipt_external_product_choose"
+    ) {
+      const result = dispatched.result as { draft: ReviewDraft };
+      runtime.updateActiveDraft(result.draft);
+      return;
+    }
+
+    if (
+      dispatched.kind === "receipt_recovery_assignment"
+      || dispatched.kind === "receipt_recovery_rejection"
+    ) {
+      const result = dispatched.result as { draft: ReviewDraft; recoveryPhotos: RecoveryPhoto[] };
+      runtime.updateActiveDraft(result.draft);
+      runtime.updateRecoveryPhotos((current) => replaceRecoveryPhotosForDraft(
+        runtime.activeDraftId(),
+        result.draft.id,
+        current,
+        result.recoveryPhotos,
+      ));
+      return;
+    }
+
+    if (dispatched.kind === "receipt_recovery_photo_upload") {
+      const photo = dispatched.result as RecoveryPhoto;
+      runtime.updateRecoveryPhotos((current) => appendRecoveryPhotoForDraft(
+        runtime.activeDraftId(),
+        dispatched.payload.draftId,
+        current,
+        photo,
+      ));
+      runtime.updateRecoveryUpload((current) => current?.operationId === row.operation_id ? null : current);
+      return;
+    }
+
+    await runtime.replacePantryCache(dispatched.result as PantryItem[]);
+  }
+
+  return { apply };
+}

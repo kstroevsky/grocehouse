@@ -1,0 +1,303 @@
+import { StatusBar } from "expo-status-bar";
+import type { StocktakeSession } from "@groceries/domain";
+import { Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import { Button, SmallButton } from "../ui/appControls";
+import { styles } from "../ui/appStyles";
+import type { PantryItem } from "../api";
+import { euro, quantity } from "../ui/displayFormatting";
+import type { OutboxRow, ReceiptSessionRow } from "../localDb";
+import { queuedChangeLabel } from "../offline/queuedChangesWorkflow";
+import {
+  calendarDateLabel,
+  correctionInputState,
+  expiryBasisLabel,
+  expiryInputState,
+  freshnessLabel,
+  kitchenRecoveryAction,
+  reviewedStocktakeCount,
+  runtimeStatus,
+} from "../inventory/kitchenScreenModel";
+
+interface KitchenScreenProps {
+  databaseReady: boolean;
+  busy: boolean;
+  session: ReceiptSessionRow | null;
+  stocktake: StocktakeSession | null;
+  failedOperations: OutboxRow[];
+  message: string | null;
+  error: string | null;
+  pantry: PantryItem[];
+  correctionInputs: Record<string, string>;
+  expiryInputs: Record<string, string>;
+  canUndo: boolean;
+  pending: number;
+  failedQueued: number;
+  schema: string;
+  onShowHistory(): void;
+  onAddPurchase(): void;
+  onTakeReceipt(): void;
+  onChooseReceipt(): void;
+  onResumeReview(): void;
+  onResumeStocktake(): void;
+  onStartStocktake(): void;
+  onDiscardFailedChange(row: OutboxRow): void;
+  onOpenProductDetail(productId: string): void;
+  onStockAction(item: PantryItem, kind: "consume" | "discard", amount: number): void;
+  onMarkOpened(item: PantryItem): void;
+  onExpiryInputChange(lotId: string, value: string): void;
+  onSavePrintedExpiry(item: PantryItem, date: string): void;
+  onAssessFreshness(
+    item: PantryItem,
+    assessment: NonNullable<PantryItem["freshnessAssessment"]>["assessment"],
+  ): void;
+  onCorrectionInputChange(lotId: string, value: string): void;
+  onApplyCorrection(item: PantryItem, correctedRemaining: number): void;
+  onUndoLast(): void;
+  onRetryQueuedChanges(): void;
+  onSyncHousehold(): void;
+}
+
+export function KitchenScreen(props: KitchenScreenProps) {
+  const failedOperation = props.failedOperations[0];
+  const recoveryAction = failedOperation
+    ? kitchenRecoveryAction(failedOperation.kind, Boolean(props.stocktake))
+    : null;
+
+  return (
+    <View style={styles.screen}>
+      <StatusBar style="dark" />
+      <ScrollView contentContainerStyle={styles.content}>
+        <View style={styles.headerRow}>
+          <View>
+            <Text accessibilityRole="header" style={styles.title}>Kitchen</Text>
+            <Text style={styles.subtitle}>What you have now</Text>
+          </View>
+          <Pressable accessibilityRole="button" accessibilityLabel="History" onPress={props.onShowHistory}>
+            <Text style={styles.link}>History</Text>
+          </Pressable>
+        </View>
+
+        <Button label="Add purchase" onPress={props.onAddPurchase} disabled={!props.databaseReady || props.busy} />
+        {!props.session ? <Button label="Take receipt photo" secondary onPress={props.onTakeReceipt} disabled={!props.databaseReady || props.busy} /> : null}
+        {!props.session ? <Button label="Choose receipt image" secondary onPress={props.onChooseReceipt} disabled={!props.databaseReady || props.busy} /> : null}
+
+        {props.session ? (
+          <View style={styles.noticeCard}>
+            <Text style={styles.strong}>{props.session.status === "review" ? "Receipt ready to review" : "Receipt image selected"}</Text>
+            <Text style={styles.note}>{props.session.source_name}</Text>
+            <Button
+              label={props.session.status === "review" ? "Resume review" : "Continue receipt"}
+              onPress={props.onResumeReview}
+              disabled={props.busy}
+            />
+          </View>
+        ) : null}
+
+        {props.stocktake ? (
+          <View style={styles.noticeCard}>
+            <Text style={styles.strong}>Stocktake in progress</Text>
+            <Text style={styles.note}>
+              {reviewedStocktakeCount(props.stocktake.items)} of {props.stocktake.items.length} reviewed
+            </Text>
+            <Button label="Resume stocktake" onPress={props.onResumeStocktake} disabled={props.busy} />
+          </View>
+        ) : (
+          <Button
+            label="Start stocktake"
+            secondary
+            onPress={props.onStartStocktake}
+            disabled={!props.databaseReady || props.busy || props.pantry.length === 0}
+          />
+        )}
+
+        {failedOperation ? (
+          <View style={styles.noticeCard}>
+            <Text style={styles.strong}>A household change needs recovery</Text>
+            <Text style={styles.note}>
+              {queuedChangeLabel(failedOperation.kind)} · {failedOperation.last_error ?? "The change was rejected."}
+            </Text>
+            {recoveryAction === "receipt-confirmation" ? (
+              <Button
+                label="Review failed receipt confirmation"
+                secondary
+                onPress={props.onResumeReview}
+                disabled={props.busy || !props.session?.server_draft_id}
+              />
+            ) : recoveryAction === "stocktake" ? (
+              <Button
+                label="Review or cancel stocktake"
+                secondary
+                onPress={props.onResumeStocktake}
+                disabled={props.busy}
+              />
+            ) : (
+              <Button
+                label="Discard failed change and continue"
+                secondary
+                onPress={() => props.onDiscardFailedChange(failedOperation)}
+                disabled={props.busy}
+              />
+            )}
+          </View>
+        ) : null}
+
+        {props.message ? <Text style={styles.success}>{props.message}</Text> : null}
+        {props.error ? <Text accessibilityRole="alert" style={styles.error}>{props.error}</Text> : null}
+
+        <Text style={styles.sectionTitle}>Pantry</Text>
+        {props.pantry.length === 0 ? <Text style={styles.empty}>No stock yet. Add a receipt to begin.</Text> : null}
+        {props.pantry.map((item) => {
+          const correction = correctionInputState(props.correctionInputs[item.lotId], item.remaining);
+          const expiry = expiryInputState(props.expiryInputs[item.lotId]);
+          const expiryBasis = expiryBasisLabel(item.effectiveExpiry?.basis);
+          return (
+            <View style={styles.card} key={item.lotId}>
+              <View style={styles.itemHeader}>
+                <View style={styles.itemText}>
+                  <Text style={styles.itemName}>{item.displayName}</Text>
+                  <Text style={styles.note}>
+                    {item.storeName && item.paidMinor !== undefined
+                      ? `${item.storeName} · ${euro(item.paidMinor)}`
+                      : "Prepared / non-purchase stock"}
+                  </Text>
+                </View>
+                <Text style={styles.quantity}>{quantity(item.remaining, item.unit)}</Text>
+              </View>
+              {(item.openedAt || item.printedExpiry || item.openedShelfLife || item.effectiveExpiry || item.freshnessAssessment) ? (
+                <View style={styles.freshnessInfo}>
+                  {item.openedAt ? <Text style={styles.note}>Opened · {new Date(item.openedAt).toLocaleDateString("de-DE")}</Text> : null}
+                  {item.printedExpiry ? (
+                    <Text style={styles.note}>
+                      Printed expiry · {calendarDateLabel(item.printedExpiry.date)} · {item.printedExpiry.source.replace(/_/g, " ")}
+                    </Text>
+                  ) : null}
+                  {item.openedShelfLife ? (
+                    <Text style={styles.note}>
+                      After opening · {item.openedShelfLife.days} days · {item.openedShelfLife.provider}
+                    </Text>
+                  ) : null}
+                  {item.effectiveExpiry ? (
+                    <Text style={styles.strong}>
+                      Effective expiry · {calendarDateLabel(item.effectiveExpiry.date)}{expiryBasis ? ` · ${expiryBasis}` : ""}
+                    </Text>
+                  ) : null}
+                  {item.freshnessAssessment ? (
+                    <Text style={styles.note}>
+                      Latest check · {freshnessLabel(item.freshnessAssessment.assessment)} · {new Date(item.freshnessAssessment.assessedAt).toLocaleDateString("de-DE")}
+                    </Text>
+                  ) : null}
+                </View>
+              ) : null}
+              <View style={styles.actionRow}>
+                <SmallButton
+                  label={`View product details for ${item.displayName}`}
+                  text="Details"
+                  onPress={() => props.onOpenProductDetail(item.productId)}
+                />
+                <SmallButton
+                  label={`Use one third of ${item.displayName}`}
+                  text="⅓"
+                  onPress={() => props.onStockAction(item, "consume", item.remaining / 3)}
+                />
+                <SmallButton
+                  label={`Use all of ${item.displayName}`}
+                  text="All"
+                  onPress={() => props.onStockAction(item, "consume", item.remaining)}
+                />
+                <SmallButton
+                  label={`Discard all of ${item.displayName}`}
+                  text="Discard"
+                  onPress={() => props.onStockAction(item, "discard", item.remaining)}
+                />
+              </View>
+              {!item.openedAt ? (
+                <View style={styles.actionRow}>
+                  <SmallButton
+                    label={`Mark ${item.displayName} as opened`}
+                    text="Open package"
+                    disabled={props.busy}
+                    onPress={() => props.onMarkOpened(item)}
+                  />
+                </View>
+              ) : null}
+              {!item.printedExpiry ? (
+                <View style={styles.correctionRow}>
+                  <TextInput
+                    accessibilityLabel={`Printed expiry date for ${item.displayName}`}
+                    autoCapitalize="none"
+                    placeholder="YYYY-MM-DD"
+                    value={expiry.value}
+                    onChangeText={(value) => props.onExpiryInputChange(item.lotId, value)}
+                    style={styles.expiryInput}
+                  />
+                  <SmallButton
+                    label={`Save printed expiry date for ${item.displayName}`}
+                    text="Save expiry"
+                    disabled={props.busy || !expiry.valid}
+                    onPress={() => props.onSavePrintedExpiry(item, expiry.value.trim())}
+                  />
+                </View>
+              ) : null}
+              <View style={styles.actionRow}>
+                <SmallButton
+                  label={`Mark ${item.displayName} as fresh`}
+                  text="Fresh"
+                  disabled={props.busy}
+                  onPress={() => props.onAssessFreshness(item, "fresh")}
+                />
+                <SmallButton
+                  label={`Mark ${item.displayName} to use soon`}
+                  text="Use soon"
+                  disabled={props.busy}
+                  onPress={() => props.onAssessFreshness(item, "use_soon")}
+                />
+                <SmallButton
+                  label={`Mark ${item.displayName} as spoiled`}
+                  text="Spoiled"
+                  disabled={props.busy}
+                  onPress={() => props.onAssessFreshness(item, "spoiled")}
+                />
+              </View>
+              <View style={styles.correctionRow}>
+                <Text style={styles.note}>Actual</Text>
+                <TextInput
+                  accessibilityLabel={`Actual remaining quantity for ${item.displayName}`}
+                  keyboardType="decimal-pad"
+                  value={correction.value}
+                  onChangeText={(value) => props.onCorrectionInputChange(item.lotId, value)}
+                  style={styles.correctionInput}
+                />
+                <Text style={styles.note}>{item.unit === "piece" ? "×" : item.unit}</Text>
+                <SmallButton
+                  label={`Set actual remaining quantity for ${item.displayName}`}
+                  text="Set"
+                  disabled={props.busy || !correction.canSubmit}
+                  onPress={() => props.onApplyCorrection(item, correction.correctedRemaining)}
+                />
+              </View>
+            </View>
+          );
+        })}
+
+        {props.canUndo ? <Button label="Undo last action" secondary onPress={props.onUndoLast} disabled={props.busy} /> : null}
+        {props.pending > 0 ? (
+          <Button
+            label={`Retry queued changes · ${props.pending}`}
+            secondary
+            onPress={props.onRetryQueuedChanges}
+            disabled={props.busy}
+          />
+        ) : null}
+        <Button
+          label={props.busy ? "Syncing household…" : "Sync household"}
+          secondary
+          onPress={props.onSyncHousehold}
+          disabled={props.busy}
+        />
+        <Text testID="runtime-status" style={styles.runtime}>
+          {runtimeStatus(props.schema, props.pending, props.failedQueued)}
+        </Text>
+      </ScrollView>
+    </View>
+  );
+}

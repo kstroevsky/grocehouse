@@ -1,0 +1,458 @@
+import { createHash } from "node:crypto";
+import type { CreateFixtureDraftRequest } from "@groceries/contracts";
+import {
+  evaluateReceiptIntegrity,
+  type PriceBasis,
+  type ReceiptDraft,
+  type ReceiptLineCandidate,
+} from "@groceries/domain";
+import type { Database, DatabaseSession } from "../db/client.js";
+import {
+  normalizeProductAliasLabel,
+  normalizeRetailerScope,
+  resolveProductAliasesWithStats,
+} from "../products/productAliases.js";
+import {
+  type AccessContext,
+  householdScopedId,
+  LEGACY_HOUSEHOLD_ID,
+} from "../household/accessContext.js";
+
+type FixtureReceipts = Readonly<Record<"edeka" | "kaufland", ReceiptDraft>>;
+
+function apiError(statusCode: number, message: string): Error & { statusCode: number } {
+  return Object.assign(new Error(message), { statusCode });
+}
+
+function iso(value: string | Date): string {
+  return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
+}
+
+function jsonValue<T>(value: T | string | null): T | undefined {
+  if (value === null) return undefined;
+  if (typeof value !== "string") return value;
+  try {
+    return JSON.parse(value) as T;
+  } catch {
+    return value as T;
+  }
+}
+
+interface DraftRow extends Record<string, unknown> {
+  id: string;
+  store_name: string;
+  purchased_at: string | Date;
+  currency: "EUR";
+  printed_total_minor: number | string;
+  parser_provider: string;
+  parser_version: string;
+  status: string;
+  review_revision: number | string;
+  product_match_revision: number | string;
+  product_matches_reviewed_revision: number | string;
+  duplicate_review_state: "clear" | "needs_review" | "same_purchase" | "distinct_purchase";
+  duplicate_match_draft_id: string | null;
+  duplicate_match_reason: "source_hash" | "content_fingerprint" | "retailer_time_total" | "fiscal_identity" | null;
+}
+
+interface CandidateRow extends Record<string, unknown> {
+  id: string;
+  sequence: number | string;
+  raw_text: string;
+  role: ReceiptLineCandidate["role"];
+  paid_minor: number | string;
+  currency: "EUR";
+  acquisition_quantity: number | string | null;
+  acquisition_unit: ReceiptLineCandidate["acquisitionQuantity"] extends { unit: infer U } ? U : never;
+  package_quantity: number | string | null;
+  package_unit: ReceiptLineCandidate["packageQuantity"] extends { unit: infer U } ? U : never;
+  explicit_count: number | string | null;
+  product_id: string | null;
+  price_basis_json: PriceBasis | string | null;
+  confidence: number | string | null;
+  source_region: ReceiptLineCandidate["sourceRegion"] | string | null;
+  product_resolution: ReceiptLineCandidate["productResolution"] | null;
+  confirmation_state: "pending" | "confirmed";
+}
+
+export function scopeProvisionalProductId(householdId: string, productId: string | undefined): string | undefined {
+  if (!productId || householdId === LEGACY_HOUSEHOLD_ID) return productId;
+  if (productId.startsWith("ocr:")) {
+    return householdScopedId("ocr", householdId, productId.slice("ocr:".length));
+  }
+  if (productId.startsWith("fixture:")) {
+    return householdScopedId("fixture", householdId, productId.slice("fixture:".length));
+  }
+  return productId;
+}
+
+function scopeProvisionalProducts(householdId: string, lines: ReceiptLineCandidate[]): ReceiptLineCandidate[] {
+  return lines.map((line) => ({
+    ...line,
+    productId: scopeProvisionalProductId(householdId, line.productId),
+  }));
+}
+
+function candidateStorageId(householdId: string, intakeId: string, lineId: string): string {
+  return householdScopedId("candidate", householdId, `${intakeId}:${lineId}`);
+}
+
+export async function loadDraft(
+  db: DatabaseSession,
+  draftId: string,
+  householdId: string,
+): Promise<ReceiptDraft & { status: string }> {
+  const draftResult = await db.query<DraftRow>(
+    `SELECT id, store_name, purchased_at, currency, printed_total_minor, parser_provider, parser_version, status,
+            review_revision,
+            product_match_revision, product_matches_reviewed_revision,
+            duplicate_review_state, duplicate_match_draft_id, duplicate_match_reason
+       FROM receipt_drafts WHERE id=$1 AND household_id=$2`,
+    [draftId, householdId],
+  );
+  const row = draftResult.rows[0];
+  if (!row) throw apiError(404, `Receipt draft ${draftId} was not found`);
+
+  const lineResult = await db.query<CandidateRow>(
+    `SELECT id, sequence, raw_text, role, paid_minor, currency,
+            acquisition_quantity, acquisition_unit, package_quantity, package_unit,
+            explicit_count, product_id, price_basis_json, confidence, source_region, product_resolution,
+            confirmation_state
+       FROM receipt_line_candidates
+      WHERE draft_id=$1
+      ORDER BY sequence`,
+    [draftId],
+  );
+
+  const draft: ReceiptDraft & { status: string } = {
+    id: row.id,
+    storeName: row.store_name,
+    purchasedAt: iso(row.purchased_at),
+    currency: row.currency,
+    printedTotal: { minor: Number(row.printed_total_minor), currency: row.currency },
+    parser: { provider: row.parser_provider, version: row.parser_version },
+    status: row.status,
+    reviewRevision: Number(row.review_revision),
+    productMatchRevision: Number(row.product_match_revision),
+    productMatchesReviewedRevision: Number(row.product_matches_reviewed_revision),
+    duplicateReview: {
+      state: row.duplicate_review_state,
+      ...(row.duplicate_match_draft_id ? { matchedDraftId: row.duplicate_match_draft_id } : {}),
+      ...(row.duplicate_match_reason ? { reason: row.duplicate_match_reason } : {}),
+    },
+    lines: lineResult.rows.map((line) => ({
+      id: line.id,
+      sequence: Number(line.sequence),
+      rawText: line.raw_text,
+      role: line.role,
+      paidAmount: { minor: Number(line.paid_minor), currency: line.currency },
+      acquisitionQuantity: line.acquisition_quantity === null || !line.acquisition_unit
+        ? undefined
+        : { value: Number(line.acquisition_quantity), unit: line.acquisition_unit },
+      packageQuantity: line.package_quantity === null || !line.package_unit
+        ? undefined
+        : { value: Number(line.package_quantity), unit: line.package_unit },
+      explicitCount: line.explicit_count === null ? undefined : Number(line.explicit_count),
+      productId: line.product_id ?? undefined,
+      productResolution: line.product_resolution ?? undefined,
+      confirmationState: line.confirmation_state,
+      priceBasis: jsonValue<PriceBasis>(line.price_basis_json),
+      confidence: line.confidence === null ? undefined : Number(line.confidence),
+      sourceRegion: jsonValue<ReceiptLineCandidate["sourceRegion"]>(line.source_region),
+    })),
+  };
+  draft.integrityChecks = evaluateReceiptIntegrity(draft);
+  return draft;
+}
+
+interface ReceiptImportIdentity {
+  sourceSha256: string;
+  fiscalIdentityKey?: string;
+  retailerIdentityKey: string;
+  contentFingerprint: string;
+}
+
+function buildReceiptImportIdentity(draft: ReceiptDraft, sourceSha256: string): ReceiptImportIdentity {
+  const retailerIdentityKey = [
+    normalizeRetailerScope(draft.storeName),
+    draft.purchasedAt,
+    draft.currency,
+    draft.printedTotal.minor,
+  ].join("|");
+  const contentFingerprint = createHash("sha256").update(JSON.stringify({
+    retailerIdentityKey,
+    lines: [...draft.lines]
+      .sort((a, b) => a.sequence - b.sequence)
+      .map((line) => ({
+        role: line.role,
+        paidMinor: line.paidAmount.minor,
+        rawText: normalizeProductAliasLabel(line.rawText),
+      })),
+  })).digest("hex");
+  return { sourceSha256, retailerIdentityKey, contentFingerprint };
+}
+
+async function findDuplicateReceipt(
+  db: DatabaseSession,
+  householdId: string,
+  identity: ReceiptImportIdentity,
+): Promise<{ draftId: string; reason: "source_hash" | "content_fingerprint" | "retailer_time_total" | "fiscal_identity" } | undefined> {
+  const result = await db.query<{
+    draft_id: string;
+    reason: "source_hash" | "content_fingerprint" | "retailer_time_total" | "fiscal_identity";
+  } & Record<string, unknown>>(
+    `SELECT draft_id,
+            CASE
+              WHEN $1::text IS NOT NULL AND fiscal_identity_key=$1 THEN 'fiscal_identity'
+              WHEN source_sha256=$2 THEN 'source_hash'
+              WHEN content_fingerprint=$3 THEN 'content_fingerprint'
+              ELSE 'retailer_time_total'
+            END AS reason
+       FROM receipt_import_identities
+      WHERE household_id=$5
+        AND (($1::text IS NOT NULL AND fiscal_identity_key=$1)
+         OR source_sha256=$2
+         OR content_fingerprint=$3
+         OR retailer_identity_key=$4)
+      ORDER BY CASE
+        WHEN $1::text IS NOT NULL AND fiscal_identity_key=$1 THEN 1
+        WHEN source_sha256=$2 THEN 2
+        WHEN content_fingerprint=$3 THEN 3
+        ELSE 4
+      END, created_at ASC
+      LIMIT 1`,
+    [
+      identity.fiscalIdentityKey ?? null,
+      identity.sourceSha256,
+      identity.contentFingerprint,
+      identity.retailerIdentityKey,
+      householdId,
+    ],
+  );
+  const row = result.rows[0];
+  return row ? { draftId: row.draft_id, reason: row.reason } : undefined;
+}
+
+async function saveReceiptImportIdentity(
+  db: DatabaseSession,
+  householdId: string,
+  draftId: string,
+  identity: ReceiptImportIdentity,
+): Promise<void> {
+  await db.query(
+    `INSERT INTO receipt_import_identities
+      (draft_id, household_id, source_sha256, fiscal_identity_key, retailer_identity_key, content_fingerprint)
+     VALUES($1,$2,$3,$4,$5,$6)`,
+    [
+      draftId,
+      householdId,
+      identity.sourceSha256,
+      identity.fiscalIdentityKey ?? null,
+      identity.retailerIdentityKey,
+      identity.contentFingerprint,
+    ],
+  );
+}
+
+async function initializeMatchingMetrics(
+  tx: DatabaseSession,
+  householdId: string,
+  draftId: string,
+  storeName: string,
+  lines: ReceiptLineCandidate[],
+  repeatAliasEligible: number,
+  repeatAliasHits: number,
+): Promise<void> {
+  const stockLines = lines.filter((line) => line.role === "stock");
+  await tx.query(
+    `INSERT INTO matching_session_metrics
+      (receipt_draft_id, household_id, retailer_scope, eligible_stock_line_count, repeat_alias_eligible_count,
+       repeat_alias_hit_count, automatic_preselection_count, review_started_at)
+     VALUES($1,$2,$3,$4,$5,$6,$6,now())
+     ON CONFLICT(receipt_draft_id) DO NOTHING`,
+    [draftId, householdId, normalizeRetailerScope(storeName), stockLines.length, repeatAliasEligible, repeatAliasHits],
+  );
+}
+
+export async function persistExtractedImageDraft(
+  tx: DatabaseSession,
+  access: AccessContext,
+  intakeId: string,
+  sourceId: string,
+  sourceSha256: string,
+  extracted: ReceiptDraft,
+): Promise<void> {
+  const draftId = householdScopedId("draft", access.householdId, intakeId);
+  if (extracted.id !== draftId) throw new Error("Receipt extractor returned an unexpected draft identity");
+
+  const alreadyCreated = await tx.query<{ id: string } & Record<string, unknown>>(
+    `SELECT id FROM receipt_drafts WHERE id=$1 AND household_id=$2`,
+    [draftId, access.householdId],
+  );
+  if (alreadyCreated.rows.length > 0) return;
+
+  const aliasResolution = await resolveProductAliasesWithStats(
+    tx,
+    extracted.storeName,
+    extracted.lines,
+    access.householdId,
+  );
+  const resolvedLines = scopeProvisionalProducts(access.householdId, aliasResolution.lines);
+  const importIdentity = buildReceiptImportIdentity(extracted, sourceSha256);
+  const duplicate = await findDuplicateReceipt(tx, access.householdId, importIdentity);
+  await tx.query(
+    `INSERT INTO receipt_drafts
+      (id, household_id, source_id, store_name, purchased_at, currency, printed_total_minor, parser_provider, parser_version, status,
+       duplicate_review_state, duplicate_match_draft_id, duplicate_match_reason)
+     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'needs_review',$10,$11,$12)`,
+    [
+      draftId,
+      access.householdId,
+      sourceId,
+      extracted.storeName,
+      extracted.purchasedAt,
+      extracted.currency,
+      extracted.printedTotal.minor,
+      extracted.parser.provider,
+      extracted.parser.version,
+      duplicate ? "needs_review" : "clear",
+      duplicate?.draftId ?? null,
+      duplicate?.reason ?? null,
+    ],
+  );
+  await saveReceiptImportIdentity(tx, access.householdId, draftId, importIdentity);
+  for (const line of resolvedLines) {
+    await tx.query(
+      `INSERT INTO receipt_line_candidates
+        (id, draft_id, sequence, raw_text, role, paid_minor, currency,
+         acquisition_quantity, acquisition_unit, package_quantity, package_unit,
+         explicit_count, product_id, price_basis_json, confidence, source_region, product_resolution)
+       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14::jsonb,$15,$16::jsonb,$17)`,
+      [
+        candidateStorageId(access.householdId, intakeId, line.id),
+        draftId,
+        line.sequence,
+        line.rawText,
+        line.role,
+        line.paidAmount.minor,
+        line.paidAmount.currency,
+        line.acquisitionQuantity?.value ?? null,
+        line.acquisitionQuantity?.unit ?? null,
+        line.packageQuantity?.value ?? null,
+        line.packageQuantity?.unit ?? null,
+        line.explicitCount ?? null,
+        line.productId ?? null,
+        line.priceBasis ? JSON.stringify(line.priceBasis) : null,
+        line.confidence ?? null,
+        line.sourceRegion ? JSON.stringify(line.sourceRegion) : null,
+        line.productResolution ?? null,
+      ],
+    );
+  }
+  await initializeMatchingMetrics(
+    tx,
+    access.householdId,
+    draftId,
+    extracted.storeName,
+    resolvedLines,
+    aliasResolution.eligibleCount,
+    aliasResolution.hitCount,
+  );
+}
+
+export async function createDeterministicFixtureDraft(
+  db: Database,
+  access: AccessContext,
+  fixtureReceipts: FixtureReceipts,
+  body: CreateFixtureDraftRequest,
+): Promise<ReceiptDraft> {
+  const fixture = fixtureReceipts[body.fixtureId];
+  const draftId = householdScopedId("draft", access.householdId, body.intakeId);
+  const sourceId = householdScopedId("source", access.householdId, body.intakeId);
+
+  await db.transaction(async (tx) => {
+    const existing = await tx.query<{ id: string } & Record<string, unknown>>(
+      `SELECT id FROM receipt_drafts WHERE id=$1 AND household_id=$2`,
+      [draftId, access.householdId],
+    );
+    if (existing.rows.length > 0) return;
+    const aliasResolution = await resolveProductAliasesWithStats(
+      tx,
+      fixture.storeName,
+      fixture.lines,
+      access.householdId,
+    );
+    const resolvedLines = scopeProvisionalProducts(access.householdId, aliasResolution.lines);
+
+    const sourceFingerprint = createHash("sha256")
+      .update(`${body.intakeId}:${body.fixtureId}:${body.originalName}`)
+      .digest("hex");
+    const importIdentity = buildReceiptImportIdentity(fixture, sourceFingerprint);
+    const duplicate = await findDuplicateReceipt(tx, access.householdId, importIdentity);
+    await tx.query(
+      `INSERT INTO receipt_sources(id, household_id, kind, original_name, sha256, created_at)
+       VALUES($1,$2,'fixture-reference',$3,$4,$5)`,
+      [sourceId, access.householdId, body.originalName, sourceFingerprint, new Date().toISOString()],
+    );
+    await tx.query(
+      `INSERT INTO receipt_drafts
+        (id, household_id, source_id, store_name, purchased_at, currency, printed_total_minor, parser_provider, parser_version, status,
+         duplicate_review_state, duplicate_match_draft_id, duplicate_match_reason)
+       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'needs_review',$10,$11,$12)`,
+      [
+        draftId,
+        access.householdId,
+        sourceId,
+        fixture.storeName,
+        fixture.purchasedAt,
+        fixture.currency,
+        fixture.printedTotal.minor,
+        "deterministic-fixture",
+        fixture.parser.version,
+        duplicate ? "needs_review" : "clear",
+        duplicate?.draftId ?? null,
+        duplicate?.reason ?? null,
+      ],
+    );
+    await saveReceiptImportIdentity(tx, access.householdId, draftId, importIdentity);
+    for (const line of resolvedLines) {
+      await tx.query(
+        `INSERT INTO receipt_line_candidates
+          (id, draft_id, sequence, raw_text, role, paid_minor, currency,
+           acquisition_quantity, acquisition_unit, package_quantity, package_unit,
+           explicit_count, product_id, price_basis_json, confidence, source_region, product_resolution)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14::jsonb,$15,$16::jsonb,$17)`,
+        [
+          candidateStorageId(access.householdId, body.intakeId, line.id),
+          draftId,
+          line.sequence,
+          line.rawText,
+          line.role,
+          line.paidAmount.minor,
+          line.paidAmount.currency,
+          line.acquisitionQuantity?.value ?? null,
+          line.acquisitionQuantity?.unit ?? null,
+          line.packageQuantity?.value ?? null,
+          line.packageQuantity?.unit ?? null,
+          line.explicitCount ?? null,
+          line.productId ?? null,
+          line.priceBasis ? JSON.stringify(line.priceBasis) : null,
+          line.confidence ?? null,
+          line.sourceRegion ? JSON.stringify(line.sourceRegion) : null,
+          line.productResolution ?? null,
+        ],
+      );
+    }
+    await initializeMatchingMetrics(
+      tx,
+      access.householdId,
+      draftId,
+      fixture.storeName,
+      resolvedLines,
+      aliasResolution.eligibleCount,
+      aliasResolution.hitCount,
+    );
+  });
+
+  return loadDraft(db, draftId, access.householdId);
+}

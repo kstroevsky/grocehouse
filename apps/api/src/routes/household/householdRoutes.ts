@@ -1,17 +1,17 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
-import type { AccessContext } from "../../accessContext.js";
+import type { AccessContext } from "../../household/accessContext.js";
 import type { Database, DatabaseSession } from "../../db/client.js";
 import {
   decodeHouseholdBackup,
   exportHouseholdBackup,
   householdBackupSummary,
-} from "../../householdBackup.js";
+} from "../../household/householdBackup.js";
 import {
   HouseholdBackupImportConflictError,
   HouseholdBackupSchemaError,
   importHouseholdBackup,
-} from "../../householdBackupImport.js";
-import { householdPantrySyncResult, householdSnapshotSyncResult } from "../../householdSync.js";
+} from "../../household/householdBackupImport.js";
+import { householdPantrySyncResult, householdSnapshotSyncResult } from "../../household/householdSync.js";
 
 type ApiError = (statusCode: number, message: string) => Error & { statusCode: number };
 type HouseholdListReader = (db: DatabaseSession, householdId: string) => Promise<unknown[]>;

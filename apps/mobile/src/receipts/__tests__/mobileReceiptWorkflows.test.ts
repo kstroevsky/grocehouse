@@ -1,0 +1,147 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import type { ProductDetail, RecoveryPhoto, ReviewDraft } from "../../api";
+import type { OutboxRow, ReceiptSessionRow } from "../../localDb";
+import {
+  createMobileReceiptWorkflowsFromBindings,
+  type MobileReceiptWorkflowData,
+  type MobileReceiptWorkflowState,
+} from "../mobileReceiptWorkflows";
+
+function session(id: string): ReceiptSessionRow {
+  return {
+    id,
+    source_uri: `file:///${id}.jpg`,
+    source_name: `${id}.jpg`,
+    fixture_id: null,
+    server_draft_id: null,
+    status: "selected",
+    confirm_operation_id: null,
+    updated_at: "2026-11-22T12:00:00.000Z",
+  };
+}
+
+function bindings(createSession: MobileReceiptWorkflowData["createSession"]) {
+  const activeSessionIdRef = { current: "previous-session" as string | null };
+  const activeDraftIdRef = { current: "previous-draft" as string | null };
+  const sessionGenerationRef = { current: 7 };
+  const sessionTransitionRef = { current: false };
+  let currentSession: ReceiptSessionRow | null = null;
+  let currentDraft: ReviewDraft | null = null;
+  let recoveryPhotos: RecoveryPhoto[] = [{ id: "photo-1" } as RecoveryPhoto];
+  const events: string[] = [];
+
+  const data: MobileReceiptWorkflowData = {
+    createSession,
+    enqueueOperation: async () => ({}) as OutboxRow,
+    getOperation: async () => null,
+    activeReceiptSession: async () => currentSession,
+    receiptSession: async () => currentSession,
+    recoverFailedConfirmation: async () => "confirm-1",
+    fetchDraft: async () => currentDraft as ReviewDraft,
+    fetchRecoveryPhotos: async () => recoveryPhotos,
+    fetchProductDetail: async () => ({}) as ProductDetail,
+    searchExternalProducts: async () => ({ products: [], cacheHit: false }),
+  };
+
+  const state: MobileReceiptWorkflowState = {
+    currentSession: () => currentSession,
+    currentDraft: () => currentDraft,
+    activeSessionIdRef,
+    activeDraftIdRef,
+    sessionGenerationRef,
+    sessionTransitionRef,
+    recoveryPhotoCount: () => recoveryPhotos.length,
+    setActiveSession: (next) => {
+      currentSession = next;
+      activeSessionIdRef.current = next?.id ?? null;
+      sessionGenerationRef.current += 1;
+      events.push(`session:${next?.id ?? "none"}`);
+    },
+    setActiveDraft: (next) => {
+      currentDraft = next;
+      activeDraftIdRef.current = next?.id ?? null;
+      events.push(`draft:${next?.id ?? "none"}`);
+    },
+    updateActiveDraft: (next) => {
+      currentDraft = next;
+      activeDraftIdRef.current = next.id;
+    },
+    updateRecoveryPhotos: (update) => {
+      recoveryPhotos = update(recoveryPhotos);
+      events.push(`photos:${recoveryPhotos.length}`);
+    },
+    setRecoveryUpload: (upload) => events.push(`upload:${upload?.operationId ?? "none"}`),
+    setProductDetail: () => undefined,
+    setMatchingLineId: () => undefined,
+    setProductSearch: () => undefined,
+    setPantry: () => undefined,
+    setMessage: () => undefined,
+    setScreen: (screen) => events.push(`screen:${screen}`),
+    retainReceiptSource: (source) => source,
+    releaseReceiptSource: () => undefined,
+    retainRecoveryPhotoSource: (source) => source,
+    releaseRecoveryPhotoSource: () => undefined,
+    replayThroughOperation: async () => null,
+    refreshLocal: async () => {
+      events.push("refresh-local");
+    },
+    refreshRemote: async () => undefined,
+    nextOperationId: (prefix) => `${prefix}-1`,
+  };
+
+  return { data, state, events, refs: { activeSessionIdRef, activeDraftIdRef, sessionGenerationRef, sessionTransitionRef } };
+}
+
+test("mobile receipt workflow owns the successful intake session transition", async () => {
+  let transitionDuringCreate: [boolean, string | null, string | null] | null = null;
+  const nextSession = session("session-2");
+  let h!: ReturnType<typeof bindings>;
+  h = bindings(async () => {
+    transitionDuringCreate = [
+      h.refs.sessionTransitionRef.current,
+      h.refs.activeSessionIdRef.current,
+      h.refs.activeDraftIdRef.current,
+    ];
+    return nextSession;
+  });
+
+  await createMobileReceiptWorkflowsFromBindings(h.data, h.state).intake.startReceiptSession({
+    uri: "file:///new.jpg",
+    fileName: "new.jpg",
+  });
+
+  assert.deepEqual(transitionDuringCreate, [true, null, null]);
+  assert.equal(h.refs.sessionTransitionRef.current, false);
+  assert.equal(h.refs.activeSessionIdRef.current, nextSession.id);
+  assert.equal(h.refs.activeDraftIdRef.current, null);
+  assert.equal(h.refs.sessionGenerationRef.current, 9);
+  assert.deepEqual(h.events, [
+    "session:session-2",
+    "draft:none",
+    "photos:0",
+    "upload:none",
+    "screen:intake",
+    "refresh-local",
+  ]);
+});
+
+test("mobile receipt workflow restores active receipt refs after session creation fails", async () => {
+  const h = bindings(async () => {
+    throw new Error("session write failed");
+  });
+
+  await assert.rejects(
+    createMobileReceiptWorkflowsFromBindings(h.data, h.state).intake.startReceiptSession({
+      uri: "file:///new.jpg",
+      fileName: "new.jpg",
+    }),
+    /session write failed/,
+  );
+
+  assert.equal(h.refs.sessionTransitionRef.current, false);
+  assert.equal(h.refs.activeSessionIdRef.current, "previous-session");
+  assert.equal(h.refs.activeDraftIdRef.current, "previous-draft");
+  assert.equal(h.refs.sessionGenerationRef.current, 9);
+  assert.deepEqual(h.events, []);
+});

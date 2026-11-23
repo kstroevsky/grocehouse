@@ -3,7 +3,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import type { ReceiptDraft, ReceiptLineCandidate, ReceiptLineRole, SourceRegion } from "@groceries/domain";
-import { provisionalProductId } from "../productAliases.js";
+import { provisionalProductId } from "../products/productAliases.js";
 
 const execFileAsync = promisify(execFile);
 const here = dirname(fileURLToPath(import.meta.url));

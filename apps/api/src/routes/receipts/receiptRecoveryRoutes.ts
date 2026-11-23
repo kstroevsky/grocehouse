@@ -7,11 +7,11 @@ import {
 } from "@groceries/contracts";
 import type { ReceiptDraft, ReceiptLineCandidate } from "@groceries/domain";
 import type { FastifyInstance, FastifyRequest } from "fastify";
-import type { AccessContext } from "../../accessContext.js";
-import { householdScopedId, operationStorageId } from "../../accessContext.js";
+import type { AccessContext } from "../../household/accessContext.js";
+import { householdScopedId, operationStorageId } from "../../household/accessContext.js";
 import type { Database, DatabaseSession } from "../../db/client.js";
 import { lockOperationKey, payloadHash, readExistingOperation } from "../../operationIntents.js";
-import type { ReceiptMediaStore } from "../../receiptMediaStore.js";
+import type { ReceiptMediaStore } from "../../receipts/receiptMediaStore.js";
 
 type ApiError = (statusCode: number, message: string) => Error & { statusCode: number };
 type DraftReader = (

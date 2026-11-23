@@ -1,0 +1,183 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { LEGACY_HOUSEHOLD_ID } from "../../household/accessContext.js";
+import { createTestDatabase } from "../../db/testDatabase.js";
+import {
+  loadProductDetail,
+  loadProducts,
+  persistOpenFoodFactsProduct,
+  persistOpenPrices,
+  readLookupCache,
+  requireAccessibleProduct,
+  writeLookupCache,
+} from "../productCatalog.js";
+import type { OpenFoodFactsProduct } from "../productData.js";
+import { createTestServer } from "../../testing/testServer.js";
+
+const barcode = "8711327624511";
+
+function openFoodFactsProduct(overrides: Partial<OpenFoodFactsProduct> = {}): OpenFoodFactsProduct {
+  return {
+    barcode,
+    displayName: "Green ice tea strawberry",
+    brand: "Lipton",
+    quantityText: "1,5 l",
+    packageQuantity: { value: 1.5, unit: "l" },
+    ingredients: "Water, tea extract",
+    allergens: "en:unknown",
+    nutriments: { energy_kcal_100g: 19 },
+    ...overrides,
+  };
+}
+
+test("product catalog reads match public routes and stay household-scoped", async (context) => {
+  const { app, db } = await createTestServer();
+  context.after(() => app.close());
+
+  const otherHouseholdId = "household:catalog-other";
+  const otherMemberId = "member:catalog-other";
+  await db.query("INSERT INTO households(id, display_name) VALUES($1,$2)", [otherHouseholdId, "Catalog other"]);
+  await db.query("INSERT INTO members(id, display_name) VALUES($1,$2)", [otherMemberId, "Catalog other member"]);
+  await db.query(
+    "INSERT INTO household_memberships(household_id, member_id) VALUES($1,$2)",
+    [otherHouseholdId, otherMemberId],
+  );
+  await db.query(
+    `INSERT INTO products(id, kind, display_name, barcode, owner_household_id)
+     VALUES
+       ('gtin:catalog-global','packaged','Catalog Alpha','9900000000001',NULL),
+       ('product:catalog-legacy','generic','Catalog beta',NULL,$1),
+       ('product:catalog-other','generic','Catalog Gamma',NULL,$2),
+       ('ocr:catalog-hidden','generic','Catalog hidden OCR',NULL,$1),
+       ('fixture:catalog-hidden','generic','Catalog hidden fixture',NULL,$1)`,
+    [LEGACY_HOUSEHOLD_ID, otherHouseholdId],
+  );
+
+  const legacyDirect = await loadProducts(db, LEGACY_HOUSEHOLD_ID);
+  const legacyPublic = await app.inject({ method: "GET", url: "/products" });
+  assert.equal(legacyPublic.statusCode, 200, legacyPublic.body);
+  const legacyWireProjection = JSON.parse(JSON.stringify(legacyDirect)) as typeof legacyDirect;
+  assert.deepEqual(legacyPublic.json<{ products: typeof legacyDirect }>().products, legacyWireProjection);
+  assert.deepEqual(
+    legacyDirect.filter((product) => product.id.includes("catalog-")).map((product) => product.id),
+    ["gtin:catalog-global", "product:catalog-legacy"],
+  );
+
+  const otherDirect = await loadProducts(db, otherHouseholdId);
+  const otherPublic = await app.inject({
+    method: "GET",
+    url: "/products",
+    headers: {
+      "x-groceries-household-id": otherHouseholdId,
+      "x-groceries-member-id": otherMemberId,
+    },
+  });
+  assert.equal(otherPublic.statusCode, 200, otherPublic.body);
+  const otherWireProjection = JSON.parse(JSON.stringify(otherDirect)) as typeof otherDirect;
+  assert.deepEqual(otherPublic.json<{ products: typeof otherDirect }>().products, otherWireProjection);
+  assert.deepEqual(
+    otherDirect.filter((product) => product.id.includes("catalog-")).map((product) => product.id),
+    ["gtin:catalog-global", "product:catalog-other"],
+  );
+
+  await requireAccessibleProduct(db, LEGACY_HOUSEHOLD_ID, "gtin:catalog-global");
+  await requireAccessibleProduct(db, LEGACY_HOUSEHOLD_ID, "product:catalog-legacy");
+  await assert.rejects(
+    () => requireAccessibleProduct(db, LEGACY_HOUSEHOLD_ID, "product:catalog-other"),
+    (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.equal((error as Error & { statusCode?: number }).statusCode, 404);
+      assert.equal(error.message, "Product product:catalog-other was not found");
+      return true;
+    },
+  );
+
+  const inaccessiblePublic = await app.inject({
+    method: "GET",
+    url: "/products/product%3Acatalog-other",
+  });
+  assert.equal(inaccessiblePublic.statusCode, 404, inaccessiblePublic.body);
+  assert.equal(inaccessiblePublic.json<{ message: string }>().message, "Product product:catalog-other was not found");
+});
+
+test("lookup cache reuses positive and negative results and expires them", async () => {
+  const db = await createTestDatabase();
+  try {
+    await writeLookupCache(db, "openfoodfacts", barcode, "found", { barcode }, 60_000);
+    const found = await readLookupCache<{ barcode: string }>(db, "openfoodfacts", barcode);
+    assert.equal(found?.status, "found");
+    assert.deepEqual(found?.response, { barcode });
+
+    await writeLookupCache(db, "openfoodfacts", "00000000", "not_found", null, 60_000);
+    const missing = await readLookupCache<null>(db, "openfoodfacts", "00000000");
+    assert.equal(missing?.status, "not_found");
+    assert.equal(missing?.response, null);
+
+    await writeLookupCache(db, "openfoodfacts", "4006381333931", "found", { expired: true }, 1);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(await readLookupCache(db, "openfoodfacts", "4006381333931"), undefined);
+  } finally {
+    await db.close();
+  }
+});
+
+test("barcode product enrichment persists field provenance without replacing user overrides", async () => {
+  const db = await createTestDatabase();
+  try {
+    const product = openFoodFactsProduct();
+    const persisted = await db.transaction((tx) => persistOpenFoodFactsProduct(tx, product));
+    assert.equal(persisted.id, `gtin:${barcode}`);
+    assert.equal(persisted.barcode, barcode);
+
+    await db.query(
+      `UPDATE enrichment_fields
+          SET value_json=$2::jsonb, user_override=true
+        WHERE product_id=$1 AND field_name='brand' AND provider='openfoodfacts'`,
+      [persisted.id, JSON.stringify("My corrected brand")],
+    );
+    await db.transaction((tx) => persistOpenFoodFactsProduct(tx, openFoodFactsProduct({ brand: "Provider brand" })));
+
+    const detail = await loadProductDetail(db, persisted.id);
+    assert.ok(detail);
+    assert.equal(detail.product.barcode, barcode);
+    assert.equal(detail.fields.find((field) => field.fieldName === "barcode")?.value, barcode);
+    assert.equal(detail.fields.find((field) => field.fieldName === "brand")?.value, "My corrected brand");
+    assert.equal(detail.fields.find((field) => field.fieldName === "brand")?.userOverride, true);
+    assert.equal(detail.fields.find((field) => field.fieldName === "ingredients")?.provider, "openfoodfacts");
+    assert.equal(detail.fields.find((field) => field.fieldName === "ingredients")?.providerRecordId, barcode);
+  } finally {
+    await db.close();
+  }
+});
+
+test("public price observations remain separate and reject a mismatched product code", async () => {
+  const db = await createTestDatabase();
+  try {
+    const product = await db.transaction((tx) => persistOpenFoodFactsProduct(tx, openFoodFactsProduct()));
+    await db.transaction((tx) => persistOpenPrices(tx, product.id, barcode, [
+      {
+        id: "price-good",
+        productCode: barcode,
+        price: 1.79,
+        currency: "EUR",
+        date: "2026-11-14",
+        pricePer: "1.5 l",
+        storeName: "Kaufland",
+      },
+      {
+        id: "price-wrong",
+        productCode: "8711327624528",
+        price: 9.99,
+        currency: "EUR",
+      },
+    ]));
+
+    const detail = await loadProductDetail(db, product.id);
+    assert.equal(detail?.publicPrices.length, 1);
+    assert.equal(detail?.publicPrices[0]?.id, "open-price:price-good");
+    assert.equal(detail?.publicPrices[0]?.price, 1.79);
+    assert.equal(detail?.publicPrices[0]?.provider, "open_prices");
+  } finally {
+    await db.close();
+  }
+});

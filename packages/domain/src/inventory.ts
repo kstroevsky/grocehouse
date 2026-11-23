@@ -1,5 +1,5 @@
-import { assertSameDimension } from "./quantity.js";
-import type { NormalizedQuantity, StockLot, StockMovement } from "./model.js";
+import { assertSameDimension } from "./shared/quantity.js";
+import type { NormalizedQuantity, StockLot, StockMovement } from "./shared/model.js";
 
 export interface ApplyMovementResult {
   lot: StockLot;

@@ -4,7 +4,7 @@ import {
   recordFreshnessAssessmentRequestSchema,
   recordPrintedExpiryRequestSchema,
 } from "@groceries/contracts";
-import { operationStorageId, type AccessContext } from "../../accessContext.js";
+import { operationStorageId, type AccessContext } from "../../household/accessContext.js";
 import type { Database, DatabaseSession } from "../../db/client.js";
 import { lockOperationKey, payloadHash, readExistingOperation } from "../../operationIntents.js";
 

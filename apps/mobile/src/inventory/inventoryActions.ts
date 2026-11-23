@@ -1,0 +1,133 @@
+import type { MovementItem, PantryItem } from "../api";
+import { quantity } from "../ui/displayFormatting";
+import type { InventoryMutationOutcome } from "./inventoryMutationWorkflow";
+import { freshnessLabel, isCalendarDate } from "./kitchenScreenModel";
+
+interface InventoryActionWorkflow {
+  applyStockAction(
+    item: PantryItem,
+    kind: "consume" | "discard",
+    amount: number,
+    onApplied?: () => void,
+  ): Promise<InventoryMutationOutcome>;
+  applyStockCorrection(
+    item: PantryItem,
+    correctedRemaining: number,
+    onApplied?: () => void,
+  ): Promise<InventoryMutationOutcome>;
+  markLotOpened(item: PantryItem, onApplied?: () => void): Promise<InventoryMutationOutcome>;
+  savePrintedExpiry(item: PantryItem, date: string, onApplied?: () => void): Promise<InventoryMutationOutcome>;
+  assessLotFreshness(
+    item: PantryItem,
+    assessment: NonNullable<PantryItem["freshnessAssessment"]>["assessment"],
+    onApplied?: () => void,
+  ): Promise<InventoryMutationOutcome>;
+  undoMovement(movement: MovementItem, onApplied?: () => void): Promise<InventoryMutationOutcome>;
+}
+
+export interface InventoryActionsRuntime {
+  runBusy(work: () => Promise<void>): Promise<boolean>;
+  workflow: InventoryActionWorkflow;
+  currentUndoableMovement(): MovementItem | null;
+  clearCorrectionInput(lotId: string): void;
+  clearExpiryInput(lotId: string): void;
+  setMessage(message: string): void;
+}
+
+export function createInventoryActions(runtime: InventoryActionsRuntime) {
+  async function applyStockAction(item: PantryItem, kind: "consume" | "discard", amount: number): Promise<void> {
+    await runtime.runBusy(async () => {
+      const outcome = await runtime.workflow.applyStockAction(item, kind, amount, () => {
+        runtime.setMessage(kind === "discard" ? `Discarded ${item.displayName}` : `Used ${item.displayName}`);
+      });
+      if (outcome.status !== "applied") {
+        runtime.setMessage(outcome.status === "needs_review"
+          ? `${item.displayName} change needs review`
+          : `${item.displayName} change queued for retry`);
+      }
+    });
+  }
+
+  async function applyStockCorrection(item: PantryItem, correctedRemaining: number): Promise<void> {
+    await runtime.runBusy(async () => {
+      const outcome = await runtime.workflow.applyStockCorrection(item, correctedRemaining, () => {
+        runtime.clearCorrectionInput(item.lotId);
+        runtime.setMessage(`Corrected ${item.displayName} to ${quantity(correctedRemaining, item.unit)}`);
+      });
+      if (outcome.status !== "applied") {
+        runtime.setMessage(outcome.status === "needs_review"
+          ? `${item.displayName} correction needs review`
+          : `${item.displayName} correction queued for retry`);
+      }
+    });
+  }
+
+  async function markLotOpened(item: PantryItem): Promise<void> {
+    if (item.openedAt) return;
+    await runtime.runBusy(async () => {
+      const outcome = await runtime.workflow.markLotOpened(item, () => {
+        runtime.setMessage(`Opened ${item.displayName}`);
+      });
+      if (outcome.status !== "applied") {
+        runtime.setMessage(outcome.status === "needs_review"
+          ? `${item.displayName} open state needs review`
+          : `${item.displayName} open state queued for retry`);
+      }
+    });
+  }
+
+  async function savePrintedExpiry(item: PantryItem, date: string): Promise<void> {
+    if (item.printedExpiry || !isCalendarDate(date)) return;
+    await runtime.runBusy(async () => {
+      const outcome = await runtime.workflow.savePrintedExpiry(item, date, () => {
+        runtime.clearExpiryInput(item.lotId);
+        runtime.setMessage(`Saved printed expiry for ${item.displayName}`);
+      });
+      if (outcome.status !== "applied") {
+        runtime.setMessage(outcome.status === "needs_review"
+          ? `${item.displayName} printed expiry needs review`
+          : `${item.displayName} printed expiry queued for retry`);
+      }
+    });
+  }
+
+  async function assessLotFreshness(
+    item: PantryItem,
+    assessment: NonNullable<PantryItem["freshnessAssessment"]>["assessment"],
+  ): Promise<void> {
+    await runtime.runBusy(async () => {
+      const outcome = await runtime.workflow.assessLotFreshness(item, assessment, () => {
+        runtime.setMessage(`${item.displayName} marked ${freshnessLabel(assessment).toLowerCase()}`);
+      });
+      if (outcome.status !== "applied") {
+        runtime.setMessage(outcome.status === "needs_review"
+          ? `${item.displayName} freshness assessment needs review`
+          : `${item.displayName} freshness assessment queued for retry`);
+      }
+    });
+  }
+
+  async function undoLast(): Promise<void> {
+    const movement = runtime.currentUndoableMovement();
+    if (!movement) return;
+    await runtime.runBusy(async () => {
+      const outcome = await runtime.workflow.undoMovement(movement, () => {
+        runtime.setMessage(`Undid ${movement.kind} for ${movement.displayName}`);
+      });
+      if (outcome.status !== "applied") {
+        runtime.setMessage(outcome.status === "needs_review"
+          ? `Undo for ${movement.displayName} needs review`
+          : `Undo for ${movement.displayName} queued for retry`);
+      }
+    });
+  }
+
+  return {
+    applyStockAction,
+    applyStockCorrection,
+    markLotOpened,
+    savePrintedExpiry,
+    assessLotFreshness,
+    undoLast,
+  };
+}

@@ -5,18 +5,18 @@ import {
   recipeDefinitionRequestSchema,
   recipePreviewRequestSchema,
 } from "@groceries/contracts";
-import type { AccessContext } from "../../accessContext.js";
+import type { AccessContext } from "../../household/accessContext.js";
 import type { Database, DatabaseSession } from "../../db/client.js";
-import { cookRecipe } from "../../recipeCooking.js";
-import { previewRecipe, RecipePreviewProductReferenceError } from "../../recipePreview.js";
+import { cookRecipe } from "../../recipes/recipeCooking.js";
+import { previewRecipe, RecipePreviewProductReferenceError } from "../../recipes/recipePreview.js";
 import {
   listLatestRecipes,
   loadRecipeDefinition,
   RecipeReferenceError,
   RecipeVersionConflictError,
   saveRecipeDefinition,
-} from "../../recipes.js";
-import { createRecipeShoppingIntents } from "../../shoppingList.js";
+} from "../../recipes/recipes.js";
+import { createRecipeShoppingIntents } from "../../shopping/shoppingList.js";
 
 interface RecipeRouteDependencies {
   db: Database;

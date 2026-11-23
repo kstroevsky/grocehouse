@@ -4,36 +4,36 @@ import {
   type ReceiptDraft,
 } from "@groceries/domain";
 import type { Database } from "./db/client.js";
-import { historyMovements, historyPrices, historyPurchases } from "./historyQueries.js";
+import { historyMovements, historyPrices, historyPurchases } from "./household/historyQueries.js";
 import { matchingMetricsSummary } from "./matchingMetricsRead.js";
-import { loadPantry } from "./pantryRead.js";
-import { loadOpenStocktake, loadStocktake } from "./stocktakeRead.js";
+import { loadPantry } from "./household/pantryRead.js";
+import { loadOpenStocktake, loadStocktake } from "./inventory/stocktakeRead.js";
 import {
   createReceiptExtractionService,
   type ReceiptExtractionStrategy,
   type ReceiptExtractor,
   type ReceiptExtractorIdentity,
-} from "./receiptExtraction.js";
+} from "./receipts/receiptExtraction.js";
 import {
   createReceiptRecoveryService,
   type RecoveryPhotoDetectionCandidate,
   type RecoveryPhotoDetector,
   type RecoveryPhotoDetectorIdentity,
-} from "./receiptRecovery.js";
+} from "./receipts/receiptRecovery.js";
 import { extractReceiptFromImage, receiptOcrIdentity } from "./ocr/receiptOcr.js";
 import {
   createLocalReceiptMediaStore,
   type ReceiptMediaStore,
-} from "./receiptMediaStore.js";
+} from "./receipts/receiptMediaStore.js";
 import {
   loadProducts,
   requireAccessibleProduct,
-} from "./productCatalog.js";
+} from "./products/productCatalog.js";
 import {
   isProvisionalProductId,
   requireUnresolvedProductLine,
   resolveDraftLineWithBarcode,
-} from "./receiptProductMatching.js";
+} from "./receipts/receiptProductMatching.js";
 import { registerProductConversionRoutes } from "./routes/products/conversionRoutes.js";
 import {
   registerExternalProductDataRoutes,
@@ -62,13 +62,13 @@ import {
 import {
   type AccessContext,
   requireRequestAccess,
-} from "./accessContext.js";
+} from "./household/accessContext.js";
 import {
   createDeterministicFixtureDraft,
   loadDraft,
   persistExtractedImageDraft,
   scopeProvisionalProductId,
-} from "./receiptDraftPersistence.js";
+} from "./receipts/receiptDraftPersistence.js";
 
 export interface P1RouteDependencies {
   receiptExtractor?: ReceiptExtractor;
@@ -81,12 +81,12 @@ export interface P1RouteDependencies {
   fixtureReceipts?: Readonly<Record<"edeka" | "kaufland", ReceiptDraft>>;
 }
 
-export type { ReceiptExtractionStrategy } from "./receiptExtraction.js";
+export type { ReceiptExtractionStrategy } from "./receipts/receiptExtraction.js";
 export type {
   RecoveryPhotoDetectionCandidate,
   RecoveryPhotoDetector,
   RecoveryPhotoDetectorIdentity,
-} from "./receiptRecovery.js";
+} from "./receipts/receiptRecovery.js";
 
 function apiError(statusCode: number, message: string): Error & { statusCode: number } {
   return Object.assign(new Error(message), { statusCode });

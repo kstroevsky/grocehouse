@@ -2,33 +2,33 @@ import * as ImagePicker from "expo-image-picker";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AppState } from "react-native";
 import type * as SQLite from "expo-sqlite";
-import { getMobileAccessContext } from "./src/accessContext";
+import { getMobileAccessContext } from "./src/household/accessContext";
 import {
   lookupDraftLineBarcode,
   type UsdaFoodCandidate,
 } from "./src/api";
 import { recoverInterruptedOperations } from "./src/localDb";
 import { openLocalDatabase } from "./src/localDb/database";
-import { createMobileHouseholdLifecycle } from "./src/mobileHouseholdLifecycle";
-import { createMobileHouseholdRuntime } from "./src/mobileHouseholdRuntime";
-import { useMobileHouseholdState } from "./src/mobileHouseholdState";
-import { useMobileActionFeedback } from "./src/mobileActionFeedback";
-import { createMobileInventoryActions } from "./src/mobileInventory";
-import { useMobileInventoryUiState } from "./src/mobileInventoryUiState";
-import { createMobileQueuedChangesActions } from "./src/mobileQueuedChanges";
-import { createMobileReceiptRuntime } from "./src/mobileReceiptRuntime";
-import { useMobileReceiptState } from "./src/mobileReceiptState";
-import { createMobileStocktakeActions } from "./src/mobileStocktake";
-import { HistoryScreen } from "./src/historyScreen";
-import { KitchenScreen } from "./src/kitchenScreen";
-import { ProductDetailScreen } from "./src/productDetailScreen";
-import { useProductWorkflow } from "./src/productWorkflow";
-import { releaseRecoveryPhotoSource, retainRecoveryPhotoSource } from "./src/recoveryMedia";
-import { ReceiptIntakeScreen } from "./src/receiptIntakeScreen";
-import { ReceiptReviewScreen } from "./src/receiptReviewScreen";
-import { useReceiptReviewUiState } from "./src/receiptReviewUiState";
-import { releaseReceiptSource, retainReceiptSource } from "./src/receiptSource";
-import { StocktakeScreen } from "./src/stocktakeScreen";
+import { createMobileHouseholdLifecycle } from "./src/household/mobileHouseholdLifecycle";
+import { createMobileHouseholdRuntime } from "./src/household/mobileHouseholdRuntime";
+import { useMobileHouseholdState } from "./src/household/mobileHouseholdState";
+import { useMobileActionFeedback } from "./src/ui/mobileActionFeedback";
+import { createMobileInventoryActions } from "./src/inventory/mobileInventory";
+import { useMobileInventoryUiState } from "./src/inventory/mobileInventoryUiState";
+import { createMobileQueuedChangesActions } from "./src/offline/mobileQueuedChanges";
+import { createMobileReceiptRuntime } from "./src/receipts/mobileReceiptRuntime";
+import { useMobileReceiptState } from "./src/receipts/mobileReceiptState";
+import { createMobileStocktakeActions } from "./src/stocktake/mobileStocktake";
+import { HistoryScreen } from "./src/screens/historyScreen";
+import { KitchenScreen } from "./src/screens/kitchenScreen";
+import { ProductDetailScreen } from "./src/screens/productDetailScreen";
+import { useProductWorkflow } from "./src/products/productWorkflow";
+import { releaseRecoveryPhotoSource, retainRecoveryPhotoSource } from "./src/receipts/intake/recoveryMedia";
+import { ReceiptIntakeScreen } from "./src/screens/receiptIntakeScreen";
+import { ReceiptReviewScreen } from "./src/screens/receiptReviewScreen";
+import { useReceiptReviewUiState } from "./src/receipts/review/receiptReviewUiState";
+import { releaseReceiptSource, retainReceiptSource } from "./src/receipts/intake/receiptSource";
+import { StocktakeScreen } from "./src/screens/stocktakeScreen";
 
 type Screen = "kitchen" | "intake" | "review" | "history" | "product" | "stocktake";
 

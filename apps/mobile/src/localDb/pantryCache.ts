@@ -1,7 +1,7 @@
 import type { SQLiteDatabase } from "expo-sqlite";
 import type { PantryItem } from "../api";
-import type { AccessContext } from "../accessContext";
-import { parseCachedPantryItem } from "../pantryCache";
+import type { AccessContext } from "../household/accessContext";
+import { parseCachedPantryItem } from "../inventory/pantryCache";
 import { householdSnapshotRevisionKey, householdSyncRevisionKey } from "./keys";
 
 export async function replacePantryCacheRows(

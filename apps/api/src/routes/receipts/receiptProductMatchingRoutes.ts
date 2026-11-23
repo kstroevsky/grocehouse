@@ -5,12 +5,12 @@ import {
 } from "@groceries/contracts";
 import type { ReceiptDraft, ReceiptLineCandidate } from "@groceries/domain";
 import type { FastifyInstance, FastifyRequest } from "fastify";
-import { operationStorageId, type AccessContext } from "../../accessContext.js";
+import { operationStorageId, type AccessContext } from "../../household/accessContext.js";
 import type { Database, DatabaseSession } from "../../db/client.js";
 import { lockOperationKey, payloadHash, readExistingOperation } from "../../operationIntents.js";
-import { provisionalProductId, recordProductAliasRejection } from "../../productAliases.js";
-import { searchOpenFoodFactsProducts, type OpenFoodFactsProduct } from "../../productData.js";
-import { readLookupCache, writeLookupCache } from "../../productCatalog.js";
+import { provisionalProductId, recordProductAliasRejection } from "../../products/productAliases.js";
+import { searchOpenFoodFactsProducts, type OpenFoodFactsProduct } from "../../products/productData.js";
+import { readLookupCache, writeLookupCache } from "../../products/productCatalog.js";
 
 const SEARCH_LOOKUP_TTL_MS = 24 * 60 * 60 * 1000;
 const OPEN_FOOD_FACTS_SEARCH_CACHE_PROVIDER = "openfoodfacts_search_v2";

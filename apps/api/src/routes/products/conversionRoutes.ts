@@ -3,14 +3,14 @@ import {
   productConversionEdgeRequestSchema,
   productUnitPreferencesRequestSchema,
 } from "@groceries/contracts";
-import type { AccessContext } from "../../accessContext.js";
+import type { AccessContext } from "../../household/accessContext.js";
 import type { Database, DatabaseSession } from "../../db/client.js";
 import {
   deleteProductConversionEdge,
   loadProductConversionSettings,
   saveProductUnitPreferences,
   upsertProductConversionEdge,
-} from "../../productConversions.js";
+} from "../../products/productConversions.js";
 
 interface ProductConversionRouteDependencies {
   db: Database;

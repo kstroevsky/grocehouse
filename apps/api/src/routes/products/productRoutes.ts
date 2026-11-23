@@ -1,6 +1,6 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { usdaMapRequestSchema, usdaSearchRequestSchema } from "@groceries/contracts";
-import type { AccessContext } from "../../accessContext.js";
+import type { AccessContext } from "../../household/accessContext.js";
 import type { Database, DatabaseSession } from "../../db/client.js";
 import {
   fetchOpenPrices,
@@ -8,14 +8,14 @@ import {
   searchUsdaFoods,
   type OpenPriceObservation,
   type UsdaFoodCandidate,
-} from "../../productData.js";
+} from "../../products/productData.js";
 import {
   loadProductDetail,
   persistOpenPrices,
   persistUsdaFoodMapping,
   readLookupCache,
   writeLookupCache,
-} from "../../productCatalog.js";
+} from "../../products/productCatalog.js";
 
 const OPEN_PRICES_LOOKUP_TTL_MS = 12 * 60 * 60 * 1000;
 const USDA_LOOKUP_TTL_MS = 7 * 24 * 60 * 60 * 1000;

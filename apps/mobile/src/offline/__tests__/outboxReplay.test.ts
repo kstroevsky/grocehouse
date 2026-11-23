@@ -1,0 +1,248 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  InvalidOutboxOperationError,
+  type OutboxRecord,
+  type ReplayDispatchResult,
+} from "../outbox";
+import {
+  createOutboxReplayCoordinator,
+  type OutboxReplayRuntime,
+} from "../outboxReplay";
+
+function row(operationId: string): OutboxRecord {
+  return {
+    operation_id: operationId,
+    kind: "receipt_draft_create",
+    payload_json: "{}",
+    payload_hash: `hash:${operationId}`,
+    event_at: "2026-11-22T12:00:00.000Z",
+    state: "pending",
+    attempts: 0,
+    last_error: null,
+  };
+}
+
+function draftResult(operationId: string): ReplayDispatchResult {
+  return {
+    kind: "receipt_draft_create",
+    result: { id: `draft:${operationId}` },
+    payload: {
+      sessionId: `session:${operationId}`,
+      uri: `file:///receipt-sources/${operationId}.jpg`,
+      originalName: `${operationId}.jpg`,
+    },
+  };
+}
+
+function recoveryUploadResult(operationId: string): ReplayDispatchResult {
+  return {
+    kind: "receipt_recovery_photo_upload",
+    result: { id: `photo:${operationId}` },
+    payload: {
+      draftId: "draft-1",
+      photoId: `photo:${operationId}`,
+      uri: `file:///recovery-sources/${operationId}.jpg`,
+      originalName: `${operationId}.jpg`,
+    },
+  };
+}
+
+function makeRuntime(rows: OutboxRecord[]) {
+  const events: string[] = [];
+  const runtime: OutboxReplayRuntime = {
+    pendingRows: async () => {
+      events.push("pendingRows");
+      return rows;
+    },
+    claim: async (operationId) => {
+      events.push(`claim:${operationId}`);
+      return true;
+    },
+    dispatch: async (queued) => {
+      events.push(`dispatch:${queued.operation_id}`);
+      return draftResult(queued.operation_id);
+    },
+    apply: async (_dispatched, queued) => {
+      events.push(`apply:${queued.operation_id}`);
+    },
+    clear: async (operationId) => {
+      events.push(`clear:${operationId}`);
+    },
+    markFailed: async (operationId, error) => {
+      events.push(`failed:${operationId}:${error}`);
+    },
+    markPending: async (operationId, error) => {
+      events.push(`pending:${operationId}:${error}`);
+    },
+    releaseRecoveryPhotoSource: (uri) => {
+      events.push(`release:${uri}`);
+    },
+  };
+  return { events, runtime };
+}
+
+test("successful replay claims, dispatches, applies, then clears the row", async () => {
+  const { events, runtime } = makeRuntime([row("one")]);
+
+  const result = await createOutboxReplayCoordinator(runtime).replayQueuedOperations();
+
+  assert.deepEqual(result, { succeeded: 1, failed: 0 });
+  assert.deepEqual(events, [
+    "pendingRows",
+    "claim:one",
+    "dispatch:one",
+    "apply:one",
+    "clear:one",
+  ]);
+});
+
+test("recovery upload releases retained media only after apply and clear succeed", async () => {
+  const { events, runtime } = makeRuntime([row("recovery")]);
+  runtime.dispatch = async (queued) => {
+    events.push(`dispatch:${queued.operation_id}`);
+    return recoveryUploadResult(queued.operation_id);
+  };
+
+  const result = await createOutboxReplayCoordinator(runtime).replayQueuedOperations();
+
+  assert.deepEqual(result, { succeeded: 1, failed: 0 });
+  assert.deepEqual(events, [
+    "pendingRows",
+    "claim:recovery",
+    "dispatch:recovery",
+    "apply:recovery",
+    "clear:recovery",
+    "release:file:///recovery-sources/recovery.jpg",
+  ]);
+});
+
+test("retryable replay failures return the claimed row to pending", async () => {
+  const { events, runtime } = makeRuntime([row("retry")]);
+  runtime.dispatch = async (queued) => {
+    events.push(`dispatch:${queued.operation_id}`);
+    throw new Error("offline");
+  };
+
+  const result = await createOutboxReplayCoordinator(runtime).replayQueuedOperations();
+
+  assert.deepEqual(result, { succeeded: 0, failed: 1 });
+  assert.deepEqual(events, [
+    "pendingRows",
+    "claim:retry",
+    "dispatch:retry",
+    "pending:retry:offline",
+  ]);
+});
+
+test("permanent HTTP replay failures mark the row failed", async () => {
+  const { events, runtime } = makeRuntime([row("conflict")]);
+  runtime.dispatch = async (queued) => {
+    events.push(`dispatch:${queued.operation_id}`);
+    throw Object.assign(new Error("conflict"), { status: 409 });
+  };
+
+  const result = await createOutboxReplayCoordinator(runtime).replayQueuedOperations();
+
+  assert.deepEqual(result, { succeeded: 0, failed: 1 });
+  assert.deepEqual(events, [
+    "pendingRows",
+    "claim:conflict",
+    "dispatch:conflict",
+    "failed:conflict:conflict",
+  ]);
+});
+
+test("invalid durable commands mark the row failed", async () => {
+  const { events, runtime } = makeRuntime([row("invalid")]);
+  runtime.dispatch = async (queued) => {
+    events.push(`dispatch:${queued.operation_id}`);
+    throw new InvalidOutboxOperationError("invalid payload");
+  };
+
+  const result = await createOutboxReplayCoordinator(runtime).replayQueuedOperations();
+
+  assert.deepEqual(result, { succeeded: 0, failed: 1 });
+  assert.deepEqual(events, [
+    "pendingRows",
+    "claim:invalid",
+    "dispatch:invalid",
+    "failed:invalid:invalid payload",
+  ]);
+});
+
+test("queue replay stops after the first failed row", async () => {
+  const { events, runtime } = makeRuntime([row("one"), row("two"), row("three")]);
+  runtime.dispatch = async (queued) => {
+    events.push(`dispatch:${queued.operation_id}`);
+    if (queued.operation_id === "two") throw new Error("temporary failure");
+    return draftResult(queued.operation_id);
+  };
+
+  const result = await createOutboxReplayCoordinator(runtime).replayQueuedOperations();
+
+  assert.deepEqual(result, { succeeded: 1, failed: 1 });
+  assert.deepEqual(events, [
+    "pendingRows",
+    "claim:one",
+    "dispatch:one",
+    "apply:one",
+    "clear:one",
+    "claim:two",
+    "dispatch:two",
+    "pending:two:temporary failure",
+  ]);
+});
+
+test("replay through target preserves queue order and stops at the target", async () => {
+  const { events, runtime } = makeRuntime([row("one"), row("target"), row("after")]);
+
+  const result = await createOutboxReplayCoordinator(runtime).replayThroughOperation("target");
+
+  assert.equal(result?.kind, "receipt_draft_create");
+  assert.deepEqual(events, [
+    "pendingRows",
+    "claim:one",
+    "dispatch:one",
+    "apply:one",
+    "clear:one",
+    "claim:target",
+    "dispatch:target",
+    "apply:target",
+    "clear:target",
+  ]);
+});
+
+test("replay through target returns null when an earlier row fails", async () => {
+  const { events, runtime } = makeRuntime([row("blocker"), row("target")]);
+  runtime.dispatch = async (queued) => {
+    events.push(`dispatch:${queued.operation_id}`);
+    throw new Error("blocked");
+  };
+
+  const result = await createOutboxReplayCoordinator(runtime).replayThroughOperation("target");
+
+  assert.equal(result, null);
+  assert.deepEqual(events, [
+    "pendingRows",
+    "claim:blocker",
+    "dispatch:blocker",
+    "pending:blocker:blocked",
+  ]);
+});
+
+test("failed claim stops replay without changing row failure state", async () => {
+  const { events, runtime } = makeRuntime([row("claimed-elsewhere"), row("after")]);
+  runtime.claim = async (operationId) => {
+    events.push(`claim:${operationId}`);
+    return false;
+  };
+
+  const result = await createOutboxReplayCoordinator(runtime).replayQueuedOperations();
+
+  assert.deepEqual(result, { succeeded: 0, failed: 1 });
+  assert.deepEqual(events, [
+    "pendingRows",
+    "claim:claimed-elsewhere",
+  ]);
+});

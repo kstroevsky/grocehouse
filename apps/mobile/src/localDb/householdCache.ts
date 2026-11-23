@@ -8,7 +8,7 @@ import type {
   ProductOption,
   PurchaseItem,
 } from "../api";
-import type { AccessContext } from "../accessContext";
+import type { AccessContext } from "../household/accessContext";
 import { householdSnapshotRevisionKey, householdSyncRevisionKey } from "./keys";
 import { replacePantryCacheRows } from "./pantryCache";
 

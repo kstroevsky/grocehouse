@@ -1,0 +1,215 @@
+import { StatusBar } from "expo-status-bar";
+import { Image, ScrollView, Text, View } from "react-native";
+import type { ReceiptLineCandidate } from "@groceries/domain";
+import type {
+  ExternalProductCandidate,
+  ProductDetail,
+  ProductOption,
+  RecoveryCandidate,
+  RecoveryPhoto,
+  ReviewDraft,
+} from "../api";
+import { Button } from "../ui/appControls";
+import { styles } from "../ui/appStyles";
+import { euro } from "../ui/displayFormatting";
+import type { PendingRecoveryUpload } from "../receipts/intake/receiptIntakeWorkflow";
+import {
+  ProductDetailPreview,
+  ProductIdentitySection,
+  RecoveryEvidenceSection,
+  ReviewSection,
+} from "../receipts/review/receiptReviewPresentation";
+import { receiptReviewConfirmationState, receiptReviewScreenModel } from "../receipts/review/receiptReviewScreenModel";
+
+export function ReceiptReviewScreen(props: {
+  draft: ReviewDraft;
+  sourceUri: string;
+  busy: boolean;
+  error: string | null;
+  productOptions: ProductOption[];
+  showProductMatching: boolean;
+  matchingLineId: string | null;
+  productSearch: string;
+  productDetail: ProductDetail | null;
+  recoveryPhotos: RecoveryPhoto[];
+  recoveryUpload: PendingRecoveryUpload | null;
+  confirmationNeedsRecovery: boolean;
+  onToggleProductMatching: () => void;
+  onProductSearchChange: (value: string) => void;
+  onToggleMatch: (line: ReceiptLineCandidate) => void;
+  onCreateProduct: (line: ReceiptLineCandidate) => void;
+  onCreateGenericProduct: (line: ReceiptLineCandidate) => void;
+  onMatchProduct: (line: ReceiptLineCandidate, product: ProductOption) => void;
+  onRejectProduct: (line: ReceiptLineCandidate) => void;
+  onBarcodeLookup: (line: ReceiptLineCandidate, barcode: string, barcodeType?: "upc_e") => Promise<void>;
+  onSearchExternal: (line: ReceiptLineCandidate, query: string) => Promise<ExternalProductCandidate[]>;
+  onChooseExternal: (line: ReceiptLineCandidate, product: ExternalProductCandidate) => void;
+  onOpenProductDetail: (productId: string) => void;
+  onChooseRecoveryPhoto: () => void;
+  onTakeRecoveryPhoto: () => void;
+  onRetryRecoveryUpload: () => Promise<boolean>;
+  onRefreshRecoveryEvidence: () => Promise<boolean>;
+  onAssignRecoveryEvidence: (args: {
+    photo: RecoveryPhoto;
+    candidate: RecoveryCandidate;
+    line: ReceiptLineCandidate;
+    productId: string;
+  }) => Promise<boolean>;
+  onRejectRecoveryEvidence: (photo: RecoveryPhoto, candidate: RecoveryCandidate) => Promise<boolean>;
+  onSaveReviewedAmount: (line: ReceiptLineCandidate, paidMinor: number) => Promise<void>;
+  onDecideDuplicate: (action: "same_purchase" | "distinct_purchase") => void;
+  onRecoverConfirmation: () => void;
+  onConfirmPurchase: () => void;
+  onBack: () => void;
+}) {
+  const model = receiptReviewScreenModel(props.draft);
+  const confirmation = receiptReviewConfirmationState(model, {
+    busy: props.busy,
+    confirmationNeedsRecovery: props.confirmationNeedsRecovery,
+  });
+
+  return (
+    <View style={styles.screen}>
+      <StatusBar style="dark" />
+      <ScrollView contentContainerStyle={styles.content}>
+        <Text accessibilityRole="header" style={styles.title}>Review receipt</Text>
+        <Text style={styles.subtitle}>{props.draft.storeName} · {euro(props.draft.printedTotal.minor)}</Text>
+        <Image source={{ uri: props.sourceUri }} style={styles.receiptImage} resizeMode="contain" />
+
+        <View style={styles.card}>
+          <Text style={styles.sectionTitle}>Receipt integrity</Text>
+          <Text style={model.itemSumCheck?.state === "pass" ? styles.strong : styles.warningText}>
+            {model.itemSumCheck?.state === "pass"
+              ? "Reconciled"
+              : model.itemSumCheck?.state === "fail"
+                ? "Discrepancy"
+                : "Insufficient evidence"}
+          </Text>
+          <Text style={styles.note}>{model.itemSumCheck?.message ?? "Receipt total evidence is unavailable."}</Text>
+          {model.computedMinor !== null ? (
+            <View style={styles.summaryRow}>
+              <Text style={styles.label}>Verified line sum</Text>
+              <Text style={styles.strong}>{euro(model.computedMinor)}</Text>
+            </View>
+          ) : null}
+          <View style={styles.summaryRow}>
+            <Text style={styles.label}>Printed total</Text>
+            <Text style={styles.strong}>{euro(props.draft.printedTotal.minor)}</Text>
+          </View>
+        </View>
+
+        {model.duplicateState !== "clear" ? (
+          <View style={styles.card}>
+            <Text style={styles.sectionTitle}>Possible duplicate purchase</Text>
+            <Text style={styles.warningText}>
+              {model.duplicateState === "needs_review"
+                ? `This receipt looks like ${props.draft.duplicateReview?.matchedDraftId ?? "an earlier receipt"}. Confirm whether it is the same purchase.`
+                : model.duplicateState === "same_purchase"
+                  ? "Marked as the same purchase. Purchase confirmation is blocked to prevent duplicate stock."
+                  : "Marked as a different purchase. You can continue reviewing and confirm it normally."}
+            </Text>
+            {model.duplicateState === "needs_review" ? (
+              <>
+                <Button
+                  label="Same purchase"
+                  secondary
+                  disabled={props.busy}
+                  onPress={() => props.onDecideDuplicate("same_purchase")}
+                />
+                <Button
+                  label="Different purchase"
+                  disabled={props.busy}
+                  onPress={() => props.onDecideDuplicate("distinct_purchase")}
+                />
+              </>
+            ) : null}
+          </View>
+        ) : null}
+
+        <View style={styles.card}>
+          <Text style={styles.sectionTitle}>Product matching</Text>
+          <Text style={styles.note}>Confirmed matches from this retailer are applied automatically. Save new labels or link them to an existing product. Changes are learned after purchase confirmation.</Text>
+          <Button
+            label={props.showProductMatching
+              ? "Hide product matching"
+              : `Review product matches · ${model.unresolvedProductCount} new`}
+            secondary
+            onPress={props.onToggleProductMatching}
+          />
+          {props.showProductMatching ? (
+            <ProductIdentitySection
+              lines={model.pendingStockLines}
+              products={props.productOptions}
+              matchingLineId={props.matchingLineId}
+              search={props.productSearch}
+              disabled={props.busy}
+              onSearch={props.onProductSearchChange}
+              onToggleMatch={props.onToggleMatch}
+              onCreate={props.onCreateProduct}
+              onCreateGeneric={props.onCreateGenericProduct}
+              onMatch={props.onMatchProduct}
+              onReject={props.onRejectProduct}
+              onBarcodeLookup={props.onBarcodeLookup}
+              onSearchExternal={props.onSearchExternal}
+              onChooseExternal={props.onChooseExternal}
+              onOpenProductDetail={props.onOpenProductDetail}
+            />
+          ) : null}
+          {props.productDetail ? (
+            <ProductDetailPreview
+              detail={props.productDetail}
+              onOpen={() => props.onOpenProductDetail(props.productDetail!.product.id)}
+            />
+          ) : null}
+        </View>
+
+        {(model.unresolvedProductCount > 0 || props.recoveryPhotos.length > 0 || props.recoveryUpload) ? (
+          <RecoveryEvidenceSection
+            draftId={props.draft.id}
+            photos={props.recoveryPhotos}
+            pendingUpload={props.recoveryUpload}
+            lines={model.stockLines}
+            unresolvedLines={model.unresolvedStockLines}
+            products={props.productOptions}
+            disabled={props.busy}
+            onChoosePhoto={props.onChooseRecoveryPhoto}
+            onTakePhoto={props.onTakeRecoveryPhoto}
+            onRetryUpload={props.onRetryRecoveryUpload}
+            onRefresh={props.onRefreshRecoveryEvidence}
+            onAssign={props.onAssignRecoveryEvidence}
+            onReject={props.onRejectRecoveryEvidence}
+          />
+        ) : null}
+
+        <ReviewSection
+          title="Needs review"
+          lines={model.needsReview}
+          onSaveAmount={props.onSaveReviewedAmount}
+          disabled={props.busy}
+        />
+        <ReviewSection title="Ready to approve" lines={model.readyForConfirmation} />
+        <ReviewSection title="Pending · unresolved evidence" lines={model.unresolvedEvidence} />
+        <ReviewSection title="Confirmed" lines={model.confirmedLines} />
+
+        {props.confirmationNeedsRecovery ? (
+          <>
+            <Text accessibilityRole="alert" style={styles.error}>The previous confirmation conflicted with current server state and needs review.</Text>
+            <Button
+              label="Refresh receipt for recovery"
+              secondary
+              onPress={props.onRecoverConfirmation}
+              disabled={props.busy}
+            />
+          </>
+        ) : null}
+        <Button
+          label={confirmation.label}
+          onPress={props.onConfirmPurchase}
+          disabled={confirmation.disabled}
+        />
+        <Button label="Back to Kitchen" secondary onPress={props.onBack} />
+        {props.error ? <Text accessibilityRole="alert" style={styles.error}>{props.error}</Text> : null}
+      </ScrollView>
+    </View>
+  );
+}

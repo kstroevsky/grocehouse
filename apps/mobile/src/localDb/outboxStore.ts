@@ -1,11 +1,11 @@
 import type { SQLiteDatabase } from "expo-sqlite";
-import type { AccessContext } from "../accessContext";
+import type { AccessContext } from "../household/accessContext";
 import {
   assertOperationPayloadCompatible,
   replayablePendingPrefix,
   serializeOutboxPayload,
   type OutboxRecord,
-} from "../outbox";
+} from "../offline/outbox";
 
 export interface OutboxRow extends OutboxRecord {}
 

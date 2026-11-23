@@ -7,21 +7,21 @@ import {
   refreshMinimumStockRequestSchema,
   resolveShoppingIntentRequestSchema,
 } from "@groceries/contracts";
-import type { AccessContext } from "../../accessContext.js";
+import type { AccessContext } from "../../household/accessContext.js";
 import type { Database } from "../../db/client.js";
 import {
   deleteMinimumStockRule,
   listMinimumStockRules,
   refreshMinimumStockIntents,
   upsertMinimumStockRule,
-} from "../../minimumStock.js";
+} from "../../inventory/minimumStock.js";
 import {
   createDepletionShoppingIntent,
   createExplicitShoppingIntent,
   listShoppingIntents,
   resolveShoppingIntent,
-} from "../../shoppingList.js";
-import { listRecurringShoppingSuggestions } from "../../recurringShopping.js";
+} from "../../shopping/shoppingList.js";
+import { listRecurringShoppingSuggestions } from "../../shopping/recurringShopping.js";
 
 interface ShoppingRouteDependencies {
   db: Database;

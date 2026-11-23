@@ -1,4 +1,4 @@
-import type { AccessContext } from "../accessContext";
+import type { AccessContext } from "../household/accessContext";
 
 export function activeReceiptSessionKey(access: AccessContext): string {
   return `active_receipt_session:${access.householdId}:${access.memberId}`;
