@@ -17,6 +17,10 @@ type ApiError = (statusCode: number, message: string) => Error & { statusCode: n
 type HouseholdListReader = (db: DatabaseSession, householdId: string) => Promise<unknown[]>;
 type HouseholdValueReader = (db: DatabaseSession, householdId: string) => Promise<unknown>;
 
+const HOUSEHOLD_BACKUP_HTTP_LIMIT_BYTES = 4 * 1024 * 1024;
+const HOUSEHOLD_BACKUP_TOO_LARGE_MESSAGE =
+  "Logical household backup exceeds the 4 MiB API limit. Use the PostgreSQL backup plus retained receipt media recovery procedure.";
+
 interface HouseholdRouteDependencies {
   db: Database;
   accessFor(request: FastifyRequest): AccessContext;
@@ -47,7 +51,11 @@ export function registerHouseholdRoutes(
 ): void {
   app.get("/household/backup", async (request) => {
     const access = accessFor(request);
-    return { backup: await exportHouseholdBackup(db, access.householdId) };
+    const backup = await exportHouseholdBackup(db, access.householdId);
+    if (Buffer.byteLength(JSON.stringify(backup)) > HOUSEHOLD_BACKUP_HTTP_LIMIT_BYTES) {
+      throw apiError(413, HOUSEHOLD_BACKUP_TOO_LARGE_MESSAGE);
+    }
+    return { backup };
   });
 
   app.get<{ Querystring: { revision?: string } }>("/household/sync", async (request) => {
@@ -80,29 +88,47 @@ export function registerHouseholdRoutes(
     });
   });
 
-  app.post("/household/backup/validate", async (request) => {
-    const access = accessFor(request);
-    try {
-      return { valid: true, summary: householdBackupSummary(decodeHouseholdBackup(request.body, access.householdId)) };
-    } catch (error) {
-      throw apiError(400, error instanceof Error ? error.message : "Invalid household backup");
-    }
-  });
-
-  app.post("/household/backup/import", async (request) => {
-    const access = accessFor(request);
-    let backup;
-    try {
-      backup = decodeHouseholdBackup(request.body, access.householdId);
-    } catch (error) {
-      throw apiError(400, error instanceof Error ? error.message : "Invalid household backup");
-    }
-    try {
-      return { result: await importHouseholdBackup(db, backup) };
-    } catch (error) {
-      if (error instanceof HouseholdBackupImportConflictError) throw apiError(409, error.message);
-      if (error instanceof HouseholdBackupSchemaError) throw apiError(400, error.message);
+  const backupRouteOptions = {
+    bodyLimit: HOUSEHOLD_BACKUP_HTTP_LIMIT_BYTES,
+    errorHandler(error: Error & { code?: string }) {
+      if (error.code === "FST_ERR_CTP_BODY_TOO_LARGE") {
+        throw apiError(413, HOUSEHOLD_BACKUP_TOO_LARGE_MESSAGE);
+      }
       throw error;
-    }
-  });
+    },
+  };
+
+  app.post(
+    "/household/backup/validate",
+    backupRouteOptions,
+    async (request) => {
+      const access = accessFor(request);
+      try {
+        return { valid: true, summary: householdBackupSummary(decodeHouseholdBackup(request.body, access.householdId)) };
+      } catch (error) {
+        throw apiError(400, error instanceof Error ? error.message : "Invalid household backup");
+      }
+    },
+  );
+
+  app.post(
+    "/household/backup/import",
+    backupRouteOptions,
+    async (request) => {
+      const access = accessFor(request);
+      let backup;
+      try {
+        backup = decodeHouseholdBackup(request.body, access.householdId);
+      } catch (error) {
+        throw apiError(400, error instanceof Error ? error.message : "Invalid household backup");
+      }
+      try {
+        return { result: await importHouseholdBackup(db, backup) };
+      } catch (error) {
+        if (error instanceof HouseholdBackupImportConflictError) throw apiError(409, error.message);
+        if (error instanceof HouseholdBackupSchemaError) throw apiError(400, error.message);
+        throw error;
+      }
+    },
+  );
 }

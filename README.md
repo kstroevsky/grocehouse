@@ -90,7 +90,31 @@ Create a verified custom-format PostgreSQL backup with this command.
 pnpm db:backup
 ```
 
-The command writes a private timestamped archive under `backups/` unless another directory is passed. Restore verification uses an empty disposable target database.
+The command writes a private timestamped archive under `backups/` unless another directory is passed. A complete recovery set also needs the retained receipt-media root named by `GROCERIES_RECEIPT_MEDIA_DIR`. Quiesce API writers while taking the paired database and media snapshots so both represent one recovery point.
+
+```bash
+export RECOVERY_DIR=/secure/grocehouse-recovery
+mkdir -p "$RECOVERY_DIR"
+bash scripts/db-backup.sh "$RECOVERY_DIR"
+tar -C "$GROCERIES_RECEIPT_MEDIA_DIR" -cf "$RECOVERY_DIR/receipt-media.tar" .
+```
+
+Restore the database archive into an empty PostgreSQL database, restore the matching media archive into an empty media root, then apply any migrations added after the archive was created. Verify the recovered target before routing application traffic to it.
+
+```bash
+pg_restore --exit-on-error --no-owner --no-acl --dbname "$RECOVERY_DATABASE_URL" "$RECOVERY_DUMP"
+mkdir -p "$RECOVERY_MEDIA_DIR"
+tar -C "$RECOVERY_MEDIA_DIR" -xf "$RECOVERY_MEDIA_ARCHIVE"
+DATABASE_URL="$RECOVERY_DATABASE_URL" pnpm db:migrate
+```
+
+The logical household backup API has a 4 MiB payload envelope. Backups within that envelope can be exported, validated and imported through the household backup routes. Larger households receive HTTP 413 guidance to use the PostgreSQL plus retained-media recovery procedure above. The v1 logical payload remains unchanged.
+
+Run the disposable recovery rehearsal with this command. It restores a populated PostgreSQL 17 dump and matching media snapshot into separate targets, checks rules, explicit and derived shopping intents, ledger references, historical committed operations and media readability, exercises missing and corrupt media, and restores a schema-020 archive before applying migrations 021–022.
+
+```bash
+pnpm db:recovery:verify
+```
 
 The round-two audit's `INSTALL.md` checklist came from the external template used during the audit. Project-specific working guidance now lives in the root and scoped `AGENTS.md` files plus the documents linked above.
 
