@@ -19,6 +19,7 @@ export interface MobileHouseholdLifecycleDependencies<Database, State extends st
   appState: AppStateChangeSource<State>;
   appStateRef: MutableState<State>;
   activeState: State;
+  closeDatabase(database: Database): Promise<void>;
   onDatabase(database: Database): void;
   onError(reason: unknown): void;
 }
@@ -28,6 +29,7 @@ export function createMobileHouseholdLifecycle<Database, State extends string>(
 ) {
   function initialize(): () => void {
     let active = true;
+    let publishedDatabase: Database | null = null;
     void initializeHouseholdDatabase<Database>({
       openDatabase: dependencies.openDatabase,
       isActive: () => active,
@@ -35,12 +37,21 @@ export function createMobileHouseholdLifecycle<Database, State extends string>(
       refreshLocal: (database) => dependencies.createRuntime(database).refreshLocal(),
       replayQueuedOperations: (database) => dependencies.createRuntime(database).replayQueuedOperations(),
       refreshRemote: (database) => dependencies.createRuntime(database).refreshRemote(),
-      onDatabase: dependencies.onDatabase,
+      closeDatabase: dependencies.closeDatabase,
+      onDatabase: (database) => {
+        publishedDatabase = database;
+        dependencies.onDatabase(database);
+      },
       onError: dependencies.onError,
     });
 
     return () => {
       active = false;
+      if (publishedDatabase !== null) {
+        const database = publishedDatabase;
+        publishedDatabase = null;
+        void dependencies.closeDatabase(database).catch(() => undefined);
+      }
     };
   }
 

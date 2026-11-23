@@ -61,6 +61,9 @@ test("mobile household lifecycle preserves startup recovery, replay, refresh, an
     appState: appState.source,
     appStateRef: appState.ref,
     activeState: "active",
+    closeDatabase: async () => {
+      events.push("close");
+    },
     onDatabase: () => {
       events.push("ready");
       markReady();
@@ -80,7 +83,63 @@ test("mobile household lifecycle preserves startup recovery, replay, refresh, an
     "refresh-local",
     "refresh-remote",
     "ready",
+    "close",
   ]);
+});
+
+test("mobile household lifecycle cleanup during recovery suppresses later runtime work and publication", async () => {
+  const database = { name: "household" };
+  const appState = createAppState("active");
+  const events: string[] = [];
+  let markRecoveryStarted!: () => void;
+  let finishRecovery!: () => void;
+  const recoveryStarted = new Promise<void>((resolve) => {
+    markRecoveryStarted = resolve;
+  });
+  const recovery = new Promise<void>((resolve) => {
+    finishRecovery = resolve;
+  });
+
+  const lifecycle = createMobileHouseholdLifecycle<TestDatabase, TestState>({
+    openDatabase: async () => {
+      events.push("open");
+      return database;
+    },
+    recoverInterruptedOperations: () => {
+      events.push("recover");
+      markRecoveryStarted();
+      return recovery;
+    },
+    createRuntime: () => ({
+      refreshLocal: async () => {
+        events.push("refresh-local");
+      },
+      replayQueuedOperations: async () => {
+        events.push("replay");
+        return { succeeded: 0, failed: 0 };
+      },
+      refreshRemote: async () => {
+        events.push("refresh-remote");
+      },
+      synchronizeHouseholdState: async () => ({ succeeded: 0, failed: 0 }),
+    }),
+    appState: appState.source,
+    appStateRef: appState.ref,
+    activeState: "active",
+    closeDatabase: async () => {
+      events.push("close");
+    },
+    onDatabase: () => events.push("ready"),
+    onError: () => events.push("error"),
+  });
+
+  const cleanup = lifecycle.initialize();
+  await recoveryStarted;
+  cleanup();
+  finishRecovery();
+  await new Promise<void>((resolve) => setImmediate(resolve));
+
+  assert.deepEqual(events, ["open", "recover", "close"]);
 });
 
 test("mobile household lifecycle routes foreground activation through the shared household runtime", async () => {
@@ -108,6 +167,7 @@ test("mobile household lifecycle routes foreground activation through the shared
     appState: appState.source,
     appStateRef: appState.ref,
     activeState: "active",
+    closeDatabase: async () => undefined,
     onDatabase: () => undefined,
     onError: (reason) => assert.fail(`Unexpected lifecycle error: ${String(reason)}`),
   });

@@ -1,4 +1,4 @@
-import { useReducer } from "react";
+import { useReducer, useRef } from "react";
 import {
   fetchProductDetail,
   mapUsdaFood,
@@ -17,10 +17,10 @@ export interface ProductWorkflowState<ReturnTarget> {
 
 export type ProductWorkflowAction<ReturnTarget> =
   | { type: "open"; detail: ProductDetail; returnTo: ReturnTarget }
-  | { type: "replace_detail"; detail: ProductDetail }
+  | { type: "replace_detail"; detail: ProductDetail; expectedProductId?: string }
   | { type: "set_query"; query: string }
-  | { type: "set_candidates"; candidates: UsdaFoodCandidate[] }
-  | { type: "map_food"; detail: ProductDetail }
+  | { type: "set_candidates"; candidates: UsdaFoodCandidate[]; expectedProductId?: string }
+  | { type: "map_food"; detail: ProductDetail; expectedProductId?: string }
   | { type: "clear_detail" };
 
 export function productWorkflowReducer<ReturnTarget>(
@@ -35,17 +35,66 @@ export function productWorkflowReducer<ReturnTarget>(
       usdaCandidates: [],
     };
   }
-  if (action.type === "replace_detail") return { ...state, detail: action.detail };
+  if (action.type === "replace_detail") {
+    if (action.expectedProductId && state.detail?.product.id !== action.expectedProductId) return state;
+    return { ...state, detail: action.detail };
+  }
   if (action.type === "set_query") return { ...state, usdaQuery: action.query };
-  if (action.type === "set_candidates") return { ...state, usdaCandidates: action.candidates };
-  if (action.type === "map_food") return { ...state, detail: action.detail, usdaCandidates: [] };
+  if (action.type === "set_candidates") {
+    if (action.expectedProductId && state.detail?.product.id !== action.expectedProductId) return state;
+    return { ...state, usdaCandidates: action.candidates };
+  }
+  if (action.type === "map_food") {
+    if (action.expectedProductId && state.detail?.product.id !== action.expectedProductId) return state;
+    return { ...state, detail: action.detail, usdaCandidates: [] };
+  }
   return { ...state, detail: null };
+}
+
+export interface ProductRequestTracker {
+  begin(): number;
+  invalidate(): void;
+  isCurrent(request: number): boolean;
+}
+
+export function createProductRequestTracker(): ProductRequestTracker {
+  let generation = 0;
+  return {
+    begin() {
+      generation += 1;
+      return generation;
+    },
+    invalidate() {
+      generation += 1;
+    },
+    isCurrent(request) {
+      return generation === request;
+    },
+  };
+}
+
+export async function resolveCurrentProductRequest<Result>(
+  tracker: ProductRequestTracker,
+  request: number,
+  load: () => Promise<Result>,
+  isContextCurrent: () => boolean = () => true,
+): Promise<{ current: true; value: Result } | { current: false }> {
+  try {
+    const value = await load();
+    return tracker.isCurrent(request) && isContextCurrent()
+      ? { current: true, value }
+      : { current: false };
+  } catch (reason) {
+    if (tracker.isCurrent(request) && isContextCurrent()) throw reason;
+    return { current: false };
+  }
 }
 
 export function useProductWorkflow<ReturnTarget>(args: {
   initialReturnTo: ReturnTarget;
   runBusy(work: () => Promise<void>): Promise<boolean>;
   setMessage(message: string): void;
+  isReturnTargetCurrent(returnTo: ReturnTarget): boolean;
   showProductScreen(): void;
 }) {
   const [state, dispatch] = useReducer(productWorkflowReducer<ReturnTarget>, {
@@ -54,11 +103,24 @@ export function useProductWorkflow<ReturnTarget>(args: {
     usdaQuery: "",
     usdaCandidates: [],
   });
+  const requestTrackerRef = useRef<ProductRequestTracker | null>(null);
+  if (!requestTrackerRef.current) requestTrackerRef.current = createProductRequestTracker();
+  const requestTracker = requestTrackerRef.current;
+  const usdaQueryRef = useRef(state.usdaQuery);
+  usdaQueryRef.current = state.usdaQuery;
 
   async function openProductDetail(productId: string, returnTo: ReturnTarget) {
+    const request = requestTracker.begin();
     await args.runBusy(async () => {
-      const detail = await fetchProductDetail(productId);
-      dispatch({ type: "open", detail, returnTo });
+      const result = await resolveCurrentProductRequest(
+        requestTracker,
+        request,
+        () => fetchProductDetail(productId),
+        () => args.isReturnTargetCurrent(returnTo),
+      );
+      if (!result.current) return;
+      usdaQueryRef.current = result.value.product.displayName;
+      dispatch({ type: "open", detail: result.value, returnTo });
       args.showProductScreen();
     });
   }
@@ -66,8 +128,11 @@ export function useProductWorkflow<ReturnTarget>(args: {
   async function refreshProductPrices() {
     if (!state.detail) return;
     const productId = state.detail.product.id;
+    const request = requestTracker.begin();
     await args.runBusy(async () => {
-      dispatch({ type: "replace_detail", detail: await refreshOpenPrices(productId) });
+      const result = await resolveCurrentProductRequest(requestTracker, request, () => refreshOpenPrices(productId));
+      if (!result.current) return;
+      dispatch({ type: "replace_detail", detail: result.value, expectedProductId: productId });
       args.setMessage("Public price observations refreshed");
     });
   }
@@ -76,20 +141,37 @@ export function useProductWorkflow<ReturnTarget>(args: {
     if (!state.detail) return;
     const productId = state.detail.product.id;
     const query = state.usdaQuery;
+    const request = requestTracker.begin();
     await args.runBusy(async () => {
-      const candidates = await searchUsdaFoods(productId, query);
-      dispatch({ type: "set_candidates", candidates });
-      args.setMessage(`${candidates.length} USDA food candidate${candidates.length === 1 ? "" : "s"} found`);
+      const result = await resolveCurrentProductRequest(
+        requestTracker,
+        request,
+        () => searchUsdaFoods(productId, query),
+      );
+      if (!result.current || usdaQueryRef.current !== query) return;
+      dispatch({ type: "set_candidates", candidates: result.value, expectedProductId: productId });
+      args.setMessage(`${result.value.length} USDA food candidate${result.value.length === 1 ? "" : "s"} found`);
     });
   }
 
   async function selectGenericFood(candidate: UsdaFoodCandidate) {
     if (!state.detail) return;
     const productId = state.detail.product.id;
+    const request = requestTracker.begin();
     await args.runBusy(async () => {
-      dispatch({ type: "map_food", detail: await mapUsdaFood(productId, candidate.fdcId) });
+      const result = await resolveCurrentProductRequest(
+        requestTracker,
+        request,
+        () => mapUsdaFood(productId, candidate.fdcId),
+      );
+      if (!result.current) return;
+      dispatch({ type: "map_food", detail: result.value, expectedProductId: productId });
       args.setMessage(`USDA mapping saved · ${candidate.description}`);
     });
+  }
+
+  function invalidateProductRequests() {
+    requestTracker.invalidate();
   }
 
   return {
@@ -97,11 +179,19 @@ export function useProductWorkflow<ReturnTarget>(args: {
     productReturnScreen: state.returnTo,
     usdaQuery: state.usdaQuery,
     usdaCandidates: state.usdaCandidates,
-    setUsdaQuery: (query: string) => dispatch({ type: "set_query", query }),
-    setProductDetail: (detail: ProductDetail | null) => dispatch(
-      detail ? { type: "replace_detail", detail } : { type: "clear_detail" },
-    ),
-    clearProductDetail: () => dispatch({ type: "clear_detail" }),
+    setUsdaQuery: (query: string) => {
+      usdaQueryRef.current = query;
+      dispatch({ type: "set_query", query });
+    },
+    setProductDetail: (detail: ProductDetail | null) => {
+      invalidateProductRequests();
+      dispatch(detail ? { type: "replace_detail", detail } : { type: "clear_detail" });
+    },
+    clearProductDetail: () => {
+      invalidateProductRequests();
+      dispatch({ type: "clear_detail" });
+    },
+    invalidateProductRequests,
     openProductDetail,
     refreshProductPrices,
     searchGenericFood,

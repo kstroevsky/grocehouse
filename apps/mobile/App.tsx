@@ -44,6 +44,8 @@ export default function App() {
   const householdState = useMobileHouseholdState();
   const [stocktakeInput, setStocktakeInput] = useState("");
   const actionFeedback = useMobileActionFeedback();
+  const screenRef = useRef(screen);
+  screenRef.current = screen;
   const {
     productDetail,
     productReturnScreen,
@@ -51,6 +53,7 @@ export default function App() {
     usdaCandidates,
     setUsdaQuery,
     setProductDetail,
+    invalidateProductRequests,
     openProductDetail,
     refreshProductPrices,
     searchGenericFood,
@@ -59,6 +62,7 @@ export default function App() {
     initialReturnTo: "kitchen",
     runBusy: actionFeedback.runBusy,
     setMessage: actionFeedback.setMessage,
+    isReturnTargetCurrent: (returnTo) => screenRef.current === returnTo,
     showProductScreen: () => setScreen("product"),
   });
   const receiptReviewUiState = useReceiptReviewUiState(householdState.products, receiptState.draft);
@@ -103,6 +107,7 @@ export default function App() {
     appState: AppState,
     appStateRef: appState,
     activeState: "active",
+    closeDatabase: (database: SQLite.SQLiteDatabase) => database.closeAsync(),
     onDatabase: setDb,
     onError: actionFeedback.reportError,
   });
@@ -226,7 +231,10 @@ export default function App() {
       onUsdaQueryChange={setUsdaQuery}
       onSearchGenericFood={searchGenericFood}
       onSelectGenericFood={selectGenericFood}
-      onBack={() => setScreen(productReturnScreen)}
+      onBack={() => {
+        invalidateProductRequests();
+        setScreen(productReturnScreen);
+      }}
     />;
   }
 

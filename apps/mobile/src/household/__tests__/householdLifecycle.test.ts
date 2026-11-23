@@ -108,6 +108,7 @@ test("a failed local recovery step stops startup and reports the failure", async
   const errors: unknown[] = [];
   let replayed = false;
   let becameReady = false;
+  let closed = false;
 
   await initializeHouseholdDatabase({
     openDatabase: async () => ({ name: "household" }),
@@ -121,6 +122,9 @@ test("a failed local recovery step stops startup and reports the failure", async
       return { succeeded: 0, failed: 0 };
     },
     refreshRemote: async () => undefined,
+    closeDatabase: async () => {
+      closed = true;
+    },
     onDatabase: () => {
       becameReady = true;
     },
@@ -130,6 +134,7 @@ test("a failed local recovery step stops startup and reports the failure", async
   assert.deepEqual(errors, [recoveryFailure]);
   assert.equal(replayed, false);
   assert.equal(becameReady, false);
+  assert.equal(closed, true);
 });
 
 test("database resolution after unmount does not start recovery or update UI state", async () => {
@@ -157,6 +162,9 @@ test("database resolution after unmount does not start recovery or update UI sta
     refreshRemote: async () => {
       events.push("refresh-remote");
     },
+    closeDatabase: async () => {
+      events.push("close");
+    },
     onDatabase: () => events.push("ready"),
     onError: () => events.push("error"),
   });
@@ -165,7 +173,52 @@ test("database resolution after unmount does not start recovery or update UI sta
   resolveDatabase(database);
   await startup;
 
-  assert.deepEqual(events, []);
+  assert.deepEqual(events, ["close"]);
+});
+
+test("startup cleanup during recovery prevents later refresh, replay, remote sync, and publication", async () => {
+  let active = true;
+  let markRecoveryStarted!: () => void;
+  let finishRecovery!: () => void;
+  const recoveryStarted = new Promise<void>((resolve) => {
+    markRecoveryStarted = resolve;
+  });
+  const recovery = new Promise<void>((resolve) => {
+    finishRecovery = resolve;
+  });
+  const events: string[] = [];
+
+  const startup = initializeHouseholdDatabase({
+    openDatabase: async () => ({ name: "household" }),
+    isActive: () => active,
+    recoverInterruptedOperations: () => {
+      events.push("recover");
+      markRecoveryStarted();
+      return recovery;
+    },
+    refreshLocal: async () => {
+      events.push("refresh-local");
+    },
+    replayQueuedOperations: async () => {
+      events.push("replay");
+      return { succeeded: 0, failed: 0 };
+    },
+    refreshRemote: async () => {
+      events.push("refresh-remote");
+    },
+    closeDatabase: async () => {
+      events.push("close");
+    },
+    onDatabase: () => events.push("ready"),
+    onError: () => events.push("error"),
+  });
+
+  await recoveryStarted;
+  active = false;
+  finishRecovery();
+  await startup;
+
+  assert.deepEqual(events, ["recover", "close"]);
 });
 
 test("a startup failure after unmount is not reported to an inactive screen", async () => {
