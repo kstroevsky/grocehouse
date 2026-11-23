@@ -25,6 +25,12 @@ The original audit applied the staged root `AGENTS.md`, `apps/api/AGENTS.md`, `a
 
 On the follow-up check, the staged blobs still matched the audit baseline. Fresh typecheck passed, along with five focused API composition/fixture tests and twelve mobile migration/lifecycle/runtime tests, all with zero skips. The receipt scoring command again reported an open gate with zero receipts and zero runs.
 
+## Round-two implementation evidence
+
+| Slice | Executed evidence |
+| --- | --- |
+| R02 migration atomicity and rollout | The migration runner now uses the existing pinned `Database.transaction` session for marker setup, migration SQL and marker writes. PostgreSQL acquires a transaction-scoped advisory lock before marker setup, then rechecks markers while holding the lock. PGlite fault injection proves failed DDL and marker setup roll back together and retry cleanly. A historical state through migration 020 with linked household, receipt, purchase, stock-ledger and shopping rows upgrades through migrations 021–022 without losing those rows. A stranded unmarked schema stops with recovery guidance and preserves existing data. The disposable PostgreSQL 17 gate ran the independent-session rollback oracle, two overlapping runners and stranded-state case, then completed the full API suite with 162 passed and zero skipped. The fresh default workspace suite also completed with no failures after the R02 implementation. |
+
 ## Codegraph cross-checks
 
 Codegraph's indexed source and caller output identified composition, workflow ownership and fan-out. Test adjacency is a navigation aid. I used actual test files and runtime probes to assess behavior. [Saved graph excerpts](evidence-round-2/codegraph-summary.txt)
@@ -66,7 +72,7 @@ The first draft's primary baseline was `0d494a3`. I compared its file sizes with
 
 ## Safeguard review
 
-The checks in the plan identify what a regression test should fail on. The probes above are current evidence. New tests and refactor implementation are future work.
+The checks in the plan identify what a regression test should fail on. The probes above and the implementation table record current evidence. Remaining slices still require their own tests and refactor evidence.
 
 | Risk | Independent oracle and ineffective-test check |
 | --- | --- |
