@@ -1,0 +1,152 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  barcodeLookupRequestSchema,
+  confirmDraftRequestSchema,
+  confirmPurchaseRequestSchema,
+  createFixtureDraftRequestSchema,
+  moneySchema,
+  priceBasisSchema,
+  quantitySchema,
+  receiptDraftSchema,
+  receiptIntegrityCheckSchema,
+  receiptLineCandidateSchema,
+  receiptLineRoleSchema,
+  receiptRecoveryAssignmentRequestSchema,
+  receiptRecoveryCandidateRequestSchema,
+  resolveDraftLineProductRequestSchema,
+  resolveDuplicateReviewRequestSchema,
+  updateDraftLineRequestSchema,
+} from "@groceries/contracts";
+
+const operationId = "operation-0001";
+const eventAt = "2026-11-21T12:00:00.000Z";
+const money = { minor: 129, currency: "EUR" as const };
+const receiptDraft = {
+  id: "draft-001",
+  storeName: "Edeka",
+  purchasedAt: eventAt,
+  currency: "EUR" as const,
+  printedTotal: money,
+  parser: { provider: "test-parser", version: "1" },
+  lines: [{
+    id: "line-001",
+    sequence: 0,
+    rawText: "MILK 1L",
+    role: "stock" as const,
+    paidAmount: money,
+  }],
+};
+
+test("receipt primitives preserve supported roles, price bases and integrity evidence", () => {
+  const roles = ["stock", "discount", "deposit", "bag", "tax", "tender", "total", "other"];
+  for (const role of roles) assert.equal(receiptLineRoleSchema.parse(role), role);
+
+  assert.deepEqual(moneySchema.parse(money), money);
+  assert.deepEqual(quantitySchema.parse({ value: 1, unit: "l" }), { value: 1, unit: "l" });
+
+  const priceBases = [
+    { kind: "line", paid: money },
+    { kind: "package", paid: money, packages: 2 },
+    { kind: "piece", paid: money, pieces: 3 },
+    { kind: "mass", paid: money, quantity: { value: 500, unit: "g" } },
+    { kind: "volume", paid: money, quantity: { value: 1, unit: "l" } },
+  ];
+  for (const priceBasis of priceBases) assert.deepEqual(priceBasisSchema.parse(priceBasis), priceBasis);
+
+  const line = {
+    ...receiptDraft.lines[0],
+    acquisitionQuantity: { value: 1, unit: "l" },
+    explicitCount: 2,
+    priceBasis: priceBases[2],
+    productId: "product-001",
+    productResolution: "manual",
+    confidence: 0.9,
+    confirmationState: "pending",
+  };
+  assert.deepEqual(receiptLineCandidateSchema.parse(line), line);
+
+  const integrityCheck = {
+    rule: "receipt_total",
+    state: "insufficient_evidence",
+    message: "The printed total is partially unreadable",
+    evidence: { unreadableLines: ["line-002"] },
+  };
+  assert.deepEqual(receiptIntegrityCheckSchema.parse(integrityCheck), integrityCheck);
+  assert.equal(receiptIntegrityCheckSchema.safeParse({ ...integrityCheck, state: "unknown" }).success, false);
+  assert.deepEqual(receiptDraftSchema.parse(receiptDraft), receiptDraft);
+});
+
+test("purchase confirmation preserves the current nested receipt payload", () => {
+  const payload = { operationId, draft: receiptDraft };
+  assert.deepEqual(confirmPurchaseRequestSchema.parse(payload), payload);
+  assert.equal(confirmPurchaseRequestSchema.safeParse({ operationId }).success, false);
+  assert.equal(confirmPurchaseRequestSchema.safeParse({ operationId: "short", draft: receiptDraft }).success, false);
+});
+
+test("fixture draft creation validates its intake identity and fixture", () => {
+  const payload = { intakeId: "intake-0001", fixtureId: "edeka", originalName: "receipt.png" };
+  assert.deepEqual(createFixtureDraftRequestSchema.parse(payload), payload);
+  assert.equal(createFixtureDraftRequestSchema.safeParse({ ...payload, fixtureId: "unknown" }).success, false);
+});
+
+test("confirmation supports legacy requests and paired revision preconditions", () => {
+  const legacy = { operationId };
+  const guarded = { operationId, reviewRevision: 3, productMatchRevision: 5 };
+  assert.deepEqual(confirmDraftRequestSchema.parse(legacy), legacy);
+  assert.deepEqual(confirmDraftRequestSchema.parse(guarded), guarded);
+  assert.equal(confirmDraftRequestSchema.safeParse({ operationId, reviewRevision: 3 }).success, false);
+  assert.equal(confirmDraftRequestSchema.safeParse({ operationId, productMatchRevision: 5 }).success, false);
+  assert.equal(confirmDraftRequestSchema.safeParse({ ...guarded, lineIds: ["line-1", "line-1"] }).success, false);
+});
+
+test("receipt review mutations preserve legacy shapes and require complete guards", () => {
+  assert.deepEqual(resolveDuplicateReviewRequestSchema.parse({ action: "same_purchase" }), {
+    action: "same_purchase",
+  });
+  assert.equal(resolveDuplicateReviewRequestSchema.safeParse({ action: "same_purchase", operationId }).success, false);
+
+  assert.deepEqual(updateDraftLineRequestSchema.parse({ paidMinor: 129 }), { paidMinor: 129 });
+  assert.deepEqual(
+    updateDraftLineRequestSchema.parse({ paidMinor: 129, operationId, reviewRevision: 3 }),
+    { paidMinor: 129, operationId, reviewRevision: 3 },
+  );
+  assert.equal(updateDraftLineRequestSchema.safeParse({ paidMinor: 129, reviewRevision: 3 }).success, false);
+
+  const legacyDecision = { action: "match", productId: "product-001", source: "manual" };
+  const guardedDecision = { ...legacyDecision, operationId, reviewRevision: 3, productMatchRevision: 5 };
+  assert.deepEqual(resolveDraftLineProductRequestSchema.parse(legacyDecision), legacyDecision);
+  assert.deepEqual(resolveDraftLineProductRequestSchema.parse(guardedDecision), guardedDecision);
+  assert.equal(resolveDraftLineProductRequestSchema.safeParse({ ...legacyDecision, operationId }).success, false);
+});
+
+test("barcode lookup accepts legacy and guarded requests but rejects partial preconditions", () => {
+  const legacy = { barcode: "8711327624511" };
+  const guarded = { ...legacy, operationId, reviewRevision: 3, productMatchRevision: 5 };
+  assert.deepEqual(barcodeLookupRequestSchema.parse(legacy), legacy);
+  assert.deepEqual(barcodeLookupRequestSchema.parse(guarded), guarded);
+  assert.equal(barcodeLookupRequestSchema.safeParse({ barcode: "123", operationId }).success, false);
+  assert.equal(barcodeLookupRequestSchema.safeParse({ ...legacy, operationId, reviewRevision: 3 }).success, false);
+});
+
+test("recovery assignment accepts legacy and guarded decisions and validates candidates", () => {
+  const legacy = {
+    action: "assign",
+    assignmentId: "assignment-001",
+    lineId: "line-001",
+    productId: "product-001",
+  };
+  const guarded = { ...legacy, operationId, reviewRevision: 3, productMatchRevision: 5 };
+  assert.deepEqual(receiptRecoveryAssignmentRequestSchema.parse(legacy), legacy);
+  assert.deepEqual(receiptRecoveryAssignmentRequestSchema.parse(guarded), guarded);
+  assert.equal(receiptRecoveryAssignmentRequestSchema.safeParse({ ...legacy, operationId }).success, false);
+  assert.equal(receiptRecoveryAssignmentRequestSchema.safeParse({ action: "reject" }).success, true);
+
+  const candidate = {
+    candidateId: "candidate-001",
+    provider: "vision",
+    packQuantity: { value: 2, unit: "piece" },
+    sourceRegion: { page: 0, x: 0.1, y: 0.2, width: 0.3, height: 0.2 },
+  };
+  assert.deepEqual(receiptRecoveryCandidateRequestSchema.parse(candidate), candidate);
+});

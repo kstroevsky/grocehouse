@@ -1,0 +1,33 @@
+import { z } from "zod";
+
+
+
+export const createStocktakeRequestSchema = z.object({
+  sessionId: z.string().trim().min(8).max(80).regex(/^[A-Za-z0-9._:-]+$/),
+  locationScope: z.string().trim().min(1).max(200).optional(),
+});
+
+export type CreateStocktakeRequest = z.infer<typeof createStocktakeRequestSchema>;
+
+const stocktakeItemExpectedStateSchema = z.discriminatedUnion("expectedState", [
+  z.object({ expectedState: z.literal("unseen") }),
+  z.object({ expectedState: z.literal("skipped") }),
+  z.object({ expectedState: z.literal("counted"), expectedCountedRemaining: z.number().nonnegative() }),
+]);
+
+export const updateStocktakeItemRequestSchema = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("count"), countedRemaining: z.number().nonnegative() }),
+  z.object({ action: z.literal("skip") }),
+]).and(stocktakeItemExpectedStateSchema).and(z.object({
+  operationId: z.string().min(8),
+  eventAt: z.string().datetime().optional(),
+}));
+
+export type UpdateStocktakeItemRequest = z.infer<typeof updateStocktakeItemRequestSchema>;
+
+export const applyStocktakeRequestSchema = z.object({
+  operationId: z.string().min(8),
+  eventAt: z.string().datetime().optional(),
+});
+
+export type ApplyStocktakeRequest = z.infer<typeof applyStocktakeRequestSchema>;

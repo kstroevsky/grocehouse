@@ -1,0 +1,108 @@
+import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { AccessContext } from "../../accessContext.js";
+import type { Database, DatabaseSession } from "../../db/client.js";
+import {
+  decodeHouseholdBackup,
+  exportHouseholdBackup,
+  householdBackupSummary,
+} from "../../householdBackup.js";
+import {
+  HouseholdBackupImportConflictError,
+  HouseholdBackupSchemaError,
+  importHouseholdBackup,
+} from "../../householdBackupImport.js";
+import { householdPantrySyncResult, householdSnapshotSyncResult } from "../../householdSync.js";
+
+type ApiError = (statusCode: number, message: string) => Error & { statusCode: number };
+type HouseholdListReader = (db: DatabaseSession, householdId: string) => Promise<unknown[]>;
+type HouseholdValueReader = (db: DatabaseSession, householdId: string) => Promise<unknown>;
+
+interface HouseholdRouteDependencies {
+  db: Database;
+  accessFor(request: FastifyRequest): AccessContext;
+  apiError: ApiError;
+  loadPantry: HouseholdListReader;
+  loadOpenStocktake: HouseholdValueReader;
+  historyMovements: HouseholdListReader;
+  historyPurchases: HouseholdListReader;
+  historyPrices: HouseholdListReader;
+  loadProducts: HouseholdListReader;
+  matchingMetricsSummary: HouseholdValueReader;
+}
+
+export function registerHouseholdRoutes(
+  app: FastifyInstance,
+  {
+    db,
+    accessFor,
+    apiError,
+    loadPantry,
+    loadOpenStocktake,
+    historyMovements,
+    historyPurchases,
+    historyPrices,
+    loadProducts,
+    matchingMetricsSummary,
+  }: HouseholdRouteDependencies,
+): void {
+  app.get("/household/backup", async (request) => {
+    const access = accessFor(request);
+    return { backup: await exportHouseholdBackup(db, access.householdId) };
+  });
+
+  app.get<{ Querystring: { revision?: string } }>("/household/sync", async (request) => {
+    const access = accessFor(request);
+    const knownRevision = request.query.revision?.trim();
+    if (knownRevision && knownRevision.length > 200) throw apiError(400, "Household sync revision is too long");
+    return db.transaction(async (tx) => {
+      await tx.exec("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
+      const pantry = await loadPantry(tx, access.householdId);
+      return { sync: householdPantrySyncResult(access.householdId, pantry, knownRevision) };
+    });
+  });
+
+  app.get<{ Querystring: { revision?: string } }>("/household/snapshot", async (request) => {
+    const access = accessFor(request);
+    const knownRevision = request.query.revision?.trim();
+    if (knownRevision && knownRevision.length > 200) throw apiError(400, "Household snapshot revision is too long");
+    return db.transaction(async (tx) => {
+      await tx.exec("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
+      const snapshot = {
+        pantry: await loadPantry(tx, access.householdId),
+        stocktake: await loadOpenStocktake(tx, access.householdId) ?? null,
+        movements: await historyMovements(tx, access.householdId),
+        purchases: await historyPurchases(tx, access.householdId),
+        prices: await historyPrices(tx, access.householdId),
+        products: await loadProducts(tx, access.householdId),
+        matchingMetrics: await matchingMetricsSummary(tx, access.householdId),
+      };
+      return { sync: householdSnapshotSyncResult(access.householdId, snapshot, knownRevision) };
+    });
+  });
+
+  app.post("/household/backup/validate", async (request) => {
+    const access = accessFor(request);
+    try {
+      return { valid: true, summary: householdBackupSummary(decodeHouseholdBackup(request.body, access.householdId)) };
+    } catch (error) {
+      throw apiError(400, error instanceof Error ? error.message : "Invalid household backup");
+    }
+  });
+
+  app.post("/household/backup/import", async (request) => {
+    const access = accessFor(request);
+    let backup;
+    try {
+      backup = decodeHouseholdBackup(request.body, access.householdId);
+    } catch (error) {
+      throw apiError(400, error instanceof Error ? error.message : "Invalid household backup");
+    }
+    try {
+      return { result: await importHouseholdBackup(db, backup) };
+    } catch (error) {
+      if (error instanceof HouseholdBackupImportConflictError) throw apiError(409, error.message);
+      if (error instanceof HouseholdBackupSchemaError) throw apiError(400, error.message);
+      throw error;
+    }
+  });
+}

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import multipart from "@fastify/multipart";
 import Fastify from "fastify";
 import test from "node:test";
-import { registerP1Routes } from "./p1.js";
+import { registerTestP1Routes } from "./testRoutes.js";
 import { createTestDatabase } from "./db/testDatabase.js";
 
 const barcode = "8711327624511";
@@ -18,7 +18,7 @@ async function createHarness() {
   const db = await createTestDatabase();
   const app = Fastify();
   await app.register(multipart, { limits: { files: 1, fileSize: 1024 * 1024 } });
-  registerP1Routes(app, db);
+  registerTestP1Routes(app, db);
   await app.ready();
   return { app, db };
 }
@@ -395,9 +395,13 @@ test("Open Prices and USDA enrichment persist provider provenance on the product
   const originalFetch = globalThis.fetch;
   const previousApiKey = process.env.USDA_FDC_API_KEY;
   process.env.USDA_FDC_API_KEY = "test-usda-key";
+  let openPricesCalls = 0;
+  let usdaSearchCalls = 0;
+  let usdaDetailsCalls = 0;
   globalThis.fetch = (async (input) => {
     const url = String(input);
     if (url.includes("prices.openfoodfacts.org")) {
+      openPricesCalls += 1;
       return jsonResponse({
         items: [{
           id: 44,
@@ -412,9 +416,11 @@ test("Open Prices and USDA enrichment persist provider provenance on the product
       });
     }
     if (url.includes("/foods/search")) {
+      usdaSearchCalls += 1;
       return jsonResponse({ foods: [{ fdcId: 123, description: "Tomatoes, red, ripe, raw", dataType: "Foundation" }] });
     }
     if (url.includes("/food/123")) {
+      usdaDetailsCalls += 1;
       return jsonResponse({
         fdcId: 123,
         description: "Tomatoes, red, ripe, raw",
@@ -439,6 +445,14 @@ test("Open Prices and USDA enrichment persist provider provenance on the product
     assert.equal(prices.statusCode, 200, prices.body);
     assert.equal(prices.json<{ detail: { publicPrices: Array<{ provider: string; price: number }> } }>().detail.publicPrices[0]?.provider, "open_prices");
     assert.equal(prices.json<{ detail: { publicPrices: Array<{ price: number }> } }>().detail.publicPrices[0]?.price, 1.79);
+    assert.equal(prices.json<{ cacheHit: boolean }>().cacheHit, false);
+    const cachedPrices = await app.inject({
+      method: "POST",
+      url: `/products/${encodeURIComponent(product)}/open-prices/refresh`,
+    });
+    assert.equal(cachedPrices.statusCode, 200, cachedPrices.body);
+    assert.equal(cachedPrices.json<{ cacheHit: boolean }>().cacheHit, true);
+    assert.equal(openPricesCalls, 1);
 
     const genericProductId = "generic:tomatoes";
     await db.query("INSERT INTO products(id, kind, display_name) VALUES($1,'generic',$2)", [genericProductId, "Tomatoes"]);
@@ -449,6 +463,15 @@ test("Open Prices and USDA enrichment persist provider provenance on the product
     });
     assert.equal(search.statusCode, 200, search.body);
     assert.equal(search.json<{ candidates: Array<{ fdcId: number }> }>().candidates[0]?.fdcId, 123);
+    assert.equal(search.json<{ cacheHit: boolean }>().cacheHit, false);
+    const cachedSearch = await app.inject({
+      method: "POST",
+      url: `/products/${encodeURIComponent(genericProductId)}/usda/search`,
+      payload: { query: "raw tomatoes" },
+    });
+    assert.equal(cachedSearch.statusCode, 200, cachedSearch.body);
+    assert.equal(cachedSearch.json<{ cacheHit: boolean }>().cacheHit, true);
+    assert.equal(usdaSearchCalls, 1);
 
     const mapping = await app.inject({
       method: "POST",
@@ -456,11 +479,192 @@ test("Open Prices and USDA enrichment persist provider provenance on the product
       payload: { fdcId: 123 },
     });
     assert.equal(mapping.statusCode, 200, mapping.body);
+    assert.equal(mapping.json<{ cacheHit: boolean }>().cacheHit, false);
     const detail = mapping.json<{ detail: { fields: Array<{ fieldName: string; provider: string; value: unknown }> } }>().detail;
     assert.equal(detail.fields.find((field) => field.fieldName === "usda_description")?.provider, "usda_fooddata_central");
     assert.deepEqual(detail.fields.find((field) => field.fieldName === "usda_nutrients")?.value, [
       { name: "Vitamin C", value: 13.7, unit: "mg" },
     ]);
+    const cachedMapping = await app.inject({
+      method: "POST",
+      url: `/products/${encodeURIComponent(genericProductId)}/usda/map`,
+      payload: { fdcId: 123 },
+    });
+    assert.equal(cachedMapping.statusCode, 200, cachedMapping.body);
+    assert.equal(cachedMapping.json<{ cacheHit: boolean }>().cacheHit, true);
+    assert.equal(usdaDetailsCalls, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (previousApiKey === undefined) delete process.env.USDA_FDC_API_KEY;
+    else process.env.USDA_FDC_API_KEY = previousApiKey;
+    await app.close();
+    await db.close();
+  }
+});
+
+test("external product data routes cache empty provider results", async () => {
+  const { app, db } = await createHarness();
+  const originalFetch = globalThis.fetch;
+  const previousApiKey = process.env.USDA_FDC_API_KEY;
+  process.env.USDA_FDC_API_KEY = "test-usda-key";
+  let openPricesCalls = 0;
+  let usdaSearchCalls = 0;
+  globalThis.fetch = (async (input) => {
+    const url = String(input);
+    if (url.includes("prices.openfoodfacts.org")) {
+      openPricesCalls += 1;
+      return jsonResponse({ items: [] });
+    }
+    if (url.includes("/foods/search")) {
+      usdaSearchCalls += 1;
+      return jsonResponse({ foods: [] });
+    }
+    return jsonResponse({}, 404);
+  }) as typeof fetch;
+
+  try {
+    await db.query(
+      `INSERT INTO products(id, kind, display_name, barcode)
+       VALUES('gtin:4006381333931','packaged','Empty price result','4006381333931'),
+             ('generic:empty-usda','generic','Empty USDA result',NULL)`,
+    );
+
+    const firstPrices = await app.inject({
+      method: "POST",
+      url: "/products/gtin%3A4006381333931/open-prices/refresh",
+    });
+    const cachedPrices = await app.inject({
+      method: "POST",
+      url: "/products/gtin%3A4006381333931/open-prices/refresh",
+    });
+    assert.equal(firstPrices.statusCode, 200, firstPrices.body);
+    assert.equal(firstPrices.json<{ cacheHit: boolean }>().cacheHit, false);
+    assert.equal(cachedPrices.statusCode, 200, cachedPrices.body);
+    assert.equal(cachedPrices.json<{ cacheHit: boolean }>().cacheHit, true);
+    assert.equal(cachedPrices.json<{ detail: { publicPrices: unknown[] } }>().detail.publicPrices.length, 0);
+    assert.equal(openPricesCalls, 1);
+
+    const firstSearch = await app.inject({
+      method: "POST",
+      url: "/products/generic%3Aempty-usda/usda/search",
+      payload: { query: "empty oats" },
+    });
+    const cachedSearch = await app.inject({
+      method: "POST",
+      url: "/products/generic%3Aempty-usda/usda/search",
+      payload: { query: "empty oats" },
+    });
+    assert.equal(firstSearch.statusCode, 200, firstSearch.body);
+    assert.deepEqual(firstSearch.json<{ candidates: unknown[]; cacheHit: boolean }>(), {
+      candidates: [],
+      cacheHit: false,
+    });
+    assert.deepEqual(cachedSearch.json<{ candidates: unknown[]; cacheHit: boolean }>(), {
+      candidates: [],
+      cacheHit: true,
+    });
+    assert.equal(usdaSearchCalls, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (previousApiKey === undefined) delete process.env.USDA_FDC_API_KEY;
+    else process.env.USDA_FDC_API_KEY = previousApiKey;
+    await app.close();
+    await db.close();
+  }
+});
+
+test("external product data routes enforce product eligibility and map provider failures", async () => {
+  const { app, db } = await createHarness();
+  const originalFetch = globalThis.fetch;
+  const previousApiKey = process.env.USDA_FDC_API_KEY;
+
+  try {
+    await db.query("INSERT INTO households(id, display_name) VALUES('household:external-other','External other')");
+    await db.query(
+      `INSERT INTO products(id, kind, display_name, barcode, owner_household_id)
+       VALUES
+         ('product:external-private','packaged','Private tea',NULL,'household:external-other'),
+         ('product:external-no-barcode','packaged','Unbarcoded tea',NULL,NULL),
+         ('product:external-packaged','packaged','Packaged tea',NULL,NULL),
+         ('product:external-failure','packaged','Provider failure tea','4006381333931',NULL),
+         ('generic:external-private','generic','Private oats',NULL,'household:external-other'),
+         ('generic:external-failure','generic','Provider failure oats',NULL,NULL)`,
+    );
+
+    const missingProduct = await app.inject({
+      method: "POST",
+      url: "/products/product%3Amissing/open-prices/refresh",
+    });
+    assert.equal(missingProduct.statusCode, 404);
+
+    const privateProduct = await app.inject({
+      method: "POST",
+      url: "/products/product%3Aexternal-private/open-prices/refresh",
+    });
+    assert.equal(privateProduct.statusCode, 404);
+
+    const missingBarcode = await app.inject({
+      method: "POST",
+      url: "/products/product%3Aexternal-no-barcode/open-prices/refresh",
+    });
+    assert.equal(missingBarcode.statusCode, 409);
+
+    const privateUsdaProduct = await app.inject({
+      method: "POST",
+      url: "/products/generic%3Aexternal-private/usda/search",
+      payload: { query: "private oats" },
+    });
+    assert.equal(privateUsdaProduct.statusCode, 404);
+
+    const invalidSearch = await app.inject({
+      method: "POST",
+      url: "/products/generic%3Aexternal-failure/usda/search",
+      payload: { query: " " },
+    });
+    assert.equal(invalidSearch.statusCode, 400);
+
+    const wrongProductKind = await app.inject({
+      method: "POST",
+      url: "/products/product%3Aexternal-packaged/usda/search",
+      payload: { query: "rolled oats" },
+    });
+    assert.equal(wrongProductKind.statusCode, 409);
+
+    delete process.env.USDA_FDC_API_KEY;
+    const missingApiKey = await app.inject({
+      method: "POST",
+      url: "/products/generic%3Aexternal-failure/usda/search",
+      payload: { query: "rolled oats" },
+    });
+    assert.equal(missingApiKey.statusCode, 503);
+
+    process.env.USDA_FDC_API_KEY = "test-usda-key";
+    globalThis.fetch = (async () => {
+      throw new Error("provider offline");
+    }) as typeof fetch;
+
+    const openPricesFailure = await app.inject({
+      method: "POST",
+      url: "/products/product%3Aexternal-failure/open-prices/refresh",
+    });
+    assert.equal(openPricesFailure.statusCode, 502);
+    assert.match(openPricesFailure.json<{ message: string }>().message, /provider offline/);
+
+    const usdaSearchFailure = await app.inject({
+      method: "POST",
+      url: "/products/generic%3Aexternal-failure/usda/search",
+      payload: { query: "provider failure" },
+    });
+    assert.equal(usdaSearchFailure.statusCode, 502);
+    assert.match(usdaSearchFailure.json<{ message: string }>().message, /provider offline/);
+
+    const usdaMapFailure = await app.inject({
+      method: "POST",
+      url: "/products/generic%3Aexternal-failure/usda/map",
+      payload: { fdcId: 123456 },
+    });
+    assert.equal(usdaMapFailure.statusCode, 502);
+    assert.match(usdaMapFailure.json<{ message: string }>().message, /provider offline/);
   } finally {
     globalThis.fetch = originalFetch;
     if (previousApiKey === undefined) delete process.env.USDA_FDC_API_KEY;

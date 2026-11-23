@@ -1,0 +1,158 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import type { ReceiptLineCandidate } from "@groceries/domain";
+import type { ExternalProductCandidate, ProductOption, RecoveryCandidate, RecoveryPhoto } from "./api";
+import { createReceiptReviewActions, type ReceiptReviewActionsRuntime } from "./receiptReviewActions";
+
+const line = { id: "line-1", rawText: "Milk" } as ReceiptLineCandidate;
+const product: ProductOption = { id: "product-1", kind: "packaged", displayName: "Milk 1L" };
+const external: ExternalProductCandidate = { barcode: "400000000001", displayName: "External Milk" };
+const photo = { clientPhotoId: "photo-1" } as RecoveryPhoto;
+const candidate = { clientCandidateId: "candidate-1" } as RecoveryCandidate;
+
+function runtime(overrides: Partial<ReceiptReviewActionsRuntime> = {}) {
+  const calls: string[] = [];
+  const base: ReceiptReviewActionsRuntime = {
+    runBusy: async (work) => {
+      calls.push("busy");
+      await work();
+      return true;
+    },
+    review: {
+      refreshRecoveryEvidence: async () => {
+        calls.push("refresh-recovery");
+        return true;
+      },
+      assignRecoveryEvidence: async (args) => {
+        calls.push(`assign:${args.productId}`);
+        return true;
+      },
+      rejectRecoveryEvidence: async () => {
+        calls.push("reject-recovery");
+        return true;
+      },
+      saveReviewedAmount: async (_, paidMinor) => {
+        calls.push(`amount:${paidMinor}`);
+      },
+      rememberProductIdentity: async (_, action) => {
+        calls.push(`remember:${action}`);
+      },
+      matchProductIdentity: async (_, selected) => {
+        calls.push(`match:${selected.id}`);
+      },
+      lookupProductBarcode: async (_, barcode, barcodeType) => {
+        calls.push(`barcode:${barcode}:${barcodeType ?? "default"}`);
+      },
+      searchExternalProducts: async (_, query) => {
+        calls.push(`search:${query}`);
+        return [external];
+      },
+      chooseExternalProduct: async (_, selected) => {
+        calls.push(`external:${selected.barcode}`);
+      },
+      rejectProductIdentity: async () => {
+        calls.push("reject-product");
+      },
+      decideDuplicate: async (action) => {
+        calls.push(`duplicate:${action}`);
+      },
+    },
+    confirmation: {
+      resumeReview: async () => {
+        calls.push("resume");
+      },
+      confirmPurchase: async () => {
+        calls.push("confirm");
+      },
+      recoverConfirmation: async () => {
+        calls.push("recover-confirmation");
+      },
+    },
+  };
+  return { calls, runtime: { ...base, ...overrides } };
+}
+
+test("review edit actions preserve the shared busy wrapper and identity modes", async () => {
+  const state = runtime();
+  const actions = createReceiptReviewActions(state.runtime);
+
+  await actions.saveReviewedAmount(line, 249);
+  await actions.rememberProductIdentity(line);
+  await actions.rememberGenericProductIdentity(line);
+  await actions.matchProductIdentity(line, product);
+  await actions.lookupProductBarcode(line, "01234565", "upc_e");
+  await actions.chooseExternalProduct(line, external);
+  await actions.rejectProductIdentity(line);
+  await actions.decideDuplicate("distinct_purchase");
+
+  assert.deepEqual(state.calls, [
+    "busy", "amount:249",
+    "busy", "remember:create",
+    "busy", "remember:create_generic",
+    "busy", "match:product-1",
+    "busy", "barcode:01234565:upc_e",
+    "busy", "external:400000000001",
+    "busy", "reject-product",
+    "busy", "duplicate:distinct_purchase",
+  ]);
+});
+
+test("recovery evidence actions preserve completion and mutation outcomes", async () => {
+  const state = runtime();
+  const actions = createReceiptReviewActions(state.runtime);
+
+  assert.equal(await actions.refreshRecoveryEvidence(), true);
+  assert.equal(await actions.assignRecoveryEvidence({ photo, candidate, line, productId: product.id }), true);
+  assert.equal(await actions.rejectRecoveryEvidence(photo, candidate), true);
+  assert.deepEqual(state.calls, [
+    "busy", "refresh-recovery",
+    "busy", "assign:product-1",
+    "busy", "reject-recovery",
+  ]);
+});
+
+test("recovery mutation actions return false when the workflow declines the mutation", async () => {
+  const state = runtime();
+  state.runtime.review = {
+    ...state.runtime.review,
+    assignRecoveryEvidence: async () => false,
+    rejectRecoveryEvidence: async () => false,
+  };
+  const actions = createReceiptReviewActions(state.runtime);
+
+  assert.equal(await actions.assignRecoveryEvidence({ photo, candidate, line, productId: product.id }), false);
+  assert.equal(await actions.rejectRecoveryEvidence(photo, candidate), false);
+});
+
+test("recovery mutation actions return false when the busy wrapper reports failure", async () => {
+  const state = runtime({ runBusy: async () => false });
+  const actions = createReceiptReviewActions(state.runtime);
+
+  assert.equal(await actions.assignRecoveryEvidence({ photo, candidate, line, productId: product.id }), false);
+  assert.equal(await actions.rejectRecoveryEvidence(photo, candidate), false);
+  assert.deepEqual(state.calls, []);
+});
+
+test("external search returns the workflow result and preserves the empty fallback when work does not run", async () => {
+  const selected = runtime();
+  assert.deepEqual(await createReceiptReviewActions(selected.runtime).searchExternalProducts(line, "milk"), [external]);
+  assert.deepEqual(selected.calls, ["busy", "search:milk"]);
+
+  const failed = runtime({ runBusy: async () => false });
+  assert.deepEqual(await createReceiptReviewActions(failed.runtime).searchExternalProducts(line, "milk"), []);
+});
+
+test("confirmation actions use the same busy contract", async () => {
+  const state = runtime();
+  const actions = createReceiptReviewActions(state.runtime);
+
+  await actions.resumeReview();
+  await actions.confirmPurchase();
+  await actions.recoverConfirmation();
+
+  assert.deepEqual(state.calls, [
+    "busy", "resume",
+    "busy", "confirm",
+    "busy", "recover-confirmation",
+  ]);
+});

@@ -5,9 +5,10 @@ import { join } from "node:path";
 import test from "node:test";
 import multipart from "@fastify/multipart";
 import Fastify, { type FastifyInstance } from "fastify";
-import type { Database } from "./db/client.js";
+import { openDatabase, type Database } from "./db/client.js";
 import { createTestDatabase } from "./db/testDatabase.js";
-import { registerP1Routes, type P1RouteDependencies } from "./p1.js";
+import type { P1RouteDependencies } from "./p1.js";
+import { registerTestP1Routes } from "./testRoutes.js";
 import { createLocalReceiptMediaStore } from "./receiptMediaStore.js";
 
 interface Access {
@@ -94,7 +95,7 @@ async function createApp(
 ): Promise<FastifyInstance> {
   const app = Fastify({ logger: false });
   await app.register(multipart, { limits: { files: 1, fileSize: 1024 * 1024 } });
-  registerP1Routes(app, db, {
+  registerTestP1Routes(app, db, {
     ...dependencies,
     receiptMediaStore: createLocalReceiptMediaStore(mediaRoot),
   });
@@ -416,6 +417,160 @@ test("failed recovery detection keeps the photo durable and can be retried", asy
     assert.equal(operation.rows[0]?.state, "committed");
   } finally {
     await app.close();
+    await db.close();
+    await rm(mediaRoot, { recursive: true, force: true });
+  }
+});
+
+test("concurrent recovery photo upload remains retryable while detection is in progress", async () => {
+  const db = await createTestDatabase();
+  const mediaRoot = await mkdtemp(join(tmpdir(), "groceries-recovery-detector-concurrent-"));
+  let detectorCalls = 0;
+  let signalDetectorStarted!: () => void;
+  let resolveCandidates!: (candidates: Array<{ label: string }>) => void;
+  const detectorStarted = new Promise<void>((resolve) => {
+    signalDetectorStarted = resolve;
+  });
+  const detectorResult = new Promise<Array<{ label: string }>>((resolve) => {
+    resolveCandidates = resolve;
+  });
+  const dependencies = {
+    recoveryPhotoDetector: async () => {
+      detectorCalls += 1;
+      signalDetectorStarted();
+      return detectorResult;
+    },
+    recoveryPhotoDetectorIdentity: { provider: "test-package-vision", providerVersion: "concurrent-v1" },
+  };
+  const app = await createApp(db, mediaRoot, dependencies);
+  const restartedApp = await createApp(db, mediaRoot, dependencies);
+  let firstUpload: ReturnType<typeof uploadPhoto> | undefined;
+  try {
+    await seedAccess(db);
+    const draft = await createDraft(app, accessA, "recovery-detector-concurrent-001");
+    const bytes = Buffer.from("concurrent recovery photo bytes");
+
+    firstUpload = uploadPhoto(app, accessA, draft.id, "photo-detector-concurrent-001", bytes);
+    void firstUpload.catch(() => undefined);
+    await detectorStarted;
+
+    const concurrent = await uploadPhoto(
+      restartedApp,
+      accessA,
+      draft.id,
+      "photo-detector-concurrent-001",
+      bytes,
+    );
+    assert.equal(concurrent.statusCode, 503, concurrent.body);
+    assert.match(concurrent.json<{ message: string }>().message, /already in progress/);
+
+    resolveCandidates([{ label: "Recovered package" }]);
+    const completed = await firstUpload;
+    assert.equal(completed.statusCode, 200, completed.body);
+    const retried = await uploadPhoto(
+      restartedApp,
+      accessA,
+      draft.id,
+      "photo-detector-concurrent-001",
+      bytes,
+    );
+    assert.equal(retried.statusCode, 200, retried.body);
+    assert.equal(detectorCalls, 1);
+    assert.equal(retried.json<{ recoveryPhoto: RecoveryPhoto }>().recoveryPhoto.candidates.length, 1);
+  } finally {
+    resolveCandidates([]);
+    if (firstUpload) await firstUpload.catch(() => undefined);
+    await app.close();
+    await restartedApp.close();
+    await db.close();
+    await rm(mediaRoot, { recursive: true, force: true });
+  }
+});
+
+test("stale detection claims supersede older attempts without accepting their candidates", async () => {
+  const db = await createTestDatabase();
+  const mediaRoot = await mkdtemp(join(tmpdir(), "groceries-recovery-detector-stale-"));
+  let signalFirstStarted!: () => void;
+  let signalSecondStarted!: () => void;
+  let resolveFirstCandidates!: (candidates: Array<{ label: string }>) => void;
+  let resolveSecondCandidates!: (candidates: Array<{ label: string }>) => void;
+  const firstStarted = new Promise<void>((resolve) => {
+    signalFirstStarted = resolve;
+  });
+  const secondStarted = new Promise<void>((resolve) => {
+    signalSecondStarted = resolve;
+  });
+  const firstCandidates = new Promise<Array<{ label: string }>>((resolve) => {
+    resolveFirstCandidates = resolve;
+  });
+  const secondCandidates = new Promise<Array<{ label: string }>>((resolve) => {
+    resolveSecondCandidates = resolve;
+  });
+  const identity = { provider: "test-package-vision", providerVersion: "stale-claim-v1" };
+  const firstApp = await createApp(db, mediaRoot, {
+    recoveryPhotoDetector: async () => {
+      signalFirstStarted();
+      return firstCandidates;
+    },
+    recoveryPhotoDetectorIdentity: identity,
+  });
+  const secondApp = await createApp(db, mediaRoot, {
+    recoveryPhotoDetector: async () => {
+      signalSecondStarted();
+      return secondCandidates;
+    },
+    recoveryPhotoDetectorIdentity: identity,
+  });
+  let firstUpload: ReturnType<typeof uploadPhoto> | undefined;
+  let secondUpload: ReturnType<typeof uploadPhoto> | undefined;
+  try {
+    await seedAccess(db);
+    const draft = await createDraft(firstApp, accessA, "recovery-detector-stale-001");
+    const bytes = Buffer.from("stale recovery detection bytes");
+
+    firstUpload = uploadPhoto(firstApp, accessA, draft.id, "photo-detector-stale-001", bytes);
+    void firstUpload.catch(() => undefined);
+    await firstStarted;
+    await db.query(
+      `UPDATE operation_intents
+          SET updated_at=now() - interval '2 minutes'
+        WHERE household_id=$1 AND kind='receipt-recovery-photo-detection'`,
+      [accessA.householdId],
+    );
+
+    secondUpload = uploadPhoto(secondApp, accessA, draft.id, "photo-detector-stale-001", bytes);
+    void secondUpload.catch(() => undefined);
+    await secondStarted;
+
+    resolveFirstCandidates([{ label: "Stale candidate" }]);
+    const superseded = await firstUpload;
+    assert.equal(superseded.statusCode, 503, superseded.body);
+    assert.match(superseded.json<{ message: string }>().message, /attempt was superseded/);
+
+    const operationDuringReplacement = await db.query<{
+      state: string;
+    } & Record<string, unknown>>(
+      `SELECT state
+         FROM operation_intents
+        WHERE household_id=$1 AND kind='receipt-recovery-photo-detection'`,
+      [accessA.householdId],
+    );
+    assert.equal(operationDuringReplacement.rows[0]?.state, "started");
+
+    resolveSecondCandidates([{ label: "Winning candidate" }]);
+    const completed = await secondUpload;
+    assert.equal(completed.statusCode, 200, completed.body);
+    assert.deepEqual(
+      (await readRecovery(secondApp, accessA, draft.id))[0]?.candidates.map((candidate) => candidate.label),
+      ["Winning candidate"],
+    );
+  } finally {
+    resolveFirstCandidates([]);
+    resolveSecondCandidates([]);
+    if (firstUpload) await firstUpload.catch(() => undefined);
+    if (secondUpload) await secondUpload.catch(() => undefined);
+    await firstApp.close();
+    await secondApp.close();
     await db.close();
     await rm(mediaRoot, { recursive: true, force: true });
   }
@@ -1035,6 +1190,195 @@ test("concurrent PostgreSQL recovery retries stay idempotent and same-line assig
   } finally {
     await app.close();
     await db.close();
+    await rm(mediaRoot, { recursive: true, force: true });
+  }
+});
+
+test("separate PostgreSQL API instances serialize grouped recovery detection claims and reject stale completions", { skip: !postgresDatabaseUrl }, async () => {
+  const firstDb = await createTestDatabase({ databaseUrl: postgresDatabaseUrl!, resetDatabase: true });
+  const secondDb = await openDatabase(postgresDatabaseUrl!);
+  const mediaRoot = await mkdtemp(join(tmpdir(), "groceries-recovery-postgres-detector-"));
+  const deferredDetection = () => {
+    let signalStarted!: () => void;
+    let resolveCandidates!: (candidates: Array<{ label: string }>) => void;
+    return {
+      started: new Promise<void>((resolve) => {
+        signalStarted = resolve;
+      }),
+      candidates: new Promise<Array<{ label: string }>>((resolve) => {
+        resolveCandidates = resolve;
+      }),
+      signalStarted: () => signalStarted(),
+      resolve: (candidates: Array<{ label: string }>) => resolveCandidates(candidates),
+    };
+  };
+  const firstRuns = [deferredDetection(), deferredDetection(), deferredDetection()];
+  const secondRun = deferredDetection();
+  let firstDetectorCalls = 0;
+  let secondDetectorCalls = 0;
+  const detectorIdentity = { provider: "test-postgres-vision", providerVersion: "claim-v1" };
+  const firstApp = await createApp(firstDb, mediaRoot, {
+    recoveryPhotoDetector: async () => {
+      const run = firstRuns[firstDetectorCalls++];
+      assert.ok(run, "Unexpected first-instance detector invocation");
+      run.signalStarted();
+      return run.candidates;
+    },
+    recoveryPhotoDetectorIdentity: detectorIdentity,
+  });
+  const secondApp = await createApp(secondDb, mediaRoot, {
+    recoveryPhotoDetector: async () => {
+      secondDetectorCalls += 1;
+      secondRun.signalStarted();
+      return secondRun.candidates;
+    },
+    recoveryPhotoDetectorIdentity: detectorIdentity,
+  });
+  const uploads: Array<ReturnType<typeof uploadPhoto>> = [];
+  try {
+    await seedAccess(firstDb);
+    const draft = await createDraft(firstApp, accessA, "recovery-postgres-detector-001");
+
+    const concurrentUpload = uploadPhoto(
+      firstApp,
+      accessA,
+      draft.id,
+      "photo-postgres-concurrent-001",
+      Buffer.from("postgres concurrent recovery photo"),
+    );
+    uploads.push(concurrentUpload);
+    void concurrentUpload.catch(() => undefined);
+    await firstRuns[0]!.started;
+
+    const inProgressRetry = await uploadPhoto(
+      secondApp,
+      accessA,
+      draft.id,
+      "photo-postgres-concurrent-001",
+      Buffer.from("postgres concurrent recovery photo"),
+    );
+    assert.equal(inProgressRetry.statusCode, 503, inProgressRetry.body);
+    assert.match(inProgressRetry.json<{ message: string }>().message, /already in progress/);
+    assert.equal(secondDetectorCalls, 0);
+
+    firstRuns[0]!.resolve([{ label: "Concurrent winner" }]);
+    const concurrentCompleted = await concurrentUpload;
+    assert.equal(concurrentCompleted.statusCode, 200, concurrentCompleted.body);
+    const committedRetry = await uploadPhoto(
+      secondApp,
+      accessA,
+      draft.id,
+      "photo-postgres-concurrent-001",
+      Buffer.from("postgres concurrent recovery photo"),
+    );
+    assert.equal(committedRetry.statusCode, 200, committedRetry.body);
+    assert.equal(secondDetectorCalls, 0);
+
+    const agedCurrentUpload = uploadPhoto(
+      firstApp,
+      accessA,
+      draft.id,
+      "photo-postgres-aged-current-001",
+      Buffer.from("postgres aged current recovery photo"),
+    );
+    uploads.push(agedCurrentUpload);
+    void agedCurrentUpload.catch(() => undefined);
+    await firstRuns[1]!.started;
+    await secondDb.query(
+      `UPDATE operation_intents
+          SET updated_at=now() - interval '2 minutes'
+        WHERE household_id=$1
+          AND kind='receipt-recovery-photo-detection'
+          AND state='started'`,
+      [accessA.householdId],
+    );
+    firstRuns[1]!.resolve([{ label: "Still-current winner" }]);
+    const agedCurrentCompleted = await agedCurrentUpload;
+    assert.equal(agedCurrentCompleted.statusCode, 200, agedCurrentCompleted.body);
+
+    const supersededUpload = uploadPhoto(
+      firstApp,
+      accessA,
+      draft.id,
+      "photo-postgres-superseded-001",
+      Buffer.from("postgres superseded recovery photo"),
+    );
+    uploads.push(supersededUpload);
+    void supersededUpload.catch(() => undefined);
+    await firstRuns[2]!.started;
+    await secondDb.query(
+      `UPDATE operation_intents
+          SET updated_at=now() - interval '2 minutes'
+        WHERE household_id=$1
+          AND kind='receipt-recovery-photo-detection'
+          AND state='started'`,
+      [accessA.householdId],
+    );
+
+    const replacementUpload = uploadPhoto(
+      secondApp,
+      accessA,
+      draft.id,
+      "photo-postgres-superseded-001",
+      Buffer.from("postgres superseded recovery photo"),
+    );
+    uploads.push(replacementUpload);
+    void replacementUpload.catch(() => undefined);
+    await secondRun.started;
+
+    firstRuns[2]!.resolve([{ label: "Superseded candidate" }]);
+    const superseded = await supersededUpload;
+    assert.equal(superseded.statusCode, 503, superseded.body);
+    const candidatesBeforeReplacement = await firstDb.query<{ count: number | string } & Record<string, unknown>>(
+      `SELECT count(*)::int AS count
+         FROM receipt_recovery_candidates candidate
+         JOIN receipt_recovery_photos photo ON photo.id=candidate.recovery_photo_id
+        WHERE photo.receipt_draft_id=$1 AND photo.client_photo_id=$2`,
+      [draft.id, "photo-postgres-superseded-001"],
+    );
+    assert.equal(Number(candidatesBeforeReplacement.rows[0]?.count), 0);
+
+    secondRun.resolve([{ label: "Replacement winner" }]);
+    const replacementCompleted = await replacementUpload;
+    assert.equal(replacementCompleted.statusCode, 200, replacementCompleted.body);
+    const recoveryPhotos = await readRecovery(secondApp, accessA, draft.id);
+    assert.deepEqual(
+      recoveryPhotos.find((photo) => photo.clientPhotoId === "photo-postgres-superseded-001")?.candidates.map((candidate) => candidate.label),
+      ["Replacement winner"],
+    );
+
+    const operationCounts = await firstDb.query<{
+      operations: number | string;
+      committed: number | string;
+      candidates: number | string;
+    } & Record<string, unknown>>(
+      `SELECT
+         (SELECT count(*)::int FROM operation_intents WHERE household_id=$1 AND kind='receipt-recovery-photo-detection') AS operations,
+         (SELECT count(*)::int FROM operation_intents WHERE household_id=$1 AND kind='receipt-recovery-photo-detection' AND state='committed') AS committed,
+         (SELECT count(*)::int
+            FROM receipt_recovery_candidates candidate
+            JOIN receipt_recovery_photos photo ON photo.id=candidate.recovery_photo_id
+           WHERE photo.receipt_draft_id=$2) AS candidates`,
+      [accessA.householdId, draft.id],
+    );
+    assert.deepEqual(
+      [
+        Number(operationCounts.rows[0]?.operations),
+        Number(operationCounts.rows[0]?.committed),
+        Number(operationCounts.rows[0]?.candidates),
+      ],
+      [3, 3, 3],
+    );
+    assert.equal(firstDetectorCalls, 3);
+    assert.equal(secondDetectorCalls, 1);
+  } finally {
+    for (const run of firstRuns) run.resolve([]);
+    secondRun.resolve([]);
+    await Promise.all(uploads.map((upload) => upload.catch(() => undefined)));
+    await firstApp.close();
+    await secondApp.close();
+    await firstDb.close();
+    await secondDb.close();
     await rm(mediaRoot, { recursive: true, force: true });
   }
 });

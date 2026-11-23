@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { FastifyInstance } from "fastify";
 import type { Database } from "./db/client.js";
+import { matchingMetricsSummary } from "./matchingMetricsRead.js";
 import { createTestServer } from "./testServer.js";
 
 interface Access {
@@ -455,27 +456,94 @@ test("pantry, stock actions, undo, and histories are household-scoped with equal
 
   const purchasesH1 = await app.inject({ method: "GET", url: "/history/purchases", headers: headers(accessB) });
   const purchasesH2 = await app.inject({ method: "GET", url: "/history/purchases", headers: headers(accessC) });
+  const h1Purchases = purchasesH1.json<{
+    purchases: Array<{
+      id: string;
+      receiptDraftId: string;
+      storeName: string;
+      purchasedAt: string;
+      printedTotalMinor: number;
+      lineCount: number;
+    }>;
+  }>().purchases;
+  const h2Purchases = purchasesH2.json<{ purchases: Array<{ receiptDraftId: string }> }>().purchases;
   assert.deepEqual(
-    purchasesH1.json<{ purchases: Array<{ receiptDraftId: string }> }>().purchases.map((purchase) => purchase.receiptDraftId),
+    h1Purchases.map((purchase) => purchase.receiptDraftId),
     [firstDraft.id],
   );
   assert.deepEqual(
-    purchasesH2.json<{ purchases: Array<{ receiptDraftId: string }> }>().purchases.map((purchase) => purchase.receiptDraftId),
+    h2Purchases.map((purchase) => purchase.receiptDraftId),
     [secondDraft.id],
   );
+  assert.ok(h1Purchases[0]);
+  assert.ok(h1Purchases[0].id);
+  assert.ok(h1Purchases[0].storeName);
+  assert.equal(new Date(h1Purchases[0].purchasedAt).toISOString(), h1Purchases[0].purchasedAt);
+  assert.ok(Number.isInteger(h1Purchases[0].printedTotalMinor));
+  assert.ok(h1Purchases[0].lineCount > 0);
 
   const movementsH1 = await app.inject({ method: "GET", url: "/history/movements", headers: headers(accessA) });
   const movementsH2 = await app.inject({ method: "GET", url: "/history/movements", headers: headers(accessC) });
-  const h1MovementIds = movementsH1.json<{ movements: Array<{ id: string }> }>().movements.map((movement) => movement.id);
-  const h2MovementIds = movementsH2.json<{ movements: Array<{ id: string }> }>().movements.map((movement) => movement.id);
+  const h1Movements = movementsH1.json<{
+    movements: Array<{
+      id: string;
+      operationId: string;
+      lotId: string;
+      productId: string;
+      displayName: string;
+      quantity: number;
+      unit: "piece" | "g" | "ml";
+      occurredAt: string;
+      reversesMovementId?: string;
+    }>;
+  }>().movements;
+  const h2Movements = movementsH2.json<{ movements: Array<{ id: string }> }>().movements;
+  const h1MovementIds = h1Movements.map((movement) => movement.id);
+  const h2MovementIds = h2Movements.map((movement) => movement.id);
   assert.ok(h1MovementIds.includes(movementId));
   assert.ok(!h2MovementIds.includes(movementId));
+  const originalMovement = h1Movements.find((movement) => movement.id === movementId);
+  assert.ok(originalMovement);
+  assert.equal(originalMovement.operationId, "shared-lot-action");
+  assert.equal(originalMovement.lotId, lot.lotId);
+  assert.equal(originalMovement.productId, lot.productId);
+  assert.ok(originalMovement.displayName);
+  assert.equal(originalMovement.quantity, Math.min(1, lot.remaining));
+  assert.equal(originalMovement.unit, lot.unit);
+  assert.equal(new Date(originalMovement.occurredAt).toISOString(), originalMovement.occurredAt);
+  assert.equal(originalMovement.reversesMovementId, undefined);
 
   const pricesH1 = await app.inject({ method: "GET", url: "/history/prices", headers: headers(accessA) });
   const pricesH2 = await app.inject({ method: "GET", url: "/history/prices", headers: headers(accessC) });
-  assert.ok(pricesH1.json<{ prices: unknown[] }>().prices.length > 0);
+  const h1Prices = pricesH1.json<{
+    prices: Array<{
+      id: string;
+      purchaseLineId: string;
+      productId: string;
+      displayName: string;
+      rawText: string;
+      storeName: string;
+      observedAt: string;
+      paidMinor: number;
+      currency: "EUR";
+      basis: unknown;
+    }>;
+  }>().prices;
+  assert.ok(h1Prices.length > 0);
   assert.ok(pricesH2.json<{ prices: unknown[] }>().prices.length > 0);
   assert.notDeepEqual(pricesH1.json(), pricesH2.json());
+  const firstPrice = h1Prices[0];
+  assert.ok(firstPrice);
+  assert.ok(firstPrice.id);
+  assert.ok(firstPrice.purchaseLineId);
+  assert.ok(firstPrice.productId);
+  assert.ok(firstPrice.displayName);
+  assert.ok(firstPrice.rawText);
+  assert.ok(firstPrice.storeName);
+  assert.equal(new Date(firstPrice.observedAt).toISOString(), firstPrice.observedAt);
+  assert.ok(Number.isInteger(firstPrice.paidMinor));
+  assert.equal(firstPrice.currency, "EUR");
+  assert.equal(typeof firstPrice.basis, "object");
 });
 
 test("alias learning and alias rejection stay household-scoped", async (context) => {
@@ -580,20 +648,79 @@ test("receipt-history fallback stays household-scoped when no alias is available
   assert.notEqual(otherHouseholdLine.productResolution, "retailer_alias");
 });
 
-test("matching metrics are scoped to the current household", async (context) => {
-  const { app } = await createHarness();
+test("matching metrics read model matches public reads and stays household scoped", async (context) => {
+  const { app, db } = await createHarness();
   context.after(() => app.close());
 
-  await createDraft(app, accessA, "metrics-household-0001");
+  const firstDraft = await createDraft(app, accessA, "metrics-household-0001");
   await createDraft(app, accessA, "metrics-household-0002", "kaufland");
   await createDraft(app, accessC, "metrics-household-0003");
+
+  await db.query(
+    `UPDATE matching_session_metrics
+        SET eligible_stock_line_count=0,
+            repeat_alias_eligible_count=0,
+            repeat_alias_hit_count=0,
+            automatic_preselection_count=0,
+            wrong_preselection_count=0,
+            correction_count=0,
+            barcode_scan_count=0,
+            external_search_count=0,
+            manual_query_chars=0,
+            review_completed_at=NULL,
+            review_duration_ms=NULL
+      WHERE household_id=$1`,
+    [householdOne],
+  );
+  await db.query(
+    `UPDATE matching_session_metrics
+        SET eligible_stock_line_count=5,
+            repeat_alias_eligible_count=4,
+            repeat_alias_hit_count=3,
+            automatic_preselection_count=2,
+            wrong_preselection_count=1,
+            correction_count=6,
+            barcode_scan_count=7,
+            external_search_count=8,
+            manual_query_chars=9,
+            review_completed_at=now(),
+            review_duration_ms=2000
+      WHERE receipt_draft_id=$1 AND household_id=$2`,
+    [firstDraft.id, householdOne],
+  );
 
   const first = await app.inject({ method: "GET", url: "/matching-metrics", headers: headers(accessB) });
   const second = await app.inject({ method: "GET", url: "/matching-metrics", headers: headers(accessC) });
   assert.equal(first.statusCode, 200, first.body);
   assert.equal(second.statusCode, 200, second.body);
-  assert.equal(first.json<{ sessions: number }>().sessions, 2);
-  assert.equal(second.json<{ sessions: number }>().sessions, 1);
+  const firstDirect = await matchingMetricsSummary(db, householdOne);
+  const secondDirect = await matchingMetricsSummary(db, householdTwo);
+  assert.deepEqual(first.json(), firstDirect);
+  assert.deepEqual(second.json(), secondDirect);
+  assert.deepEqual(firstDirect, {
+    sessions: 2,
+    eligibleStockLines: 5,
+    repeatAliasEligible: 4,
+    repeatAliasHits: 3,
+    repeatAliasHitRate: 0.75,
+    automaticPreselections: 2,
+    wrongPreselections: 1,
+    falsePreselectionRate: 0.5,
+    corrections: 6,
+    barcodeScans: 7,
+    externalSearches: 8,
+    manualQueryCharacters: 9,
+    completedReviews: 1,
+    averageReviewDurationMs: 2000,
+  });
+  assert.equal(secondDirect.sessions, 1);
+
+  const snapshot = await app.inject({ method: "GET", url: "/household/snapshot", headers: headers(accessB) });
+  assert.equal(snapshot.statusCode, 200, snapshot.body);
+  assert.deepEqual(
+    snapshot.json<{ sync: { snapshot: { matchingMetrics: unknown } } }>().sync.snapshot.matchingMetrics,
+    firstDirect,
+  );
 });
 
 test("headerless legacy requests explicitly persist household:legacy ownership", async (context) => {

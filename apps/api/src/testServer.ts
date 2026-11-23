@@ -3,16 +3,21 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import Fastify from "fastify";
 import { openDatabase } from "./db/client.js";
-import { registerP1Routes } from "./p1.js";
+import { registerTestP1Routes } from "./testRoutes.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
 interface TestServerOptions {
   databaseUrl?: string;
   resetDatabase?: boolean;
+  applyMigrations?: boolean;
 }
 
 export async function createTestServer(options: TestServerOptions = {}) {
+  if (options.resetDatabase && options.applyMigrations === false) {
+    throw new Error("applyMigrations cannot be disabled when resetDatabase is enabled");
+  }
+
   const db = await openDatabase(options.databaseUrl ?? "pglite:");
   try {
     if (options.resetDatabase) {
@@ -22,14 +27,16 @@ export async function createTestServer(options: TestServerOptions = {}) {
       await db.exec("DROP SCHEMA public CASCADE; CREATE SCHEMA public");
     }
 
-    const migrationsDir = resolve(here, "../db/migrations");
-    const migrations = (await readdir(migrationsDir)).filter((name) => name.endsWith(".sql")).sort();
-    for (const migration of migrations) {
-      await db.exec(await readFile(resolve(migrationsDir, migration), "utf8"));
+    if (options.applyMigrations !== false) {
+      const migrationsDir = resolve(here, "../db/migrations");
+      const migrations = (await readdir(migrationsDir)).filter((name) => name.endsWith(".sql")).sort();
+      for (const migration of migrations) {
+        await db.exec(await readFile(resolve(migrationsDir, migration), "utf8"));
+      }
     }
 
     const app = Fastify({ logger: false });
-    registerP1Routes(app, db);
+    registerTestP1Routes(app, db);
     app.addHook("onClose", async () => db.close());
     await app.ready();
     return { app, db };

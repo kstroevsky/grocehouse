@@ -1,14 +1,18 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { LEGACY_HOUSEHOLD_ID } from "./accessContext.js";
 import { createTestDatabase } from "./db/testDatabase.js";
 import {
   loadProductDetail,
+  loadProducts,
   persistOpenFoodFactsProduct,
   persistOpenPrices,
   readLookupCache,
+  requireAccessibleProduct,
   writeLookupCache,
 } from "./productCatalog.js";
 import type { OpenFoodFactsProduct } from "./productData.js";
+import { createTestServer } from "./testServer.js";
 
 const barcode = "8711327624511";
 
@@ -25,6 +29,76 @@ function openFoodFactsProduct(overrides: Partial<OpenFoodFactsProduct> = {}): Op
     ...overrides,
   };
 }
+
+test("product catalog reads match public routes and stay household-scoped", async (context) => {
+  const { app, db } = await createTestServer();
+  context.after(() => app.close());
+
+  const otherHouseholdId = "household:catalog-other";
+  const otherMemberId = "member:catalog-other";
+  await db.query("INSERT INTO households(id, display_name) VALUES($1,$2)", [otherHouseholdId, "Catalog other"]);
+  await db.query("INSERT INTO members(id, display_name) VALUES($1,$2)", [otherMemberId, "Catalog other member"]);
+  await db.query(
+    "INSERT INTO household_memberships(household_id, member_id) VALUES($1,$2)",
+    [otherHouseholdId, otherMemberId],
+  );
+  await db.query(
+    `INSERT INTO products(id, kind, display_name, barcode, owner_household_id)
+     VALUES
+       ('gtin:catalog-global','packaged','Catalog Alpha','9900000000001',NULL),
+       ('product:catalog-legacy','generic','Catalog beta',NULL,$1),
+       ('product:catalog-other','generic','Catalog Gamma',NULL,$2),
+       ('ocr:catalog-hidden','generic','Catalog hidden OCR',NULL,$1),
+       ('fixture:catalog-hidden','generic','Catalog hidden fixture',NULL,$1)`,
+    [LEGACY_HOUSEHOLD_ID, otherHouseholdId],
+  );
+
+  const legacyDirect = await loadProducts(db, LEGACY_HOUSEHOLD_ID);
+  const legacyPublic = await app.inject({ method: "GET", url: "/products" });
+  assert.equal(legacyPublic.statusCode, 200, legacyPublic.body);
+  const legacyWireProjection = JSON.parse(JSON.stringify(legacyDirect)) as typeof legacyDirect;
+  assert.deepEqual(legacyPublic.json<{ products: typeof legacyDirect }>().products, legacyWireProjection);
+  assert.deepEqual(
+    legacyDirect.filter((product) => product.id.includes("catalog-")).map((product) => product.id),
+    ["gtin:catalog-global", "product:catalog-legacy"],
+  );
+
+  const otherDirect = await loadProducts(db, otherHouseholdId);
+  const otherPublic = await app.inject({
+    method: "GET",
+    url: "/products",
+    headers: {
+      "x-groceries-household-id": otherHouseholdId,
+      "x-groceries-member-id": otherMemberId,
+    },
+  });
+  assert.equal(otherPublic.statusCode, 200, otherPublic.body);
+  const otherWireProjection = JSON.parse(JSON.stringify(otherDirect)) as typeof otherDirect;
+  assert.deepEqual(otherPublic.json<{ products: typeof otherDirect }>().products, otherWireProjection);
+  assert.deepEqual(
+    otherDirect.filter((product) => product.id.includes("catalog-")).map((product) => product.id),
+    ["gtin:catalog-global", "product:catalog-other"],
+  );
+
+  await requireAccessibleProduct(db, LEGACY_HOUSEHOLD_ID, "gtin:catalog-global");
+  await requireAccessibleProduct(db, LEGACY_HOUSEHOLD_ID, "product:catalog-legacy");
+  await assert.rejects(
+    () => requireAccessibleProduct(db, LEGACY_HOUSEHOLD_ID, "product:catalog-other"),
+    (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.equal((error as Error & { statusCode?: number }).statusCode, 404);
+      assert.equal(error.message, "Product product:catalog-other was not found");
+      return true;
+    },
+  );
+
+  const inaccessiblePublic = await app.inject({
+    method: "GET",
+    url: "/products/product%3Acatalog-other",
+  });
+  assert.equal(inaccessiblePublic.statusCode, 404, inaccessiblePublic.body);
+  assert.equal(inaccessiblePublic.json<{ message: string }>().message, "Product product:catalog-other was not found");
+});
 
 test("lookup cache reuses positive and negative results and expires them", async () => {
   const db = await createTestDatabase();

@@ -1,0 +1,248 @@
+import { accessHeaders } from "../accessContext";
+import { API_BASE, requestJson, responseJson } from "./request";
+import type { ConfirmDraftResult, ExternalProductCandidate, ProductDetail, RecoveryPhoto, ReviewDraft } from "./types";
+
+export async function createImageDraft(args: {
+  intakeId: string;
+  uri: string;
+  originalName: string;
+}): Promise<ReviewDraft> {
+  const form = new FormData();
+  const lowerName = args.originalName.toLowerCase();
+  const type = lowerName.endsWith(".png") ? "image/png" : "image/jpeg";
+  form.append("file", { uri: args.uri, name: args.originalName, type } as unknown as Blob);
+  const response = await fetch(`${API_BASE}/receipt-drafts/from-image?intakeId=${encodeURIComponent(args.intakeId)}`, {
+    method: "POST",
+    headers: accessHeaders(),
+    body: form,
+  });
+  return (await responseJson<{ draft: ReviewDraft }>(response)).draft;
+}
+
+export async function uploadRecoveryPhoto(args: {
+  draftId: string;
+  photoId: string;
+  uri: string;
+  originalName: string;
+}): Promise<RecoveryPhoto> {
+  const form = new FormData();
+  const lowerName = args.originalName.toLowerCase();
+  const type = lowerName.endsWith(".png") ? "image/png" : "image/jpeg";
+  form.append("file", { uri: args.uri, name: args.originalName, type } as unknown as Blob);
+  const response = await fetch(
+    `${API_BASE}/receipt-drafts/${encodeURIComponent(args.draftId)}/recovery-photos?photoId=${encodeURIComponent(args.photoId)}`,
+    { method: "POST", headers: accessHeaders(), body: form },
+  );
+  const result = await responseJson<{ recoveryPhoto?: RecoveryPhoto }>(response);
+  if (!result.recoveryPhoto) throw new Error("Recovery photo upload completed without retained evidence");
+  return result.recoveryPhoto;
+}
+
+export async function fetchRecoveryPhotos(draftId: string): Promise<RecoveryPhoto[]> {
+  const result = await requestJson<{ recoveryPhotos: RecoveryPhoto[] }>(
+    `/receipt-drafts/${encodeURIComponent(draftId)}/recovery-photos`,
+  );
+  return result.recoveryPhotos;
+}
+
+export function recoveryPhotoMediaSource(draftId: string, photoId: string): {
+  uri: string;
+  headers: Record<string, string>;
+} {
+  return {
+    uri: `${API_BASE}/receipt-drafts/${encodeURIComponent(draftId)}/recovery-photos/${encodeURIComponent(photoId)}/media`,
+    headers: accessHeaders(),
+  };
+}
+
+export async function assignRecoveryCandidate(args: {
+  draftId: string;
+  photoId: string;
+  candidateId: string;
+  assignmentId: string;
+  lineId: string;
+  productId: string;
+  operationId?: string;
+  reviewRevision?: number;
+  productMatchRevision?: number;
+  eventAt?: string;
+}): Promise<{ draft: ReviewDraft; recoveryPhotos: RecoveryPhoto[] }> {
+  return requestJson(
+    `/receipt-drafts/${encodeURIComponent(args.draftId)}/recovery-photos/${encodeURIComponent(args.photoId)}/candidates/${encodeURIComponent(args.candidateId)}/assignment`,
+    {
+      method: "PATCH",
+      body: JSON.stringify({
+        action: "assign",
+        assignmentId: args.assignmentId,
+        lineId: args.lineId,
+        productId: args.productId,
+        operationId: args.operationId,
+        reviewRevision: args.reviewRevision,
+        productMatchRevision: args.productMatchRevision,
+        eventAt: args.eventAt,
+      }),
+    },
+  );
+}
+
+export async function rejectRecoveryCandidate(args: {
+  draftId: string;
+  photoId: string;
+  candidateId: string;
+  operationId?: string;
+  reviewRevision?: number;
+  productMatchRevision?: number;
+  eventAt?: string;
+}): Promise<{ draft: ReviewDraft; recoveryPhotos: RecoveryPhoto[] }> {
+  return requestJson(
+    `/receipt-drafts/${encodeURIComponent(args.draftId)}/recovery-photos/${encodeURIComponent(args.photoId)}/candidates/${encodeURIComponent(args.candidateId)}/assignment`,
+    {
+      method: "PATCH",
+      body: JSON.stringify({
+        action: "reject",
+        operationId: args.operationId,
+        reviewRevision: args.reviewRevision,
+        productMatchRevision: args.productMatchRevision,
+        eventAt: args.eventAt,
+      }),
+    },
+  );
+}
+
+export async function createFixtureDraft(args: {
+  intakeId: string;
+  fixtureId: "edeka" | "kaufland";
+  originalName: string;
+}): Promise<ReviewDraft> {
+  const result = await requestJson<{ draft: ReviewDraft }>("/receipt-drafts/from-fixture", {
+    method: "POST",
+    body: JSON.stringify(args),
+  });
+  return result.draft;
+}
+
+export async function fetchDraft(draftId: string): Promise<ReviewDraft> {
+  const result = await requestJson<{ draft: ReviewDraft }>(`/receipt-drafts/${encodeURIComponent(draftId)}`);
+  return result.draft;
+}
+
+export async function resolveDuplicateReview(
+  draft: Pick<ReviewDraft, "id" | "reviewRevision">,
+  action: "same_purchase" | "distinct_purchase",
+  operationId?: string,
+  eventAt?: string,
+): Promise<ReviewDraft> {
+  const result = await requestJson<{ draft: ReviewDraft }>(
+    `/receipt-drafts/${encodeURIComponent(draft.id)}/duplicate-review`,
+    {
+      method: "PATCH",
+      body: JSON.stringify({
+        action,
+        ...(operationId ? { operationId, reviewRevision: draft.reviewRevision, ...(eventAt ? { eventAt } : {}) } : {}),
+      }),
+    },
+  );
+  return result.draft;
+}
+
+export async function updateDraftLineAmount(
+  draft: Pick<ReviewDraft, "id" | "reviewRevision">,
+  lineId: string,
+  paidMinor: number,
+  operationId?: string,
+  eventAt?: string,
+): Promise<ReviewDraft> {
+  const result = await requestJson<{ draft: ReviewDraft }>(
+    `/receipt-drafts/${encodeURIComponent(draft.id)}/lines/${encodeURIComponent(lineId)}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify({
+        paidMinor,
+        ...(operationId ? { operationId, reviewRevision: draft.reviewRevision, ...(eventAt ? { eventAt } : {}) } : {}),
+      }),
+    },
+  );
+  return result.draft;
+}
+
+export async function resolveDraftLineProduct(
+  draft: Pick<ReviewDraft, "id" | "reviewRevision" | "productMatchRevision">,
+  lineId: string,
+  choice: { action: "create" | "create_generic" } | { action: "match"; productId: string } | { action: "reject" },
+  operationId?: string,
+  eventAt?: string,
+): Promise<ReviewDraft> {
+  const result = await requestJson<{ draft: ReviewDraft }>(
+    `/receipt-drafts/${encodeURIComponent(draft.id)}/lines/${encodeURIComponent(lineId)}/product`,
+    {
+      method: "PATCH",
+      body: JSON.stringify({
+        ...choice,
+        ...(operationId ? {
+          operationId,
+          reviewRevision: draft.reviewRevision,
+          productMatchRevision: draft.productMatchRevision,
+          ...(eventAt ? { eventAt } : {}),
+        } : {}),
+      }),
+    },
+  );
+  return result.draft;
+}
+
+export async function lookupDraftLineBarcode(
+  draftId: string,
+  lineId: string,
+  barcode: string,
+  barcodeType?: "upc_e",
+  guard?: { operationId: string; eventAt: string; reviewRevision: number; productMatchRevision: number },
+): Promise<{ draft: ReviewDraft; product?: ProductDetail; cacheHit: boolean }> {
+  return requestJson(
+    `/receipt-drafts/${encodeURIComponent(draftId)}/lines/${encodeURIComponent(lineId)}/products/barcode`,
+    {
+      method: "POST",
+      body: JSON.stringify({ barcode, ...(barcodeType ? { barcodeType } : {}), ...(guard ?? {}) }),
+    },
+  );
+}
+
+export async function searchDraftLineProducts(
+  draftId: string,
+  lineId: string,
+  query: string,
+): Promise<{ products: ExternalProductCandidate[]; cacheHit: boolean }> {
+  return requestJson(
+    `/receipt-drafts/${encodeURIComponent(draftId)}/lines/${encodeURIComponent(lineId)}/products/search`,
+    { method: "POST", body: JSON.stringify({ query }) },
+  );
+}
+
+export async function chooseDraftLineSearchProduct(
+  draftId: string,
+  lineId: string,
+  barcode: string,
+  guard?: { operationId: string; eventAt: string; reviewRevision: number; productMatchRevision: number },
+): Promise<{ draft: ReviewDraft; product?: ProductDetail; cacheHit: boolean }> {
+  return requestJson(
+    `/receipt-drafts/${encodeURIComponent(draftId)}/lines/${encodeURIComponent(lineId)}/products/search/choose`,
+    { method: "POST", body: JSON.stringify({ barcode, ...(guard ?? {}) }) },
+  );
+}
+
+export async function confirmDraft(
+  draft: Pick<ReviewDraft, "id" | "reviewRevision" | "productMatchRevision">,
+  operationId: string,
+  lineIds?: string[],
+  eventAt?: string,
+): Promise<ConfirmDraftResult> {
+  return requestJson<ConfirmDraftResult>(`/receipt-drafts/${encodeURIComponent(draft.id)}/confirm`, {
+    method: "POST",
+    body: JSON.stringify({
+      operationId,
+      reviewRevision: draft.reviewRevision,
+      productMatchRevision: draft.productMatchRevision,
+      ...(lineIds ? { lineIds } : {}),
+      ...(eventAt ? { eventAt } : {}),
+    }),
+  });
+}

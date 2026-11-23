@@ -1,0 +1,228 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import type { StocktakeItem, StocktakeSession } from "@groceries/domain";
+import { createStocktakeActions, type StocktakeActionsRuntime } from "./stocktakeActions";
+import { parseStocktakeCount } from "./stocktakeScreenModel";
+
+function stocktake(): StocktakeSession {
+  return {
+    id: "stocktake-1",
+    state: "open",
+    createdAt: "2026-11-22T12:00:00.000Z",
+    items: [],
+  };
+}
+
+function item(): StocktakeItem {
+  return {
+    id: "item-1",
+    lotId: "lot-1",
+    productId: "product-1",
+    displayName: "Milk",
+    expectedRemaining: 2,
+    unit: "piece",
+    state: "unseen",
+  };
+}
+
+function runtime(overrides: Partial<StocktakeActionsRuntime> = {}) {
+  const calls: string[] = [];
+  let activeStocktake: StocktakeSession | null = stocktake();
+  let input = "2";
+  const base: StocktakeActionsRuntime = {
+    runBusy: async (work) => {
+      calls.push("busy");
+      await work();
+      return true;
+    },
+    currentStocktake: () => activeStocktake,
+    stocktakeInput: () => input,
+    parseCount: parseStocktakeCount,
+    workflow: {
+      start: async () => ({ status: "active", stocktake: stocktake(), resumed: false }),
+      reviewItem: async (args) => {
+        calls.push(`review:${args.action}:${args.countedRemaining ?? "none"}`);
+        args.afterEnqueue?.();
+        return { status: "applied" };
+      },
+      cancel: async (args) => {
+        calls.push(`cancel:${args.stocktakeId}`);
+        args.afterEnqueue?.();
+        return { status: "cancelled" };
+      },
+      apply: async (stocktakeId) => {
+        calls.push(`apply:${stocktakeId}`);
+        return { status: "applied", correctionCount: 0 };
+      },
+    },
+    refreshRemote: async () => {
+      calls.push("refresh-remote");
+    },
+    setStocktake: (next) => {
+      activeStocktake = next;
+      calls.push(`stocktake:${next.id}`);
+    },
+    setStocktakeInput: (value) => {
+      input = value;
+      calls.push(`input:${value}`);
+    },
+    setScreen: (screen) => calls.push(`screen:${screen}`),
+    setMessage: (message) => calls.push(`message:${message}`),
+    setError: (error) => calls.push(`error:${error}`),
+  };
+  return {
+    calls,
+    runtime: { ...base, ...overrides },
+    setActiveStocktake: (next: StocktakeSession | null) => {
+      activeStocktake = next;
+    },
+    setInput: (value: string) => {
+      input = value;
+    },
+  };
+}
+
+test("start publishes the active stocktake and distinguishes new from resumed sessions", async () => {
+  const started = runtime();
+  await createStocktakeActions(started.runtime).start();
+  assert.deepEqual(started.calls, [
+    "busy",
+    "stocktake:stocktake-1",
+    "input:",
+    "screen:stocktake",
+    "message:Stocktake started",
+  ]);
+
+  const resumed = runtime();
+  resumed.runtime.workflow = {
+    ...resumed.runtime.workflow,
+    start: async () => ({ status: "active", stocktake: stocktake(), resumed: true }),
+  };
+  await createStocktakeActions(resumed.runtime).start();
+  assert.equal(resumed.calls.at(-1), "message:Open stocktake resumed");
+});
+
+test("start preserves recovery, review, and queued status messages", async () => {
+  const cases = [
+    ["blocked", "Stocktake start needs recovery before it can be tried again."],
+    ["needs_review", "Stocktake start needs review before it can be tried again."],
+    ["queued", "Stocktake start queued and will retry automatically when household changes can sync."],
+  ] as const;
+
+  for (const [status, expected] of cases) {
+    const state = runtime();
+    state.runtime.workflow = { ...state.runtime.workflow, start: async () => ({ status }) };
+    await createStocktakeActions(state.runtime).start();
+    assert.deepEqual(state.calls, ["busy", `message:${expected}`]);
+  }
+});
+
+test("count review validates input before busy work and forwards the parsed quantity", async () => {
+  const invalid = runtime();
+  invalid.setInput("not-a-number");
+  await createStocktakeActions(invalid.runtime).reviewItem(item(), "count");
+  assert.deepEqual(invalid.calls, ["error:Enter a valid quantity of zero or more."]);
+
+  const valid = runtime();
+  valid.setInput("1.5");
+  await createStocktakeActions(valid.runtime).reviewItem(item(), "count");
+  assert.deepEqual(valid.calls, ["busy", "review:count:1.5", "input:"]);
+});
+
+test("skip review omits a count and reports queued updates", async () => {
+  const state = runtime();
+  state.runtime.workflow = {
+    ...state.runtime.workflow,
+    reviewItem: async (args) => {
+      state.calls.push(`review:${args.action}:${args.countedRemaining ?? "none"}`);
+      args.afterEnqueue?.();
+      return { status: "queued" };
+    },
+  };
+  await createStocktakeActions(state.runtime).reviewItem(item(), "skip");
+  assert.deepEqual(state.calls, [
+    "busy",
+    "review:skip:none",
+    "input:",
+    "message:Milk stocktake update queued for retry",
+  ]);
+});
+
+test("cancel keeps enqueue-time navigation and reports durable outcome", async () => {
+  const cancelled = runtime();
+  await createStocktakeActions(cancelled.runtime).cancel();
+  assert.deepEqual(cancelled.calls, [
+    "busy",
+    "cancel:stocktake-1",
+    "input:",
+    "screen:kitchen",
+    "message:Stocktake cancelled. Pantry was unchanged.",
+  ]);
+
+  const queued = runtime();
+  queued.runtime.workflow = {
+    ...queued.runtime.workflow,
+    cancel: async (args) => {
+      queued.calls.push(`cancel:${args.stocktakeId}`);
+      args.afterEnqueue?.();
+      return { status: "queued" };
+    },
+  };
+  await createStocktakeActions(queued.runtime).cancel();
+  assert.equal(
+    queued.calls.at(-1),
+    "message:Stocktake cancellation queued and will retry automatically when earlier household changes can sync.",
+  );
+});
+
+test("apply handles queued and applied outcomes and refreshes only committed stocktakes", async () => {
+  const queued = runtime();
+  queued.runtime.workflow = {
+    ...queued.runtime.workflow,
+    apply: async () => ({ status: "queued" }),
+  };
+  await createStocktakeActions(queued.runtime).apply();
+  assert.deepEqual(queued.calls, [
+    "busy",
+    "screen:kitchen",
+    "message:Stocktake apply is queued and will retry automatically when household changes can sync.",
+  ]);
+
+  const applied = runtime();
+  applied.runtime.workflow = {
+    ...applied.runtime.workflow,
+    apply: async (stocktakeId) => {
+      applied.calls.push(`apply:${stocktakeId}`);
+      return { status: "applied", correctionCount: 2 };
+    },
+  };
+  await createStocktakeActions(applied.runtime).apply();
+  assert.deepEqual(applied.calls, [
+    "busy",
+    "apply:stocktake-1",
+    "input:",
+    "screen:kitchen",
+    "message:Stocktake applied with 2 corrections.",
+    "refresh-remote",
+  ]);
+});
+
+test("apply keeps a committed result successful when the remote refresh fails", async () => {
+  const state = runtime({ refreshRemote: async () => { throw new Error("offline"); } });
+  state.runtime.workflow = {
+    ...state.runtime.workflow,
+    apply: async () => ({ status: "applied", correctionCount: 1 }),
+  };
+  await createStocktakeActions(state.runtime).apply();
+  assert.equal(state.calls.at(-1), "message:Stocktake applied with 1 correction.");
+});
+
+test("stocktake actions ignore item, cancel, and apply requests after the active stocktake clears", async () => {
+  const state = runtime();
+  state.setActiveStocktake(null);
+  const actions = createStocktakeActions(state.runtime);
+  await actions.reviewItem(item(), "skip");
+  await actions.cancel();
+  await actions.apply();
+  assert.deepEqual(state.calls, []);
+});

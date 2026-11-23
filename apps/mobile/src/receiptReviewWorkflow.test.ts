@@ -1,0 +1,413 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { eur, type ReceiptLineCandidate } from "@groceries/domain";
+import type {
+  ExternalProductCandidate,
+  ProductDetail,
+  ProductOption,
+  RecoveryCandidate,
+  RecoveryPhoto,
+  ReviewDraft,
+} from "./api";
+import { createReceiptReviewWorkflow, type ReceiptReviewWorkflowRuntime } from "./receiptReviewWorkflow";
+
+function reviewDraft(id = "draft-a", reviewRevision = 2, productMatchRevision = 3): ReviewDraft {
+  return {
+    id,
+    storeName: "Test Market",
+    purchasedAt: "2026-11-22T12:00:00.000Z",
+    currency: "EUR",
+    printedTotal: eur(0),
+    parser: { provider: "test", version: "1" },
+    status: "review",
+    reviewRevision,
+    productMatchRevision,
+    lines: [],
+  };
+}
+
+function line(): ReceiptLineCandidate {
+  return {
+    id: "line-a",
+    sequence: 1,
+    rawText: "MILK",
+    role: "stock",
+    paidAmount: eur(199),
+    acquisitionQuantity: { value: 1, unit: "piece" },
+    productId: "product-old",
+  };
+}
+
+function productDetail(id = "product-a", name = "Milk"): ProductDetail {
+  return {
+    product: { id, kind: "packaged", displayName: name },
+    publicPrices: [],
+    fields: [],
+  };
+}
+
+function harness(overrides: Partial<ReceiptReviewWorkflowRuntime> = {}) {
+  let currentDraft = reviewDraft();
+  let active = true;
+  const messages: string[] = [];
+  const productDetails: Array<ProductDetail | null> = [];
+  const matchingLineIds: Array<string | null> = [];
+  const productSearches: string[] = [];
+  const updatedDrafts: ReviewDraft[] = [];
+  const replacedPhotos: Array<{ draftId: string; photos: RecoveryPhoto[] }> = [];
+  const reviewCalls: Array<{ kind: string; payload: Record<string, unknown> }> = [];
+  const lookupCalls: Array<{ kind: string; payload: Record<string, unknown> }> = [];
+  const recoveryCalls: Array<{ kind: string; payload: Record<string, unknown> }> = [];
+  const runtime: ReceiptReviewWorkflowRuntime = {
+    currentSession: () => ({ id: "session-a", server_draft_id: currentDraft.id }),
+    currentDraft: () => currentDraft,
+    isCurrentDraft: () => active,
+    queue: {
+      queueReviewEdit: async (kind, payload) => {
+        reviewCalls.push({ kind, payload });
+        return reviewDraft(currentDraft.id, currentDraft.reviewRevision + 1, currentDraft.productMatchRevision);
+      },
+      queueProductLookup: async (kind, payload) => {
+        lookupCalls.push({ kind, payload });
+        return { draft: reviewDraft(), product: productDetail(), cacheHit: false };
+      },
+      queueRecoveryEvidenceMutation: async (kind, payload) => {
+        recoveryCalls.push({ kind, payload });
+        return true;
+      },
+    },
+    fetchProductDetail: async (productId) => productDetail(productId),
+    searchExternalProducts: async () => ({ products: [], cacheHit: false }),
+    fetchRecoveryPhotos: async () => [],
+    hasRecoveryPhotos: () => false,
+    updateActiveDraft: (draft) => {
+      currentDraft = draft;
+      updatedDrafts.push(draft);
+    },
+    replaceRecoveryPhotos: (draftId, photos) => replacedPhotos.push({ draftId, photos }),
+    setProductDetail: (detail) => productDetails.push(detail),
+    setMatchingLineId: (lineId) => matchingLineIds.push(lineId),
+    setProductSearch: (query) => productSearches.push(query),
+    setMessage: (message) => messages.push(message),
+    nextClientId: (prefix) => `${prefix}-id`,
+    ...overrides,
+  };
+  return {
+    runtime,
+    setActive: (value: boolean) => { active = value; },
+    messages,
+    productDetails,
+    matchingLineIds,
+    productSearches,
+    updatedDrafts,
+    replacedPhotos,
+    reviewCalls,
+    lookupCalls,
+    recoveryCalls,
+  };
+}
+
+test("reviewed amount keeps the captured revision guard and updates the active draft", async () => {
+  const h = harness();
+
+  await createReceiptReviewWorkflow(h.runtime).saveReviewedAmount(line(), 250);
+
+  assert.deepEqual(h.reviewCalls, [{
+    kind: "receipt_line_amount",
+    payload: { draftId: "draft-a", lineId: "line-a", paidMinor: 250, reviewRevision: 2 },
+  }]);
+  assert.equal(h.updatedDrafts.length, 1);
+  assert.deepEqual(h.messages, ["Reviewed MILK"]);
+});
+
+test("late matched-product detail cannot update a receipt after the active draft changes", async () => {
+  const h = harness({
+    fetchProductDetail: async (productId) => {
+      h.setActive(false);
+      return productDetail(productId, "Late milk");
+    },
+  });
+  const product: ProductOption = { id: "product-new", displayName: "New milk", kind: "packaged" };
+
+  await createReceiptReviewWorkflow(h.runtime).matchProductIdentity(line(), product);
+
+  assert.equal(h.updatedDrafts.length, 1);
+  assert.deepEqual(h.productDetails, []);
+  assert.deepEqual(h.matchingLineIds, []);
+  assert.deepEqual(h.messages, []);
+});
+
+test("barcode lookup applies the replayed draft and exact product result", async () => {
+  const h = harness({
+    queue: {
+      ...harness().runtime.queue,
+      queueProductLookup: async (kind, payload) => {
+        h.lookupCalls.push({ kind, payload });
+        return { draft: reviewDraft("draft-a", 3), product: productDetail("gtin-product", "GTIN Milk"), cacheHit: true };
+      },
+    },
+  });
+
+  await createReceiptReviewWorkflow(h.runtime).lookupProductBarcode(line(), "12345670", "upc_e");
+
+  assert.equal(h.updatedDrafts.length, 1);
+  assert.equal(h.productDetails[0]?.product.id, "gtin-product");
+  assert.deepEqual(h.matchingLineIds, [null]);
+  assert.deepEqual(h.messages, ["Exact GTIN match · GTIN Milk · cached"]);
+});
+
+test("external search discards candidates that arrive after a receipt switch", async () => {
+  const candidate = { barcode: "4000000000001", displayName: "Candidate" } as ExternalProductCandidate;
+  const h = harness({
+    searchExternalProducts: async () => {
+      h.setActive(false);
+      return { products: [candidate], cacheHit: true };
+    },
+  });
+
+  const result = await createReceiptReviewWorkflow(h.runtime).searchExternalProducts(line(), "milk");
+
+  assert.deepEqual(result, []);
+  assert.deepEqual(h.messages, []);
+});
+
+test("rejecting a product refreshes recovery evidence before opening matching for the line", async () => {
+  const photos = [{ clientPhotoId: "photo-new" }] as RecoveryPhoto[];
+  const h = harness({
+    hasRecoveryPhotos: () => true,
+    fetchRecoveryPhotos: async () => photos,
+  });
+
+  await createReceiptReviewWorkflow(h.runtime).rejectProductIdentity(line());
+
+  assert.equal(h.updatedDrafts.length, 1);
+  assert.deepEqual(h.replacedPhotos, [{ draftId: "draft-a", photos }]);
+  assert.deepEqual(h.productDetails, [null]);
+  assert.deepEqual(h.matchingLineIds, ["line-a"]);
+  assert.deepEqual(h.productSearches, [""]);
+  assert.deepEqual(h.messages, ["MILK marked as the wrong product"]);
+});
+
+test("recovery assignment carries revisions and reports a message for the active draft", async () => {
+  const h = harness();
+  const photo = { clientPhotoId: "photo-a" } as RecoveryPhoto;
+  const candidate = { clientCandidateId: "candidate-a" } as RecoveryCandidate;
+
+  const assigned = await createReceiptReviewWorkflow(h.runtime).assignRecoveryEvidence({
+    photo,
+    candidate,
+    line: line(),
+    productId: "product-a",
+  });
+
+  assert.equal(assigned, true);
+  assert.deepEqual(h.recoveryCalls, [{
+    kind: "receipt_recovery_assignment",
+    payload: {
+      draftId: "draft-a",
+      photoId: "photo-a",
+      candidateId: "candidate-a",
+      assignmentId: "assignment-id",
+      lineId: "line-a",
+      productId: "product-a",
+      reviewRevision: 2,
+      productMatchRevision: 3,
+    },
+  }]);
+  assert.deepEqual(h.messages, ["Assigned package evidence to MILK"]);
+});
+
+test("generic identity creation clears linked product state and preserves the generic-specific message", async () => {
+  const h = harness();
+
+  await createReceiptReviewWorkflow(h.runtime).rememberProductIdentity(line(), "create_generic");
+
+  assert.deepEqual(h.productDetails, [null]);
+  assert.deepEqual(h.matchingLineIds, [null]);
+  assert.deepEqual(h.messages, ["MILK will be saved as a generic food after purchase confirmation"]);
+});
+
+test("duplicate decision is ignored when the receipt becomes stale before the replayed draft is applied", async () => {
+  const h = harness({
+    queue: {
+      ...harness().runtime.queue,
+      queueReviewEdit: async () => {
+        h.setActive(false);
+        return reviewDraft("draft-a", 3);
+      },
+    },
+  });
+
+  await createReceiptReviewWorkflow(h.runtime).decideDuplicate("distinct_purchase");
+
+  assert.deepEqual(h.updatedDrafts, []);
+  assert.deepEqual(h.messages, []);
+});
+
+test("remembering a product identity keeps both revision guards and clears the selected detail", async () => {
+  const h = harness();
+
+  await createReceiptReviewWorkflow(h.runtime).rememberProductIdentity(line(), "create");
+
+  assert.deepEqual(h.reviewCalls, [{
+    kind: "receipt_product_resolution",
+    payload: {
+      draftId: "draft-a",
+      lineId: "line-a",
+      action: "create",
+      reviewRevision: 2,
+      productMatchRevision: 3,
+    },
+  }]);
+  assert.equal(h.updatedDrafts.length, 1);
+  assert.deepEqual(h.productDetails, [null]);
+  assert.deepEqual(h.matchingLineIds, [null]);
+  assert.deepEqual(h.messages, ["MILK will be remembered after purchase confirmation"]);
+});
+
+test("matching a product updates the active draft before publishing its detail", async () => {
+  const h = harness();
+  const product: ProductOption = { id: "product-new", displayName: "New milk", kind: "packaged" };
+
+  await createReceiptReviewWorkflow(h.runtime).matchProductIdentity(line(), product);
+
+  assert.deepEqual(h.reviewCalls, [{
+    kind: "receipt_product_resolution",
+    payload: {
+      draftId: "draft-a",
+      lineId: "line-a",
+      action: "match",
+      productId: "product-new",
+      reviewRevision: 2,
+      productMatchRevision: 3,
+    },
+  }]);
+  assert.equal(h.updatedDrafts.length, 1);
+  assert.equal(h.productDetails[0]?.product.id, "product-new");
+  assert.deepEqual(h.matchingLineIds, [null]);
+  assert.deepEqual(h.productSearches, [""]);
+  assert.deepEqual(h.messages, ["Matched MILK to New milk"]);
+});
+
+test("choosing an external product keeps the line unresolved until its exact catalogue record is verified", async () => {
+  const candidate = { barcode: "4000000000001", displayName: "Catalogue milk" } as ExternalProductCandidate;
+  let h: ReturnType<typeof harness>;
+  h = harness({
+    queue: {
+      ...harness().runtime.queue,
+      queueProductLookup: async (kind, payload) => {
+        h.lookupCalls.push({ kind, payload });
+        return { draft: reviewDraft("draft-a", 3), cacheHit: false };
+      },
+    },
+  });
+
+  await createReceiptReviewWorkflow(h.runtime).chooseExternalProduct(line(), candidate);
+
+  assert.deepEqual(h.lookupCalls, [{
+    kind: "receipt_external_product_choose",
+    payload: {
+      draftId: "draft-a",
+      lineId: "line-a",
+      barcode: "4000000000001",
+      reviewRevision: 2,
+      productMatchRevision: 3,
+    },
+  }]);
+  assert.equal(h.updatedDrafts.length, 1);
+  assert.deepEqual(h.productDetails, [null]);
+  assert.deepEqual(h.matchingLineIds, [null]);
+  assert.deepEqual(h.messages, [
+    "The catalogue record for 4000000000001 could not be verified. The line remains unresolved.",
+  ]);
+});
+
+test("recovery refresh reports a completed fetch but discards evidence after a receipt switch", async () => {
+  const photos = [{ clientPhotoId: "photo-new" }] as RecoveryPhoto[];
+  let h: ReturnType<typeof harness>;
+  h = harness({
+    fetchRecoveryPhotos: async () => {
+      h.setActive(false);
+      return photos;
+    },
+  });
+
+  const refreshed = await createReceiptReviewWorkflow(h.runtime).refreshRecoveryEvidence();
+
+  assert.equal(refreshed, true);
+  assert.deepEqual(h.replacedPhotos, []);
+  assert.deepEqual(h.messages, []);
+});
+
+test("recovery rejection preserves both revision guards and reports the active result", async () => {
+  const h = harness();
+  const photo = { clientPhotoId: "photo-a" } as RecoveryPhoto;
+  const candidate = { clientCandidateId: "candidate-a" } as RecoveryCandidate;
+
+  const rejected = await createReceiptReviewWorkflow(h.runtime).rejectRecoveryEvidence(photo, candidate);
+
+  assert.equal(rejected, true);
+  assert.deepEqual(h.recoveryCalls, [{
+    kind: "receipt_recovery_rejection",
+    payload: {
+      draftId: "draft-a",
+      photoId: "photo-a",
+      candidateId: "candidate-a",
+      reviewRevision: 2,
+      productMatchRevision: 3,
+    },
+  }]);
+  assert.deepEqual(h.messages, ["Package detection rejected"]);
+});
+
+test("a completed recovery assignment retains its success result if the receipt changes before the callback returns", async () => {
+  let h: ReturnType<typeof harness>;
+  h = harness({
+    queue: {
+      ...harness().runtime.queue,
+      queueRecoveryEvidenceMutation: async (kind, payload) => {
+        h.recoveryCalls.push({ kind, payload });
+        h.setActive(false);
+        return true;
+      },
+    },
+  });
+
+  const assigned = await createReceiptReviewWorkflow(h.runtime).assignRecoveryEvidence({
+    photo: { clientPhotoId: "photo-a" } as RecoveryPhoto,
+    candidate: { clientCandidateId: "candidate-a" } as RecoveryCandidate,
+    line: line(),
+    productId: "product-a",
+  });
+
+  assert.equal(assigned, true);
+  assert.deepEqual(h.messages, []);
+});
+
+test("receipt review actions do not enqueue when the active session is not bound to the draft", async () => {
+  const h = harness({
+    currentSession: () => ({ id: "session-a", server_draft_id: null }),
+  });
+
+  await createReceiptReviewWorkflow(h.runtime).saveReviewedAmount(line(), 250);
+
+  assert.deepEqual(h.reviewCalls, []);
+  assert.deepEqual(h.messages, []);
+});
+
+test("duplicate decisions preserve the review revision and update the active draft", async () => {
+  const h = harness();
+
+  await createReceiptReviewWorkflow(h.runtime).decideDuplicate("same_purchase");
+
+  assert.deepEqual(h.reviewCalls, [{
+    kind: "receipt_duplicate_review",
+    payload: {
+      draftId: "draft-a",
+      action: "same_purchase",
+      reviewRevision: 2,
+    },
+  }]);
+  assert.equal(h.updatedDrafts.length, 1);
+  assert.deepEqual(h.messages, ["Marked as the same purchase"]);
+});

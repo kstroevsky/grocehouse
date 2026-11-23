@@ -1,0 +1,45 @@
+import { z } from "zod";
+
+import { unitSchema } from "./common.js";
+
+
+
+export const externalProductSearchRequestSchema = z.object({ query: z.string().trim().min(2).max(100) });
+
+export const usdaSearchRequestSchema = z.object({ query: z.string().trim().min(2).max(100) });
+
+export const usdaMapRequestSchema = z.object({ fdcId: z.number().int().positive() });
+
+export const conversionProvenanceSchema = z.object({
+  kind: z.string().trim().min(1).max(100),
+  reference: z.string().trim().min(1).max(500).optional(),
+  note: z.string().trim().min(1).max(1000).optional(),
+});
+
+export const productConversionEdgeRequestSchema = z.object({
+  id: z.string().trim().min(1).max(200),
+  fromUnit: unitSchema,
+  toUnit: unitSchema,
+  factor: z.number().positive().finite().optional(),
+  status: z.enum(["exact", "estimated", "incomplete"]),
+  provenance: conversionProvenanceSchema,
+}).superRefine((edge, context) => {
+  if (edge.fromUnit === edge.toUnit) {
+    context.addIssue({ code: "custom", message: "Conversion edge units must differ", path: ["toUnit"] });
+  }
+  if (edge.status === "incomplete" && edge.factor !== undefined) {
+    context.addIssue({ code: "custom", message: "Incomplete conversion edges cannot define a factor", path: ["factor"] });
+  }
+  if (edge.status !== "incomplete" && edge.factor === undefined) {
+    context.addIssue({ code: "custom", message: "Complete conversion edges require a factor", path: ["factor"] });
+  }
+});
+
+export type ProductConversionEdgeRequest = z.infer<typeof productConversionEdgeRequestSchema>;
+
+export const productUnitPreferencesRequestSchema = z.object({
+  preferredUseUnit: unitSchema.nullable(),
+  preferredShoppingUnit: unitSchema.nullable(),
+});
+
+export type ProductUnitPreferencesRequest = z.infer<typeof productUnitPreferencesRequestSchema>;

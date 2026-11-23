@@ -1,0 +1,258 @@
+import type { PriceBasis, ReceiptDraft, StocktakeSession } from "@groceries/domain";
+
+export interface PantryItem {
+  lotId: string;
+  productId: string;
+  displayName: string;
+  remaining: number;
+  acquired: number;
+  unit: "piece" | "g" | "ml";
+  purchaseLineId?: string;
+  storeName?: string;
+  purchasedAt?: string;
+  paidMinor?: number;
+  openedAt?: string;
+  printedExpiry?: {
+    date: string;
+    source: string;
+    observedAt: string;
+  };
+  openedShelfLife?: {
+    days: number;
+    provider: string;
+    fetchedAt: string;
+  };
+  effectiveExpiry?: {
+    date: string;
+    basis: Array<"printed_expiry" | "opened_shelf_life">;
+  };
+  freshnessAssessment?: {
+    assessment: "fresh" | "use_soon" | "spoiled";
+    note?: string;
+    assessedAt: string;
+  };
+}
+
+export interface HouseholdPantrySync {
+  kind: "groceries.household.pantry-sync";
+  formatVersion: 1;
+  revision: string;
+  changed: boolean;
+  pantry?: PantryItem[];
+}
+
+export interface HouseholdSnapshot {
+  pantry: PantryItem[];
+  stocktake: StocktakeSession | null;
+  movements: MovementItem[];
+  purchases: PurchaseItem[];
+  prices: PriceHistoryItem[];
+  products: ProductOption[];
+  matchingMetrics: MatchingMetrics;
+}
+
+export interface HouseholdSnapshotSync {
+  kind: "groceries.household.read-snapshot";
+  formatVersion: 1;
+  revision: string;
+  changed: boolean;
+  snapshot?: HouseholdSnapshot;
+}
+
+export interface MovementItem {
+  id: string;
+  kind: string;
+  operationId: string;
+  lotId: string;
+  productId: string;
+  displayName: string;
+  quantity: number;
+  unit: "piece" | "g" | "ml";
+  occurredAt: string;
+  reversesMovementId?: string;
+}
+
+export interface PurchaseItem {
+  id: string;
+  receiptDraftId: string;
+  storeName: string;
+  purchasedAt: string;
+  printedTotalMinor: number;
+  lineCount: number;
+}
+
+export interface PriceHistoryItem {
+  id: string;
+  purchaseLineId: string;
+  productId: string;
+  displayName: string;
+  rawText: string;
+  storeName: string;
+  observedAt: string;
+  paidMinor: number;
+  currency: "EUR";
+  basis: PriceBasis;
+}
+
+export interface ProductOption {
+  id: string;
+  kind: "packaged" | "generic";
+  displayName: string;
+  barcode?: string;
+}
+
+export interface RecoveryAssignment {
+  id: string;
+  clientAssignmentId: string;
+  lineId: string;
+  productId: string;
+  state: "accepted" | "rejected" | "superseded";
+  confirmedByMemberId: string;
+  confirmedAt: string;
+  supersededAt?: string;
+}
+
+export interface RecoveryCandidate {
+  id: string;
+  clientCandidateId: string;
+  provider: string;
+  providerVersion?: string;
+  label?: string;
+  brand?: string;
+  barcode?: string;
+  packQuantity?: { value: number; unit: "piece" | "g" | "kg" | "ml" | "l" };
+  productId?: string;
+  sourceRegion?: { page: number; x: number; y: number; width: number; height: number };
+  confidence?: number;
+  state: "proposed" | "assigned" | "rejected";
+  createdAt: string;
+  suggestedLineId?: string;
+  suggestedLineScore?: number;
+  suggestedLineReasons?: Array<"barcode" | "label" | "brand" | "package_quantity">;
+  assignments: RecoveryAssignment[];
+}
+
+export interface RecoveryPhoto {
+  id: string;
+  clientPhotoId: string;
+  originalName: string;
+  contentType: string;
+  sizeBytes: number;
+  sha256: string;
+  createdByMemberId: string;
+  createdAt: string;
+  candidates: RecoveryCandidate[];
+}
+
+export interface ProductField {
+  fieldName: string;
+  value: unknown;
+  provider: string;
+  providerRecordId?: string | null;
+  fetchedAt: string;
+  confidence?: number;
+  userOverride: boolean;
+}
+
+export interface PublicPriceObservation {
+  id: string;
+  price: number;
+  currency: string;
+  date?: string | null;
+  pricePer?: string | null;
+  receiptQuantity?: number;
+  storeName?: string | null;
+  provider: string;
+  providerRecordId: string;
+}
+
+export interface ProductDetail {
+  product: {
+    id: string;
+    kind: "packaged" | "generic";
+    displayName: string;
+    barcode?: string | null;
+  };
+  fields: ProductField[];
+  publicPrices: PublicPriceObservation[];
+}
+
+export interface ProductConversionEdge {
+  id: string;
+  fromUnit: "piece" | "g" | "kg" | "ml" | "l";
+  toUnit: "piece" | "g" | "kg" | "ml" | "l";
+  factor?: number;
+  status: "exact" | "estimated" | "incomplete";
+  provenance: {
+    kind: string;
+    reference?: string;
+    note?: string;
+  };
+}
+
+export interface ProductConversionSettings {
+  edges: ProductConversionEdge[];
+  preferences: {
+    preferredUseUnit: "piece" | "g" | "kg" | "ml" | "l" | null;
+    preferredShoppingUnit: "piece" | "g" | "kg" | "ml" | "l" | null;
+  };
+}
+
+export interface ExternalProductCandidate {
+  barcode: string;
+  displayName: string;
+  brand?: string;
+  quantityText?: string;
+  ingredients?: string;
+  allergens?: string;
+  imageUrl?: string;
+  categories?: string[];
+  nutriScore?: string;
+  novaGroup?: number;
+  lastModified?: string;
+}
+
+export interface UsdaFoodCandidate {
+  fdcId: number;
+  description: string;
+  dataType: string;
+  foodCategory?: string;
+  score?: number;
+}
+
+export interface MatchingMetrics {
+  sessions: number;
+  eligibleStockLines: number;
+  repeatAliasEligible: number;
+  repeatAliasHits: number;
+  repeatAliasHitRate: number | null;
+  automaticPreselections: number;
+  wrongPreselections: number;
+  falsePreselectionRate: number | null;
+  corrections: number;
+  barcodeScans: number;
+  externalSearches: number;
+  manualQueryCharacters: number;
+  completedReviews: number;
+  averageReviewDurationMs: number | null;
+}
+
+export type ReviewDraft = ReceiptDraft & {
+  status: string;
+  reviewRevision: number;
+  productMatchRevision: number;
+};
+
+export interface ConfirmDraftResult {
+  confirmation: {
+    purchaseId: string;
+    receiptDraftId: string;
+    lotCount: number;
+    movementCount: number;
+    priceCount: number;
+    confirmedLineIds?: string[];
+    remainingLineCount?: number;
+    fullyConfirmed?: boolean;
+  };
+  pantry: PantryItem[];
+}
