@@ -59,7 +59,7 @@ Tracked native sources currently cover Android. The mobile package exposes both 
 | `DATABASE_URL` | API | Defaults to repo-local `pglite:.pglite/p0`. Use a PostgreSQL URL for PostgreSQL-backed development and migration checks. |
 | `HOST` | API | Defaults to `127.0.0.1`. |
 | `PORT` | API | Defaults to `4310`. |
-| `GROCERIES_RECEIPT_MEDIA_DIR` | API | Overrides the local retained-receipt media root. |
+| `GROCERIES_RECEIPT_MEDIA_DIR` | API | Overrides the durable retained-receipt media root. API processes that share a database must use the same media root. |
 | `USDA_FDC_API_KEY` | API | Optional USDA FoodData Central provider credential. |
 | `OPENFOODFACTS_CONTACT` | API | Optional contact string used in Open Food Facts requests. |
 | `EXPO_PUBLIC_API_BASE_URL` | Mobile | Defaults to `http://127.0.0.1:4310`. |
@@ -71,6 +71,8 @@ The current access boundary checks household/member membership while the caller 
 ## Offline state and compatibility
 
 The mobile SQLite schema is currently version `6`. Durable outbox rows are scoped to household/member identity and survive restart for replay. Receipt sessions and local household/cache projections use the same local database ownership boundary.
+
+Receipt and recovery images selected on mobile are copied into app document storage before their durable outbox/session reference is created. Those local copies are transport staging files. Successful replay releases them only after the durable outbox row is cleared, and explicit discard removes the durable row before local cleanup. They are not part of the server backup set.
 
 `apps/mobile/src/localDb/__tests__/fixtures/v2-source-history.sql` freezes a schema-and-queue sample derived from Git commit `f824df82223a6094c13e0c7a5f477c478083532d`, where the mobile database schema was version `2`. Treat it as source-history characterization evidence. Installed-release support remains unresolved until the project chooses an old-client horizon and captures matching release or device fixtures. Changes affecting wire, authentication, or persisted queue compatibility keep that evidence gate open.
 
@@ -90,7 +92,7 @@ Create a verified custom-format PostgreSQL backup with this command.
 pnpm db:backup
 ```
 
-The command writes a private timestamped archive under `backups/` unless another directory is passed. A complete recovery set also needs the retained receipt-media root named by `GROCERIES_RECEIPT_MEDIA_DIR`. Quiesce API writers while taking the paired database and media snapshots so both represent one recovery point.
+The command writes a private timestamped archive under `backups/` unless another directory is passed. A complete recovery set also needs the retained receipt-media root named by `GROCERIES_RECEIPT_MEDIA_DIR`. Every API process that shares one database must mount that same durable root with filesystem semantics that support atomic hard-link publication. Per-instance local media roots can create database references that another API process cannot read. Quiesce API writers while taking the paired database and media snapshots so both represent one recovery point.
 
 ```bash
 export RECOVERY_DIR=/secure/grocehouse-recovery
@@ -107,6 +109,8 @@ mkdir -p "$RECOVERY_MEDIA_DIR"
 tar -C "$RECOVERY_MEDIA_DIR" -xf "$RECOVERY_MEDIA_ARCHIVE"
 DATABASE_URL="$RECOVERY_DATABASE_URL" pnpm db:migrate
 ```
+
+The server media namespace is content-addressed and currently has no automatic garbage collection. A process interruption or a race after filesystem publication and before the database reference commits can leave an unreferenced object. Do not delete unreferenced digests by age alone. Any future reconciliation must compare database references, allow a grace window for in-flight writers, and preserve shared duplicate content.
 
 The logical household backup API has a 4 MiB payload envelope. Backups within that envelope can be exported, validated and imported through the household backup routes. Larger households receive HTTP 413 guidance to use the PostgreSQL plus retained-media recovery procedure above. The v1 logical payload remains unchanged.
 

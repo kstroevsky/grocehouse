@@ -8,6 +8,19 @@ import { edekaReceipt } from "@groceries/testing";
 import { createTestDatabase } from "../../db/testDatabase.js";
 import { createApiApp } from "../../apiApp.js";
 import { createLocalReceiptMediaStore } from "../../receipts/receiptMediaStore.js";
+import { pngUploadBytes } from "../../testing/receiptImageFixtures.js";
+
+const receiptUploadLimitBytes = 25 * 1024 * 1024;
+
+function multipartReceiptPayload(bytes: Buffer, boundary: string) {
+  return Buffer.concat([
+    Buffer.from(
+      `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="receipt.png"\r\nContent-Type: image/png\r\n\r\n`,
+    ),
+    bytes,
+    Buffer.from(`\r\n--${boundary}--\r\n`),
+  ]);
+}
 
 const productionRouteTree = `├── /health (GET, HEAD)
 ├── /household/backup (GET, HEAD)
@@ -101,7 +114,7 @@ test("production API composition accepts multipart receipt uploads and retains t
   const db = await createTestDatabase();
   const mediaRoot = await mkdtemp(join(tmpdir(), "groceries-api-app-test-"));
   const mediaStore = createLocalReceiptMediaStore(mediaRoot);
-  const bytes = Buffer.from("synthetic receipt image bytes");
+  const bytes = pngUploadBytes("synthetic receipt image bytes");
   const boundary = "----groceries-api-app-test";
   const app = await createApiApp(db, {
     routeDependencies: {
@@ -121,13 +134,7 @@ test("production API composition accepts multipart receipt uploads and retains t
       method: "POST",
       url: "/receipt-drafts/from-image?intakeId=api-app-upload-001",
       headers: { "content-type": `multipart/form-data; boundary=${boundary}` },
-      payload: Buffer.concat([
-        Buffer.from(
-          `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="receipt.png"\r\nContent-Type: image/png\r\n\r\n`,
-        ),
-        bytes,
-        Buffer.from(`\r\n--${boundary}--\r\n`),
-      ]),
+      payload: multipartReceiptPayload(bytes, boundary),
     });
 
     assert.equal(response.statusCode, 200, response.body);
@@ -148,6 +155,50 @@ test("production API composition accepts multipart receipt uploads and retains t
     assert.ok(storedIntake);
     const mediaPath = await mediaStore.resolvePath(storedIntake.media_storage_key, storedIntake.sha256);
     assert.deepEqual(await readFile(mediaPath), bytes);
+  } finally {
+    await app.close();
+    await rm(mediaRoot, { recursive: true, force: true });
+  }
+});
+
+test("production API composition enforces the 25 MiB receipt upload boundary", async () => {
+  const db = await createTestDatabase();
+  const mediaRoot = await mkdtemp(join(tmpdir(), "groceries-api-app-limit-test-"));
+  const mediaStore = createLocalReceiptMediaStore(mediaRoot);
+  const app = await createApiApp(db, {
+    routeDependencies: {
+      receiptExtractor: async (_imagePath, draftId) => ({
+        ...edekaReceipt,
+        id: draftId,
+        parser: { provider: "api-app-limit-test", version: "test-v1" },
+        lines: edekaReceipt.lines.map((line) => ({ ...line })),
+      } satisfies ReceiptDraft),
+      receiptExtractorIdentity: { provider: "api-app-limit-test", parserVersion: "test-v1" },
+      receiptMediaStore: mediaStore,
+    },
+  });
+  const boundary = "----groceries-api-app-limit-test";
+  const maxBytes = Buffer.alloc(receiptUploadLimitBytes);
+  pngUploadBytes("").copy(maxBytes);
+  const oversizedBytes = Buffer.alloc(receiptUploadLimitBytes + 1);
+  pngUploadBytes("").copy(oversizedBytes);
+
+  try {
+    const accepted = await app.inject({
+      method: "POST",
+      url: "/receipt-drafts/from-image?intakeId=api-app-limit-accepted-001",
+      headers: { "content-type": `multipart/form-data; boundary=${boundary}` },
+      payload: multipartReceiptPayload(maxBytes, boundary),
+    });
+    assert.equal(accepted.statusCode, 200, accepted.body);
+
+    const rejected = await app.inject({
+      method: "POST",
+      url: "/receipt-drafts/from-image?intakeId=api-app-limit-rejected-001",
+      headers: { "content-type": `multipart/form-data; boundary=${boundary}` },
+      payload: multipartReceiptPayload(oversizedBytes, boundary),
+    });
+    assert.equal(rejected.statusCode, 413, rejected.body);
   } finally {
     await app.close();
     await rm(mediaRoot, { recursive: true, force: true });

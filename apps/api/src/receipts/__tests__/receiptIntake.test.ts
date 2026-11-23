@@ -11,6 +11,7 @@ import { edekaReceipt } from "@groceries/testing";
 import type { Database } from "../../db/client.js";
 import { createTestDatabase } from "../../db/testDatabase.js";
 import { registerP1Routes, type ReceiptExtractionStrategy } from "../../p1.js";
+import { pngUploadBytes } from "../../testing/receiptImageFixtures.js";
 import { createLocalReceiptMediaStore } from "../receiptMediaStore.js";
 
 type ReceiptExtractor = (imagePath: string, draftId: string) => Promise<ReceiptDraft>;
@@ -76,7 +77,7 @@ async function uploadImage(
 test("valid empty extraction falls back to a second durable extraction attempt", async () => {
   const db = await createTestDatabase();
   const mediaRoot = await mkdtemp(join(tmpdir(), "groceries-receipt-media-test-"));
-  const bytes = Buffer.from("receipt that needs parser fallback");
+  const bytes = pngUploadBytes("receipt that needs parser fallback");
   const primary: ReceiptExtractor = async (_imagePath, draftId) => ({
     ...testDraft(draftId),
     parser: { provider: "retailer-parser", version: "retailer-v1" },
@@ -178,7 +179,7 @@ test("draft integrity checks follow reviewed line corrections", async () => {
     const created = await uploadImage(
       app,
       "integrity-review-intake-001",
-      Buffer.from("receipt for integrity review"),
+      pngUploadBytes("receipt for integrity review"),
     );
     assert.equal(created.statusCode, 200, created.body);
     const draft = created.json<{ draft: ReceiptDraft }>().draft;
@@ -232,7 +233,7 @@ test("provider failure falls back while preserving the failed attempt", async ()
     const response = await uploadImage(
       app,
       "fallback-error-intake-001",
-      Buffer.from("receipt with provider failure"),
+      pngUploadBytes("receipt with provider failure"),
     );
     assert.equal(response.statusCode, 200, response.body);
 
@@ -261,7 +262,7 @@ test("provider failure falls back while preserving the failed attempt", async ()
 test("image intake survives extraction failure and retries with stable source identity", async () => {
   const db = await createTestDatabase();
   const mediaRoot = await mkdtemp(join(tmpdir(), "groceries-receipt-media-test-"));
-  const bytes = Buffer.from("durable receipt image bytes");
+  const bytes = pngUploadBytes("durable receipt image bytes");
   let extractorCalls = 0;
   let failExtraction = true;
   const extractor: ReceiptExtractor = async (imagePath, draftId) => {
@@ -310,7 +311,7 @@ test("image intake survives extraction failure and retries with stable source id
     assert.equal(statusBody.intake.attempts, 1);
     assert.equal(statusBody.intake.source.sha256.length, 64);
 
-    const changed = await uploadImage(app, "durable-intake-001", Buffer.from("different image bytes"));
+    const changed = await uploadImage(app, "durable-intake-001", pngUploadBytes("different image bytes"));
     assert.equal(changed.statusCode, 409, changed.body);
     assert.equal(extractorCalls, 1);
 
@@ -347,7 +348,7 @@ test("image intake survives extraction failure and retries with stable source id
     assert.equal(replay.json<{ draft: { id: string } }>().draft.id, draftId);
     assert.equal(extractorCalls, 2, "completed resubmission must not run OCR again");
 
-    const changedAfterSuccess = await uploadImage(app, "durable-intake-001", Buffer.from("changed after success"));
+    const changedAfterSuccess = await uploadImage(app, "durable-intake-001", pngUploadBytes("changed after success"));
     assert.equal(changedAfterSuccess.statusCode, 409, changedAfterSuccess.body);
     assert.equal(extractorCalls, 2);
 
@@ -381,7 +382,7 @@ test("image intake survives extraction failure and retries with stable source id
 test("concurrent duplicate image submissions produce one logical extraction and draft", async () => {
   const db = await createTestDatabase();
   const mediaRoot = await mkdtemp(join(tmpdir(), "groceries-receipt-media-test-"));
-  const bytes = Buffer.from("concurrent durable receipt");
+  const bytes = pngUploadBytes("concurrent durable receipt");
   let extractorCalls = 0;
   let entered!: () => void;
   let release!: () => void;
@@ -426,7 +427,7 @@ test("concurrent duplicate image submissions produce one logical extraction and 
 test("separate API instances cannot claim the same receipt extraction concurrently", async () => {
   const db = await createTestDatabase();
   const mediaRoot = await mkdtemp(join(tmpdir(), "groceries-receipt-media-test-"));
-  const bytes = Buffer.from("cross-instance durable receipt");
+  const bytes = pngUploadBytes("cross-instance durable receipt");
   let extractorCalls = 0;
   let entered!: () => void;
   let release!: () => void;
@@ -587,7 +588,7 @@ test("separate PostgreSQL API instances serialize receipt extraction claims", { 
 test("retry recovers an interrupted processing attempt after server restart", async () => {
   const db = await createTestDatabase();
   const mediaRoot = await mkdtemp(join(tmpdir(), "groceries-receipt-media-test-"));
-  const bytes = Buffer.from("restart recovery receipt");
+  const bytes = pngUploadBytes("restart recovery receipt");
   const firstApp = await createApp(
     db,
     mediaRoot,
@@ -685,7 +686,7 @@ test("receipt intakes are isolated by household while equal members share access
   const headersC = { "x-groceries-household-id": householdTwo, "x-groceries-member-id": memberC };
 
   try {
-    const created = await uploadImage(app, "household-intake-001", Buffer.from("household receipt"), headersA);
+    const created = await uploadImage(app, "household-intake-001", pngUploadBytes("household receipt"), headersA);
     assert.equal(created.statusCode, 200, created.body);
     assert.equal(extractorCalls, 1);
 
@@ -731,7 +732,7 @@ test("a pre-intake image draft upgrades on resubmission without rerunning extrac
   const intakeId = "legacy-image-intake-001";
   const sourceId = `source:${intakeId}`;
   const draftId = `draft:${intakeId}`;
-  const bytes = Buffer.from("pre-intake retained receipt");
+  const bytes = pngUploadBytes("pre-intake retained receipt");
   const sourceSha256 = createHash("sha256").update(bytes).digest("hex");
   const draft = testDraft(draftId);
   await db.query(
