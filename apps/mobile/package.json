@@ -5,7 +5,7 @@
   "main": "index.ts",
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "node --import tsx --test src/**/*.test.ts",
+    "test": "node --import tsx --test $(find src -type f -name '*.test.ts' -print | sort)",
     "start": "expo start --dev-client",
     "prebuild": "expo prebuild --platform android --no-install",
     "android": "expo run:android",

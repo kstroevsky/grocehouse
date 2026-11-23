@@ -6,7 +6,7 @@
   "exports": "./src/index.ts",
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "node --import tsx --test src/**/*.test.ts",
+    "test": "node --import tsx --test $(find src -type f -name '*.test.ts' -print | sort)",
     "fixtures:write": "tsx src/write-fixtures.ts",
     "p2:score": "tsx src/score-held-out.ts"
   },
