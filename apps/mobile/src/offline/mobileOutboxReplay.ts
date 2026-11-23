@@ -22,6 +22,7 @@ import {
   dispatchMobileOutboxOperation,
   type OutboxReplayRuntime,
 } from "./outboxReplay";
+import { InvalidOutboxOperationError } from "./outbox";
 import {
   createOutboxReplayApplication,
   type OutboxReplayApplicationRuntime,
@@ -39,6 +40,9 @@ export interface MobileOutboxReplayState {
   updateRecoveryUpload(
     update: (current: PendingRecoveryUpload | null) => PendingRecoveryUpload | null,
   ): void;
+  receiptSourceAvailable(uri: string): boolean;
+  recoveryPhotoSourceAvailable(uri: string): boolean;
+  releaseReceiptSource(uri: string): void;
   releaseRecoveryPhotoSource(uri: string): void;
   setMessage(message: string): void;
   setScreen(screen: "kitchen"): void;
@@ -62,6 +66,23 @@ export function createMobileOutboxReplayCoordinator(
   access: AccessContext,
   state: MobileOutboxReplayState,
 ) {
+  function assertRetainedMediaAvailable(row: OutboxRow): void {
+    if (row.kind !== "receipt_draft_create" && row.kind !== "receipt_recovery_photo_upload") return;
+    let payload: Record<string, unknown>;
+    try {
+      payload = JSON.parse(row.payload_json) as Record<string, unknown>;
+    } catch {
+      return;
+    }
+    if (!payload || typeof payload !== "object" || typeof payload.uri !== "string") return;
+    const available = row.kind === "receipt_draft_create"
+      ? state.receiptSourceAvailable(payload.uri)
+      : state.recoveryPhotoSourceAvailable(payload.uri);
+    if (!available) {
+      throw new InvalidOutboxOperationError(`Retained media for queued operation ${row.operation_id} is no longer available`);
+    }
+  }
+
   return createMobileOutboxReplayCoordinatorFromBindings({
     application: {
       markReceiptForReview: (args) => markReceiptForReview(database, access, args),
@@ -95,10 +116,14 @@ export function createMobileOutboxReplayCoordinator(
     replay: {
       pendingRows: () => pendingOutbox(database, access),
       claim: (operationId) => markOperationSending(database, access, operationId),
-      dispatch: dispatchMobileOutboxOperation,
+      dispatch: (row) => {
+        assertRetainedMediaAvailable(row);
+        return dispatchMobileOutboxOperation(row);
+      },
       clear: (operationId) => clearOperation(database, access, operationId),
       markFailed: (operationId, error) => markOperationFailed(database, access, operationId, error),
       markPending: (operationId, error) => markOperationPending(database, access, operationId, error),
+      releaseReceiptSource: state.releaseReceiptSource,
       releaseRecoveryPhotoSource: state.releaseRecoveryPhotoSource,
     },
   });

@@ -30,3 +30,13 @@ export function releaseRecoveryPhotoSource(uri: string): void {
     // Server retention has already succeeded. A leftover local copy is safe to clean up later.
   }
 }
+
+export function retainedRecoveryPhotoSourceAvailable(uri: string): boolean {
+  const directory = recoveryMediaDirectory();
+  if (!uri.startsWith(directory.uri)) return true;
+  try {
+    return new File(uri).exists;
+  } catch {
+    return false;
+  }
+}

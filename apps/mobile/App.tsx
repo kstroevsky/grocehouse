@@ -23,11 +23,19 @@ import { HistoryScreen } from "./src/screens/historyScreen";
 import { KitchenScreen } from "./src/screens/kitchenScreen";
 import { ProductDetailScreen } from "./src/screens/productDetailScreen";
 import { useProductWorkflow } from "./src/products/productWorkflow";
-import { releaseRecoveryPhotoSource, retainRecoveryPhotoSource } from "./src/receipts/intake/recoveryMedia";
+import {
+  releaseRecoveryPhotoSource,
+  retainRecoveryPhotoSource,
+  retainedRecoveryPhotoSourceAvailable,
+} from "./src/receipts/intake/recoveryMedia";
 import { ReceiptIntakeScreen } from "./src/screens/receiptIntakeScreen";
 import { ReceiptReviewScreen } from "./src/screens/receiptReviewScreen";
 import { useReceiptReviewUiState } from "./src/receipts/review/receiptReviewUiState";
-import { releaseReceiptSource, retainReceiptSource } from "./src/receipts/intake/receiptSource";
+import {
+  releaseReceiptSource,
+  retainReceiptSource,
+  retainedReceiptSourceAvailable,
+} from "./src/receipts/intake/receiptSource";
 import { StocktakeScreen } from "./src/screens/stocktakeScreen";
 
 type Screen = "kitchen" | "intake" | "review" | "history" | "product" | "stocktake";
@@ -94,6 +102,9 @@ export default function App() {
       updateActiveDraft: receiptState.updateActiveDraft,
       updateRecoveryPhotos: receiptState.updateRecoveryPhotos,
       updateRecoveryUpload: receiptState.updateRecoveryUpload,
+      receiptSourceAvailable: retainedReceiptSourceAvailable,
+      recoveryPhotoSourceAvailable: retainedRecoveryPhotoSourceAvailable,
+      releaseReceiptSource,
       releaseRecoveryPhotoSource,
       setMessage: actionFeedback.setMessage,
       setScreen,
@@ -200,6 +211,8 @@ export default function App() {
     refreshLocal: household.refreshLocal,
     refreshRemote: household.refreshRemote,
     refreshHouseholdPantry: household.refreshHouseholdPantry,
+    releaseReceiptSource,
+    releaseRecoveryPhotoSource,
     synchronizeHouseholdState: household.synchronizeHouseholdState,
     setMessage: actionFeedback.setMessage,
   }) : null;

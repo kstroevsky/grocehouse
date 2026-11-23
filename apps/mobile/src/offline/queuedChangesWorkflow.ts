@@ -32,6 +32,7 @@ export interface QueuedChangesWorkflowRuntime<Row extends OutboxRecord = OutboxR
   refreshRemote(): Promise<void>;
   refreshHouseholdPantry(): Promise<void>;
   discardFailedOperation(operationId: string): Promise<void>;
+  cleanupDiscardedOperation(row: Row): Promise<void>;
   synchronizeHouseholdState(): Promise<{ succeeded: number; failed: number }>;
 }
 
@@ -58,6 +59,7 @@ export function createQueuedChangesWorkflow<Row extends OutboxRecord>(
 
     await runtime.refreshHouseholdPantry();
     await runtime.discardFailedOperation(row.operation_id);
+    await runtime.cleanupDiscardedOperation(row);
     const replay = await runtime.replayQueuedOperations();
     await runtime.refreshLocal();
     try {

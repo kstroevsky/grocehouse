@@ -28,3 +28,13 @@ export function releaseReceiptSource(uri: string): void {
     // The session was never persisted. A leftover local copy can be cleaned up later.
   }
 }
+
+export function retainedReceiptSourceAvailable(uri: string): boolean {
+  const directory = receiptSourceDirectory();
+  if (!uri.startsWith(directory.uri)) return true;
+  try {
+    return new File(uri).exists;
+  } catch {
+    return false;
+  }
+}

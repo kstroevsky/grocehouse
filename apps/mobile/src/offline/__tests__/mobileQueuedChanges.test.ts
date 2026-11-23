@@ -44,6 +44,12 @@ function state(events: string[]): MobileQueuedChangesState {
     refreshHouseholdPantry: async () => {
       events.push("refresh-pantry");
     },
+    releaseReceiptSource: (uri) => {
+      events.push(`release-receipt:${uri}`);
+    },
+    releaseRecoveryPhotoSource: (uri) => {
+      events.push(`release-recovery:${uri}`);
+    },
     synchronizeHouseholdState: async () => {
       events.push("synchronize");
       return { succeeded: 1, failed: 0 };
@@ -95,6 +101,44 @@ test("mobile queued changes discard refreshes authoritative pantry before removi
     "refresh-remote",
     "message:Discarded failed stock use · recovered 1 queued change",
   ]);
+});
+
+test("discard releases retained receipt and recovery media only after the failed row is removed", async () => {
+  const cases = [
+    {
+      kind: "receipt_draft_create",
+      uri: "file:///receipt-sources/receipt-a.jpg",
+      releaseEvent: "release-receipt:file:///receipt-sources/receipt-a.jpg",
+    },
+    {
+      kind: "receipt_recovery_photo_upload",
+      uri: "file:///receipt-recovery-media/photo-a.jpg",
+      releaseEvent: "release-recovery:file:///receipt-recovery-media/photo-a.jpg",
+    },
+  ];
+
+  for (const media of cases) {
+    const events: string[] = [];
+    const failed = row(`failed-${media.kind}`, {
+      kind: media.kind,
+      state: "failed",
+      last_error: "rejected",
+      payload_json: JSON.stringify({ uri: media.uri }),
+    });
+    const data: MobileQueuedChangesData = {
+      unresolvedRows: async () => [],
+      discardFailedOperation: async (operationId) => {
+        events.push(`discard:${operationId}`);
+      },
+    };
+
+    await createMobileQueuedChangesActionsFromBindings(data, state(events)).discardFailedQueuedChange(failed);
+
+    const discardIndex = events.indexOf(`discard:${failed.operation_id}`);
+    const releaseIndex = events.indexOf(media.releaseEvent);
+    assert.ok(discardIndex >= 0);
+    assert.ok(releaseIndex > discardIndex);
+  }
 });
 
 test("mobile queued changes manual sync reports unresolved state after the shared household synchronizer", async () => {

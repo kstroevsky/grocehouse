@@ -30,9 +30,11 @@ import {
 } from "../../localDb";
 import { migrateLocalDatabase, type LocalMigrationDatabase } from "../../localDb/localDbMigrations";
 import {
+  createMobileOutboxReplayCoordinator,
   createMobileOutboxReplayCoordinatorFromBindings,
   type MobileOutboxReplayBindings,
 } from "../../offline/mobileOutboxReplay";
+import { createMobileQueuedChangesActionsFromBindings } from "../../offline/mobileQueuedChanges";
 import { dispatchMobileOutboxOperation } from "../../offline/outboxReplay";
 import type { ReplayDispatchResult } from "../../offline/outbox";
 import type { PendingRecoveryUpload } from "../../receipts/intake/receiptIntakeWorkflow";
@@ -280,6 +282,7 @@ function replayBindings(
       },
       markFailed: (operationId, error) => markOperationFailed(database, access, operationId, error),
       markPending: (operationId, error) => markOperationPending(database, access, operationId, error),
+      releaseReceiptSource: () => undefined,
       releaseRecoveryPhotoSource: () => undefined,
     },
   };
@@ -483,6 +486,7 @@ test("receipt confirmation survives lost response and repeated local application
         },
         markFailed: (id, error) => markOperationFailed(database, access, id, error),
         markPending: (id, error) => markOperationPending(database, access, id, error),
+        releaseReceiptSource: () => undefined,
         releaseRecoveryPhotoSource: () => undefined,
       },
     });
@@ -692,6 +696,7 @@ test("lost stock-action response replays one server effect from the reopened dur
         clear: (id) => clearOperation(database, access, id),
         markFailed: (id, error) => markOperationFailed(database, access, id, error),
         markPending: (id, error) => markOperationPending(database, access, id, error),
+        releaseReceiptSource: () => undefined,
         releaseRecoveryPhotoSource: () => undefined,
       },
     });
@@ -804,6 +809,7 @@ test("clear completed before recovery cleanup interruption retains server media 
         },
         markFailed: (id, error) => markOperationFailed(database, access, id, error),
         markPending: (id, error) => markOperationPending(database, access, id, error),
+        releaseReceiptSource: () => undefined,
         releaseRecoveryPhotoSource: () => {
           releaseCount += 1;
         },
@@ -892,6 +898,7 @@ test("two replayers compete for one durable claim and dispatch it once", async (
         clear: (id) => clearOperation(testDatabase.database, access, id),
         markFailed: (id, error) => markOperationFailed(testDatabase.database, access, id, error),
         markPending: (id, error) => markOperationPending(testDatabase.database, access, id, error),
+        releaseReceiptSource: () => undefined,
         releaseRecoveryPhotoSource: () => undefined,
       },
     });
@@ -959,6 +966,7 @@ test("retryable failure survives restart and later rows replay in durable order"
         clear: (id) => clearOperation(database, access, id),
         markFailed: (id, error) => markOperationFailed(database, access, id, error),
         markPending: (id, error) => markOperationPending(database, access, id, error),
+        releaseReceiptSource: () => undefined,
         releaseRecoveryPhotoSource: () => undefined,
       },
     });
@@ -1020,6 +1028,7 @@ test("undecodable historical row becomes a durable failed barrier after restart"
         clear: (id) => clearOperation(database, access, id),
         markFailed: (id, error) => markOperationFailed(database, access, id, error),
         markPending: (id, error) => markOperationPending(database, access, id, error),
+        releaseReceiptSource: () => undefined,
         releaseRecoveryPhotoSource: () => undefined,
       },
     });
@@ -1061,5 +1070,160 @@ test("undecodable historical row becomes a durable failed barrier after restart"
   } finally {
     testDatabase.close();
     temporary.cleanup();
+  }
+});
+
+test("discarding failed media operations removes durable rows before releasing retained files", async () => {
+  const temporary = temporaryDatabasePath();
+  const testDatabase = await openMigratedDatabase(temporary.filename);
+  const releases: string[] = [];
+  const durableDiscards = new Set<string>();
+  let currentOperationId = "";
+  const cases = [
+    {
+      operationId: "r09-discard-receipt-media",
+      kind: "receipt_draft_create",
+      payload: {
+        intakeId: "r09-discard-receipt-media",
+        sessionId: "session-r09-discard",
+        uri: "file:///receipt-sources/r09-discard.jpg",
+        originalName: "r09-discard.jpg",
+      },
+      release: "receipt:file:///receipt-sources/r09-discard.jpg",
+    },
+    {
+      operationId: "r09-discard-recovery-media",
+      kind: "receipt_recovery_photo_upload",
+      payload: {
+        draftId: "draft-r09-discard",
+        photoId: "photo-r09-discard",
+        uri: "file:///receipt-recovery-media/r09-discard.jpg",
+        originalName: "r09-discard.jpg",
+      },
+      release: "recovery:file:///receipt-recovery-media/r09-discard.jpg",
+    },
+  ] as const;
+
+  try {
+    const actions = createMobileQueuedChangesActionsFromBindings({
+      unresolvedRows: async () => [],
+      discardFailedOperation: async (operationId) => {
+        await discardFailedOperation(testDatabase.database, access, operationId);
+        assert.equal(await outboxOperation(testDatabase.database, access, operationId), null);
+        durableDiscards.add(operationId);
+      },
+    }, {
+      runBusy: async (work) => {
+        await work();
+        return true;
+      },
+      replayQueuedOperations: async () => ({ succeeded: 0, failed: 0 }),
+      refreshLocal: async () => undefined,
+      refreshRemote: async () => undefined,
+      refreshHouseholdPantry: async () => undefined,
+      releaseReceiptSource: (uri) => {
+        assert.equal(durableDiscards.has(currentOperationId), true);
+        releases.push(`receipt:${uri}`);
+      },
+      releaseRecoveryPhotoSource: (uri) => {
+        assert.equal(durableDiscards.has(currentOperationId), true);
+        releases.push(`recovery:${uri}`);
+      },
+      synchronizeHouseholdState: async () => ({ succeeded: 0, failed: 0 }),
+      setMessage: () => undefined,
+    });
+
+    for (const media of cases) {
+      await enqueueOperation(testDatabase.database, access, {
+        operationId: media.operationId,
+        kind: media.kind,
+        payload: media.payload,
+        eventAt: "2026-11-23T14:00:00.000Z",
+      });
+      assert.equal(await markOperationSending(testDatabase.database, access, media.operationId), true);
+      await markOperationFailed(testDatabase.database, access, media.operationId, "Media upload rejected");
+      const failed = await outboxOperation(testDatabase.database, access, media.operationId);
+      assert.ok(failed);
+
+      const releaseCountBeforeDiscard = releases.length;
+      currentOperationId = media.operationId;
+      await actions.discardFailedQueuedChange(failed);
+      assert.equal(await outboxOperation(testDatabase.database, access, media.operationId), null);
+      assert.equal(releases.length, releaseCountBeforeDiscard + 1);
+      assert.equal(releases.at(-1), media.release);
+    }
+  } finally {
+    testDatabase.close();
+    temporary.cleanup();
+  }
+});
+
+test("missing retained media becomes a durable failed barrier before transport", async () => {
+  const cases = [
+    {
+      operationId: "r09-missing-receipt-media",
+      kind: "receipt_draft_create",
+      uri: "file:///receipt-sources/missing-r09.jpg",
+      payload: {
+        sessionId: "session-r09-missing",
+        uri: "file:///receipt-sources/missing-r09.jpg",
+        originalName: "missing-r09.jpg",
+      },
+    },
+    {
+      operationId: "r09-missing-recovery-media",
+      kind: "receipt_recovery_photo_upload",
+      uri: "file:///receipt-recovery-media/missing-r09.jpg",
+      payload: {
+        draftId: "draft-r09-missing",
+        photoId: "photo-r09-missing",
+        uri: "file:///receipt-recovery-media/missing-r09.jpg",
+        originalName: "missing-r09.jpg",
+      },
+    },
+  ] as const;
+
+  for (const media of cases) {
+    const temporary = temporaryDatabasePath();
+    const testDatabase = await openMigratedDatabase(temporary.filename);
+    let releaseCount = 0;
+    try {
+      await enqueueOperation(testDatabase.database, access, {
+        operationId: media.operationId,
+        kind: media.kind,
+        payload: media.payload,
+        eventAt: "2026-11-23T14:15:00.000Z",
+      });
+
+      const replay = createMobileOutboxReplayCoordinator(testDatabase.database, access, {
+        activeSessionId: () => null,
+        activeDraftId: () => null,
+        setActiveDraft: () => undefined,
+        setActiveSession: () => undefined,
+        updateActiveDraft: () => undefined,
+        updateRecoveryPhotos: () => undefined,
+        updateRecoveryUpload: () => undefined,
+        receiptSourceAvailable: (uri) => uri !== media.uri,
+        recoveryPhotoSourceAvailable: (uri) => uri !== media.uri,
+        releaseReceiptSource: () => {
+          releaseCount += 1;
+        },
+        releaseRecoveryPhotoSource: () => {
+          releaseCount += 1;
+        },
+        setMessage: () => undefined,
+        setScreen: () => undefined,
+      });
+
+      assert.deepEqual(await replay.replayQueuedOperations(), { succeeded: 0, failed: 1 });
+      const failed = await outboxOperation(testDatabase.database, access, media.operationId);
+      assert.equal(failed?.state, "failed");
+      assert.equal(failed?.attempts, 1);
+      assert.match(failed?.last_error ?? "", /no longer available/);
+      assert.equal(releaseCount, 0);
+    } finally {
+      testDatabase.close();
+      temporary.cleanup();
+    }
   }
 });

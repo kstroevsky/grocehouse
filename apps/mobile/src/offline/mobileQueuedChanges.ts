@@ -19,8 +19,20 @@ export interface MobileQueuedChangesState {
   refreshLocal(): Promise<void>;
   refreshRemote(): Promise<void>;
   refreshHouseholdPantry(): Promise<void>;
+  releaseReceiptSource(uri: string): void;
+  releaseRecoveryPhotoSource(uri: string): void;
   synchronizeHouseholdState(): Promise<{ succeeded: number; failed: number }>;
   setMessage(message: string): void;
+}
+
+function retainedMediaUri(row: OutboxRow): string | null {
+  if (row.kind !== "receipt_draft_create" && row.kind !== "receipt_recovery_photo_upload") return null;
+  try {
+    const payload = JSON.parse(row.payload_json) as Record<string, unknown>;
+    return typeof payload.uri === "string" ? payload.uri : null;
+  } catch {
+    return null;
+  }
 }
 
 export function createMobileQueuedChangesActionsFromBindings(
@@ -34,6 +46,15 @@ export function createMobileQueuedChangesActionsFromBindings(
     refreshRemote: state.refreshRemote,
     refreshHouseholdPantry: state.refreshHouseholdPantry,
     discardFailedOperation: data.discardFailedOperation,
+    cleanupDiscardedOperation: async (row) => {
+      const uri = retainedMediaUri(row);
+      if (!uri) return;
+      if (row.kind === "receipt_draft_create") {
+        state.releaseReceiptSource(uri);
+      } else {
+        state.releaseRecoveryPhotoSource(uri);
+      }
+    },
     synchronizeHouseholdState: state.synchronizeHouseholdState,
   });
 
