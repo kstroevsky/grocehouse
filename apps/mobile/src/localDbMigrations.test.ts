@@ -8,7 +8,7 @@ import {
   type LocalMigrationConnection,
   type LocalMigrationDatabase,
 } from "./localDbMigrations";
-import { payloadDigest } from "./outbox";
+import { payloadDigest, recoveredOutboxState, serializeOutboxPayload, type OutboxState } from "./outbox";
 
 type SqliteValue = string | number | null;
 
@@ -67,6 +67,164 @@ function createLegacyDatabase(): DatabaseSync {
        'draft:legacy','review','confirm:legacy','2026-11-20T10:00:00.000Z');
   `);
   return database;
+}
+
+function strandLegacyDatabaseAfterPantryReplacement(
+  database: DatabaseSync,
+  options: { includeReadCache?: boolean } = {},
+): void {
+  const legacyActive = database.prepare(
+    "SELECT value FROM local_meta WHERE key='active_receipt_session'",
+  ).get() as { value: string } | undefined;
+
+  database.exec(`
+    ALTER TABLE pantry_cache RENAME TO pantry_cache_v2;
+    CREATE TABLE pantry_cache (
+      household_id TEXT NOT NULL,
+      member_id TEXT NOT NULL,
+      product_id TEXT NOT NULL,
+      display_name TEXT NOT NULL,
+      remaining_value REAL NOT NULL,
+      remaining_unit TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (household_id, member_id, product_id)
+    );
+    INSERT INTO pantry_cache(
+      household_id, member_id, product_id, display_name,
+      remaining_value, remaining_unit, updated_at
+    )
+    SELECT '${LEGACY_HOUSEHOLD_ID}', '${LEGACY_MEMBER_ID}', product_id, display_name,
+           remaining_value, remaining_unit, updated_at
+      FROM pantry_cache_v2;
+    DROP TABLE pantry_cache_v2;
+
+    ALTER TABLE outbox_items RENAME TO outbox_items_v2;
+    CREATE TABLE outbox_items (
+      household_id TEXT NOT NULL,
+      member_id TEXT NOT NULL,
+      operation_id TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      payload_json TEXT NOT NULL,
+      event_at TEXT NOT NULL,
+      state TEXT NOT NULL CHECK(state IN ('pending','sending','failed')),
+      attempts INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL,
+      PRIMARY KEY (household_id, member_id, operation_id)
+    );
+    INSERT INTO outbox_items(
+      household_id, member_id, operation_id, kind, payload_json,
+      event_at, state, attempts, created_at
+    )
+    SELECT '${LEGACY_HOUSEHOLD_ID}', '${LEGACY_MEMBER_ID}', operation_id, kind, payload_json,
+           event_at, state, attempts, created_at
+      FROM outbox_items_v2;
+    DROP TABLE outbox_items_v2;
+
+    ALTER TABLE receipt_sessions RENAME TO receipt_sessions_v2;
+    CREATE TABLE receipt_sessions (
+      household_id TEXT NOT NULL,
+      member_id TEXT NOT NULL,
+      id TEXT NOT NULL,
+      source_uri TEXT NOT NULL,
+      source_name TEXT NOT NULL,
+      fixture_id TEXT CHECK(fixture_id IN ('edeka','kaufland')),
+      server_draft_id TEXT,
+      status TEXT NOT NULL CHECK(status IN ('selected','review','confirmed')),
+      confirm_operation_id TEXT,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (household_id, member_id, id)
+    );
+    INSERT INTO receipt_sessions(
+      household_id, member_id, id, source_uri, source_name,
+      fixture_id, server_draft_id, status, confirm_operation_id, updated_at
+    )
+    SELECT '${LEGACY_HOUSEHOLD_ID}', '${LEGACY_MEMBER_ID}', id, source_uri, source_name,
+           fixture_id, server_draft_id, status, confirm_operation_id, updated_at
+      FROM receipt_sessions_v2;
+    DROP TABLE receipt_sessions_v2;
+  `);
+
+  if (legacyActive) {
+    database.prepare("INSERT OR REPLACE INTO local_meta(key,value) VALUES(?,?)").run(
+      activeReceiptSessionKey({ householdId: LEGACY_HOUSEHOLD_ID, memberId: LEGACY_MEMBER_ID }),
+      legacyActive.value,
+    );
+  }
+  database.prepare("DELETE FROM local_meta WHERE key='active_receipt_session'").run();
+
+  const legacyOutbox = database.prepare("SELECT * FROM outbox_items").all() as Array<{
+    household_id: string;
+    member_id: string;
+    operation_id: string;
+    kind: string;
+    payload_json: string;
+    event_at: string;
+    state: OutboxState;
+    attempts: number;
+    created_at: string;
+  }>;
+  database.exec(`
+    ALTER TABLE outbox_items RENAME TO outbox_items_v3;
+    CREATE TABLE outbox_items (
+      household_id TEXT NOT NULL,
+      member_id TEXT NOT NULL,
+      operation_id TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      payload_json TEXT NOT NULL,
+      payload_hash TEXT NOT NULL,
+      event_at TEXT NOT NULL,
+      state TEXT NOT NULL CHECK(state IN ('pending','sending','failed')),
+      attempts INTEGER NOT NULL DEFAULT 0,
+      last_error TEXT,
+      created_at TEXT NOT NULL,
+      PRIMARY KEY (household_id, member_id, operation_id)
+    );
+  `);
+  const insertOutbox = database.prepare(`
+    INSERT INTO outbox_items(
+      household_id,member_id,operation_id,kind,payload_json,payload_hash,
+      event_at,state,attempts,last_error,created_at
+    ) VALUES(?,?,?,?,?,?,?,?,?,NULL,?)
+  `);
+  for (const row of legacyOutbox) {
+    const payload = serializeOutboxPayload(JSON.parse(row.payload_json) as unknown);
+    insertOutbox.run(
+      row.household_id,
+      row.member_id,
+      row.operation_id,
+      row.kind,
+      payload.payloadJson,
+      payload.payloadHash,
+      row.event_at,
+      recoveredOutboxState(row.state),
+      row.attempts,
+      row.created_at,
+    );
+  }
+  database.exec(`
+    DROP TABLE outbox_items_v3;
+    DROP TABLE pantry_cache;
+    CREATE TABLE pantry_cache (
+      household_id TEXT NOT NULL,
+      member_id TEXT NOT NULL,
+      lot_id TEXT NOT NULL,
+      sort_index INTEGER NOT NULL,
+      payload_json TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (household_id, member_id, lot_id)
+    );
+  `);
+  if (options.includeReadCache) {
+    database.exec(`
+      CREATE TABLE household_read_cache (
+        household_id TEXT NOT NULL,
+        member_id TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (household_id, member_id)
+      );
+    `);
+  }
 }
 
 function createMigrationAdapter(
@@ -277,6 +435,24 @@ test("version 2 migration preserves durable records and invalidates the legacy p
     assertVersionSixState(database);
   } finally {
     database.close();
+  }
+});
+
+test("legacy migration stranded after pantry replacement recovers durable state", async () => {
+  for (const includeReadCache of [false, true]) {
+    const database = createLegacyDatabase();
+    try {
+      strandLegacyDatabaseAfterPantryReplacement(database, { includeReadCache });
+      assert.equal(schemaVersion(database), "2");
+
+      await migrateLocalDatabase(createMigrationAdapter(database));
+      assertVersionSixState(database);
+
+      await migrateLocalDatabase(createMigrationAdapter(database));
+      assertVersionSixState(database);
+    } finally {
+      database.close();
+    }
   }
 });
 

@@ -25,6 +25,76 @@ async function writeSchemaVersion(db: LocalMigrationConnection, version: number)
   );
 }
 
+async function tableColumns(db: LocalMigrationConnection, table: string): Promise<Set<string>> {
+  const rows = await db.getAllAsync<{ name: string }>(`PRAGMA table_info(${table})`);
+  return new Set(rows.map((row) => row.name));
+}
+
+function hasColumns(columns: Set<string>, required: readonly string[]): boolean {
+  return required.every((column) => columns.has(column));
+}
+
+async function recoverStrandedLegacySchemaVersion(
+  db: LocalMigrationDatabase,
+  currentVersion: number,
+): Promise<number> {
+  if (currentVersion !== 2) return currentVersion;
+
+  const pantryColumns = await tableColumns(db, "pantry_cache");
+  if (pantryColumns.has("product_id")) return currentVersion;
+  if (!hasColumns(pantryColumns, ["household_id", "member_id", "lot_id", "sort_index", "payload_json", "updated_at"])) {
+    throw new Error("Unsupported stranded local database pantry schema for version 2");
+  }
+
+  const [outboxColumns, receiptColumns] = await Promise.all([
+    tableColumns(db, "outbox_items"),
+    tableColumns(db, "receipt_sessions"),
+  ]);
+  if (!hasColumns(outboxColumns, [
+    "household_id",
+    "member_id",
+    "operation_id",
+    "kind",
+    "payload_json",
+    "payload_hash",
+    "event_at",
+    "state",
+    "attempts",
+    "last_error",
+    "created_at",
+  ]) || !hasColumns(receiptColumns, [
+    "household_id",
+    "member_id",
+    "id",
+    "source_uri",
+    "source_name",
+    "fixture_id",
+    "server_draft_id",
+    "status",
+    "confirm_operation_id",
+    "updated_at",
+  ])) {
+    throw new Error("Unsupported stranded local database durable schema for version 2");
+  }
+
+  const readCache = await db.getFirstAsync<{ name: string }>(
+    `SELECT name FROM sqlite_master WHERE type='table' AND name='household_read_cache'`,
+  );
+  let recoveredVersion = 5;
+  if (readCache) {
+    const readCacheColumns = await tableColumns(db, "household_read_cache");
+    if (!hasColumns(readCacheColumns, ["household_id", "member_id", "payload_json", "updated_at"])) {
+      throw new Error("Unsupported stranded local database read-cache schema for version 2");
+    }
+    recoveredVersion = 6;
+  }
+
+  await db.withExclusiveTransactionAsync(async (transaction) => {
+    await writeSchemaVersion(transaction, recoveredVersion);
+  });
+  return recoveredVersion;
+}
+
 export async function migrateLocalDatabase(db: LocalMigrationDatabase): Promise<void> {
   await db.execAsync(`
     PRAGMA journal_mode = WAL;
@@ -60,12 +130,13 @@ export async function migrateLocalDatabase(db: LocalMigrationDatabase): Promise<
   const versionRow = await db.getFirstAsync<{ value: string }>(
     `SELECT value FROM local_meta WHERE key='schema_version'`,
   );
-  const currentVersion = Number(versionRow?.value ?? "2");
+  let currentVersion = Number(versionRow?.value ?? "2");
   if (!Number.isInteger(currentVersion) || currentVersion < 2 || currentVersion > DB_VERSION) {
     throw new Error(
       `Unsupported local database schema version '${versionRow?.value ?? "2"}' (expected 2-${DB_VERSION})`,
     );
   }
+  currentVersion = await recoverStrandedLegacySchemaVersion(db, currentVersion);
 
   if (currentVersion < 3) {
     await db.withExclusiveTransactionAsync(async (transaction) => {
