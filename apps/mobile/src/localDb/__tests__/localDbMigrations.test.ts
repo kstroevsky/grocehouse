@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -20,11 +21,19 @@ interface MigrationAdapterOptions {
   failBeforeCommitAtTransaction?: number;
 }
 
-function createLegacyDatabase(): DatabaseSync {
-  const database = new DatabaseSync(":memory:");
+function createLegacyDatabase(filename = ":memory:"): DatabaseSync {
+  const database = new DatabaseSync(filename);
   const fixturePath = resolve(dirname(fileURLToPath(import.meta.url)), "fixtures/v2-source-history.sql");
   database.exec(readFileSync(fixturePath, "utf8"));
   return database;
+}
+
+function temporaryDatabasePath(): { filename: string; cleanup(): void } {
+  const directory = mkdtempSync(join(tmpdir(), "groceries-local-migration-"));
+  return {
+    filename: join(directory, "groceries.db"),
+    cleanup: () => rmSync(directory, { recursive: true, force: true }),
+  };
 }
 
 function strandLegacyDatabaseAfterPantryReplacement(
@@ -333,8 +342,13 @@ function assertVersionSixState(database: DatabaseSync): void {
   );
 
   const outboxRows = database.prepare(
-    "SELECT operation_id,kind,payload_json,payload_hash,event_at,state,attempts FROM outbox_items ORDER BY created_at",
+    `SELECT household_id,member_id,operation_id,kind,payload_json,payload_hash,
+            event_at,state,attempts,last_error,created_at
+       FROM outbox_items
+      ORDER BY created_at`,
   ).all() as {
+    household_id: string;
+    member_id: string;
     operation_id: string;
     kind: string;
     payload_json: string;
@@ -342,42 +356,48 @@ function assertVersionSixState(database: DatabaseSync): void {
     event_at: string;
     state: string;
     attempts: number;
+    last_error: string | null;
+    created_at: string;
   }[];
-  assert.deepEqual(outboxRows.map((row) => ({
-    operation_id: row.operation_id,
-    kind: row.kind,
-    payload: JSON.parse(row.payload_json) as unknown,
-    payload_hash_matches: row.payload_hash === payloadDigest(row.payload_json),
-    event_at: row.event_at,
-    state: row.state,
-    attempts: row.attempts,
-  })), [
+  assert.deepEqual(outboxRows.map((row) => ({ ...row })), [
     {
+      household_id: LEGACY_HOUSEHOLD_ID,
+      member_id: LEGACY_MEMBER_ID,
       operation_id: "operation-legacy",
       kind: "confirm_purchase",
-      payload: { draftId: "draft:legacy" },
-      payload_hash_matches: true,
+      payload_json: '{"draftId":"draft:legacy"}',
+      payload_hash: "fnv1a32:8dc5dfd5",
       event_at: "2026-11-20T10:00:00.000Z",
       state: "pending",
       attempts: 3,
+      last_error: null,
+      created_at: "2026-11-20T10:00:00.000Z",
     },
     {
+      household_id: LEGACY_HOUSEHOLD_ID,
+      member_id: LEGACY_MEMBER_ID,
       operation_id: "operation-pending",
       kind: "consume",
-      payload: { lotId: "lot:pending", kind: "consume", quantity: 1, unit: "piece" },
-      payload_hash_matches: true,
+      payload_json: '{"kind":"consume","lotId":"lot:pending","quantity":1,"unit":"piece"}',
+      payload_hash: "fnv1a32:6f8e547d",
       event_at: "2026-11-20T11:00:00.000Z",
       state: "pending",
       attempts: 1,
+      last_error: null,
+      created_at: "2026-11-20T11:00:00.000Z",
     },
     {
+      household_id: LEGACY_HOUSEHOLD_ID,
+      member_id: LEGACY_MEMBER_ID,
       operation_id: "operation-failed",
       kind: "undo_movement",
-      payload: { movementId: "movement:legacy" },
-      payload_hash_matches: true,
+      payload_json: '{"movementId":"movement:legacy"}',
+      payload_hash: "fnv1a32:71c706bd",
       event_at: "2026-11-20T12:00:00.000Z",
       state: "failed",
       attempts: 4,
+      last_error: null,
+      created_at: "2026-11-20T12:00:00.000Z",
     },
   ]);
 
@@ -517,36 +537,58 @@ test("invalid and future schema versions are rejected without rewriting the vers
 
 test("each failed migration transaction rolls back and resumes on retry", async () => {
   for (const [transaction, committedVersion] of [[1, "2"], [2, "3"], [3, "4"], [4, "5"]] as const) {
-    const database = createLegacyDatabase();
+    const temporary = temporaryDatabasePath();
     try {
-      await assert.rejects(
-        migrateLocalDatabase(createMigrationAdapter(database, { failBeforeCommitAtTransaction: transaction })),
-        new RegExp(`simulated failure before migration ${transaction} commit`),
-      );
-      assertCommittedMigrationState(database, committedVersion);
+      const interrupted = createLegacyDatabase(temporary.filename);
+      try {
+        await assert.rejects(
+          migrateLocalDatabase(createMigrationAdapter(interrupted, { failBeforeCommitAtTransaction: transaction })),
+          new RegExp(`simulated failure before migration ${transaction} commit`),
+        );
+        assertCommittedMigrationState(interrupted, committedVersion);
+      } finally {
+        interrupted.close();
+      }
 
-      await migrateLocalDatabase(createMigrationAdapter(database));
-      assertVersionSixState(database);
+      const reopened = new DatabaseSync(temporary.filename);
+      try {
+        assertCommittedMigrationState(reopened, committedVersion);
+        await migrateLocalDatabase(createMigrationAdapter(reopened));
+        assertVersionSixState(reopened);
+      } finally {
+        reopened.close();
+      }
     } finally {
-      database.close();
+      temporary.cleanup();
     }
   }
 });
 
 test("interrupted migrations resume from each committed schema version", async () => {
   for (const [transaction, committedVersion] of [[1, "3"], [2, "4"], [3, "5"], [4, "6"]] as const) {
-    const database = createLegacyDatabase();
+    const temporary = temporaryDatabasePath();
     try {
-      await assert.rejects(
-        migrateLocalDatabase(createMigrationAdapter(database, { interruptAfterTransaction: transaction })),
-        new RegExp(`simulated process interruption after migration ${transaction}`),
-      );
-      assertCommittedMigrationState(database, committedVersion);
+      const interrupted = createLegacyDatabase(temporary.filename);
+      try {
+        await assert.rejects(
+          migrateLocalDatabase(createMigrationAdapter(interrupted, { interruptAfterTransaction: transaction })),
+          new RegExp(`simulated process interruption after migration ${transaction}`),
+        );
+        assertCommittedMigrationState(interrupted, committedVersion);
+      } finally {
+        interrupted.close();
+      }
 
-      await migrateLocalDatabase(createMigrationAdapter(database));
-      assertVersionSixState(database);
+      const reopened = new DatabaseSync(temporary.filename);
+      try {
+        assertCommittedMigrationState(reopened, committedVersion);
+        await migrateLocalDatabase(createMigrationAdapter(reopened));
+        assertVersionSixState(reopened);
+      } finally {
+        reopened.close();
+      }
     } finally {
-      database.close();
+      temporary.cleanup();
     }
   }
 });
