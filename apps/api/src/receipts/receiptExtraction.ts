@@ -218,7 +218,7 @@ async function claimReceiptExtraction(
     if (row.state === "processing") {
       const startedAt = row.processing_started_at ? new Date(row.processing_started_at).getTime() : Number.NaN;
       if (Number.isFinite(startedAt) && Date.now() - startedAt < RECEIPT_EXTRACTION_STALE_AFTER_MS) {
-        throw apiError(409, "Receipt intake extraction is already in progress");
+        throw apiError(503, "Receipt intake extraction is already in progress");
       }
       await tx.query(
         `UPDATE receipt_extraction_attempts

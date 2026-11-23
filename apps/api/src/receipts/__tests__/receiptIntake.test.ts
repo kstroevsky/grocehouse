@@ -448,7 +448,11 @@ test("separate API instances cannot claim the same receipt extraction concurrent
     await enteredPromise;
 
     const concurrent = await uploadImage(secondApp, "cross-instance-intake-001", bytes);
-    assert.equal(concurrent.statusCode, 409, concurrent.body);
+    assert.equal(concurrent.statusCode, 503, concurrent.body);
+    assert.equal(
+      concurrent.json<{ message: string }>().message,
+      "Receipt intake extraction is already in progress",
+    );
 
     release();
     const completed = await firstResponse;
@@ -540,7 +544,11 @@ test("separate PostgreSQL API instances serialize receipt extraction claims", { 
     await enteredPromise;
 
     const concurrent = await uploadImage(secondApp, intakeId, bytes, accessHeaders);
-    assert.equal(concurrent.statusCode, 409, concurrent.body);
+    assert.equal(concurrent.statusCode, 503, concurrent.body);
+    assert.equal(
+      concurrent.json<{ message: string }>().message,
+      "Receipt intake extraction is already in progress",
+    );
 
     release();
     const completed = await firstResponse;
@@ -620,7 +628,11 @@ test("retry recovers an interrupted processing attempt after server restart", as
     );
     try {
       const prematureRetry = await restartedApp.inject({ method: "POST", url: "/receipt-intakes/restart-intake-001/retry" });
-      assert.equal(prematureRetry.statusCode, 409, prematureRetry.body);
+      assert.equal(prematureRetry.statusCode, 503, prematureRetry.body);
+      assert.equal(
+        prematureRetry.json<{ message: string }>().message,
+        "Receipt intake extraction is already in progress",
+      );
       const beforeRecovery = await db.query<{ count: number } & Record<string, unknown>>(
         `SELECT count(*)::int AS count FROM receipt_extraction_attempts`,
       );

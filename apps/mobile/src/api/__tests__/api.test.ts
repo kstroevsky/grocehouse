@@ -236,6 +236,42 @@ test("receipt intake uses multipart upload with an encoded intake identifier", a
   }));
 });
 
+test("receipt intake keeps active extraction retryable while identity conflicts stay failed", async () => {
+  await withRecordingFormData(() => withFetch(
+    () => jsonResponse({ message: "Receipt intake extraction is already in progress" }, 503, "Service Unavailable"),
+    async () => {
+      await assert.rejects(createImageDraft({
+        intakeId: "intake-1",
+        uri: "file:///receipts/receipt.jpg",
+        originalName: "Receipt.jpg",
+      }), (error: unknown) => {
+        assert.ok(error instanceof ApiRequestError);
+        assert.equal(error.status, 503);
+        assert.equal(error.message, "Receipt intake extraction is already in progress");
+        assert.equal(replayFailureState(error), "pending");
+        return true;
+      });
+    },
+  ));
+
+  await withRecordingFormData(() => withFetch(
+    () => jsonResponse({ message: "intakeId is already bound to a different receipt image" }, 409, "Conflict"),
+    async () => {
+      await assert.rejects(createImageDraft({
+        intakeId: "intake-1",
+        uri: "file:///receipts/changed.jpg",
+        originalName: "Changed.jpg",
+      }), (error: unknown) => {
+        assert.ok(error instanceof ApiRequestError);
+        assert.equal(error.status, 409);
+        assert.equal(error.message, "intakeId is already bound to a different receipt image");
+        assert.equal(replayFailureState(error), "failed");
+        return true;
+      });
+    },
+  ));
+});
+
 test("recovery photo upload and streamed media access retain encoded IDs and identity headers", async () => {
   await withRecordingFormData(() => withFetch(() => jsonResponse({ recoveryPhoto: { id: "photo-1" } }), async (requests) => {
     assert.deepEqual(await uploadRecoveryPhoto({
