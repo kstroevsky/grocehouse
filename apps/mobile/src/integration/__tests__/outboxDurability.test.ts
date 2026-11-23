@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import type { SQLiteDatabase } from "expo-sqlite";
-import type { RecoveryPhoto } from "../../api";
+import type { ConfirmDraftResult, RecoveryPhoto, ReviewDraft } from "../../api";
 import type { AccessContext } from "../../household/accessContext";
 import {
   activeReceiptSession,
@@ -36,6 +36,7 @@ import {
 import { dispatchMobileOutboxOperation } from "../../offline/outboxReplay";
 import type { ReplayDispatchResult } from "../../offline/outbox";
 import type { PendingRecoveryUpload } from "../../receipts/intake/receiptIntakeWorkflow";
+import { createReceiptConfirmationWorkflow } from "../../receipts/review/receiptConfirmationWorkflow";
 
 type SqliteValue = string | number | null;
 
@@ -380,6 +381,246 @@ test("partial confirmation replay keeps one successor operation after queue clea
       successorOperationId,
     );
     assert.equal(await outboxOperation(testDatabase.database, access, operationId), null);
+  } finally {
+    testDatabase.close();
+    temporary.cleanup();
+  }
+});
+
+test("receipt confirmation survives lost response and repeated local application without duplicating server effects", async (context) => {
+  const server = await createApiTestServer();
+  context.after(() => server.app.close());
+  const created = await server.app.inject({
+    method: "POST",
+    url: "/receipt-drafts/from-fixture",
+    headers: accessHeaders,
+    payload: {
+      intakeId: "r08-partial-confirmation-durability",
+      fixtureId: "edeka",
+      originalName: "r08-partial-confirmation.jpg",
+    },
+  });
+  assert.equal(created.statusCode, 200, created.body);
+  let currentDraft = created.json<{ draft: ReviewDraft }>().draft;
+
+  const temporary = temporaryDatabasePath();
+  let testDatabase = await openMigratedDatabase(temporary.filename);
+  let currentSession: ReceiptSessionRow;
+  let operationId = "";
+  let blockedLineId = "";
+  let selectedLineIds: string[] = [];
+  let pendingAfterCommit: string[] = [];
+  const committedResult = { value: null as ConfirmDraftResult | null };
+  let dispatchCount = 0;
+  let loseCommittedResponse = true;
+
+  async function fetchDraft(draftId: string): Promise<ReviewDraft> {
+    const response = await server.app.inject({
+      method: "GET",
+      url: `/receipt-drafts/${encodeURIComponent(draftId)}`,
+      headers: accessHeaders,
+    });
+    assert.equal(response.statusCode, 200, response.body);
+    return response.json<{ draft: ReviewDraft }>().draft;
+  }
+
+  const lowConfidenceLine = currentDraft.lines.find((line) => line.role === "stock");
+  assert.ok(lowConfidenceLine);
+  blockedLineId = lowConfidenceLine.id;
+  await server.db.query(
+    "UPDATE receipt_line_candidates SET confidence=$1 WHERE id=$2 AND draft_id=$3",
+    [0.2, blockedLineId, currentDraft.id],
+  );
+  currentDraft = await fetchDraft(currentDraft.id);
+  assert.equal(currentDraft.lines.find((line) => line.id === blockedLineId)?.confidence, 0.2);
+
+  async function dispatch(row: Awaited<ReturnType<typeof pendingOutbox>>[number]): Promise<ReplayDispatchResult> {
+    dispatchCount += 1;
+    const payload = JSON.parse(row.payload_json) as {
+      sessionId: string;
+      draftId: string;
+      reviewRevision: number;
+      productMatchRevision: number;
+      lineIds: string[];
+    };
+    const response = await server.app.inject({
+      method: "POST",
+      url: `/receipt-drafts/${encodeURIComponent(payload.draftId)}/confirm`,
+      headers: accessHeaders,
+      payload: {
+        operationId: row.operation_id,
+        reviewRevision: payload.reviewRevision,
+        productMatchRevision: payload.productMatchRevision,
+        lineIds: payload.lineIds,
+        eventAt: row.event_at,
+      },
+    });
+    assert.equal(response.statusCode, 200, response.body);
+    const result = response.json<ConfirmDraftResult>();
+    if (committedResult.value) assert.deepEqual(result, committedResult.value);
+    else committedResult.value = result;
+    if (loseCommittedResponse) {
+      loseCommittedResponse = false;
+      throw new Error("Injected lost confirmation response after server commit");
+    }
+    return { kind: "confirm_purchase", payload, result };
+  }
+
+  function coordinator(database: SQLiteDatabase, failClearOnce = false) {
+    let failClear = failClearOnce;
+    return createMobileOutboxReplayCoordinatorFromBindings({
+      application: replayApplication(database),
+      replay: {
+        pendingRows: () => pendingOutbox(database, access),
+        claim: (id) => markOperationSending(database, access, id),
+        dispatch,
+        clear: async (id) => {
+          if (failClear) {
+            failClear = false;
+            throw new Error("Injected confirmation acknowledgement failure after local application");
+          }
+          await clearOperation(database, access, id);
+        },
+        markFailed: (id, error) => markOperationFailed(database, access, id, error),
+        markPending: (id, error) => markOperationPending(database, access, id, error),
+        releaseRecoveryPhotoSource: () => undefined,
+      },
+    });
+  }
+
+  try {
+    const session = await createReceiptSession(testDatabase.database, access, {
+      uri: "file:///receipts/r08-partial-confirmation.jpg",
+      name: "r08-partial-confirmation.jpg",
+    });
+    await markReceiptForReview(testDatabase.database, access, {
+      sessionId: session.id,
+      serverDraftId: currentDraft.id,
+    });
+    const reviewedSession = await receiptSession(testDatabase.database, access, session.id);
+    assert.ok(reviewedSession?.confirm_operation_id);
+    currentSession = reviewedSession;
+    operationId = reviewedSession.confirm_operation_id;
+
+    const workflow = createReceiptConfirmationWorkflow({
+      currentSession: () => currentSession,
+      currentDraft: () => currentDraft,
+      isCurrentSession: (sessionId) => currentSession.id === sessionId,
+      isCurrentDraft: (sessionId, draftId) => currentSession.id === sessionId && currentDraft.id === draftId,
+      activeReceiptSession: () => activeReceiptSession(testDatabase.database, access),
+      receiptSession: (sessionId) => receiptSession(testDatabase.database, access, sessionId),
+      fetchDraft,
+      enqueueOperation: (operation) => enqueueOperation(testDatabase.database, access, operation),
+      replayThrough: (id) => coordinator(testDatabase.database).replayThroughOperation(id),
+      getOperation: (id) => outboxOperation(testDatabase.database, access, id),
+      recoverFailedConfirmation: async () => {
+        throw new Error("Recovery is not expected in this durability path");
+      },
+      refreshLocal: async () => undefined,
+      refreshRemote: async () => undefined,
+      setActiveSession: (next) => { currentSession = next; },
+      setActiveDraft: (next) => { currentDraft = next; },
+      updateActiveDraft: (next) => { currentDraft = next; },
+      setPantry: () => undefined,
+      setMessage: () => undefined,
+      setScreen: () => undefined,
+    });
+    await workflow.confirmPurchase();
+
+    const queued = await outboxOperation(testDatabase.database, access, operationId);
+    assert.equal(queued?.state, "pending");
+    selectedLineIds = JSON.parse(queued!.payload_json).lineIds as string[];
+    assert.ok(selectedLineIds.length > 0);
+    assert.ok(selectedLineIds.length < currentDraft.lines.filter((line) => line.confirmationState !== "confirmed").length);
+    assert.equal(selectedLineIds.includes(blockedLineId), false);
+    assert.equal((await receiptSession(testDatabase.database, access, currentSession.id))?.confirm_operation_id, operationId);
+    assert.equal(committedResult.value?.confirmation.fullyConfirmed, false);
+
+    const committedDraft = await fetchDraft(currentDraft.id);
+    pendingAfterCommit = committedDraft.lines
+      .filter((line) => line.confirmationState !== "confirmed")
+      .map((line) => line.id)
+      .sort();
+    assert.ok(pendingAfterCommit.length > 0);
+    assert.equal(pendingAfterCommit.includes(blockedLineId), true);
+    assert.deepEqual(
+      committedDraft.lines.filter((line) => line.confirmationState === "confirmed").map((line) => line.id).sort(),
+      [...selectedLineIds].sort(),
+    );
+    currentDraft = committedDraft;
+  } finally {
+    testDatabase.close();
+  }
+
+  let successorOperationId = "";
+  try {
+    testDatabase = await openMigratedDatabase(temporary.filename);
+    await recoverInterruptedOperations(testDatabase.database, access);
+    assert.equal(await coordinator(testDatabase.database, true).replayThroughOperation(operationId), null);
+
+    const replayedSession = await receiptSession(testDatabase.database, access, currentSession.id);
+    assert.ok(replayedSession?.confirm_operation_id);
+    successorOperationId = replayedSession.confirm_operation_id;
+    assert.notEqual(successorOperationId, operationId);
+    assert.equal((await outboxOperation(testDatabase.database, access, operationId))?.state, "pending");
+
+    const newerSession = await createReceiptSession(testDatabase.database, access, {
+      uri: "file:///receipts/r08-newer.jpg",
+      name: "r08-newer.jpg",
+    });
+    assert.equal((await activeReceiptSession(testDatabase.database, access))?.id, newerSession.id);
+  } finally {
+    testDatabase.close();
+  }
+
+  try {
+    testDatabase = await openMigratedDatabase(temporary.filename);
+    await recoverInterruptedOperations(testDatabase.database, access);
+    const activeBeforeReplay = await activeReceiptSession(testDatabase.database, access);
+    assert.ok(activeBeforeReplay);
+
+    const replayed = await coordinator(testDatabase.database).replayThroughOperation(operationId);
+    assert.ok(replayed);
+    assert.equal(
+      (await receiptSession(testDatabase.database, access, currentSession.id))?.confirm_operation_id,
+      successorOperationId,
+    );
+    assert.equal((await activeReceiptSession(testDatabase.database, access))?.id, activeBeforeReplay.id);
+    assert.equal(await outboxOperation(testDatabase.database, access, operationId), null);
+    assert.deepEqual(await readPantryCache(testDatabase.database, access), committedResult.value?.pantry);
+
+    const finalDraft = await fetchDraft(currentDraft.id);
+    assert.deepEqual(
+      finalDraft.lines.filter((line) => line.confirmationState !== "confirmed").map((line) => line.id).sort(),
+      pendingAfterCommit,
+    );
+    assert.equal(finalDraft.reviewRevision, currentDraft.reviewRevision);
+    assert.equal(finalDraft.productMatchRevision, currentDraft.productMatchRevision);
+
+    const purchaseId = committedResult.value?.confirmation.purchaseId;
+    assert.ok(purchaseId);
+    const purchases = await server.db.query<{ count: number | string } & Record<string, unknown>>(
+      "SELECT count(*) AS count FROM purchases WHERE id=$1",
+      [purchaseId],
+    );
+    const purchaseLines = await server.db.query<{ count: number | string } & Record<string, unknown>>(
+      "SELECT count(*) AS count FROM purchase_lines WHERE purchase_id=$1",
+      [purchaseId],
+    );
+    const purchaseMovements = await server.db.query<{ count: number | string } & Record<string, unknown>>(
+      `SELECT count(*) AS count
+         FROM stock_movements movement
+         JOIN purchase_lines line ON line.id=movement.purchase_line_id
+        WHERE line.purchase_id=$1 AND movement.kind='purchase'`,
+      [purchaseId],
+    );
+    const selectedStockCount = currentDraft.lines.filter(
+      (line) => selectedLineIds.includes(line.id) && line.role === "stock",
+    ).length;
+    assert.equal(Number(purchases.rows[0]?.count), 1);
+    assert.equal(Number(purchaseLines.rows[0]?.count), selectedLineIds.length);
+    assert.equal(Number(purchaseMovements.rows[0]?.count), selectedStockCount);
+    assert.equal(dispatchCount, 3);
   } finally {
     testDatabase.close();
     temporary.cleanup();
