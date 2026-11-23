@@ -1,6 +1,7 @@
 import { readdir, readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import multipart from "@fastify/multipart";
 import Fastify from "fastify";
 import { openDatabase } from "../db/client.js";
 import { registerTestP1Routes } from "./testRoutes.js";
@@ -36,6 +37,9 @@ export async function createTestServer(options: TestServerOptions = {}) {
     }
 
     const app = Fastify({ logger: false });
+    await app.register(multipart, {
+      limits: { files: 1, fileSize: 25 * 1024 * 1024 },
+    });
     registerTestP1Routes(app, db);
     app.addHook("onClose", async () => db.close());
     await app.ready();

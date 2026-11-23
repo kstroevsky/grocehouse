@@ -105,8 +105,8 @@ function harness() {
       pantryWrites.push(pantry);
       events.push("pantry");
     },
-    renewReceiptConfirmationOperation: async (sessionId) => {
-      events.push(`renew:${sessionId}`);
+    renewReceiptConfirmationOperation: async (sessionId, expectedOperationId) => {
+      events.push(`renew:${sessionId}:${expectedOperationId}`);
     },
     completeReceiptSession: async (sessionId) => {
       events.push(`complete:${sessionId}`);
@@ -199,7 +199,7 @@ test("partial confirmation writes pantry before rotating the durable confirmatio
   }, { operation_id: "confirm-a" });
 
   assert.equal(h.pantryWrites.length, 1);
-  assert.deepEqual(h.events, ["pantry", "renew:session-a"]);
+  assert.deepEqual(h.events, ["pantry", "renew:session-a:confirm-a"]);
   assert.deepEqual(h.messages, []);
   assert.deepEqual(h.screens, []);
 });

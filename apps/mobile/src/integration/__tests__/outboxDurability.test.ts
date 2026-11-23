@@ -1,0 +1,824 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import test from "node:test";
+import type { SQLiteDatabase } from "expo-sqlite";
+import type { RecoveryPhoto } from "../../api";
+import type { AccessContext } from "../../household/accessContext";
+import {
+  activeReceiptSession,
+  clearOperation,
+  completeReceiptSession,
+  createReceiptSession,
+  discardFailedOperation,
+  enqueueOperation,
+  markOperationFailed,
+  markOperationPending,
+  markOperationSending,
+  markReceiptForReview,
+  outboxOperation,
+  pendingOutbox,
+  readPantryCache,
+  receiptSession,
+  recoverInterruptedOperations,
+  renewReceiptConfirmationOperation,
+  replaceCachedStocktake,
+  replacePantryCache,
+  type ReceiptSessionRow,
+} from "../../localDb";
+import { migrateLocalDatabase, type LocalMigrationDatabase } from "../../localDb/localDbMigrations";
+import {
+  createMobileOutboxReplayCoordinatorFromBindings,
+  type MobileOutboxReplayBindings,
+} from "../../offline/mobileOutboxReplay";
+import { dispatchMobileOutboxOperation } from "../../offline/outboxReplay";
+import type { ReplayDispatchResult } from "../../offline/outbox";
+import type { PendingRecoveryUpload } from "../../receipts/intake/receiptIntakeWorkflow";
+
+type SqliteValue = string | number | null;
+
+interface TestDatabase {
+  database: SQLiteDatabase & LocalMigrationDatabase;
+  close(): void;
+}
+
+const access: AccessContext = { householdId: "household-r07", memberId: "member-r07" };
+const accessHeaders = {
+  "x-groceries-household-id": access.householdId,
+  "x-groceries-member-id": access.memberId,
+};
+
+function multipartPayload(bytes: Buffer, filename: string) {
+  const boundary = "----groceries-r07-recovery";
+  return {
+    contentType: `multipart/form-data; boundary=${boundary}`,
+    body: Buffer.concat([
+      Buffer.from(
+        `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${filename}"\r\nContent-Type: image/jpeg\r\n\r\n`,
+      ),
+      bytes,
+      Buffer.from(`\r\n--${boundary}--\r\n`),
+    ]),
+  };
+}
+
+interface ApiInjectResponse {
+  statusCode: number;
+  body: string;
+  json<T>(): T;
+}
+
+interface ApiTestServer {
+  app: {
+    inject(args: {
+      method: string;
+      url: string;
+      headers?: Record<string, string>;
+      payload?: unknown;
+    }): Promise<ApiInjectResponse>;
+    close(): Promise<void>;
+  };
+  db: {
+    query<T extends Record<string, unknown>>(
+      sql: string,
+      params?: unknown[],
+    ): Promise<{ rows: T[] }>;
+  };
+}
+
+async function createApiTestServer(): Promise<ApiTestServer> {
+  const moduleUrl = new URL("../../../../api/src/testing/testServer.ts", import.meta.url).href;
+  const module = await import(moduleUrl) as {
+    createTestServer(): Promise<ApiTestServer>;
+  };
+  const server = await module.createTestServer();
+  await server.db.query(
+    "INSERT INTO households(id, display_name) VALUES($1,$2)",
+    [access.householdId, "R07 durable outbox"],
+  );
+  await server.db.query(
+    "INSERT INTO members(id, display_name) VALUES($1,$2)",
+    [access.memberId, "R07 durable outbox member"],
+  );
+  await server.db.query(
+    "INSERT INTO household_memberships(household_id, member_id) VALUES($1,$2)",
+    [access.householdId, access.memberId],
+  );
+  return server;
+}
+
+function createTestDatabase(filename: string): TestDatabase {
+  const native = new DatabaseSync(filename);
+  let exclusiveTransactionActive = false;
+
+  function createConnection(isTransactionConnection: boolean) {
+    function assertConnectionAvailable(): void {
+      if (exclusiveTransactionActive && !isTransactionConnection) {
+        throw new Error("The base SQLite connection cannot be used during an exclusive transaction");
+      }
+    }
+
+    return {
+      execAsync: async (sql: string) => {
+        assertConnectionAvailable();
+        native.exec(sql);
+      },
+      getFirstAsync: async <T>(sql: string, ...params: SqliteValue[]) => {
+        assertConnectionAvailable();
+        const row = native.prepare(sql).get(...params);
+        return row === undefined ? null : row as T;
+      },
+      getAllAsync: async <T>(sql: string, ...params: SqliteValue[]) => {
+        assertConnectionAvailable();
+        return native.prepare(sql).all(...params) as T[];
+      },
+      runAsync: async (sql: string, ...params: SqliteValue[]) => {
+        assertConnectionAvailable();
+        const result = native.prepare(sql).run(...params);
+        return {
+          changes: Number(result.changes),
+          lastInsertRowId: Number(result.lastInsertRowid),
+        };
+      },
+    };
+  }
+
+  const connection = createConnection(false);
+  const transactionConnection = createConnection(true);
+
+  async function inTransaction(work: () => Promise<void>): Promise<void> {
+    native.exec("BEGIN");
+    try {
+      await work();
+      native.exec("COMMIT");
+    } catch (error) {
+      native.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  const database = {
+    ...connection,
+    withTransactionAsync: async (work: () => Promise<void>) => inTransaction(work),
+    withExclusiveTransactionAsync: async (
+      work: (transaction: typeof transactionConnection) => Promise<void>,
+    ) => {
+      exclusiveTransactionActive = true;
+      try {
+        await inTransaction(() => work(transactionConnection));
+      } finally {
+        exclusiveTransactionActive = false;
+      }
+    },
+  } as unknown as SQLiteDatabase & LocalMigrationDatabase;
+
+  return { database, close: () => native.close() };
+}
+
+async function openMigratedDatabase(filename: string): Promise<TestDatabase> {
+  const testDatabase = createTestDatabase(filename);
+  await migrateLocalDatabase(testDatabase.database);
+  return testDatabase;
+}
+
+function temporaryDatabasePath(): { filename: string; cleanup(): void } {
+  const directory = mkdtempSync(join(tmpdir(), "groceries-r07-outbox-"));
+  return {
+    filename: join(directory, "groceries.db"),
+    cleanup: () => rmSync(directory, { recursive: true, force: true }),
+  };
+}
+
+function partialConfirmation(operationId: string): ReplayDispatchResult {
+  return {
+    kind: "confirm_purchase",
+    payload: {
+      sessionId: "session-placeholder",
+      draftId: "draft-r07",
+      reviewRevision: 2,
+      productMatchRevision: 3,
+      lineIds: ["line-r07"],
+    },
+    result: {
+      confirmation: {
+        purchaseId: "purchase-r07",
+        receiptDraftId: "draft-r07",
+        lotCount: 1,
+        movementCount: 1,
+        priceCount: 1,
+        confirmedLineIds: ["line-r07"],
+        remainingLineCount: 1,
+        fullyConfirmed: false,
+      },
+      pantry: [],
+      operationId,
+    },
+  };
+}
+
+function replayApplication(database: SQLiteDatabase): MobileOutboxReplayBindings["application"] {
+  let recoveryPhotos: RecoveryPhoto[] = [];
+  let recoveryUpload: PendingRecoveryUpload | null = null;
+
+  return {
+    markReceiptForReview: (args) => markReceiptForReview(database, access, args),
+    receiptSession: (id) => receiptSession(database, access, id),
+    activeReceiptSession: () => activeReceiptSession(database, access),
+    isActiveReceiptSession: () => false,
+    replacePantryCache: (pantry) => replacePantryCache(database, access, pantry),
+    renewReceiptConfirmationOperation: (id, expectedOperationId) => renewReceiptConfirmationOperation(
+      database,
+      access,
+      id,
+      expectedOperationId,
+    ),
+    completeReceiptSession: (id) => completeReceiptSession(database, access, id),
+    isActiveReceiptDraft: () => false,
+    replaceCachedStocktake: (stocktake) => replaceCachedStocktake(database, access, stocktake),
+    activeDraftId: () => null,
+    setActiveDraft: () => undefined,
+    setActiveSession: () => undefined,
+    updateActiveDraft: () => undefined,
+    updateRecoveryPhotos: (update) => {
+      recoveryPhotos = update(recoveryPhotos);
+    },
+    updateRecoveryUpload: (update) => {
+      recoveryUpload = update(recoveryUpload);
+    },
+    setMessage: () => undefined,
+    setScreen: () => undefined,
+  };
+}
+
+function replayBindings(
+  database: SQLiteDatabase,
+  sessionId: string,
+  dispatched: ReplayDispatchResult,
+  options: { failClearOnce?: boolean } = {},
+): MobileOutboxReplayBindings {
+  let failClear = options.failClearOnce ?? false;
+
+  if (dispatched.kind === "confirm_purchase") {
+    dispatched.payload.sessionId = sessionId;
+  }
+
+  return {
+    application: replayApplication(database),
+    replay: {
+      pendingRows: () => pendingOutbox(database, access),
+      claim: (operationId) => markOperationSending(database, access, operationId),
+      dispatch: async () => dispatched,
+      clear: async (operationId) => {
+        if (failClear) {
+          failClear = false;
+          throw new Error("Injected queue clear failure");
+        }
+        await clearOperation(database, access, operationId);
+      },
+      markFailed: (operationId, error) => markOperationFailed(database, access, operationId, error),
+      markPending: (operationId, error) => markOperationPending(database, access, operationId, error),
+      releaseRecoveryPhotoSource: () => undefined,
+    },
+  };
+}
+
+async function createConfirmedLot(server: ApiTestServer, intakeId: string) {
+  const created = await server.app.inject({
+    method: "POST",
+    url: "/receipt-drafts/from-fixture",
+    headers: accessHeaders,
+    payload: { intakeId, fixtureId: "edeka", originalName: `${intakeId}.jpg` },
+  });
+  assert.equal(created.statusCode, 200, created.body);
+  const draft = created.json<{
+    draft: { id: string; reviewRevision: number; productMatchRevision: number };
+  }>().draft;
+
+  const confirmed = await server.app.inject({
+    method: "POST",
+    url: `/receipt-drafts/${encodeURIComponent(draft.id)}/confirm`,
+    headers: accessHeaders,
+    payload: {
+      operationId: `confirm-${intakeId}`,
+      reviewRevision: draft.reviewRevision,
+      productMatchRevision: draft.productMatchRevision,
+    },
+  });
+  assert.equal(confirmed.statusCode, 200, confirmed.body);
+
+  const pantry = await server.app.inject({
+    method: "GET",
+    url: "/pantry",
+    headers: accessHeaders,
+  });
+  assert.equal(pantry.statusCode, 200, pantry.body);
+  const lot = pantry.json<{
+    pantry: Array<{ lotId: string; remaining: number; unit: "piece" | "g" | "ml" }>;
+  }>().pantry.find((candidate) => candidate.remaining > 0);
+  assert.ok(lot, "The receipt fixture should create at least one positive stock lot");
+  return lot;
+}
+
+test("partial confirmation replay keeps one successor operation after queue clear failure and restart", async () => {
+  const temporary = temporaryDatabasePath();
+  let testDatabase = await openMigratedDatabase(temporary.filename);
+  let sessionId = "";
+  const operationId = "confirm:draft-r07";
+  const dispatched = partialConfirmation(operationId);
+  let successorOperationId = "";
+
+  try {
+    const session = await createReceiptSession(testDatabase.database, access, {
+      uri: "file:///receipts/r07.jpg",
+      name: "r07.jpg",
+    });
+    sessionId = session.id;
+    await markReceiptForReview(testDatabase.database, access, {
+      sessionId,
+      serverDraftId: "draft-r07",
+    });
+    assert.equal((await receiptSession(testDatabase.database, access, sessionId))?.confirm_operation_id, operationId);
+
+    await enqueueOperation(testDatabase.database, access, {
+      operationId,
+      kind: "confirm_purchase",
+      payload: {
+        sessionId,
+        draftId: "draft-r07",
+        reviewRevision: 2,
+        productMatchRevision: 3,
+        lineIds: ["line-r07"],
+      },
+      eventAt: "2026-11-23T12:00:00.000Z",
+    });
+
+    const firstReplay = createMobileOutboxReplayCoordinatorFromBindings(
+      replayBindings(testDatabase.database, sessionId, dispatched, { failClearOnce: true }),
+    );
+    assert.equal(await firstReplay.replayThroughOperation(operationId), null);
+
+    successorOperationId = (await receiptSession(testDatabase.database, access, sessionId))?.confirm_operation_id ?? "";
+    assert.notEqual(successorOperationId, operationId);
+    assert.equal((await outboxOperation(testDatabase.database, access, operationId))?.state, "pending");
+  } finally {
+    testDatabase.close();
+  }
+
+  try {
+    testDatabase = await openMigratedDatabase(temporary.filename);
+    await recoverInterruptedOperations(testDatabase.database, access);
+
+    const replayed = await createMobileOutboxReplayCoordinatorFromBindings(
+      replayBindings(testDatabase.database, sessionId, dispatched),
+    ).replayThroughOperation(operationId);
+
+    assert.ok(replayed);
+    assert.equal(
+      (await receiptSession(testDatabase.database, access, sessionId))?.confirm_operation_id,
+      successorOperationId,
+    );
+    assert.equal(await outboxOperation(testDatabase.database, access, operationId), null);
+  } finally {
+    testDatabase.close();
+    temporary.cleanup();
+  }
+});
+
+test("lost stock-action response replays one server effect from the reopened durable queue", async (context) => {
+  const server = await createApiTestServer();
+  context.after(() => server.app.close());
+  const lot = await createConfirmedLot(server, "r07-lost-response");
+  const quantity = lot.remaining / 4;
+  const operationId = "r07-stock-action-lost-response";
+  const temporary = temporaryDatabasePath();
+  let testDatabase = await openMigratedDatabase(temporary.filename);
+  let loseNextResponse = true;
+  let firstCommittedResult: { movementId: string; remaining: number } | null = null;
+  let dispatchCount = 0;
+
+  async function dispatch(row: Awaited<ReturnType<typeof pendingOutbox>>[number]): Promise<ReplayDispatchResult> {
+    dispatchCount += 1;
+    const payload = JSON.parse(row.payload_json) as {
+      lotId: string;
+      kind: "consume" | "discard";
+      expectedRemaining?: number;
+      quantity: number;
+      unit: "piece" | "g" | "ml";
+    };
+    const response = await server.app.inject({
+      method: "POST",
+      url: `/lots/${encodeURIComponent(payload.lotId)}/action`,
+      headers: accessHeaders,
+      payload: {
+        operationId: row.operation_id,
+        kind: payload.kind,
+        ...(payload.expectedRemaining !== undefined ? { expectedRemaining: payload.expectedRemaining } : {}),
+        quantity: payload.quantity,
+        unit: payload.unit,
+        eventAt: row.event_at,
+      },
+    });
+    assert.equal(response.statusCode, 200, response.body);
+    const result = response.json<{
+      result: { movementId: string; remaining: number };
+      pantry: Array<{
+        lotId: string;
+        productId: string;
+        displayName: string;
+        remaining: number;
+        acquired: number;
+        unit: "piece" | "g" | "ml";
+      }>;
+    }>();
+    if (loseNextResponse) {
+      loseNextResponse = false;
+      firstCommittedResult = result.result;
+      throw new Error("Injected lost response after server commit");
+    }
+    assert.deepEqual(result.result, firstCommittedResult);
+    return { kind: "stock_action", payload, result };
+  }
+
+  function coordinator(database: SQLiteDatabase) {
+    return createMobileOutboxReplayCoordinatorFromBindings({
+      application: replayApplication(database),
+      replay: {
+        pendingRows: () => pendingOutbox(database, access),
+        claim: (id) => markOperationSending(database, access, id),
+        dispatch,
+        clear: (id) => clearOperation(database, access, id),
+        markFailed: (id, error) => markOperationFailed(database, access, id, error),
+        markPending: (id, error) => markOperationPending(database, access, id, error),
+        releaseRecoveryPhotoSource: () => undefined,
+      },
+    });
+  }
+
+  try {
+    await enqueueOperation(testDatabase.database, access, {
+      operationId,
+      kind: "stock_action",
+      payload: {
+        lotId: lot.lotId,
+        kind: "consume",
+        expectedRemaining: lot.remaining,
+        quantity,
+        unit: lot.unit,
+      },
+      eventAt: "2026-11-23T12:30:00.000Z",
+    });
+
+    assert.equal(await coordinator(testDatabase.database).replayThroughOperation(operationId), null);
+    assert.equal((await outboxOperation(testDatabase.database, access, operationId))?.state, "pending");
+  } finally {
+    testDatabase.close();
+  }
+
+  try {
+    testDatabase = await openMigratedDatabase(temporary.filename);
+    await recoverInterruptedOperations(testDatabase.database, access);
+    const replayed = await coordinator(testDatabase.database).replayThroughOperation(operationId);
+    assert.ok(replayed);
+
+    const movements = await server.db.query<{ movement_count: number | string } & Record<string, unknown>>(
+      `SELECT count(*) AS movement_count
+         FROM stock_movements
+        WHERE lot_id=$1 AND kind='consume'`,
+      [lot.lotId],
+    );
+    assert.equal(Number(movements.rows[0]?.movement_count), 1);
+    assert.equal(dispatchCount, 2);
+    assert.equal(await outboxOperation(testDatabase.database, access, operationId), null);
+    const localLot = (await readPantryCache(testDatabase.database, access))
+      .find((candidate) => candidate.lotId === lot.lotId);
+    assert.equal(localLot?.remaining, lot.remaining - quantity);
+  } finally {
+    testDatabase.close();
+  }
+
+  try {
+    testDatabase = await openMigratedDatabase(temporary.filename);
+    assert.deepEqual(await pendingOutbox(testDatabase.database, access), []);
+    assert.deepEqual(await coordinator(testDatabase.database).replayQueuedOperations(), { succeeded: 0, failed: 0 });
+    assert.equal(dispatchCount, 2);
+  } finally {
+    testDatabase.close();
+    temporary.cleanup();
+  }
+});
+
+test("clear completed before recovery cleanup interruption retains server media without resend after restart", async (context) => {
+  const server = await createApiTestServer();
+  context.after(() => server.app.close());
+  const created = await server.app.inject({
+    method: "POST",
+    url: "/receipt-drafts/from-fixture",
+    headers: accessHeaders,
+    payload: {
+      intakeId: "r07-recovery-clear-before-cleanup",
+      fixtureId: "kaufland",
+      originalName: "r07-recovery-source.jpg",
+    },
+  });
+  assert.equal(created.statusCode, 200, created.body);
+  const draftId = created.json<{ draft: { id: string } }>().draft.id;
+  const temporary = temporaryDatabasePath();
+  let testDatabase = await openMigratedDatabase(temporary.filename);
+  const operationId = "r07-recovery-clear-before-cleanup";
+  const mediaBytes = Buffer.from("r07 durable recovery media");
+  const payload = {
+    draftId,
+    photoId: "photo-r07-recovery",
+    uri: "file:///retained/r07-recovery.jpg",
+    originalName: "r07-recovery.jpg",
+  };
+  let dispatchCount = 0;
+  let releaseCount = 0;
+
+  function coordinator(database: SQLiteDatabase, interruptAfterClear: boolean) {
+    return createMobileOutboxReplayCoordinatorFromBindings({
+      application: replayApplication(database),
+      replay: {
+        pendingRows: () => pendingOutbox(database, access),
+        claim: (id) => markOperationSending(database, access, id),
+        dispatch: async () => {
+          dispatchCount += 1;
+          const multipart = multipartPayload(mediaBytes, payload.originalName);
+          const response = await server.app.inject({
+            method: "POST",
+            url: `/receipt-drafts/${encodeURIComponent(payload.draftId)}/recovery-photos?photoId=${encodeURIComponent(payload.photoId)}`,
+            headers: { ...accessHeaders, "content-type": multipart.contentType },
+            payload: multipart.body,
+          });
+          assert.equal(response.statusCode, 200, response.body);
+          const photo = response.json<{ recoveryPhoto?: RecoveryPhoto }>().recoveryPhoto;
+          assert.ok(photo);
+          return { kind: "receipt_recovery_photo_upload", payload, result: photo };
+        },
+        clear: async (id) => {
+          await clearOperation(database, access, id);
+          if (interruptAfterClear) throw new Error("Injected interruption after queue clear");
+        },
+        markFailed: (id, error) => markOperationFailed(database, access, id, error),
+        markPending: (id, error) => markOperationPending(database, access, id, error),
+        releaseRecoveryPhotoSource: () => {
+          releaseCount += 1;
+        },
+      },
+    });
+  }
+
+  try {
+    await enqueueOperation(testDatabase.database, access, {
+      operationId,
+      kind: "receipt_recovery_photo_upload",
+      payload,
+      eventAt: "2026-11-23T12:45:00.000Z",
+    });
+
+    assert.equal(await coordinator(testDatabase.database, true).replayThroughOperation(operationId), null);
+    assert.equal(await outboxOperation(testDatabase.database, access, operationId), null);
+    assert.equal(dispatchCount, 1);
+    assert.equal(releaseCount, 0);
+
+    const media = await server.app.inject({
+      method: "GET",
+      url: `/receipt-drafts/${encodeURIComponent(payload.draftId)}/recovery-photos/${encodeURIComponent(payload.photoId)}/media`,
+      headers: accessHeaders,
+    });
+    assert.equal(media.statusCode, 200, media.body);
+    assert.equal(media.body, mediaBytes.toString());
+  } finally {
+    testDatabase.close();
+  }
+
+  try {
+    testDatabase = await openMigratedDatabase(temporary.filename);
+    await recoverInterruptedOperations(testDatabase.database, access);
+    assert.deepEqual(await pendingOutbox(testDatabase.database, access), []);
+    assert.deepEqual(await coordinator(testDatabase.database, false).replayQueuedOperations(), {
+      succeeded: 0,
+      failed: 0,
+    });
+    assert.equal(dispatchCount, 1);
+    assert.equal(releaseCount, 0);
+  } finally {
+    testDatabase.close();
+    temporary.cleanup();
+  }
+});
+
+test("two replayers compete for one durable claim and dispatch it once", async () => {
+  const temporary = temporaryDatabasePath();
+  const testDatabase = await openMigratedDatabase(temporary.filename);
+  const operationId = "r07-competing-replayers";
+  let pendingReaders = 0;
+  let releasePendingReaders!: () => void;
+  const bothReadersReady = new Promise<void>((resolve) => {
+    releasePendingReaders = resolve;
+  });
+  let dispatchCount = 0;
+
+  async function synchronizedPendingRows() {
+    const rows = await pendingOutbox(testDatabase.database, access);
+    pendingReaders += 1;
+    if (pendingReaders === 2) releasePendingReaders();
+    await bothReadersReady;
+    return rows;
+  }
+
+  function coordinator() {
+    return createMobileOutboxReplayCoordinatorFromBindings({
+      application: replayApplication(testDatabase.database),
+      replay: {
+        pendingRows: synchronizedPendingRows,
+        claim: (id) => markOperationSending(testDatabase.database, access, id),
+        dispatch: async () => {
+          dispatchCount += 1;
+          return {
+            kind: "stock_action",
+            payload: {
+              lotId: "lot-r07-race",
+              kind: "consume",
+              quantity: 1,
+              unit: "piece",
+            },
+            result: { pantry: [] },
+          };
+        },
+        clear: (id) => clearOperation(testDatabase.database, access, id),
+        markFailed: (id, error) => markOperationFailed(testDatabase.database, access, id, error),
+        markPending: (id, error) => markOperationPending(testDatabase.database, access, id, error),
+        releaseRecoveryPhotoSource: () => undefined,
+      },
+    });
+  }
+
+  try {
+    await enqueueOperation(testDatabase.database, access, {
+      operationId,
+      kind: "stock_action",
+      payload: {
+        lotId: "lot-r07-race",
+        kind: "consume",
+        quantity: 1,
+        unit: "piece",
+      },
+      eventAt: "2026-11-23T13:00:00.000Z",
+    });
+
+    const results = await Promise.all([
+      coordinator().replayQueuedOperations(),
+      coordinator().replayQueuedOperations(),
+    ]);
+
+    assert.equal(results.reduce((sum, result) => sum + result.succeeded, 0), 1);
+    assert.equal(results.reduce((sum, result) => sum + result.failed, 0), 1);
+    assert.equal(dispatchCount, 1);
+    assert.equal(await outboxOperation(testDatabase.database, access, operationId), null);
+  } finally {
+    testDatabase.close();
+    temporary.cleanup();
+  }
+});
+
+test("retryable failure survives restart and later rows replay in durable order", async () => {
+  const temporary = temporaryDatabasePath();
+  let testDatabase = await openMigratedDatabase(temporary.filename);
+  const firstOperationId = "r07-retry-first";
+  const secondOperationId = "r07-retry-second";
+  const replayOrder: string[] = [];
+
+  function dispatchedStockAction(row: Awaited<ReturnType<typeof pendingOutbox>>[number]): ReplayDispatchResult {
+    return {
+      kind: "stock_action",
+      payload: JSON.parse(row.payload_json) as {
+        lotId: string;
+        kind: "consume" | "discard";
+        quantity: number;
+        unit: "piece" | "g" | "ml";
+      },
+      result: { pantry: [] },
+    };
+  }
+
+  function coordinator(database: SQLiteDatabase, failFirst: boolean) {
+    return createMobileOutboxReplayCoordinatorFromBindings({
+      application: replayApplication(database),
+      replay: {
+        pendingRows: () => pendingOutbox(database, access),
+        claim: (id) => markOperationSending(database, access, id),
+        dispatch: async (row) => {
+          replayOrder.push(row.operation_id);
+          if (failFirst && row.operation_id === firstOperationId) throw new Error("offline");
+          return dispatchedStockAction(row);
+        },
+        clear: (id) => clearOperation(database, access, id),
+        markFailed: (id, error) => markOperationFailed(database, access, id, error),
+        markPending: (id, error) => markOperationPending(database, access, id, error),
+        releaseRecoveryPhotoSource: () => undefined,
+      },
+    });
+  }
+
+  try {
+    await enqueueOperation(testDatabase.database, access, {
+      operationId: firstOperationId,
+      kind: "stock_action",
+      payload: { lotId: "lot-r07-first", kind: "consume", quantity: 1, unit: "piece" },
+      eventAt: "2026-11-23T13:15:00.000Z",
+    });
+    await enqueueOperation(testDatabase.database, access, {
+      operationId: secondOperationId,
+      kind: "stock_action",
+      payload: { lotId: "lot-r07-second", kind: "consume", quantity: 1, unit: "piece" },
+      eventAt: "2026-11-23T13:16:00.000Z",
+    });
+
+    assert.deepEqual(await coordinator(testDatabase.database, true).replayQueuedOperations(), {
+      succeeded: 0,
+      failed: 1,
+    });
+    assert.equal((await outboxOperation(testDatabase.database, access, firstOperationId))?.attempts, 1);
+    assert.equal((await outboxOperation(testDatabase.database, access, secondOperationId))?.attempts, 0);
+    assert.deepEqual(replayOrder, [firstOperationId]);
+  } finally {
+    testDatabase.close();
+  }
+
+  try {
+    testDatabase = await openMigratedDatabase(temporary.filename);
+    await recoverInterruptedOperations(testDatabase.database, access);
+    assert.deepEqual(await coordinator(testDatabase.database, false).replayQueuedOperations(), {
+      succeeded: 2,
+      failed: 0,
+    });
+    assert.deepEqual(replayOrder, [firstOperationId, firstOperationId, secondOperationId]);
+    assert.deepEqual(await pendingOutbox(testDatabase.database, access), []);
+  } finally {
+    testDatabase.close();
+    temporary.cleanup();
+  }
+});
+
+test("undecodable historical row becomes a durable failed barrier after restart", async () => {
+  const temporary = temporaryDatabasePath();
+  let testDatabase = await openMigratedDatabase(temporary.filename);
+  const historicalOperationId = "r07-historical-unknown";
+  const laterOperationId = "r07-after-historical";
+
+  function coordinator(database: SQLiteDatabase) {
+    return createMobileOutboxReplayCoordinatorFromBindings({
+      application: replayApplication(database),
+      replay: {
+        pendingRows: () => pendingOutbox(database, access),
+        claim: (id) => markOperationSending(database, access, id),
+        dispatch: dispatchMobileOutboxOperation,
+        clear: (id) => clearOperation(database, access, id),
+        markFailed: (id, error) => markOperationFailed(database, access, id, error),
+        markPending: (id, error) => markOperationPending(database, access, id, error),
+        releaseRecoveryPhotoSource: () => undefined,
+      },
+    });
+  }
+
+  try {
+    await enqueueOperation(testDatabase.database, access, {
+      operationId: historicalOperationId,
+      kind: "legacy_unknown_operation",
+      payload: { version: 0, data: "preserve-me" },
+      eventAt: "2026-11-23T13:30:00.000Z",
+    });
+    await enqueueOperation(testDatabase.database, access, {
+      operationId: laterOperationId,
+      kind: "stock_action",
+      payload: { lotId: "lot-after-history", kind: "consume", quantity: 1, unit: "piece" },
+      eventAt: "2026-11-23T13:31:00.000Z",
+    });
+
+    assert.deepEqual(await coordinator(testDatabase.database).replayQueuedOperations(), {
+      succeeded: 0,
+      failed: 1,
+    });
+    const failed = await outboxOperation(testDatabase.database, access, historicalOperationId);
+    assert.equal(failed?.state, "failed");
+    assert.equal(failed?.attempts, 1);
+    assert.match(failed?.last_error ?? "", /unsupported|unknown/i);
+  } finally {
+    testDatabase.close();
+  }
+
+  try {
+    testDatabase = await openMigratedDatabase(temporary.filename);
+    assert.deepEqual(await pendingOutbox(testDatabase.database, access), []);
+    await discardFailedOperation(testDatabase.database, access, historicalOperationId);
+    assert.deepEqual((await pendingOutbox(testDatabase.database, access)).map((row) => row.operation_id), [
+      laterOperationId,
+    ]);
+  } finally {
+    testDatabase.close();
+    temporary.cleanup();
+  }
+});

@@ -363,7 +363,7 @@ test("receipt confirmation renewal rotates only a review session in its househol
     });
 
     await assert.rejects(
-      renewReceiptConfirmationOperation(testDatabase.database, householdA, session.id),
+      renewReceiptConfirmationOperation(testDatabase.database, householdA, session.id, "confirm:draft-renewal"),
       /not available for confirmation/,
     );
 
@@ -375,7 +375,12 @@ test("receipt confirmation renewal rotates only a review session in its househol
     assert.equal(originalOperationId, "confirm:draft-renewal");
 
     await assert.rejects(
-      renewReceiptConfirmationOperation(testDatabase.database, householdAOtherMember, session.id),
+      renewReceiptConfirmationOperation(
+        testDatabase.database,
+        householdAOtherMember,
+        session.id,
+        originalOperationId ?? "",
+      ),
       /not available for confirmation/,
     );
     assert.equal(
@@ -383,8 +388,22 @@ test("receipt confirmation renewal rotates only a review session in its househol
       originalOperationId,
     );
 
-    const nextOperationId = await renewReceiptConfirmationOperation(testDatabase.database, householdA, session.id);
+    assert.ok(originalOperationId);
+    const nextOperationId = await renewReceiptConfirmationOperation(
+      testDatabase.database,
+      householdA,
+      session.id,
+      originalOperationId,
+    );
     assert.notEqual(nextOperationId, originalOperationId);
+    assert.equal(
+      (await receiptSession(testDatabase.database, householdA, session.id))?.confirm_operation_id,
+      nextOperationId,
+    );
+    assert.equal(
+      await renewReceiptConfirmationOperation(testDatabase.database, householdA, session.id, originalOperationId),
+      nextOperationId,
+    );
     assert.equal(
       (await receiptSession(testDatabase.database, householdA, session.id))?.confirm_operation_id,
       nextOperationId,
@@ -415,7 +434,7 @@ test("outbox restart recovery preserves cross-operation order and household isol
       operationId: "receipt-create-1",
       kind: "receipt_draft_create",
       payload: originalPayloads[1],
-      eventAt: "2026-11-21T08:01:00.000Z",
+      eventAt: "2026-11-21T08:00:00.000Z",
     });
     await enqueueOperation(testDatabase.database, householdA, {
       operationId: "confirm-purchase-1",
@@ -438,6 +457,7 @@ test("outbox restart recovery preserves cross-operation order and household isol
 
   try {
     testDatabase = await openMigratedDatabase(temporary.filename);
+    assert.deepEqual(await pendingOutbox(testDatabase.database, householdA), []);
     await recoverInterruptedOperations(testDatabase.database, householdA);
 
     const pending = await pendingOutbox(testDatabase.database, householdA);
@@ -491,6 +511,11 @@ test("outbox persistence preserves scoped identity, retry transitions, and faile
       kind: "stock_action",
       payload: { lotId: "lot-apple", quantity: 1, unit: "piece" },
     });
+    await enqueueOperation(testDatabase.database, householdB, {
+      operationId: "stock-action-first",
+      kind: "stock_action",
+      payload: { lotId: "lot-apple", quantity: 1, unit: "piece" },
+    });
     await enqueueOperation(testDatabase.database, householdA, {
       operationId: "stock-action-second",
       kind: "stock_action",
@@ -531,12 +556,18 @@ test("outbox persistence preserves scoped identity, retry transitions, and faile
       "stock-action-first",
     ]);
     assert.equal((await outboxOperation(testDatabase.database, householdAOtherMember, "stock-action-first"))?.state, "pending");
+    assert.equal((await outboxOperation(testDatabase.database, householdB, "stock-action-first"))?.state, "pending");
 
     await assert.rejects(
       discardFailedOperation(testDatabase.database, householdA, "stock-action-first"),
       /no longer available for recovery/,
     );
+    await clearOperation(testDatabase.database, householdA, "stock-action-first");
+    assert.deepEqual(await pendingOutbox(testDatabase.database, householdA), []);
     await discardFailedOperation(testDatabase.database, householdA, "stock-action-second");
+    assert.deepEqual((await pendingOutbox(testDatabase.database, householdA)).map((row) => row.operation_id), [
+      "stock-action-third",
+    ]);
     assert.equal(await outboxOperation(testDatabase.database, householdA, "stock-action-second"), null);
 
     await clearOperation(testDatabase.database, householdA, "stock-action-third");

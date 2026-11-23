@@ -108,20 +108,44 @@ export async function renewReceiptConfirmationOperation(
   db: SQLiteDatabase,
   access: AccessContext,
   sessionId: string,
+  expectedOperationId: string,
 ): Promise<string> {
-  const nextOperationId = localId("confirm");
-  const result = await db.runAsync(
-    `UPDATE receipt_sessions
-        SET confirm_operation_id=?, updated_at=?
-      WHERE household_id=? AND member_id=? AND id=? AND status='review'`,
-    nextOperationId,
-    new Date().toISOString(),
-    access.householdId,
-    access.memberId,
-    sessionId,
-  );
-  if (result.changes !== 1) throw new Error(`Receipt session ${sessionId} is not available for confirmation`);
-  return nextOperationId;
+  let confirmedOperationId = "";
+  await db.withExclusiveTransactionAsync(async (transaction) => {
+    const session = await transaction.getFirstAsync<Pick<ReceiptSessionRow, "status" | "confirm_operation_id">>(
+      `SELECT status, confirm_operation_id
+         FROM receipt_sessions
+        WHERE household_id=? AND member_id=? AND id=?`,
+      access.householdId,
+      access.memberId,
+      sessionId,
+    );
+    if (!session || session.status !== "review" || !session.confirm_operation_id) {
+      throw new Error(`Receipt session ${sessionId} is not available for confirmation`);
+    }
+    if (session.confirm_operation_id !== expectedOperationId) {
+      confirmedOperationId = session.confirm_operation_id;
+      return;
+    }
+
+    const nextOperationId = localId("confirm");
+    const updated = await transaction.runAsync(
+      `UPDATE receipt_sessions
+          SET confirm_operation_id=?, updated_at=?
+        WHERE household_id=? AND member_id=? AND id=? AND status='review' AND confirm_operation_id=?`,
+      nextOperationId,
+      new Date().toISOString(),
+      access.householdId,
+      access.memberId,
+      sessionId,
+      expectedOperationId,
+    );
+    if (updated.changes !== 1) {
+      throw new Error(`Receipt session ${sessionId} changed while renewing confirmation`);
+    }
+    confirmedOperationId = nextOperationId;
+  });
+  return confirmedOperationId;
 }
 
 export async function completeReceiptSession(

@@ -69,7 +69,12 @@ export function createMobileOutboxReplayCoordinator(
       activeReceiptSession: () => activeReceiptSession(database, access),
       isActiveReceiptSession: (sessionId) => isActiveReceiptSession(state.activeSessionId(), sessionId),
       replacePantryCache: (pantry) => replacePantryCache(database, access, pantry),
-      renewReceiptConfirmationOperation: (sessionId) => renewReceiptConfirmationOperation(database, access, sessionId),
+      renewReceiptConfirmationOperation: (sessionId, expectedOperationId) => renewReceiptConfirmationOperation(
+        database,
+        access,
+        sessionId,
+        expectedOperationId,
+      ),
       completeReceiptSession: (sessionId) => completeReceiptSession(database, access, sessionId),
       isActiveReceiptDraft: (sessionId, draftId) => isActiveReceiptDraft(
         state.activeSessionId(),
