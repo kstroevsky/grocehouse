@@ -68,7 +68,9 @@ export function registerLotEventRoutes(
 ): void {
   app.post<{ Params: { lotId: string } }>("/lots/:lotId/open", async (request) => {
     const access = accessFor(request);
-    const body = openLotRequestSchema.parse(request.body);
+    const parsed = openLotRequestSchema.safeParse(request.body);
+    if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "Invalid lot open request");
+    const body = parsed.data;
     const storageOperationId = operationStorageId(access.householdId, body.operationId);
     const hash = payloadHash({ kind: "open_lot", lotId: request.params.lotId });
     const result = await db.transaction(async (tx) => {
@@ -124,7 +126,9 @@ export function registerLotEventRoutes(
 
   app.post<{ Params: { lotId: string } }>("/lots/:lotId/printed-expiry", async (request) => {
     const access = accessFor(request);
-    const body = recordPrintedExpiryRequestSchema.parse(request.body);
+    const parsed = recordPrintedExpiryRequestSchema.safeParse(request.body);
+    if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "Invalid printed expiry request");
+    const body = parsed.data;
     const storageOperationId = operationStorageId(access.householdId, body.operationId);
     const hash = payloadHash({
       kind: "record_printed_expiry",
@@ -208,7 +212,9 @@ export function registerLotEventRoutes(
 
   app.post<{ Params: { lotId: string } }>("/lots/:lotId/freshness-assessment", async (request) => {
     const access = accessFor(request);
-    const body = recordFreshnessAssessmentRequestSchema.parse(request.body);
+    const parsed = recordFreshnessAssessmentRequestSchema.safeParse(request.body);
+    if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "Invalid freshness assessment request");
+    const body = parsed.data;
     const storageOperationId = operationStorageId(access.householdId, body.operationId);
     const hash = payloadHash({
       kind: "freshness_assessment",

@@ -101,6 +101,65 @@ async function setOpenedShelfLife(db: Database, productId: string, days: number)
   );
 }
 
+test("malformed lot evidence writes return 400 without changing inventory state", async (context) => {
+  const { app, db } = await createHarness();
+  context.after(() => app.close());
+
+  const lot = await createConfirmedLot(app, "lot-freshness-malformed-1");
+  const before = await pantryLot(app, lot.lotId);
+  const operationIds = [
+    "malformed-open-0001",
+    "malformed-expiry-0001",
+    "malformed-freshness-0001",
+  ];
+  const beforeEvents = await db.query<{ count: string }>(
+    "SELECT count(*)::text AS count FROM stock_lot_events WHERE lot_id=$1",
+    [lot.lotId],
+  );
+  const beforeEvidence = await db.query<{ count: string }>(
+    "SELECT count(*)::text AS count FROM stock_lot_evidence WHERE lot_id=$1",
+    [lot.lotId],
+  );
+
+  const responses = await Promise.all([
+    app.inject({
+      method: "POST",
+      url: `/lots/${encodeURIComponent(lot.lotId)}/open`,
+      payload: { operationId: operationIds[0], eventAt: "not-an-instant" },
+    }),
+    app.inject({
+      method: "POST",
+      url: `/lots/${encodeURIComponent(lot.lotId)}/printed-expiry`,
+      payload: { operationId: operationIds[1], date: "2026-02-31", source: "package_print" },
+    }),
+    app.inject({
+      method: "POST",
+      url: `/lots/${encodeURIComponent(lot.lotId)}/freshness-assessment`,
+      payload: { operationId: operationIds[2], assessment: "unknown" },
+    }),
+  ]);
+  for (const response of responses) assert.equal(response.statusCode, 400, response.body);
+
+  assert.deepEqual(await pantryLot(app, lot.lotId), before);
+  const intents = await db.query<{ client_operation_id: string }>(
+    `SELECT client_operation_id
+       FROM operation_intents
+      WHERE client_operation_id IN ($1,$2,$3)`,
+    operationIds,
+  );
+  assert.deepEqual(intents.rows, []);
+  const afterEvents = await db.query<{ count: string }>(
+    "SELECT count(*)::text AS count FROM stock_lot_events WHERE lot_id=$1",
+    [lot.lotId],
+  );
+  const afterEvidence = await db.query<{ count: string }>(
+    "SELECT count(*)::text AS count FROM stock_lot_evidence WHERE lot_id=$1",
+    [lot.lotId],
+  );
+  assert.equal(afterEvents.rows[0]?.count, beforeEvents.rows[0]?.count);
+  assert.equal(afterEvidence.rows[0]?.count, beforeEvidence.rows[0]?.count);
+});
+
 test("opening a lot records one explicit event and replays idempotently", async (context) => {
   const { app, db } = await createHarness();
   context.after(() => app.close());
