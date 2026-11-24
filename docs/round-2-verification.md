@@ -74,6 +74,19 @@ Fresh follow-up checks used Node 22.23.5. `pnpm --filter @groceries/mobile typec
 
 The native rollout gates remain open. The image-manipulation dependency still requires fresh Android and iOS native builds, and native HEIC conversion, upgrade persistence, retained URI behavior, process restart, and device or simulator offline replay still require platform evidence.
 
+### Receipt replay production-wiring follow-up
+
+Commit `290d3d6` closes the two replay gaps reproduced through the production wiring after `57bce64`.
+
+| Finding | Resolution and regression evidence |
+| --- | --- |
+| Attempted receipt intake with missing retained media failed before server reconciliation | Receipt draft replay now reconciles by stable intake ID before checking the retained source when the durable row has a previous attempt. An accepted intake returns immediately without touching the missing local file. If reconciliation finds no accepted intake, replay then validates the retained source and fails durably before preparation or upload when it is genuinely missing. The production SQLite regression proves accepted reconciliation with `receiptSourceAvailable()` false, while focused transport coverage proves the missing-media fallback after reconciliation returns no accepted draft. The existing production missing-media regression still proves first-attempt receipt and recovery-photo rows fail before transport. |
+| Work queued through a separately created runtime could miss an active drain | Replay coordination is shared per SQLite database object and household/member scope. Both `replayQueuedOperations()` and `replayThroughOperation()` join the same active drain, and a request arriving while dispatch is in flight causes the drain to snapshot the queue again after the current successful snapshot. The production SQLite regression creates two coordinators over the same queue and verifies both bulk and targeted entry points dispatch the newly queued second write exactly once. The lower-level replay regression separately verifies two coordinators sharing one coordination object preserve queue order and clear both rows. |
+
+Fresh verification used Node 22.23.5. The focused replay and durability run passed 32 of 32 tests. `pnpm --filter @groceries/mobile test` passed with 330 Node tests and 18 rendered Jest tests. `pnpm typecheck` passed across all participating workspaces. `pnpm boundaries:check` passed. `git diff --check` passed before the implementation commit and again after the final test edit.
+
+The native rollout gates remain open. Fresh Android and iOS native builds, native HEIC conversion, upgrade persistence, retained URI behavior, process restart, device or simulator offline replay, older installed-client compatibility, real-receipt extraction accuracy, and the native history scroll gesture still require their platform or product evidence.
+
 ## Round-two implementation evidence
 
 | Slice | Executed evidence |
