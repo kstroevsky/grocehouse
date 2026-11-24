@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
-import type { StocktakeSession } from "@groceries/domain";
+import { eur, type StocktakeSession } from "@groceries/domain";
 import type { SQLiteDatabase } from "expo-sqlite";
 import type { ConfirmDraftResult, PantryItem, RecoveryPhoto, ReviewDraft } from "../../api";
 import type { AccessContext } from "../../household/accessContext";
@@ -1703,6 +1703,190 @@ test("missing retained media becomes a durable failed barrier before transport",
       assert.match(failed?.last_error ?? "", /no longer available/);
       assert.equal(releaseCount, 0);
     } finally {
+      testDatabase.close();
+      temporary.cleanup();
+    }
+  }
+});
+
+test("attempted receipt replay reconciles an accepted intake before missing-media validation", async () => {
+  const temporary = temporaryDatabasePath();
+  const testDatabase = await openMigratedDatabase(temporary.filename);
+  const originalFetch = globalThis.fetch;
+  const missingUri = "file:///receipt-sources/missing-r09-accepted.heic";
+  let retryRequests = 0;
+
+  try {
+    const session = await createReceiptSession(testDatabase.database, access, {
+      uri: missingUri,
+      name: "missing-r09-accepted.heic",
+    });
+    const operationId = `receipt-draft:${session.id}`;
+    await enqueueOperation(testDatabase.database, access, {
+      operationId,
+      kind: "receipt_draft_create",
+      payload: {
+        sessionId: session.id,
+        uri: missingUri,
+        originalName: "missing-r09-accepted.heic",
+      },
+      eventAt: "2026-11-24T14:30:00.000Z",
+    });
+    assert.equal(await markOperationSending(testDatabase.database, access, operationId), true);
+    await markOperationPending(testDatabase.database, access, operationId, "response lost after server acceptance");
+
+    const acceptedDraft: ReviewDraft = {
+      id: "draft-r09-accepted",
+      storeName: "R09 accepted intake",
+      purchasedAt: "2026-11-24T14:29:00.000Z",
+      currency: "EUR",
+      printedTotal: eur(199),
+      parser: { provider: "r09-test", version: "1" },
+      lines: [],
+      status: "review",
+      reviewRevision: 1,
+      productMatchRevision: 1,
+    };
+    globalThis.fetch = (async (input) => {
+      const url = new URL(
+        typeof input === "string"
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url,
+      );
+      assert.equal(url.pathname, `/receipt-intakes/${encodeURIComponent(session.id)}/retry`);
+      retryRequests += 1;
+      return new Response(JSON.stringify({ draft: acceptedDraft }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }) as typeof fetch;
+
+    const replay = createMobileOutboxReplayCoordinator(testDatabase.database, access, {
+      activeSessionId: () => null,
+      activeDraftId: () => null,
+      setActiveDraft: () => undefined,
+      setActiveSession: () => undefined,
+      updateActiveDraft: () => undefined,
+      updateRecoveryPhotos: () => undefined,
+      updateRecoveryUpload: () => undefined,
+      receiptSourceAvailable: () => false,
+      recoveryPhotoSourceAvailable: () => true,
+      releaseReceiptSource: () => undefined,
+      releaseRecoveryPhotoSource: () => undefined,
+      setMessage: () => undefined,
+      setScreen: () => undefined,
+    });
+
+    const dispatched = await replay.replayThroughOperation(operationId);
+
+    assert.equal(dispatched?.kind, "receipt_draft_create");
+    assert.equal(retryRequests, 1);
+    assert.equal(await outboxOperation(testDatabase.database, access, operationId), null);
+    const storedSession = await receiptSession(testDatabase.database, access, session.id);
+    assert.equal(storedSession?.status, "review");
+    assert.equal(storedSession?.server_draft_id, acceptedDraft.id);
+  } finally {
+    globalThis.fetch = originalFetch;
+    testDatabase.close();
+    temporary.cleanup();
+  }
+});
+
+test("separate production replay coordinators share the active SQLite queue drain", async () => {
+  for (const mode of ["bulk", "targeted"] as const) {
+    const temporary = temporaryDatabasePath();
+    const testDatabase = await openMigratedDatabase(temporary.filename);
+    const originalFetch = globalThis.fetch;
+    let firstRequestStarted!: () => void;
+    const firstStarted = new Promise<void>((resolve) => {
+      firstRequestStarted = resolve;
+    });
+    let releaseFirstRequest!: () => void;
+    const firstRequest = new Promise<void>((resolve) => {
+      releaseFirstRequest = resolve;
+    });
+    const requestedLots: string[] = [];
+
+    try {
+      globalThis.fetch = (async (input) => {
+        const url = new URL(
+          typeof input === "string"
+            ? input
+            : input instanceof URL
+              ? input.toString()
+              : input.url,
+        );
+        const lotId = decodeURIComponent(url.pathname.split("/")[2] ?? "");
+        requestedLots.push(lotId);
+        if (lotId === "lot-r09-first") {
+          firstRequestStarted();
+          await firstRequest;
+        }
+        return new Response(JSON.stringify({
+          result: { movementId: `movement-${lotId}` },
+          pantry: [],
+        }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }) as typeof fetch;
+
+      const state = {
+        activeSessionId: () => null,
+        activeDraftId: () => null,
+        setActiveDraft: () => undefined,
+        setActiveSession: () => undefined,
+        updateActiveDraft: () => undefined,
+        updateRecoveryPhotos: () => undefined,
+        updateRecoveryUpload: () => undefined,
+        receiptSourceAvailable: () => true,
+        recoveryPhotoSourceAvailable: () => true,
+        releaseReceiptSource: () => undefined,
+        releaseRecoveryPhotoSource: () => undefined,
+        setMessage: () => undefined,
+        setScreen: () => undefined,
+      };
+      const firstOperationId = `r09-first-${mode}`;
+      const secondOperationId = `r09-second-${mode}`;
+      await enqueueOperation(testDatabase.database, access, {
+        operationId: firstOperationId,
+        kind: "consume",
+        payload: { lotId: "lot-r09-first", kind: "consume", quantity: 1, unit: "piece" },
+        eventAt: "2026-11-24T14:31:00.000Z",
+      });
+
+      const firstCoordinator = createMobileOutboxReplayCoordinator(testDatabase.database, access, state);
+      const secondCoordinator = createMobileOutboxReplayCoordinator(testDatabase.database, access, state);
+      const firstReplay = firstCoordinator.replayQueuedOperations();
+      await firstStarted;
+
+      await enqueueOperation(testDatabase.database, access, {
+        operationId: secondOperationId,
+        kind: "consume",
+        payload: { lotId: "lot-r09-second", kind: "consume", quantity: 1, unit: "piece" },
+        eventAt: "2026-11-24T14:32:00.000Z",
+      });
+      if (mode === "bulk") {
+        const secondReplay = secondCoordinator.replayQueuedOperations();
+        releaseFirstRequest();
+        const [firstResult, secondResult] = await Promise.all([firstReplay, secondReplay]);
+        assert.deepEqual(firstResult, { succeeded: 2, failed: 0 });
+        assert.deepEqual(secondResult, { succeeded: 2, failed: 0 });
+      } else {
+        const secondReplay = secondCoordinator.replayThroughOperation(secondOperationId);
+        releaseFirstRequest();
+        const [firstResult, secondResult] = await Promise.all([firstReplay, secondReplay]);
+        assert.deepEqual(firstResult, { succeeded: 2, failed: 0 });
+        assert.equal(secondResult?.kind, "stock_action");
+      }
+      assert.deepEqual(requestedLots, ["lot-r09-first", "lot-r09-second"]);
+      assert.equal(await outboxOperation(testDatabase.database, access, firstOperationId), null);
+      assert.equal(await outboxOperation(testDatabase.database, access, secondOperationId), null);
+    } finally {
+      globalThis.fetch = originalFetch;
+      releaseFirstRequest();
       testDatabase.close();
       temporary.cleanup();
     }

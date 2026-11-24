@@ -24,6 +24,7 @@ import {
 } from "../api";
 import {
   dispatchOutboxOperation,
+  InvalidOutboxOperationError,
   replayFailureState,
   replayOutboxRowsInOrder,
   type OutboxRecord,
@@ -34,6 +35,7 @@ import type { PreparedReceiptImageUpload } from "../receipts/intake/receiptSourc
 
 interface MobileReplayTransportDependencies {
   prepareReceiptUpload(source: { uri: string; originalName: string }): Promise<PreparedReceiptImageUpload>;
+  receiptSourceAvailable(uri: string): boolean;
   retryAcceptedReceiptIntake(sessionId: string): Promise<unknown | null>;
   createImageDraft(args: Parameters<typeof createImageDraft>[0]): Promise<unknown>;
   uploadRecoveryPhoto(args: Parameters<typeof uploadRecoveryPhoto>[0]): Promise<unknown>;
@@ -60,6 +62,7 @@ export function createMobileReplayTransport(
   overrides: Partial<MobileReplayTransportDependencies> = {},
 ): ReplayTransport {
   const prepareUpload = overrides.prepareReceiptUpload ?? prepareReceiptUpload;
+  const receiptSourceAvailable = overrides.receiptSourceAvailable ?? (() => true);
   const retryAcceptedIntake = overrides.retryAcceptedReceiptIntake ?? retryAcceptedReceiptIntake;
   const createReceiptDraft = overrides.createImageDraft ?? createImageDraft;
   const uploadReceiptRecoveryPhoto = overrides.uploadRecoveryPhoto ?? uploadRecoveryPhoto;
@@ -67,10 +70,13 @@ export function createMobileReplayTransport(
   return {
     confirmPurchase: ({ draftId, reviewRevision, productMatchRevision, lineIds, operationId, eventAt }) =>
       confirmDraft({ id: draftId, reviewRevision, productMatchRevision }, operationId, lineIds, eventAt),
-    createReceiptDraft: async ({ sessionId, uri, originalName, attempts }) => {
+    createReceiptDraft: async ({ sessionId, uri, originalName, operationId, attempts }) => {
       if (attempts > 0) {
         const acceptedDraft = await retryAcceptedIntake(sessionId);
         if (acceptedDraft) return acceptedDraft;
+      }
+      if (!receiptSourceAvailable(uri)) {
+        throw new InvalidOutboxOperationError(`Retained media for queued operation ${operationId} is no longer available`);
       }
       const prepared = await prepareUpload({ uri, originalName });
       try {
@@ -215,10 +221,33 @@ export interface OutboxReplayRuntime<Row extends OutboxRecord = OutboxRecord> {
   releaseRecoveryPhotoSource(uri: string): void;
 }
 
-export function createOutboxReplayCoordinator<Row extends OutboxRecord>(runtime: OutboxReplayRuntime<Row>) {
+export interface OutboxReplayDrainResult {
+  succeeded: number;
+  failed: number;
+  dispatchedByOperation: Map<string, ReplayDispatchResult>;
+}
+
+export interface OutboxReplayCoordination {
+  activeReplay: Promise<OutboxReplayDrainResult> | null;
+  requestVersion: number;
+  bulkRequested: boolean;
+  targetOperationIds: Set<string>;
+}
+
+export function createOutboxReplayCoordination(): OutboxReplayCoordination {
+  return {
+    activeReplay: null,
+    requestVersion: 0,
+    bulkRequested: false,
+    targetOperationIds: new Set<string>(),
+  };
+}
+
+export function createOutboxReplayCoordinator<Row extends OutboxRecord>(
+  runtime: OutboxReplayRuntime<Row>,
+  coordination = createOutboxReplayCoordination(),
+) {
   const serializeLocalMutation = runtime.serializeLocalMutation ?? (async <T>(work: () => Promise<T>) => work());
-  let activeQueuedReplay: Promise<{ succeeded: number; failed: number }> | null = null;
-  let queuedReplayRequested = false;
 
   async function sendQueuedOperation(row: Row): Promise<ReplayDispatchResult> {
     const claimed = await runtime.claim(row.operation_id);
@@ -246,56 +275,66 @@ export function createOutboxReplayCoordinator<Row extends OutboxRecord>(runtime:
     }
   }
 
-  function replayQueuedOperations(): Promise<{ succeeded: number; failed: number }> {
-    queuedReplayRequested = true;
-    if (activeQueuedReplay) return activeQueuedReplay;
+  function requestedReplay(): Promise<OutboxReplayDrainResult> {
+    if (coordination.activeReplay) return coordination.activeReplay;
 
-    let resolveReplay!: (result: { succeeded: number; failed: number }) => void;
-    let rejectReplay!: (reason: unknown) => void;
-    const replay = new Promise<{ succeeded: number; failed: number }>((resolve, reject) => {
-      resolveReplay = resolve;
-      rejectReplay = reject;
-    });
-    activeQueuedReplay = replay;
-
-    void (async () => {
+    const replay = (async (): Promise<OutboxReplayDrainResult> => {
       let succeeded = 0;
+      const dispatchedByOperation = new Map<string, ReplayDispatchResult>();
       try {
         while (true) {
-          queuedReplayRequested = false;
-          const result = await replayOutboxRowsInOrder(await runtime.pendingRows(), sendQueuedOperation);
+          const requestVersion = coordination.requestVersion;
+          const pendingRows = await runtime.pendingRows();
+          const rows = coordination.bulkRequested
+            ? pendingRows
+            : pendingRows.slice(0, pendingRows.reduce((lastTargetIndex, row, index) => (
+              coordination.targetOperationIds.has(row.operation_id) ? index + 1 : lastTargetIndex
+            ), 0));
+          const result = await replayOutboxRowsInOrder(rows, async (row) => {
+            const dispatched = await sendQueuedOperation(row);
+            dispatchedByOperation.set(row.operation_id, dispatched);
+            coordination.targetOperationIds.delete(row.operation_id);
+          });
           succeeded += result.succeeded;
-          if (result.failed > 0 || !queuedReplayRequested) {
-            activeQueuedReplay = null;
-            resolveReplay({ succeeded, failed: result.failed });
-            return;
+          if (result.failed > 0) {
+            return { succeeded, failed: result.failed, dispatchedByOperation };
+          }
+          if (!coordination.bulkRequested && coordination.targetOperationIds.size === 0) {
+            return { succeeded, failed: 0, dispatchedByOperation };
+          }
+          if (coordination.requestVersion === requestVersion) {
+            return { succeeded, failed: 0, dispatchedByOperation };
           }
         }
-      } catch (reason) {
-        activeQueuedReplay = null;
-        rejectReplay(reason);
+      } finally {
+        coordination.activeReplay = null;
+        coordination.bulkRequested = false;
+        coordination.targetOperationIds.clear();
       }
     })();
-
+    coordination.activeReplay = replay;
     return replay;
   }
 
+  function replayQueuedOperations(): Promise<{ succeeded: number; failed: number }> {
+    coordination.requestVersion += 1;
+    coordination.bulkRequested = true;
+    return requestedReplay().then(({ succeeded, failed }) => ({ succeeded, failed }));
+  }
+
   async function replayThroughOperation(operationId: string): Promise<ReplayDispatchResult | null> {
-    const rows = await runtime.pendingRows();
-    for (const row of rows) {
-      try {
-        const dispatched = await sendQueuedOperation(row);
-        if (row.operation_id === operationId) return dispatched;
-      } catch {
-        return null;
-      }
-    }
-    return null;
+    coordination.requestVersion += 1;
+    coordination.targetOperationIds.add(operationId);
+    const result = await requestedReplay();
+    return result.dispatchedByOperation.get(operationId) ?? null;
   }
 
   return { replayQueuedOperations, replayThroughOperation };
 }
 
-export function dispatchMobileOutboxOperation(row: OutboxRecord): Promise<ReplayDispatchResult> {
-  return dispatchOutboxOperation(row, mobileReplayTransport);
+export function dispatchMobileOutboxOperation(
+  row: OutboxRecord,
+  transport: ReplayTransport = mobileReplayTransport,
+): Promise<ReplayDispatchResult> {
+  return dispatchOutboxOperation(row, transport);
 }

@@ -9,6 +9,7 @@ import {
 } from "../outbox";
 import {
   createMobileReplayTransport,
+  createOutboxReplayCoordination,
   createOutboxReplayCoordinator,
   type OutboxReplayRuntime,
 } from "../outboxReplay";
@@ -238,6 +239,53 @@ test("replayed receipt draft prepares and uploads when no accepted intake exists
   ]);
 });
 
+test("replayed receipt draft validates retained media after reconciliation finds no accepted intake", async () => {
+  const events: string[] = [];
+  const transport = createMobileReplayTransport({
+    retryAcceptedReceiptIntake: async (sessionId: string) => {
+      events.push(`retry:${sessionId}`);
+      return null;
+    },
+    receiptSourceAvailable: (uri: string) => {
+      events.push(`available:${uri}`);
+      return false;
+    },
+    prepareReceiptUpload: async () => {
+      events.push("prepare");
+      throw new Error("missing retained media must fail before preparation");
+    },
+    createImageDraft: async () => {
+      events.push("upload");
+      return { id: "draft-duplicate" };
+    },
+  });
+  const payload = {
+    sessionId: "session-missing-after-retry",
+    uri: "file:///queued/missing-receipt.heic",
+    originalName: "missing-receipt.heic",
+  };
+  const serialized = serializeOutboxPayload(payload);
+
+  await assert.rejects(
+    dispatchOutboxOperation({
+      operation_id: "receipt-draft:session-missing-after-retry",
+      kind: "receipt_draft_create",
+      payload_json: serialized.payloadJson,
+      payload_hash: serialized.payloadHash,
+      event_at: "2026-11-24T10:02:00.000Z",
+      state: "pending",
+      attempts: 1,
+      last_error: "response lost",
+    }, transport),
+    InvalidOutboxOperationError,
+  );
+
+  assert.deepEqual(events, [
+    "retry:session-missing-after-retry",
+    "available:file:///queued/missing-receipt.heic",
+  ]);
+});
+
 test("successful replay claims, dispatches, applies, then clears the row", async () => {
   const { events, runtime } = makeRuntime([row("one")]);
 
@@ -304,6 +352,64 @@ test("overlapping queue replays drain work queued while the first dispatch is in
 
   assert.deepEqual(firstResult, { succeeded: 2, failed: 0 });
   assert.deepEqual(overlappingResult, { succeeded: 2, failed: 0 });
+  assert.deepEqual(events, ["dispatch:one", "dispatch:two"]);
+  assert.deepEqual(pending, []);
+});
+
+test("separate coordinators share one drain across bulk and targeted replay", async () => {
+  const events: string[] = [];
+  const pending = [row("one")];
+  let releaseFirst!: () => void;
+  const firstDispatch = new Promise<void>((resolve) => {
+    releaseFirst = resolve;
+  });
+  let firstDispatchStarted!: () => void;
+  const firstStarted = new Promise<void>((resolve) => {
+    firstDispatchStarted = resolve;
+  });
+  const runtime: OutboxReplayRuntime = {
+    pendingRows: async () => pending.filter((queued) => queued.state === "pending"),
+    claim: async (operationId) => {
+      const queued = pending.find((item) => item.operation_id === operationId);
+      if (!queued || queued.state !== "pending") return false;
+      queued.state = "sending";
+      return true;
+    },
+    dispatch: async (queued) => {
+      events.push(`dispatch:${queued.operation_id}`);
+      if (queued.operation_id === "one") {
+        firstDispatchStarted();
+        await firstDispatch;
+      }
+      return draftResult(queued.operation_id);
+    },
+    apply: async () => undefined,
+    clear: async (operationId) => {
+      const index = pending.findIndex((item) => item.operation_id === operationId);
+      if (index >= 0) pending.splice(index, 1);
+    },
+    markFailed: async () => undefined,
+    markPending: async (operationId) => {
+      const queued = pending.find((item) => item.operation_id === operationId);
+      if (queued) queued.state = "pending";
+    },
+    releaseRecoveryPhotoSource: () => undefined,
+  };
+  const coordination = createOutboxReplayCoordination();
+  const bulkCoordinator = createOutboxReplayCoordinator(runtime, coordination);
+  const targetedCoordinator = createOutboxReplayCoordinator(runtime, coordination);
+
+  const bulkReplay = bulkCoordinator.replayQueuedOperations();
+  await firstStarted;
+  pending.push(row("two"));
+  const targetedReplay = targetedCoordinator.replayThroughOperation("two");
+  releaseFirst();
+
+  const [bulkResult, targetedResult] = await Promise.all([bulkReplay, targetedReplay]);
+
+  assert.deepEqual(bulkResult, { succeeded: 2, failed: 0 });
+  assert.equal(targetedResult?.kind, "receipt_draft_create");
+  assert.equal(targetedResult?.payload.sessionId, "session:two");
   assert.deepEqual(events, ["dispatch:one", "dispatch:two"]);
   assert.deepEqual(pending, []);
 });
