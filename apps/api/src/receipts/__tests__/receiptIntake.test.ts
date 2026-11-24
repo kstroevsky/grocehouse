@@ -507,7 +507,7 @@ test("separate PostgreSQL API instances serialize receipt extraction claims", { 
   });
   const secondDb = await openDatabase(postgresDatabaseUrl!);
   const mediaRoot = await mkdtemp(join(tmpdir(), "groceries-postgres-receipt-media-test-"));
-  const bytes = Buffer.from(`postgres concurrent receipt ${suffix}`);
+  const bytes = pngUploadBytes(`postgres concurrent receipt ${suffix}`);
   let extractorCalls = 0;
   let entered!: () => void;
   let release!: () => void;
