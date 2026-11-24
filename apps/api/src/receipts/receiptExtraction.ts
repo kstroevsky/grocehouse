@@ -248,7 +248,7 @@ async function beginReceiptExtractionAttempt(
   intake: ReceiptIntakeRow,
   processingOwner: string,
   extractorIdentity: ReceiptExtractorIdentity,
-): Promise<number> {
+): Promise<number | null> {
   return db.transaction(async (tx) => {
     const locked = await tx.query<{
       state: string;
@@ -262,9 +262,7 @@ async function beginReceiptExtractionAttempt(
       [intake.id, access.householdId],
     );
     const row = locked.rows[0];
-    if (!row || row.state !== "processing" || row.processing_owner !== processingOwner) {
-      throw apiError(409, "Receipt extraction claim is no longer current");
-    }
+    if (!row || row.state !== "processing" || row.processing_owner !== processingOwner) return null;
     const attemptNumber = Number(row.attempt_count) + 1;
     const now = new Date().toISOString();
     await tx.query(
@@ -306,8 +304,8 @@ async function finishReceiptExtractionAttempt(
   attemptNumber: number,
   processingOwner: string,
   args: { result?: ReceiptDraft; error?: unknown },
-): Promise<void> {
-  await db.transaction(async (tx) => {
+): Promise<boolean> {
+  return db.transaction(async (tx) => {
     const locked = await tx.query<{
       state: string;
       attempt_count: number | string;
@@ -320,9 +318,7 @@ async function finishReceiptExtractionAttempt(
       [intakeStorageId, access.householdId],
     );
     const row = locked.rows[0];
-    if (!row || row.state !== "processing" || Number(row.attempt_count) !== attemptNumber || row.processing_owner !== processingOwner) {
-      throw apiError(409, "Receipt extraction attempt is no longer current");
-    }
+    if (!row || row.state !== "processing" || Number(row.attempt_count) !== attemptNumber || row.processing_owner !== processingOwner) return false;
     const now = new Date().toISOString();
     if (args.result) {
       const integrityChecks = evaluateReceiptIntegrity(args.result);
@@ -342,7 +338,7 @@ async function finishReceiptExtractionAttempt(
           attemptNumber,
         ],
       );
-      return;
+      return true;
     }
     await tx.query(
       `UPDATE receipt_extraction_attempts
@@ -350,6 +346,7 @@ async function finishReceiptExtractionAttempt(
         WHERE intake_id=$3 AND attempt_number=$4 AND state='processing'`,
       [errorText(args.error), now, intakeStorageId, attemptNumber],
     );
+    return true;
   });
 }
 
@@ -360,9 +357,9 @@ async function markReceiptExtractionFailed(
   attemptNumber: number,
   processingOwner: string,
   error: unknown,
-): Promise<void> {
+): Promise<boolean> {
   const message = errorText(error);
-  await db.transaction(async (tx) => {
+  return db.transaction(async (tx) => {
     const locked = await tx.query<{
       state: string;
       attempt_count: number | string;
@@ -375,9 +372,7 @@ async function markReceiptExtractionFailed(
       [intakeStorageId, access.householdId],
     );
     const row = locked.rows[0];
-    if (!row || row.state !== "processing" || Number(row.attempt_count) !== attemptNumber || row.processing_owner !== processingOwner) {
-      return;
-    }
+    if (!row || row.state !== "processing" || Number(row.attempt_count) !== attemptNumber || row.processing_owner !== processingOwner) return false;
     const now = new Date().toISOString();
     await tx.query(
       `UPDATE receipt_extraction_attempts
@@ -392,6 +387,7 @@ async function markReceiptExtractionFailed(
         WHERE id=$3 AND household_id=$4`,
       [message, now, intakeStorageId, access.householdId],
     );
+    return true;
   });
 }
 
@@ -403,8 +399,8 @@ async function completeReceiptExtraction(
   processingOwner: string,
   extracted: ReceiptDraft,
   persistExtractedDraft: PersistExtractedDraft,
-): Promise<void> {
-  await db.transaction(async (tx) => {
+): Promise<boolean> {
+  return db.transaction(async (tx) => {
     const locked = await tx.query<{
       state: string;
       attempt_count: number | string;
@@ -417,9 +413,7 @@ async function completeReceiptExtraction(
       [intake.id, access.householdId],
     );
     const row = locked.rows[0];
-    if (!row || row.state !== "processing" || Number(row.attempt_count) !== attemptNumber || row.processing_owner !== processingOwner) {
-      throw apiError(409, "Receipt extraction attempt is no longer current");
-    }
+    if (!row || row.state !== "processing" || Number(row.attempt_count) !== attemptNumber || row.processing_owner !== processingOwner) return false;
 
     await persistExtractedDraft(
       tx,
@@ -454,7 +448,21 @@ async function completeReceiptExtraction(
         WHERE id=$2 AND household_id=$3`,
       [now, intake.id, access.householdId],
     );
+    return true;
   });
+}
+
+async function reconcileSupersededReceiptExtraction(
+  db: Database,
+  access: AccessContext,
+  intakeId: string,
+  loadDraft: LoadDraft,
+): Promise<ReceiptDraft> {
+  const current = await requireReceiptIntake(db, access.householdId, intakeId);
+  if (current.state === "completed") {
+    return loadDraft(db, current.draft_id, access.householdId);
+  }
+  throw apiError(503, "Receipt intake extraction ownership changed; retry");
 }
 
 async function runReceiptExtraction(
@@ -502,13 +510,16 @@ async function runReceiptExtraction(
       processingOwner,
       strategy.identity,
     );
+    if (attemptNumber === null) {
+      return reconcileSupersededReceiptExtraction(db, access, intakeId, loadDraft);
+    }
     let extracted: ReceiptDraft;
     try {
       extracted = await strategy.extractor(imagePath, intake.draft_id);
     } catch (error) {
       lastFailure = error;
       if (index < strategies.length - 1) {
-        await finishReceiptExtractionAttempt(
+        const finished = await finishReceiptExtractionAttempt(
           db,
           access,
           intake.id,
@@ -516,15 +527,21 @@ async function runReceiptExtraction(
           processingOwner,
           { error },
         );
+        if (!finished) {
+          return reconcileSupersededReceiptExtraction(db, access, intakeId, loadDraft);
+        }
         continue;
       }
-      await markReceiptExtractionFailed(db, access, intake.id, attemptNumber, processingOwner, error);
+      const failed = await markReceiptExtractionFailed(db, access, intake.id, attemptNumber, processingOwner, error);
+      if (!failed) {
+        return reconcileSupersededReceiptExtraction(db, access, intakeId, loadDraft);
+      }
       throw apiError(422, "Receipt extraction failed; the retained intake can be retried");
     }
 
     if (extracted.lines.length === 0 && index < strategies.length - 1) {
       lastFailure = new Error("Receipt extraction returned no line candidates");
-      await finishReceiptExtractionAttempt(
+      const finished = await finishReceiptExtractionAttempt(
         db,
         access,
         intake.id,
@@ -532,17 +549,23 @@ async function runReceiptExtraction(
         processingOwner,
         { result: extracted },
       );
+      if (!finished) {
+        return reconcileSupersededReceiptExtraction(db, access, intakeId, loadDraft);
+      }
       continue;
     }
 
     if (extracted.lines.length === 0) {
       const error = new Error("Receipt extraction returned no line candidates");
-      await markReceiptExtractionFailed(db, access, intake.id, attemptNumber, processingOwner, error);
+      const failed = await markReceiptExtractionFailed(db, access, intake.id, attemptNumber, processingOwner, error);
+      if (!failed) {
+        return reconcileSupersededReceiptExtraction(db, access, intakeId, loadDraft);
+      }
       throw apiError(422, "Receipt extraction failed; the retained intake can be retried");
     }
 
     try {
-      await completeReceiptExtraction(
+      const completed = await completeReceiptExtraction(
         db,
         access,
         intake,
@@ -551,8 +574,14 @@ async function runReceiptExtraction(
         extracted,
         persistExtractedDraft,
       );
+      if (!completed) {
+        return reconcileSupersededReceiptExtraction(db, access, intakeId, loadDraft);
+      }
     } catch (error) {
-      await markReceiptExtractionFailed(db, access, intake.id, attemptNumber, processingOwner, error);
+      const failed = await markReceiptExtractionFailed(db, access, intake.id, attemptNumber, processingOwner, error);
+      if (!failed) {
+        return reconcileSupersededReceiptExtraction(db, access, intakeId, loadDraft);
+      }
       throw error;
     }
     return loadDraft(db, intake.draft_id, access.householdId);

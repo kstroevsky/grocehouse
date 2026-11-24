@@ -489,6 +489,146 @@ test("separate API instances cannot claim the same receipt extraction concurrent
   }
 });
 
+test("late receipt extraction converges after a replacement owner completes", async () => {
+  const db = await createTestDatabase();
+  const mediaRoot = await mkdtemp(join(tmpdir(), "groceries-receipt-media-test-"));
+  const bytes = pngUploadBytes("superseded receipt completion");
+  let firstEntered!: () => void;
+  let releaseFirst!: () => void;
+  const firstEnteredPromise = new Promise<void>((resolve) => { firstEntered = resolve; });
+  const releaseFirstPromise = new Promise<void>((resolve) => { releaseFirst = resolve; });
+  const firstApp = await createApp(
+    db,
+    mediaRoot,
+    async (_imagePath, draftId) => {
+      firstEntered();
+      await releaseFirstPromise;
+      return testDraft(draftId);
+    },
+    "test-process-stale-first",
+  );
+  const secondApp = await createApp(
+    db,
+    mediaRoot,
+    async (_imagePath, draftId) => testDraft(draftId),
+    "test-process-stale-second",
+  );
+  let firstResponse: ReturnType<typeof uploadImage> | undefined;
+
+  try {
+    firstResponse = uploadImage(firstApp, "superseded-intake-completed", bytes);
+    await firstEnteredPromise;
+    await db.query(
+      `UPDATE receipt_intakes SET processing_started_at=$1 WHERE client_intake_id=$2`,
+      [new Date(Date.now() - 120_000).toISOString(), "superseded-intake-completed"],
+    );
+
+    const replacement = await uploadImage(secondApp, "superseded-intake-completed", bytes);
+    assert.equal(replacement.statusCode, 200, replacement.body);
+
+    releaseFirst();
+    const late = await firstResponse;
+    assert.equal(late.statusCode, 200, late.body);
+    assert.deepEqual(late.json(), replacement.json());
+
+    const intake = await db.query<{
+      state: string;
+      attempt_count: number;
+    } & Record<string, unknown>>(
+      `SELECT state, attempt_count FROM receipt_intakes WHERE client_intake_id=$1`,
+      ["superseded-intake-completed"],
+    );
+    const attempts = await db.query<{
+      attempt_number: number;
+      state: string;
+    } & Record<string, unknown>>(
+      `SELECT attempt_number, state
+         FROM receipt_extraction_attempts
+        ORDER BY attempt_number`,
+    );
+    assert.deepEqual(
+      [intake.rows[0]?.state, Number(intake.rows[0]?.attempt_count)],
+      ["completed", 2],
+    );
+    assert.deepEqual(
+      attempts.rows.map((row) => [Number(row.attempt_number), row.state]),
+      [[1, "failed"], [2, "completed"]],
+    );
+  } finally {
+    releaseFirst();
+    await firstResponse?.catch(() => undefined);
+    await firstApp.close();
+    await secondApp.close();
+    await db.close();
+    await rm(mediaRoot, { recursive: true, force: true });
+  }
+});
+
+test("late receipt extraction stays retryable while a replacement owner is processing", async () => {
+  const db = await createTestDatabase();
+  const mediaRoot = await mkdtemp(join(tmpdir(), "groceries-receipt-media-test-"));
+  const bytes = pngUploadBytes("superseded receipt still processing");
+  let firstEntered!: () => void;
+  let releaseFirst!: () => void;
+  let secondEntered!: () => void;
+  let releaseSecond!: () => void;
+  const firstEnteredPromise = new Promise<void>((resolve) => { firstEntered = resolve; });
+  const releaseFirstPromise = new Promise<void>((resolve) => { releaseFirst = resolve; });
+  const secondEnteredPromise = new Promise<void>((resolve) => { secondEntered = resolve; });
+  const releaseSecondPromise = new Promise<void>((resolve) => { releaseSecond = resolve; });
+  const firstApp = await createApp(
+    db,
+    mediaRoot,
+    async (_imagePath, draftId) => {
+      firstEntered();
+      await releaseFirstPromise;
+      return testDraft(draftId);
+    },
+    "test-process-retryable-first",
+  );
+  const secondApp = await createApp(
+    db,
+    mediaRoot,
+    async (_imagePath, draftId) => {
+      secondEntered();
+      await releaseSecondPromise;
+      return testDraft(draftId);
+    },
+    "test-process-retryable-second",
+  );
+  let firstResponse: ReturnType<typeof uploadImage> | undefined;
+  let secondResponse: ReturnType<typeof uploadImage> | undefined;
+
+  try {
+    firstResponse = uploadImage(firstApp, "superseded-intake-processing", bytes);
+    await firstEnteredPromise;
+    await db.query(
+      `UPDATE receipt_intakes SET processing_started_at=$1 WHERE client_intake_id=$2`,
+      [new Date(Date.now() - 120_000).toISOString(), "superseded-intake-processing"],
+    );
+
+    secondResponse = uploadImage(secondApp, "superseded-intake-processing", bytes);
+    await secondEnteredPromise;
+
+    releaseFirst();
+    const late = await firstResponse;
+    assert.equal(late.statusCode, 503, late.body);
+
+    releaseSecond();
+    const replacement = await secondResponse;
+    assert.equal(replacement.statusCode, 200, replacement.body);
+  } finally {
+    releaseFirst();
+    releaseSecond();
+    await firstResponse?.catch(() => undefined);
+    await secondResponse?.catch(() => undefined);
+    await firstApp.close();
+    await secondApp.close();
+    await db.close();
+    await rm(mediaRoot, { recursive: true, force: true });
+  }
+});
+
 const postgresDatabaseUrl = process.env.GROCERIES_TRANSACTION_POSTGRES_URL;
 
 test("separate PostgreSQL API instances serialize receipt extraction claims", { skip: !postgresDatabaseUrl }, async () => {
