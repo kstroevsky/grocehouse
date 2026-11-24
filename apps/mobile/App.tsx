@@ -32,6 +32,8 @@ import { ReceiptIntakeScreen } from "./src/screens/receiptIntakeScreen";
 import { ReceiptReviewScreen } from "./src/screens/receiptReviewScreen";
 import { useReceiptReviewUiState } from "./src/receipts/review/receiptReviewUiState";
 import {
+  normalizeReceiptImageSource,
+  releaseNormalizedReceiptImageSource,
   releaseReceiptSource,
   retainReceiptSource,
   retainedReceiptSourceAvailable,
@@ -164,6 +166,8 @@ export default function App() {
     setPantry: householdState.setPantry,
     setMessage: actionFeedback.setMessage,
     setScreen: (next) => setScreen(next),
+    normalizeReceiptImage: normalizeReceiptImageSource,
+    releaseNormalizedReceiptImage: releaseNormalizedReceiptImageSource,
     retainReceiptSource,
     releaseReceiptSource,
     retainRecoveryPhotoSource,

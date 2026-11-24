@@ -1,4 +1,17 @@
 import { Directory, File, Paths } from "expo-file-system";
+import { ImageManipulator, SaveFormat } from "expo-image-manipulator";
+import {
+  jpegReceiptFileName,
+  receiptImageUploadDecision,
+  type ReceiptImageContentType,
+} from "./receiptImageFormat";
+
+export interface PreparedReceiptImageUpload {
+  uri: string;
+  originalName: string;
+  contentType: ReceiptImageContentType;
+  release(): void;
+}
 
 function safeExtension(name: string, uri: string): string {
   const candidate = name.match(/\.[A-Za-z0-9]{1,8}$/)?.[0] ?? uri.match(/\.[A-Za-z0-9]{1,8}(?:\?|$)/)?.[0];
@@ -7,6 +20,67 @@ function safeExtension(name: string, uri: string): string {
 
 function receiptSourceDirectory(): Directory {
   return new Directory(Paths.document, "receipt-sources");
+}
+
+function receiptImageHeader(uri: string): Uint8Array {
+  try {
+    const handle = new File(uri).open();
+    try {
+      return handle.readBytes(64);
+    } finally {
+      handle.close();
+    }
+  } catch {
+    // Older queued uploads may still use URIs that fetch can consume but File cannot inspect.
+    return new Uint8Array();
+  }
+}
+
+export async function normalizeReceiptImageSource(source: {
+  uri: string;
+  originalName: string;
+}): Promise<{ uri: string; originalName: string }> {
+  const context = ImageManipulator.manipulate(source.uri);
+  try {
+    const image = await context.renderAsync();
+    try {
+      const normalized = await image.saveAsync({ compress: 1, format: SaveFormat.JPEG });
+      return { uri: normalized.uri, originalName: jpegReceiptFileName(source.originalName) };
+    } finally {
+      image.release();
+    }
+  } finally {
+    context.release();
+  }
+}
+
+export function releaseNormalizedReceiptImageSource(uri: string): void {
+  try {
+    const normalized = new File(uri);
+    if (normalized.exists) normalized.delete();
+  } catch {
+    // The normalized copy is temporary. Cleanup can be retried by the OS cache lifecycle.
+  }
+}
+
+export async function prepareReceiptImageUpload(source: {
+  uri: string;
+  originalName: string;
+}): Promise<PreparedReceiptImageUpload> {
+  const decision = receiptImageUploadDecision(receiptImageHeader(source.uri), source.originalName);
+  if (!decision.normalizeToJpeg) {
+    return {
+      ...source,
+      contentType: decision.contentType,
+      release: () => undefined,
+    };
+  }
+  const normalized = await normalizeReceiptImageSource(source);
+  return {
+    ...normalized,
+    contentType: decision.contentType,
+    release: () => releaseNormalizedReceiptImageSource(normalized.uri),
+  };
 }
 
 export function retainReceiptSource(source: { uri: string; name: string }): { uri: string; name: string } {

@@ -6,6 +6,7 @@ import {
   type ReplayDispatchResult,
 } from "../outbox";
 import {
+  createMobileReplayTransport,
   createOutboxReplayCoordinator,
   type OutboxReplayRuntime,
 } from "../outboxReplay";
@@ -81,6 +82,68 @@ function makeRuntime(rows: OutboxRecord[]) {
   };
   return { events, runtime };
 }
+
+test("mobile replay prepares historical receipt and recovery uploads before transport", async () => {
+  const preparedSources: Array<{ uri: string; originalName: string }> = [];
+  const releasedSources: string[] = [];
+  const receiptUploads: unknown[] = [];
+  const recoveryUploads: unknown[] = [];
+  const transport = createMobileReplayTransport({
+    prepareReceiptUpload: async (source) => {
+      preparedSources.push(source);
+      const isHeic = source.originalName.toLowerCase().endsWith(".heic");
+      return {
+        uri: isHeic ? "file:///normalized/legacy.jpg" : source.uri,
+        originalName: isHeic ? "legacy.jpg" : source.originalName,
+        contentType: isHeic ? "image/jpeg" : "image/png",
+        release: () => releasedSources.push(source.uri),
+      };
+    },
+    createImageDraft: async (args) => {
+      receiptUploads.push(args);
+      return { id: "draft-legacy" };
+    },
+    uploadRecoveryPhoto: async (args) => {
+      recoveryUploads.push(args);
+      return { id: "photo-legacy" };
+    },
+  });
+
+  await transport.createReceiptDraft({
+    sessionId: "session-legacy",
+    uri: "file:///queued/receipt.heic",
+    originalName: "Receipt.HEIC",
+    operationId: "receipt-draft:session-legacy",
+    eventAt: "2026-11-24T10:00:00.000Z",
+  });
+  await transport.uploadRecoveryPhoto({
+    draftId: "draft-legacy",
+    photoId: "photo-legacy",
+    uri: "file:///queued/fallback.jpg",
+    originalName: "fallback.jpg",
+    operationId: "recovery-photo-photo-legacy",
+    eventAt: "2026-11-24T10:01:00.000Z",
+  });
+
+  assert.deepEqual(preparedSources, [
+    { uri: "file:///queued/receipt.heic", originalName: "Receipt.HEIC" },
+    { uri: "file:///queued/fallback.jpg", originalName: "fallback.jpg" },
+  ]);
+  assert.deepEqual(receiptUploads, [{
+    intakeId: "session-legacy",
+    uri: "file:///normalized/legacy.jpg",
+    originalName: "legacy.jpg",
+    contentType: "image/jpeg",
+  }]);
+  assert.deepEqual(recoveryUploads, [{
+    draftId: "draft-legacy",
+    photoId: "photo-legacy",
+    uri: "file:///queued/fallback.jpg",
+    originalName: "fallback.jpg",
+    contentType: "image/png",
+  }]);
+  assert.deepEqual(releasedSources, ["file:///queued/receipt.heic", "file:///queued/fallback.jpg"]);
+});
 
 test("successful replay claims, dispatches, applies, then clears the row", async () => {
   const { events, runtime } = makeRuntime([row("one")]);

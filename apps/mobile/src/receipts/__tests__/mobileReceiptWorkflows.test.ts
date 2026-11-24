@@ -94,6 +94,8 @@ function bindings(createSession: MobileReceiptWorkflowData["createSession"]) {
     setPantry: () => undefined,
     setMessage: () => undefined,
     setScreen: (screen) => events.push(`screen:${screen}`),
+    normalizeReceiptImage: async (source) => source,
+    releaseNormalizedReceiptImage: () => undefined,
     retainReceiptSource: (source) => source,
     releaseReceiptSource: () => undefined,
     retainRecoveryPhotoSource: (source) => source,

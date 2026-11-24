@@ -28,72 +28,110 @@ import {
   type ReplayDispatchResult,
   type ReplayTransport,
 } from "./outbox";
+import type { PreparedReceiptImageUpload } from "../receipts/intake/receiptSource";
 
-export const mobileReplayTransport: ReplayTransport = {
-  confirmPurchase: ({ draftId, reviewRevision, productMatchRevision, lineIds, operationId, eventAt }) =>
-    confirmDraft({ id: draftId, reviewRevision, productMatchRevision }, operationId, lineIds, eventAt),
-  createReceiptDraft: ({ sessionId, uri, originalName }) => createImageDraft({
-    intakeId: sessionId,
-    uri,
-    originalName,
-  }),
-  resolveDuplicateReview: ({ draftId, action, reviewRevision, operationId, eventAt }) =>
-    resolveDuplicateReview({ id: draftId, reviewRevision }, action, operationId, eventAt),
-  updateDraftLineAmount: ({ draftId, lineId, paidMinor, reviewRevision, operationId, eventAt }) =>
-    updateDraftLineAmount({ id: draftId, reviewRevision }, lineId, paidMinor, operationId, eventAt),
-  resolveDraftLineProduct: ({
-    draftId,
-    lineId,
-    action,
-    productId,
-    reviewRevision,
-    productMatchRevision,
-    operationId,
-    eventAt,
-  }) => resolveDraftLineProduct(
-    { id: draftId, reviewRevision, productMatchRevision },
-    lineId,
-    action === "match" ? { action, productId: productId! } : { action },
-    operationId,
-    eventAt,
-  ),
-  lookupDraftLineBarcode: ({
-    draftId,
-    lineId,
-    barcode,
-    barcodeType,
-    reviewRevision,
-    productMatchRevision,
-    operationId,
-    eventAt,
-  }) => lookupDraftLineBarcode(
-    draftId,
-    lineId,
-    barcode,
-    barcodeType,
-    { operationId, eventAt, reviewRevision, productMatchRevision },
-  ),
-  chooseDraftLineSearchProduct: ({
-    draftId,
-    lineId,
-    barcode,
-    reviewRevision,
-    productMatchRevision,
-    operationId,
-    eventAt,
-  }) => chooseDraftLineSearchProduct(
-    draftId,
-    lineId,
-    barcode,
-    { operationId, eventAt, reviewRevision, productMatchRevision },
-  ),
-  uploadRecoveryPhoto: ({ draftId, photoId, uri, originalName }) => uploadRecoveryPhoto({
-    draftId,
-    photoId,
-    uri,
-    originalName,
-  }),
-  assignRecoveryCandidate: ({
+interface MobileReplayTransportDependencies {
+  prepareReceiptUpload(source: { uri: string; originalName: string }): Promise<PreparedReceiptImageUpload>;
+  createImageDraft(args: Parameters<typeof createImageDraft>[0]): Promise<unknown>;
+  uploadRecoveryPhoto(args: Parameters<typeof uploadRecoveryPhoto>[0]): Promise<unknown>;
+}
+
+async function prepareReceiptUpload(source: {
+  uri: string;
+  originalName: string;
+}): Promise<PreparedReceiptImageUpload> {
+  const receiptSource = await import("../receipts/intake/receiptSource");
+  return receiptSource.prepareReceiptImageUpload(source);
+}
+
+export function createMobileReplayTransport(
+  overrides: Partial<MobileReplayTransportDependencies> = {},
+): ReplayTransport {
+  const prepareUpload = overrides.prepareReceiptUpload ?? prepareReceiptUpload;
+  const createReceiptDraft = overrides.createImageDraft ?? createImageDraft;
+  const uploadReceiptRecoveryPhoto = overrides.uploadRecoveryPhoto ?? uploadRecoveryPhoto;
+
+  return {
+    confirmPurchase: ({ draftId, reviewRevision, productMatchRevision, lineIds, operationId, eventAt }) =>
+      confirmDraft({ id: draftId, reviewRevision, productMatchRevision }, operationId, lineIds, eventAt),
+    createReceiptDraft: async ({ sessionId, uri, originalName }) => {
+      const prepared = await prepareUpload({ uri, originalName });
+      try {
+        return await createReceiptDraft({
+          intakeId: sessionId,
+          uri: prepared.uri,
+          originalName: prepared.originalName,
+          contentType: prepared.contentType,
+        });
+      } finally {
+        prepared.release();
+      }
+    },
+    resolveDuplicateReview: ({ draftId, action, reviewRevision, operationId, eventAt }) =>
+      resolveDuplicateReview({ id: draftId, reviewRevision }, action, operationId, eventAt),
+    updateDraftLineAmount: ({ draftId, lineId, paidMinor, reviewRevision, operationId, eventAt }) =>
+      updateDraftLineAmount({ id: draftId, reviewRevision }, lineId, paidMinor, operationId, eventAt),
+    resolveDraftLineProduct: ({
+      draftId,
+      lineId,
+      action,
+      productId,
+      reviewRevision,
+      productMatchRevision,
+      operationId,
+      eventAt,
+    }) => resolveDraftLineProduct(
+      { id: draftId, reviewRevision, productMatchRevision },
+      lineId,
+      action === "match" ? { action, productId: productId! } : { action },
+      operationId,
+      eventAt,
+    ),
+    lookupDraftLineBarcode: ({
+      draftId,
+      lineId,
+      barcode,
+      barcodeType,
+      reviewRevision,
+      productMatchRevision,
+      operationId,
+      eventAt,
+    }) => lookupDraftLineBarcode(
+      draftId,
+      lineId,
+      barcode,
+      barcodeType,
+      { operationId, eventAt, reviewRevision, productMatchRevision },
+    ),
+    chooseDraftLineSearchProduct: ({
+      draftId,
+      lineId,
+      barcode,
+      reviewRevision,
+      productMatchRevision,
+      operationId,
+      eventAt,
+    }) => chooseDraftLineSearchProduct(
+      draftId,
+      lineId,
+      barcode,
+      { operationId, eventAt, reviewRevision, productMatchRevision },
+    ),
+    uploadRecoveryPhoto: async ({ draftId, photoId, uri, originalName }) => {
+      const prepared = await prepareUpload({ uri, originalName });
+      try {
+        return await uploadReceiptRecoveryPhoto({
+          draftId,
+          photoId,
+          uri: prepared.uri,
+          originalName: prepared.originalName,
+          contentType: prepared.contentType,
+        });
+      } finally {
+        prepared.release();
+      }
+    },
+    assignRecoveryCandidate: ({
     draftId,
     photoId,
     candidateId,
@@ -104,7 +142,7 @@ export const mobileReplayTransport: ReplayTransport = {
     productMatchRevision,
     operationId,
     eventAt,
-  }) => assignRecoveryCandidate({
+    }) => assignRecoveryCandidate({
     draftId,
     photoId,
     candidateId,
@@ -115,8 +153,8 @@ export const mobileReplayTransport: ReplayTransport = {
     productMatchRevision,
     operationId,
     eventAt,
-  }),
-  rejectRecoveryCandidate: ({
+    }),
+    rejectRecoveryCandidate: ({
     draftId,
     photoId,
     candidateId,
@@ -124,7 +162,7 @@ export const mobileReplayTransport: ReplayTransport = {
     productMatchRevision,
     operationId,
     eventAt,
-  }) => rejectRecoveryCandidate({
+    }) => rejectRecoveryCandidate({
     draftId,
     photoId,
     candidateId,
@@ -132,18 +170,21 @@ export const mobileReplayTransport: ReplayTransport = {
     productMatchRevision,
     operationId,
     eventAt,
-  }),
-  createStocktake: ({ sessionId, locationScope }) => createStocktake({ sessionId, locationScope }),
-  applyStocktake: (args) => applyStocktake(args),
-  cancelStocktake: ({ sessionId }) => cancelStocktake(sessionId),
-  updateStocktakeItem: (args) => updateStocktakeItem(args),
-  stockAction: (args) => stockAction(args),
-  correctStock: (args) => correctStock(args),
-  undoMovement: ({ movementId, operationId, eventAt }) => undoMovement(movementId, operationId, eventAt),
-  openLot: (args) => openLot(args),
-  recordPrintedExpiry: (args) => recordPrintedExpiry(args),
-  recordFreshnessAssessment: (args) => recordFreshnessAssessment(args),
-};
+    }),
+    createStocktake: ({ sessionId, locationScope }) => createStocktake({ sessionId, locationScope }),
+    applyStocktake: (args) => applyStocktake(args),
+    cancelStocktake: ({ sessionId }) => cancelStocktake(sessionId),
+    updateStocktakeItem: (args) => updateStocktakeItem(args),
+    stockAction: (args) => stockAction(args),
+    correctStock: (args) => correctStock(args),
+    undoMovement: ({ movementId, operationId, eventAt }) => undoMovement(movementId, operationId, eventAt),
+    openLot: (args) => openLot(args),
+    recordPrintedExpiry: (args) => recordPrintedExpiry(args),
+    recordFreshnessAssessment: (args) => recordFreshnessAssessment(args),
+  };
+}
+
+export const mobileReplayTransport: ReplayTransport = createMobileReplayTransport();
 
 export interface OutboxReplayRuntime<Row extends OutboxRecord = OutboxRecord> {
   pendingRows(): Promise<Row[]>;

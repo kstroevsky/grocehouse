@@ -236,6 +236,37 @@ test("receipt intake uses multipart upload with an encoded intake identifier", a
   }));
 });
 
+test("receipt multipart uploads honor detected content types when filenames are misleading", async () => {
+  await withRecordingFormData(() => withFetch(() => jsonResponse({ draft: { id: "draft-1" } }), async (requests) => {
+    await createImageDraft({
+      intakeId: "intake-legacy",
+      uri: "file:///receipts/fallback.jpg",
+      originalName: "fallback.jpg",
+      contentType: "image/png",
+    });
+    const form = requests[0].init?.body as unknown as RecordingFormData;
+    assert.deepEqual(form.entries, [{
+      name: "file",
+      value: { uri: "file:///receipts/fallback.jpg", name: "fallback.jpg", type: "image/png" },
+    }]);
+  }));
+
+  await withRecordingFormData(() => withFetch(() => jsonResponse({ recoveryPhoto: { id: "photo-1" } }), async (requests) => {
+    await uploadRecoveryPhoto({
+      draftId: "draft-1",
+      photoId: "photo-legacy",
+      uri: "file:///recovery/normalized.jpg",
+      originalName: "photo.HEIC",
+      contentType: "image/jpeg",
+    });
+    const form = requests[0].init?.body as unknown as RecordingFormData;
+    assert.deepEqual(form.entries, [{
+      name: "file",
+      value: { uri: "file:///recovery/normalized.jpg", name: "photo.HEIC", type: "image/jpeg" },
+    }]);
+  }));
+});
+
 test("receipt intake keeps active extraction retryable while identity conflicts stay failed", async () => {
   await withRecordingFormData(() => withFetch(
     () => jsonResponse({ message: "Receipt intake extraction is already in progress" }, 503, "Service Unavailable"),

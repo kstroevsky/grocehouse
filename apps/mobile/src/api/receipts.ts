@@ -6,10 +6,11 @@ export async function createImageDraft(args: {
   intakeId: string;
   uri: string;
   originalName: string;
+  contentType?: "image/jpeg" | "image/png";
 }): Promise<ReviewDraft> {
   const form = new FormData();
   const lowerName = args.originalName.toLowerCase();
-  const type = lowerName.endsWith(".png") ? "image/png" : "image/jpeg";
+  const type = args.contentType ?? (lowerName.endsWith(".png") ? "image/png" : "image/jpeg");
   form.append("file", { uri: args.uri, name: args.originalName, type } as unknown as Blob);
   const response = await fetch(`${API_BASE}/receipt-drafts/from-image?intakeId=${encodeURIComponent(args.intakeId)}`, {
     method: "POST",
@@ -32,10 +33,11 @@ export async function uploadRecoveryPhoto(args: {
   photoId: string;
   uri: string;
   originalName: string;
+  contentType?: "image/jpeg" | "image/png";
 }): Promise<RecoveryPhoto> {
   const form = new FormData();
   const lowerName = args.originalName.toLowerCase();
-  const type = lowerName.endsWith(".png") ? "image/png" : "image/jpeg";
+  const type = args.contentType ?? (lowerName.endsWith(".png") ? "image/png" : "image/jpeg");
   form.append("file", { uri: args.uri, name: args.originalName, type } as unknown as Blob);
   const response = await fetch(
     `${API_BASE}/receipt-drafts/${encodeURIComponent(args.draftId)}/recovery-photos?photoId=${encodeURIComponent(args.photoId)}`,

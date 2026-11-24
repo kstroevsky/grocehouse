@@ -51,6 +51,8 @@ export interface ReceiptIntakeWorkflowRuntime {
   setActiveDraft(draft: ReviewDraft): void;
   createSession(source: { uri: string; name: string }): Promise<ReceiptSessionRow>;
   replaceSessionSource(sessionId: string, source: { uri: string; name: string }): Promise<ReceiptSessionRow>;
+  normalizeReceiptImage(source: { uri: string; originalName: string }): Promise<{ uri: string; originalName: string }>;
+  releaseNormalizedReceiptImage(uri: string): void;
   retainReceiptSource(source: { uri: string; name: string }): { uri: string; name: string };
   releaseReceiptSource(uri: string): void;
   retainRecoveryPhotoSource(
@@ -80,11 +82,23 @@ export interface ReceiptIntakeWorkflowRuntime {
 }
 
 export function createReceiptIntakeWorkflow(runtime: ReceiptIntakeWorkflowRuntime) {
-  async function startReceiptSession(asset: ReceiptImageAsset): Promise<void> {
-    const retained = runtime.retainReceiptSource({
+  async function normalizedReceiptSource(
+    asset: ReceiptImageAsset,
+    fallbackName: string,
+  ): Promise<{ uri: string; name: string }> {
+    const normalized = await runtime.normalizeReceiptImage({
       uri: asset.uri,
-      name: asset.fileName ?? `receipt-${runtime.now()}.jpg`,
+      originalName: asset.fileName ?? fallbackName,
     });
+    try {
+      return runtime.retainReceiptSource({ uri: normalized.uri, name: normalized.originalName });
+    } finally {
+      runtime.releaseNormalizedReceiptImage(normalized.uri);
+    }
+  }
+
+  async function startReceiptSession(asset: ReceiptImageAsset): Promise<void> {
+    const retained = await normalizedReceiptSource(asset, `receipt-${runtime.now()}.jpg`);
     const previous = runtime.beginSessionTransition();
     let next: ReceiptSessionRow;
     try {
@@ -101,10 +115,7 @@ export function createReceiptIntakeWorkflow(runtime: ReceiptIntakeWorkflowRuntim
   async function restoreReceiptSource(asset: ReceiptImageAsset): Promise<void> {
     const session = runtime.currentSession();
     if (!session) return;
-    const retained = runtime.retainReceiptSource({
-      uri: asset.uri,
-      name: asset.fileName ?? `receipt-${runtime.now()}.jpg`,
-    });
+    const retained = await normalizedReceiptSource(asset, `receipt-${runtime.now()}.jpg`);
     let next: ReceiptSessionRow;
     try {
       next = await runtime.replaceSessionSource(session.id, retained);
@@ -118,10 +129,16 @@ export function createReceiptIntakeWorkflow(runtime: ReceiptIntakeWorkflowRuntim
     runtime.setMessage("Receipt image restored");
   }
 
-  function recoveryUploadForAsset(asset: ReceiptImageAsset, draftId: string): PendingRecoveryUpload {
+  async function recoveryUploadForAsset(asset: ReceiptImageAsset, draftId: string): Promise<PendingRecoveryUpload> {
     const photoId = runtime.nextClientId("photo");
     const originalName = asset.fileName ?? `packages-${runtime.now()}.jpg`;
-    const retained = runtime.retainRecoveryPhotoSource({ uri: asset.uri, originalName }, photoId);
+    const normalized = await runtime.normalizeReceiptImage({ uri: asset.uri, originalName });
+    let retained: { uri: string; originalName: string };
+    try {
+      retained = runtime.retainRecoveryPhotoSource(normalized, photoId);
+    } finally {
+      runtime.releaseNormalizedReceiptImage(normalized.uri);
+    }
     return {
       operationId: `recovery-photo-${photoId}`,
       draftId,
@@ -153,7 +170,7 @@ export function createReceiptIntakeWorkflow(runtime: ReceiptIntakeWorkflowRuntim
   async function enqueueRecoveryUpload(asset: ReceiptImageAsset): Promise<void> {
     const draft = runtime.currentDraft();
     if (!draft) return;
-    const upload = recoveryUploadForAsset(asset, draft.id);
+    const upload = await recoveryUploadForAsset(asset, draft.id);
     try {
       await runtime.enqueueOperation({
         operationId: upload.operationId,

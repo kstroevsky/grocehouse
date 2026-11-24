@@ -90,6 +90,8 @@ export interface MobileReceiptWorkflowState {
   setPantry(pantry: PantryItem[]): void;
   setMessage(message: string): void;
   setScreen(screen: "intake" | "review"): void;
+  normalizeReceiptImage(source: { uri: string; originalName: string }): Promise<{ uri: string; originalName: string }>;
+  releaseNormalizedReceiptImage(uri: string): void;
   retainReceiptSource(source: { uri: string; name: string }): { uri: string; name: string };
   releaseReceiptSource(uri: string): void;
   retainRecoveryPhotoSource(
@@ -154,6 +156,8 @@ export function createMobileReceiptWorkflowsFromBindings(
     setActiveDraft: state.setActiveDraft,
     createSession: data.createSession,
     replaceSessionSource: data.replaceSessionSource,
+    normalizeReceiptImage: state.normalizeReceiptImage,
+    releaseNormalizedReceiptImage: state.releaseNormalizedReceiptImage,
     retainReceiptSource: state.retainReceiptSource,
     releaseReceiptSource: state.releaseReceiptSource,
     retainRecoveryPhotoSource: state.retainRecoveryPhotoSource,

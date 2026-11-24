@@ -56,6 +56,8 @@ function harness() {
   let operation: OutboxRecord | null = null;
   let replayResult: ReplayDispatchResult | null = null;
   const calls = {
+    normalizedReceiptSources: [] as Array<{ uri: string; originalName: string }>,
+    releasedNormalizedReceiptSources: [] as string[],
     retainedReceiptSources: [] as Array<{ uri: string; name: string }>,
     releasedReceiptSources: [] as string[],
     retainedRecoverySources: [] as Array<{ uri: string; originalName: string; photoId: string }>,
@@ -114,6 +116,11 @@ function harness() {
       currentSession = { ...currentSession, source_uri: source.uri, source_name: source.name };
       return currentSession;
     },
+    normalizeReceiptImage: async (source) => {
+      calls.normalizedReceiptSources.push(source);
+      return source;
+    },
+    releaseNormalizedReceiptImage: (uri) => calls.releasedNormalizedReceiptSources.push(uri),
     retainReceiptSource: (source) => {
       calls.retainedReceiptSources.push(source);
       return { uri: "file://retained/receipt.jpg", name: source.name };
@@ -215,19 +222,25 @@ test("a failed receipt-session write restores the previous active session and dr
 
 test("restoring a missing selected receipt source updates the durable session and releases the stranded URI", async () => {
   const h = harness();
+  h.runtime.normalizeReceiptImage = async (source) => {
+    h.calls.normalizedReceiptSources.push(source);
+    return { uri: "file://normalized/replacement.jpg", originalName: "replacement.jpg" };
+  };
 
   await createReceiptIntakeWorkflow(h.runtime).restoreReceiptSource({
     uri: "picker://replacement",
     fileName: "replacement.heic",
   });
 
-  assert.deepEqual(h.calls.retainedReceiptSources, [{ uri: "picker://replacement", name: "replacement.heic" }]);
+  assert.deepEqual(h.calls.normalizedReceiptSources, [{ uri: "picker://replacement", originalName: "replacement.heic" }]);
+  assert.deepEqual(h.calls.retainedReceiptSources, [{ uri: "file://normalized/replacement.jpg", name: "replacement.jpg" }]);
+  assert.deepEqual(h.calls.releasedNormalizedReceiptSources, ["file://normalized/replacement.jpg"]);
   assert.deepEqual(h.calls.replacedSessionSources, [{
     sessionId: "session-a",
-    source: { uri: "file://retained/receipt.jpg", name: "replacement.heic" },
+    source: { uri: "file://retained/receipt.jpg", name: "replacement.jpg" },
   }]);
   assert.equal(h.runtime.currentSession()?.source_uri, "file://retained/receipt.jpg");
-  assert.equal(h.runtime.currentSession()?.source_name, "replacement.heic");
+  assert.equal(h.runtime.currentSession()?.source_name, "replacement.jpg");
   assert.deepEqual(h.calls.releasedReceiptSources, ["file://receipt.jpg"]);
   assert.equal(h.calls.refreshed, 1);
   assert.deepEqual(h.calls.messages, ["Receipt image restored"]);
@@ -253,6 +266,10 @@ test("restoring a review-session source preserves its server draft", async () =>
 test("recovery photo upload is retained, queued, replayed, and attached to the active draft", async () => {
   const h = harness();
   h.setActiveDraftId("draft-a");
+  h.runtime.normalizeReceiptImage = async (source) => {
+    h.calls.normalizedReceiptSources.push(source);
+    return { uri: "file://normalized/packages.jpg", originalName: "packages-123.jpg" };
+  };
   h.setReplayResult({
     kind: "receipt_recovery_photo_upload",
     payload: {
@@ -266,11 +283,13 @@ test("recovery photo upload is retained, queued, replayed, and attached to the a
 
   await createReceiptIntakeWorkflow(h.runtime).enqueueRecoveryUpload({ uri: "picker://packages" });
 
+  assert.deepEqual(h.calls.normalizedReceiptSources, [{ uri: "picker://packages", originalName: "packages-123.jpg" }]);
   assert.deepEqual(h.calls.retainedRecoverySources, [{
-    uri: "picker://packages",
+    uri: "file://normalized/packages.jpg",
     originalName: "packages-123.jpg",
     photoId: "photo-123",
   }]);
+  assert.deepEqual(h.calls.releasedNormalizedReceiptSources, ["file://normalized/packages.jpg"]);
   assert.deepEqual(h.calls.enqueued, [{
     operationId: "recovery-photo-photo-123",
     kind: "receipt_recovery_photo_upload",
