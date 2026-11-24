@@ -29,7 +29,9 @@ export function registerReceiptReviewRoutes(
 
   app.patch<{ Params: { draftId: string } }>("/receipt-drafts/:draftId/duplicate-review", async (request) => {
     const access = accessFor(request);
-    const body = resolveDuplicateReviewRequestSchema.parse(request.body);
+    const parsed = resolveDuplicateReviewRequestSchema.safeParse(request.body);
+    if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "Invalid duplicate review request");
+    const body = parsed.data;
     return db.transaction(async (tx) => {
       const draft = await tx.query<{
         duplicate_review_state: string;
@@ -98,7 +100,9 @@ export function registerReceiptReviewRoutes(
 
   app.patch<{ Params: { draftId: string; lineId: string } }>("/receipt-drafts/:draftId/lines/:lineId", async (request) => {
     const access = accessFor(request);
-    const body = updateDraftLineRequestSchema.parse(request.body);
+    const parsed = updateDraftLineRequestSchema.safeParse(request.body);
+    if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "Invalid receipt line update request");
+    const body = parsed.data;
     return db.transaction(async (tx) => {
       const draft = await tx.query<{ status: string; review_revision: number | string } & Record<string, unknown>>(
         `SELECT status, review_revision FROM receipt_drafts WHERE id=$1 AND household_id=$2 FOR UPDATE`,

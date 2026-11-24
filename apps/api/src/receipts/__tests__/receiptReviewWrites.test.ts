@@ -21,6 +21,53 @@ async function createDraft(app: FastifyInstance, intakeId = randomUUID().replace
   return response.json<{ draft: ReviewedDraft }>().draft;
 }
 
+test("malformed review writes return 400 without changing receipt state", async (context) => {
+  const { app, db } = await createTestServer({ databaseUrl: "pglite:" });
+  context.after(() => app.close());
+  const draft = await createDraft(app, "malformed-review-writes-0001");
+  const line = draft.lines.find((candidate) => candidate.rawText === "SPRITE ZERO 1,25L")!;
+
+  const duplicate = await app.inject({
+    method: "PATCH",
+    url: `/receipt-drafts/${encodeURIComponent(draft.id)}/duplicate-review`,
+    payload: {
+      action: "invalid_action",
+      operationId: "malformed-duplicate-review-0001",
+      reviewRevision: draft.reviewRevision,
+    },
+  });
+  assert.equal(duplicate.statusCode, 400, duplicate.body);
+
+  const lineEdit = await app.inject({
+    method: "PATCH",
+    url: `/receipt-drafts/${encodeURIComponent(draft.id)}/lines/${encodeURIComponent(line.id)}`,
+    payload: {
+      paidMinor: "129",
+      operationId: "malformed-line-edit-0001",
+      reviewRevision: draft.reviewRevision,
+    },
+  });
+  assert.equal(lineEdit.statusCode, 400, lineEdit.body);
+
+  const persistedDraft = await db.query<{ review_revision: number | string } & Record<string, unknown>>(
+    "SELECT review_revision FROM receipt_drafts WHERE id=$1",
+    [draft.id],
+  );
+  const persistedLine = await db.query<{ paid_minor: number | string } & Record<string, unknown>>(
+    "SELECT paid_minor FROM receipt_line_candidates WHERE id=$1",
+    [line.id],
+  );
+  const intents = await db.query<{ count: number } & Record<string, unknown>>(
+    `SELECT count(*)::int AS count
+       FROM operation_intents
+      WHERE client_operation_id IN ('malformed-duplicate-review-0001', 'malformed-line-edit-0001')`,
+  );
+
+  assert.equal(Number(persistedDraft.rows[0]?.review_revision), draft.reviewRevision);
+  assert.equal(Number(persistedLine.rows[0]?.paid_minor), line.paidAmount.minor);
+  assert.equal(intents.rows[0]?.count, 0);
+});
+
 test("guarded amount edits replay one committed result and reject stale writes", async (context) => {
   const { app, db } = await createTestServer({ databaseUrl: "pglite:" });
   context.after(() => app.close());
