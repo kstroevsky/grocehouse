@@ -21,7 +21,11 @@ docker run --rm -d \
 
 ready=0
 for _ in {1..30}; do
-  if docker exec "$container_name" pg_isready -U groceries -d postgres >/dev/null 2>&1; then
+  if docker exec \
+    -e PGPASSWORD=groceries \
+    "$container_name" \
+    psql -h 127.0.0.1 -U groceries -d postgres -v ON_ERROR_STOP=1 -Atqc 'SELECT 1' \
+    >/dev/null 2>&1; then
     ready=1
     break
   fi
