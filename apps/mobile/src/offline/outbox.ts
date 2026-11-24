@@ -182,7 +182,9 @@ export type ReplayDispatchResult =
 
 export interface ReplayTransport {
   confirmPurchase(args: ConfirmPurchasePayload & { operationId: string; eventAt: string }): Promise<unknown>;
-  createReceiptDraft(args: ReceiptDraftCreatePayload & { operationId: string; eventAt: string }): Promise<unknown>;
+  createReceiptDraft(
+    args: ReceiptDraftCreatePayload & { operationId: string; eventAt: string; attempts: number },
+  ): Promise<unknown>;
   resolveDuplicateReview(args: ReceiptDuplicateReviewPayload & { operationId: string; eventAt: string }): Promise<unknown>;
   updateDraftLineAmount(args: ReceiptLineAmountPayload & { operationId: string; eventAt: string }): Promise<unknown>;
   resolveDraftLineProduct(args: ReceiptProductResolutionPayload & { operationId: string; eventAt: string }): Promise<unknown>;
@@ -367,6 +369,7 @@ export async function dispatchOutboxOperation(
       ...command,
       operationId: row.operation_id,
       eventAt: row.event_at,
+      attempts: row.attempts,
     });
     return { kind: "receipt_draft_create", result, payload: command };
   }

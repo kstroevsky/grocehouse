@@ -210,6 +210,7 @@ test("receipt draft creation survives restart metadata and lost-response replay"
       originalName: "purchase.jpg",
       operationId: "receipt-draft:intake-image-1",
       eventAt: "2026-11-21T15:20:00.000Z",
+      attempts: 0,
     },
     {
       sessionId: "intake-image-1",
@@ -217,6 +218,7 @@ test("receipt draft creation survives restart metadata and lost-response replay"
       originalName: "purchase.jpg",
       operationId: "receipt-draft:intake-image-1",
       eventAt: "2026-11-21T15:20:00.000Z",
+      attempts: 1,
     },
   ]);
 });

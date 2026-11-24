@@ -38,8 +38,12 @@ import {
   type MobileOutboxReplayBindings,
 } from "../../offline/mobileOutboxReplay";
 import { createMobileQueuedChangesActionsFromBindings } from "../../offline/mobileQueuedChanges";
-import { dispatchMobileOutboxOperation } from "../../offline/outboxReplay";
-import type { ReplayDispatchResult } from "../../offline/outbox";
+import {
+  createMobileReplayTransport,
+  createOutboxReplayCoordinator,
+  dispatchMobileOutboxOperation,
+} from "../../offline/outboxReplay";
+import { dispatchOutboxOperation, type ReplayDispatchResult } from "../../offline/outbox";
 import type { PendingRecoveryUpload } from "../../receipts/intake/receiptIntakeWorkflow";
 import { createReceiptConfirmationWorkflow } from "../../receipts/review/receiptConfirmationWorkflow";
 
@@ -1233,6 +1237,91 @@ test("two replayers compete for one durable claim and dispatch it once", async (
     assert.equal(results.reduce((sum, result) => sum + result.succeeded, 0), 1);
     assert.equal(results.reduce((sum, result) => sum + result.failed, 0), 1);
     assert.equal(dispatchCount, 1);
+    assert.equal(await outboxOperation(testDatabase.database, access, operationId), null);
+  } finally {
+    testDatabase.close();
+    temporary.cleanup();
+  }
+});
+
+test("receipt draft lost response reconciles persisted attempt before re-upload after restart", async () => {
+  const temporary = temporaryDatabasePath();
+  let testDatabase = await openMigratedDatabase(temporary.filename);
+  const sessionId = "r07-receipt-lost-response";
+  const operationId = `receipt-draft:${sessionId}`;
+  let acceptedDraft: { id: string } | null = null;
+  let prepareCount = 0;
+  let uploadCount = 0;
+  let retryCount = 0;
+  const transport = createMobileReplayTransport({
+    retryAcceptedReceiptIntake: async (candidateSessionId) => {
+      retryCount += 1;
+      assert.equal(candidateSessionId, sessionId);
+      return acceptedDraft;
+    },
+    prepareReceiptUpload: async () => {
+      prepareCount += 1;
+      return {
+        uri: "file:///normalized/r07-receipt.jpg",
+        originalName: "r07-receipt.jpg",
+        contentType: "image/jpeg" as const,
+        release: () => undefined,
+      };
+    },
+    createImageDraft: async ({ intakeId }) => {
+      uploadCount += 1;
+      assert.equal(intakeId, sessionId);
+      acceptedDraft = { id: "draft-r07-receipt-lost-response" };
+      throw new Error("Injected lost receipt response after server commit");
+    },
+  });
+
+  function coordinator(database: SQLiteDatabase) {
+    return createOutboxReplayCoordinator({
+      pendingRows: () => pendingOutbox(database, access),
+      claim: (id) => markOperationSending(database, access, id),
+      dispatch: (row) => dispatchOutboxOperation(row, transport),
+      apply: async () => undefined,
+      clear: (id) => clearOperation(database, access, id),
+      markFailed: (id, error) => markOperationFailed(database, access, id, error),
+      markPending: (id, error) => markOperationPending(database, access, id, error),
+      releaseRecoveryPhotoSource: () => undefined,
+    });
+  }
+
+  try {
+    await enqueueOperation(testDatabase.database, access, {
+      operationId,
+      kind: "receipt_draft_create",
+      payload: {
+        sessionId,
+        uri: "file:///receipt-sources/r07-receipt.heic",
+        originalName: "r07-receipt.heic",
+      },
+      eventAt: "2026-11-24T12:00:00.000Z",
+    });
+
+    assert.deepEqual(await coordinator(testDatabase.database).replayQueuedOperations(), {
+      succeeded: 0,
+      failed: 1,
+    });
+    assert.equal((await outboxOperation(testDatabase.database, access, operationId))?.attempts, 1);
+    assert.equal(uploadCount, 1);
+    assert.equal(prepareCount, 1);
+    assert.equal(retryCount, 0);
+  } finally {
+    testDatabase.close();
+  }
+
+  try {
+    testDatabase = await openMigratedDatabase(temporary.filename);
+    await recoverInterruptedOperations(testDatabase.database, access);
+    const replayed = await coordinator(testDatabase.database).replayThroughOperation(operationId);
+
+    assert.equal(replayed?.kind, "receipt_draft_create");
+    assert.equal(retryCount, 1);
+    assert.equal(uploadCount, 1);
+    assert.equal(prepareCount, 1);
     assert.equal(await outboxOperation(testDatabase.database, access, operationId), null);
   } finally {
     testDatabase.close();

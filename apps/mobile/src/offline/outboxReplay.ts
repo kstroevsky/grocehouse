@@ -1,4 +1,5 @@
 import {
+  ApiRequestError,
   applyStocktake,
   assignRecoveryCandidate,
   cancelStocktake,
@@ -12,6 +13,7 @@ import {
   recordFreshnessAssessment,
   recordPrintedExpiry,
   rejectRecoveryCandidate,
+  retryReceiptIntake,
   resolveDraftLineProduct,
   resolveDuplicateReview,
   stockAction,
@@ -32,8 +34,18 @@ import type { PreparedReceiptImageUpload } from "../receipts/intake/receiptSourc
 
 interface MobileReplayTransportDependencies {
   prepareReceiptUpload(source: { uri: string; originalName: string }): Promise<PreparedReceiptImageUpload>;
+  retryAcceptedReceiptIntake(sessionId: string): Promise<unknown | null>;
   createImageDraft(args: Parameters<typeof createImageDraft>[0]): Promise<unknown>;
   uploadRecoveryPhoto(args: Parameters<typeof uploadRecoveryPhoto>[0]): Promise<unknown>;
+}
+
+async function retryAcceptedReceiptIntake(sessionId: string): Promise<unknown | null> {
+  try {
+    return await retryReceiptIntake(sessionId);
+  } catch (reason) {
+    if (reason instanceof ApiRequestError && reason.status === 404) return null;
+    throw reason;
+  }
 }
 
 async function prepareReceiptUpload(source: {
@@ -48,13 +60,18 @@ export function createMobileReplayTransport(
   overrides: Partial<MobileReplayTransportDependencies> = {},
 ): ReplayTransport {
   const prepareUpload = overrides.prepareReceiptUpload ?? prepareReceiptUpload;
+  const retryAcceptedIntake = overrides.retryAcceptedReceiptIntake ?? retryAcceptedReceiptIntake;
   const createReceiptDraft = overrides.createImageDraft ?? createImageDraft;
   const uploadReceiptRecoveryPhoto = overrides.uploadRecoveryPhoto ?? uploadRecoveryPhoto;
 
   return {
     confirmPurchase: ({ draftId, reviewRevision, productMatchRevision, lineIds, operationId, eventAt }) =>
       confirmDraft({ id: draftId, reviewRevision, productMatchRevision }, operationId, lineIds, eventAt),
-    createReceiptDraft: async ({ sessionId, uri, originalName }) => {
+    createReceiptDraft: async ({ sessionId, uri, originalName, attempts }) => {
+      if (attempts > 0) {
+        const acceptedDraft = await retryAcceptedIntake(sessionId);
+        if (acceptedDraft) return acceptedDraft;
+      }
       const prepared = await prepareUpload({ uri, originalName });
       try {
         return await createReceiptDraft({
@@ -200,6 +217,8 @@ export interface OutboxReplayRuntime<Row extends OutboxRecord = OutboxRecord> {
 
 export function createOutboxReplayCoordinator<Row extends OutboxRecord>(runtime: OutboxReplayRuntime<Row>) {
   const serializeLocalMutation = runtime.serializeLocalMutation ?? (async <T>(work: () => Promise<T>) => work());
+  let activeQueuedReplay: Promise<{ succeeded: number; failed: number }> | null = null;
+  let queuedReplayRequested = false;
 
   async function sendQueuedOperation(row: Row): Promise<ReplayDispatchResult> {
     const claimed = await runtime.claim(row.operation_id);
@@ -227,8 +246,38 @@ export function createOutboxReplayCoordinator<Row extends OutboxRecord>(runtime:
     }
   }
 
-  async function replayQueuedOperations(): Promise<{ succeeded: number; failed: number }> {
-    return replayOutboxRowsInOrder(await runtime.pendingRows(), sendQueuedOperation);
+  function replayQueuedOperations(): Promise<{ succeeded: number; failed: number }> {
+    queuedReplayRequested = true;
+    if (activeQueuedReplay) return activeQueuedReplay;
+
+    let resolveReplay!: (result: { succeeded: number; failed: number }) => void;
+    let rejectReplay!: (reason: unknown) => void;
+    const replay = new Promise<{ succeeded: number; failed: number }>((resolve, reject) => {
+      resolveReplay = resolve;
+      rejectReplay = reject;
+    });
+    activeQueuedReplay = replay;
+
+    void (async () => {
+      let succeeded = 0;
+      try {
+        while (true) {
+          queuedReplayRequested = false;
+          const result = await replayOutboxRowsInOrder(await runtime.pendingRows(), sendQueuedOperation);
+          succeeded += result.succeeded;
+          if (result.failed > 0 || !queuedReplayRequested) {
+            activeQueuedReplay = null;
+            resolveReplay({ succeeded, failed: result.failed });
+            return;
+          }
+        }
+      } catch (reason) {
+        activeQueuedReplay = null;
+        rejectReplay(reason);
+      }
+    })();
+
+    return replay;
   }
 
   async function replayThroughOperation(operationId: string): Promise<ReplayDispatchResult | null> {
