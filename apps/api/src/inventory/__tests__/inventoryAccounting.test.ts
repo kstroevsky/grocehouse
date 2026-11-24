@@ -99,6 +99,61 @@ test("pantry includes positive stock lots without a purchase origin", async (con
   assert.equal("paidMinor" in item, false);
 });
 
+test("inventory writes reject malformed requests without durable effects", async (context) => {
+  const { app, db } = await createHarness();
+  context.after(() => app.close());
+
+  const [lot] = await createConfirmedLots(app, "inventory-malformed-write-1");
+  assert.ok(lot);
+  const before = await db.query<{
+    remaining_quantity: number | string;
+    intents: number | string;
+    movements: number | string;
+  } & Record<string, unknown>>(
+    `SELECT lot.remaining_quantity,
+            (SELECT count(*) FROM operation_intents) AS intents,
+            (SELECT count(*) FROM stock_movements) AS movements
+       FROM stock_lots lot
+      WHERE lot.id=$1`,
+    [lot.lotId],
+  );
+
+  const malformedAction = await app.inject({
+    method: "POST",
+    url: `/lots/${encodeURIComponent(lot.lotId)}/action`,
+    payload: {},
+  });
+  assert.equal(malformedAction.statusCode, 400, malformedAction.body);
+
+  const malformedCorrection = await app.inject({
+    method: "POST",
+    url: `/lots/${encodeURIComponent(lot.lotId)}/correct`,
+    payload: {},
+  });
+  assert.equal(malformedCorrection.statusCode, 400, malformedCorrection.body);
+
+  const malformedUndo = await app.inject({
+    method: "POST",
+    url: "/movements/missing-movement/undo",
+    payload: {},
+  });
+  assert.equal(malformedUndo.statusCode, 400, malformedUndo.body);
+
+  const after = await db.query<{
+    remaining_quantity: number | string;
+    intents: number | string;
+    movements: number | string;
+  } & Record<string, unknown>>(
+    `SELECT lot.remaining_quantity,
+            (SELECT count(*) FROM operation_intents) AS intents,
+            (SELECT count(*) FROM stock_movements) AS movements
+       FROM stock_lots lot
+      WHERE lot.id=$1`,
+    [lot.lotId],
+  );
+  assert.deepEqual(after.rows[0], before.rows[0]);
+});
+
 test("stock actions and reversals preserve a replayable quantity ledger", async (context) => {
   const { app, db } = await createHarness();
   context.after(() => app.close());

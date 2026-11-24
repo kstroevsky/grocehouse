@@ -105,6 +105,62 @@ test("stocktake creation rejects malformed requests without writing stocktake st
   }
 });
 
+test("stocktake item and apply reject malformed requests without durable writes", async (context) => {
+  const { app, db } = await createHarness();
+  context.after(() => app.close());
+
+  await createConfirmedLots(app, "stocktake-malformed-write-1");
+  const stocktake = await createStocktake(app, "stocktake-session-malformed-write-0001");
+  const item = stocktake.items[0];
+  assert.ok(item);
+
+  const before = await db.query<{
+    intents: number | string;
+    movements: number | string;
+  } & Record<string, unknown>>(
+    `SELECT (SELECT count(*) FROM operation_intents) AS intents,
+            (SELECT count(*) FROM stock_movements) AS movements`,
+  );
+
+  const malformedItem = await app.inject({
+    method: "PATCH",
+    url: `/stocktakes/${encodeURIComponent(stocktake.id)}/items/${encodeURIComponent(item.id)}`,
+    payload: { action: "count" },
+  });
+  assert.equal(malformedItem.statusCode, 400, malformedItem.body);
+
+  const malformedApply = await app.inject({
+    method: "POST",
+    url: `/stocktakes/${encodeURIComponent(stocktake.id)}/apply`,
+    payload: {},
+  });
+  assert.equal(malformedApply.statusCode, 400, malformedApply.body);
+
+  const after = await db.query<{
+    intents: number | string;
+    movements: number | string;
+  } & Record<string, unknown>>(
+    `SELECT (SELECT count(*) FROM operation_intents) AS intents,
+            (SELECT count(*) FROM stock_movements) AS movements`,
+  );
+  assert.deepEqual(after.rows[0], before.rows[0]);
+
+  const persisted = await db.query<{
+    session_state: string;
+    item_state: string;
+    counted_quantity: number | string | null;
+  } & Record<string, unknown>>(
+    `SELECT s.state AS session_state, i.state AS item_state, i.counted_quantity
+       FROM stocktake_sessions s
+       JOIN stocktake_items i ON i.session_id=s.id
+      WHERE s.client_session_id=$1 AND i.id=$2`,
+    [stocktake.id, item.id],
+  );
+  assert.equal(persisted.rows[0]?.session_state, "open");
+  assert.equal(persisted.rows[0]?.item_state, "unseen");
+  assert.equal(persisted.rows[0]?.counted_quantity, null);
+});
+
 test("stocktake creation snapshots positive lots, scopes by location, and retries by stable session id", async (context) => {
   const { app, db } = await createHarness();
   context.after(() => app.close());
