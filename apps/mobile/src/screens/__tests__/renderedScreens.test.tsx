@@ -1,5 +1,6 @@
 import { fireEvent, render, screen } from "@testing-library/react-native";
 import { eur, type ReceiptLineCandidate, type StocktakeSession } from "@groceries/domain";
+import { SectionList } from "react-native";
 import type { PantryItem, ProductDetail, ReviewDraft } from "../../api";
 import type { OutboxRow } from "../../localDb";
 import { HistoryScreen } from "../historyScreen";
@@ -203,6 +204,96 @@ test("history renders its empty sections and navigates back", () => {
   expect(screen.getByText("Movements")).toBeTruthy();
   fireEvent.press(screen.getByRole("button", { name: "Back to Kitchen" }));
   expect(onBack).toHaveBeenCalledTimes(1);
+});
+
+test("history preserves matching metrics and each history row type", () => {
+  render(
+    <HistoryScreen
+      matchingMetrics={{
+        sessions: 4,
+        eligibleStockLines: 5,
+        repeatAliasEligible: 3,
+        repeatAliasHits: 2,
+        repeatAliasHitRate: 2 / 3,
+        automaticPreselections: 2,
+        wrongPreselections: 1,
+        falsePreselectionRate: 0.5,
+        corrections: 1,
+        barcodeScans: 2,
+        externalSearches: 3,
+        manualQueryCharacters: 12,
+        completedReviews: 2,
+        averageReviewDurationMs: 2500,
+      }}
+      purchases={[{
+        id: "purchase-rendered",
+        receiptDraftId: "draft-rendered-history",
+        storeName: "History Market",
+        purchasedAt: "2026-11-23T12:00:00.000Z",
+        printedTotalMinor: 1299,
+        lineCount: 3,
+      }]}
+      prices={[{
+        id: "price-rendered",
+        purchaseLineId: "line-rendered-history",
+        productId: "product-rendered-history",
+        displayName: "History pasta",
+        rawText: "PASTA 500G",
+        storeName: "History Market",
+        observedAt: "2026-11-23T12:00:00.000Z",
+        paidMinor: 249,
+        currency: "EUR",
+        basis: { kind: "line", paid: eur(249) },
+      }]}
+      movements={[{
+        id: "movement-rendered",
+        kind: "consume",
+        operationId: "operation-rendered-history",
+        lotId: "lot-rendered-history",
+        productId: "product-rendered-history",
+        displayName: "History pasta",
+        quantity: 2,
+        unit: "piece",
+        occurredAt: "2026-11-23T13:00:00.000Z",
+      }]}
+      onBack={() => undefined}
+    />,
+  );
+
+  expect(screen.getByText("Matching quality")).toBeTruthy();
+  expect(screen.getByText("67% (2/3)")).toBeTruthy();
+  expect(screen.getByText("History Market")).toBeTruthy();
+  expect(screen.getByText("12,99 € · 3 lines")).toBeTruthy();
+  expect(screen.getByText("History pasta")).toBeTruthy();
+  expect(screen.getByText("History Market · PASTA 500G")).toBeTruthy();
+  expect(screen.getByText("consume · History pasta")).toBeTruthy();
+  expect(screen.getByText("2×")).toBeTruthy();
+});
+
+test("history virtualizes a large purchase history while retaining all list data", () => {
+  const purchases = Array.from({ length: 5000 }, (_, index) => ({
+    id: `purchase-large-${index + 1}`,
+    receiptDraftId: `draft-large-${index + 1}`,
+    storeName: `History store ${index + 1}`,
+    purchasedAt: new Date(2020, 0, 1 + index).toISOString(),
+    printedTotalMinor: 2400 + index,
+    lineCount: 8,
+  }));
+  const view = render(
+    <HistoryScreen
+      matchingMetrics={null}
+      purchases={purchases}
+      prices={[]}
+      movements={[]}
+      onBack={() => undefined}
+    />,
+  );
+
+  expect(screen.getByText("History store 1")).toBeTruthy();
+  expect(screen.queryByText("History store 5000")).toBeNull();
+  const list = view.UNSAFE_getByType(SectionList);
+  expect(list.props.sections[0].data).toHaveLength(5000);
+  expect(list.props.sections[0].data[4999]).toEqual(purchases[4999]);
 });
 
 test("product detail keeps barcode-dependent refresh disabled and exposes error and back states", () => {
