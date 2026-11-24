@@ -44,8 +44,10 @@ import {
   dispatchMobileOutboxOperation,
 } from "../../offline/outboxReplay";
 import { dispatchOutboxOperation, type ReplayDispatchResult } from "../../offline/outbox";
-import type { PendingRecoveryUpload } from "../../receipts/intake/receiptIntakeWorkflow";
+import { createReceiptIntakeWorkflow, type PendingRecoveryUpload } from "../../receipts/intake/receiptIntakeWorkflow";
+import { createReceiptMediaActions } from "../../receipts/intake/receiptMediaActions";
 import { createReceiptConfirmationWorkflow } from "../../receipts/review/receiptConfirmationWorkflow";
+import { createMobileActionFeedbackActions } from "../../ui/mobileActionFeedback";
 
 type SqliteValue = string | number | null;
 
@@ -206,6 +208,125 @@ function temporaryDatabasePath(): { filename: string; cleanup(): void } {
   return {
     filename: join(directory, "groceries.db"),
     cleanup: () => rmSync(directory, { recursive: true, force: true }),
+  };
+}
+
+function createForegroundReceiptHarness(
+  database: SQLiteDatabase,
+  initialSession: ReceiptSessionRow,
+) {
+  let currentSession: ReceiptSessionRow | null = initialSession;
+  let currentDraft: ReviewDraft | null = null;
+  let activeSessionId: string | null = initialSession.id;
+  let activeDraftId: string | null = null;
+  let busy = false;
+  let error: string | null = null;
+  let message: string | null = null;
+  let screen: "intake" | "review" | "kitchen" = "intake";
+  let replayThroughOperation: ((operationId: string) => Promise<ReplayDispatchResult | null>) | null = null;
+
+  const state = {
+    activeSessionId: () => activeSessionId,
+    activeDraftId: () => activeDraftId,
+    setActiveDraft: (draft: ReviewDraft | null) => {
+      currentDraft = draft;
+      activeDraftId = draft?.id ?? null;
+    },
+    setActiveSession: (session: ReceiptSessionRow | null) => {
+      currentSession = session;
+      activeSessionId = session?.id ?? null;
+    },
+    updateActiveDraft: (draft: ReviewDraft) => {
+      if (activeDraftId === draft.id) currentDraft = draft;
+    },
+    updateRecoveryPhotos: () => undefined,
+    updateRecoveryUpload: () => undefined,
+    receiptSourceAvailable: () => true,
+    recoveryPhotoSourceAvailable: () => true,
+    releaseReceiptSource: () => undefined,
+    releaseRecoveryPhotoSource: () => undefined,
+    setMessage: (next: string | null) => {
+      message = next;
+    },
+    setScreen: (next: "intake" | "review" | "kitchen") => {
+      screen = next;
+    },
+  };
+
+  const feedback = createMobileActionFeedbackActions({
+    setBusy: (next) => {
+      busy = next;
+    },
+    setMessage: state.setMessage,
+    setError: (next) => {
+      error = next;
+    },
+  });
+  const intake = createReceiptIntakeWorkflow({
+    currentSession: () => currentSession,
+    currentDraft: () => currentDraft,
+    activeSessionId: state.activeSessionId,
+    activeDraftId: state.activeDraftId,
+    isIntakeCurrent: () => screen === "intake",
+    beginSessionTransition: () => ({ sessionId: activeSessionId, draftId: activeDraftId }),
+    restoreSessionTransition: () => undefined,
+    activateSession: (session) => state.setActiveSession(session),
+    setActiveSession: (session) => state.setActiveSession(session),
+    setActiveDraft: (draft) => state.setActiveDraft(draft),
+    createSession: async () => {
+      throw new Error("Unexpected receipt-session creation during replay regression test");
+    },
+    replaceSessionSource: async () => {
+      throw new Error("Unexpected receipt-source replacement during replay regression test");
+    },
+    normalizeReceiptImage: async (source) => ({ uri: source.uri, originalName: source.originalName }),
+    releaseNormalizedReceiptImage: () => undefined,
+    retainReceiptSource: (source) => source,
+    releaseReceiptSource: () => undefined,
+    retainRecoveryPhotoSource: (source) => source,
+    releaseRecoveryPhotoSource: () => undefined,
+    nextClientId: () => "unused-photo",
+    now: () => Date.parse("2026-11-24T14:30:00.000Z"),
+    enqueueOperation: (operation) => enqueueOperation(database, access, operation),
+    replaceQueuedReceiptDraftSource: async () => {
+      throw new Error("Unexpected receipt-source queue replacement during replay regression test");
+    },
+    retryAcceptedReceiptIntake: async () => null,
+    reconcileReceiptDraft: async () => {
+      throw new Error("Unexpected receipt reconciliation during replay regression test");
+    },
+    replayThroughOperation: (operationId) => {
+      if (!replayThroughOperation) throw new Error("Replay coordinator is not bound");
+      return replayThroughOperation(operationId);
+    },
+    outboxOperation: (operationId) => outboxOperation(database, access, operationId),
+    refreshLocal: async () => {
+      currentSession = await receiptSession(database, access, initialSession.id);
+    },
+    setRecoveryUpload: () => undefined,
+    setMessage: (next) => state.setMessage(next),
+    setScreen: (next) => state.setScreen(next),
+  });
+  const mediaActions = createReceiptMediaActions({
+    runBusy: feedback.runBusy,
+    hasDraft: () => Boolean(currentDraft),
+    requestCameraPermission: async () => ({ granted: true }),
+    chooseImage: async () => ({ canceled: true }),
+    takeImage: async () => ({ canceled: true }),
+    intake,
+  });
+
+  return {
+    replayState: state,
+    bindReplay(replay: (operationId: string) => Promise<ReplayDispatchResult | null>) {
+      replayThroughOperation = replay;
+    },
+    analyzeReceipt: mediaActions.analyzeReceipt,
+    busy: () => busy,
+    error: () => error,
+    message: () => message,
+    screen: () => screen,
+    currentDraft: () => currentDraft,
   };
 }
 
@@ -1789,6 +1910,229 @@ test("attempted receipt replay reconciles an accepted intake before missing-medi
     assert.equal(storedSession?.server_draft_id, acceptedDraft.id);
   } finally {
     globalThis.fetch = originalFetch;
+    testDatabase.close();
+    temporary.cleanup();
+  }
+});
+
+test("foreground receipt review completes while a later shared-drain write remains in flight", async () => {
+  const temporary = temporaryDatabasePath();
+  const testDatabase = await openMigratedDatabase(temporary.filename);
+  const originalFetch = globalThis.fetch;
+  let receiptRequestStarted!: () => void;
+  const receiptStarted = new Promise<void>((resolve) => {
+    receiptRequestStarted = resolve;
+  });
+  let releaseReceiptRequest!: () => void;
+  const receiptRequest = new Promise<void>((resolve) => {
+    releaseReceiptRequest = resolve;
+  });
+  let laterRequestStarted!: () => void;
+  const laterStarted = new Promise<void>((resolve) => {
+    laterRequestStarted = resolve;
+  });
+  let releaseLaterRequest!: () => void;
+  const laterRequest = new Promise<void>((resolve) => {
+    releaseLaterRequest = resolve;
+  });
+
+  try {
+    const session = await createReceiptSession(testDatabase.database, access, {
+      uri: "file:///receipt-sources/r09-foreground.jpg",
+      name: "r09-foreground.jpg",
+    });
+    const receiptOperationId = `receipt-draft:${session.id}`;
+    const laterOperationId = "r09-after-foreground-receipt";
+    await enqueueOperation(testDatabase.database, access, {
+      operationId: receiptOperationId,
+      kind: "receipt_draft_create",
+      payload: {
+        sessionId: session.id,
+        uri: session.source_uri,
+        originalName: session.source_name,
+      },
+      eventAt: "2026-11-24T14:30:00.000Z",
+    });
+    assert.equal(await markOperationSending(testDatabase.database, access, receiptOperationId), true);
+    await markOperationPending(testDatabase.database, access, receiptOperationId, "response lost after server acceptance");
+    await enqueueOperation(testDatabase.database, access, {
+      operationId: laterOperationId,
+      kind: "consume",
+      payload: { lotId: "lot-r09-later", kind: "consume", quantity: 1, unit: "piece" },
+      eventAt: "2026-11-24T14:31:00.000Z",
+    });
+
+    const acceptedDraft: ReviewDraft = {
+      id: "draft-r09-foreground",
+      storeName: "R09 foreground",
+      purchasedAt: "2026-11-24T14:29:00.000Z",
+      currency: "EUR",
+      printedTotal: eur(199),
+      parser: { provider: "r09-test", version: "1" },
+      lines: [],
+      status: "review",
+      reviewRevision: 1,
+      productMatchRevision: 1,
+    };
+    globalThis.fetch = (async (input) => {
+      const url = new URL(
+        typeof input === "string"
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url,
+      );
+      if (url.pathname === `/receipt-intakes/${encodeURIComponent(session.id)}/retry`) {
+        receiptRequestStarted();
+        await receiptRequest;
+        return new Response(JSON.stringify({ draft: acceptedDraft }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      laterRequestStarted();
+      await laterRequest;
+      return new Response(JSON.stringify({
+        result: { movementId: "movement-r09-later" },
+        pantry: [],
+      }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }) as typeof fetch;
+
+    const harness = createForegroundReceiptHarness(testDatabase.database, session);
+    const backgroundReplay = createMobileOutboxReplayCoordinator(testDatabase.database, access, harness.replayState);
+    const foregroundReplay = createMobileOutboxReplayCoordinator(testDatabase.database, access, harness.replayState);
+    harness.bindReplay(foregroundReplay.replayThroughOperation);
+
+    const backgroundResult = backgroundReplay.replayQueuedOperations();
+    await receiptStarted;
+    const foregroundResult = harness.analyzeReceipt();
+    assert.equal(harness.busy(), true);
+    releaseReceiptRequest();
+    await laterStarted;
+    const completion = await Promise.race([
+      foregroundResult.then((result) => ({ settled: true as const, result })),
+      new Promise<{ settled: false }>((resolve) => setImmediate(() => resolve({ settled: false }))),
+    ]);
+
+    assert.equal(completion.settled, true);
+    if (completion.settled) assert.equal(completion.result, true);
+    assert.equal(harness.busy(), false);
+    assert.equal(harness.error(), null);
+    assert.equal(harness.screen(), "review");
+    assert.equal(harness.currentDraft()?.id, acceptedDraft.id);
+    assert.equal(await outboxOperation(testDatabase.database, access, receiptOperationId), null);
+    assert.equal((await outboxOperation(testDatabase.database, access, laterOperationId))?.state, "sending");
+
+    releaseLaterRequest();
+    assert.deepEqual(await backgroundResult, { succeeded: 2, failed: 0 });
+  } finally {
+    globalThis.fetch = originalFetch;
+    releaseReceiptRequest();
+    releaseLaterRequest();
+    testDatabase.close();
+    temporary.cleanup();
+  }
+});
+
+test("later shared-drain failure does not surface as a foreground receipt error", async () => {
+  const temporary = temporaryDatabasePath();
+  const testDatabase = await openMigratedDatabase(temporary.filename);
+  const originalFetch = globalThis.fetch;
+  let receiptRequestStarted!: () => void;
+  const receiptStarted = new Promise<void>((resolve) => {
+    receiptRequestStarted = resolve;
+  });
+  let releaseReceiptRequest!: () => void;
+  const receiptRequest = new Promise<void>((resolve) => {
+    releaseReceiptRequest = resolve;
+  });
+
+  try {
+    const session = await createReceiptSession(testDatabase.database, access, {
+      uri: "file:///receipt-sources/r09-foreground-failure.jpg",
+      name: "r09-foreground-failure.jpg",
+    });
+    const receiptOperationId = `receipt-draft:${session.id}`;
+    const laterOperationId = "r09-failing-after-foreground-receipt";
+    await enqueueOperation(testDatabase.database, access, {
+      operationId: receiptOperationId,
+      kind: "receipt_draft_create",
+      payload: {
+        sessionId: session.id,
+        uri: session.source_uri,
+        originalName: session.source_name,
+      },
+      eventAt: "2026-11-24T14:32:00.000Z",
+    });
+    assert.equal(await markOperationSending(testDatabase.database, access, receiptOperationId), true);
+    await markOperationPending(testDatabase.database, access, receiptOperationId, "response lost after server acceptance");
+    await enqueueOperation(testDatabase.database, access, {
+      operationId: laterOperationId,
+      kind: "consume",
+      payload: { lotId: "lot-r09-failing-later", kind: "consume", quantity: 1, unit: "piece" },
+      eventAt: "2026-11-24T14:33:00.000Z",
+    });
+
+    const acceptedDraft: ReviewDraft = {
+      id: "draft-r09-foreground-failure",
+      storeName: "R09 foreground failure",
+      purchasedAt: "2026-11-24T14:31:00.000Z",
+      currency: "EUR",
+      printedTotal: eur(299),
+      parser: { provider: "r09-test", version: "1" },
+      lines: [],
+      status: "review",
+      reviewRevision: 1,
+      productMatchRevision: 1,
+    };
+    globalThis.fetch = (async (input) => {
+      const url = new URL(
+        typeof input === "string"
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url,
+      );
+      if (url.pathname === `/receipt-intakes/${encodeURIComponent(session.id)}/retry`) {
+        receiptRequestStarted();
+        await receiptRequest;
+        return new Response(JSON.stringify({ draft: acceptedDraft }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ error: "later replay unavailable" }), {
+        status: 503,
+        headers: { "content-type": "application/json" },
+      });
+    }) as typeof fetch;
+
+    const harness = createForegroundReceiptHarness(testDatabase.database, session);
+    const backgroundReplay = createMobileOutboxReplayCoordinator(testDatabase.database, access, harness.replayState);
+    const foregroundReplay = createMobileOutboxReplayCoordinator(testDatabase.database, access, harness.replayState);
+    harness.bindReplay(foregroundReplay.replayThroughOperation);
+
+    const backgroundResult = backgroundReplay.replayQueuedOperations();
+    await receiptStarted;
+    const foregroundResult = harness.analyzeReceipt();
+    releaseReceiptRequest();
+
+    assert.equal(await foregroundResult, true);
+    assert.deepEqual(await backgroundResult, { succeeded: 1, failed: 1 });
+    assert.equal(harness.busy(), false);
+    assert.equal(harness.error(), null);
+    assert.equal(harness.screen(), "review");
+    assert.equal(harness.currentDraft()?.id, acceptedDraft.id);
+    assert.equal(await outboxOperation(testDatabase.database, access, receiptOperationId), null);
+    const later = await outboxOperation(testDatabase.database, access, laterOperationId);
+    assert.equal(later?.state, "pending");
+    assert.match(later?.last_error ?? "", /503/);
+  } finally {
+    globalThis.fetch = originalFetch;
+    releaseReceiptRequest();
     testDatabase.close();
     temporary.cleanup();
   }

@@ -414,6 +414,130 @@ test("separate coordinators share one drain across bulk and targeted replay", as
   assert.deepEqual(pending, []);
 });
 
+test("targeted replay resolves after its row clears while the shared bulk drain continues", async () => {
+  const pending = [row("target"), row("later")];
+  let laterDispatchStarted!: () => void;
+  const laterStarted = new Promise<void>((resolve) => {
+    laterDispatchStarted = resolve;
+  });
+  let releaseLaterDispatch!: () => void;
+  const laterDispatch = new Promise<void>((resolve) => {
+    releaseLaterDispatch = resolve;
+  });
+  const runtime: OutboxReplayRuntime = {
+    pendingRows: async () => pending.filter((queued) => queued.state === "pending"),
+    claim: async (operationId) => {
+      const queued = pending.find((item) => item.operation_id === operationId);
+      if (!queued || queued.state !== "pending") return false;
+      queued.state = "sending";
+      return true;
+    },
+    dispatch: async (queued) => {
+      if (queued.operation_id === "later") {
+        laterDispatchStarted();
+        await laterDispatch;
+      }
+      return draftResult(queued.operation_id);
+    },
+    apply: async () => undefined,
+    clear: async (operationId) => {
+      const index = pending.findIndex((item) => item.operation_id === operationId);
+      if (index >= 0) pending.splice(index, 1);
+    },
+    markFailed: async () => undefined,
+    markPending: async (operationId) => {
+      const queued = pending.find((item) => item.operation_id === operationId);
+      if (queued) queued.state = "pending";
+    },
+    releaseRecoveryPhotoSource: () => undefined,
+  };
+  const coordination = createOutboxReplayCoordination();
+  const bulkCoordinator = createOutboxReplayCoordinator(runtime, coordination);
+  const targetedCoordinator = createOutboxReplayCoordinator(runtime, coordination);
+
+  const bulkReplay = bulkCoordinator.replayQueuedOperations();
+  const targetedReplay = targetedCoordinator.replayThroughOperation("target");
+  await laterStarted;
+  const completion = await Promise.race([
+    targetedReplay.then((result) => ({ settled: true as const, result })),
+    new Promise<{ settled: false }>((resolve) => setImmediate(() => resolve({ settled: false }))),
+  ]);
+
+  releaseLaterDispatch();
+  const bulkResult = await bulkReplay;
+
+  assert.equal(completion.settled, true);
+  if (completion.settled) {
+    assert.equal(completion.result?.kind, "receipt_draft_create");
+    assert.equal(completion.result?.payload.sessionId, "session:target");
+  }
+  assert.deepEqual(bulkResult, { succeeded: 2, failed: 0 });
+  assert.deepEqual(pending, []);
+});
+
+test("later shared-drain read failure does not reject an already-cleared target", async () => {
+  const pending = [row("target")];
+  let pendingReads = 0;
+  let targetDispatchStarted!: () => void;
+  const targetStarted = new Promise<void>((resolve) => {
+    targetDispatchStarted = resolve;
+  });
+  let releaseTargetDispatch!: () => void;
+  const targetDispatch = new Promise<void>((resolve) => {
+    releaseTargetDispatch = resolve;
+  });
+  const runtime: OutboxReplayRuntime = {
+    pendingRows: async () => {
+      pendingReads += 1;
+      if (pendingReads > 1) throw new Error("later queue read failed");
+      return pending.filter((queued) => queued.state === "pending");
+    },
+    claim: async (operationId) => {
+      const queued = pending.find((item) => item.operation_id === operationId);
+      if (!queued || queued.state !== "pending") return false;
+      queued.state = "sending";
+      return true;
+    },
+    dispatch: async (queued) => {
+      targetDispatchStarted();
+      await targetDispatch;
+      return draftResult(queued.operation_id);
+    },
+    apply: async () => undefined,
+    clear: async (operationId) => {
+      const index = pending.findIndex((item) => item.operation_id === operationId);
+      if (index >= 0) pending.splice(index, 1);
+    },
+    markFailed: async () => undefined,
+    markPending: async (operationId) => {
+      const queued = pending.find((item) => item.operation_id === operationId);
+      if (queued) queued.state = "pending";
+    },
+    releaseRecoveryPhotoSource: () => undefined,
+  };
+  const coordination = createOutboxReplayCoordination();
+  const bulkCoordinator = createOutboxReplayCoordinator(runtime, coordination);
+  const targetedCoordinator = createOutboxReplayCoordinator(runtime, coordination);
+
+  const bulkReplay = bulkCoordinator.replayQueuedOperations();
+  const bulkOutcome = bulkReplay.then(
+    () => null,
+    (reason: unknown) => reason,
+  );
+  await targetStarted;
+  const targetedReplay = targetedCoordinator.replayThroughOperation("target");
+  releaseTargetDispatch();
+
+  const targetedResult = await targetedReplay;
+  const laterFailure = await bulkOutcome;
+
+  assert.equal(targetedResult?.kind, "receipt_draft_create");
+  assert.equal(targetedResult?.payload.sessionId, "session:target");
+  assert.deepEqual(pending, []);
+  assert.equal(pendingReads, 2);
+  assert.match(laterFailure instanceof Error ? laterFailure.message : String(laterFailure), /later queue read failed/);
+});
+
 test("replay keeps dispatch outside the local mutation boundary and commits apply with clear", async () => {
   const { events, runtime } = makeRuntime([row("one")]);
   runtime.serializeLocalMutation = async (work) => {

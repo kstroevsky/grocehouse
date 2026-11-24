@@ -232,6 +232,14 @@ export interface OutboxReplayCoordination {
   requestVersion: number;
   bulkRequested: boolean;
   targetOperationIds: Set<string>;
+  dispatchedByOperation: Map<string, ReplayDispatchResult>;
+  targetWaiters: Map<
+    string,
+    Set<{
+      resolve(result: ReplayDispatchResult | null): void;
+      reject(reason: unknown): void;
+    }>
+  >;
 }
 
 export function createOutboxReplayCoordination(): OutboxReplayCoordination {
@@ -240,6 +248,8 @@ export function createOutboxReplayCoordination(): OutboxReplayCoordination {
     requestVersion: 0,
     bulkRequested: false,
     targetOperationIds: new Set<string>(),
+    dispatchedByOperation: new Map<string, ReplayDispatchResult>(),
+    targetWaiters: new Map(),
   };
 }
 
@@ -248,6 +258,22 @@ export function createOutboxReplayCoordinator<Row extends OutboxRecord>(
   coordination = createOutboxReplayCoordination(),
 ) {
   const serializeLocalMutation = runtime.serializeLocalMutation ?? (async <T>(work: () => Promise<T>) => work());
+
+  function resolveTargetWaiters(operationId: string, result: ReplayDispatchResult | null): void {
+    const waiters = coordination.targetWaiters.get(operationId);
+    if (!waiters) return;
+    coordination.targetWaiters.delete(operationId);
+    coordination.targetOperationIds.delete(operationId);
+    for (const waiter of waiters) waiter.resolve(result);
+  }
+
+  function rejectTargetWaiters(operationId: string, reason: unknown): void {
+    const waiters = coordination.targetWaiters.get(operationId);
+    if (!waiters) return;
+    coordination.targetWaiters.delete(operationId);
+    coordination.targetOperationIds.delete(operationId);
+    for (const waiter of waiters) waiter.reject(reason);
+  }
 
   async function sendQueuedOperation(row: Row): Promise<ReplayDispatchResult> {
     const claimed = await runtime.claim(row.operation_id);
@@ -278,9 +304,9 @@ export function createOutboxReplayCoordinator<Row extends OutboxRecord>(
   function requestedReplay(): Promise<OutboxReplayDrainResult> {
     if (coordination.activeReplay) return coordination.activeReplay;
 
+    coordination.dispatchedByOperation.clear();
     const replay = (async (): Promise<OutboxReplayDrainResult> => {
       let succeeded = 0;
-      const dispatchedByOperation = new Map<string, ReplayDispatchResult>();
       try {
         while (true) {
           const requestVersion = coordination.requestVersion;
@@ -292,18 +318,19 @@ export function createOutboxReplayCoordinator<Row extends OutboxRecord>(
             ), 0));
           const result = await replayOutboxRowsInOrder(rows, async (row) => {
             const dispatched = await sendQueuedOperation(row);
-            dispatchedByOperation.set(row.operation_id, dispatched);
+            coordination.dispatchedByOperation.set(row.operation_id, dispatched);
             coordination.targetOperationIds.delete(row.operation_id);
+            resolveTargetWaiters(row.operation_id, dispatched);
           });
           succeeded += result.succeeded;
           if (result.failed > 0) {
-            return { succeeded, failed: result.failed, dispatchedByOperation };
+            return { succeeded, failed: result.failed, dispatchedByOperation: coordination.dispatchedByOperation };
           }
           if (!coordination.bulkRequested && coordination.targetOperationIds.size === 0) {
-            return { succeeded, failed: 0, dispatchedByOperation };
+            return { succeeded, failed: 0, dispatchedByOperation: coordination.dispatchedByOperation };
           }
           if (coordination.requestVersion === requestVersion) {
-            return { succeeded, failed: 0, dispatchedByOperation };
+            return { succeeded, failed: 0, dispatchedByOperation: coordination.dispatchedByOperation };
           }
         }
       } finally {
@@ -322,11 +349,24 @@ export function createOutboxReplayCoordinator<Row extends OutboxRecord>(
     return requestedReplay().then(({ succeeded, failed }) => ({ succeeded, failed }));
   }
 
-  async function replayThroughOperation(operationId: string): Promise<ReplayDispatchResult | null> {
+  function replayThroughOperation(operationId: string): Promise<ReplayDispatchResult | null> {
+    if (coordination.activeReplay) {
+      const dispatched = coordination.dispatchedByOperation.get(operationId);
+      if (dispatched) return Promise.resolve(dispatched);
+    }
+
     coordination.requestVersion += 1;
     coordination.targetOperationIds.add(operationId);
-    const result = await requestedReplay();
-    return result.dispatchedByOperation.get(operationId) ?? null;
+    const targeted = new Promise<ReplayDispatchResult | null>((resolve, reject) => {
+      const waiters = coordination.targetWaiters.get(operationId) ?? new Set();
+      waiters.add({ resolve, reject });
+      coordination.targetWaiters.set(operationId, waiters);
+    });
+    requestedReplay().then(
+      () => resolveTargetWaiters(operationId, null),
+      (reason) => rejectTargetWaiters(operationId, reason),
+    );
+    return targeted;
   }
 
   return { replayQueuedOperations, replayThroughOperation };
