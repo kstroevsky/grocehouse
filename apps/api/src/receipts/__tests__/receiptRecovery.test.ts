@@ -838,6 +838,90 @@ test("receipt recovery matches candidates globally across photos", async () => {
   }
 });
 
+test("malformed recovery writes return 400 without changing receipt or evidence state", async () => {
+  const db = await createTestDatabase();
+  const mediaRoot = await mkdtemp(join(tmpdir(), "groceries-recovery-malformed-"));
+  const app = await createApp(db, mediaRoot);
+  try {
+    await seedAccess(db);
+    const draft = await createDraft(app, accessA, "recovery-malformed-001");
+    const line = stockLine(draft);
+    const photoId = "photo-malformed-001";
+    const candidateId = "candidate-malformed-001";
+    const uploaded = await uploadPhoto(app, accessA, draft.id, photoId, jpegUploadBytes("malformed recovery"));
+    assert.equal(uploaded.statusCode, 200, uploaded.body);
+    const candidate = await addCandidate(app, accessA, draft.id, photoId, {
+      candidateId,
+      provider: "test-vision",
+      label: "Existing candidate",
+      confidence: 0.8,
+    });
+    assert.equal(candidate.statusCode, 200, candidate.body);
+    const recoveryBefore = await readRecovery(app, accessA, draft.id);
+
+    const malformedCandidate = await addCandidate(app, accessA, draft.id, photoId, {
+      candidateId: "short",
+      provider: "test-vision",
+      label: "Invalid candidate",
+    });
+    const malformedAssignment = await app.inject({
+      method: "PATCH",
+      url: `/receipt-drafts/${encodeURIComponent(draft.id)}/recovery-photos/${photoId}/candidates/${candidateId}/assignment`,
+      headers: headers(accessA),
+      payload: {
+        action: "assign",
+        assignmentId: "assignment-malformed-001",
+        lineId: line.id,
+        productId: "gtin:0400000000999",
+        operationId: "malformed-recovery-assignment-0001",
+        reviewRevision: draft.reviewRevision,
+      },
+    });
+
+    const persistedDraft = await db.query<{
+      review_revision: number | string;
+      product_match_revision: number | string;
+    } & Record<string, unknown>>(
+      "SELECT review_revision, product_match_revision FROM receipt_drafts WHERE id=$1",
+      [draft.id],
+    );
+    const persistedLine = await db.query<{
+      product_id: string | null;
+      product_resolution: string | null;
+    } & Record<string, unknown>>(
+      "SELECT product_id, product_resolution FROM receipt_line_candidates WHERE id=$1",
+      [line.id],
+    );
+    const persistedMetrics = await db.query<{ correction_count: number | string } & Record<string, unknown>>(
+      "SELECT correction_count FROM matching_session_metrics WHERE receipt_draft_id=$1",
+      [draft.id],
+    );
+    const assignmentCount = await db.query<{ count: number | string } & Record<string, unknown>>(
+      "SELECT count(*)::int AS count FROM receipt_recovery_assignments",
+    );
+    const intentCount = await db.query<{ count: number | string } & Record<string, unknown>>(
+      "SELECT count(*)::int AS count FROM operation_intents WHERE client_operation_id='malformed-recovery-assignment-0001'",
+    );
+
+    assert.deepEqual(await readRecovery(app, accessA, draft.id), recoveryBefore);
+    assert.equal(Number(persistedDraft.rows[0]?.review_revision), draft.reviewRevision);
+    assert.equal(Number(persistedDraft.rows[0]?.product_match_revision), draft.productMatchRevision);
+    assert.equal(persistedLine.rows[0]?.product_id, line.productId ?? null);
+    assert.equal(persistedLine.rows[0]?.product_resolution, line.productResolution ?? null);
+    assert.equal(Number(persistedMetrics.rows[0]?.correction_count), 0);
+    assert.equal(Number(assignmentCount.rows[0]?.count), 0);
+    assert.equal(Number(intentCount.rows[0]?.count), 0);
+    assert.deepEqual(
+      [malformedCandidate.statusCode, malformedAssignment.statusCode],
+      [400, 400],
+    );
+  } finally {
+    await app.close();
+    await db.close();
+    await rm(mediaRoot, { recursive: true, force: true });
+  }
+});
+
 test("photo candidates stay harmless until explicit assignment and rejection invalidates stale evidence", async () => {
   const db = await createTestDatabase();
   const mediaRoot = await mkdtemp(join(tmpdir(), "groceries-recovery-candidate-"));

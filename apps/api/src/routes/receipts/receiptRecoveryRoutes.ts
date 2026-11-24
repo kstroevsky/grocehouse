@@ -230,7 +230,11 @@ export function registerReceiptRecoveryRoutes(
     "/receipt-drafts/:draftId/recovery-photos/:photoId/candidates",
     async (request) => {
       const access = accessFor(request);
-      const body = receiptRecoveryCandidateRequestSchema.parse(request.body);
+      const parsed = receiptRecoveryCandidateRequestSchema.safeParse(request.body);
+      if (!parsed.success) {
+        throw apiError(400, parsed.error.issues[0]?.message ?? "Invalid recovery candidate request");
+      }
+      const body = parsed.data;
 
       await db.transaction(async (tx) => {
         await requireEditableRecoveryDraft(tx, access.householdId, request.params.draftId);
@@ -251,7 +255,11 @@ export function registerReceiptRecoveryRoutes(
     "/receipt-drafts/:draftId/recovery-photos/:photoId/candidates/:candidateId/assignment",
     async (request) => {
       const access = accessFor(request);
-      const body = receiptRecoveryAssignmentRequestSchema.parse(request.body);
+      const parsed = receiptRecoveryAssignmentRequestSchema.safeParse(request.body);
+      if (!parsed.success) {
+        throw apiError(400, parsed.error.issues[0]?.message ?? "Invalid recovery assignment request");
+      }
+      const body = parsed.data;
       return db.transaction(async (tx) => {
         const draftResult = await tx.query<{
           status: string;
