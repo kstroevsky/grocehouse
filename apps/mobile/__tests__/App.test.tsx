@@ -1,0 +1,302 @@
+import { fireEvent, render, screen, waitFor } from "@testing-library/react-native";
+import { eur, type ReceiptLineCandidate, type StocktakeSession } from "@groceries/domain";
+import { useState } from "react";
+import App from "../App";
+import type { PantryItem, ProductDetail, ReviewDraft } from "../src/api";
+import { createMobileHouseholdLifecycle } from "../src/household/mobileHouseholdLifecycle";
+import { createMobileHouseholdRuntime } from "../src/household/mobileHouseholdRuntime";
+import { useMobileHouseholdState } from "../src/household/mobileHouseholdState";
+import { createMobileInventoryActions } from "../src/inventory/mobileInventory";
+import { useMobileInventoryUiState } from "../src/inventory/mobileInventoryUiState";
+import type { ReceiptSessionRow } from "../src/localDb/receiptSessions";
+import { createMobileQueuedChangesActions } from "../src/offline/mobileQueuedChanges";
+import { useProductWorkflow } from "../src/products/productWorkflow";
+import { createMobileReceiptRuntime } from "../src/receipts/mobileReceiptRuntime";
+import { useMobileReceiptState } from "../src/receipts/mobileReceiptState";
+import { useReceiptReviewUiState } from "../src/receipts/review/receiptReviewUiState";
+import { createMobileStocktakeActions } from "../src/stocktake/mobileStocktake";
+import { useMobileActionFeedback } from "../src/ui/mobileActionFeedback";
+
+jest.mock("../src/household/mobileHouseholdLifecycle", () => ({ createMobileHouseholdLifecycle: jest.fn() }));
+jest.mock("../src/household/mobileHouseholdRuntime", () => ({ createMobileHouseholdRuntime: jest.fn() }));
+jest.mock("../src/household/mobileHouseholdState", () => ({ useMobileHouseholdState: jest.fn() }));
+jest.mock("../src/inventory/mobileInventory", () => ({ createMobileInventoryActions: jest.fn() }));
+jest.mock("../src/inventory/mobileInventoryUiState", () => ({ useMobileInventoryUiState: jest.fn() }));
+jest.mock("../src/offline/mobileQueuedChanges", () => ({ createMobileQueuedChangesActions: jest.fn() }));
+jest.mock("../src/products/productWorkflow", () => ({ useProductWorkflow: jest.fn() }));
+jest.mock("../src/receipts/mobileReceiptRuntime", () => ({ createMobileReceiptRuntime: jest.fn() }));
+jest.mock("../src/receipts/mobileReceiptState", () => ({ useMobileReceiptState: jest.fn() }));
+jest.mock("../src/receipts/review/receiptReviewUiState", () => ({ useReceiptReviewUiState: jest.fn() }));
+jest.mock("../src/stocktake/mobileStocktake", () => ({ createMobileStocktakeActions: jest.fn() }));
+jest.mock("../src/ui/mobileActionFeedback", () => ({ useMobileActionFeedback: jest.fn() }));
+
+const pantryItem: PantryItem = {
+  lotId: "lot-milk",
+  productId: "product-milk",
+  displayName: "Whole milk",
+  remaining: 3,
+  acquired: 3,
+  unit: "piece",
+};
+
+const stocktake: StocktakeSession = {
+  id: "stocktake-app",
+  state: "open",
+  createdAt: "2026-11-24T08:00:00.000Z",
+  items: [{
+    id: "stocktake-item-milk",
+    lotId: pantryItem.lotId,
+    productId: pantryItem.productId,
+    displayName: pantryItem.displayName,
+    expectedRemaining: pantryItem.remaining,
+    unit: pantryItem.unit,
+    state: "unseen",
+  }],
+};
+
+const receiptSession: ReceiptSessionRow = {
+  id: "receipt-session-app",
+  source_uri: "file:///receipt.jpg",
+  source_name: "receipt.jpg",
+  fixture_id: null,
+  server_draft_id: "draft-app",
+  status: "review",
+  confirm_operation_id: null,
+  updated_at: "2026-11-24T08:00:00.000Z",
+};
+
+function receiptDraft(): ReviewDraft {
+  const line: ReceiptLineCandidate = {
+    id: "line-milk",
+    sequence: 1,
+    rawText: "Whole milk",
+    role: "stock",
+    paidAmount: eur(199),
+    productId: pantryItem.productId,
+    acquisitionQuantity: { value: 1, unit: "piece" },
+    priceBasis: { kind: "line", paid: eur(199) },
+  };
+  return {
+    id: "draft-app",
+    storeName: "Test Market",
+    purchasedAt: "2026-11-24T08:00:00.000Z",
+    currency: "EUR",
+    printedTotal: eur(199),
+    parser: { provider: "test", version: "1" },
+    lines: [line],
+    duplicateReview: { state: "clear" },
+    status: "review",
+    reviewRevision: 1,
+    productMatchRevision: 1,
+  };
+}
+
+function productDetail(): ProductDetail {
+  return {
+    product: {
+      id: pantryItem.productId,
+      kind: "packaged",
+      displayName: pantryItem.displayName,
+      barcode: "4006381333931",
+    },
+    publicPrices: [],
+    fields: [],
+  };
+}
+
+beforeEach(() => {
+  jest.clearAllMocks();
+
+  jest.mocked(useMobileHouseholdState).mockReturnValue({
+    pantry: [pantryItem],
+    stocktake,
+    movements: [],
+    purchases: [],
+    prices: [],
+    products: [],
+    matchingMetrics: null,
+    schema: "6",
+    pending: 0,
+    failedQueued: 0,
+    failedOperations: [],
+    refreshTail: { current: Promise.resolve() },
+    setPantry: jest.fn(),
+    setStocktake: jest.fn(),
+    setMovements: jest.fn(),
+    setPurchases: jest.fn(),
+    setPrices: jest.fn(),
+    setProducts: jest.fn(),
+    setMatchingMetrics: jest.fn(),
+    setSchema: jest.fn(),
+    setPending: jest.fn(),
+    setFailedQueued: jest.fn(),
+    setFailedOperations: jest.fn(),
+  });
+
+  jest.mocked(useMobileReceiptState).mockReturnValue({
+    session: receiptSession,
+    draft: receiptDraft(),
+    confirmationNeedsRecovery: false,
+    recoveryPhotos: [],
+    recoveryUpload: null,
+    activeSessionIdRef: { current: receiptSession.id },
+    sessionGenerationRef: { current: 0 },
+    sessionTransitionRef: { current: false },
+    activeDraftIdRef: { current: "draft-app" },
+    setActiveSession: jest.fn(),
+    setActiveDraft: jest.fn(),
+    updateActiveDraft: jest.fn(),
+    setConfirmationNeedsRecovery: jest.fn(),
+    updateRecoveryPhotos: jest.fn(),
+    setRecoveryUpload: jest.fn(),
+    updateRecoveryUpload: jest.fn(),
+  });
+
+  jest.mocked(useMobileActionFeedback).mockReturnValue({
+    busy: false,
+    message: null,
+    error: null,
+    setMessage: jest.fn(),
+    setError: jest.fn(),
+    runBusy: async (work) => {
+      await work();
+      return true;
+    },
+    reportError: jest.fn(),
+  });
+
+  jest.mocked(useReceiptReviewUiState).mockReturnValue({
+    productOptions: [],
+    showProductMatching: false,
+    matchingLineId: null,
+    productSearch: "",
+    setMatchingLineId: jest.fn(),
+    setProductSearch: jest.fn(),
+    toggleProductMatching: jest.fn(),
+    toggleMatch: jest.fn(),
+  });
+
+  jest.mocked(useMobileInventoryUiState).mockReturnValue({
+    correctionInputs: {},
+    expiryInputs: {},
+    undoableMovement: null,
+    updateCorrectionInput: jest.fn(),
+    updateExpiryInput: jest.fn(),
+    clearCorrectionInput: jest.fn(),
+    clearExpiryInput: jest.fn(),
+  });
+
+  jest.mocked(createMobileHouseholdRuntime).mockReturnValue({} as ReturnType<typeof createMobileHouseholdRuntime>);
+  jest.mocked(createMobileHouseholdLifecycle).mockImplementation((bindings) => ({
+    initialize: () => {
+      bindings.onDatabase({ closeAsync: jest.fn() } as never);
+      return () => {};
+    },
+    subscribeForeground: () => () => {},
+  }));
+
+  jest.mocked(createMobileInventoryActions).mockReturnValue({
+    applyStockAction: jest.fn(),
+    markLotOpened: jest.fn(),
+    savePrintedExpiry: jest.fn(),
+    assessLotFreshness: jest.fn(),
+    applyStockCorrection: jest.fn(),
+    undoLast: jest.fn(),
+  });
+  jest.mocked(createMobileQueuedChangesActions).mockReturnValue({
+    discardFailedQueuedChange: jest.fn(),
+    retryQueuedChanges: jest.fn(),
+    syncHouseholdNow: jest.fn(),
+  });
+  jest.mocked(createMobileStocktakeActions).mockReturnValue({
+    start: jest.fn(),
+    reviewItem: jest.fn(),
+    cancel: jest.fn(),
+    apply: jest.fn(),
+  });
+
+  jest.mocked(createMobileReceiptRuntime).mockImplementation((_db, _access, _household, bindings) => ({
+    mediaActions: {
+      analyzeReceipt: jest.fn(),
+      chooseReceipt: jest.fn(),
+      takeReceipt: jest.fn(),
+      chooseRecoveryPhoto: jest.fn(),
+      takeRecoveryPhoto: jest.fn(),
+      submitRecoveryUpload: jest.fn(async () => false),
+    },
+    reviewActions: {
+      refreshRecoveryEvidence: jest.fn(async () => false),
+      assignRecoveryEvidence: jest.fn(async () => false),
+      rejectRecoveryEvidence: jest.fn(async () => false),
+      saveReviewedAmount: jest.fn(),
+      rememberProductIdentity: jest.fn(),
+      rememberGenericProductIdentity: jest.fn(),
+      matchProductIdentity: jest.fn(),
+      lookupProductBarcode: jest.fn(),
+      searchExternalProducts: jest.fn(async () => []),
+      chooseExternalProduct: jest.fn(),
+      rejectProductIdentity: jest.fn(),
+      decideDuplicate: jest.fn(),
+      resumeReview: jest.fn(async () => bindings.setScreen("review")),
+      confirmPurchase: jest.fn(),
+      recoverConfirmation: jest.fn(),
+    },
+    loadRecoveryEvidence: jest.fn(() => undefined),
+  }));
+
+  jest.mocked(useProductWorkflow).mockImplementation((bindings) => {
+    const [detail, setDetail] = useState<ProductDetail | null>(null);
+    const [returnTo, setReturnTo] = useState("kitchen");
+    return {
+      productDetail: detail,
+      productReturnScreen: returnTo,
+      usdaQuery: "",
+      usdaCandidates: [],
+      setUsdaQuery: jest.fn(),
+      setProductDetail: setDetail,
+      clearProductDetail: jest.fn(),
+      invalidateProductRequests: jest.fn(),
+      openProductDetail: (_productId, nextReturnTo) => {
+        setReturnTo(nextReturnTo as string);
+        setDetail(productDetail());
+        bindings.showProductScreen();
+        return Promise.resolve();
+      },
+      refreshProductPrices: jest.fn(async () => {}),
+      searchGenericFood: jest.fn(async () => {}),
+      selectGenericFood: jest.fn(async () => {}),
+    };
+  });
+});
+
+test("App entry flow wires navigation through every rendered mobile screen", async () => {
+  render(<App />);
+
+  await waitFor(() => expect(screen.getByRole("button", { name: "Add purchase" })).toBeEnabled());
+  expect(screen.getByRole("header", { name: "Kitchen" })).toBeTruthy();
+
+  fireEvent.press(screen.getByRole("button", { name: "History" }));
+  expect(screen.getByRole("header", { name: "History" })).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Back to Kitchen" }));
+  expect(screen.getByRole("header", { name: "Kitchen" })).toBeTruthy();
+
+  fireEvent.press(screen.getByRole("button", { name: "Add purchase" }));
+  expect(screen.getByRole("header", { name: "Add purchase" })).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Back to Kitchen" }));
+  expect(screen.getByRole("header", { name: "Kitchen" })).toBeTruthy();
+
+  fireEvent.press(screen.getByRole("button", { name: "Resume review" }));
+  await waitFor(() => expect(screen.getByRole("header", { name: "Review receipt" })).toBeTruthy());
+  fireEvent.press(screen.getByRole("button", { name: "Back to Kitchen" }));
+  expect(screen.getByRole("header", { name: "Kitchen" })).toBeTruthy();
+
+  fireEvent.press(screen.getByRole("button", { name: "Resume stocktake" }));
+  expect(screen.getByRole("header", { name: "Stocktake" })).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Back to Kitchen" }));
+  expect(screen.getByRole("header", { name: "Kitchen" })).toBeTruthy();
+
+  fireEvent.press(screen.getByRole("button", { name: `View product details for ${pantryItem.displayName}` }));
+  await waitFor(() => expect(screen.getByText(pantryItem.displayName)).toBeTruthy());
+  fireEvent.press(screen.getByRole("button", { name: "Back" }));
+  expect(screen.getByRole("header", { name: "Kitchen" })).toBeTruthy();
+});
