@@ -55,6 +55,32 @@ export async function createReceiptSession(
   };
 }
 
+export async function replaceReceiptSessionSource(
+  db: SQLiteDatabase,
+  access: AccessContext,
+  sessionId: string,
+  source: { uri: string; name: string },
+): Promise<ReceiptSessionRow> {
+  const updatedAt = new Date().toISOString();
+  const updated = await db.runAsync(
+    `UPDATE receipt_sessions
+        SET source_uri=?, source_name=?, updated_at=?
+      WHERE household_id=? AND member_id=? AND id=? AND status IN ('selected','review')`,
+    source.uri,
+    source.name,
+    updatedAt,
+    access.householdId,
+    access.memberId,
+    sessionId,
+  );
+  if (updated.changes !== 1) {
+    throw new Error(`Receipt session ${sessionId} is not available for source recovery`);
+  }
+  const session = await receiptSession(db, access, sessionId);
+  if (!session) throw new Error(`Receipt session ${sessionId} could not be reloaded`);
+  return session;
+}
+
 export async function markReceiptForReview(
   db: SQLiteDatabase,
   access: AccessContext,
@@ -73,6 +99,65 @@ export async function markReceiptForReview(
     access.memberId,
     args.sessionId,
   );
+}
+
+export async function reconcileReceiptDraftSession(
+  db: SQLiteDatabase,
+  access: AccessContext,
+  args: { sessionId: string; operationId: string; serverDraftId: string },
+): Promise<ReceiptSessionRow> {
+  let reconciled: ReceiptSessionRow | null = null;
+  await db.withExclusiveTransactionAsync(async (transaction) => {
+    const current = await transaction.getFirstAsync<Pick<ReceiptSessionRow, "status" | "server_draft_id">>(
+      `SELECT status, server_draft_id
+         FROM receipt_sessions
+        WHERE household_id=? AND member_id=? AND id=?`,
+      access.householdId,
+      access.memberId,
+      args.sessionId,
+    );
+    if (!current || current.status !== "selected") {
+      throw new Error(`Receipt session ${args.sessionId} is not available for intake reconciliation`);
+    }
+    if (current.server_draft_id && current.server_draft_id !== args.serverDraftId) {
+      throw new Error(`Receipt session ${args.sessionId} is already bound to another server draft`);
+    }
+
+    const cleared = await transaction.runAsync(
+      `DELETE FROM outbox_items
+        WHERE household_id=? AND member_id=? AND operation_id=?
+          AND kind='receipt_draft_create' AND state IN ('pending','failed')`,
+      access.householdId,
+      access.memberId,
+      args.operationId,
+    );
+    if (cleared.changes !== 1) {
+      throw new Error(`Receipt draft operation ${args.operationId} changed during intake reconciliation`);
+    }
+
+    const updated = await transaction.runAsync(
+      `UPDATE receipt_sessions
+          SET server_draft_id=?, status='review', confirm_operation_id=?, updated_at=?
+        WHERE household_id=? AND member_id=? AND id=? AND status='selected'`,
+      args.serverDraftId,
+      `confirm:${args.serverDraftId}`,
+      new Date().toISOString(),
+      access.householdId,
+      access.memberId,
+      args.sessionId,
+    );
+    if (updated.changes !== 1) {
+      throw new Error(`Receipt session ${args.sessionId} changed during intake reconciliation`);
+    }
+    reconciled = await transaction.getFirstAsync<ReceiptSessionRow>(
+      `SELECT * FROM receipt_sessions WHERE household_id=? AND member_id=? AND id=?`,
+      access.householdId,
+      access.memberId,
+      args.sessionId,
+    ) ?? null;
+  });
+  if (!reconciled) throw new Error(`Receipt session ${args.sessionId} could not be reloaded`);
+  return reconciled;
 }
 
 export async function activeReceiptSession(
@@ -102,6 +187,23 @@ export async function receiptSession(
     access.memberId,
     id,
   );
+}
+
+export async function receiptSourceOwned(
+  db: SQLiteDatabase,
+  access: AccessContext,
+  sourceUri: string,
+): Promise<boolean> {
+  const owner = await db.getFirstAsync<{ owned: number }>(
+    `SELECT 1 AS owned
+       FROM receipt_sessions
+      WHERE household_id=? AND member_id=? AND source_uri=? AND status IN ('selected','review')
+      LIMIT 1`,
+    access.householdId,
+    access.memberId,
+    sourceUri,
+  );
+  return owner?.owned === 1;
 }
 
 export async function renewReceiptConfirmationOperation(
@@ -152,8 +254,16 @@ export async function completeReceiptSession(
   db: SQLiteDatabase,
   access: AccessContext,
   sessionId: string,
-): Promise<void> {
+): Promise<string | null> {
+  let sourceUri: string | null = null;
   await db.withExclusiveTransactionAsync(async (transaction) => {
+    const session = await transaction.getFirstAsync<Pick<ReceiptSessionRow, "source_uri">>(
+      `SELECT source_uri FROM receipt_sessions WHERE household_id=? AND member_id=? AND id=?`,
+      access.householdId,
+      access.memberId,
+      sessionId,
+    );
+    sourceUri = session?.source_uri ?? null;
     await transaction.runAsync(
       `UPDATE receipt_sessions
           SET status='confirmed', updated_at=?
@@ -169,6 +279,7 @@ export async function completeReceiptSession(
       sessionId,
     );
   });
+  return sourceUri;
 }
 
 export async function recoverFailedReceiptConfirmation(

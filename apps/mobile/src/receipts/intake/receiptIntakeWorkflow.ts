@@ -5,6 +5,7 @@ import type {
   ReceiptRecoveryPhotoUploadPayload,
   ReplayDispatchResult,
 } from "../../offline/outbox";
+import { canonicalPayloadJson } from "../../offline/outbox";
 import type { ReceiptSessionRow } from "../../localDb";
 
 export interface ReceiptImageAsset {
@@ -46,7 +47,10 @@ export interface ReceiptIntakeWorkflowRuntime {
   beginSessionTransition(): ReceiptSessionTransition;
   restoreSessionTransition(previous: ReceiptSessionTransition): void;
   activateSession(session: ReceiptSessionRow): void;
+  setActiveSession(session: ReceiptSessionRow): void;
+  setActiveDraft(draft: ReviewDraft): void;
   createSession(source: { uri: string; name: string }): Promise<ReceiptSessionRow>;
+  replaceSessionSource(sessionId: string, source: { uri: string; name: string }): Promise<ReceiptSessionRow>;
   retainReceiptSource(source: { uri: string; name: string }): { uri: string; name: string };
   releaseReceiptSource(uri: string): void;
   retainRecoveryPhotoSource(
@@ -57,6 +61,16 @@ export interface ReceiptIntakeWorkflowRuntime {
   nextClientId(prefix: "photo"): string;
   now(): number;
   enqueueOperation(operation: ReceiptIntakeOperation): Promise<OutboxRecord>;
+  replaceQueuedReceiptDraftSource(
+    operationId: string,
+    payload: ReceiptDraftCreatePayload,
+  ): Promise<OutboxRecord>;
+  retryAcceptedReceiptIntake(sessionId: string): Promise<ReviewDraft | null>;
+  reconcileReceiptDraft(
+    sessionId: string,
+    operationId: string,
+    draft: ReviewDraft,
+  ): Promise<ReceiptSessionRow>;
   replayThroughOperation(operationId: string): Promise<ReplayDispatchResult | null>;
   outboxOperation(operationId: string): Promise<OutboxRecord | null>;
   refreshLocal(): Promise<void>;
@@ -82,6 +96,26 @@ export function createReceiptIntakeWorkflow(runtime: ReceiptIntakeWorkflowRuntim
     }
     runtime.activateSession(next);
     await runtime.refreshLocal();
+  }
+
+  async function restoreReceiptSource(asset: ReceiptImageAsset): Promise<void> {
+    const session = runtime.currentSession();
+    if (!session) return;
+    const retained = runtime.retainReceiptSource({
+      uri: asset.uri,
+      name: asset.fileName ?? `receipt-${runtime.now()}.jpg`,
+    });
+    let next: ReceiptSessionRow;
+    try {
+      next = await runtime.replaceSessionSource(session.id, retained);
+    } catch (reason) {
+      runtime.releaseReceiptSource(retained.uri);
+      throw reason;
+    }
+    if (runtime.activeSessionId() === session.id) runtime.setActiveSession(next);
+    runtime.releaseReceiptSource(session.source_uri);
+    await runtime.refreshLocal();
+    runtime.setMessage("Receipt image restored");
   }
 
   function recoveryUploadForAsset(asset: ReceiptImageAsset, draftId: string): PendingRecoveryUpload {
@@ -153,14 +187,38 @@ export function createReceiptIntakeWorkflow(runtime: ReceiptIntakeWorkflowRuntim
     if (!session) return;
     const sessionId = session.id;
     const operationId = `receipt-draft:${sessionId}`;
+    const payload: ReceiptDraftCreatePayload = {
+      sessionId,
+      uri: session.source_uri,
+      originalName: session.source_name,
+    };
+    const existing = await runtime.outboxOperation(operationId);
+    if (
+      existing?.kind === "receipt_draft_create"
+      && existing.payload_json !== canonicalPayloadJson(payload)
+    ) {
+      if (existing.state === "sending") {
+        runtime.setMessage("Receipt analysis is already in progress.");
+        return;
+      }
+      const acceptedDraft = await runtime.retryAcceptedReceiptIntake(sessionId);
+      if (acceptedDraft) {
+        const nextSession = await runtime.reconcileReceiptDraft(sessionId, operationId, acceptedDraft);
+        await runtime.refreshLocal();
+        if (runtime.activeSessionId() === sessionId) {
+          runtime.setActiveSession(nextSession);
+          runtime.setActiveDraft(acceptedDraft);
+          runtime.setScreen("review");
+        }
+        return;
+      }
+      await runtime.replaceQueuedReceiptDraftSource(operationId, payload);
+    }
+
     const queued = await runtime.enqueueOperation({
       operationId,
       kind: "receipt_draft_create",
-      payload: {
-        sessionId,
-        uri: session.source_uri,
-        originalName: session.source_name,
-      },
+      payload,
     });
     await runtime.refreshLocal();
     let dispatched: ReplayDispatchResult | null;
@@ -188,6 +246,7 @@ export function createReceiptIntakeWorkflow(runtime: ReceiptIntakeWorkflowRuntim
 
   return {
     startReceiptSession,
+    restoreReceiptSource,
     enqueueRecoveryUpload,
     submitRecoveryUpload,
     analyzeReceipt,

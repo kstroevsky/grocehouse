@@ -2,7 +2,7 @@ import { fireEvent, render, screen } from "@testing-library/react-native";
 import { eur, type ReceiptLineCandidate, type StocktakeSession } from "@groceries/domain";
 import { SectionList } from "react-native";
 import type { PantryItem, ProductDetail, ReviewDraft } from "../../api";
-import type { OutboxRow } from "../../localDb";
+import type { OutboxRow, ReceiptSessionRow } from "../../localDb";
 import { HistoryScreen } from "../historyScreen";
 import { KitchenScreen } from "../kitchenScreen";
 import { ProductDetailScreen } from "../productDetailScreen";
@@ -46,6 +46,19 @@ function readyReceiptDraft(): ReviewDraft {
     status: "review",
     reviewRevision: 1,
     productMatchRevision: 1,
+  };
+}
+
+function receiptSessionForRender(status: ReceiptSessionRow["status"] = "selected"): ReceiptSessionRow {
+  return {
+    id: "session-rendered",
+    source_uri: "file:///missing-receipt.jpg",
+    source_name: "missing-receipt.jpg",
+    fixture_id: null,
+    server_draft_id: status === "review" ? "draft-rendered" : null,
+    status,
+    confirm_operation_id: status === "review" ? "confirm:draft-rendered" : null,
+    updated_at: "2026-11-24T08:00:00.000Z",
   };
 }
 
@@ -343,6 +356,7 @@ test("receipt intake exposes the real image actions and disables them until the 
   const view = render(
     <ReceiptIntakeScreen
       session={null}
+      sourceAvailable
       busy={false}
       databaseReady={false}
       message={null}
@@ -350,6 +364,7 @@ test("receipt intake exposes the real image actions and disables them until the 
       onAnalyze={jest.fn()}
       onTakePhoto={onTakePhoto}
       onChooseImage={onChooseImage}
+      onRestoreSource={jest.fn()}
       onBack={jest.fn()}
     />,
   );
@@ -360,6 +375,7 @@ test("receipt intake exposes the real image actions and disables them until the 
   view.rerender(
     <ReceiptIntakeScreen
       session={null}
+      sourceAvailable
       busy={false}
       databaseReady
       message={null}
@@ -367,6 +383,7 @@ test("receipt intake exposes the real image actions and disables them until the 
       onAnalyze={jest.fn()}
       onTakePhoto={onTakePhoto}
       onChooseImage={onChooseImage}
+      onRestoreSource={jest.fn()}
       onBack={jest.fn()}
     />,
   );
@@ -377,6 +394,32 @@ test("receipt intake exposes the real image actions and disables them until the 
   expect(onChooseImage).toHaveBeenCalledTimes(1);
 });
 
+test("receipt intake offers source recovery and blocks analysis when retained media is missing", () => {
+  const onAnalyze = jest.fn();
+  const onRestoreSource = jest.fn();
+  render(
+    <ReceiptIntakeScreen
+      session={receiptSessionForRender()}
+      sourceAvailable={false}
+      busy={false}
+      databaseReady
+      message={null}
+      error={null}
+      onAnalyze={onAnalyze}
+      onTakePhoto={jest.fn()}
+      onChooseImage={jest.fn()}
+      onRestoreSource={onRestoreSource}
+      onBack={jest.fn()}
+    />,
+  );
+
+  expect(screen.getByText("Receipt image is no longer available on this device.")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Analyze receipt" })).toBeDisabled();
+  fireEvent.press(screen.getByRole("button", { name: "Restore receipt image" }));
+  expect(onRestoreSource).toHaveBeenCalledTimes(1);
+  expect(onAnalyze).not.toHaveBeenCalled();
+});
+
 test("receipt review exposes confirmation, error feedback and navigation for a ready draft", () => {
   const onConfirmPurchase = jest.fn();
   const onBack = jest.fn();
@@ -384,6 +427,7 @@ test("receipt review exposes confirmation, error feedback and navigation for a r
     <ReceiptReviewScreen
       draft={readyReceiptDraft()}
       sourceUri="file:///receipt.jpg"
+      sourceAvailable
       busy={false}
       error="Recovery evidence is temporarily unavailable"
       productOptions={[]}
@@ -415,6 +459,7 @@ test("receipt review exposes confirmation, error feedback and navigation for a r
       onDecideDuplicate={jest.fn()}
       onRecoverConfirmation={jest.fn()}
       onConfirmPurchase={onConfirmPurchase}
+      onRestoreSource={jest.fn()}
       onBack={onBack}
     />,
   );
@@ -425,6 +470,54 @@ test("receipt review exposes confirmation, error feedback and navigation for a r
   fireEvent.press(screen.getByRole("button", { name: "Back to Kitchen" }));
   expect(onConfirmPurchase).toHaveBeenCalledTimes(1);
   expect(onBack).toHaveBeenCalledTimes(1);
+});
+
+test("receipt review offers source recovery instead of rendering a broken retained image", () => {
+  const onRestoreSource = jest.fn();
+  render(
+    <ReceiptReviewScreen
+      draft={readyReceiptDraft()}
+      sourceUri={receiptSessionForRender("review").source_uri}
+      sourceAvailable={false}
+      busy={false}
+      error={null}
+      productOptions={[]}
+      showProductMatching={false}
+      matchingLineId={null}
+      productSearch=""
+      productDetail={null}
+      recoveryPhotos={[]}
+      recoveryUpload={null}
+      confirmationNeedsRecovery={false}
+      onToggleProductMatching={jest.fn()}
+      onProductSearchChange={jest.fn()}
+      onToggleMatch={jest.fn()}
+      onCreateProduct={jest.fn()}
+      onCreateGenericProduct={jest.fn()}
+      onMatchProduct={jest.fn()}
+      onRejectProduct={jest.fn()}
+      onBarcodeLookup={jest.fn(async () => {})}
+      onSearchExternal={jest.fn(async () => [])}
+      onChooseExternal={jest.fn()}
+      onOpenProductDetail={jest.fn()}
+      onChooseRecoveryPhoto={jest.fn()}
+      onTakeRecoveryPhoto={jest.fn()}
+      onRetryRecoveryUpload={jest.fn(async () => true)}
+      onRefreshRecoveryEvidence={jest.fn(async () => true)}
+      onAssignRecoveryEvidence={jest.fn(async () => true)}
+      onRejectRecoveryEvidence={jest.fn(async () => true)}
+      onSaveReviewedAmount={jest.fn(async () => {})}
+      onDecideDuplicate={jest.fn()}
+      onRecoverConfirmation={jest.fn()}
+      onConfirmPurchase={jest.fn()}
+      onRestoreSource={onRestoreSource}
+      onBack={jest.fn()}
+    />,
+  );
+
+  expect(screen.getByText("Receipt image is no longer available on this device.")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Restore receipt image" }));
+  expect(onRestoreSource).toHaveBeenCalledTimes(1);
 });
 
 test("stocktake validates the rendered count input before dispatching review actions", () => {

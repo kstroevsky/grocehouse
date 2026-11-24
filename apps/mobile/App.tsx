@@ -178,6 +178,9 @@ export default function App() {
   });
   const receiptMediaActions = receiptRuntime.mediaActions;
   const receiptReviewActions = receiptRuntime.reviewActions;
+  const receiptSourceAvailable = receiptState.session
+    ? retainedReceiptSourceAvailable(receiptState.session.source_uri)
+    : true;
 
   useEffect(() => {
     return receiptRuntime.loadRecoveryEvidence({
@@ -269,6 +272,7 @@ export default function App() {
     return <ReceiptReviewScreen
       draft={receiptState.draft}
       sourceUri={receiptState.session.source_uri}
+      sourceAvailable={receiptSourceAvailable}
       busy={actionFeedback.busy}
       error={actionFeedback.error}
       productOptions={receiptReviewUiState.productOptions}
@@ -314,6 +318,7 @@ export default function App() {
       onDecideDuplicate={(action) => receiptReviewActions?.decideDuplicate(action)}
       onRecoverConfirmation={() => receiptReviewActions?.recoverConfirmation()}
       onConfirmPurchase={() => receiptReviewActions?.confirmPurchase()}
+      onRestoreSource={() => receiptMediaActions?.chooseReceiptReplacement()}
       onBack={() => setScreen("kitchen")}
     />;
   }
@@ -321,6 +326,7 @@ export default function App() {
   if (screen === "intake") {
     return <ReceiptIntakeScreen
       session={receiptState.session}
+      sourceAvailable={receiptSourceAvailable}
       busy={actionFeedback.busy}
       databaseReady={Boolean(db)}
       message={actionFeedback.message}
@@ -328,6 +334,7 @@ export default function App() {
       onAnalyze={() => receiptMediaActions?.analyzeReceipt()}
       onTakePhoto={() => receiptMediaActions?.takeReceipt()}
       onChooseImage={() => receiptMediaActions?.chooseReceipt()}
+      onRestoreSource={() => receiptMediaActions?.chooseReceiptReplacement()}
       onBack={() => setScreen("kitchen")}
     />;
   }

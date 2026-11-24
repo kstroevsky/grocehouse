@@ -1,9 +1,11 @@
 import type { SQLiteDatabase } from "expo-sqlite";
 import type { AccessContext } from "../household/accessContext";
 import {
+  ApiRequestError,
   fetchDraft,
   fetchProductDetail,
   fetchRecoveryPhotos,
+  retryReceiptIntake,
   searchDraftLineProducts,
   type PantryItem,
   type ProductDetail,
@@ -15,6 +17,9 @@ import {
   createReceiptSession,
   enqueueOperation,
   outboxOperation,
+  reconcileReceiptDraftSession,
+  replaceReceiptDraftCreatePayload,
+  replaceReceiptSessionSource,
   receiptSession,
   recoverFailedReceiptConfirmation,
   type OutboxRow,
@@ -41,6 +46,20 @@ interface CurrentRef<T> {
 
 export interface MobileReceiptWorkflowData {
   createSession(source: Parameters<typeof createReceiptSession>[2]): Promise<ReceiptSessionRow>;
+  replaceSessionSource(
+    sessionId: string,
+    source: Parameters<typeof createReceiptSession>[2],
+  ): Promise<ReceiptSessionRow>;
+  replaceQueuedReceiptDraftSource(
+    operationId: string,
+    payload: { sessionId: string; uri: string; originalName: string },
+  ): Promise<OutboxRow>;
+  retryAcceptedReceiptIntake(sessionId: string): Promise<ReviewDraft | null>;
+  reconcileReceiptDraft(
+    sessionId: string,
+    operationId: string,
+    draft: ReviewDraft,
+  ): Promise<ReceiptSessionRow>;
   enqueueOperation(operation: Parameters<typeof enqueueOperation>[2]): Promise<OutboxRow>;
   getOperation(operationId: string): Promise<OutboxRow | null>;
   activeReceiptSession(): Promise<ReceiptSessionRow | null>;
@@ -131,7 +150,10 @@ export function createMobileReceiptWorkflowsFromBindings(
       state.setRecoveryUpload(null);
       state.setScreen("intake");
     },
+    setActiveSession: state.setActiveSession,
+    setActiveDraft: state.setActiveDraft,
     createSession: data.createSession,
+    replaceSessionSource: data.replaceSessionSource,
     retainReceiptSource: state.retainReceiptSource,
     releaseReceiptSource: state.releaseReceiptSource,
     retainRecoveryPhotoSource: state.retainRecoveryPhotoSource,
@@ -139,6 +161,9 @@ export function createMobileReceiptWorkflowsFromBindings(
     nextClientId: recoveryClientId,
     now: Date.now,
     enqueueOperation: data.enqueueOperation,
+    replaceQueuedReceiptDraftSource: data.replaceQueuedReceiptDraftSource,
+    retryAcceptedReceiptIntake: data.retryAcceptedReceiptIntake,
+    reconcileReceiptDraft: data.reconcileReceiptDraft,
     replayThroughOperation: state.replayThroughOperation,
     outboxOperation: data.getOperation,
     refreshLocal: state.refreshLocal,
@@ -221,6 +246,25 @@ export function createMobileReceiptWorkflows(
 ) {
   const data: MobileReceiptWorkflowData = {
     createSession: (source) => createReceiptSession(database, access, source),
+    replaceSessionSource: (sessionId, source) => replaceReceiptSessionSource(database, access, sessionId, source),
+    replaceQueuedReceiptDraftSource: (operationId, payload) => replaceReceiptDraftCreatePayload(
+      database,
+      access,
+      { operationId, ...payload },
+    ),
+    retryAcceptedReceiptIntake: async (sessionId) => {
+      try {
+        return await retryReceiptIntake(sessionId);
+      } catch (reason) {
+        if (reason instanceof ApiRequestError && reason.status === 404) return null;
+        throw reason;
+      }
+    },
+    reconcileReceiptDraft: (sessionId, operationId, draft) => reconcileReceiptDraftSession(
+      database,
+      access,
+      { sessionId, operationId, serverDraftId: draft.id },
+    ),
     enqueueOperation: (operation) => enqueueOperation(database, access, operation),
     getOperation: (operationId) => outboxOperation(database, access, operationId),
     activeReceiptSession: () => activeReceiptSession(database, access),

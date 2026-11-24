@@ -66,6 +66,7 @@ test("mobile queued changes retry preserves replay and refresh ordering through 
       return [];
     },
     discardFailedOperation: async () => undefined,
+    receiptSourceOwned: async () => false,
   };
 
   await createMobileQueuedChangesActionsFromBindings(data, state(events)).retryQueuedChanges();
@@ -88,6 +89,7 @@ test("mobile queued changes discard refreshes authoritative pantry before removi
     discardFailedOperation: async (operationId) => {
       events.push(`discard:${operationId}`);
     },
+    receiptSourceOwned: async () => false,
   };
 
   await createMobileQueuedChangesActionsFromBindings(data, state(events)).discardFailedQueuedChange(failed);
@@ -103,7 +105,30 @@ test("mobile queued changes discard refreshes authoritative pantry before removi
   ]);
 });
 
-test("discard releases retained receipt and recovery media only after the failed row is removed", async () => {
+test("discard preserves receipt media while an active session still owns it", async () => {
+  const events: string[] = [];
+  const uri = "file:///receipt-sources/receipt-a.jpg";
+  const failed = row("failed-receipt", {
+    kind: "receipt_draft_create",
+    state: "failed",
+    last_error: "rejected",
+    payload_json: JSON.stringify({ uri }),
+  });
+  const data: MobileQueuedChangesData = {
+    unresolvedRows: async () => [],
+    discardFailedOperation: async (operationId) => {
+      events.push(`discard:${operationId}`);
+    },
+    receiptSourceOwned: async (candidate) => candidate === uri,
+  };
+
+  await createMobileQueuedChangesActionsFromBindings(data, state(events)).discardFailedQueuedChange(failed);
+
+  assert.ok(events.includes("discard:failed-receipt"));
+  assert.equal(events.some((event) => event.startsWith("release-receipt:")), false);
+});
+
+test("discard releases unowned receipt and recovery media only after the failed row is removed", async () => {
   const cases = [
     {
       kind: "receipt_draft_create",
@@ -130,6 +155,7 @@ test("discard releases retained receipt and recovery media only after the failed
       discardFailedOperation: async (operationId) => {
         events.push(`discard:${operationId}`);
       },
+      receiptSourceOwned: async () => false,
     };
 
     await createMobileQueuedChangesActionsFromBindings(data, state(events)).discardFailedQueuedChange(failed);
@@ -149,6 +175,7 @@ test("mobile queued changes manual sync reports unresolved state after the share
       return [row("pending-1"), row("failed-1", { state: "failed", last_error: "conflict" })];
     },
     discardFailedOperation: async () => undefined,
+    receiptSourceOwned: async () => false,
   };
 
   await createMobileQueuedChangesActionsFromBindings(data, state(events)).syncHouseholdNow();

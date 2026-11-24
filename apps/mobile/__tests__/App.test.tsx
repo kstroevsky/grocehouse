@@ -25,6 +25,16 @@ jest.mock("../src/inventory/mobileInventory", () => ({ createMobileInventoryActi
 jest.mock("../src/inventory/mobileInventoryUiState", () => ({ useMobileInventoryUiState: jest.fn() }));
 jest.mock("../src/offline/mobileQueuedChanges", () => ({ createMobileQueuedChangesActions: jest.fn() }));
 jest.mock("../src/products/productWorkflow", () => ({ useProductWorkflow: jest.fn() }));
+jest.mock("../src/receipts/intake/receiptSource", () => ({
+  releaseReceiptSource: jest.fn(),
+  retainReceiptSource: jest.fn((source: { uri: string; name: string }) => source),
+  retainedReceiptSourceAvailable: jest.fn(() => true),
+}));
+jest.mock("../src/receipts/intake/recoveryMedia", () => ({
+  releaseRecoveryPhotoSource: jest.fn(),
+  retainRecoveryPhotoSource: jest.fn((source: { uri: string; originalName: string }) => source),
+  retainedRecoveryPhotoSourceAvailable: jest.fn(() => true),
+}));
 jest.mock("../src/receipts/mobileReceiptRuntime", () => ({ createMobileReceiptRuntime: jest.fn() }));
 jest.mock("../src/receipts/mobileReceiptState", () => ({ useMobileReceiptState: jest.fn() }));
 jest.mock("../src/receipts/review/receiptReviewUiState", () => ({ useReceiptReviewUiState: jest.fn() }));
@@ -233,6 +243,7 @@ beforeEach(() => {
       analyzeReceipt: jest.fn(),
       chooseReceipt: jest.fn(),
       takeReceipt: jest.fn(),
+      chooseReceiptReplacement: jest.fn(),
       chooseRecoveryPhoto: jest.fn(),
       takeRecoveryPhoto: jest.fn(),
       submitRecoveryUpload: jest.fn(async () => false),

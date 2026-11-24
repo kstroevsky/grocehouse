@@ -19,6 +19,14 @@ export async function createImageDraft(args: {
   return (await responseJson<{ draft: ReviewDraft }>(response)).draft;
 }
 
+export async function retryReceiptIntake(intakeId: string): Promise<ReviewDraft> {
+  const result = await requestJson<{ draft: ReviewDraft }>(
+    `/receipt-intakes/${encodeURIComponent(intakeId)}/retry`,
+    { method: "POST" },
+  );
+  return result.draft;
+}
+
 export async function uploadRecoveryPhoto(args: {
   draftId: string;
   photoId: string;

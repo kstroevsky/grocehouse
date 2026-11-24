@@ -97,6 +97,7 @@ export function createMobileOutboxReplayCoordinator(
         expectedOperationId,
       ),
       completeReceiptSession: (sessionId) => completeReceiptSession(database, access, sessionId),
+      releaseReceiptSource: state.releaseReceiptSource,
       isActiveReceiptDraft: (sessionId, draftId) => isActiveReceiptDraft(
         state.activeSessionId(),
         state.activeDraftId(),
@@ -123,7 +124,6 @@ export function createMobileOutboxReplayCoordinator(
       clear: (operationId) => clearOperation(database, access, operationId),
       markFailed: (operationId, error) => markOperationFailed(database, access, operationId, error),
       markPending: (operationId, error) => markOperationPending(database, access, operationId, error),
-      releaseReceiptSource: state.releaseReceiptSource,
       releaseRecoveryPhotoSource: state.releaseRecoveryPhotoSource,
     },
   });

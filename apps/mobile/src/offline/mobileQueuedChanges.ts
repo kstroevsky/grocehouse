@@ -2,6 +2,7 @@ import type { SQLiteDatabase } from "expo-sqlite";
 import type { AccessContext } from "../household/accessContext";
 import {
   discardFailedOperation,
+  receiptSourceOwned,
   unresolvedOutbox,
   type OutboxRow,
 } from "../localDb";
@@ -11,6 +12,7 @@ import { createQueuedChangesWorkflow } from "./queuedChangesWorkflow";
 export interface MobileQueuedChangesData {
   unresolvedRows(): Promise<OutboxRow[]>;
   discardFailedOperation(operationId: string): Promise<void>;
+  receiptSourceOwned(uri: string): Promise<boolean>;
 }
 
 export interface MobileQueuedChangesState {
@@ -50,7 +52,7 @@ export function createMobileQueuedChangesActionsFromBindings(
       const uri = retainedMediaUri(row);
       if (!uri) return;
       if (row.kind === "receipt_draft_create") {
-        state.releaseReceiptSource(uri);
+        if (!(await data.receiptSourceOwned(uri))) state.releaseReceiptSource(uri);
       } else {
         state.releaseRecoveryPhotoSource(uri);
       }
@@ -73,5 +75,6 @@ export function createMobileQueuedChangesActions(
   return createMobileQueuedChangesActionsFromBindings({
     unresolvedRows: () => unresolvedOutbox(database, access),
     discardFailedOperation: (operationId) => discardFailedOperation(database, access, operationId),
+    receiptSourceOwned: (uri) => receiptSourceOwned(database, access, uri),
   }, state);
 }

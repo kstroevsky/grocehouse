@@ -153,7 +153,6 @@ export interface OutboxReplayRuntime<Row extends OutboxRecord = OutboxRecord> {
   clear(operationId: string): Promise<void>;
   markFailed(operationId: string, error: string): Promise<void>;
   markPending(operationId: string, error: string): Promise<void>;
-  releaseReceiptSource(uri: string): void;
   releaseRecoveryPhotoSource(uri: string): void;
 }
 
@@ -165,9 +164,7 @@ export function createOutboxReplayCoordinator<Row extends OutboxRecord>(runtime:
       const dispatched = await runtime.dispatch(row);
       await runtime.apply(dispatched, row);
       await runtime.clear(row.operation_id);
-      if (dispatched.kind === "receipt_draft_create") {
-        runtime.releaseReceiptSource(dispatched.payload.uri);
-      } else if (dispatched.kind === "receipt_recovery_photo_upload") {
+      if (dispatched.kind === "receipt_recovery_photo_upload") {
         runtime.releaseRecoveryPhotoSource(dispatched.payload.uri);
       }
       return dispatched;

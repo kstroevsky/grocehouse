@@ -110,7 +110,9 @@ function harness() {
     },
     completeReceiptSession: async (sessionId) => {
       events.push(`complete:${sessionId}`);
+      return "file:///receipt.jpg";
     },
+    releaseReceiptSource: (uri) => events.push(`release:${uri}`),
     isActiveReceiptDraft: () => activeDraft,
     replaceCachedStocktake: async (stocktake) => {
       stocktakeWrites.push(stocktake);
@@ -222,6 +224,7 @@ test("final confirmation completes the session and clears only the still-active 
   assert.deepEqual(h.events, [
     "pantry",
     "complete:session-a",
+    "release:file:///receipt.jpg",
     "active-draft:none",
     "active-session:none",
   ]);
@@ -243,6 +246,11 @@ test("final confirmation completes the session and clears only the still-active 
     },
     result: confirmationResult(true),
   }, { operation_id: "confirm-a" });
+  assert.deepEqual(stale.events, [
+    "pantry",
+    "complete:session-a",
+    "release:file:///receipt.jpg",
+  ]);
   assert.deepEqual(stale.messages, []);
   assert.deepEqual(stale.screens, []);
 });

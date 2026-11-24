@@ -54,6 +54,52 @@ export async function outboxOperation(
   );
 }
 
+export async function replaceReceiptDraftCreatePayload(
+  db: SQLiteDatabase,
+  access: AccessContext,
+  args: { operationId: string; sessionId: string; uri: string; originalName: string },
+): Promise<OutboxRow> {
+  const existing = await outboxOperation(db, access, args.operationId);
+  if (!existing || existing.kind !== "receipt_draft_create") {
+    throw new Error(`Receipt draft operation ${args.operationId} is not available for source recovery`);
+  }
+  if (existing.state !== "pending" && existing.state !== "failed") {
+    throw new Error(`Receipt draft operation ${args.operationId} is already being sent`);
+  }
+  let existingPayload: Record<string, unknown>;
+  try {
+    existingPayload = JSON.parse(existing.payload_json) as Record<string, unknown>;
+  } catch {
+    throw new Error(`Receipt draft operation ${args.operationId} has invalid payload JSON`);
+  }
+  if (existingPayload.sessionId !== args.sessionId) {
+    throw new Error(`Receipt draft operation ${args.operationId} belongs to another receipt session`);
+  }
+
+  const serialized = serializeOutboxPayload({
+    sessionId: args.sessionId,
+    uri: args.uri,
+    originalName: args.originalName,
+  });
+  const updated = await db.runAsync(
+    `UPDATE outbox_items
+        SET payload_json=?, payload_hash=?, state='pending', last_error=NULL
+      WHERE household_id=? AND member_id=? AND operation_id=?
+        AND kind='receipt_draft_create' AND state IN ('pending','failed')`,
+    serialized.payloadJson,
+    serialized.payloadHash,
+    access.householdId,
+    access.memberId,
+    args.operationId,
+  );
+  if (updated.changes !== 1) {
+    throw new Error(`Receipt draft operation ${args.operationId} changed during source recovery`);
+  }
+  const row = await outboxOperation(db, access, args.operationId);
+  if (!row) throw new Error(`Receipt draft operation ${args.operationId} could not be reloaded`);
+  return row;
+}
+
 export async function markOperationSending(
   db: SQLiteDatabase,
   access: AccessContext,

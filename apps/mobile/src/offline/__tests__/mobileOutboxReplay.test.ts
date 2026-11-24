@@ -91,7 +91,8 @@ test("mobile replay bridge applies a receipt draft before clearing its durable o
       isActiveReceiptSession: () => true,
       replacePantryCache: async () => undefined,
       renewReceiptConfirmationOperation: async () => undefined,
-      completeReceiptSession: async () => undefined,
+      completeReceiptSession: async () => null,
+      releaseReceiptSource: () => undefined,
       isActiveReceiptDraft: () => true,
       replaceCachedStocktake: async () => undefined,
       activeDraftId: () => reviewed.id,
@@ -128,9 +129,6 @@ test("mobile replay bridge applies a receipt draft before clearing its durable o
       },
       markFailed: async () => undefined,
       markPending: async () => undefined,
-      releaseReceiptSource: (uri) => {
-        events.push(`release-receipt:${uri}`);
-      },
       releaseRecoveryPhotoSource: () => undefined,
     },
   };
@@ -148,7 +146,6 @@ test("mobile replay bridge applies a receipt draft before clearing its durable o
     "active-draft:draft-1",
     "active-session:session-1",
     "clear:draft:create:1",
-    "release-receipt:file:///receipt.jpg",
   ]);
   assert.deepEqual(recoveryPhotos, []);
   assert.equal(recoveryUpload, null);

@@ -36,6 +36,9 @@ function actionBindings() {
         startReceiptSession: async (asset) => {
           events.push(`start:${asset.uri}`);
         },
+        restoreReceiptSource: async (asset) => {
+          events.push(`restore:${asset.uri}`);
+        },
         enqueueRecoveryUpload: async () => undefined,
         submitRecoveryUpload: async () => undefined,
         analyzeReceipt: async () => undefined,

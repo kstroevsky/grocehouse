@@ -75,9 +75,6 @@ function makeRuntime(rows: OutboxRecord[]) {
     markPending: async (operationId, error) => {
       events.push(`pending:${operationId}:${error}`);
     },
-    releaseReceiptSource: (uri) => {
-      events.push(`release:${uri}`);
-    },
     releaseRecoveryPhotoSource: (uri) => {
       events.push(`release:${uri}`);
     },
@@ -97,7 +94,6 @@ test("successful replay claims, dispatches, applies, then clears the row", async
     "dispatch:one",
     "apply:one",
     "clear:one",
-    "release:file:///receipt-sources/one.jpg",
   ]);
 });
 
@@ -210,7 +206,6 @@ test("queue replay stops after the first failed row", async () => {
     "dispatch:one",
     "apply:one",
     "clear:one",
-    "release:file:///receipt-sources/one.jpg",
     "claim:two",
     "dispatch:two",
     "pending:two:temporary failure",
@@ -229,12 +224,10 @@ test("replay through target preserves queue order and stops at the target", asyn
     "dispatch:one",
     "apply:one",
     "clear:one",
-    "release:file:///receipt-sources/one.jpg",
     "claim:target",
     "dispatch:target",
     "apply:target",
     "clear:target",
-    "release:file:///receipt-sources/target.jpg",
   ]);
 });
 
