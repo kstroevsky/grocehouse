@@ -63,6 +63,7 @@ function bindings(createSession: MobileReceiptWorkflowData["createSession"]) {
   const state: MobileReceiptWorkflowState = {
     currentSession: () => currentSession,
     currentDraft: () => currentDraft,
+    isIntakeCurrent: () => true,
     activeSessionIdRef,
     activeDraftIdRef,
     sessionGenerationRef,

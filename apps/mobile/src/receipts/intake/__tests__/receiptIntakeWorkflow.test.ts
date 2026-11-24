@@ -53,6 +53,7 @@ function harness() {
   let currentDraft: ReviewDraft | null = reviewDraft();
   let activeSessionId: string | null = currentSession.id;
   let activeDraftId: string | null = null;
+  let intakeCurrent = true;
   let operation: OutboxRecord | null = null;
   let replayResult: ReplayDispatchResult | null = null;
   const calls = {
@@ -76,11 +77,12 @@ function harness() {
     reconciledDrafts: [] as Array<{ sessionId: string; operationId: string; draftId: string }>,
   };
 
-  const runtime: ReceiptIntakeWorkflowRuntime = {
+  const runtime = {
     currentSession: () => currentSession,
     currentDraft: () => currentDraft,
     activeSessionId: () => activeSessionId,
     activeDraftId: () => activeDraftId,
+    isIntakeCurrent: () => intakeCurrent,
     beginSessionTransition: () => {
       const previous = { sessionId: activeSessionId, draftId: activeDraftId };
       activeSessionId = null;
@@ -170,7 +172,7 @@ function harness() {
     setRecoveryUpload: (upload) => calls.recoveryUploads.push(upload),
     setMessage: (message) => calls.messages.push(message),
     setScreen: (screen) => calls.screens.push(screen),
-  };
+  } as ReceiptIntakeWorkflowRuntime & { isIntakeCurrent(): boolean };
 
   return {
     runtime,
@@ -179,6 +181,7 @@ function harness() {
     setCurrentDraft: (next: ReviewDraft | null) => { currentDraft = next; },
     setActiveSessionId: (next: string | null) => { activeSessionId = next; },
     setActiveDraftId: (next: string | null) => { activeDraftId = next; },
+    setIntakeCurrent: (next: boolean) => { intakeCurrent = next; },
     setOperation: (next: OutboxRecord | null) => { operation = next; },
     setReplayResult: (next: ReplayDispatchResult | null) => { replayResult = next; },
   };
@@ -584,5 +587,39 @@ test("receipt analysis completion is ignored after the active session changes", 
   await createReceiptIntakeWorkflow(h.runtime).analyzeReceipt();
 
   assert.deepEqual(h.calls.messages, []);
+  assert.deepEqual(h.calls.screens, []);
+});
+
+test("receipt analysis completion keeps durable state but does not reopen review after leaving intake", async () => {
+  const h = harness();
+  const nextDraft = reviewDraft("draft-late");
+  let markReplayStarted!: () => void;
+  let releaseReplay!: () => void;
+  const replayStarted = new Promise<void>((resolve) => { markReplayStarted = resolve; });
+  const replayGate = new Promise<void>((resolve) => { releaseReplay = resolve; });
+  h.runtime.replayThroughOperation = async (operationId) => {
+    h.calls.replayed.push(operationId);
+    markReplayStarted();
+    await replayGate;
+    h.setActiveDraftId(nextDraft.id);
+    return {
+      kind: "receipt_draft_create",
+      payload: {
+        sessionId: "session-a",
+        uri: "file://receipt.jpg",
+        originalName: "receipt.jpg",
+      },
+      result: nextDraft,
+    };
+  };
+
+  const analysis = createReceiptIntakeWorkflow(h.runtime).analyzeReceipt();
+  await replayStarted;
+  h.setIntakeCurrent(false);
+  releaseReplay();
+  await analysis;
+
+  assert.equal(h.runtime.activeDraftId(), nextDraft.id);
+  assert.deepEqual(h.calls.replayed, ["receipt-draft:session-a"]);
   assert.deepEqual(h.calls.screens, []);
 });

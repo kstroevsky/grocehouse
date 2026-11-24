@@ -75,6 +75,10 @@ export default function App() {
     isReturnTargetCurrent: (returnTo) => screenRef.current === returnTo,
     showProductScreen: () => setScreen("product"),
   });
+  const productReturnScreenRef = useRef(productReturnScreen);
+  productReturnScreenRef.current = productReturnScreen;
+  const invalidateProductRequestsRef = useRef(invalidateProductRequests);
+  invalidateProductRequestsRef.current = invalidateProductRequests;
   const receiptReviewUiState = useReceiptReviewUiState(householdState.products, receiptState.draft);
   const inventoryUiState = useMobileInventoryUiState(householdState.movements);
   const appState = useRef(AppState.currentState);
@@ -133,23 +137,25 @@ export default function App() {
   }, [db]);
 
   useEffect(() => {
-    if (screen === "kitchen") return;
     const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
-      if (screen === "product") {
-        invalidateProductRequests();
-        setScreen(productReturnScreen);
+      const currentScreen = screenRef.current;
+      if (currentScreen === "kitchen") return false;
+      if (currentScreen === "product") {
+        invalidateProductRequestsRef.current();
+        setScreen(productReturnScreenRef.current);
       } else {
         setScreen("kitchen");
       }
       return true;
     });
     return () => subscription.remove();
-  }, [screen, productReturnScreen, invalidateProductRequests]);
+  }, []);
 
   const household = db ? householdRuntime(db) : null;
   const receiptRuntime = createMobileReceiptRuntime(db, access, household, {
     currentSession: () => receiptState.session,
     currentDraft: () => receiptState.draft,
+    isIntakeCurrent: () => screenRef.current === "intake",
     activeSessionIdRef: receiptState.activeSessionIdRef,
     activeDraftIdRef: receiptState.activeDraftIdRef,
     sessionGenerationRef: receiptState.sessionGenerationRef,

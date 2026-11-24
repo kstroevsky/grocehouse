@@ -74,6 +74,7 @@ export interface MobileReceiptWorkflowData {
 export interface MobileReceiptWorkflowState {
   currentSession(): ReceiptSessionRow | null;
   currentDraft(): ReviewDraft | null;
+  isIntakeCurrent(): boolean;
   activeSessionIdRef: CurrentRef<string | null>;
   activeDraftIdRef: CurrentRef<string | null>;
   sessionGenerationRef: CurrentRef<number>;
@@ -127,6 +128,7 @@ export function createMobileReceiptWorkflowsFromBindings(
     currentDraft: state.currentDraft,
     activeSessionId: () => state.activeSessionIdRef.current,
     activeDraftId: () => state.activeDraftIdRef.current,
+    isIntakeCurrent: state.isIntakeCurrent,
     beginSessionTransition: () => {
       const previous = {
         sessionId: state.activeSessionIdRef.current,

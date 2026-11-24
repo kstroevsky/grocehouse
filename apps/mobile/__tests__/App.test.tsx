@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react-native";
 import { eur, type ReceiptLineCandidate, type StocktakeSession } from "@groceries/domain";
+import { useCameraPermissions } from "expo-camera";
 import { useState } from "react";
 import { BackHandler } from "react-native";
 import App from "../App";
@@ -43,7 +44,16 @@ jest.mock("../src/receipts/review/receiptReviewUiState", () => ({ useReceiptRevi
 jest.mock("../src/stocktake/mobileStocktake", () => ({ createMobileStocktakeActions: jest.fn() }));
 jest.mock("../src/ui/mobileActionFeedback", () => ({ useMobileActionFeedback: jest.fn() }));
 
-let hardwareBackHandler: Parameters<typeof BackHandler.addEventListener>[1] | null = null;
+jest.mock("expo-camera", () => {
+  const React = require("react");
+  const { View } = require("react-native");
+  return {
+    CameraView: (props: object) => React.createElement(View, { ...props, testID: "barcode-camera" }),
+    useCameraPermissions: jest.fn(),
+  };
+});
+
+let hardwareBackHandlers: Array<Parameters<typeof BackHandler.addEventListener>[1]> = [];
 const invalidateProductRequests = jest.fn();
 
 const pantryItem: PantryItem = {
@@ -122,15 +132,21 @@ function productDetail(): ProductDetail {
 
 beforeEach(() => {
   jest.clearAllMocks();
-  hardwareBackHandler = null;
+  hardwareBackHandlers = [];
   jest.spyOn(BackHandler, "addEventListener").mockImplementation((eventName, handler) => {
-    if (eventName === "hardwareBackPress") hardwareBackHandler = handler;
+    if (eventName === "hardwareBackPress") hardwareBackHandlers.push(handler);
     return {
       remove: jest.fn(() => {
-        if (hardwareBackHandler === handler) hardwareBackHandler = null;
+        const index = hardwareBackHandlers.lastIndexOf(handler);
+        if (index >= 0) hardwareBackHandlers.splice(index, 1);
       }),
     };
   });
+  jest.mocked(useCameraPermissions).mockReturnValue([
+    { granted: true, status: "granted", canAskAgain: false, expires: "never" } as never,
+    jest.fn(async () => ({ granted: true } as never)),
+    jest.fn(async () => ({ granted: true } as never)),
+  ]);
 
   jest.mocked(useMobileHouseholdState).mockReturnValue({
     pantry: [pantryItem],
@@ -190,15 +206,23 @@ beforeEach(() => {
     reportError: jest.fn(),
   });
 
-  jest.mocked(useReceiptReviewUiState).mockReturnValue({
-    productOptions: [],
-    showProductMatching: false,
-    matchingLineId: null,
-    productSearch: "",
-    setMatchingLineId: jest.fn(),
-    setProductSearch: jest.fn(),
-    toggleProductMatching: jest.fn(),
-    toggleMatch: jest.fn(),
+  jest.mocked(useReceiptReviewUiState).mockImplementation(() => {
+    const [showProductMatching, setShowProductMatching] = useState(false);
+    const [matchingLineId, setMatchingLineId] = useState<string | null>(null);
+    const [productSearch, setProductSearch] = useState("");
+    return {
+      productOptions: [],
+      showProductMatching,
+      matchingLineId,
+      productSearch,
+      setMatchingLineId,
+      setProductSearch,
+      toggleProductMatching: () => setShowProductMatching((shown) => !shown),
+      toggleMatch: (lineId) => {
+        setMatchingLineId((current) => current === lineId ? null : lineId);
+        setProductSearch("");
+      },
+    };
   });
 
   jest.mocked(useMobileInventoryUiState).mockReturnValue({
@@ -281,7 +305,7 @@ beforeEach(() => {
       setUsdaQuery: jest.fn(),
       setProductDetail: setDetail,
       clearProductDetail: jest.fn(),
-      invalidateProductRequests,
+      invalidateProductRequests: () => invalidateProductRequests(),
       openProductDetail: (_productId, nextReturnTo) => {
         setReturnTo(nextReturnTo as string);
         setDetail(productDetail());
@@ -302,7 +326,12 @@ afterEach(() => {
 function pressHardwareBack(): boolean {
   let handled = false;
   act(() => {
-    handled = hardwareBackHandler?.() === true;
+    for (let index = hardwareBackHandlers.length - 1; index >= 0; index -= 1) {
+      if (hardwareBackHandlers[index]?.() === true) {
+        handled = true;
+        break;
+      }
+    }
   });
   return handled;
 }
@@ -338,4 +367,23 @@ test("App entry flow wires navigation through every rendered mobile screen", asy
   expect(pressHardwareBack()).toBe(true);
   expect(invalidateProductRequests).toHaveBeenCalledTimes(1);
   expect(screen.getByRole("header", { name: "Kitchen" })).toBeTruthy();
+});
+
+test("hardware Back closes the receipt scanner after a parent rerender and keeps review open", async () => {
+  const view = render(<App />);
+
+  await waitFor(() => expect(screen.getByRole("button", { name: "Resume review" })).toBeEnabled());
+  fireEvent.press(screen.getByRole("button", { name: "Resume review" }));
+  await waitFor(() => expect(screen.getByRole("header", { name: "Review receipt" })).toBeTruthy());
+
+  fireEvent.press(screen.getByRole("button", { name: /Review product matches/ }));
+  fireEvent.press(screen.getByRole("button", { name: "Match product for Whole milk" }));
+  fireEvent.press(screen.getByRole("button", { name: "Scan barcode for Whole milk" }));
+  await waitFor(() => expect(screen.getByTestId("barcode-camera")).toBeTruthy());
+
+  view.rerender(<App />);
+  expect(pressHardwareBack()).toBe(true);
+
+  expect(screen.queryByTestId("barcode-camera")).toBeNull();
+  expect(screen.getByRole("header", { name: "Review receipt" })).toBeTruthy();
 });

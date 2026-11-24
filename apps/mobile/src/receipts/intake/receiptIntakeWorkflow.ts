@@ -44,6 +44,7 @@ export interface ReceiptIntakeWorkflowRuntime {
   currentDraft(): ReviewDraft | null;
   activeSessionId(): string | null;
   activeDraftId(): string | null;
+  isIntakeCurrent(): boolean;
   beginSessionTransition(): ReceiptSessionTransition;
   restoreSessionTransition(previous: ReceiptSessionTransition): void;
   activateSession(session: ReceiptSessionRow): void;
@@ -225,7 +226,7 @@ export function createReceiptIntakeWorkflow(runtime: ReceiptIntakeWorkflowRuntim
         if (runtime.activeSessionId() === sessionId) {
           runtime.setActiveSession(nextSession);
           runtime.setActiveDraft(acceptedDraft);
-          runtime.setScreen("review");
+          if (runtime.isIntakeCurrent()) runtime.setScreen("review");
         }
         return;
       }
@@ -256,7 +257,11 @@ export function createReceiptIntakeWorkflow(runtime: ReceiptIntakeWorkflowRuntim
     }
     if (dispatched.kind !== "receipt_draft_create") throw new Error("Unexpected receipt analysis replay result");
     const nextDraft = dispatched.result as ReviewDraft;
-    if (runtime.activeSessionId() === sessionId && runtime.activeDraftId() === nextDraft.id) {
+    if (
+      runtime.activeSessionId() === sessionId
+      && runtime.activeDraftId() === nextDraft.id
+      && runtime.isIntakeCurrent()
+    ) {
       runtime.setScreen("review");
     }
   }
