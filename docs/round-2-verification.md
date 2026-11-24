@@ -61,6 +61,19 @@ All commands below used Node 22.23.5. Full logs were kept outside the repository
 
 The locally executable post-review gates are green. Native Android upgrade behavior, native iOS upgrade behavior, native process restart behavior, retained URI behavior on a native platform, device or simulator offline replay, older installed-client compatibility, real-receipt extraction accuracy, native HEIC conversion and processing, and the native history scroll gesture still require their platform or product evidence. PostgreSQL-specific receipt ownership is exercised by the fresh zero-skip PostgreSQL gate, while real extraction quality remains a separate held-out corpus gate.
 
+### Receipt replay follow-up
+
+Commit `56d6a78` closes the two replay defects reproduced after `8e6a82a`.
+
+| Finding | Resolution and regression evidence |
+| --- | --- |
+| Previously accepted HEIC upload can be replayed after a lost response | Receipt draft replay now uses the persisted attempt count to reconcile a previously attempted intake by ID before touching historical media. A `404` reconciliation result falls through to the existing normalization and upload path. The focused transport regressions cover both accepted and not-yet-accepted intakes. A SQLite durability regression loses the first upload response, reopens the database, preserves attempt `1`, and confirms the resumed replay resolves the accepted intake without a second image preparation or multipart upload. |
+| Write queued during an active replay can remain pending | Concurrent `replayQueuedOperations()` calls now share the active drain. An overlapping request marks the drain for another snapshot after the current successful snapshot completes, so work queued while the first request is in flight is dispatched before both callers resolve. The replay still stops on the first failure and keeps network dispatch outside the local-mutation serialization boundary. |
+
+Fresh follow-up checks used Node 22.23.5. `pnpm --filter @groceries/mobile typecheck` passed. `pnpm --filter @groceries/mobile test` passed with 326 Node tests and 18 rendered Jest tests. The durability integration file passed 13 of 13 tests, including the new receipt lost-response restart case and the existing competing-claim case. `git diff --check` passed before the implementation commit.
+
+The native rollout gates remain open. The image-manipulation dependency still requires fresh Android and iOS native builds, and native HEIC conversion, upgrade persistence, retained URI behavior, process restart, and device or simulator offline replay still require platform evidence.
+
 ## Round-two implementation evidence
 
 | Slice | Executed evidence |
