@@ -185,3 +185,40 @@ test("public price observations remain separate and reject a mismatched product 
     await db.close();
   }
 });
+
+test("public product detail preserves numeric and nullable price behavior for existing consumers", async (context) => {
+  const { app, db } = await createTestServer();
+  context.after(() => app.close());
+
+  const product = await db.transaction((tx) => persistOpenFoodFactsProduct(tx, openFoodFactsProduct()));
+  await db.transaction((tx) => persistOpenPrices(tx, product.id, barcode, [{
+    id: "price-legacy-wire",
+    productCode: barcode,
+    price: 1.25,
+    currency: "EUR",
+  }]));
+
+  const response = await app.inject({
+    method: "GET",
+    url: `/products/${encodeURIComponent(product.id)}`,
+  });
+  assert.equal(response.statusCode, 200, response.body);
+  const price = response.json<{
+    detail: {
+      publicPrices: Array<{
+        price: number;
+        date: string | null;
+        pricePer: string | null;
+        receiptQuantity?: number;
+        storeName: string | null;
+      }>;
+    };
+  }>().detail.publicPrices[0];
+  assert.ok(price);
+  assert.equal(typeof price.price, "number");
+  assert.equal(price.price, 1.25);
+  assert.equal(price.date, null);
+  assert.equal(price.pricePer, null);
+  assert.equal("receiptQuantity" in price, false);
+  assert.equal(price.storeName, null);
+});
