@@ -18,6 +18,23 @@ function headers(householdId: string, memberId: string) {
   };
 }
 
+test("household revisions hash the JSON wire representation", () => {
+  const timestamp = new Date("2026-11-24T01:00:00.000Z");
+  const pantryWithDate = [{ lotId: "lot:wire-date", observedAt: timestamp }];
+  const pantryFromWire = JSON.parse(JSON.stringify(pantryWithDate)) as unknown[];
+  assert.equal(
+    householdPantryRevision(householdOne, pantryWithDate),
+    householdPantryRevision(householdOne, pantryFromWire),
+  );
+
+  const snapshotWithDate = { pantry: pantryWithDate, movements: [{ occurredAt: timestamp }] };
+  const snapshotFromWire = JSON.parse(JSON.stringify(snapshotWithDate)) as unknown;
+  assert.equal(
+    householdSnapshotRevision(householdOne, snapshotWithDate),
+    householdSnapshotRevision(householdOne, snapshotFromWire),
+  );
+});
+
 async function seed(db: Database) {
   await db.query(
     `INSERT INTO households(id, display_name)
