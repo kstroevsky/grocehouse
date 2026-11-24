@@ -18,8 +18,11 @@ type HouseholdListReader = (db: DatabaseSession, householdId: string) => Promise
 type HouseholdValueReader = (db: DatabaseSession, householdId: string) => Promise<unknown>;
 
 const HOUSEHOLD_BACKUP_HTTP_LIMIT_BYTES = 4 * 1024 * 1024;
-const HOUSEHOLD_BACKUP_TOO_LARGE_MESSAGE =
-  "Logical household backup exceeds the 4 MiB API limit. Use the PostgreSQL backup plus retained receipt media recovery procedure.";
+
+function householdBackupTooLargeMessage(databaseKind: Database["kind"]): string {
+  const databaseName = databaseKind === "pglite" ? "PGlite" : "PostgreSQL";
+  return `Logical household backup exceeds the 4 MiB API limit. Use the ${databaseName} backup plus retained receipt media recovery procedure.`;
+}
 
 interface HouseholdRouteDependencies {
   db: Database;
@@ -53,7 +56,7 @@ export function registerHouseholdRoutes(
     const access = accessFor(request);
     const backup = await exportHouseholdBackup(db, access.householdId);
     if (Buffer.byteLength(JSON.stringify(backup)) > HOUSEHOLD_BACKUP_HTTP_LIMIT_BYTES) {
-      throw apiError(413, HOUSEHOLD_BACKUP_TOO_LARGE_MESSAGE);
+      throw apiError(413, householdBackupTooLargeMessage(db.kind));
     }
     return { backup };
   });
@@ -92,7 +95,7 @@ export function registerHouseholdRoutes(
     bodyLimit: HOUSEHOLD_BACKUP_HTTP_LIMIT_BYTES,
     errorHandler(error: Error & { code?: string }) {
       if (error.code === "FST_ERR_CTP_BODY_TOO_LARGE") {
-        throw apiError(413, HOUSEHOLD_BACKUP_TOO_LARGE_MESSAGE);
+        throw apiError(413, householdBackupTooLargeMessage(db.kind));
       }
       throw error;
     },

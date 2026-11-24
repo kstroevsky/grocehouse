@@ -24,10 +24,16 @@ const receiptBytes = Buffer.from("grocehouse recovery rehearsal receipt\n", "utf
 const receiptSha256 = createHash("sha256").update(receiptBytes).digest("hex");
 const access: AccessContext = { householdId, memberId };
 
-async function requirePostgres(databaseUrl: string): Promise<Database> {
+type DatabaseKind = Database["kind"];
+
+async function requireDatabaseKind(databaseUrl: string, expectedKind: DatabaseKind): Promise<Database> {
   const db = await openDatabase(databaseUrl);
-  assert.equal(db.kind, "postgres", "recovery rehearsal requires PostgreSQL");
+  assert.equal(db.kind, expectedKind, `recovery rehearsal requires ${expectedKind}`);
   return db;
+}
+
+async function requirePostgres(databaseUrl: string): Promise<Database> {
+  return requireDatabaseKind(databaseUrl, "postgres");
 }
 
 async function seedIdentityAndProduct(db: Database): Promise<void> {
@@ -121,8 +127,8 @@ async function seedMedia(db: Database, mediaRoot: string): Promise<void> {
   );
 }
 
-async function seedCurrent(databaseUrl: string, mediaRoot: string): Promise<void> {
-  const db = await requirePostgres(databaseUrl);
+async function seedCurrent(databaseUrl: string, mediaRoot: string, expectedKind: DatabaseKind): Promise<void> {
+  const db = await requireDatabaseKind(databaseUrl, expectedKind);
   try {
     await seedIdentityAndProduct(db);
     await seedLedger(db);
@@ -209,8 +215,8 @@ async function verifyHistoricalOperation(db: Database): Promise<void> {
   assert.equal(new Date(operation.rows[0]!.original_event_at).toISOString(), historicalTime);
 }
 
-async function verifyCurrent(databaseUrl: string, mediaRoot: string): Promise<void> {
-  const db = await requirePostgres(databaseUrl);
+async function verifyCurrent(databaseUrl: string, mediaRoot: string, expectedKind: DatabaseKind): Promise<void> {
+  const db = await requireDatabaseKind(databaseUrl, expectedKind);
   try {
     const rules = await listMinimumStockRules(db, householdId);
     assert.equal(rules.length, 1);
@@ -315,8 +321,13 @@ async function verifyLegacy(databaseUrl: string, mediaRoot: string): Promise<voi
   }
 }
 
-async function verifyMediaFailure(databaseUrl: string, mediaRoot: string, mode: "missing" | "corrupt"): Promise<void> {
-  const db = await requirePostgres(databaseUrl);
+async function verifyMediaFailure(
+  databaseUrl: string,
+  mediaRoot: string,
+  mode: "missing" | "corrupt",
+  expectedKind: DatabaseKind,
+): Promise<void> {
+  const db = await requireDatabaseKind(databaseUrl, expectedKind);
   try {
     const source = await db.query<{ media_storage_key: string; sha256: string }>(
       "SELECT media_storage_key,sha256 FROM receipt_sources WHERE id=$1 AND household_id=$2",
@@ -352,17 +363,22 @@ async function migrateDirectory(databaseUrl: string, directory: string): Promise
   }
 }
 
-const [mode, databaseUrl, argument] = process.argv.slice(2);
+const [mode, databaseUrl, argument, databaseKindArgument = "postgres"] = process.argv.slice(2);
 assert.ok(mode, "recovery rehearsal mode is required");
 assert.ok(databaseUrl, "recovery rehearsal database URL is required");
 assert.ok(argument, "recovery rehearsal media root or migration directory is required");
+assert.ok(
+  databaseKindArgument === "postgres" || databaseKindArgument === "pglite",
+  "recovery rehearsal database kind must be postgres or pglite",
+);
+const databaseKind: DatabaseKind = databaseKindArgument;
 
 switch (mode) {
   case "seed-current":
-    await seedCurrent(databaseUrl, argument);
+    await seedCurrent(databaseUrl, argument, databaseKind);
     break;
   case "verify-current":
-    await verifyCurrent(databaseUrl, argument);
+    await verifyCurrent(databaseUrl, argument, databaseKind);
     break;
   case "seed-legacy":
     await seedLegacy(databaseUrl, argument);
@@ -371,10 +387,10 @@ switch (mode) {
     await verifyLegacy(databaseUrl, argument);
     break;
   case "verify-media-missing":
-    await verifyMediaFailure(databaseUrl, argument, "missing");
+    await verifyMediaFailure(databaseUrl, argument, "missing", databaseKind);
     break;
   case "verify-media-corrupt":
-    await verifyMediaFailure(databaseUrl, argument, "corrupt");
+    await verifyMediaFailure(databaseUrl, argument, "corrupt", databaseKind);
     break;
   case "migrate-directory":
     await migrateDirectory(databaseUrl, argument);

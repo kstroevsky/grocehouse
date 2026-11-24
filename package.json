@@ -14,7 +14,10 @@
     "db:reset": "pnpm --filter @groceries/api db:reset",
     "db:smoke": "pnpm --filter @groceries/api db:smoke",
     "db:backup": "bash scripts/db-backup.sh",
+    "db:backup:pglite": "pnpm --filter @groceries/api db:pglite:backup",
+    "db:restore:pglite": "pnpm --filter @groceries/api db:pglite:restore",
     "db:recovery:verify": "bash scripts/postgres-recovery-rehearsal.sh",
+    "db:recovery:verify:pglite": "bash scripts/pglite-recovery-rehearsal.sh",
     "fixtures:write": "pnpm --filter @groceries/testing fixtures:write",
     "p0:verify": "bash scripts/p0-verify.sh",
     "device:check": "bash scripts/android-target.sh get-state"

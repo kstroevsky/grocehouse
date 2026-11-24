@@ -79,7 +79,25 @@ Receipt and recovery images selected on mobile are copied into app document stor
 
 ## Database and backups
 
-PGlite is the default local API database. Use the bundled PostgreSQL service with these commands.
+PGlite is the default local API database. For a complete PGlite recovery point, stop API writers, archive the PGlite data directory, and archive the matching retained receipt-media root.
+
+```bash
+export RECOVERY_DIR=/secure/grocehouse-recovery
+mkdir -p "$RECOVERY_DIR"
+pnpm db:backup:pglite "$RECOVERY_DIR/pglite-data.tgz"
+tar -C "$GROCERIES_RECEIPT_MEDIA_DIR" -cf "$RECOVERY_DIR/receipt-media.tar" .
+```
+
+Restore into a new empty PGlite data directory, restore the matching media archive into an empty media root, then apply any migrations added after the archive was created.
+
+```bash
+pnpm db:restore:pglite "$PGLITE_DUMP" "$RECOVERY_PGLITE_DIR"
+mkdir -p "$RECOVERY_MEDIA_DIR"
+tar -C "$RECOVERY_MEDIA_DIR" -xf "$RECOVERY_MEDIA_ARCHIVE"
+DATABASE_URL="pglite:$RECOVERY_PGLITE_DIR" pnpm db:migrate
+```
+
+Use the bundled PostgreSQL service with these commands.
 
 ```bash
 docker compose up -d postgres
@@ -113,11 +131,12 @@ DATABASE_URL="$RECOVERY_DATABASE_URL" pnpm db:migrate
 
 The server media namespace is content-addressed and currently has no automatic garbage collection. A process interruption or a race after filesystem publication and before the database reference commits can leave an unreferenced object. Do not delete unreferenced digests by age alone. Any future reconciliation must compare database references, allow a grace window for in-flight writers, and preserve shared duplicate content.
 
-The logical household backup API has a 4 MiB payload envelope. Backups within that envelope can be exported, validated and imported through the household backup routes. Larger households receive HTTP 413 guidance to use the PostgreSQL plus retained-media recovery procedure above. The v1 logical payload remains unchanged.
+The logical household backup API has a 4 MiB payload envelope. Backups within that envelope can be exported, validated and imported through the household backup routes. Larger households receive HTTP 413 guidance to use the recovery procedure for the active database kind plus retained receipt media. The v1 logical payload remains unchanged.
 
-Run the disposable recovery rehearsal with this command. It restores a populated PostgreSQL 17 dump and matching media snapshot into separate targets, checks rules, explicit and derived shopping intents, ledger references, historical committed operations and media readability, exercises missing and corrupt media, and restores a schema-020 archive before applying migrations 021–022.
+Run both disposable recovery rehearsals with these commands. The PGlite rehearsal snapshots and restores the default database together with retained media, checks the same representative durable state as the PostgreSQL rehearsal, and exercises missing and corrupt media. The PostgreSQL rehearsal additionally restores a schema-020 archive before applying migrations 021–022.
 
 ```bash
+pnpm db:recovery:verify:pglite
 pnpm db:recovery:verify
 ```
 

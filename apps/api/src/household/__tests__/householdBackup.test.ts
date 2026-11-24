@@ -262,7 +262,7 @@ test("logical backup envelope rejects just-over-limit payloads without import si
       payload: rawOversized,
     });
     assert.equal(response.statusCode, 413, response.body);
-    assert.match(response.body, /PostgreSQL backup/i);
+    assert.match(response.body, target.db.kind === "pglite" ? /PGlite backup/i : /PostgreSQL backup/i);
   }
 
   const afterProducts = await target.db.query<{ count: number }>("SELECT count(*)::int AS count FROM products");
@@ -273,7 +273,7 @@ test("logical backup envelope rejects just-over-limit payloads without import si
   await addLargePrivateProducts(source.db, 210);
   const oversizedExport = await source.app.inject({ method: "GET", url: "/household/backup", headers: headers() });
   assert.equal(oversizedExport.statusCode, 413);
-  assert.match(oversizedExport.body, /PostgreSQL backup/i);
+  assert.match(oversizedExport.body, source.db.kind === "pglite" ? /PGlite backup/i : /PostgreSQL backup/i);
 });
 
 test("backup validator rejects cross-household, unsupported, and internally inconsistent payloads", async (context) => {
