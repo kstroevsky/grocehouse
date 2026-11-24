@@ -155,7 +155,7 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
   });
   const accessByRequest = new WeakMap<FastifyRequest, AccessContext>();
   app.addHook("preHandler", async (request) => {
-    if (request.url === "/health") return;
+    if (request.url === "/health" || request.url === "/ready") return;
     accessByRequest.set(request, await requireRequestAccess(db, request));
   });
   const accessFor = (request: FastifyRequest): AccessContext => {

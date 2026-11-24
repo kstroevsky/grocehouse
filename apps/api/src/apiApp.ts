@@ -9,12 +9,20 @@ interface ApiAppOptions {
 }
 
 export async function createApiApp(db: Database, options: ApiAppOptions = {}) {
-  const app = Fastify({ logger: options.logger ?? false });
+  const app = Fastify({ logger: options.logger ?? false, forceCloseConnections: "idle" });
 
   await app.register(multipart, {
     limits: { files: 1, fileSize: 25 * 1024 * 1024 },
   });
   app.get("/health", async () => ({ status: "ok", service: "groceries-api", phase: "P2", database: db.kind }));
+  app.get("/ready", async (_request, reply) => {
+    try {
+      await db.query("SELECT 1 AS ready");
+      return { status: "ready", service: "groceries-api", database: db.kind };
+    } catch {
+      return reply.code(503).send({ status: "unavailable", service: "groceries-api", database: db.kind });
+    }
+  });
   registerP1Routes(app, db, options.routeDependencies);
   app.addHook("onClose", async () => db.close());
 

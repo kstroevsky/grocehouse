@@ -31,6 +31,7 @@ const productionRouteTree = `├── /health (GET, HEAD)
 ├── /history/purchases (GET, HEAD)
 ├── /history/prices (GET, HEAD)
 ├── /history/movements (GET, HEAD)
+├── /ready (GET, HEAD)
 ├── /receipt-drafts/from-image (POST)
 ├── /receipt-drafts/:draftId (GET, HEAD)
 │   ├── /recovery-photos (POST, GET, HEAD)
@@ -105,9 +106,52 @@ test("production API composition preserves the route inventory and excludes fixt
       phase: "P2",
       database: "pglite",
     });
+
+    const ready = await app.inject({ method: "GET", url: "/ready" });
+    assert.equal(ready.statusCode, 200, ready.body);
+    assert.deepEqual(ready.json(), {
+      status: "ready",
+      service: "groceries-api",
+      database: "pglite",
+    });
   } finally {
     await app.close();
   }
+});
+
+test("readiness returns a privacy-safe 503 while liveness stays available when the database is down", async () => {
+  const closeCalls: number[] = [];
+  const db = {
+    kind: "postgres" as const,
+    async query() {
+      throw new Error("sensitive database failure detail");
+    },
+    async exec() {},
+    async transaction<T>() {
+      throw new Error("transaction should not run");
+    },
+    async close() {
+      closeCalls.push(1);
+    },
+  };
+  const app = await createApiApp(db);
+
+  try {
+    const health = await app.inject({ method: "GET", url: "/health" });
+    assert.equal(health.statusCode, 200, health.body);
+
+    const ready = await app.inject({ method: "GET", url: "/ready" });
+    assert.equal(ready.statusCode, 503, ready.body);
+    assert.deepEqual(ready.json(), {
+      status: "unavailable",
+      service: "groceries-api",
+      database: "postgres",
+    });
+    assert.equal(ready.body.includes("sensitive database failure detail"), false);
+  } finally {
+    await app.close();
+  }
+  assert.equal(closeCalls.length, 1);
 });
 
 test("production API composition accepts multipart receipt uploads and retains their source", async () => {
