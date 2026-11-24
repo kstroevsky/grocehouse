@@ -87,6 +87,19 @@ Fresh verification used Node 22.23.5. The focused replay and durability run pass
 
 The native rollout gates remain open. Fresh Android and iOS native builds, native HEIC conversion, upgrade persistence, retained URI behavior, process restart, device or simulator offline replay, older installed-client compatibility, real-receipt extraction accuracy, and the native history scroll gesture still require their platform or product evidence.
 
+### Foreground replay completion follow-up
+
+Commit `a7314df` closes the foreground replay regression reproduced after the shared production drain was introduced.
+
+| Finding | Resolution and regression evidence |
+| --- | --- |
+| A foreground replay could stay busy until unrelated later queue work finished | Targeted replay now has per-operation completion waiters shared by the active drain. A target resolves only after dispatch, serialized local apply, and outbox clear complete, while the shared drain can continue with later rows. A coordinator regression holds the later dispatch in flight and proves the target settles first. A file-backed SQLite regression exercises the production receipt workflow through `createReceiptMediaActions()` and `runBusy()`, then proves the accepted receipt reaches review with `busy=false`, its outbox row cleared, and the later write still sending. |
+| A later shared-drain failure could replace an already successful foreground action with an error | Once a target has applied and cleared, its waiter is resolved independently from the remaining shared drain. A coordinator regression injects a later `pendingRows()` failure and proves the cleared target remains successful. A production-style SQLite regression follows a successful receipt with a later `503` stock write and proves the receipt stays in review with no foreground error while the later row returns to pending and the background drain reports one success and one failure. |
+
+Fresh verification used Node 22.23.5. The focused coordinator suite passed 19 of 19 tests, and the combined replay plus file-backed durability run passed 36 of 36 tests. `pnpm --filter @groceries/mobile test` passed with 334 Node tests and 18 rendered Jest tests. `pnpm typecheck` passed across all participating workspaces. `pnpm boundaries:check` passed, and `git diff --check` passed before the implementation commit.
+
+The native rollout gates remain open. Fresh Android and iOS native builds, native HEIC conversion, upgrade persistence, retained URI behavior, process restart, device or simulator offline replay, older installed-client compatibility, real-receipt extraction accuracy, and the native history scroll gesture still require their platform or product evidence.
+
 ## Round-two implementation evidence
 
 | Slice | Executed evidence |
