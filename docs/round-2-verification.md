@@ -100,6 +100,12 @@ Fresh verification used Node 22.23.5. The focused coordinator suite passed 19 of
 
 The native rollout gates remain open. Fresh Android and iOS native builds, native HEIC conversion, upgrade persistence, retained URI behavior, process restart, device or simulator offline replay, older installed-client compatibility, real-receipt extraction accuracy, and the native history scroll gesture still require their platform or product evidence.
 
+### Held-out scorer gate follow-up
+
+Commit `63ec99b` makes the held-out scorer return a nonzero process status for every incomplete or failed quality gate. A CLI regression launches the real scorer through Node and `tsx` with empty manifest and run files, then verifies exit status 1, `gateStatus: "open"`, and reported reasons. Fresh verification used Node 22.23.5. `pnpm --filter @groceries/testing test` passed 14 of 14 tests, `pnpm --filter @groceries/testing typecheck` passed, and the default `pnpm --filter @groceries/testing p2:score` invocation exited 1 with `gateStatus: "open"`, zero held-out receipts, and zero complete runs. `git diff --check` passed before the implementation commit.
+
+The held-out receipt quality gate remains open. The repository still has zero real held-out receipts and zero completed held-out runs, so this change only prevents an incomplete gate from appearing successful to automation.
+
 ## Round-two implementation evidence
 
 | Slice | Executed evidence |
