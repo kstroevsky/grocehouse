@@ -5,6 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import type { ReceiptDraft } from "@groceries/domain";
 import { edekaReceipt } from "@groceries/testing";
+import { openDatabase } from "../../db/client.js";
 import { createTestDatabase } from "../../db/testDatabase.js";
 import { createApiApp } from "../../apiApp.js";
 import { createLocalReceiptMediaStore } from "../../receipts/receiptMediaStore.js";
@@ -111,6 +112,26 @@ test("production API composition preserves the route inventory and excludes fixt
     assert.equal(ready.statusCode, 200, ready.body);
     assert.deepEqual(ready.json(), {
       status: "ready",
+      service: "groceries-api",
+      database: "pglite",
+    });
+  } finally {
+    await app.close();
+  }
+});
+
+test("readiness stays unavailable while the database schema is unmigrated", async () => {
+  const db = await openDatabase("pglite:");
+  const app = await createApiApp(db);
+
+  try {
+    const health = await app.inject({ method: "GET", url: "/health" });
+    assert.equal(health.statusCode, 200, health.body);
+
+    const ready = await app.inject({ method: "GET", url: "/ready" });
+    assert.equal(ready.statusCode, 503, ready.body);
+    assert.deepEqual(ready.json(), {
+      status: "unavailable",
       service: "groceries-api",
       database: "pglite",
     });

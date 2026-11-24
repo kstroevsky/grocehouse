@@ -28,8 +28,12 @@ export class MigrationApplyError extends Error {
   }
 }
 
+export async function loadMigrationNames(directory = migrationsDirectory): Promise<string[]> {
+  return (await readdir(directory)).filter((name) => name.endsWith(".sql")).sort();
+}
+
 async function loadMigrations(directory: string): Promise<Migration[]> {
-  const names = (await readdir(directory)).filter((name) => name.endsWith(".sql")).sort();
+  const names = await loadMigrationNames(directory);
   return Promise.all(names.map(async (name) => ({
     name,
     sql: await readFile(resolve(directory, name), "utf8"),
