@@ -18,6 +18,22 @@ test("recovery crop maps a detector region onto the retained image", () => {
   });
 });
 
+test("recovery crop uses display-oriented portrait dimensions without remapping the region", () => {
+  const layout = recoveryCropLayout(
+    { width: 800, height: 1200 },
+    { x: 0.25, y: 0.1, width: 0.5, height: 0.25 },
+  );
+
+  assert.deepEqual(layout, {
+    viewportWidth: 160,
+    viewportHeight: 120,
+    imageWidth: 320,
+    imageHeight: 480,
+    imageLeft: -80,
+    imageTop: -48,
+  });
+});
+
 test("recovery crop clips provider regions that extend past the image", () => {
   const layout = recoveryCropLayout(
     { width: 1000, height: 600 },

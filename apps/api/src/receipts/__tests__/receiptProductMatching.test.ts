@@ -251,3 +251,108 @@ test("receipt product matching service matches the public guarded barcode workfl
     await db.close();
   }
 });
+
+test("late barcode provider results recheck the receipt revision before applying a decision", async () => {
+  const { app, db } = await createHarness();
+  const originalFetch = globalThis.fetch;
+  let markProviderStarted!: () => void;
+  let releaseProvider!: (response: Response) => void;
+  const providerStarted = new Promise<void>((resolve) => {
+    markProviderStarted = resolve;
+  });
+  const providerResponse = new Promise<Response>((resolve) => {
+    releaseProvider = resolve;
+  });
+  globalThis.fetch = (async () => {
+    markProviderStarted();
+    return providerResponse;
+  }) as typeof fetch;
+
+  try {
+    const { draft, line } = await createKauflandDraft(app, "matching-service-late-provider");
+    const operationId = "matching-service-late-provider-operation";
+    const initialDecision = await db.query<{
+      product_id: string | null;
+      product_resolution: string | null;
+    } & Record<string, unknown>>(
+      `SELECT product_id, product_resolution
+         FROM receipt_line_candidates
+        WHERE id=$1 AND draft_id=$2`,
+      [line.id, draft.id],
+    );
+    const resolution = resolveDraftLineWithBarcode(
+      db,
+      LEGACY_HOUSEHOLD_ID,
+      draft.id,
+      line.id,
+      barcode,
+      "barcode",
+      undefined,
+      {
+        operationId,
+        reviewRevision: draft.reviewRevision,
+        productMatchRevision: draft.productMatchRevision,
+        eventAt: "2026-11-23T01:02:00.000Z",
+      },
+    );
+
+    await providerStarted;
+    const edit = await app.inject({
+      method: "PATCH",
+      url: `/receipt-drafts/${draft.id}/lines/${line.id}`,
+      payload: { paidMinor: 123 },
+    });
+    assert.equal(edit.statusCode, 200, edit.body);
+
+    releaseProvider(jsonResponse({
+      status: "success",
+      product: {
+        code: barcode,
+        product_name: "Late provider product",
+        brands: "Example",
+      },
+    }));
+
+    await assert.rejects(resolution, (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.equal((error as Error & { statusCode?: number }).statusCode, 409);
+      assert.match(error.message, /Receipt draft changed/);
+      return true;
+    });
+
+    const decision = await db.query<{
+      product_id: string | null;
+      product_resolution: string | null;
+    } & Record<string, unknown>>(
+      `SELECT product_id, product_resolution
+         FROM receipt_line_candidates
+        WHERE id=$1 AND draft_id=$2`,
+      [line.id, draft.id],
+    );
+    assert.deepEqual(decision.rows, initialDecision.rows);
+
+    const operations = await db.query<{ state: string } & Record<string, unknown>>(
+      `SELECT state
+         FROM operation_intents
+        WHERE household_id=$1 AND client_operation_id=$2`,
+      [LEGACY_HOUSEHOLD_ID, operationId],
+    );
+    assert.equal(operations.rows.length, 0);
+
+    const metrics = await db.query<{
+      barcode_scan_count: number | string;
+      correction_count: number | string;
+    } & Record<string, unknown>>(
+      `SELECT barcode_scan_count, correction_count
+         FROM matching_session_metrics
+        WHERE receipt_draft_id=$1 AND household_id=$2`,
+      [draft.id, LEGACY_HOUSEHOLD_ID],
+    );
+    assert.equal(Number(metrics.rows[0]?.barcode_scan_count), 0);
+    assert.equal(Number(metrics.rows[0]?.correction_count), 0);
+  } finally {
+    globalThis.fetch = originalFetch;
+    await app.close();
+    await db.close();
+  }
+});

@@ -67,6 +67,14 @@ function multipartPayload(bytes: Buffer, filename: string) {
   };
 }
 
+function jpegUploadBytes(label: string): Buffer {
+  return Buffer.concat([
+    Buffer.from([0xff, 0xd8, 0xff, 0xe0]),
+    Buffer.from(label),
+    Buffer.from([0xff, 0xd9]),
+  ]);
+}
+
 interface ApiInjectResponse {
   statusCode: number;
   body: string;
@@ -773,7 +781,7 @@ test("clear completed before recovery cleanup interruption retains server media 
   const temporary = temporaryDatabasePath();
   let testDatabase = await openMigratedDatabase(temporary.filename);
   const operationId = "r07-recovery-clear-before-cleanup";
-  const mediaBytes = Buffer.from("r07 durable recovery media");
+  const mediaBytes = jpegUploadBytes("r07 durable recovery media");
   const payload = {
     draftId,
     photoId: "photo-r07-recovery",
@@ -854,6 +862,149 @@ test("clear completed before recovery cleanup interruption retains server media 
   } finally {
     testDatabase.close();
     temporary.cleanup();
+  }
+});
+
+test("stale recovery assignment becomes a durable failed row through the real mobile replay transport", async (context) => {
+  const server = await createApiTestServer();
+  context.after(() => server.app.close());
+  const originalFetch = globalThis.fetch;
+  const originalHouseholdId = process.env.EXPO_PUBLIC_GROCERIES_HOUSEHOLD_ID;
+  const originalMemberId = process.env.EXPO_PUBLIC_GROCERIES_MEMBER_ID;
+  const productId = "gtin:0400000000711";
+  const photoId = "photo-r11-stale-assignment";
+  const candidateId = "candidate-r11-stale-assignment";
+  const operationId = "r11-stale-recovery-assignment";
+
+  await server.db.query(
+    `INSERT INTO products(id, kind, display_name, owner_household_id)
+     VALUES($1,'packaged','R11 recovery product',NULL)`,
+    [productId],
+  );
+  const created = await server.app.inject({
+    method: "POST",
+    url: "/receipt-drafts/from-fixture",
+    headers: accessHeaders,
+    payload: {
+      intakeId: "r11-stale-recovery-assignment",
+      fixtureId: "kaufland",
+      originalName: "r11-stale-recovery-assignment.jpg",
+    },
+  });
+  assert.equal(created.statusCode, 200, created.body);
+  const draft = created.json<{ draft: ReviewDraft }>().draft;
+  const line = draft.lines.find((candidate) => candidate.role === "stock");
+  assert.ok(line);
+
+  const multipart = multipartPayload(jpegUploadBytes("r11 durable recovery evidence"), "r11-recovery.jpg");
+  const uploaded = await server.app.inject({
+    method: "POST",
+    url: `/receipt-drafts/${encodeURIComponent(draft.id)}/recovery-photos?photoId=${encodeURIComponent(photoId)}`,
+    headers: { ...accessHeaders, "content-type": multipart.contentType },
+    payload: multipart.body,
+  });
+  assert.equal(uploaded.statusCode, 200, uploaded.body);
+  const proposed = await server.app.inject({
+    method: "POST",
+    url: `/receipt-drafts/${encodeURIComponent(draft.id)}/recovery-photos/${encodeURIComponent(photoId)}/candidates`,
+    headers: accessHeaders,
+    payload: {
+      candidateId,
+      provider: "r11-test-provider",
+      label: "R11 recovery evidence",
+      confidence: 0.9,
+    },
+  });
+  assert.equal(proposed.statusCode, 200, proposed.body);
+
+  const temporary = temporaryDatabasePath();
+  let testDatabase: TestDatabase | undefined = await openMigratedDatabase(temporary.filename);
+  try {
+    await enqueueOperation(testDatabase.database, access, {
+      operationId,
+      kind: "receipt_recovery_assignment",
+      payload: {
+        draftId: draft.id,
+        photoId,
+        candidateId,
+        assignmentId: "assignment-r11-stale",
+        lineId: line.id,
+        productId,
+        reviewRevision: draft.reviewRevision,
+        productMatchRevision: draft.productMatchRevision,
+      },
+      eventAt: "2026-11-24T00:30:00.000Z",
+    });
+
+    const edit = await server.app.inject({
+      method: "PATCH",
+      url: `/receipt-drafts/${encodeURIComponent(draft.id)}/lines/${encodeURIComponent(line.id)}`,
+      headers: accessHeaders,
+      payload: { paidMinor: 123 },
+    });
+    assert.equal(edit.statusCode, 200, edit.body);
+
+    process.env.EXPO_PUBLIC_GROCERIES_HOUSEHOLD_ID = access.householdId;
+    process.env.EXPO_PUBLIC_GROCERIES_MEMBER_ID = access.memberId;
+    globalThis.fetch = (async (input, init) => {
+      const url = new URL(
+        typeof input === "string"
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url,
+      );
+      const headers = Object.fromEntries(new Headers(init?.headers).entries());
+      const payload = typeof init?.body === "string" && init.body.length > 0
+        ? JSON.parse(init.body) as unknown
+        : undefined;
+      const response = await server.app.inject({
+        method: init?.method ?? "GET",
+        url: `${url.pathname}${url.search}`,
+        headers,
+        payload,
+      });
+      return new Response(response.body, {
+        status: response.statusCode,
+        headers: { "content-type": "application/json" },
+      });
+    }) as typeof fetch;
+
+    const replayDatabase = testDatabase.database;
+    const coordinator = createMobileOutboxReplayCoordinatorFromBindings({
+      application: replayApplication(replayDatabase),
+      replay: {
+        pendingRows: () => pendingOutbox(replayDatabase, access),
+        claim: (id) => markOperationSending(replayDatabase, access, id),
+        dispatch: dispatchMobileOutboxOperation,
+        clear: (id) => clearOperation(replayDatabase, access, id),
+        markFailed: (id, error) => markOperationFailed(replayDatabase, access, id, error),
+        markPending: (id, error) => markOperationPending(replayDatabase, access, id, error),
+        releaseReceiptSource: () => undefined,
+        releaseRecoveryPhotoSource: () => undefined,
+      },
+    });
+    assert.equal(await coordinator.replayThroughOperation(operationId), null);
+    const failed = await outboxOperation(replayDatabase, access, operationId);
+    assert.equal(failed?.state, "failed");
+    assert.match(failed?.last_error ?? "", /Receipt draft changed/);
+    testDatabase.close();
+    testDatabase = undefined;
+
+    testDatabase = await openMigratedDatabase(temporary.filename);
+    await recoverInterruptedOperations(testDatabase.database, access);
+    const failedAfterRestart = await outboxOperation(testDatabase.database, access, operationId);
+    assert.equal(failedAfterRestart?.state, "failed");
+    assert.match(failedAfterRestart?.last_error ?? "", /Receipt draft changed/);
+    assert.deepEqual(await pendingOutbox(testDatabase.database, access), []);
+  } finally {
+    testDatabase?.close();
+    temporary.cleanup();
+    globalThis.fetch = originalFetch;
+    if (originalHouseholdId === undefined) delete process.env.EXPO_PUBLIC_GROCERIES_HOUSEHOLD_ID;
+    else process.env.EXPO_PUBLIC_GROCERIES_HOUSEHOLD_ID = originalHouseholdId;
+    if (originalMemberId === undefined) delete process.env.EXPO_PUBLIC_GROCERIES_MEMBER_ID;
+    else process.env.EXPO_PUBLIC_GROCERIES_MEMBER_ID = originalMemberId;
   }
 });
 
