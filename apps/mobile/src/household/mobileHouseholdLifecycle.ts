@@ -27,10 +27,37 @@ export interface MobileHouseholdLifecycleDependencies<Database, State extends st
 export function createMobileHouseholdLifecycle<Database, State extends string>(
   dependencies: MobileHouseholdLifecycleDependencies<Database, State>,
 ) {
+  const activeWork = new Set<Promise<unknown>>();
+  let databaseToClose: Database | null = null;
+  let closeStarted = false;
+
+  function closeWhenIdle(): void {
+    if (databaseToClose === null || closeStarted || activeWork.size > 0) return;
+    const database = databaseToClose;
+    databaseToClose = null;
+    closeStarted = true;
+    void dependencies.closeDatabase(database).catch(() => undefined);
+  }
+
+  function trackWork<Result>(work: Promise<Result>): Promise<Result> {
+    let tracked!: Promise<Result>;
+    tracked = work.finally(() => {
+      activeWork.delete(tracked);
+      closeWhenIdle();
+    });
+    activeWork.add(tracked);
+    return tracked;
+  }
+
+  function requestClose(database: Database): void {
+    if (databaseToClose === null && !closeStarted) databaseToClose = database;
+    closeWhenIdle();
+  }
+
   function initialize(): () => void {
     let active = true;
     let publishedDatabase: Database | null = null;
-    void initializeHouseholdDatabase<Database>({
+    void trackWork(initializeHouseholdDatabase<Database>({
       openDatabase: dependencies.openDatabase,
       isActive: () => active,
       recoverInterruptedOperations: dependencies.recoverInterruptedOperations,
@@ -43,14 +70,14 @@ export function createMobileHouseholdLifecycle<Database, State extends string>(
         dependencies.onDatabase(database);
       },
       onError: dependencies.onError,
-    });
+    }));
 
     return () => {
       active = false;
       if (publishedDatabase !== null) {
         const database = publishedDatabase;
         publishedDatabase = null;
-        void dependencies.closeDatabase(database).catch(() => undefined);
+        requestClose(database);
       }
     };
   }
@@ -61,7 +88,10 @@ export function createMobileHouseholdLifecycle<Database, State extends string>(
       appStateRef: dependencies.appStateRef,
       activeState: dependencies.activeState,
       database,
-      synchronize: (nextDatabase) => dependencies.createRuntime(nextDatabase).synchronizeHouseholdState(),
+      synchronize: (nextDatabase) => {
+        if (databaseToClose !== null || closeStarted) return Promise.resolve();
+        return trackWork(dependencies.createRuntime(nextDatabase).synchronizeHouseholdState());
+      },
       onError: dependencies.onError,
     });
   }

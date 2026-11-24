@@ -210,6 +210,7 @@ function harness() {
     replaceCachedStocktake: async (next) => {
       events.push("replace-stocktake");
       replacedStocktakes.push(next);
+      householdCache = { ...(householdCache ?? cachedHousehold()), stocktake: next };
     },
     fetchOpenStocktake: async () => {
       events.push("fetch-open-stocktake");
@@ -450,6 +451,42 @@ test("household refreshes serialize through one shared tail", async () => {
   assert.deepEqual(h.events.slice(0, 3), ["local-start", "local-end", "pantry-start"]);
 });
 
+test("remote fetch does not occupy the shared local-state tail while awaiting the network", async () => {
+  const h = harness();
+  let markRemoteStarted!: () => void;
+  let releaseRemote!: () => void;
+  const remoteStarted = new Promise<void>((resolve) => {
+    markRemoteStarted = resolve;
+  });
+  const remoteGate = new Promise<void>((resolve) => {
+    releaseRemote = resolve;
+  });
+  h.runtime.fetchHouseholdSnapshot = async () => {
+    h.events.push("remote-start");
+    markRemoteStarted();
+    await remoteGate;
+    h.events.push("remote-end");
+    return unchangedSnapshotResponse();
+  };
+  h.runtime.schemaVersion = async () => {
+    h.events.push("local");
+    return "7";
+  };
+
+  const workflow = createHouseholdSyncWorkflow(h.runtime);
+  const remote = workflow.refreshRemote();
+  await remoteStarted;
+  const local = workflow.refreshLocal();
+
+  try {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.deepEqual(h.events, ["remote-start", "local"]);
+  } finally {
+    releaseRemote();
+    await Promise.all([remote, local]);
+  }
+});
+
 test("synchronize replays first, then refreshes local state, then remote state", async () => {
   const h = harness();
   h.runtime.schemaVersion = async () => {
@@ -484,6 +521,65 @@ test("failed stocktake updates refresh the open stocktake and cancel also refres
     row("stocktake-cancel-1", "stocktake_cancel", {}, "failed"),
   );
   assert.deepEqual(cancel.events.slice(0, 3), ["fetch-open-stocktake", "replace-stocktake", "pantry-refresh"]);
+});
+
+test("an older failed-stocktake recovery response cannot overwrite a later household snapshot", async () => {
+  const h = harness();
+  let markStocktakeStarted!: () => void;
+  let resolveStocktake!: (value: StocktakeSession | null) => void;
+  const stocktakeStarted = new Promise<void>((resolve) => {
+    markStocktakeStarted = resolve;
+  });
+  const stocktakeResponse = new Promise<StocktakeSession | null>((resolve) => {
+    resolveStocktake = resolve;
+  });
+  h.runtime.fetchOpenStocktake = () => {
+    markStocktakeStarted();
+    return stocktakeResponse;
+  };
+  const newer = snapshot({ stocktake: stocktake("newer-stocktake") });
+  h.setSnapshotSync(changedSnapshotResponse(newer));
+  const workflow = createHouseholdSyncWorkflow(h.runtime);
+
+  const recovery = workflow.refreshAfterFailedOperation(
+    row("stocktake-update-1", "stocktake_item_update", {}, "failed"),
+  );
+  await stocktakeStarted;
+  await workflow.refreshRemote();
+  resolveStocktake(stocktake("older-stocktake"));
+  await recovery;
+
+  assert.deepEqual(h.replacedStocktakes, []);
+  assert.equal(h.stocktakeWrites.at(-1)?.id, "newer-stocktake");
+});
+
+test("a later failed-stocktake recovery prevents an older household snapshot from overwriting it", async () => {
+  const h = harness();
+  let markSnapshotStarted!: () => void;
+  let resolveSnapshot!: (value: HouseholdSnapshotSync) => void;
+  const snapshotStarted = new Promise<void>((resolve) => {
+    markSnapshotStarted = resolve;
+  });
+  const snapshotResponse = new Promise<HouseholdSnapshotSync>((resolve) => {
+    resolveSnapshot = resolve;
+  });
+  h.runtime.fetchHouseholdSnapshot = () => {
+    markSnapshotStarted();
+    return snapshotResponse;
+  };
+  h.setOpenStocktake(stocktake("newer-stocktake"));
+  const workflow = createHouseholdSyncWorkflow(h.runtime);
+
+  const remote = workflow.refreshRemote();
+  await snapshotStarted;
+  await workflow.refreshAfterFailedOperation(
+    row("stocktake-update-1", "stocktake_item_update", {}, "failed"),
+  );
+  resolveSnapshot(changedSnapshotResponse(snapshot({ stocktake: stocktake("older-stocktake") })));
+  await remote;
+
+  assert.equal(h.replacedStocktakes.at(-1)?.id, "newer-stocktake");
+  assert.deepEqual(h.snapshotCacheWrites, []);
 });
 
 test("failed non-stocktake operations recover through authoritative pantry refresh", async () => {

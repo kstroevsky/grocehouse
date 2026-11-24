@@ -65,6 +65,7 @@ export function createMobileOutboxReplayCoordinator(
   database: SQLiteDatabase,
   access: AccessContext,
   state: MobileOutboxReplayState,
+  serializeLocalMutation?: OutboxReplayRuntime<OutboxRow>["serializeLocalMutation"],
 ) {
   function assertRetainedMediaAvailable(row: OutboxRow): void {
     if (row.kind !== "receipt_draft_create" && row.kind !== "receipt_recovery_photo_upload") return;
@@ -117,6 +118,7 @@ export function createMobileOutboxReplayCoordinator(
     replay: {
       pendingRows: () => pendingOutbox(database, access),
       claim: (operationId) => markOperationSending(database, access, operationId),
+      serializeLocalMutation,
       dispatch: (row) => {
         assertRetainedMediaAvailable(row);
         return dispatchMobileOutboxOperation(row);

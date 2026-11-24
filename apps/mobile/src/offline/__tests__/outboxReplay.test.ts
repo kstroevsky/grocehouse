@@ -160,6 +160,29 @@ test("successful replay claims, dispatches, applies, then clears the row", async
   ]);
 });
 
+test("replay keeps dispatch outside the local mutation boundary and commits apply with clear", async () => {
+  const { events, runtime } = makeRuntime([row("one")]);
+  runtime.serializeLocalMutation = async (work) => {
+    events.push("mutation-start");
+    const result = await work();
+    events.push("mutation-end");
+    return result;
+  };
+
+  const result = await createOutboxReplayCoordinator(runtime).replayQueuedOperations();
+
+  assert.deepEqual(result, { succeeded: 1, failed: 0 });
+  assert.deepEqual(events, [
+    "pendingRows",
+    "claim:one",
+    "dispatch:one",
+    "mutation-start",
+    "apply:one",
+    "clear:one",
+    "mutation-end",
+  ]);
+});
+
 test("recovery upload releases retained media only after apply and clear succeed", async () => {
   const { events, runtime } = makeRuntime([row("recovery")]);
   runtime.dispatch = async (queued) => {

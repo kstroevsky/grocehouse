@@ -190,6 +190,7 @@ export interface OutboxReplayRuntime<Row extends OutboxRecord = OutboxRecord> {
   pendingRows(): Promise<Row[]>;
   claim(operationId: string): Promise<boolean>;
   dispatch(row: Row): Promise<ReplayDispatchResult>;
+  serializeLocalMutation?<T>(work: () => Promise<T>): Promise<T>;
   apply(dispatched: ReplayDispatchResult, row: Row): Promise<void>;
   clear(operationId: string): Promise<void>;
   markFailed(operationId: string, error: string): Promise<void>;
@@ -198,24 +199,30 @@ export interface OutboxReplayRuntime<Row extends OutboxRecord = OutboxRecord> {
 }
 
 export function createOutboxReplayCoordinator<Row extends OutboxRecord>(runtime: OutboxReplayRuntime<Row>) {
+  const serializeLocalMutation = runtime.serializeLocalMutation ?? (async <T>(work: () => Promise<T>) => work());
+
   async function sendQueuedOperation(row: Row): Promise<ReplayDispatchResult> {
     const claimed = await runtime.claim(row.operation_id);
     if (!claimed) throw new Error(`Queued operation ${row.operation_id} is no longer pending`);
     try {
       const dispatched = await runtime.dispatch(row);
-      await runtime.apply(dispatched, row);
-      await runtime.clear(row.operation_id);
+      await serializeLocalMutation(async () => {
+        await runtime.apply(dispatched, row);
+        await runtime.clear(row.operation_id);
+      });
       if (dispatched.kind === "receipt_recovery_photo_upload") {
         runtime.releaseRecoveryPhotoSource(dispatched.payload.uri);
       }
       return dispatched;
     } catch (reason) {
       const message = reason instanceof Error ? reason.message : String(reason);
-      if (replayFailureState(reason) === "failed") {
-        await runtime.markFailed(row.operation_id, message);
-      } else {
-        await runtime.markPending(row.operation_id, message);
-      }
+      await serializeLocalMutation(async () => {
+        if (replayFailureState(reason) === "failed") {
+          await runtime.markFailed(row.operation_id, message);
+        } else {
+          await runtime.markPending(row.operation_id, message);
+        }
+      });
       throw reason;
     }
   }

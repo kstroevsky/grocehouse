@@ -60,7 +60,7 @@ test("mobile household runtime gives synchronization the same replay owner used 
     },
   });
 
-  assert.notEqual(synchronizationReplay, replay.replayQueuedOperations);
+  assert.equal(synchronizationReplay, replay.replayQueuedOperations);
   assert.deepEqual(await runtime.synchronizeHouseholdState(), { succeeded: 2, failed: 0 });
   assert.equal(await runtime.replayThroughOperation("receipt-1"), null);
   assert.deepEqual(events, [
@@ -108,7 +108,7 @@ test("mobile household runtime delegates refresh and failed-operation recovery t
   ]);
 });
 
-test("mobile household runtime serializes durable replay behind an in-flight cache refresh", async () => {
+test("mobile household runtime does not hold replay network work behind the local-state tail", async () => {
   const events: string[] = [];
   const refreshTail = { current: Promise.resolve() };
   let releaseRefresh!: () => void;
@@ -149,11 +149,12 @@ test("mobile household runtime serializes durable replay behind an in-flight cac
   const refresh = runtime.refreshRemote();
   await refreshStarted;
   const replay = runtime.replayThroughOperation("consume-1");
-  await Promise.resolve();
-
-  assert.deepEqual(events, ["refresh-start"]);
-
-  releaseRefresh();
-  await Promise.all([refresh, replay]);
-  assert.deepEqual(events, ["refresh-start", "refresh-end", "replay-through:consume-1"]);
+  try {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.deepEqual(events, ["refresh-start", "replay-through:consume-1"]);
+  } finally {
+    releaseRefresh();
+    await Promise.all([refresh, replay]);
+  }
+  assert.deepEqual(events, ["refresh-start", "replay-through:consume-1", "refresh-end"]);
 });

@@ -27,6 +27,7 @@ export interface HouseholdSyncSession {
 
 export interface HouseholdStateRefreshTail {
   current: Promise<void>;
+  mutationGeneration?: number;
 }
 
 export function serializeHouseholdStateRefresh<T>(
@@ -39,6 +40,20 @@ export function serializeHouseholdStateRefresh<T>(
     () => undefined,
   );
   return refresh;
+}
+
+export function householdStateMutationGeneration(tail: HouseholdStateRefreshTail): number {
+  return tail.mutationGeneration ?? 0;
+}
+
+export function serializeHouseholdStateMutation<T>(
+  tail: HouseholdStateRefreshTail,
+  work: () => Promise<T>,
+): Promise<T> {
+  return serializeHouseholdStateRefresh(tail, async () => {
+    tail.mutationGeneration = householdStateMutationGeneration(tail) + 1;
+    return work();
+  });
 }
 
 export interface HouseholdSyncWorkflowRuntime<
@@ -84,6 +99,27 @@ export function createHouseholdSyncWorkflow<
 >(runtime: HouseholdSyncWorkflowRuntime<Session, Row>) {
   function serialize(work: () => Promise<void>): Promise<void> {
     return serializeHouseholdStateRefresh(runtime.refreshTail, work);
+  }
+
+  function mutationGeneration(): number {
+    return householdStateMutationGeneration(runtime.refreshTail);
+  }
+
+  async function requestRevision(
+    readRevision: () => Promise<string | undefined>,
+  ): Promise<{ generation: number; revision: string | undefined }> {
+    let request!: { generation: number; revision: string | undefined };
+    await serialize(async () => {
+      request = {
+        generation: mutationGeneration(),
+        revision: await readRevision(),
+      };
+    });
+    return request;
+  }
+
+  function beginMutation(): void {
+    runtime.refreshTail.mutationGeneration = mutationGeneration() + 1;
   }
 
   async function refreshLocal(): Promise<void> {
@@ -139,11 +175,13 @@ export function createHouseholdSyncWorkflow<
   }
 
   async function refreshHouseholdPantry(): Promise<void> {
+    const request = await requestRevision(runtime.householdSyncRevision);
+    const pantrySync = await runtime.fetchHouseholdPantrySync(request.revision);
     await serialize(async () => {
-      const knownRevision = await runtime.householdSyncRevision();
-      const pantrySync = await runtime.fetchHouseholdPantrySync(knownRevision);
+      if (request.generation !== mutationGeneration()) return;
       if (pantrySync.changed) {
         if (!pantrySync.pantry) throw new Error("Household sync response omitted changed pantry data");
+        beginMutation();
         await runtime.replacePantryCacheFromSync(pantrySync.pantry, pantrySync.revision);
       }
       const cachedPantry = pantrySync.changed ? pantrySync.pantry! : await runtime.readPantryCache();
@@ -152,12 +190,14 @@ export function createHouseholdSyncWorkflow<
   }
 
   async function refreshRemote(): Promise<void> {
+    const request = await requestRevision(runtime.householdSnapshotRevision);
+    const synced = await runtime.fetchHouseholdSnapshot(request.revision);
     await serialize(async () => {
-      const knownRevision = await runtime.householdSnapshotRevision();
-      const synced = await runtime.fetchHouseholdSnapshot(knownRevision);
+      if (request.generation !== mutationGeneration()) return;
       let snapshot = synced.snapshot;
       if (synced.changed) {
         if (!snapshot) throw new Error("Household snapshot response omitted changed data");
+        beginMutation();
         await runtime.replaceHouseholdSnapshotFromSync(snapshot, synced.revision);
       } else {
         const [pantry, cached] = await Promise.all([
@@ -190,7 +230,16 @@ export function createHouseholdSyncWorkflow<
     if (row?.state !== "failed") return;
     if (row.kind === "stocktake_item_update" || row.kind === "stocktake_cancel") {
       try {
-        await runtime.replaceCachedStocktake(await runtime.fetchOpenStocktake());
+        let requestGeneration = 0;
+        await serialize(async () => {
+          requestGeneration = mutationGeneration();
+        });
+        const stocktake = await runtime.fetchOpenStocktake();
+        await serialize(async () => {
+          if (requestGeneration !== mutationGeneration()) return;
+          beginMutation();
+          await runtime.replaceCachedStocktake(stocktake);
+        });
         if (row.kind === "stocktake_cancel") await refreshHouseholdPantry();
       } catch {
         // The failed outbox row remains the durable recovery signal if refresh also fails.

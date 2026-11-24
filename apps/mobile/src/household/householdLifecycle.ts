@@ -38,6 +38,11 @@ export async function initializeHouseholdDatabase<Database>(
     if (!dependencies.isActive()) return;
     await dependencies.refreshLocal(database);
     if (!dependencies.isActive()) return;
+
+    dependencies.onDatabase(database);
+    published = true;
+    if (!dependencies.isActive()) return;
+
     await dependencies.replayQueuedOperations(database);
     if (!dependencies.isActive()) return;
     await dependencies.refreshLocal(database);
@@ -49,10 +54,6 @@ export async function initializeHouseholdDatabase<Database>(
       if (dependencies.isActive()) dependencies.onError(reason);
     }
 
-    if (dependencies.isActive()) {
-      dependencies.onDatabase(database);
-      published = true;
-    }
   } catch (reason) {
     if (dependencies.isActive()) dependencies.onError(reason);
   } finally {

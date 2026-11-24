@@ -6,7 +6,7 @@ import {
   createMobileHouseholdSyncWorkflow,
   type MobileHouseholdSyncState,
 } from "./mobileHouseholdSync";
-import { serializeHouseholdStateRefresh } from "./householdSyncWorkflow";
+import { serializeHouseholdStateMutation } from "./householdSyncWorkflow";
 import {
   createMobileOutboxReplayCoordinator,
   type MobileOutboxReplayState,
@@ -39,14 +39,8 @@ export interface MobileHouseholdRuntimeBindings {
 export function createMobileHouseholdRuntimeFromBindings(
   bindings: MobileHouseholdRuntimeBindings,
 ) {
-  const replayQueuedOperations = () => serializeHouseholdStateRefresh(
-    bindings.refreshTail,
-    bindings.replay.replayQueuedOperations,
-  );
-  const replayThroughOperation = (operationId: string) => serializeHouseholdStateRefresh(
-    bindings.refreshTail,
-    () => bindings.replay.replayThroughOperation(operationId),
-  );
+  const replayQueuedOperations = bindings.replay.replayQueuedOperations;
+  const replayThroughOperation = bindings.replay.replayThroughOperation;
   const sync = bindings.createSync(replayQueuedOperations);
 
   return {
@@ -65,7 +59,12 @@ export function createMobileHouseholdRuntime(
   access: AccessContext,
   state: MobileHouseholdRuntimeState,
 ) {
-  const replay = createMobileOutboxReplayCoordinator(database, access, state);
+  const replay = createMobileOutboxReplayCoordinator(
+    database,
+    access,
+    state,
+    (work) => serializeHouseholdStateMutation(state.refreshTail, work),
+  );
   return createMobileHouseholdRuntimeFromBindings({
     refreshTail: state.refreshTail,
     replay,
