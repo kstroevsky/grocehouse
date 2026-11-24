@@ -71,6 +71,7 @@ import {
 } from "./receipts/receiptDraftPersistence.js";
 
 export interface P1RouteDependencies {
+  allowLegacyAccess?: boolean;
   receiptExtractor?: ReceiptExtractor;
   receiptExtractorIdentity?: ReceiptExtractorIdentity;
   receiptFallbackExtractors?: ReceiptExtractionStrategy[];
@@ -156,7 +157,12 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
   const accessByRequest = new WeakMap<FastifyRequest, AccessContext>();
   app.addHook("preHandler", async (request) => {
     if (request.url === "/health" || request.url === "/ready") return;
-    accessByRequest.set(request, await requireRequestAccess(db, request));
+    accessByRequest.set(
+      request,
+      await requireRequestAccess(db, request, {
+        allowLegacyAccess: dependencies.allowLegacyAccess ?? true,
+      }),
+    );
   });
   const accessFor = (request: FastifyRequest): AccessContext => {
     const access = accessByRequest.get(request);

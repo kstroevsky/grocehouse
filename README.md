@@ -59,6 +59,7 @@ Tracked native sources currently cover Android. The mobile package exposes both 
 | `DATABASE_URL` | API | Defaults to repo-local `pglite:.pglite/p0`. Use a PostgreSQL URL for PostgreSQL-backed development and migration checks. |
 | `HOST` | API | Defaults to `127.0.0.1`. |
 | `PORT` | API | Defaults to `4310`. |
+| `GROCERIES_TRUSTED_NETWORK` | API | Required as `true` or `1` before binding `HOST` to a non-loopback address. Non-loopback mode requires explicit household/member headers and disables the headerless legacy fallback. Use this mode only on a trusted network until authenticated remote identity is implemented. |
 | `GROCERIES_RECEIPT_MEDIA_DIR` | API | Overrides the durable retained-receipt media root. API processes that share a database must use the same media root. |
 | `USDA_FDC_API_KEY` | API | Optional USDA FoodData Central provider credential. |
 | `OPENFOODFACTS_CONTACT` | API | Optional contact string used in Open Food Facts requests. |
@@ -66,7 +67,7 @@ Tracked native sources currently cover Android. The mobile package exposes both 
 | `EXPO_PUBLIC_GROCERIES_HOUSEHOLD_ID` | Mobile | Optional household identifier. Configure it together with the member identifier. |
 | `EXPO_PUBLIC_GROCERIES_MEMBER_ID` | Mobile | Optional member identifier. Configure it together with the household identifier. |
 
-The current access boundary checks household/member membership while the caller supplies those identifiers. Headerless requests use fixed legacy IDs. Reserve that legacy path for local and trusted development. Shared or untrusted deployment remains gated on authenticated server-derived identity and transport review.
+The current access boundary checks household/member membership while the caller supplies those identifiers. Headerless requests use fixed legacy IDs only on loopback binds. A non-loopback bind fails at startup unless `GROCERIES_TRUSTED_NETWORK=true` or `1` is explicitly configured, and that mode requires the household/member headers. Shared or untrusted deployment remains gated on authenticated server-derived identity and transport review.
 
 ## Offline state and compatibility
 

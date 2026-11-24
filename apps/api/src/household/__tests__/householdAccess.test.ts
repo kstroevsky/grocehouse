@@ -209,6 +209,27 @@ test("access headers require a valid equal-member household membership", async (
   }
 });
 
+test("non-loopback trusted mode rejects headerless legacy access while explicit members still work", async (context) => {
+  const harness = await createTestServer({
+    databaseUrl: postgresDatabaseUrl ?? "pglite:",
+    resetDatabase: postgresDatabaseUrl !== undefined,
+    routeDependencies: { allowLegacyAccess: false },
+  });
+  context.after(() => harness.app.close());
+  await seedHouseholds(harness.db);
+
+  const headerless = await harness.app.inject({ method: "GET", url: "/pantry" });
+  assert.equal(headerless.statusCode, 400);
+  assert.match(headerless.body, /access headers are required/i);
+
+  const explicit = await harness.app.inject({
+    method: "GET",
+    url: "/pantry",
+    headers: headers(accessA),
+  });
+  assert.equal(explicit.statusCode, 200, explicit.body);
+});
+
 test("same intake IDs and duplicate detection are isolated by household", async (context) => {
   const { app } = await createHarness();
   context.after(() => app.close());

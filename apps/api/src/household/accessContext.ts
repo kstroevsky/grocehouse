@@ -10,6 +10,10 @@ export interface AccessContext {
   memberId: string;
 }
 
+interface RequestAccessOptions {
+  allowLegacyAccess?: boolean;
+}
+
 function apiError(statusCode: number, message: string): Error & { statusCode: number } {
   return Object.assign(new Error(message), { statusCode });
 }
@@ -22,11 +26,15 @@ function headerValue(value: string | string[] | undefined): string | undefined {
 export async function requireRequestAccess(
   db: DatabaseSession,
   request: FastifyRequest,
+  options: RequestAccessOptions = {},
 ): Promise<AccessContext> {
   const householdHeader = headerValue(request.headers["x-groceries-household-id"]);
   const memberHeader = headerValue(request.headers["x-groceries-member-id"]);
   if (Boolean(householdHeader) !== Boolean(memberHeader)) {
     throw apiError(400, "Household and member access headers must be provided together");
+  }
+  if (!householdHeader && options.allowLegacyAccess === false) {
+    throw apiError(400, "Household and member access headers are required for this deployment");
   }
 
   const access = {
