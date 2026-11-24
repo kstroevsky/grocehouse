@@ -12,4 +12,4 @@ const [manifest, runs] = await Promise.all([
 
 const score = scoreHeldOutCorpus(manifest, runs);
 console.log(JSON.stringify(score, null, 2));
-if (score.gateStatus === "fail") process.exitCode = 1;
+if (score.gateStatus !== "pass") process.exitCode = 1;
