@@ -4,4 +4,4 @@ export * from "./api/products";
 export * from "./api/receipts";
 export * from "./api/stocktake";
 export * from "./api/types";
-export { ApiRequestError } from "./api/request";
+export { ApiRequestError, ApiRequestTimeoutError } from "./api/request";
