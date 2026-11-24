@@ -25,6 +25,42 @@ The original audit applied the staged root `AGENTS.md`, `apps/api/AGENTS.md`, `a
 
 On the follow-up check, the staged blobs still matched the audit baseline. Fresh typecheck passed, along with five focused API composition/fixture tests and twelve mobile migration/lifecycle/runtime tests, all with zero skips. The receipt scoring command again reported an open gate with zero receipts and zero runs.
 
+## 24 November 2026 post-review closure
+
+The review-fix pass on `refactor/architecture-perfection` used CodeGraph for the affected ownership and call paths, then added regression coverage around each reproduced behavior. The candidate covered by the fresh acceptance run ends at `75741f7` before this verification-record update.
+
+| Review finding | Resolution and regression evidence |
+| --- | --- |
+| PostgreSQL recovery startup race | `97158e6` waits for TCP readiness before creating rehearsal databases. Both PostgreSQL and PGlite recovery rehearsals pass from current source. |
+| PostgreSQL logical restore JSONB corruption | `8c73868` preserves JSONB arrays and objects through the public backup import path with PostgreSQL round-trip coverage. |
+| Receipt source lifetime | `ff123b0` keeps retained receipt media until the active session and durable outbox references release it. Replay and discard regressions cover the ownership boundary. |
+| Receipt upload format rejection | `bd18e73` normalizes new receipt images before enqueueing while preserving replay compatibility for already queued uploads. |
+| Unbounded mobile network waits | `abe91e2` bounds API request lifetime. `ef629da` keeps local refresh and durable replay progress independent from stalled remote refresh work. |
+| Malformed stocktake and inventory writes returning 500 | `c9f896e` rejects malformed public writes at the request boundary with regression coverage. |
+| Readiness on an unmigrated database | `078ab1c` requires the expected migrated schema before `/ready` reports success. |
+| Superseded receipt extraction ownership | `e8d03bd` reconciles late extraction completion against the current durable owner. The PostgreSQL gate exercises concurrent claim ownership with zero skips. |
+| PGlite recovery parity | `40c089c` adds supported PGlite backup restore and the recovery rehearsal now verifies current data plus missing and corrupt retained media cases. |
+| Android Back ordering and late receipt-analysis navigation | `d62b201` keeps the parent hardware-Back subscription stable, preserves scanner-first handling after parent rerenders, and prevents completed analysis from reopening review after the user leaves intake while durable reconciliation still completes. The mounted App regression and receipt workflow regression both pass. |
+| Rendered history end-state coverage | `75741f7` preserves the existing 5,000-row virtualization check, proves the final retained row uses the rendered history row path, and verifies the rendered Back footer action. Native gesture scrolling remains part of the native R16 acceptance gate below. |
+
+### Fresh acceptance rerun
+
+All commands below used Node 22.23.5. Full logs were kept outside the repository during the run.
+
+| Check | Fresh result |
+| --- | --- |
+| Mobile typecheck | **Pass**. |
+| API typecheck | **Pass**. |
+| `pnpm boundaries:check` | **Pass**. Repository dependency boundaries passed. |
+| `pnpm test` | **Pass**. Boundary tests 4/4, domain 51/51, contracts 26/26, testing 13/13, mobile Node tests 322/322, mobile rendered Jest tests 18/18, and API 185 passed with 16 expected opt-in skips. Total executed passes were 619 with zero failures. |
+| `bash scripts/postgres-concurrency.sh` | **Pass** against a fresh disposable PostgreSQL 17 container after TCP readiness. All 201 API tests passed with zero skips. |
+| `pnpm db:recovery:verify` | **Pass**. Current PostgreSQL restore, retained-media missing/corrupt checks, migration-directory recovery, and legacy migration restore all passed. |
+| `pnpm db:recovery:verify:pglite` | **Pass**. PGlite backup restore plus retained-media missing/corrupt checks passed. |
+| Android Expo export | **Pass** with local environment files disabled and output outside the repository. HBC SHA-256 `5696260f6ad10092709918036c31feb669697721e93e71a5b5148bfff405b981`. |
+| iOS Expo export | **Pass** with local environment files disabled and output outside the repository. HBC SHA-256 `b7dca33dac59586f500162e0768bbdf19cefc38b24a16876a43ea786422c478d`. |
+
+The locally executable post-review gates are green. Native Android upgrade behavior, native iOS upgrade behavior, native process restart behavior, retained URI behavior on a native platform, device or simulator offline replay, older installed-client compatibility, real-receipt extraction accuracy, native HEIC conversion and processing, and the native history scroll gesture still require their platform or product evidence. PostgreSQL-specific receipt ownership is exercised by the fresh zero-skip PostgreSQL gate, while real extraction quality remains a separate held-out corpus gate.
+
 ## Round-two implementation evidence
 
 | Slice | Executed evidence |
