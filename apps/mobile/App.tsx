@@ -1,6 +1,6 @@
 import * as ImagePicker from "expo-image-picker";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { AppState } from "react-native";
+import { AppState, BackHandler } from "react-native";
 import type * as SQLite from "expo-sqlite";
 import { getMobileAccessContext } from "./src/household/accessContext";
 import {
@@ -129,6 +129,20 @@ export default function App() {
     if (!db) return;
     return householdLifecycle.subscribeForeground(db);
   }, [db]);
+
+  useEffect(() => {
+    if (screen === "kitchen") return;
+    const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
+      if (screen === "product") {
+        invalidateProductRequests();
+        setScreen(productReturnScreen);
+      } else {
+        setScreen("kitchen");
+      }
+      return true;
+    });
+    return () => subscription.remove();
+  }, [screen, productReturnScreen, invalidateProductRequests]);
 
   const household = db ? householdRuntime(db) : null;
   const receiptRuntime = createMobileReceiptRuntime(db, access, household, {

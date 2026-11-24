@@ -1,6 +1,6 @@
 import { CameraView, useCameraPermissions, type BarcodeScanningResult } from "expo-camera";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Image, Pressable, Text, TextInput, View } from "react-native";
+import { BackHandler, Image, Pressable, Text, TextInput, View } from "react-native";
 import type { ReceiptLineCandidate } from "@groceries/domain";
 import {
   recoveryPhotoMediaSource,
@@ -354,6 +354,16 @@ export function ProductIdentitySection(props: {
   const [permission, requestPermission] = useCameraPermissions();
   const scanLockedRef = useRef(false);
   const lastScannedRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!scannerLineId) return;
+    const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
+      setScannerLineId(null);
+      return true;
+    });
+    return () => subscription.remove();
+  }, [scannerLineId]);
+
   const filteredProducts = props.products
     .filter((product) => product.displayName.toLowerCase().includes(props.search.trim().toLowerCase()))
     .slice(0, 8);
