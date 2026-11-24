@@ -73,6 +73,25 @@ interface SnapshotSyncResponse {
   };
 }
 
+async function waitForBlockedStocktakeRead(db: Database): Promise<void> {
+  for (let attempt = 0; attempt < 500; attempt += 1) {
+    const result = await db.query<{ blocked: boolean }>(
+      `SELECT EXISTS (
+         SELECT 1
+           FROM pg_stat_activity
+          WHERE datname=current_database()
+            AND pid <> pg_backend_pid()
+            AND state='active'
+            AND wait_event_type='Lock'
+            AND query LIKE '%FROM stocktake_sessions%'
+       ) AS blocked`,
+    );
+    if (result.rows[0]?.blocked) return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error("Household snapshot did not block on the stocktake read");
+}
+
 test("household sync revisions are stable across object key order", () => {
   const first = householdPantryRevision(householdOne, [
     { lotId: "lot:one", remaining: 3, nested: { unit: "piece", acquired: 5 } },
@@ -363,5 +382,90 @@ test(
     });
     assert.equal(converged.statusCode, 200, converged.body);
     assert.equal(converged.json<{ sync: SyncResponse }>().sync.changed, false);
+  },
+);
+
+test(
+  "PostgreSQL household snapshot stays coherent when a lot write commits between component reads",
+  { skip: !postgresDatabaseUrl },
+  async (context) => {
+    const primary = await createTestServer({ databaseUrl: postgresDatabaseUrl!, resetDatabase: true });
+    context.after(() => primary.app.close());
+    await seed(primary.db);
+    const secondary = await createTestServer({ databaseUrl: postgresDatabaseUrl!, applyMigrations: false });
+    context.after(() => secondary.app.close());
+
+    const initialResponse = await primary.app.inject({
+      method: "GET",
+      url: "/household/snapshot",
+      headers: headers(householdOne, memberOne),
+    });
+    assert.equal(initialResponse.statusCode, 200, initialResponse.body);
+    const initial = initialResponse.json<{ sync: SnapshotSyncResponse }>().sync;
+    assert.ok(initial.snapshot);
+    assert.equal(initial.revision, householdSnapshotRevision(householdOne, initial.snapshot));
+
+    let releaseStocktakeLock!: () => void;
+    let markStocktakeLockHeld!: () => void;
+    const stocktakeLockRelease = new Promise<void>((resolve) => {
+      releaseStocktakeLock = resolve;
+    });
+    const stocktakeLockHeld = new Promise<void>((resolve) => {
+      markStocktakeLockHeld = resolve;
+    });
+    const blockingTransaction = primary.db.transaction(async (tx) => {
+      await tx.exec("LOCK TABLE stocktake_sessions IN ACCESS EXCLUSIVE MODE");
+      markStocktakeLockHeld();
+      await stocktakeLockRelease;
+    });
+    await stocktakeLockHeld;
+
+    const pausedSnapshot = secondary.app.inject({
+      method: "GET",
+      url: "/household/snapshot",
+      headers: headers(householdOne, memberTwo),
+    });
+
+    try {
+      await waitForBlockedStocktakeRead(primary.db);
+      const changed = await primary.app.inject({
+        method: "POST",
+        url: "/lots/lot%3Async-one/action",
+        headers: headers(householdOne, memberOne),
+        payload: {
+          operationId: "postgres-snapshot-consume-1",
+          kind: "consume",
+          expectedRemaining: 5,
+          quantity: 1,
+          unit: "piece",
+        },
+      });
+      assert.equal(changed.statusCode, 200, changed.body);
+    } finally {
+      releaseStocktakeLock();
+      await blockingTransaction;
+    }
+
+    const pausedResponse = await pausedSnapshot;
+    assert.equal(pausedResponse.statusCode, 200, pausedResponse.body);
+    const paused = pausedResponse.json<{ sync: SnapshotSyncResponse }>().sync;
+    assert.ok(paused.snapshot);
+    assert.deepEqual(paused.snapshot, initial.snapshot);
+    assert.equal(paused.revision, initial.revision);
+    assert.equal(paused.revision, householdSnapshotRevision(householdOne, paused.snapshot));
+
+    const refreshedResponse = await primary.app.inject({
+      method: "GET",
+      url: `/household/snapshot?revision=${encodeURIComponent(initial.revision)}`,
+      headers: headers(householdOne, memberOne),
+    });
+    assert.equal(refreshedResponse.statusCode, 200, refreshedResponse.body);
+    const refreshed = refreshedResponse.json<{ sync: SnapshotSyncResponse }>().sync;
+    assert.equal(refreshed.changed, true);
+    assert.ok(refreshed.snapshot);
+    assert.equal(refreshed.snapshot.pantry[0]?.remaining, 4);
+    assert.equal(refreshed.snapshot.movements[0]?.quantity, 1);
+    assert.notEqual(refreshed.revision, initial.revision);
+    assert.equal(refreshed.revision, householdSnapshotRevision(householdOne, refreshed.snapshot));
   },
 );

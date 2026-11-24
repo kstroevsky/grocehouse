@@ -341,6 +341,37 @@ test("remote refresh projects pending stocktake updates over cached state", asyn
   assert.equal(h.stocktakeWrites.at(-1)?.items[0]?.countedRemaining, 2);
 });
 
+test("remote refresh publishes one authoritative snapshot plus the exact pending pantry and stocktake projection", async () => {
+  const h = harness();
+  const authoritative = snapshot({
+    pantry: [pantryItem({ remaining: 5, acquired: 5 })],
+    stocktake: stocktake(),
+  });
+  h.setSnapshotSync(changedSnapshotResponse(authoritative));
+  h.setQueued([
+    row("consume-1", "consume", {
+      lotId: "lot-1",
+      quantity: 1,
+      unit: "piece",
+      expectedRemaining: 5,
+    }),
+    row("stocktake-item-1", "stocktake_item_update", {
+      sessionId: "stocktake-1",
+      itemId: "stocktake-item-1",
+      action: "count",
+      countedRemaining: 2,
+      expectedState: "unseen",
+    }),
+  ]);
+
+  await createHouseholdSyncWorkflow(h.runtime).refreshRemote();
+
+  assert.deepEqual(h.snapshotCacheWrites, [{ snapshot: authoritative, revision: "snapshot-revision-2" }]);
+  assert.equal(h.pantryWrites.at(-1)?.[0]?.remaining, 4);
+  assert.equal(h.stocktakeWrites.at(-1)?.items[0]?.state, "counted");
+  assert.equal(h.stocktakeWrites.at(-1)?.items[0]?.countedRemaining, 2);
+});
+
 test("local refresh ignores a receipt session result after generation or transition changes", async () => {
   const generationGuard = harness();
   generationGuard.runtime.activeReceiptSession = async () => {

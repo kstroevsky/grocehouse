@@ -5,6 +5,7 @@ import {
   createMobileHouseholdRuntimeFromBindings,
   type MobileHouseholdReplay,
 } from "../mobileHouseholdRuntime";
+import { serializeHouseholdStateRefresh } from "../householdSyncWorkflow";
 
 function failedRow(): OutboxRow {
   return {
@@ -34,6 +35,7 @@ test("mobile household runtime gives synchronization the same replay owner used 
   let synchronizationReplay: MobileHouseholdReplay["replayQueuedOperations"] | null = null;
 
   const runtime = createMobileHouseholdRuntimeFromBindings({
+    refreshTail: { current: Promise.resolve() },
     replay,
     createSync: (replayQueuedOperations) => {
       synchronizationReplay = replayQueuedOperations;
@@ -58,7 +60,7 @@ test("mobile household runtime gives synchronization the same replay owner used 
     },
   });
 
-  assert.equal(synchronizationReplay, replay.replayQueuedOperations);
+  assert.notEqual(synchronizationReplay, replay.replayQueuedOperations);
   assert.deepEqual(await runtime.synchronizeHouseholdState(), { succeeded: 2, failed: 0 });
   assert.equal(await runtime.replayThroughOperation("receipt-1"), null);
   assert.deepEqual(events, [
@@ -71,6 +73,7 @@ test("mobile household runtime gives synchronization the same replay owner used 
 test("mobile household runtime delegates refresh and failed-operation recovery to the sync owner", async () => {
   const events: string[] = [];
   const runtime = createMobileHouseholdRuntimeFromBindings({
+    refreshTail: { current: Promise.resolve() },
     replay: {
       replayQueuedOperations: async () => ({ succeeded: 0, failed: 0 }),
       replayThroughOperation: async () => null,
@@ -103,4 +106,54 @@ test("mobile household runtime delegates refresh and failed-operation recovery t
     "refresh-remote",
     "refresh-failed:consume-1",
   ]);
+});
+
+test("mobile household runtime serializes durable replay behind an in-flight cache refresh", async () => {
+  const events: string[] = [];
+  const refreshTail = { current: Promise.resolve() };
+  let releaseRefresh!: () => void;
+  let markRefreshStarted!: () => void;
+  const refreshReleased = new Promise<void>((resolve) => {
+    releaseRefresh = resolve;
+  });
+  const refreshStarted = new Promise<void>((resolve) => {
+    markRefreshStarted = resolve;
+  });
+
+  const runtime = createMobileHouseholdRuntimeFromBindings({
+    refreshTail,
+    replay: {
+      replayQueuedOperations: async () => {
+        events.push("replay-all");
+        return { succeeded: 1, failed: 0 };
+      },
+      replayThroughOperation: async (operationId) => {
+        events.push(`replay-through:${operationId}`);
+        return null;
+      },
+    },
+    createSync: () => ({
+      refreshLocal: async () => undefined,
+      refreshHouseholdPantry: async () => undefined,
+      refreshRemote: () => serializeHouseholdStateRefresh(refreshTail, async () => {
+        events.push("refresh-start");
+        markRefreshStarted();
+        await refreshReleased;
+        events.push("refresh-end");
+      }),
+      synchronize: async () => ({ succeeded: 0, failed: 0 }),
+      refreshAfterFailedOperation: async () => undefined,
+    }),
+  });
+
+  const refresh = runtime.refreshRemote();
+  await refreshStarted;
+  const replay = runtime.replayThroughOperation("consume-1");
+  await Promise.resolve();
+
+  assert.deepEqual(events, ["refresh-start"]);
+
+  releaseRefresh();
+  await Promise.all([refresh, replay]);
+  assert.deepEqual(events, ["refresh-start", "refresh-end", "replay-through:consume-1"]);
 });

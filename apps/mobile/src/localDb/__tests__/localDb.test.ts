@@ -213,6 +213,38 @@ test("household snapshots persist atomically with scoped pantry and revision dat
   }
 });
 
+test("failed household snapshot replacement preserves the prior scoped snapshot across restart", async () => {
+  const path = temporaryDatabasePath();
+  let first: TestDatabase | null = null;
+  let reopened: TestDatabase | null = null;
+  try {
+    first = await openMigratedDatabase(path.filename);
+    await replaceHouseholdSnapshotFromSync(first.database, householdA, [apple], householdSnapshot, "snapshot-1");
+
+    const replacement: PantryItem = { ...apple, remaining: 2, acquired: 5 };
+    first.failNextRunContaining("INSERT OR REPLACE INTO household_read_cache");
+    await assert.rejects(
+      replaceHouseholdSnapshotFromSync(first.database, householdA, [replacement], householdSnapshot, "snapshot-2"),
+      /Injected SQLite failure/,
+    );
+    first.close();
+    first = null;
+
+    reopened = await openMigratedDatabase(path.filename);
+    assert.deepEqual(await readPantryCache(reopened.database, householdA), [apple]);
+    assert.deepEqual(await readHouseholdReadCache(reopened.database, householdA), householdSnapshot);
+    assert.equal(await householdSnapshotRevision(reopened.database, householdA), "snapshot-1");
+    assert.deepEqual(await readPantryCache(reopened.database, householdAOtherMember), []);
+    assert.equal(await readHouseholdReadCache(reopened.database, householdAOtherMember), null);
+    assert.deepEqual(await readPantryCache(reopened.database, householdB), []);
+    assert.equal(await readHouseholdReadCache(reopened.database, householdB), null);
+  } finally {
+    first?.close();
+    reopened?.close();
+    path.cleanup();
+  }
+});
+
 test("stocktake cache updates preserve the other household snapshot fields", async () => {
   const testDatabase = await openMigratedDatabase();
   const stocktake: StocktakeSession = {

@@ -29,12 +29,15 @@ export interface HouseholdStateRefreshTail {
   current: Promise<void>;
 }
 
-export function serializeHouseholdStateRefresh(
+export function serializeHouseholdStateRefresh<T>(
   tail: HouseholdStateRefreshTail,
-  work: () => Promise<void>,
-): Promise<void> {
+  work: () => Promise<T>,
+): Promise<T> {
   const refresh = tail.current.catch(() => undefined).then(work);
-  tail.current = refresh;
+  tail.current = refresh.then(
+    () => undefined,
+    () => undefined,
+  );
   return refresh;
 }
 
