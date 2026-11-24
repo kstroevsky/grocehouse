@@ -1,6 +1,7 @@
 import { fireEvent, render, screen } from "@testing-library/react-native";
 import { eur, type ReceiptLineCandidate, type StocktakeSession } from "@groceries/domain";
-import type { ProductDetail, ReviewDraft } from "../../api";
+import type { PantryItem, ProductDetail, ReviewDraft } from "../../api";
+import type { OutboxRow } from "../../localDb";
 import { HistoryScreen } from "../historyScreen";
 import { KitchenScreen } from "../kitchenScreen";
 import { ProductDetailScreen } from "../productDetailScreen";
@@ -64,10 +65,35 @@ function openStocktake(): StocktakeSession {
   };
 }
 
-test("kitchen exposes navigation and database readiness through the rendered controls", () => {
-  const onShowHistory = jest.fn();
-  const onAddPurchase = jest.fn();
-  const commonProps = {
+type KitchenProps = Parameters<typeof KitchenScreen>[0];
+
+function pantryItem(index: number): PantryItem {
+  return {
+    lotId: `lot-${index}`,
+    productId: `product-${index}`,
+    displayName: `Pantry item ${index}`,
+    remaining: index + 1,
+    acquired: index + 1,
+    unit: "piece",
+  };
+}
+
+function failedStockOperation(): OutboxRow {
+  return {
+    operation_id: "operation-failed-stock",
+    kind: "stock_action",
+    payload_json: "{}",
+    payload_hash: "fnv1a32:00000000",
+    event_at: "2026-11-24T08:00:00.000Z",
+    state: "failed",
+    attempts: 1,
+    last_error: null,
+  };
+}
+
+function kitchenProps(overrides: Partial<KitchenProps> = {}): KitchenProps {
+  return {
+    databaseReady: true,
     busy: false,
     session: null,
     stocktake: null,
@@ -81,8 +107,8 @@ test("kitchen exposes navigation and database readiness through the rendered con
     pending: 0,
     failedQueued: 0,
     schema: "6",
-    onShowHistory,
-    onAddPurchase,
+    onShowHistory: jest.fn(),
+    onAddPurchase: jest.fn(),
     onTakeReceipt: jest.fn(),
     onChooseReceipt: jest.fn(),
     onResumeReview: jest.fn(),
@@ -100,17 +126,63 @@ test("kitchen exposes navigation and database readiness through the rendered con
     onUndoLast: jest.fn(),
     onRetryQueuedChanges: jest.fn(),
     onSyncHousehold: jest.fn(),
+    ...overrides,
   };
+}
+
+test("kitchen exposes navigation and database readiness through the rendered controls", () => {
+  const onShowHistory = jest.fn();
+  const onAddPurchase = jest.fn();
+  const commonProps = kitchenProps({
+    onShowHistory,
+    onAddPurchase,
+  });
   const view = render(<KitchenScreen {...commonProps} databaseReady={false} />);
 
   expect(screen.getByText("No stock yet. Add a receipt to begin.")).toBeTruthy();
   expect(screen.getByRole("button", { name: "Add purchase" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "History" })).toHaveStyle({ minHeight: 48, minWidth: 48 });
   fireEvent.press(screen.getByRole("button", { name: "History" }));
   expect(onShowHistory).toHaveBeenCalledTimes(1);
 
   view.rerender(<KitchenScreen {...commonProps} databaseReady />);
   fireEvent.press(screen.getByRole("button", { name: "Add purchase" }));
   expect(onAddPurchase).toHaveBeenCalledTimes(1);
+});
+
+test("kitchen renders a long pantry and blocks mutations while recovery is busy", () => {
+  const onRetryQueuedChanges = jest.fn();
+  const onDiscardFailedChange = jest.fn();
+  const failedOperation = failedStockOperation();
+  const pantry = Array.from({ length: 24 }, (_, index) => pantryItem(index + 1));
+  const props = kitchenProps({
+    busy: true,
+    pantry,
+    failedOperations: [failedOperation],
+    pending: 2,
+    failedQueued: 1,
+    onRetryQueuedChanges,
+    onDiscardFailedChange,
+  });
+  const view = render(<KitchenScreen {...props} />);
+  const lastItem = pantry.at(-1)!;
+
+  expect(screen.getByRole("button", { name: `View product details for ${lastItem.displayName}` })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Use all of Pantry item 1" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Use all of Pantry item 1" })).toHaveStyle({ minHeight: 48 });
+  expect(screen.getByLabelText("Actual remaining quantity for Pantry item 1")).toHaveStyle({ minHeight: 48 });
+  expect(screen.getByRole("button", { name: "Retry queued changes · 2" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Discard failed change and continue" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Syncing household…" })).toBeDisabled();
+  expect(screen.getByTestId("runtime-status")).toHaveTextContent(
+    "SQLite v6 · 2 queued · 1 failed · review required",
+  );
+
+  view.rerender(<KitchenScreen {...props} busy={false} />);
+  fireEvent.press(screen.getByRole("button", { name: "Retry queued changes · 2" }));
+  fireEvent.press(screen.getByRole("button", { name: "Discard failed change and continue" }));
+  expect(onRetryQueuedChanges).toHaveBeenCalledTimes(1);
+  expect(onDiscardFailedChange).toHaveBeenCalledWith(failedOperation);
 });
 
 test("history renders its empty sections and navigates back", () => {

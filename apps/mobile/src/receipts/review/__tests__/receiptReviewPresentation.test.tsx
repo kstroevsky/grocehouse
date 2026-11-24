@@ -2,7 +2,8 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react-
 import { eur, type ReceiptLineCandidate } from "@groceries/domain";
 import { useCameraPermissions } from "expo-camera";
 import { BackHandler } from "react-native";
-import { ProductIdentitySection } from "../receiptReviewPresentation";
+import type { ProductOption, RecoveryPhoto } from "../../../api";
+import { ProductIdentitySection, RecoveryEvidenceSection } from "../receiptReviewPresentation";
 
 jest.mock("expo-camera", () => {
   const React = require("react");
@@ -54,6 +55,36 @@ function renderIdentitySection(onBarcodeLookup = jest.fn(async () => {})) {
   );
   return onBarcodeLookup;
 }
+
+function recoveryPhoto(): RecoveryPhoto {
+  return {
+    id: "photo-milk",
+    clientPhotoId: "client-photo-milk",
+    originalName: "milk.jpg",
+    contentType: "image/jpeg",
+    sizeBytes: 2048,
+    sha256: "sha-milk",
+    createdByMemberId: "member-a",
+    createdAt: "2026-11-24T08:00:00.000Z",
+    candidates: [{
+      id: "candidate-milk",
+      clientCandidateId: "client-candidate-milk",
+      provider: "test-vision",
+      label: "Whole milk",
+      productId: "product-milk",
+      state: "proposed",
+      createdAt: "2026-11-24T08:00:00.000Z",
+      suggestedLineId: line.id,
+      suggestedLineScore: 0.98,
+      assignments: [],
+    }],
+  };
+}
+
+const recoveryProducts: ProductOption[] = [
+  { id: "product-milk", kind: "packaged", displayName: "Whole milk" },
+  { id: "product-oat", kind: "packaged", displayName: "Oat milk" },
+];
 
 afterEach(() => {
   jest.restoreAllMocks();
@@ -121,4 +152,53 @@ test("barcode scanner dismisses after one scan and forwards UPC-E provenance", a
 
   expect(screen.queryByTestId("barcode-camera")).toBeNull();
   expect(onBarcodeLookup).toHaveBeenCalledWith(line, "01234565", "upc_e");
+});
+
+test("recovery assignment exposes labelled touch targets and blocks choices while busy", async () => {
+  const photo = recoveryPhoto();
+  const onAssign = jest.fn(async () => true);
+  const commonProps = {
+    draftId: "draft-rendered",
+    photos: [photo],
+    pendingUpload: null,
+    lines: [line],
+    unresolvedLines: [line],
+    products: recoveryProducts,
+    onChoosePhoto: jest.fn(),
+    onTakePhoto: jest.fn(),
+    onRetryUpload: jest.fn(async () => true),
+    onRefresh: jest.fn(async () => true),
+    onAssign,
+    onReject: jest.fn(async () => true),
+  };
+  const view = render(<RecoveryEvidenceSection {...commonProps} disabled={false} />);
+
+  fireEvent.press(screen.getByRole("button", { name: "Assign detection" }));
+
+  const lineChoice = screen.getByRole("button", { name: "Assign detection to receipt line Whole milk" });
+  const detectedProduct = screen.getByRole("button", { name: "Select detected product Whole milk" });
+  const productSearch = screen.getByLabelText("Search products for recovery assignment");
+  expect(lineChoice).toHaveStyle({ minHeight: 48 });
+  expect(detectedProduct).toHaveStyle({ minHeight: 48 });
+  expect(productSearch).toHaveStyle({ minHeight: 48 });
+  expect(lineChoice.props.accessibilityState).toEqual({ disabled: false, selected: true });
+  expect(detectedProduct.props.accessibilityState).toEqual({ disabled: false, selected: true });
+
+  fireEvent.changeText(productSearch, "Oat");
+  fireEvent.press(screen.getByRole("button", { name: "Select product Oat milk" }));
+
+  view.rerender(<RecoveryEvidenceSection {...commonProps} disabled />);
+  expect(screen.getByRole("button", { name: "Assign detection to receipt line Whole milk" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Select product Oat milk" })).toBeDisabled();
+  expect(screen.getByLabelText("Search products for recovery assignment").props.editable).toBe(false);
+  expect(screen.getByRole("button", { name: "Assign to selected line" })).toBeDisabled();
+
+  view.rerender(<RecoveryEvidenceSection {...commonProps} disabled={false} />);
+  fireEvent.press(screen.getByRole("button", { name: "Assign to selected line" }));
+  await waitFor(() => expect(onAssign).toHaveBeenCalledWith({
+    photo,
+    candidate: photo.candidates[0],
+    line,
+    productId: "product-oat",
+  }));
 });

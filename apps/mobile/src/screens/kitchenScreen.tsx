@@ -72,7 +72,12 @@ export function KitchenScreen(props: KitchenScreenProps) {
             <Text accessibilityRole="header" style={styles.title}>Kitchen</Text>
             <Text style={styles.subtitle}>What you have now</Text>
           </View>
-          <Pressable accessibilityRole="button" accessibilityLabel="History" onPress={props.onShowHistory}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="History"
+            style={styles.linkButton}
+            onPress={props.onShowHistory}
+          >
             <Text style={styles.link}>History</Text>
           </Pressable>
         </View>
@@ -197,16 +202,19 @@ export function KitchenScreen(props: KitchenScreenProps) {
                 <SmallButton
                   label={`Use one third of ${item.displayName}`}
                   text="⅓"
+                  disabled={props.busy}
                   onPress={() => props.onStockAction(item, "consume", item.remaining / 3)}
                 />
                 <SmallButton
                   label={`Use all of ${item.displayName}`}
                   text="All"
+                  disabled={props.busy}
                   onPress={() => props.onStockAction(item, "consume", item.remaining)}
                 />
                 <SmallButton
                   label={`Discard all of ${item.displayName}`}
                   text="Discard"
+                  disabled={props.busy}
                   onPress={() => props.onStockAction(item, "discard", item.remaining)}
                 />
               </View>
