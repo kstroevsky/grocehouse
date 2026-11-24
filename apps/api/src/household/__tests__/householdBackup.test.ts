@@ -8,6 +8,7 @@ const householdOne = "household:backup-one";
 const householdTwo = "household:backup-two";
 const memberOne = "member:backup-one";
 const memberTwo = "member:backup-two";
+const postgresDatabaseUrl = process.env.GROCERIES_HOUSEHOLD_POSTGRES_URL;
 const supportedLogicalBackupBytes = 4 * 1024 * 1024;
 
 function headers(householdId = householdOne, memberId = memberOne) {
@@ -380,6 +381,80 @@ test("household backup import restores missing rows atomically and replays idemp
   assert.equal(replay.json().result.insertedRecords, 0);
   assert.equal(replay.json().result.existingRecords, Object.values(backup.recordCounts).reduce((a, b) => a + b, 0));
 });
+
+test(
+  "PostgreSQL public backup round-trip preserves JSONB values and replays idempotently",
+  { skip: postgresDatabaseUrl ? false : "requires GROCERIES_HOUSEHOLD_POSTGRES_URL" },
+  async () => {
+    const source = await createTestServer({ databaseUrl: postgresDatabaseUrl!, resetDatabase: true });
+    let backup: HouseholdBackupV1;
+    let rawBackup: string;
+    try {
+      await seed(source.db);
+      await source.db.query(
+        `INSERT INTO enrichment_fields(id, product_id, field_name, value_json, provider, fetched_at)
+         VALUES('enrichment:backup-empty-array','product:backup-shared','empty-array','[]'::jsonb,'test','2026-11-21T10:00:00Z'),
+               ('enrichment:backup-nested','product:backup-shared','nested','{"nested":{"tags":["milk"],"count":2}}'::jsonb,'test','2026-11-21T10:00:00Z'),
+               ('enrichment:backup-scalar','product:backup-shared','scalar','"milk"'::jsonb,'test','2026-11-21T10:00:00Z')`,
+      );
+
+      const exported = await source.app.inject({ method: "GET", url: "/household/backup", headers: headers() });
+      assert.equal(exported.statusCode, 200, exported.body);
+      backup = exported.json<{ backup: HouseholdBackupV1 }>().backup;
+      assert.equal(exported.body.startsWith('{"backup":'), true);
+      assert.equal(exported.body.endsWith("}"), true);
+      rawBackup = exported.body.slice('{"backup":'.length, -1);
+    } finally {
+      await source.app.close();
+    }
+
+    const target = await createTestServer({ databaseUrl: postgresDatabaseUrl!, resetDatabase: true });
+    try {
+      await seedImportAccess(target.db, backup!);
+      const imported = await target.app.inject({
+        method: "POST",
+        url: "/household/backup/import",
+        headers: { ...headers(), "content-type": "application/json" },
+        payload: rawBackup!,
+      });
+      assert.equal(imported.statusCode, 200, imported.body);
+
+      const restored = await target.db.query<{
+        id: string;
+        value_json: unknown;
+        json_type: string;
+        provider_record_id: string | null;
+      }>(
+        `SELECT id, value_json, jsonb_typeof(value_json) AS json_type, provider_record_id
+           FROM enrichment_fields
+          WHERE id IN ('enrichment:backup-empty-array','enrichment:backup-nested','enrichment:backup-scalar')
+          ORDER BY id`,
+      );
+      assert.deepEqual(restored.rows, [
+        { id: "enrichment:backup-empty-array", value_json: [], json_type: "array", provider_record_id: null },
+        {
+          id: "enrichment:backup-nested",
+          value_json: { nested: { count: 2, tags: ["milk"] } },
+          json_type: "object",
+          provider_record_id: null,
+        },
+        { id: "enrichment:backup-scalar", value_json: "milk", json_type: "string", provider_record_id: null },
+      ]);
+
+      const replay = await target.app.inject({
+        method: "POST",
+        url: "/household/backup/import",
+        headers: { ...headers(), "content-type": "application/json" },
+        payload: rawBackup!,
+      });
+      assert.equal(replay.statusCode, 200, replay.body);
+      assert.equal(replay.json().result.insertedRecords, 0);
+      assert.equal(replay.json().result.existingRecords, Object.values(backup!.recordCounts).reduce((a, b) => a + b, 0));
+    } finally {
+      await target.app.close();
+    }
+  },
+);
 
 test("format-v1 backup remains importable after additive live-schema columns", async (context) => {
   const { app, db } = await createTestServer();
