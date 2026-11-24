@@ -7,6 +7,8 @@ import { createTestServer } from "../../testing/testServer.js";
 interface PantryItem {
   lotId: string;
   productId: string;
+  remaining: number;
+  unit: "piece" | "g" | "ml";
   openedAt?: string;
   printedExpiry?: {
     date: string;
@@ -315,6 +317,20 @@ test("freshness reassessment appends history and never rewrites printed expiry",
     },
   });
   assert.equal(first.statusCode, 200, first.body);
+  const stalePantry = await pantryLot(app, lot.lotId);
+  const changedRemaining = stalePantry.remaining / 2;
+  const changed = await app.inject({
+    method: "POST",
+    url: `/lots/${encodeURIComponent(lot.lotId)}/correct`,
+    payload: {
+      operationId: "freshness-assessment-external-correction-0001",
+      expectedRemaining: stalePantry.remaining,
+      correctedRemaining: changedRemaining,
+      unit: stalePantry.unit,
+    },
+  });
+  assert.equal(changed.statusCode, 200, changed.body);
+
   const secondPayload = {
     operationId: "freshness-assessment-operation-0002",
     assessment: "use_soon" as const,
@@ -327,15 +343,18 @@ test("freshness reassessment appends history and never rewrites printed expiry",
     payload: secondPayload,
   });
   assert.equal(second.statusCode, 200, second.body);
+  const secondBody = second.json<{ result: unknown; pantry: PantryItem[] }>();
+  assert.equal(secondBody.pantry.find((candidate) => candidate.lotId === lot.lotId)?.remaining, changedRemaining);
   const replay = await app.inject({
     method: "POST",
     url: `/lots/${encodeURIComponent(lot.lotId)}/freshness-assessment`,
     payload: secondPayload,
   });
   assert.equal(replay.statusCode, 200, replay.body);
-  assert.deepEqual(replay.json().result, second.json().result);
+  assert.deepEqual(replay.json().result, secondBody.result);
 
   const current = await pantryLot(app, lot.lotId);
+  assert.equal(current.remaining, changedRemaining);
   assert.equal(current.printedExpiry?.date, "2026-12-10");
   assert.deepEqual(current.freshnessAssessment, {
     assessment: "use_soon",
@@ -343,11 +362,25 @@ test("freshness reassessment appends history and never rewrites printed expiry",
     assessedAt: secondPayload.eventAt,
   });
 
-  const events = await db.query<{ count: number | string } & Record<string, unknown>>(
-    "SELECT count(*)::int AS count FROM stock_lot_events WHERE lot_id=$1 AND kind='freshness_assessment'",
+  const events = await db.query<{
+    occurred_at: string | Date;
+    created_by_member_id: string | null;
+    assessment: string | null;
+    note: string | null;
+  } & Record<string, unknown>>(
+    `SELECT occurred_at, created_by_member_id,
+            metadata->>'assessment' AS assessment,
+            metadata->>'note' AS note
+       FROM stock_lot_events
+      WHERE lot_id=$1 AND kind='freshness_assessment'
+      ORDER BY occurred_at, id`,
     [lot.lotId],
   );
-  assert.equal(Number(events.rows[0]?.count), 2);
+  assert.equal(events.rows.length, 2);
+  assert.equal(events.rows[1]?.assessment, secondPayload.assessment);
+  assert.equal(events.rows[1]?.note, secondPayload.note);
+  assert.equal(events.rows[1]?.created_by_member_id, "member:legacy");
+  assert.equal(new Date(events.rows[1]!.occurred_at).toISOString(), secondPayload.eventAt);
   const evidence = await db.query<{ date: string } & Record<string, unknown>>(
     "SELECT value_json->>'date' AS date FROM stock_lot_evidence WHERE lot_id=$1 AND kind='printed_expiry'",
     [lot.lotId],

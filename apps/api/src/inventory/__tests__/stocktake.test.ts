@@ -11,6 +11,28 @@ async function createHarness() {
   });
 }
 
+async function waitForBlockedQueries(
+  db: Awaited<ReturnType<typeof createHarness>>["db"],
+  queryFragment: string,
+  expectedCount = 1,
+): Promise<void> {
+  for (let attempt = 0; attempt < 500; attempt += 1) {
+    const result = await db.query<{ count: number | string } & Record<string, unknown>>(
+      `SELECT count(*)::int AS count
+         FROM pg_stat_activity
+        WHERE datname=current_database()
+          AND pid <> pg_backend_pid()
+          AND state='active'
+          AND wait_event_type='Lock'
+          AND query LIKE $1`,
+      [`%${queryFragment}%`],
+    );
+    if (Number(result.rows[0]?.count) >= expectedCount) return;
+    await new Promise<void>((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error(`Expected ${expectedCount} blocked PostgreSQL quer${expectedCount === 1 ? "y" : "ies"} matching ${queryFragment}`);
+}
+
 interface StocktakeItem {
   id: string;
   lotId: string;
@@ -325,36 +347,50 @@ test("count and skip remain read-only until an idempotent Apply writes correctio
   assert.equal(metadata?.stocktakeItemId, counted.id);
 });
 
-test("Apply is atomic and leaves an open session when a counted lot changed after the snapshot", async (context) => {
+test("Apply rolls back every counted correction when any counted lot changed after the snapshot", async (context) => {
   const { app, db } = await createHarness();
   context.after(() => app.close());
 
   const lots = await createConfirmedLots(app, "stocktake-stale-1");
+  assert.ok(lots.length >= 2);
   const stocktake = await createStocktake(app, "stocktake-session-stale-0001");
-  const item = stocktake.items.find((candidate) => candidate.lotId === lots[0]!.lotId);
-  assert.ok(item);
+  const firstItem = stocktake.items.find((candidate) => candidate.lotId === lots[0]!.lotId);
+  const secondItem = stocktake.items.find((candidate) => candidate.lotId === lots[1]!.lotId);
+  assert.ok(firstItem);
+  assert.ok(secondItem);
 
-  const reviewed = await app.inject({
+  const reviewedFirst = await app.inject({
     method: "PATCH",
-    url: `/stocktakes/${encodeURIComponent(stocktake.id)}/items/${encodeURIComponent(item.id)}`,
+    url: `/stocktakes/${encodeURIComponent(stocktake.id)}/items/${encodeURIComponent(firstItem.id)}`,
     payload: {
       action: "count",
-      countedRemaining: item.expectedRemaining + 1,
-      expectedState: item.state,
-      operationId: "stocktake-item-stale-0001",
+      countedRemaining: firstItem.expectedRemaining + 1,
+      expectedState: firstItem.state,
+      operationId: "stocktake-item-stale-first-0001",
     },
   });
-  assert.equal(reviewed.statusCode, 200, reviewed.body);
+  assert.equal(reviewedFirst.statusCode, 200, reviewedFirst.body);
+  const reviewedSecond = await app.inject({
+    method: "PATCH",
+    url: `/stocktakes/${encodeURIComponent(stocktake.id)}/items/${encodeURIComponent(secondItem.id)}`,
+    payload: {
+      action: "count",
+      countedRemaining: secondItem.expectedRemaining + 2,
+      expectedState: secondItem.state,
+      operationId: "stocktake-item-stale-second-0001",
+    },
+  });
+  assert.equal(reviewedSecond.statusCode, 200, reviewedSecond.body);
 
-  const changedRemaining = item.expectedRemaining + 0.5;
+  const changedRemaining = secondItem.expectedRemaining + 0.5;
   const changed = await app.inject({
     method: "POST",
-    url: `/lots/${encodeURIComponent(item.lotId)}/correct`,
+    url: `/lots/${encodeURIComponent(secondItem.lotId)}/correct`,
     payload: {
       operationId: "stocktake-stale-external-change-0001",
-      expectedRemaining: item.expectedRemaining,
+      expectedRemaining: secondItem.expectedRemaining,
       correctedRemaining: changedRemaining,
-      unit: item.unit,
+      unit: secondItem.unit,
     },
   });
   assert.equal(changed.statusCode, 200, changed.body);
@@ -374,16 +410,231 @@ test("Apply is atomic and leaves an open session when a counted lot changed afte
   assert.equal(session.statusCode, 200, session.body);
   assert.equal(session.json<{ stocktake: Stocktake }>().stocktake.state, "open");
 
-  const current = await db.query<{ remaining_quantity: number | string } & Record<string, unknown>>(
-    "SELECT remaining_quantity FROM stock_lots WHERE id=$1",
-    [item.lotId],
+  const current = await db.query<{ id: string; remaining_quantity: number | string } & Record<string, unknown>>(
+    "SELECT id, remaining_quantity FROM stock_lots WHERE id IN ($1,$2)",
+    [firstItem.lotId, secondItem.lotId],
   );
-  assert.equal(Number(current.rows[0]?.remaining_quantity), changedRemaining);
+  const remainingByLot = new Map(current.rows.map((row) => [row.id, Number(row.remaining_quantity)]));
+  assert.equal(remainingByLot.get(firstItem.lotId), firstItem.expectedRemaining);
+  assert.equal(remainingByLot.get(secondItem.lotId), changedRemaining);
+  const correctionMovements = await db.query<{ count: number | string } & Record<string, unknown>>(
+    `SELECT count(*)::int AS count
+       FROM stock_movements
+      WHERE kind='correction'
+        AND metadata->>'stocktakeSessionId'=$1`,
+    [stocktake.id],
+  );
+  assert.equal(Number(correctionMovements.rows[0]?.count), 0);
   const failedOperation = await db.query<{ count: number | string } & Record<string, unknown>>(
     "SELECT count(*)::int AS count FROM operation_intents WHERE client_operation_id=$1",
     ["stocktake-stale-apply-0001"],
   );
   assert.equal(Number(failedOperation.rows[0]?.count), 0);
+});
+
+test("two PostgreSQL stale item edits serialize and persist exactly one decision", { skip: !postgresDatabaseUrl }, async (context) => {
+  const primary = await createTestServer({ databaseUrl: postgresDatabaseUrl!, resetDatabase: true });
+  context.after(() => primary.app.close());
+  const secondary = await createTestServer({ databaseUrl: postgresDatabaseUrl!, applyMigrations: false });
+  context.after(() => secondary.app.close());
+
+  await createConfirmedLots(primary.app, "stocktake-item-race-1");
+  const stocktake = await createStocktake(primary.app, "stocktake-session-item-race-0001");
+  const item = stocktake.items[0];
+  assert.ok(item);
+
+  let releaseSessionLock!: () => void;
+  let markSessionLockHeld!: () => void;
+  const sessionLockRelease = new Promise<void>((resolve) => {
+    releaseSessionLock = resolve;
+  });
+  const sessionLockHeld = new Promise<void>((resolve) => {
+    markSessionLockHeld = resolve;
+  });
+  const blockingTransaction = primary.db.transaction(async (tx) => {
+    await tx.query("SELECT id FROM stocktake_sessions WHERE client_session_id=$1 FOR UPDATE", [stocktake.id]);
+    markSessionLockHeld();
+    await sessionLockRelease;
+  });
+  await sessionLockHeld;
+
+  const firstEdit = primary.app.inject({
+    method: "PATCH",
+    url: `/stocktakes/${encodeURIComponent(stocktake.id)}/items/${encodeURIComponent(item.id)}`,
+    payload: {
+      action: "count",
+      countedRemaining: item.expectedRemaining + 1,
+      expectedState: "unseen",
+      operationId: "stocktake-item-race-count-0001",
+    },
+  });
+  await waitForBlockedQueries(primary.db, "FROM stocktake_sessions", 1);
+  const staleEdit = secondary.app.inject({
+    method: "PATCH",
+    url: `/stocktakes/${encodeURIComponent(stocktake.id)}/items/${encodeURIComponent(item.id)}`,
+    payload: {
+      action: "skip",
+      expectedState: "unseen",
+      operationId: "stocktake-item-race-skip-0001",
+    },
+  });
+
+  try {
+    await waitForBlockedQueries(primary.db, "FROM stocktake_sessions", 2);
+  } finally {
+    releaseSessionLock();
+    await blockingTransaction;
+  }
+
+  const [firstResponse, staleResponse] = await Promise.all([firstEdit, staleEdit]);
+  assert.equal(firstResponse.statusCode, 200, firstResponse.body);
+  assert.equal(staleResponse.statusCode, 409, staleResponse.body);
+  assert.match(staleResponse.body, /changed from expected unseen to counted/);
+
+  const current = await secondary.app.inject({
+    method: "GET",
+    url: `/stocktakes/${encodeURIComponent(stocktake.id)}`,
+  });
+  assert.equal(current.statusCode, 200, current.body);
+  const currentItem = current.json<{ stocktake: Stocktake }>().stocktake.items.find((candidate) => candidate.id === item.id);
+  assert.equal(currentItem?.state, "counted");
+  assert.equal(currentItem?.countedRemaining, item.expectedRemaining + 1);
+
+  const intents = await primary.db.query<{ count: number | string } & Record<string, unknown>>(
+    `SELECT count(*)::int AS count
+       FROM operation_intents
+      WHERE client_operation_id IN ('stocktake-item-race-count-0001', 'stocktake-item-race-skip-0001')
+        AND kind='stocktake_item_update'`,
+  );
+  assert.equal(Number(intents.rows[0]?.count), 1);
+});
+
+test("PostgreSQL Apply serializes ahead of a competing lot action on the same snapshot", { skip: !postgresDatabaseUrl }, async (context) => {
+  const primary = await createTestServer({ databaseUrl: postgresDatabaseUrl!, resetDatabase: true });
+  context.after(() => primary.app.close());
+  const secondary = await createTestServer({ databaseUrl: postgresDatabaseUrl!, applyMigrations: false });
+  context.after(() => secondary.app.close());
+
+  const lots = await createConfirmedLots(primary.app, "stocktake-apply-action-race-1");
+  const stocktake = await createStocktake(primary.app, "stocktake-session-apply-action-race-0001");
+  const item = stocktake.items.find((candidate) => candidate.lotId === lots[0]?.lotId);
+  assert.ok(item);
+  const countedRemaining = item.expectedRemaining + 1;
+  const reviewed = await primary.app.inject({
+    method: "PATCH",
+    url: `/stocktakes/${encodeURIComponent(stocktake.id)}/items/${encodeURIComponent(item.id)}`,
+    payload: {
+      action: "count",
+      countedRemaining,
+      expectedState: item.state,
+      operationId: "stocktake-item-apply-action-race-0001",
+    },
+  });
+  assert.equal(reviewed.statusCode, 200, reviewed.body);
+
+  let releaseLotLock!: () => void;
+  let markLotLockHeld!: () => void;
+  let released = false;
+  const lotLockRelease = new Promise<void>((resolve) => {
+    releaseLotLock = resolve;
+  });
+  const lotLockHeld = new Promise<void>((resolve) => {
+    markLotLockHeld = resolve;
+  });
+  const blockingTransaction = primary.db.transaction(async (tx) => {
+    await tx.query("SELECT id FROM stock_lots WHERE id=$1 FOR UPDATE", [item.lotId]);
+    markLotLockHeld();
+    await lotLockRelease;
+  });
+  await lotLockHeld;
+
+  const applyOperationId = "stocktake-apply-action-race-apply-0001";
+  const actionOperationId = "stocktake-apply-action-race-consume-0001";
+  const applyRequest = primary.app.inject({
+    method: "POST",
+    url: `/stocktakes/${encodeURIComponent(stocktake.id)}/apply`,
+    payload: { operationId: applyOperationId, eventAt: "2026-11-23T13:00:00.000Z" },
+  });
+  let actionRequest: Promise<Awaited<typeof applyRequest>> | undefined;
+
+  try {
+    await waitForBlockedQueries(primary.db, "FROM stocktake_items", 1);
+    actionRequest = secondary.app.inject({
+      method: "POST",
+      url: `/lots/${encodeURIComponent(item.lotId)}/action`,
+      payload: {
+        operationId: actionOperationId,
+        kind: "consume",
+        expectedRemaining: item.expectedRemaining,
+        quantity: Math.min(1, item.expectedRemaining),
+        unit: item.unit,
+        eventAt: "2026-11-23T13:00:01.000Z",
+      },
+    });
+    await waitForBlockedQueries(primary.db, "FROM stock_lots", 1);
+  } finally {
+    if (!released) {
+      released = true;
+      releaseLotLock();
+    }
+    await blockingTransaction;
+  }
+
+  assert.ok(actionRequest);
+  const [applyResponse, actionResponse] = await Promise.all([applyRequest, actionRequest]);
+  assert.equal(applyResponse.statusCode, 200, applyResponse.body);
+  assert.equal(actionResponse.statusCode, 409, actionResponse.body);
+  assert.match(actionResponse.body, /Lot changed from expected/);
+
+  for (const app of [primary.app, secondary.app]) {
+    const pantry = await app.inject({ method: "GET", url: "/pantry" });
+    assert.equal(pantry.statusCode, 200, pantry.body);
+    const currentLot: { lotId: string; remaining: number } | undefined = pantry.json<{
+      pantry: Array<{ lotId: string; remaining: number }>;
+    }>().pantry.find((candidate) => candidate.lotId === item.lotId);
+    assert.equal(currentLot?.remaining, countedRemaining);
+  }
+
+  const corrections = await primary.db.query<{
+    quantity: number | string;
+    previous_remaining: string | null;
+    corrected_remaining: string | null;
+  } & Record<string, unknown>>(
+    `SELECT quantity,
+            metadata->>'previousRemaining' AS previous_remaining,
+            metadata->>'correctedRemaining' AS corrected_remaining
+       FROM stock_movements
+      WHERE lot_id=$1
+        AND kind='correction'
+        AND metadata->>'stocktakeSessionId'=$2`,
+    [item.lotId, stocktake.id],
+  );
+  assert.equal(corrections.rows.length, 1);
+  assert.equal(Number(corrections.rows[0]?.quantity), 1);
+  assert.equal(Number(corrections.rows[0]?.previous_remaining), item.expectedRemaining);
+  assert.equal(Number(corrections.rows[0]?.corrected_remaining), countedRemaining);
+
+  const consumeMovements = await primary.db.query<{ count: number | string } & Record<string, unknown>>(
+    "SELECT count(*)::int AS count FROM stock_movements WHERE lot_id=$1 AND kind='consume'",
+    [item.lotId],
+  );
+  assert.equal(Number(consumeMovements.rows[0]?.count), 0);
+  const intents = await primary.db.query<{
+    client_operation_id: string;
+    kind: string;
+    state: string;
+  } & Record<string, unknown>>(
+    `SELECT client_operation_id, kind, state
+       FROM operation_intents
+      WHERE client_operation_id IN ($1,$2)
+      ORDER BY client_operation_id`,
+    [applyOperationId, actionOperationId],
+  );
+  assert.deepEqual(intents.rows, [{
+    client_operation_id: applyOperationId,
+    kind: "stocktake_apply",
+    state: "committed",
+  }]);
 });
 
 test("stocktake sessions and items remain household scoped", async (context) => {

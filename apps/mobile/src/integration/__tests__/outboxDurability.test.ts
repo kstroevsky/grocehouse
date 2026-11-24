@@ -4,8 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
+import type { StocktakeSession } from "@groceries/domain";
 import type { SQLiteDatabase } from "expo-sqlite";
-import type { ConfirmDraftResult, RecoveryPhoto, ReviewDraft } from "../../api";
+import type { ConfirmDraftResult, PantryItem, RecoveryPhoto, ReviewDraft } from "../../api";
 import type { AccessContext } from "../../household/accessContext";
 import {
   activeReceiptSession,
@@ -20,6 +21,7 @@ import {
   markReceiptForReview,
   outboxOperation,
   pendingOutbox,
+  readHouseholdReadCache,
   readPantryCache,
   receiptSession,
   recoverInterruptedOperations,
@@ -748,6 +750,166 @@ test("lost stock-action response replays one server effect from the reopened dur
     const localLot = (await readPantryCache(testDatabase.database, access))
       .find((candidate) => candidate.lotId === lot.lotId);
     assert.equal(localLot?.remaining, lot.remaining - quantity);
+  } finally {
+    testDatabase.close();
+  }
+
+  try {
+    testDatabase = await openMigratedDatabase(temporary.filename);
+    assert.deepEqual(await pendingOutbox(testDatabase.database, access), []);
+    assert.deepEqual(await coordinator(testDatabase.database).replayQueuedOperations(), { succeeded: 0, failed: 0 });
+    assert.equal(dispatchCount, 2);
+  } finally {
+    testDatabase.close();
+    temporary.cleanup();
+  }
+});
+
+test("lost stocktake Apply response replays one correction and clears the reopened durable stocktake", async (context) => {
+  const server = await createApiTestServer();
+  context.after(() => server.app.close());
+  const lot = await createConfirmedLot(server, "r13-stocktake-lost-response");
+  const locationScope = "r13-stocktake-lost-response";
+  await server.db.query("UPDATE stock_lots SET location=$2 WHERE id=$1", [lot.lotId, locationScope]);
+
+  const created = await server.app.inject({
+    method: "POST",
+    url: "/stocktakes",
+    headers: accessHeaders,
+    payload: { sessionId: "r13-stocktake-session-lost-response", locationScope },
+  });
+  assert.equal(created.statusCode, 200, created.body);
+  const stocktake = created.json<{ stocktake: StocktakeSession }>().stocktake;
+  assert.equal(stocktake.items.length, 1);
+  const item = stocktake.items[0];
+  assert.ok(item);
+  assert.equal(item.lotId, lot.lotId);
+
+  const countedRemaining = lot.remaining + 1;
+  const reviewed = await server.app.inject({
+    method: "PATCH",
+    url: `/stocktakes/${encodeURIComponent(stocktake.id)}/items/${encodeURIComponent(item.id)}`,
+    headers: accessHeaders,
+    payload: {
+      action: "count",
+      countedRemaining,
+      expectedState: item.state,
+      operationId: "r13-stocktake-item-lost-response",
+    },
+  });
+  assert.equal(reviewed.statusCode, 200, reviewed.body);
+  const reviewedStocktake = reviewed.json<{ stocktake: StocktakeSession }>().stocktake;
+
+  const pantryBeforeApplyResponse = await server.app.inject({ method: "GET", url: "/pantry", headers: accessHeaders });
+  assert.equal(pantryBeforeApplyResponse.statusCode, 200, pantryBeforeApplyResponse.body);
+  const pantryBeforeApply = pantryBeforeApplyResponse.json<{ pantry: PantryItem[] }>().pantry;
+
+  const operationId = "r13-stocktake-apply-lost-response";
+  const temporary = temporaryDatabasePath();
+  let testDatabase = await openMigratedDatabase(temporary.filename);
+  let loseNextResponse = true;
+  let firstCommittedResult: {
+    sessionId: string;
+    corrections: Array<{
+      movementId: string;
+      lotId: string;
+      previousRemaining: number;
+      remaining: number;
+      unit: "piece" | "g" | "ml";
+    }>;
+  } | null = null;
+  let dispatchCount = 0;
+
+  async function dispatch(row: Awaited<ReturnType<typeof pendingOutbox>>[number]): Promise<ReplayDispatchResult> {
+    dispatchCount += 1;
+    const payload = JSON.parse(row.payload_json) as { sessionId: string };
+    const response = await server.app.inject({
+      method: "POST",
+      url: `/stocktakes/${encodeURIComponent(payload.sessionId)}/apply`,
+      headers: accessHeaders,
+      payload: { operationId: row.operation_id, eventAt: row.event_at },
+    });
+    assert.equal(response.statusCode, 200, response.body);
+    const result = response.json<{
+      result: NonNullable<typeof firstCommittedResult>;
+      stocktake: StocktakeSession;
+      pantry: PantryItem[];
+    }>();
+    if (loseNextResponse) {
+      loseNextResponse = false;
+      firstCommittedResult = result.result;
+      throw new Error("Injected lost stocktake Apply response after server commit");
+    }
+    assert.deepEqual(result.result, firstCommittedResult);
+    return { kind: "stocktake_apply", payload, result };
+  }
+
+  function coordinator(database: SQLiteDatabase) {
+    return createMobileOutboxReplayCoordinatorFromBindings({
+      application: replayApplication(database),
+      replay: {
+        pendingRows: () => pendingOutbox(database, access),
+        claim: (id) => markOperationSending(database, access, id),
+        dispatch,
+        clear: (id) => clearOperation(database, access, id),
+        markFailed: (id, error) => markOperationFailed(database, access, id, error),
+        markPending: (id, error) => markOperationPending(database, access, id, error),
+        releaseReceiptSource: () => undefined,
+        releaseRecoveryPhotoSource: () => undefined,
+      },
+    });
+  }
+
+  try {
+    await replacePantryCache(testDatabase.database, access, pantryBeforeApply);
+    await replaceCachedStocktake(testDatabase.database, access, reviewedStocktake);
+    await enqueueOperation(testDatabase.database, access, {
+      operationId,
+      kind: "stocktake_apply",
+      payload: { sessionId: stocktake.id },
+      eventAt: "2026-11-23T12:45:00.000Z",
+    });
+
+    assert.equal(await coordinator(testDatabase.database).replayThroughOperation(operationId), null);
+    assert.equal((await outboxOperation(testDatabase.database, access, operationId))?.state, "pending");
+    assert.equal(
+      (await readPantryCache(testDatabase.database, access)).find((candidate) => candidate.lotId === lot.lotId)?.remaining,
+      lot.remaining,
+    );
+    assert.equal((await readHouseholdReadCache(testDatabase.database, access))?.stocktake?.id, stocktake.id);
+  } finally {
+    testDatabase.close();
+  }
+
+  try {
+    testDatabase = await openMigratedDatabase(temporary.filename);
+    await recoverInterruptedOperations(testDatabase.database, access);
+    const replayed = await coordinator(testDatabase.database).replayThroughOperation(operationId);
+    assert.equal(replayed?.kind, "stocktake_apply");
+
+    const corrections = await server.db.query<{ correction_count: number | string } & Record<string, unknown>>(
+      `SELECT count(*) AS correction_count
+         FROM stock_movements
+        WHERE lot_id=$1
+          AND kind='correction'
+          AND metadata->>'stocktakeSessionId'=$2`,
+      [lot.lotId, stocktake.id],
+    );
+    assert.equal(Number(corrections.rows[0]?.correction_count), 1);
+    const intents = await server.db.query<{ intent_count: number | string } & Record<string, unknown>>(
+      `SELECT count(*) AS intent_count
+         FROM operation_intents
+        WHERE client_operation_id=$1 AND kind='stocktake_apply' AND state='committed'`,
+      [operationId],
+    );
+    assert.equal(Number(intents.rows[0]?.intent_count), 1);
+    assert.equal(dispatchCount, 2);
+    assert.equal(await outboxOperation(testDatabase.database, access, operationId), null);
+    assert.equal(
+      (await readPantryCache(testDatabase.database, access)).find((candidate) => candidate.lotId === lot.lotId)?.remaining,
+      countedRemaining,
+    );
+    assert.equal((await readHouseholdReadCache(testDatabase.database, access))?.stocktake, null);
   } finally {
     testDatabase.close();
   }
