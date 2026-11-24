@@ -19,7 +19,7 @@ case "$TARGET_DEVICE" in
     ;;
 esac
 
-MODEL="$($ADB -s "$SERIAL" shell getprop ro.product.model 2>/dev/null | tr -d '\r')"
+MODEL="$({ "$ADB" -s "$SERIAL" shell getprop ro.product.model 2>/dev/null || true; } | tr -d '\r')"
 if [[ -z "$MODEL" ]]; then
   echo "Device $SERIAL is unavailable" >&2
   exit 3
