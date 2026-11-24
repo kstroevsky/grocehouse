@@ -106,6 +106,14 @@ Commit `63ec99b` makes the held-out scorer return a nonzero process status for e
 
 The held-out receipt quality gate remains open. The repository still has zero real held-out receipts and zero completed held-out runs, so this change only prevents an incomplete gate from appearing successful to automation.
 
+### Release baseline and native build follow-up
+
+The release-baseline check used candidate `31f10c5e896a2edebfd546c305aec2335824ddca`. Android native source first appears in `f824df8` on 19 November 2026 with package `com.kstroevsky.groceries`, `versionCode` 1 and version `0.0.1`. The current `app.json` and Android `build.gradle` still carry that same release identity across tracked history. The available tracked release evidence starts at that identity, leaving an older installable baseline and the oldest supported installed-client horizon unresolved. Tracked native sources currently cover Android while the iOS native-project and distribution decision remains open.
+
+A fresh full-workspace run on Node 22.23.5 completed boundary tests 4 of 4, domain 51 of 51, contracts 26 of 26, testing 14 of 14, mobile Node tests 334 of 334, rendered mobile tests 18 of 18, and API 185 passed with 16 expected opt-in skips. The API runner discovered 201 tests and reported zero failures.
+
+A fresh Android `assembleDebug` run used JDK 17 and reached the Expo and React Native project configuration. It then failed because Android SDK resolution is absent on this machine. `ANDROID_HOME` and `ANDROID_SDK_ROOT` are unset, `apps/mobile/android/local.properties` is absent, and Gradle reported `SDK location not found`. The build stopped before APK or AAB generation. `xcrun simctl list devices available` reports only unavailable simulator runtimes. These results keep native build, install-over-baseline, persistence, retained-media, process-restart, offline replay, HEIC conversion, permission and gesture gates open until the required release artifacts and native targets are available.
+
 ## Round-two implementation evidence
 
 | Slice | Executed evidence |
