@@ -116,6 +116,10 @@ test("lookup cache reuses positive and negative results and expires them", async
     await writeLookupCache(db, "openfoodfacts", "4006381333931", "found", { expired: true }, 1);
     await new Promise((resolve) => setTimeout(resolve, 10));
     assert.equal(await readLookupCache(db, "openfoodfacts", "4006381333931"), undefined);
+
+    await writeLookupCache(db, "openfoodfacts", "042100005264", "not_found", null, 1);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(await readLookupCache(db, "openfoodfacts", "042100005264"), undefined);
   } finally {
     await db.close();
   }

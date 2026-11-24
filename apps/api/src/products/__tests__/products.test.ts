@@ -151,6 +151,49 @@ test("UPC-E barcode lookup expands the scanner value before exact provider match
   }
 });
 
+test("transient barcode provider failures do not create a negative cache entry and retries reach the provider", async () => {
+  const { app, db } = await createHarness();
+  const originalFetch = globalThis.fetch;
+  let providerCalls = 0;
+  globalThis.fetch = (async () => {
+    providerCalls += 1;
+    if (providerCalls === 1) return jsonResponse({ message: "temporarily unavailable" }, 503);
+    return jsonResponse({
+      status: "success",
+      product: { code: barcode, product_name: "Retry tea", brands: "Example" },
+    });
+  }) as typeof fetch;
+
+  try {
+    const { draft, line } = await createKauflandDraft(app, "barcode-transient-retry");
+    const url = `/receipt-drafts/${draft.id}/lines/${line.id}/products/barcode`;
+    const failed = await app.inject({ method: "POST", url, payload: { barcode } });
+    assert.equal(failed.statusCode, 502, failed.body);
+    assert.match(failed.json<{ message: string }>().message, /HTTP 503/);
+
+    const cacheAfterFailure = await db.query<{ result_status: string }>(
+      "SELECT result_status FROM external_lookup_cache WHERE provider=$1 AND lookup_key=$2",
+      ["openfoodfacts", barcode],
+    );
+    assert.equal(cacheAfterFailure.rows.length, 0);
+
+    const retried = await app.inject({ method: "POST", url, payload: { barcode } });
+    assert.equal(retried.statusCode, 200, retried.body);
+    assert.equal(retried.json<{ cacheHit: boolean }>().cacheHit, false);
+    assert.equal(providerCalls, 2);
+
+    const cacheAfterSuccess = await db.query<{ result_status: string }>(
+      "SELECT result_status FROM external_lookup_cache WHERE provider=$1 AND lookup_key=$2",
+      ["openfoodfacts", barcode],
+    );
+    assert.deepEqual(cacheAfterSuccess.rows.map((row) => row.result_status), ["found"]);
+  } finally {
+    globalThis.fetch = originalFetch;
+    await app.close();
+    await db.close();
+  }
+});
+
 test("guarded barcode lookup replays committed results and rejects stale receipt revisions", async () => {
   const { app, db } = await createHarness();
   const originalFetch = globalThis.fetch;
