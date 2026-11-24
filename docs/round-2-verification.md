@@ -122,6 +122,8 @@ A CodeGraph-led production route audit found no remaining raw `schema.parse(requ
 
 Fresh verification after `f2abaae` used Node 22.23.5. The complete API default suite discovered 204 tests and finished with 188 passed, 16 expected opt-in skips and zero failures. Workspace `pnpm typecheck`, `pnpm boundaries:check` and `git diff --check` also passed.
 
+Exact-candidate verification at `6c8fe3c` then completed the full workspace suite on Node 22.23.5. Repository boundary tests passed 4 of 4, domain 51 of 51, contracts 26 of 26, testing 14 of 14, mobile Node tests 334 of 334, rendered mobile tests 18 of 18, and the API suite finished with 188 passed, 16 expected opt-in skips and zero failures from 204 discovered tests. The disposable PostgreSQL 17 gate through `scripts/postgres-concurrency.sh` then passed all 204 API tests with zero failures, cancellations or skips.
+
 ## Round-two implementation evidence
 
 | Slice | Executed evidence |
