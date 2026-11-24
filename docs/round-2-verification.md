@@ -114,6 +114,14 @@ A fresh full-workspace run on Node 22.23.5 completed boundary tests 4 of 4, doma
 
 A fresh Android `assembleDebug` run used JDK 17 and reached the Expo and React Native project configuration. It then failed because Android SDK resolution is absent on this machine. `ANDROID_HOME` and `ANDROID_SDK_ROOT` are unset, `apps/mobile/android/local.properties` is absent, and Gradle reported `SDK location not found`. The build stopped before APK or AAB generation. `xcrun simctl list devices available` reports only unavailable simulator runtimes. These results keep native build, install-over-baseline, persistence, retained-media, process-restart, offline replay, HEIC conversion, permission and gesture gates open until the required release artifacts and native targets are available.
 
+### Malformed write boundary follow-up
+
+Commits `82eebd7`, `eab4f0f`, `3a3cb47` and `f2abaae` extend R04 after the earlier validation closure. Receipt duplicate review and line edits, inventory lot evidence writes, receipt product decisions, and receipt recovery candidate and assignment writes now validate malformed public request bodies at the Fastify boundary and return 400 instead of leaking Zod exceptions as retryable 500 responses. Their regressions exercise the real route handlers and assert the affected receipt, matching, inventory, recovery evidence and operation-intent state remains unchanged after rejection.
+
+A CodeGraph-led production route audit found no remaining raw `schema.parse(request.body)` boundary in `apps/api/src/routes` except the deterministic `/receipt-drafts/from-fixture` handler. That handler is registered only when the optional test-only `createFixtureDraft` dependency is supplied, and the production route-registration regression verifies that fixture endpoint is absent from the production registrar.
+
+Fresh verification after `f2abaae` used Node 22.23.5. The complete API default suite discovered 204 tests and finished with 188 passed, 16 expected opt-in skips and zero failures. Workspace `pnpm typecheck`, `pnpm boundaries:check` and `git diff --check` also passed.
+
 ## Round-two implementation evidence
 
 | Slice | Executed evidence |
