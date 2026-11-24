@@ -5,6 +5,29 @@ import { createTestServer } from "../../testing/testServer.js";
 
 const householdId = "household:recipe-cooking";
 const memberId = "member:recipe-cooking";
+const postgresDatabaseUrl = process.env.GROCERIES_RECIPE_COOKING_TEST_DATABASE_URL;
+
+async function waitForBlockedQueries(
+  db: Database,
+  queryFragment: string,
+  expectedCount = 1,
+): Promise<void> {
+  for (let attempt = 0; attempt < 500; attempt += 1) {
+    const result = await db.query<{ count: number | string } & Record<string, unknown>>(
+      `SELECT count(*)::int AS count
+         FROM pg_stat_activity
+        WHERE datname=current_database()
+          AND pid <> pg_backend_pid()
+          AND state='active'
+          AND wait_event_type='Lock'
+          AND query LIKE $1`,
+      [`%${queryFragment}%`],
+    );
+    if (Number(result.rows[0]?.count) >= expectedCount) return;
+    await new Promise<void>((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error(`Expected ${expectedCount} blocked PostgreSQL query matching ${queryFragment}`);
+}
 
 function headers() {
   return {
@@ -361,4 +384,152 @@ test("batch substitution is recorded on the preparation without mutating the reu
   const milk = recipe.json().recipe.ingredients.find((ingredient: { id: string }) => ingredient.id === "milk");
   assert.equal(milk.productId, "product:cook-milk");
   assert.equal(milk.substitutions[0].productId, "product:cook-oat");
+});
+
+test("PostgreSQL cooking serializes ahead of a competing write to a selected lot", { skip: !postgresDatabaseUrl }, async (context) => {
+  const primary = await createTestServer({ databaseUrl: postgresDatabaseUrl!, resetDatabase: true });
+  context.after(() => primary.app.close());
+  const secondary = await createTestServer({ databaseUrl: postgresDatabaseUrl!, applyMigrations: false });
+  context.after(() => secondary.app.close());
+
+  await seed(primary.db);
+  await saveRecipe(primary.app);
+  await addLot(primary.db, { id: "lot:cook-race-flour", productId: "product:cook-flour", remaining: 1000, unit: "g" });
+  await addLot(primary.db, { id: "lot:cook-race-milk", productId: "product:cook-milk", remaining: 1000, unit: "ml" });
+
+  let releaseLotLock!: () => void;
+  let markLotLockHeld!: () => void;
+  const lotLockRelease = new Promise<void>((resolve) => {
+    releaseLotLock = resolve;
+  });
+  const lotLockHeld = new Promise<void>((resolve) => {
+    markLotLockHeld = resolve;
+  });
+  const blockingTransaction = primary.db.transaction(async (tx) => {
+    await tx.query("SELECT id FROM stock_lots WHERE id=$1 FOR UPDATE", ["lot:cook-race-flour"]);
+    markLotLockHeld();
+    await lotLockRelease;
+  });
+  await lotLockHeld;
+
+  const cookOperationId = "recipe-cook-race-0001";
+  const actionOperationId = "recipe-cook-race-action-0001";
+  const cookRequest = primary.app.inject({
+    method: "POST",
+    url: `/recipes/${encodeURIComponent("recipe:cook-main")}/versions/1/cook`,
+    headers: headers(),
+    payload: {
+      operationId: cookOperationId,
+      servings: 1,
+      inputs: [
+        {
+          ingredientPath: ["flour"],
+          lotId: "lot:cook-race-flour",
+          expectedRemaining: 1000,
+          quantity: 250,
+          unit: "g",
+        },
+        {
+          ingredientPath: ["milk"],
+          lotId: "lot:cook-race-milk",
+          expectedRemaining: 1000,
+          quantity: 150,
+          unit: "ml",
+        },
+      ],
+      output: { quantity: 1, unit: "piece" },
+      eventAt: "2026-11-23T13:00:00.000Z",
+    },
+  });
+  await waitForBlockedQueries(primary.db, "FROM stock_lots l");
+
+  const actionRequest = secondary.app.inject({
+    method: "POST",
+    url: "/lots/lot%3Acook-race-flour/action",
+    headers: headers(),
+    payload: {
+      operationId: actionOperationId,
+      kind: "consume",
+      expectedRemaining: 1000,
+      quantity: 100,
+      unit: "g",
+      eventAt: "2026-11-23T13:00:01.000Z",
+    },
+  });
+
+  try {
+    await waitForBlockedQueries(primary.db, "FROM stock_lots", 2);
+  } finally {
+    releaseLotLock();
+    await blockingTransaction;
+  }
+
+  const [cookResponse, actionResponse] = await Promise.all([cookRequest, actionRequest]);
+  assert.equal(cookResponse.statusCode, 200, cookResponse.body);
+  assert.equal(actionResponse.statusCode, 409, actionResponse.body);
+  assert.match(actionResponse.body, /Lot changed from expected 1000 to 750 g/);
+  const cooked = cookResponse.json().result;
+
+  const lots = await primary.db.query<{
+    id: string;
+    remaining_quantity: number | string;
+  } & Record<string, unknown>>(
+    `SELECT id, remaining_quantity
+       FROM stock_lots
+      WHERE household_id=$1 AND id IN ($2,$3,$4)
+      ORDER BY id`,
+    [householdId, "lot:cook-race-flour", "lot:cook-race-milk", cooked.outputLotId],
+  );
+  assert.deepEqual(lots.rows.map((row) => [row.id, Number(row.remaining_quantity)]), [
+    ["lot:cook-race-flour", 750],
+    ["lot:cook-race-milk", 850],
+    [cooked.outputLotId, 1],
+  ]);
+
+  const movements = await primary.db.query<{
+    kind: string;
+    lot_id: string;
+    quantity: number | string;
+  } & Record<string, unknown>>(
+    `SELECT kind, lot_id, quantity
+       FROM stock_movements
+      WHERE household_id=$1
+      ORDER BY occurred_at, id`,
+    [householdId],
+  );
+  assert.deepEqual(movements.rows.map((row) => [row.kind, row.lot_id, Number(row.quantity)]), [
+    ["prepared_input", "lot:cook-race-flour", 250],
+    ["prepared_input", "lot:cook-race-milk", 150],
+    ["prepared_output", cooked.outputLotId, 1],
+  ]);
+
+  const effects = await primary.db.query<{
+    operations: number | string;
+    preparations: number | string;
+    evidence_rows: number | string;
+  } & Record<string, unknown>>(
+    `SELECT
+       (SELECT count(*)::int FROM operation_intents WHERE household_id=$1 AND client_operation_id IN ($2,$3)) AS operations,
+       (SELECT count(*)::int FROM recipe_preparations WHERE household_id=$1) AS preparations,
+       (SELECT count(*)::int FROM recipe_preparation_evidence WHERE preparation_id=$4) AS evidence_rows`,
+    [householdId, cookOperationId, actionOperationId, cooked.preparationId],
+  );
+  assert.equal(Number(effects.rows[0]?.operations), 1);
+  assert.equal(Number(effects.rows[0]?.preparations), 1);
+  assert.equal(Number(effects.rows[0]?.evidence_rows), 1);
+  const operation = await primary.db.query<{
+    client_operation_id: string;
+    kind: string;
+    state: string;
+  } & Record<string, unknown>>(
+    `SELECT client_operation_id, kind, state
+       FROM operation_intents
+      WHERE household_id=$1 AND client_operation_id IN ($2,$3)`,
+    [householdId, cookOperationId, actionOperationId],
+  );
+  assert.deepEqual(operation.rows, [{
+    client_operation_id: cookOperationId,
+    kind: "recipe_cook",
+    state: "committed",
+  }]);
 });

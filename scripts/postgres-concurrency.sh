@@ -7,7 +7,7 @@ set -euo pipefail
 
 pnpm --filter @groceries/api exec node -e '
 const { Client } = require("pg");
-const databases = ["txn", "migrations", "household", "recovery", "stocktake", "inventory", "freshness", "safe_writes"];
+const databases = ["txn", "migrations", "household", "recovery", "stocktake", "inventory", "freshness", "safe_writes", "recipe_cooking"];
 
 (async () => {
   const client = new Client({ connectionString: process.env.POSTGRES_TEST_ADMIN_URL });
@@ -38,6 +38,7 @@ export GROCERIES_STOCKTAKE_TEST_DATABASE_URL="$(database_url stocktake)"
 export GROCERIES_INVENTORY_TEST_DATABASE_URL="$(database_url inventory)"
 export GROCERIES_LOT_FRESHNESS_TEST_DATABASE_URL="$(database_url freshness)"
 export GROCERIES_SAFE_WRITES_POSTGRES_URL="$(database_url safe_writes)"
+export GROCERIES_RECIPE_COOKING_TEST_DATABASE_URL="$(database_url recipe_cooking)"
 
 DATABASE_URL="$GROCERIES_TRANSACTION_POSTGRES_URL" pnpm --filter @groceries/api db:migrate
 
