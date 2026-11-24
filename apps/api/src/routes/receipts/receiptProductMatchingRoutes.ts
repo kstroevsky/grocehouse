@@ -78,7 +78,11 @@ export function registerReceiptProductDecisionRoutes(
 ): void {
   app.patch<{ Params: { draftId: string; lineId: string } }>("/receipt-drafts/:draftId/lines/:lineId/product", async (request) => {
     const access = accessFor(request);
-    const body = resolveDraftLineProductRequestSchema.parse(request.body);
+    const parsed = resolveDraftLineProductRequestSchema.safeParse(request.body);
+    if (!parsed.success) {
+      throw apiError(400, parsed.error.issues[0]?.message ?? "Invalid receipt product resolution request");
+    }
+    const body = parsed.data;
     return db.transaction(async (tx) => {
       const draft = await tx.query<{
         status: string;
