@@ -7,6 +7,29 @@ const householdOne = "household:minimum-one";
 const householdTwo = "household:minimum-two";
 const memberOne = "member:minimum-one";
 const memberTwo = "member:minimum-two";
+const postgresDatabaseUrl = process.env.GROCERIES_MINIMUM_STOCK_TEST_DATABASE_URL;
+
+async function waitForBlockedQueries(
+  db: Database,
+  queryFragment: string,
+  expectedCount = 1,
+): Promise<void> {
+  for (let attempt = 0; attempt < 500; attempt += 1) {
+    const result = await db.query<{ count: number | string } & Record<string, unknown>>(
+      `SELECT count(*)::int AS count
+         FROM pg_stat_activity
+        WHERE datname=current_database()
+          AND pid <> pg_backend_pid()
+          AND state='active'
+          AND wait_event_type='Lock'
+          AND query LIKE $1`,
+      [`%${queryFragment}%`],
+    );
+    if (Number(result.rows[0]?.count) >= expectedCount) return;
+    await new Promise<void>((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error(`Expected ${expectedCount} blocked PostgreSQL query matching ${queryFragment}`);
+}
 
 function headers(householdId = householdOne, memberId = memberOne) {
   return {
@@ -274,4 +297,124 @@ test("minimum-stock refresh excludes spoiled lots and preserves incompatible cov
   assert.equal(eggs.quantityStatus, "incomplete");
   assert.equal(eggs.origin.coverage.lots[0].conversion.status, "incomplete");
   assert.deepEqual(eggs.origin.coverage.lots[0].remaining, { value: 100, unit: "g", dimension: "mass" });
+});
+
+test("PostgreSQL minimum-stock refresh recreates shortage after a concurrent resolution wins", { skip: !postgresDatabaseUrl }, async (context) => {
+  const primary = await createTestServer({ databaseUrl: postgresDatabaseUrl!, resetDatabase: true });
+  context.after(() => primary.app.close());
+  const secondary = await createTestServer({ databaseUrl: postgresDatabaseUrl!, applyMigrations: false });
+  context.after(() => secondary.app.close());
+  await seed(primary.db);
+
+  const saved = await primary.app.inject({
+    method: "PUT",
+    url: "/products/product%3Aminimum-eggs/minimum-stock",
+    headers: headers(),
+    payload: {
+      operationId: "minimum-race-rule-0001",
+      minimum: { value: 2, unit: "piece" },
+      target: { value: 6, unit: "piece" },
+      eventAt: "2026-11-23T14:00:00.000Z",
+    },
+  });
+  assert.equal(saved.statusCode, 200, saved.body);
+
+  const initialRefresh = await primary.app.inject({
+    method: "POST",
+    url: "/shopping/minimum-stock/refresh",
+    headers: headers(),
+    payload: { operationId: "minimum-race-refresh-0001", eventAt: "2026-11-23T14:01:00.000Z" },
+  });
+  assert.equal(initialRefresh.statusCode, 200, initialRefresh.body);
+  const initialIntent = initialRefresh.json().result.intents[0];
+  assert.deepEqual(initialIntent.quantity, { value: 6, unit: "piece" });
+
+  let releaseIntentLock!: () => void;
+  let markIntentLockHeld!: () => void;
+  const intentLockRelease = new Promise<void>((resolve) => {
+    releaseIntentLock = resolve;
+  });
+  const intentLockHeld = new Promise<void>((resolve) => {
+    markIntentLockHeld = resolve;
+  });
+  const blockingTransaction = primary.db.transaction(async (tx) => {
+    await tx.query("SELECT id FROM shopping_intents WHERE id=$1 FOR UPDATE", [initialIntent.id]);
+    markIntentLockHeld();
+    await intentLockRelease;
+  });
+  await intentLockHeld;
+
+  const resolveOperationId = "minimum-race-resolve-0001";
+  const resolveRequest = secondary.app.inject({
+    method: "POST",
+    url: `/shopping/intents/${encodeURIComponent(initialIntent.id)}/resolve`,
+    headers: headers(),
+    payload: {
+      operationId: resolveOperationId,
+      resolution: "dismissed",
+      eventAt: "2026-11-23T14:02:00.000Z",
+    },
+  });
+  await waitForBlockedQueries(primary.db, "FROM shopping_intents");
+
+  const refreshOperationId = "minimum-race-refresh-0002";
+  const refreshRequest = primary.app.inject({
+    method: "POST",
+    url: "/shopping/minimum-stock/refresh",
+    headers: headers(),
+    payload: { operationId: refreshOperationId, eventAt: "2026-11-23T14:03:00.000Z" },
+  });
+
+  try {
+    await waitForBlockedQueries(primary.db, "FROM shopping_intents", 2);
+  } finally {
+    releaseIntentLock();
+    await blockingTransaction;
+  }
+
+  const [resolvedResponse, refreshedResponse] = await Promise.all([resolveRequest, refreshRequest]);
+  assert.equal(resolvedResponse.statusCode, 200, resolvedResponse.body);
+  assert.equal(refreshedResponse.statusCode, 200, refreshedResponse.body);
+  assert.equal(resolvedResponse.json().result.intent.id, initialIntent.id);
+  assert.equal(resolvedResponse.json().result.intent.state, "resolved");
+  assert.equal(resolvedResponse.json().result.intent.resolution, "dismissed");
+
+  const refreshed = refreshedResponse.json().result;
+  assert.deepEqual(refreshed.resolvedIntentIds, []);
+  assert.equal(refreshed.intents.length, 1);
+  const replacement = refreshed.intents[0];
+  assert.notEqual(replacement.id, initialIntent.id);
+  assert.equal(replacement.state, "active");
+  assert.equal(replacement.origin.kind, "minimum_stock");
+  assert.deepEqual(replacement.quantity, { value: 6, unit: "piece" });
+
+  const history = await primary.app.inject({
+    method: "GET",
+    url: "/shopping/intents?includeResolved=true",
+    headers: headers(),
+  });
+  assert.equal(history.statusCode, 200, history.body);
+  const minimumIntents = history.json().intents.filter((intent: { origin: { kind: string } }) => intent.origin.kind === "minimum_stock");
+  assert.equal(minimumIntents.length, 2);
+  const resolvedIntent = minimumIntents.find((intent: { id: string }) => intent.id === initialIntent.id);
+  const activeIntent = minimumIntents.find((intent: { id: string }) => intent.id === replacement.id);
+  assert.equal(resolvedIntent?.state, "resolved");
+  assert.equal(resolvedIntent?.resolution, "dismissed");
+  assert.equal(activeIntent?.state, "active");
+
+  const operations = await primary.db.query<{
+    client_operation_id: string;
+    kind: string;
+    state: string;
+  } & Record<string, unknown>>(
+    `SELECT client_operation_id, kind, state
+       FROM operation_intents
+      WHERE household_id=$1 AND client_operation_id IN ($2,$3)
+      ORDER BY client_operation_id`,
+    [householdOne, resolveOperationId, refreshOperationId],
+  );
+  assert.deepEqual(operations.rows, [
+    { client_operation_id: refreshOperationId, kind: "minimum_stock_refresh", state: "committed" },
+    { client_operation_id: resolveOperationId, kind: "shopping_intent_resolve", state: "committed" },
+  ]);
 });
