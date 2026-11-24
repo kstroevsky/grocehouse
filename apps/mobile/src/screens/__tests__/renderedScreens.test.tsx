@@ -309,6 +309,34 @@ test("history virtualizes a large purchase history while retaining all list data
   expect(list.props.sections[0].data[4999]).toEqual(purchases[4999]);
 });
 
+test("history retains a renderable final record and exposes its back footer", () => {
+  const onBack = jest.fn();
+  const purchases = Array.from({ length: 40 }, (_, index) => ({
+    id: `purchase-scroll-${index + 1}`,
+    receiptDraftId: `draft-scroll-${index + 1}`,
+    storeName: `History scroll store ${index + 1}`,
+    purchasedAt: new Date(2026, 0, 1 + index).toISOString(),
+    printedTotalMinor: 2400 + index,
+    lineCount: 8,
+  }));
+  const view = render(
+    <HistoryScreen
+      matchingMetrics={null}
+      purchases={purchases}
+      prices={[]}
+      movements={[]}
+      onBack={onBack}
+    />,
+  );
+
+  const list = view.UNSAFE_getByType(SectionList);
+  fireEvent.press(view.getByRole("button", { name: "Back to Kitchen" }));
+  expect(onBack).toHaveBeenCalledTimes(1);
+  const finalPurchase = list.props.sections[0].data[purchases.length - 1];
+  const finalRow = render(list.props.renderItem({ item: finalPurchase }));
+  expect(finalRow.getByText("History scroll store 40")).toBeTruthy();
+});
+
 test("product detail keeps barcode-dependent refresh disabled and exposes error and back states", () => {
   const onRefreshPrices = jest.fn();
   const onBack = jest.fn();
