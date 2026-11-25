@@ -1,0 +1,297 @@
+# Groceries app — architecture for review
+
+Post-refactor reconciliation · 2026-11-25 · repository baseline `493f21e`. [Round-two verification](../round-2-verification.md)
+
+Original cross-document reconciliation dated 2026-11-19. Historical evidence reference `/Users/kstroevsky/Documents/Codex/2026-11-18/outputs/groceries-cross-document-check/cross-check-report.md` (original workstation).
+
+Status · post-refactor architecture overview for review. The [detailed architecture](own-app-architecture.md) defines current ownership and target contracts. The [feature matrix](groceries-app-feature-status-matrix.md) and [development plan](groceries-app-plan.md) govern scope and delivery.
+
+The product is **our own application**. Comparator projects are sources of ideas, tests, and optional integrations. Our purchase, stock, price, and history model remains authoritative.
+
+## 1. System shape
+
+**Now.** The Expo/React Native app uses device SQLite and a Fastify/Node API. The API owns durable commands and membership checks, with PostgreSQL as the production data model, PGlite for local development, and a shared retained media root for processes using one database. Default receipt OCR uses Apple Vision on macOS.
+
+**Target.** The diagram shows the intended independent household deployment. Worker hosting, authenticated member sessions, independent inference, and the full set of household workflows remain delivery work. Evaluate on-phone OCR against the existing quality and review-effort criteria. Use it when it can provide usable proposals. [Detailed system shape](own-app-architecture.md#1-system-shape)
+
+```mermaid
+flowchart LR
+    H[Household members] --> M[Expo / React Native app]
+    M --> L[(SQLite drafts, cache, durable outbox)]
+    M -->|when quality is sufficient| O[On-phone OCR adapter]
+    M --> A[Cloudflare Worker API target]
+    A --> AUTH[Household access and command services]
+    AUTH --> D[(Authoritative relational ledger)]
+    AUTH --> E[(Original sources and media)]
+    AUTH --> J[Durable intake and job dispatcher]
+    J --> X[Receipt and multi-image inference adapters]
+    X --> V[vLLM model endpoint]
+    J --> C[Catalog and web search adapters]
+    C --> K[Keenable candidate / OFF / USDA / Open Prices]
+    X --> P[Candidates with source evidence]
+    C --> P
+    O -->|usable output| P
+    O -->|unusable output and paid fallback permitted| J
+    P --> R[Durable human review]
+    R --> AUTH
+    D --> S[Pantry, active dishes and statistics projections]
+    S --> M
+    D --> I[Optional downstream integration outbox]
+    I --> G[Grocy if selected]
+```
+
+### Core invariant
+
+OCR, AI, barcode lookup, external catalogs, and integrations may **propose** facts. Only our authoritative transaction layer may change purchases, lots, stock movements, aliases, and user-paid price history.
+
+## 2. Purchase workflow
+
+The merged app persists a single-image intake and review before approved subsets extend the same purchase. The default extraction path still rejects some incomplete evidence, and automated grouped recovery needs a configured detector. The diagram describes the target local-first, fragmented-source and targeted-recovery flow.
+
+```mermaid
+flowchart TD
+    A[Receipt photo / gallery / manual recovery] --> B[Durable intake and original source]
+    B --> C[Logical receipt, fragments and import identity]
+    C --> D[Local-first extraction and field observations]
+    D --> E[Normalize without inventing unknown facts]
+    E --> F[Confirmed shop history then local candidates]
+    F --> G[Model / exact barcode / catalog / web evidence as needed]
+    G --> R[Review identity, quantities and money]
+    R -->|reject specific lines| RETRY[Targeted new attempt]
+    RETRY --> R2[Review retried proposals]
+    R2 -->|still rejected| PHOTO[Grouped package photo or manual details]
+    PHOTO --> PAIR[Editable proposed line assignments]
+    PAIR --> R
+    R2 -->|accept| R
+    R -->|approve verified subset| T[Atomic idempotent subset command]
+    R -->|unresolved| PEND[Durable pending lines]
+    PEND --> R
+    T --> PUR[Create or extend the same purchase]
+    T --> EFFECT[Paid-price records, lots and movements]
+    T --> LEARN[Add or increment confirmed shop-name associations once]
+    T --> REMAIN[Subset outcome and pending receipt state]
+```
+
+Matching should become cheaper with repeated shopping. Accepted retailer aliases are reusable when package evidence remains compatible. Rejected suggestions are remembered so they do not immediately reappear. Uncertain or contradictory evidence stays reviewable.
+
+## 3. Authoritative data model
+
+The diagram models the target relationships. The [detailed architecture](own-app-architecture.md#3-authoritative-data-model) links to the actual server migrations and tracks unfinished portions.
+
+```mermaid
+erDiagram
+    HOUSEHOLD ||--o{ HOUSEHOLD_MEMBERSHIP : includes
+    HOUSEHOLD ||--o{ LOGICAL_RECEIPT : owns
+    SOURCE_ASSET ||--o{ RECEIPT_FRAGMENT : provides
+    LOGICAL_RECEIPT ||--o{ RECEIPT_FRAGMENT : has
+    EXTRACTION_ATTEMPT ||--|{ ATTEMPT_INPUT : consumes
+    SOURCE_ASSET ||--o{ ATTEMPT_INPUT : included_as
+    RECEIPT_FRAGMENT o|--o{ ATTEMPT_INPUT : focuses
+    EXTRACTION_ATTEMPT ||--o{ FIELD_OBSERVATION : proposes
+    LOGICAL_RECEIPT ||--|| RECEIPT_DRAFT : reviewed_as
+    LOGICAL_RECEIPT ||--o| RECEIPT_IMPORT_IDENTITY : identifies
+    RECEIPT_DRAFT ||--o{ INTEGRITY_CHECK : evaluates
+    RECEIPT_DRAFT ||--o{ RECEIPT_LINE_CANDIDATE : contains
+    RECEIPT_LINE_CANDIDATE ||--o{ REVIEW_EDIT : revised_by
+    RECEIPT_DRAFT ||--o| PURCHASE : confirms_to
+    PURCHASE ||--o{ PURCHASE_LINE : contains
+    PURCHASE ||--o{ CONFIRMATION_BATCH : completed_by
+    CONFIRMATION_BATCH ||--o{ CONFIRMED_LINE_EFFECT : applies
+    PURCHASE_LINE ||--|| CONFIRMED_LINE_EFFECT : materialized_by
+    RECEIPT_LINE_CANDIDATE ||--o{ FIELD_OBSERVATION : supported_by
+    RECEIPT_LINE_CANDIDATE ||--o| CONFIRMED_LINE_EFFECT : booked_once
+    PRODUCT o|--o{ PURCHASE_LINE : identifies
+    PURCHASE_LINE o|--o| STOCK_LOT : purchase_origin
+    PURCHASE_LINE ||--o| PAID_PRICE_OBSERVATION : records
+    PRODUCT ||--o{ PRODUCT_ALIAS : learned_as
+    PRODUCT ||--o{ REJECTION_MEMORY : rejects
+    PRODUCT ||--o{ ENRICHMENT_FIELD : described_by
+    PRODUCT ||--o{ PUBLIC_PRICE_OBSERVATION : compared_with
+    STOCK_LOT ||--o{ STOCK_MOVEMENT : changes_by
+    STOCK_LOT ||--o{ LOT_EVIDENCE : described_by
+    PREPARATION ||--o{ INGREDIENT_ALLOCATION : consumes
+    STOCK_LOT ||--o{ INGREDIENT_ALLOCATION : supplies
+    PREPARATION ||--|| PREPARED_BATCH : creates
+    PREPARED_BATCH o|--|| STOCK_LOT : prepared_origin
+    MANUAL_STOCK_ORIGIN o|--o{ STOCK_LOT : observed_origin
+    RECIPE o|--o{ PREPARATION : used_by
+    PREPARED_BATCH ||--o{ MEAL : eaten_as
+    MEAL ||--o{ MEAL_ASSIGNMENT : attributed_by
+    HOUSEHOLD_MEMBERSHIP ||--o{ MEAL_ASSIGNMENT : receives
+    STOCK_LOT ||--o{ DISCARD_EVENT : discarded_as
+
+    RECEIPT_DRAFT {
+        string id
+        int review_revision
+        string status
+    }
+    RECEIPT_FRAGMENT {
+        string source_id
+        int page_or_fragment_index
+        string source_hash
+        string overlap_evidence
+    }
+    EXTRACTION_ATTEMPT {
+        string provider
+        string model_or_parser_version
+        string strategy
+        string status
+    }
+    INTEGRITY_CHECK {
+        string rule
+        string result
+        string evidence
+    }
+    PURCHASE_LINE {
+        string raw_text
+        int paid_minor
+        string price_basis
+        string source_line_id
+    }
+    STOCK_LOT {
+        string product_id
+        string origin_kind
+        string origin_id
+        string purchase_line_id_nullable
+        number acquired
+        number remaining
+        string normalized_unit
+        string opened_at
+        string printed_expiry
+        string effective_expiry
+    }
+    STOCK_MOVEMENT {
+        string operation_id
+        string kind
+        number quantity
+        string reverses_movement_id
+    }
+```
+
+- **Product** is reusable identity and metadata.
+- **Purchase line** is immutable evidence of what the receipt said and what was paid.
+- **Stock lot** has an explicit purchase, prepared-batch, or manual/stocktake origin. Pantry reads include valid positive lots of every supported origin.
+- **Stock movement** records every purchase, consumption, discard, correction, transfer, prepared-food input/output, or reversal.
+- **Paid-price observation** records one original paid-price fact per purchase line and explicit price basis, with corrections preserved. Public-price observations are separate.
+- Quantity normalization cannot reinterpret a package-paid price as a per-g or per-ml price.
+
+## 4. Everyday inventory and cooking
+
+```mermaid
+flowchart LR
+    P[Approved purchase / manual observation] --> L[Stock lots with explicit origin]
+    L --> A[Use some / use all]
+    L --> B[Discard]
+    L --> C[Move location when shipped]
+    L --> D[Reviewed stocktake correction]
+    L --> O[Open package when shipped]
+    A --> M[Movement ledger]
+    B --> M
+    C --> M
+    D --> M
+    O --> M
+    L --> R[Saved recipe or manual dish preview]
+    R -->|human approval and atomic cook| IN[Actual ingredient allocations and deductions]
+    IN --> OUT[Prepared batch and active dish lot]
+    OUT --> EAT[Optional dated meal and member assignment]
+    EAT --> REM[Remaining active dish]
+    EAT --> M
+    REM --> EAT
+    OUT --> CLOSE[Close dish and discard remaining food]
+    CLOSE --> M
+    OUT --> FREEZE[Later freezing extension]
+    M --> UNDO[Logical reversal / explicit conflict]
+```
+
+Cooking should deduct ingredient lots and create the prepared-food lot in one transaction. A failed cook must not leave ingredients consumed without the prepared food being recorded.
+
+The server already supports that transaction, prepared-dish eating and remainder discard. The household still needs mobile Cook, reviewed actual ingredient use, the meal percentage and assignment experience, and related statistics. The server still needs a cook contract that links eligible previously recorded ingredient movements once.
+
+## 5. External data and integrations
+
+```mermaid
+flowchart TB
+    CORE[Application services and domain commands]
+    CORE --> OCR[Receipt OCR adapter]
+    CORE --> PHOTO[Multi-image and label recognition adapters]
+    CORE --> SEARCH[Search and page-fact extraction adapter]
+    CORE --> OFF[Open Food Facts]
+    CORE --> OP[Open Prices]
+    CORE --> USDA[USDA / generic-food source]
+    CORE --> OUT[Optional integration outbox]
+    OUT --> GROCY[External Grocy if selected]
+    OCR --> E[Candidates and field provenance]
+    PHOTO --> E
+    SEARCH --> K[Keenable candidate]
+    SEARCH --> E
+    OFF --> E
+    USDA --> E
+    OP --> PUBLIC[Separate public-price observations]
+    E --> REVIEW[Human review and enrichment evidence]
+    REVIEW --> CORE
+```
+
+Every imported field keeps provider, provider record ID, fetch time, and provenance. Public price observations never replace what the user's receipt says they paid.
+
+## 6. What comparator research changes
+
+The broad research is complete enough to stop general app testing. The strongest retained patterns are:
+
+- **Receipt correctness** — BasketIndex normalized receipt contract, PriceWitness price/unit provenance, doc-ai-receipts arithmetic reconciliation, Spesa multi-photo provenance, Receipt Intelligence Pipeline correction history.
+- **Matching and review** — CookBook German normalization and retailer-scoped aliases, Receipt Radar per-line retry, PantryRaider durable pending review, Penny source-linked correction UI.
+- **Inventory** — EverShelf one-item-at-a-time stocktake, ThatFridge barcode → review → confirm and reversible actions, Grocy/Grocy Android transaction and lot behavior as reference.
+- **Offline / household** — KitchenOwl durable serialized offline queue and original event timestamps, extended in our app with operation IDs, idempotency, and explicit conflict semantics.
+- **Recipes / nutrition** — Tandoor serving/substitution/availability ideas, Mealie recipe import/scaling reference, OpenNutriTracker nutrient aggregation and serving model.
+- **Closed-product UX** — Pastro, bonly, The Pantry, Pantry, Bonlo, Bonli, and Bonloo are UX references where their stateful internals are inaccessible.
+
+Patterns explicitly rejected include global raw-name-only mappings, price attachment to whichever lot is newest later, clearing failed rows after partial success, dimensionless pack-size matching, price-history deduplication that loses observations, in-memory-only mutation queues, default auto-commit, and non-atomic confirmation/status updates.
+
+## 7. Current implementation and next build sequence
+
+Earlier dedicated-app evidence carried into the refactor:
+
+- durable receipt review and resume
+- authoritative purchases, purchase lines, lots, and movements
+- explicit price basis and price observations
+- retailer-scoped alias learning and rejection memory
+- exact barcode lookup, GTIN validation, UPC-E expansion
+- Open Food Facts, Open Prices, and USDA enrichment with provenance
+- matching telemetry and held-out scoring harness
+- use/discard and undo foundations
+- Mi A3 verification of the current P2 matching/barcode/enrichment slice
+
+Next:
+
+Round two closed the reviewed-write, migration and replay engineering work under the pre-beta policy. Android emulator evidence covers JPEG intake, review, stocktake, camera launch, restart and replay. The source-built historical upgrade characterizes migration. Authenticated shared deployment, physical HEIC, iOS native execution, lower-end device behavior, held-out receipt quality and applicable live-provider checks remain open.
+
+Reuse the guarded receipt/pantry and stocktake flows. Build the mobile cooking and meal workflows on the existing API. Logical backup v1 and paired database/media recovery cover operational recovery, while the first release still calls for full-history user transfer with original media. Actual household acceptance needs both member workflows and devices. [Development gates](groceries-app-plan.md#current-delivery-and-evidence-gates) · [Refactor evidence](../round-2-verification.md#review-disposition)
+
+The diagram retains the product dependency order. The first stages reuse shipped foundations and finish the remaining shared and receipt gates.
+
+```mermaid
+flowchart LR
+    A[Safe reviewed writes and independent household foundations] --> B[Receipt subsets, pantry and durable offline operations]
+    B --> C[Early useful statistics]
+    C --> D[Photo recovery, multi-view stocktake and enrichment]
+    D --> E[Cooking, active dishes and assigned meals]
+    E --> F[Household acceptance and full transfer]
+    F --> G[Shopping lists and later scope]
+```
+
+Two P2 checks remain open. Collect and score 25–40 real redacted held-out receipts across 3–4 retailer scopes with independent frozen eligibility and ground truth and one complete run per held-out receipt. The checked-in set has zero receipts and zero runs. Physically decode an EAN/UPC from a package with the Mi A3 camera. Both checks can progress alongside feature development.
+
+## 8. Decisions I want you to correct
+
+**Decision update · 2026-11-18.** The earlier questions have been reconciled with confirmed answers and remaining choices.
+
+The first release serves the user and his wife with equal and transparent household access. Friends and possibly other measurement-oriented users follow. Initially develop as open source. Preserve original media indefinitely by default, support full history export/transfer, configure proactive assistance, and continue useful predictions from incomplete data while asking for more information.
+
+Confirmed receipt and stock commands require human approval. Verified receipt subsets can be saved while unresolved lines remain pending. Learning adds or increments the product's shop-specific printed-name association once per confirmed occurrence. Prefer usable local processing, with paid inference for unusable local results. Keenable remains a candidate for exact-product web enrichment.
+
+Both grouped receipt recovery and general multi-view fridge stocktake belong to the cooking release. Use vLLM-backed recognition behind a reusable provider interface, editable assignments and targeted follow-up perspectives. Recorded cooking creates an active dish and links actual ingredient use. Optional dated meals can be assigned to members. Closing discards the remaining food. Household and personal statistics share the underlying ledger, and food inventory is edible-only.
+
+The [detailed architecture plan](own-app-architecture.md) defines modules, subset command/replay rules, lot origins, cooking/meal/waste consistency, offline sync and full-archive restore.
+
+Later meal planning includes tastes, health preferences, diet goals, weekly or longer-term plans, and derived shopping lists. Optional insights can explain repeated spoilage or frequently used ingredients.
+
+Open choices include physical product-family/expiry representation, lot/fraction defaults, exact navigation, providers and vLLM host, database/job/media mechanisms, measured costs and later budgets, optional Grocy shipping, notification/policy defaults, license/public rollout, and the wife's intended device/platform. Future shared learning, broader planning, retailer promotions, advanced recipe features and granular rights retain later scope. Mi A3 remains the current physical test target and the S22 Ultra stays untouched.

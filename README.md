@@ -9,7 +9,9 @@ Groceries is a pnpm monorepo with a Fastify API and an Expo/React Native mobile 
 - `packages/contracts` owns shared runtime request schemas. `packages/domain` owns reusable pure domain rules. Mobile response types are maintained manually. API-client generation and wire-drift checking are currently unconfigured.
 - Server data is authoritative. Mobile pantry and household data is a local projection plus durable pending operations needed for offline and retry behavior.
 
-Detailed ownership and compatibility rules live in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/API_AND_SYNC.md](docs/API_AND_SYNC.md), and [docs/ADVANCED_REFERENCE.md](docs/ADVANCED_REFERENCE.md).
+Detailed ownership and compatibility rules live in the [architecture guide](docs/ARCHITECTURE.md), [API and sync guide](docs/API_AND_SYNC.md), and [advanced reference](docs/ADVANCED_REFERENCE.md). Agent instructions start at [AGENTS.md](AGENTS.md).
+
+For product scope and upcoming work, see the [feature matrix](docs/product-planning/groceries-app-feature-status-matrix.md), [development plan](docs/product-planning/groceries-app-plan.md#current-delivery-and-evidence-gates), and [architecture overview](docs/product-planning/own-app-architecture-review.md).
 
 ## Toolchain and install
 
@@ -142,4 +144,4 @@ pnpm db:recovery:verify
 
 The round-two audit's `INSTALL.md` checklist came from the external template used during the audit. Project-specific working guidance now lives in the root and scoped `AGENTS.md` files plus the documents linked above.
 
-The active second-round implementation plan and evidence record are [docs/round-2-refactor.md](docs/round-2-refactor.md) and [docs/round-2-verification.md](docs/round-2-verification.md).
+The second refactor round is closed under the pre-beta policy. Its scope and evidence remain available in the [round-two plan](docs/round-2-refactor.md) and [verification record](docs/round-2-verification.md#review-disposition).
