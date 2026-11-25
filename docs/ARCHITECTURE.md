@@ -1,6 +1,8 @@
 # Architecture and file-size reference (open by topic, not every task)
 
-**Applies to:** a React Native mobile app and a backend maintained together. Preserve actual framework conventions. No research establishes a universally optimal directory layout, abstraction count or file length for coding-agent accuracy/token use. Review only the sections that matter to a change.
+This guide covers engineering conventions for Grocehouse's Expo/React Native app and Fastify API. The [README](../README.md#runtime-ownership) records the runtime entry points. The [product architecture](product-planning/own-app-architecture.md) describes the current system and target design, and the [delivery plan](product-planning/groceries-app-plan.md#current-delivery-and-evidence-gates) sets feature priorities and release gates.
+
+Preserve the existing framework conventions and review only the sections relevant to the change. File sizes are review prompts. No research establishes a universally optimal directory layout, abstraction count or file length for coding-agent accuracy or token use.
 
 ## 1. Choose the simplest structure compatible with real needs
 

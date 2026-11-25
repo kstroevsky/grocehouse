@@ -1,8 +1,8 @@
 # React Native agent rules — apps/mobile/
 
-Apply root `AGENTS.md` too. Read `../../docs/ARCHITECTURE.md` for structure/state/native decisions and `../../docs/API_AND_SYNC.md` for contract, session, retry or offline changes. Preserve actual React Native/Expo SDK, navigator, native-build mode and existing libraries.
+Apply the [root instructions](../../AGENTS.md), including their planning links when behavior or release scope changes. Use the [architecture guide](../../docs/ARCHITECTURE.md) for structure, state and native decisions and the [API and sync guide](../../docs/API_AND_SYNC.md) for contracts, sessions, retries or offline changes. Preserve the React Native/Expo SDK, navigation in `App.tsx`, native-build mode and existing libraries.
 
-- Keep navigation wiring thin (if Expo Router is used, keep ordinary feature logic outside its routes). Organize growing code by cohesive features; split UI, domain calculations and data adapters only when responsibilities justify it.
+- Keep navigation wiring thin and place feature logic in its owning module. Organize growing code by cohesive features; split UI, domain calculations and data adapters only when responsibilities justify it.
 - Keep ephemeral UI state local, server resources in the existing query/cache owner, and durable drafts/queues in an explicit storage owner. Avoid duplicate global stores, redundant derived state and effect-driven state mirrors.
 - Clean up subscriptions and handle stale async results, unmount, app backgrounding and account changes. Distinguish loading, empty, permission-denied, rejection, connectivity failure and ambiguous write outcomes when relevant.
 - Use shared implementations by default; use small platform branches for small differences and compatible `.ios`, `.android`, `.native`, `.web` implementations for substantial differences. Test only supported targets; explicitly report unverified devices/platforms.

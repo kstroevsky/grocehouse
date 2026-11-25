@@ -10,7 +10,7 @@ Select and document **one** existing/implemented strategy:
 - **Schema-first:** runtime-neutral schema/OpenAPI in a shared package is authoritative; backend implements/validates it; mobile uses public types or a generated client.
 - **Existing protocol:** retain GraphQL/protobuf/tRPC or another protocol if already adopted. Check that client packages cannot transitively import backend internals or server-only libraries.
 
-Document source path, generation command, ownership, emitted paths and drift check in the real project README. Never maintain two independently editable transport definitions or hand-edit generated files. Typed clients are not runtime validation. Share only public DTOs/schemas; internal ORM entities, private fields and secrets stay on server.
+Grocehouse keeps shared runtime request schemas in `packages/contracts` and maintains mobile response types manually. Check changes at both the producer and consumer. Where client generation is configured, document the source, command, outputs and drift check. Keep generated files derived from the authoritative source. Validate untrusted input at runtime and keep ORM entities, private fields and secrets on the server. [Current runtime ownership](../README.md#runtime-ownership)
 
 For every changed operation consider method/path or RPC, auth/authorization scope, input/output/errors, optional vs `null` vs absent values, pagination/cursors and ordering, maximum sizes, retry/idempotency, and compatibility of *meaning*, not only shape. Use stable IDs; specify UTC instants versus calendar dates with timezone/DST, units and numeric precision/rounding for quantities and money. Validate unknown input, explicitly allowlist writable fields and return machine-readable safe errors without leaking stacks/secrets. Protect against excessive query depth/size, page size and rate/resource exhaustion.
 
@@ -83,6 +83,8 @@ Replay keeps ordinary transport failures, `408`, `429` and `5xx` responses pendi
 - Uploads/downloads need ownership checks, media size/type/content limits, safe parsing/scanning where appropriate, scoped/expiring signed URLs and multipart failure cleanup. Client direct uploads must not grant unrestricted storage access. Protect metadata privacy where required.
 
 ## 6. Compatibility and verification
+
+Grocehouse is pre-beta. Preserve persisted data and the recovery path for queued operations. Establish the supported installed-client horizon before beta or a release that promises upgrade compatibility. [Current compatibility policy](../README.md#offline-state-and-compatibility)
 
 Backend often deploys before mobile, but rolling backend instances, previously released mobile clients, pending offline payloads and OTA/native versioning may overlap. Use staged expand → deploy/backfill → mobile transition → observe → retire (or an equivalent tested strategy). Additive fields can still break strict parsers, semantic assumptions or authentication behavior. Record supported old-client horizon; never guess it.
 

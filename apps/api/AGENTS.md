@@ -1,6 +1,6 @@
 # Backend agent rules — apps/api/
 
-Apply the root `AGENTS.md` too. Read `../../docs/ARCHITECTURE.md` for structural decisions; open `../../docs/API_AND_SYNC.md` for public API, auth, retries or client-compatibility changes. Keep existing framework conventions (NestJS, Fastify, other) rather than inventing a parallel pattern.
+Apply the [root instructions](../../AGENTS.md), including their planning links when behavior or release scope changes. Follow the existing Fastify feature routes. Use the [architecture guide](../../docs/ARCHITECTURE.md) for structural decisions and the [API and sync guide](../../docs/API_AND_SYNC.md) for public API, auth, retries or client compatibility.
 
 - Give each durable business concept one module owner. Keep handlers focused on transport, input validation and response formatting; put meaningful business decisions in testable operations/rules. Add layers only when responsibility or complexity warrants them.
 - Validate untrusted input at the boundary. Authenticate and authorize *each protected operation, resource and writable field* on the server; do not trust client-provided owner, tenant, role or price. Check negative cross-user/tenant cases.
