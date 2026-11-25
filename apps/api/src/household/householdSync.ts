@@ -6,9 +6,13 @@ export const HOUSEHOLD_SYNC_FORMAT_VERSION = 1;
 export const HOUSEHOLD_SNAPSHOT_KIND = "groceries.household.read-snapshot";
 export const HOUSEHOLD_SNAPSHOT_FORMAT_VERSION = 1;
 
+function canonicalWireJson(value: unknown): string {
+  return canonicalJson(JSON.parse(JSON.stringify(value)) as unknown);
+}
+
 export function householdPantryRevision(householdId: string, pantry: unknown[]): string {
   const digest = createHash("sha256")
-    .update(canonicalJson({
+    .update(canonicalWireJson({
       kind: HOUSEHOLD_SYNC_KIND,
       formatVersion: HOUSEHOLD_SYNC_FORMAT_VERSION,
       householdId,
@@ -36,7 +40,7 @@ export function householdPantrySyncResult<T>(
 
 export function householdSnapshotRevision(householdId: string, snapshot: unknown): string {
   const digest = createHash("sha256")
-    .update(canonicalJson({
+    .update(canonicalWireJson({
       kind: HOUSEHOLD_SNAPSHOT_KIND,
       formatVersion: HOUSEHOLD_SNAPSHOT_FORMAT_VERSION,
       householdId,

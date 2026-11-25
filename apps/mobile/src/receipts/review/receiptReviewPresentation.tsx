@@ -1,6 +1,6 @@
 import { CameraView, useCameraPermissions, type BarcodeScanningResult } from "expo-camera";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Image, Pressable, Text, TextInput, View } from "react-native";
+import { BackHandler, Image, Pressable, Text, TextInput, View } from "react-native";
 import type { ReceiptLineCandidate } from "@groceries/domain";
 import {
   recoveryPhotoMediaSource,
@@ -267,6 +267,9 @@ export function RecoveryEvidenceSection(props: {
                           <Pressable
                             key={line.id}
                             accessibilityRole="button"
+                            accessibilityLabel={`Assign detection to receipt line ${line.rawText}`}
+                            accessibilityState={{ disabled: props.disabled, selected: selectedLineId === line.id }}
+                            disabled={props.disabled}
                             style={[styles.choiceButton, selectedLineId === line.id && styles.choiceButtonSelected]}
                             onPress={() => {
                               setSelectedLineId(line.id);
@@ -281,6 +284,9 @@ export function RecoveryEvidenceSection(props: {
                         {candidate.productId ? (
                           <Pressable
                             accessibilityRole="button"
+                            accessibilityLabel={`Select detected product ${matchedProduct?.displayName ?? candidate.productId}`}
+                            accessibilityState={{ disabled: props.disabled, selected: selectedProductId === candidate.productId }}
+                            disabled={props.disabled}
                             style={[styles.choiceButton, selectedProductId === candidate.productId && styles.choiceButtonSelected]}
                             onPress={() => {
                               setSelectedProductId(candidate.productId ?? "");
@@ -290,6 +296,7 @@ export function RecoveryEvidenceSection(props: {
                           </Pressable>
                         ) : null}
                         <TextInput
+                          accessibilityLabel="Search products for recovery assignment"
                           value={productSearch}
                           onChangeText={setProductSearch}
                           style={styles.productSearch}
@@ -300,6 +307,9 @@ export function RecoveryEvidenceSection(props: {
                           <Pressable
                             key={product.id}
                             accessibilityRole="button"
+                            accessibilityLabel={`Select product ${product.displayName}`}
+                            accessibilityState={{ disabled: props.disabled, selected: selectedProductId === product.id }}
+                            disabled={props.disabled}
                             style={[styles.choiceButton, selectedProductId === product.id && styles.choiceButtonSelected]}
                             onPress={() => {
                               setSelectedProductId(product.id);
@@ -354,6 +364,16 @@ export function ProductIdentitySection(props: {
   const [permission, requestPermission] = useCameraPermissions();
   const scanLockedRef = useRef(false);
   const lastScannedRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!scannerLineId) return;
+    const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
+      setScannerLineId(null);
+      return true;
+    });
+    return () => subscription.remove();
+  }, [scannerLineId]);
+
   const filteredProducts = props.products
     .filter((product) => product.displayName.toLowerCase().includes(props.search.trim().toLowerCase()))
     .slice(0, 8);

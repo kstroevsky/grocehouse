@@ -1,22 +1,34 @@
 import { accessHeaders } from "../household/accessContext";
-import { API_BASE, requestJson, responseJson } from "./request";
+import { API_BASE, requestJson, requestResponseJson } from "./request";
 import type { ConfirmDraftResult, ExternalProductCandidate, ProductDetail, RecoveryPhoto, ReviewDraft } from "./types";
 
 export async function createImageDraft(args: {
   intakeId: string;
   uri: string;
   originalName: string;
+  contentType?: "image/jpeg" | "image/png";
 }): Promise<ReviewDraft> {
   const form = new FormData();
   const lowerName = args.originalName.toLowerCase();
-  const type = lowerName.endsWith(".png") ? "image/png" : "image/jpeg";
+  const type = args.contentType ?? (lowerName.endsWith(".png") ? "image/png" : "image/jpeg");
   form.append("file", { uri: args.uri, name: args.originalName, type } as unknown as Blob);
-  const response = await fetch(`${API_BASE}/receipt-drafts/from-image?intakeId=${encodeURIComponent(args.intakeId)}`, {
+  const result = await requestResponseJson<{ draft: ReviewDraft }>(
+    `${API_BASE}/receipt-drafts/from-image?intakeId=${encodeURIComponent(args.intakeId)}`,
+    {
     method: "POST",
     headers: accessHeaders(),
     body: form,
-  });
-  return (await responseJson<{ draft: ReviewDraft }>(response)).draft;
+    },
+  );
+  return result.draft;
+}
+
+export async function retryReceiptIntake(intakeId: string): Promise<ReviewDraft> {
+  const result = await requestJson<{ draft: ReviewDraft }>(
+    `/receipt-intakes/${encodeURIComponent(intakeId)}/retry`,
+    { method: "POST" },
+  );
+  return result.draft;
 }
 
 export async function uploadRecoveryPhoto(args: {
@@ -24,16 +36,16 @@ export async function uploadRecoveryPhoto(args: {
   photoId: string;
   uri: string;
   originalName: string;
+  contentType?: "image/jpeg" | "image/png";
 }): Promise<RecoveryPhoto> {
   const form = new FormData();
   const lowerName = args.originalName.toLowerCase();
-  const type = lowerName.endsWith(".png") ? "image/png" : "image/jpeg";
+  const type = args.contentType ?? (lowerName.endsWith(".png") ? "image/png" : "image/jpeg");
   form.append("file", { uri: args.uri, name: args.originalName, type } as unknown as Blob);
-  const response = await fetch(
+  const result = await requestResponseJson<{ recoveryPhoto?: RecoveryPhoto }>(
     `${API_BASE}/receipt-drafts/${encodeURIComponent(args.draftId)}/recovery-photos?photoId=${encodeURIComponent(args.photoId)}`,
     { method: "POST", headers: accessHeaders(), body: form },
   );
-  const result = await responseJson<{ recoveryPhoto?: RecoveryPhoto }>(response);
   if (!result.recoveryPhoto) throw new Error("Recovery photo upload completed without retained evidence");
   return result.recoveryPhoto;
 }

@@ -8,6 +8,8 @@ const householdOne = "household:backup-one";
 const householdTwo = "household:backup-two";
 const memberOne = "member:backup-one";
 const memberTwo = "member:backup-two";
+const postgresDatabaseUrl = process.env.GROCERIES_HOUSEHOLD_POSTGRES_URL;
+const supportedLogicalBackupBytes = 4 * 1024 * 1024;
 
 function headers(householdId = householdOne, memberId = memberOne) {
   return {
@@ -45,6 +47,44 @@ async function seed(db: Database) {
 
   await addPurchase(db, householdOne, "one", "product:backup-shared");
   await addPurchase(db, householdTwo, "two", "product:backup-private-two");
+}
+
+async function seedImportAccess(db: Database, backup: HouseholdBackupV1) {
+  const household = backup.tables.households.find((row) => row.id === householdOne);
+  const member = backup.tables.members.find((row) => row.id === memberOne);
+  const membership = backup.tables.household_memberships.find(
+    (row) => row.household_id === householdOne && row.member_id === memberOne,
+  );
+  assert.ok(household);
+  assert.ok(member);
+  assert.ok(membership);
+  await db.query("INSERT INTO households(id, display_name, created_at) VALUES($1,$2,$3)", [
+    household.id,
+    household.display_name,
+    household.created_at,
+  ]);
+  await db.query("INSERT INTO members(id, display_name, created_at) VALUES($1,$2,$3)", [
+    member.id,
+    member.display_name,
+    member.created_at,
+  ]);
+  await db.query("INSERT INTO household_memberships(household_id, member_id, joined_at) VALUES($1,$2,$3)", [
+    membership.household_id,
+    membership.member_id,
+    membership.joined_at,
+  ]);
+}
+
+async function addLargePrivateProducts(db: Database, count: number) {
+  await db.query(
+    `INSERT INTO products(id, kind, display_name, owner_household_id)
+     SELECT 'product:backup-large-' || value::text,
+            'generic',
+            repeat('x', 20000) || value::text,
+            $1
+       FROM generate_series(1,$2::int) AS value`,
+    [householdOne, count],
+  );
 }
 
 async function addPurchase(db: Database, householdId: string, suffix: string, productId: string) {
@@ -128,6 +168,112 @@ test("logical household backup is versioned, isolated, and includes referenced p
   assert.equal(validation.statusCode, 200, validation.body);
   assert.equal(validation.json().valid, true);
   assert.equal(validation.json().summary.totalRecords > 0, true);
+});
+
+test("logical backup round-trips exported bytes above Fastify's default limit into a separate database", async (context) => {
+  const source = await createTestServer();
+  const target = await createTestServer();
+  context.after(() => Promise.all([source.app.close(), target.app.close()]));
+  await seed(source.db);
+  await addLargePrivateProducts(source.db, 64);
+
+  const exported = await source.app.inject({ method: "GET", url: "/household/backup", headers: headers() });
+  assert.equal(exported.statusCode, 200, exported.body);
+  const backup = exported.json<{ backup: HouseholdBackupV1 }>().backup;
+  await seedImportAccess(target.db, backup);
+  assert.equal(exported.body.startsWith('{"backup":'), true);
+  assert.equal(exported.body.endsWith("}"), true);
+  const rawBackup = exported.body.slice('{"backup":'.length, -1);
+  const exportedBytes = Buffer.byteLength(rawBackup);
+  assert.equal(exportedBytes > 1024 * 1024, true, `expected export above 1 MiB, got ${exportedBytes}`);
+  assert.equal(exportedBytes < supportedLogicalBackupBytes, true, `expected export below 4 MiB, got ${exportedBytes}`);
+
+  const validation = await target.app.inject({
+    method: "POST",
+    url: "/household/backup/validate",
+    headers: { ...headers(), "content-type": "application/json" },
+    payload: rawBackup,
+  });
+  assert.equal(validation.statusCode, 200, validation.body);
+  assert.equal(validation.json().valid, true);
+
+  const imported = await target.app.inject({
+    method: "POST",
+    url: "/household/backup/import",
+    headers: { ...headers(), "content-type": "application/json" },
+    payload: rawBackup,
+  });
+  assert.equal(imported.statusCode, 200, imported.body);
+
+  const restoredProducts = await target.db.query<{ count: number }>(
+    "SELECT count(*)::int AS count FROM products WHERE owner_household_id=$1 AND id LIKE 'product:backup-large-%'",
+    [householdOne],
+  );
+  assert.equal(restoredProducts.rows[0]?.count, 64);
+  const restoredPurchase = await target.db.query<{ id: string }>(
+    "SELECT id FROM purchases WHERE household_id=$1 AND id='purchase:backup-one'",
+    [householdOne],
+  );
+  assert.equal(restoredPurchase.rows[0]?.id, "purchase:backup-one");
+});
+
+test("logical backup envelope rejects just-over-limit payloads without import side effects", async (context) => {
+  const source = await createTestServer();
+  const target = await createTestServer();
+  context.after(() => Promise.all([source.app.close(), target.app.close()]));
+  await seed(source.db);
+
+  const exported = await source.app.inject({ method: "GET", url: "/household/backup", headers: headers() });
+  assert.equal(exported.statusCode, 200, exported.body);
+  const backup = exported.json<{ backup: HouseholdBackupV1 }>().backup;
+  await seedImportAccess(target.db, backup);
+  const oversized = structuredClone(backup);
+  const oversizedProduct = structuredClone(oversized.tables.products.find((row) => row.owner_household_id === householdOne)!);
+  oversizedProduct.id = "product:backup-oversized";
+  oversizedProduct.display_name = "";
+  oversized.tables.products.push(oversizedProduct);
+  oversized.recordCounts.products += 1;
+  const unpaddedBytes = Buffer.byteLength(JSON.stringify(oversized));
+  const paddingBytes = supportedLogicalBackupBytes - unpaddedBytes;
+  assert.equal(paddingBytes > 0, true);
+  oversizedProduct.display_name = "x".repeat(paddingBytes);
+  const rawAtLimit = JSON.stringify(oversized);
+  assert.equal(Buffer.byteLength(rawAtLimit), supportedLogicalBackupBytes);
+  const atLimit = await target.app.inject({
+    method: "POST",
+    url: "/household/backup/validate",
+    headers: { ...headers(), "content-type": "application/json" },
+    payload: rawAtLimit,
+  });
+  assert.equal(atLimit.statusCode, 200, atLimit.body);
+
+  oversizedProduct.display_name += "x";
+  const rawOversized = JSON.stringify(oversized);
+  assert.equal(Buffer.byteLength(rawOversized), supportedLogicalBackupBytes + 1);
+
+  const beforeProducts = await target.db.query<{ count: number }>("SELECT count(*)::int AS count FROM products");
+  const beforePurchases = await target.db.query<{ count: number }>("SELECT count(*)::int AS count FROM purchases");
+
+  for (const url of ["/household/backup/validate", "/household/backup/import"]) {
+    const response = await target.app.inject({
+      method: "POST",
+      url,
+      headers: { ...headers(), "content-type": "application/json" },
+      payload: rawOversized,
+    });
+    assert.equal(response.statusCode, 413, response.body);
+    assert.match(response.body, target.db.kind === "pglite" ? /PGlite backup/i : /PostgreSQL backup/i);
+  }
+
+  const afterProducts = await target.db.query<{ count: number }>("SELECT count(*)::int AS count FROM products");
+  const afterPurchases = await target.db.query<{ count: number }>("SELECT count(*)::int AS count FROM purchases");
+  assert.equal(afterProducts.rows[0]?.count, beforeProducts.rows[0]?.count);
+  assert.equal(afterPurchases.rows[0]?.count, beforePurchases.rows[0]?.count);
+
+  await addLargePrivateProducts(source.db, 210);
+  const oversizedExport = await source.app.inject({ method: "GET", url: "/household/backup", headers: headers() });
+  assert.equal(oversizedExport.statusCode, 413);
+  assert.match(oversizedExport.body, source.db.kind === "pglite" ? /PGlite backup/i : /PostgreSQL backup/i);
 });
 
 test("backup validator rejects cross-household, unsupported, and internally inconsistent payloads", async (context) => {
@@ -235,6 +381,80 @@ test("household backup import restores missing rows atomically and replays idemp
   assert.equal(replay.json().result.insertedRecords, 0);
   assert.equal(replay.json().result.existingRecords, Object.values(backup.recordCounts).reduce((a, b) => a + b, 0));
 });
+
+test(
+  "PostgreSQL public backup round-trip preserves JSONB values and replays idempotently",
+  { skip: postgresDatabaseUrl ? false : "requires GROCERIES_HOUSEHOLD_POSTGRES_URL" },
+  async () => {
+    const source = await createTestServer({ databaseUrl: postgresDatabaseUrl!, resetDatabase: true });
+    let backup: HouseholdBackupV1;
+    let rawBackup: string;
+    try {
+      await seed(source.db);
+      await source.db.query(
+        `INSERT INTO enrichment_fields(id, product_id, field_name, value_json, provider, fetched_at)
+         VALUES('enrichment:backup-empty-array','product:backup-shared','empty-array','[]'::jsonb,'test','2026-11-21T10:00:00Z'),
+               ('enrichment:backup-nested','product:backup-shared','nested','{"nested":{"tags":["milk"],"count":2}}'::jsonb,'test','2026-11-21T10:00:00Z'),
+               ('enrichment:backup-scalar','product:backup-shared','scalar','"milk"'::jsonb,'test','2026-11-21T10:00:00Z')`,
+      );
+
+      const exported = await source.app.inject({ method: "GET", url: "/household/backup", headers: headers() });
+      assert.equal(exported.statusCode, 200, exported.body);
+      backup = exported.json<{ backup: HouseholdBackupV1 }>().backup;
+      assert.equal(exported.body.startsWith('{"backup":'), true);
+      assert.equal(exported.body.endsWith("}"), true);
+      rawBackup = exported.body.slice('{"backup":'.length, -1);
+    } finally {
+      await source.app.close();
+    }
+
+    const target = await createTestServer({ databaseUrl: postgresDatabaseUrl!, resetDatabase: true });
+    try {
+      await seedImportAccess(target.db, backup!);
+      const imported = await target.app.inject({
+        method: "POST",
+        url: "/household/backup/import",
+        headers: { ...headers(), "content-type": "application/json" },
+        payload: rawBackup!,
+      });
+      assert.equal(imported.statusCode, 200, imported.body);
+
+      const restored = await target.db.query<{
+        id: string;
+        value_json: unknown;
+        json_type: string;
+        provider_record_id: string | null;
+      }>(
+        `SELECT id, value_json, jsonb_typeof(value_json) AS json_type, provider_record_id
+           FROM enrichment_fields
+          WHERE id IN ('enrichment:backup-empty-array','enrichment:backup-nested','enrichment:backup-scalar')
+          ORDER BY id`,
+      );
+      assert.deepEqual(restored.rows, [
+        { id: "enrichment:backup-empty-array", value_json: [], json_type: "array", provider_record_id: null },
+        {
+          id: "enrichment:backup-nested",
+          value_json: { nested: { count: 2, tags: ["milk"] } },
+          json_type: "object",
+          provider_record_id: null,
+        },
+        { id: "enrichment:backup-scalar", value_json: "milk", json_type: "string", provider_record_id: null },
+      ]);
+
+      const replay = await target.app.inject({
+        method: "POST",
+        url: "/household/backup/import",
+        headers: { ...headers(), "content-type": "application/json" },
+        payload: rawBackup!,
+      });
+      assert.equal(replay.statusCode, 200, replay.body);
+      assert.equal(replay.json().result.insertedRecords, 0);
+      assert.equal(replay.json().result.existingRecords, Object.values(backup!.recordCounts).reduce((a, b) => a + b, 0));
+    } finally {
+      await target.app.close();
+    }
+  },
+);
 
 test("format-v1 backup remains importable after additive live-schema columns", async (context) => {
   const { app, db } = await createTestServer();

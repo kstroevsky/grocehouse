@@ -4,6 +4,7 @@ import multipart from "@fastify/multipart";
 import type { ReceiptDraft } from "@groceries/domain";
 import Fastify from "fastify";
 import type { AccessContext } from "../../../household/accessContext.js";
+import { jpegUploadBytes, pngUploadBytes } from "../../../testing/receiptImageFixtures.js";
 import {
   registerReceiptIntakeRoutes,
   type ReceiptIntakeRoutesService,
@@ -50,7 +51,7 @@ test("receipt intake routes preserve upload validation and extraction orchestrat
       assert.equal(input.intakeId, "route-intake-001");
       assert.equal(input.originalName, "receipt.bin");
       assert.equal(input.contentType, "image/png");
-      assert.deepEqual(input.buffer, Buffer.from("receipt bytes"));
+      assert.deepEqual(input.buffer, pngUploadBytes("receipt bytes"));
       calls.push("accept");
     },
     async readIntake(householdId, intakeId) {
@@ -91,7 +92,47 @@ test("receipt intake routes preserve upload validation and extraction orchestrat
     assert.equal(rejected.statusCode, 415, rejected.body);
     assert.deepEqual(calls, []);
 
-    const image = multipartPayload(Buffer.from("receipt bytes"), "image/png");
+    const unsupportedImage = multipartPayload(pngUploadBytes("gif-shaped upload"), "image/gif");
+    const unsupported = await app.inject({
+      method: "POST",
+      url: "/receipt-drafts/from-image?intakeId=route-intake-001",
+      headers: { "content-type": unsupportedImage.contentType },
+      payload: unsupportedImage.body,
+    });
+    assert.equal(unsupported.statusCode, 415, unsupported.body);
+    assert.deepEqual(calls, []);
+
+    const mismatchedImage = multipartPayload(jpegUploadBytes("jpeg bytes"), "image/png");
+    const mismatched = await app.inject({
+      method: "POST",
+      url: "/receipt-drafts/from-image?intakeId=route-intake-001",
+      headers: { "content-type": mismatchedImage.contentType },
+      payload: mismatchedImage.body,
+    });
+    assert.equal(mismatched.statusCode, 415, mismatched.body);
+    assert.deepEqual(calls, []);
+
+    const junkImage = multipartPayload(Buffer.from("not actually png bytes"), "image/png");
+    const junk = await app.inject({
+      method: "POST",
+      url: "/receipt-drafts/from-image?intakeId=route-intake-001",
+      headers: { "content-type": junkImage.contentType },
+      payload: junkImage.body,
+    });
+    assert.equal(junk.statusCode, 415, junk.body);
+    assert.deepEqual(calls, []);
+
+    const emptyImage = multipartPayload(Buffer.alloc(0), "image/png");
+    const empty = await app.inject({
+      method: "POST",
+      url: "/receipt-drafts/from-image?intakeId=route-intake-001",
+      headers: { "content-type": emptyImage.contentType },
+      payload: emptyImage.body,
+    });
+    assert.equal(empty.statusCode, 400, empty.body);
+    assert.deepEqual(calls, []);
+
+    const image = multipartPayload(pngUploadBytes("receipt bytes"), "image/png");
     const created = await app.inject({
       method: "POST",
       url: "/receipt-drafts/from-image?intakeId=route-intake-001",

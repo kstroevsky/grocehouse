@@ -6,6 +6,7 @@ import type { ReceiptDraft } from "@groceries/domain";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { AccessContext } from "../../household/accessContext.js";
 import type { ReceiptImageIntakeInput } from "../../receipts/receiptExtraction.js";
+import { validateReceiptImageUpload } from "./receiptImageUpload.js";
 
 type ApiError = (statusCode: number, message: string) => Error & { statusCode: number };
 type FixtureDraftCreator = (
@@ -36,17 +37,23 @@ export function registerReceiptIntakeRoutes(
     createFixtureDraft,
   }: ReceiptIntakeRouteDependencies,
 ): void {
-  app.post<{ Querystring: { intakeId?: string } }>("/receipt-drafts/from-image", async (request) => {
+  app.post<{ Querystring: { intakeId?: string | string[] } }>("/receipt-drafts/from-image", async (request) => {
     const access = accessFor(request);
-    const intakeId = request.query.intakeId?.trim();
+    const intakeId = typeof request.query.intakeId === "string" ? request.query.intakeId.trim() : undefined;
     if (!intakeId || intakeId.length < 8 || intakeId.length > 200) {
       throw apiError(400, "A stable intakeId is required");
     }
     const upload = await request.file();
     if (!upload) throw apiError(400, "A receipt image is required");
-    if (!upload.mimetype.startsWith("image/")) throw apiError(415, "Receipt upload must be an image");
     const buffer = await upload.toBuffer();
     if (buffer.length === 0) throw apiError(400, "Receipt image is empty");
+    const imageValidation = validateReceiptImageUpload(upload.mimetype, buffer);
+    if (imageValidation === "unsupported_type") {
+      throw apiError(415, "Receipt upload must be a PNG or JPEG image");
+    }
+    if (imageValidation === "content_mismatch") {
+      throw apiError(415, "Receipt image bytes do not match the declared image type");
+    }
 
     await receiptExtraction.acceptImageIntake(access, {
       intakeId,

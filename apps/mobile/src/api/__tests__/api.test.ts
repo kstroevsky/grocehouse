@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   ApiRequestError,
+  ApiRequestTimeoutError,
   applyStocktake,
   assignRecoveryCandidate,
   confirmDraft,
@@ -23,6 +24,7 @@ import {
 } from "../../api";
 import { getMobileAccessContext } from "../../household/accessContext";
 import { replayFailureState } from "../../offline/outbox";
+import { requestResponseJson } from "../request";
 
 interface CapturedRequest {
   input: RequestInfo | URL;
@@ -112,6 +114,46 @@ test("GET requests preserve configured household identity and omit body headers"
     restoreEnvironment("EXPO_PUBLIC_GROCERIES_HOUSEHOLD_ID", previousHousehold);
     restoreEnvironment("EXPO_PUBLIC_GROCERIES_MEMBER_ID", previousMember);
   }
+});
+
+test("API transport bounds stalled fetch and response body consumption", async () => {
+  await withFetch(({ init }) => new Promise<Response>((_resolve, reject) => {
+    const signal = init?.signal;
+    assert.ok(signal);
+    signal.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true });
+  }), async () => {
+    await assert.rejects(
+      requestResponseJson("http://127.0.0.1/stalled-fetch", undefined, 5),
+      (error: unknown) => {
+        assert.ok(error instanceof ApiRequestTimeoutError);
+        assert.equal(error.timeoutMs, 5);
+        assert.equal(replayFailureState(error), "pending");
+        return true;
+      },
+    );
+  });
+
+  await withFetch(({ init }) => {
+    const signal = init?.signal;
+    assert.ok(signal);
+    return {
+      ok: true,
+      status: 200,
+      statusText: "OK",
+      text: () => new Promise<string>((_resolve, reject) => {
+        signal.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true });
+      }),
+    } as Response;
+  }, async () => {
+    await assert.rejects(
+      requestResponseJson("http://127.0.0.1/stalled-body", undefined, 5),
+      (error: unknown) => {
+        assert.ok(error instanceof ApiRequestTimeoutError);
+        assert.equal(error.timeoutMs, 5);
+        return true;
+      },
+    );
+  });
 });
 
 test("household snapshot revision is encoded and omitted when absent", async () => {
@@ -225,6 +267,7 @@ test("receipt intake uses multipart upload with an encoded intake identifier", a
     assert.ok(url.pathname.endsWith("/receipt-drafts/from-image"));
     assert.equal(url.searchParams.get("intakeId"), "intake /one");
     assert.equal(request.init?.method, "POST");
+    assert.ok(request.init?.signal instanceof AbortSignal);
     assert.equal(requestHeaders(request).get("content-type"), null);
     assert.equal(requestHeaders(request).has("x-groceries-household-id"), true);
     const form = request.init?.body as unknown as RecordingFormData;
@@ -234,6 +277,75 @@ test("receipt intake uses multipart upload with an encoded intake identifier", a
       value: { uri: "file:///receipts/receipt.PNG", name: "Receipt.PNG", type: "image/png" },
     }]);
   }));
+});
+
+test("receipt multipart uploads honor detected content types when filenames are misleading", async () => {
+  await withRecordingFormData(() => withFetch(() => jsonResponse({ draft: { id: "draft-1" } }), async (requests) => {
+    await createImageDraft({
+      intakeId: "intake-legacy",
+      uri: "file:///receipts/fallback.jpg",
+      originalName: "fallback.jpg",
+      contentType: "image/png",
+    });
+    const form = requests[0].init?.body as unknown as RecordingFormData;
+    assert.ok(requests[0].init?.signal instanceof AbortSignal);
+    assert.deepEqual(form.entries, [{
+      name: "file",
+      value: { uri: "file:///receipts/fallback.jpg", name: "fallback.jpg", type: "image/png" },
+    }]);
+  }));
+
+  await withRecordingFormData(() => withFetch(() => jsonResponse({ recoveryPhoto: { id: "photo-1" } }), async (requests) => {
+    await uploadRecoveryPhoto({
+      draftId: "draft-1",
+      photoId: "photo-legacy",
+      uri: "file:///recovery/normalized.jpg",
+      originalName: "photo.HEIC",
+      contentType: "image/jpeg",
+    });
+    const form = requests[0].init?.body as unknown as RecordingFormData;
+    assert.ok(requests[0].init?.signal instanceof AbortSignal);
+    assert.deepEqual(form.entries, [{
+      name: "file",
+      value: { uri: "file:///recovery/normalized.jpg", name: "photo.HEIC", type: "image/jpeg" },
+    }]);
+  }));
+});
+
+test("receipt intake keeps active extraction retryable while identity conflicts stay failed", async () => {
+  await withRecordingFormData(() => withFetch(
+    () => jsonResponse({ message: "Receipt intake extraction is already in progress" }, 503, "Service Unavailable"),
+    async () => {
+      await assert.rejects(createImageDraft({
+        intakeId: "intake-1",
+        uri: "file:///receipts/receipt.jpg",
+        originalName: "Receipt.jpg",
+      }), (error: unknown) => {
+        assert.ok(error instanceof ApiRequestError);
+        assert.equal(error.status, 503);
+        assert.equal(error.message, "Receipt intake extraction is already in progress");
+        assert.equal(replayFailureState(error), "pending");
+        return true;
+      });
+    },
+  ));
+
+  await withRecordingFormData(() => withFetch(
+    () => jsonResponse({ message: "intakeId is already bound to a different receipt image" }, 409, "Conflict"),
+    async () => {
+      await assert.rejects(createImageDraft({
+        intakeId: "intake-1",
+        uri: "file:///receipts/changed.jpg",
+        originalName: "Changed.jpg",
+      }), (error: unknown) => {
+        assert.ok(error instanceof ApiRequestError);
+        assert.equal(error.status, 409);
+        assert.equal(error.message, "intakeId is already bound to a different receipt image");
+        assert.equal(replayFailureState(error), "failed");
+        return true;
+      });
+    },
+  ));
 });
 
 test("recovery photo upload and streamed media access retain encoded IDs and identity headers", async () => {
@@ -250,6 +362,7 @@ test("recovery photo upload and streamed media access retain encoded IDs and ide
     assert.ok(url.pathname.endsWith("/receipt-drafts/draft%20%2Fone/recovery-photos"));
     assert.equal(url.searchParams.get("photoId"), "photo?one");
     assert.equal(request.init?.method, "POST");
+    assert.ok(request.init?.signal instanceof AbortSignal);
     assert.equal(requestHeaders(request).get("content-type"), null);
     const form = request.init?.body as unknown as RecordingFormData;
     assert.deepEqual(form.entries, [{

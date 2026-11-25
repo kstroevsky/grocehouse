@@ -105,12 +105,14 @@ function harness() {
       pantryWrites.push(pantry);
       events.push("pantry");
     },
-    renewReceiptConfirmationOperation: async (sessionId) => {
-      events.push(`renew:${sessionId}`);
+    renewReceiptConfirmationOperation: async (sessionId, expectedOperationId) => {
+      events.push(`renew:${sessionId}:${expectedOperationId}`);
     },
     completeReceiptSession: async (sessionId) => {
       events.push(`complete:${sessionId}`);
+      return "file:///receipt.jpg";
     },
+    releaseReceiptSource: (uri) => events.push(`release:${uri}`),
     isActiveReceiptDraft: () => activeDraft,
     replaceCachedStocktake: async (stocktake) => {
       stocktakeWrites.push(stocktake);
@@ -199,7 +201,7 @@ test("partial confirmation writes pantry before rotating the durable confirmatio
   }, { operation_id: "confirm-a" });
 
   assert.equal(h.pantryWrites.length, 1);
-  assert.deepEqual(h.events, ["pantry", "renew:session-a"]);
+  assert.deepEqual(h.events, ["pantry", "renew:session-a:confirm-a"]);
   assert.deepEqual(h.messages, []);
   assert.deepEqual(h.screens, []);
 });
@@ -222,6 +224,7 @@ test("final confirmation completes the session and clears only the still-active 
   assert.deepEqual(h.events, [
     "pantry",
     "complete:session-a",
+    "release:file:///receipt.jpg",
     "active-draft:none",
     "active-session:none",
   ]);
@@ -243,6 +246,11 @@ test("final confirmation completes the session and clears only the still-active 
     },
     result: confirmationResult(true),
   }, { operation_id: "confirm-a" });
+  assert.deepEqual(stale.events, [
+    "pantry",
+    "complete:session-a",
+    "release:file:///receipt.jpg",
+  ]);
   assert.deepEqual(stale.messages, []);
   assert.deepEqual(stale.screens, []);
 });

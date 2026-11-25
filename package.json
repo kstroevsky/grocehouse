@@ -3,8 +3,11 @@
   "private": true,
   "packageManager": "pnpm@11.29.0",
   "scripts": {
+    "boundaries:check": "node scripts/check-boundaries.mjs",
+    "test:boundaries": "node --test scripts/__tests__/check-boundaries.test.mjs",
+    "test:android-target": "node --test scripts/__tests__/android-target.test.mjs",
     "typecheck": "pnpm -r --if-present typecheck",
-    "test": "pnpm -r --if-present test",
+    "test": "pnpm test:boundaries && pnpm test:android-target && pnpm -r --if-present test",
     "db:up": "docker compose up -d postgres",
     "db:down": "docker compose down",
     "db:migrate": "pnpm --filter @groceries/api db:migrate",
@@ -12,6 +15,10 @@
     "db:reset": "pnpm --filter @groceries/api db:reset",
     "db:smoke": "pnpm --filter @groceries/api db:smoke",
     "db:backup": "bash scripts/db-backup.sh",
+    "db:backup:pglite": "pnpm --filter @groceries/api db:pglite:backup",
+    "db:restore:pglite": "pnpm --filter @groceries/api db:pglite:restore",
+    "db:recovery:verify": "bash scripts/postgres-recovery-rehearsal.sh",
+    "db:recovery:verify:pglite": "bash scripts/pglite-recovery-rehearsal.sh",
     "fixtures:write": "pnpm --filter @groceries/testing fixtures:write",
     "p0:verify": "bash scripts/p0-verify.sh",
     "device:check": "bash scripts/android-target.sh get-state"

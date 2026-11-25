@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { ProductDetail, UsdaFoodCandidate } from "../../api";
-import { productWorkflowReducer, type ProductWorkflowState } from "../productWorkflow";
+import {
+  createProductRequestTracker,
+  productWorkflowReducer,
+  resolveCurrentProductRequest,
+  type ProductWorkflowAction,
+  type ProductWorkflowState,
+} from "../productWorkflow";
 
 function detail(id: string, name: string): ProductDetail {
   return {
@@ -90,4 +96,79 @@ test("clearing receipt-linked product detail preserves the return and search con
   assert.equal(next.returnTo, "review");
   assert.equal(next.usdaQuery, "milk");
   assert.deepEqual(next.usdaCandidates, [candidate(1, "old")]);
+});
+
+test("a stale product refresh cannot replace the product that is currently open", () => {
+  const state = {
+    ...initial(),
+    detail: detail("product-b", "Current product"),
+  };
+  const staleAction = {
+    type: "replace_detail",
+    detail: detail("product-a", "Late product A"),
+    expectedProductId: "product-a",
+  } satisfies ProductWorkflowAction<"kitchen" | "review">;
+
+  const next = productWorkflowReducer(state, staleAction);
+
+  assert.equal(next.detail?.product.id, "product-b");
+});
+
+test("only the newest product request can publish after controllable promises resolve out of order", async () => {
+  const tracker = createProductRequestTracker();
+  let resolveFirst!: (value: string) => void;
+  let resolveSecond!: (value: string) => void;
+  const firstLoad = new Promise<string>((resolve) => {
+    resolveFirst = resolve;
+  });
+  const secondLoad = new Promise<string>((resolve) => {
+    resolveSecond = resolve;
+  });
+
+  const firstRequest = tracker.begin();
+  const firstResult = resolveCurrentProductRequest(tracker, firstRequest, () => firstLoad);
+  const secondRequest = tracker.begin();
+  const secondResult = resolveCurrentProductRequest(tracker, secondRequest, () => secondLoad);
+
+  resolveSecond("product-b");
+  assert.deepEqual(await secondResult, { current: true, value: "product-b" });
+
+  resolveFirst("product-a");
+  assert.deepEqual(await firstResult, { current: false });
+});
+
+test("a product-open request cannot publish after its originating screen changes", async () => {
+  const tracker = createProductRequestTracker();
+  let currentScreen: "kitchen" | "history" = "kitchen";
+  let resolveLoad!: (value: string) => void;
+  const load = new Promise<string>((resolve) => {
+    resolveLoad = resolve;
+  });
+  const request = tracker.begin();
+  const result = resolveCurrentProductRequest(
+    tracker,
+    request,
+    () => load,
+    () => currentScreen === "kitchen",
+  );
+
+  currentScreen = "history";
+  resolveLoad("product-a");
+
+  assert.deepEqual(await result, { current: false });
+});
+
+test("leaving product context suppresses a late product failure", async () => {
+  const tracker = createProductRequestTracker();
+  let rejectLoad!: (reason: Error) => void;
+  const load = new Promise<string>((_resolve, reject) => {
+    rejectLoad = reject;
+  });
+  const request = tracker.begin();
+  const result = resolveCurrentProductRequest(tracker, request, () => load);
+
+  tracker.invalidate();
+  rejectLoad(new Error("late request failed"));
+
+  assert.deepEqual(await result, { current: false });
 });

@@ -2,6 +2,7 @@ import type { SQLiteDatabase } from "expo-sqlite";
 import type { AccessContext } from "../household/accessContext";
 import {
   discardFailedOperation,
+  receiptSourceOwned,
   unresolvedOutbox,
   type OutboxRow,
 } from "../localDb";
@@ -11,6 +12,7 @@ import { createQueuedChangesWorkflow } from "./queuedChangesWorkflow";
 export interface MobileQueuedChangesData {
   unresolvedRows(): Promise<OutboxRow[]>;
   discardFailedOperation(operationId: string): Promise<void>;
+  receiptSourceOwned(uri: string): Promise<boolean>;
 }
 
 export interface MobileQueuedChangesState {
@@ -19,8 +21,20 @@ export interface MobileQueuedChangesState {
   refreshLocal(): Promise<void>;
   refreshRemote(): Promise<void>;
   refreshHouseholdPantry(): Promise<void>;
+  releaseReceiptSource(uri: string): void;
+  releaseRecoveryPhotoSource(uri: string): void;
   synchronizeHouseholdState(): Promise<{ succeeded: number; failed: number }>;
   setMessage(message: string): void;
+}
+
+function retainedMediaUri(row: OutboxRow): string | null {
+  if (row.kind !== "receipt_draft_create" && row.kind !== "receipt_recovery_photo_upload") return null;
+  try {
+    const payload = JSON.parse(row.payload_json) as Record<string, unknown>;
+    return typeof payload.uri === "string" ? payload.uri : null;
+  } catch {
+    return null;
+  }
 }
 
 export function createMobileQueuedChangesActionsFromBindings(
@@ -34,6 +48,15 @@ export function createMobileQueuedChangesActionsFromBindings(
     refreshRemote: state.refreshRemote,
     refreshHouseholdPantry: state.refreshHouseholdPantry,
     discardFailedOperation: data.discardFailedOperation,
+    cleanupDiscardedOperation: async (row) => {
+      const uri = retainedMediaUri(row);
+      if (!uri) return;
+      if (row.kind === "receipt_draft_create") {
+        if (!(await data.receiptSourceOwned(uri))) state.releaseReceiptSource(uri);
+      } else {
+        state.releaseRecoveryPhotoSource(uri);
+      }
+    },
     synchronizeHouseholdState: state.synchronizeHouseholdState,
   });
 
@@ -52,5 +75,6 @@ export function createMobileQueuedChangesActions(
   return createMobileQueuedChangesActionsFromBindings({
     unresolvedRows: () => unresolvedOutbox(database, access),
     discardFailedOperation: (operationId) => discardFailedOperation(database, access, operationId),
+    receiptSourceOwned: (uri) => receiptSourceOwned(database, access, uri),
   }, state);
 }

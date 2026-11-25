@@ -33,6 +33,22 @@ function bindings(createSession: MobileReceiptWorkflowData["createSession"]) {
 
   const data: MobileReceiptWorkflowData = {
     createSession,
+    replaceSessionSource: async (sessionId, source) => {
+      events.push(`replace-source:${sessionId}:${source.uri}`);
+      return {
+        ...(currentSession ?? session(sessionId)),
+        source_uri: source.uri,
+        source_name: source.name,
+      };
+    },
+    replaceQueuedReceiptDraftSource: async () => ({}) as OutboxRow,
+    retryAcceptedReceiptIntake: async () => null,
+    reconcileReceiptDraft: async (sessionId, _operationId, draft) => ({
+      ...(currentSession ?? session(sessionId)),
+      server_draft_id: draft.id,
+      status: "review",
+      confirm_operation_id: `confirm:${draft.id}`,
+    }),
     enqueueOperation: async () => ({}) as OutboxRow,
     getOperation: async () => null,
     activeReceiptSession: async () => currentSession,
@@ -47,6 +63,7 @@ function bindings(createSession: MobileReceiptWorkflowData["createSession"]) {
   const state: MobileReceiptWorkflowState = {
     currentSession: () => currentSession,
     currentDraft: () => currentDraft,
+    isIntakeCurrent: () => true,
     activeSessionIdRef,
     activeDraftIdRef,
     sessionGenerationRef,
@@ -78,6 +95,8 @@ function bindings(createSession: MobileReceiptWorkflowData["createSession"]) {
     setPantry: () => undefined,
     setMessage: () => undefined,
     setScreen: (screen) => events.push(`screen:${screen}`),
+    normalizeReceiptImage: async (source) => source,
+    releaseNormalizedReceiptImage: () => undefined,
     retainReceiptSource: (source) => source,
     releaseReceiptSource: () => undefined,
     retainRecoveryPhotoSource: (source) => source,
@@ -124,6 +143,23 @@ test("mobile receipt workflow owns the successful intake session transition", as
     "screen:intake",
     "refresh-local",
   ]);
+});
+
+test("mobile receipt workflow routes source restoration through the durable session binding", async () => {
+  const nextSession = session("session-restore");
+  const h = bindings(async () => nextSession);
+  const workflows = createMobileReceiptWorkflowsFromBindings(h.data, h.state);
+  await workflows.intake.startReceiptSession({ uri: nextSession.source_uri, fileName: nextSession.source_name });
+  h.events.length = 0;
+
+  await workflows.intake.restoreReceiptSource({ uri: "file:///replacement.heic", fileName: "replacement.heic" });
+
+  assert.deepEqual(h.events, [
+    "replace-source:session-restore:file:///replacement.heic",
+    "session:session-restore",
+    "refresh-local",
+  ]);
+  assert.equal(h.refs.activeSessionIdRef.current, "session-restore");
 });
 
 test("mobile receipt workflow restores active receipt refs after session creation fails", async () => {

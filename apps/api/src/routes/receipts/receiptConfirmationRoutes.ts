@@ -48,7 +48,9 @@ export function registerReceiptConfirmationRoutes(
 ): void {
   app.post<{ Params: { draftId: string } }>("/receipt-drafts/:draftId/confirm", async (request) => {
     const access = accessFor(request);
-    const body = confirmDraftRequestSchema.parse(request.body);
+    const parsed = confirmDraftRequestSchema.safeParse(request.body);
+    if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "Invalid receipt confirmation request");
+    const body = parsed.data;
     const storageOperationId = operationStorageId(access.householdId, body.operationId);
     const requestedLineIds = body.lineIds ? [...body.lineIds].sort() : undefined;
 

@@ -259,3 +259,44 @@ test("recurring shopping suggestions ignore non-stock lines and future purchases
   });
   assert.equal(invalid.statusCode, 400, invalid.body);
 });
+
+test("recurring shopping timing characterizes elapsed-day behavior across the DST fall-back boundary", async (context) => {
+  const { app, db } = await createTestServer();
+  context.after(() => app.close());
+  await seed(db);
+
+  await addPurchase(
+    db,
+    householdOne,
+    "purchase:dst-before-fallback",
+    "2026-10-24T10:00:00+02:00",
+    ["product:recurring-milk"],
+  );
+  await addPurchase(
+    db,
+    householdOne,
+    "purchase:dst-after-fallback",
+    "2026-10-25T10:00:00+01:00",
+    ["product:recurring-milk"],
+  );
+
+  const response = await app.inject({
+    method: "GET",
+    url: "/shopping/recurring-suggestions?asOf=2026-10-26T10%3A00%3A00%2B01%3A00",
+    headers: headers(),
+  });
+  assert.equal(response.statusCode, 200, response.body);
+
+  const suggestion = response.json<{ suggestions: Array<any> }>().suggestions[0];
+  assert.equal(suggestion.productId, "product:recurring-milk");
+  assert.deepEqual(suggestion.evidence.purchases.map((purchase: any) => purchase.purchasedAt), [
+    "2026-10-25T09:00:00.000Z",
+    "2026-10-24T08:00:00.000Z",
+  ]);
+  assert.deepEqual(suggestion.evidence.intervalDays, [1.042]);
+  assert.equal(suggestion.evidence.typicalIntervalDays, 1.042);
+  assert.equal(suggestion.evidence.daysSinceLastPurchase, 1);
+  assert.equal(suggestion.evidence.elapsedToTypicalIntervalRatio, 0.959693);
+  assert.equal(suggestion.evidence.nextExpectedAt, "2026-10-26T10:00:28.800Z");
+  assert.equal(suggestion.evidence.timingStatus, "upcoming");
+});

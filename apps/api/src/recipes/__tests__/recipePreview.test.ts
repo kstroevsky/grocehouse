@@ -169,6 +169,110 @@ test("recipe preview compares recursive demand against edible stock without doub
   assert.equal(preview.shopping.requirements[0].contributions[0].shoppingConversion.path[0].edgeId, "metric:ml:l");
 });
 
+test("recipe preview prefers exact product conversion evidence and preserves its provenance", async (context) => {
+  const { app, db } = await createTestServer();
+  context.after(() => app.close());
+  await seed(db);
+
+  const productUrl = `/products/${encodeURIComponent("product:preview-flour")}`;
+  const edges = [
+    {
+      id: "piece-ml-estimate",
+      fromUnit: "piece",
+      toUnit: "ml",
+      factor: 200,
+      status: "estimated",
+      provenance: { kind: "user_measurement", note: "Approximate scoop volume" },
+    },
+    {
+      id: "piece-g-package",
+      fromUnit: "piece",
+      toUnit: "g",
+      factor: 180,
+      status: "exact",
+      provenance: { kind: "package_label", reference: "package-2026-11" },
+    },
+    {
+      id: "g-ml-manufacturer",
+      fromUnit: "g",
+      toUnit: "ml",
+      factor: 1.1,
+      status: "exact",
+      provenance: { kind: "manufacturer", reference: "density-sheet" },
+    },
+  ];
+  for (const edge of edges) {
+    const saved = await app.inject({
+      method: "PUT",
+      url: `${productUrl}/conversions`,
+      headers: headers(),
+      payload: edge,
+    });
+    assert.equal(saved.statusCode, 200, saved.body);
+  }
+
+  const preferences = await app.inject({
+    method: "PUT",
+    url: `${productUrl}/unit-preferences`,
+    headers: headers(),
+    payload: { preferredUseUnit: "ml", preferredShoppingUnit: "ml" },
+  });
+  assert.equal(preferences.statusCode, 200, preferences.body);
+
+  await saveRecipe(app, "recipe:preview-product-conversion", {
+    name: "Product conversion",
+    servings: 1,
+    ingredients: [{
+      id: "flour",
+      kind: "product",
+      productId: "product:preview-flour",
+      quantity: { value: 1, unit: "piece" },
+    }],
+  });
+  await addLot(db, {
+    id: "lot:preview-flour-converted",
+    productId: "product:preview-flour",
+    remaining: 198,
+    unit: "ml",
+  });
+
+  const response = await app.inject({
+    method: "POST",
+    url: `/recipes/${encodeURIComponent("recipe:preview-product-conversion")}/versions/1/preview`,
+    headers: headers(),
+    payload: { servings: 1 },
+  });
+  assert.equal(response.statusCode, 200, response.body);
+  const preview = response.json().preview;
+  const conversion = preview.demand.demands[0].conversion;
+
+  assert.equal(preview.demand.status, "exact");
+  assert.equal(conversion.status, "exact");
+  assert.equal(conversion.output.unit, "ml");
+  assert.ok(Math.abs(conversion.output.value - 198) < 1e-9);
+  assert.deepEqual(conversion.path.map((step: { edgeId: string; status: string; provenance: unknown }) => ({
+    edgeId: step.edgeId,
+    status: step.status,
+    provenance: step.provenance,
+  })), [
+    {
+      edgeId: "piece-g-package",
+      status: "exact",
+      provenance: { kind: "package_label", reference: "package-2026-11" },
+    },
+    {
+      edgeId: "g-ml-manufacturer",
+      status: "exact",
+      provenance: { kind: "manufacturer", reference: "density-sheet" },
+    },
+  ]);
+  assert.equal(preview.availability.status, "exact");
+  assert.deepEqual(preview.availability.demands[0].available, { value: 198, unit: "ml" });
+  assert.deepEqual(preview.availability.demands[0].missing, { value: 0, unit: "ml" });
+  assert.equal(preview.shopping.status, "exact");
+  assert.deepEqual(preview.shopping.requirements, []);
+});
+
 test("recipe preview applies explicit substitutions and preserves their uncertainty", async (context) => {
   const { app, db } = await createTestServer();
   context.after(() => app.close());

@@ -1,6 +1,6 @@
 import * as ImagePicker from "expo-image-picker";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { AppState } from "react-native";
+import { AppState, BackHandler } from "react-native";
 import type * as SQLite from "expo-sqlite";
 import { getMobileAccessContext } from "./src/household/accessContext";
 import {
@@ -23,11 +23,21 @@ import { HistoryScreen } from "./src/screens/historyScreen";
 import { KitchenScreen } from "./src/screens/kitchenScreen";
 import { ProductDetailScreen } from "./src/screens/productDetailScreen";
 import { useProductWorkflow } from "./src/products/productWorkflow";
-import { releaseRecoveryPhotoSource, retainRecoveryPhotoSource } from "./src/receipts/intake/recoveryMedia";
+import {
+  releaseRecoveryPhotoSource,
+  retainRecoveryPhotoSource,
+  retainedRecoveryPhotoSourceAvailable,
+} from "./src/receipts/intake/recoveryMedia";
 import { ReceiptIntakeScreen } from "./src/screens/receiptIntakeScreen";
 import { ReceiptReviewScreen } from "./src/screens/receiptReviewScreen";
 import { useReceiptReviewUiState } from "./src/receipts/review/receiptReviewUiState";
-import { releaseReceiptSource, retainReceiptSource } from "./src/receipts/intake/receiptSource";
+import {
+  normalizeReceiptImageSource,
+  releaseNormalizedReceiptImageSource,
+  releaseReceiptSource,
+  retainReceiptSource,
+  retainedReceiptSourceAvailable,
+} from "./src/receipts/intake/receiptSource";
 import { StocktakeScreen } from "./src/screens/stocktakeScreen";
 
 type Screen = "kitchen" | "intake" | "review" | "history" | "product" | "stocktake";
@@ -44,6 +54,8 @@ export default function App() {
   const householdState = useMobileHouseholdState();
   const [stocktakeInput, setStocktakeInput] = useState("");
   const actionFeedback = useMobileActionFeedback();
+  const screenRef = useRef(screen);
+  screenRef.current = screen;
   const {
     productDetail,
     productReturnScreen,
@@ -51,6 +63,7 @@ export default function App() {
     usdaCandidates,
     setUsdaQuery,
     setProductDetail,
+    invalidateProductRequests,
     openProductDetail,
     refreshProductPrices,
     searchGenericFood,
@@ -59,8 +72,13 @@ export default function App() {
     initialReturnTo: "kitchen",
     runBusy: actionFeedback.runBusy,
     setMessage: actionFeedback.setMessage,
+    isReturnTargetCurrent: (returnTo) => screenRef.current === returnTo,
     showProductScreen: () => setScreen("product"),
   });
+  const productReturnScreenRef = useRef(productReturnScreen);
+  productReturnScreenRef.current = productReturnScreen;
+  const invalidateProductRequestsRef = useRef(invalidateProductRequests);
+  invalidateProductRequestsRef.current = invalidateProductRequests;
   const receiptReviewUiState = useReceiptReviewUiState(householdState.products, receiptState.draft);
   const inventoryUiState = useMobileInventoryUiState(householdState.movements);
   const appState = useRef(AppState.currentState);
@@ -90,6 +108,9 @@ export default function App() {
       updateActiveDraft: receiptState.updateActiveDraft,
       updateRecoveryPhotos: receiptState.updateRecoveryPhotos,
       updateRecoveryUpload: receiptState.updateRecoveryUpload,
+      receiptSourceAvailable: retainedReceiptSourceAvailable,
+      recoveryPhotoSourceAvailable: retainedRecoveryPhotoSourceAvailable,
+      releaseReceiptSource,
       releaseRecoveryPhotoSource,
       setMessage: actionFeedback.setMessage,
       setScreen,
@@ -103,6 +124,7 @@ export default function App() {
     appState: AppState,
     appStateRef: appState,
     activeState: "active",
+    closeDatabase: (database: SQLite.SQLiteDatabase) => database.closeAsync(),
     onDatabase: setDb,
     onError: actionFeedback.reportError,
   });
@@ -114,10 +136,26 @@ export default function App() {
     return householdLifecycle.subscribeForeground(db);
   }, [db]);
 
+  useEffect(() => {
+    const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
+      const currentScreen = screenRef.current;
+      if (currentScreen === "kitchen") return false;
+      if (currentScreen === "product") {
+        invalidateProductRequestsRef.current();
+        setScreen(productReturnScreenRef.current);
+      } else {
+        setScreen("kitchen");
+      }
+      return true;
+    });
+    return () => subscription.remove();
+  }, []);
+
   const household = db ? householdRuntime(db) : null;
   const receiptRuntime = createMobileReceiptRuntime(db, access, household, {
     currentSession: () => receiptState.session,
     currentDraft: () => receiptState.draft,
+    isIntakeCurrent: () => screenRef.current === "intake",
     activeSessionIdRef: receiptState.activeSessionIdRef,
     activeDraftIdRef: receiptState.activeDraftIdRef,
     sessionGenerationRef: receiptState.sessionGenerationRef,
@@ -134,6 +172,8 @@ export default function App() {
     setPantry: householdState.setPantry,
     setMessage: actionFeedback.setMessage,
     setScreen: (next) => setScreen(next),
+    normalizeReceiptImage: normalizeReceiptImageSource,
+    releaseNormalizedReceiptImage: releaseNormalizedReceiptImageSource,
     retainReceiptSource,
     releaseReceiptSource,
     retainRecoveryPhotoSource,
@@ -148,6 +188,9 @@ export default function App() {
   });
   const receiptMediaActions = receiptRuntime.mediaActions;
   const receiptReviewActions = receiptRuntime.reviewActions;
+  const receiptSourceAvailable = receiptState.session
+    ? retainedReceiptSourceAvailable(receiptState.session.source_uri)
+    : true;
 
   useEffect(() => {
     return receiptRuntime.loadRecoveryEvidence({
@@ -195,6 +238,8 @@ export default function App() {
     refreshLocal: household.refreshLocal,
     refreshRemote: household.refreshRemote,
     refreshHouseholdPantry: household.refreshHouseholdPantry,
+    releaseReceiptSource,
+    releaseRecoveryPhotoSource,
     synchronizeHouseholdState: household.synchronizeHouseholdState,
     setMessage: actionFeedback.setMessage,
   }) : null;
@@ -226,7 +271,10 @@ export default function App() {
       onUsdaQueryChange={setUsdaQuery}
       onSearchGenericFood={searchGenericFood}
       onSelectGenericFood={selectGenericFood}
-      onBack={() => setScreen(productReturnScreen)}
+      onBack={() => {
+        invalidateProductRequests();
+        setScreen(productReturnScreen);
+      }}
     />;
   }
 
@@ -234,6 +282,7 @@ export default function App() {
     return <ReceiptReviewScreen
       draft={receiptState.draft}
       sourceUri={receiptState.session.source_uri}
+      sourceAvailable={receiptSourceAvailable}
       busy={actionFeedback.busy}
       error={actionFeedback.error}
       productOptions={receiptReviewUiState.productOptions}
@@ -279,6 +328,7 @@ export default function App() {
       onDecideDuplicate={(action) => receiptReviewActions?.decideDuplicate(action)}
       onRecoverConfirmation={() => receiptReviewActions?.recoverConfirmation()}
       onConfirmPurchase={() => receiptReviewActions?.confirmPurchase()}
+      onRestoreSource={() => receiptMediaActions?.chooseReceiptReplacement()}
       onBack={() => setScreen("kitchen")}
     />;
   }
@@ -286,6 +336,7 @@ export default function App() {
   if (screen === "intake") {
     return <ReceiptIntakeScreen
       session={receiptState.session}
+      sourceAvailable={receiptSourceAvailable}
       busy={actionFeedback.busy}
       databaseReady={Boolean(db)}
       message={actionFeedback.message}
@@ -293,6 +344,7 @@ export default function App() {
       onAnalyze={() => receiptMediaActions?.analyzeReceipt()}
       onTakePhoto={() => receiptMediaActions?.takeReceipt()}
       onChooseImage={() => receiptMediaActions?.chooseReceipt()}
+      onRestoreSource={() => receiptMediaActions?.chooseReceiptReplacement()}
       onBack={() => setScreen("kitchen")}
     />;
   }

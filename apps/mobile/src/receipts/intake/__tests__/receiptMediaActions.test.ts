@@ -21,6 +21,9 @@ function runtime(overrides: Partial<ReceiptMediaActionsRuntime> = {}) {
       startReceiptSession: async (selected) => {
         calls.push(`start:${selected.uri}`);
       },
+      restoreReceiptSource: async (selected) => {
+        calls.push(`restore:${selected.uri}`);
+      },
       enqueueRecoveryUpload: async (selected) => {
         calls.push(`recovery:${selected.uri}`);
       },
@@ -64,6 +67,12 @@ test("camera cancellation does not create a receipt session", async () => {
   const canceled = runtime({ takeImage: async () => ({ canceled: true }) });
   assert.equal(await createReceiptMediaActions(canceled.runtime).takeReceipt(), true);
   assert.deepEqual(canceled.calls, ["busy"]);
+});
+
+test("receipt source replacement uses the shared busy wrapper", async () => {
+  const selected = runtime();
+  assert.equal(await createReceiptMediaActions(selected.runtime).chooseReceiptReplacement(), true);
+  assert.deepEqual(selected.calls, ["busy", "restore:file:///receipt.jpg"]);
 });
 
 test("recovery media requires an active draft before opening a picker", async () => {

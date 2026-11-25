@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  dispatchOutboxOperation,
   InvalidOutboxOperationError,
+  serializeOutboxPayload,
   type OutboxRecord,
   type ReplayDispatchResult,
 } from "../outbox";
 import {
+  createMobileReplayTransport,
+  createOutboxReplayCoordination,
   createOutboxReplayCoordinator,
   type OutboxReplayRuntime,
 } from "../outboxReplay";
@@ -82,6 +86,206 @@ function makeRuntime(rows: OutboxRecord[]) {
   return { events, runtime };
 }
 
+test("mobile replay prepares historical receipt and recovery uploads before transport", async () => {
+  const preparedSources: Array<{ uri: string; originalName: string }> = [];
+  const releasedSources: string[] = [];
+  const receiptUploads: unknown[] = [];
+  const recoveryUploads: unknown[] = [];
+  const transport = createMobileReplayTransport({
+    prepareReceiptUpload: async (source) => {
+      preparedSources.push(source);
+      const isHeic = source.originalName.toLowerCase().endsWith(".heic");
+      return {
+        uri: isHeic ? "file:///normalized/legacy.jpg" : source.uri,
+        originalName: isHeic ? "legacy.jpg" : source.originalName,
+        contentType: isHeic ? "image/jpeg" : "image/png",
+        release: () => releasedSources.push(source.uri),
+      };
+    },
+    createImageDraft: async (args) => {
+      receiptUploads.push(args);
+      return { id: "draft-legacy" };
+    },
+    uploadRecoveryPhoto: async (args) => {
+      recoveryUploads.push(args);
+      return { id: "photo-legacy" };
+    },
+  });
+
+  await transport.createReceiptDraft({
+    sessionId: "session-legacy",
+    uri: "file:///queued/receipt.heic",
+    originalName: "Receipt.HEIC",
+    operationId: "receipt-draft:session-legacy",
+    eventAt: "2026-11-24T10:00:00.000Z",
+    attempts: 0,
+  });
+  await transport.uploadRecoveryPhoto({
+    draftId: "draft-legacy",
+    photoId: "photo-legacy",
+    uri: "file:///queued/fallback.jpg",
+    originalName: "fallback.jpg",
+    operationId: "recovery-photo-photo-legacy",
+    eventAt: "2026-11-24T10:01:00.000Z",
+  });
+
+  assert.deepEqual(preparedSources, [
+    { uri: "file:///queued/receipt.heic", originalName: "Receipt.HEIC" },
+    { uri: "file:///queued/fallback.jpg", originalName: "fallback.jpg" },
+  ]);
+  assert.deepEqual(receiptUploads, [{
+    intakeId: "session-legacy",
+    uri: "file:///normalized/legacy.jpg",
+    originalName: "legacy.jpg",
+    contentType: "image/jpeg",
+  }]);
+  assert.deepEqual(recoveryUploads, [{
+    draftId: "draft-legacy",
+    photoId: "photo-legacy",
+    uri: "file:///queued/fallback.jpg",
+    originalName: "fallback.jpg",
+    contentType: "image/png",
+  }]);
+  assert.deepEqual(releasedSources, ["file:///queued/receipt.heic", "file:///queued/fallback.jpg"]);
+});
+
+test("replayed receipt draft reconciles an accepted intake before preparing historical bytes", async () => {
+  const events: string[] = [];
+  const acceptedDraft = { id: "draft-existing" };
+  const overrides = {
+    retryAcceptedReceiptIntake: async (sessionId: string) => {
+      events.push(`retry:${sessionId}`);
+      return acceptedDraft;
+    },
+    prepareReceiptUpload: async () => {
+      events.push("prepare");
+      throw new Error("historical receipt bytes should not be prepared after acceptance");
+    },
+    createImageDraft: async () => {
+      events.push("upload");
+      return { id: "draft-duplicate" };
+    },
+  };
+  const transport = createMobileReplayTransport(overrides);
+  const payload = {
+    sessionId: "session-accepted",
+    uri: "file:///queued/receipt.heic",
+    originalName: "Receipt.HEIC",
+  };
+  const serialized = serializeOutboxPayload(payload);
+
+  const dispatched = await dispatchOutboxOperation({
+    operation_id: "receipt-draft:session-accepted",
+    kind: "receipt_draft_create",
+    payload_json: serialized.payloadJson,
+    payload_hash: serialized.payloadHash,
+    event_at: "2026-11-24T10:00:00.000Z",
+    state: "pending",
+    attempts: 1,
+    last_error: "response lost",
+  }, transport);
+
+  assert.equal(dispatched.kind, "receipt_draft_create");
+  assert.equal(dispatched.result, acceptedDraft);
+  assert.deepEqual(events, ["retry:session-accepted"]);
+});
+
+test("replayed receipt draft prepares and uploads when no accepted intake exists", async () => {
+  const events: string[] = [];
+  const overrides = {
+    retryAcceptedReceiptIntake: async (sessionId: string) => {
+      events.push(`retry:${sessionId}`);
+      return null;
+    },
+    prepareReceiptUpload: async (source: { uri: string; originalName: string }) => {
+      events.push(`prepare:${source.originalName}`);
+      return {
+        uri: "file:///normalized/receipt.jpg",
+        originalName: "receipt.jpg",
+        contentType: "image/jpeg" as const,
+        release: () => events.push("release"),
+      };
+    },
+    createImageDraft: async (args: { intakeId: string }) => {
+      events.push(`upload:${args.intakeId}`);
+      return { id: "draft-created" };
+    },
+  };
+  const transport = createMobileReplayTransport(overrides);
+  const payload = {
+    sessionId: "session-unsent",
+    uri: "file:///queued/receipt.heic",
+    originalName: "Receipt.HEIC",
+  };
+  const serialized = serializeOutboxPayload(payload);
+
+  const dispatched = await dispatchOutboxOperation({
+    operation_id: "receipt-draft:session-unsent",
+    kind: "receipt_draft_create",
+    payload_json: serialized.payloadJson,
+    payload_hash: serialized.payloadHash,
+    event_at: "2026-11-24T10:00:00.000Z",
+    state: "pending",
+    attempts: 1,
+    last_error: "offline",
+  }, transport);
+
+  assert.equal(dispatched.kind, "receipt_draft_create");
+  assert.deepEqual(events, [
+    "retry:session-unsent",
+    "prepare:Receipt.HEIC",
+    "upload:session-unsent",
+    "release",
+  ]);
+});
+
+test("replayed receipt draft validates retained media after reconciliation finds no accepted intake", async () => {
+  const events: string[] = [];
+  const transport = createMobileReplayTransport({
+    retryAcceptedReceiptIntake: async (sessionId: string) => {
+      events.push(`retry:${sessionId}`);
+      return null;
+    },
+    receiptSourceAvailable: (uri: string) => {
+      events.push(`available:${uri}`);
+      return false;
+    },
+    prepareReceiptUpload: async () => {
+      events.push("prepare");
+      throw new Error("missing retained media must fail before preparation");
+    },
+    createImageDraft: async () => {
+      events.push("upload");
+      return { id: "draft-duplicate" };
+    },
+  });
+  const payload = {
+    sessionId: "session-missing-after-retry",
+    uri: "file:///queued/missing-receipt.heic",
+    originalName: "missing-receipt.heic",
+  };
+  const serialized = serializeOutboxPayload(payload);
+
+  await assert.rejects(
+    dispatchOutboxOperation({
+      operation_id: "receipt-draft:session-missing-after-retry",
+      kind: "receipt_draft_create",
+      payload_json: serialized.payloadJson,
+      payload_hash: serialized.payloadHash,
+      event_at: "2026-11-24T10:02:00.000Z",
+      state: "pending",
+      attempts: 1,
+      last_error: "response lost",
+    }, transport),
+    InvalidOutboxOperationError,
+  );
+
+  assert.deepEqual(events, [
+    "retry:session-missing-after-retry",
+    "available:file:///queued/missing-receipt.heic",
+  ]);
+});
+
 test("successful replay claims, dispatches, applies, then clears the row", async () => {
   const { events, runtime } = makeRuntime([row("one")]);
 
@@ -94,6 +298,266 @@ test("successful replay claims, dispatches, applies, then clears the row", async
     "dispatch:one",
     "apply:one",
     "clear:one",
+  ]);
+});
+
+test("overlapping queue replays drain work queued while the first dispatch is in flight", async () => {
+  const events: string[] = [];
+  const pending = [row("one")];
+  let releaseFirst!: () => void;
+  const firstDispatch = new Promise<void>((resolve) => {
+    releaseFirst = resolve;
+  });
+  let firstDispatchStarted!: () => void;
+  const firstStarted = new Promise<void>((resolve) => {
+    firstDispatchStarted = resolve;
+  });
+  const runtime: OutboxReplayRuntime = {
+    pendingRows: async () => pending.filter((queued) => queued.state === "pending"),
+    claim: async (operationId) => {
+      const queued = pending.find((item) => item.operation_id === operationId);
+      if (!queued || queued.state !== "pending") return false;
+      queued.state = "sending";
+      return true;
+    },
+    dispatch: async (queued) => {
+      events.push(`dispatch:${queued.operation_id}`);
+      if (queued.operation_id === "one") {
+        firstDispatchStarted();
+        await firstDispatch;
+      }
+      return draftResult(queued.operation_id);
+    },
+    apply: async () => undefined,
+    clear: async (operationId) => {
+      const index = pending.findIndex((item) => item.operation_id === operationId);
+      if (index >= 0) pending.splice(index, 1);
+    },
+    markFailed: async () => undefined,
+    markPending: async (operationId) => {
+      const queued = pending.find((item) => item.operation_id === operationId);
+      if (queued) queued.state = "pending";
+    },
+    releaseRecoveryPhotoSource: () => undefined,
+  };
+  const coordinator = createOutboxReplayCoordinator(runtime);
+
+  const firstReplay = coordinator.replayQueuedOperations();
+  await firstStarted;
+  pending.push(row("two"));
+  const overlappingReplay = coordinator.replayQueuedOperations();
+  releaseFirst();
+
+  const [firstResult, overlappingResult] = await Promise.all([firstReplay, overlappingReplay]);
+
+  assert.deepEqual(firstResult, { succeeded: 2, failed: 0 });
+  assert.deepEqual(overlappingResult, { succeeded: 2, failed: 0 });
+  assert.deepEqual(events, ["dispatch:one", "dispatch:two"]);
+  assert.deepEqual(pending, []);
+});
+
+test("separate coordinators share one drain across bulk and targeted replay", async () => {
+  const events: string[] = [];
+  const pending = [row("one")];
+  let releaseFirst!: () => void;
+  const firstDispatch = new Promise<void>((resolve) => {
+    releaseFirst = resolve;
+  });
+  let firstDispatchStarted!: () => void;
+  const firstStarted = new Promise<void>((resolve) => {
+    firstDispatchStarted = resolve;
+  });
+  const runtime: OutboxReplayRuntime = {
+    pendingRows: async () => pending.filter((queued) => queued.state === "pending"),
+    claim: async (operationId) => {
+      const queued = pending.find((item) => item.operation_id === operationId);
+      if (!queued || queued.state !== "pending") return false;
+      queued.state = "sending";
+      return true;
+    },
+    dispatch: async (queued) => {
+      events.push(`dispatch:${queued.operation_id}`);
+      if (queued.operation_id === "one") {
+        firstDispatchStarted();
+        await firstDispatch;
+      }
+      return draftResult(queued.operation_id);
+    },
+    apply: async () => undefined,
+    clear: async (operationId) => {
+      const index = pending.findIndex((item) => item.operation_id === operationId);
+      if (index >= 0) pending.splice(index, 1);
+    },
+    markFailed: async () => undefined,
+    markPending: async (operationId) => {
+      const queued = pending.find((item) => item.operation_id === operationId);
+      if (queued) queued.state = "pending";
+    },
+    releaseRecoveryPhotoSource: () => undefined,
+  };
+  const coordination = createOutboxReplayCoordination();
+  const bulkCoordinator = createOutboxReplayCoordinator(runtime, coordination);
+  const targetedCoordinator = createOutboxReplayCoordinator(runtime, coordination);
+
+  const bulkReplay = bulkCoordinator.replayQueuedOperations();
+  await firstStarted;
+  pending.push(row("two"));
+  const targetedReplay = targetedCoordinator.replayThroughOperation("two");
+  releaseFirst();
+
+  const [bulkResult, targetedResult] = await Promise.all([bulkReplay, targetedReplay]);
+
+  assert.deepEqual(bulkResult, { succeeded: 2, failed: 0 });
+  assert.equal(targetedResult?.kind, "receipt_draft_create");
+  assert.equal(targetedResult?.payload.sessionId, "session:two");
+  assert.deepEqual(events, ["dispatch:one", "dispatch:two"]);
+  assert.deepEqual(pending, []);
+});
+
+test("targeted replay resolves after its row clears while the shared bulk drain continues", async () => {
+  const pending = [row("target"), row("later")];
+  let laterDispatchStarted!: () => void;
+  const laterStarted = new Promise<void>((resolve) => {
+    laterDispatchStarted = resolve;
+  });
+  let releaseLaterDispatch!: () => void;
+  const laterDispatch = new Promise<void>((resolve) => {
+    releaseLaterDispatch = resolve;
+  });
+  const runtime: OutboxReplayRuntime = {
+    pendingRows: async () => pending.filter((queued) => queued.state === "pending"),
+    claim: async (operationId) => {
+      const queued = pending.find((item) => item.operation_id === operationId);
+      if (!queued || queued.state !== "pending") return false;
+      queued.state = "sending";
+      return true;
+    },
+    dispatch: async (queued) => {
+      if (queued.operation_id === "later") {
+        laterDispatchStarted();
+        await laterDispatch;
+      }
+      return draftResult(queued.operation_id);
+    },
+    apply: async () => undefined,
+    clear: async (operationId) => {
+      const index = pending.findIndex((item) => item.operation_id === operationId);
+      if (index >= 0) pending.splice(index, 1);
+    },
+    markFailed: async () => undefined,
+    markPending: async (operationId) => {
+      const queued = pending.find((item) => item.operation_id === operationId);
+      if (queued) queued.state = "pending";
+    },
+    releaseRecoveryPhotoSource: () => undefined,
+  };
+  const coordination = createOutboxReplayCoordination();
+  const bulkCoordinator = createOutboxReplayCoordinator(runtime, coordination);
+  const targetedCoordinator = createOutboxReplayCoordinator(runtime, coordination);
+
+  const bulkReplay = bulkCoordinator.replayQueuedOperations();
+  const targetedReplay = targetedCoordinator.replayThroughOperation("target");
+  await laterStarted;
+  const completion = await Promise.race([
+    targetedReplay.then((result) => ({ settled: true as const, result })),
+    new Promise<{ settled: false }>((resolve) => setImmediate(() => resolve({ settled: false }))),
+  ]);
+
+  releaseLaterDispatch();
+  const bulkResult = await bulkReplay;
+
+  assert.equal(completion.settled, true);
+  if (completion.settled) {
+    assert.equal(completion.result?.kind, "receipt_draft_create");
+    assert.equal(completion.result?.payload.sessionId, "session:target");
+  }
+  assert.deepEqual(bulkResult, { succeeded: 2, failed: 0 });
+  assert.deepEqual(pending, []);
+});
+
+test("later shared-drain read failure does not reject an already-cleared target", async () => {
+  const pending = [row("target")];
+  let pendingReads = 0;
+  let targetDispatchStarted!: () => void;
+  const targetStarted = new Promise<void>((resolve) => {
+    targetDispatchStarted = resolve;
+  });
+  let releaseTargetDispatch!: () => void;
+  const targetDispatch = new Promise<void>((resolve) => {
+    releaseTargetDispatch = resolve;
+  });
+  const runtime: OutboxReplayRuntime = {
+    pendingRows: async () => {
+      pendingReads += 1;
+      if (pendingReads > 1) throw new Error("later queue read failed");
+      return pending.filter((queued) => queued.state === "pending");
+    },
+    claim: async (operationId) => {
+      const queued = pending.find((item) => item.operation_id === operationId);
+      if (!queued || queued.state !== "pending") return false;
+      queued.state = "sending";
+      return true;
+    },
+    dispatch: async (queued) => {
+      targetDispatchStarted();
+      await targetDispatch;
+      return draftResult(queued.operation_id);
+    },
+    apply: async () => undefined,
+    clear: async (operationId) => {
+      const index = pending.findIndex((item) => item.operation_id === operationId);
+      if (index >= 0) pending.splice(index, 1);
+    },
+    markFailed: async () => undefined,
+    markPending: async (operationId) => {
+      const queued = pending.find((item) => item.operation_id === operationId);
+      if (queued) queued.state = "pending";
+    },
+    releaseRecoveryPhotoSource: () => undefined,
+  };
+  const coordination = createOutboxReplayCoordination();
+  const bulkCoordinator = createOutboxReplayCoordinator(runtime, coordination);
+  const targetedCoordinator = createOutboxReplayCoordinator(runtime, coordination);
+
+  const bulkReplay = bulkCoordinator.replayQueuedOperations();
+  const bulkOutcome = bulkReplay.then(
+    () => null,
+    (reason: unknown) => reason,
+  );
+  await targetStarted;
+  const targetedReplay = targetedCoordinator.replayThroughOperation("target");
+  releaseTargetDispatch();
+
+  const targetedResult = await targetedReplay;
+  const laterFailure = await bulkOutcome;
+
+  assert.equal(targetedResult?.kind, "receipt_draft_create");
+  assert.equal(targetedResult?.payload.sessionId, "session:target");
+  assert.deepEqual(pending, []);
+  assert.equal(pendingReads, 2);
+  assert.match(laterFailure instanceof Error ? laterFailure.message : String(laterFailure), /later queue read failed/);
+});
+
+test("replay keeps dispatch outside the local mutation boundary and commits apply with clear", async () => {
+  const { events, runtime } = makeRuntime([row("one")]);
+  runtime.serializeLocalMutation = async (work) => {
+    events.push("mutation-start");
+    const result = await work();
+    events.push("mutation-end");
+    return result;
+  };
+
+  const result = await createOutboxReplayCoordinator(runtime).replayQueuedOperations();
+
+  assert.deepEqual(result, { succeeded: 1, failed: 0 });
+  assert.deepEqual(events, [
+    "pendingRows",
+    "claim:one",
+    "dispatch:one",
+    "mutation-start",
+    "apply:one",
+    "clear:one",
+    "mutation-end",
   ]);
 });
 
@@ -135,11 +599,11 @@ test("retryable replay failures return the claimed row to pending", async () => 
   ]);
 });
 
-test("permanent HTTP replay failures mark the row failed", async () => {
-  const { events, runtime } = makeRuntime([row("conflict")]);
+test("malformed HTTP replay failures mark the row failed", async () => {
+  const { events, runtime } = makeRuntime([row("malformed")]);
   runtime.dispatch = async (queued) => {
     events.push(`dispatch:${queued.operation_id}`);
-    throw Object.assign(new Error("conflict"), { status: 409 });
+    throw Object.assign(new Error("bad request"), { status: 400 });
   };
 
   const result = await createOutboxReplayCoordinator(runtime).replayQueuedOperations();
@@ -147,9 +611,27 @@ test("permanent HTTP replay failures mark the row failed", async () => {
   assert.deepEqual(result, { succeeded: 0, failed: 1 });
   assert.deepEqual(events, [
     "pendingRows",
-    "claim:conflict",
-    "dispatch:conflict",
-    "failed:conflict:conflict",
+    "claim:malformed",
+    "dispatch:malformed",
+    "failed:malformed:bad request",
+  ]);
+});
+
+test("retryable HTTP replay failures return the claimed row to pending", async () => {
+  const { events, runtime } = makeRuntime([row("unavailable")]);
+  runtime.dispatch = async (queued) => {
+    events.push(`dispatch:${queued.operation_id}`);
+    throw Object.assign(new Error("unavailable"), { status: 503 });
+  };
+
+  const result = await createOutboxReplayCoordinator(runtime).replayQueuedOperations();
+
+  assert.deepEqual(result, { succeeded: 0, failed: 1 });
+  assert.deepEqual(events, [
+    "pendingRows",
+    "claim:unavailable",
+    "dispatch:unavailable",
+    "pending:unavailable:unavailable",
   ]);
 });
 

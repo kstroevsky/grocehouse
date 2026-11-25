@@ -1,0 +1,582 @@
+import { fireEvent, render, screen } from "@testing-library/react-native";
+import { eur, type ReceiptLineCandidate, type StocktakeSession } from "@groceries/domain";
+import { SectionList } from "react-native";
+import type { PantryItem, ProductDetail, ReviewDraft } from "../../api";
+import type { OutboxRow, ReceiptSessionRow } from "../../localDb";
+import { HistoryScreen } from "../historyScreen";
+import { KitchenScreen } from "../kitchenScreen";
+import { ProductDetailScreen } from "../productDetailScreen";
+import { ReceiptIntakeScreen } from "../receiptIntakeScreen";
+import { ReceiptReviewScreen } from "../receiptReviewScreen";
+import { StocktakeScreen } from "../stocktakeScreen";
+
+function packagedProductDetail(barcode?: string): ProductDetail {
+  return {
+    product: {
+      id: "product-milk",
+      kind: "packaged",
+      displayName: "Whole milk",
+      ...(barcode ? { barcode } : {}),
+    },
+    publicPrices: [],
+    fields: [],
+  };
+}
+
+function readyReceiptDraft(): ReviewDraft {
+  const line: ReceiptLineCandidate = {
+    id: "line-milk",
+    sequence: 1,
+    rawText: "Whole milk",
+    role: "stock",
+    paidAmount: eur(199),
+    productId: "product-milk",
+    acquisitionQuantity: { value: 1, unit: "piece" },
+    priceBasis: { kind: "line", paid: eur(199) },
+  };
+  return {
+    id: "draft-rendered",
+    storeName: "Test Market",
+    purchasedAt: "2026-11-24T08:00:00.000Z",
+    currency: "EUR",
+    printedTotal: eur(199),
+    parser: { provider: "test", version: "1" },
+    lines: [line],
+    duplicateReview: { state: "clear" },
+    status: "review",
+    reviewRevision: 1,
+    productMatchRevision: 1,
+  };
+}
+
+function receiptSessionForRender(status: ReceiptSessionRow["status"] = "selected"): ReceiptSessionRow {
+  return {
+    id: "session-rendered",
+    source_uri: "file:///missing-receipt.jpg",
+    source_name: "missing-receipt.jpg",
+    fixture_id: null,
+    server_draft_id: status === "review" ? "draft-rendered" : null,
+    status,
+    confirm_operation_id: status === "review" ? "confirm:draft-rendered" : null,
+    updated_at: "2026-11-24T08:00:00.000Z",
+  };
+}
+
+function openStocktake(): StocktakeSession {
+  return {
+    id: "stocktake-rendered",
+    state: "open",
+    createdAt: "2026-11-24T08:00:00.000Z",
+    items: [{
+      id: "item-milk",
+      lotId: "lot-milk",
+      productId: "product-milk",
+      displayName: "Whole milk",
+      expectedRemaining: 3,
+      unit: "piece",
+      state: "unseen",
+    }],
+  };
+}
+
+type KitchenProps = Parameters<typeof KitchenScreen>[0];
+
+function pantryItem(index: number): PantryItem {
+  return {
+    lotId: `lot-${index}`,
+    productId: `product-${index}`,
+    displayName: `Pantry item ${index}`,
+    remaining: index + 1,
+    acquired: index + 1,
+    unit: "piece",
+  };
+}
+
+function failedStockOperation(): OutboxRow {
+  return {
+    operation_id: "operation-failed-stock",
+    kind: "stock_action",
+    payload_json: "{}",
+    payload_hash: "fnv1a32:00000000",
+    event_at: "2026-11-24T08:00:00.000Z",
+    state: "failed",
+    attempts: 1,
+    last_error: null,
+  };
+}
+
+function kitchenProps(overrides: Partial<KitchenProps> = {}): KitchenProps {
+  return {
+    databaseReady: true,
+    busy: false,
+    session: null,
+    stocktake: null,
+    failedOperations: [],
+    message: null,
+    error: null,
+    pantry: [],
+    correctionInputs: {},
+    expiryInputs: {},
+    canUndo: false,
+    pending: 0,
+    failedQueued: 0,
+    schema: "6",
+    onShowHistory: jest.fn(),
+    onAddPurchase: jest.fn(),
+    onTakeReceipt: jest.fn(),
+    onChooseReceipt: jest.fn(),
+    onResumeReview: jest.fn(),
+    onResumeStocktake: jest.fn(),
+    onStartStocktake: jest.fn(),
+    onDiscardFailedChange: jest.fn(),
+    onOpenProductDetail: jest.fn(),
+    onStockAction: jest.fn(),
+    onMarkOpened: jest.fn(),
+    onExpiryInputChange: jest.fn(),
+    onSavePrintedExpiry: jest.fn(),
+    onAssessFreshness: jest.fn(),
+    onCorrectionInputChange: jest.fn(),
+    onApplyCorrection: jest.fn(),
+    onUndoLast: jest.fn(),
+    onRetryQueuedChanges: jest.fn(),
+    onSyncHousehold: jest.fn(),
+    ...overrides,
+  };
+}
+
+test("kitchen exposes navigation and database readiness through the rendered controls", () => {
+  const onShowHistory = jest.fn();
+  const onAddPurchase = jest.fn();
+  const commonProps = kitchenProps({
+    onShowHistory,
+    onAddPurchase,
+  });
+  const view = render(<KitchenScreen {...commonProps} databaseReady={false} />);
+
+  expect(screen.getByText("No stock yet. Add a receipt to begin.")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Add purchase" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "History" })).toHaveStyle({ minHeight: 48, minWidth: 48 });
+  fireEvent.press(screen.getByRole("button", { name: "History" }));
+  expect(onShowHistory).toHaveBeenCalledTimes(1);
+
+  view.rerender(<KitchenScreen {...commonProps} databaseReady />);
+  fireEvent.press(screen.getByRole("button", { name: "Add purchase" }));
+  expect(onAddPurchase).toHaveBeenCalledTimes(1);
+});
+
+test("kitchen renders a long pantry and blocks mutations while recovery is busy", () => {
+  const onRetryQueuedChanges = jest.fn();
+  const onDiscardFailedChange = jest.fn();
+  const failedOperation = failedStockOperation();
+  const pantry = Array.from({ length: 24 }, (_, index) => pantryItem(index + 1));
+  const props = kitchenProps({
+    busy: true,
+    pantry,
+    failedOperations: [failedOperation],
+    pending: 2,
+    failedQueued: 1,
+    onRetryQueuedChanges,
+    onDiscardFailedChange,
+  });
+  const view = render(<KitchenScreen {...props} />);
+  const lastItem = pantry.at(-1)!;
+
+  expect(screen.getByRole("button", { name: `View product details for ${lastItem.displayName}` })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Use all of Pantry item 1" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Use all of Pantry item 1" })).toHaveStyle({ minHeight: 48 });
+  expect(screen.getByLabelText("Actual remaining quantity for Pantry item 1")).toHaveStyle({ minHeight: 48 });
+  expect(screen.getByRole("button", { name: "Retry queued changes · 2" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Discard failed change and continue" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Syncing household…" })).toBeDisabled();
+  expect(screen.getByTestId("runtime-status")).toHaveTextContent(
+    "SQLite v6 · 2 queued · 1 failed · review required",
+  );
+
+  view.rerender(<KitchenScreen {...props} busy={false} />);
+  fireEvent.press(screen.getByRole("button", { name: "Retry queued changes · 2" }));
+  fireEvent.press(screen.getByRole("button", { name: "Discard failed change and continue" }));
+  expect(onRetryQueuedChanges).toHaveBeenCalledTimes(1);
+  expect(onDiscardFailedChange).toHaveBeenCalledWith(failedOperation);
+});
+
+test("history renders its empty sections and navigates back", () => {
+  const onBack = jest.fn();
+  render(
+    <HistoryScreen
+      matchingMetrics={null}
+      purchases={[]}
+      prices={[]}
+      movements={[]}
+      onBack={onBack}
+    />,
+  );
+
+  expect(screen.getByRole("header", { name: "History" })).toBeTruthy();
+  expect(screen.getByText("Purchases")).toBeTruthy();
+  expect(screen.getByText("Paid prices")).toBeTruthy();
+  expect(screen.getByText("Movements")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Back to Kitchen" }));
+  expect(onBack).toHaveBeenCalledTimes(1);
+});
+
+test("history preserves matching metrics and each history row type", () => {
+  render(
+    <HistoryScreen
+      matchingMetrics={{
+        sessions: 4,
+        eligibleStockLines: 5,
+        repeatAliasEligible: 3,
+        repeatAliasHits: 2,
+        repeatAliasHitRate: 2 / 3,
+        automaticPreselections: 2,
+        wrongPreselections: 1,
+        falsePreselectionRate: 0.5,
+        corrections: 1,
+        barcodeScans: 2,
+        externalSearches: 3,
+        manualQueryCharacters: 12,
+        completedReviews: 2,
+        averageReviewDurationMs: 2500,
+      }}
+      purchases={[{
+        id: "purchase-rendered",
+        receiptDraftId: "draft-rendered-history",
+        storeName: "History Market",
+        purchasedAt: "2026-11-23T12:00:00.000Z",
+        printedTotalMinor: 1299,
+        lineCount: 3,
+      }]}
+      prices={[{
+        id: "price-rendered",
+        purchaseLineId: "line-rendered-history",
+        productId: "product-rendered-history",
+        displayName: "History pasta",
+        rawText: "PASTA 500G",
+        storeName: "History Market",
+        observedAt: "2026-11-23T12:00:00.000Z",
+        paidMinor: 249,
+        currency: "EUR",
+        basis: { kind: "line", paid: eur(249) },
+      }]}
+      movements={[{
+        id: "movement-rendered",
+        kind: "consume",
+        operationId: "operation-rendered-history",
+        lotId: "lot-rendered-history",
+        productId: "product-rendered-history",
+        displayName: "History pasta",
+        quantity: 2,
+        unit: "piece",
+        occurredAt: "2026-11-23T13:00:00.000Z",
+      }]}
+      onBack={() => undefined}
+    />,
+  );
+
+  expect(screen.getByText("Matching quality")).toBeTruthy();
+  expect(screen.getByText("67% (2/3)")).toBeTruthy();
+  expect(screen.getByText("History Market")).toBeTruthy();
+  expect(screen.getByText("12,99 € · 3 lines")).toBeTruthy();
+  expect(screen.getByText("History pasta")).toBeTruthy();
+  expect(screen.getByText("History Market · PASTA 500G")).toBeTruthy();
+  expect(screen.getByText("consume · History pasta")).toBeTruthy();
+  expect(screen.getByText("2×")).toBeTruthy();
+});
+
+test("history virtualizes a large purchase history while retaining all list data", () => {
+  const purchases = Array.from({ length: 5000 }, (_, index) => ({
+    id: `purchase-large-${index + 1}`,
+    receiptDraftId: `draft-large-${index + 1}`,
+    storeName: `History store ${index + 1}`,
+    purchasedAt: new Date(2020, 0, 1 + index).toISOString(),
+    printedTotalMinor: 2400 + index,
+    lineCount: 8,
+  }));
+  const view = render(
+    <HistoryScreen
+      matchingMetrics={null}
+      purchases={purchases}
+      prices={[]}
+      movements={[]}
+      onBack={() => undefined}
+    />,
+  );
+
+  expect(screen.getByText("History store 1")).toBeTruthy();
+  expect(screen.queryByText("History store 5000")).toBeNull();
+  const list = view.UNSAFE_getByType(SectionList);
+  expect(list.props.sections[0].data).toHaveLength(5000);
+  expect(list.props.sections[0].data[4999]).toEqual(purchases[4999]);
+});
+
+test("history retains a renderable final record and exposes its back footer", () => {
+  const onBack = jest.fn();
+  const purchases = Array.from({ length: 40 }, (_, index) => ({
+    id: `purchase-scroll-${index + 1}`,
+    receiptDraftId: `draft-scroll-${index + 1}`,
+    storeName: `History scroll store ${index + 1}`,
+    purchasedAt: new Date(2026, 0, 1 + index).toISOString(),
+    printedTotalMinor: 2400 + index,
+    lineCount: 8,
+  }));
+  const view = render(
+    <HistoryScreen
+      matchingMetrics={null}
+      purchases={purchases}
+      prices={[]}
+      movements={[]}
+      onBack={onBack}
+    />,
+  );
+
+  const list = view.UNSAFE_getByType(SectionList);
+  fireEvent.press(view.getByRole("button", { name: "Back to Kitchen" }));
+  expect(onBack).toHaveBeenCalledTimes(1);
+  const finalPurchase = list.props.sections[0].data[purchases.length - 1];
+  const finalRow = render(list.props.renderItem({ item: finalPurchase }));
+  expect(finalRow.getByText("History scroll store 40")).toBeTruthy();
+});
+
+test("product detail keeps barcode-dependent refresh disabled and exposes error and back states", () => {
+  const onRefreshPrices = jest.fn();
+  const onBack = jest.fn();
+  const commonProps = {
+    busy: false,
+    usdaQuery: "",
+    usdaCandidates: [],
+    message: null,
+    onRefreshPrices,
+    onUsdaQueryChange: jest.fn(),
+    onSearchGenericFood: jest.fn(),
+    onSelectGenericFood: jest.fn(),
+    onBack,
+  };
+  const view = render(
+    <ProductDetailScreen
+      {...commonProps}
+      detail={packagedProductDetail()}
+      error={null}
+    />,
+  );
+
+  expect(screen.getByRole("button", { name: "Refresh public prices" })).toBeDisabled();
+  expect(screen.getByText("No public price observations saved.")).toBeTruthy();
+  expect(screen.getByText("No external product fields have been saved yet.")).toBeTruthy();
+
+  view.rerender(
+    <ProductDetailScreen
+      {...commonProps}
+      detail={packagedProductDetail("4006381333931")}
+      error="Price provider unavailable"
+    />,
+  );
+  expect(screen.getByRole("alert")).toHaveTextContent("Price provider unavailable");
+  fireEvent.press(screen.getByRole("button", { name: "Refresh public prices" }));
+  fireEvent.press(screen.getByRole("button", { name: "Back" }));
+  expect(onRefreshPrices).toHaveBeenCalledTimes(1);
+  expect(onBack).toHaveBeenCalledTimes(1);
+});
+
+test("receipt intake exposes the real image actions and disables them until the database is ready", () => {
+  const onTakePhoto = jest.fn();
+  const onChooseImage = jest.fn();
+
+  const view = render(
+    <ReceiptIntakeScreen
+      session={null}
+      sourceAvailable
+      busy={false}
+      databaseReady={false}
+      message={null}
+      error={null}
+      onAnalyze={jest.fn()}
+      onTakePhoto={onTakePhoto}
+      onChooseImage={onChooseImage}
+      onRestoreSource={jest.fn()}
+      onBack={jest.fn()}
+    />,
+  );
+
+  expect(screen.getByRole("button", { name: "Take receipt photo" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Choose receipt image" })).toBeDisabled();
+
+  view.rerender(
+    <ReceiptIntakeScreen
+      session={null}
+      sourceAvailable
+      busy={false}
+      databaseReady
+      message={null}
+      error={null}
+      onAnalyze={jest.fn()}
+      onTakePhoto={onTakePhoto}
+      onChooseImage={onChooseImage}
+      onRestoreSource={jest.fn()}
+      onBack={jest.fn()}
+    />,
+  );
+
+  fireEvent.press(screen.getByRole("button", { name: "Take receipt photo" }));
+  fireEvent.press(screen.getByRole("button", { name: "Choose receipt image" }));
+  expect(onTakePhoto).toHaveBeenCalledTimes(1);
+  expect(onChooseImage).toHaveBeenCalledTimes(1);
+});
+
+test("receipt intake offers source recovery and blocks analysis when retained media is missing", () => {
+  const onAnalyze = jest.fn();
+  const onRestoreSource = jest.fn();
+  render(
+    <ReceiptIntakeScreen
+      session={receiptSessionForRender()}
+      sourceAvailable={false}
+      busy={false}
+      databaseReady
+      message={null}
+      error={null}
+      onAnalyze={onAnalyze}
+      onTakePhoto={jest.fn()}
+      onChooseImage={jest.fn()}
+      onRestoreSource={onRestoreSource}
+      onBack={jest.fn()}
+    />,
+  );
+
+  expect(screen.getByText("Receipt image is no longer available on this device.")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Analyze receipt" })).toBeDisabled();
+  fireEvent.press(screen.getByRole("button", { name: "Restore receipt image" }));
+  expect(onRestoreSource).toHaveBeenCalledTimes(1);
+  expect(onAnalyze).not.toHaveBeenCalled();
+});
+
+test("receipt review exposes confirmation, error feedback and navigation for a ready draft", () => {
+  const onConfirmPurchase = jest.fn();
+  const onBack = jest.fn();
+  render(
+    <ReceiptReviewScreen
+      draft={readyReceiptDraft()}
+      sourceUri="file:///receipt.jpg"
+      sourceAvailable
+      busy={false}
+      error="Recovery evidence is temporarily unavailable"
+      productOptions={[]}
+      showProductMatching={false}
+      matchingLineId={null}
+      productSearch=""
+      productDetail={null}
+      recoveryPhotos={[]}
+      recoveryUpload={null}
+      confirmationNeedsRecovery={false}
+      onToggleProductMatching={jest.fn()}
+      onProductSearchChange={jest.fn()}
+      onToggleMatch={jest.fn()}
+      onCreateProduct={jest.fn()}
+      onCreateGenericProduct={jest.fn()}
+      onMatchProduct={jest.fn()}
+      onRejectProduct={jest.fn()}
+      onBarcodeLookup={jest.fn(async () => {})}
+      onSearchExternal={jest.fn(async () => [])}
+      onChooseExternal={jest.fn()}
+      onOpenProductDetail={jest.fn()}
+      onChooseRecoveryPhoto={jest.fn()}
+      onTakeRecoveryPhoto={jest.fn()}
+      onRetryRecoveryUpload={jest.fn(async () => true)}
+      onRefreshRecoveryEvidence={jest.fn(async () => true)}
+      onAssignRecoveryEvidence={jest.fn(async () => true)}
+      onRejectRecoveryEvidence={jest.fn(async () => true)}
+      onSaveReviewedAmount={jest.fn(async () => {})}
+      onDecideDuplicate={jest.fn()}
+      onRecoverConfirmation={jest.fn()}
+      onConfirmPurchase={onConfirmPurchase}
+      onRestoreSource={jest.fn()}
+      onBack={onBack}
+    />,
+  );
+
+  expect(screen.getByRole("header", { name: "Review receipt" })).toBeTruthy();
+  expect(screen.getByRole("alert")).toHaveTextContent("Recovery evidence is temporarily unavailable");
+  fireEvent.press(screen.getByRole("button", { name: "Confirm 1 ready line" }));
+  fireEvent.press(screen.getByRole("button", { name: "Back to Kitchen" }));
+  expect(onConfirmPurchase).toHaveBeenCalledTimes(1);
+  expect(onBack).toHaveBeenCalledTimes(1);
+});
+
+test("receipt review offers source recovery instead of rendering a broken retained image", () => {
+  const onRestoreSource = jest.fn();
+  render(
+    <ReceiptReviewScreen
+      draft={readyReceiptDraft()}
+      sourceUri={receiptSessionForRender("review").source_uri}
+      sourceAvailable={false}
+      busy={false}
+      error={null}
+      productOptions={[]}
+      showProductMatching={false}
+      matchingLineId={null}
+      productSearch=""
+      productDetail={null}
+      recoveryPhotos={[]}
+      recoveryUpload={null}
+      confirmationNeedsRecovery={false}
+      onToggleProductMatching={jest.fn()}
+      onProductSearchChange={jest.fn()}
+      onToggleMatch={jest.fn()}
+      onCreateProduct={jest.fn()}
+      onCreateGenericProduct={jest.fn()}
+      onMatchProduct={jest.fn()}
+      onRejectProduct={jest.fn()}
+      onBarcodeLookup={jest.fn(async () => {})}
+      onSearchExternal={jest.fn(async () => [])}
+      onChooseExternal={jest.fn()}
+      onOpenProductDetail={jest.fn()}
+      onChooseRecoveryPhoto={jest.fn()}
+      onTakeRecoveryPhoto={jest.fn()}
+      onRetryRecoveryUpload={jest.fn(async () => true)}
+      onRefreshRecoveryEvidence={jest.fn(async () => true)}
+      onAssignRecoveryEvidence={jest.fn(async () => true)}
+      onRejectRecoveryEvidence={jest.fn(async () => true)}
+      onSaveReviewedAmount={jest.fn(async () => {})}
+      onDecideDuplicate={jest.fn()}
+      onRecoverConfirmation={jest.fn()}
+      onConfirmPurchase={jest.fn()}
+      onRestoreSource={onRestoreSource}
+      onBack={jest.fn()}
+    />,
+  );
+
+  expect(screen.getByText("Receipt image is no longer available on this device.")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Restore receipt image" }));
+  expect(onRestoreSource).toHaveBeenCalledTimes(1);
+});
+
+test("stocktake validates the rendered count input before dispatching review actions", () => {
+  const stocktake = openStocktake();
+  const onInputChange = jest.fn();
+  const onReviewItem = jest.fn();
+  const onBack = jest.fn();
+  const onCancel = jest.fn();
+  const commonProps = {
+    stocktake,
+    busy: false,
+    message: null,
+    error: null,
+    onInputChange,
+    onReviewItem,
+    onApply: jest.fn(),
+    onCancel,
+    onBack,
+  };
+  const view = render(<StocktakeScreen {...commonProps} input="" />);
+
+  const quantityInput = screen.getByLabelText("Actual remaining quantity for Whole milk");
+  expect(screen.getByRole("button", { name: "Save count" })).toBeDisabled();
+  fireEvent.changeText(quantityInput, "2");
+  expect(onInputChange).toHaveBeenCalledWith("2");
+
+  view.rerender(<StocktakeScreen {...commonProps} input="2" />);
+  fireEvent.press(screen.getByRole("button", { name: "Save count" }));
+  fireEvent.press(screen.getByRole("button", { name: "Back to Kitchen" }));
+  fireEvent.press(screen.getByRole("button", { name: "Cancel stocktake" }));
+  expect(onReviewItem).toHaveBeenCalledWith(stocktake.items[0], "count");
+  expect(onBack).toHaveBeenCalledTimes(1);
+  expect(onCancel).toHaveBeenCalledTimes(1);
+});

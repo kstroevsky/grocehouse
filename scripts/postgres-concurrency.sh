@@ -7,7 +7,7 @@ set -euo pipefail
 
 pnpm --filter @groceries/api exec node -e '
 const { Client } = require("pg");
-const databases = ["txn", "household", "recovery", "stocktake", "inventory", "freshness", "safe_writes"];
+const databases = ["txn", "migrations", "household", "recovery", "stocktake", "inventory", "freshness", "safe_writes", "recipe_cooking", "minimum_stock"];
 
 (async () => {
   const client = new Client({ connectionString: process.env.POSTGRES_TEST_ADMIN_URL });
@@ -31,12 +31,15 @@ database_url() {
 }
 
 export GROCERIES_TRANSACTION_POSTGRES_URL="$(database_url txn)"
+export GROCERIES_MIGRATION_POSTGRES_URL="$(database_url migrations)"
 export GROCERIES_HOUSEHOLD_POSTGRES_URL="$(database_url household)"
 export GROCERIES_RECOVERY_POSTGRES_URL="$(database_url recovery)"
 export GROCERIES_STOCKTAKE_TEST_DATABASE_URL="$(database_url stocktake)"
 export GROCERIES_INVENTORY_TEST_DATABASE_URL="$(database_url inventory)"
 export GROCERIES_LOT_FRESHNESS_TEST_DATABASE_URL="$(database_url freshness)"
 export GROCERIES_SAFE_WRITES_POSTGRES_URL="$(database_url safe_writes)"
+export GROCERIES_RECIPE_COOKING_TEST_DATABASE_URL="$(database_url recipe_cooking)"
+export GROCERIES_MINIMUM_STOCK_TEST_DATABASE_URL="$(database_url minimum_stock)"
 
 DATABASE_URL="$GROCERIES_TRANSACTION_POSTGRES_URL" pnpm --filter @groceries/api db:migrate
 

@@ -6,6 +6,7 @@ import { styles } from "../ui/appStyles";
 
 export function ReceiptIntakeScreen(props: {
   session: ReceiptSessionRow | null;
+  sourceAvailable: boolean;
   busy: boolean;
   databaseReady: boolean;
   message: string | null;
@@ -13,6 +14,7 @@ export function ReceiptIntakeScreen(props: {
   onAnalyze: () => void;
   onTakePhoto: () => void;
   onChooseImage: () => void;
+  onRestoreSource: () => void;
   onBack: () => void;
 }) {
   return (
@@ -22,10 +24,17 @@ export function ReceiptIntakeScreen(props: {
         <Text accessibilityRole="header" style={styles.title}>Add purchase</Text>
         {props.session ? (
           <>
-            <Image source={{ uri: props.session.source_uri }} style={styles.receiptImage} resizeMode="contain" />
+            {props.sourceAvailable ? (
+              <Image source={{ uri: props.session.source_uri }} style={styles.receiptImage} resizeMode="contain" />
+            ) : (
+              <>
+                <Text style={styles.warningText}>Receipt image is no longer available on this device.</Text>
+                <Button label="Restore receipt image" onPress={props.onRestoreSource} disabled={props.busy || !props.databaseReady} />
+              </>
+            )}
             <Text style={styles.subtitle}>{props.session.source_name}</Text>
             <Text style={styles.note}>Local receipt OCR with explicit review before purchase confirmation</Text>
-            <Button label={props.busy ? "Analyzing receipt…" : "Analyze receipt"} onPress={props.onAnalyze} disabled={props.busy} />
+            <Button label={props.busy ? "Analyzing receipt…" : "Analyze receipt"} onPress={props.onAnalyze} disabled={props.busy || !props.sourceAvailable} />
           </>
         ) : (
           <>

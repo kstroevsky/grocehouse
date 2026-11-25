@@ -21,8 +21,11 @@ export {
   completeReceiptSession,
   createReceiptSession,
   markReceiptForReview,
+  reconcileReceiptDraftSession,
+  receiptSourceOwned,
   receiptSession,
   recoverFailedReceiptConfirmation,
+  replaceReceiptSessionSource,
   renewReceiptConfirmationOperation,
 } from "./localDb/receiptSessions";
 export type {
@@ -40,6 +43,7 @@ export {
   markOperationSending,
   outboxOperation,
   pendingOutbox,
+  replaceReceiptDraftCreatePayload,
   recoverInterruptedOperations,
   unresolvedOutbox,
 } from "./localDb/outboxStore";

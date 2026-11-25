@@ -40,7 +40,9 @@ export function registerStocktakeRoutes(
 ): void {
   app.post("/stocktakes", async (request) => {
     const access = accessFor(request);
-    const body = createStocktakeRequestSchema.parse(request.body);
+    const parsed = createStocktakeRequestSchema.safeParse(request.body);
+    if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "Invalid stocktake request");
+    const body = parsed.data;
     const storageSessionId = householdScopedId("stocktake", access.householdId, body.sessionId);
     const householdOpenLockId = householdScopedId("stocktake-open", access.householdId, "household");
 
@@ -155,7 +157,9 @@ export function registerStocktakeRoutes(
     "/stocktakes/:sessionId/items/:itemId",
     async (request) => {
       const access = accessFor(request);
-      const body = updateStocktakeItemRequestSchema.parse(request.body);
+      const parsed = updateStocktakeItemRequestSchema.safeParse(request.body);
+      if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "Invalid stocktake item request");
+      const body = parsed.data;
       const storageOperationId = operationStorageId(access.householdId, body.operationId);
       const hash = payloadHash({
         kind: "stocktake_item_update",
@@ -279,7 +283,9 @@ export function registerStocktakeRoutes(
 
   app.post<{ Params: { sessionId: string } }>("/stocktakes/:sessionId/apply", async (request) => {
     const access = accessFor(request);
-    const body = applyStocktakeRequestSchema.parse(request.body);
+    const parsed = applyStocktakeRequestSchema.safeParse(request.body);
+    if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "Invalid stocktake apply request");
+    const body = parsed.data;
     const storageOperationId = operationStorageId(access.householdId, body.operationId);
     const hash = payloadHash({ kind: "stocktake_apply", sessionId: request.params.sessionId });
     const result = await db.transaction(async (tx) => {

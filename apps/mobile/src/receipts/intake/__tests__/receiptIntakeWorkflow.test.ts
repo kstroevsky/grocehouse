@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { ReviewDraft } from "../../../api";
-import type { OutboxRecord, ReplayDispatchResult } from "../../../offline/outbox";
+import { canonicalPayloadJson, type OutboxRecord, type ReplayDispatchResult } from "../../../offline/outbox";
 import type { ReceiptSessionRow } from "../../../localDb";
 import {
   createReceiptIntakeWorkflow,
@@ -34,11 +34,12 @@ function outboxRow(
   operationId: string,
   kind: string,
   state: OutboxRecord["state"] = "pending",
+  payloadJson = "{}",
 ): OutboxRecord {
   return {
     operation_id: operationId,
     kind,
-    payload_json: "{}",
+    payload_json: payloadJson,
     payload_hash: "hash",
     event_at: "2026-11-22T12:00:00.000Z",
     state,
@@ -52,9 +53,12 @@ function harness() {
   let currentDraft: ReviewDraft | null = reviewDraft();
   let activeSessionId: string | null = currentSession.id;
   let activeDraftId: string | null = null;
-  let operation = outboxRow("operation-a", "receipt_draft_create");
+  let intakeCurrent = true;
+  let operation: OutboxRecord | null = null;
   let replayResult: ReplayDispatchResult | null = null;
   const calls = {
+    normalizedReceiptSources: [] as Array<{ uri: string; originalName: string }>,
+    releasedNormalizedReceiptSources: [] as string[],
     retainedReceiptSources: [] as Array<{ uri: string; name: string }>,
     releasedReceiptSources: [] as string[],
     retainedRecoverySources: [] as Array<{ uri: string; originalName: string; photoId: string }>,
@@ -67,13 +71,18 @@ function harness() {
     recoveryUploads: [] as Array<PendingRecoveryUpload | null>,
     messages: [] as string[],
     screens: [] as Array<"intake" | "review">,
+    replacedSessionSources: [] as Array<{ sessionId: string; source: { uri: string; name: string } }>,
+    replacedQueuedSources: [] as Array<{ operationId: string; payload: unknown }>,
+    retriedIntakes: [] as string[],
+    reconciledDrafts: [] as Array<{ sessionId: string; operationId: string; draftId: string }>,
   };
 
-  const runtime: ReceiptIntakeWorkflowRuntime = {
+  const runtime = {
     currentSession: () => currentSession,
     currentDraft: () => currentDraft,
     activeSessionId: () => activeSessionId,
     activeDraftId: () => activeDraftId,
+    isIntakeCurrent: () => intakeCurrent,
     beginSessionTransition: () => {
       const previous = { sessionId: activeSessionId, draftId: activeDraftId };
       activeSessionId = null;
@@ -95,7 +104,25 @@ function harness() {
       calls.recoveryUploads.push(null);
       calls.screens.push("intake");
     },
+    setActiveSession: (next) => {
+      currentSession = next;
+      activeSessionId = next.id;
+    },
+    setActiveDraft: (next) => {
+      currentDraft = next;
+      activeDraftId = next.id;
+    },
     createSession: async (source) => receiptSession("session-new", source.uri, source.name),
+    replaceSessionSource: async (sessionId, source) => {
+      calls.replacedSessionSources.push({ sessionId, source });
+      currentSession = { ...currentSession, source_uri: source.uri, source_name: source.name };
+      return currentSession;
+    },
+    normalizeReceiptImage: async (source) => {
+      calls.normalizedReceiptSources.push(source);
+      return source;
+    },
+    releaseNormalizedReceiptImage: (uri) => calls.releasedNormalizedReceiptSources.push(uri),
     retainReceiptSource: (source) => {
       calls.retainedReceiptSources.push(source);
       return { uri: "file://retained/receipt.jpg", name: source.name };
@@ -112,6 +139,25 @@ function harness() {
       calls.enqueued.push(queued);
       return outboxRow(queued.operationId, queued.kind);
     },
+    replaceQueuedReceiptDraftSource: async (operationId, payload) => {
+      calls.replacedQueuedSources.push({ operationId, payload });
+      return outboxRow(operationId, "receipt_draft_create");
+    },
+    retryAcceptedReceiptIntake: async (sessionId) => {
+      calls.retriedIntakes.push(sessionId);
+      return null;
+    },
+    reconcileReceiptDraft: async (sessionId, operationId, draft) => {
+      calls.reconciledDrafts.push({ sessionId, operationId, draftId: draft.id });
+      const next = {
+        ...currentSession,
+        server_draft_id: draft.id,
+        status: "review" as const,
+        confirm_operation_id: `confirm:${draft.id}`,
+      };
+      currentSession = next;
+      return next;
+    },
     replayThroughOperation: async (operationId) => {
       calls.replayed.push(operationId);
       return replayResult;
@@ -126,7 +172,7 @@ function harness() {
     setRecoveryUpload: (upload) => calls.recoveryUploads.push(upload),
     setMessage: (message) => calls.messages.push(message),
     setScreen: (screen) => calls.screens.push(screen),
-  };
+  } as ReceiptIntakeWorkflowRuntime & { isIntakeCurrent(): boolean };
 
   return {
     runtime,
@@ -135,7 +181,8 @@ function harness() {
     setCurrentDraft: (next: ReviewDraft | null) => { currentDraft = next; },
     setActiveSessionId: (next: string | null) => { activeSessionId = next; },
     setActiveDraftId: (next: string | null) => { activeDraftId = next; },
-    setOperation: (next: OutboxRecord) => { operation = next; },
+    setIntakeCurrent: (next: boolean) => { intakeCurrent = next; },
+    setOperation: (next: OutboxRecord | null) => { operation = next; },
     setReplayResult: (next: ReplayDispatchResult | null) => { replayResult = next; },
   };
 }
@@ -176,9 +223,56 @@ test("a failed receipt-session write restores the previous active session and dr
   assert.equal(h.calls.refreshed, 0);
 });
 
+test("restoring a missing selected receipt source updates the durable session and releases the stranded URI", async () => {
+  const h = harness();
+  h.runtime.normalizeReceiptImage = async (source) => {
+    h.calls.normalizedReceiptSources.push(source);
+    return { uri: "file://normalized/replacement.jpg", originalName: "replacement.jpg" };
+  };
+
+  await createReceiptIntakeWorkflow(h.runtime).restoreReceiptSource({
+    uri: "picker://replacement",
+    fileName: "replacement.heic",
+  });
+
+  assert.deepEqual(h.calls.normalizedReceiptSources, [{ uri: "picker://replacement", originalName: "replacement.heic" }]);
+  assert.deepEqual(h.calls.retainedReceiptSources, [{ uri: "file://normalized/replacement.jpg", name: "replacement.jpg" }]);
+  assert.deepEqual(h.calls.releasedNormalizedReceiptSources, ["file://normalized/replacement.jpg"]);
+  assert.deepEqual(h.calls.replacedSessionSources, [{
+    sessionId: "session-a",
+    source: { uri: "file://retained/receipt.jpg", name: "replacement.jpg" },
+  }]);
+  assert.equal(h.runtime.currentSession()?.source_uri, "file://retained/receipt.jpg");
+  assert.equal(h.runtime.currentSession()?.source_name, "replacement.jpg");
+  assert.deepEqual(h.calls.releasedReceiptSources, ["file://receipt.jpg"]);
+  assert.equal(h.calls.refreshed, 1);
+  assert.deepEqual(h.calls.messages, ["Receipt image restored"]);
+});
+
+test("restoring a review-session source preserves its server draft", async () => {
+  const h = harness();
+  h.setCurrentSession({
+    ...receiptSession(),
+    server_draft_id: "draft-a",
+    status: "review",
+    confirm_operation_id: "confirm:draft-a",
+  });
+
+  await createReceiptIntakeWorkflow(h.runtime).restoreReceiptSource({ uri: "picker://replacement" });
+
+  assert.equal(h.runtime.currentSession()?.server_draft_id, "draft-a");
+  assert.equal(h.runtime.currentSession()?.status, "review");
+  assert.equal(h.runtime.currentSession()?.confirm_operation_id, "confirm:draft-a");
+  assert.deepEqual(h.calls.releasedReceiptSources, ["file://receipt.jpg"]);
+});
+
 test("recovery photo upload is retained, queued, replayed, and attached to the active draft", async () => {
   const h = harness();
   h.setActiveDraftId("draft-a");
+  h.runtime.normalizeReceiptImage = async (source) => {
+    h.calls.normalizedReceiptSources.push(source);
+    return { uri: "file://normalized/packages.jpg", originalName: "packages-123.jpg" };
+  };
   h.setReplayResult({
     kind: "receipt_recovery_photo_upload",
     payload: {
@@ -192,11 +286,13 @@ test("recovery photo upload is retained, queued, replayed, and attached to the a
 
   await createReceiptIntakeWorkflow(h.runtime).enqueueRecoveryUpload({ uri: "picker://packages" });
 
+  assert.deepEqual(h.calls.normalizedReceiptSources, [{ uri: "picker://packages", originalName: "packages-123.jpg" }]);
   assert.deepEqual(h.calls.retainedRecoverySources, [{
-    uri: "picker://packages",
+    uri: "file://normalized/packages.jpg",
     originalName: "packages-123.jpg",
     photoId: "photo-123",
   }]);
+  assert.deepEqual(h.calls.releasedNormalizedReceiptSources, ["file://normalized/packages.jpg"]);
   assert.deepEqual(h.calls.enqueued, [{
     operationId: "recovery-photo-photo-123",
     kind: "receipt_recovery_photo_upload",
@@ -301,6 +397,123 @@ test("a rejected retained recovery upload is not replayed", async () => {
   assert.deepEqual(h.calls.replayed, []);
 });
 
+test("restored receipt analysis rewrites a stale pending or failed local upload only after server reconciliation returns 404", async (context) => {
+  for (const state of ["pending", "failed"] as const) {
+    await context.test(`${state} operation`, async () => {
+      const h = harness();
+      const operationId = "receipt-draft:session-a";
+      h.setOperation(outboxRow(
+        operationId,
+        "receipt_draft_create",
+        state,
+        canonicalPayloadJson({
+          sessionId: "session-a",
+          uri: "file://retained/old-receipt.jpg",
+          originalName: "old-receipt.jpg",
+        }),
+      ));
+
+      await createReceiptIntakeWorkflow(h.runtime).analyzeReceipt();
+
+      assert.deepEqual(h.calls.retriedIntakes, ["session-a"]);
+      assert.deepEqual(h.calls.replacedQueuedSources, [{
+        operationId,
+        payload: {
+          sessionId: "session-a",
+          uri: "file://receipt.jpg",
+          originalName: "receipt.jpg",
+        },
+      }]);
+      assert.equal(h.calls.enqueued.length, 1);
+      assert.deepEqual(h.calls.replayed, [operationId]);
+    });
+  }
+});
+
+test("restored receipt analysis leaves a stale sending upload untouched", async () => {
+  const h = harness();
+  const operationId = "receipt-draft:session-a";
+  h.setOperation(outboxRow(
+    operationId,
+    "receipt_draft_create",
+    "sending",
+    canonicalPayloadJson({
+      sessionId: "session-a",
+      uri: "file://retained/old-receipt.jpg",
+      originalName: "old-receipt.jpg",
+    }),
+  ));
+
+  await createReceiptIntakeWorkflow(h.runtime).analyzeReceipt();
+
+  assert.deepEqual(h.calls.messages, ["Receipt analysis is already in progress."]);
+  assert.deepEqual(h.calls.retriedIntakes, []);
+  assert.deepEqual(h.calls.replacedQueuedSources, []);
+  assert.deepEqual(h.calls.enqueued, []);
+  assert.deepEqual(h.calls.replayed, []);
+});
+
+test("restored receipt analysis reconciles a server-accepted intake without uploading replacement bytes", async () => {
+  const h = harness();
+  const operationId = "receipt-draft:session-a";
+  const acceptedDraft = reviewDraft("draft-accepted");
+  h.setOperation(outboxRow(
+    operationId,
+    "receipt_draft_create",
+    "pending",
+    canonicalPayloadJson({
+      sessionId: "session-a",
+      uri: "file://retained/old-receipt.jpg",
+      originalName: "old-receipt.jpg",
+    }),
+  ));
+  h.runtime.retryAcceptedReceiptIntake = async (sessionId) => {
+    h.calls.retriedIntakes.push(sessionId);
+    return acceptedDraft;
+  };
+
+  await createReceiptIntakeWorkflow(h.runtime).analyzeReceipt();
+
+  assert.deepEqual(h.calls.reconciledDrafts, [{
+    sessionId: "session-a",
+    operationId,
+    draftId: "draft-accepted",
+  }]);
+  assert.equal(h.runtime.currentSession()?.server_draft_id, "draft-accepted");
+  assert.equal(h.runtime.currentDraft()?.id, "draft-accepted");
+  assert.deepEqual(h.calls.replacedQueuedSources, []);
+  assert.deepEqual(h.calls.enqueued, []);
+  assert.deepEqual(h.calls.replayed, []);
+  assert.deepEqual(h.calls.screens, ["review"]);
+  assert.equal(h.calls.refreshed, 1);
+});
+
+test("restored receipt analysis does not rewrite a stale upload when intake reconciliation fails ambiguously", async () => {
+  const h = harness();
+  const operationId = "receipt-draft:session-a";
+  h.setOperation(outboxRow(
+    operationId,
+    "receipt_draft_create",
+    "failed",
+    canonicalPayloadJson({
+      sessionId: "session-a",
+      uri: "file://retained/old-receipt.jpg",
+      originalName: "old-receipt.jpg",
+    }),
+  ));
+  h.runtime.retryAcceptedReceiptIntake = async (sessionId) => {
+    h.calls.retriedIntakes.push(sessionId);
+    throw new Error("network unavailable");
+  };
+
+  await assert.rejects(createReceiptIntakeWorkflow(h.runtime).analyzeReceipt(), /network unavailable/);
+
+  assert.deepEqual(h.calls.retriedIntakes, ["session-a"]);
+  assert.deepEqual(h.calls.replacedQueuedSources, []);
+  assert.deepEqual(h.calls.enqueued, []);
+  assert.deepEqual(h.calls.replayed, []);
+});
+
 test("receipt analysis queues the retained source and opens review only for its active draft", async () => {
   const h = harness();
   const nextDraft = reviewDraft("draft-new");
@@ -338,7 +551,16 @@ test("queued receipt analysis distinguishes retryable and failed durable operati
   for (const state of ["pending", "failed"] as const) {
     await context.test(`${state} operation`, async () => {
       const h = harness();
-      h.setOperation(outboxRow("receipt-draft:session-a", "receipt_draft_create", state));
+      h.setOperation(outboxRow(
+        "receipt-draft:session-a",
+        "receipt_draft_create",
+        state,
+        canonicalPayloadJson({
+          sessionId: "session-a",
+          uri: "file://receipt.jpg",
+          originalName: "receipt.jpg",
+        }),
+      ));
 
       await createReceiptIntakeWorkflow(h.runtime).analyzeReceipt();
 
@@ -347,7 +569,7 @@ test("queued receipt analysis distinguishes retryable and failed durable operati
           ? "Receipt analysis needs review before it can be tried again."
           : "Receipt image retained locally and analysis queued for retry.",
       ]);
-      assert.deepEqual(h.calls.lookedUp, ["receipt-draft:session-a"]);
+      assert.deepEqual(h.calls.lookedUp, ["receipt-draft:session-a", "receipt-draft:session-a"]);
       assert.deepEqual(h.calls.screens, []);
       assert.equal(h.calls.refreshed, 2);
     });
@@ -365,5 +587,39 @@ test("receipt analysis completion is ignored after the active session changes", 
   await createReceiptIntakeWorkflow(h.runtime).analyzeReceipt();
 
   assert.deepEqual(h.calls.messages, []);
+  assert.deepEqual(h.calls.screens, []);
+});
+
+test("receipt analysis completion keeps durable state but does not reopen review after leaving intake", async () => {
+  const h = harness();
+  const nextDraft = reviewDraft("draft-late");
+  let markReplayStarted!: () => void;
+  let releaseReplay!: () => void;
+  const replayStarted = new Promise<void>((resolve) => { markReplayStarted = resolve; });
+  const replayGate = new Promise<void>((resolve) => { releaseReplay = resolve; });
+  h.runtime.replayThroughOperation = async (operationId) => {
+    h.calls.replayed.push(operationId);
+    markReplayStarted();
+    await replayGate;
+    h.setActiveDraftId(nextDraft.id);
+    return {
+      kind: "receipt_draft_create",
+      payload: {
+        sessionId: "session-a",
+        uri: "file://receipt.jpg",
+        originalName: "receipt.jpg",
+      },
+      result: nextDraft,
+    };
+  };
+
+  const analysis = createReceiptIntakeWorkflow(h.runtime).analyzeReceipt();
+  await replayStarted;
+  h.setIntakeCurrent(false);
+  releaseReplay();
+  await analysis;
+
+  assert.equal(h.runtime.activeDraftId(), nextDraft.id);
+  assert.deepEqual(h.calls.replayed, ["receipt-draft:session-a"]);
   assert.deepEqual(h.calls.screens, []);
 });

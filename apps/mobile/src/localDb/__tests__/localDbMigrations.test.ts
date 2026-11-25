@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { LEGACY_HOUSEHOLD_ID, LEGACY_MEMBER_ID } from "../../household/accessContext";
 import {
   activeReceiptSessionKey,
@@ -17,56 +21,19 @@ interface MigrationAdapterOptions {
   failBeforeCommitAtTransaction?: number;
 }
 
-function createLegacyDatabase(): DatabaseSync {
-  const database = new DatabaseSync(":memory:");
-  database.exec(`
-    CREATE TABLE local_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-    CREATE TABLE pantry_cache (
-      product_id TEXT PRIMARY KEY,
-      display_name TEXT NOT NULL,
-      remaining_value REAL NOT NULL,
-      remaining_unit TEXT NOT NULL,
-      updated_at TEXT NOT NULL
-    );
-    CREATE TABLE outbox_items (
-      operation_id TEXT PRIMARY KEY,
-      kind TEXT NOT NULL,
-      payload_json TEXT NOT NULL,
-      event_at TEXT NOT NULL,
-      state TEXT NOT NULL CHECK(state IN ('pending','sending','failed')),
-      attempts INTEGER NOT NULL DEFAULT 0,
-      created_at TEXT NOT NULL
-    );
-    CREATE TABLE receipt_sessions (
-      id TEXT PRIMARY KEY,
-      source_uri TEXT NOT NULL,
-      source_name TEXT NOT NULL,
-      fixture_id TEXT CHECK(fixture_id IN ('edeka','kaufland')),
-      server_draft_id TEXT,
-      status TEXT NOT NULL CHECK(status IN ('selected','review','confirmed')),
-      confirm_operation_id TEXT,
-      updated_at TEXT NOT NULL
-    );
-    INSERT INTO local_meta(key,value) VALUES
-      ('schema_version','2'),
-      ('active_receipt_session','legacy-session');
-    INSERT INTO pantry_cache VALUES
-      ('product:legacy','Legacy product',4,'piece','2026-11-20T10:00:00.000Z');
-    INSERT INTO outbox_items VALUES
-      ('operation-legacy','stock_action',
-       '{"lotId":"lot:legacy","kind":"consume","quantity":1,"unit":"piece"}',
-       '2026-11-20T10:00:00.000Z','sending',3,'2026-11-20T10:00:00.000Z'),
-      ('operation-pending','stock_action',
-       '{"lotId":"lot:pending","kind":"discard","quantity":2,"unit":"piece"}',
-       '2026-11-20T11:00:00.000Z','pending',1,'2026-11-20T11:00:00.000Z'),
-      ('operation-failed','stock_action',
-       '{"lotId":"lot:failed","kind":"consume","quantity":3,"unit":"piece"}',
-       '2026-11-20T12:00:00.000Z','failed',4,'2026-11-20T12:00:00.000Z');
-    INSERT INTO receipt_sessions VALUES
-      ('legacy-session','file:///legacy-receipt.jpg','legacy-receipt.jpg','edeka',
-       'draft:legacy','review','confirm:legacy','2026-11-20T10:00:00.000Z');
-  `);
+function createLegacyDatabase(filename = ":memory:"): DatabaseSync {
+  const database = new DatabaseSync(filename);
+  const fixturePath = resolve(dirname(fileURLToPath(import.meta.url)), "fixtures/v2-source-history.sql");
+  database.exec(readFileSync(fixturePath, "utf8"));
   return database;
+}
+
+function temporaryDatabasePath(): { filename: string; cleanup(): void } {
+  const directory = mkdtempSync(join(tmpdir(), "groceries-local-migration-"));
+  return {
+    filename: join(directory, "groceries.db"),
+    cleanup: () => rmSync(directory, { recursive: true, force: true }),
+  };
 }
 
 function strandLegacyDatabaseAfterPantryReplacement(
@@ -318,9 +285,10 @@ function assertCommittedMigrationState(database: DatabaseSync, version: string):
 
   assert.ok(outboxColumns.some((column) => column.name === "payload_hash"));
   const recoveredOperation = database.prepare(
-    "SELECT payload_json,payload_hash,state FROM outbox_items WHERE operation_id='operation-legacy'",
-  ).get() as { payload_json: string; payload_hash: string; state: string } | undefined;
+    "SELECT kind,payload_json,payload_hash,state FROM outbox_items WHERE operation_id='operation-legacy'",
+  ).get() as { kind: string; payload_json: string; payload_hash: string; state: string } | undefined;
   assert.ok(recoveredOperation);
+  assert.equal(recoveredOperation.kind, "confirm_purchase");
   assert.equal(recoveredOperation.payload_hash, payloadDigest(recoveredOperation.payload_json));
   assert.equal(recoveredOperation.state, "pending");
 
@@ -374,46 +342,62 @@ function assertVersionSixState(database: DatabaseSync): void {
   );
 
   const outboxRows = database.prepare(
-    "SELECT operation_id,payload_json,payload_hash,event_at,state,attempts FROM outbox_items ORDER BY created_at",
+    `SELECT household_id,member_id,operation_id,kind,payload_json,payload_hash,
+            event_at,state,attempts,last_error,created_at
+       FROM outbox_items
+      ORDER BY created_at`,
   ).all() as {
+    household_id: string;
+    member_id: string;
     operation_id: string;
+    kind: string;
     payload_json: string;
     payload_hash: string;
     event_at: string;
     state: string;
     attempts: number;
+    last_error: string | null;
+    created_at: string;
   }[];
-  assert.deepEqual(outboxRows.map((row) => ({
-    operation_id: row.operation_id,
-    payload: JSON.parse(row.payload_json) as unknown,
-    payload_hash_matches: row.payload_hash === payloadDigest(row.payload_json),
-    event_at: row.event_at,
-    state: row.state,
-    attempts: row.attempts,
-  })), [
+  assert.deepEqual(outboxRows.map((row) => ({ ...row })), [
     {
+      household_id: LEGACY_HOUSEHOLD_ID,
+      member_id: LEGACY_MEMBER_ID,
       operation_id: "operation-legacy",
-      payload: { lotId: "lot:legacy", kind: "consume", quantity: 1, unit: "piece" },
-      payload_hash_matches: true,
+      kind: "confirm_purchase",
+      payload_json: '{"draftId":"draft:legacy"}',
+      payload_hash: "fnv1a32:8dc5dfd5",
       event_at: "2026-11-20T10:00:00.000Z",
       state: "pending",
       attempts: 3,
+      last_error: null,
+      created_at: "2026-11-20T10:00:00.000Z",
     },
     {
+      household_id: LEGACY_HOUSEHOLD_ID,
+      member_id: LEGACY_MEMBER_ID,
       operation_id: "operation-pending",
-      payload: { lotId: "lot:pending", kind: "discard", quantity: 2, unit: "piece" },
-      payload_hash_matches: true,
+      kind: "consume",
+      payload_json: '{"kind":"consume","lotId":"lot:pending","quantity":1,"unit":"piece"}',
+      payload_hash: "fnv1a32:6f8e547d",
       event_at: "2026-11-20T11:00:00.000Z",
       state: "pending",
       attempts: 1,
+      last_error: null,
+      created_at: "2026-11-20T11:00:00.000Z",
     },
     {
+      household_id: LEGACY_HOUSEHOLD_ID,
+      member_id: LEGACY_MEMBER_ID,
       operation_id: "operation-failed",
-      payload: { lotId: "lot:failed", kind: "consume", quantity: 3, unit: "piece" },
-      payload_hash_matches: true,
+      kind: "undo_movement",
+      payload_json: '{"movementId":"movement:legacy"}',
+      payload_hash: "fnv1a32:71c706bd",
       event_at: "2026-11-20T12:00:00.000Z",
       state: "failed",
       attempts: 4,
+      last_error: null,
+      created_at: "2026-11-20T12:00:00.000Z",
     },
   ]);
 
@@ -553,36 +537,58 @@ test("invalid and future schema versions are rejected without rewriting the vers
 
 test("each failed migration transaction rolls back and resumes on retry", async () => {
   for (const [transaction, committedVersion] of [[1, "2"], [2, "3"], [3, "4"], [4, "5"]] as const) {
-    const database = createLegacyDatabase();
+    const temporary = temporaryDatabasePath();
     try {
-      await assert.rejects(
-        migrateLocalDatabase(createMigrationAdapter(database, { failBeforeCommitAtTransaction: transaction })),
-        new RegExp(`simulated failure before migration ${transaction} commit`),
-      );
-      assertCommittedMigrationState(database, committedVersion);
+      const interrupted = createLegacyDatabase(temporary.filename);
+      try {
+        await assert.rejects(
+          migrateLocalDatabase(createMigrationAdapter(interrupted, { failBeforeCommitAtTransaction: transaction })),
+          new RegExp(`simulated failure before migration ${transaction} commit`),
+        );
+        assertCommittedMigrationState(interrupted, committedVersion);
+      } finally {
+        interrupted.close();
+      }
 
-      await migrateLocalDatabase(createMigrationAdapter(database));
-      assertVersionSixState(database);
+      const reopened = new DatabaseSync(temporary.filename);
+      try {
+        assertCommittedMigrationState(reopened, committedVersion);
+        await migrateLocalDatabase(createMigrationAdapter(reopened));
+        assertVersionSixState(reopened);
+      } finally {
+        reopened.close();
+      }
     } finally {
-      database.close();
+      temporary.cleanup();
     }
   }
 });
 
 test("interrupted migrations resume from each committed schema version", async () => {
   for (const [transaction, committedVersion] of [[1, "3"], [2, "4"], [3, "5"], [4, "6"]] as const) {
-    const database = createLegacyDatabase();
+    const temporary = temporaryDatabasePath();
     try {
-      await assert.rejects(
-        migrateLocalDatabase(createMigrationAdapter(database, { interruptAfterTransaction: transaction })),
-        new RegExp(`simulated process interruption after migration ${transaction}`),
-      );
-      assertCommittedMigrationState(database, committedVersion);
+      const interrupted = createLegacyDatabase(temporary.filename);
+      try {
+        await assert.rejects(
+          migrateLocalDatabase(createMigrationAdapter(interrupted, { interruptAfterTransaction: transaction })),
+          new RegExp(`simulated process interruption after migration ${transaction}`),
+        );
+        assertCommittedMigrationState(interrupted, committedVersion);
+      } finally {
+        interrupted.close();
+      }
 
-      await migrateLocalDatabase(createMigrationAdapter(database));
-      assertVersionSixState(database);
+      const reopened = new DatabaseSync(temporary.filename);
+      try {
+        assertCommittedMigrationState(reopened, committedVersion);
+        await migrateLocalDatabase(createMigrationAdapter(reopened));
+        assertVersionSixState(reopened);
+      } finally {
+        reopened.close();
+      }
     } finally {
-      database.close();
+      temporary.cleanup();
     }
   }
 });

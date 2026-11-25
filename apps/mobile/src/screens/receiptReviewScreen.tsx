@@ -24,6 +24,7 @@ import { receiptReviewConfirmationState, receiptReviewScreenModel } from "../rec
 export function ReceiptReviewScreen(props: {
   draft: ReviewDraft;
   sourceUri: string;
+  sourceAvailable: boolean;
   busy: boolean;
   error: string | null;
   productOptions: ProductOption[];
@@ -60,6 +61,7 @@ export function ReceiptReviewScreen(props: {
   onDecideDuplicate: (action: "same_purchase" | "distinct_purchase") => void;
   onRecoverConfirmation: () => void;
   onConfirmPurchase: () => void;
+  onRestoreSource: () => void;
   onBack: () => void;
 }) {
   const model = receiptReviewScreenModel(props.draft);
@@ -74,7 +76,14 @@ export function ReceiptReviewScreen(props: {
       <ScrollView contentContainerStyle={styles.content}>
         <Text accessibilityRole="header" style={styles.title}>Review receipt</Text>
         <Text style={styles.subtitle}>{props.draft.storeName} · {euro(props.draft.printedTotal.minor)}</Text>
-        <Image source={{ uri: props.sourceUri }} style={styles.receiptImage} resizeMode="contain" />
+        {props.sourceAvailable ? (
+          <Image source={{ uri: props.sourceUri }} style={styles.receiptImage} resizeMode="contain" />
+        ) : (
+          <>
+            <Text style={styles.warningText}>Receipt image is no longer available on this device.</Text>
+            <Button label="Restore receipt image" onPress={props.onRestoreSource} disabled={props.busy} />
+          </>
+        )}
 
         <View style={styles.card}>
           <Text style={styles.sectionTitle}>Receipt integrity</Text>

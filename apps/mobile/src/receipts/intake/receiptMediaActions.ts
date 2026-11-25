@@ -7,6 +7,7 @@ interface ReceiptMediaPickerResult {
 
 interface ReceiptMediaIntake {
   startReceiptSession(asset: ReceiptImageAsset): Promise<void>;
+  restoreReceiptSource(asset: ReceiptImageAsset): Promise<void>;
   enqueueRecoveryUpload(asset: ReceiptImageAsset): Promise<void>;
   submitRecoveryUpload(upload: PendingRecoveryUpload): Promise<void>;
   analyzeReceipt(): Promise<void>;
@@ -37,6 +38,14 @@ export function createReceiptMediaActions(runtime: ReceiptMediaActionsRuntime) {
       const result = await runtime.takeImage();
       if (result.canceled || !result.assets?.[0]) return;
       await runtime.intake.startReceiptSession(result.assets[0]);
+    });
+  }
+
+  async function chooseReceiptReplacement(): Promise<boolean> {
+    return runtime.runBusy(async () => {
+      const result = await runtime.chooseImage();
+      if (result.canceled || !result.assets?.[0]) return;
+      await runtime.intake.restoreReceiptSource(result.assets[0]);
     });
   }
 
@@ -71,6 +80,7 @@ export function createReceiptMediaActions(runtime: ReceiptMediaActionsRuntime) {
   return {
     chooseReceipt,
     takeReceipt,
+    chooseReceiptReplacement,
     submitRecoveryUpload,
     chooseRecoveryPhoto,
     takeRecoveryPhoto,

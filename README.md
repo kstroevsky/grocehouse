@@ -1,33 +1,145 @@
 # Groceries own app
 
-P0 implementation for the own groceries application. It establishes the shared domain, versioned contracts, deterministic receipt fixtures, PostgreSQL ledger schema, mobile SQLite cache/outbox, API shell, and serial-pinned Android harness.
+Groceries is a pnpm monorepo with a Fastify API and an Expo/React Native mobile app. PostgreSQL is the production database model, PGlite is the default local API database, and Expo SQLite owns durable device cache and offline work.
 
-## P0 verification
+## Runtime ownership
+
+- API startup follows `apps/api/src/server.ts -> createApiApp -> registerP1Routes -> feature route registrars`. `apps/api/src/db/client.ts` owns database sessions and transactions. `apps/api/src/db/migrate.ts` owns ordered server migrations.
+- Mobile startup follows `apps/mobile/index.ts -> App.tsx`. Feature workflows own user actions, `apps/mobile/src/localDb` owns SQLite state and schema migration, and the offline replay path owns queued send/apply/acknowledgement behavior.
+- `packages/contracts` owns shared runtime request schemas. `packages/domain` owns reusable pure domain rules. Mobile response types are maintained manually. API-client generation and wire-drift checking are currently unconfigured.
+- Server data is authoritative. Mobile pantry and household data is a local projection plus durable pending operations needed for offline and retry behavior.
+
+Detailed ownership and compatibility rules live in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/API_AND_SYNC.md](docs/API_AND_SYNC.md), and [docs/ADVANCED_REFERENCE.md](docs/ADVANCED_REFERENCE.md).
+
+## Toolchain and install
+
+CI pins Node `22.23.5` and pnpm `11.29.0`. Use the same versions locally when reproducing CI behavior.
 
 ```bash
-corepack pnpm install
-pnpm p0:verify
+corepack enable pnpm
+pnpm install --frozen-lockfile
 ```
 
-P0 defaults to a repo-local PGlite database so the PostgreSQL migrations can run without a system service. Set `DATABASE_URL=postgres://...` to run the same migration, seed, reset and smoke scripts against a PostgreSQL server. `docker compose up -d postgres` exposes the bundled PostgreSQL service on host port `15439` when Docker storage is available.
+## Verification
 
-The Android wrapper defaults to the Mi A3 serial `08782d7d0baf` and rejects Samsung SM-S908 devices. A future S23 Ultra run must supply its serial explicitly with `TARGET_DEVICE=s23-ultra S23_SERIAL=...`.
+The ordinary checks preserve application data and generated fixtures.
 
-## PostgreSQL backups
+```bash
+pnpm typecheck
+pnpm test
+bash scripts/postgres-concurrency.sh
+```
 
-Create a verified custom-format backup of the Compose PostgreSQL database with:
+CI runs `pnpm typecheck`, `pnpm test`, and the PostgreSQL integration/concurrency suite.
+
+`pnpm p0:verify` is a reset-oriented development workflow. It runs typecheck and tests, rewrites generated fixtures, resets the selected database, migrates, seeds and smokes it, then checks the configured Android device. Use it with a disposable database and device setup intended for that workflow.
+
+## Running the applications
+
+Start the API with this command.
+
+```bash
+pnpm --filter @groceries/api start
+```
+
+The API listens on `127.0.0.1:4310` by default.
+
+Start the Expo development client with this command.
+
+```bash
+pnpm --filter @groceries/mobile start
+```
+
+Tracked native sources currently cover Android. The mobile package exposes both `android` and `ios` commands. The iOS native-project and supported distribution policy still need an explicit product/release decision. The application is pre-beta, so the project does not currently promise backwards compatibility with earlier installed builds.
+
+## Environment configuration
+
+| Variable | Owner | Current behavior |
+| --- | --- | --- |
+| `DATABASE_URL` | API | Defaults to repo-local `pglite:.pglite/p0`. Use a PostgreSQL URL for PostgreSQL-backed development and migration checks. |
+| `HOST` | API | Defaults to `127.0.0.1`. |
+| `PORT` | API | Defaults to `4310`. |
+| `GROCERIES_TRUSTED_NETWORK` | API | Required as `true` or `1` before binding `HOST` to a non-loopback address. Non-loopback mode requires explicit household/member headers and disables the headerless legacy fallback. Use this mode only on a trusted network until authenticated remote identity is implemented. |
+| `GROCERIES_RECEIPT_MEDIA_DIR` | API | Overrides the durable retained-receipt media root. API processes that share a database must use the same media root. |
+| `USDA_FDC_API_KEY` | API | Optional USDA FoodData Central provider credential. |
+| `OPENFOODFACTS_CONTACT` | API | Optional contact string used in Open Food Facts requests. |
+| `EXPO_PUBLIC_API_BASE_URL` | Mobile | Defaults to `http://127.0.0.1:4310`. |
+| `EXPO_PUBLIC_GROCERIES_HOUSEHOLD_ID` | Mobile | Optional household identifier. Configure it together with the member identifier. |
+| `EXPO_PUBLIC_GROCERIES_MEMBER_ID` | Mobile | Optional member identifier. Configure it together with the household identifier. |
+
+The current access boundary checks household/member membership while the caller supplies those identifiers. Headerless requests use fixed legacy IDs only on loopback binds. A non-loopback bind fails at startup unless `GROCERIES_TRUSTED_NETWORK=true` or `1` is explicitly configured, and that mode requires the household/member headers. Shared or untrusted deployment remains gated on authenticated server-derived identity and transport review.
+
+## Offline state and compatibility
+
+The mobile SQLite schema is currently version `6`. Durable outbox rows are scoped to household/member identity and survive restart for replay. Receipt sessions and local household/cache projections use the same local database ownership boundary.
+
+Receipt and recovery images selected on mobile are copied into app document storage before their durable outbox/session reference is created. Those local copies are transport staging files. Successful replay releases them only after the durable outbox row is cleared, and explicit discard removes the durable row before local cleanup. They are not part of the server backup set.
+
+`apps/mobile/src/localDb/__tests__/fixtures/v2-source-history.sql` freezes a schema-and-queue sample derived from Git commit `f824df82223a6094c13e0c7a5f477c478083532d`, where the mobile database schema was version `2`. Treat it as source-history characterization evidence. Because the application is pre-beta, earlier installed builds are not a supported compatibility target. Preserve migration and replay tests that protect current durable data, and establish an explicit installed-client support horizon before beta or any release that promises upgrade compatibility.
+
+## Database and backups
+
+PGlite is the default local API database. For a complete PGlite recovery point, stop API writers, archive the PGlite data directory, and archive the matching retained receipt-media root.
+
+```bash
+export RECOVERY_DIR=/secure/grocehouse-recovery
+mkdir -p "$RECOVERY_DIR"
+pnpm db:backup:pglite "$RECOVERY_DIR/pglite-data.tgz"
+tar -C "$GROCERIES_RECEIPT_MEDIA_DIR" -cf "$RECOVERY_DIR/receipt-media.tar" .
+```
+
+Restore into a new empty PGlite data directory, restore the matching media archive into an empty media root, then apply any migrations added after the archive was created.
+
+```bash
+pnpm db:restore:pglite "$PGLITE_DUMP" "$RECOVERY_PGLITE_DIR"
+mkdir -p "$RECOVERY_MEDIA_DIR"
+tar -C "$RECOVERY_MEDIA_DIR" -xf "$RECOVERY_MEDIA_ARCHIVE"
+DATABASE_URL="pglite:$RECOVERY_PGLITE_DIR" pnpm db:migrate
+```
+
+Use the bundled PostgreSQL service with these commands.
+
+```bash
+docker compose up -d postgres
+export DATABASE_URL=postgres://groceries:groceries@127.0.0.1:15439/groceries
+pnpm db:migrate
+```
+
+Create a verified custom-format PostgreSQL backup with this command.
 
 ```bash
 pnpm db:backup
 ```
 
-The command writes a private, timestamped archive under `backups/` and checks that PostgreSQL can read its archive catalog. Pass a directory as the first argument to store the archive elsewhere.
-
-To verify a backup restore, create an empty database and restore the archive into it:
+The command writes a private timestamped archive under `backups/` unless another directory is passed. A complete recovery set also needs the retained receipt-media root named by `GROCERIES_RECEIPT_MEDIA_DIR`. Every API process that shares one database must mount that same durable root with filesystem semantics that support atomic hard-link publication. Per-instance local media roots can create database references that another API process cannot read. Quiesce API writers while taking the paired database and media snapshots so both represent one recovery point.
 
 ```bash
-docker compose exec -T postgres createdb -U groceries groceries_restore_test
-docker compose exec -T postgres pg_restore -U groceries -d groceries_restore_test --no-owner --no-acl < backups/<backup-file>.dump
+export RECOVERY_DIR=/secure/grocehouse-recovery
+mkdir -p "$RECOVERY_DIR"
+bash scripts/db-backup.sh "$RECOVERY_DIR"
+tar -C "$GROCERIES_RECEIPT_MEDIA_DIR" -cf "$RECOVERY_DIR/receipt-media.tar" .
 ```
 
-The restore target must be an empty database. Keep copies of important backups outside the machine that hosts Docker.
+Restore the database archive into an empty PostgreSQL database, restore the matching media archive into an empty media root, then apply any migrations added after the archive was created. Verify the recovered target before routing application traffic to it.
+
+```bash
+pg_restore --exit-on-error --no-owner --no-acl --dbname "$RECOVERY_DATABASE_URL" "$RECOVERY_DUMP"
+mkdir -p "$RECOVERY_MEDIA_DIR"
+tar -C "$RECOVERY_MEDIA_DIR" -xf "$RECOVERY_MEDIA_ARCHIVE"
+DATABASE_URL="$RECOVERY_DATABASE_URL" pnpm db:migrate
+```
+
+The server media namespace is content-addressed and currently has no automatic garbage collection. A process interruption or a race after filesystem publication and before the database reference commits can leave an unreferenced object. Do not delete unreferenced digests by age alone. Any future reconciliation must compare database references, allow a grace window for in-flight writers, and preserve shared duplicate content.
+
+The logical household backup API has a 4 MiB payload envelope. Backups within that envelope can be exported, validated and imported through the household backup routes. Larger households receive HTTP 413 guidance to use the recovery procedure for the active database kind plus retained receipt media. The v1 logical payload remains unchanged.
+
+Run both disposable recovery rehearsals with these commands. The PGlite rehearsal snapshots and restores the default database together with retained media, checks the same representative durable state as the PostgreSQL rehearsal, and exercises missing and corrupt media. The PostgreSQL rehearsal additionally restores a schema-020 archive before applying migrations 021–022.
+
+```bash
+pnpm db:recovery:verify:pglite
+pnpm db:recovery:verify
+```
+
+The round-two audit's `INSTALL.md` checklist came from the external template used during the audit. Project-specific working guidance now lives in the root and scoped `AGENTS.md` files plus the documents linked above.
+
+The active second-round implementation plan and evidence record are [docs/round-2-refactor.md](docs/round-2-refactor.md) and [docs/round-2-verification.md](docs/round-2-verification.md).

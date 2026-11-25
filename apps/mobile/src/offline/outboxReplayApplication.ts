@@ -21,8 +21,9 @@ export interface OutboxReplayApplicationRuntime<
   activeReceiptSession(): Promise<Session | null>;
   isActiveReceiptSession(sessionId: string): boolean;
   replacePantryCache(pantry: PantryItem[]): Promise<void>;
-  renewReceiptConfirmationOperation(sessionId: string): Promise<unknown>;
-  completeReceiptSession(sessionId: string): Promise<void>;
+  renewReceiptConfirmationOperation(sessionId: string, expectedOperationId: string): Promise<unknown>;
+  completeReceiptSession(sessionId: string): Promise<string | null>;
+  releaseReceiptSource(uri: string): void;
   isActiveReceiptDraft(sessionId: string, draftId: string): boolean;
   replaceCachedStocktake(stocktake: StocktakeSession | null): Promise<void>;
   activeDraftId(): string | null;
@@ -68,11 +69,12 @@ export function createOutboxReplayApplication<
       const result = dispatched.result as ConfirmDraftResult;
       await runtime.replacePantryCache(result.pantry);
       if (confirmationSessionTransition(result) === "renew") {
-        await runtime.renewReceiptConfirmationOperation(dispatched.payload.sessionId);
+        await runtime.renewReceiptConfirmationOperation(dispatched.payload.sessionId, row.operation_id);
         return;
       }
 
-      await runtime.completeReceiptSession(dispatched.payload.sessionId);
+      const sourceUri = await runtime.completeReceiptSession(dispatched.payload.sessionId);
+      if (sourceUri) runtime.releaseReceiptSource(sourceUri);
       if (runtime.isActiveReceiptDraft(dispatched.payload.sessionId, dispatched.payload.draftId)) {
         runtime.setActiveDraft(null);
         runtime.setActiveSession(null);

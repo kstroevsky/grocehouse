@@ -5,9 +5,23 @@ import { join } from "node:path";
 import test from "node:test";
 import type { ReceiptDraft } from "@groceries/domain";
 import { edekaReceipt } from "@groceries/testing";
+import { openDatabase } from "../../db/client.js";
 import { createTestDatabase } from "../../db/testDatabase.js";
 import { createApiApp } from "../../apiApp.js";
 import { createLocalReceiptMediaStore } from "../../receipts/receiptMediaStore.js";
+import { pngUploadBytes } from "../../testing/receiptImageFixtures.js";
+
+const receiptUploadLimitBytes = 25 * 1024 * 1024;
+
+function multipartReceiptPayload(bytes: Buffer, boundary: string) {
+  return Buffer.concat([
+    Buffer.from(
+      `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="receipt.png"\r\nContent-Type: image/png\r\n\r\n`,
+    ),
+    bytes,
+    Buffer.from(`\r\n--${boundary}--\r\n`),
+  ]);
+}
 
 const productionRouteTree = `├── /health (GET, HEAD)
 ├── /household/backup (GET, HEAD)
@@ -18,6 +32,7 @@ const productionRouteTree = `├── /health (GET, HEAD)
 ├── /history/purchases (GET, HEAD)
 ├── /history/prices (GET, HEAD)
 ├── /history/movements (GET, HEAD)
+├── /ready (GET, HEAD)
 ├── /receipt-drafts/from-image (POST)
 ├── /receipt-drafts/:draftId (GET, HEAD)
 │   ├── /recovery-photos (POST, GET, HEAD)
@@ -92,16 +107,79 @@ test("production API composition preserves the route inventory and excludes fixt
       phase: "P2",
       database: "pglite",
     });
+
+    const ready = await app.inject({ method: "GET", url: "/ready" });
+    assert.equal(ready.statusCode, 200, ready.body);
+    assert.deepEqual(ready.json(), {
+      status: "ready",
+      service: "groceries-api",
+      database: "pglite",
+    });
   } finally {
     await app.close();
   }
+});
+
+test("readiness stays unavailable while the database schema is unmigrated", async () => {
+  const db = await openDatabase("pglite:");
+  const app = await createApiApp(db);
+
+  try {
+    const health = await app.inject({ method: "GET", url: "/health" });
+    assert.equal(health.statusCode, 200, health.body);
+
+    const ready = await app.inject({ method: "GET", url: "/ready" });
+    assert.equal(ready.statusCode, 503, ready.body);
+    assert.deepEqual(ready.json(), {
+      status: "unavailable",
+      service: "groceries-api",
+      database: "pglite",
+    });
+  } finally {
+    await app.close();
+  }
+});
+
+test("readiness returns a privacy-safe 503 while liveness stays available when the database is down", async () => {
+  const closeCalls: number[] = [];
+  const db = {
+    kind: "postgres" as const,
+    async query() {
+      throw new Error("sensitive database failure detail");
+    },
+    async exec() {},
+    async transaction<T>() {
+      throw new Error("transaction should not run");
+    },
+    async close() {
+      closeCalls.push(1);
+    },
+  };
+  const app = await createApiApp(db);
+
+  try {
+    const health = await app.inject({ method: "GET", url: "/health" });
+    assert.equal(health.statusCode, 200, health.body);
+
+    const ready = await app.inject({ method: "GET", url: "/ready" });
+    assert.equal(ready.statusCode, 503, ready.body);
+    assert.deepEqual(ready.json(), {
+      status: "unavailable",
+      service: "groceries-api",
+      database: "postgres",
+    });
+    assert.equal(ready.body.includes("sensitive database failure detail"), false);
+  } finally {
+    await app.close();
+  }
+  assert.equal(closeCalls.length, 1);
 });
 
 test("production API composition accepts multipart receipt uploads and retains their source", async () => {
   const db = await createTestDatabase();
   const mediaRoot = await mkdtemp(join(tmpdir(), "groceries-api-app-test-"));
   const mediaStore = createLocalReceiptMediaStore(mediaRoot);
-  const bytes = Buffer.from("synthetic receipt image bytes");
+  const bytes = pngUploadBytes("synthetic receipt image bytes");
   const boundary = "----groceries-api-app-test";
   const app = await createApiApp(db, {
     routeDependencies: {
@@ -121,13 +199,7 @@ test("production API composition accepts multipart receipt uploads and retains t
       method: "POST",
       url: "/receipt-drafts/from-image?intakeId=api-app-upload-001",
       headers: { "content-type": `multipart/form-data; boundary=${boundary}` },
-      payload: Buffer.concat([
-        Buffer.from(
-          `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="receipt.png"\r\nContent-Type: image/png\r\n\r\n`,
-        ),
-        bytes,
-        Buffer.from(`\r\n--${boundary}--\r\n`),
-      ]),
+      payload: multipartReceiptPayload(bytes, boundary),
     });
 
     assert.equal(response.statusCode, 200, response.body);
@@ -148,6 +220,124 @@ test("production API composition accepts multipart receipt uploads and retains t
     assert.ok(storedIntake);
     const mediaPath = await mediaStore.resolvePath(storedIntake.media_storage_key, storedIntake.sha256);
     assert.deepEqual(await readFile(mediaPath), bytes);
+  } finally {
+    await app.close();
+    await rm(mediaRoot, { recursive: true, force: true });
+  }
+});
+
+test("production API rejects repeated receipt upload query identities before durable or media effects", async () => {
+  const db = await createTestDatabase();
+  const mediaRoot = await mkdtemp(join(tmpdir(), "groceries-api-app-query-validation-"));
+  const localStore = createLocalReceiptMediaStore(mediaRoot);
+  let persistCalls = 0;
+  const app = await createApiApp(db, {
+    routeDependencies: {
+      receiptExtractor: async (_imagePath, draftId) => ({
+        ...edekaReceipt,
+        id: draftId,
+        parser: { provider: "api-app-query-validation", version: "test-v1" },
+        lines: edekaReceipt.lines.map((line) => ({ ...line })),
+      } satisfies ReceiptDraft),
+      receiptExtractorIdentity: { provider: "api-app-query-validation", parserVersion: "test-v1" },
+      receiptMediaStore: {
+        async persist(buffer, expectedSha256) {
+          persistCalls += 1;
+          return localStore.persist(buffer, expectedSha256);
+        },
+        resolvePath: localStore.resolvePath,
+      },
+    },
+  });
+  const boundary = "----groceries-api-app-query-validation";
+  const bytes = pngUploadBytes("query validation receipt image");
+  const multipartBody = multipartReceiptPayload(bytes, boundary);
+  const headers = { "content-type": `multipart/form-data; boundary=${boundary}` };
+
+  try {
+    const repeatedIntake = await app.inject({
+      method: "POST",
+      url: "/receipt-drafts/from-image?intakeId=query-intake-001&intakeId=query-intake-002",
+      headers,
+      payload: multipartBody,
+    });
+    assert.equal(repeatedIntake.statusCode, 400, repeatedIntake.body);
+    assert.equal(persistCalls, 0);
+    const rejectedIntakes = await db.query<{ count: number | string } & Record<string, unknown>>(
+      "SELECT count(*)::int AS count FROM receipt_intakes",
+    );
+    assert.equal(Number(rejectedIntakes.rows[0]?.count), 0);
+    const rejectedSources = await db.query<{ count: number | string } & Record<string, unknown>>(
+      "SELECT count(*)::int AS count FROM receipt_sources",
+    );
+    assert.equal(Number(rejectedSources.rows[0]?.count), 0);
+
+    const accepted = await app.inject({
+      method: "POST",
+      url: "/receipt-drafts/from-image?intakeId=query-intake-accepted-001",
+      headers,
+      payload: multipartBody,
+    });
+    assert.equal(accepted.statusCode, 200, accepted.body);
+    const draft = accepted.json<{ draft: ReceiptDraft }>().draft;
+    assert.equal(persistCalls, 1);
+
+    const repeatedPhoto = await app.inject({
+      method: "POST",
+      url: `/receipt-drafts/${encodeURIComponent(draft.id)}/recovery-photos?photoId=query-photo-001&photoId=query-photo-002`,
+      headers,
+      payload: multipartBody,
+    });
+    assert.equal(repeatedPhoto.statusCode, 400, repeatedPhoto.body);
+    assert.equal(persistCalls, 1);
+    const rejectedPhotos = await db.query<{ count: number | string } & Record<string, unknown>>(
+      "SELECT count(*)::int AS count FROM receipt_recovery_photos",
+    );
+    assert.equal(Number(rejectedPhotos.rows[0]?.count), 0);
+  } finally {
+    await app.close();
+    await rm(mediaRoot, { recursive: true, force: true });
+  }
+});
+
+test("production API composition enforces the 25 MiB receipt upload boundary", async () => {
+  const db = await createTestDatabase();
+  const mediaRoot = await mkdtemp(join(tmpdir(), "groceries-api-app-limit-test-"));
+  const mediaStore = createLocalReceiptMediaStore(mediaRoot);
+  const app = await createApiApp(db, {
+    routeDependencies: {
+      receiptExtractor: async (_imagePath, draftId) => ({
+        ...edekaReceipt,
+        id: draftId,
+        parser: { provider: "api-app-limit-test", version: "test-v1" },
+        lines: edekaReceipt.lines.map((line) => ({ ...line })),
+      } satisfies ReceiptDraft),
+      receiptExtractorIdentity: { provider: "api-app-limit-test", parserVersion: "test-v1" },
+      receiptMediaStore: mediaStore,
+    },
+  });
+  const boundary = "----groceries-api-app-limit-test";
+  const maxBytes = Buffer.alloc(receiptUploadLimitBytes);
+  pngUploadBytes("").copy(maxBytes);
+  const oversizedBytes = Buffer.alloc(receiptUploadLimitBytes + 1);
+  pngUploadBytes("").copy(oversizedBytes);
+
+  try {
+    const accepted = await app.inject({
+      method: "POST",
+      url: "/receipt-drafts/from-image?intakeId=api-app-limit-accepted-001",
+      headers: { "content-type": `multipart/form-data; boundary=${boundary}` },
+      payload: multipartReceiptPayload(maxBytes, boundary),
+    });
+    assert.equal(accepted.statusCode, 200, accepted.body);
+
+    const rejected = await app.inject({
+      method: "POST",
+      url: "/receipt-drafts/from-image?intakeId=api-app-limit-rejected-001",
+      headers: { "content-type": `multipart/form-data; boundary=${boundary}` },
+      payload: multipartReceiptPayload(oversizedBytes, boundary),
+    });
+    assert.equal(rejected.statusCode, 413, rejected.body);
   } finally {
     await app.close();
     await rm(mediaRoot, { recursive: true, force: true });

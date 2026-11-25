@@ -9,6 +9,7 @@ import { openDatabase, type Database } from "../../db/client.js";
 import { createTestDatabase } from "../../db/testDatabase.js";
 import type { P1RouteDependencies } from "../../p1.js";
 import { registerTestP1Routes } from "../../testing/testRoutes.js";
+import { jpegUploadBytes, pngUploadBytes } from "../../testing/receiptImageFixtures.js";
 import { createLocalReceiptMediaStore } from "../receiptMediaStore.js";
 
 interface Access {
@@ -91,25 +92,25 @@ async function seedAccess(db: Database) {
 async function createApp(
   db: Database,
   mediaRoot: string,
-  dependencies: Omit<P1RouteDependencies, "receiptMediaStore"> = {},
+  dependencies: P1RouteDependencies = {},
 ): Promise<FastifyInstance> {
   const app = Fastify({ logger: false });
   await app.register(multipart, { limits: { files: 1, fileSize: 1024 * 1024 } });
   registerTestP1Routes(app, db, {
     ...dependencies,
-    receiptMediaStore: createLocalReceiptMediaStore(mediaRoot),
+    receiptMediaStore: dependencies.receiptMediaStore ?? createLocalReceiptMediaStore(mediaRoot),
   });
   await app.ready();
   return app;
 }
 
-function multipartPayload(bytes: Buffer, filename = "packages.jpg") {
+function multipartPayload(bytes: Buffer, filename = "packages.jpg", contentType = "image/jpeg") {
   const boundary = "----groceries-recovery-test";
   return {
     contentType: `multipart/form-data; boundary=${boundary}`,
     body: Buffer.concat([
       Buffer.from(
-        `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${filename}"\r\nContent-Type: image/jpeg\r\n\r\n`,
+        `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${filename}"\r\nContent-Type: ${contentType}\r\n\r\n`,
       ),
       bytes,
       Buffer.from(`\r\n--${boundary}--\r\n`),
@@ -134,8 +135,9 @@ async function uploadPhoto(
   draftId: string,
   photoId: string,
   bytes: Buffer,
+  contentType = "image/jpeg",
 ) {
-  const multipartBody = multipartPayload(bytes);
+  const multipartBody = multipartPayload(bytes, "packages.jpg", contentType);
   return app.inject({
     method: "POST",
     url: `/receipt-drafts/${encodeURIComponent(draftId)}/recovery-photos?photoId=${encodeURIComponent(photoId)}`,
@@ -190,7 +192,7 @@ test("grouped recovery photos are durable, retry-safe, readable, and household s
   try {
     await seedAccess(db);
     const draft = await createDraft(app, accessA, "recovery-photo-durable-001");
-    const bytes = Buffer.from("grouped package photo bytes");
+    const bytes = jpegUploadBytes("grouped package photo bytes");
 
     const first = await uploadPhoto(app, accessA, draft.id, "photo-durable-001", bytes);
     assert.equal(first.statusCode, 200, first.body);
@@ -208,7 +210,7 @@ test("grouped recovery photos are durable, retry-safe, readable, and household s
       accessA,
       draft.id,
       "photo-durable-001",
-      Buffer.from("different package photo"),
+      jpegUploadBytes("different package photo"),
     );
     assert.equal(changedRetry.statusCode, 409, changedRetry.body);
 
@@ -226,6 +228,12 @@ test("grouped recovery photos are durable, retry-safe, readable, and household s
       headers: headers(accessB),
     });
     assert.equal(otherHousehold.statusCode, 404, otherHousehold.body);
+    const otherHouseholdMedia = await app.inject({
+      method: "GET",
+      url: `/receipt-drafts/${encodeURIComponent(draft.id)}/recovery-photos/photo-durable-001/media`,
+      headers: headers(accessB),
+    });
+    assert.equal(otherHouseholdMedia.statusCode, 404, otherHouseholdMedia.body);
 
     await app.close();
     app = await createApp(db, mediaRoot);
@@ -240,6 +248,142 @@ test("grouped recovery photos are durable, retry-safe, readable, and household s
     });
     assert.equal(mediaAfterRestart.statusCode, 200, mediaAfterRestart.body);
     assert.deepEqual(mediaAfterRestart.rawPayload, bytes);
+  } finally {
+    await app.close();
+    await db.close();
+    await rm(mediaRoot, { recursive: true, force: true });
+  }
+});
+
+test("grouped recovery uploads reject unsupported or mismatched image content before persistence", async () => {
+  const db = await createTestDatabase();
+  const mediaRoot = await mkdtemp(join(tmpdir(), "groceries-recovery-validation-"));
+  const app = await createApp(db, mediaRoot);
+  try {
+    await seedAccess(db);
+    const draft = await createDraft(app, accessA, "recovery-photo-validation-001");
+
+    const mismatched = await uploadPhoto(
+      app,
+      accessA,
+      draft.id,
+      "photo-validation-jpeg",
+      pngUploadBytes("png bytes declared as jpeg"),
+    );
+    assert.equal(mismatched.statusCode, 415, mismatched.body);
+
+    const junk = await uploadPhoto(
+      app,
+      accessA,
+      draft.id,
+      "photo-validation-junk",
+      Buffer.from("not jpeg bytes"),
+    );
+    assert.equal(junk.statusCode, 415, junk.body);
+
+    const unsupported = await uploadPhoto(
+      app,
+      accessA,
+      draft.id,
+      "photo-validation-webp",
+      jpegUploadBytes("jpeg bytes declared as webp"),
+      "image/webp",
+    );
+    assert.equal(unsupported.statusCode, 415, unsupported.body);
+
+    const empty = await uploadPhoto(
+      app,
+      accessA,
+      draft.id,
+      "photo-validation-empty",
+      Buffer.alloc(0),
+    );
+    assert.equal(empty.statusCode, 400, empty.body);
+
+    const count = await db.query<{ count: number | string } & Record<string, unknown>>(
+      `SELECT count(*)::int AS count FROM receipt_recovery_photos WHERE receipt_draft_id=$1`,
+      [draft.id],
+    );
+    assert.equal(Number(count.rows[0]?.count), 0);
+  } finally {
+    await app.close();
+    await db.close();
+    await rm(mediaRoot, { recursive: true, force: true });
+  }
+});
+
+test("recovery uploads reject invalid references before writing media and leave no row on storage failure", async () => {
+  const db = await createTestDatabase();
+  const mediaRoot = await mkdtemp(join(tmpdir(), "groceries-recovery-boundary-"));
+  const localStore = createLocalReceiptMediaStore(mediaRoot);
+  let persistCalls = 0;
+  let app = await createApp(db, mediaRoot, {
+    receiptMediaStore: {
+      async persist(buffer, expectedSha256) {
+        persistCalls += 1;
+        return localStore.persist(buffer, expectedSha256);
+      },
+      resolvePath: localStore.resolvePath,
+    },
+  });
+  try {
+    await seedAccess(db);
+    const draft = await createDraft(app, accessA, "recovery-photo-boundary-001");
+    const first = await uploadPhoto(
+      app,
+      accessA,
+      draft.id,
+      "photo-boundary-001",
+      jpegUploadBytes("original boundary photo"),
+    );
+    assert.equal(first.statusCode, 200, first.body);
+    assert.equal(persistCalls, 1);
+
+    const changed = await uploadPhoto(
+      app,
+      accessA,
+      draft.id,
+      "photo-boundary-001",
+      jpegUploadBytes("changed boundary photo"),
+    );
+    assert.equal(changed.statusCode, 409, changed.body);
+    assert.equal(persistCalls, 1);
+
+    const missingDraft = await uploadPhoto(
+      app,
+      accessA,
+      "draft:missing-boundary",
+      "photo-boundary-missing",
+      jpegUploadBytes("missing draft photo"),
+    );
+    assert.equal(missingDraft.statusCode, 404, missingDraft.body);
+    assert.equal(persistCalls, 1);
+
+    await app.close();
+    app = await createApp(db, mediaRoot, {
+      receiptMediaStore: {
+        async persist() {
+          throw Object.assign(new Error("simulated receipt media write failure"), { code: "ENOSPC" });
+        },
+        resolvePath: localStore.resolvePath,
+      },
+    });
+    const failed = await uploadPhoto(
+      app,
+      accessA,
+      draft.id,
+      "photo-boundary-storage-failure",
+      jpegUploadBytes("storage failure photo"),
+    );
+    assert.equal(failed.statusCode, 500, failed.body);
+
+    const failedRows = await db.query<{ count: number | string } & Record<string, unknown>>(
+      `SELECT count(*)::int AS count
+         FROM receipt_recovery_photos
+        WHERE receipt_draft_id=$1 AND client_photo_id=$2`,
+      [draft.id, "photo-boundary-storage-failure"],
+    );
+    assert.equal(Number(failedRows.rows[0]?.count), 0);
   } finally {
     await app.close();
     await db.close();
@@ -278,7 +422,7 @@ test("grouped recovery uploads persist detector proposals once and replay them a
   try {
     await seedAccess(db);
     const draft = await createDraft(app, accessA, "recovery-detector-001");
-    const bytes = Buffer.from("grouped detector photo bytes");
+    const bytes = jpegUploadBytes("grouped detector photo bytes");
 
     const first = await uploadPhoto(app, accessA, draft.id, "photo-detector-001", bytes);
     assert.equal(first.statusCode, 200, first.body);
@@ -354,7 +498,7 @@ test("empty recovery detections are durable and do not call the provider again",
   try {
     await seedAccess(db);
     const draft = await createDraft(app, accessA, "recovery-empty-detector-001");
-    const bytes = Buffer.from("photo with no detected packages");
+    const bytes = jpegUploadBytes("photo with no detected packages");
 
     const first = await uploadPhoto(app, accessA, draft.id, "photo-empty-detector-001", bytes);
     assert.equal(first.statusCode, 200, first.body);
@@ -395,7 +539,7 @@ test("failed recovery detection keeps the photo durable and can be retried", asy
   try {
     await seedAccess(db);
     const draft = await createDraft(app, accessA, "recovery-detector-retry-001");
-    const bytes = Buffer.from("retryable recovery photo");
+    const bytes = jpegUploadBytes("retryable recovery photo");
 
     const failed = await uploadPhoto(app, accessA, draft.id, "photo-detector-retry-001", bytes);
     assert.equal(failed.statusCode, 500, failed.body);
@@ -448,7 +592,7 @@ test("concurrent recovery photo upload remains retryable while detection is in p
   try {
     await seedAccess(db);
     const draft = await createDraft(app, accessA, "recovery-detector-concurrent-001");
-    const bytes = Buffer.from("concurrent recovery photo bytes");
+    const bytes = jpegUploadBytes("concurrent recovery photo bytes");
 
     firstUpload = uploadPhoto(app, accessA, draft.id, "photo-detector-concurrent-001", bytes);
     void firstUpload.catch(() => undefined);
@@ -526,7 +670,7 @@ test("stale detection claims supersede older attempts without accepting their ca
   try {
     await seedAccess(db);
     const draft = await createDraft(firstApp, accessA, "recovery-detector-stale-001");
-    const bytes = Buffer.from("stale recovery detection bytes");
+    const bytes = jpegUploadBytes("stale recovery detection bytes");
 
     firstUpload = uploadPhoto(firstApp, accessA, draft.id, "photo-detector-stale-001", bytes);
     void firstUpload.catch(() => undefined);
@@ -590,7 +734,7 @@ test("recovery candidates expose conservative receipt-line suggestions without m
         WHERE id=$1`,
       [line.id],
     );
-    const photo = await uploadPhoto(app, accessA, draft.id, "photo-suggestion-001", Buffer.from("photo"));
+    const photo = await uploadPhoto(app, accessA, draft.id, "photo-suggestion-001", jpegUploadBytes("photo"));
     assert.equal(photo.statusCode, 200, photo.body);
     const candidate = await addCandidate(app, accessA, draft.id, "photo-suggestion-001", {
       candidateId: "candidate-suggestion-001",
@@ -661,9 +805,9 @@ test("receipt recovery matches candidates globally across photos", async () => {
       [line.id],
     );
 
-    const firstPhoto = await uploadPhoto(app, accessA, draft.id, "photo-global-strong", Buffer.from("first photo"));
+    const firstPhoto = await uploadPhoto(app, accessA, draft.id, "photo-global-strong", jpegUploadBytes("first photo"));
     assert.equal(firstPhoto.statusCode, 200, firstPhoto.body);
-    const secondPhoto = await uploadPhoto(app, accessA, draft.id, "photo-global-weak", Buffer.from("second photo"));
+    const secondPhoto = await uploadPhoto(app, accessA, draft.id, "photo-global-weak", jpegUploadBytes("second photo"));
     assert.equal(secondPhoto.statusCode, 200, secondPhoto.body);
 
     const strongCandidate = await addCandidate(app, accessA, draft.id, "photo-global-strong", {
@@ -694,6 +838,90 @@ test("receipt recovery matches candidates globally across photos", async () => {
   }
 });
 
+test("malformed recovery writes return 400 without changing receipt or evidence state", async () => {
+  const db = await createTestDatabase();
+  const mediaRoot = await mkdtemp(join(tmpdir(), "groceries-recovery-malformed-"));
+  const app = await createApp(db, mediaRoot);
+  try {
+    await seedAccess(db);
+    const draft = await createDraft(app, accessA, "recovery-malformed-001");
+    const line = stockLine(draft);
+    const photoId = "photo-malformed-001";
+    const candidateId = "candidate-malformed-001";
+    const uploaded = await uploadPhoto(app, accessA, draft.id, photoId, jpegUploadBytes("malformed recovery"));
+    assert.equal(uploaded.statusCode, 200, uploaded.body);
+    const candidate = await addCandidate(app, accessA, draft.id, photoId, {
+      candidateId,
+      provider: "test-vision",
+      label: "Existing candidate",
+      confidence: 0.8,
+    });
+    assert.equal(candidate.statusCode, 200, candidate.body);
+    const recoveryBefore = await readRecovery(app, accessA, draft.id);
+
+    const malformedCandidate = await addCandidate(app, accessA, draft.id, photoId, {
+      candidateId: "short",
+      provider: "test-vision",
+      label: "Invalid candidate",
+    });
+    const malformedAssignment = await app.inject({
+      method: "PATCH",
+      url: `/receipt-drafts/${encodeURIComponent(draft.id)}/recovery-photos/${photoId}/candidates/${candidateId}/assignment`,
+      headers: headers(accessA),
+      payload: {
+        action: "assign",
+        assignmentId: "assignment-malformed-001",
+        lineId: line.id,
+        productId: "gtin:0400000000999",
+        operationId: "malformed-recovery-assignment-0001",
+        reviewRevision: draft.reviewRevision,
+      },
+    });
+
+    const persistedDraft = await db.query<{
+      review_revision: number | string;
+      product_match_revision: number | string;
+    } & Record<string, unknown>>(
+      "SELECT review_revision, product_match_revision FROM receipt_drafts WHERE id=$1",
+      [draft.id],
+    );
+    const persistedLine = await db.query<{
+      product_id: string | null;
+      product_resolution: string | null;
+    } & Record<string, unknown>>(
+      "SELECT product_id, product_resolution FROM receipt_line_candidates WHERE id=$1",
+      [line.id],
+    );
+    const persistedMetrics = await db.query<{ correction_count: number | string } & Record<string, unknown>>(
+      "SELECT correction_count FROM matching_session_metrics WHERE receipt_draft_id=$1",
+      [draft.id],
+    );
+    const assignmentCount = await db.query<{ count: number | string } & Record<string, unknown>>(
+      "SELECT count(*)::int AS count FROM receipt_recovery_assignments",
+    );
+    const intentCount = await db.query<{ count: number | string } & Record<string, unknown>>(
+      "SELECT count(*)::int AS count FROM operation_intents WHERE client_operation_id='malformed-recovery-assignment-0001'",
+    );
+
+    assert.deepEqual(await readRecovery(app, accessA, draft.id), recoveryBefore);
+    assert.equal(Number(persistedDraft.rows[0]?.review_revision), draft.reviewRevision);
+    assert.equal(Number(persistedDraft.rows[0]?.product_match_revision), draft.productMatchRevision);
+    assert.equal(persistedLine.rows[0]?.product_id, line.productId ?? null);
+    assert.equal(persistedLine.rows[0]?.product_resolution, line.productResolution ?? null);
+    assert.equal(Number(persistedMetrics.rows[0]?.correction_count), 0);
+    assert.equal(Number(assignmentCount.rows[0]?.count), 0);
+    assert.equal(Number(intentCount.rows[0]?.count), 0);
+    assert.deepEqual(
+      [malformedCandidate.statusCode, malformedAssignment.statusCode],
+      [400, 400],
+    );
+  } finally {
+    await app.close();
+    await db.close();
+    await rm(mediaRoot, { recursive: true, force: true });
+  }
+});
+
 test("photo candidates stay harmless until explicit assignment and rejection invalidates stale evidence", async () => {
   const db = await createTestDatabase();
   const mediaRoot = await mkdtemp(join(tmpdir(), "groceries-recovery-candidate-"));
@@ -703,7 +931,7 @@ test("photo candidates stay harmless until explicit assignment and rejection inv
     await insertProduct(db, "gtin:0400000000100", "Detected tea");
     const draft = await createDraft(app, accessA, "recovery-assignment-001");
     const line = stockLine(draft);
-    const photo = await uploadPhoto(app, accessA, draft.id, "photo-assignment-001", Buffer.from("photo"));
+    const photo = await uploadPhoto(app, accessA, draft.id, "photo-assignment-001", jpegUploadBytes("photo"));
     assert.equal(photo.statusCode, 200, photo.body);
 
     const proposed = {
@@ -854,7 +1082,7 @@ test("guarded recovery assignment and rejection are replay-safe and reject stale
     const assignmentUrl = `/receipt-drafts/${encodeURIComponent(draft.id)}/recovery-photos/${photoId}/candidates/${assignmentCandidateId}/assignment`;
     const rejectionUrl = `/receipt-drafts/${encodeURIComponent(draft.id)}/recovery-photos/${photoId}/candidates/${rejectionCandidateId}/assignment`;
 
-    const photo = await uploadPhoto(app, accessA, draft.id, photoId, Buffer.from("guarded photo"));
+    const photo = await uploadPhoto(app, accessA, draft.id, photoId, jpegUploadBytes("guarded photo"));
     assert.equal(photo.statusCode, 200, photo.body);
     for (const candidateId of [assignmentCandidateId, rejectionCandidateId]) {
       const proposed = await addCandidate(app, accessA, draft.id, photoId, {
@@ -989,7 +1217,7 @@ test("recovery assignment is limited to pending stock lines in the same draft", 
     const nonStockLine = draft.lines.find((candidate) => candidate.role !== "stock");
     assert.ok(nonStockLine, "Fixture must contain a non-stock line");
 
-    const photo = await uploadPhoto(app, accessA, draft.id, "photo-scope-001", Buffer.from("scope photo"));
+    const photo = await uploadPhoto(app, accessA, draft.id, "photo-scope-001", jpegUploadBytes("scope photo"));
     assert.equal(photo.statusCode, 200, photo.body);
     for (const candidateId of ["candidate-scope-a", "candidate-scope-b", "candidate-scope-c"]) {
       const candidate = await addCandidate(app, accessA, draft.id, "photo-scope-001", {
@@ -1089,7 +1317,7 @@ test("concurrent PostgreSQL recovery retries stay idempotent and same-line assig
     const draft = await createDraft(app, accessA, "recovery-postgres-concurrency-001");
     const line = stockLine(draft);
 
-    const photoBytes = Buffer.from("concurrent grouped photo");
+    const photoBytes = jpegUploadBytes("concurrent grouped photo");
     const photoResponses = await Promise.all([
       uploadPhoto(app, accessA, draft.id, "photo-concurrent-001", photoBytes),
       uploadPhoto(app, accessA, draft.id, "photo-concurrent-001", photoBytes),
@@ -1124,7 +1352,7 @@ test("concurrent PostgreSQL recovery retries stay idempotent and same-line assig
     const secondDraft = await createDraft(app, accessA, "recovery-postgres-concurrency-002");
     const secondLine = stockLine(secondDraft);
     assert.equal(
-      (await uploadPhoto(app, accessA, secondDraft.id, "photo-concurrent-002", Buffer.from("second grouped photo"))).statusCode,
+      (await uploadPhoto(app, accessA, secondDraft.id, "photo-concurrent-002", jpegUploadBytes("second grouped photo"))).statusCode,
       200,
     );
     for (const [candidateId, productId] of [
@@ -1244,7 +1472,7 @@ test("separate PostgreSQL API instances serialize grouped recovery detection cla
       accessA,
       draft.id,
       "photo-postgres-concurrent-001",
-      Buffer.from("postgres concurrent recovery photo"),
+      jpegUploadBytes("postgres concurrent recovery photo"),
     );
     uploads.push(concurrentUpload);
     void concurrentUpload.catch(() => undefined);
@@ -1255,7 +1483,7 @@ test("separate PostgreSQL API instances serialize grouped recovery detection cla
       accessA,
       draft.id,
       "photo-postgres-concurrent-001",
-      Buffer.from("postgres concurrent recovery photo"),
+      jpegUploadBytes("postgres concurrent recovery photo"),
     );
     assert.equal(inProgressRetry.statusCode, 503, inProgressRetry.body);
     assert.match(inProgressRetry.json<{ message: string }>().message, /already in progress/);
@@ -1269,7 +1497,7 @@ test("separate PostgreSQL API instances serialize grouped recovery detection cla
       accessA,
       draft.id,
       "photo-postgres-concurrent-001",
-      Buffer.from("postgres concurrent recovery photo"),
+      jpegUploadBytes("postgres concurrent recovery photo"),
     );
     assert.equal(committedRetry.statusCode, 200, committedRetry.body);
     assert.equal(secondDetectorCalls, 0);
@@ -1279,7 +1507,7 @@ test("separate PostgreSQL API instances serialize grouped recovery detection cla
       accessA,
       draft.id,
       "photo-postgres-aged-current-001",
-      Buffer.from("postgres aged current recovery photo"),
+      jpegUploadBytes("postgres aged current recovery photo"),
     );
     uploads.push(agedCurrentUpload);
     void agedCurrentUpload.catch(() => undefined);
@@ -1301,7 +1529,7 @@ test("separate PostgreSQL API instances serialize grouped recovery detection cla
       accessA,
       draft.id,
       "photo-postgres-superseded-001",
-      Buffer.from("postgres superseded recovery photo"),
+      jpegUploadBytes("postgres superseded recovery photo"),
     );
     uploads.push(supersededUpload);
     void supersededUpload.catch(() => undefined);
@@ -1320,7 +1548,7 @@ test("separate PostgreSQL API instances serialize grouped recovery detection cla
       accessA,
       draft.id,
       "photo-postgres-superseded-001",
-      Buffer.from("postgres superseded recovery photo"),
+      jpegUploadBytes("postgres superseded recovery photo"),
     );
     uploads.push(replacementUpload);
     void replacementUpload.catch(() => undefined);

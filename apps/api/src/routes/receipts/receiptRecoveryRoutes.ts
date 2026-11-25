@@ -12,6 +12,7 @@ import { householdScopedId, operationStorageId } from "../../household/accessCon
 import type { Database, DatabaseSession } from "../../db/client.js";
 import { lockOperationKey, payloadHash, readExistingOperation } from "../../operationIntents.js";
 import type { ReceiptMediaStore } from "../../receipts/receiptMediaStore.js";
+import { validateReceiptImageUpload } from "./receiptImageUpload.js";
 
 type ApiError = (statusCode: number, message: string) => Error & { statusCode: number };
 type DraftReader = (
@@ -93,6 +94,21 @@ interface ReceiptRecoveryRouteDependencies {
   ): Promise<unknown>;
 }
 
+async function existingRecoveryPhotoSha(
+  db: DatabaseSession,
+  householdId: string,
+  draftId: string,
+  clientPhotoId: string,
+): Promise<string | undefined> {
+  const existing = await db.query<{ sha256: string } & Record<string, unknown>>(
+    `SELECT sha256
+       FROM receipt_recovery_photos
+      WHERE household_id=$1 AND receipt_draft_id=$2 AND client_photo_id=$3`,
+    [householdId, draftId, clientPhotoId],
+  );
+  return existing.rows[0]?.sha256;
+}
+
 export function registerReceiptRecoveryRoutes(
   app: FastifyInstance,
   {
@@ -110,21 +126,37 @@ export function registerReceiptRecoveryRoutes(
     requireUnresolvedProductLine,
   }: ReceiptRecoveryRouteDependencies,
 ): void {
-  app.post<{ Params: { draftId: string }; Querystring: { photoId?: string } }>(
+  app.post<{ Params: { draftId: string }; Querystring: { photoId?: string | string[] } }>(
     "/receipt-drafts/:draftId/recovery-photos",
     async (request) => {
       const access = accessFor(request);
-      const clientPhotoId = request.query.photoId?.trim();
+      const clientPhotoId = typeof request.query.photoId === "string" ? request.query.photoId.trim() : undefined;
       if (!clientPhotoId || clientPhotoId.length < 8 || clientPhotoId.length > 200) {
         throw apiError(400, "A stable photoId is required");
       }
       const upload = await request.file();
       if (!upload) throw apiError(400, "A grouped recovery image is required");
-      if (!upload.mimetype.startsWith("image/")) throw apiError(415, "Recovery upload must be an image");
       const buffer = await upload.toBuffer();
       if (buffer.length === 0) throw apiError(400, "Recovery image is empty");
+      const imageValidation = validateReceiptImageUpload(upload.mimetype, buffer);
+      if (imageValidation === "unsupported_type") {
+        throw apiError(415, "Recovery upload must be a PNG or JPEG image");
+      }
+      if (imageValidation === "content_mismatch") {
+        throw apiError(415, "Recovery image bytes do not match the declared image type");
+      }
 
       const sha256 = createHash("sha256").update(buffer).digest("hex");
+      await requireEditableRecoveryDraft(db, access.householdId, request.params.draftId);
+      const existingBeforePersist = await existingRecoveryPhotoSha(
+        db,
+        access.householdId,
+        request.params.draftId,
+        clientPhotoId,
+      );
+      if (existingBeforePersist !== undefined && existingBeforePersist !== sha256) {
+        throw apiError(409, `Recovery photo ${clientPhotoId} was already used for different image evidence`);
+      }
       const persisted = await receiptMediaStore.persist(buffer, sha256);
       const photoStorageId = householdScopedId(
         "recovery-photo",
@@ -134,14 +166,14 @@ export function registerReceiptRecoveryRoutes(
 
       await db.transaction(async (tx) => {
         await requireEditableRecoveryDraft(tx, access.householdId, request.params.draftId);
-        const existing = await tx.query<{ sha256: string } & Record<string, unknown>>(
-          `SELECT sha256
-             FROM receipt_recovery_photos
-            WHERE household_id=$1 AND receipt_draft_id=$2 AND client_photo_id=$3`,
-          [access.householdId, request.params.draftId, clientPhotoId],
+        const existingSha = await existingRecoveryPhotoSha(
+          tx,
+          access.householdId,
+          request.params.draftId,
+          clientPhotoId,
         );
-        if (existing.rows[0]) {
-          if (existing.rows[0].sha256 !== sha256) {
+        if (existingSha !== undefined) {
+          if (existingSha !== sha256) {
             throw apiError(409, `Recovery photo ${clientPhotoId} was already used for different image evidence`);
           }
           return;
@@ -198,7 +230,11 @@ export function registerReceiptRecoveryRoutes(
     "/receipt-drafts/:draftId/recovery-photos/:photoId/candidates",
     async (request) => {
       const access = accessFor(request);
-      const body = receiptRecoveryCandidateRequestSchema.parse(request.body);
+      const parsed = receiptRecoveryCandidateRequestSchema.safeParse(request.body);
+      if (!parsed.success) {
+        throw apiError(400, parsed.error.issues[0]?.message ?? "Invalid recovery candidate request");
+      }
+      const body = parsed.data;
 
       await db.transaction(async (tx) => {
         await requireEditableRecoveryDraft(tx, access.householdId, request.params.draftId);
@@ -219,7 +255,11 @@ export function registerReceiptRecoveryRoutes(
     "/receipt-drafts/:draftId/recovery-photos/:photoId/candidates/:candidateId/assignment",
     async (request) => {
       const access = accessFor(request);
-      const body = receiptRecoveryAssignmentRequestSchema.parse(request.body);
+      const parsed = receiptRecoveryAssignmentRequestSchema.safeParse(request.body);
+      if (!parsed.success) {
+        throw apiError(400, parsed.error.issues[0]?.message ?? "Invalid recovery assignment request");
+      }
+      const body = parsed.data;
       return db.transaction(async (tx) => {
         const draftResult = await tx.query<{
           status: string;

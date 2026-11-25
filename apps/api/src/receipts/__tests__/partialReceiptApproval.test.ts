@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 import type { FastifyInstance } from "fastify";
-import type { ReceiptDraft } from "@groceries/domain";
+import { receiptLineApprovalState, type ReceiptDraft } from "@groceries/domain";
 import { createTestServer } from "../../testing/testServer.js";
 
 type PartialDraft = ReceiptDraft & { status: string };
@@ -140,14 +140,22 @@ test("partial approvals extend one purchase and only final approval completes th
 });
 
 test("review-ready subset can commit first and the receipt completes after low-confidence lines are reviewed", async (context) => {
-  const { app } = await createHarness();
+  const { app, db } = await createHarness();
   context.after(() => app.close());
   let draft = await createDraft(app);
-  const needsReview = draft.lines.filter((line) => line.role === "stock" && (line.confidence ?? 0) < 0.4);
+  const lowConfidenceLine = draft.lines.find((line) => line.role === "stock");
+  assert.ok(lowConfidenceLine);
+  await db.query(
+    "UPDATE receipt_line_candidates SET confidence=$1 WHERE id=$2 AND draft_id=$3",
+    [0.2, lowConfidenceLine.id, draft.id],
+  );
+  draft = await readDraft(app, draft.id);
+
+  const needsReview = draft.lines.filter((line) => receiptLineApprovalState(draft, line) === "requires_review");
   const readyLineIds = draft.lines
-    .filter((line) => line.role !== "stock" || (line.confidence ?? 0) >= 0.4)
+    .filter((line) => receiptLineApprovalState(draft, line) === "ready")
     .map((line) => line.id);
-  assert.ok(needsReview.length > 0);
+  assert.deepEqual(needsReview.map((line) => line.id), [lowConfidenceLine.id]);
   assert.ok(readyLineIds.length > 0);
   assert.ok(draft.lines.some((line) => line.role !== "stock" && readyLineIds.includes(line.id)));
 
@@ -176,7 +184,7 @@ test("review-ready subset can commit first and the receipt completes after low-c
   }
 
   const finalLineIds = draft.lines
-    .filter((line) => line.confirmationState !== "confirmed" && (line.role !== "stock" || (line.confidence ?? 0) >= 0.4))
+    .filter((line) => receiptLineApprovalState(draft, line) === "ready")
     .map((line) => line.id);
   const final = await confirmSubset(app, draft, `partial-review-final-${randomUUID()}`, finalLineIds);
   assert.equal(final.statusCode, 200, final.body);

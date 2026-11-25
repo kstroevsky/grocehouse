@@ -109,6 +109,35 @@ test("confirmation replay preserves operation id, event time, revisions and subs
   });
 });
 
+test("historical confirmation payload without current review context becomes explicit recovery failure", async () => {
+  const payload = serializeOutboxPayload({ draftId: "draft:legacy" });
+  const persisted = row({
+    operation_id: "operation-legacy",
+    payload_json: payload.payloadJson,
+    payload_hash: payload.payloadHash,
+    event_at: "2026-11-20T10:00:00.000Z",
+    attempts: 3,
+  });
+  const transport: ReplayTransport = {
+    confirmPurchase: async () => { throw new Error("transport should not be called"); },
+    stockAction: async () => { throw new Error("transport should not be called"); },
+    correctStock: async () => { throw new Error("transport should not be called"); },
+    undoMovement: async () => { throw new Error("transport should not be called"); },
+    ...unexpectedFreshnessTransport,
+  };
+
+  let failure: unknown;
+  try {
+    await dispatchOutboxOperation(persisted, transport);
+  } catch (reason) {
+    failure = reason;
+  }
+
+  assert.ok(failure instanceof Error);
+  assert.match(failure.message, /Outbox operation operation-legacy/);
+  assert.equal(replayFailureState(failure), "failed");
+});
+
 test("lost confirmation response can be replayed after restart with the same operation identity", async () => {
   const calls: Array<{ operationId: string; eventAt: string; lineIds: string[] }> = [];
   let committed: unknown;
@@ -181,6 +210,7 @@ test("receipt draft creation survives restart metadata and lost-response replay"
       originalName: "purchase.jpg",
       operationId: "receipt-draft:intake-image-1",
       eventAt: "2026-11-21T15:20:00.000Z",
+      attempts: 0,
     },
     {
       sessionId: "intake-image-1",
@@ -188,6 +218,7 @@ test("receipt draft creation survives restart metadata and lost-response replay"
       originalName: "purchase.jpg",
       operationId: "receipt-draft:intake-image-1",
       eventAt: "2026-11-21T15:20:00.000Z",
+      attempts: 1,
     },
   ]);
 });
@@ -926,13 +957,18 @@ test("queue replay stops after the first failure so dependent operations cannot 
 });
 
 test("permanent replay failures exclude network-like retry statuses", () => {
+  assert.equal(isPermanentReplayFailure({ status: 400 }), true);
   assert.equal(isPermanentReplayFailure({ status: 409 }), true);
   assert.equal(isPermanentReplayFailure({ status: 404 }), true);
   assert.equal(isPermanentReplayFailure({ status: 408 }), false);
   assert.equal(isPermanentReplayFailure({ status: 429 }), false);
   assert.equal(isPermanentReplayFailure({ status: 503 }), false);
   assert.equal(isPermanentReplayFailure(new Error("network unavailable")), false);
+  assert.equal(replayFailureState({ status: 400 }), "failed");
   assert.equal(replayFailureState({ status: 409 }), "failed");
+  assert.equal(replayFailureState({ status: 408 }), "pending");
+  assert.equal(replayFailureState({ status: 429 }), "pending");
+  assert.equal(replayFailureState({ status: 503 }), "pending");
   assert.equal(replayFailureState(new Error("network unavailable")), "pending");
 });
 

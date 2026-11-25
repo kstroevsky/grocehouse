@@ -22,6 +22,7 @@ jobs:
           node-version: 22.23.5
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - run: pnpm boundaries:check
       - run: pnpm typecheck
       - run: pnpm test
 
@@ -56,3 +57,5 @@ jobs:
         env:
           POSTGRES_TEST_ADMIN_URL: postgres://groceries:groceries@127.0.0.1:5432/postgres
         run: bash scripts/postgres-concurrency.sh
+      - name: PostgreSQL and receipt-media recovery rehearsal
+        run: pnpm db:recovery:verify

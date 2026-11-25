@@ -25,11 +25,14 @@ import {
   pendingOutbox,
   readHouseholdReadCache,
   readPantryCache,
+  receiptSourceOwned,
   receiptSession,
+  reconcileReceiptDraftSession,
   recoverFailedReceiptConfirmation,
   recoverInterruptedOperations,
   renewReceiptConfirmationOperation,
   replaceCachedStocktake,
+  replaceReceiptDraftCreatePayload,
   replaceHouseholdReadCache,
   replaceHouseholdSnapshotFromSync,
   replacePantryCache,
@@ -213,6 +216,38 @@ test("household snapshots persist atomically with scoped pantry and revision dat
   }
 });
 
+test("failed household snapshot replacement preserves the prior scoped snapshot across restart", async () => {
+  const path = temporaryDatabasePath();
+  let first: TestDatabase | null = null;
+  let reopened: TestDatabase | null = null;
+  try {
+    first = await openMigratedDatabase(path.filename);
+    await replaceHouseholdSnapshotFromSync(first.database, householdA, [apple], householdSnapshot, "snapshot-1");
+
+    const replacement: PantryItem = { ...apple, remaining: 2, acquired: 5 };
+    first.failNextRunContaining("INSERT OR REPLACE INTO household_read_cache");
+    await assert.rejects(
+      replaceHouseholdSnapshotFromSync(first.database, householdA, [replacement], householdSnapshot, "snapshot-2"),
+      /Injected SQLite failure/,
+    );
+    first.close();
+    first = null;
+
+    reopened = await openMigratedDatabase(path.filename);
+    assert.deepEqual(await readPantryCache(reopened.database, householdA), [apple]);
+    assert.deepEqual(await readHouseholdReadCache(reopened.database, householdA), householdSnapshot);
+    assert.equal(await householdSnapshotRevision(reopened.database, householdA), "snapshot-1");
+    assert.deepEqual(await readPantryCache(reopened.database, householdAOtherMember), []);
+    assert.equal(await readHouseholdReadCache(reopened.database, householdAOtherMember), null);
+    assert.deepEqual(await readPantryCache(reopened.database, householdB), []);
+    assert.equal(await readHouseholdReadCache(reopened.database, householdB), null);
+  } finally {
+    first?.close();
+    reopened?.close();
+    path.cleanup();
+  }
+});
+
 test("stocktake cache updates preserve the other household snapshot fields", async () => {
   const testDatabase = await openMigratedDatabase();
   const stocktake: StocktakeSession = {
@@ -354,6 +389,154 @@ test("receipt review sessions survive closing and reopening the SQLite database"
   }
 });
 
+test("receipt source ownership follows the durable selected and review session lifecycle", async () => {
+  const testDatabase = await openMigratedDatabase();
+  try {
+    const sourceUri = "file:///receipts/owned-source.jpg";
+    const session = await createReceiptSession(testDatabase.database, householdA, {
+      uri: sourceUri,
+      name: "owned-source.jpg",
+    });
+
+    assert.equal(await receiptSourceOwned(testDatabase.database, householdA, sourceUri), true);
+    assert.equal(await receiptSourceOwned(testDatabase.database, householdAOtherMember, sourceUri), false);
+
+    await markReceiptForReview(testDatabase.database, householdA, {
+      sessionId: session.id,
+      serverDraftId: "draft-owned-source",
+    });
+    assert.equal(await receiptSourceOwned(testDatabase.database, householdA, sourceUri), true);
+
+    const releasedUri = await completeReceiptSession(testDatabase.database, householdA, session.id);
+    assert.equal(releasedUri, sourceUri);
+    assert.equal(await receiptSourceOwned(testDatabase.database, householdA, sourceUri), false);
+  } finally {
+    testDatabase.close();
+  }
+});
+
+test("receipt draft source recovery rewrites only a local pending or failed operation", async () => {
+  const testDatabase = await openMigratedDatabase();
+  try {
+    const session = await createReceiptSession(testDatabase.database, householdA, {
+      uri: "file:///receipts/new-source.jpg",
+      name: "new-source.jpg",
+    });
+    const operationId = `receipt-draft:${session.id}`;
+    await enqueueOperation(testDatabase.database, householdA, {
+      operationId,
+      kind: "receipt_draft_create",
+      payload: {
+        sessionId: session.id,
+        uri: "file:///receipts/old-source.jpg",
+        originalName: "old-source.jpg",
+      },
+    });
+    await markOperationSending(testDatabase.database, householdA, operationId);
+    await markOperationFailed(testDatabase.database, householdA, operationId, "old upload failed");
+
+    const replaced = await replaceReceiptDraftCreatePayload(testDatabase.database, householdA, {
+      operationId,
+      sessionId: session.id,
+      uri: "file:///receipts/new-source.jpg",
+      originalName: "new-source.jpg",
+    });
+
+    assert.equal(replaced.state, "pending");
+    assert.equal(replaced.last_error, null);
+    assert.deepEqual(JSON.parse(replaced.payload_json), {
+      originalName: "new-source.jpg",
+      sessionId: session.id,
+      uri: "file:///receipts/new-source.jpg",
+    });
+
+    await markOperationSending(testDatabase.database, householdA, operationId);
+    await assert.rejects(
+      replaceReceiptDraftCreatePayload(testDatabase.database, householdA, {
+        operationId,
+        sessionId: session.id,
+        uri: "file:///receipts/another-source.jpg",
+        originalName: "another-source.jpg",
+      }),
+      /already being sent/,
+    );
+    assert.equal((await outboxOperation(testDatabase.database, householdA, operationId))?.state, "sending");
+  } finally {
+    testDatabase.close();
+  }
+});
+
+test("server intake reconciliation atomically removes the stale local draft operation and opens review", async () => {
+  const testDatabase = await openMigratedDatabase();
+  try {
+    const session = await createReceiptSession(testDatabase.database, householdA, {
+      uri: "file:///receipts/reconciled-source.jpg",
+      name: "reconciled-source.jpg",
+    });
+    const operationId = `receipt-draft:${session.id}`;
+    await enqueueOperation(testDatabase.database, householdA, {
+      operationId,
+      kind: "receipt_draft_create",
+      payload: {
+        sessionId: session.id,
+        uri: session.source_uri,
+        originalName: session.source_name,
+      },
+    });
+    await markOperationSending(testDatabase.database, householdA, operationId);
+    await markOperationFailed(testDatabase.database, householdA, operationId, "response was lost");
+
+    const reconciled = await reconcileReceiptDraftSession(testDatabase.database, householdA, {
+      sessionId: session.id,
+      operationId,
+      serverDraftId: "draft-reconciled",
+    });
+
+    assert.equal(await outboxOperation(testDatabase.database, householdA, operationId), null);
+    assert.equal(reconciled.status, "review");
+    assert.equal(reconciled.server_draft_id, "draft-reconciled");
+    assert.equal(reconciled.confirm_operation_id, "confirm:draft-reconciled");
+    assert.equal(reconciled.source_uri, session.source_uri);
+    assert.equal((await activeReceiptSession(testDatabase.database, householdA))?.id, session.id);
+  } finally {
+    testDatabase.close();
+  }
+});
+
+test("server intake reconciliation refuses to consume an operation that is actively sending", async () => {
+  const testDatabase = await openMigratedDatabase();
+  try {
+    const session = await createReceiptSession(testDatabase.database, householdA, {
+      uri: "file:///receipts/sending-source.jpg",
+      name: "sending-source.jpg",
+    });
+    const operationId = `receipt-draft:${session.id}`;
+    await enqueueOperation(testDatabase.database, householdA, {
+      operationId,
+      kind: "receipt_draft_create",
+      payload: {
+        sessionId: session.id,
+        uri: session.source_uri,
+        originalName: session.source_name,
+      },
+    });
+    await markOperationSending(testDatabase.database, householdA, operationId);
+
+    await assert.rejects(
+      reconcileReceiptDraftSession(testDatabase.database, householdA, {
+        sessionId: session.id,
+        operationId,
+        serverDraftId: "draft-should-not-bind",
+      }),
+      /changed during intake reconciliation/,
+    );
+    assert.equal((await outboxOperation(testDatabase.database, householdA, operationId))?.state, "sending");
+    assert.equal((await receiptSession(testDatabase.database, householdA, session.id))?.status, "selected");
+  } finally {
+    testDatabase.close();
+  }
+});
+
 test("receipt confirmation renewal rotates only a review session in its household scope", async () => {
   const testDatabase = await openMigratedDatabase();
   try {
@@ -363,7 +546,7 @@ test("receipt confirmation renewal rotates only a review session in its househol
     });
 
     await assert.rejects(
-      renewReceiptConfirmationOperation(testDatabase.database, householdA, session.id),
+      renewReceiptConfirmationOperation(testDatabase.database, householdA, session.id, "confirm:draft-renewal"),
       /not available for confirmation/,
     );
 
@@ -375,7 +558,12 @@ test("receipt confirmation renewal rotates only a review session in its househol
     assert.equal(originalOperationId, "confirm:draft-renewal");
 
     await assert.rejects(
-      renewReceiptConfirmationOperation(testDatabase.database, householdAOtherMember, session.id),
+      renewReceiptConfirmationOperation(
+        testDatabase.database,
+        householdAOtherMember,
+        session.id,
+        originalOperationId ?? "",
+      ),
       /not available for confirmation/,
     );
     assert.equal(
@@ -383,8 +571,22 @@ test("receipt confirmation renewal rotates only a review session in its househol
       originalOperationId,
     );
 
-    const nextOperationId = await renewReceiptConfirmationOperation(testDatabase.database, householdA, session.id);
+    assert.ok(originalOperationId);
+    const nextOperationId = await renewReceiptConfirmationOperation(
+      testDatabase.database,
+      householdA,
+      session.id,
+      originalOperationId,
+    );
     assert.notEqual(nextOperationId, originalOperationId);
+    assert.equal(
+      (await receiptSession(testDatabase.database, householdA, session.id))?.confirm_operation_id,
+      nextOperationId,
+    );
+    assert.equal(
+      await renewReceiptConfirmationOperation(testDatabase.database, householdA, session.id, originalOperationId),
+      nextOperationId,
+    );
     assert.equal(
       (await receiptSession(testDatabase.database, householdA, session.id))?.confirm_operation_id,
       nextOperationId,
@@ -415,7 +617,7 @@ test("outbox restart recovery preserves cross-operation order and household isol
       operationId: "receipt-create-1",
       kind: "receipt_draft_create",
       payload: originalPayloads[1],
-      eventAt: "2026-11-21T08:01:00.000Z",
+      eventAt: "2026-11-21T08:00:00.000Z",
     });
     await enqueueOperation(testDatabase.database, householdA, {
       operationId: "confirm-purchase-1",
@@ -438,6 +640,7 @@ test("outbox restart recovery preserves cross-operation order and household isol
 
   try {
     testDatabase = await openMigratedDatabase(temporary.filename);
+    assert.deepEqual(await pendingOutbox(testDatabase.database, householdA), []);
     await recoverInterruptedOperations(testDatabase.database, householdA);
 
     const pending = await pendingOutbox(testDatabase.database, householdA);
@@ -491,6 +694,11 @@ test("outbox persistence preserves scoped identity, retry transitions, and faile
       kind: "stock_action",
       payload: { lotId: "lot-apple", quantity: 1, unit: "piece" },
     });
+    await enqueueOperation(testDatabase.database, householdB, {
+      operationId: "stock-action-first",
+      kind: "stock_action",
+      payload: { lotId: "lot-apple", quantity: 1, unit: "piece" },
+    });
     await enqueueOperation(testDatabase.database, householdA, {
       operationId: "stock-action-second",
       kind: "stock_action",
@@ -531,12 +739,18 @@ test("outbox persistence preserves scoped identity, retry transitions, and faile
       "stock-action-first",
     ]);
     assert.equal((await outboxOperation(testDatabase.database, householdAOtherMember, "stock-action-first"))?.state, "pending");
+    assert.equal((await outboxOperation(testDatabase.database, householdB, "stock-action-first"))?.state, "pending");
 
     await assert.rejects(
       discardFailedOperation(testDatabase.database, householdA, "stock-action-first"),
       /no longer available for recovery/,
     );
+    await clearOperation(testDatabase.database, householdA, "stock-action-first");
+    assert.deepEqual(await pendingOutbox(testDatabase.database, householdA), []);
     await discardFailedOperation(testDatabase.database, householdA, "stock-action-second");
+    assert.deepEqual((await pendingOutbox(testDatabase.database, householdA)).map((row) => row.operation_id), [
+      "stock-action-third",
+    ]);
     assert.equal(await outboxOperation(testDatabase.database, householdA, "stock-action-second"), null);
 
     await clearOperation(testDatabase.database, householdA, "stock-action-third");

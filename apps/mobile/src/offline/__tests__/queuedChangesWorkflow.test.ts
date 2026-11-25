@@ -48,6 +48,9 @@ function makeRuntime() {
     discardFailedOperation: async (operationId) => {
       events.push(`discard:${operationId}`);
     },
+    cleanupDiscardedOperation: async (queued) => {
+      events.push(`cleanup:${queued.operation_id}`);
+    },
     synchronizeHouseholdState: async () => {
       events.push("synchronize");
       return { succeeded: 0, failed: 0 };
@@ -110,6 +113,7 @@ test("discard refreshes authoritative pantry before removal and can recover foll
   assert.deepEqual(events, [
     "refreshHouseholdPantry",
     "discard:consume-1",
+    "cleanup:consume-1",
     "replay",
     "refreshLocal",
     "refreshRemote",

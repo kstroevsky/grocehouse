@@ -20,6 +20,7 @@ export interface HouseholdDatabaseBootstrap<Database> {
   refreshLocal(database: Database): Promise<void>;
   replayQueuedOperations(database: Database): Promise<unknown>;
   refreshRemote(database: Database): Promise<void>;
+  closeDatabase?(database: Database): Promise<void>;
   onDatabase(database: Database): void;
   onError(reason: unknown): void;
 }
@@ -27,14 +28,25 @@ export interface HouseholdDatabaseBootstrap<Database> {
 export async function initializeHouseholdDatabase<Database>(
   dependencies: HouseholdDatabaseBootstrap<Database>,
 ): Promise<void> {
+  let database: Database | null = null;
+  let published = false;
   try {
-    const database = await dependencies.openDatabase();
+    database = await dependencies.openDatabase();
     if (!dependencies.isActive()) return;
 
     await dependencies.recoverInterruptedOperations(database);
+    if (!dependencies.isActive()) return;
     await dependencies.refreshLocal(database);
+    if (!dependencies.isActive()) return;
+
+    dependencies.onDatabase(database);
+    published = true;
+    if (!dependencies.isActive()) return;
+
     await dependencies.replayQueuedOperations(database);
+    if (!dependencies.isActive()) return;
     await dependencies.refreshLocal(database);
+    if (!dependencies.isActive()) return;
 
     try {
       await dependencies.refreshRemote(database);
@@ -42,9 +54,16 @@ export async function initializeHouseholdDatabase<Database>(
       if (dependencies.isActive()) dependencies.onError(reason);
     }
 
-    if (dependencies.isActive()) dependencies.onDatabase(database);
   } catch (reason) {
     if (dependencies.isActive()) dependencies.onError(reason);
+  } finally {
+    if (database !== null && !published && dependencies.closeDatabase) {
+      try {
+        await dependencies.closeDatabase(database);
+      } catch (reason) {
+        if (dependencies.isActive()) dependencies.onError(reason);
+      }
+    }
   }
 }
 

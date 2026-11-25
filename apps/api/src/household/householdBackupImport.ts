@@ -10,6 +10,7 @@ import { HOUSEHOLD_BACKUP_V1_TABLE_SCHEMAS } from "./householdBackupV1Schema.js"
 
 interface LiveTableSchema {
   columns: Set<string>;
+  columnTypes: Map<string, string>;
   primaryKey: string[];
 }
 
@@ -35,8 +36,13 @@ function quoteIdentifier(identifier: string): string {
 }
 
 async function loadTableSchemas(db: DatabaseSession): Promise<Record<HouseholdBackupTable, LiveTableSchema>> {
-  const columns = await db.query<{ table_name: string; column_name: string; ordinal_position: number }>(
-    `SELECT table_name,column_name,ordinal_position
+  const columns = await db.query<{
+    table_name: string;
+    column_name: string;
+    data_type: string;
+    ordinal_position: number;
+  }>(
+    `SELECT table_name,column_name,data_type,ordinal_position
        FROM information_schema.columns
       WHERE table_schema='public' AND table_name=ANY($1::text[])
       ORDER BY table_name,ordinal_position`,
@@ -61,10 +67,14 @@ async function loadTableSchemas(db: DatabaseSession): Promise<Record<HouseholdBa
   );
 
   const schemas = {} as Record<HouseholdBackupTable, LiveTableSchema>;
-  for (const table of HOUSEHOLD_BACKUP_TABLES) schemas[table] = { columns: new Set(), primaryKey: [] };
+  for (const table of HOUSEHOLD_BACKUP_TABLES) {
+    schemas[table] = { columns: new Set(), columnTypes: new Map(), primaryKey: [] };
+  }
   for (const row of columns.rows) {
     if (HOUSEHOLD_BACKUP_TABLES.includes(row.table_name as HouseholdBackupTable)) {
-      schemas[row.table_name as HouseholdBackupTable].columns.add(row.column_name);
+      const schema = schemas[row.table_name as HouseholdBackupTable];
+      schema.columns.add(row.column_name);
+      schema.columnTypes.set(row.column_name, row.data_type);
     }
   }
   for (const row of primaryKeys.rows) {
@@ -174,12 +184,24 @@ async function insertRow(
   db: DatabaseSession,
   table: HouseholdBackupTable,
   row: HouseholdBackupRow,
+  liveSchema: LiveTableSchema,
 ): Promise<void> {
   const columns = HOUSEHOLD_BACKUP_V1_TABLE_SCHEMAS[table].columns;
-  const placeholders = columns.map((_, index) => `$${index + 1}`).join(",");
+  const placeholders = columns.map((column, index) => {
+    const type = liveSchema.columnTypes.get(column);
+    return type === "json" || type === "jsonb"
+      ? `$${index + 1}::${type}`
+      : `$${index + 1}`;
+  }).join(",");
   await db.query(
     `INSERT INTO ${quoteIdentifier(table)}(${columns.map(quoteIdentifier).join(",")}) VALUES(${placeholders})`,
-    columns.map((column) => row[column]),
+    columns.map((column) => {
+      const value = row[column];
+      const type = liveSchema.columnTypes.get(column);
+      return (type === "json" || type === "jsonb") && value !== null && value !== undefined
+        ? JSON.stringify(value)
+        : value;
+    }),
   );
 }
 
@@ -187,7 +209,7 @@ export async function importHouseholdBackup(db: Database, backup: HouseholdBacku
   return db.transaction(async (tx) => {
     await tx.exec("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE");
     await tx.query("SELECT id FROM households WHERE id=$1 FOR UPDATE", [backup.householdId]);
-    await loadTableSchemas(tx);
+    const liveSchemas = await loadTableSchemas(tx);
     const existingByTable = blankCounts();
     const insertedByTable = blankCounts();
     const missing = new Map<HouseholdBackupTable, HouseholdBackupRow[]>();
@@ -220,7 +242,7 @@ export async function importHouseholdBackup(db: Database, backup: HouseholdBacku
     for (const table of HOUSEHOLD_BACKUP_TABLES) {
       const rows = rowsForInsert(table, missing.get(table) ?? []);
       for (const row of rows) {
-        await insertRow(tx, table, row);
+        await insertRow(tx, table, row, liveSchemas[table]);
         insertedByTable[table] += 1;
       }
     }

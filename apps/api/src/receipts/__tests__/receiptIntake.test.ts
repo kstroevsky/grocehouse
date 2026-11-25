@@ -11,6 +11,7 @@ import { edekaReceipt } from "@groceries/testing";
 import type { Database } from "../../db/client.js";
 import { createTestDatabase } from "../../db/testDatabase.js";
 import { registerP1Routes, type ReceiptExtractionStrategy } from "../../p1.js";
+import { pngUploadBytes } from "../../testing/receiptImageFixtures.js";
 import { createLocalReceiptMediaStore } from "../receiptMediaStore.js";
 
 type ReceiptExtractor = (imagePath: string, draftId: string) => Promise<ReceiptDraft>;
@@ -76,7 +77,7 @@ async function uploadImage(
 test("valid empty extraction falls back to a second durable extraction attempt", async () => {
   const db = await createTestDatabase();
   const mediaRoot = await mkdtemp(join(tmpdir(), "groceries-receipt-media-test-"));
-  const bytes = Buffer.from("receipt that needs parser fallback");
+  const bytes = pngUploadBytes("receipt that needs parser fallback");
   const primary: ReceiptExtractor = async (_imagePath, draftId) => ({
     ...testDraft(draftId),
     parser: { provider: "retailer-parser", version: "retailer-v1" },
@@ -178,7 +179,7 @@ test("draft integrity checks follow reviewed line corrections", async () => {
     const created = await uploadImage(
       app,
       "integrity-review-intake-001",
-      Buffer.from("receipt for integrity review"),
+      pngUploadBytes("receipt for integrity review"),
     );
     assert.equal(created.statusCode, 200, created.body);
     const draft = created.json<{ draft: ReceiptDraft }>().draft;
@@ -232,7 +233,7 @@ test("provider failure falls back while preserving the failed attempt", async ()
     const response = await uploadImage(
       app,
       "fallback-error-intake-001",
-      Buffer.from("receipt with provider failure"),
+      pngUploadBytes("receipt with provider failure"),
     );
     assert.equal(response.statusCode, 200, response.body);
 
@@ -261,7 +262,7 @@ test("provider failure falls back while preserving the failed attempt", async ()
 test("image intake survives extraction failure and retries with stable source identity", async () => {
   const db = await createTestDatabase();
   const mediaRoot = await mkdtemp(join(tmpdir(), "groceries-receipt-media-test-"));
-  const bytes = Buffer.from("durable receipt image bytes");
+  const bytes = pngUploadBytes("durable receipt image bytes");
   let extractorCalls = 0;
   let failExtraction = true;
   const extractor: ReceiptExtractor = async (imagePath, draftId) => {
@@ -310,7 +311,7 @@ test("image intake survives extraction failure and retries with stable source id
     assert.equal(statusBody.intake.attempts, 1);
     assert.equal(statusBody.intake.source.sha256.length, 64);
 
-    const changed = await uploadImage(app, "durable-intake-001", Buffer.from("different image bytes"));
+    const changed = await uploadImage(app, "durable-intake-001", pngUploadBytes("different image bytes"));
     assert.equal(changed.statusCode, 409, changed.body);
     assert.equal(extractorCalls, 1);
 
@@ -347,7 +348,7 @@ test("image intake survives extraction failure and retries with stable source id
     assert.equal(replay.json<{ draft: { id: string } }>().draft.id, draftId);
     assert.equal(extractorCalls, 2, "completed resubmission must not run OCR again");
 
-    const changedAfterSuccess = await uploadImage(app, "durable-intake-001", Buffer.from("changed after success"));
+    const changedAfterSuccess = await uploadImage(app, "durable-intake-001", pngUploadBytes("changed after success"));
     assert.equal(changedAfterSuccess.statusCode, 409, changedAfterSuccess.body);
     assert.equal(extractorCalls, 2);
 
@@ -381,7 +382,7 @@ test("image intake survives extraction failure and retries with stable source id
 test("concurrent duplicate image submissions produce one logical extraction and draft", async () => {
   const db = await createTestDatabase();
   const mediaRoot = await mkdtemp(join(tmpdir(), "groceries-receipt-media-test-"));
-  const bytes = Buffer.from("concurrent durable receipt");
+  const bytes = pngUploadBytes("concurrent durable receipt");
   let extractorCalls = 0;
   let entered!: () => void;
   let release!: () => void;
@@ -426,7 +427,7 @@ test("concurrent duplicate image submissions produce one logical extraction and 
 test("separate API instances cannot claim the same receipt extraction concurrently", async () => {
   const db = await createTestDatabase();
   const mediaRoot = await mkdtemp(join(tmpdir(), "groceries-receipt-media-test-"));
-  const bytes = Buffer.from("cross-instance durable receipt");
+  const bytes = pngUploadBytes("cross-instance durable receipt");
   let extractorCalls = 0;
   let entered!: () => void;
   let release!: () => void;
@@ -447,7 +448,11 @@ test("separate API instances cannot claim the same receipt extraction concurrent
     await enteredPromise;
 
     const concurrent = await uploadImage(secondApp, "cross-instance-intake-001", bytes);
-    assert.equal(concurrent.statusCode, 409, concurrent.body);
+    assert.equal(concurrent.statusCode, 503, concurrent.body);
+    assert.equal(
+      concurrent.json<{ message: string }>().message,
+      "Receipt intake extraction is already in progress",
+    );
 
     release();
     const completed = await firstResponse;
@@ -484,6 +489,146 @@ test("separate API instances cannot claim the same receipt extraction concurrent
   }
 });
 
+test("late receipt extraction converges after a replacement owner completes", async () => {
+  const db = await createTestDatabase();
+  const mediaRoot = await mkdtemp(join(tmpdir(), "groceries-receipt-media-test-"));
+  const bytes = pngUploadBytes("superseded receipt completion");
+  let firstEntered!: () => void;
+  let releaseFirst!: () => void;
+  const firstEnteredPromise = new Promise<void>((resolve) => { firstEntered = resolve; });
+  const releaseFirstPromise = new Promise<void>((resolve) => { releaseFirst = resolve; });
+  const firstApp = await createApp(
+    db,
+    mediaRoot,
+    async (_imagePath, draftId) => {
+      firstEntered();
+      await releaseFirstPromise;
+      return testDraft(draftId);
+    },
+    "test-process-stale-first",
+  );
+  const secondApp = await createApp(
+    db,
+    mediaRoot,
+    async (_imagePath, draftId) => testDraft(draftId),
+    "test-process-stale-second",
+  );
+  let firstResponse: ReturnType<typeof uploadImage> | undefined;
+
+  try {
+    firstResponse = uploadImage(firstApp, "superseded-intake-completed", bytes);
+    await firstEnteredPromise;
+    await db.query(
+      `UPDATE receipt_intakes SET processing_started_at=$1 WHERE client_intake_id=$2`,
+      [new Date(Date.now() - 120_000).toISOString(), "superseded-intake-completed"],
+    );
+
+    const replacement = await uploadImage(secondApp, "superseded-intake-completed", bytes);
+    assert.equal(replacement.statusCode, 200, replacement.body);
+
+    releaseFirst();
+    const late = await firstResponse;
+    assert.equal(late.statusCode, 200, late.body);
+    assert.deepEqual(late.json(), replacement.json());
+
+    const intake = await db.query<{
+      state: string;
+      attempt_count: number;
+    } & Record<string, unknown>>(
+      `SELECT state, attempt_count FROM receipt_intakes WHERE client_intake_id=$1`,
+      ["superseded-intake-completed"],
+    );
+    const attempts = await db.query<{
+      attempt_number: number;
+      state: string;
+    } & Record<string, unknown>>(
+      `SELECT attempt_number, state
+         FROM receipt_extraction_attempts
+        ORDER BY attempt_number`,
+    );
+    assert.deepEqual(
+      [intake.rows[0]?.state, Number(intake.rows[0]?.attempt_count)],
+      ["completed", 2],
+    );
+    assert.deepEqual(
+      attempts.rows.map((row) => [Number(row.attempt_number), row.state]),
+      [[1, "failed"], [2, "completed"]],
+    );
+  } finally {
+    releaseFirst();
+    await firstResponse?.catch(() => undefined);
+    await firstApp.close();
+    await secondApp.close();
+    await db.close();
+    await rm(mediaRoot, { recursive: true, force: true });
+  }
+});
+
+test("late receipt extraction stays retryable while a replacement owner is processing", async () => {
+  const db = await createTestDatabase();
+  const mediaRoot = await mkdtemp(join(tmpdir(), "groceries-receipt-media-test-"));
+  const bytes = pngUploadBytes("superseded receipt still processing");
+  let firstEntered!: () => void;
+  let releaseFirst!: () => void;
+  let secondEntered!: () => void;
+  let releaseSecond!: () => void;
+  const firstEnteredPromise = new Promise<void>((resolve) => { firstEntered = resolve; });
+  const releaseFirstPromise = new Promise<void>((resolve) => { releaseFirst = resolve; });
+  const secondEnteredPromise = new Promise<void>((resolve) => { secondEntered = resolve; });
+  const releaseSecondPromise = new Promise<void>((resolve) => { releaseSecond = resolve; });
+  const firstApp = await createApp(
+    db,
+    mediaRoot,
+    async (_imagePath, draftId) => {
+      firstEntered();
+      await releaseFirstPromise;
+      return testDraft(draftId);
+    },
+    "test-process-retryable-first",
+  );
+  const secondApp = await createApp(
+    db,
+    mediaRoot,
+    async (_imagePath, draftId) => {
+      secondEntered();
+      await releaseSecondPromise;
+      return testDraft(draftId);
+    },
+    "test-process-retryable-second",
+  );
+  let firstResponse: ReturnType<typeof uploadImage> | undefined;
+  let secondResponse: ReturnType<typeof uploadImage> | undefined;
+
+  try {
+    firstResponse = uploadImage(firstApp, "superseded-intake-processing", bytes);
+    await firstEnteredPromise;
+    await db.query(
+      `UPDATE receipt_intakes SET processing_started_at=$1 WHERE client_intake_id=$2`,
+      [new Date(Date.now() - 120_000).toISOString(), "superseded-intake-processing"],
+    );
+
+    secondResponse = uploadImage(secondApp, "superseded-intake-processing", bytes);
+    await secondEnteredPromise;
+
+    releaseFirst();
+    const late = await firstResponse;
+    assert.equal(late.statusCode, 503, late.body);
+
+    releaseSecond();
+    const replacement = await secondResponse;
+    assert.equal(replacement.statusCode, 200, replacement.body);
+  } finally {
+    releaseFirst();
+    releaseSecond();
+    await firstResponse?.catch(() => undefined);
+    await secondResponse?.catch(() => undefined);
+    await firstApp.close();
+    await secondApp.close();
+    await db.close();
+    await rm(mediaRoot, { recursive: true, force: true });
+  }
+});
+
 const postgresDatabaseUrl = process.env.GROCERIES_TRANSACTION_POSTGRES_URL;
 
 test("separate PostgreSQL API instances serialize receipt extraction claims", { skip: !postgresDatabaseUrl }, async () => {
@@ -502,7 +647,7 @@ test("separate PostgreSQL API instances serialize receipt extraction claims", { 
   });
   const secondDb = await openDatabase(postgresDatabaseUrl!);
   const mediaRoot = await mkdtemp(join(tmpdir(), "groceries-postgres-receipt-media-test-"));
-  const bytes = Buffer.from(`postgres concurrent receipt ${suffix}`);
+  const bytes = pngUploadBytes(`postgres concurrent receipt ${suffix}`);
   let extractorCalls = 0;
   let entered!: () => void;
   let release!: () => void;
@@ -539,7 +684,11 @@ test("separate PostgreSQL API instances serialize receipt extraction claims", { 
     await enteredPromise;
 
     const concurrent = await uploadImage(secondApp, intakeId, bytes, accessHeaders);
-    assert.equal(concurrent.statusCode, 409, concurrent.body);
+    assert.equal(concurrent.statusCode, 503, concurrent.body);
+    assert.equal(
+      concurrent.json<{ message: string }>().message,
+      "Receipt intake extraction is already in progress",
+    );
 
     release();
     const completed = await firstResponse;
@@ -587,7 +736,7 @@ test("separate PostgreSQL API instances serialize receipt extraction claims", { 
 test("retry recovers an interrupted processing attempt after server restart", async () => {
   const db = await createTestDatabase();
   const mediaRoot = await mkdtemp(join(tmpdir(), "groceries-receipt-media-test-"));
-  const bytes = Buffer.from("restart recovery receipt");
+  const bytes = pngUploadBytes("restart recovery receipt");
   const firstApp = await createApp(
     db,
     mediaRoot,
@@ -619,7 +768,11 @@ test("retry recovers an interrupted processing attempt after server restart", as
     );
     try {
       const prematureRetry = await restartedApp.inject({ method: "POST", url: "/receipt-intakes/restart-intake-001/retry" });
-      assert.equal(prematureRetry.statusCode, 409, prematureRetry.body);
+      assert.equal(prematureRetry.statusCode, 503, prematureRetry.body);
+      assert.equal(
+        prematureRetry.json<{ message: string }>().message,
+        "Receipt intake extraction is already in progress",
+      );
       const beforeRecovery = await db.query<{ count: number } & Record<string, unknown>>(
         `SELECT count(*)::int AS count FROM receipt_extraction_attempts`,
       );
@@ -685,7 +838,7 @@ test("receipt intakes are isolated by household while equal members share access
   const headersC = { "x-groceries-household-id": householdTwo, "x-groceries-member-id": memberC };
 
   try {
-    const created = await uploadImage(app, "household-intake-001", Buffer.from("household receipt"), headersA);
+    const created = await uploadImage(app, "household-intake-001", pngUploadBytes("household receipt"), headersA);
     assert.equal(created.statusCode, 200, created.body);
     assert.equal(extractorCalls, 1);
 
@@ -731,7 +884,7 @@ test("a pre-intake image draft upgrades on resubmission without rerunning extrac
   const intakeId = "legacy-image-intake-001";
   const sourceId = `source:${intakeId}`;
   const draftId = `draft:${intakeId}`;
-  const bytes = Buffer.from("pre-intake retained receipt");
+  const bytes = pngUploadBytes("pre-intake retained receipt");
   const sourceSha256 = createHash("sha256").update(bytes).digest("hex");
   const draft = testDraft(draftId);
   await db.query(

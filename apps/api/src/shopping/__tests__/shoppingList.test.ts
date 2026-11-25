@@ -37,6 +37,20 @@ async function seed(db: Database) {
   );
 }
 
+test("explicit shopping intent keeps malformed request handling at 400 without side effects", async (context) => {
+  const { app, db } = await createTestServer();
+  context.after(() => app.close());
+  await seed(db);
+
+  const response = await app.inject({ method: "POST", url: "/shopping/intents", headers: headers(), payload: {} });
+  assert.equal(response.statusCode, 400, response.body);
+
+  const intents = await db.query<{ count: number }>("SELECT count(*)::int AS count FROM shopping_intents");
+  const operations = await db.query<{ count: number }>("SELECT count(*)::int AS count FROM operation_intents");
+  assert.equal(intents.rows[0]?.count, 0);
+  assert.equal(operations.rows[0]?.count, 0);
+});
+
 test("explicit shopping intent is household-scoped, replay-safe, and resolves without creating purchase evidence", async (context) => {
   const { app, db } = await createTestServer();
   context.after(() => app.close());

@@ -27,7 +27,9 @@ export function registerStockMovementRoutes(
 ): void {
   app.post<{ Params: { lotId: string } }>("/lots/:lotId/action", async (request) => {
     const access = accessFor(request);
-    const body = stockActionRequestSchema.parse(request.body);
+    const parsed = stockActionRequestSchema.safeParse(request.body);
+    if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "Invalid stock action request");
+    const body = parsed.data;
     const storageOperationId = operationStorageId(access.householdId, body.operationId);
     const hash = payloadHash({
       kind: body.kind,
@@ -93,7 +95,9 @@ export function registerStockMovementRoutes(
 
   app.post<{ Params: { lotId: string } }>("/lots/:lotId/correct", async (request) => {
     const access = accessFor(request);
-    const body = correctStockRequestSchema.parse(request.body);
+    const parsed = correctStockRequestSchema.safeParse(request.body);
+    if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "Invalid stock correction request");
+    const body = parsed.data;
     const storageOperationId = operationStorageId(access.householdId, body.operationId);
     const hash = payloadHash({
       kind: "correction",
@@ -178,7 +182,9 @@ export function registerStockMovementRoutes(
 
   app.post<{ Params: { movementId: string } }>("/movements/:movementId/undo", async (request) => {
     const access = accessFor(request);
-    const body = undoMovementRequestSchema.parse(request.body);
+    const parsed = undoMovementRequestSchema.safeParse(request.body);
+    if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "Invalid movement undo request");
+    const body = parsed.data;
     const storageOperationId = operationStorageId(access.householdId, body.operationId);
     const hash = payloadHash({ kind: "undo", movementId: request.params.movementId });
     const result = await db.transaction(async (tx) => {

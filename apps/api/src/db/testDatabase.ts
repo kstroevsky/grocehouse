@@ -1,9 +1,5 @@
-import { readdir, readFile } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import { openDatabase, type Database } from "./client.js";
-
-const migrationsDirectory = resolve(dirname(fileURLToPath(import.meta.url)), "../../db/migrations");
+import { runMigrations } from "./migrationRunner.js";
 
 interface TestDatabaseOptions {
   databaseUrl?: string;
@@ -20,12 +16,7 @@ export async function createTestDatabase(options: TestDatabaseOptions = {}): Pro
       await db.exec("DROP SCHEMA public CASCADE; CREATE SCHEMA public");
     }
 
-    const migrations = (await readdir(migrationsDirectory))
-      .filter((name) => name.endsWith(".sql"))
-      .sort();
-    for (const name of migrations) {
-      await db.exec(await readFile(resolve(migrationsDirectory, name), "utf8"));
-    }
+    await runMigrations(db);
     return db;
   } catch (error) {
     await db.close();

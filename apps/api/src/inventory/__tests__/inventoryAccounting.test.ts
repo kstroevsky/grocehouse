@@ -99,6 +99,61 @@ test("pantry includes positive stock lots without a purchase origin", async (con
   assert.equal("paidMinor" in item, false);
 });
 
+test("inventory writes reject malformed requests without durable effects", async (context) => {
+  const { app, db } = await createHarness();
+  context.after(() => app.close());
+
+  const [lot] = await createConfirmedLots(app, "inventory-malformed-write-1");
+  assert.ok(lot);
+  const before = await db.query<{
+    remaining_quantity: number | string;
+    intents: number | string;
+    movements: number | string;
+  } & Record<string, unknown>>(
+    `SELECT lot.remaining_quantity,
+            (SELECT count(*) FROM operation_intents) AS intents,
+            (SELECT count(*) FROM stock_movements) AS movements
+       FROM stock_lots lot
+      WHERE lot.id=$1`,
+    [lot.lotId],
+  );
+
+  const malformedAction = await app.inject({
+    method: "POST",
+    url: `/lots/${encodeURIComponent(lot.lotId)}/action`,
+    payload: {},
+  });
+  assert.equal(malformedAction.statusCode, 400, malformedAction.body);
+
+  const malformedCorrection = await app.inject({
+    method: "POST",
+    url: `/lots/${encodeURIComponent(lot.lotId)}/correct`,
+    payload: {},
+  });
+  assert.equal(malformedCorrection.statusCode, 400, malformedCorrection.body);
+
+  const malformedUndo = await app.inject({
+    method: "POST",
+    url: "/movements/missing-movement/undo",
+    payload: {},
+  });
+  assert.equal(malformedUndo.statusCode, 400, malformedUndo.body);
+
+  const after = await db.query<{
+    remaining_quantity: number | string;
+    intents: number | string;
+    movements: number | string;
+  } & Record<string, unknown>>(
+    `SELECT lot.remaining_quantity,
+            (SELECT count(*) FROM operation_intents) AS intents,
+            (SELECT count(*) FROM stock_movements) AS movements
+       FROM stock_lots lot
+      WHERE lot.id=$1`,
+    [lot.lotId],
+  );
+  assert.deepEqual(after.rows[0], before.rows[0]);
+});
+
 test("stock actions and reversals preserve a replayable quantity ledger", async (context) => {
   const { app, db } = await createHarness();
   context.after(() => app.close());
@@ -163,6 +218,10 @@ test("stock actions and reversals preserve a replayable quantity ledger", async 
     payload: discardPayload,
   });
   assert.equal(discarded.statusCode, 200, discarded.body);
+  assert.equal(
+    discarded.json<{ result: { remaining: number } }>().result.remaining,
+    lot.remaining - (quantity * 2),
+  );
   await assertLotLedgerReconciles(db, lot.lotId);
 
   const undoPayload = { operationId: "inventory-undo-0001" };
@@ -181,6 +240,23 @@ test("stock actions and reversals preserve a replayable quantity ledger", async 
   assert.deepEqual(duplicateUndos.map((response) => response.statusCode), [200, 200]);
   const undoResult = duplicateUndos[0].json<{ result: { movementId: string; reversesMovementId: string } }>().result;
   assert.deepEqual(duplicateUndos[1].json().result, undoResult);
+
+  const afterLaterMovementUndo = await db.query<{
+    remaining_quantity: number | string;
+    reversal_count: number | string;
+  } & Record<string, unknown>>(
+    `SELECT lot.remaining_quantity,
+            count(movement.id)::int AS reversal_count
+       FROM stock_lots lot
+       LEFT JOIN stock_movements movement
+         ON movement.lot_id=lot.id
+        AND movement.reverses_movement_id=$2
+      WHERE lot.id=$1
+      GROUP BY lot.id`,
+    [lot.lotId, consumedResult.movementId],
+  );
+  assert.equal(Number(afterLaterMovementUndo.rows[0]?.remaining_quantity), lot.remaining - quantity);
+  assert.equal(Number(afterLaterMovementUndo.rows[0]?.reversal_count), 1);
 
   const secondUndo = await app.inject({
     method: "POST",
@@ -209,6 +285,26 @@ test("stock actions and reversals preserve a replayable quantity ledger", async 
     }),
   ]);
   assert.deepEqual(competingDiscardUndos.map((response) => response.statusCode).sort(), [200, 409]);
+  const finalLot = await db.query<{
+    remaining_quantity: number | string;
+    consume_count: number | string;
+    discard_count: number | string;
+    reversal_count: number | string;
+  } & Record<string, unknown>>(
+    `SELECT lot.remaining_quantity,
+            count(movement.id) FILTER (WHERE movement.kind='consume')::int AS consume_count,
+            count(movement.id) FILTER (WHERE movement.kind='discard')::int AS discard_count,
+            count(movement.id) FILTER (WHERE movement.kind='reversal')::int AS reversal_count
+       FROM stock_lots lot
+       LEFT JOIN stock_movements movement ON movement.lot_id=lot.id
+      WHERE lot.id=$1
+      GROUP BY lot.id`,
+    [lot.lotId],
+  );
+  assert.equal(Number(finalLot.rows[0]?.remaining_quantity), lot.remaining);
+  assert.equal(Number(finalLot.rows[0]?.consume_count), 1);
+  assert.equal(Number(finalLot.rows[0]?.discard_count), 1);
+  assert.equal(Number(finalLot.rows[0]?.reversal_count), 2);
   await assertLotLedgerReconciles(db, lot.lotId);
 });
 

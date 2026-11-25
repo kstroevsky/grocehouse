@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 interface MobileActionFeedbackBindings {
   setBusy(busy: boolean): void;
@@ -6,13 +6,21 @@ interface MobileActionFeedbackBindings {
   setError(error: string | null): void;
 }
 
+export interface MobileActionFeedbackActivity {
+  activeBusyActions: number;
+}
+
 export function actionErrorMessage(reason: unknown): string {
   return reason instanceof Error ? reason.message : String(reason);
 }
 
-export function createMobileActionFeedbackActions(bindings: MobileActionFeedbackBindings) {
+export function createMobileActionFeedbackActions(
+  bindings: MobileActionFeedbackBindings,
+  activity: MobileActionFeedbackActivity = { activeBusyActions: 0 },
+) {
   async function runBusy(work: () => Promise<void>): Promise<boolean> {
-    bindings.setBusy(true);
+    activity.activeBusyActions += 1;
+    if (activity.activeBusyActions === 1) bindings.setBusy(true);
     bindings.setError(null);
     bindings.setMessage(null);
     try {
@@ -22,7 +30,8 @@ export function createMobileActionFeedbackActions(bindings: MobileActionFeedback
       bindings.setError(actionErrorMessage(reason));
       return false;
     } finally {
-      bindings.setBusy(false);
+      activity.activeBusyActions -= 1;
+      if (activity.activeBusyActions === 0) bindings.setBusy(false);
     }
   }
 
@@ -37,7 +46,8 @@ export function useMobileActionFeedback() {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const actions = createMobileActionFeedbackActions({ setBusy, setMessage, setError });
+  const activityRef = useRef<MobileActionFeedbackActivity>({ activeBusyActions: 0 });
+  const actions = createMobileActionFeedbackActions({ setBusy, setMessage, setError }, activityRef.current);
 
   return {
     busy,

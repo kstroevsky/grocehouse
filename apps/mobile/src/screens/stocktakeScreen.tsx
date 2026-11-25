@@ -30,7 +30,12 @@ export function StocktakeScreen(props: {
             <Text accessibilityRole="header" style={styles.title}>Stocktake</Text>
             <Text style={styles.subtitle}>{model.reviewedCount} of {props.stocktake.items.length} reviewed</Text>
           </View>
-          <Pressable accessibilityRole="button" accessibilityLabel="Back to Kitchen" onPress={props.onBack}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Back to Kitchen"
+            style={styles.linkButton}
+            onPress={props.onBack}
+          >
             <Text style={styles.link}>Kitchen</Text>
           </Pressable>
         </View>

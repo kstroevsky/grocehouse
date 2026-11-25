@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { lookupOpenFoodFactsProduct, normalizeGtin, searchOpenFoodFactsProducts } from "../productData.js";
+import {
+  fetchOpenPrices,
+  fetchUsdaFoodDetails,
+  lookupOpenFoodFactsProduct,
+  normalizeGtin,
+  searchOpenFoodFactsProducts,
+  searchUsdaFoods,
+} from "../productData.js";
 
 const validBarcode = "8711327624511";
 
@@ -80,8 +87,26 @@ test("Open Food Facts missing products return null and HTTP failures remain erro
   const missing = await lookupOpenFoodFactsProduct(validBarcode, async () => jsonResponse({ status: "failure" }));
   assert.equal(missing, null);
   await assert.rejects(
+    lookupOpenFoodFactsProduct(validBarcode, async () => jsonResponse({ message: "rate limited" }, 429)),
+    /HTTP 429/,
+  );
+  await assert.rejects(
     lookupOpenFoodFactsProduct(validBarcode, async () => jsonResponse({ message: "upstream failure" }, 503)),
     /HTTP 503/,
+  );
+});
+
+test("Open Food Facts malformed JSON and malformed search payloads remain provider errors", async () => {
+  await assert.rejects(
+    lookupOpenFoodFactsProduct(validBarcode, async () => new Response("{", {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    })),
+    (error: unknown) => error instanceof SyntaxError,
+  );
+
+  await assert.rejects(
+    searchOpenFoodFactsProducts("Lipton", async () => jsonResponse({ hits: {} })),
   );
 });
 
@@ -117,4 +142,114 @@ test("Open Food Facts search reports provider failures and rejects punctuation-o
     /HTTP 503/,
   );
   await assert.rejects(searchOpenFoodFactsProducts("---"), /product name or brand/);
+});
+
+test("Open Food Facts search preserves multiple valid matches when the provider result is ambiguous", async () => {
+  const products = await searchOpenFoodFactsProducts("Lipton strawberry", async () => jsonResponse({
+    hits: [
+      { code: validBarcode, product_name: "Lipton strawberry tea", brands: "Lipton" },
+      { code: "4006381333931", product_name: "Lipton strawberry zero", brands: "Lipton" },
+    ],
+  }));
+
+  assert.deepEqual(products.map((product) => product.barcode), [validBarcode, "4006381333931"]);
+});
+
+test("Open Prices filters malformed and mismatched observations and reports rate limits", async () => {
+  const observations = await fetchOpenPrices(validBarcode, async () => jsonResponse({
+    items: [
+      {
+        id: 101,
+        product_code: validBarcode,
+        product_name: "Green ice tea strawberry",
+        price: 1.79,
+        currency: "EUR",
+        receipt_quantity: 2,
+        location: { osm_name: "Kaufland" },
+        proof: { id: "proof-101" },
+      },
+      { id: 102, product_code: "4006381333931", price: 9.99, currency: "EUR" },
+      { id: 103, product_code: validBarcode, price: "1.99", currency: "EUR" },
+      { id: 104, product_code: validBarcode, price: 1.99 },
+      { product_code: validBarcode, price: 1.99, currency: "EUR" },
+    ],
+  }));
+
+  assert.deepEqual(observations, [{
+    id: "101",
+    productCode: validBarcode,
+    productName: "Green ice tea strawberry",
+    price: 1.79,
+    currency: "EUR",
+    date: undefined,
+    pricePer: undefined,
+    receiptQuantity: 2,
+    storeName: "Kaufland",
+    location: { osm_name: "Kaufland" },
+    proof: { id: "proof-101" },
+  }]);
+
+  await assert.rejects(
+    fetchOpenPrices(validBarcode, async () => jsonResponse({ detail: "rate limited" }, 429)),
+    /HTTP 429/,
+  );
+});
+
+test("USDA search filters malformed candidates and keeps provider failures visible", async () => {
+  const candidates = await searchUsdaFoods("rolled oats", "test-key", async () => jsonResponse({
+    foods: [
+      { fdcId: 123456, description: "Oats, rolled", dataType: "Foundation", foodCategory: "Cereal grains", score: 0.98 },
+      { fdcId: 0, description: "Zero id", dataType: "Foundation" },
+      { fdcId: "123457", description: "String id", dataType: "Foundation" },
+      { fdcId: 123458, description: "", dataType: "Foundation" },
+      { fdcId: 123459, description: "Missing type" },
+    ],
+  }));
+
+  assert.deepEqual(candidates, [{
+    fdcId: 123456,
+    description: "Oats, rolled",
+    dataType: "Foundation",
+    foodCategory: "Cereal grains",
+    score: 0.98,
+  }]);
+
+  await assert.rejects(
+    searchUsdaFoods("rolled oats", "test-key", async () => jsonResponse({ message: "unavailable" }, 503)),
+    /HTTP 503/,
+  );
+});
+
+test("provider timeout errors propagate and outbound requests carry an abort signal", async () => {
+  await assert.rejects(
+    searchUsdaFoods("rolled oats", "test-key", async (_input, init) => {
+      assert.ok(init?.signal);
+      assert.equal(init.signal.aborted, false);
+      const timeout = new Error("provider timed out");
+      timeout.name = "TimeoutError";
+      throw timeout;
+    }),
+    (error: unknown) => error instanceof Error && error.name === "TimeoutError",
+  );
+});
+
+test("USDA nutrition details preserve the provider payload and report rate limits", async () => {
+  const details = await fetchUsdaFoodDetails(123456, "test-key", async (_input, init) => {
+    assert.ok(init?.signal);
+    return jsonResponse({
+      fdcId: 123456,
+      description: "Oats, rolled",
+      foodNutrients: [{ nutrient: { name: "Protein" }, amount: 13.2 }],
+    });
+  });
+  assert.deepEqual(details, {
+    fdcId: 123456,
+    description: "Oats, rolled",
+    foodNutrients: [{ nutrient: { name: "Protein" }, amount: 13.2 }],
+  });
+
+  await assert.rejects(
+    fetchUsdaFoodDetails(123456, "test-key", async () => jsonResponse({ message: "rate limited" }, 429)),
+    /HTTP 429/,
+  );
 });
