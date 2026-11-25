@@ -50,7 +50,7 @@ Start the Expo development client with this command.
 pnpm --filter @groceries/mobile start
 ```
 
-Tracked native sources currently cover Android. The mobile package exposes both `android` and `ios` commands. The iOS native-project and supported distribution policy still need an explicit product/release decision. The oldest supported installed-client version also remains unresolved.
+Tracked native sources currently cover Android. The mobile package exposes both `android` and `ios` commands. The iOS native-project and supported distribution policy still need an explicit product/release decision. The application is pre-beta, so the project does not currently promise backwards compatibility with earlier installed builds.
 
 ## Environment configuration
 
@@ -75,7 +75,7 @@ The mobile SQLite schema is currently version `6`. Durable outbox rows are scope
 
 Receipt and recovery images selected on mobile are copied into app document storage before their durable outbox/session reference is created. Those local copies are transport staging files. Successful replay releases them only after the durable outbox row is cleared, and explicit discard removes the durable row before local cleanup. They are not part of the server backup set.
 
-`apps/mobile/src/localDb/__tests__/fixtures/v2-source-history.sql` freezes a schema-and-queue sample derived from Git commit `f824df82223a6094c13e0c7a5f477c478083532d`, where the mobile database schema was version `2`. Treat it as source-history characterization evidence. Installed-release support remains unresolved until the project chooses an old-client horizon and captures matching release or device fixtures. Changes affecting wire, authentication, or persisted queue compatibility keep that evidence gate open.
+`apps/mobile/src/localDb/__tests__/fixtures/v2-source-history.sql` freezes a schema-and-queue sample derived from Git commit `f824df82223a6094c13e0c7a5f477c478083532d`, where the mobile database schema was version `2`. Treat it as source-history characterization evidence. Because the application is pre-beta, earlier installed builds are not a supported compatibility target. Preserve migration and replay tests that protect current durable data, and establish an explicit installed-client support horizon before beta or any release that promises upgrade compatibility.
 
 ## Database and backups
 
