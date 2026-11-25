@@ -10,11 +10,14 @@ import {
   createStocktake,
   createImageDraft,
   deleteProductConversionEdge,
+  fetchRecipes,
   fetchHouseholdPantrySync,
   fetchHouseholdSnapshot,
   fetchPantry,
   fetchProductDetail,
+  previewRecipeVersion,
   recoveryPhotoMediaSource,
+  saveRecipeVersion,
   saveProductConversionEdge,
   saveProductUnitPreferences,
   stockAction,
@@ -114,6 +117,57 @@ test("GET requests preserve configured household identity and omit body headers"
     restoreEnvironment("EXPO_PUBLIC_GROCERIES_HOUSEHOLD_ID", previousHousehold);
     restoreEnvironment("EXPO_PUBLIC_GROCERIES_MEMBER_ID", previousMember);
   }
+});
+
+test("recipe transport lists, saves, and previews encoded recipe versions", async () => {
+  const savedRecipe = {
+    id: "recipe/one",
+    version: 2,
+    name: "Pantry pasta",
+    servings: 2,
+    ingredients: [{
+      id: "ingredient-1",
+      kind: "product" as const,
+      productId: "product-pasta",
+      quantity: { value: 200, unit: "g" as const },
+    }],
+  };
+
+  await withFetch(({ input, init }) => {
+    const url = new URL(String(input));
+    if (url.pathname.endsWith("/recipes") && init?.method === undefined) {
+      return jsonResponse({ recipes: [{ id: savedRecipe.id, version: 2, name: savedRecipe.name, servings: 2 }] });
+    }
+    if (init?.method === "PUT") return jsonResponse({ recipe: savedRecipe, created: true });
+    return jsonResponse({
+      preview: {
+        recipe: { id: savedRecipe.id, version: 2, name: savedRecipe.name },
+        servings: 2,
+        availability: { status: "exact", demands: [], issues: [] },
+      },
+    });
+  }, async (requests) => {
+    assert.deepEqual(await fetchRecipes(), [{ id: "recipe/one", version: 2, name: "Pantry pasta", servings: 2 }]);
+    assert.deepEqual(await saveRecipeVersion(savedRecipe), { recipe: savedRecipe, created: true });
+    assert.deepEqual(await previewRecipeVersion(savedRecipe.id, 2, 2), {
+      recipe: { id: savedRecipe.id, version: 2, name: savedRecipe.name },
+      servings: 2,
+      availability: { status: "exact", demands: [], issues: [] },
+    });
+
+    assert.equal(requests.length, 3);
+    assert.ok(requestUrl(requests[0]).pathname.endsWith("/recipes"));
+    assert.ok(requestUrl(requests[1]).pathname.endsWith("/recipes/recipe%2Fone/versions/2"));
+    assert.equal(requests[1].init?.method, "PUT");
+    assert.deepEqual(requestBody(requests[1]), {
+      name: "Pantry pasta",
+      servings: 2,
+      ingredients: savedRecipe.ingredients,
+    });
+    assert.ok(requestUrl(requests[2]).pathname.endsWith("/recipes/recipe%2Fone/versions/2/preview"));
+    assert.equal(requests[2].init?.method, "POST");
+    assert.deepEqual(requestBody(requests[2]), { servings: 2 });
+  });
 });
 
 test("API transport bounds stalled fetch and response body consumption", async () => {

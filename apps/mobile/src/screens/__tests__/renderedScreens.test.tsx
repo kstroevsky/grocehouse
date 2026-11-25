@@ -9,6 +9,7 @@ import { ProductDetailScreen } from "../productDetailScreen";
 import { ReceiptIntakeScreen } from "../receiptIntakeScreen";
 import { ReceiptReviewScreen } from "../receiptReviewScreen";
 import { StocktakeScreen } from "../stocktakeScreen";
+import { CookScreen } from "../cookScreen";
 
 function packagedProductDetail(barcode?: string): ProductDetail {
   return {
@@ -122,6 +123,7 @@ function kitchenProps(overrides: Partial<KitchenProps> = {}): KitchenProps {
     failedQueued: 0,
     schema: "6",
     onShowHistory: jest.fn(),
+    onShowCook: jest.fn(),
     onAddPurchase: jest.fn(),
     onTakeReceipt: jest.fn(),
     onChooseReceipt: jest.fn(),
@@ -146,22 +148,103 @@ function kitchenProps(overrides: Partial<KitchenProps> = {}): KitchenProps {
 
 test("kitchen exposes navigation and database readiness through the rendered controls", () => {
   const onShowHistory = jest.fn();
+  const onShowCook = jest.fn();
   const onAddPurchase = jest.fn();
   const commonProps = kitchenProps({
     onShowHistory,
+    onShowCook,
     onAddPurchase,
   });
   const view = render(<KitchenScreen {...commonProps} databaseReady={false} />);
 
   expect(screen.getByText("No stock yet. Add a receipt to begin.")).toBeTruthy();
   expect(screen.getByRole("button", { name: "Add purchase" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Cook from pantry" })).toBeDisabled();
   expect(screen.getByRole("button", { name: "History" })).toHaveStyle({ minHeight: 48, minWidth: 48 });
   fireEvent.press(screen.getByRole("button", { name: "History" }));
   expect(onShowHistory).toHaveBeenCalledTimes(1);
 
   view.rerender(<KitchenScreen {...commonProps} databaseReady />);
   fireEvent.press(screen.getByRole("button", { name: "Add purchase" }));
+  fireEvent.press(screen.getByRole("button", { name: "Cook from pantry" }));
   expect(onAddPurchase).toHaveBeenCalledTimes(1);
+  expect(onShowCook).toHaveBeenCalledTimes(1);
+});
+
+test("cook saves a pantry recipe and renders stock-aware preview evidence", () => {
+  const onSaveRecipe = jest.fn();
+  const onPreviewRecipe = jest.fn();
+  const onBack = jest.fn();
+  render(
+    <CookScreen
+      pantry={[pantryItem(1)]}
+      recipes={[{ id: "recipe-1", version: 1, name: "Pantry bowl", servings: 1 }]}
+      preview={{
+        recipe: { id: "recipe-1", version: 1, name: "Pantry bowl" },
+        servings: 1,
+        availability: {
+          status: "incomplete",
+          issues: [],
+          demands: [
+            {
+              ingredientPath: ["ingredient-1"],
+              productId: "product-1",
+              required: { value: 1, unit: "piece" },
+              available: { value: 2, unit: "piece" },
+              missing: { value: 0, unit: "piece" },
+              status: "exact",
+              candidateLots: [],
+              conversionGapLotIds: [],
+            },
+            {
+              ingredientPath: ["ingredient-2"],
+              productId: "product-missing",
+              required: { value: 2, unit: "piece" },
+              available: { value: 1, unit: "piece" },
+              missing: { value: 1, unit: "piece" },
+              status: "exact",
+              candidateLots: [],
+              conversionGapLotIds: [],
+            },
+            {
+              ingredientPath: ["ingredient-3"],
+              productId: "product-unresolved",
+              required: { value: 100, unit: "g" },
+              available: { value: 0, unit: "g" },
+              missing: null,
+              status: "incomplete",
+              candidateLots: [],
+              conversionGapLotIds: ["lot-unresolved"],
+            },
+          ],
+        },
+      }}
+      selectedRecipeId="recipe-1"
+      busy={false}
+      message={null}
+      error={null}
+      onSaveRecipe={onSaveRecipe}
+      onPreviewRecipe={onPreviewRecipe}
+      onBack={onBack}
+    />,
+  );
+
+  expect(screen.getByText("Enough stock")).toBeTruthy();
+  expect(screen.getByText("Missing 1×")).toBeTruthy();
+  expect(screen.getByText("Missing amount unresolved")).toBeTruthy();
+  expect(screen.getByText("Conversion evidence missing for 1 lot.")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Previewing Pantry bowl" }));
+  expect(onPreviewRecipe).toHaveBeenCalledWith({ id: "recipe-1", version: 1, name: "Pantry bowl", servings: 1 });
+  fireEvent.press(screen.getByRole("button", { name: "Save recipe and preview" }));
+  expect(onSaveRecipe).toHaveBeenCalledWith({
+    name: "Pantry recipe",
+    servings: 1,
+    productId: "product-1",
+    quantity: 1,
+    unit: "piece",
+  });
+  fireEvent.press(screen.getByRole("button", { name: "Back to Kitchen" }));
+  expect(onBack).toHaveBeenCalledTimes(1);
 });
 
 test("kitchen renders a long pantry and blocks mutations while recovery is busy", () => {

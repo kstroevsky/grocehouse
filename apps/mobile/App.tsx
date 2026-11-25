@@ -2,9 +2,15 @@ import * as ImagePicker from "expo-image-picker";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AppState, BackHandler } from "react-native";
 import type * as SQLite from "expo-sqlite";
+import type { RecipeDefinition } from "@groceries/domain";
 import { getMobileAccessContext } from "./src/household/accessContext";
 import {
+  fetchRecipes,
   lookupDraftLineBarcode,
+  previewRecipeVersion,
+  saveRecipeVersion,
+  type RecipePreview,
+  type RecipeSummary,
   type UsdaFoodCandidate,
 } from "./src/api";
 import { recoverInterruptedOperations } from "./src/localDb";
@@ -20,6 +26,7 @@ import { createMobileReceiptRuntime } from "./src/receipts/mobileReceiptRuntime"
 import { useMobileReceiptState } from "./src/receipts/mobileReceiptState";
 import { createMobileStocktakeActions } from "./src/stocktake/mobileStocktake";
 import { HistoryScreen } from "./src/screens/historyScreen";
+import { CookScreen, type CookRecipeDraft } from "./src/screens/cookScreen";
 import { KitchenScreen } from "./src/screens/kitchenScreen";
 import { ProductDetailScreen } from "./src/screens/productDetailScreen";
 import { useProductWorkflow } from "./src/products/productWorkflow";
@@ -40,10 +47,14 @@ import {
 } from "./src/receipts/intake/receiptSource";
 import { StocktakeScreen } from "./src/screens/stocktakeScreen";
 
-type Screen = "kitchen" | "intake" | "review" | "history" | "product" | "stocktake";
+type Screen = "kitchen" | "cook" | "intake" | "review" | "history" | "product" | "stocktake";
 
 function operationId(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function mobileRecipeId(name: string): string {
+  return `mobile:${name.trim().slice(0, 193)}`;
 }
 
 export default function App() {
@@ -53,6 +64,8 @@ export default function App() {
   const receiptState = useMobileReceiptState();
   const householdState = useMobileHouseholdState();
   const [stocktakeInput, setStocktakeInput] = useState("");
+  const [recipes, setRecipes] = useState<RecipeSummary[]>([]);
+  const [recipePreview, setRecipePreview] = useState<RecipePreview | null>(null);
   const actionFeedback = useMobileActionFeedback();
   const screenRef = useRef(screen);
   screenRef.current = screen;
@@ -244,6 +257,61 @@ export default function App() {
     setMessage: actionFeedback.setMessage,
   }) : null;
 
+  function openCookScreen(): void {
+    setScreen("cook");
+    void actionFeedback.runBusy(async () => {
+      setRecipes(await fetchRecipes());
+    });
+  }
+
+  function previewSavedRecipe(recipe: RecipeSummary): void {
+    void actionFeedback.runBusy(async () => {
+      setRecipePreview(await previewRecipeVersion(recipe.id, recipe.version, recipe.servings));
+    });
+  }
+
+  function savePantryRecipe(draft: CookRecipeDraft): void {
+    void actionFeedback.runBusy(async () => {
+      const recipeId = mobileRecipeId(draft.name);
+      const currentVersion = recipes.find((recipe) => recipe.id === recipeId)?.version ?? 0;
+      const recipe: RecipeDefinition = {
+        id: recipeId,
+        version: currentVersion + 1,
+        name: draft.name,
+        servings: draft.servings,
+        ingredients: [{
+          id: "ingredient-1",
+          kind: "product",
+          productId: draft.productId,
+          quantity: { value: draft.quantity, unit: draft.unit },
+        }],
+      };
+      const saved = await saveRecipeVersion(recipe);
+      const [nextRecipes, preview] = await Promise.all([
+        fetchRecipes(),
+        previewRecipeVersion(saved.recipe.id, saved.recipe.version, saved.recipe.servings),
+      ]);
+      setRecipes(nextRecipes);
+      setRecipePreview(preview);
+      actionFeedback.setMessage(`Saved ${saved.recipe.name}.`);
+    });
+  }
+
+  if (screen === "cook") {
+    return <CookScreen
+      pantry={householdState.pantry}
+      recipes={recipes}
+      preview={recipePreview}
+      selectedRecipeId={recipePreview?.recipe.id ?? null}
+      busy={actionFeedback.busy}
+      message={actionFeedback.message}
+      error={actionFeedback.error}
+      onSaveRecipe={savePantryRecipe}
+      onPreviewRecipe={previewSavedRecipe}
+      onBack={() => setScreen("kitchen")}
+    />;
+  }
+
   if (screen === "stocktake" && householdState.stocktake) {
     return <StocktakeScreen
       stocktake={householdState.stocktake}
@@ -375,6 +443,7 @@ export default function App() {
     failedQueued={householdState.failedQueued}
     schema={householdState.schema}
     onShowHistory={() => setScreen("history")}
+    onShowCook={openCookScreen}
     onAddPurchase={() => setScreen("intake")}
     onTakeReceipt={() => receiptMediaActions?.takeReceipt()}
     onChooseReceipt={() => receiptMediaActions?.chooseReceipt()}

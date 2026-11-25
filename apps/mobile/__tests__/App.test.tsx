@@ -4,7 +4,14 @@ import { useCameraPermissions } from "expo-camera";
 import { useState } from "react";
 import { BackHandler } from "react-native";
 import App from "../App";
-import type { PantryItem, ProductDetail, ReviewDraft } from "../src/api";
+import {
+  fetchRecipes,
+  previewRecipeVersion,
+  saveRecipeVersion,
+  type PantryItem,
+  type ProductDetail,
+  type ReviewDraft,
+} from "../src/api";
 import { createMobileHouseholdLifecycle } from "../src/household/mobileHouseholdLifecycle";
 import { createMobileHouseholdRuntime } from "../src/household/mobileHouseholdRuntime";
 import { useMobileHouseholdState } from "../src/household/mobileHouseholdState";
@@ -20,6 +27,11 @@ import { createMobileStocktakeActions } from "../src/stocktake/mobileStocktake";
 import { useMobileActionFeedback } from "../src/ui/mobileActionFeedback";
 
 jest.mock("../src/household/mobileHouseholdLifecycle", () => ({ createMobileHouseholdLifecycle: jest.fn() }));
+jest.mock("../src/api/recipes", () => ({
+  fetchRecipes: jest.fn(),
+  previewRecipeVersion: jest.fn(),
+  saveRecipeVersion: jest.fn(),
+}));
 jest.mock("../src/household/mobileHouseholdRuntime", () => ({ createMobileHouseholdRuntime: jest.fn() }));
 jest.mock("../src/household/mobileHouseholdState", () => ({ useMobileHouseholdState: jest.fn() }));
 jest.mock("../src/inventory/mobileInventory", () => ({ createMobileInventoryActions: jest.fn() }));
@@ -133,6 +145,43 @@ function productDetail(): ProductDetail {
 beforeEach(() => {
   jest.clearAllMocks();
   hardwareBackHandlers = [];
+  jest.mocked(fetchRecipes).mockResolvedValue([
+    {
+      id: "mobile:Pantry recipe",
+      version: 3,
+      name: "Pantry recipe",
+      servings: 1,
+    },
+    {
+      id: "recipe-app",
+      version: 1,
+      name: "Pantry bowl",
+      servings: 1,
+    },
+  ]);
+  jest.mocked(previewRecipeVersion).mockImplementation(async (recipeId, version, servings) => ({
+    recipe: {
+      id: recipeId,
+      version,
+      name: recipeId === "recipe-app" ? "Pantry bowl" : "Pantry recipe",
+    },
+    servings,
+    availability: {
+      status: "exact",
+      issues: [],
+      demands: [{
+        ingredientPath: ["ingredient-1"],
+        productId: pantryItem.productId,
+        required: { value: 1, unit: "piece" },
+        available: { value: 3, unit: "piece" },
+        missing: { value: 0, unit: "piece" },
+        status: "exact",
+        candidateLots: [],
+        conversionGapLotIds: [],
+      }],
+    },
+  }));
+  jest.mocked(saveRecipeVersion).mockImplementation(async (recipe) => ({ recipe, created: true }));
   jest.spyOn(BackHandler, "addEventListener").mockImplementation((eventName, handler) => {
     if (eventName === "hardwareBackPress") hardwareBackHandlers.push(handler);
     return {
@@ -345,6 +394,24 @@ test("App entry flow wires navigation through every rendered mobile screen", asy
   fireEvent.press(screen.getByRole("button", { name: "History" }));
   expect(screen.getByRole("header", { name: "History" })).toBeTruthy();
   expect(pressHardwareBack()).toBe(true);
+  expect(screen.getByRole("header", { name: "Kitchen" })).toBeTruthy();
+
+  fireEvent.press(screen.getByRole("button", { name: "Cook from pantry" }));
+  await waitFor(() => expect(screen.getByRole("header", { name: "Cook" })).toBeTruthy());
+  expect(fetchRecipes).toHaveBeenCalledTimes(1);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Preview Pantry bowl" })).toBeTruthy());
+  fireEvent.press(screen.getByRole("button", { name: "Save recipe and preview" }));
+  await waitFor(() => expect(saveRecipeVersion).toHaveBeenCalledWith(expect.objectContaining({
+    id: "mobile:Pantry recipe",
+    version: 4,
+    name: "Pantry recipe",
+  })));
+  await waitFor(() => expect(previewRecipeVersion).toHaveBeenCalledWith("mobile:Pantry recipe", 4, 1));
+  expect(fetchRecipes).toHaveBeenCalledTimes(2);
+  fireEvent.press(screen.getByRole("button", { name: "Preview Pantry bowl" }));
+  await waitFor(() => expect(screen.getByText("Enough stock")).toBeTruthy());
+  expect(previewRecipeVersion).toHaveBeenCalledWith("recipe-app", 1, 1);
+  fireEvent.press(screen.getByRole("button", { name: "Back to Kitchen" }));
   expect(screen.getByRole("header", { name: "Kitchen" })).toBeTruthy();
 
   fireEvent.press(screen.getByRole("button", { name: "Add purchase" }));
