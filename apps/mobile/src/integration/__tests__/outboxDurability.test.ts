@@ -526,7 +526,7 @@ test("partial confirmation replay keeps one successor operation after queue clea
   }
 });
 
-test("receipt confirmation survives lost response and repeated local application without duplicating server effects", async (context) => {
+test("incomplete receipt survives lost response and restart without duplicating stock or price effects", async (context) => {
   const server = await createApiTestServer();
   context.after(() => server.app.close());
   const created = await server.app.inject({
@@ -703,6 +703,21 @@ test("receipt confirmation survives lost response and repeated local application
     assert.notEqual(successorOperationId, operationId);
     assert.equal((await outboxOperation(testDatabase.database, access, operationId))?.state, "pending");
 
+    const activeIncompleteSession = await activeReceiptSession(testDatabase.database, access);
+    assert.equal(activeIncompleteSession?.id, currentSession.id);
+    assert.equal(activeIncompleteSession?.status, "review");
+    assert.equal(activeIncompleteSession?.server_draft_id, currentDraft.id);
+    assert.equal(activeIncompleteSession?.confirm_operation_id, successorOperationId);
+    const resumedDraft = await fetchDraft(currentDraft.id);
+    assert.deepEqual(
+      resumedDraft.lines.filter((line) => line.confirmationState !== "confirmed").map((line) => line.id).sort(),
+      pendingAfterCommit,
+    );
+    assert.deepEqual(
+      resumedDraft.lines.filter((line) => line.confirmationState === "confirmed").map((line) => line.id).sort(),
+      [...selectedLineIds].sort(),
+    );
+
     const newerSession = await createReceiptSession(testDatabase.database, access, {
       uri: "file:///receipts/r08-newer.jpg",
       name: "r08-newer.jpg",
@@ -753,12 +768,28 @@ test("receipt confirmation survives lost response and repeated local application
         WHERE line.purchase_id=$1 AND movement.kind='purchase'`,
       [purchaseId],
     );
+    const stockLots = await server.db.query<{ count: number | string } & Record<string, unknown>>(
+      `SELECT count(*) AS count
+         FROM stock_lots lot
+         JOIN purchase_lines line ON line.id=lot.purchase_line_id
+        WHERE line.purchase_id=$1`,
+      [purchaseId],
+    );
+    const priceObservations = await server.db.query<{ count: number | string } & Record<string, unknown>>(
+      `SELECT count(*) AS count
+         FROM price_observations price
+         JOIN purchase_lines line ON line.id=price.purchase_line_id
+        WHERE line.purchase_id=$1`,
+      [purchaseId],
+    );
     const selectedStockCount = currentDraft.lines.filter(
       (line) => selectedLineIds.includes(line.id) && line.role === "stock",
     ).length;
     assert.equal(Number(purchases.rows[0]?.count), 1);
     assert.equal(Number(purchaseLines.rows[0]?.count), selectedLineIds.length);
     assert.equal(Number(purchaseMovements.rows[0]?.count), selectedStockCount);
+    assert.equal(Number(stockLots.rows[0]?.count), selectedStockCount);
+    assert.equal(Number(priceObservations.rows[0]?.count), selectedStockCount);
     assert.equal(dispatchCount, 3);
   } finally {
     testDatabase.close();
