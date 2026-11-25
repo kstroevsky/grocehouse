@@ -5,11 +5,14 @@ import type * as SQLite from "expo-sqlite";
 import type { RecipeDefinition } from "@groceries/domain";
 import { getMobileAccessContext } from "./src/household/accessContext";
 import {
+  cookRecipeVersion,
   fetchRecipes,
   lookupDraftLineBarcode,
   previewRecipeVersion,
   saveRecipeVersion,
+  type RecipeCookRequest,
   type RecipePreview,
+  type RecipeCookInput,
   type RecipeSummary,
   type UsdaFoodCandidate,
 } from "./src/api";
@@ -66,6 +69,11 @@ export default function App() {
   const [stocktakeInput, setStocktakeInput] = useState("");
   const [recipes, setRecipes] = useState<RecipeSummary[]>([]);
   const [recipePreview, setRecipePreview] = useState<RecipePreview | null>(null);
+  const cookOperationRef = useRef<{
+    recipeId: string;
+    recipeVersion: number;
+    request: RecipeCookRequest;
+  } | null>(null);
   const actionFeedback = useMobileActionFeedback();
   const screenRef = useRef(screen);
   screenRef.current = screen;
@@ -266,7 +274,9 @@ export default function App() {
 
   function previewSavedRecipe(recipe: RecipeSummary): void {
     void actionFeedback.runBusy(async () => {
-      setRecipePreview(await previewRecipeVersion(recipe.id, recipe.version, recipe.servings));
+      const preview = await previewRecipeVersion(recipe.id, recipe.version, recipe.servings);
+      cookOperationRef.current = null;
+      setRecipePreview(preview);
     });
   }
 
@@ -292,8 +302,41 @@ export default function App() {
         previewRecipeVersion(saved.recipe.id, saved.recipe.version, saved.recipe.servings),
       ]);
       setRecipes(nextRecipes);
+      cookOperationRef.current = null;
       setRecipePreview(preview);
       actionFeedback.setMessage(`Saved ${saved.recipe.name}.`);
+    });
+  }
+
+  function cookPreviewedRecipe(preview: RecipePreview, inputs: RecipeCookInput[]): void {
+    void actionFeedback.runBusy(async () => {
+      if (!household) throw new Error("Kitchen data is still loading.");
+      const output = {
+        displayName: preview.recipe.name,
+        quantity: preview.servings,
+        unit: "piece" as const,
+      };
+      const attempt = cookOperationRef.current ?? {
+        recipeId: preview.recipe.id,
+        recipeVersion: preview.recipe.version,
+        request: {
+          operationId: operationId("recipe-cook"),
+          servings: preview.servings,
+          inputs,
+          output,
+        },
+      };
+      cookOperationRef.current = attempt;
+
+      await cookRecipeVersion(attempt.recipeId, attempt.recipeVersion, attempt.request);
+      await household.refreshRemote();
+      setRecipePreview(await previewRecipeVersion(
+        attempt.recipeId,
+        attempt.recipeVersion,
+        attempt.request.servings,
+      ));
+      cookOperationRef.current = null;
+      actionFeedback.setMessage(`Cooked ${preview.recipe.name}.`);
     });
   }
 
@@ -308,6 +351,7 @@ export default function App() {
       error={actionFeedback.error}
       onSaveRecipe={savePantryRecipe}
       onPreviewRecipe={previewSavedRecipe}
+      onCookRecipe={cookPreviewedRecipe}
       onBack={() => setScreen("kitchen")}
     />;
   }

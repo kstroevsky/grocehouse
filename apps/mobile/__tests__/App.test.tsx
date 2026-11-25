@@ -5,6 +5,7 @@ import { useState } from "react";
 import { BackHandler } from "react-native";
 import App from "../App";
 import {
+  cookRecipeVersion,
   fetchRecipes,
   previewRecipeVersion,
   saveRecipeVersion,
@@ -28,6 +29,7 @@ import { useMobileActionFeedback } from "../src/ui/mobileActionFeedback";
 
 jest.mock("../src/household/mobileHouseholdLifecycle", () => ({ createMobileHouseholdLifecycle: jest.fn() }));
 jest.mock("../src/api/recipes", () => ({
+  cookRecipeVersion: jest.fn(),
   fetchRecipes: jest.fn(),
   previewRecipeVersion: jest.fn(),
   saveRecipeVersion: jest.fn(),
@@ -67,6 +69,7 @@ jest.mock("expo-camera", () => {
 
 let hardwareBackHandlers: Array<Parameters<typeof BackHandler.addEventListener>[1]> = [];
 const invalidateProductRequests = jest.fn();
+const refreshRemote = jest.fn(async () => {});
 
 const pantryItem: PantryItem = {
   lotId: "lot-milk",
@@ -176,12 +179,32 @@ beforeEach(() => {
         available: { value: 3, unit: "piece" },
         missing: { value: 0, unit: "piece" },
         status: "exact",
-        candidateLots: [],
+        candidateLots: [{
+          lotId: pantryItem.lotId,
+          remaining: { value: pantryItem.remaining, unit: pantryItem.unit, dimension: "count" },
+          conversion: {
+            status: "exact",
+            input: { value: pantryItem.remaining, unit: pantryItem.unit },
+            output: { value: pantryItem.remaining, unit: pantryItem.unit },
+            path: [],
+          },
+        }],
         conversionGapLotIds: [],
       }],
     },
   }));
   jest.mocked(saveRecipeVersion).mockImplementation(async (recipe) => ({ recipe, created: true }));
+  jest.mocked(cookRecipeVersion).mockResolvedValue({
+    result: {
+      preparationId: "preparation-app",
+      recipeId: "recipe-app",
+      recipeVersion: 1,
+      servings: 1,
+      status: "exact",
+      output: { quantity: 1, unit: "piece" },
+    },
+    pantry: [],
+  });
   jest.spyOn(BackHandler, "addEventListener").mockImplementation((eventName, handler) => {
     if (eventName === "hardwareBackPress") hardwareBackHandlers.push(handler);
     return {
@@ -284,7 +307,15 @@ beforeEach(() => {
     clearExpiryInput: jest.fn(),
   });
 
-  jest.mocked(createMobileHouseholdRuntime).mockReturnValue({} as ReturnType<typeof createMobileHouseholdRuntime>);
+  jest.mocked(createMobileHouseholdRuntime).mockReturnValue({
+    replayQueuedOperations: jest.fn(async () => ({ succeeded: 0, failed: 0 })),
+    replayThroughOperation: jest.fn(async () => null),
+    refreshLocal: jest.fn(async () => {}),
+    refreshHouseholdPantry: jest.fn(async () => {}),
+    refreshRemote,
+    synchronizeHouseholdState: jest.fn(async () => ({ succeeded: 0, failed: 0 })),
+    refreshAfterFailedOperation: jest.fn(async () => {}),
+  });
   jest.mocked(createMobileHouseholdLifecycle).mockImplementation((bindings) => ({
     initialize: () => {
       bindings.onDatabase({ closeAsync: jest.fn() } as never);
@@ -411,6 +442,21 @@ test("App entry flow wires navigation through every rendered mobile screen", asy
   fireEvent.press(screen.getByRole("button", { name: "Preview Pantry bowl" }));
   await waitFor(() => expect(screen.getByText("Enough stock")).toBeTruthy());
   expect(previewRecipeVersion).toHaveBeenCalledWith("recipe-app", 1, 1);
+  expect(screen.getByText("Use 1× from Whole milk")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Cook Pantry bowl" }));
+  await waitFor(() => expect(cookRecipeVersion).toHaveBeenCalledWith("recipe-app", 1, {
+    operationId: expect.stringMatching(/^recipe-cook-/),
+    servings: 1,
+    inputs: [{
+      ingredientPath: ["ingredient-1"],
+      lotId: pantryItem.lotId,
+      expectedRemaining: pantryItem.remaining,
+      quantity: 1,
+      unit: pantryItem.unit,
+    }],
+    output: { displayName: "Pantry bowl", quantity: 1, unit: "piece" },
+  }));
+  expect(refreshRemote).toHaveBeenCalledTimes(1);
   fireEvent.press(screen.getByRole("button", { name: "Back to Kitchen" }));
   expect(screen.getByRole("header", { name: "Kitchen" })).toBeTruthy();
 
@@ -434,6 +480,54 @@ test("App entry flow wires navigation through every rendered mobile screen", asy
   expect(pressHardwareBack()).toBe(true);
   expect(invalidateProductRequests).toHaveBeenCalledTimes(1);
   expect(screen.getByRole("header", { name: "Kitchen" })).toBeTruthy();
+});
+
+test("cooking retries the original request while a committed cook is still reconciling", async () => {
+  const householdState = jest.mocked(useMobileHouseholdState)();
+  const actionFeedback = jest.mocked(useMobileActionFeedback)();
+  const previewImplementation = jest.mocked(previewRecipeVersion).getMockImplementation()!;
+  let previewCalls = 0;
+  jest.mocked(previewRecipeVersion).mockImplementation(async (...args) => {
+    previewCalls += 1;
+    if (previewCalls === 2) throw new Error("preview refresh failed");
+    return previewImplementation(...args);
+  });
+  jest.mocked(useMobileActionFeedback).mockReturnValue({
+    ...actionFeedback,
+    runBusy: async (work) => {
+      try {
+        await work();
+        return true;
+      } catch {
+        return false;
+      }
+    },
+  });
+
+  const view = render(<App />);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Cook from pantry" })).toBeEnabled());
+  fireEvent.press(screen.getByRole("button", { name: "Cook from pantry" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Preview Pantry bowl" })).toBeTruthy());
+  fireEvent.press(screen.getByRole("button", { name: "Preview Pantry bowl" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Cook Pantry bowl" })).toBeTruthy());
+
+  fireEvent.press(screen.getByRole("button", { name: "Cook Pantry bowl" }));
+  await waitFor(() => expect(cookRecipeVersion).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(previewRecipeVersion).toHaveBeenCalledTimes(2));
+  const firstCook = jest.mocked(cookRecipeVersion).mock.calls[0];
+
+  householdState.pantry = [{ ...pantryItem, remaining: 2 }];
+  view.rerender(<App />);
+  expect(screen.getByText("Use 1× from Whole milk")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Cook Pantry bowl" }));
+
+  await waitFor(() => expect(cookRecipeVersion).toHaveBeenCalledTimes(2));
+  expect(jest.mocked(cookRecipeVersion).mock.calls[1]).toEqual(firstCook);
+  expect(firstCook[2]).toEqual(expect.objectContaining({
+    operationId: expect.stringMatching(/^recipe-cook-/),
+    inputs: [expect.objectContaining({ expectedRemaining: 3 })],
+  }));
+  await waitFor(() => expect(previewRecipeVersion).toHaveBeenCalledTimes(3));
 });
 
 test("hardware Back closes the receipt scanner after a parent rerender and keeps review open", async () => {

@@ -1,9 +1,11 @@
 import type {
+  NormalizedQuantity,
   RecipeAvailabilityResult,
   RecipeBatchIngredientOverride,
   RecipeDefinition,
 } from "@groceries/domain";
 import { requestJson } from "./request";
+import type { PantryItem } from "./types";
 
 export interface RecipeSummary {
   id: string;
@@ -16,6 +18,47 @@ export interface RecipePreview {
   recipe: Pick<RecipeDefinition, "id" | "version" | "name">;
   servings: number;
   availability: RecipeAvailabilityResult;
+}
+
+export interface RecipeCookInput {
+  ingredientPath: string[];
+  lotId: string;
+  expectedRemaining: number;
+  quantity: number;
+  unit: NormalizedQuantity["unit"];
+}
+
+export interface RecipeCookRequest {
+  operationId: string;
+  servings: number;
+  overrides?: RecipeBatchIngredientOverride[];
+  inputs: RecipeCookInput[];
+  output: {
+    productId?: string;
+    displayName?: string;
+    quantity: number;
+    unit: NormalizedQuantity["unit"];
+    location?: string;
+  };
+  eventAt?: string;
+}
+
+export interface RecipeCookingResult {
+  preparationId: string;
+  recipeId: string;
+  recipeVersion: number;
+  servings: number;
+  status: "exact" | "estimated" | "incomplete";
+  output: {
+    quantity: number;
+    unit: NormalizedQuantity["unit"];
+    location?: string;
+  };
+}
+
+export interface RecipeCookResponse {
+  result: RecipeCookingResult;
+  pantry: PantryItem[];
 }
 
 export async function fetchRecipes(): Promise<RecipeSummary[]> {
@@ -52,4 +95,18 @@ export async function previewRecipeVersion(
     },
   );
   return response.preview;
+}
+
+export function cookRecipeVersion(
+  recipeId: string,
+  version: number,
+  request: RecipeCookRequest,
+): Promise<RecipeCookResponse> {
+  return requestJson<RecipeCookResponse>(
+    `/recipes/${encodeURIComponent(recipeId)}/versions/${version}/cook`,
+    {
+      method: "POST",
+      body: JSON.stringify(request),
+    },
+  );
 }

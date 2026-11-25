@@ -5,6 +5,7 @@ import {
   ApiRequestTimeoutError,
   applyStocktake,
   assignRecoveryCandidate,
+  cookRecipeVersion,
   confirmDraft,
   correctStock,
   createStocktake,
@@ -119,7 +120,7 @@ test("GET requests preserve configured household identity and omit body headers"
   }
 });
 
-test("recipe transport lists, saves, and previews encoded recipe versions", async () => {
+test("recipe transport lists, saves, previews, and cooks encoded recipe versions", async () => {
   const savedRecipe = {
     id: "recipe/one",
     version: 2,
@@ -139,6 +140,19 @@ test("recipe transport lists, saves, and previews encoded recipe versions", asyn
       return jsonResponse({ recipes: [{ id: savedRecipe.id, version: 2, name: savedRecipe.name, servings: 2 }] });
     }
     if (init?.method === "PUT") return jsonResponse({ recipe: savedRecipe, created: true });
+    if (url.pathname.endsWith("/cook")) {
+      return jsonResponse({
+        result: {
+          preparationId: "preparation-1",
+          recipeId: savedRecipe.id,
+          recipeVersion: 2,
+          servings: 2,
+          status: "exact",
+          output: { quantity: 2, unit: "piece" },
+        },
+        pantry: [],
+      });
+    }
     return jsonResponse({
       preview: {
         recipe: { id: savedRecipe.id, version: 2, name: savedRecipe.name },
@@ -154,8 +168,30 @@ test("recipe transport lists, saves, and previews encoded recipe versions", asyn
       servings: 2,
       availability: { status: "exact", demands: [], issues: [] },
     });
+    assert.deepEqual(await cookRecipeVersion(savedRecipe.id, 2, {
+      operationId: "recipe-cook-123",
+      servings: 2,
+      inputs: [{
+        ingredientPath: ["ingredient-1"],
+        lotId: "lot-pasta",
+        expectedRemaining: 300,
+        quantity: 200,
+        unit: "g",
+      }],
+      output: { displayName: savedRecipe.name, quantity: 2, unit: "piece" },
+    }), {
+      result: {
+        preparationId: "preparation-1",
+        recipeId: savedRecipe.id,
+        recipeVersion: 2,
+        servings: 2,
+        status: "exact",
+        output: { quantity: 2, unit: "piece" },
+      },
+      pantry: [],
+    });
 
-    assert.equal(requests.length, 3);
+    assert.equal(requests.length, 4);
     assert.ok(requestUrl(requests[0]).pathname.endsWith("/recipes"));
     assert.ok(requestUrl(requests[1]).pathname.endsWith("/recipes/recipe%2Fone/versions/2"));
     assert.equal(requests[1].init?.method, "PUT");
@@ -167,6 +203,20 @@ test("recipe transport lists, saves, and previews encoded recipe versions", asyn
     assert.ok(requestUrl(requests[2]).pathname.endsWith("/recipes/recipe%2Fone/versions/2/preview"));
     assert.equal(requests[2].init?.method, "POST");
     assert.deepEqual(requestBody(requests[2]), { servings: 2 });
+    assert.ok(requestUrl(requests[3]).pathname.endsWith("/recipes/recipe%2Fone/versions/2/cook"));
+    assert.equal(requests[3].init?.method, "POST");
+    assert.deepEqual(requestBody(requests[3]), {
+      operationId: "recipe-cook-123",
+      servings: 2,
+      inputs: [{
+        ingredientPath: ["ingredient-1"],
+        lotId: "lot-pasta",
+        expectedRemaining: 300,
+        quantity: 200,
+        unit: "g",
+      }],
+      output: { displayName: "Pantry pasta", quantity: 2, unit: "piece" },
+    });
   });
 });
 

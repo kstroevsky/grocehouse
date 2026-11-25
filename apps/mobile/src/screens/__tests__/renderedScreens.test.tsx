@@ -9,7 +9,7 @@ import { ProductDetailScreen } from "../productDetailScreen";
 import { ReceiptIntakeScreen } from "../receiptIntakeScreen";
 import { ReceiptReviewScreen } from "../receiptReviewScreen";
 import { StocktakeScreen } from "../stocktakeScreen";
-import { CookScreen } from "../cookScreen";
+import { CookScreen, deriveCookInputs } from "../cookScreen";
 
 function packagedProductDetail(barcode?: string): ProductDetail {
   return {
@@ -174,6 +174,7 @@ test("kitchen exposes navigation and database readiness through the rendered con
 test("cook saves a pantry recipe and renders stock-aware preview evidence", () => {
   const onSaveRecipe = jest.fn();
   const onPreviewRecipe = jest.fn();
+  const onCookRecipe = jest.fn();
   const onBack = jest.fn();
   render(
     <CookScreen
@@ -225,6 +226,7 @@ test("cook saves a pantry recipe and renders stock-aware preview evidence", () =
       error={null}
       onSaveRecipe={onSaveRecipe}
       onPreviewRecipe={onPreviewRecipe}
+      onCookRecipe={onCookRecipe}
       onBack={onBack}
     />,
   );
@@ -245,6 +247,134 @@ test("cook saves a pantry recipe and renders stock-aware preview evidence", () =
   });
   fireEvent.press(screen.getByRole("button", { name: "Back to Kitchen" }));
   expect(onBack).toHaveBeenCalledTimes(1);
+});
+
+test("cook reviews deterministic lot deductions before committing", () => {
+  const onCookRecipe = jest.fn();
+  const pantry = [pantryItem(1)];
+  const preview = {
+    recipe: { id: "recipe-ready", version: 2, name: "Ready bowl" },
+    servings: 1,
+    availability: {
+      status: "exact" as const,
+      issues: [],
+      demands: [{
+        ingredientPath: ["ingredient-1"],
+        productId: pantry[0].productId,
+        required: { value: 1, unit: "piece" as const },
+        available: { value: 2, unit: "piece" as const },
+        missing: { value: 0, unit: "piece" as const },
+        status: "exact" as const,
+        candidateLots: [{
+          lotId: pantry[0].lotId,
+          remaining: { value: 2, unit: "piece" as const, dimension: "count" as const },
+          conversion: {
+            status: "exact" as const,
+            input: { value: 2, unit: "piece" as const },
+            output: { value: 2, unit: "piece" as const },
+            path: [],
+          },
+        }],
+        conversionGapLotIds: [],
+      }],
+    },
+  };
+
+  render(
+    <CookScreen
+      pantry={pantry}
+      recipes={[{ id: "recipe-ready", version: 2, name: "Ready bowl", servings: 1 }]}
+      preview={preview}
+      selectedRecipeId="recipe-ready"
+      busy={false}
+      message={null}
+      error={null}
+      onSaveRecipe={jest.fn()}
+      onPreviewRecipe={jest.fn()}
+      onCookRecipe={onCookRecipe}
+      onBack={jest.fn()}
+    />,
+  );
+
+  expect(screen.getByText("Review ingredient use")).toBeTruthy();
+  expect(screen.getByText("Use 1× from Pantry item 1")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Cook Ready bowl" }));
+  expect(onCookRecipe).toHaveBeenCalledWith(preview, [{
+    ingredientPath: ["ingredient-1"],
+    lotId: pantry[0].lotId,
+    expectedRemaining: pantry[0].remaining,
+    quantity: 1,
+    unit: "piece",
+  }]);
+});
+
+test("cook allocation accumulates repeated use of one lot across demands", () => {
+  const pantry = [pantryItem(2)];
+  const preview = {
+    recipe: { id: "recipe-shared-lot", version: 1, name: "Shared lot bowl" },
+    servings: 1,
+    availability: {
+      status: "exact" as const,
+      issues: [],
+      demands: [
+        {
+          ingredientPath: ["ingredient-1"],
+          productId: pantry[0].productId,
+          required: { value: 1, unit: "piece" as const },
+          available: { value: 3, unit: "piece" as const },
+          missing: { value: 0, unit: "piece" as const },
+          status: "exact" as const,
+          candidateLots: [{
+            lotId: pantry[0].lotId,
+            remaining: { value: 3, unit: "piece" as const, dimension: "count" as const },
+            conversion: {
+              status: "exact" as const,
+              input: { value: 3, unit: "piece" as const },
+              output: { value: 3, unit: "piece" as const },
+              path: [],
+            },
+          }],
+          conversionGapLotIds: [],
+        },
+        {
+          ingredientPath: ["ingredient-2"],
+          productId: pantry[0].productId,
+          required: { value: 1.5, unit: "piece" as const },
+          available: { value: 2, unit: "piece" as const },
+          missing: { value: 0, unit: "piece" as const },
+          status: "exact" as const,
+          candidateLots: [{
+            lotId: pantry[0].lotId,
+            remaining: { value: 2, unit: "piece" as const, dimension: "count" as const },
+            conversion: {
+              status: "exact" as const,
+              input: { value: 2, unit: "piece" as const },
+              output: { value: 2, unit: "piece" as const },
+              path: [],
+            },
+          }],
+          conversionGapLotIds: [],
+        },
+      ],
+    },
+  };
+
+  expect(deriveCookInputs(preview, pantry)).toEqual([
+    {
+      ingredientPath: ["ingredient-1"],
+      lotId: pantry[0].lotId,
+      expectedRemaining: 3,
+      quantity: 1,
+      unit: "piece",
+    },
+    {
+      ingredientPath: ["ingredient-2"],
+      lotId: pantry[0].lotId,
+      expectedRemaining: 3,
+      quantity: 1.5,
+      unit: "piece",
+    },
+  ]);
 });
 
 test("kitchen renders a long pantry and blocks mutations while recovery is busy", () => {

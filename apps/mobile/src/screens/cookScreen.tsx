@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { ScrollView, Text, TextInput, View } from "react-native";
 import { StatusBar } from "expo-status-bar";
-import type { PantryItem, RecipePreview, RecipeSummary } from "../api";
+import type { PantryItem, RecipeCookInput, RecipePreview, RecipeSummary } from "../api";
 import { Button, SmallButton } from "../ui/appControls";
 import { quantity } from "../ui/displayFormatting";
 import { styles } from "../ui/appStyles";
@@ -24,12 +24,53 @@ interface CookScreenProps {
   error: string | null;
   onSaveRecipe(recipe: CookRecipeDraft): void;
   onPreviewRecipe(recipe: RecipeSummary): void;
+  onCookRecipe(preview: RecipePreview, inputs: RecipeCookInput[]): void;
   onBack(): void;
 }
+
+const EPSILON = 1e-9;
 
 function positiveNumber(value: string): number | null {
   const parsed = Number(value.replace(",", "."));
   return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+}
+
+export function deriveCookInputs(preview: RecipePreview, pantry: PantryItem[]): RecipeCookInput[] | null {
+  if (preview.availability.issues.length > 0) return null;
+  const pantryByLot = new Map(pantry.map((item) => [item.lotId, item]));
+  const deductionsByLot = new Map<string, number>();
+  const inputs: RecipeCookInput[] = [];
+
+  for (const demand of preview.availability.demands) {
+    if (demand.missing === null || demand.missing.value > EPSILON) return null;
+    let needed = demand.required.value;
+
+    for (const candidate of demand.candidateLots) {
+      if (needed <= EPSILON) break;
+      const pantryItem = pantryByLot.get(candidate.lotId);
+      const converted = candidate.conversion.output;
+      if (!pantryItem || !converted || converted.value <= EPSILON || candidate.remaining.value <= EPSILON) continue;
+      if (pantryItem.unit !== candidate.remaining.unit || converted.unit !== demand.required.unit) return null;
+
+      const allocatedOutput = Math.min(needed, converted.value);
+      const inputQuantity = allocatedOutput * candidate.remaining.value / converted.value;
+      const lotDeduction = (deductionsByLot.get(candidate.lotId) ?? 0) + inputQuantity;
+      if (lotDeduction - pantryItem.remaining > EPSILON) return null;
+      deductionsByLot.set(candidate.lotId, lotDeduction);
+      inputs.push({
+        ingredientPath: [...demand.ingredientPath],
+        lotId: candidate.lotId,
+        expectedRemaining: pantryItem.remaining,
+        quantity: inputQuantity,
+        unit: pantryItem.unit,
+      });
+      needed -= allocatedOutput;
+    }
+
+    if (needed > EPSILON) return null;
+  }
+
+  return inputs.length > 0 ? inputs : null;
 }
 
 export function CookScreen(props: CookScreenProps) {
@@ -43,6 +84,8 @@ export function CookScreen(props: CookScreenProps) {
   const ingredientQuantity = positiveNumber(quantityInput);
   const canSave = Boolean(recipeName.trim() && servings && ingredientQuantity && selectedProduct);
   const pantryNameByProduct = new Map(pantryProducts.map((item) => [item.productId, item.displayName]));
+  const pantryByLot = new Map(props.pantry.map((item) => [item.lotId, item]));
+  const cookInputs = props.preview ? deriveCookInputs(props.preview, props.pantry) : null;
 
   return (
     <View style={styles.screen}>
@@ -97,6 +140,27 @@ export function CookScreen(props: CookScreenProps) {
                 </View>
               );
             })}
+            {cookInputs ? (
+              <View style={styles.card}>
+                <Text style={styles.strong}>Review ingredient use</Text>
+                {cookInputs.map((input) => {
+                  const pantryItem = pantryByLot.get(input.lotId);
+                  return (
+                    <Text style={styles.note} key={`${input.ingredientPath.join("/")}:${input.lotId}`}>
+                      Use {quantity(input.quantity, input.unit)} from {pantryItem?.displayName ?? input.lotId}
+                    </Text>
+                  );
+                })}
+                <Text style={styles.note}>Prepared yield {quantity(props.preview.servings, "piece")}</Text>
+                <Button
+                  label={`Cook ${props.preview.recipe.name}`}
+                  disabled={props.busy}
+                  onPress={() => props.onCookRecipe(props.preview!, cookInputs)}
+                />
+              </View>
+            ) : (
+              <Text style={styles.warningText}>Cooking needs complete recipe evidence and enough convertible stock.</Text>
+            )}
           </View>
         ) : null}
 
