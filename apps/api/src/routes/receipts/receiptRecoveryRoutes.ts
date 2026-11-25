@@ -126,11 +126,11 @@ export function registerReceiptRecoveryRoutes(
     requireUnresolvedProductLine,
   }: ReceiptRecoveryRouteDependencies,
 ): void {
-  app.post<{ Params: { draftId: string }; Querystring: { photoId?: string } }>(
+  app.post<{ Params: { draftId: string }; Querystring: { photoId?: string | string[] } }>(
     "/receipt-drafts/:draftId/recovery-photos",
     async (request) => {
       const access = accessFor(request);
-      const clientPhotoId = request.query.photoId?.trim();
+      const clientPhotoId = typeof request.query.photoId === "string" ? request.query.photoId.trim() : undefined;
       if (!clientPhotoId || clientPhotoId.length < 8 || clientPhotoId.length > 200) {
         throw apiError(400, "A stable photoId is required");
       }

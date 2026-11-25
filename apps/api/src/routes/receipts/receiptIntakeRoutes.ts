@@ -37,9 +37,9 @@ export function registerReceiptIntakeRoutes(
     createFixtureDraft,
   }: ReceiptIntakeRouteDependencies,
 ): void {
-  app.post<{ Querystring: { intakeId?: string } }>("/receipt-drafts/from-image", async (request) => {
+  app.post<{ Querystring: { intakeId?: string | string[] } }>("/receipt-drafts/from-image", async (request) => {
     const access = accessFor(request);
-    const intakeId = request.query.intakeId?.trim();
+    const intakeId = typeof request.query.intakeId === "string" ? request.query.intakeId.trim() : undefined;
     if (!intakeId || intakeId.length < 8 || intakeId.length > 200) {
       throw apiError(400, "A stable intakeId is required");
     }
