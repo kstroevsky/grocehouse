@@ -5,12 +5,15 @@ import { useState } from "react";
 import { BackHandler } from "react-native";
 import App from "../App";
 import {
+  closePreparedDish,
   cookRecipeVersion,
+  eatPreparedDish,
   fetchPreparedDishes,
   fetchRecipes,
   previewRecipeVersion,
   saveRecipeVersion,
   type PantryItem,
+  type PreparedDishSummary,
   type ProductDetail,
   type ReviewDraft,
 } from "../src/api";
@@ -35,7 +38,11 @@ jest.mock("../src/api/recipes", () => ({
   previewRecipeVersion: jest.fn(),
   saveRecipeVersion: jest.fn(),
 }));
-jest.mock("../src/api/preparations", () => ({ fetchPreparedDishes: jest.fn() }));
+jest.mock("../src/api/preparations", () => ({
+  closePreparedDish: jest.fn(),
+  eatPreparedDish: jest.fn(),
+  fetchPreparedDishes: jest.fn(),
+}));
 jest.mock("../src/household/mobileHouseholdRuntime", () => ({ createMobileHouseholdRuntime: jest.fn() }));
 jest.mock("../src/household/mobileHouseholdState", () => ({ useMobileHouseholdState: jest.fn() }));
 jest.mock("../src/inventory/mobileInventory", () => ({ createMobileInventoryActions: jest.fn() }));
@@ -80,6 +87,26 @@ const pantryItem: PantryItem = {
   remaining: 3,
   acquired: 3,
   unit: "piece",
+};
+
+const preparedDish: PreparedDishSummary = {
+  preparationId: "preparation-app",
+  recipeId: "recipe-app",
+  recipeVersion: 1,
+  recipeName: "Pantry bowl",
+  servings: 1,
+  status: "exact",
+  outputProductId: "prepared-product",
+  outputProductName: "Pantry bowl",
+  outputLotId: "prepared-lot",
+  outputQuantity: 1,
+  unit: "piece",
+  remaining: 1,
+  eaten: 0,
+  preparedAt: "2026-11-25T20:00:00.000Z",
+  preparedByMemberId: "member-app",
+  active: true,
+  explicitlyClosed: false,
 };
 
 const stocktake: StocktakeSession = {
@@ -164,27 +191,36 @@ beforeEach(() => {
       servings: 1,
     },
   ]);
-  jest.mocked(fetchPreparedDishes).mockResolvedValue([
-    {
+  jest.mocked(fetchPreparedDishes).mockResolvedValue([preparedDish]);
+  jest.mocked(eatPreparedDish).mockResolvedValue({
+    result: {
+      mealId: "meal-app",
       preparationId: "preparation-app",
-      recipeId: "recipe-app",
-      recipeVersion: 1,
-      recipeName: "Pantry bowl",
-      servings: 1,
-      status: "exact",
-      outputProductId: "prepared-product",
-      outputProductName: "Pantry bowl",
-      outputLotId: "prepared-lot",
-      outputQuantity: 1,
+      movementId: "movement-eat-app",
+      lotId: "prepared-lot",
+      quantity: 0.5,
       unit: "piece",
-      remaining: 1,
-      eaten: 0,
-      preparedAt: "2026-11-25T20:00:00.000Z",
-      preparedByMemberId: "member-app",
-      active: true,
-      explicitlyClosed: false,
+      remaining: 0.5,
+      eatenAt: "2026-11-26T00:00:00.000Z",
+      memberId: "member-app",
+      recordedByMemberId: "member-app",
     },
-  ]);
+    pantry: [],
+  });
+  jest.mocked(closePreparedDish).mockResolvedValue({
+    result: {
+      closureId: "closure-app",
+      preparationId: "preparation-app",
+      movementId: "movement-close-app",
+      lotId: "prepared-lot",
+      discardedQuantity: 1,
+      unit: "piece",
+      remaining: 0,
+      closedAt: "2026-11-26T00:05:00.000Z",
+      closedByMemberId: "member-app",
+    },
+    pantry: [],
+  });
   jest.mocked(previewRecipeVersion).mockImplementation(async (recipeId, version, servings) => ({
     recipe: {
       id: recipeId,
@@ -554,6 +590,84 @@ test("cooking retries the original request while a committed cook is still recon
     inputs: [expect.objectContaining({ expectedRemaining: 3 })],
   }));
   await waitFor(() => expect(previewRecipeVersion).toHaveBeenCalledTimes(3));
+});
+
+test("prepared dish meal and close actions send current remaining state and reconcile", async () => {
+  jest.mocked(fetchPreparedDishes)
+    .mockResolvedValueOnce([preparedDish])
+    .mockResolvedValueOnce([{ ...preparedDish, remaining: 0.5, eaten: 0.5 }])
+    .mockResolvedValueOnce([]);
+
+  render(<App />);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Cook from pantry" })).toBeEnabled());
+  fireEvent.press(screen.getByRole("button", { name: "Cook from pantry" }));
+  await waitFor(() => expect(screen.getByLabelText("Eaten amount for Pantry bowl")).toBeTruthy());
+
+  fireEvent.changeText(screen.getByLabelText("Eaten amount for Pantry bowl"), "0.5");
+  fireEvent.press(screen.getByRole("button", { name: "Record eaten amount for Pantry bowl" }));
+
+  await waitFor(() => expect(eatPreparedDish).toHaveBeenCalledWith("preparation-app", {
+    operationId: expect.stringMatching(/^prepared-dish-eat-/),
+    expectedRemaining: 1,
+    quantity: 0.5,
+    unit: "piece",
+  }));
+  await waitFor(() => expect(fetchPreparedDishes).toHaveBeenCalledTimes(2));
+  expect(refreshRemote).toHaveBeenCalledTimes(1);
+  await waitFor(() => expect(screen.getByText("Prepared 1× · 0.5× remaining")).toBeTruthy());
+
+  fireEvent.press(screen.getByRole("button", { name: "Close Pantry bowl and discard remainder" }));
+
+  await waitFor(() => expect(closePreparedDish).toHaveBeenCalledWith("preparation-app", {
+    operationId: expect.stringMatching(/^prepared-dish-close-/),
+    expectedRemaining: 0.5,
+  }));
+  await waitFor(() => expect(fetchPreparedDishes).toHaveBeenCalledTimes(3));
+  expect(refreshRemote).toHaveBeenCalledTimes(2);
+  await waitFor(() => expect(screen.getByText("No active prepared dishes.")).toBeTruthy());
+});
+
+test("eating retries the original request while a committed meal is still reconciling", async () => {
+  const actionFeedback = jest.mocked(useMobileActionFeedback)();
+  jest.mocked(useMobileActionFeedback).mockReturnValue({
+    ...actionFeedback,
+    runBusy: async (work) => {
+      try {
+        await work();
+        return true;
+      } catch {
+        return false;
+      }
+    },
+  });
+  jest.mocked(fetchPreparedDishes)
+    .mockResolvedValueOnce([preparedDish])
+    .mockRejectedValueOnce(new Error("prepared dish refresh failed"))
+    .mockResolvedValueOnce([{ ...preparedDish, remaining: 0.5, eaten: 0.5 }]);
+
+  render(<App />);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Cook from pantry" })).toBeEnabled());
+  fireEvent.press(screen.getByRole("button", { name: "Cook from pantry" }));
+  await waitFor(() => expect(screen.getByLabelText("Eaten amount for Pantry bowl")).toBeTruthy());
+  fireEvent.changeText(screen.getByLabelText("Eaten amount for Pantry bowl"), "0.5");
+
+  fireEvent.press(screen.getByRole("button", { name: "Record eaten amount for Pantry bowl" }));
+  await waitFor(() => expect(eatPreparedDish).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(fetchPreparedDishes).toHaveBeenCalledTimes(2));
+  const firstMeal = jest.mocked(eatPreparedDish).mock.calls[0];
+
+  fireEvent.press(screen.getByRole("button", { name: "Record eaten amount for Pantry bowl" }));
+
+  await waitFor(() => expect(eatPreparedDish).toHaveBeenCalledTimes(2));
+  expect(jest.mocked(eatPreparedDish).mock.calls[1]).toEqual(firstMeal);
+  expect(firstMeal[1]).toEqual(expect.objectContaining({
+    operationId: expect.stringMatching(/^prepared-dish-eat-/),
+    expectedRemaining: 1,
+    quantity: 0.5,
+    unit: "piece",
+  }));
+  await waitFor(() => expect(fetchPreparedDishes).toHaveBeenCalledTimes(3));
+  expect(refreshRemote).toHaveBeenCalledTimes(2);
 });
 
 test("hardware Back closes the receipt scanner after a parent rerender and keeps review open", async () => {

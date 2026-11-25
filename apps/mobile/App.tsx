@@ -5,7 +5,9 @@ import type * as SQLite from "expo-sqlite";
 import type { RecipeDefinition } from "@groceries/domain";
 import { getMobileAccessContext } from "./src/household/accessContext";
 import {
+  closePreparedDish,
   cookRecipeVersion,
+  eatPreparedDish,
   fetchPreparedDishes,
   fetchRecipes,
   lookupDraftLineBarcode,
@@ -15,6 +17,8 @@ import {
   type RecipePreview,
   type RecipeCookInput,
   type RecipeSummary,
+  type PreparedDishCloseRequest,
+  type PreparedDishEatRequest,
   type PreparedDishSummary,
   type UsdaFoodCandidate,
 } from "./src/api";
@@ -77,6 +81,11 @@ export default function App() {
     recipeVersion: number;
     request: RecipeCookRequest;
   } | null>(null);
+  const preparedDishOperationRef = useRef<
+    | { kind: "eat"; preparationId: string; request: PreparedDishEatRequest }
+    | { kind: "close"; preparationId: string; request: PreparedDishCloseRequest }
+    | null
+  >(null);
   const actionFeedback = useMobileActionFeedback();
   const screenRef = useRef(screen);
   screenRef.current = screen;
@@ -277,6 +286,7 @@ export default function App() {
       ]);
       setRecipes(nextRecipes);
       setPreparedDishes(nextPreparedDishes);
+      preparedDishOperationRef.current = null;
     });
   }
 
@@ -349,7 +359,56 @@ export default function App() {
       setRecipePreview(nextPreview);
       setPreparedDishes(nextPreparedDishes);
       cookOperationRef.current = null;
+      preparedDishOperationRef.current = null;
       actionFeedback.setMessage(`Cooked ${preview.recipe.name}.`);
+    });
+  }
+
+  function recordPreparedDishMeal(dish: PreparedDishSummary, quantity: number): void {
+    void actionFeedback.runBusy(async () => {
+      if (!household) throw new Error("Kitchen data is still loading.");
+      const retained = preparedDishOperationRef.current;
+      const request = retained?.kind === "eat"
+        && retained.preparationId === dish.preparationId
+        && retained.request.expectedRemaining === dish.remaining
+        && retained.request.quantity === quantity
+        && retained.request.unit === dish.unit
+        ? retained.request
+        : {
+          operationId: operationId("prepared-dish-eat"),
+          expectedRemaining: dish.remaining,
+          quantity,
+          unit: dish.unit,
+        };
+      preparedDishOperationRef.current = { kind: "eat", preparationId: dish.preparationId, request };
+
+      await eatPreparedDish(dish.preparationId, request);
+      await household.refreshRemote();
+      setPreparedDishes(await fetchPreparedDishes());
+      preparedDishOperationRef.current = null;
+      actionFeedback.setMessage(`Recorded ${quantity} ${dish.unit} eaten from ${dish.outputProductName}.`);
+    });
+  }
+
+  function closeActivePreparedDish(dish: PreparedDishSummary): void {
+    void actionFeedback.runBusy(async () => {
+      if (!household) throw new Error("Kitchen data is still loading.");
+      const retained = preparedDishOperationRef.current;
+      const request = retained?.kind === "close"
+        && retained.preparationId === dish.preparationId
+        && retained.request.expectedRemaining === dish.remaining
+        ? retained.request
+        : {
+          operationId: operationId("prepared-dish-close"),
+          expectedRemaining: dish.remaining,
+        };
+      preparedDishOperationRef.current = { kind: "close", preparationId: dish.preparationId, request };
+
+      await closePreparedDish(dish.preparationId, request);
+      await household.refreshRemote();
+      setPreparedDishes(await fetchPreparedDishes());
+      preparedDishOperationRef.current = null;
+      actionFeedback.setMessage(`Closed ${dish.outputProductName} and discarded the remainder.`);
     });
   }
 
@@ -366,6 +425,8 @@ export default function App() {
       onSaveRecipe={savePantryRecipe}
       onPreviewRecipe={previewSavedRecipe}
       onCookRecipe={cookPreviewedRecipe}
+      onEatPreparedDish={recordPreparedDishMeal}
+      onClosePreparedDish={closeActivePreparedDish}
       onBack={() => setScreen("kitchen")}
     />;
   }

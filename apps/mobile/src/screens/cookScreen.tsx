@@ -26,6 +26,8 @@ interface CookScreenProps {
   onSaveRecipe(recipe: CookRecipeDraft): void;
   onPreviewRecipe(recipe: RecipeSummary): void;
   onCookRecipe(preview: RecipePreview, inputs: RecipeCookInput[]): void;
+  onEatPreparedDish(dish: PreparedDishSummary, quantity: number): void;
+  onClosePreparedDish(dish: PreparedDishSummary): void;
   onBack(): void;
 }
 
@@ -80,6 +82,7 @@ export function CookScreen(props: CookScreenProps) {
   const [servingsInput, setServingsInput] = useState("1");
   const [quantityInput, setQuantityInput] = useState("1");
   const [selectedProductId, setSelectedProductId] = useState("");
+  const [mealQuantityInputs, setMealQuantityInputs] = useState<Record<string, string>>({});
   const selectedProduct = pantryProducts.find((item) => item.productId === selectedProductId) ?? pantryProducts[0];
   const servings = positiveNumber(servingsInput);
   const ingredientQuantity = positiveNumber(quantityInput);
@@ -101,15 +104,51 @@ export function CookScreen(props: CookScreenProps) {
 
         <Text style={styles.sectionTitle}>Active dishes</Text>
         {activePreparedDishes.length === 0 ? <Text style={styles.empty}>No active prepared dishes.</Text> : null}
-        {activePreparedDishes.map((dish) => (
-          <View style={styles.card} key={dish.preparationId}>
-            <Text style={styles.strong}>{dish.outputProductName}</Text>
-            <Text style={styles.note}>
-              Prepared {quantity(dish.outputQuantity, dish.unit)} · {quantity(dish.remaining, dish.unit)} remaining
-            </Text>
-            <Text style={styles.note}>Recipe · {dish.recipeName}</Text>
-          </View>
-        ))}
+        {activePreparedDishes.map((dish) => {
+          const mealQuantity = positiveNumber(mealQuantityInputs[dish.preparationId] ?? "");
+          const canRecordMeal = mealQuantity !== null && mealQuantity - dish.remaining <= EPSILON;
+          return (
+            <View style={styles.card} key={dish.preparationId}>
+              <Text style={styles.strong}>{dish.outputProductName}</Text>
+              <Text style={styles.note}>
+                Prepared {quantity(dish.outputQuantity, dish.unit)} · {quantity(dish.remaining, dish.unit)} remaining
+              </Text>
+              <Text style={styles.note}>Recipe · {dish.recipeName}</Text>
+              <View style={styles.correctionRow}>
+                <TextInput
+                  accessibilityLabel={`Eaten amount for ${dish.outputProductName}`}
+                  style={styles.correctionInput}
+                  value={mealQuantityInputs[dish.preparationId] ?? ""}
+                  onChangeText={(value) => setMealQuantityInputs((current) => ({
+                    ...current,
+                    [dish.preparationId]: value,
+                  }))}
+                  editable={!props.busy}
+                  keyboardType="decimal-pad"
+                  placeholder="Amount"
+                />
+                <Text style={styles.label}>{dish.unit}</Text>
+                <SmallButton
+                  label={`Record eaten amount for ${dish.outputProductName}`}
+                  text="Record eaten"
+                  disabled={props.busy || !canRecordMeal}
+                  onPress={() => {
+                    if (mealQuantity !== null) props.onEatPreparedDish(dish, mealQuantity);
+                  }}
+                />
+                <SmallButton
+                  label={`Close ${dish.outputProductName} and discard remainder`}
+                  text="Close remainder"
+                  disabled={props.busy}
+                  onPress={() => props.onClosePreparedDish(dish)}
+                />
+              </View>
+              {mealQuantity !== null && mealQuantity - dish.remaining > EPSILON ? (
+                <Text style={styles.warningText}>Eaten amount cannot exceed the remaining dish.</Text>
+              ) : null}
+            </View>
+          );
+        })}
 
         <Text style={styles.sectionTitle}>Saved recipes</Text>
         {props.recipes.length === 0 ? <Text style={styles.empty}>No saved recipes yet.</Text> : null}

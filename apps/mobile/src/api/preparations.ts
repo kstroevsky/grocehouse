@@ -22,7 +22,67 @@ export interface PreparedDishSummary {
   explicitlyClosed: boolean;
 }
 
+export interface PreparedDishEatRequest {
+  operationId: string;
+  expectedRemaining: number;
+  quantity: number;
+  unit: PantryItem["unit"];
+  memberId?: string;
+  eventAt?: string;
+}
+
+export interface PreparedDishCloseRequest {
+  operationId: string;
+  expectedRemaining: number;
+  eventAt?: string;
+}
+
+export interface PreparedDishEatResult {
+  mealId: string;
+  preparationId: string;
+  movementId: string;
+  lotId: string;
+  quantity: number;
+  unit: PantryItem["unit"];
+  remaining: number;
+  eatenAt: string;
+  memberId: string;
+  recordedByMemberId: string;
+}
+
+export interface PreparedDishCloseResult {
+  closureId: string;
+  preparationId: string;
+  movementId: string;
+  lotId: string;
+  discardedQuantity: number;
+  unit: PantryItem["unit"];
+  remaining: 0;
+  closedAt: string;
+  closedByMemberId: string;
+}
+
 export async function fetchPreparedDishes(): Promise<PreparedDishSummary[]> {
   const response = await requestJson<{ preparations: PreparedDishSummary[] }>("/preparations");
   return response.preparations;
+}
+
+export function eatPreparedDish(
+  preparationId: string,
+  request: PreparedDishEatRequest,
+): Promise<{ result: PreparedDishEatResult; pantry: PantryItem[] }> {
+  return requestJson(`/preparations/${encodeURIComponent(preparationId)}/eat`, {
+    method: "POST",
+    body: JSON.stringify(request),
+  });
+}
+
+export function closePreparedDish(
+  preparationId: string,
+  request: PreparedDishCloseRequest,
+): Promise<{ result: PreparedDishCloseResult; pantry: PantryItem[] }> {
+  return requestJson(`/preparations/${encodeURIComponent(preparationId)}/close`, {
+    method: "POST",
+    body: JSON.stringify(request),
+  });
 }

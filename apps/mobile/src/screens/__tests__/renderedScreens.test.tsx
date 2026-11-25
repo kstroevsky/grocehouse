@@ -175,6 +175,8 @@ test("cook saves a pantry recipe and renders stock-aware preview evidence", () =
   const onSaveRecipe = jest.fn();
   const onPreviewRecipe = jest.fn();
   const onCookRecipe = jest.fn();
+  const onEatPreparedDish = jest.fn();
+  const onClosePreparedDish = jest.fn();
   const onBack = jest.fn();
   render(
     <CookScreen
@@ -267,6 +269,8 @@ test("cook saves a pantry recipe and renders stock-aware preview evidence", () =
       onSaveRecipe={onSaveRecipe}
       onPreviewRecipe={onPreviewRecipe}
       onCookRecipe={onCookRecipe}
+      onEatPreparedDish={onEatPreparedDish}
+      onClosePreparedDish={onClosePreparedDish}
       onBack={onBack}
     />,
   );
@@ -275,6 +279,15 @@ test("cook saves a pantry recipe and renders stock-aware preview evidence", () =
   expect(screen.getByText("Pantry bowl leftovers")).toBeTruthy();
   expect(screen.getByText("Prepared 2× · 1× remaining")).toBeTruthy();
   expect(screen.queryByText("Old soup")).toBeNull();
+  const eatenInput = screen.getByLabelText("Eaten amount for Pantry bowl leftovers");
+  fireEvent.changeText(eatenInput, "1.5");
+  expect(screen.getByText("Eaten amount cannot exceed the remaining dish.")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Record eaten amount for Pantry bowl leftovers" })).toBeDisabled();
+  fireEvent.changeText(eatenInput, "0.5");
+  fireEvent.press(screen.getByRole("button", { name: "Record eaten amount for Pantry bowl leftovers" }));
+  expect(onEatPreparedDish).toHaveBeenCalledWith(expect.objectContaining({ preparationId: "preparation-active" }), 0.5);
+  fireEvent.press(screen.getByRole("button", { name: "Close Pantry bowl leftovers and discard remainder" }));
+  expect(onClosePreparedDish).toHaveBeenCalledWith(expect.objectContaining({ preparationId: "preparation-active" }));
   expect(screen.getByText("Missing 1×")).toBeTruthy();
   expect(screen.getByText("Missing amount unresolved")).toBeTruthy();
   expect(screen.getByText("Conversion evidence missing for 1 lot.")).toBeTruthy();
@@ -336,6 +349,8 @@ test("cook reviews deterministic lot deductions before committing", () => {
       onSaveRecipe={jest.fn()}
       onPreviewRecipe={jest.fn()}
       onCookRecipe={onCookRecipe}
+      onEatPreparedDish={jest.fn()}
+      onClosePreparedDish={jest.fn()}
       onBack={jest.fn()}
     />,
   );
