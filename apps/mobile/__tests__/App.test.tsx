@@ -6,6 +6,7 @@ import { BackHandler } from "react-native";
 import App from "../App";
 import {
   cookRecipeVersion,
+  fetchPreparedDishes,
   fetchRecipes,
   previewRecipeVersion,
   saveRecipeVersion,
@@ -34,6 +35,7 @@ jest.mock("../src/api/recipes", () => ({
   previewRecipeVersion: jest.fn(),
   saveRecipeVersion: jest.fn(),
 }));
+jest.mock("../src/api/preparations", () => ({ fetchPreparedDishes: jest.fn() }));
 jest.mock("../src/household/mobileHouseholdRuntime", () => ({ createMobileHouseholdRuntime: jest.fn() }));
 jest.mock("../src/household/mobileHouseholdState", () => ({ useMobileHouseholdState: jest.fn() }));
 jest.mock("../src/inventory/mobileInventory", () => ({ createMobileInventoryActions: jest.fn() }));
@@ -160,6 +162,27 @@ beforeEach(() => {
       version: 1,
       name: "Pantry bowl",
       servings: 1,
+    },
+  ]);
+  jest.mocked(fetchPreparedDishes).mockResolvedValue([
+    {
+      preparationId: "preparation-app",
+      recipeId: "recipe-app",
+      recipeVersion: 1,
+      recipeName: "Pantry bowl",
+      servings: 1,
+      status: "exact",
+      outputProductId: "prepared-product",
+      outputProductName: "Pantry bowl",
+      outputLotId: "prepared-lot",
+      outputQuantity: 1,
+      unit: "piece",
+      remaining: 1,
+      eaten: 0,
+      preparedAt: "2026-11-25T20:00:00.000Z",
+      preparedByMemberId: "member-app",
+      active: true,
+      explicitlyClosed: false,
     },
   ]);
   jest.mocked(previewRecipeVersion).mockImplementation(async (recipeId, version, servings) => ({
@@ -430,6 +453,8 @@ test("App entry flow wires navigation through every rendered mobile screen", asy
   fireEvent.press(screen.getByRole("button", { name: "Cook from pantry" }));
   await waitFor(() => expect(screen.getByRole("header", { name: "Cook" })).toBeTruthy());
   expect(fetchRecipes).toHaveBeenCalledTimes(1);
+  expect(fetchPreparedDishes).toHaveBeenCalledTimes(1);
+  expect(screen.getByText("Prepared 1× · 1× remaining")).toBeTruthy();
   await waitFor(() => expect(screen.getByRole("button", { name: "Preview Pantry bowl" })).toBeTruthy());
   fireEvent.press(screen.getByRole("button", { name: "Save recipe and preview" }));
   await waitFor(() => expect(saveRecipeVersion).toHaveBeenCalledWith(expect.objectContaining({
@@ -456,6 +481,7 @@ test("App entry flow wires navigation through every rendered mobile screen", asy
     }],
     output: { displayName: "Pantry bowl", quantity: 1, unit: "piece" },
   }));
+  await waitFor(() => expect(fetchPreparedDishes).toHaveBeenCalledTimes(2));
   expect(refreshRemote).toHaveBeenCalledTimes(1);
   fireEvent.press(screen.getByRole("button", { name: "Back to Kitchen" }));
   expect(screen.getByRole("header", { name: "Kitchen" })).toBeTruthy();

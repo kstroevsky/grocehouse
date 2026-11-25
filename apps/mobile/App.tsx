@@ -6,6 +6,7 @@ import type { RecipeDefinition } from "@groceries/domain";
 import { getMobileAccessContext } from "./src/household/accessContext";
 import {
   cookRecipeVersion,
+  fetchPreparedDishes,
   fetchRecipes,
   lookupDraftLineBarcode,
   previewRecipeVersion,
@@ -14,6 +15,7 @@ import {
   type RecipePreview,
   type RecipeCookInput,
   type RecipeSummary,
+  type PreparedDishSummary,
   type UsdaFoodCandidate,
 } from "./src/api";
 import { recoverInterruptedOperations } from "./src/localDb";
@@ -68,6 +70,7 @@ export default function App() {
   const householdState = useMobileHouseholdState();
   const [stocktakeInput, setStocktakeInput] = useState("");
   const [recipes, setRecipes] = useState<RecipeSummary[]>([]);
+  const [preparedDishes, setPreparedDishes] = useState<PreparedDishSummary[]>([]);
   const [recipePreview, setRecipePreview] = useState<RecipePreview | null>(null);
   const cookOperationRef = useRef<{
     recipeId: string;
@@ -268,7 +271,12 @@ export default function App() {
   function openCookScreen(): void {
     setScreen("cook");
     void actionFeedback.runBusy(async () => {
-      setRecipes(await fetchRecipes());
+      const [nextRecipes, nextPreparedDishes] = await Promise.all([
+        fetchRecipes(),
+        fetchPreparedDishes(),
+      ]);
+      setRecipes(nextRecipes);
+      setPreparedDishes(nextPreparedDishes);
     });
   }
 
@@ -330,11 +338,16 @@ export default function App() {
 
       await cookRecipeVersion(attempt.recipeId, attempt.recipeVersion, attempt.request);
       await household.refreshRemote();
-      setRecipePreview(await previewRecipeVersion(
-        attempt.recipeId,
-        attempt.recipeVersion,
-        attempt.request.servings,
-      ));
+      const [nextPreview, nextPreparedDishes] = await Promise.all([
+        previewRecipeVersion(
+          attempt.recipeId,
+          attempt.recipeVersion,
+          attempt.request.servings,
+        ),
+        fetchPreparedDishes(),
+      ]);
+      setRecipePreview(nextPreview);
+      setPreparedDishes(nextPreparedDishes);
       cookOperationRef.current = null;
       actionFeedback.setMessage(`Cooked ${preview.recipe.name}.`);
     });
@@ -344,6 +357,7 @@ export default function App() {
     return <CookScreen
       pantry={householdState.pantry}
       recipes={recipes}
+      preparedDishes={preparedDishes}
       preview={recipePreview}
       selectedRecipeId={recipePreview?.recipe.id ?? null}
       busy={actionFeedback.busy}

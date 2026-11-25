@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { ScrollView, Text, TextInput, View } from "react-native";
 import { StatusBar } from "expo-status-bar";
-import type { PantryItem, RecipeCookInput, RecipePreview, RecipeSummary } from "../api";
+import type { PantryItem, PreparedDishSummary, RecipeCookInput, RecipePreview, RecipeSummary } from "../api";
 import { Button, SmallButton } from "../ui/appControls";
 import { quantity } from "../ui/displayFormatting";
 import { styles } from "../ui/appStyles";
@@ -17,6 +17,7 @@ export interface CookRecipeDraft {
 interface CookScreenProps {
   pantry: PantryItem[];
   recipes: RecipeSummary[];
+  preparedDishes: PreparedDishSummary[];
   preview: RecipePreview | null;
   selectedRecipeId: string | null;
   busy: boolean;
@@ -86,6 +87,7 @@ export function CookScreen(props: CookScreenProps) {
   const pantryNameByProduct = new Map(pantryProducts.map((item) => [item.productId, item.displayName]));
   const pantryByLot = new Map(props.pantry.map((item) => [item.lotId, item]));
   const cookInputs = props.preview ? deriveCookInputs(props.preview, props.pantry) : null;
+  const activePreparedDishes = props.preparedDishes.filter((dish) => dish.active);
 
   return (
     <View style={styles.screen}>
@@ -96,6 +98,18 @@ export function CookScreen(props: CookScreenProps) {
 
         {props.message ? <Text style={styles.success}>{props.message}</Text> : null}
         {props.error ? <Text accessibilityRole="alert" style={styles.error}>{props.error}</Text> : null}
+
+        <Text style={styles.sectionTitle}>Active dishes</Text>
+        {activePreparedDishes.length === 0 ? <Text style={styles.empty}>No active prepared dishes.</Text> : null}
+        {activePreparedDishes.map((dish) => (
+          <View style={styles.card} key={dish.preparationId}>
+            <Text style={styles.strong}>{dish.outputProductName}</Text>
+            <Text style={styles.note}>
+              Prepared {quantity(dish.outputQuantity, dish.unit)} · {quantity(dish.remaining, dish.unit)} remaining
+            </Text>
+            <Text style={styles.note}>Recipe · {dish.recipeName}</Text>
+          </View>
+        ))}
 
         <Text style={styles.sectionTitle}>Saved recipes</Text>
         {props.recipes.length === 0 ? <Text style={styles.empty}>No saved recipes yet.</Text> : null}

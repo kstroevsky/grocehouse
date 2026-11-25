@@ -11,6 +11,7 @@ import {
   createStocktake,
   createImageDraft,
   deleteProductConversionEdge,
+  fetchPreparedDishes,
   fetchRecipes,
   fetchHouseholdPantrySync,
   fetchHouseholdSnapshot,
@@ -217,6 +218,36 @@ test("recipe transport lists, saves, previews, and cooks encoded recipe versions
       }],
       output: { displayName: "Pantry pasta", quantity: 2, unit: "piece" },
     });
+  });
+});
+
+test("preparation transport lists prepared dishes", async () => {
+  const preparedDish = {
+    preparationId: "preparation-1",
+    recipeId: "recipe-1",
+    recipeVersion: 2,
+    recipeName: "Pantry pasta",
+    servings: 2,
+    status: "exact" as const,
+    outputProductId: "prepared-product",
+    outputProductName: "Pantry pasta",
+    outputLotId: "prepared-lot",
+    outputQuantity: 2,
+    unit: "piece" as const,
+    remaining: 1,
+    eaten: 1,
+    preparedAt: "2026-11-25T20:00:00.000Z",
+    preparedByMemberId: "member-1",
+    active: true,
+    explicitlyClosed: false,
+  };
+
+  await withFetch(() => jsonResponse({ preparations: [preparedDish] }), async (requests) => {
+    assert.deepEqual(await fetchPreparedDishes(), [preparedDish]);
+    assert.equal(requests.length, 1);
+    assert.ok(requestUrl(requests[0]).pathname.endsWith("/preparations"));
+    assert.equal(requests[0].init?.method, undefined);
+    assert.equal(requests[0].init?.body, undefined);
   });
 });
 

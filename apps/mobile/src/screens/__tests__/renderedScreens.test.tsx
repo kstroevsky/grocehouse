@@ -180,6 +180,46 @@ test("cook saves a pantry recipe and renders stock-aware preview evidence", () =
     <CookScreen
       pantry={[pantryItem(1)]}
       recipes={[{ id: "recipe-1", version: 1, name: "Pantry bowl", servings: 1 }]}
+      preparedDishes={[
+        {
+          preparationId: "preparation-active",
+          recipeId: "recipe-1",
+          recipeVersion: 1,
+          recipeName: "Pantry bowl",
+          servings: 2,
+          status: "exact",
+          outputProductId: "prepared-product-active",
+          outputProductName: "Pantry bowl leftovers",
+          outputLotId: "prepared-lot-active",
+          outputQuantity: 2,
+          unit: "piece",
+          remaining: 1,
+          eaten: 1,
+          preparedAt: "2026-11-25T20:00:00.000Z",
+          preparedByMemberId: "member-rendered",
+          active: true,
+          explicitlyClosed: false,
+        },
+        {
+          preparationId: "preparation-inactive",
+          recipeId: "recipe-old",
+          recipeVersion: 1,
+          recipeName: "Old soup recipe",
+          servings: 1,
+          status: "exact",
+          outputProductId: "prepared-product-inactive",
+          outputProductName: "Old soup",
+          outputLotId: "prepared-lot-inactive",
+          outputQuantity: 1,
+          unit: "piece",
+          remaining: 0,
+          eaten: 1,
+          preparedAt: "2026-11-24T20:00:00.000Z",
+          preparedByMemberId: "member-rendered",
+          active: false,
+          explicitlyClosed: false,
+        },
+      ]}
       preview={{
         recipe: { id: "recipe-1", version: 1, name: "Pantry bowl" },
         servings: 1,
@@ -232,6 +272,9 @@ test("cook saves a pantry recipe and renders stock-aware preview evidence", () =
   );
 
   expect(screen.getByText("Enough stock")).toBeTruthy();
+  expect(screen.getByText("Pantry bowl leftovers")).toBeTruthy();
+  expect(screen.getByText("Prepared 2× · 1× remaining")).toBeTruthy();
+  expect(screen.queryByText("Old soup")).toBeNull();
   expect(screen.getByText("Missing 1×")).toBeTruthy();
   expect(screen.getByText("Missing amount unresolved")).toBeTruthy();
   expect(screen.getByText("Conversion evidence missing for 1 lot.")).toBeTruthy();
@@ -284,6 +327,7 @@ test("cook reviews deterministic lot deductions before committing", () => {
     <CookScreen
       pantry={pantry}
       recipes={[{ id: "recipe-ready", version: 2, name: "Ready bowl", servings: 1 }]}
+      preparedDishes={[]}
       preview={preview}
       selectedRecipeId="recipe-ready"
       busy={false}
