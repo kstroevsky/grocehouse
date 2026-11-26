@@ -33,12 +33,16 @@ function permission(granted: boolean) {
   } as never;
 }
 
-function renderIdentitySection(onBarcodeLookup = jest.fn(async () => {})) {
+function renderIdentitySection(
+  onBarcodeLookup = jest.fn(async () => {}),
+  identityLine: ReceiptLineCandidate = line,
+  products: ProductOption[] = [],
+) {
   render(
     <ProductIdentitySection
-      lines={[line]}
-      products={[]}
-      matchingLineId={line.id}
+      lines={[identityLine]}
+      products={products}
+      matchingLineId={identityLine.id}
       search=""
       disabled={false}
       onSearch={jest.fn()}
@@ -152,6 +156,28 @@ test("barcode scanner dismisses after one scan and forwards UPC-E provenance", a
 
   expect(screen.queryByTestId("barcode-camera")).toBeNull();
   expect(onBarcodeLookup).toHaveBeenCalledWith(line, "01234565", "upc_e");
+});
+
+test("resolved product picker keeps manual rematching but hides unresolved-only lookup controls", () => {
+  jest.mocked(useCameraPermissions).mockReturnValue([
+    permission(true),
+    jest.fn(async () => permission(true)),
+    jest.fn(async () => permission(true)),
+  ]);
+  const resolvedLine = { ...line, productId: "product-milk" };
+  renderIdentitySection(
+    jest.fn(async () => {}),
+    resolvedLine,
+    [
+      { id: "product-milk", kind: "packaged", displayName: "Whole milk" },
+      { id: "product-oat", kind: "packaged", displayName: "Oat milk" },
+    ],
+  );
+
+  expect(screen.getByRole("button", { name: "Use Oat milk" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Scan barcode for Whole milk" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Look up exact barcode for Whole milk" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Search Open Food Facts" })).toBeNull();
 });
 
 test("recovery assignment exposes labelled touch targets and blocks choices while busy", async () => {
