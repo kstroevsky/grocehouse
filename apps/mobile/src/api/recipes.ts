@@ -20,13 +20,20 @@ export interface RecipePreview {
   availability: RecipeAvailabilityResult;
 }
 
-export interface RecipeCookInput {
+export interface RecipeFreshCookInput {
   ingredientPath: string[];
   lotId: string;
   expectedRemaining: number;
   quantity: number;
   unit: NormalizedQuantity["unit"];
 }
+
+export interface RecipeLinkedCookInput {
+  ingredientPath: string[];
+  linkedMovementId: string;
+}
+
+export type RecipeCookInput = RecipeFreshCookInput | RecipeLinkedCookInput;
 
 export interface RecipeCookRequest {
   operationId: string;

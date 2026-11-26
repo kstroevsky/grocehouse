@@ -181,6 +181,7 @@ test("cook saves a pantry recipe and renders stock-aware preview evidence", () =
   render(
     <CookScreen
       pantry={[pantryItem(1)]}
+      movements={[]}
       recipes={[{ id: "recipe-1", version: 1, name: "Pantry bowl", servings: 1 }]}
       preparedDishes={[
         {
@@ -339,6 +340,7 @@ test("cook reviews deterministic lot deductions before committing", () => {
   render(
     <CookScreen
       pantry={pantry}
+      movements={[]}
       recipes={[{ id: "recipe-ready", version: 2, name: "Ready bowl", servings: 1 }]}
       preparedDishes={[]}
       preview={preview}
@@ -365,6 +367,128 @@ test("cook reviews deterministic lot deductions before committing", () => {
     quantity: 1,
     unit: "piece",
   }]);
+});
+
+test("cook can link prior ingredient use and deduct only the remaining amount from current stock", () => {
+  const onCookRecipe = jest.fn();
+  const pantry = [pantryItem(1)];
+  const priorUse = {
+    id: "movement-prior-use",
+    kind: "consume",
+    operationId: "operation-prior-use",
+    lotId: pantry[0].lotId,
+    productId: pantry[0].productId,
+    displayName: pantry[0].displayName,
+    quantity: 0.5,
+    unit: "piece" as const,
+    occurredAt: "2026-11-25T18:00:00.000Z",
+  };
+  const reversedUse = {
+    ...priorUse,
+    id: "movement-reversed",
+    operationId: "operation-reversed",
+    occurredAt: "2026-11-25T17:00:00.000Z",
+  };
+  const reversal = {
+    ...priorUse,
+    id: "movement-reversal",
+    kind: "correction",
+    operationId: "operation-reversal",
+    quantity: 0.5,
+    reversesMovementId: reversedUse.id,
+  };
+  const preview = {
+    recipe: { id: "recipe-linked", version: 1, name: "Linked bowl" },
+    servings: 1,
+    availability: {
+      status: "exact" as const,
+      issues: [],
+      demands: [{
+        ingredientPath: ["ingredient-1"],
+        productId: pantry[0].productId,
+        required: { value: 1, unit: "piece" as const },
+        available: { value: 2, unit: "piece" as const },
+        missing: { value: 0, unit: "piece" as const },
+        status: "exact" as const,
+        candidateLots: [{
+          lotId: pantry[0].lotId,
+          remaining: { value: 2, unit: "piece" as const, dimension: "count" as const },
+          conversion: {
+            status: "exact" as const,
+            input: { value: 2, unit: "piece" as const },
+            output: { value: 2, unit: "piece" as const },
+            path: [],
+          },
+        }],
+        conversionGapLotIds: [],
+      }],
+    },
+  };
+
+  const view = render(
+    <CookScreen
+      pantry={pantry}
+      movements={[priorUse, reversal, reversedUse]}
+      recipes={[{ id: "recipe-linked", version: 1, name: "Linked bowl", servings: 1 }]}
+      preparedDishes={[]}
+      preview={preview}
+      selectedRecipeId="recipe-linked"
+      busy={false}
+      message={null}
+      error={null}
+      onSaveRecipe={jest.fn()}
+      onPreviewRecipe={jest.fn()}
+      onCookRecipe={onCookRecipe}
+      onEatPreparedDish={jest.fn()}
+      onClosePreparedDish={jest.fn()}
+      onBack={jest.fn()}
+    />,
+  );
+
+  expect(screen.queryByRole("button", {
+    name: `Link prior use of 0.5× ${reversedUse.displayName} from ${reversedUse.occurredAt}`,
+  })).toBeNull();
+  fireEvent.press(screen.getByRole("button", {
+    name: `Link prior use of 0.5× ${priorUse.displayName} from ${priorUse.occurredAt}`,
+  }));
+  expect(screen.getByText("Already used 0.5× from Pantry item 1 · linked prior record")).toBeTruthy();
+  expect(screen.getByText("Use 0.5× from Pantry item 1")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Cook Linked bowl" }));
+
+  expect(onCookRecipe).toHaveBeenCalledWith(preview, [
+    { ingredientPath: ["ingredient-1"], linkedMovementId: priorUse.id },
+    {
+      ingredientPath: ["ingredient-1"],
+      lotId: pantry[0].lotId,
+      expectedRemaining: pantry[0].remaining,
+      quantity: 0.5,
+      unit: "piece",
+    },
+  ]);
+
+  view.rerender(
+    <CookScreen
+      pantry={pantry}
+      movements={[priorUse, reversal, reversedUse]}
+      recipes={[{ id: "recipe-linked", version: 1, name: "Linked bowl", servings: 1 }]}
+      preparedDishes={[]}
+      preview={{ ...preview }}
+      selectedRecipeId="recipe-linked"
+      busy={false}
+      message={null}
+      error={null}
+      onSaveRecipe={jest.fn()}
+      onPreviewRecipe={jest.fn()}
+      onCookRecipe={onCookRecipe}
+      onEatPreparedDish={jest.fn()}
+      onClosePreparedDish={jest.fn()}
+      onBack={jest.fn()}
+    />,
+  );
+  expect(screen.queryByText("Already used 0.5× from Pantry item 1 · linked prior record")).toBeNull();
+  expect(screen.getByRole("button", {
+    name: `Link prior use of 0.5× ${priorUse.displayName} from ${priorUse.occurredAt}`,
+  })).toBeTruthy();
 });
 
 test("cook allocation accumulates repeated use of one lot across demands", () => {

@@ -13,6 +13,7 @@ import {
   lookupDraftLineBarcode,
   previewRecipeVersion,
   saveRecipeVersion,
+  ApiRequestError,
   type RecipeCookRequest,
   type RecipePreview,
   type RecipeCookInput,
@@ -64,6 +65,14 @@ function operationId(prefix: string): string {
 
 function mobileRecipeId(name: string): string {
   return `mobile:${name.trim().slice(0, 193)}`;
+}
+
+function isPermanentCookRequestFailure(error: unknown): boolean {
+  return error instanceof ApiRequestError &&
+    error.status >= 400 &&
+    error.status < 500 &&
+    error.status !== 408 &&
+    error.status !== 429;
 }
 
 export default function App() {
@@ -346,7 +355,12 @@ export default function App() {
       };
       cookOperationRef.current = attempt;
 
-      await cookRecipeVersion(attempt.recipeId, attempt.recipeVersion, attempt.request);
+      try {
+        await cookRecipeVersion(attempt.recipeId, attempt.recipeVersion, attempt.request);
+      } catch (error) {
+        if (isPermanentCookRequestFailure(error)) cookOperationRef.current = null;
+        throw error;
+      }
       await household.refreshRemote();
       const [nextPreview, nextPreparedDishes] = await Promise.all([
         previewRecipeVersion(
@@ -415,6 +429,7 @@ export default function App() {
   if (screen === "cook") {
     return <CookScreen
       pantry={householdState.pantry}
+      movements={householdState.movements}
       recipes={recipes}
       preparedDishes={preparedDishes}
       preview={recipePreview}

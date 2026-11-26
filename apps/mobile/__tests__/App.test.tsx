@@ -12,6 +12,8 @@ import {
   fetchRecipes,
   previewRecipeVersion,
   saveRecipeVersion,
+  ApiRequestError,
+  type MovementItem,
   type PantryItem,
   type PreparedDishSummary,
   type ProductDetail,
@@ -590,6 +592,82 @@ test("cooking retries the original request while a committed cook is still recon
     inputs: [expect.objectContaining({ expectedRemaining: 3 })],
   }));
   await waitFor(() => expect(previewRecipeVersion).toHaveBeenCalledTimes(3));
+});
+
+test("cooking releases a permanently rejected linked-use request so the selection can be changed", async () => {
+  const householdState = jest.mocked(useMobileHouseholdState)();
+  const actionFeedback = jest.mocked(useMobileActionFeedback)();
+  const priorUse: MovementItem = {
+    id: "movement-prior-app",
+    kind: "consume",
+    operationId: "operation-prior-app",
+    lotId: pantryItem.lotId,
+    productId: pantryItem.productId,
+    displayName: pantryItem.displayName,
+    quantity: 1,
+    unit: "piece",
+    occurredAt: "2026-11-25T18:00:00.000Z",
+  };
+  householdState.movements = [priorUse];
+  jest.mocked(useMobileActionFeedback).mockReturnValue({
+    ...actionFeedback,
+    runBusy: async (work) => {
+      try {
+        await work();
+        return true;
+      } catch {
+        return false;
+      }
+    },
+  });
+  jest.mocked(cookRecipeVersion)
+    .mockRejectedValueOnce(new ApiRequestError("Movement is already linked", 409))
+    .mockResolvedValueOnce({
+      result: {
+        preparationId: "preparation-app",
+        recipeId: "recipe-app",
+        recipeVersion: 1,
+        servings: 1,
+        status: "exact",
+        output: { quantity: 1, unit: "piece" },
+      },
+      pantry: [],
+    });
+
+  render(<App />);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Cook from pantry" })).toBeEnabled());
+  fireEvent.press(screen.getByRole("button", { name: "Cook from pantry" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Preview Pantry bowl" })).toBeTruthy());
+  fireEvent.press(screen.getByRole("button", { name: "Preview Pantry bowl" }));
+  await waitFor(() => expect(screen.getByRole("button", {
+    name: `Link prior use of 1× ${priorUse.displayName} from ${priorUse.occurredAt}`,
+  })).toBeTruthy());
+
+  fireEvent.press(screen.getByRole("button", {
+    name: `Link prior use of 1× ${priorUse.displayName} from ${priorUse.occurredAt}`,
+  }));
+  fireEvent.press(screen.getByRole("button", { name: "Cook Pantry bowl" }));
+  await waitFor(() => expect(cookRecipeVersion).toHaveBeenCalledTimes(1));
+  const firstRequest = jest.mocked(cookRecipeVersion).mock.calls[0]![2];
+  expect(firstRequest.inputs).toEqual([{
+    ingredientPath: ["ingredient-1"],
+    linkedMovementId: priorUse.id,
+  }]);
+
+  fireEvent.press(screen.getByRole("button", {
+    name: `Unlink prior use of 1× ${priorUse.displayName} from ${priorUse.occurredAt}`,
+  }));
+  fireEvent.press(screen.getByRole("button", { name: "Cook Pantry bowl" }));
+  await waitFor(() => expect(cookRecipeVersion).toHaveBeenCalledTimes(2));
+  const secondRequest = jest.mocked(cookRecipeVersion).mock.calls[1]![2];
+  expect(secondRequest.operationId).not.toBe(firstRequest.operationId);
+  expect(secondRequest.inputs).toEqual([{
+    ingredientPath: ["ingredient-1"],
+    lotId: pantryItem.lotId,
+    expectedRemaining: pantryItem.remaining,
+    quantity: 1,
+    unit: "piece",
+  }]);
 });
 
 test("prepared dish meal and close actions send current remaining state and reconcile", async () => {
