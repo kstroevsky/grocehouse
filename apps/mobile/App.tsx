@@ -8,6 +8,7 @@ import {
   closePreparedDish,
   cookRecipeVersion,
   eatPreparedDish,
+  fetchHouseholdMembers,
   fetchPreparedDishes,
   fetchRecipes,
   lookupDraftLineBarcode,
@@ -18,6 +19,7 @@ import {
   type RecipePreview,
   type RecipeCookInput,
   type RecipeSummary,
+  type HouseholdMember,
   type PreparedDishCloseRequest,
   type PreparedDishEatRequest,
   type PreparedDishSummary,
@@ -36,7 +38,7 @@ import { createMobileReceiptRuntime } from "./src/receipts/mobileReceiptRuntime"
 import { useMobileReceiptState } from "./src/receipts/mobileReceiptState";
 import { createMobileStocktakeActions } from "./src/stocktake/mobileStocktake";
 import { HistoryScreen } from "./src/screens/historyScreen";
-import { CookScreen, type CookRecipeDraft } from "./src/screens/cookScreen";
+import { CookScreen, type CookRecipeDraft, type PreparedDishMealDraft } from "./src/screens/cookScreen";
 import { KitchenScreen } from "./src/screens/kitchenScreen";
 import { ProductDetailScreen } from "./src/screens/productDetailScreen";
 import { useProductWorkflow } from "./src/products/productWorkflow";
@@ -84,6 +86,7 @@ export default function App() {
   const [stocktakeInput, setStocktakeInput] = useState("");
   const [recipes, setRecipes] = useState<RecipeSummary[]>([]);
   const [preparedDishes, setPreparedDishes] = useState<PreparedDishSummary[]>([]);
+  const [householdMembers, setHouseholdMembers] = useState<HouseholdMember[]>([]);
   const [recipePreview, setRecipePreview] = useState<RecipePreview | null>(null);
   const cookOperationRef = useRef<{
     recipeId: string;
@@ -289,12 +292,14 @@ export default function App() {
   function openCookScreen(): void {
     setScreen("cook");
     void actionFeedback.runBusy(async () => {
-      const [nextRecipes, nextPreparedDishes] = await Promise.all([
+      const [nextRecipes, nextPreparedDishes, nextHouseholdMembers] = await Promise.all([
         fetchRecipes(),
         fetchPreparedDishes(),
+        fetchHouseholdMembers(),
       ]);
       setRecipes(nextRecipes);
       setPreparedDishes(nextPreparedDishes);
+      setHouseholdMembers(nextHouseholdMembers);
       preparedDishOperationRef.current = null;
     });
   }
@@ -378,7 +383,11 @@ export default function App() {
     });
   }
 
-  function recordPreparedDishMeal(dish: PreparedDishSummary, quantity: number): void {
+  function recordPreparedDishMeal(
+    dish: PreparedDishSummary,
+    quantity: number,
+    meal: PreparedDishMealDraft,
+  ): void {
     void actionFeedback.runBusy(async () => {
       if (!household) throw new Error("Kitchen data is still loading.");
       const retained = preparedDishOperationRef.current;
@@ -387,12 +396,16 @@ export default function App() {
         && retained.request.expectedRemaining === dish.remaining
         && retained.request.quantity === quantity
         && retained.request.unit === dish.unit
+        && retained.request.memberId === meal.memberId
+        && retained.request.eventAt === meal.eventAt
         ? retained.request
         : {
           operationId: operationId("prepared-dish-eat"),
           expectedRemaining: dish.remaining,
           quantity,
           unit: dish.unit,
+          ...(meal.memberId ? { memberId: meal.memberId } : {}),
+          ...(meal.eventAt ? { eventAt: meal.eventAt } : {}),
         };
       preparedDishOperationRef.current = { kind: "eat", preparationId: dish.preparationId, request };
 
@@ -432,6 +445,8 @@ export default function App() {
       movements={householdState.movements}
       recipes={recipes}
       preparedDishes={preparedDishes}
+      householdMembers={householdMembers}
+      currentMemberId={access.memberId}
       preview={recipePreview}
       selectedRecipeId={recipePreview?.recipe.id ?? null}
       busy={actionFeedback.busy}

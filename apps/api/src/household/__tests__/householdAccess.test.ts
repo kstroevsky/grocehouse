@@ -84,6 +84,25 @@ async function createHarness() {
   return harness;
 }
 
+test("household member listing is scoped to the authenticated household", async (context) => {
+  const { app } = await createHarness();
+  context.after(() => app.close());
+
+  const first = await app.inject({ method: "GET", url: "/household/members", headers: headers(accessB) });
+  const second = await app.inject({ method: "GET", url: "/household/members", headers: headers(accessC) });
+  assert.equal(first.statusCode, 200, first.body);
+  assert.equal(second.statusCode, 200, second.body);
+  assert.deepEqual(first.json(), {
+    members: [
+      { memberId: memberA, displayName: "Test member A" },
+      { memberId: memberB, displayName: "Test member B" },
+    ],
+  });
+  assert.deepEqual(second.json(), {
+    members: [{ memberId: memberC, displayName: "Test member C" }],
+  });
+});
+
 async function createDraft(
   app: FastifyInstance,
   access: Access | undefined,

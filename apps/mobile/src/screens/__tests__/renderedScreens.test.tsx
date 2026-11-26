@@ -93,6 +93,12 @@ function pantryItem(index: number): PantryItem {
   };
 }
 
+const currentMemberId = "member-rendered";
+const householdMembers = [
+  { memberId: currentMemberId, displayName: "Current member" },
+  { memberId: "member-housemate", displayName: "Housemate" },
+];
+
 function failedStockOperation(): OutboxRow {
   return {
     operation_id: "operation-failed-stock",
@@ -223,6 +229,8 @@ test("cook saves a pantry recipe and renders stock-aware preview evidence", () =
           explicitlyClosed: false,
         },
       ]}
+      householdMembers={householdMembers}
+      currentMemberId={currentMemberId}
       preview={{
         recipe: { id: "recipe-1", version: 1, name: "Pantry bowl" },
         servings: 1,
@@ -285,8 +293,18 @@ test("cook saves a pantry recipe and renders stock-aware preview evidence", () =
   expect(screen.getByText("Eaten amount cannot exceed the remaining dish.")).toBeTruthy();
   expect(screen.getByRole("button", { name: "Record eaten amount for Pantry bowl leftovers" })).toBeDisabled();
   fireEvent.changeText(eatenInput, "0.5");
+  const mealTimeInput = screen.getByLabelText("Eating time for Pantry bowl leftovers");
+  fireEvent.changeText(mealTimeInput, "not-a-date");
+  expect(screen.getByText("Eating time must be a valid date and time.")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Record eaten amount for Pantry bowl leftovers" })).toBeDisabled();
+  fireEvent.changeText(mealTimeInput, "2026-11-25T21:15:00.000Z");
+  fireEvent.press(screen.getByRole("button", { name: "Assign Pantry bowl leftovers meal to Housemate" }));
   fireEvent.press(screen.getByRole("button", { name: "Record eaten amount for Pantry bowl leftovers" }));
-  expect(onEatPreparedDish).toHaveBeenCalledWith(expect.objectContaining({ preparationId: "preparation-active" }), 0.5);
+  expect(onEatPreparedDish).toHaveBeenCalledWith(
+    expect.objectContaining({ preparationId: "preparation-active" }),
+    0.5,
+    { memberId: "member-housemate", eventAt: "2026-11-25T21:15:00.000Z" },
+  );
   fireEvent.press(screen.getByRole("button", { name: "Close Pantry bowl leftovers and discard remainder" }));
   expect(onClosePreparedDish).toHaveBeenCalledWith(expect.objectContaining({ preparationId: "preparation-active" }));
   expect(screen.getByText("Missing 1×")).toBeTruthy();

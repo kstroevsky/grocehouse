@@ -72,6 +72,27 @@ export function registerHouseholdRoutes(
     });
   });
 
+  app.get("/household/members", async (request) => {
+    const access = accessFor(request);
+    const result = await db.query<{
+      member_id: string;
+      display_name: string;
+    } & Record<string, unknown>>(
+      `SELECT membership.member_id, member.display_name
+         FROM household_memberships membership
+         JOIN members member ON member.id=membership.member_id
+        WHERE membership.household_id=$1
+        ORDER BY member.display_name, membership.member_id`,
+      [access.householdId],
+    );
+    return {
+      members: result.rows.map((row) => ({
+        memberId: row.member_id,
+        displayName: row.display_name,
+      })),
+    };
+  });
+
   app.get<{ Querystring: { revision?: string } }>("/household/snapshot", async (request) => {
     const access = accessFor(request);
     const knownRevision = request.query.revision?.trim();

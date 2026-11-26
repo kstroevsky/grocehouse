@@ -2,6 +2,7 @@ import { useState } from "react";
 import { ScrollView, Text, TextInput, View } from "react-native";
 import { StatusBar } from "expo-status-bar";
 import type {
+  HouseholdMember,
   MovementItem,
   PantryItem,
   PreparedDishSummary,
@@ -21,11 +22,18 @@ export interface CookRecipeDraft {
   unit: PantryItem["unit"];
 }
 
+export interface PreparedDishMealDraft {
+  memberId?: string;
+  eventAt?: string;
+}
+
 interface CookScreenProps {
   pantry: PantryItem[];
   movements: MovementItem[];
   recipes: RecipeSummary[];
   preparedDishes: PreparedDishSummary[];
+  householdMembers?: HouseholdMember[];
+  currentMemberId?: string;
   preview: RecipePreview | null;
   selectedRecipeId: string | null;
   busy: boolean;
@@ -34,7 +42,7 @@ interface CookScreenProps {
   onSaveRecipe(recipe: CookRecipeDraft): void;
   onPreviewRecipe(recipe: RecipeSummary): void;
   onCookRecipe(preview: RecipePreview, inputs: RecipeCookInput[]): void;
-  onEatPreparedDish(dish: PreparedDishSummary, quantity: number): void;
+  onEatPreparedDish(dish: PreparedDishSummary, quantity: number, meal: PreparedDishMealDraft): void;
   onClosePreparedDish(dish: PreparedDishSummary): void;
   onBack(): void;
 }
@@ -48,6 +56,13 @@ function ingredientPathKey(path: readonly string[]): string {
 function positiveNumber(value: string): number | null {
   const parsed = Number(value.replace(",", "."));
   return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+}
+
+function normalizedEventAt(value: string): string | null | undefined {
+  const trimmed = value.trim();
+  if (!trimmed) return undefined;
+  const parsed = new Date(trimmed);
+  return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString();
 }
 
 function reversedMovementIds(movements: readonly MovementItem[]): Set<string> {
@@ -139,12 +154,16 @@ export function deriveCookInputs(
 }
 
 export function CookScreen(props: CookScreenProps) {
+  const currentMemberId = props.currentMemberId ?? "";
+  const householdMembers = props.householdMembers ?? [];
   const pantryProducts = [...new Map(props.pantry.map((item) => [item.productId, item])).values()];
   const [recipeName, setRecipeName] = useState("Pantry recipe");
   const [servingsInput, setServingsInput] = useState("1");
   const [quantityInput, setQuantityInput] = useState("1");
   const [selectedProductId, setSelectedProductId] = useState("");
   const [mealQuantityInputs, setMealQuantityInputs] = useState<Record<string, string>>({});
+  const [mealMemberInputs, setMealMemberInputs] = useState<Record<string, string>>({});
+  const [mealEventAtInputs, setMealEventAtInputs] = useState<Record<string, string>>({});
   const [linkedMovementSelection, setLinkedMovementSelection] = useState<{
     preview: RecipePreview | null;
     byPath: Record<string, string>;
@@ -178,7 +197,11 @@ export function CookScreen(props: CookScreenProps) {
         {activePreparedDishes.length === 0 ? <Text style={styles.empty}>No active prepared dishes.</Text> : null}
         {activePreparedDishes.map((dish) => {
           const mealQuantity = positiveNumber(mealQuantityInputs[dish.preparationId] ?? "");
-          const canRecordMeal = mealQuantity !== null && mealQuantity - dish.remaining <= EPSILON;
+          const selectedMealMemberId = mealMemberInputs[dish.preparationId] ?? currentMemberId;
+          const mealEventAt = normalizedEventAt(mealEventAtInputs[dish.preparationId] ?? "");
+          const canRecordMeal = mealQuantity !== null
+            && mealQuantity - dish.remaining <= EPSILON
+            && mealEventAt !== null;
           return (
             <View style={styles.card} key={dish.preparationId}>
               <Text style={styles.strong}>{dish.outputProductName}</Text>
@@ -205,7 +228,14 @@ export function CookScreen(props: CookScreenProps) {
                   text="Record eaten"
                   disabled={props.busy || !canRecordMeal}
                   onPress={() => {
-                    if (mealQuantity !== null) props.onEatPreparedDish(dish, mealQuantity);
+                    if (mealQuantity !== null && mealEventAt !== null) {
+                      props.onEatPreparedDish(dish, mealQuantity, {
+                        ...(selectedMealMemberId && selectedMealMemberId !== currentMemberId
+                          ? { memberId: selectedMealMemberId }
+                          : {}),
+                        ...(mealEventAt ? { eventAt: mealEventAt } : {}),
+                      });
+                    }
                   }}
                 />
                 <SmallButton
@@ -215,8 +245,40 @@ export function CookScreen(props: CookScreenProps) {
                   onPress={() => props.onClosePreparedDish(dish)}
                 />
               </View>
+              <TextInput
+                accessibilityLabel={`Eating time for ${dish.outputProductName}`}
+                style={styles.productSearch}
+                value={mealEventAtInputs[dish.preparationId] ?? ""}
+                onChangeText={(value) => setMealEventAtInputs((current) => ({
+                  ...current,
+                  [dish.preparationId]: value,
+                }))}
+                editable={!props.busy}
+                placeholder="Optional date/time"
+              />
+              <Text style={styles.note}>Meal member</Text>
+              <View style={styles.identityList}>
+                {householdMembers.map((member) => {
+                  const selected = member.memberId === selectedMealMemberId;
+                  return (
+                    <SmallButton
+                      key={member.memberId}
+                      label={`Assign ${dish.outputProductName} meal to ${member.displayName}`}
+                      text={selected ? `${member.displayName} ✓` : member.displayName}
+                      disabled={props.busy}
+                      onPress={() => setMealMemberInputs((current) => ({
+                        ...current,
+                        [dish.preparationId]: member.memberId,
+                      }))}
+                    />
+                  );
+                })}
+              </View>
               {mealQuantity !== null && mealQuantity - dish.remaining > EPSILON ? (
                 <Text style={styles.warningText}>Eaten amount cannot exceed the remaining dish.</Text>
+              ) : null}
+              {mealEventAt === null ? (
+                <Text style={styles.warningText}>Eating time must be a valid date and time.</Text>
               ) : null}
             </View>
           );

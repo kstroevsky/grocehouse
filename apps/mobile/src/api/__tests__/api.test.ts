@@ -15,6 +15,7 @@ import {
   eatPreparedDish,
   fetchPreparedDishes,
   fetchRecipes,
+  fetchHouseholdMembers,
   fetchHouseholdPantrySync,
   fetchHouseholdSnapshot,
   fetchPantry,
@@ -370,6 +371,20 @@ test("household snapshot revision is encoded and omitted when absent", async () 
 
     await fetchHouseholdSnapshot();
     assert.equal(requestUrl(requests[2]).search, "");
+  });
+});
+
+test("household member transport reads the authenticated household member list", async () => {
+  const members = [
+    { memberId: "member-1", displayName: "Alex" },
+    { memberId: "member-2", displayName: "Sam" },
+  ];
+  await withFetch(() => jsonResponse({ members }), async (requests) => {
+    assert.deepEqual(await fetchHouseholdMembers(), members);
+    assert.equal(requests.length, 1);
+    assert.ok(requestUrl(requests[0]).pathname.endsWith("/household/members"));
+    assert.equal(requests[0].init?.method, undefined);
+    assert.equal(requests[0].init?.body, undefined);
   });
 });
 
