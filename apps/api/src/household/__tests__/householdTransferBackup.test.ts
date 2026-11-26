@@ -1,0 +1,173 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import type { Database } from "../../db/client.js";
+import { createLocalReceiptMediaStore, type ReceiptMediaStore } from "../../receipts/receiptMediaStore.js";
+import { createTestServer } from "../../testing/testServer.js";
+import { importHouseholdTransferBackup } from "../householdBackupImport.js";
+import {
+  decodeHouseholdTransferBackup,
+  exportHouseholdTransferBackup,
+} from "../householdTransferBackup.js";
+
+const householdId = "household:transfer";
+const memberId = "member:transfer";
+const sourceId = "source:transfer";
+
+function sha256(buffer: Buffer): string {
+  return createHash("sha256").update(buffer).digest("hex");
+}
+
+async function seedRetainedSource(db: Database, mediaStore: ReceiptMediaStore, bytes: Buffer) {
+  const digest = sha256(bytes);
+  const persisted = await mediaStore.persist(bytes, digest);
+  await db.query("INSERT INTO households(id, display_name) VALUES($1,'Transfer household')", [householdId]);
+  await db.query("INSERT INTO members(id, display_name) VALUES($1,'Transfer member')", [memberId]);
+  await db.query("INSERT INTO household_memberships(household_id, member_id) VALUES($1,$2)", [householdId, memberId]);
+  await db.query(
+    `INSERT INTO receipt_sources(
+       id, household_id, kind, original_name, sha256, retention_state,
+       media_storage_key, media_content_type, media_size_bytes, created_at
+     ) VALUES($1,$2,'image','receipt.jpg',$3,'active',$4,'image/jpeg',$5,'2026-11-26T01:00:00Z')`,
+    [sourceId, householdId, digest, persisted.storageKey, persisted.sizeBytes],
+  );
+  return { digest, persisted };
+}
+
+test("full transfer backup restores retained receipt bytes into a separate installation and replays idempotently", async (context) => {
+  const source = await createTestServer();
+  const target = await createTestServer();
+  const sourceMediaRoot = await mkdtemp(join(tmpdir(), "groceries-transfer-source-"));
+  const targetMediaRoot = await mkdtemp(join(tmpdir(), "groceries-transfer-target-"));
+  context.after(async () => {
+    await Promise.all([source.app.close(), target.app.close()]);
+    await Promise.all([
+      rm(sourceMediaRoot, { recursive: true, force: true }),
+      rm(targetMediaRoot, { recursive: true, force: true }),
+    ]);
+  });
+
+  const sourceMediaStore = createLocalReceiptMediaStore(sourceMediaRoot);
+  const targetMediaStore = createLocalReceiptMediaStore(targetMediaRoot);
+  const receiptBytes = Buffer.from("retained receipt transfer bytes", "utf8");
+  const { digest, persisted } = await seedRetainedSource(source.db, sourceMediaStore, receiptBytes);
+
+  const exported = await exportHouseholdTransferBackup(
+    source.db,
+    sourceMediaStore,
+    householdId,
+    new Date("2026-11-26T02:00:00Z"),
+  );
+  assert.equal(exported.formatVersion, 2);
+  assert.equal(exported.media.content, "embedded_base64");
+  assert.equal(exported.media.objects.length, 1);
+  assert.equal(exported.media.objects[0]?.storageKey, persisted.storageKey);
+  assert.equal(exported.media.objects[0]?.bytesBase64, receiptBytes.toString("base64"));
+
+  const decoded = decodeHouseholdTransferBackup(JSON.parse(JSON.stringify(exported)), householdId);
+  const imported = await importHouseholdTransferBackup(target.db, targetMediaStore, decoded);
+  assert.equal(imported.insertedRecords > 0, true);
+
+  const restoredSource = await target.db.query<{
+    media_storage_key: string;
+    media_size_bytes: number | string;
+    sha256: string;
+  }>("SELECT media_storage_key,media_size_bytes,sha256 FROM receipt_sources WHERE id=$1", [sourceId]);
+  assert.deepEqual(restoredSource.rows[0], {
+    media_storage_key: persisted.storageKey,
+    media_size_bytes: receiptBytes.length,
+    sha256: digest,
+  });
+  const restoredPath = await targetMediaStore.resolvePath(persisted.storageKey, digest);
+  assert.deepEqual(await readFile(restoredPath), receiptBytes);
+
+  const replay = await importHouseholdTransferBackup(target.db, targetMediaStore, decoded);
+  assert.equal(replay.insertedRecords, 0);
+  assert.equal(replay.existingRecords, Object.values(decoded.recordCounts).reduce((total, count) => total + count, 0));
+});
+
+test("full transfer backup rejects missing retained source media instead of silently dropping original bytes", async (context) => {
+  const source = await createTestServer();
+  const sourceMediaRoot = await mkdtemp(join(tmpdir(), "groceries-transfer-missing-"));
+  context.after(async () => {
+    await source.app.close();
+    await rm(sourceMediaRoot, { recursive: true, force: true });
+  });
+
+  await source.db.query("INSERT INTO households(id, display_name) VALUES($1,'Transfer household')", [householdId]);
+  await source.db.query("INSERT INTO members(id, display_name) VALUES($1,'Transfer member')", [memberId]);
+  await source.db.query("INSERT INTO household_memberships(household_id, member_id) VALUES($1,$2)", [householdId, memberId]);
+  await source.db.query(
+    `INSERT INTO receipt_sources(id, household_id, kind, original_name, sha256, retention_state, created_at)
+     VALUES($1,$2,'image','missing.jpg',$3,'active','2026-11-26T01:00:00Z')`,
+    [sourceId, householdId, "0".repeat(64)],
+  );
+
+  await assert.rejects(
+    exportHouseholdTransferBackup(source.db, createLocalReceiptMediaStore(sourceMediaRoot), householdId),
+    /media_storage_key must be a non-empty string/,
+  );
+});
+
+test("failed transfer media persistence rolls back destination database rows", async (context) => {
+  const source = await createTestServer();
+  const target = await createTestServer();
+  const sourceMediaRoot = await mkdtemp(join(tmpdir(), "groceries-transfer-rollback-source-"));
+  const targetMediaRoot = await mkdtemp(join(tmpdir(), "groceries-transfer-rollback-target-"));
+  context.after(async () => {
+    await Promise.all([source.app.close(), target.app.close()]);
+    await Promise.all([
+      rm(sourceMediaRoot, { recursive: true, force: true }),
+      rm(targetMediaRoot, { recursive: true, force: true }),
+    ]);
+  });
+
+  const sourceMediaStore = createLocalReceiptMediaStore(sourceMediaRoot);
+  const targetMediaStore = createLocalReceiptMediaStore(targetMediaRoot);
+  await seedRetainedSource(source.db, sourceMediaStore, Buffer.from("rollback receipt bytes", "utf8"));
+  const decoded = decodeHouseholdTransferBackup(
+    await exportHouseholdTransferBackup(source.db, sourceMediaStore, householdId),
+    householdId,
+  );
+  const failingMediaStore: ReceiptMediaStore = {
+    async persist() {
+      throw new Error("simulated transfer media failure");
+    },
+    resolvePath: targetMediaStore.resolvePath,
+  };
+
+  await assert.rejects(
+    importHouseholdTransferBackup(target.db, failingMediaStore, decoded),
+    /simulated transfer media failure/,
+  );
+  const households = await target.db.query<{ count: number | string }>(
+    "SELECT count(*)::int AS count FROM households WHERE id=$1",
+    [householdId],
+  );
+  const sources = await target.db.query<{ count: number | string }>(
+    "SELECT count(*)::int AS count FROM receipt_sources WHERE id=$1",
+    [sourceId],
+  );
+  assert.equal(Number(households.rows[0]?.count), 0);
+  assert.equal(Number(sources.rows[0]?.count), 0);
+});
+
+test("transfer decoder rejects corrupted embedded bytes before restore", async (context) => {
+  const source = await createTestServer();
+  const sourceMediaRoot = await mkdtemp(join(tmpdir(), "groceries-transfer-corrupt-"));
+  context.after(async () => {
+    await source.app.close();
+    await rm(sourceMediaRoot, { recursive: true, force: true });
+  });
+
+  const sourceMediaStore = createLocalReceiptMediaStore(sourceMediaRoot);
+  await seedRetainedSource(source.db, sourceMediaStore, Buffer.from("uncorrupted receipt bytes", "utf8"));
+  const exported = await exportHouseholdTransferBackup(source.db, sourceMediaStore, householdId);
+  const corrupted = structuredClone(exported);
+  corrupted.media.objects[0]!.bytesBase64 = Buffer.from("corrupted receipt bytes", "utf8").toString("base64");
+
+  assert.throws(() => decodeHouseholdTransferBackup(corrupted, householdId), /does not match embedded bytes/);
+});

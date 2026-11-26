@@ -1,4 +1,5 @@
 import type { Database, DatabaseSession } from "../db/client.js";
+import type { ReceiptMediaStore } from "../receipts/receiptMediaStore.js";
 import { canonicalJson } from "../canonicalJson.js";
 import {
   HOUSEHOLD_BACKUP_TABLES,
@@ -6,6 +7,11 @@ import {
   type HouseholdBackupTable,
   type HouseholdBackupV1,
 } from "./householdBackup.js";
+import {
+  householdTransferLogicalBackup,
+  householdTransferMediaBytes,
+  type HouseholdBackupV2,
+} from "./householdTransferBackup.js";
 import { HOUSEHOLD_BACKUP_V1_TABLE_SCHEMAS } from "./householdBackupV1Schema.js";
 
 interface LiveTableSchema {
@@ -205,10 +211,11 @@ async function insertRow(
   );
 }
 
-export async function importHouseholdBackup(db: Database, backup: HouseholdBackupV1): Promise<HouseholdBackupImportResult> {
-  return db.transaction(async (tx) => {
-    await tx.exec("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE");
-    await tx.query("SELECT id FROM households WHERE id=$1 FOR UPDATE", [backup.householdId]);
+async function importHouseholdBackupTransaction(
+  tx: DatabaseSession,
+  backup: HouseholdBackupV1,
+  beforeCommit?: () => Promise<void>,
+): Promise<HouseholdBackupImportResult> {
     const liveSchemas = await loadTableSchemas(tx);
     const existingByTable = blankCounts();
     const insertedByTable = blankCounts();
@@ -247,11 +254,41 @@ export async function importHouseholdBackup(db: Database, backup: HouseholdBacku
       }
     }
 
+    await beforeCommit?.();
+
     return {
       insertedRecords: Object.values(insertedByTable).reduce((total, count) => total + count, 0),
       existingRecords: Object.values(existingByTable).reduce((total, count) => total + count, 0),
       insertedByTable,
       existingByTable,
     };
+}
+
+export async function importHouseholdBackup(db: Database, backup: HouseholdBackupV1): Promise<HouseholdBackupImportResult> {
+  return db.transaction(async (tx) => {
+    await tx.exec("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE");
+    await tx.query("SELECT id FROM households WHERE id=$1 FOR UPDATE", [backup.householdId]);
+    return importHouseholdBackupTransaction(tx, backup);
+  });
+}
+
+export async function importHouseholdTransferBackup(
+  db: Database,
+  mediaStore: ReceiptMediaStore,
+  backup: HouseholdBackupV2,
+): Promise<HouseholdBackupImportResult> {
+  const logical = householdTransferLogicalBackup(backup);
+  const media = householdTransferMediaBytes(backup);
+  return db.transaction(async (tx) => {
+    await tx.exec("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE");
+    await tx.query("SELECT id FROM households WHERE id=$1 FOR UPDATE", [logical.householdId]);
+    return importHouseholdBackupTransaction(tx, logical, async () => {
+      for (const object of media) {
+        const persisted = await mediaStore.persist(object.buffer, object.sha256);
+        if (persisted.storageKey !== object.storageKey || persisted.sizeBytes !== object.sizeBytes) {
+          throw new HouseholdBackupSchemaError("Transfer media store did not preserve the archive media identity");
+        }
+      }
+    });
   });
 }
