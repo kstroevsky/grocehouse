@@ -339,6 +339,10 @@ function assertMemberReference(
   assertReference(row, field, members, label, optional);
 }
 
+function isProvisionalReceiptProductId(value: unknown): boolean {
+  return typeof value === "string" && (value.startsWith("ocr:") || value.startsWith("fixture:"));
+}
+
 function validateReferences(backup: HouseholdBackupV1): void {
   const { tables, householdId } = backup;
   if (tables.households.length !== 1 || tables.households[0]?.id !== householdId) {
@@ -392,7 +396,9 @@ function validateReferences(backup: HouseholdBackupV1): void {
     if (table === "products") continue;
     tables[table].forEach((row, index) => {
       if (row.product_id !== null && row.product_id !== undefined) {
-        assertReference(row, "product_id", productIds, `${table}[${index}]`);
+        if (table !== "receipt_line_candidates" || !isProvisionalReceiptProductId(row.product_id)) {
+          assertReference(row, "product_id", productIds, `${table}[${index}]`);
+        }
       }
       if (row.output_product_id !== null && row.output_product_id !== undefined) {
         assertReference(row, "output_product_id", productIds, `${table}[${index}]`);
