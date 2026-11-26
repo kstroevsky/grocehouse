@@ -17,6 +17,13 @@ export {
 export type { HouseholdReadSnapshot } from "./localDb/householdCache";
 
 export {
+  clearHouseholdTransferImportAttempt,
+  readHouseholdTransferImportAttempt,
+  saveHouseholdTransferImportAttempt,
+} from "./localDb/householdTransferAttempts";
+export type { HouseholdTransferImportAttemptRecord } from "./localDb/householdTransferAttempts";
+
+export {
   activeReceiptSession,
   completeReceiptSession,
   createReceiptSession,

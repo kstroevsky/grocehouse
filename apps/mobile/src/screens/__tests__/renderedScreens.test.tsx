@@ -10,6 +10,7 @@ import { ReceiptIntakeScreen } from "../receiptIntakeScreen";
 import { ReceiptReviewScreen } from "../receiptReviewScreen";
 import { StocktakeScreen } from "../stocktakeScreen";
 import { CookScreen, deriveCookInputs, rankRecipeSuggestions } from "../cookScreen";
+import { HouseholdTransferScreen } from "../householdTransferScreen";
 
 function packagedProductDetail(barcode?: string): ProductDetail {
   return {
@@ -154,6 +155,7 @@ function kitchenProps(overrides: Partial<KitchenProps> = {}): KitchenProps {
     failedQueued: 0,
     schema: "6",
     onShowHistory: jest.fn(),
+    onShowTransfer: jest.fn(),
     onShowCook: jest.fn(),
     onAddPurchase: jest.fn(),
     onTakeReceipt: jest.fn(),
@@ -179,10 +181,12 @@ function kitchenProps(overrides: Partial<KitchenProps> = {}): KitchenProps {
 
 test("kitchen exposes navigation and database readiness through the rendered controls", () => {
   const onShowHistory = jest.fn();
+  const onShowTransfer = jest.fn();
   const onShowCook = jest.fn();
   const onAddPurchase = jest.fn();
   const commonProps = kitchenProps({
     onShowHistory,
+    onShowTransfer,
     onShowCook,
     onAddPurchase,
   });
@@ -192,6 +196,9 @@ test("kitchen exposes navigation and database readiness through the rendered con
   expect(screen.getByRole("button", { name: "Add purchase" })).toBeDisabled();
   expect(screen.getByRole("button", { name: "Cook from pantry" })).toBeDisabled();
   expect(screen.getByRole("button", { name: "History" })).toHaveStyle({ minHeight: 48, minWidth: 48 });
+  expect(screen.getByRole("button", { name: "Household transfer" })).toHaveStyle({ minHeight: 48, minWidth: 48 });
+  fireEvent.press(screen.getByRole("button", { name: "Household transfer" }));
+  expect(onShowTransfer).toHaveBeenCalledTimes(1);
   fireEvent.press(screen.getByRole("button", { name: "History" }));
   expect(onShowHistory).toHaveBeenCalledTimes(1);
 
@@ -200,6 +207,44 @@ test("kitchen exposes navigation and database readiness through the rendered con
   fireEvent.press(screen.getByRole("button", { name: "Cook from pantry" }));
   expect(onAddPurchase).toHaveBeenCalledTimes(1);
   expect(onShowCook).toHaveBeenCalledTimes(1);
+});
+
+test("household transfer presents export, import resume, and feedback actions", () => {
+  const onExport = jest.fn();
+  const onImport = jest.fn();
+  const onBack = jest.fn();
+  const view = render(
+    <HouseholdTransferScreen
+      busy={false}
+      message={null}
+      error={null}
+      resumeImportAvailable={false}
+      onExport={onExport}
+      onImport={onImport}
+      onBack={onBack}
+    />,
+  );
+
+  fireEvent.press(screen.getByRole("button", { name: "Export household archive" }));
+  fireEvent.press(screen.getByRole("button", { name: "Import household archive" }));
+  fireEvent.press(screen.getByRole("button", { name: "Back to Kitchen" }));
+  expect(onExport).toHaveBeenCalledTimes(1);
+  expect(onImport).toHaveBeenCalledTimes(1);
+  expect(onBack).toHaveBeenCalledTimes(1);
+
+  view.rerender(
+    <HouseholdTransferScreen
+      busy={false}
+      message="Imported 2 new records."
+      error={null}
+      resumeImportAvailable
+      onExport={onExport}
+      onImport={onImport}
+      onBack={onBack}
+    />,
+  );
+  expect(screen.getByRole("button", { name: "Resume import" })).toBeTruthy();
+  expect(screen.getByText("Imported 2 new records.")).toBeTruthy();
 });
 
 test("cook saves a pantry recipe and renders stock-aware preview evidence", () => {

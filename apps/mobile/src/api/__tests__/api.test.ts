@@ -9,6 +9,8 @@ import {
   cookRecipeVersion,
   confirmDraft,
   correctStock,
+  createHouseholdTransferExport,
+  createHouseholdTransferImport,
   createStocktake,
   createImageDraft,
   deleteProductConversionEdge,
@@ -16,6 +18,8 @@ import {
   fetchPreparedDishes,
   fetchRecipes,
   fetchHouseholdMembers,
+  fetchHouseholdTransferExportChunk,
+  fetchHouseholdTransferImport,
   fetchHouseholdStatistics,
   fetchHouseholdPantrySync,
   fetchHouseholdSnapshot,
@@ -27,9 +31,11 @@ import {
   saveProductConversionEdge,
   saveProductUnitPreferences,
   stockAction,
+  finalizeHouseholdTransferImport,
   undoMovement,
   updateStocktakeItem,
   uploadRecoveryPhoto,
+  uploadHouseholdTransferImportChunk,
 } from "../../api";
 import { getMobileAccessContext } from "../../household/accessContext";
 import { replayFailureState } from "../../offline/outbox";
@@ -123,6 +129,67 @@ test("GET requests preserve configured household identity and omit body headers"
     restoreEnvironment("EXPO_PUBLIC_GROCERIES_HOUSEHOLD_ID", previousHousehold);
     restoreEnvironment("EXPO_PUBLIC_GROCERIES_MEMBER_ID", previousMember);
   }
+});
+
+test("household transfer transport creates, resumes, chunks, and finalizes sessions", async () => {
+  const exportSession = {
+    sessionId: "export-12345678",
+    direction: "export" as const,
+    sizeBytes: 3,
+    sha256: "a".repeat(64),
+    chunkSizeBytes: 524288,
+    chunkCount: 1,
+    expiresAt: "2026-11-27T00:00:00.000Z",
+  };
+  const importSession = {
+    ...exportSession,
+    sessionId: "import-12345678",
+    direction: "import" as const,
+    receivedChunkIndexes: [],
+    missingChunkIndexes: [0],
+    complete: false,
+  };
+
+  await withFetch(({ input, init }) => {
+    const path = new URL(String(input)).pathname;
+    if (path.endsWith("/household/transfer/exports") && init?.method === "POST") {
+      return jsonResponse({ transfer: exportSession });
+    }
+    if (path.endsWith("/household/transfer/exports/export-12345678/chunks/0")) {
+      return jsonResponse({ chunk: { index: 0, sizeBytes: 3, sha256: "b".repeat(64), bytesBase64: "YWJj" } });
+    }
+    if (path.endsWith("/household/transfer/imports") && init?.method === "POST") {
+      return jsonResponse({ transfer: importSession });
+    }
+    if (path.endsWith("/household/transfer/imports/import-12345678") && init?.method === undefined) {
+      return jsonResponse({ transfer: importSession });
+    }
+    if (path.endsWith("/household/transfer/imports/import-12345678/chunks/0")) {
+      return jsonResponse({ chunk: { index: 0, sizeBytes: 3, sha256: "b".repeat(64) } });
+    }
+    return jsonResponse({ result: { insertedRecords: 2, existingRecords: 5 } });
+  }, async (requests) => {
+    assert.deepEqual(await createHouseholdTransferExport(), exportSession);
+    assert.equal((await fetchHouseholdTransferExportChunk(exportSession.sessionId, 0)).bytesBase64, "YWJj");
+    assert.deepEqual(
+      await createHouseholdTransferImport({ sizeBytes: 3, sha256: "c".repeat(64) }),
+      importSession,
+    );
+    assert.deepEqual(await fetchHouseholdTransferImport(importSession.sessionId), importSession);
+    assert.equal(
+      (await uploadHouseholdTransferImportChunk(importSession.sessionId, 0, "YWJj")).sizeBytes,
+      3,
+    );
+    assert.deepEqual(await finalizeHouseholdTransferImport(importSession.sessionId), {
+      insertedRecords: 2,
+      existingRecords: 5,
+    });
+
+    assert.equal(requests.length, 6);
+    assert.deepEqual(requestBody(requests[2]), { sizeBytes: 3, sha256: "c".repeat(64) });
+    assert.deepEqual(requestBody(requests[4]), { bytesBase64: "YWJj" });
+    assert.equal(requests[5].init?.method, "POST");
+  });
 });
 
 test("recipe transport lists, saves, previews, and cooks encoded recipe versions", async () => {
