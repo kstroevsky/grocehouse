@@ -54,6 +54,13 @@ test("full transfer backup restores retained receipt bytes into a separate insta
   const targetMediaStore = createLocalReceiptMediaStore(targetMediaRoot);
   const receiptBytes = Buffer.from("retained receipt transfer bytes", "utf8");
   const { digest, persisted } = await seedRetainedSource(source.db, sourceMediaStore, receiptBytes);
+  await source.db.query(
+    `INSERT INTO receipt_sources(id, household_id, kind, original_name, sha256, retention_state, created_at)
+     VALUES
+       ('source:fixture-transfer',$1,'fixture','fixture-transfer.json','fixture:transfer','active','2026-11-26T01:30:00Z'),
+       ('source:fixture-reference-transfer',$1,'fixture-reference','fixture-reference-transfer.json','fixture-reference:transfer','active','2026-11-26T01:31:00Z')`,
+    [householdId],
+  );
 
   const exported = await exportHouseholdTransferBackup(
     source.db,
@@ -66,6 +73,7 @@ test("full transfer backup restores retained receipt bytes into a separate insta
   assert.equal(exported.media.objects.length, 1);
   assert.equal(exported.media.objects[0]?.storageKey, persisted.storageKey);
   assert.equal(exported.media.objects[0]?.bytesBase64, receiptBytes.toString("base64"));
+  assert.equal(exported.tables.receipt_sources.length, 3);
 
   const decoded = decodeHouseholdTransferBackup(JSON.parse(JSON.stringify(exported)), householdId);
   const imported = await importHouseholdTransferBackup(target.db, targetMediaStore, decoded);
@@ -83,6 +91,14 @@ test("full transfer backup restores retained receipt bytes into a separate insta
   });
   const restoredPath = await targetMediaStore.resolvePath(persisted.storageKey, digest);
   assert.deepEqual(await readFile(restoredPath), receiptBytes);
+  const restoredDescriptors = await target.db.query<{ id: string; kind: string; media_storage_key: string | null }>(
+    `SELECT id,kind,media_storage_key FROM receipt_sources
+     WHERE id IN ('source:fixture-transfer','source:fixture-reference-transfer') ORDER BY id`,
+  );
+  assert.deepEqual(restoredDescriptors.rows, [
+    { id: "source:fixture-reference-transfer", kind: "fixture-reference", media_storage_key: null },
+    { id: "source:fixture-transfer", kind: "fixture", media_storage_key: null },
+  ]);
 
   const replay = await importHouseholdTransferBackup(target.db, targetMediaStore, decoded);
   assert.equal(replay.insertedRecords, 0);
