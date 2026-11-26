@@ -9,6 +9,8 @@ import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
 import com.facebook.react.uimanager.ViewManager
+import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 
 class HouseholdTransferFileWriterPackage : ReactPackage {
@@ -37,6 +39,28 @@ private class HouseholdTransferFileWriterModule(
       promise.resolve(null)
     } catch (error: Exception) {
       promise.reject("ERR_HOUSEHOLD_TRANSFER_WRITE", error.message, error)
+    }
+  }
+
+  @ReactMethod
+  fun copyToFile(sourceUriString: String, destinationUriString: String, promise: Promise) {
+    try {
+      val sourceUri = Uri.parse(sourceUriString)
+      if (sourceUri.scheme != "content") throw IOException("Household transfer source must be a content URI")
+      val destinationUri = Uri.parse(destinationUriString)
+      if (destinationUri.scheme != "file") throw IOException("Household transfer retained destination must be a file URI")
+      val destinationPath = destinationUri.path
+        ?: throw IOException("Household transfer retained destination is invalid")
+      val input = reactApplicationContext.contentResolver.openInputStream(sourceUri)
+        ?: throw IOException("Unable to open household transfer source")
+      input.use { inputStream ->
+        FileOutputStream(File(destinationPath), false).use { outputStream ->
+          inputStream.copyTo(outputStream)
+        }
+      }
+      promise.resolve(null)
+    } catch (error: Exception) {
+      promise.reject("ERR_HOUSEHOLD_TRANSFER_COPY", error.message, error)
     }
   }
 }
