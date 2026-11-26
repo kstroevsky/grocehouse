@@ -992,6 +992,15 @@ test("eating retries the original request while a committed meal is still reconc
 });
 
 test("hardware Back closes the receipt scanner after a parent rerender and keeps review open", async () => {
+  const receiptState = jest.mocked(useMobileReceiptState)();
+  const draft = receiptDraft();
+  jest.mocked(useMobileReceiptState).mockReturnValue({
+    ...receiptState,
+    draft: {
+      ...draft,
+      lines: draft.lines.map((line) => ({ ...line, productId: `ocr:${line.id}` })),
+    },
+  });
   const view = render(<App />);
 
   await waitFor(() => expect(screen.getByRole("button", { name: "Resume review" })).toBeEnabled());
