@@ -61,6 +61,19 @@ test("full transfer backup restores retained receipt bytes into a separate insta
        ('source:fixture-reference-transfer',$1,'fixture-reference','fixture-reference-transfer.json','fixture-reference:transfer','active','2026-11-26T01:31:00Z')`,
     [householdId],
   );
+  await source.db.query(
+    `INSERT INTO receipt_drafts(
+       id, household_id, source_id, store_name, purchased_at, currency, printed_total_minor,
+       parser_provider, parser_version, status
+     ) VALUES('draft:fixture-transfer',$1,'source:fixture-transfer','Fixture store','2026-11-26T01:30:00Z','EUR',111,'test','1','needs_review')`,
+    [householdId],
+  );
+  await source.db.query(
+    `INSERT INTO receipt_line_candidates(
+       id, draft_id, sequence, raw_text, role, paid_minor, currency,
+       acquisition_quantity, acquisition_unit, product_id
+     ) VALUES('candidate:fixture-transfer','draft:fixture-transfer',0,'Fixture pending','stock',111,'EUR',1,'piece','fixture:pending')`,
+  );
 
   const exported = await exportHouseholdTransferBackup(
     source.db,
@@ -99,6 +112,12 @@ test("full transfer backup restores retained receipt bytes into a separate insta
     { id: "source:fixture-reference-transfer", kind: "fixture-reference", media_storage_key: null },
     { id: "source:fixture-transfer", kind: "fixture", media_storage_key: null },
   ]);
+  const restoredCandidate = await target.db.query<{ product_id: string | null }>(
+    "SELECT product_id FROM receipt_line_candidates WHERE id='candidate:fixture-transfer'",
+  );
+  assert.equal(restoredCandidate.rows[0]?.product_id, "fixture:pending");
+  const provisionalProduct = await target.db.query<{ id: string }>("SELECT id FROM products WHERE id='fixture:pending'");
+  assert.equal(provisionalProduct.rows.length, 0);
 
   const replay = await importHouseholdTransferBackup(target.db, targetMediaStore, decoded);
   assert.equal(replay.insertedRecords, 0);
