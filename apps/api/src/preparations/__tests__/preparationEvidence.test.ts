@@ -200,6 +200,131 @@ test("cooking snapshots proportional purchase cost and nutrition, then meals sca
   assert.equal(detail.eatenEvidence.nutrition.totals.energyKcal?.value, 227.5);
   assert.equal(detail.meals[0]?.evidence.cost.totalMinor, 25);
   assert.equal(detail.meals[0]?.evidence.nutrition.totals.proteinG?.value, 6.25);
+
+  const statisticsResponse = await app.inject({ method: "GET", url: "/history/statistics", headers: headers() });
+  assert.equal(statisticsResponse.statusCode, 200, statisticsResponse.body);
+  const mealCost = statisticsResponse.json<{
+    statistics: {
+      mealCost: {
+        household: {
+          currency: string;
+          mealCount: number;
+          completeMealCount: number;
+          status: string;
+          knownMinor: number;
+          totalMinor: number | null;
+        };
+        members: Array<{
+          memberId: string;
+          currency: string;
+          mealCount: number;
+          completeMealCount: number;
+          status: string;
+          knownMinor: number;
+          totalMinor: number | null;
+        }>;
+      };
+    };
+  }>().statistics.mealCost;
+  assert.deepEqual(mealCost.household, {
+    currency: "EUR",
+    mealCount: 1,
+    completeMealCount: 1,
+    status: "exact",
+    knownMinor: 25,
+    totalMinor: 25,
+  });
+  assert.deepEqual(mealCost.members, [{ memberId, ...mealCost.household }]);
+});
+
+test("meal cost statistics retain known cost when preparation cost is incomplete", async (context) => {
+  const { app, db } = await createTestServer();
+  context.after(() => app.close());
+  await seed(db);
+  await saveRecipe(app);
+  await addPurchaseBackedLot(db, "lot:evidence-mixed-purchased");
+  await db.query(
+    `INSERT INTO stock_lots(
+       id, household_id, product_id, purchase_line_id, acquired_quantity, remaining_quantity, normalized_unit
+     ) VALUES('lot:evidence-mixed-manual',$1,$2,NULL,1000,1000,'g')`,
+    [householdId, productId],
+  );
+
+  const cookedResponse = await app.inject({
+    method: "POST",
+    url: `/recipes/${encodeURIComponent(recipeId)}/versions/1/cook`,
+    headers: headers(),
+    payload: {
+      operationId: "preparation-evidence-cook-partial-cost-0001",
+      servings: 2,
+      inputs: [
+        {
+          ingredientPath: ["flour"],
+          lotId: "lot:evidence-mixed-purchased",
+          expectedRemaining: 1000,
+          quantity: 250,
+          unit: "g",
+        },
+        {
+          ingredientPath: ["flour"],
+          lotId: "lot:evidence-mixed-manual",
+          expectedRemaining: 1000,
+          quantity: 250,
+          unit: "g",
+        },
+      ],
+      output: { displayName: "Mixed-cost bread", quantity: 500, unit: "g" },
+      eventAt: "2026-11-21T12:00:00.000Z",
+    },
+  });
+  assert.equal(cookedResponse.statusCode, 200, cookedResponse.body);
+  const cooked = cookedResponse.json<{ result: {
+    preparationId: string;
+    evidence: { cost: { status: string; currency: string; knownMinor: number; totalMinor: number | null; inputs: unknown[] } };
+  } }>().result;
+  assert.equal(cooked.evidence.cost.status, "incomplete");
+  assert.equal(cooked.evidence.cost.currency, "EUR");
+  assert.equal(cooked.evidence.cost.knownMinor, 100);
+  assert.equal(cooked.evidence.cost.totalMinor, null);
+  assert.equal(cooked.evidence.cost.inputs.length, 2);
+
+  const mealResponse = await app.inject({
+    method: "POST",
+    url: `/preparations/${encodeURIComponent(cooked.preparationId)}/eat`,
+    headers: headers(),
+    payload: {
+      operationId: "preparation-evidence-eat-partial-cost-0001",
+      expectedRemaining: 500,
+      quantity: 250,
+      unit: "g",
+      eventAt: "2026-11-21T13:00:00.000Z",
+    },
+  });
+  assert.equal(mealResponse.statusCode, 200, mealResponse.body);
+
+  const statisticsResponse = await app.inject({ method: "GET", url: "/history/statistics", headers: headers() });
+  assert.equal(statisticsResponse.statusCode, 200, statisticsResponse.body);
+  const mealCost = statisticsResponse.json<{
+    statistics: {
+      mealCost: {
+        household: {
+          mealCount: number;
+          completeMealCount: number;
+          status: string;
+          knownMinor: number;
+          totalMinor: number | null;
+        };
+      };
+    };
+  }>().statistics.mealCost.household;
+  assert.deepEqual(mealCost, {
+    currency: "EUR",
+    mealCount: 1,
+    completeMealCount: 0,
+    status: "incomplete",
+    knownMinor: 50,
+    totalMinor: null,
+  });
 });
 
 test("manual lots keep cost and every nutrient explicitly incomplete instead of guessing zero", async (context) => {

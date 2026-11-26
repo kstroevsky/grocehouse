@@ -657,6 +657,25 @@ test("history preserves matching metrics and each history row type", () => {
             quantities: [{ unit: "piece", quantity: 1, mealCount: 1 }],
           }],
         },
+        mealCost: {
+          household: {
+            currency: "EUR",
+            mealCount: 2,
+            completeMealCount: 1,
+            status: "incomplete",
+            knownMinor: 325,
+            totalMinor: null,
+          },
+          members: [{
+            memberId: "member:history-current",
+            currency: "EUR",
+            mealCount: 1,
+            completeMealCount: 1,
+            status: "exact",
+            knownMinor: 175,
+            totalMinor: 175,
+          }],
+        },
         nutrition: {
           household: {
             mealCount: 2,
@@ -743,6 +762,8 @@ test("history preserves matching metrics and each history row type", () => {
   expect(screen.getByText("125 ml · 1 movement")).toBeTruthy();
   expect(screen.getByText("1.5× · 2 meals")).toBeTruthy();
   expect(screen.getByText("1× · 1 meal")).toBeTruthy();
+  expect(screen.getByText("3,25 € known · 1/2 meals complete · incomplete")).toBeTruthy();
+  expect(screen.getByText("1,75 € · 1/1 meals complete")).toBeTruthy();
   expect(screen.getByText("Energy 420 kcal known · Protein unavailable · Fat 14 g est. · 1/2 meals complete · 1 estimated · incomplete")).toBeTruthy();
   expect(screen.getByText("Energy 210 kcal · Protein 8 g · 1/1 meals complete")).toBeTruthy();
   expect(screen.getByText(/Preparation use does not count as eating/)).toBeTruthy();

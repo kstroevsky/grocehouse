@@ -163,6 +163,25 @@ test("prepared dishes record assigned meals and closure on the stock ledger with
           quantities: Array<{ unit: "piece" | "g" | "ml"; quantity: number; mealCount: number }>;
         }>;
       };
+      mealCost: {
+        household: {
+          currency: string;
+          mealCount: number;
+          completeMealCount: number;
+          status: string;
+          knownMinor: number;
+          totalMinor: number | null;
+        };
+        members: Array<{
+          memberId: string;
+          currency: string;
+          mealCount: number;
+          completeMealCount: number;
+          status: string;
+          knownMinor: number;
+          totalMinor: number | null;
+        }>;
+      };
       nutrition: {
         household: {
           mealCount: number;
@@ -187,6 +206,18 @@ test("prepared dishes record assigned meals and closure on the stock ledger with
   assert.deepEqual(recordedMeals.members, [{
     memberId: assignedMemberId,
     quantities: [{ unit: "piece", quantity: 1, mealCount: 1 }],
+  }]);
+  assert.deepEqual(recordedStatistics.mealCost.household, {
+    currency: "EUR",
+    mealCount: 1,
+    completeMealCount: 0,
+    status: "incomplete",
+    knownMinor: 0,
+    totalMinor: null,
+  });
+  assert.deepEqual(recordedStatistics.mealCost.members, [{
+    memberId: assignedMemberId,
+    ...recordedStatistics.mealCost.household,
   }]);
   assert.deepEqual(recordedStatistics.nutrition.household, {
     mealCount: 1,
@@ -326,6 +357,17 @@ test("prepared dishes record assigned meals and closure on the stock ledger with
   assert.equal(statisticsAfterMealUndo.statusCode, 200, statisticsAfterMealUndo.body);
   assert.deepEqual(statisticsAfterMealUndo.json<{ statistics: { meals: unknown } }>().statistics.meals, {
     household: [],
+    members: [],
+  });
+  assert.deepEqual(statisticsAfterMealUndo.json<{ statistics: { mealCost: unknown } }>().statistics.mealCost, {
+    household: {
+      currency: "EUR",
+      mealCount: 0,
+      completeMealCount: 0,
+      status: "exact",
+      knownMinor: 0,
+      totalMinor: 0,
+    },
     members: [],
   });
   assert.deepEqual(statisticsAfterMealUndo.json<{ statistics: { nutrition: unknown } }>().statistics.nutrition, {

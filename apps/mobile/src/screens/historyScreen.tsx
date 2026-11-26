@@ -2,6 +2,7 @@ import { StatusBar } from "expo-status-bar";
 import { SectionList, Text, View } from "react-native";
 import type {
   HouseholdStatistics,
+  HouseholdStatisticsMealCost,
   HouseholdStatisticsMealQuantity,
   HouseholdStatisticsNutrition,
   HouseholdStatisticsQuantity,
@@ -28,6 +29,16 @@ function statisticMeals(items: HouseholdStatisticsMealQuantity[]): string {
   const mealCount = items.reduce((total, item) => total + item.mealCount, 0);
   const amount = items.map((item) => quantity(item.quantity, item.unit)).join(" + ");
   return `${amount} · ${mealCount} meal${mealCount === 1 ? "" : "s"}`;
+}
+
+function statisticMealCost(summary: HouseholdStatisticsMealCost | undefined): string {
+  if (!summary || summary.mealCount === 0) return "None recorded";
+  const amount = summary.status === "incomplete"
+    ? summary.knownMinor > 0 ? `${euro(summary.knownMinor)} known` : "Cost unavailable"
+    : euro(summary.totalMinor ?? summary.knownMinor);
+  const complete = `${summary.completeMealCount}/${summary.mealCount} meals complete`;
+  const incomplete = summary.status === "incomplete" ? " · incomplete" : "";
+  return `${amount} · ${complete}${incomplete}`;
 }
 
 function statisticNutrition(summary: HouseholdStatisticsNutrition | undefined): string {
@@ -111,6 +122,8 @@ export function HistoryScreen(props: {
 }) {
   const personalMeals = props.statistics?.meals.members
     .find((member) => member.memberId === props.currentMemberId)?.quantities ?? [];
+  const personalMealCost = props.statistics?.mealCost?.members
+    .find((member) => member.memberId === props.currentMemberId);
   const personalNutrition = props.statistics?.nutrition?.members
     .find((member) => member.memberId === props.currentMemberId);
   const sections = [
@@ -173,6 +186,18 @@ export function HistoryScreen(props: {
                         <Text style={styles.strong}>{statisticMeals(personalMeals)}</Text>
                       </View>
                     ) : null}
+                    {props.statistics.mealCost ? (
+                      <View style={styles.metricRow}>
+                        <Text style={styles.note}>Household meal cost</Text>
+                        <Text style={styles.strong}>{statisticMealCost(props.statistics.mealCost.household)}</Text>
+                      </View>
+                    ) : null}
+                    {props.statistics.mealCost && props.currentMemberId ? (
+                      <View style={styles.metricRow}>
+                        <Text style={styles.note}>Your meal cost</Text>
+                        <Text style={styles.strong}>{statisticMealCost(personalMealCost)}</Text>
+                      </View>
+                    ) : null}
                     {props.statistics.nutrition ? (
                       <View style={styles.metricRow}>
                         <Text style={styles.note}>Household nutrition</Text>
@@ -186,7 +211,7 @@ export function HistoryScreen(props: {
                       </View>
                     ) : null}
                     <Text style={styles.note}>
-                      Totals use recorded household purchases, movements, and assigned meals. Nutrition scales the immutable preparation evidence to each recorded meal and keeps missing or estimated contributions visible. Reversed use, discard, and meal records are excluded. Preparation use does not count as eating. The receipt-line difference can include pending lines or receipt-level adjustments.
+                      Totals use recorded household purchases, movements, and assigned meals. Meal cost and nutrition scale the immutable preparation evidence to each recorded meal and keep incomplete or estimated contributions visible. Reversed use, discard, and meal records are excluded. Preparation use does not count as eating. The receipt-line difference can include pending lines or receipt-level adjustments.
                     </Text>
                   </>
                 ) : null}
