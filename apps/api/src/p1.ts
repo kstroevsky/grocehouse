@@ -31,6 +31,10 @@ import {
   type ReceiptMediaStore,
 } from "./receipts/receiptMediaStore.js";
 import {
+  createLocalHouseholdTransferStore,
+  type HouseholdTransferStore,
+} from "./household/householdTransferStore.js";
+import {
   loadProducts,
   requireAccessibleProduct,
 } from "./products/productCatalog.js";
@@ -55,6 +59,7 @@ import {
   registerPantryRoutes,
 } from "./routes/inventory/inventoryRoutes.js";
 import { registerHouseholdRoutes } from "./routes/household/householdRoutes.js";
+import { registerHouseholdTransferRoutes } from "./routes/household/householdTransferRoutes.js";
 import { registerStocktakeRoutes } from "./routes/inventory/stocktakeRoutes.js";
 import { registerReceiptReviewRoutes } from "./routes/receipts/receiptReviewRoutes.js";
 import { registerReceiptRecoveryRoutes } from "./routes/receipts/receiptRecoveryRoutes.js";
@@ -81,6 +86,7 @@ export interface P1RouteDependencies {
   receiptExtractorIdentity?: ReceiptExtractorIdentity;
   receiptFallbackExtractors?: ReceiptExtractionStrategy[];
   receiptMediaStore?: ReceiptMediaStore;
+  householdTransferStore?: HouseholdTransferStore;
   recoveryPhotoDetector?: RecoveryPhotoDetector;
   recoveryPhotoDetectorIdentity?: RecoveryPhotoDetectorIdentity;
   processingOwner?: string;
@@ -137,6 +143,7 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
     ...(dependencies.receiptFallbackExtractors ?? []),
   ];
   const receiptMediaStore = dependencies.receiptMediaStore ?? createLocalReceiptMediaStore();
+  const householdTransferStore = dependencies.householdTransferStore ?? createLocalHouseholdTransferStore();
   const recoveryPhotoDetector = dependencies.recoveryPhotoDetector;
   const recoveryPhotoDetectorIdentity = dependencies.recoveryPhotoDetectorIdentity;
   if ((recoveryPhotoDetector === undefined) !== (recoveryPhotoDetectorIdentity === undefined)) {
@@ -255,6 +262,14 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
     historyPrices,
     loadProducts,
     matchingMetricsSummary,
+  });
+
+  registerHouseholdTransferRoutes(app, {
+    db,
+    accessFor,
+    apiError,
+    receiptMediaStore,
+    transferStore: householdTransferStore,
   });
 
   registerPreparationRoutes(app, { db, accessFor, loadPantry, apiError });
