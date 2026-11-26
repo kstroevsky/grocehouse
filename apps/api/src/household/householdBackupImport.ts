@@ -1,4 +1,5 @@
 import type { Database, DatabaseSession } from "../db/client.js";
+import { LEGACY_HOUSEHOLD_ID, LEGACY_MEMBER_ID } from "./accessContext.js";
 import type { ReceiptMediaStore } from "../receipts/receiptMediaStore.js";
 import { canonicalJson } from "../canonicalJson.js";
 import {
@@ -170,6 +171,76 @@ function rowsForInsert(table: HouseholdBackupTable, rows: readonly HouseholdBack
   return rows;
 }
 
+async function pristineLegacySeedDestination(db: DatabaseSession): Promise<boolean> {
+  const identity = await db.query<{
+    household_count: number | string;
+    household_display_name: string | null;
+    member_count: number | string;
+    member_display_name: string | null;
+    membership_count: number | string;
+  }>(
+    `SELECT
+       (SELECT count(*)::int FROM households) AS household_count,
+       (SELECT display_name FROM households WHERE id=$1) AS household_display_name,
+       (SELECT count(*)::int FROM members) AS member_count,
+       (SELECT display_name FROM members WHERE id=$2) AS member_display_name,
+       (SELECT count(*)::int FROM household_memberships) AS membership_count`,
+    [LEGACY_HOUSEHOLD_ID, LEGACY_MEMBER_ID],
+  );
+  const row = identity.rows[0];
+  if (
+    !row
+    || Number(row.household_count) !== 1
+    || row.household_display_name !== "Legacy household"
+    || Number(row.member_count) !== 1
+    || row.member_display_name !== "Legacy member"
+    || Number(row.membership_count) !== 1
+  ) {
+    return false;
+  }
+
+  const membership = await db.query<{ present: boolean }>(
+    `SELECT EXISTS(
+       SELECT 1 FROM household_memberships WHERE household_id=$1 AND member_id=$2
+     ) AS present`,
+    [LEGACY_HOUSEHOLD_ID, LEGACY_MEMBER_ID],
+  );
+  if (!membership.rows[0]?.present) return false;
+
+  for (const table of HOUSEHOLD_BACKUP_TABLES) {
+    if (table === "households" || table === "members" || table === "household_memberships") continue;
+    const populated = await db.query<{ present: boolean }>(
+      `SELECT EXISTS(SELECT 1 FROM ${quoteIdentifier(table)}) AS present`,
+    );
+    if (populated.rows[0]?.present) return false;
+  }
+  return true;
+}
+
+async function replacePristineLegacySeedRows(db: DatabaseSession, backup: HouseholdBackupV1): Promise<void> {
+  if (backup.householdId !== LEGACY_HOUSEHOLD_ID || !(await pristineLegacySeedDestination(db))) return;
+
+  const household = backup.tables.households.find((row) => row.id === LEGACY_HOUSEHOLD_ID);
+  const member = backup.tables.members.find((row) => row.id === LEGACY_MEMBER_ID);
+  const membership = backup.tables.household_memberships.find(
+    (row) => row.household_id === LEGACY_HOUSEHOLD_ID && row.member_id === LEGACY_MEMBER_ID,
+  );
+  if (!household || !member || !membership) return;
+
+  await db.query(
+    "UPDATE households SET display_name=$1, created_at=$2 WHERE id=$3",
+    [household.display_name, household.created_at, LEGACY_HOUSEHOLD_ID],
+  );
+  await db.query(
+    "UPDATE members SET display_name=$1, created_at=$2 WHERE id=$3",
+    [member.display_name, member.created_at, LEGACY_MEMBER_ID],
+  );
+  await db.query(
+    "UPDATE household_memberships SET joined_at=$1 WHERE household_id=$2 AND member_id=$3",
+    [membership.joined_at, LEGACY_HOUSEHOLD_ID, LEGACY_MEMBER_ID],
+  );
+}
+
 async function existingRow(
   db: DatabaseSession,
   table: HouseholdBackupTable,
@@ -217,6 +288,7 @@ async function importHouseholdBackupTransaction(
   beforeCommit?: () => Promise<void>,
 ): Promise<HouseholdBackupImportResult> {
     const liveSchemas = await loadTableSchemas(tx);
+    await replacePristineLegacySeedRows(tx, backup);
     const existingByTable = blankCounts();
     const insertedByTable = blankCounts();
     const missing = new Map<HouseholdBackupTable, HouseholdBackupRow[]>();

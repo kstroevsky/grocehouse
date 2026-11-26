@@ -16,6 +16,8 @@ import {
 const householdId = "household:transfer";
 const memberId = "member:transfer";
 const sourceId = "source:transfer";
+const legacyHouseholdId = "household:legacy";
+const legacyMemberId = "member:legacy";
 
 function sha256(buffer: Buffer): string {
   return createHash("sha256").update(buffer).digest("hex");
@@ -122,6 +124,117 @@ test("full transfer backup restores retained receipt bytes into a separate insta
   const replay = await importHouseholdTransferBackup(target.db, targetMediaStore, decoded);
   assert.equal(replay.insertedRecords, 0);
   assert.equal(replay.existingRecords, Object.values(decoded.recordCounts).reduce((total, count) => total + count, 0));
+});
+
+test("full transfer backup replaces pristine legacy seed identity in a separate installation", async (context) => {
+  const source = await createTestServer();
+  const target = await createTestServer();
+  const sourceMediaRoot = await mkdtemp(join(tmpdir(), "groceries-transfer-legacy-source-"));
+  const targetMediaRoot = await mkdtemp(join(tmpdir(), "groceries-transfer-legacy-target-"));
+  context.after(async () => {
+    await Promise.all([source.app.close(), target.app.close()]);
+    await Promise.all([
+      rm(sourceMediaRoot, { recursive: true, force: true }),
+      rm(targetMediaRoot, { recursive: true, force: true }),
+    ]);
+  });
+
+  await source.db.query(
+    "UPDATE households SET display_name='Imported household', created_at='2026-11-25T12:00:00Z' WHERE id=$1",
+    [legacyHouseholdId],
+  );
+  await source.db.query(
+    "UPDATE members SET display_name='Imported member', created_at='2026-11-25T12:01:00Z' WHERE id=$1",
+    [legacyMemberId],
+  );
+  await source.db.query(
+    "UPDATE household_memberships SET joined_at='2026-11-25T12:02:00Z' WHERE household_id=$1 AND member_id=$2",
+    [legacyHouseholdId, legacyMemberId],
+  );
+  await source.db.query(
+    `INSERT INTO receipt_sources(id, household_id, kind, original_name, sha256, retention_state, created_at)
+     VALUES('source:legacy-transfer',$1,'fixture','legacy-transfer.json','fixture:legacy-transfer','active','2026-11-25T12:03:00Z')`,
+    [legacyHouseholdId],
+  );
+
+  const sourceMediaStore = createLocalReceiptMediaStore(sourceMediaRoot);
+  const targetMediaStore = createLocalReceiptMediaStore(targetMediaRoot);
+  const decoded = decodeHouseholdTransferBackup(
+    await exportHouseholdTransferBackup(source.db, sourceMediaStore, legacyHouseholdId),
+    legacyHouseholdId,
+  );
+  const imported = await importHouseholdTransferBackup(target.db, targetMediaStore, decoded);
+  assert.equal(imported.existingByTable.households, 1);
+  assert.equal(imported.existingByTable.members, 1);
+  assert.equal(imported.existingByTable.household_memberships, 1);
+
+  const restoredIdentity = await target.db.query<{
+    household_name: string;
+    household_created_at: string;
+    member_name: string;
+    member_created_at: string;
+    joined_at: string;
+  }>(
+    `SELECT
+       household.display_name AS household_name,
+       household.created_at::text AS household_created_at,
+       member.display_name AS member_name,
+       member.created_at::text AS member_created_at,
+       membership.joined_at::text AS joined_at
+     FROM households household
+     JOIN household_memberships membership ON membership.household_id=household.id
+     JOIN members member ON member.id=membership.member_id
+     WHERE household.id=$1 AND member.id=$2`,
+    [legacyHouseholdId, legacyMemberId],
+  );
+  assert.deepEqual(restoredIdentity.rows[0], {
+    household_name: "Imported household",
+    household_created_at: "2026-11-25 12:00:00+00",
+    member_name: "Imported member",
+    member_created_at: "2026-11-25 12:01:00+00",
+    joined_at: "2026-11-25 12:02:00+00",
+  });
+
+  const replay = await importHouseholdTransferBackup(target.db, targetMediaStore, decoded);
+  assert.equal(replay.insertedRecords, 0);
+  assert.equal(replay.existingRecords, Object.values(decoded.recordCounts).reduce((total, count) => total + count, 0));
+});
+
+test("full transfer backup keeps legacy seed conflicts when the destination is not pristine", async (context) => {
+  const source = await createTestServer();
+  const target = await createTestServer();
+  const sourceMediaRoot = await mkdtemp(join(tmpdir(), "groceries-transfer-legacy-conflict-source-"));
+  const targetMediaRoot = await mkdtemp(join(tmpdir(), "groceries-transfer-legacy-conflict-target-"));
+  context.after(async () => {
+    await Promise.all([source.app.close(), target.app.close()]);
+    await Promise.all([
+      rm(sourceMediaRoot, { recursive: true, force: true }),
+      rm(targetMediaRoot, { recursive: true, force: true }),
+    ]);
+  });
+
+  await source.db.query(
+    "UPDATE households SET created_at='2026-11-25T12:00:00Z' WHERE id=$1",
+    [legacyHouseholdId],
+  );
+  await target.db.query(
+    `INSERT INTO receipt_sources(id, household_id, kind, original_name, sha256, retention_state, created_at)
+     VALUES('source:destination-only',$1,'fixture','destination-only.json','fixture:destination-only','active','2026-11-25T12:03:00Z')`,
+    [legacyHouseholdId],
+  );
+
+  const decoded = decodeHouseholdTransferBackup(
+    await exportHouseholdTransferBackup(
+      source.db,
+      createLocalReceiptMediaStore(sourceMediaRoot),
+      legacyHouseholdId,
+    ),
+    legacyHouseholdId,
+  );
+  await assert.rejects(
+    importHouseholdTransferBackup(target.db, createLocalReceiptMediaStore(targetMediaRoot), decoded),
+    /Backup households conflicts with existing id=household:legacy/,
+  );
 });
 
 test("full transfer backup rejects missing retained source media instead of silently dropping original bytes", async (context) => {
