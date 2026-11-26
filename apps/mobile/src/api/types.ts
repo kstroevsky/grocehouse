@@ -78,6 +78,12 @@ export interface HouseholdStatisticsQuantity {
   movementCount: number;
 }
 
+export interface HouseholdStatisticsMealQuantity {
+  unit: "piece" | "g" | "ml";
+  quantity: number;
+  mealCount: number;
+}
+
 export interface HouseholdStatistics {
   spending: {
     currency: "EUR";
@@ -89,6 +95,13 @@ export interface HouseholdStatistics {
   };
   foodUse: HouseholdStatisticsQuantity[];
   waste: HouseholdStatisticsQuantity[];
+  meals: {
+    household: HouseholdStatisticsMealQuantity[];
+    members: Array<{
+      memberId: string;
+      quantities: HouseholdStatisticsMealQuantity[];
+    }>;
+  };
 }
 
 export interface PurchaseItem {

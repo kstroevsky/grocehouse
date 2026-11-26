@@ -137,6 +137,34 @@ export async function householdStatistics(db: DatabaseSession, householdId: stri
       movementCount: Number(row.movement_count),
     }));
 
+  const mealResult = await db.query<{
+    member_id: string;
+    unit: "piece" | "g" | "ml";
+    quantity: number | string;
+    meal_count: number | string;
+  } & Record<string, unknown>>(
+    `SELECT member_id, unit, sum(quantity) AS quantity, count(*)::int AS meal_count
+       FROM recipe_meals
+      WHERE household_id=$1
+        AND reversal_movement_id IS NULL
+      GROUP BY member_id, unit
+      ORDER BY member_id, unit`,
+    [householdId],
+  );
+  const householdMeals = new Map<"piece" | "g" | "ml", { quantity: number; mealCount: number }>();
+  const memberMeals = new Map<string, Array<{ unit: "piece" | "g" | "ml"; quantity: number; mealCount: number }>>();
+  for (const row of mealResult.rows) {
+    const quantity = Number(row.quantity);
+    const mealCount = Number(row.meal_count);
+    const household = householdMeals.get(row.unit) ?? { quantity: 0, mealCount: 0 };
+    household.quantity += quantity;
+    household.mealCount += mealCount;
+    householdMeals.set(row.unit, household);
+    const member = memberMeals.get(row.member_id) ?? [];
+    member.push({ unit: row.unit, quantity, mealCount });
+    memberMeals.set(row.member_id, member);
+  }
+
   return {
     spending: {
       currency: "EUR" as const,
@@ -148,6 +176,12 @@ export async function householdStatistics(db: DatabaseSession, householdId: stri
     },
     foodUse: movementTotals("consume"),
     waste: movementTotals("discard"),
+    meals: {
+      household: [...householdMeals.entries()]
+        .map(([unit, total]) => ({ unit, ...total }))
+        .sort((left, right) => left.unit.localeCompare(right.unit)),
+      members: [...memberMeals.entries()].map(([memberId, quantities]) => ({ memberId, quantities })),
+    },
   };
 }
 

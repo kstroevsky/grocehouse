@@ -650,7 +650,15 @@ test("history preserves matching metrics and each history row type", () => {
           { unit: "piece", quantity: 1, movementCount: 1 },
         ],
         waste: [{ unit: "ml", quantity: 125, movementCount: 1 }],
+        meals: {
+          household: [{ unit: "piece", quantity: 1.5, mealCount: 2 }],
+          members: [{
+            memberId: "member:history-current",
+            quantities: [{ unit: "piece", quantity: 1, mealCount: 1 }],
+          }],
+        },
       }}
+      currentMemberId="member:history-current"
       matchingMetrics={{
         sessions: 4,
         eligibleStockLines: 5,
@@ -709,7 +717,9 @@ test("history preserves matching metrics and each history row type", () => {
   expect(screen.getByText("3,00 €")).toBeTruthy();
   expect(screen.getByText("350 g + 1× · 3 movements")).toBeTruthy();
   expect(screen.getByText("125 ml · 1 movement")).toBeTruthy();
-  expect(screen.getByText(/pending lines or receipt-level adjustments/)).toBeTruthy();
+  expect(screen.getByText("1.5× · 2 meals")).toBeTruthy();
+  expect(screen.getByText("1× · 1 meal")).toBeTruthy();
+  expect(screen.getByText(/Preparation use does not count as eating/)).toBeTruthy();
   expect(screen.getByText("67% (2/3)")).toBeTruthy();
   expect(screen.getByText("History Market")).toBeTruthy();
   expect(screen.getByText("12,99 € · 3 lines")).toBeTruthy();

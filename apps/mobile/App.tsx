@@ -588,6 +588,7 @@ export default function App() {
       statistics={householdStatistics}
       statisticsLoading={householdStatisticsLoading}
       statisticsError={householdStatisticsError}
+      currentMemberId={access.memberId}
       matchingMetrics={householdState.matchingMetrics}
       purchases={householdState.purchases}
       prices={householdState.prices}

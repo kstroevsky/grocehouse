@@ -216,6 +216,13 @@ beforeEach(() => {
     },
     foodUse: [{ unit: "g", quantity: 350, movementCount: 2 }],
     waste: [{ unit: "piece", quantity: 1, movementCount: 1 }],
+    meals: {
+      household: [{ unit: "piece", quantity: 1, mealCount: 1 }],
+      members: [{
+        memberId: "member:legacy",
+        quantities: [{ unit: "piece", quantity: 1, mealCount: 1 }],
+      }],
+    },
   });
   jest.mocked(fetchPreparedDishes).mockResolvedValue([preparedDish]);
   jest.mocked(eatPreparedDish).mockResolvedValue({

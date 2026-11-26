@@ -136,6 +136,25 @@ test("prepared dishes record assigned meals and closure on the stock ledger with
   assert.equal(listed?.active, true);
   assert.equal(listed?.explicitlyClosed, false);
 
+  const statisticsAfterMeal = await app.inject({ method: "GET", url: "/history/statistics", headers: headers() });
+  assert.equal(statisticsAfterMeal.statusCode, 200, statisticsAfterMeal.body);
+  const recordedMeals = statisticsAfterMeal.json<{
+    statistics: {
+      meals: {
+        household: Array<{ unit: "piece" | "g" | "ml"; quantity: number; mealCount: number }>;
+        members: Array<{
+          memberId: string;
+          quantities: Array<{ unit: "piece" | "g" | "ml"; quantity: number; mealCount: number }>;
+        }>;
+      };
+    };
+  }>().statistics.meals;
+  assert.deepEqual(recordedMeals.household, [{ unit: "piece", quantity: 1, mealCount: 1 }]);
+  assert.deepEqual(recordedMeals.members, [{
+    memberId: assignedMemberId,
+    quantities: [{ unit: "piece", quantity: 1, mealCount: 1 }],
+  }]);
+
   const closePayload = {
     operationId: "prepared-dish-close-0001",
     expectedRemaining: 1,
@@ -252,6 +271,13 @@ test("prepared dishes record assigned meals and closure on the stock ledger with
   assert.equal(restored.eaten, 0);
   assert.equal(restored.meals[0]?.reversed, true);
   assert.ok(restored.meals[0]?.reversalMovementId);
+
+  const statisticsAfterMealUndo = await app.inject({ method: "GET", url: "/history/statistics", headers: headers() });
+  assert.equal(statisticsAfterMealUndo.statusCode, 200, statisticsAfterMealUndo.body);
+  assert.deepEqual(statisticsAfterMealUndo.json<{ statistics: { meals: unknown } }>().statistics.meals, {
+    household: [],
+    members: [],
+  });
 });
 
 test("prepared dish writes reject stale quantities and non-household meal assignments without partial effects", async (context) => {

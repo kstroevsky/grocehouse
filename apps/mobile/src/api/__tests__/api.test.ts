@@ -401,6 +401,13 @@ test("household statistics transport reads the recorded evidence summary", async
     },
     foodUse: [{ unit: "g" as const, quantity: 350, movementCount: 2 }],
     waste: [{ unit: "piece" as const, quantity: 1, movementCount: 1 }],
+    meals: {
+      household: [{ unit: "piece" as const, quantity: 1.5, mealCount: 2 }],
+      members: [{
+        memberId: "member:legacy",
+        quantities: [{ unit: "piece" as const, quantity: 1, mealCount: 1 }],
+      }],
+    },
   };
   await withFetch(() => jsonResponse({ statistics }), async (requests) => {
     assert.deepEqual(await fetchHouseholdStatistics(), statistics);

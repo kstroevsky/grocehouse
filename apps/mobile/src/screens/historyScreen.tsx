@@ -2,6 +2,7 @@ import { StatusBar } from "expo-status-bar";
 import { SectionList, Text, View } from "react-native";
 import type {
   HouseholdStatistics,
+  HouseholdStatisticsMealQuantity,
   HouseholdStatisticsQuantity,
   MatchingMetrics,
   MovementItem,
@@ -19,6 +20,13 @@ function statisticQuantity(items: HouseholdStatisticsQuantity[]): string {
   const movementCount = items.reduce((total, item) => total + item.movementCount, 0);
   const amount = items.map((item) => quantity(item.quantity, item.unit)).join(" + ");
   return `${amount} · ${movementCount} movement${movementCount === 1 ? "" : "s"}`;
+}
+
+function statisticMeals(items: HouseholdStatisticsMealQuantity[]): string {
+  if (items.length === 0) return "None recorded";
+  const mealCount = items.reduce((total, item) => total + item.mealCount, 0);
+  const amount = items.map((item) => quantity(item.quantity, item.unit)).join(" + ");
+  return `${amount} · ${mealCount} meal${mealCount === 1 ? "" : "s"}`;
 }
 
 function historyItemKey(item: HistoryItem): string {
@@ -64,12 +72,15 @@ export function HistoryScreen(props: {
   statistics?: HouseholdStatistics | null;
   statisticsLoading?: boolean;
   statisticsError?: string | null;
+  currentMemberId?: string;
   matchingMetrics: MatchingMetrics | null;
   purchases: PurchaseItem[];
   prices: PriceHistoryItem[];
   movements: MovementItem[];
   onBack: () => void;
 }) {
+  const personalMeals = props.statistics?.meals.members
+    .find((member) => member.memberId === props.currentMemberId)?.quantities ?? [];
   const sections = [
     { title: "Purchases", data: props.purchases as HistoryItem[] },
     { title: "Paid prices", data: props.prices as HistoryItem[] },
@@ -120,8 +131,18 @@ export function HistoryScreen(props: {
                       <Text style={styles.note}>Food discarded</Text>
                       <Text style={styles.strong}>{statisticQuantity(props.statistics.waste)}</Text>
                     </View>
+                    <View style={styles.metricRow}>
+                      <Text style={styles.note}>Household meals</Text>
+                      <Text style={styles.strong}>{statisticMeals(props.statistics.meals.household)}</Text>
+                    </View>
+                    {props.currentMemberId ? (
+                      <View style={styles.metricRow}>
+                        <Text style={styles.note}>Your meals</Text>
+                        <Text style={styles.strong}>{statisticMeals(personalMeals)}</Text>
+                      </View>
+                    ) : null}
                     <Text style={styles.note}>
-                      Totals use recorded household purchases and movements. Reversed use and discard movements are excluded. The receipt-line difference can include pending lines or receipt-level adjustments.
+                      Totals use recorded household purchases, movements, and assigned meals. Reversed use, discard, and meal records are excluded. Preparation use does not count as eating. The receipt-line difference can include pending lines or receipt-level adjustments.
                     </Text>
                   </>
                 ) : null}
