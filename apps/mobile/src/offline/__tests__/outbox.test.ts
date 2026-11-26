@@ -42,6 +42,7 @@ function row(overrides: Partial<OutboxRecord> = {}): OutboxRecord {
 const unexpectedFreshnessTransport = {
   createReceiptDraft: async () => { throw new Error("unexpected receipt draft creation"); },
   resolveDuplicateReview: async () => { throw new Error("unexpected duplicate review"); },
+  updateDraftPrintedTotal: async () => { throw new Error("unexpected printed total edit"); },
   updateDraftLineAmount: async () => { throw new Error("unexpected receipt amount edit"); },
   resolveDraftLineProduct: async () => { throw new Error("unexpected product resolution"); },
   lookupDraftLineBarcode: async () => { throw new Error("unexpected barcode lookup"); },
@@ -57,7 +58,8 @@ const unexpectedFreshnessTransport = {
   recordPrintedExpiry: async () => { throw new Error("unexpected printed expiry"); },
   recordFreshnessAssessment: async () => { throw new Error("unexpected freshness assessment"); },
 } satisfies Pick<ReplayTransport,
-  "createReceiptDraft" | "resolveDuplicateReview" | "updateDraftLineAmount" | "resolveDraftLineProduct"
+  "createReceiptDraft" | "resolveDuplicateReview" | "updateDraftPrintedTotal" | "updateDraftLineAmount"
+  | "resolveDraftLineProduct"
   | "lookupDraftLineBarcode" | "chooseDraftLineSearchProduct" | "uploadRecoveryPhoto"
   | "assignRecoveryCandidate" | "rejectRecoveryCandidate"
   | "createStocktake" | "applyStocktake" | "cancelStocktake" | "updateStocktakeItem"
@@ -506,6 +508,7 @@ test("receipt review replay preserves operation identity, event time, and revisi
     ...unexpectedFreshnessTransport,
     confirmPurchase: async () => { throw new Error("unexpected confirmation"); },
     resolveDuplicateReview: async (args) => { observed.push(args); return { id: args.draftId }; },
+    updateDraftPrintedTotal: async (args) => { observed.push(args); return { id: args.draftId }; },
     updateDraftLineAmount: async (args) => { observed.push(args); return { id: args.draftId }; },
     resolveDraftLineProduct: async (args) => { observed.push(args); return { id: args.draftId }; },
     stockAction: async () => { throw new Error("unexpected stock action"); },
@@ -525,11 +528,23 @@ test("receipt review replay preserves operation identity, event time, and revisi
     payload_hash: duplicate.payloadHash,
   }), transport);
 
+  const printedTotal = serializeOutboxPayload({
+    draftId: "draft-1",
+    printedTotalMinor: 500,
+    reviewRevision: 4,
+  });
+  await dispatchOutboxOperation(row({
+    operation_id: "printed-total-operation-1",
+    kind: "receipt_printed_total",
+    payload_json: printedTotal.payloadJson,
+    payload_hash: printedTotal.payloadHash,
+  }), transport);
+
   const amount = serializeOutboxPayload({
     draftId: "draft-1",
     lineId: "line-1",
     paidMinor: 199,
-    reviewRevision: 4,
+    reviewRevision: 5,
   });
   await dispatchOutboxOperation(row({
     operation_id: "line-amount-operation-1",
@@ -543,7 +558,7 @@ test("receipt review replay preserves operation identity, event time, and revisi
     lineId: "line-1",
     action: "match",
     productId: "product-1",
-    reviewRevision: 5,
+    reviewRevision: 6,
     productMatchRevision: 2,
   });
   await dispatchOutboxOperation(row({
@@ -563,9 +578,16 @@ test("receipt review replay preserves operation identity, event time, and revisi
     },
     {
       draftId: "draft-1",
+      printedTotalMinor: 500,
+      reviewRevision: 4,
+      operationId: "printed-total-operation-1",
+      eventAt: "2026-11-20T12:34:56.000Z",
+    },
+    {
+      draftId: "draft-1",
       lineId: "line-1",
       paidMinor: 199,
-      reviewRevision: 4,
+      reviewRevision: 5,
       operationId: "line-amount-operation-1",
       eventAt: "2026-11-20T12:34:56.000Z",
     },
@@ -574,12 +596,35 @@ test("receipt review replay preserves operation identity, event time, and revisi
       lineId: "line-1",
       action: "match",
       productId: "product-1",
-      reviewRevision: 5,
+      reviewRevision: 6,
       productMatchRevision: 2,
       operationId: "product-resolution-operation-1",
       eventAt: "2026-11-20T12:34:56.000Z",
     },
   ]);
+});
+
+test("printed receipt total replay rejects negative and fractional amounts before transport", async () => {
+  const transport: ReplayTransport = {
+    confirmPurchase: async () => { throw new Error("unexpected confirmation"); },
+    stockAction: async () => { throw new Error("unexpected stock action"); },
+    correctStock: async () => { throw new Error("unexpected stock correction"); },
+    undoMovement: async () => { throw new Error("unexpected undo"); },
+    ...unexpectedFreshnessTransport,
+  };
+
+  for (const printedTotalMinor of [-1, 1.5]) {
+    const payload = serializeOutboxPayload({ draftId: "draft-1", printedTotalMinor, reviewRevision: 4 });
+    await assert.rejects(
+      () => dispatchOutboxOperation(row({
+        operation_id: `printed-total-invalid-${printedTotalMinor}`,
+        kind: "receipt_printed_total",
+        payload_json: payload.payloadJson,
+        payload_hash: payload.payloadHash,
+      }), transport),
+      /invalid printedTotalMinor/,
+    );
+  }
 });
 
 test("stocktake creation replay preserves the requested session and scope", async () => {

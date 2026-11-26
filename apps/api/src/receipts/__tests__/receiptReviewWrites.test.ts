@@ -142,6 +142,59 @@ test("guarded amount edits replay one committed result and reject stale writes",
   assert.deepEqual(intents.rows.map((row) => row.client_operation_id), ["receipt-amount-replay-0001"]);
 });
 
+test("guarded printed-total edits restore missing receipt evidence and replay one committed result", async (context) => {
+  const { app, db } = await createTestServer({ databaseUrl: "pglite:" });
+  context.after(() => app.close());
+  const draft = await createDraft(app, "missing-total-review-0001");
+  const printedTotalMinor = draft.printedTotal!.minor;
+  await db.query("UPDATE receipt_drafts SET printed_total_minor=NULL WHERE id=$1", [draft.id]);
+
+  const missing = await app.inject({ method: "GET", url: `/receipt-drafts/${encodeURIComponent(draft.id)}` });
+  assert.equal(missing.statusCode, 200, missing.body);
+  assert.equal(missing.json<{ draft: ReviewedDraft }>().draft.printedTotal, null);
+
+  const url = `/receipt-drafts/${encodeURIComponent(draft.id)}/printed-total`;
+  const payload = {
+    operationId: "receipt-total-replay-0001",
+    reviewRevision: draft.reviewRevision,
+    printedTotalMinor,
+    eventAt: "2026-11-26T15:20:00.000Z",
+  };
+  const first = await app.inject({ method: "PATCH", url, payload });
+  const retry = await app.inject({ method: "PATCH", url, payload });
+  assert.equal(first.statusCode, 200, first.body);
+  assert.equal(retry.statusCode, 200, retry.body);
+  assert.deepEqual(retry.json(), first.json());
+
+  const updated = first.json<{ draft: ReviewedDraft }>().draft;
+  assert.equal(updated.printedTotal?.minor, printedTotalMinor);
+  assert.equal(updated.reviewRevision, draft.reviewRevision + 1);
+  assert.equal(updated.integrityChecks?.find((check) => check.rule === "receipt_total")?.state, "pass");
+  assert.equal(updated.integrityChecks?.find((check) => check.rule === "item_sum")?.state, "pass");
+
+  const reused = await app.inject({
+    method: "PATCH",
+    url,
+    payload: { ...payload, printedTotalMinor: printedTotalMinor + 1 },
+  });
+  assert.equal(reused.statusCode, 409, reused.body);
+
+  const stale = await app.inject({
+    method: "PATCH",
+    url,
+    payload: { ...payload, operationId: "receipt-total-stale-0002" },
+  });
+  assert.equal(stale.statusCode, 409, stale.body);
+  assert.match(stale.body, /changed after this printed total edit/i);
+
+  const persisted = await db.query<{ printed_total_minor: number | string; review_revision: number | string } & Record<string, unknown>>(
+    "SELECT printed_total_minor, review_revision FROM receipt_drafts WHERE id=$1",
+    [draft.id],
+  );
+  assert.equal(Number(persisted.rows[0]?.printed_total_minor), printedTotalMinor);
+  assert.equal(Number(persisted.rows[0]?.review_revision), draft.reviewRevision + 1);
+});
+
 test("guarded product decisions preserve both receipt revisions across replay", async (context) => {
   const { app, db } = await createTestServer({ databaseUrl: "pglite:" });
   context.after(() => app.close());

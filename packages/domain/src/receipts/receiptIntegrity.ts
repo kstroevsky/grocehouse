@@ -202,22 +202,14 @@ function itemSumCheck(draft: ReceiptDraft): ReceiptIntegrityCheck {
       amountMinor: line.paidAmount.minor,
       currency: line.paidAmount.currency,
     }));
-  if (
-    draft.currency !== "EUR"
-    || draft.printedTotal.currency !== draft.currency
-    || !Number.isSafeInteger(draft.printedTotal.minor)
-    || draft.printedTotal.minor < 0
-    || invalidLines.length > 0
-  ) {
+  if (draft.currency !== "EUR" || invalidLines.length > 0) {
     return {
       rule: "item_sum",
       state: "fail",
-      message: "Receipt lines or printed total contain invalid minor-unit amounts or currencies",
+      message: "Receipt lines contain invalid minor-unit amounts or currencies",
       evidence: {
         invalidLines,
         currency: draft.currency,
-        printedTotalMinor: draft.printedTotal.minor,
-        printedTotalCurrency: draft.printedTotal.currency,
       },
     };
   }
@@ -264,6 +256,37 @@ function itemSumCheck(draft: ReceiptDraft): ReceiptIntegrityCheck {
   }
 
   const computedMinor = Number(computedMinorExact);
+  if (draft.printedTotal === null) {
+    return {
+      rule: "item_sum",
+      state: "insufficient_evidence",
+      message: "Receipt line sum is available, but the printed total is missing",
+      evidence: {
+        computedMinor,
+        includedLineIds: additiveLines.map((line) => line.id),
+        excludedLineIds: draft.lines
+          .filter((line) => !additiveLines.includes(line))
+          .map((line) => line.id),
+      },
+    };
+  }
+  if (
+    draft.printedTotal.currency !== draft.currency
+    || !Number.isSafeInteger(draft.printedTotal.minor)
+    || draft.printedTotal.minor < 0
+  ) {
+    return {
+      rule: "item_sum",
+      state: "fail",
+      message: "Printed total contains an invalid minor-unit amount or currency",
+      evidence: {
+        computedMinor,
+        currency: draft.currency,
+        printedTotalMinor: draft.printedTotal.minor,
+        printedTotalCurrency: draft.printedTotal.currency,
+      },
+    };
+  }
   const matches = computedMinor === draft.printedTotal.minor;
   return {
     rule: "item_sum",
@@ -304,21 +327,26 @@ export function evaluateReceiptIntegrity(draft: ReceiptDraft): ReceiptIntegrityC
         evidence: { missing },
       };
 
-  const totalIsValid = draft.currency === "EUR"
-    && Number.isSafeInteger(draft.printedTotal.minor)
-    && draft.printedTotal.minor >= 0
-    && draft.printedTotal.currency === draft.currency;
-  const receiptTotal: ReceiptIntegrityCheck = totalIsValid
+  const receiptTotal: ReceiptIntegrityCheck = draft.printedTotal === null
     ? {
+        rule: "receipt_total",
+        state: "insufficient_evidence",
+        message: "Printed receipt total is missing",
+      }
+    : draft.currency === "EUR"
+      && Number.isSafeInteger(draft.printedTotal.minor)
+      && draft.printedTotal.minor >= 0
+      && draft.printedTotal.currency === draft.currency
+      ? {
         rule: "receipt_total",
         state: "pass",
         message: "Printed receipt total is structurally valid",
         evidence: { printedTotalMinor: draft.printedTotal.minor, currency: draft.printedTotal.currency },
       }
-    : {
+      : {
         rule: "receipt_total",
         state: "fail",
-        message: "Printed receipt total is missing or structurally invalid",
+        message: "Printed receipt total is structurally invalid",
         evidence: { printedTotalMinor: draft.printedTotal.minor, currency: draft.printedTotal.currency },
       };
 

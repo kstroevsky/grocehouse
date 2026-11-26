@@ -47,6 +47,7 @@ function actionBindings() {
         refreshRecoveryEvidence: async () => true,
         assignRecoveryEvidence: async () => true,
         rejectRecoveryEvidence: async () => true,
+        savePrintedTotal: async () => undefined,
         saveReviewedAmount: async () => undefined,
         rememberProductIdentity: async () => undefined,
         matchProductIdentity: async () => undefined,

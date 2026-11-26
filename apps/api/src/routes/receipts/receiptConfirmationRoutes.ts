@@ -208,8 +208,8 @@ export function registerReceiptConfirmationRoutes(
             confirmation.purchase.receiptDraftId,
             confirmation.purchase.storeName,
             confirmation.purchase.purchasedAt,
-            confirmation.purchase.printedTotal.currency,
-            confirmation.purchase.printedTotal.minor,
+            confirmation.purchase.printedTotal?.currency ?? draft.currency,
+            confirmation.purchase.printedTotal?.minor ?? null,
           ],
         );
       }

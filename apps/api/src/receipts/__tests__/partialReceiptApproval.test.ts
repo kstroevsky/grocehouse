@@ -303,6 +303,105 @@ test("a valid subset can commit while the whole receipt is unbalanced", async (c
   assert.ok(afterRejectedFinal.lines.some((line) => line.confirmationState !== "confirmed"));
 });
 
+test("a missing printed total preserves an approved subset until the verified total completes the same purchase", async (context) => {
+  const { app, db } = await createHarness();
+  context.after(() => app.close());
+  let draft = await createDraft(app);
+  const printedTotalMinor = draft.printedTotal!.minor;
+  await db.query("UPDATE receipt_drafts SET printed_total_minor=NULL WHERE id=$1", [draft.id]);
+  draft = await readDraft(app, draft.id);
+  assert.equal(draft.printedTotal, null);
+
+  const selectedLine = stockLines(draft).find((line) => receiptLineApprovalState(draft, line) === "ready");
+  assert.ok(selectedLine);
+  const partialOperationId = `partial-missing-total-${randomUUID()}`;
+  const partial = await confirmSubset(app, draft, partialOperationId, [selectedLine.id]);
+  assert.equal(partial.statusCode, 200, partial.body);
+  const partialSummary = partial.json<{
+    confirmation: { purchaseId: string; remainingLineCount: number; fullyConfirmed: boolean };
+  }>().confirmation;
+  assert.equal(partialSummary.fullyConfirmed, false);
+  assert.ok(partialSummary.remainingLineCount > 0);
+
+  const purchaseBeforeTotal = await db.query<{ printed_total_minor: number | string | null } & Record<string, unknown>>(
+    "SELECT printed_total_minor FROM purchases WHERE id=$1",
+    [partialSummary.purchaseId],
+  );
+  assert.equal(purchaseBeforeTotal.rows[0]?.printed_total_minor, null);
+
+  const historyBeforeTotal = await app.inject({ method: "GET", url: "/history/purchases" });
+  assert.equal(historyBeforeTotal.statusCode, 200, historyBeforeTotal.body);
+  assert.equal(
+    historyBeforeTotal.json<{ purchases: Array<{ id: string }> }>().purchases.some(
+      (purchase) => purchase.id === partialSummary.purchaseId,
+    ),
+    false,
+  );
+
+  draft = await readDraft(app, draft.id);
+  const remainingLineIds = draft.lines
+    .filter((line) => line.confirmationState !== "confirmed")
+    .map((line) => line.id);
+  const blockedFinal = await confirmSubset(
+    app,
+    draft,
+    `partial-missing-total-final-${randomUUID()}`,
+    remainingLineIds,
+  );
+  assert.equal(blockedFinal.statusCode, 409, blockedFinal.body);
+
+  const totalUpdate = await app.inject({
+    method: "PATCH",
+    url: `/receipt-drafts/${encodeURIComponent(draft.id)}/printed-total`,
+    payload: {
+      operationId: `partial-missing-total-edit-${randomUUID()}`,
+      reviewRevision: draft.reviewRevision ?? 0,
+      printedTotalMinor,
+      eventAt: "2026-11-26T15:40:00.000Z",
+    },
+  });
+  assert.equal(totalUpdate.statusCode, 200, totalUpdate.body);
+  draft = totalUpdate.json<{ draft: PartialDraft }>().draft;
+  assert.equal(draft.printedTotal?.minor, printedTotalMinor);
+
+  const purchaseAfterTotal = await db.query<{ printed_total_minor: number | string | null } & Record<string, unknown>>(
+    "SELECT printed_total_minor FROM purchases WHERE id=$1",
+    [partialSummary.purchaseId],
+  );
+  assert.equal(Number(purchaseAfterTotal.rows[0]?.printed_total_minor), printedTotalMinor);
+
+  const historyAfterTotal = await app.inject({ method: "GET", url: "/history/purchases" });
+  assert.equal(historyAfterTotal.statusCode, 200, historyAfterTotal.body);
+  const restoredHistoryPurchase = historyAfterTotal
+    .json<{ purchases: Array<{ id: string; printedTotalMinor: number }> }>()
+    .purchases.find((purchase) => purchase.id === partialSummary.purchaseId);
+  assert.equal(restoredHistoryPurchase?.printedTotalMinor, printedTotalMinor);
+
+  const finalLineIds = draft.lines
+    .filter((line) => line.confirmationState !== "confirmed")
+    .map((line) => line.id);
+  const final = await confirmSubset(app, draft, `partial-missing-total-complete-${randomUUID()}`, finalLineIds);
+  assert.equal(final.statusCode, 200, final.body);
+  const finalSummary = final.json<{
+    confirmation: { purchaseId: string; remainingLineCount: number; fullyConfirmed: boolean };
+  }>().confirmation;
+  assert.equal(finalSummary.purchaseId, partialSummary.purchaseId);
+  assert.equal(finalSummary.remainingLineCount, 0);
+  assert.equal(finalSummary.fullyConfirmed, true);
+
+  const purchaseCount = await db.query<{ count: number }>("SELECT count(*)::int AS count FROM purchases");
+  assert.equal(purchaseCount.rows[0]?.count, 1);
+  const stockLineCount = stockLines(draft).length;
+  const lotCount = await db.query<{ count: number }>("SELECT count(*)::int AS count FROM stock_lots");
+  const priceCount = await db.query<{ count: number }>("SELECT count(*)::int AS count FROM price_observations");
+  const movementCount = await db.query<{ count: number }>(
+    "SELECT count(*)::int AS count FROM stock_movements WHERE kind='purchase'",
+  );
+  assert.equal(lotCount.rows[0]?.count, stockLineCount);
+  assert.equal(priceCount.rows[0]?.count, stockLineCount);
+  assert.equal(movementCount.rows[0]?.count, stockLineCount);
+});
+
 test("concurrent first subsets converge on one purchase and overlapping approvals book a line once", async (context) => {
   const { app, db } = await createHarness();
   context.after(() => app.close());

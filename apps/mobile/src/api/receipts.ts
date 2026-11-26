@@ -177,6 +177,25 @@ export async function updateDraftLineAmount(
   return result.draft;
 }
 
+export async function updateDraftPrintedTotal(
+  draft: Pick<ReviewDraft, "id" | "reviewRevision">,
+  printedTotalMinor: number,
+  operationId?: string,
+  eventAt?: string,
+): Promise<ReviewDraft> {
+  const result = await requestJson<{ draft: ReviewDraft }>(
+    `/receipt-drafts/${encodeURIComponent(draft.id)}/printed-total`,
+    {
+      method: "PATCH",
+      body: JSON.stringify({
+        printedTotalMinor,
+        ...(operationId ? { operationId, reviewRevision: draft.reviewRevision, ...(eventAt ? { eventAt } : {}) } : {}),
+      }),
+    },
+  );
+  return result.draft;
+}
+
 export async function resolveDraftLineProduct(
   draft: Pick<ReviewDraft, "id" | "reviewRevision" | "productMatchRevision">,
   lineId: string,

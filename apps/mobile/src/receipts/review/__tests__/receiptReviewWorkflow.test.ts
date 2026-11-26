@@ -120,6 +120,19 @@ test("reviewed amount keeps the captured revision guard and updates the active d
   assert.deepEqual(h.messages, ["Reviewed MILK"]);
 });
 
+test("printed total keeps the captured revision guard and updates the active draft", async () => {
+  const h = harness();
+
+  await createReceiptReviewWorkflow(h.runtime).savePrintedTotal(500);
+
+  assert.deepEqual(h.reviewCalls, [{
+    kind: "receipt_printed_total",
+    payload: { draftId: "draft-a", printedTotalMinor: 500, reviewRevision: 2 },
+  }]);
+  assert.equal(h.updatedDrafts.length, 1);
+  assert.deepEqual(h.messages, ["Updated printed receipt total"]);
+});
+
 test("late matched-product detail cannot update a receipt after the active draft changes", async () => {
   const h = harness({
     fetchProductDetail: async (productId) => {

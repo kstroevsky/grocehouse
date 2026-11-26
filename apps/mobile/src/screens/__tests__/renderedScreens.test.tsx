@@ -1348,6 +1348,7 @@ test("receipt review exposes confirmation, error feedback and navigation for a r
       onRefreshRecoveryEvidence={jest.fn(async () => true)}
       onAssignRecoveryEvidence={jest.fn(async () => true)}
       onRejectRecoveryEvidence={jest.fn(async () => true)}
+      onSavePrintedTotal={jest.fn(async () => {})}
       onSaveReviewedAmount={jest.fn(async () => {})}
       onDecideDuplicate={jest.fn()}
       onRecoverConfirmation={jest.fn()}
@@ -1363,6 +1364,66 @@ test("receipt review exposes confirmation, error feedback and navigation for a r
   fireEvent.press(screen.getByRole("button", { name: "Back to Kitchen" }));
   expect(onConfirmPurchase).toHaveBeenCalledTimes(1);
   expect(onBack).toHaveBeenCalledTimes(1);
+});
+
+test("receipt review renders and saves a missing printed total before final completion", () => {
+  const onSavePrintedTotal = jest.fn(async () => {});
+  const draft = readyReceiptDraft();
+  draft.printedTotal = null;
+
+  render(
+    <ReceiptReviewScreen
+      draft={draft}
+      sourceUri="file:///receipt.jpg"
+      sourceAvailable
+      busy={false}
+      error={null}
+      productOptions={[]}
+      showProductMatching={false}
+      matchingLineId={null}
+      productSearch=""
+      productDetail={null}
+      recoveryPhotos={[]}
+      recoveryUpload={null}
+      confirmationNeedsRecovery={false}
+      onToggleProductMatching={jest.fn()}
+      onProductSearchChange={jest.fn()}
+      onToggleMatch={jest.fn()}
+      onCreateProduct={jest.fn()}
+      onCreateGenericProduct={jest.fn()}
+      onMatchProduct={jest.fn()}
+      onRejectProduct={jest.fn()}
+      onBarcodeLookup={jest.fn(async () => {})}
+      onSearchExternal={jest.fn(async () => [])}
+      onChooseExternal={jest.fn()}
+      onOpenProductDetail={jest.fn()}
+      onChooseRecoveryPhoto={jest.fn()}
+      onTakeRecoveryPhoto={jest.fn()}
+      onRetryRecoveryUpload={jest.fn(async () => true)}
+      onRefreshRecoveryEvidence={jest.fn(async () => true)}
+      onAssignRecoveryEvidence={jest.fn(async () => true)}
+      onRejectRecoveryEvidence={jest.fn(async () => true)}
+      onSavePrintedTotal={onSavePrintedTotal}
+      onSaveReviewedAmount={jest.fn(async () => {})}
+      onDecideDuplicate={jest.fn()}
+      onRecoverConfirmation={jest.fn()}
+      onConfirmPurchase={jest.fn()}
+      onRestoreSource={jest.fn()}
+      onBack={jest.fn()}
+    />,
+  );
+
+  expect(screen.getByText("Test Market · total unknown")).toBeTruthy();
+  expect(screen.getByText("Unknown")).toBeTruthy();
+  expect(screen.getByText("Enter the amount printed beside the receipt total before completing the receipt.")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Enter printed total to finish" })).toBeDisabled();
+
+  fireEvent.changeText(screen.getByLabelText("Printed receipt total"), "5,001");
+  expect(screen.getByRole("button", { name: "Save printed total" })).toBeDisabled();
+
+  fireEvent.changeText(screen.getByLabelText("Printed receipt total"), "5,00");
+  fireEvent.press(screen.getByRole("button", { name: "Save printed total" }));
+  expect(onSavePrintedTotal).toHaveBeenCalledWith(500);
 });
 
 test("receipt review offers source recovery instead of rendering a broken retained image", () => {
@@ -1399,6 +1460,7 @@ test("receipt review offers source recovery instead of rendering a broken retain
       onRefreshRecoveryEvidence={jest.fn(async () => true)}
       onAssignRecoveryEvidence={jest.fn(async () => true)}
       onRejectRecoveryEvidence={jest.fn(async () => true)}
+      onSavePrintedTotal={jest.fn(async () => {})}
       onSaveReviewedAmount={jest.fn(async () => {})}
       onDecideDuplicate={jest.fn()}
       onRecoverConfirmation={jest.fn()}
