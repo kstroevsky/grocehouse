@@ -122,3 +122,29 @@ test("real Kaufland Vision fixture preserves totals, money-only lines, and multi
   assert.ok(deposits.length >= 1);
   assert.ok(deposits.every((line) => line.rawText === "Pfandartikel"));
 });
+
+test("picker-reencoded Kaufland total stays reviewable when the cents fragment is corrupt", () => {
+  const fixture = visionFixture("vision-kaufland.tsv");
+  const corruptTotal = fixture.observations.map((observation) => (
+    observation.text === ",6.,6"
+      ? {
+          ...observation,
+          text: "1, 5.6",
+          x: 0.603093,
+          y: 0.136628,
+          width: 0.072165,
+          height: 0.036372,
+          confidence: 0.3,
+        }
+      : observation
+  ));
+
+  const draft = buildReceiptDraftFromVisionResult(
+    { observations: corruptTotal },
+    "draft:kaufland-picker-reencoded",
+  );
+
+  assert.equal(draft.printedTotal, null);
+  assert.equal(draft.lines.length, 37);
+  assert.equal(draft.lines.reduce((sum, line) => sum + line.paidAmount.minor, 0), 5666);
+});

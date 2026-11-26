@@ -177,7 +177,9 @@ function extractPrintedTotal(observations: VisionObservation[]): { minor: number
 
   const digits = [...totalCandidates]
     .sort((a, b) => b.y - a.y || a.x - b.x)
-    .map((observation) => normalizeOcrNumber(observation.text).replace(/\D/g, ""))
+    .map((observation) => normalizeOcrNumber(observation.text))
+    .filter((fragment) => /^\d+$/.test(fragment) || (/^[,.]/.test(fragment) && /\d/.test(fragment)))
+    .map((fragment) => fragment.replace(/\D/g, ""))
     .filter(Boolean)
     .join("");
   if (digits.length >= 3 && digits.length <= 6) {
