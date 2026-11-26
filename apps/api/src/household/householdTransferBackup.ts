@@ -69,8 +69,17 @@ function requiredSize(row: HouseholdBackupRow, field: string, label: string): nu
   return value;
 }
 
-function receiptSourceMediaReference(row: HouseholdBackupRow, index: number): MediaReference {
+function receiptSourceMediaReference(row: HouseholdBackupRow, index: number): MediaReference | null {
   const label = `tables.receipt_sources[${index}]`;
+  const descriptorOnly = row.kind === "fixture" || row.kind === "fixture-reference";
+  if (
+    descriptorOnly
+    && row.media_storage_key == null
+    && row.media_content_type == null
+    && row.media_size_bytes == null
+  ) {
+    return null;
+  }
   return {
     storageKey: requiredString(row, "media_storage_key", label),
     sha256: requiredString(row, "sha256", label),
@@ -93,7 +102,7 @@ function mediaReferences(backup: Pick<HouseholdBackupV1, "tables">): MediaRefere
   const references = [
     ...backup.tables.receipt_sources.map(receiptSourceMediaReference),
     ...backup.tables.receipt_recovery_photos.map(recoveryPhotoMediaReference),
-  ];
+  ].filter((reference): reference is MediaReference => reference !== null);
   const byStorageKey = new Map<string, MediaReference>();
   for (const reference of references) {
     if (!/^[a-f0-9]{64}$/.test(reference.sha256)) {
