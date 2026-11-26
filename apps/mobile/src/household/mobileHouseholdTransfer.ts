@@ -29,6 +29,7 @@ export interface HouseholdTransferImportOutcome {
 
 interface HouseholdTransferFileWriterModule {
   writeChunk(uri: string, bytesBase64: string, append: boolean): Promise<void>;
+  copyToFile?(sourceUri: string, destinationUri: string): Promise<void>;
 }
 
 function pickerWasCancelled(error: unknown): boolean {
@@ -45,7 +46,7 @@ function transferImportDirectory(): Directory {
   return new Directory(Paths.document, "household-transfer-imports");
 }
 
-function retainImportArchive(source: { uri: string; size: number }): File {
+async function retainImportArchive(source: { uri: string; size: number }): Promise<File> {
   const directory = transferImportDirectory();
   directory.create({ idempotent: true, intermediates: true });
   const retained = new File(
@@ -53,7 +54,15 @@ function retainImportArchive(source: { uri: string; size: number }): File {
     `import-${Date.now()}-${Math.random().toString(36).slice(2, 10)}.json`,
   );
   try {
-    new File(source.uri).copy(retained);
+    if (source.uri.startsWith("content://")) {
+      const contentUriWriter = NativeModules.HouseholdTransferFileWriter as HouseholdTransferFileWriterModule | undefined;
+      if (!contentUriWriter?.copyToFile) {
+        throw new Error("Android household transfer file reader is unavailable");
+      }
+      await contentUriWriter.copyToFile(source.uri, retained.uri);
+    } else {
+      new File(source.uri).copy(retained);
+    }
     if (!retained.exists || retained.size !== source.size) {
       throw new Error("Transfer archive could not be retained for resume");
     }
@@ -207,7 +216,7 @@ async function newImportAttempt(
 ): Promise<HouseholdTransferImportAttempt | null> {
   let picked;
   try {
-    picked = await File.pickFileAsync(undefined, "application/json");
+    picked = await File.pickFileAsync(undefined, "*/*");
   } catch (error) {
     if (pickerWasCancelled(error)) return null;
     throw error;
@@ -215,7 +224,7 @@ async function newImportAttempt(
   const file = Array.isArray(picked) ? picked[0] : picked;
   if (!file) return null;
   if (!Number.isSafeInteger(file.size) || file.size <= 0) throw new Error("Transfer archive is empty or unreadable");
-  const retained = retainImportArchive(file);
+  const retained = await retainImportArchive(file);
   try {
     const digest = await fileSha256(retained);
     const status = await createHouseholdTransferImport({ sizeBytes: retained.size, sha256: digest });

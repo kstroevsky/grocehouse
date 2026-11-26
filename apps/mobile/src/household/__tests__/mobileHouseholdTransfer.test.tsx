@@ -84,6 +84,9 @@ jest.mock("expo-file-system", () => {
     }
 
     copy(destination: MockFile): void {
+      if (this.uri.startsWith("content://")) {
+        throw new Error("This method cannot be used with content URIs");
+      }
       const bytes = files.get(this.uri);
       if (!bytes) throw new Error("Source file does not exist");
       files.set(destination.uri, bytes.slice());
@@ -194,6 +197,11 @@ beforeEach(() => {
       next.set(bytes, current.length);
       fileSystem.__files.set(uri, next);
     }),
+    copyToFile: jest.fn(async (sourceUri: string, destinationUri: string) => {
+      const bytes = fileSystem.__files.get(sourceUri);
+      if (!bytes) throw new Error("Source file does not exist");
+      fileSystem.__files.set(destinationUri, bytes.slice());
+    }),
   };
 });
 
@@ -254,9 +262,46 @@ test("new import deletes its retained copy when session setup fails", async () =
   await expect(importHouseholdTransferArchive(null, jest.fn(async () => {})))
     .rejects.toThrow("staging unavailable");
 
+  expect(pickFile).toHaveBeenCalledWith(undefined, "*/*");
   expect(fileSystem.__files.has(pickedUri)).toBe(true);
   expect(fileSystem.__deletedUris).toHaveLength(1);
   expect(fileSystem.__deletedUris[0]).toMatch(/^file:\/\/\/documents\/household-transfer-imports\/import-/);
+});
+
+test("content URI import is retained privately and can resume after interruption", async () => {
+  const pickedUri = "content://downloads/household.json";
+  fileSystem.__files.set(pickedUri, Uint8Array.from([1, 2, 3]));
+  pickFile.mockResolvedValueOnce(new ExpoFileSystem.File(pickedUri));
+  createImport.mockResolvedValueOnce(importStatus("import-content"));
+  fetchImport.mockRejectedValueOnce(new Error("offline"));
+  let persistedAttempt: HouseholdTransferImportAttempt | undefined;
+  const onAttemptChange = jest.fn(async (attempt: HouseholdTransferImportAttempt | null) => {
+    if (attempt) persistedAttempt = attempt;
+  });
+
+  await expect(importHouseholdTransferArchive(null, onAttemptChange)).rejects.toThrow("offline");
+
+  if (!persistedAttempt) throw new Error("Import attempt was not persisted");
+  const attempt = persistedAttempt;
+  const writer = NativeModules.HouseholdTransferFileWriter as {
+    copyToFile: jest.Mock;
+  };
+  expect(attempt.fileUri).toMatch(/^file:\/\/\/documents\/household-transfer-imports\/import-/);
+  expect(writer.copyToFile).toHaveBeenCalledWith(pickedUri, attempt.fileUri);
+  expect(Array.from(fileSystem.__files.get(attempt.fileUri) ?? [])).toEqual([1, 2, 3]);
+
+  fetchImport.mockResolvedValueOnce(importStatus(attempt.sessionId, [0]));
+  uploadImportChunk.mockResolvedValueOnce({ index: 0, sizeBytes: 3, sha256: digest });
+  finalizeImport.mockResolvedValueOnce({ insertedRecords: 1, existingRecords: 0 });
+  const resumedAttemptChange = jest.fn(async () => {});
+
+  await expect(importHouseholdTransferArchive(attempt, resumedAttemptChange)).resolves.toEqual({
+    insertedRecords: 1,
+    existingRecords: 0,
+  });
+  expect(uploadImportChunk).toHaveBeenCalledWith(attempt.sessionId, 0, "1,2,3");
+  expect(resumedAttemptChange).toHaveBeenCalledWith(null);
+  expect(fileSystem.__files.has(attempt.fileUri)).toBe(false);
 });
 
 test("missing retained archive clears the persisted attempt before surfacing the error", async () => {
