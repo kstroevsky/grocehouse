@@ -1,11 +1,25 @@
 import { StatusBar } from "expo-status-bar";
 import { SectionList, Text, View } from "react-native";
-import type { MatchingMetrics, MovementItem, PriceHistoryItem, PurchaseItem } from "../api";
+import type {
+  HouseholdStatistics,
+  HouseholdStatisticsQuantity,
+  MatchingMetrics,
+  MovementItem,
+  PriceHistoryItem,
+  PurchaseItem,
+} from "../api";
 import { Button } from "../ui/appControls";
 import { styles } from "../ui/appStyles";
 import { euro, priceBasisLabel, quantity } from "../ui/displayFormatting";
 
 type HistoryItem = PurchaseItem | PriceHistoryItem | MovementItem;
+
+function statisticQuantity(items: HouseholdStatisticsQuantity[]): string {
+  if (items.length === 0) return "None recorded";
+  const movementCount = items.reduce((total, item) => total + item.movementCount, 0);
+  const amount = items.map((item) => quantity(item.quantity, item.unit)).join(" + ");
+  return `${amount} · ${movementCount} movement${movementCount === 1 ? "" : "s"}`;
+}
 
 function historyItemKey(item: HistoryItem): string {
   if ("receiptDraftId" in item) return `purchase:${item.id}`;
@@ -47,6 +61,9 @@ function renderHistoryItem(item: HistoryItem) {
 }
 
 export function HistoryScreen(props: {
+  statistics?: HouseholdStatistics | null;
+  statisticsLoading?: boolean;
+  statisticsError?: string | null;
   matchingMetrics: MatchingMetrics | null;
   purchases: PurchaseItem[];
   prices: PriceHistoryItem[];
@@ -72,6 +89,46 @@ export function HistoryScreen(props: {
         ListHeaderComponent={(
           <>
             <Text accessibilityRole="header" style={styles.title}>History</Text>
+            {props.statistics || props.statisticsLoading || props.statisticsError ? (
+              <View style={styles.card}>
+                <Text style={styles.sectionTitle}>Recorded statistics</Text>
+                {props.statistics ? (
+                  <>
+                    <View style={styles.metricRow}>
+                      <Text style={styles.note}>Receipt spend</Text>
+                      <Text style={styles.strong}>{euro(props.statistics.spending.receiptTotalMinor)}</Text>
+                    </View>
+                    <View style={styles.metricRow}>
+                      <Text style={styles.note}>Confirmed line total</Text>
+                      <Text style={styles.strong}>{euro(props.statistics.spending.confirmedLineTotalMinor)}</Text>
+                    </View>
+                    <View style={styles.metricRow}>
+                      <Text style={styles.note}>Receipt-line difference</Text>
+                      <Text style={styles.strong}>{euro(props.statistics.spending.receiptLineDifferenceMinor)}</Text>
+                    </View>
+                    <View style={styles.metricRow}>
+                      <Text style={styles.note}>Recorded purchases · confirmed lines</Text>
+                      <Text style={styles.strong}>
+                        {props.statistics.spending.purchaseCount} · {props.statistics.spending.confirmedLineCount}
+                      </Text>
+                    </View>
+                    <View style={styles.metricRow}>
+                      <Text style={styles.note}>Food used</Text>
+                      <Text style={styles.strong}>{statisticQuantity(props.statistics.foodUse)}</Text>
+                    </View>
+                    <View style={styles.metricRow}>
+                      <Text style={styles.note}>Food discarded</Text>
+                      <Text style={styles.strong}>{statisticQuantity(props.statistics.waste)}</Text>
+                    </View>
+                    <Text style={styles.note}>
+                      Totals use recorded household purchases and movements. Reversed use and discard movements are excluded. The receipt-line difference can include pending lines or receipt-level adjustments.
+                    </Text>
+                  </>
+                ) : null}
+                {props.statisticsLoading ? <Text style={styles.note}>Refreshing statistics…</Text> : null}
+                {props.statisticsError ? <Text style={styles.note}>Statistics refresh failed · {props.statisticsError}</Text> : null}
+              </View>
+            ) : null}
             {props.matchingMetrics ? (
               <View style={styles.card}>
                 <Text style={styles.sectionTitle}>Matching quality</Text>

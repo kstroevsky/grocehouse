@@ -72,6 +72,25 @@ export interface MovementItem {
   reversesMovementId?: string;
 }
 
+export interface HouseholdStatisticsQuantity {
+  unit: "piece" | "g" | "ml";
+  quantity: number;
+  movementCount: number;
+}
+
+export interface HouseholdStatistics {
+  spending: {
+    currency: "EUR";
+    purchaseCount: number;
+    confirmedLineCount: number;
+    receiptTotalMinor: number;
+    confirmedLineTotalMinor: number;
+    receiptLineDifferenceMinor: number;
+  };
+  foodUse: HouseholdStatisticsQuantity[];
+  waste: HouseholdStatisticsQuantity[];
+}
+
 export interface PurchaseItem {
   id: string;
   receiptDraftId: string;

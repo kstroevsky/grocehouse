@@ -82,6 +82,75 @@ export async function historyMovements(db: DatabaseSession, householdId: string)
   }));
 }
 
+export async function householdStatistics(db: DatabaseSession, householdId: string) {
+  const spendingResult = await db.query<{
+    purchase_count: number | string;
+    confirmed_line_count: number | string;
+    receipt_total_minor: number | string;
+    confirmed_line_total_minor: number | string;
+  } & Record<string, unknown>>(
+    `SELECT count(p.id)::int AS purchase_count,
+            coalesce(sum(line_totals.line_count), 0)::int AS confirmed_line_count,
+            coalesce(sum(p.printed_total_minor), 0)::bigint AS receipt_total_minor,
+            coalesce(sum(line_totals.paid_minor), 0)::bigint AS confirmed_line_total_minor
+       FROM purchases p
+       LEFT JOIN (
+         SELECT purchase_id, count(*)::int AS line_count, sum(paid_minor)::bigint AS paid_minor
+           FROM purchase_lines
+          GROUP BY purchase_id
+       ) line_totals ON line_totals.purchase_id=p.id
+      WHERE p.household_id=$1`,
+    [householdId],
+  );
+  const spending = spendingResult.rows[0];
+  const receiptTotalMinor = Number(spending?.receipt_total_minor ?? 0);
+  const confirmedLineTotalMinor = Number(spending?.confirmed_line_total_minor ?? 0);
+
+  const movementResult = await db.query<{
+    kind: "consume" | "discard";
+    normalized_unit: "piece" | "g" | "ml";
+    quantity: number | string;
+    movement_count: number | string;
+  } & Record<string, unknown>>(
+    `SELECT movement.kind, movement.normalized_unit,
+            sum(movement.quantity) AS quantity,
+            count(*)::int AS movement_count
+       FROM stock_movements movement
+      WHERE movement.household_id=$1
+        AND movement.kind IN ('consume', 'discard')
+        AND NOT EXISTS (
+          SELECT 1
+            FROM stock_movements reversal
+           WHERE reversal.household_id=movement.household_id
+             AND reversal.reverses_movement_id=movement.id
+        )
+      GROUP BY movement.kind, movement.normalized_unit
+      ORDER BY movement.kind, movement.normalized_unit`,
+    [householdId],
+  );
+
+  const movementTotals = (kind: "consume" | "discard") => movementResult.rows
+    .filter((row) => row.kind === kind)
+    .map((row) => ({
+      unit: row.normalized_unit,
+      quantity: Number(row.quantity),
+      movementCount: Number(row.movement_count),
+    }));
+
+  return {
+    spending: {
+      currency: "EUR" as const,
+      purchaseCount: Number(spending?.purchase_count ?? 0),
+      confirmedLineCount: Number(spending?.confirmed_line_count ?? 0),
+      receiptTotalMinor,
+      confirmedLineTotalMinor,
+      receiptLineDifferenceMinor: receiptTotalMinor - confirmedLineTotalMinor,
+    },
+    foodUse: movementTotals("consume"),
+    waste: movementTotals("discard"),
+  };
+}
+
 export async function historyPrices(db: DatabaseSession, householdId: string) {
   const result = await db.query<{
     id: string;

@@ -16,6 +16,7 @@ import {
   fetchPreparedDishes,
   fetchRecipes,
   fetchHouseholdMembers,
+  fetchHouseholdStatistics,
   fetchHouseholdPantrySync,
   fetchHouseholdSnapshot,
   fetchPantry,
@@ -383,6 +384,28 @@ test("household member transport reads the authenticated household member list",
     assert.deepEqual(await fetchHouseholdMembers(), members);
     assert.equal(requests.length, 1);
     assert.ok(requestUrl(requests[0]).pathname.endsWith("/household/members"));
+    assert.equal(requests[0].init?.method, undefined);
+    assert.equal(requests[0].init?.body, undefined);
+  });
+});
+
+test("household statistics transport reads the recorded evidence summary", async () => {
+  const statistics = {
+    spending: {
+      currency: "EUR" as const,
+      purchaseCount: 2,
+      confirmedLineCount: 5,
+      receiptTotalMinor: 4200,
+      confirmedLineTotalMinor: 3900,
+      receiptLineDifferenceMinor: 300,
+    },
+    foodUse: [{ unit: "g" as const, quantity: 350, movementCount: 2 }],
+    waste: [{ unit: "piece" as const, quantity: 1, movementCount: 1 }],
+  };
+  await withFetch(() => jsonResponse({ statistics }), async (requests) => {
+    assert.deepEqual(await fetchHouseholdStatistics(), statistics);
+    assert.equal(requests.length, 1);
+    assert.ok(requestUrl(requests[0]).pathname.endsWith("/history/statistics"));
     assert.equal(requests[0].init?.method, undefined);
     assert.equal(requests[0].init?.body, undefined);
   });

@@ -9,6 +9,7 @@ import {
   cookRecipeVersion,
   eatPreparedDish,
   fetchHouseholdMembers,
+  fetchHouseholdStatistics,
   fetchPreparedDishes,
   fetchRecipes,
   lookupDraftLineBarcode,
@@ -20,6 +21,7 @@ import {
   type RecipeCookInput,
   type RecipeSummary,
   type HouseholdMember,
+  type HouseholdStatistics,
   type PreparedDishCloseRequest,
   type PreparedDishEatRequest,
   type PreparedDishSummary,
@@ -87,6 +89,9 @@ export default function App() {
   const [recipes, setRecipes] = useState<RecipeSummary[]>([]);
   const [preparedDishes, setPreparedDishes] = useState<PreparedDishSummary[]>([]);
   const [householdMembers, setHouseholdMembers] = useState<HouseholdMember[]>([]);
+  const [householdStatistics, setHouseholdStatistics] = useState<HouseholdStatistics | null>(null);
+  const [householdStatisticsLoading, setHouseholdStatisticsLoading] = useState(false);
+  const [householdStatisticsError, setHouseholdStatisticsError] = useState<string | null>(null);
   const [recipePreview, setRecipePreview] = useState<RecipePreview | null>(null);
   const cookOperationRef = useRef<{
     recipeId: string;
@@ -302,6 +307,18 @@ export default function App() {
       setHouseholdMembers(nextHouseholdMembers);
       preparedDishOperationRef.current = null;
     });
+  }
+
+  function openHistoryScreen(): void {
+    setScreen("history");
+    setHouseholdStatisticsLoading(true);
+    setHouseholdStatisticsError(null);
+    void fetchHouseholdStatistics()
+      .then((statistics) => setHouseholdStatistics(statistics))
+      .catch((error: unknown) => {
+        setHouseholdStatisticsError(error instanceof Error ? error.message : "Statistics refresh failed");
+      })
+      .finally(() => setHouseholdStatisticsLoading(false));
   }
 
   function previewSavedRecipe(recipe: RecipeSummary): void {
@@ -568,6 +585,9 @@ export default function App() {
 
   if (screen === "history") {
     return <HistoryScreen
+      statistics={householdStatistics}
+      statisticsLoading={householdStatisticsLoading}
+      statisticsError={householdStatisticsError}
       matchingMetrics={householdState.matchingMetrics}
       purchases={householdState.purchases}
       prices={householdState.prices}
@@ -591,7 +611,7 @@ export default function App() {
     pending={householdState.pending}
     failedQueued={householdState.failedQueued}
     schema={householdState.schema}
-    onShowHistory={() => setScreen("history")}
+    onShowHistory={openHistoryScreen}
     onShowCook={openCookScreen}
     onAddPurchase={() => setScreen("intake")}
     onTakeReceipt={() => receiptMediaActions?.takeReceipt()}

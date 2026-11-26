@@ -9,6 +9,7 @@ import {
   cookRecipeVersion,
   eatPreparedDish,
   fetchHouseholdMembers,
+  fetchHouseholdStatistics,
   fetchPreparedDishes,
   fetchRecipes,
   previewRecipeVersion,
@@ -43,6 +44,9 @@ jest.mock("../src/api/recipes", () => ({
 }));
 jest.mock("../src/api/household", () => ({
   fetchHouseholdMembers: jest.fn(),
+}));
+jest.mock("../src/api/inventory", () => ({
+  fetchHouseholdStatistics: jest.fn(),
 }));
 jest.mock("../src/api/preparations", () => ({
   closePreparedDish: jest.fn(),
@@ -201,6 +205,18 @@ beforeEach(() => {
     { memberId: "member:legacy", displayName: "Current member" },
     { memberId: "member:housemate", displayName: "Housemate" },
   ]);
+  jest.mocked(fetchHouseholdStatistics).mockResolvedValue({
+    spending: {
+      currency: "EUR",
+      purchaseCount: 2,
+      confirmedLineCount: 5,
+      receiptTotalMinor: 4200,
+      confirmedLineTotalMinor: 3900,
+      receiptLineDifferenceMinor: 300,
+    },
+    foodUse: [{ unit: "g", quantity: 350, movementCount: 2 }],
+    waste: [{ unit: "piece", quantity: 1, movementCount: 1 }],
+  });
   jest.mocked(fetchPreparedDishes).mockResolvedValue([preparedDish]);
   jest.mocked(eatPreparedDish).mockResolvedValue({
     result: {
@@ -493,6 +509,8 @@ test("App entry flow wires navigation through every rendered mobile screen", asy
 
   fireEvent.press(screen.getByRole("button", { name: "History" }));
   expect(screen.getByRole("header", { name: "History" })).toBeTruthy();
+  await waitFor(() => expect(fetchHouseholdStatistics).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(screen.getByText("Recorded statistics")).toBeTruthy());
   expect(pressHardwareBack()).toBe(true);
   expect(screen.getByRole("header", { name: "Kitchen" })).toBeTruthy();
 

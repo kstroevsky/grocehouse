@@ -4,7 +4,12 @@ import {
   type ReceiptDraft,
 } from "@groceries/domain";
 import type { Database } from "./db/client.js";
-import { historyMovements, historyPrices, historyPurchases } from "./household/historyQueries.js";
+import {
+  historyMovements,
+  historyPrices,
+  historyPurchases,
+  householdStatistics,
+} from "./household/historyQueries.js";
 import { matchingMetricsSummary } from "./matchingMetricsRead.js";
 import { loadPantry } from "./household/pantryRead.js";
 import { loadOpenStocktake, loadStocktake } from "./inventory/stocktakeRead.js";
@@ -274,6 +279,7 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
     historyPurchases,
     historyMovements,
     historyPrices,
+    householdStatistics,
   });
   registerLotEventRoutes(app, { db, accessFor, apiError, iso, jsonValue, loadPantry });
 

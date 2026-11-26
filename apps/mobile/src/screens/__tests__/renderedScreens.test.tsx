@@ -636,6 +636,21 @@ test("history renders its empty sections and navigates back", () => {
 test("history preserves matching metrics and each history row type", () => {
   render(
     <HistoryScreen
+      statistics={{
+        spending: {
+          currency: "EUR",
+          purchaseCount: 2,
+          confirmedLineCount: 5,
+          receiptTotalMinor: 4200,
+          confirmedLineTotalMinor: 3900,
+          receiptLineDifferenceMinor: 300,
+        },
+        foodUse: [
+          { unit: "g", quantity: 350, movementCount: 2 },
+          { unit: "piece", quantity: 1, movementCount: 1 },
+        ],
+        waste: [{ unit: "ml", quantity: 125, movementCount: 1 }],
+      }}
       matchingMetrics={{
         sessions: 4,
         eligibleStockLines: 5,
@@ -688,6 +703,13 @@ test("history preserves matching metrics and each history row type", () => {
   );
 
   expect(screen.getByText("Matching quality")).toBeTruthy();
+  expect(screen.getByText("Recorded statistics")).toBeTruthy();
+  expect(screen.getByText("42,00 €")).toBeTruthy();
+  expect(screen.getByText("39,00 €")).toBeTruthy();
+  expect(screen.getByText("3,00 €")).toBeTruthy();
+  expect(screen.getByText("350 g + 1× · 3 movements")).toBeTruthy();
+  expect(screen.getByText("125 ml · 1 movement")).toBeTruthy();
+  expect(screen.getByText(/pending lines or receipt-level adjustments/)).toBeTruthy();
   expect(screen.getByText("67% (2/3)")).toBeTruthy();
   expect(screen.getByText("History Market")).toBeTruthy();
   expect(screen.getByText("12,99 € · 3 lines")).toBeTruthy();
