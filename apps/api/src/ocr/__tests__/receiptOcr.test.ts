@@ -61,6 +61,27 @@ test("real E-Center Vision fixture reconciles and keeps the inferred amount revi
   });
 });
 
+test("incomplete single charge is inferred from a readable printed total and stays reviewable", () => {
+  const draft = buildReceiptDraftFromVisionResult(
+    visionFixture("vision-incomplete-single-line.tsv"),
+    "draft:incomplete-single-line",
+  );
+
+  assert.equal(draft.storeName, "E-CENTER PLÄRRER");
+  assert.equal(draft.printedTotal.minor, 500);
+  assert.equal(draft.lines.length, 2);
+  assert.equal(draft.lines.reduce((sum, line) => sum + line.paidAmount.minor, 0), 500);
+
+  const milk = lineByText(draft, "MILCH");
+  assert.equal(milk.paidAmount.minor, 200);
+  assert.equal(milk.confidence, 0.95);
+
+  const bread = lineByText(draft, "BROT");
+  assert.equal(bread.paidAmount.minor, 300);
+  assert.equal(bread.confidence, 0.3);
+  assert.deepEqual(bread.priceBasis, { kind: "line", paid: { minor: 300, currency: "EUR" } });
+});
+
 test("real Kaufland Vision fixture preserves totals, money-only lines, and multipliers", () => {
   const draft = buildReceiptDraftFromVisionResult(visionFixture("vision-kaufland.tsv"), "draft:kaufland-vision");
 

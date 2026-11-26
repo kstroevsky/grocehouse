@@ -6,10 +6,11 @@ import { join } from "node:path";
 import test from "node:test";
 import multipart from "@fastify/multipart";
 import Fastify, { type FastifyInstance } from "fastify";
-import type { ReceiptDraft } from "@groceries/domain";
+import { receiptLineApprovalState, type ReceiptDraft } from "@groceries/domain";
 import { edekaReceipt } from "@groceries/testing";
 import type { Database } from "../../db/client.js";
 import { createTestDatabase } from "../../db/testDatabase.js";
+import { buildReceiptDraftFromVisionResult } from "../../ocr/receiptOcr.js";
 import { registerP1Routes, type ReceiptExtractionStrategy } from "../../p1.js";
 import { pngUploadBytes } from "../../testing/receiptImageFixtures.js";
 import { createLocalReceiptMediaStore } from "../receiptMediaStore.js";
@@ -23,6 +24,21 @@ function testDraft(draftId: string): ReceiptDraft {
     parser: { provider: "test-ocr", version: "test-parser-v1" },
     lines: edekaReceipt.lines.map((line) => ({ ...line })),
   };
+}
+
+function incompleteVisionDraft(draftId: string): ReceiptDraft {
+  return buildReceiptDraftFromVisionResult({
+    observations: [
+      { text: "E-CENTER PLÄRRER", confidence: 0.99, alternatives: [], x: 0.10, y: 0.94, width: 0.42, height: 0.04 },
+      { text: "EUR", confidence: 0.99, alternatives: [], x: 0.10, y: 0.83, width: 0.10, height: 0.03 },
+      { text: "MILCH", confidence: 0.99, alternatives: [], x: 0.10, y: 0.68, width: 0.22, height: 0.03 },
+      { text: "2,00", confidence: 0.99, alternatives: [], x: 0.70, y: 0.68, width: 0.12, height: 0.03 },
+      { text: "BROT", confidence: 0.99, alternatives: [], x: 0.10, y: 0.56, width: 0.22, height: 0.03 },
+      { text: ",00", confidence: 0.99, alternatives: [], x: 0.70, y: 0.56, width: 0.12, height: 0.03 },
+      { text: "SUMME", confidence: 0.99, alternatives: [], x: 0.10, y: 0.20, width: 0.20, height: 0.04 },
+      { text: "5,00", confidence: 0.99, alternatives: [], x: 0.70, y: 0.20, width: 0.16, height: 0.04 },
+    ],
+  }, draftId);
 }
 
 async function createApp(
@@ -200,6 +216,58 @@ test("draft integrity checks follow reviewed line corrections", async () => {
       corrected.json<{ draft: ReceiptDraft }>().draft.integrityChecks
         ?.find((check) => check.rule === "item_sum")?.state,
       "fail",
+    );
+  } finally {
+    await app.close();
+    await db.close();
+    await rm(mediaRoot, { recursive: true, force: true });
+  }
+});
+
+test("incomplete OCR draft persists into editable review with its inferred line", async () => {
+  const db = await createTestDatabase();
+  const mediaRoot = await mkdtemp(join(tmpdir(), "groceries-receipt-media-test-"));
+  const app = await createApp(db, mediaRoot, async (_imagePath, draftId) => incompleteVisionDraft(draftId));
+
+  try {
+    const created = await uploadImage(
+      app,
+      "incomplete-review-intake-001",
+      pngUploadBytes("receipt with one incomplete OCR amount"),
+    );
+    assert.equal(created.statusCode, 200, created.body);
+    const draft = created.json<{ draft: ReceiptDraft }>().draft;
+    assert.equal(draft.printedTotal.minor, 500);
+
+    const bread = draft.lines.find((line) => line.rawText === "BROT");
+    const milk = draft.lines.find((line) => line.rawText === "MILCH");
+    assert.ok(milk);
+    assert.ok(bread);
+    assert.equal(bread.paidAmount.minor, 300);
+    assert.equal(bread.confidence, 0.3);
+    assert.equal(receiptLineApprovalState(draft, milk), "ready");
+    assert.equal(receiptLineApprovalState(draft, bread), "requires_review");
+
+    const reloaded = await app.inject({
+      method: "GET",
+      url: `/receipt-drafts/${encodeURIComponent(draft.id)}`,
+    });
+    assert.equal(reloaded.statusCode, 200, reloaded.body);
+    const persisted = reloaded.json<{ draft: ReceiptDraft }>().draft;
+    const persistedBread = persisted.lines.find((line) => line.rawText === "BROT");
+    assert.ok(persistedBread);
+    assert.equal(persistedBread.paidAmount.minor, 300);
+    assert.equal(persistedBread.confidence, 0.3);
+
+    const reviewed = await app.inject({
+      method: "PATCH",
+      url: `/receipt-drafts/${encodeURIComponent(draft.id)}/lines/${encodeURIComponent(persistedBread.id)}`,
+      payload: { paidMinor: 300 },
+    });
+    assert.equal(reviewed.statusCode, 200, reviewed.body);
+    assert.equal(
+      reviewed.json<{ draft: ReceiptDraft }>().draft.lines.find((line) => line.rawText === "BROT")?.paidAmount.minor,
+      300,
     );
   } finally {
     await app.close();
