@@ -315,7 +315,15 @@ test("a missing printed total preserves an approved subset until the verified to
   const selectedLine = stockLines(draft).find((line) => receiptLineApprovalState(draft, line) === "ready");
   assert.ok(selectedLine);
   const partialOperationId = `partial-missing-total-${randomUUID()}`;
-  const partial = await confirmSubset(app, draft, partialOperationId, [selectedLine.id]);
+  const partialPayload = {
+    ...subsetPayload(draft, partialOperationId, [selectedLine.id]),
+    eventAt: "2026-11-26T15:39:00.000Z",
+  };
+  const partial = await app.inject({
+    method: "POST",
+    url: `/receipt-drafts/${encodeURIComponent(draft.id)}/confirm`,
+    payload: partialPayload,
+  });
   assert.equal(partial.statusCode, 200, partial.body);
   const partialSummary = partial.json<{
     confirmation: { purchaseId: string; remainingLineCount: number; fullyConfirmed: boolean };
@@ -388,6 +396,52 @@ test("a missing printed total preserves an approved subset until the verified to
   assert.equal(finalSummary.purchaseId, partialSummary.purchaseId);
   assert.equal(finalSummary.remainingLineCount, 0);
   assert.equal(finalSummary.fullyConfirmed, true);
+
+  const countsBeforeReplay = await db.query<{
+    purchases: number | string;
+    purchase_lines: number | string;
+    stock_lots: number | string;
+    stock_movements: number | string;
+    price_observations: number | string;
+  } & Record<string, unknown>>(
+    `SELECT
+       (SELECT count(*) FROM purchases) AS purchases,
+       (SELECT count(*) FROM purchase_lines) AS purchase_lines,
+       (SELECT count(*) FROM stock_lots) AS stock_lots,
+       (SELECT count(*) FROM stock_movements WHERE kind='purchase') AS stock_movements,
+       (SELECT count(*) FROM price_observations) AS price_observations`,
+  );
+  const replay = await app.inject({
+    method: "POST",
+    url: `/receipt-drafts/${encodeURIComponent(draft.id)}/confirm`,
+    payload: partialPayload,
+  });
+  assert.equal(replay.statusCode, 200, replay.body);
+  assert.deepEqual(replay.json<{ confirmation: typeof partialSummary }>().confirmation, partialSummary);
+
+  const conflictingReplay = await app.inject({
+    method: "POST",
+    url: `/receipt-drafts/${encodeURIComponent(draft.id)}/confirm`,
+    payload: { ...partialPayload, reviewRevision: partialPayload.reviewRevision + 1 },
+  });
+  assert.equal(conflictingReplay.statusCode, 409, conflictingReplay.body);
+  assert.match(conflictingReplay.body, /already used with a different payload/);
+
+  const countsAfterReplay = await db.query<{
+    purchases: number | string;
+    purchase_lines: number | string;
+    stock_lots: number | string;
+    stock_movements: number | string;
+    price_observations: number | string;
+  } & Record<string, unknown>>(
+    `SELECT
+       (SELECT count(*) FROM purchases) AS purchases,
+       (SELECT count(*) FROM purchase_lines) AS purchase_lines,
+       (SELECT count(*) FROM stock_lots) AS stock_lots,
+       (SELECT count(*) FROM stock_movements WHERE kind='purchase') AS stock_movements,
+       (SELECT count(*) FROM price_observations) AS price_observations`,
+  );
+  assert.deepEqual(countsAfterReplay.rows, countsBeforeReplay.rows);
 
   const purchaseCount = await db.query<{ count: number }>("SELECT count(*)::int AS count FROM purchases");
   assert.equal(purchaseCount.rows[0]?.count, 1);
