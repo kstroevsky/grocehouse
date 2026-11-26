@@ -148,3 +148,26 @@ test("picker-reencoded Kaufland total stays reviewable when the cents fragment i
   assert.equal(draft.lines.length, 37);
   assert.equal(draft.lines.reduce((sum, line) => sum + line.paidAmount.minor, 0), 5666);
 });
+
+test("low-confidence Kaufland total-label OCR miss keeps readable lines reviewable", () => {
+  const fixture = visionFixture("vision-kaufland.tsv");
+  const misreadTotalLabel = fixture.observations.map((observation) => (
+    observation.text === "Summe"
+      ? {
+          ...observation,
+          text: "Sune",
+          confidence: 0.5,
+          alternatives: ["Sune", "Sunire", "Sume"],
+        }
+      : observation
+  ));
+
+  const draft = buildReceiptDraftFromVisionResult(
+    { observations: misreadTotalLabel },
+    "draft:kaufland-total-label-miss",
+  );
+
+  assert.equal(draft.printedTotal, null);
+  assert.equal(draft.lines.length, 37);
+  assert.equal(draft.lines.reduce((sum, line) => sum + line.paidAmount.minor, 0), 5666);
+});
