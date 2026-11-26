@@ -34,6 +34,7 @@ interface KitchenScreenProps {
   failedQueued: number;
   schema: string;
   onShowHistory(): void;
+  onShowTransfer(): void;
   onShowCook(): void;
   onAddPurchase(): void;
   onTakeReceipt(): void;
@@ -73,14 +74,24 @@ export function KitchenScreen(props: KitchenScreenProps) {
             <Text accessibilityRole="header" style={styles.title}>Kitchen</Text>
             <Text style={styles.subtitle}>What you have now</Text>
           </View>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="History"
-            style={styles.linkButton}
-            onPress={props.onShowHistory}
-          >
-            <Text style={styles.link}>History</Text>
-          </Pressable>
+          <View style={styles.actionRow}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Household transfer"
+              style={styles.linkButton}
+              onPress={props.onShowTransfer}
+            >
+              <Text style={styles.link}>Transfer</Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="History"
+              style={styles.linkButton}
+              onPress={props.onShowHistory}
+            >
+              <Text style={styles.link}>History</Text>
+            </Pressable>
+          </View>
         </View>
 
         <Button label="Add purchase" onPress={props.onAddPurchase} disabled={!props.databaseReady || props.busy} />

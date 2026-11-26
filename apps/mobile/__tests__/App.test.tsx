@@ -23,9 +23,19 @@ import {
 } from "../src/api";
 import { createMobileHouseholdLifecycle } from "../src/household/mobileHouseholdLifecycle";
 import { createMobileHouseholdRuntime } from "../src/household/mobileHouseholdRuntime";
+import {
+  exportHouseholdTransferArchive,
+  importHouseholdTransferArchive,
+  type HouseholdTransferImportAttempt,
+} from "../src/household/mobileHouseholdTransfer";
 import { useMobileHouseholdState } from "../src/household/mobileHouseholdState";
 import { createMobileInventoryActions } from "../src/inventory/mobileInventory";
 import { useMobileInventoryUiState } from "../src/inventory/mobileInventoryUiState";
+import {
+  clearHouseholdTransferImportAttempt,
+  readHouseholdTransferImportAttempt,
+  saveHouseholdTransferImportAttempt,
+} from "../src/localDb";
 import type { ReceiptSessionRow } from "../src/localDb/receiptSessions";
 import { createMobileQueuedChangesActions } from "../src/offline/mobileQueuedChanges";
 import { useProductWorkflow } from "../src/products/productWorkflow";
@@ -54,6 +64,16 @@ jest.mock("../src/api/preparations", () => ({
   fetchPreparedDishes: jest.fn(),
 }));
 jest.mock("../src/household/mobileHouseholdRuntime", () => ({ createMobileHouseholdRuntime: jest.fn() }));
+jest.mock("../src/household/mobileHouseholdTransfer", () => ({
+  exportHouseholdTransferArchive: jest.fn(),
+  importHouseholdTransferArchive: jest.fn(),
+}));
+jest.mock("../src/localDb", () => ({
+  clearHouseholdTransferImportAttempt: jest.fn(),
+  readHouseholdTransferImportAttempt: jest.fn(),
+  recoverInterruptedOperations: jest.fn(),
+  saveHouseholdTransferImportAttempt: jest.fn(),
+}));
 jest.mock("../src/household/mobileHouseholdState", () => ({ useMobileHouseholdState: jest.fn() }));
 jest.mock("../src/inventory/mobileInventory", () => ({ createMobileInventoryActions: jest.fn() }));
 jest.mock("../src/inventory/mobileInventoryUiState", () => ({ useMobileInventoryUiState: jest.fn() }));
@@ -187,6 +207,16 @@ function productDetail(): ProductDetail {
 beforeEach(() => {
   jest.clearAllMocks();
   hardwareBackHandlers = [];
+  jest.mocked(readHouseholdTransferImportAttempt).mockResolvedValue(null);
+  jest.mocked(saveHouseholdTransferImportAttempt).mockResolvedValue(undefined);
+  jest.mocked(clearHouseholdTransferImportAttempt).mockResolvedValue(undefined);
+  jest.mocked(exportHouseholdTransferArchive).mockResolvedValue({
+    fileName: "grocehouse-household-test.json",
+    fileUri: "file:///exports/grocehouse-household-test.json",
+    sizeBytes: 1_024,
+    sha256: "b".repeat(64),
+  });
+  jest.mocked(importHouseholdTransferArchive).mockResolvedValue(null);
   jest.mocked(fetchRecipes).mockResolvedValue([
     {
       id: "mobile:Pantry recipe",
@@ -515,6 +545,13 @@ test("App entry flow wires navigation through every rendered mobile screen", asy
   await waitFor(() => expect(screen.getByRole("button", { name: "Add purchase" })).toBeEnabled());
   expect(screen.getByRole("header", { name: "Kitchen" })).toBeTruthy();
 
+  fireEvent.press(screen.getByRole("button", { name: "Transfer" }));
+  await waitFor(() => expect(screen.getByRole("header", { name: "Household transfer" })).toBeTruthy());
+  fireEvent.press(screen.getByRole("button", { name: "Export household archive" }));
+  await waitFor(() => expect(exportHouseholdTransferArchive).toHaveBeenCalledTimes(1));
+  fireEvent.press(screen.getByRole("button", { name: "Back to Kitchen" }));
+  expect(screen.getByRole("header", { name: "Kitchen" })).toBeTruthy();
+
   fireEvent.press(screen.getByRole("button", { name: "History" }));
   expect(screen.getByRole("header", { name: "History" })).toBeTruthy();
   await waitFor(() => expect(fetchHouseholdStatistics).toHaveBeenCalledTimes(1));
@@ -596,6 +633,107 @@ test("App entry flow wires navigation through every rendered mobile screen", asy
   expect(pressHardwareBack()).toBe(true);
   expect(invalidateProductRequests).toHaveBeenCalledTimes(1);
   expect(screen.getByRole("header", { name: "Kitchen" })).toBeTruthy();
+});
+
+test("App restores a persisted household transfer attempt and clears it after resumed import", async () => {
+  const attempt: HouseholdTransferImportAttempt = {
+    fileUri: "file:///documents/household-transfer-imports/import-resume.json",
+    sizeBytes: 2_048,
+    sha256: "c".repeat(64),
+    sessionId: "transfer-resume",
+  };
+  jest.mocked(readHouseholdTransferImportAttempt).mockResolvedValue(attempt);
+  jest.mocked(importHouseholdTransferArchive).mockImplementation(async (previousAttempt, onAttemptChange) => {
+    expect(previousAttempt).toEqual(attempt);
+    await onAttemptChange(null);
+    return { insertedRecords: 2, existingRecords: 1 };
+  });
+
+  render(<App />);
+  await waitFor(() => expect(readHouseholdTransferImportAttempt).toHaveBeenCalledWith(
+    expect.anything(),
+    { householdId: "household:legacy", memberId: "member:legacy" },
+  ));
+  fireEvent.press(screen.getByRole("button", { name: "Transfer" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Resume import" })).toBeTruthy());
+  fireEvent.press(screen.getByRole("button", { name: "Resume import" }));
+
+  await waitFor(() => expect(importHouseholdTransferArchive).toHaveBeenCalledTimes(1));
+  expect(clearHouseholdTransferImportAttempt).toHaveBeenCalledWith(
+    expect.anything(),
+    { householdId: "household:legacy", memberId: "member:legacy" },
+  );
+  expect(saveHouseholdTransferImportAttempt).not.toHaveBeenCalled();
+  expect(refreshRemote).toHaveBeenCalledTimes(1);
+});
+
+test("App persists a new household transfer attempt before offering resume", async () => {
+  const attempt: HouseholdTransferImportAttempt = {
+    fileUri: "file:///documents/household-transfer-imports/import-new.json",
+    sizeBytes: 4_096,
+    sha256: "d".repeat(64),
+    sessionId: "transfer-new",
+  };
+  jest.mocked(importHouseholdTransferArchive).mockImplementation(async (previousAttempt, onAttemptChange) => {
+    expect(previousAttempt).toBeNull();
+    await onAttemptChange(attempt);
+    return null;
+  });
+
+  render(<App />);
+  await waitFor(() => expect(readHouseholdTransferImportAttempt).toHaveBeenCalledTimes(1));
+  fireEvent.press(screen.getByRole("button", { name: "Transfer" }));
+  fireEvent.press(screen.getByRole("button", { name: "Import household archive" }));
+
+  await waitFor(() => expect(saveHouseholdTransferImportAttempt).toHaveBeenCalledWith(
+    expect.anything(),
+    { householdId: "household:legacy", memberId: "member:legacy" },
+    attempt,
+  ));
+  expect(screen.getByRole("button", { name: "Resume import" })).toBeTruthy();
+});
+
+test("App ignores a stale restored transfer attempt after a newer import attempt is persisted", async () => {
+  const restoredAttempt: HouseholdTransferImportAttempt = {
+    fileUri: "file:///documents/household-transfer-imports/import-stale.json",
+    sizeBytes: 2_048,
+    sha256: "c".repeat(64),
+    sessionId: "transfer-stale",
+  };
+  const newerAttempt: HouseholdTransferImportAttempt = {
+    fileUri: "file:///documents/household-transfer-imports/import-newer.json",
+    sizeBytes: 4_096,
+    sha256: "d".repeat(64),
+    sessionId: "transfer-newer",
+  };
+  let resolveRestoredAttempt!: (attempt: HouseholdTransferImportAttempt | null) => void;
+  const restoredAttemptPromise = new Promise<HouseholdTransferImportAttempt | null>((resolve) => {
+    resolveRestoredAttempt = resolve;
+  });
+  jest.mocked(readHouseholdTransferImportAttempt).mockReturnValueOnce(restoredAttemptPromise);
+  jest.mocked(importHouseholdTransferArchive).mockImplementation(async (previousAttempt, onAttemptChange) => {
+    if (!previousAttempt) await onAttemptChange(newerAttempt);
+    return null;
+  });
+
+  render(<App />);
+  await waitFor(() => expect(readHouseholdTransferImportAttempt).toHaveBeenCalledTimes(1));
+  fireEvent.press(screen.getByRole("button", { name: "Transfer" }));
+  fireEvent.press(screen.getByRole("button", { name: "Import household archive" }));
+  await waitFor(() => expect(saveHouseholdTransferImportAttempt).toHaveBeenCalledWith(
+    expect.anything(),
+    { householdId: "household:legacy", memberId: "member:legacy" },
+    newerAttempt,
+  ));
+
+  await act(async () => {
+    resolveRestoredAttempt(restoredAttempt);
+    await restoredAttemptPromise;
+  });
+  fireEvent.press(screen.getByRole("button", { name: "Resume import" }));
+
+  await waitFor(() => expect(importHouseholdTransferArchive).toHaveBeenCalledTimes(2));
+  expect(jest.mocked(importHouseholdTransferArchive).mock.calls[1]?.[0]).toEqual(newerAttempt);
 });
 
 test("cooking retries the original request while a committed cook is still reconciling", async () => {

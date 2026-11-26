@@ -27,11 +27,21 @@ import {
   type PreparedDishSummary,
   type UsdaFoodCandidate,
 } from "./src/api";
-import { recoverInterruptedOperations } from "./src/localDb";
+import {
+  clearHouseholdTransferImportAttempt,
+  readHouseholdTransferImportAttempt,
+  recoverInterruptedOperations,
+  saveHouseholdTransferImportAttempt,
+} from "./src/localDb";
 import { openLocalDatabase } from "./src/localDb/database";
 import { createMobileHouseholdLifecycle } from "./src/household/mobileHouseholdLifecycle";
 import { createMobileHouseholdRuntime } from "./src/household/mobileHouseholdRuntime";
 import { useMobileHouseholdState } from "./src/household/mobileHouseholdState";
+import {
+  exportHouseholdTransferArchive,
+  importHouseholdTransferArchive,
+  type HouseholdTransferImportAttempt,
+} from "./src/household/mobileHouseholdTransfer";
 import { useMobileActionFeedback } from "./src/ui/mobileActionFeedback";
 import { createMobileInventoryActions } from "./src/inventory/mobileInventory";
 import { useMobileInventoryUiState } from "./src/inventory/mobileInventoryUiState";
@@ -40,6 +50,7 @@ import { createMobileReceiptRuntime } from "./src/receipts/mobileReceiptRuntime"
 import { useMobileReceiptState } from "./src/receipts/mobileReceiptState";
 import { createMobileStocktakeActions } from "./src/stocktake/mobileStocktake";
 import { HistoryScreen } from "./src/screens/historyScreen";
+import { HouseholdTransferScreen } from "./src/screens/householdTransferScreen";
 import { CookScreen, type CookRecipeDraft, type PreparedDishMealDraft } from "./src/screens/cookScreen";
 import { KitchenScreen } from "./src/screens/kitchenScreen";
 import { ProductDetailScreen } from "./src/screens/productDetailScreen";
@@ -61,7 +72,7 @@ import {
 } from "./src/receipts/intake/receiptSource";
 import { StocktakeScreen } from "./src/screens/stocktakeScreen";
 
-type Screen = "kitchen" | "cook" | "intake" | "review" | "history" | "product" | "stocktake";
+type Screen = "kitchen" | "cook" | "intake" | "review" | "history" | "transfer" | "product" | "stocktake";
 
 function operationId(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -110,6 +121,8 @@ export default function App() {
     | { kind: "close"; preparationId: string; request: PreparedDishCloseRequest }
     | null
   >(null);
+  const [transferImportAttempt, setTransferImportAttempt] = useState<HouseholdTransferImportAttempt | null>(null);
+  const transferImportAttemptRevisionRef = useRef(0);
   const actionFeedback = useMobileActionFeedback();
   const screenRef = useRef(screen);
   screenRef.current = screen;
@@ -187,6 +200,24 @@ export default function App() {
   });
 
   useEffect(householdLifecycle.initialize, []);
+
+  useEffect(() => {
+    if (!db) return;
+    let active = true;
+    const revision = transferImportAttemptRevisionRef.current;
+    void readHouseholdTransferImportAttempt(db, access)
+      .then((attempt) => {
+        if (active && revision === transferImportAttemptRevisionRef.current) {
+          setTransferImportAttempt(attempt);
+        }
+      })
+      .catch((error: unknown) => {
+        if (active) actionFeedback.reportError(error);
+      });
+    return () => {
+      active = false;
+    };
+  }, [db, access]);
 
   useEffect(() => {
     if (!db) return;
@@ -328,6 +359,41 @@ export default function App() {
         setHouseholdStatisticsError(error instanceof Error ? error.message : "Statistics refresh failed");
       })
       .finally(() => setHouseholdStatisticsLoading(false));
+  }
+
+  function exportHouseholdArchive(): void {
+    void actionFeedback.runBusy(async () => {
+      const result = await exportHouseholdTransferArchive();
+      if (!result) return;
+      actionFeedback.setMessage(`Saved ${result.fileName} · ${result.sizeBytes} bytes.`);
+    });
+  }
+
+  function importHouseholdArchive(): void {
+    void actionFeedback.runBusy(async () => {
+      if (!db) throw new Error("Local database is still starting");
+      const result = await importHouseholdTransferArchive(
+        transferImportAttempt,
+        async (attempt) => {
+          transferImportAttemptRevisionRef.current += 1;
+          if (attempt) await saveHouseholdTransferImportAttempt(db, access, attempt);
+          else await clearHouseholdTransferImportAttempt(db, access);
+          setTransferImportAttempt(attempt);
+        },
+      );
+      if (!result) return;
+      const success = `Imported ${result.insertedRecords} new records · ${result.existingRecords} already present.`;
+      if (!household) {
+        actionFeedback.setMessage(success);
+        return;
+      }
+      try {
+        await household.refreshRemote();
+        actionFeedback.setMessage(success);
+      } catch {
+        actionFeedback.setMessage(`${success} Use Sync household to refresh this device.`);
+      }
+    });
   }
 
   function previewSavedRecipe(recipe: RecipeSummary, overrides?: RecipeBatchIngredientOverride[]): void {
@@ -661,6 +727,18 @@ export default function App() {
     />;
   }
 
+  if (screen === "transfer") {
+    return <HouseholdTransferScreen
+      busy={actionFeedback.busy}
+      message={actionFeedback.message}
+      error={actionFeedback.error}
+      resumeImportAvailable={Boolean(transferImportAttempt)}
+      onExport={exportHouseholdArchive}
+      onImport={importHouseholdArchive}
+      onBack={() => setScreen("kitchen")}
+    />;
+  }
+
   return <KitchenScreen
     databaseReady={Boolean(db)}
     busy={actionFeedback.busy}
@@ -677,6 +755,7 @@ export default function App() {
     failedQueued={householdState.failedQueued}
     schema={householdState.schema}
     onShowHistory={openHistoryScreen}
+    onShowTransfer={() => setScreen("transfer")}
     onShowCook={openCookScreen}
     onAddPurchase={() => setScreen("intake")}
     onTakeReceipt={() => receiptMediaActions?.takeReceipt()}
