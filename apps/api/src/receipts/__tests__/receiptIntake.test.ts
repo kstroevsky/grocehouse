@@ -237,7 +237,7 @@ test("incomplete OCR draft persists into editable review with its inferred line"
     );
     assert.equal(created.statusCode, 200, created.body);
     const draft = created.json<{ draft: ReceiptDraft }>().draft;
-    assert.equal(draft.printedTotal.minor, 500);
+    assert.equal(draft.printedTotal!.minor, 500);
 
     const bread = draft.lines.find((line) => line.rawText === "BROT");
     const milk = draft.lines.find((line) => line.rawText === "MILCH");
@@ -970,7 +970,7 @@ test("a pre-intake image draft upgrades on resubmission without rerunning extrac
       draft.storeName,
       draft.purchasedAt,
       draft.currency,
-      draft.printedTotal.minor,
+      draft.printedTotal!.minor,
       draft.parser.provider,
       draft.parser.version,
     ],

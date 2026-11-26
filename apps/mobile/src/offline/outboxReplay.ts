@@ -19,6 +19,7 @@ import {
   stockAction,
   undoMovement,
   updateDraftLineAmount,
+  updateDraftPrintedTotal,
   updateStocktakeItem,
   uploadRecoveryPhoto,
 } from "../api";
@@ -94,6 +95,8 @@ export function createMobileReplayTransport(
       resolveDuplicateReview({ id: draftId, reviewRevision }, action, operationId, eventAt),
     updateDraftLineAmount: ({ draftId, lineId, paidMinor, reviewRevision, operationId, eventAt }) =>
       updateDraftLineAmount({ id: draftId, reviewRevision }, lineId, paidMinor, operationId, eventAt),
+    updateDraftPrintedTotal: ({ draftId, printedTotalMinor, reviewRevision, operationId, eventAt }) =>
+      updateDraftPrintedTotal({ id: draftId, reviewRevision }, printedTotalMinor, operationId, eventAt),
     resolveDraftLineProduct: ({
       draftId,
       lineId,

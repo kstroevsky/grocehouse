@@ -1,4 +1,8 @@
-import { evaluateReceiptIntegrity, receiptLineApprovalState } from "@groceries/domain";
+import {
+  evaluateReceiptIntegrity,
+  receiptIntegrityAllowsCompletion,
+  receiptLineApprovalState,
+} from "@groceries/domain";
 import type { ReviewDraft } from "../../api";
 import { isUnresolvedProductId } from "../../ui/displayFormatting";
 import { isPendingReceiptLine } from "./receiptConfirmationWorkflow";
@@ -26,6 +30,8 @@ export function receiptReviewScreenModel(draft: ReviewDraft) {
     ? itemSumCheck.evidence.computedMinor
     : null;
   const duplicateState = draft.duplicateReview?.state ?? "clear";
+  const completingReadySubset = pendingLines.length > 0 && readyForConfirmation.length === pendingLines.length;
+  const completionBlocked = completingReadySubset && !receiptIntegrityAllowsCompletion(integrityChecks);
 
   return {
     pendingLines,
@@ -39,6 +45,8 @@ export function receiptReviewScreenModel(draft: ReviewDraft) {
     unresolvedProductCount,
     itemSumCheck,
     computedMinor,
+    printedTotalMissing: draft.printedTotal === null,
+    completionBlocked,
     duplicateState,
     duplicateBlocksConfirmation: duplicateState === "needs_review" || duplicateState === "same_purchase",
   };
@@ -50,6 +58,7 @@ export function receiptReviewConfirmationState(
 ) {
   const disabled = state.busy
     || model.readyForConfirmation.length === 0
+    || model.completionBlocked
     || model.duplicateBlocksConfirmation
     || state.confirmationNeedsRecovery;
 
@@ -60,6 +69,8 @@ export function receiptReviewConfirmationState(
       : "Resolve duplicate review first";
   } else if (state.busy) {
     label = "Saving purchase…";
+  } else if (model.completionBlocked) {
+    label = model.printedTotalMissing ? "Enter printed total to finish" : "Resolve receipt evidence to finish";
   } else if (model.readyForConfirmation.length > 0) {
     const count = model.readyForConfirmation.length;
     label = `Confirm ${count} ready line${count === 1 ? "" : "s"}`;

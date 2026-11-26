@@ -1,4 +1,8 @@
-import { resolveDuplicateReviewRequestSchema, updateDraftLineRequestSchema } from "@groceries/contracts";
+import {
+  resolveDuplicateReviewRequestSchema,
+  updateDraftLineRequestSchema,
+  updateDraftPrintedTotalRequestSchema,
+} from "@groceries/contracts";
 import type { ReceiptDraft } from "@groceries/domain";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { operationStorageId, type AccessContext } from "../../household/accessContext.js";
@@ -160,6 +164,69 @@ export function registerReceiptReviewRoutes(
       await tx.query(
         `UPDATE receipt_drafts SET review_revision=review_revision+1 WHERE id=$1 AND household_id=$2`,
         [request.params.draftId, access.householdId],
+      );
+      const result = { draft: await loadDraft(tx, request.params.draftId, access.householdId) };
+      if (guarded) {
+        await tx.query(
+          `UPDATE operation_intents
+              SET state='committed', result_json=$3::jsonb, updated_at=now()
+            WHERE id=$1 AND household_id=$2`,
+          [storageOperationId, access.householdId, JSON.stringify(result)],
+        );
+      }
+      return result;
+    });
+  });
+
+  app.patch<{ Params: { draftId: string } }>("/receipt-drafts/:draftId/printed-total", async (request) => {
+    const access = accessFor(request);
+    const parsed = updateDraftPrintedTotalRequestSchema.safeParse(request.body);
+    if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "Invalid printed total update request");
+    const body = parsed.data;
+    return db.transaction(async (tx) => {
+      const draft = await tx.query<{ status: string; review_revision: number | string } & Record<string, unknown>>(
+        `SELECT status, review_revision FROM receipt_drafts WHERE id=$1 AND household_id=$2 FOR UPDATE`,
+        [request.params.draftId, access.householdId],
+      );
+      if (!draft.rows[0]) throw apiError(404, `Receipt draft ${request.params.draftId} was not found`);
+      const guarded = body.operationId !== undefined && body.reviewRevision !== undefined;
+      const storageOperationId = guarded ? operationStorageId(access.householdId, body.operationId!) : undefined;
+      const hash = guarded
+        ? payloadHash({
+            kind: "receipt-printed-total",
+            draftId: request.params.draftId,
+            printedTotalMinor: body.printedTotalMinor,
+            reviewRevision: body.reviewRevision,
+            eventAt: body.eventAt ?? null,
+          })
+        : undefined;
+      if (guarded) {
+        await lockOperationKey(tx, storageOperationId!);
+        const prior = await readExistingOperation(tx, access.householdId, body.operationId!, hash!);
+        if (prior) return prior;
+        if (Number(draft.rows[0].review_revision) !== body.reviewRevision) {
+          throw apiError(409, "Receipt draft changed after this printed total edit was made. Review the updated receipt before retrying.");
+        }
+        await tx.query(
+          `INSERT INTO operation_intents
+            (id, household_id, client_operation_id, kind, payload_hash, state, original_event_at)
+           VALUES($1,$2,$3,'receipt_printed_total',$4,'started',$5)`,
+          [storageOperationId, access.householdId, body.operationId, hash, body.eventAt ?? new Date().toISOString()],
+        );
+      }
+      if (draft.rows[0].status === "confirmed") throw apiError(409, "Confirmed receipt totals cannot be edited");
+      await tx.query(
+        `UPDATE receipt_drafts
+            SET printed_total_minor=$1,
+                review_revision=review_revision+1
+          WHERE id=$2 AND household_id=$3`,
+        [body.printedTotalMinor, request.params.draftId, access.householdId],
+      );
+      await tx.query(
+        `UPDATE purchases
+            SET printed_total_minor=$1
+          WHERE receipt_draft_id=$2 AND household_id=$3`,
+        [body.printedTotalMinor, request.params.draftId, access.householdId],
       );
       const result = { draft: await loadDraft(tx, request.params.draftId, access.householdId) };
       if (guarded) {

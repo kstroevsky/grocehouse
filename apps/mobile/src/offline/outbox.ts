@@ -106,6 +106,12 @@ export interface ReceiptLineAmountPayload {
   reviewRevision: number;
 }
 
+export interface ReceiptPrintedTotalPayload {
+  draftId: string;
+  printedTotalMinor: number;
+  reviewRevision: number;
+}
+
 export interface ReceiptProductResolutionPayload {
   draftId: string;
   lineId: string;
@@ -163,6 +169,7 @@ export type ReplayDispatchResult =
   | { kind: "receipt_draft_create"; result: unknown; payload: ReceiptDraftCreatePayload }
   | { kind: "receipt_duplicate_review"; result: unknown; payload: ReceiptDuplicateReviewPayload }
   | { kind: "receipt_line_amount"; result: unknown; payload: ReceiptLineAmountPayload }
+  | { kind: "receipt_printed_total"; result: unknown; payload: ReceiptPrintedTotalPayload }
   | { kind: "receipt_product_resolution"; result: unknown; payload: ReceiptProductResolutionPayload }
   | { kind: "receipt_barcode_lookup"; result: unknown; payload: ReceiptBarcodeLookupPayload }
   | { kind: "receipt_external_product_choose"; result: unknown; payload: ReceiptExternalProductChoosePayload }
@@ -187,6 +194,7 @@ export interface ReplayTransport {
   ): Promise<unknown>;
   resolveDuplicateReview(args: ReceiptDuplicateReviewPayload & { operationId: string; eventAt: string }): Promise<unknown>;
   updateDraftLineAmount(args: ReceiptLineAmountPayload & { operationId: string; eventAt: string }): Promise<unknown>;
+  updateDraftPrintedTotal(args: ReceiptPrintedTotalPayload & { operationId: string; eventAt: string }): Promise<unknown>;
   resolveDraftLineProduct(args: ReceiptProductResolutionPayload & { operationId: string; eventAt: string }): Promise<unknown>;
   lookupDraftLineBarcode(args: ReceiptBarcodeLookupPayload & { operationId: string; eventAt: string }): Promise<unknown>;
   chooseDraftLineSearchProduct(args: ReceiptExternalProductChoosePayload & { operationId: string; eventAt: string }): Promise<unknown>;
@@ -421,6 +429,24 @@ export async function dispatchOutboxOperation(
     };
     const result = await transport.updateDraftLineAmount({ ...command, operationId: row.operation_id, eventAt: row.event_at });
     return { kind: "receipt_line_amount", result, payload: command };
+  }
+
+  if (row.kind === "receipt_printed_total") {
+    const printedTotalMinor = requiredNumber(payload, "printedTotalMinor", row.operation_id);
+    if (!Number.isInteger(printedTotalMinor) || printedTotalMinor < 0) {
+      throw new InvalidOutboxOperationError(`Outbox operation ${row.operation_id} has invalid printedTotalMinor`);
+    }
+    const command: ReceiptPrintedTotalPayload = {
+      draftId: requiredString(payload, "draftId", row.operation_id),
+      printedTotalMinor,
+      reviewRevision: requiredNumber(payload, "reviewRevision", row.operation_id),
+    };
+    const result = await transport.updateDraftPrintedTotal({
+      ...command,
+      operationId: row.operation_id,
+      eventAt: row.event_at,
+    });
+    return { kind: "receipt_printed_total", result, payload: command };
   }
 
   if (row.kind === "receipt_product_resolution") {

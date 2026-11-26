@@ -689,6 +689,9 @@ export default function App() {
       onSaveReviewedAmount={(line, paidMinor) => receiptReviewActions
         ? receiptReviewActions.saveReviewedAmount(line, paidMinor)
         : Promise.resolve()}
+      onSavePrintedTotal={(printedTotalMinor) => receiptReviewActions
+        ? receiptReviewActions.savePrintedTotal(printedTotalMinor)
+        : Promise.resolve()}
       onDecideDuplicate={(action) => receiptReviewActions?.decideDuplicate(action)}
       onRecoverConfirmation={() => receiptReviewActions?.recoverConfirmation()}
       onConfirmPurchase={() => receiptReviewActions?.confirmPurchase()}

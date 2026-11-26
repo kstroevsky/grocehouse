@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { confirmPurchase, consumeFromLot, createLedger, eur, normalizeQuantity, reconcileReceipt, reverseMovement, type ReceiptDraft } from "../index.js";
+import { confirmPurchase, confirmPurchaseSubset, consumeFromLot, createLedger, eur, normalizeQuantity, reconcileReceipt, reverseMovement, type ReceiptDraft } from "../index.js";
 
 const weighted: ReceiptDraft = {
   id: "receipt-weighted",
@@ -97,6 +97,34 @@ test("an unbalanced draft cannot create partial stock", () => {
   broken.printedTotal = eur(411);
   assert.throws(() => confirmPurchase({ operationId: "broken-op", draft: broken }, ledger), /does not reconcile/);
   assert.equal(ledger.confirmationsByOperationId.size, 0);
+});
+
+test("a missing printed total permits a non-final verified subset but blocks receipt completion", () => {
+  const draft = structuredClone(weighted);
+  draft.printedTotal = null;
+  draft.lines = draft.lines.filter((line) => line.role === "stock");
+
+  const partial = confirmPurchaseSubset({
+    operationId: "missing-total-partial",
+    draft,
+    lineIds: ["apple"],
+  });
+  assert.equal(partial.purchase.printedTotal, null);
+  assert.deepEqual(partial.purchase.lines.map((line) => line.sourceLineId), ["apple"]);
+  assert.equal(partial.lots.length, 1);
+  assert.equal(partial.movements.length, 1);
+  assert.equal(partial.prices.length, 1);
+
+  const afterPartial = structuredClone(draft);
+  afterPartial.lines.find((line) => line.id === "apple")!.confirmationState = "confirmed";
+  assert.throws(
+    () => confirmPurchaseSubset({
+      operationId: "missing-total-final",
+      draft: afterPartial,
+      lineIds: ["product"],
+    }),
+    /cannot be completed while receipt-level integrity evidence is unresolved/,
+  );
 });
 
 test("consume and undo are represented as explicit movements", () => {

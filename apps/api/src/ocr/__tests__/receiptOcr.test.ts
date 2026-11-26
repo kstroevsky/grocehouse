@@ -39,7 +39,7 @@ test("real E-Center Vision fixture reconciles and keeps the inferred amount revi
   const draft = buildReceiptDraftFromVisionResult(visionFixture("vision-edeka.tsv"), "draft:edeka-vision");
 
   assert.equal(draft.storeName, "E-CENTER PLÄRRER");
-  assert.equal(draft.printedTotal.minor, 2015);
+  assert.equal(draft.printedTotal!.minor, 2015);
   assert.equal(draft.lines.length, 11);
   assert.equal(draft.lines.reduce((sum, line) => sum + line.paidAmount.minor, 0), 2015);
 
@@ -68,7 +68,7 @@ test("incomplete single charge is inferred from a readable printed total and sta
   );
 
   assert.equal(draft.storeName, "E-CENTER PLÄRRER");
-  assert.equal(draft.printedTotal.minor, 500);
+  assert.equal(draft.printedTotal!.minor, 500);
   assert.equal(draft.lines.length, 2);
   assert.equal(draft.lines.reduce((sum, line) => sum + line.paidAmount.minor, 0), 500);
 
@@ -82,11 +82,25 @@ test("incomplete single charge is inferred from a readable printed total and sta
   assert.deepEqual(bread.priceBasis, { kind: "line", paid: { minor: 300, currency: "EUR" } });
 });
 
+test("readable item charges remain reviewable when the printed total amount is missing", () => {
+  const draft = buildReceiptDraftFromVisionResult(
+    visionFixture("vision-missing-total.tsv"),
+    "draft:missing-total",
+  );
+
+  assert.equal(draft.storeName, "E-CENTER PLÄRRER");
+  assert.equal(draft.printedTotal, null);
+  assert.equal(draft.lines.length, 2);
+  assert.equal(draft.lines.reduce((sum, line) => sum + line.paidAmount.minor, 0), 500);
+  assert.equal(lineByText(draft, "MILCH").paidAmount.minor, 200);
+  assert.equal(lineByText(draft, "BROT").paidAmount.minor, 300);
+});
+
 test("real Kaufland Vision fixture preserves totals, money-only lines, and multipliers", () => {
   const draft = buildReceiptDraftFromVisionResult(visionFixture("vision-kaufland.tsv"), "draft:kaufland-vision");
 
   assert.equal(draft.storeName, "Kaufland");
-  assert.equal(draft.printedTotal.minor, 5666);
+  assert.equal(draft.printedTotal!.minor, 5666);
   assert.equal(draft.lines.length, 37);
   assert.equal(draft.lines.reduce((sum, line) => sum + line.paidAmount.minor, 0), 5666);
 

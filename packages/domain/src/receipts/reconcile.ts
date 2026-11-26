@@ -3,7 +3,7 @@ import { evaluateReceiptIntegrity } from "./receiptIntegrity.js";
 
 export interface Reconciliation {
   computed: Money | null;
-  printed: Money;
+  printed: Money | null;
   residualMinor: number | null;
   balanced: boolean;
   state: ReceiptIntegrityState;
@@ -16,7 +16,9 @@ export function reconcileReceipt(draft: ReceiptDraft): Reconciliation {
   const computed = hasComputedTotal
     ? { minor: computedMinor, currency: draft.currency }
     : null;
-  const residualMinor = hasComputedTotal ? draft.printedTotal.minor - computedMinor : null;
+  const residualMinor = hasComputedTotal && draft.printedTotal
+    ? draft.printedTotal.minor - computedMinor
+    : null;
   const state = itemSum?.state ?? "insufficient_evidence";
   return {
     computed,

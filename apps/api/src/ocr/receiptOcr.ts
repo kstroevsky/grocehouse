@@ -155,7 +155,7 @@ function detectStore(observations: VisionObservation[]): string {
   return firstUseful?.text.trim() ?? "Unknown store";
 }
 
-function extractPrintedTotal(observations: VisionObservation[]): { minor: number; confidence: number } {
+function extractPrintedTotal(observations: VisionObservation[]): { minor: number; confidence: number } | null {
   const sum = observations.find((observation) => /\bsumme\b/i.test(observation.text));
   if (!sum) throw new Error("OCR could not locate the receipt total label");
   const sumY = middleY(sum);
@@ -183,7 +183,7 @@ function extractPrintedTotal(observations: VisionObservation[]): { minor: number
   if (digits.length >= 3 && digits.length <= 6) {
     return { minor: Number(digits), confidence: 0.35 };
   }
-  throw new Error("OCR found the total area but could not read the printed amount");
+  return null;
 }
 
 function multiplierBetween(
@@ -221,7 +221,7 @@ function splitRowCount(
   return count > 1 && count < 100 ? count : undefined;
 }
 
-function parseReceiptLines(observations: VisionObservation[], printedTotalMinor: number): ParsedLine[] {
+function parseReceiptLines(observations: VisionObservation[], printedTotalMinor: number | null): ParsedLine[] {
   const sum = observations.find((observation) => /\bsumme\b/i.test(observation.text));
   if (!sum) throw new Error("OCR could not locate the receipt total label");
   const sumY = middleY(sum);
@@ -285,7 +285,7 @@ function parseReceiptLines(observations: VisionObservation[], printedTotalMinor:
   });
 
   const missing = lines.filter((line) => line.charge.minor === undefined);
-  if (missing.length === 1) {
+  if (missing.length === 1 && printedTotalMinor !== null) {
     const known = lines.reduce((sumValue, line) => sumValue + (line.charge.minor ?? 0), 0);
     const residual = printedTotalMinor - known;
     const missingLine = missing[0];
@@ -298,7 +298,7 @@ function parseReceiptLines(observations: VisionObservation[], printedTotalMinor:
 
 export function buildReceiptDraftFromVisionResult(result: VisionResult, draftId: string): ReceiptDraft {
   const printedTotal = extractPrintedTotal(result.observations);
-  const parsedLines = parseReceiptLines(result.observations, printedTotal.minor);
+  const parsedLines = parseReceiptLines(result.observations, printedTotal?.minor ?? null);
   const storeName = detectStore(result.observations);
 
   const lines: ReceiptLineCandidate[] = parsedLines.map((line, sequence) => {
@@ -327,7 +327,7 @@ export function buildReceiptDraftFromVisionResult(result: VisionResult, draftId:
   });
 
   const computed = lines.reduce((sumValue, line) => sumValue + line.paidAmount.minor, 0);
-  if (computed !== printedTotal.minor) {
+  if (printedTotal && computed !== printedTotal.minor) {
     throw new Error(`OCR lines total ${computed} cents but printed total is ${printedTotal.minor} cents`);
   }
 
@@ -336,7 +336,7 @@ export function buildReceiptDraftFromVisionResult(result: VisionResult, draftId:
     storeName,
     purchasedAt: parsedCaptureTime(result.capturedAt),
     currency: "EUR",
-    printedTotal: { minor: printedTotal.minor, currency: "EUR" },
+    printedTotal: printedTotal ? { minor: printedTotal.minor, currency: "EUR" } : null,
     parser: { provider: receiptOcrIdentity.provider, version: receiptOcrIdentity.parserVersion },
     lines,
   };

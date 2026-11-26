@@ -467,7 +467,7 @@ beforeEach(() => {
     apply: jest.fn(),
   });
 
-  jest.mocked(createMobileReceiptRuntime).mockImplementation((_db, _access, _household, bindings) => ({
+  jest.mocked(createMobileReceiptRuntime).mockImplementation((_db, _access, _household, bindings, _media) => ({
     mediaActions: {
       analyzeReceipt: jest.fn(),
       chooseReceipt: jest.fn(),
@@ -481,6 +481,7 @@ beforeEach(() => {
       refreshRecoveryEvidence: jest.fn(async () => false),
       assignRecoveryEvidence: jest.fn(async () => false),
       rejectRecoveryEvidence: jest.fn(async () => false),
+      savePrintedTotal: jest.fn(),
       saveReviewedAmount: jest.fn(),
       rememberProductIdentity: jest.fn(),
       rememberGenericProductIdentity: jest.fn(),

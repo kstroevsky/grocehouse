@@ -248,6 +248,7 @@ export async function historyPurchases(db: DatabaseSession, householdId: string)
        FROM purchases p
        JOIN purchase_lines pl ON pl.purchase_id=p.id
       WHERE p.household_id=$1
+        AND p.printed_total_minor IS NOT NULL
       GROUP BY p.id
       ORDER BY p.purchased_at DESC, p.created_at DESC`,
     [householdId],
@@ -318,7 +319,8 @@ export async function householdStatistics(db: DatabaseSession, householdId: stri
            FROM purchase_lines
           GROUP BY purchase_id
        ) line_totals ON line_totals.purchase_id=p.id
-      WHERE p.household_id=$1`,
+      WHERE p.household_id=$1
+        AND p.printed_total_minor IS NOT NULL`,
     [householdId],
   );
   const spending = spendingResult.rows[0];
