@@ -84,6 +84,22 @@ export interface HouseholdStatisticsMealQuantity {
   mealCount: number;
 }
 
+export interface HouseholdStatisticsNutrient {
+  key: string;
+  unit: "kcal" | "g";
+  value: number | null;
+  knownValue: number;
+  status: "exact" | "estimated" | "incomplete";
+}
+
+export interface HouseholdStatisticsNutrition {
+  mealCount: number;
+  completeMealCount: number;
+  estimatedMealCount: number;
+  status: "exact" | "estimated" | "incomplete";
+  nutrients: HouseholdStatisticsNutrient[];
+}
+
 export interface HouseholdStatistics {
   spending: {
     currency: "EUR";
@@ -101,6 +117,10 @@ export interface HouseholdStatistics {
       memberId: string;
       quantities: HouseholdStatisticsMealQuantity[];
     }>;
+  };
+  nutrition?: {
+    household: HouseholdStatisticsNutrition;
+    members: Array<HouseholdStatisticsNutrition & { memberId: string }>;
   };
 }
 

@@ -3,6 +3,7 @@ import { SectionList, Text, View } from "react-native";
 import type {
   HouseholdStatistics,
   HouseholdStatisticsMealQuantity,
+  HouseholdStatisticsNutrition,
   HouseholdStatisticsQuantity,
   MatchingMetrics,
   MovementItem,
@@ -27,6 +28,35 @@ function statisticMeals(items: HouseholdStatisticsMealQuantity[]): string {
   const mealCount = items.reduce((total, item) => total + item.mealCount, 0);
   const amount = items.map((item) => quantity(item.quantity, item.unit)).join(" + ");
   return `${amount} · ${mealCount} meal${mealCount === 1 ? "" : "s"}`;
+}
+
+function statisticNutrition(summary: HouseholdStatisticsNutrition | undefined): string {
+  if (!summary || summary.mealCount === 0) return "None recorded";
+  const labels: Record<string, string> = {
+    energyKcal: "Energy",
+    proteinG: "Protein",
+    fatG: "Fat",
+    carbohydrateG: "Carbs",
+  };
+  const order = ["energyKcal", "proteinG", "fatG", "carbohydrateG"];
+  const nutrients = [...summary.nutrients].sort((left, right) => {
+    const leftIndex = order.indexOf(left.key);
+    const rightIndex = order.indexOf(right.key);
+    if (leftIndex === -1 && rightIndex === -1) return left.key.localeCompare(right.key);
+    if (leftIndex === -1) return 1;
+    if (rightIndex === -1) return -1;
+    return leftIndex - rightIndex;
+  }).map((nutrient) => {
+    const label = labels[nutrient.key] ?? nutrient.key;
+    if (nutrient.status === "incomplete" && nutrient.knownValue === 0) return `${label} unavailable`;
+    const amount = Number(nutrient.knownValue.toFixed(1));
+    const qualifier = nutrient.status === "incomplete" ? " known" : nutrient.status === "estimated" ? " est." : "";
+    return `${label} ${amount} ${nutrient.unit}${qualifier}`;
+  }).join(" · ");
+  const complete = `${summary.completeMealCount}/${summary.mealCount} meals complete`;
+  const estimated = summary.estimatedMealCount > 0 ? ` · ${summary.estimatedMealCount} estimated` : "";
+  const incomplete = summary.status === "incomplete" ? " · incomplete" : "";
+  return `${nutrients || "Nutrition unavailable"} · ${complete}${estimated}${incomplete}`;
 }
 
 function historyItemKey(item: HistoryItem): string {
@@ -81,6 +111,8 @@ export function HistoryScreen(props: {
 }) {
   const personalMeals = props.statistics?.meals.members
     .find((member) => member.memberId === props.currentMemberId)?.quantities ?? [];
+  const personalNutrition = props.statistics?.nutrition?.members
+    .find((member) => member.memberId === props.currentMemberId);
   const sections = [
     { title: "Purchases", data: props.purchases as HistoryItem[] },
     { title: "Paid prices", data: props.prices as HistoryItem[] },
@@ -141,8 +173,20 @@ export function HistoryScreen(props: {
                         <Text style={styles.strong}>{statisticMeals(personalMeals)}</Text>
                       </View>
                     ) : null}
+                    {props.statistics.nutrition ? (
+                      <View style={styles.metricRow}>
+                        <Text style={styles.note}>Household nutrition</Text>
+                        <Text style={styles.strong}>{statisticNutrition(props.statistics.nutrition.household)}</Text>
+                      </View>
+                    ) : null}
+                    {props.statistics.nutrition && props.currentMemberId ? (
+                      <View style={styles.metricRow}>
+                        <Text style={styles.note}>Your nutrition</Text>
+                        <Text style={styles.strong}>{statisticNutrition(personalNutrition)}</Text>
+                      </View>
+                    ) : null}
                     <Text style={styles.note}>
-                      Totals use recorded household purchases, movements, and assigned meals. Reversed use, discard, and meal records are excluded. Preparation use does not count as eating. The receipt-line difference can include pending lines or receipt-level adjustments.
+                      Totals use recorded household purchases, movements, and assigned meals. Nutrition scales the immutable preparation evidence to each recorded meal and keeps missing or estimated contributions visible. Reversed use, discard, and meal records are excluded. Preparation use does not count as eating. The receipt-line difference can include pending lines or receipt-level adjustments.
                     </Text>
                   </>
                 ) : null}

@@ -35,6 +35,21 @@ async function seed(db: Database) {
   );
 }
 
+async function addNutrition(db: Database) {
+  await db.query(
+    `INSERT INTO enrichment_fields(
+       id, product_id, field_name, value_json, provider, provider_record_id, fetched_at, confidence, user_override
+     ) VALUES('enrichment:prepared-flour:nutriments','product:prepared-flour','nutriments',$1::jsonb,
+              'openfoodfacts','prepared-flour','2026-11-20T11:00:00.000Z',0.95,false)`,
+    [JSON.stringify({
+      energy_kcal_100g: 364,
+      proteins_100g: 10,
+      fat_100g: 1,
+      carbohydrates_100g: 76,
+    })],
+  );
+}
+
 async function cookPreparedDish(app: Awaited<ReturnType<typeof createTestServer>>["app"]) {
   const recipe = await app.inject({
     method: "PUT",
@@ -88,6 +103,7 @@ test("prepared dishes record assigned meals and closure on the stock ledger with
   const { app, db } = await createTestServer();
   context.after(() => app.close());
   await seed(db);
+  await addNutrition(db);
   const cooked = await cookPreparedDish(app);
 
   const mealPayload = {
@@ -138,7 +154,7 @@ test("prepared dishes record assigned meals and closure on the stock ledger with
 
   const statisticsAfterMeal = await app.inject({ method: "GET", url: "/history/statistics", headers: headers() });
   assert.equal(statisticsAfterMeal.statusCode, 200, statisticsAfterMeal.body);
-  const recordedMeals = statisticsAfterMeal.json<{
+  const recordedStatistics = statisticsAfterMeal.json<{
     statistics: {
       meals: {
         household: Array<{ unit: "piece" | "g" | "ml"; quantity: number; mealCount: number }>;
@@ -147,12 +163,46 @@ test("prepared dishes record assigned meals and closure on the stock ledger with
           quantities: Array<{ unit: "piece" | "g" | "ml"; quantity: number; mealCount: number }>;
         }>;
       };
+      nutrition: {
+        household: {
+          mealCount: number;
+          completeMealCount: number;
+          estimatedMealCount: number;
+          status: string;
+          nutrients: Array<{ key: string; unit: string; value: number | null; knownValue: number; status: string }>;
+        };
+        members: Array<{
+          memberId: string;
+          mealCount: number;
+          completeMealCount: number;
+          estimatedMealCount: number;
+          status: string;
+          nutrients: Array<{ key: string; unit: string; value: number | null; knownValue: number; status: string }>;
+        }>;
+      };
     };
-  }>().statistics.meals;
+  }>().statistics;
+  const recordedMeals = recordedStatistics.meals;
   assert.deepEqual(recordedMeals.household, [{ unit: "piece", quantity: 1, mealCount: 1 }]);
   assert.deepEqual(recordedMeals.members, [{
     memberId: assignedMemberId,
     quantities: [{ unit: "piece", quantity: 1, mealCount: 1 }],
+  }]);
+  assert.deepEqual(recordedStatistics.nutrition.household, {
+    mealCount: 1,
+    completeMealCount: 1,
+    estimatedMealCount: 0,
+    status: "exact",
+    nutrients: [
+      { key: "carbohydrateG", unit: "g", knownValue: 38, value: 38, status: "exact" },
+      { key: "energyKcal", unit: "kcal", knownValue: 182, value: 182, status: "exact" },
+      { key: "fatG", unit: "g", knownValue: 0.5, value: 0.5, status: "exact" },
+      { key: "proteinG", unit: "g", knownValue: 5, value: 5, status: "exact" },
+    ],
+  });
+  assert.deepEqual(recordedStatistics.nutrition.members, [{
+    memberId: assignedMemberId,
+    ...recordedStatistics.nutrition.household,
   }]);
 
   const closePayload = {
@@ -278,6 +328,61 @@ test("prepared dishes record assigned meals and closure on the stock ledger with
     household: [],
     members: [],
   });
+  assert.deepEqual(statisticsAfterMealUndo.json<{ statistics: { nutrition: unknown } }>().statistics.nutrition, {
+    household: {
+      mealCount: 0,
+      completeMealCount: 0,
+      estimatedMealCount: 0,
+      status: "exact",
+      nutrients: [],
+    },
+    members: [],
+  });
+});
+
+test("meal statistics keep incomplete preparation nutrition visible", async (context) => {
+  const { app, db } = await createTestServer();
+  context.after(() => app.close());
+  await seed(db);
+  const cooked = await cookPreparedDish(app);
+
+  const eaten = await app.inject({
+    method: "POST",
+    url: `/preparations/${encodeURIComponent(cooked.preparationId)}/eat`,
+    headers: headers(),
+    payload: {
+      operationId: "prepared-incomplete-nutrition-meal-0001",
+      expectedRemaining: 2,
+      quantity: 1,
+      unit: "piece",
+      memberId: assignedMemberId,
+    },
+  });
+  assert.equal(eaten.statusCode, 200, eaten.body);
+
+  const statistics = await app.inject({ method: "GET", url: "/history/statistics", headers: headers() });
+  assert.equal(statistics.statusCode, 200, statistics.body);
+  const nutrition = statistics.json<{
+    statistics: {
+      nutrition: {
+        household: {
+          mealCount: number;
+          completeMealCount: number;
+          estimatedMealCount: number;
+          status: string;
+          nutrients: Array<{ value: number | null; knownValue: number; status: string }>;
+        };
+      };
+    };
+  }>().statistics.nutrition.household;
+  assert.equal(nutrition.mealCount, 1);
+  assert.equal(nutrition.completeMealCount, 0);
+  assert.equal(nutrition.estimatedMealCount, 0);
+  assert.equal(nutrition.status, "incomplete");
+  assert.equal(nutrition.nutrients.length, 4);
+  assert.ok(nutrition.nutrients.every((nutrient) => nutrient.status === "incomplete"));
+  assert.ok(nutrition.nutrients.every((nutrient) => nutrient.value === null));
+  assert.ok(nutrition.nutrients.every((nutrient) => nutrient.knownValue === 0));
 });
 
 test("prepared dish writes reject stale quantities and non-household meal assignments without partial effects", async (context) => {
