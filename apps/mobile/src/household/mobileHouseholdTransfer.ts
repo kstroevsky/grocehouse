@@ -1,4 +1,5 @@
 import { Directory, File, Paths } from "expo-file-system";
+import { NativeModules } from "react-native";
 import {
   ApiRequestError,
   createHouseholdTransferExport,
@@ -24,6 +25,10 @@ export type HouseholdTransferImportAttempt = HouseholdTransferImportAttemptRecor
 export interface HouseholdTransferImportOutcome {
   insertedRecords: number;
   existingRecords: number;
+}
+
+interface HouseholdTransferFileWriterModule {
+  writeChunk(uri: string, bytesBase64: string, append: boolean): Promise<void>;
 }
 
 function pickerWasCancelled(error: unknown): boolean {
@@ -134,7 +139,14 @@ export async function exportHouseholdTransferArchive(): Promise<HouseholdTransfe
   const transfer = await createHouseholdTransferExport();
   const fileName = transferFileName();
   const file = directory.createFile(fileName, "application/json");
-  const handle = file.open();
+  const contentUriWriter = file.uri.startsWith("content://")
+    ? NativeModules.HouseholdTransferFileWriter as HouseholdTransferFileWriterModule | undefined
+    : undefined;
+  if (file.uri.startsWith("content://") && !contentUriWriter) {
+    if (file.exists) file.delete();
+    throw new Error("Android household transfer file writer is unavailable");
+  }
+  const handle = contentUriWriter ? null : file.open();
   const digest = createSha256Digest();
   try {
     for (let index = 0; index < transfer.chunkCount; index += 1) {
@@ -150,15 +162,19 @@ export async function exportHouseholdTransferArchive(): Promise<HouseholdTransfe
         throw new Error(`Transfer export chunk ${index} has unexpected metadata`);
       }
       if (sha256Hex(bytes) !== chunk.sha256) throw new Error(`Transfer export chunk ${index} failed integrity validation`);
-      handle.writeBytes(bytes);
+      if (contentUriWriter) {
+        await contentUriWriter.writeChunk(file.uri, chunk.bytesBase64, index > 0);
+      } else {
+        handle?.writeBytes(bytes);
+      }
       digest.update(bytes);
     }
   } catch (error) {
-    handle.close();
+    handle?.close();
     if (file.exists) file.delete();
     throw error;
   }
-  handle.close();
+  handle?.close();
   if (file.size !== transfer.sizeBytes || digest.hex() !== transfer.sha256) {
     if (file.exists) file.delete();
     throw new Error("Transfer export failed archive integrity validation");

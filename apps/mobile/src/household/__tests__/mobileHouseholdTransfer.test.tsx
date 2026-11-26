@@ -1,8 +1,10 @@
 import * as ExpoFileSystem from "expo-file-system";
+import { NativeModules } from "react-native";
 import {
   ApiRequestError,
   createHouseholdTransferExport,
   createHouseholdTransferImport,
+  fetchHouseholdTransferExportChunk,
   fetchHouseholdTransferImport,
   finalizeHouseholdTransferImport,
   uploadHouseholdTransferImportChunk,
@@ -14,7 +16,7 @@ import {
 } from "../mobileHouseholdTransfer";
 
 jest.mock("../transferBytes", () => ({
-  base64ToBytes: jest.fn(() => new Uint8Array()),
+  base64ToBytes: jest.fn((value: string) => Uint8Array.from(value.split(",").map(Number))),
   bytesToBase64: jest.fn((bytes: Uint8Array) => Array.from(bytes).join(",")),
   createSha256Digest: jest.fn(() => ({
     update: jest.fn(),
@@ -98,6 +100,9 @@ jest.mock("expo-file-system", () => {
       writeBytes(bytes: Uint8Array): void;
       close(): void;
     } {
+      if (this.uri.startsWith("content://")) {
+        throw new Error("This method cannot be used with content URIs");
+      }
       const file = this;
       let offset = 0;
       return {
@@ -146,6 +151,7 @@ const fetchImport = jest.mocked(fetchHouseholdTransferImport);
 const finalizeImport = jest.mocked(finalizeHouseholdTransferImport);
 const uploadImportChunk = jest.mocked(uploadHouseholdTransferImportChunk);
 const createExport = jest.mocked(createHouseholdTransferExport);
+const fetchExportChunk = jest.mocked(fetchHouseholdTransferExportChunk);
 const pickFile = jest.mocked(ExpoFileSystem.File.pickFileAsync);
 const pickDirectory = jest.mocked(ExpoFileSystem.Directory.pickDirectoryAsync);
 
@@ -179,6 +185,16 @@ function retainedAttempt(sessionId = "import-existing"): HouseholdTransferImport
 beforeEach(() => {
   fileSystem.__files.clear();
   fileSystem.__deletedUris.length = 0;
+  (NativeModules as Record<string, unknown>).HouseholdTransferFileWriter = {
+    writeChunk: jest.fn(async (uri: string, bytesBase64: string, append: boolean) => {
+      const bytes = Uint8Array.from(bytesBase64.split(",").map(Number));
+      const current = append ? fileSystem.__files.get(uri) ?? new Uint8Array() : new Uint8Array();
+      const next = new Uint8Array(current.length + bytes.length);
+      next.set(current);
+      next.set(bytes, current.length);
+      fileSystem.__files.set(uri, next);
+    }),
+  };
 });
 
 test.each([
@@ -198,6 +214,35 @@ test("export treats picker cancellation as a no-op", async () => {
 
   await expect(exportHouseholdTransferArchive()).resolves.toBeNull();
   expect(createExport).not.toHaveBeenCalled();
+});
+
+test("export writes Android SAF content URIs without opening them as files", async () => {
+  const directoryUri = "content://com.android.externalstorage.documents/tree/primary%3AGrocehouseTransferQA";
+  pickDirectory.mockResolvedValueOnce(new ExpoFileSystem.Directory(directoryUri));
+  createExport.mockResolvedValueOnce({
+    sessionId: "export-saf",
+    direction: "export",
+    sizeBytes: 4,
+    sha256: digest,
+    chunkSizeBytes: 2,
+    chunkCount: 2,
+    expiresAt: "2026-11-27T00:00:00.000Z",
+  });
+  fetchExportChunk
+    .mockResolvedValueOnce({ index: 0, sizeBytes: 2, sha256: digest, bytesBase64: "1,2" })
+    .mockResolvedValueOnce({ index: 1, sizeBytes: 2, sha256: digest, bytesBase64: "3,4" });
+
+  const result = await exportHouseholdTransferArchive();
+
+  const writer = NativeModules.HouseholdTransferFileWriter as {
+    writeChunk: jest.Mock;
+  };
+  expect(writer.writeChunk.mock.calls).toEqual([
+    [expect.stringMatching(/^content:\/\//), "1,2", false],
+    [expect.stringMatching(/^content:\/\//), "3,4", true],
+  ]);
+  expect(result).toEqual(expect.objectContaining({ sizeBytes: 4, sha256: digest }));
+  expect(Array.from(fileSystem.__files.get(result?.fileUri ?? "") ?? [])).toEqual([1, 2, 3, 4]);
 });
 
 test("new import deletes its retained copy when session setup fails", async () => {
