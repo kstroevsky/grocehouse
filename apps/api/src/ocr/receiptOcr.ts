@@ -155,9 +155,34 @@ function detectStore(observations: VisionObservation[]): string {
   return firstUseful?.text.trim() ?? "Unknown store";
 }
 
+function findReceiptTotalLabel(observations: VisionObservation[]): { observation: VisionObservation; exact: boolean } | undefined {
+  const exact = observations.find((observation) => (
+    [observation.text, ...observation.alternatives].some((candidate) => /\bsumme\b/i.test(candidate))
+  ));
+  if (exact) return { observation: exact, exact: true };
+
+  const approximate = observations.find((observation) => {
+    if (observation.x >= 0.52 || observation.confidence > 0.6) return false;
+    const resemblesSumme = [observation.text, ...observation.alternatives]
+      .some((candidate) => /^su(?:m|n)e$/i.test(candidate.trim()));
+    if (!resemblesSumme) return false;
+
+    const labelY = middleY(observation);
+    return observations.some((candidate) => {
+      const candidateY = middleY(candidate);
+      return candidateY < labelY
+        && candidateY > labelY - 0.1
+        && /^(?:kartenzahlung|euro|rückgeld|bar)$/i.test(candidate.text.trim());
+    });
+  });
+  return approximate ? { observation: approximate, exact: false } : undefined;
+}
+
 function extractPrintedTotal(observations: VisionObservation[]): { minor: number; confidence: number } | null {
-  const sum = observations.find((observation) => /\bsumme\b/i.test(observation.text));
-  if (!sum) throw new Error("OCR could not locate the receipt total label");
+  const totalLabel = findReceiptTotalLabel(observations);
+  if (!totalLabel) throw new Error("OCR could not locate the receipt total label");
+  if (!totalLabel.exact) return null;
+  const sum = totalLabel.observation;
   const sumY = middleY(sum);
   const nearby = observations.filter((observation) => (
     observation.x > 0.5
@@ -224,8 +249,9 @@ function splitRowCount(
 }
 
 function parseReceiptLines(observations: VisionObservation[], printedTotalMinor: number | null): ParsedLine[] {
-  const sum = observations.find((observation) => /\bsumme\b/i.test(observation.text));
-  if (!sum) throw new Error("OCR could not locate the receipt total label");
+  const totalLabel = findReceiptTotalLabel(observations);
+  if (!totalLabel) throw new Error("OCR could not locate the receipt total label");
+  const sum = totalLabel.observation;
   const sumY = middleY(sum);
   const headers = observations.filter((observation) => (
     middleY(observation) > sumY
