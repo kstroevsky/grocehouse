@@ -1,7 +1,7 @@
 import { fireEvent, render, screen } from "@testing-library/react-native";
 import { eur, type ReceiptLineCandidate, type StocktakeSession } from "@groceries/domain";
 import { SectionList } from "react-native";
-import type { PantryItem, ProductDetail, ReviewDraft } from "../../api";
+import type { PantryItem, ProductDetail, RecipePreview, ReviewDraft } from "../../api";
 import type { OutboxRow, ReceiptSessionRow } from "../../localDb";
 import { HistoryScreen } from "../historyScreen";
 import { KitchenScreen } from "../kitchenScreen";
@@ -9,7 +9,7 @@ import { ProductDetailScreen } from "../productDetailScreen";
 import { ReceiptIntakeScreen } from "../receiptIntakeScreen";
 import { ReceiptReviewScreen } from "../receiptReviewScreen";
 import { StocktakeScreen } from "../stocktakeScreen";
-import { CookScreen, deriveCookInputs } from "../cookScreen";
+import { CookScreen, deriveCookInputs, rankRecipeSuggestions } from "../cookScreen";
 
 function packagedProductDetail(barcode?: string): ProductDetail {
   return {
@@ -90,6 +90,31 @@ function pantryItem(index: number): PantryItem {
     remaining: index + 1,
     acquired: index + 1,
     unit: "piece",
+  };
+}
+
+function recipeSuggestionPreview(
+  id: string,
+  name: string,
+  missing: number | null,
+): RecipePreview {
+  return {
+    recipe: { id, version: 1, name },
+    servings: 1,
+    availability: {
+      status: missing === null ? "incomplete" : "exact",
+      issues: [],
+      demands: [{
+        ingredientPath: ["ingredient-1"],
+        productId: "product-1",
+        required: { value: 2, unit: "piece" },
+        available: { value: missing === null ? 0 : 2 - missing, unit: "piece" },
+        missing: missing === null ? null : { value: missing, unit: "piece" },
+        status: missing === null ? "incomplete" : "exact",
+        candidateLots: [],
+        conversionGapLotIds: missing === null ? ["lot-unresolved"] : [],
+      }],
+    },
   };
 }
 
@@ -320,6 +345,58 @@ test("cook saves a pantry recipe and renders stock-aware preview evidence", () =
   });
   fireEvent.press(screen.getByRole("button", { name: "Back to Kitchen" }));
   expect(onBack).toHaveBeenCalledTimes(1);
+});
+
+test("cook ranks stock-aware saved recipe suggestions and previews a selection", () => {
+  const onPreviewRecipe = jest.fn();
+  const cookable = recipeSuggestionPreview("recipe-ready", "Ready bowl", 0);
+  const smallGap = recipeSuggestionPreview("recipe-small-gap", "Small gap", 0.5);
+  const largeGap = recipeSuggestionPreview("recipe-large-gap", "Large gap", 1);
+  const unresolved = recipeSuggestionPreview("recipe-unresolved", "Unresolved bowl", null);
+  const suggestions = [largeGap, unresolved, cookable, smallGap];
+
+  expect(rankRecipeSuggestions(suggestions).map((preview) => preview.recipe.id)).toEqual([
+    "recipe-ready",
+    "recipe-small-gap",
+    "recipe-large-gap",
+    "recipe-unresolved",
+  ]);
+
+  render(
+    <CookScreen
+      pantry={[pantryItem(1)]}
+      movements={[]}
+      recipes={suggestions.map((suggestion) => ({
+        ...suggestion.recipe,
+        servings: suggestion.servings,
+      }))}
+      recipeSuggestions={suggestions}
+      preparedDishes={[]}
+      preview={null}
+      selectedRecipeId={null}
+      busy={false}
+      message={null}
+      error={null}
+      onSaveRecipe={jest.fn()}
+      onPreviewRecipe={onPreviewRecipe}
+      onCookRecipe={jest.fn()}
+      onEatPreparedDish={jest.fn()}
+      onClosePreparedDish={jest.fn()}
+      onBack={jest.fn()}
+    />,
+  );
+
+  expect(screen.getByText("Enough stock")).toBeTruthy();
+  expect(screen.getByText("Missing 0.5× Pantry item 1")).toBeTruthy();
+  expect(screen.getByText("Missing 1× Pantry item 1")).toBeTruthy();
+  expect(screen.getByText("Needs recipe or stock conversion evidence")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Preview Small gap" }));
+  expect(onPreviewRecipe).toHaveBeenCalledWith({
+    id: "recipe-small-gap",
+    version: 1,
+    name: "Small gap",
+    servings: 1,
+  });
 });
 
 test("cook saves multiple pantry ingredients in one recipe draft", () => {

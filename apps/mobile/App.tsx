@@ -79,6 +79,12 @@ function isPermanentCookRequestFailure(error: unknown): boolean {
     error.status !== 429;
 }
 
+function previewSavedRecipes(recipes: readonly RecipeSummary[]): Promise<RecipePreview[]> {
+  return Promise.all(
+    recipes.map((recipe) => previewRecipeVersion(recipe.id, recipe.version, recipe.servings)),
+  );
+}
+
 export default function App() {
   const access = useMemo(() => getMobileAccessContext(), []);
   const [db, setDb] = useState<SQLite.SQLiteDatabase | null>(null);
@@ -87,6 +93,7 @@ export default function App() {
   const householdState = useMobileHouseholdState();
   const [stocktakeInput, setStocktakeInput] = useState("");
   const [recipes, setRecipes] = useState<RecipeSummary[]>([]);
+  const [recipeSuggestions, setRecipeSuggestions] = useState<RecipePreview[]>([]);
   const [preparedDishes, setPreparedDishes] = useState<PreparedDishSummary[]>([]);
   const [householdMembers, setHouseholdMembers] = useState<HouseholdMember[]>([]);
   const [householdStatistics, setHouseholdStatistics] = useState<HouseholdStatistics | null>(null);
@@ -296,6 +303,7 @@ export default function App() {
 
   function openCookScreen(): void {
     setScreen("cook");
+    setRecipeSuggestions([]);
     void actionFeedback.runBusy(async () => {
       const [nextRecipes, nextPreparedDishes, nextHouseholdMembers] = await Promise.all([
         fetchRecipes(),
@@ -306,6 +314,7 @@ export default function App() {
       setPreparedDishes(nextPreparedDishes);
       setHouseholdMembers(nextHouseholdMembers);
       preparedDishOperationRef.current = null;
+      setRecipeSuggestions(await previewSavedRecipes(nextRecipes));
     });
   }
 
@@ -328,6 +337,13 @@ export default function App() {
         ? await previewRecipeVersion(recipe.id, recipe.version, recipe.servings, overrides)
         : await previewRecipeVersion(recipe.id, recipe.version, recipe.servings);
       setRecipePreview(preview);
+      if (!overrides) {
+        setRecipeSuggestions((current) => current.map((suggestion) =>
+          suggestion.recipe.id === preview.recipe.id && suggestion.recipe.version === preview.recipe.version
+            ? preview
+            : suggestion
+        ));
+      }
     });
   }
 
@@ -356,7 +372,16 @@ export default function App() {
       setRecipes(nextRecipes);
       cookOperationRef.current = null;
       setRecipePreview(preview);
-      actionFeedback.setMessage(`Saved ${saved.recipe.name}.`);
+      let suggestionsRefreshed = true;
+      try {
+        setRecipeSuggestions(await previewSavedRecipes(nextRecipes));
+      } catch {
+        setRecipeSuggestions([]);
+        suggestionsRefreshed = false;
+      }
+      actionFeedback.setMessage(
+        `Saved ${saved.recipe.name}.${suggestionsRefreshed ? "" : " Recipe suggestions need refresh."}`,
+      );
     });
   }
 
@@ -404,7 +429,16 @@ export default function App() {
       setPreparedDishes(nextPreparedDishes);
       cookOperationRef.current = null;
       preparedDishOperationRef.current = null;
-      actionFeedback.setMessage(`Cooked ${preview.recipe.name}.`);
+      let suggestionsRefreshed = true;
+      try {
+        setRecipeSuggestions(await previewSavedRecipes(recipes));
+      } catch {
+        setRecipeSuggestions([]);
+        suggestionsRefreshed = false;
+      }
+      actionFeedback.setMessage(
+        `Cooked ${preview.recipe.name}.${suggestionsRefreshed ? "" : " Recipe suggestions need refresh."}`,
+      );
     });
   }
 
@@ -438,7 +472,16 @@ export default function App() {
       await household.refreshRemote();
       setPreparedDishes(await fetchPreparedDishes());
       preparedDishOperationRef.current = null;
-      actionFeedback.setMessage(`Recorded ${quantity} ${dish.unit} eaten from ${dish.outputProductName}.`);
+      let suggestionsRefreshed = true;
+      try {
+        setRecipeSuggestions(await previewSavedRecipes(recipes));
+      } catch {
+        setRecipeSuggestions([]);
+        suggestionsRefreshed = false;
+      }
+      actionFeedback.setMessage(
+        `Recorded ${quantity} ${dish.unit} eaten from ${dish.outputProductName}.${suggestionsRefreshed ? "" : " Recipe suggestions need refresh."}`,
+      );
     });
   }
 
@@ -460,7 +503,16 @@ export default function App() {
       await household.refreshRemote();
       setPreparedDishes(await fetchPreparedDishes());
       preparedDishOperationRef.current = null;
-      actionFeedback.setMessage(`Closed ${dish.outputProductName} and discarded the remainder.`);
+      let suggestionsRefreshed = true;
+      try {
+        setRecipeSuggestions(await previewSavedRecipes(recipes));
+      } catch {
+        setRecipeSuggestions([]);
+        suggestionsRefreshed = false;
+      }
+      actionFeedback.setMessage(
+        `Closed ${dish.outputProductName} and discarded the remainder.${suggestionsRefreshed ? "" : " Recipe suggestions need refresh."}`,
+      );
     });
   }
 
@@ -469,6 +521,7 @@ export default function App() {
       pantry={householdState.pantry}
       movements={householdState.movements}
       recipes={recipes}
+      recipeSuggestions={recipeSuggestions}
       preparedDishes={preparedDishes}
       householdMembers={householdMembers}
       currentMemberId={access.memberId}

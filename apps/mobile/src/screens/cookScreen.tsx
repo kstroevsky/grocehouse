@@ -34,6 +34,7 @@ interface CookScreenProps {
   pantry: PantryItem[];
   movements: MovementItem[];
   recipes: RecipeSummary[];
+  recipeSuggestions?: RecipePreview[];
   preparedDishes: PreparedDishSummary[];
   householdMembers?: HouseholdMember[];
   currentMemberId?: string;
@@ -56,6 +57,39 @@ interface CookScreenProps {
 }
 
 const EPSILON = 1e-9;
+
+function recipeSuggestionMetrics(preview: RecipePreview): [number, number, number] {
+  let unresolved = preview.availability.issues.length > 0;
+  let missingIngredientCount = 0;
+  let missingFraction = 0;
+
+  for (const demand of preview.availability.demands) {
+    if (demand.missing === null) {
+      unresolved = true;
+      continue;
+    }
+    if (demand.missing.value <= EPSILON) continue;
+    missingIngredientCount += 1;
+    missingFraction += demand.required.value > EPSILON
+      ? demand.missing.value / demand.required.value
+      : 1;
+  }
+
+  const group = unresolved ? 2 : missingIngredientCount > 0 ? 1 : 0;
+  return [group, missingIngredientCount, missingFraction];
+}
+
+export function rankRecipeSuggestions(previews: readonly RecipePreview[]): RecipePreview[] {
+  return [...previews].sort((left, right) => {
+    const leftMetrics = recipeSuggestionMetrics(left);
+    const rightMetrics = recipeSuggestionMetrics(right);
+    return leftMetrics[0] - rightMetrics[0]
+      || leftMetrics[1] - rightMetrics[1]
+      || leftMetrics[2] - rightMetrics[2]
+      || left.recipe.name.localeCompare(right.recipe.name)
+      || left.recipe.id.localeCompare(right.recipe.id);
+  });
+}
 
 function ingredientPathKey(path: readonly string[]): string {
   return JSON.stringify(path);
@@ -205,6 +239,7 @@ export function CookScreen(props: CookScreenProps) {
   const pantryNameByProduct = new Map(pantryProducts.map((item) => [item.productId, item.displayName]));
   const pantryByLot = new Map(props.pantry.map((item) => [item.lotId, item]));
   const movementById = new Map(props.movements.map((movement) => [movement.id, movement]));
+  const recipeSuggestions = rankRecipeSuggestions(props.recipeSuggestions ?? []);
   const reviewedAmountByPath = reviewedIngredientAmounts.preview === props.preview
     ? reviewedIngredientAmounts.byPath
     : {};
@@ -338,9 +373,9 @@ export function CookScreen(props: CookScreenProps) {
           );
         })}
 
-        <Text style={styles.sectionTitle}>Saved recipes</Text>
+        <Text style={styles.sectionTitle}>What can I cook?</Text>
         {props.recipes.length === 0 ? <Text style={styles.empty}>No saved recipes yet.</Text> : null}
-        {props.recipes.map((recipe) => (
+        {props.recipes.length > 0 && recipeSuggestions.length === 0 ? props.recipes.map((recipe) => (
           <Button
             key={`${recipe.id}@${recipe.version}`}
             label={`${props.selectedRecipeId === recipe.id ? "Previewing" : "Preview"} ${recipe.name}`}
@@ -352,7 +387,42 @@ export function CookScreen(props: CookScreenProps) {
               props.onPreviewRecipe(recipe);
             }}
           />
-        ))}
+        )) : null}
+        {recipeSuggestions.map((suggestion) => {
+          const unresolved = suggestion.availability.issues.length > 0
+            || suggestion.availability.demands.some((demand) => demand.missing === null);
+          const missing = suggestion.availability.demands.filter(
+            (demand) => demand.missing !== null && demand.missing.value > EPSILON,
+          );
+          const availability = unresolved
+            ? "Needs recipe or stock conversion evidence"
+            : missing.length === 0
+              ? "Enough stock"
+              : missing.map((demand) => {
+                const displayName = pantryNameByProduct.get(demand.productId) ?? demand.productId;
+                return `Missing ${quantity(demand.missing!.value, demand.missing!.unit)} ${displayName}`;
+              }).join(" · ");
+          const recipe = {
+            ...suggestion.recipe,
+            servings: suggestion.servings,
+          };
+          return (
+            <View style={styles.card} key={`${recipe.id}@${recipe.version}`}>
+              <Text style={styles.strong}>{recipe.name}</Text>
+              <Text style={unresolved ? styles.warningText : styles.note}>{availability}</Text>
+              <Button
+                label={`${props.selectedRecipeId === recipe.id ? "Previewing" : "Preview"} ${recipe.name}`}
+                secondary
+                disabled={props.busy}
+                onPress={() => {
+                  setReviewedIngredientAmounts({ preview: null, byPath: {} });
+                  props.onReviewedIngredientAmountsChange?.();
+                  props.onPreviewRecipe(recipe);
+                }}
+              />
+            </View>
+          );
+        })}
 
         {props.preview ? (
           <View style={styles.noticeCard}>
