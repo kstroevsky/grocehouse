@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -15,7 +15,7 @@ import { registerP1Routes, type ReceiptExtractionStrategy } from "../../p1.js";
 import { pngUploadBytes } from "../../testing/receiptImageFixtures.js";
 import { createLocalReceiptMediaStore } from "../receiptMediaStore.js";
 
-type ReceiptExtractor = (imagePath: string, draftId: string) => Promise<ReceiptDraft>;
+type ReceiptExtractor = (image: Buffer, draftId: string) => Promise<ReceiptDraft>;
 
 function testDraft(draftId: string): ReceiptDraft {
   return {
@@ -333,7 +333,7 @@ test("image intake survives extraction failure and retries with stable source id
   const bytes = pngUploadBytes("durable receipt image bytes");
   let extractorCalls = 0;
   let failExtraction = true;
-  const extractor: ReceiptExtractor = async (imagePath, draftId) => {
+  const extractor: ReceiptExtractor = async (image, draftId) => {
     extractorCalls += 1;
     const intake = await db.query<{ state: string; attempt_count: number } & Record<string, unknown>>(
       `SELECT state, attempt_count FROM receipt_intakes WHERE client_intake_id=$1`,
@@ -341,7 +341,7 @@ test("image intake survives extraction failure and retries with stable source id
     );
     assert.equal(intake.rows[0]?.state, "processing", "intake must exist before OCR starts");
     assert.equal(Number(intake.rows[0]?.attempt_count), extractorCalls);
-    assert.deepEqual(await readFile(imagePath), bytes, "OCR must use the retained source image");
+    assert.deepEqual(image, bytes, "OCR must use the retained source image");
     if (failExtraction) throw new Error("simulated provider failure");
     return testDraft(draftId);
   };

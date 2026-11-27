@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -229,8 +229,7 @@ test("production API composition accepts multipart receipt uploads and retains t
     );
     const storedIntake = intake.rows[0];
     assert.ok(storedIntake);
-    const mediaPath = await mediaStore.resolvePath(storedIntake.media_storage_key, storedIntake.sha256);
-    assert.deepEqual(await readFile(mediaPath), bytes);
+    assert.deepEqual(await mediaStore.read(storedIntake.media_storage_key, storedIntake.sha256), bytes);
   } finally {
     await app.close();
     await rm(mediaRoot, { recursive: true, force: true });
@@ -256,7 +255,7 @@ test("production API rejects repeated receipt upload query identities before dur
           persistCalls += 1;
           return localStore.persist(buffer, expectedSha256);
         },
-        resolvePath: localStore.resolvePath,
+        read: localStore.read,
       },
     },
   });

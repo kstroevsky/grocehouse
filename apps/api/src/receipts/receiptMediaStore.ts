@@ -13,7 +13,7 @@ export interface PersistedReceiptMedia {
 
 export interface ReceiptMediaStore {
   persist(buffer: Buffer, expectedSha256: string): Promise<PersistedReceiptMedia>;
-  resolvePath(storageKey: string, expectedSha256: string): Promise<string>;
+  read(storageKey: string, expectedSha256: string): Promise<Buffer>;
 }
 
 function sha256(buffer: Buffer): string {
@@ -92,13 +92,13 @@ export function createLocalReceiptMediaStore(
       return { storageKey, sizeBytes: buffer.length };
     },
 
-    async resolvePath(storageKey, expectedSha256) {
+    async read(storageKey, expectedSha256) {
       const path = storagePath(root, storageKey);
       const buffer = await readFile(path);
       if (sha256(buffer) !== expectedSha256) {
         throw new Error("Persisted receipt media failed hash verification");
       }
-      return path;
+      return buffer;
     },
   };
 }

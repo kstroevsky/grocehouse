@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -247,8 +247,7 @@ test("staged transfer moves an archive above 4 MiB across restart and replays sa
     media_size_bytes: receiptBytes.length,
     sha256: digest,
   });
-  const restoredPath = await targetMediaStore.resolvePath(persisted.storageKey, digest);
-  assert.deepEqual(await readFile(restoredPath), receiptBytes);
+  assert.deepEqual(await targetMediaStore.read(persisted.storageKey, digest), receiptBytes);
 
   const replayedFinalize = await target.app.inject({
     method: "POST",

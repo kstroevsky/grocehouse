@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readFile, unlink, writeFile } from "node:fs/promises";
+import { unlink, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { openDatabase, type Database } from "../db/client.js";
 import { runMigrations } from "../db/migrationRunner.js";
@@ -174,8 +174,7 @@ async function verifyMedia(db: Database, mediaRoot: string): Promise<void> {
   assert.ok(row);
   assert.equal(row.sha256, receiptSha256);
   assert.equal(Number(row.media_size_bytes), receiptBytes.length);
-  const path = await createLocalReceiptMediaStore(mediaRoot).resolvePath(row.media_storage_key, row.sha256);
-  assert.deepEqual(await readFile(path), receiptBytes);
+  assert.deepEqual(await createLocalReceiptMediaStore(mediaRoot).read(row.media_storage_key, row.sha256), receiptBytes);
 }
 
 async function verifyLedgerAndReferences(db: Database): Promise<void> {
@@ -340,7 +339,7 @@ async function verifyMediaFailure(
     else await writeFile(path, "corrupt receipt media", "utf8");
 
     try {
-      await createLocalReceiptMediaStore(mediaRoot).resolvePath(row.media_storage_key, row.sha256);
+      await createLocalReceiptMediaStore(mediaRoot).read(row.media_storage_key, row.sha256);
       assert.fail(`expected ${mode} media verification to fail`);
     } catch (error) {
       if (mode === "missing") {

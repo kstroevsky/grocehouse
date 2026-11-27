@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
 import {
   receiptRecoveryAssignmentRequestSchema,
   receiptRecoveryCandidateRequestSchema,
@@ -220,8 +219,7 @@ export function registerReceiptRecoveryRoutes(
         request.params.draftId,
         request.params.photoId,
       );
-      const path = await receiptMediaStore.resolvePath(photo.media_storage_key, photo.sha256);
-      const buffer = await readFile(path);
+      const buffer = await receiptMediaStore.read(photo.media_storage_key, photo.sha256);
       return reply.type(photo.content_type).send(buffer);
     },
   );

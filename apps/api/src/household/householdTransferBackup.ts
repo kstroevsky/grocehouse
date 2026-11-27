@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
 import type { Database } from "../db/client.js";
 import type { ReceiptMediaStore } from "../receipts/receiptMediaStore.js";
 import {
@@ -175,8 +174,7 @@ export async function exportHouseholdTransferBackup(
   const logical = await exportHouseholdBackup(db, householdId, exportedAt);
   const objects: HouseholdTransferMediaObject[] = [];
   for (const reference of mediaReferences(logical)) {
-    const path = await mediaStore.resolvePath(reference.storageKey, reference.sha256);
-    const buffer = await readFile(path);
+    const buffer = await mediaStore.read(reference.storageKey, reference.sha256);
     if (buffer.length !== reference.sizeBytes) throw transferError(`${reference.label} size does not match retained media`);
     objects.push({
       storageKey: reference.storageKey,

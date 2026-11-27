@@ -67,7 +67,7 @@ export type RecoveryPhotoDetectionCandidate = Omit<
 
 /** Detector regions use normalized [0, 1] coordinates in the EXIF-oriented image, with a top-left origin. */
 export type RecoveryPhotoDetector = (
-  imagePath: string,
+  image: Buffer,
   context: {
     draftId: string;
     photoId: string;
@@ -413,8 +413,8 @@ async function runRecoveryPhotoDetection(
   if (!claim.runToken) throw new Error("Recovery photo detection claim did not allocate an attempt token");
 
   try {
-    const imagePath = await mediaStore.resolvePath(photo.media_storage_key, photo.sha256);
-    const detected = await detector(imagePath, {
+    const image = await mediaStore.read(photo.media_storage_key, photo.sha256);
+    const detected = await detector(image, {
       draftId,
       photoId: clientPhotoId,
       sha256: photo.sha256,
