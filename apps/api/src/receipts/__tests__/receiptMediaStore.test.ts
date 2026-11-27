@@ -6,9 +6,11 @@ import { join } from "node:path";
 import test from "node:test";
 import {
   createLocalReceiptMediaStore,
+} from "../receiptMediaStore.js";
+import {
   createObjectReceiptMediaStore,
   type ReceiptMediaObjectStore,
-} from "../receiptMediaStore.js";
+} from "../receiptObjectMediaStore.js";
 
 function memoryObjectStore(objects = new Map<string, Buffer>()): ReceiptMediaObjectStore {
   return {
