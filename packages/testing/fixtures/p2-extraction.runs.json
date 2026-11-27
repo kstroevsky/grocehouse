@@ -484,5 +484,21 @@
         }
       }
     ]
+  },
+  {
+    "receiptId": "kaufland-20260929-102244-dev",
+    "extractionRunStartedAt": "2026-11-27T21:21:46.966Z",
+    "route": {
+      "routeId": "vision-macos",
+      "provider": "vision-macos",
+      "parserVersion": "p1-ordered-columns-v1"
+    },
+    "state": "failed",
+    "elapsedMs": 5764,
+    "reviewDurationMs": null,
+    "manualCorrections": null,
+    "printedTotalMinor": null,
+    "lines": [],
+    "errorText": "OCR lines total 6175 cents but printed total is 7000 cents"
   }
 ]
