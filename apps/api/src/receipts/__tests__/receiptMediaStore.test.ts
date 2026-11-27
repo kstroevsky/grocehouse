@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -20,8 +20,7 @@ test("concurrent receipt media persistence publishes one complete content-addres
     ]);
     assert.deepEqual(first, second);
 
-    const path = await firstStore.resolvePath(first.storageKey, sha256);
-    assert.deepEqual(await readFile(path), bytes);
+    assert.deepEqual(await firstStore.read(first.storageKey, sha256), bytes);
     assert.deepEqual(await readdir(join(root, "sha256", sha256.slice(0, 2))), [sha256]);
   } finally {
     await rm(root, { recursive: true, force: true });
@@ -42,7 +41,7 @@ test("receipt media persistence repairs a corrupt object at its expected hash pa
 
     const persisted = await store.persist(bytes, sha256);
     assert.equal(persisted.storageKey, `sha256/${sha256.slice(0, 2)}/${sha256}`);
-    assert.deepEqual(await readFile(await store.resolvePath(persisted.storageKey, sha256)), bytes);
+    assert.deepEqual(await store.read(persisted.storageKey, sha256), bytes);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

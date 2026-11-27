@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -104,8 +104,7 @@ test("full transfer backup restores retained receipt bytes into a separate insta
     media_size_bytes: receiptBytes.length,
     sha256: digest,
   });
-  const restoredPath = await targetMediaStore.resolvePath(persisted.storageKey, digest);
-  assert.deepEqual(await readFile(restoredPath), receiptBytes);
+    assert.deepEqual(await targetMediaStore.read(persisted.storageKey, digest), receiptBytes);
   const restoredDescriptors = await target.db.query<{ id: string; kind: string; media_storage_key: string | null }>(
     `SELECT id,kind,media_storage_key FROM receipt_sources
      WHERE id IN ('source:fixture-transfer','source:fixture-reference-transfer') ORDER BY id`,
@@ -284,7 +283,7 @@ test("failed transfer media persistence rolls back destination database rows", a
     async persist() {
       throw new Error("simulated transfer media failure");
     },
-    resolvePath: targetMediaStore.resolvePath,
+    read: targetMediaStore.read,
   };
 
   await assert.rejects(

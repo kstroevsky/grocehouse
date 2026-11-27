@@ -1,5 +1,7 @@
 import { execFile } from "node:child_process";
-import { dirname, resolve } from "node:path";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import type { ReceiptDraft, ReceiptLineCandidate, ReceiptLineRole, SourceRegion } from "@groceries/domain";
@@ -405,13 +407,20 @@ export function buildReceiptDraftFromVisionResult(result: VisionResult, draftId:
   };
 }
 
-export async function extractReceiptFromImage(imagePath: string, draftId: string): Promise<ReceiptDraft> {
+export async function extractReceiptFromImage(image: Buffer, draftId: string): Promise<ReceiptDraft> {
   if (process.platform !== "darwin") {
     throw new Error("The current pilot OCR provider requires the macOS backend");
   }
-  const { stdout } = await execFileAsync("swift", [visionScript, imagePath], {
-    maxBuffer: 10 * 1024 * 1024,
-    timeout: 30_000,
-  });
-  return buildReceiptDraftFromVisionResult(JSON.parse(stdout) as VisionResult, draftId);
+  const directory = await mkdtemp(join(tmpdir(), "groceries-receipt-ocr-"));
+  const imagePath = join(directory, "receipt-image");
+  try {
+    await writeFile(imagePath, image);
+    const { stdout } = await execFileAsync("swift", [visionScript, imagePath], {
+      maxBuffer: 10 * 1024 * 1024,
+      timeout: 30_000,
+    });
+    return buildReceiptDraftFromVisionResult(JSON.parse(stdout) as VisionResult, draftId);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 }
