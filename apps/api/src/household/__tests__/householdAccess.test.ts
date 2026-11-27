@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import test from "node:test";
 import type { FastifyInstance } from "fastify";
 import type { Database } from "../../db/client.js";
 import { matchingMetricsSummary } from "../../matchingMetricsRead.js";
 import { createTestServer } from "../../testing/testServer.js";
+import {
+  householdSessionTokenHash,
+  issueHouseholdSession,
+} from "../sessionAccess.js";
 
 interface Access {
   householdId: string;
@@ -259,31 +262,37 @@ test("authenticated session mode derives access from bearer session state", asyn
   context.after(() => harness.app.close());
   await seedHouseholds(harness.db);
 
-  const tokenA = "test-session-token-member-a-000000000001";
-  const tokenB = "test-session-token-member-b-000000000002";
-  const tokenC = "test-session-token-member-c-000000000003";
+  const expiresAt = new Date(Date.now() + 60 * 60 * 1000);
+  const tokenA = (await issueHouseholdSession(harness.db, accessA, expiresAt)).token;
+  const tokenB = (await issueHouseholdSession(harness.db, accessB, expiresAt)).token;
+  const tokenC = (await issueHouseholdSession(harness.db, accessC, expiresAt)).token;
   const revokedToken = "test-session-token-revoked-000000000003";
   const expiredToken = "test-session-token-expired-000000000004";
-  const hash = (token: string) => createHash("sha256").update(token).digest("hex");
   await harness.db.query(
     `INSERT INTO household_sessions(token_hash, household_id, member_id, expires_at, revoked_at)
-     VALUES($1,$2,$3,NULL,NULL),
-           ($4,$2,$5,NULL,NULL),
-           ($6,$7,$8,NULL,NULL),
-           ($9,$2,$3,NULL,now()),
-           ($10,$2,$3,now() - interval '1 minute',NULL)`,
+     VALUES($1,$2,$3,NULL,now()),
+           ($4,$2,$3,now() - interval '1 minute',NULL)`,
     [
-      hash(tokenA),
+      householdSessionTokenHash(revokedToken),
       householdOne,
       memberA,
-      hash(tokenB),
-      memberB,
-      hash(tokenC),
-      householdTwo,
-      memberC,
-      hash(revokedToken),
-      hash(expiredToken),
+      householdSessionTokenHash(expiredToken),
     ],
+  );
+
+  const storedSession = await harness.db.query<{ token_hash: string } & Record<string, unknown>>(
+    "SELECT token_hash FROM household_sessions WHERE household_id=$1 AND member_id=$2 AND revoked_at IS NULL",
+    [householdOne, memberA],
+  );
+  assert.equal(storedSession.rows[0]?.token_hash, householdSessionTokenHash(tokenA));
+  assert.notEqual(storedSession.rows[0]?.token_hash, tokenA);
+  await assert.rejects(
+    issueHouseholdSession(
+      harness.db,
+      { householdId: householdOne, memberId: "member:missing" },
+      expiresAt,
+    ),
+    /membership was not found/i,
   );
 
   const missing = await harness.app.inject({ method: "GET", url: "/household/members" });
@@ -321,6 +330,20 @@ test("authenticated session mode derives access from bearer session state", asyn
       [memberA, memberB],
     );
   }
+
+  const logout = await harness.app.inject({
+    method: "DELETE",
+    url: "/session",
+    headers: { authorization: `Bearer ${tokenA}` },
+  });
+  assert.equal(logout.statusCode, 200, logout.body);
+  assert.deepEqual(logout.json(), { revoked: true });
+  const loggedOut = await harness.app.inject({
+    method: "GET",
+    url: "/household/members",
+    headers: { authorization: `Bearer ${tokenA}` },
+  });
+  assert.equal(loggedOut.statusCode, 401);
 
   const foreignHousehold = await harness.app.inject({
     method: "GET",
