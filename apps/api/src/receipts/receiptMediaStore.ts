@@ -16,6 +16,15 @@ export interface ReceiptMediaStore {
   read(storageKey: string, expectedSha256: string): Promise<Buffer>;
 }
 
+export interface ReceiptMediaObjectBody {
+  arrayBuffer(): Promise<ArrayBuffer>;
+}
+
+export interface ReceiptMediaObjectStore {
+  put(storageKey: string, bytes: Uint8Array): Promise<unknown>;
+  get(storageKey: string): Promise<ReceiptMediaObjectBody | null>;
+}
+
 function sha256(buffer: Buffer): string {
   return createHash("sha256").update(buffer).digest("hex");
 }
@@ -24,11 +33,21 @@ function storageKeyFor(hash: string): string {
   return `sha256/${hash.slice(0, 2)}/${hash}`;
 }
 
-function storagePath(root: string, storageKey: string): string {
+function requireStorageKey(storageKey: string): void {
   if (!/^sha256\/[a-f0-9]{2}\/[a-f0-9]{64}$/.test(storageKey)) {
     throw new Error("Receipt media storage key is invalid");
   }
+}
+
+function storagePath(root: string, storageKey: string): string {
+  requireStorageKey(storageKey);
   return resolve(root, storageKey);
+}
+
+function verifyMedia(buffer: Buffer, expectedSha256: string): void {
+  if (sha256(buffer) !== expectedSha256) {
+    throw new Error("Persisted receipt media failed hash verification");
+  }
 }
 
 async function hasExpectedContents(path: string, expectedSha256: string): Promise<boolean> {
@@ -95,9 +114,35 @@ export function createLocalReceiptMediaStore(
     async read(storageKey, expectedSha256) {
       const path = storagePath(root, storageKey);
       const buffer = await readFile(path);
-      if (sha256(buffer) !== expectedSha256) {
-        throw new Error("Persisted receipt media failed hash verification");
+      verifyMedia(buffer, expectedSha256);
+      return buffer;
+    },
+  };
+}
+
+export function createObjectReceiptMediaStore(objectStore: ReceiptMediaObjectStore): ReceiptMediaStore {
+  return {
+    async persist(buffer, expectedSha256) {
+      const actualSha256 = sha256(buffer);
+      if (actualSha256 !== expectedSha256) {
+        throw new Error("Receipt media hash did not match the accepted source hash");
       }
+
+      const storageKey = storageKeyFor(expectedSha256);
+      await objectStore.put(storageKey, buffer);
+      return { storageKey, sizeBytes: buffer.length };
+    },
+
+    async read(storageKey, expectedSha256) {
+      requireStorageKey(storageKey);
+      const object = await objectStore.get(storageKey);
+      if (!object) {
+        const error = new Error("Persisted receipt media was not found") as NodeJS.ErrnoException;
+        error.code = "ENOENT";
+        throw error;
+      }
+      const buffer = Buffer.from(await object.arrayBuffer());
+      verifyMedia(buffer, expectedSha256);
       return buffer;
     },
   };
