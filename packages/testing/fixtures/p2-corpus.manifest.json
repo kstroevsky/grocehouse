@@ -1,4 +1,287 @@
 {
   "version": 1,
-  "receipts": []
+  "receipts": [
+    {
+      "receiptId": "kaufland-20261112-231717-dev",
+      "retailerScope": "kaufland-nuernberg",
+      "split": "development",
+      "sourceKind": "real_redacted",
+      "sourceRef": "private/development/kaufland/20261112_231717.jpg",
+      "sourceSha256": "05d5d630cfa455a9cf576d08a92c95105081e030cd9f86ef25f5c2ff5a98fca2",
+      "frozenAt": "2026-11-27T20:47:08.000Z",
+      "shoppingContext": "repeat",
+      "eligibleStockLineIds": [],
+      "repeatAliasEligibleLineIds": [],
+      "groundTruthByLineId": {},
+      "extractionGroundTruth": {
+        "printedTotalMinor": 5666,
+        "lines": [
+          {
+            "lineId": "line-01",
+            "rawText": "Lipton Strawberry",
+            "role": "stock",
+            "paidAmountMinor": 169,
+            "acquisitionQuantity": { "value": 1, "unit": "piece" }
+          },
+          {
+            "lineId": "line-02",
+            "rawText": "Pfandartikel",
+            "role": "deposit",
+            "paidAmountMinor": 25
+          },
+          {
+            "lineId": "line-03",
+            "rawText": "Gönrgy Disco Cr.Ze",
+            "role": "stock",
+            "paidAmountMinor": 298,
+            "acquisitionQuantity": { "value": 2, "unit": "piece" },
+            "explicitCount": 2
+          },
+          {
+            "lineId": "line-04",
+            "rawText": "Pfandartikel",
+            "role": "deposit",
+            "paidAmountMinor": 50,
+            "explicitCount": 2
+          },
+          {
+            "lineId": "line-05",
+            "rawText": "Sprite Zero",
+            "role": "stock",
+            "paidAmountMinor": 99,
+            "acquisitionQuantity": { "value": 1, "unit": "piece" }
+          },
+          {
+            "lineId": "line-06",
+            "rawText": "Pfandartikel",
+            "role": "deposit",
+            "paidAmountMinor": 25
+          },
+          {
+            "lineId": "line-07",
+            "rawText": "Volvic Matcha",
+            "role": "stock",
+            "paidAmountMinor": 169,
+            "acquisitionQuantity": { "value": 1, "unit": "piece" }
+          },
+          {
+            "lineId": "line-08",
+            "rawText": "Pfandartikel",
+            "role": "deposit",
+            "paidAmountMinor": 25
+          },
+          {
+            "lineId": "line-09",
+            "rawText": "Gönrgy Lucky Ch.Ze",
+            "role": "stock",
+            "paidAmountMinor": 298,
+            "acquisitionQuantity": { "value": 2, "unit": "piece" },
+            "explicitCount": 2
+          },
+          {
+            "lineId": "line-10",
+            "rawText": "Pfandartikel",
+            "role": "deposit",
+            "paidAmountMinor": 50,
+            "explicitCount": 2
+          },
+          {
+            "lineId": "line-11",
+            "rawText": "Star.Seattle Caram",
+            "role": "stock",
+            "paidAmountMinor": 298,
+            "acquisitionQuantity": { "value": 2, "unit": "piece" },
+            "explicitCount": 2
+          },
+          {
+            "lineId": "line-12",
+            "rawText": "K Card XTRA Rabatt",
+            "role": "discount",
+            "paidAmountMinor": -40
+          },
+          {
+            "lineId": "line-13",
+            "rawText": "Gönrgy Blueberry",
+            "role": "stock",
+            "paidAmountMinor": 298,
+            "acquisitionQuantity": { "value": 2, "unit": "piece" },
+            "explicitCount": 2
+          },
+          {
+            "lineId": "line-14",
+            "rawText": "Pfandartikel",
+            "role": "deposit",
+            "paidAmountMinor": 50,
+            "explicitCount": 2
+          },
+          {
+            "lineId": "line-15",
+            "rawText": "Müllermilch Prot.",
+            "role": "stock",
+            "paidAmountMinor": 179,
+            "acquisitionQuantity": { "value": 1, "unit": "piece" }
+          },
+          {
+            "lineId": "line-16",
+            "rawText": "Pfandartikel",
+            "role": "deposit",
+            "paidAmountMinor": 25
+          },
+          {
+            "lineId": "line-17",
+            "rawText": "Cocolyte Passions.",
+            "role": "stock",
+            "paidAmountMinor": 139,
+            "acquisitionQuantity": { "value": 1, "unit": "piece" }
+          },
+          {
+            "lineId": "line-18",
+            "rawText": "Pfandartikel",
+            "role": "deposit",
+            "paidAmountMinor": 25
+          },
+          {
+            "lineId": "line-19",
+            "rawText": "Cocolyte Limette",
+            "role": "stock",
+            "paidAmountMinor": 139,
+            "acquisitionQuantity": { "value": 1, "unit": "piece" }
+          },
+          {
+            "lineId": "line-20",
+            "rawText": "Pfandartikel",
+            "role": "deposit",
+            "paidAmountMinor": 25
+          },
+          {
+            "lineId": "line-21",
+            "rawText": "Alpro Matcha Drink",
+            "role": "stock",
+            "paidAmountMinor": 299,
+            "acquisitionQuantity": { "value": 1, "unit": "piece" }
+          },
+          {
+            "lineId": "line-22",
+            "rawText": "Oatly Hafer Matcha",
+            "role": "stock",
+            "paidAmountMinor": 329,
+            "acquisitionQuantity": { "value": 1, "unit": "piece" }
+          },
+          {
+            "lineId": "line-23",
+            "rawText": "Eiersalat mit Senf",
+            "role": "stock",
+            "paidAmountMinor": 87,
+            "acquisitionQuantity": { "value": 1, "unit": "piece" }
+          },
+          {
+            "lineId": "line-24",
+            "rawText": "KGold.getr.Tomaten",
+            "role": "stock",
+            "paidAmountMinor": 139,
+            "acquisitionQuantity": { "value": 1, "unit": "piece" }
+          },
+          {
+            "lineId": "line-25",
+            "rawText": "KGold.getr.Tomaten",
+            "role": "stock",
+            "paidAmountMinor": 139,
+            "acquisitionQuantity": { "value": 1, "unit": "piece" }
+          },
+          {
+            "lineId": "line-26",
+            "rawText": "KGold.getr.Tomaten",
+            "role": "stock",
+            "paidAmountMinor": 139,
+            "acquisitionQuantity": { "value": 1, "unit": "piece" }
+          },
+          {
+            "lineId": "line-27",
+            "rawText": "Grapefruit Sweetie",
+            "role": "stock",
+            "paidAmountMinor": 99,
+            "acquisitionQuantity": { "value": 1, "unit": "piece" }
+          },
+          {
+            "lineId": "line-28",
+            "rawText": "KGold Grana Padano",
+            "role": "stock",
+            "paidAmountMinor": 518,
+            "acquisitionQuantity": { "value": 2, "unit": "piece" },
+            "explicitCount": 2
+          },
+          {
+            "lineId": "line-29",
+            "rawText": "Romatomaten 500g",
+            "role": "stock",
+            "paidAmountMinor": 298,
+            "acquisitionQuantity": { "value": 2, "unit": "piece" },
+            "packageQuantity": { "value": 500, "unit": "g" },
+            "explicitCount": 2
+          },
+          {
+            "lineId": "line-30",
+            "rawText": "Oetk.Mousse",
+            "role": "stock",
+            "paidAmountMinor": 118,
+            "acquisitionQuantity": { "value": 2, "unit": "piece" },
+            "explicitCount": 2
+          },
+          {
+            "lineId": "line-31",
+            "rawText": "Orangen 2kg St",
+            "role": "stock",
+            "paidAmountMinor": 119,
+            "acquisitionQuantity": { "value": 1, "unit": "piece" },
+            "packageQuantity": { "value": 2, "unit": "kg" }
+          },
+          {
+            "lineId": "line-32",
+            "rawText": "Dem. Haferdrink vg",
+            "role": "stock",
+            "paidAmountMinor": 174,
+            "acquisitionQuantity": { "value": 1, "unit": "piece" }
+          },
+          {
+            "lineId": "line-33",
+            "rawText": "Kiwiberries 125g",
+            "role": "stock",
+            "paidAmountMinor": 117,
+            "acquisitionQuantity": { "value": 1, "unit": "piece" },
+            "packageQuantity": { "value": 125, "unit": "g" }
+          },
+          {
+            "lineId": "line-34",
+            "rawText": "Granataepfel St.",
+            "role": "stock",
+            "paidAmountMinor": 297,
+            "acquisitionQuantity": { "value": 3, "unit": "piece" },
+            "explicitCount": 3
+          },
+          {
+            "lineId": "line-35",
+            "rawText": "Paprika rot spitz",
+            "role": "stock",
+            "paidAmountMinor": 199,
+            "acquisitionQuantity": { "value": 1, "unit": "piece" }
+          },
+          {
+            "lineId": "line-36",
+            "rawText": "Mungobohnen 200g",
+            "role": "stock",
+            "paidAmountMinor": 199,
+            "acquisitionQuantity": { "value": 1, "unit": "piece" },
+            "packageQuantity": { "value": 200, "unit": "g" }
+          },
+          {
+            "lineId": "line-37",
+            "rawText": "Papiertasche",
+            "role": "bag",
+            "paidAmountMinor": 50,
+            "explicitCount": 2
+          }
+        ]
+      }
+    }
+  ]
 }
