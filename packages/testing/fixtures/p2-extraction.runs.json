@@ -364,5 +364,125 @@
         "paidAmountMinor": 50
       }
     ]
+  },
+  {
+    "receiptId": "e-center-20261112-231550-dev",
+    "extractionRunStartedAt": "2026-11-27T21:01:42.378Z",
+    "route": {
+      "routeId": "vision-macos",
+      "provider": "vision-macos",
+      "parserVersion": "p1-ordered-columns-v1"
+    },
+    "state": "completed",
+    "elapsedMs": 5683,
+    "reviewDurationMs": null,
+    "manualCorrections": null,
+    "printedTotalMinor": 2015,
+    "lines": [
+      {
+        "groundTruthLineId": "line-01",
+        "rawText": "SPRITE ZERO 1,25L",
+        "role": "stock",
+        "paidAmountMinor": 111,
+        "acquisitionQuantity": {
+          "value": 1,
+          "unit": "piece"
+        },
+        "packageQuantity": {
+          "value": 1.25,
+          "unit": "l"
+        }
+      },
+      {
+        "groundTruthLineId": "line-02",
+        "rawText": "PFAND",
+        "role": "deposit",
+        "paidAmountMinor": 25
+      },
+      {
+        "groundTruthLineId": "line-03",
+        "rawText": "App Preis / Rabatt",
+        "role": "discount",
+        "paidAmountMinor": -12
+      },
+      {
+        "groundTruthLineId": "line-04",
+        "rawText": "MANGOS",
+        "role": "stock",
+        "paidAmountMinor": 400,
+        "acquisitionQuantity": {
+          "value": 4,
+          "unit": "piece"
+        },
+        "explicitCount": 4
+      },
+      {
+        "groundTruthLineId": "line-05",
+        "rawText": "TANTE F.PLUND: 2",
+        "role": "stock",
+        "paidAmountMinor": 458,
+        "acquisitionQuantity": {
+          "value": 2,
+          "unit": "piece"
+        },
+        "explicitCount": 2
+      },
+      {
+        "groundTruthLineId": "line-06",
+        "rawText": "FLEISCH KG ERM.",
+        "role": "stock",
+        "paidAmountMinor": 100,
+        "acquisitionQuantity": {
+          "value": 1,
+          "unit": "piece"
+        }
+      },
+      {
+        "groundTruthLineId": "line-07",
+        "rawText": "COCA-COLA 6X1,25L/",
+        "role": "stock",
+        "paidAmountMinor": 666,
+        "acquisitionQuantity": {
+          "value": 1,
+          "unit": "piece"
+        },
+        "packageQuantity": {
+          "value": 7.5,
+          "unit": "l"
+        }
+      },
+      {
+        "groundTruthLineId": "line-08",
+        "rawText": "PFAND",
+        "role": "deposit",
+        "paidAmountMinor": 150
+      },
+      {
+        "groundTruthLineId": "line-09",
+        "rawText": "App Preis / Rabatt",
+        "role": "discount",
+        "paidAmountMinor": -72
+      },
+      {
+        "groundTruthLineId": "line-10",
+        "rawText": "G&G STREU.MEER",
+        "role": "stock",
+        "paidAmountMinor": 89,
+        "acquisitionQuantity": {
+          "value": 1,
+          "unit": "piece"
+        }
+      },
+      {
+        "groundTruthLineId": "line-11",
+        "rawText": "AEPFEL",
+        "role": "stock",
+        "paidAmountMinor": 100,
+        "acquisitionQuantity": {
+          "value": 1,
+          "unit": "piece"
+        }
+      }
+    ]
   }
 ]
