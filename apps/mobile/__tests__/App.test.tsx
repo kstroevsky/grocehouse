@@ -532,6 +532,12 @@ test("App entry flow wires navigation through every rendered mobile screen", asy
     id: "mobile:Pantry recipe",
     version: 4,
     name: "Pantry recipe",
+    ingredients: [{
+      id: "ingredient-1",
+      kind: "product",
+      productId: pantryItem.productId,
+      quantity: { value: 1, unit: pantryItem.unit },
+    }],
   })));
   await waitFor(() => expect(previewRecipeVersion).toHaveBeenCalledWith("mobile:Pantry recipe", 4, 1));
   expect(fetchRecipes).toHaveBeenCalledTimes(2);

@@ -338,12 +338,12 @@ export default function App() {
         version: currentVersion + 1,
         name: draft.name,
         servings: draft.servings,
-        ingredients: [{
-          id: "ingredient-1",
-          kind: "product",
-          productId: draft.productId,
-          quantity: { value: draft.quantity, unit: draft.unit },
-        }],
+        ingredients: draft.ingredients.map((ingredient, index) => ({
+          id: `ingredient-${index + 1}`,
+          kind: "product" as const,
+          productId: ingredient.productId,
+          quantity: { value: ingredient.quantity, unit: ingredient.unit },
+        })),
       };
       const saved = await saveRecipeVersion(recipe);
       const [nextRecipes, preview] = await Promise.all([

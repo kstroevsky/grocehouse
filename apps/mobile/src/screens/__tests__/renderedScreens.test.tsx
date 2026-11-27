@@ -316,12 +316,51 @@ test("cook saves a pantry recipe and renders stock-aware preview evidence", () =
   expect(onSaveRecipe).toHaveBeenCalledWith({
     name: "Pantry recipe",
     servings: 1,
-    productId: "product-1",
-    quantity: 1,
-    unit: "piece",
+    ingredients: [{ productId: "product-1", quantity: 1, unit: "piece" }],
   });
   fireEvent.press(screen.getByRole("button", { name: "Back to Kitchen" }));
   expect(onBack).toHaveBeenCalledTimes(1);
+});
+
+test("cook saves multiple pantry ingredients in one recipe draft", () => {
+  const onSaveRecipe = jest.fn();
+  render(
+    <CookScreen
+      pantry={[
+        pantryItem(1),
+        { ...pantryItem(2), displayName: "Beans" },
+      ]}
+      movements={[]}
+      recipes={[]}
+      preparedDishes={[]}
+      preview={null}
+      selectedRecipeId={null}
+      busy={false}
+      message={null}
+      error={null}
+      onSaveRecipe={onSaveRecipe}
+      onPreviewRecipe={jest.fn()}
+      onCookRecipe={jest.fn()}
+      onEatPreparedDish={jest.fn()}
+      onClosePreparedDish={jest.fn()}
+      onBack={jest.fn()}
+    />,
+  );
+
+  fireEvent.changeText(screen.getByLabelText("Recipe ingredient 1 amount"), "2");
+  fireEvent.press(screen.getByRole("button", { name: "Add recipe ingredient" }));
+  fireEvent.press(screen.getByRole("button", { name: "Use Beans as recipe ingredient 2" }));
+  fireEvent.changeText(screen.getByLabelText("Recipe ingredient 2 amount"), "0.5");
+  fireEvent.press(screen.getByRole("button", { name: "Save recipe and preview" }));
+
+  expect(onSaveRecipe).toHaveBeenCalledWith({
+    name: "Pantry recipe",
+    servings: 1,
+    ingredients: [
+      { productId: "product-1", quantity: 2, unit: "piece" },
+      { productId: "product-2", quantity: 0.5, unit: "piece" },
+    ],
+  });
 });
 
 test("cook reviews deterministic lot deductions before committing", () => {

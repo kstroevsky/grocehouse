@@ -17,9 +17,11 @@ import { styles } from "../ui/appStyles";
 export interface CookRecipeDraft {
   name: string;
   servings: number;
-  productId: string;
-  quantity: number;
-  unit: PantryItem["unit"];
+  ingredients: Array<{
+    productId: string;
+    quantity: number;
+    unit: PantryItem["unit"];
+  }>;
 }
 
 export interface PreparedDishMealDraft {
@@ -159,8 +161,12 @@ export function CookScreen(props: CookScreenProps) {
   const pantryProducts = [...new Map(props.pantry.map((item) => [item.productId, item])).values()];
   const [recipeName, setRecipeName] = useState("Pantry recipe");
   const [servingsInput, setServingsInput] = useState("1");
-  const [quantityInput, setQuantityInput] = useState("1");
-  const [selectedProductId, setSelectedProductId] = useState("");
+  const [recipeIngredients, setRecipeIngredients] = useState<Array<{
+    key: number;
+    productId: string;
+    quantityInput: string;
+  }>>([{ key: 1, productId: "", quantityInput: "1" }]);
+  const [nextRecipeIngredientKey, setNextRecipeIngredientKey] = useState(2);
   const [mealQuantityInputs, setMealQuantityInputs] = useState<Record<string, string>>({});
   const [mealMemberInputs, setMealMemberInputs] = useState<Record<string, string>>({});
   const [mealEventAtInputs, setMealEventAtInputs] = useState<Record<string, string>>({});
@@ -171,10 +177,20 @@ export function CookScreen(props: CookScreenProps) {
   const linkedMovementByPath = linkedMovementSelection.preview === props.preview
     ? linkedMovementSelection.byPath
     : {};
-  const selectedProduct = pantryProducts.find((item) => item.productId === selectedProductId) ?? pantryProducts[0];
   const servings = positiveNumber(servingsInput);
-  const ingredientQuantity = positiveNumber(quantityInput);
-  const canSave = Boolean(recipeName.trim() && servings && ingredientQuantity && selectedProduct);
+  const recipeIngredientDrafts = recipeIngredients.map((ingredient) => {
+    const product = pantryProducts.find((item) => item.productId === ingredient.productId) ?? pantryProducts[0];
+    const amount = positiveNumber(ingredient.quantityInput);
+    return product && amount !== null
+      ? { productId: product.productId, quantity: amount, unit: product.unit }
+      : null;
+  });
+  const canSave = Boolean(
+    recipeName.trim() &&
+    servings &&
+    recipeIngredientDrafts.length > 0 &&
+    recipeIngredientDrafts.every((ingredient) => ingredient !== null),
+  );
   const pantryNameByProduct = new Map(pantryProducts.map((item) => [item.productId, item.displayName]));
   const pantryByLot = new Map(props.pantry.map((item) => [item.lotId, item]));
   const movementById = new Map(props.movements.map((movement) => [movement.id, movement]));
@@ -414,41 +430,70 @@ export function CookScreen(props: CookScreenProps) {
                 editable={!props.busy}
                 keyboardType="decimal-pad"
               />
-              <Text style={styles.label}>Amount</Text>
-              <TextInput
-                accessibilityLabel="Recipe ingredient amount"
-                style={styles.correctionInput}
-                value={quantityInput}
-                onChangeText={setQuantityInput}
-                editable={!props.busy}
-                keyboardType="decimal-pad"
-              />
             </View>
-            <Text style={styles.note}>
-              Selected ingredient · {selectedProduct?.displayName} · {selectedProduct?.unit}
-            </Text>
-            <View style={styles.identityList}>
-              {pantryProducts.map((item) => (
-                <SmallButton
-                  key={item.productId}
-                  label={`Use ${item.displayName} as recipe ingredient`}
-                  text={item.displayName}
-                  disabled={props.busy}
-                  onPress={() => setSelectedProductId(item.productId)}
-                />
-              ))}
-            </View>
+            {recipeIngredients.map((ingredient, index) => {
+              const selectedProduct = pantryProducts.find((item) => item.productId === ingredient.productId) ?? pantryProducts[0];
+              return (
+                <View style={styles.card} key={ingredient.key}>
+                  <Text style={styles.strong}>Ingredient {index + 1}</Text>
+                  <View style={styles.correctionRow}>
+                    <Text style={styles.label}>Amount</Text>
+                    <TextInput
+                      accessibilityLabel={`Recipe ingredient ${index + 1} amount`}
+                      style={styles.correctionInput}
+                      value={ingredient.quantityInput}
+                      onChangeText={(value) => setRecipeIngredients((current) => current.map((entry) =>
+                        entry.key === ingredient.key ? { ...entry, quantityInput: value } : entry
+                      ))}
+                      editable={!props.busy}
+                      keyboardType="decimal-pad"
+                    />
+                    <Text style={styles.label}>{selectedProduct?.unit}</Text>
+                  </View>
+                  <Text style={styles.note}>Selected · {selectedProduct?.displayName}</Text>
+                  <View style={styles.identityList}>
+                    {pantryProducts.map((item) => (
+                      <SmallButton
+                        key={item.productId}
+                        label={`Use ${item.displayName} as recipe ingredient ${index + 1}`}
+                        text={item.productId === selectedProduct?.productId ? `${item.displayName} ✓` : item.displayName}
+                        disabled={props.busy}
+                        onPress={() => setRecipeIngredients((current) => current.map((entry) =>
+                          entry.key === ingredient.key ? { ...entry, productId: item.productId } : entry
+                        ))}
+                      />
+                    ))}
+                  </View>
+                  {recipeIngredients.length > 1 ? (
+                    <SmallButton
+                      label={`Remove recipe ingredient ${index + 1}`}
+                      text="Remove ingredient"
+                      disabled={props.busy}
+                      onPress={() => setRecipeIngredients((current) => current.filter((entry) => entry.key !== ingredient.key))}
+                    />
+                  ) : null}
+                </View>
+              );
+            })}
+            <Button
+              label="Add recipe ingredient"
+              secondary
+              disabled={props.busy}
+              onPress={() => {
+                const key = nextRecipeIngredientKey;
+                setNextRecipeIngredientKey(key + 1);
+                setRecipeIngredients((current) => [...current, { key, productId: "", quantityInput: "1" }]);
+              }}
+            />
             <Button
               label="Save recipe and preview"
               disabled={props.busy || !canSave}
               onPress={() => {
-                if (!selectedProduct || servings === null || ingredientQuantity === null) return;
+                if (servings === null || recipeIngredientDrafts.some((ingredient) => ingredient === null)) return;
                 props.onSaveRecipe({
                   name: recipeName.trim(),
                   servings,
-                  productId: selectedProduct.productId,
-                  quantity: ingredientQuantity,
-                  unit: selectedProduct.unit,
+                  ingredients: recipeIngredientDrafts.filter((ingredient): ingredient is NonNullable<typeof ingredient> => ingredient !== null),
                 });
               }}
             />
