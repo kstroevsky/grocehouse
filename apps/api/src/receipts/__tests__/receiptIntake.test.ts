@@ -12,6 +12,7 @@ import type { Database } from "../../db/client.js";
 import { createTestDatabase } from "../../db/testDatabase.js";
 import { buildReceiptDraftFromVisionResult } from "../../ocr/receiptOcr.js";
 import { registerP1Routes, type ReceiptExtractionStrategy } from "../../p1.js";
+import { createNodeP1RouteDependencies } from "../../p1NodeDependencies.js";
 import { pngUploadBytes } from "../../testing/receiptImageFixtures.js";
 import { createLocalReceiptMediaStore } from "../receiptMediaStore.js";
 
@@ -50,13 +51,13 @@ async function createApp(
 ): Promise<FastifyInstance> {
   const app = Fastify({ logger: false });
   await app.register(multipart, { limits: { files: 1, fileSize: 1024 * 1024 } });
-  registerP1Routes(app, db, {
+  registerP1Routes(app, db, createNodeP1RouteDependencies({
     receiptExtractor,
     receiptExtractorIdentity: { provider: "test-ocr", parserVersion: "test-parser-v1" },
     receiptFallbackExtractors,
     receiptMediaStore: createLocalReceiptMediaStore(mediaRoot),
     processingOwner,
-  });
+  }));
   await app.ready();
   return app;
 }

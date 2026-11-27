@@ -1,9 +1,8 @@
-import { randomUUID } from "node:crypto";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import {
   type ReceiptDraft,
 } from "@groceries/domain";
-import type { Database } from "./db/client.js";
+import type { Database } from "./db/database.js";
 import {
   historyMovements,
   historyPrices,
@@ -25,15 +24,8 @@ import {
   type RecoveryPhotoDetector,
   type RecoveryPhotoDetectorIdentity,
 } from "./receipts/receiptRecovery.js";
-import { extractReceiptFromImage, receiptOcrIdentity } from "./ocr/receiptOcr.js";
-import {
-  createLocalReceiptMediaStore,
-  type ReceiptMediaStore,
-} from "./receipts/receiptMediaStore.js";
-import {
-  createLocalHouseholdTransferStore,
-  type HouseholdTransferStore,
-} from "./household/householdTransferStore.js";
+import type { ReceiptMediaStore } from "./receipts/receiptMediaStore.js";
+import type { HouseholdTransferStore } from "./household/householdTransferStore.js";
 import {
   loadProducts,
   requireAccessibleProduct,
@@ -84,16 +76,18 @@ import {
 export interface P1RouteDependencies {
   allowLegacyAccess?: boolean;
   requireAuthenticatedSession?: boolean;
-  receiptExtractor?: ReceiptExtractor;
-  receiptExtractorIdentity?: ReceiptExtractorIdentity;
+  receiptExtractor: ReceiptExtractor;
+  receiptExtractorIdentity: ReceiptExtractorIdentity;
   receiptFallbackExtractors?: ReceiptExtractionStrategy[];
-  receiptMediaStore?: ReceiptMediaStore;
-  householdTransferStore?: HouseholdTransferStore;
+  receiptMediaStore: ReceiptMediaStore;
+  householdTransferStore: HouseholdTransferStore;
   recoveryPhotoDetector?: RecoveryPhotoDetector;
   recoveryPhotoDetectorIdentity?: RecoveryPhotoDetectorIdentity;
-  processingOwner?: string;
+  processingOwner: string;
   fixtureReceipts?: Readonly<Record<"edeka" | "kaufland", ReceiptDraft>>;
 }
+
+export type P1RouteDependencyOverrides = Partial<P1RouteDependencies>;
 
 export type { ReceiptExtractionStrategy } from "./receipts/receiptExtraction.js";
 export type {
@@ -137,21 +131,19 @@ function isHouseholdOwnedProductId(productId: string): boolean {
   return isProvisionalProductId(productId) || productId.startsWith("product:") || productId.startsWith("generic:");
 }
 
-export function registerP1Routes(app: FastifyInstance, db: Database, dependencies: P1RouteDependencies = {}) {
-  const receiptExtractor = dependencies.receiptExtractor ?? extractReceiptFromImage;
-  const receiptExtractorIdentity = dependencies.receiptExtractorIdentity ?? receiptOcrIdentity;
+export function registerP1Routes(app: FastifyInstance, db: Database, dependencies: P1RouteDependencies) {
   const receiptExtractionStrategies: ReceiptExtractionStrategy[] = [
-    { extractor: receiptExtractor, identity: receiptExtractorIdentity },
+    { extractor: dependencies.receiptExtractor, identity: dependencies.receiptExtractorIdentity },
     ...(dependencies.receiptFallbackExtractors ?? []),
   ];
-  const receiptMediaStore = dependencies.receiptMediaStore ?? createLocalReceiptMediaStore();
-  const householdTransferStore = dependencies.householdTransferStore ?? createLocalHouseholdTransferStore();
+  const receiptMediaStore = dependencies.receiptMediaStore;
+  const householdTransferStore = dependencies.householdTransferStore;
   const recoveryPhotoDetector = dependencies.recoveryPhotoDetector;
   const recoveryPhotoDetectorIdentity = dependencies.recoveryPhotoDetectorIdentity;
   if ((recoveryPhotoDetector === undefined) !== (recoveryPhotoDetectorIdentity === undefined)) {
     throw new Error("Recovery photo detector and identity must be configured together");
   }
-  const processingOwner = dependencies.processingOwner ?? randomUUID();
+  const processingOwner = dependencies.processingOwner;
   const receiptExtraction = createReceiptExtractionService({
     db,
     mediaStore: receiptMediaStore,
