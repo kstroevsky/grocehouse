@@ -60,6 +60,7 @@ import {
 } from "./routes/inventory/inventoryRoutes.js";
 import { registerHouseholdRoutes } from "./routes/household/householdRoutes.js";
 import { registerHouseholdTransferRoutes } from "./routes/household/householdTransferRoutes.js";
+import { registerSessionRoutes } from "./routes/household/sessionRoutes.js";
 import { registerStocktakeRoutes } from "./routes/inventory/stocktakeRoutes.js";
 import { registerReceiptReviewRoutes } from "./routes/receipts/receiptReviewRoutes.js";
 import { registerReceiptRecoveryRoutes } from "./routes/receipts/receiptRecoveryRoutes.js";
@@ -273,6 +274,8 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
     receiptMediaStore,
     transferStore: householdTransferStore,
   });
+
+  registerSessionRoutes(app, { db, apiError });
 
   registerPreparationRoutes(app, { db, accessFor, loadPantry, apiError });
 

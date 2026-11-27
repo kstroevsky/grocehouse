@@ -9,6 +9,7 @@
     "start": "tsx src/server.ts",
     "db:migrate": "tsx src/db/migrate.ts",
     "db:seed": "tsx src/db/seed.ts",
+    "session:issue": "tsx src/household/sessionAdmin.ts issue",
     "db:reset": "tsx src/db/reset.ts",
     "db:smoke": "tsx src/db/smoke.ts",
     "db:pglite:backup": "tsx src/db/pgliteRecovery.ts backup",
