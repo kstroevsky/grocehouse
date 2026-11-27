@@ -282,6 +282,101 @@
           }
         ]
       }
+    },
+    {
+      "receiptId": "e-center-20261112-231550-dev",
+      "retailerScope": "e-center-plaerrer-nuernberg",
+      "split": "development",
+      "sourceKind": "real_redacted",
+      "sourceRef": "private/development/e-center/20261112_231550.jpg",
+      "sourceSha256": "0a110e5087afcb2678eb055bd984c484659d27ca2a361aa3ef8c05e7dca54092",
+      "frozenAt": "2026-11-27T21:01:05.716Z",
+      "shoppingContext": "repeat",
+      "eligibleStockLineIds": [],
+      "repeatAliasEligibleLineIds": [],
+      "groundTruthByLineId": {},
+      "extractionGroundTruth": {
+        "printedTotalMinor": 2015,
+        "lines": [
+          {
+            "lineId": "line-01",
+            "rawText": "SPRITE ZERO 1,25L",
+            "role": "stock",
+            "paidAmountMinor": 111,
+            "acquisitionQuantity": { "value": 1, "unit": "piece" },
+            "packageQuantity": { "value": 1.25, "unit": "l" }
+          },
+          {
+            "lineId": "line-02",
+            "rawText": "PFAND",
+            "role": "deposit",
+            "paidAmountMinor": 25
+          },
+          {
+            "lineId": "line-03",
+            "rawText": "App Preis / Rabatt",
+            "role": "discount",
+            "paidAmountMinor": -12
+          },
+          {
+            "lineId": "line-04",
+            "rawText": "MANGOS",
+            "role": "stock",
+            "paidAmountMinor": 400,
+            "acquisitionQuantity": { "value": 4, "unit": "piece" },
+            "explicitCount": 4
+          },
+          {
+            "lineId": "line-05",
+            "rawText": "TANTE F. PLUND",
+            "role": "stock",
+            "paidAmountMinor": 458,
+            "acquisitionQuantity": { "value": 2, "unit": "piece" },
+            "explicitCount": 2
+          },
+          {
+            "lineId": "line-06",
+            "rawText": "FLEISCH KG ERM.",
+            "role": "stock",
+            "paidAmountMinor": 100,
+            "acquisitionQuantity": { "value": 1, "unit": "piece" }
+          },
+          {
+            "lineId": "line-07",
+            "rawText": "COCA-COLA 6X1,25L",
+            "role": "stock",
+            "paidAmountMinor": 666,
+            "acquisitionQuantity": { "value": 1, "unit": "piece" },
+            "packageQuantity": { "value": 7.5, "unit": "l" }
+          },
+          {
+            "lineId": "line-08",
+            "rawText": "PFAND",
+            "role": "deposit",
+            "paidAmountMinor": 150
+          },
+          {
+            "lineId": "line-09",
+            "rawText": "App Preis / Rabatt",
+            "role": "discount",
+            "paidAmountMinor": -72
+          },
+          {
+            "lineId": "line-10",
+            "rawText": "G&G STREU.MEER",
+            "role": "stock",
+            "paidAmountMinor": 89,
+            "acquisitionQuantity": { "value": 1, "unit": "piece" }
+          },
+          {
+            "lineId": "line-11",
+            "rawText": "AEPFEL",
+            "role": "stock",
+            "paidAmountMinor": 100,
+            "acquisitionQuantity": { "value": 1, "unit": "piece" }
+          }
+        ]
+      }
     }
   ]
 }
