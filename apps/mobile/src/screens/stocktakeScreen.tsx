@@ -1,6 +1,7 @@
 import { StatusBar } from "expo-status-bar";
+import { useState } from "react";
 import { Pressable, ScrollView, Text, TextInput, View } from "react-native";
-import type { StocktakeItem, StocktakeSession } from "@groceries/domain";
+import type { StocktakeItem, StocktakeObservationViewType, StocktakeSession } from "@groceries/domain";
 import { Button } from "../ui/appControls";
 import { styles } from "../ui/appStyles";
 import { quantity } from "../ui/displayFormatting";
@@ -14,12 +15,16 @@ export function StocktakeScreen(props: {
   error: string | null;
   onInputChange: (value: string) => void;
   onReviewItem: (item: StocktakeItem, action: "count" | "skip") => void;
+  onChooseObservation: (viewType: StocktakeObservationViewType) => void;
+  onTakeObservation: (viewType: StocktakeObservationViewType) => void;
   onApply: () => void;
   onCancel: () => void;
   onBack: () => void;
 }) {
+  const [observationViewType, setObservationViewType] = useState<StocktakeObservationViewType>("overview");
   const model = stocktakeScreenModel(props.stocktake, props.input);
   const currentItem = model.currentItem;
+  const observations = props.stocktake.observations ?? [];
 
   return (
     <View style={styles.screen}>
@@ -38,6 +43,40 @@ export function StocktakeScreen(props: {
           >
             <Text style={styles.link}>Kitchen</Text>
           </Pressable>
+        </View>
+
+        <Text style={styles.sectionTitle}>Photos</Text>
+        <View style={styles.card}>
+          <Text style={styles.strong}>{observations.length} photo{observations.length === 1 ? "" : "s"} retained</Text>
+          <Text style={styles.note}>Purpose · {observationViewType === "overview" ? "Overview" : "Perspective"}</Text>
+          <Button
+            label="Overview"
+            secondary={observationViewType !== "overview"}
+            disabled={props.busy}
+            onPress={() => setObservationViewType("overview")}
+          />
+          <Button
+            label="Perspective"
+            secondary={observationViewType !== "perspective"}
+            disabled={props.busy}
+            onPress={() => setObservationViewType("perspective")}
+          />
+          <Button
+            label="Take stocktake photo"
+            disabled={props.busy}
+            onPress={() => props.onTakeObservation(observationViewType)}
+          />
+          <Button
+            label="Choose stocktake photo"
+            secondary
+            disabled={props.busy}
+            onPress={() => props.onChooseObservation(observationViewType)}
+          />
+          {observations.map((observation) => (
+            <Text style={styles.note} key={observation.id}>
+              {observation.viewType === "overview" ? "Overview" : observation.viewType === "perspective" ? "Perspective" : observation.viewType} photo
+            </Text>
+          ))}
         </View>
 
         {currentItem ? (

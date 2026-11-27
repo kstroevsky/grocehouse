@@ -38,6 +38,7 @@ import {
   updateDraftPrintedTotal,
   updateStocktakeItem,
   uploadRecoveryPhoto,
+  uploadStocktakeObservation,
   uploadHouseholdTransferImportChunk,
 } from "../../api";
 import { getMobileAccessContext } from "../../household/accessContext";
@@ -803,6 +804,43 @@ test("receipt multipart uploads honor detected content types when filenames are 
     assert.deepEqual(form.entries, [{
       name: "file",
       value: { uri: "file:///recovery/normalized.jpg", name: "photo.HEIC", type: "image/jpeg" },
+    }]);
+  }));
+});
+
+test("stocktake observation upload sends authenticated multipart evidence and metadata", async () => {
+  const returnedStocktake = {
+    id: "stocktake /one",
+    state: "open",
+    createdAt: "2026-11-27T12:00:00.000Z",
+    items: [],
+    observations: [],
+  };
+  await withRecordingFormData(() => withFetch(() => jsonResponse({ stocktake: returnedStocktake }), async (requests) => {
+    assert.deepEqual(await uploadStocktakeObservation({
+      sessionId: "stocktake /one",
+      observationId: "observation?one",
+      viewType: "perspective",
+      uri: "file:///stocktake/fridge.png",
+      originalName: "Fridge.PNG",
+      contentType: "image/png",
+      capturedAt: "2026-11-27T12:34:56.000Z",
+    }), returnedStocktake);
+
+    const request = requests[0];
+    const url = requestUrl(request);
+    assert.ok(url.pathname.endsWith("/stocktakes/stocktake%20%2Fone/observations"));
+    assert.equal(url.searchParams.get("observationId"), "observation?one");
+    assert.equal(url.searchParams.get("viewType"), "perspective");
+    assert.equal(url.searchParams.get("capturedAt"), "2026-11-27T12:34:56.000Z");
+    assert.equal(request.init?.method, "POST");
+    assert.ok(request.init?.signal instanceof AbortSignal);
+    assert.equal(requestHeaders(request).get("content-type"), null);
+    assert.equal(requestHeaders(request).has("x-groceries-household-id"), true);
+    const form = request.init?.body as unknown as RecordingFormData;
+    assert.deepEqual(form.entries, [{
+      name: "file",
+      value: { uri: "file:///stocktake/fridge.png", name: "Fridge.PNG", type: "image/png" },
     }]);
   }));
 });

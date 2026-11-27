@@ -1,5 +1,5 @@
 import { Directory, File, Paths } from "expo-file-system";
-import { ImageManipulator, SaveFormat } from "expo-image-manipulator";
+import { normalizeImageSourceToJpeg, releaseNormalizedImageSource } from "../../media/imageSource";
 import {
   jpegReceiptFileName,
   receiptImageUploadDecision,
@@ -40,27 +40,14 @@ export async function normalizeReceiptImageSource(source: {
   uri: string;
   originalName: string;
 }): Promise<{ uri: string; originalName: string }> {
-  const context = ImageManipulator.manipulate(source.uri);
-  try {
-    const image = await context.renderAsync();
-    try {
-      const normalized = await image.saveAsync({ compress: 1, format: SaveFormat.JPEG });
-      return { uri: normalized.uri, originalName: jpegReceiptFileName(source.originalName) };
-    } finally {
-      image.release();
-    }
-  } finally {
-    context.release();
-  }
+  return {
+    uri: await normalizeImageSourceToJpeg(source.uri),
+    originalName: jpegReceiptFileName(source.originalName),
+  };
 }
 
 export function releaseNormalizedReceiptImageSource(uri: string): void {
-  try {
-    const normalized = new File(uri);
-    if (normalized.exists) normalized.delete();
-  } catch {
-    // The normalized copy is temporary. Cleanup can be retried by the OS cache lifecycle.
-  }
+  releaseNormalizedImageSource(uri);
 }
 
 export async function prepareReceiptImageUpload(source: {

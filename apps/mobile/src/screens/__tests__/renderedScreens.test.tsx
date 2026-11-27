@@ -1479,6 +1479,8 @@ test("stocktake validates the rendered count input before dispatching review act
   const stocktake = openStocktake();
   const onInputChange = jest.fn();
   const onReviewItem = jest.fn();
+  const onChooseObservation = jest.fn();
+  const onTakeObservation = jest.fn();
   const onBack = jest.fn();
   const onCancel = jest.fn();
   const commonProps = {
@@ -1488,6 +1490,8 @@ test("stocktake validates the rendered count input before dispatching review act
     error: null,
     onInputChange,
     onReviewItem,
+    onChooseObservation,
+    onTakeObservation,
     onApply: jest.fn(),
     onCancel,
     onBack,
@@ -1501,9 +1505,14 @@ test("stocktake validates the rendered count input before dispatching review act
 
   view.rerender(<StocktakeScreen {...commonProps} input="2" />);
   fireEvent.press(screen.getByRole("button", { name: "Save count" }));
+  fireEvent.press(screen.getByRole("button", { name: "Perspective" }));
+  fireEvent.press(screen.getByRole("button", { name: "Take stocktake photo" }));
+  fireEvent.press(screen.getByRole("button", { name: "Choose stocktake photo" }));
   fireEvent.press(screen.getByRole("button", { name: "Back to Kitchen" }));
   fireEvent.press(screen.getByRole("button", { name: "Cancel stocktake" }));
   expect(onReviewItem).toHaveBeenCalledWith(stocktake.items[0], "count");
+  expect(onTakeObservation).toHaveBeenCalledWith("perspective");
+  expect(onChooseObservation).toHaveBeenCalledWith("perspective");
   expect(onBack).toHaveBeenCalledTimes(1);
   expect(onCancel).toHaveBeenCalledTimes(1);
 });

@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { StocktakeItem, StocktakeSession } from "@groceries/domain";
-import { createStocktakeActions, type StocktakeActionsRuntime } from "../stocktakeActions";
+import {
+  createStocktakeActions,
+  createStocktakeObservationActions,
+  type StocktakeActionsRuntime,
+  type StocktakeObservationActionsRuntime,
+} from "../stocktakeActions";
 import { parseStocktakeCount } from "../stocktakeScreenModel";
 
 function stocktake(): StocktakeSession {
@@ -225,4 +230,91 @@ test("stocktake actions ignore item, cancel, and apply requests after the active
   await actions.cancel();
   await actions.apply();
   assert.deepEqual(state.calls, []);
+});
+
+test("stocktake observation actions retain selected evidence without changing review items", async () => {
+  const calls: string[] = [];
+  let active = stocktake();
+  const retained: StocktakeSession = {
+    ...active,
+    observations: [{
+      id: "stocktake-observation-1",
+      viewType: "perspective",
+      contentType: "image/jpeg",
+      sizeBytes: 123,
+      createdAt: "2026-11-27T12:00:00.000Z",
+    }],
+  };
+  const runtime: StocktakeObservationActionsRuntime = {
+    runBusy: async (work) => {
+      calls.push("busy");
+      await work();
+      return true;
+    },
+    currentStocktake: () => active,
+    requestCameraPermission: async () => ({ granted: true }),
+    chooseImage: async () => ({ canceled: false, assets: [{ uri: "file:///stocktake/fridge.heic", fileName: "fridge.heic" }] }),
+    takeImage: async () => ({ canceled: true }),
+    prepareObservationImage: async (source) => {
+      calls.push(`prepare:${source.uri}:${source.originalName}`);
+      return {
+        uri: "file:///stocktake/prepared-fridge.jpg",
+        originalName: "fridge.jpg",
+        contentType: "image/jpeg",
+        release: () => calls.push("release"),
+      };
+    },
+    uploadObservation: async (args) => {
+      calls.push(`upload:${args.sessionId}:${args.observationId}:${args.viewType}:${args.uri}:${args.originalName}:${args.contentType}`);
+      return retained;
+    },
+    nextObservationId: () => "stocktake-observation-1",
+    setStocktake: (next) => {
+      active = next;
+      calls.push(`stocktake:${next.observations?.length ?? 0}`);
+    },
+    setMessage: (message) => calls.push(`message:${message}`),
+  };
+
+  await createStocktakeObservationActions(runtime).chooseObservation("perspective");
+
+  assert.deepEqual(calls, [
+    "busy",
+    "prepare:file:///stocktake/fridge.heic:fridge.heic",
+    "upload:stocktake-1:stocktake-observation-1:perspective:file:///stocktake/prepared-fridge.jpg:fridge.jpg:image/jpeg",
+    "stocktake:1",
+    "message:Perspective stocktake photo retained",
+    "release",
+  ]);
+  assert.deepEqual(active.items, []);
+});
+
+test("stocktake camera evidence requires permission before capture", async () => {
+  let captureCalls = 0;
+  const runtime: StocktakeObservationActionsRuntime = {
+    runBusy: async (work) => {
+      await work();
+      return true;
+    },
+    currentStocktake: stocktake,
+    requestCameraPermission: async () => ({ granted: false }),
+    chooseImage: async () => ({ canceled: true }),
+    takeImage: async () => {
+      captureCalls += 1;
+      return { canceled: true };
+    },
+    prepareObservationImage: async () => {
+      throw new Error("unexpected image preparation");
+    },
+    uploadObservation: async () => stocktake(),
+    nextObservationId: () => "stocktake-observation-1",
+    setStocktake: () => undefined,
+    setMessage: () => undefined,
+  };
+
+  await assert.rejects(
+    createStocktakeObservationActions(runtime).takeObservation("overview"),
+    /Camera permission is required to take a stocktake photo/,
+  );
+  assert.equal(captureCalls, 0);
 });

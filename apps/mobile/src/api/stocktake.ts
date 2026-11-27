@@ -1,5 +1,5 @@
-import type { StocktakeItem, StocktakeSession } from "@groceries/domain";
-import { requestJson } from "./request";
+import type { StocktakeItem, StocktakeObservationViewType, StocktakeSession } from "@groceries/domain";
+import { API_BASE, requestJson, requestMobileResponseJson } from "./request";
 import type { PantryItem } from "./types";
 
 export async function fetchOpenStocktake(): Promise<StocktakeSession | null> {
@@ -17,6 +17,31 @@ export async function createStocktake(args: {
       ...(args.locationScope ? { locationScope: args.locationScope } : {}),
     }),
   });
+  return result.stocktake;
+}
+
+export async function uploadStocktakeObservation(args: {
+  sessionId: string;
+  observationId: string;
+  viewType: StocktakeObservationViewType;
+  uri: string;
+  originalName: string;
+  contentType?: "image/jpeg" | "image/png";
+  capturedAt?: string;
+}): Promise<StocktakeSession> {
+  const form = new FormData();
+  const lowerName = args.originalName.toLowerCase();
+  const type = args.contentType ?? (lowerName.endsWith(".png") ? "image/png" : "image/jpeg");
+  form.append("file", { uri: args.uri, name: args.originalName, type } as unknown as Blob);
+  const query = [
+    `observationId=${encodeURIComponent(args.observationId)}`,
+    `viewType=${encodeURIComponent(args.viewType)}`,
+    ...(args.capturedAt ? [`capturedAt=${encodeURIComponent(args.capturedAt)}`] : []),
+  ].join("&");
+  const result = await requestMobileResponseJson<{ stocktake: StocktakeSession }>(
+    `${API_BASE}/stocktakes/${encodeURIComponent(args.sessionId)}/observations?${query}`,
+    { method: "POST", body: form },
+  );
   return result.stocktake;
 }
 
