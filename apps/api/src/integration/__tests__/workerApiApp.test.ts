@@ -5,7 +5,11 @@ import type { Database } from "../../db/database.js";
 import { requiredMigrationNames } from "../../db/migrationManifest.js";
 import { createTestDatabase } from "../../db/testDatabase.js";
 import type { AccessContext } from "../../household/accessContext.js";
-import { issueHouseholdSession } from "../../household/sessionAccess.js";
+import {
+  householdSessionTokenHash,
+  issueHouseholdSession,
+  revokeHouseholdSession,
+} from "../../household/sessionAccess.js";
 import type { ReceiptIntakeRoutesService } from "../../routes/receipts/receiptIntakeRoutes.js";
 import { pngUploadBytes } from "../../testing/receiptImageFixtures.js";
 import { createWorkerApiApp } from "../../workerApiApp.js";
@@ -163,6 +167,47 @@ test("Worker receipt routes require an authenticated household session", async (
   );
   assert.equal(response.status, 401);
   assert.equal((await response.json() as { message: string }).message, "Authenticated session is invalid or expired");
+});
+
+test("Worker receipt routes reject revoked and expired household sessions before intake", async (context) => {
+  const { db } = await authenticatedReceiptHarness();
+  context.after(() => db.close());
+  const receiptExtraction: ReceiptIntakeRoutesService = {
+    async acceptImageIntake() {
+      assert.fail("unauthorized receipt upload must not reach intake");
+    },
+    async readIntake() {
+      assert.fail("unauthorized receipt status must not reach intake");
+    },
+    async ensureIntake() {
+      assert.fail("unauthorized receipt retry must not reach intake");
+    },
+    async extractAcceptedReceipt() {
+      assert.fail("unauthorized receipt extraction must not run");
+    },
+  };
+  const app = createWorkerApiApp(db, { requiredMigrationNames, receiptExtraction });
+
+  const revoked = await issueHouseholdSession(db, receiptAccess, new Date(Date.now() + 60_000));
+  assert.equal(await revokeHouseholdSession(db, revoked.token), true);
+  const revokedResponse = await app.fetch(receiptRequest(
+    "https://worker.example/receipt-drafts/from-image?intakeId=worker-intake-revoked",
+    `Bearer ${revoked.token}`,
+    pngUploadBytes("revoked receipt"),
+  ));
+  assert.equal(revokedResponse.status, 401);
+
+  const expired = await issueHouseholdSession(db, receiptAccess, new Date(Date.now() + 60_000));
+  await db.query(
+    "UPDATE household_sessions SET expires_at=$1 WHERE token_hash=$2",
+    [new Date(Date.now() - 1_000).toISOString(), householdSessionTokenHash(expired.token)],
+  );
+  const expiredResponse = await app.fetch(receiptRequest(
+    "https://worker.example/receipt-drafts/from-image?intakeId=worker-intake-expired",
+    `Bearer ${expired.token}`,
+    pngUploadBytes("expired receipt"),
+  ));
+  assert.equal(expiredResponse.status, 401);
 });
 
 test("Worker receipt routes preserve intake, status, retry, and upload validation", async (context) => {

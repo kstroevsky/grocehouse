@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { ReceiptDraft } from "@groceries/domain";
 import { edekaReceipt } from "@groceries/testing";
+import type { Database } from "../../db/database.js";
 import { createTestDatabase } from "../../db/testDatabase.js";
 import type { AccessContext } from "../../household/accessContext.js";
 import type { ReceiptMediaObjectStore } from "../../receipts/receiptObjectMediaStore.js";
@@ -39,9 +40,7 @@ function extractedDraft(draftId: string): ReceiptDraft {
   };
 }
 
-test("Worker receipt runtime resumes retained media after restart without duplicating the draft", async (context) => {
-  const db = await createTestDatabase();
-  context.after(() => db.close());
+async function seedWorkerRuntimeAccess(db: Database): Promise<void> {
   await db.query("INSERT INTO households(id, display_name) VALUES($1,$2)", [
     access.householdId,
     "Worker runtime household",
@@ -54,6 +53,12 @@ test("Worker receipt runtime resumes retained media after restart without duplic
     access.householdId,
     access.memberId,
   ]);
+}
+
+test("Worker receipt runtime resumes retained media after restart without duplicating the draft", async (context) => {
+  const db = await createTestDatabase();
+  context.after(() => db.close());
+  await seedWorkerRuntimeAccess(db);
 
   const bytes = pngUploadBytes("durable worker receipt");
   const objects = new Map<string, Buffer>();
@@ -134,5 +139,145 @@ test("Worker receipt runtime resumes retained media after restart without duplic
   assert.deepEqual(
     Object.fromEntries(Object.entries(counts.rows[0] ?? {}).map(([key, value]) => [key, Number(value)])),
     { intakes: 1, sources: 1, drafts: 1, attempts: 2 },
+  );
+});
+
+test("Worker receipt runtime fails safely when retained object media is missing", async (context) => {
+  const db = await createTestDatabase();
+  context.after(() => db.close());
+  await seedWorkerRuntimeAccess(db);
+
+  const bytes = pngUploadBytes("missing worker media");
+  const objects = new Map<string, Buffer>();
+  const runtime = createWorkerReceiptExtractionService(db, {
+    objectStore: memoryObjectStore(objects),
+    processingOwner: "worker-runtime-missing-media",
+    strategies: [{
+      identity: { provider: "worker-test", parserVersion: "worker-v1" },
+      async extractor() {
+        assert.fail("extractor must not run without retained source media");
+      },
+    }],
+  });
+  const intakeId = "worker-runtime-missing-media-001";
+  await runtime.acceptImageIntake(access, {
+    intakeId,
+    originalName: "receipt.png",
+    contentType: "image/png",
+    buffer: bytes,
+  });
+  assert.equal(objects.size, 1);
+  objects.clear();
+
+  await assert.rejects(
+    runtime.extractAcceptedReceipt(access, intakeId),
+    (error: Error & { statusCode?: number }) => (
+      error.statusCode === 500
+      && error.message === "Stored receipt source is unavailable or corrupted"
+    ),
+  );
+  const intake = await runtime.readIntake(access.householdId, intakeId) as {
+    state: string;
+    attempts: number;
+  };
+  assert.equal(intake.state, "failed");
+  assert.equal(intake.attempts, 0);
+
+  const counts = await db.query<{
+    drafts: number | string;
+    attempts: number | string;
+  } & Record<string, unknown>>(
+    `SELECT
+       (SELECT count(*) FROM receipt_drafts WHERE household_id=$1) AS drafts,
+       (SELECT count(*) FROM receipt_extraction_attempts WHERE household_id=$1) AS attempts`,
+    [access.householdId],
+  );
+  assert.deepEqual(
+    Object.fromEntries(Object.entries(counts.rows[0] ?? {}).map(([key, value]) => [key, Number(value)])),
+    { drafts: 0, attempts: 0 },
+  );
+});
+
+test("Worker receipt runtime prevents concurrent duplicate dispatch across runtime instances", async (context) => {
+  const db = await createTestDatabase();
+  context.after(() => db.close());
+  await seedWorkerRuntimeAccess(db);
+
+  const bytes = pngUploadBytes("duplicate worker dispatch");
+  const objects = new Map<string, Buffer>();
+  const objectStore = memoryObjectStore(objects);
+  const intakeId = "worker-runtime-concurrent-001";
+  let firstExtractions = 0;
+  let secondExtractions = 0;
+  let releaseFirstExtraction!: () => void;
+  let markFirstExtractionStarted!: () => void;
+  const firstExtractionStarted = new Promise<void>((resolve) => {
+    markFirstExtractionStarted = resolve;
+  });
+  const holdFirstExtraction = new Promise<void>((resolve) => {
+    releaseFirstExtraction = resolve;
+  });
+  const firstRuntime = createWorkerReceiptExtractionService(db, {
+    objectStore,
+    processingOwner: "worker-runtime-concurrent-first",
+    strategies: [{
+      identity: { provider: "worker-test", parserVersion: "worker-v1" },
+      async extractor(image, draftId) {
+        assert.deepEqual(image, bytes);
+        firstExtractions += 1;
+        markFirstExtractionStarted();
+        await holdFirstExtraction;
+        return extractedDraft(draftId);
+      },
+    }],
+  });
+  const secondRuntime = createWorkerReceiptExtractionService(db, {
+    objectStore,
+    processingOwner: "worker-runtime-concurrent-second",
+    strategies: [{
+      identity: { provider: "worker-test", parserVersion: "worker-v1" },
+      async extractor(_image, draftId) {
+        secondExtractions += 1;
+        return extractedDraft(draftId);
+      },
+    }],
+  });
+  await firstRuntime.acceptImageIntake(access, {
+    intakeId,
+    originalName: "receipt.png",
+    contentType: "image/png",
+    buffer: bytes,
+  });
+
+  const first = firstRuntime.extractAcceptedReceipt(access, intakeId);
+  await firstExtractionStarted;
+  await assert.rejects(
+    secondRuntime.extractAcceptedReceipt(access, intakeId),
+    (error: Error & { statusCode?: number }) => (
+      error.statusCode === 503
+      && error.message === "Receipt intake extraction is already in progress"
+    ),
+  );
+  releaseFirstExtraction();
+  const completed = await first;
+  const replayed = await secondRuntime.extractAcceptedReceipt(access, intakeId);
+
+  assert.equal(replayed.id, completed.id);
+  assert.equal(firstExtractions, 1);
+  assert.equal(secondExtractions, 0);
+  const counts = await db.query<{
+    intakes: number | string;
+    drafts: number | string;
+    attempts: number | string;
+  } & Record<string, unknown>>(
+    `SELECT
+       (SELECT count(*) FROM receipt_intakes WHERE household_id=$1 AND client_intake_id=$2) AS intakes,
+       (SELECT count(*) FROM receipt_drafts WHERE household_id=$1) AS drafts,
+       (SELECT count(*) FROM receipt_extraction_attempts WHERE household_id=$1) AS attempts`,
+    [access.householdId, intakeId],
+  );
+  assert.deepEqual(
+    Object.fromEntries(Object.entries(counts.rows[0] ?? {}).map(([key, value]) => [key, Number(value)])),
+    { intakes: 1, drafts: 1, attempts: 1 },
   );
 });
