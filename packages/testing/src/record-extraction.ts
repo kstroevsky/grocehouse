@@ -2,9 +2,11 @@ import { readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import type { ExtractionRouteIdentity, ReceiptExtractionRun } from "./extraction.js";
 import {
+  appendFailedReceiptExtractionRun,
   appendReceiptExtractionRun,
   type ExtractionAlignmentMode,
   type SavedReceiptExtractionCapture,
+  type SavedReceiptExtractionFailure,
 } from "./extraction-recording.js";
 import type { ReceiptCorpusManifest } from "./held-out.js";
 
@@ -20,6 +22,18 @@ function parseCapture(value: unknown): SavedReceiptExtractionCapture {
     throw new Error("Capture draft must contain parser metadata and receipt lines");
   }
   return value as unknown as SavedReceiptExtractionCapture;
+}
+
+function parseFailure(value: unknown): SavedReceiptExtractionFailure {
+  if (!isRecord(value)) throw new Error("Failure capture must be a JSON object");
+  if (typeof value.extractionRunStartedAt !== "string") {
+    throw new Error("Failure capture extractionRunStartedAt must be a string");
+  }
+  if (typeof value.elapsedMs !== "number") throw new Error("Failure capture elapsedMs must be a number");
+  if (typeof value.errorText !== "string" || !value.errorText.trim()) {
+    throw new Error("Failure capture errorText must be a non-empty string");
+  }
+  return value as unknown as SavedReceiptExtractionFailure;
 }
 
 function parseRoute(value: unknown): ExtractionRouteIdentity {
@@ -41,11 +55,11 @@ function parseRoute(value: unknown): ExtractionRouteIdentity {
 const [receiptId, captureArg, routeArg, alignmentArg, manifestArg, runsArg] = process.argv.slice(2);
 if (!receiptId || !captureArg || !routeArg || !alignmentArg) {
   throw new Error(
-    "Usage: pnpm p2:record-extraction <receipt-id> <capture.json> <route.json> <sequence|unaligned> [manifest.json] [runs.json]",
+    "Usage: pnpm p2:record-extraction <receipt-id> <capture.json> <route.json> <sequence|unaligned|failed> [manifest.json] [runs.json]",
   );
 }
-if (alignmentArg !== "sequence" && alignmentArg !== "unaligned") {
-  throw new Error("alignment must be sequence or unaligned");
+if (alignmentArg !== "sequence" && alignmentArg !== "unaligned" && alignmentArg !== "failed") {
+  throw new Error("alignment must be sequence, unaligned, or failed");
 }
 
 const capturePath = resolve(captureArg);
@@ -60,13 +74,16 @@ const [captureValue, routeValue, manifest, runs] = await Promise.all([
   readFile(runsPath, "utf8").then((content) => JSON.parse(content) as ReceiptExtractionRun[]),
 ]);
 
-const updatedRuns = appendReceiptExtractionRun(
-  manifest,
-  runs,
-  receiptId,
-  parseCapture(captureValue),
-  parseRoute(routeValue),
-  alignmentArg as ExtractionAlignmentMode,
-);
+const route = parseRoute(routeValue);
+const updatedRuns = alignmentArg === "failed"
+  ? appendFailedReceiptExtractionRun(manifest, runs, receiptId, parseFailure(captureValue), route)
+  : appendReceiptExtractionRun(
+      manifest,
+      runs,
+      receiptId,
+      parseCapture(captureValue),
+      route,
+      alignmentArg as ExtractionAlignmentMode,
+    );
 await writeFile(runsPath, `${JSON.stringify(updatedRuns, null, 2)}\n`);
 console.log(JSON.stringify(updatedRuns.at(-1), null, 2));

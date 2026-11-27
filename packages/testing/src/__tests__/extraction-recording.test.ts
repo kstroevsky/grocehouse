@@ -3,9 +3,12 @@ import test from "node:test";
 import type { ReceiptDraft } from "@groceries/domain";
 import type { ExtractionRouteIdentity } from "../extraction.js";
 import {
+  appendFailedReceiptExtractionRun,
   appendReceiptExtractionRun,
+  createFailedReceiptExtractionRun,
   createReceiptExtractionRun,
   type SavedReceiptExtractionCapture,
+  type SavedReceiptExtractionFailure,
 } from "../extraction-recording.js";
 import type { ReceiptCorpusManifest } from "../held-out.js";
 
@@ -75,6 +78,15 @@ function capture(lines?: ReceiptDraft["lines"]): SavedReceiptExtractionCapture {
   };
 }
 
+function failureCapture(overrides: Partial<SavedReceiptExtractionFailure> = {}): SavedReceiptExtractionFailure {
+  return {
+    extractionRunStartedAt: "2026-11-27T11:00:00.000Z",
+    elapsedMs: 4_200,
+    errorText: "Receipt line sum does not reconcile to printed total",
+    ...overrides,
+  };
+}
+
 test("converts a saved draft into a sequence-aligned extraction run", () => {
   const run = createReceiptExtractionRun(manifest, "receipt-development-1", capture(), route, "sequence");
 
@@ -90,6 +102,42 @@ test("converts a saved draft into a sequence-aligned extraction run", () => {
 test("can preserve draft rows without claiming an alignment", () => {
   const run = createReceiptExtractionRun(manifest, "receipt-development-1", capture(), route, "unaligned");
   assert.deepEqual(run.lines.map((line) => line.groundTruthLineId), [null, null]);
+});
+
+test("records a failed extraction attempt without inventing receipt output", () => {
+  const run = createFailedReceiptExtractionRun(
+    manifest,
+    "receipt-development-1",
+    failureCapture(),
+    route,
+  );
+
+  assert.equal(run.state, "failed");
+  assert.equal(run.elapsedMs, 4_200);
+  assert.equal(run.printedTotalMinor, null);
+  assert.deepEqual(run.lines, []);
+  assert.equal(run.errorText, "Receipt line sum does not reconcile to printed total");
+});
+
+test("failed extraction append reuses scorer validation", () => {
+  const runs = appendFailedReceiptExtractionRun(
+    manifest,
+    [],
+    "receipt-development-1",
+    failureCapture(),
+    route,
+  );
+  assert.equal(runs.length, 1);
+  assert.throws(
+    () => appendFailedReceiptExtractionRun(
+      manifest,
+      [],
+      "receipt-development-1",
+      failureCapture({ errorText: "" }),
+      route,
+    ),
+    /failed run errorText/,
+  );
 });
 
 test("sequence alignment rejects a different number of run and truth rows", () => {
