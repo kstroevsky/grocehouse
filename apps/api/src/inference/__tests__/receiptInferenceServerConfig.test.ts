@@ -19,6 +19,7 @@ test("receipt inference server config resolves defaults and optional vLLM settin
     host: "127.0.0.1",
     port: 4314,
     bearerToken: "worker-secret",
+    backend: "vllm",
     provider: "vllm",
     parserVersion: "receipt-v1",
     model: "vision-model",
@@ -35,6 +36,30 @@ test("receipt inference server config requires the Worker and vLLM contract fiel
       new RegExp(`${name} is required`),
     );
   }
+});
+
+test("receipt inference server config supports the local macOS Vision backend without vLLM settings", () => {
+  assert.deepEqual(resolveReceiptInferenceServerConfig({
+    RECEIPT_INFERENCE_TOKEN: "worker-secret",
+    RECEIPT_INFERENCE_BACKEND: "vision-macos",
+    RECEIPT_INFERENCE_HOST: "localhost",
+    RECEIPT_INFERENCE_PORT: "60608",
+  }), {
+    host: "localhost",
+    port: 60608,
+    bearerToken: "worker-secret",
+    backend: "vision-macos",
+  });
+});
+
+test("receipt inference server config rejects unsupported backends", () => {
+  assert.throws(
+    () => resolveReceiptInferenceServerConfig({
+      RECEIPT_INFERENCE_TOKEN: "worker-secret",
+      RECEIPT_INFERENCE_BACKEND: "other",
+    }),
+    /RECEIPT_INFERENCE_BACKEND must be vllm or vision-macos/,
+  );
 });
 
 test("receipt inference server config rejects invalid numeric values", () => {
