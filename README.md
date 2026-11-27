@@ -66,10 +66,13 @@ Tracked native sources currently cover Android. The mobile package exposes both 
 | `USDA_FDC_API_KEY` | API | Optional USDA FoodData Central provider credential. |
 | `OPENFOODFACTS_CONTACT` | API | Optional contact string used in Open Food Facts requests. |
 | `EXPO_PUBLIC_API_BASE_URL` | Mobile | Defaults to `http://127.0.0.1:4310`. |
-| `EXPO_PUBLIC_GROCERIES_HOUSEHOLD_ID` | Mobile | Optional household identifier. Configure it together with the member identifier. |
-| `EXPO_PUBLIC_GROCERIES_MEMBER_ID` | Mobile | Optional member identifier. Configure it together with the household identifier. |
+| `EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS` | Mobile | Set to `true` to require an authenticated household session before mounting household state. This is only a mode flag and must never contain a credential. |
+| `EXPO_PUBLIC_GROCERIES_HOUSEHOLD_ID` | Mobile | Legacy development household identifier used only when authenticated sessions are disabled. Configure it together with the member identifier. |
+| `EXPO_PUBLIC_GROCERIES_MEMBER_ID` | Mobile | Legacy development member identifier used only when authenticated sessions are disabled. Configure it together with the household identifier. |
 
-The current access boundary checks household/member membership while the caller supplies those identifiers. Headerless requests use fixed legacy IDs only on loopback binds. A non-loopback bind fails at startup unless `GROCERIES_TRUSTED_NETWORK=true` or `1` is explicitly configured, and that mode requires the household/member headers. Shared or untrusted deployment remains gated on authenticated server-derived identity and transport review.
+The API can issue and revoke bounded household sessions and derives the household/member identity from the bearer token. With authenticated sessions enabled, the mobile app accepts an operator-issued token through the connect screen, validates it through `GET /session`, stores the token and derived identity with `expo-secure-store`, and sends only `Authorization: Bearer ...` on protected requests. Do not put bearer tokens in any `EXPO_PUBLIC_*` variable or plaintext mobile storage. The household/member environment identifiers remain a development fallback when authenticated sessions are disabled.
+
+Headerless API requests use fixed legacy IDs only on loopback binds. A non-loopback bind still fails at startup unless `GROCERIES_TRUSTED_NETWORK=true` or `1` is explicitly configured. That trusted-network escape hatch is for bounded pre-beta testing while the API is served over HTTP. Shared or untrusted deployment still requires HTTPS plus normal-flow evidence for two authenticated members, revocation/expiry, restart/retry, retained media, and cross-household isolation.
 
 ## Offline state and compatibility
 

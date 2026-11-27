@@ -1,4 +1,4 @@
-import { accessHeaders } from "../household/accessContext";
+import { mobileRequestHeaders } from "../household/requestIdentity";
 
 export const API_BASE = process.env.EXPO_PUBLIC_API_BASE_URL?.trim() || "http://127.0.0.1:4310";
 export const API_REQUEST_TIMEOUT_MS = 20_000;
@@ -29,7 +29,7 @@ function parseResponseBody(text: string, response: Response): unknown {
 
 export async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers);
-  for (const [name, value] of Object.entries(accessHeaders())) headers.set(name, value);
+  for (const [name, value] of Object.entries(mobileRequestHeaders())) headers.set(name, value);
   if (init?.body !== undefined && !headers.has("content-type")) {
     headers.set("content-type", "application/json");
   }

@@ -134,15 +134,15 @@ test("mobile household lifecycle defers close until post-publication replay sett
     onError: (reason) => assert.fail(`Unexpected lifecycle error: ${String(reason)}`),
   });
 
-  const cleanup = lifecycle.initialize();
+  lifecycle.initialize();
   await ready;
-  cleanup();
+  const shutdown = lifecycle.shutdown();
   await Promise.resolve();
 
   assert.deepEqual(events, ["ready", "replay-start"]);
 
   releaseReplay();
-  await new Promise<void>((resolve) => setImmediate(resolve));
+  await shutdown;
   assert.deepEqual(events, ["ready", "replay-start", "replay-end", "close"]);
 });
 
