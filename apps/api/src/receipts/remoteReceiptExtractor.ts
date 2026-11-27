@@ -5,7 +5,10 @@ import type {
   ReceiptExtractorIdentity,
 } from "./receiptExtraction.js";
 
-type Fetcher = (input: string | URL, init?: RequestInit) => Promise<Response>;
+export type RemoteReceiptExtractionFetcher = (
+  input: string | URL,
+  init?: RequestInit,
+) => Promise<Response>;
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 const DEFAULT_MAX_RESPONSE_BYTES = 1024 * 1024;
@@ -16,7 +19,7 @@ export interface RemoteReceiptExtractionOptions {
   bearerToken?: string;
   timeoutMs?: number;
   maxResponseBytes?: number;
-  fetcher?: Fetcher;
+  fetcher?: RemoteReceiptExtractionFetcher;
 }
 
 function positiveInteger(value: number, name: string): number {
