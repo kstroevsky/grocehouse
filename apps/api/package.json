@@ -22,7 +22,7 @@
     "@groceries/domain": "workspace:*",
     "@tesseract.js-data/deu": "^1.0.0",
     "fastify": "^5.0.0",
-    "pg": "^8.13.0",
+    "pg": "^8.16.3",
     "tesseract.js": "^7.0.0"
   },
   "devDependencies": {
