@@ -68,9 +68,13 @@ react {
  */
 def enableMinifyInReleaseBuilds = (findProperty('android.enableMinifyInReleaseBuilds') ?: false).toBoolean()
 def grocehouseApplicationIdSuffix = findProperty('grocehouseApplicationIdSuffix')?.toString()?.trim()
+def grocehouseAllowCleartextRelease = (findProperty('grocehouseAllowCleartextRelease') ?: 'false').toBoolean()
 
 if (grocehouseApplicationIdSuffix && !grocehouseApplicationIdSuffix.startsWith('.')) {
     throw new GradleException("grocehouseApplicationIdSuffix must start with '.'")
+}
+if (grocehouseAllowCleartextRelease && !grocehouseApplicationIdSuffix) {
+    throw new GradleException("grocehouseAllowCleartextRelease requires an isolated grocehouseApplicationIdSuffix")
 }
 
 /**
@@ -118,6 +122,7 @@ android {
             // Caution! In production, you need to generate your own keystore file.
             // see https://reactnative.dev/docs/signed-apk-android.
             signingConfig signingConfigs.debug
+            manifestPlaceholders.grocehouseUsesCleartextTraffic = grocehouseAllowCleartextRelease.toString()
             if (grocehouseApplicationIdSuffix) {
                 applicationIdSuffix grocehouseApplicationIdSuffix
             }
