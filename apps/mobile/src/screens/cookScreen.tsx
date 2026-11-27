@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { ScrollView, Text, TextInput, View } from "react-native";
 import { StatusBar } from "expo-status-bar";
+import type { RecipeBatchIngredientOverride } from "@groceries/domain";
 import type {
   HouseholdMember,
   MovementItem,
@@ -42,8 +43,13 @@ interface CookScreenProps {
   message: string | null;
   error: string | null;
   onSaveRecipe(recipe: CookRecipeDraft): void;
-  onPreviewRecipe(recipe: RecipeSummary): void;
-  onCookRecipe(preview: RecipePreview, inputs: RecipeCookInput[]): void;
+  onPreviewRecipe(recipe: RecipeSummary, overrides?: RecipeBatchIngredientOverride[]): void;
+  onCookRecipe(
+    preview: RecipePreview,
+    inputs: RecipeCookInput[],
+    overrides?: RecipeBatchIngredientOverride[],
+  ): void;
+  onReviewedIngredientAmountsChange?(): void;
   onEatPreparedDish(dish: PreparedDishSummary, quantity: number, meal: PreparedDishMealDraft): void;
   onClosePreparedDish(dish: PreparedDishSummary): void;
   onBack(): void;
@@ -170,6 +176,11 @@ export function CookScreen(props: CookScreenProps) {
   const [mealQuantityInputs, setMealQuantityInputs] = useState<Record<string, string>>({});
   const [mealMemberInputs, setMealMemberInputs] = useState<Record<string, string>>({});
   const [mealEventAtInputs, setMealEventAtInputs] = useState<Record<string, string>>({});
+  const [reviewedIngredientAmounts, setReviewedIngredientAmounts] = useState<{
+    preview: RecipePreview | null;
+    byPath: Record<string, string>;
+    appliedOverrides?: RecipeBatchIngredientOverride[];
+  }>(() => ({ preview: null, byPath: {} }));
   const [linkedMovementSelection, setLinkedMovementSelection] = useState<{
     preview: RecipePreview | null;
     byPath: Record<string, string>;
@@ -194,6 +205,33 @@ export function CookScreen(props: CookScreenProps) {
   const pantryNameByProduct = new Map(pantryProducts.map((item) => [item.productId, item.displayName]));
   const pantryByLot = new Map(props.pantry.map((item) => [item.lotId, item]));
   const movementById = new Map(props.movements.map((movement) => [movement.id, movement]));
+  const reviewedAmountByPath = reviewedIngredientAmounts.preview === props.preview
+    ? reviewedIngredientAmounts.byPath
+    : {};
+  const reviewedDemandAmounts = props.preview?.availability.demands.map((demand) => {
+    const pathKey = ingredientPathKey(demand.ingredientPath);
+    const input = reviewedAmountByPath[pathKey] ?? String(demand.required.value);
+    return { demand, pathKey, input, value: positiveNumber(input) };
+  }) ?? [];
+  const reviewedAmountsValid = reviewedDemandAmounts.every(({ value }) => value !== null);
+  const reviewedAmountsDirty = reviewedDemandAmounts.some(({ demand, value }) =>
+    value === null || Math.abs(value - demand.required.value) > EPSILON
+  );
+  const reviewedOverrides = props.preview && reviewedIngredientAmounts.appliedOverrides
+    && reviewedIngredientAmounts.appliedOverrides.length === props.preview.availability.demands.length
+    && reviewedIngredientAmounts.appliedOverrides.every((override) => {
+      const demand = props.preview?.availability.demands.find(
+        (candidate) => ingredientPathKey(candidate.ingredientPath) === ingredientPathKey(override.ingredientPath),
+      );
+      return Boolean(
+        demand &&
+        override.quantity &&
+        override.quantity.unit === demand.required.unit &&
+        Math.abs(override.quantity.value - demand.required.value) <= EPSILON,
+      );
+    })
+    ? reviewedIngredientAmounts.appliedOverrides
+    : undefined;
   const cookInputs = props.preview
     ? deriveCookInputs(props.preview, props.pantry, props.movements, linkedMovementByPath)
     : null;
@@ -308,7 +346,11 @@ export function CookScreen(props: CookScreenProps) {
             label={`${props.selectedRecipeId === recipe.id ? "Previewing" : "Preview"} ${recipe.name}`}
             secondary
             disabled={props.busy}
-            onPress={() => props.onPreviewRecipe(recipe)}
+            onPress={() => {
+              setReviewedIngredientAmounts({ preview: null, byPath: {} });
+              props.onReviewedIngredientAmountsChange?.();
+              props.onPreviewRecipe(recipe);
+            }}
           />
         ))}
 
@@ -326,6 +368,7 @@ export function CookScreen(props: CookScreenProps) {
             {props.preview.availability.demands.map((demand) => {
               const displayName = pantryNameByProduct.get(demand.productId) ?? demand.productId;
               const pathKey = ingredientPathKey(demand.ingredientPath);
+              const reviewedAmount = reviewedDemandAmounts.find((entry) => entry.pathKey === pathKey)!;
               const selectedLinkedMovementId = linkedMovementByPath[pathKey];
               const priorUseMovements = eligiblePriorUseMovements(demand, props.movements);
               const missing = demand.missing === null
@@ -339,6 +382,26 @@ export function CookScreen(props: CookScreenProps) {
                   <Text style={styles.note}>
                     Required {quantity(demand.required.value, demand.required.unit)} · available {quantity(demand.available.value, demand.available.unit)}
                   </Text>
+                  <View style={styles.correctionRow}>
+                    <Text style={styles.label}>Actual amount used</Text>
+                    <TextInput
+                      accessibilityLabel={`Actual amount used for ${displayName} (${demand.ingredientPath.join(" / ")})`}
+                      style={styles.correctionInput}
+                      value={reviewedAmount.input}
+                      onChangeText={(value) => {
+                        const nextByPath = Object.fromEntries(
+                          reviewedDemandAmounts.map((entry) => [entry.pathKey, entry.input]),
+                        );
+                        nextByPath[pathKey] = value;
+                        setReviewedIngredientAmounts({ preview: props.preview, byPath: nextByPath });
+                        setLinkedMovementSelection({ preview: props.preview, byPath: {} });
+                        props.onReviewedIngredientAmountsChange?.();
+                      }}
+                      editable={!props.busy}
+                      keyboardType="decimal-pad"
+                    />
+                    <Text style={styles.label}>{demand.required.unit}</Text>
+                  </View>
                   <Text style={demand.missing === null ? styles.warningText : styles.note}>{missing}</Text>
                   {demand.conversionGapLotIds.length > 0 ? (
                     <Text style={styles.warningText}>Conversion evidence missing for {demand.conversionGapLotIds.length} lot{demand.conversionGapLotIds.length === 1 ? "" : "s"}.</Text>
@@ -375,6 +438,32 @@ export function CookScreen(props: CookScreenProps) {
                 </View>
               );
             })}
+            {reviewedAmountsDirty ? (
+              <Button
+                label="Update preview with reviewed amounts"
+                secondary
+                disabled={props.busy || !reviewedAmountsValid}
+                onPress={() => {
+                  if (!props.preview || !reviewedAmountsValid) return;
+                  const overrides = reviewedDemandAmounts.map(({ demand, pathKey, value }) => ({
+                    ingredientPath: [...demand.ingredientPath],
+                    quantity: { value: value!, unit: demand.required.unit },
+                  }));
+                  setReviewedIngredientAmounts({
+                    preview: props.preview,
+                    byPath: Object.fromEntries(reviewedDemandAmounts.map(({ pathKey, input }) => [pathKey, input])),
+                    appliedOverrides: overrides,
+                  });
+                  props.onPreviewRecipe(
+                    { ...props.preview.recipe, servings: props.preview.servings },
+                    overrides,
+                  );
+                }}
+              />
+            ) : null}
+            {!reviewedAmountsValid ? (
+              <Text style={styles.warningText}>Actual ingredient amounts must be positive numbers.</Text>
+            ) : null}
             {cookInputs ? (
               <View style={styles.card}>
                 <Text style={styles.strong}>Review ingredient use</Text>
@@ -397,8 +486,10 @@ export function CookScreen(props: CookScreenProps) {
                 <Text style={styles.note}>Prepared yield {quantity(props.preview.servings, "piece")}</Text>
                 <Button
                   label={`Cook ${props.preview.recipe.name}`}
-                  disabled={props.busy}
-                  onPress={() => props.onCookRecipe(props.preview!, cookInputs)}
+                  disabled={props.busy || reviewedAmountsDirty || !reviewedAmountsValid}
+                  onPress={() => reviewedOverrides
+                    ? props.onCookRecipe(props.preview!, cookInputs, reviewedOverrides)
+                    : props.onCookRecipe(props.preview!, cookInputs)}
                 />
               </View>
             ) : (

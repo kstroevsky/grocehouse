@@ -254,7 +254,7 @@ beforeEach(() => {
     },
     pantry: [],
   });
-  jest.mocked(previewRecipeVersion).mockImplementation(async (recipeId, version, servings) => ({
+  jest.mocked(previewRecipeVersion).mockImplementation(async (recipeId, version, servings, overrides) => ({
     recipe: {
       id: recipeId,
       version,
@@ -267,7 +267,8 @@ beforeEach(() => {
       demands: [{
         ingredientPath: ["ingredient-1"],
         productId: pantryItem.productId,
-        required: { value: 1, unit: "piece" },
+        required: overrides?.find((override) => override.ingredientPath.join("/") === "ingredient-1")?.quantity
+          ?? { value: 1, unit: "piece" },
         available: { value: 3, unit: "piece" },
         missing: { value: 0, unit: "piece" },
         status: "exact",
@@ -545,15 +546,27 @@ test("App entry flow wires navigation through every rendered mobile screen", asy
   await waitFor(() => expect(screen.getByText("Enough stock")).toBeTruthy());
   expect(previewRecipeVersion).toHaveBeenCalledWith("recipe-app", 1, 1);
   expect(screen.getByText("Use 1× from Whole milk")).toBeTruthy();
+  fireEvent.changeText(screen.getByLabelText("Actual amount used for Whole milk (ingredient-1)"), "2");
+  expect(screen.getByRole("button", { name: "Cook Pantry bowl" })).toBeDisabled();
+  fireEvent.press(screen.getByRole("button", { name: "Update preview with reviewed amounts" }));
+  await waitFor(() => expect(previewRecipeVersion).toHaveBeenCalledWith("recipe-app", 1, 1, [{
+    ingredientPath: ["ingredient-1"],
+    quantity: { value: 2, unit: "piece" },
+  }]));
+  await waitFor(() => expect(screen.getByText("Use 2× from Whole milk")).toBeTruthy());
   fireEvent.press(screen.getByRole("button", { name: "Cook Pantry bowl" }));
   await waitFor(() => expect(cookRecipeVersion).toHaveBeenCalledWith("recipe-app", 1, {
     operationId: expect.stringMatching(/^recipe-cook-/),
     servings: 1,
+    overrides: [{
+      ingredientPath: ["ingredient-1"],
+      quantity: { value: 2, unit: "piece" },
+    }],
     inputs: [{
       ingredientPath: ["ingredient-1"],
       lotId: pantryItem.lotId,
       expectedRemaining: pantryItem.remaining,
-      quantity: 1,
+      quantity: 2,
       unit: pantryItem.unit,
     }],
     output: { displayName: "Pantry bowl", quantity: 1, unit: "piece" },
@@ -592,7 +605,7 @@ test("cooking retries the original request while a committed cook is still recon
   let previewCalls = 0;
   jest.mocked(previewRecipeVersion).mockImplementation(async (...args) => {
     previewCalls += 1;
-    if (previewCalls === 2) throw new Error("preview refresh failed");
+    if (previewCalls === 3) throw new Error("preview refresh failed");
     return previewImplementation(...args);
   });
   jest.mocked(useMobileActionFeedback).mockReturnValue({
@@ -613,24 +626,32 @@ test("cooking retries the original request while a committed cook is still recon
   await waitFor(() => expect(screen.getByRole("button", { name: "Preview Pantry bowl" })).toBeTruthy());
   fireEvent.press(screen.getByRole("button", { name: "Preview Pantry bowl" }));
   await waitFor(() => expect(screen.getByRole("button", { name: "Cook Pantry bowl" })).toBeTruthy());
+  fireEvent.changeText(screen.getByLabelText("Actual amount used for Whole milk (ingredient-1)"), "2");
+  fireEvent.press(screen.getByRole("button", { name: "Update preview with reviewed amounts" }));
+  await waitFor(() => expect(previewRecipeVersion).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(screen.getByText("Use 2× from Whole milk")).toBeTruthy());
 
   fireEvent.press(screen.getByRole("button", { name: "Cook Pantry bowl" }));
   await waitFor(() => expect(cookRecipeVersion).toHaveBeenCalledTimes(1));
-  await waitFor(() => expect(previewRecipeVersion).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(previewRecipeVersion).toHaveBeenCalledTimes(3));
   const firstCook = jest.mocked(cookRecipeVersion).mock.calls[0];
 
   householdState.pantry = [{ ...pantryItem, remaining: 2 }];
   view.rerender(<App />);
-  expect(screen.getByText("Use 1× from Whole milk")).toBeTruthy();
+  expect(screen.getByText("Use 2× from Whole milk")).toBeTruthy();
   fireEvent.press(screen.getByRole("button", { name: "Cook Pantry bowl" }));
 
   await waitFor(() => expect(cookRecipeVersion).toHaveBeenCalledTimes(2));
   expect(jest.mocked(cookRecipeVersion).mock.calls[1]).toEqual(firstCook);
   expect(firstCook[2]).toEqual(expect.objectContaining({
     operationId: expect.stringMatching(/^recipe-cook-/),
-    inputs: [expect.objectContaining({ expectedRemaining: 3 })],
+    overrides: [{
+      ingredientPath: ["ingredient-1"],
+      quantity: { value: 2, unit: "piece" },
+    }],
+    inputs: [expect.objectContaining({ expectedRemaining: 3, quantity: 2 })],
   }));
-  await waitFor(() => expect(previewRecipeVersion).toHaveBeenCalledTimes(3));
+  await waitFor(() => expect(previewRecipeVersion).toHaveBeenCalledTimes(4));
 });
 
 test("cooking releases a permanently rejected linked-use request so the selection can be changed", async () => {

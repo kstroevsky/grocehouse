@@ -426,6 +426,125 @@ test("cook reviews deterministic lot deductions before committing", () => {
   }]);
 });
 
+test("cook re-previews and commits reviewed amounts for multiple ingredients", () => {
+  const pantry = [pantryItem(1), pantryItem(2)];
+  const onPreviewRecipe = jest.fn();
+  const onCookRecipe = jest.fn();
+  const onReviewedIngredientAmountsChange = jest.fn();
+  const preview = {
+    recipe: { id: "recipe-reviewed", version: 3, name: "Reviewed bowl" },
+    servings: 1,
+    availability: {
+      status: "exact" as const,
+      issues: [],
+      demands: [
+        {
+          ingredientPath: ["ingredient-1"],
+          productId: pantry[0].productId,
+          required: { value: 1, unit: "piece" as const },
+          available: { value: 2, unit: "piece" as const },
+          missing: { value: 0, unit: "piece" as const },
+          status: "exact" as const,
+          candidateLots: [{
+            lotId: pantry[0].lotId,
+            remaining: { value: 2, unit: "piece" as const, dimension: "count" as const },
+            conversion: {
+              status: "exact" as const,
+              input: { value: 2, unit: "piece" as const },
+              output: { value: 2, unit: "piece" as const },
+              path: [],
+            },
+          }],
+          conversionGapLotIds: [],
+        },
+        {
+          ingredientPath: ["ingredient-2"],
+          productId: pantry[1].productId,
+          required: { value: 0.5, unit: "piece" as const },
+          available: { value: 3, unit: "piece" as const },
+          missing: { value: 0, unit: "piece" as const },
+          status: "exact" as const,
+          candidateLots: [{
+            lotId: pantry[1].lotId,
+            remaining: { value: 3, unit: "piece" as const, dimension: "count" as const },
+            conversion: {
+              status: "exact" as const,
+              input: { value: 3, unit: "piece" as const },
+              output: { value: 3, unit: "piece" as const },
+              path: [],
+            },
+          }],
+          conversionGapLotIds: [],
+        },
+      ],
+    },
+  };
+  const reviewedOverrides = [
+    { ingredientPath: ["ingredient-1"], quantity: { value: 1.5, unit: "piece" as const } },
+    { ingredientPath: ["ingredient-2"], quantity: { value: 1, unit: "piece" as const } },
+  ];
+  const reviewedPreview = {
+    ...preview,
+    availability: {
+      ...preview.availability,
+      demands: [
+        { ...preview.availability.demands[0], required: reviewedOverrides[0].quantity },
+        { ...preview.availability.demands[1], required: reviewedOverrides[1].quantity },
+      ],
+    },
+  };
+  const baseProps = {
+    pantry,
+    movements: [],
+    recipes: [{ id: "recipe-reviewed", version: 3, name: "Reviewed bowl", servings: 1 }],
+    preparedDishes: [],
+    selectedRecipeId: "recipe-reviewed",
+    busy: false,
+    message: null,
+    error: null,
+    onSaveRecipe: jest.fn(),
+    onPreviewRecipe,
+    onCookRecipe,
+    onReviewedIngredientAmountsChange,
+    onEatPreparedDish: jest.fn(),
+    onClosePreparedDish: jest.fn(),
+    onBack: jest.fn(),
+  };
+  const view = render(<CookScreen {...baseProps} preview={preview} />);
+
+  fireEvent.changeText(screen.getByLabelText("Actual amount used for Pantry item 1 (ingredient-1)"), "1.5");
+  fireEvent.changeText(screen.getByLabelText("Actual amount used for Pantry item 2 (ingredient-2)"), "1");
+  expect(onReviewedIngredientAmountsChange).toHaveBeenCalledTimes(2);
+  expect(screen.getByRole("button", { name: "Cook Reviewed bowl" })).toBeDisabled();
+  fireEvent.press(screen.getByRole("button", { name: "Update preview with reviewed amounts" }));
+
+  expect(onPreviewRecipe).toHaveBeenCalledWith(
+    { id: "recipe-reviewed", version: 3, name: "Reviewed bowl", servings: 1 },
+    reviewedOverrides,
+  );
+
+  view.rerender(<CookScreen {...baseProps} preview={reviewedPreview} />);
+  expect(screen.getByRole("button", { name: "Cook Reviewed bowl" })).toBeEnabled();
+  fireEvent.press(screen.getByRole("button", { name: "Cook Reviewed bowl" }));
+
+  expect(onCookRecipe).toHaveBeenCalledWith(reviewedPreview, [
+    {
+      ingredientPath: ["ingredient-1"],
+      lotId: pantry[0].lotId,
+      expectedRemaining: pantry[0].remaining,
+      quantity: 1.5,
+      unit: "piece",
+    },
+    {
+      ingredientPath: ["ingredient-2"],
+      lotId: pantry[1].lotId,
+      expectedRemaining: pantry[1].remaining,
+      quantity: 1,
+      unit: "piece",
+    },
+  ], reviewedOverrides);
+});
+
 test("cook can link prior ingredient use and deduct only the remaining amount from current stock", () => {
   const onCookRecipe = jest.fn();
   const pantry = [pantryItem(1)];

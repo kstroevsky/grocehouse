@@ -2,7 +2,7 @@ import * as ImagePicker from "expo-image-picker";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AppState, BackHandler } from "react-native";
 import type * as SQLite from "expo-sqlite";
-import type { RecipeDefinition } from "@groceries/domain";
+import type { RecipeBatchIngredientOverride, RecipeDefinition } from "@groceries/domain";
 import { getMobileAccessContext } from "./src/household/accessContext";
 import {
   closePreparedDish,
@@ -321,15 +321,18 @@ export default function App() {
       .finally(() => setHouseholdStatisticsLoading(false));
   }
 
-  function previewSavedRecipe(recipe: RecipeSummary): void {
+  function previewSavedRecipe(recipe: RecipeSummary, overrides?: RecipeBatchIngredientOverride[]): void {
+    cookOperationRef.current = null;
     void actionFeedback.runBusy(async () => {
-      const preview = await previewRecipeVersion(recipe.id, recipe.version, recipe.servings);
-      cookOperationRef.current = null;
+      const preview = overrides
+        ? await previewRecipeVersion(recipe.id, recipe.version, recipe.servings, overrides)
+        : await previewRecipeVersion(recipe.id, recipe.version, recipe.servings);
       setRecipePreview(preview);
     });
   }
 
   function savePantryRecipe(draft: CookRecipeDraft): void {
+    cookOperationRef.current = null;
     void actionFeedback.runBusy(async () => {
       const recipeId = mobileRecipeId(draft.name);
       const currentVersion = recipes.find((recipe) => recipe.id === recipeId)?.version ?? 0;
@@ -357,7 +360,11 @@ export default function App() {
     });
   }
 
-  function cookPreviewedRecipe(preview: RecipePreview, inputs: RecipeCookInput[]): void {
+  function cookPreviewedRecipe(
+    preview: RecipePreview,
+    inputs: RecipeCookInput[],
+    overrides?: RecipeBatchIngredientOverride[],
+  ): void {
     void actionFeedback.runBusy(async () => {
       if (!household) throw new Error("Kitchen data is still loading.");
       const output = {
@@ -371,6 +378,7 @@ export default function App() {
         request: {
           operationId: operationId("recipe-cook"),
           servings: preview.servings,
+          ...(overrides ? { overrides } : {}),
           inputs,
           output,
         },
@@ -472,6 +480,9 @@ export default function App() {
       onSaveRecipe={savePantryRecipe}
       onPreviewRecipe={previewSavedRecipe}
       onCookRecipe={cookPreviewedRecipe}
+      onReviewedIngredientAmountsChange={() => {
+        cookOperationRef.current = null;
+      }}
       onEatPreparedDish={recordPreparedDishMeal}
       onClosePreparedDish={closeActivePreparedDish}
       onBack={() => setScreen("kitchen")}
