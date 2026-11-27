@@ -7,7 +7,7 @@ import multipart from "@fastify/multipart";
 import Fastify, { type FastifyInstance } from "fastify";
 import { openDatabase, type Database } from "../../db/client.js";
 import { createTestDatabase } from "../../db/testDatabase.js";
-import type { P1RouteDependencies } from "../../p1.js";
+import type { P1RouteDependencies, P1RouteDependencyOverrides } from "../../p1.js";
 import { registerTestP1Routes } from "../../testing/testRoutes.js";
 import { jpegUploadBytes, pngUploadBytes } from "../../testing/receiptImageFixtures.js";
 import { createLocalReceiptMediaStore } from "../receiptMediaStore.js";
@@ -92,7 +92,7 @@ async function seedAccess(db: Database) {
 async function createApp(
   db: Database,
   mediaRoot: string,
-  dependencies: P1RouteDependencies = {},
+  dependencies: P1RouteDependencyOverrides = {},
 ): Promise<FastifyInstance> {
   const app = Fastify({ logger: false });
   await app.register(multipart, { limits: { files: 1, fileSize: 1024 * 1024 } });

@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import multipart from "@fastify/multipart";
 import Fastify from "fastify";
 import { openDatabase } from "../db/client.js";
-import type { P1RouteDependencies } from "../p1.js";
+import type { P1RouteDependencyOverrides } from "../p1.js";
 import { registerTestP1Routes } from "./testRoutes.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -13,7 +13,7 @@ interface TestServerOptions {
   databaseUrl?: string;
   resetDatabase?: boolean;
   applyMigrations?: boolean;
-  routeDependencies?: Omit<P1RouteDependencies, "fixtureReceipts">;
+  routeDependencies?: Omit<P1RouteDependencyOverrides, "fixtureReceipts">;
 }
 
 export async function createTestServer(options: TestServerOptions = {}) {

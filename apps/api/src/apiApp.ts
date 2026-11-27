@@ -1,12 +1,13 @@
 import Fastify from "fastify";
 import multipart from "@fastify/multipart";
-import type { Database } from "./db/client.js";
+import type { Database } from "./db/database.js";
 import { loadMigrationNames } from "./db/migrationRunner.js";
-import { registerP1Routes, type P1RouteDependencies } from "./p1.js";
+import { registerP1Routes, type P1RouteDependencyOverrides } from "./p1.js";
+import { createNodeP1RouteDependencies } from "./p1NodeDependencies.js";
 
 interface ApiAppOptions {
   logger?: boolean;
-  routeDependencies?: Omit<P1RouteDependencies, "fixtureReceipts">;
+  routeDependencies?: Omit<P1RouteDependencyOverrides, "fixtureReceipts">;
 }
 
 export async function createApiApp(db: Database, options: ApiAppOptions = {}) {
@@ -31,7 +32,7 @@ export async function createApiApp(db: Database, options: ApiAppOptions = {}) {
       return reply.code(503).send({ status: "unavailable", service: "groceries-api", database: db.kind });
     }
   });
-  registerP1Routes(app, db, options.routeDependencies);
+  registerP1Routes(app, db, createNodeP1RouteDependencies(options.routeDependencies));
   app.addHook("onClose", async () => db.close());
 
   return app;
