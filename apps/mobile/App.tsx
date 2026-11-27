@@ -15,6 +15,7 @@ import {
   previewRecipeVersion,
   saveRecipeVersion,
   ApiRequestError,
+  uploadStocktakeObservation,
   type RecipeCookRequest,
   type RecipePreview,
   type RecipeCookInput,
@@ -64,6 +65,8 @@ import { createMobileQueuedChangesActions } from "./src/offline/mobileQueuedChan
 import { createMobileReceiptRuntime } from "./src/receipts/mobileReceiptRuntime";
 import { useMobileReceiptState } from "./src/receipts/mobileReceiptState";
 import { createMobileStocktakeActions } from "./src/stocktake/mobileStocktake";
+import { createStocktakeObservationActions } from "./src/stocktake/stocktakeActions";
+import { prepareStocktakeObservationImage } from "./src/stocktake/stocktakeObservationSource";
 import { HistoryScreen } from "./src/screens/historyScreen";
 import { HouseholdTransferScreen } from "./src/screens/householdTransferScreen";
 import { CookScreen, type CookRecipeDraft, type PreparedDishMealDraft } from "./src/screens/cookScreen";
@@ -447,6 +450,18 @@ function HouseholdApp(props: {
     setError: actionFeedback.setError,
     nextOperationId: operationId,
   }) : null;
+  const stocktakeObservationActions = createStocktakeObservationActions({
+    runBusy: actionFeedback.runBusy,
+    currentStocktake: () => householdState.stocktake,
+    requestCameraPermission: ImagePicker.requestCameraPermissionsAsync,
+    chooseImage: () => ImagePicker.launchImageLibraryAsync({ mediaTypes: ["images"], quality: 1 }),
+    takeImage: () => ImagePicker.launchCameraAsync({ mediaTypes: ["images"], quality: 1 }),
+    prepareObservationImage: prepareStocktakeObservationImage,
+    uploadObservation: uploadStocktakeObservation,
+    nextObservationId: operationId,
+    setStocktake: householdState.setStocktake,
+    setMessage: actionFeedback.setMessage,
+  });
   const inventoryActions = db && household ? createMobileInventoryActions(db, access, {
     runBusy: actionFeedback.runBusy,
     replayQueuedOperations: household.replayQueuedOperations,
@@ -756,6 +771,8 @@ function HouseholdApp(props: {
       error={actionFeedback.error}
       onInputChange={setStocktakeInput}
       onReviewItem={(item, action) => void stocktakeActions?.reviewItem(item, action)}
+      onChooseObservation={(viewType) => void stocktakeObservationActions.chooseObservation(viewType)}
+      onTakeObservation={(viewType) => void stocktakeObservationActions.takeObservation(viewType)}
       onApply={() => void stocktakeActions?.apply()}
       onCancel={() => void stocktakeActions?.cancel()}
       onBack={() => setScreen("kitchen")}
