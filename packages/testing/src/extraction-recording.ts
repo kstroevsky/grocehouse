@@ -16,6 +16,12 @@ export interface SavedReceiptExtractionCapture {
   draft: ReceiptDraft;
 }
 
+export interface SavedReceiptExtractionFailure {
+  extractionRunStartedAt: string;
+  elapsedMs: number;
+  errorText: string;
+}
+
 function requireReceipt(manifest: ReceiptCorpusManifest, receiptId: string): ReceiptCorpusEntry {
   const receipt = manifest.receipts.find((candidate) => candidate.receiptId === receiptId);
   if (!receipt) throw new Error(`Receipt corpus does not contain ${receiptId}`);
@@ -91,6 +97,39 @@ export function createReceiptExtractionRun(
   };
 }
 
+export function createFailedReceiptExtractionRun(
+  manifest: ReceiptCorpusManifest,
+  receiptId: string,
+  failure: SavedReceiptExtractionFailure,
+  route: ExtractionRouteIdentity,
+): ReceiptExtractionRun {
+  requireReceipt(manifest, receiptId);
+  return {
+    receiptId,
+    extractionRunStartedAt: failure.extractionRunStartedAt,
+    route,
+    state: "failed",
+    elapsedMs: failure.elapsedMs,
+    reviewDurationMs: null,
+    manualCorrections: null,
+    printedTotalMinor: null,
+    lines: [],
+    errorText: failure.errorText,
+  };
+}
+
+function appendValidatedRun(
+  manifest: ReceiptCorpusManifest,
+  existingRuns: ReceiptExtractionRun[],
+  receiptId: string,
+  run: ReceiptExtractionRun,
+): ReceiptExtractionRun[] {
+  const receipt = requireReceipt(manifest, receiptId);
+  const runs = [...existingRuns, run];
+  scoreReceiptExtractionCorpus(manifest, runs, receipt.split as ExtractionCorpusSplit);
+  return runs;
+}
+
 export function appendReceiptExtractionRun(
   manifest: ReceiptCorpusManifest,
   existingRuns: ReceiptExtractionRun[],
@@ -99,9 +138,17 @@ export function appendReceiptExtractionRun(
   route: ExtractionRouteIdentity,
   alignmentMode: ExtractionAlignmentMode,
 ): ReceiptExtractionRun[] {
-  const receipt = requireReceipt(manifest, receiptId);
   const run = createReceiptExtractionRun(manifest, receiptId, capture, route, alignmentMode);
-  const runs = [...existingRuns, run];
-  scoreReceiptExtractionCorpus(manifest, runs, receipt.split as ExtractionCorpusSplit);
-  return runs;
+  return appendValidatedRun(manifest, existingRuns, receiptId, run);
+}
+
+export function appendFailedReceiptExtractionRun(
+  manifest: ReceiptCorpusManifest,
+  existingRuns: ReceiptExtractionRun[],
+  receiptId: string,
+  failure: SavedReceiptExtractionFailure,
+  route: ExtractionRouteIdentity,
+): ReceiptExtractionRun[] {
+  const run = createFailedReceiptExtractionRun(manifest, receiptId, failure, route);
+  return appendValidatedRun(manifest, existingRuns, receiptId, run);
 }
