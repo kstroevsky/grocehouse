@@ -1,5 +1,6 @@
 import multipart from "@fastify/multipart";
 import Fastify from "fastify";
+import { apiHealthStatus, apiReadinessStatus } from "./apiStatus.js";
 import type { Database } from "./db/database.js";
 import { registerP1Routes, type P1RouteDependencies } from "./p1.js";
 
@@ -15,20 +16,10 @@ export async function createFastifyApiApp(db: Database, options: FastifyApiAppOp
   await app.register(multipart, {
     limits: { files: 1, fileSize: 25 * 1024 * 1024 },
   });
-  app.get("/health", async () => ({ status: "ok", service: "groceries-api", phase: "P2", database: db.kind }));
+  app.get("/health", async () => apiHealthStatus(db.kind));
   app.get("/ready", async (_request, reply) => {
-    try {
-      const applied = await db.query<{ count: number | string }>(
-        "SELECT count(*)::int AS count FROM schema_migrations WHERE name=ANY($1::text[])",
-        [options.requiredMigrationNames],
-      );
-      if (Number(applied.rows[0]?.count) !== options.requiredMigrationNames.length) {
-        return reply.code(503).send({ status: "unavailable", service: "groceries-api", database: db.kind });
-      }
-      return { status: "ready", service: "groceries-api", database: db.kind };
-    } catch {
-      return reply.code(503).send({ status: "unavailable", service: "groceries-api", database: db.kind });
-    }
+    const readiness = await apiReadinessStatus(db, options.requiredMigrationNames);
+    return reply.code(readiness.statusCode).send(readiness.body);
   });
   registerP1Routes(app, db, options.routeDependencies);
   app.addHook("onClose", async () => db.close());
