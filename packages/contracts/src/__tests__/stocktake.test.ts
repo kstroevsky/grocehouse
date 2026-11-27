@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   applyStocktakeRequestSchema,
   createStocktakeRequestSchema,
+  stocktakePhotoAnalysisSchema,
   uploadStocktakeObservationQuerySchema,
   undoMovementRequestSchema,
   updateStocktakeItemRequestSchema,
@@ -28,6 +29,36 @@ test("stocktake photo observations validate stable identity, view type, and opti
   assert.deepEqual(uploadStocktakeObservationQuerySchema.parse(payload), payload);
   assert.equal(uploadStocktakeObservationQuerySchema.safeParse({ ...payload, viewType: "unknown" }).success, false);
   assert.equal(uploadStocktakeObservationQuerySchema.safeParse({ ...payload, observationId: "bad id" }).success, false);
+});
+
+test("stocktake photo analysis keeps unknown quantities and targeted follow-ups explicit", () => {
+  const analysis = {
+    proposals: [{
+      proposalId: "proposal-1",
+      displayName: "Opened yogurt",
+      stocktakeItemId: "stocktake-item-1",
+      packageState: "opened",
+      quantity: { status: "unknown" },
+      confidence: 0.78,
+      evidenceObservationIds: ["fridge-view-0001", "fridge-view-0002"],
+    }],
+    followUps: [{
+      requestId: "follow-up-1",
+      viewType: "label",
+      prompt: "Photograph the yogurt label so the exact variant can be checked.",
+      relatedProposalIds: ["proposal-1"],
+    }],
+  };
+
+  assert.deepEqual(stocktakePhotoAnalysisSchema.parse(analysis), analysis);
+  assert.equal(stocktakePhotoAnalysisSchema.safeParse({
+    ...analysis,
+    proposals: [{ ...analysis.proposals[0], confidence: 1.1 }],
+  }).success, false);
+  assert.equal(stocktakePhotoAnalysisSchema.safeParse({
+    ...analysis,
+    followUps: [{ ...analysis.followUps[0], viewType: "overview" }],
+  }).success, false);
 });
 
 test("count and skip actions preserve their distinct expected-state payloads", () => {
