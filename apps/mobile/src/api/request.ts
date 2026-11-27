@@ -4,7 +4,40 @@ import {
   rejectMobileSession,
 } from "../household/requestIdentity";
 
-export const API_BASE = process.env.EXPO_PUBLIC_API_BASE_URL?.trim() || "http://127.0.0.1:4310";
+declare const __DEV__: boolean;
+
+const DEFAULT_API_BASE = "http://127.0.0.1:4310";
+
+function loopbackHostname(hostname: string): boolean {
+  const normalized = hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  return normalized === "localhost" || normalized === "::1" || normalized.startsWith("127.");
+}
+
+export function resolveApiBaseUrl(
+  configuredValue: string | undefined,
+  allowRemoteCleartext = false,
+): string {
+  const value = configuredValue?.trim() || DEFAULT_API_BASE;
+  let parsed: URL;
+  try {
+    parsed = new URL(value);
+  } catch {
+    throw new Error("EXPO_PUBLIC_API_BASE_URL must be an absolute http:// or https:// URL");
+  }
+
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error("EXPO_PUBLIC_API_BASE_URL must use http:// or https://");
+  }
+  if (parsed.protocol === "http:" && !allowRemoteCleartext && !loopbackHostname(parsed.hostname)) {
+    throw new Error("EXPO_PUBLIC_API_BASE_URL must use https:// outside local development");
+  }
+  return value;
+}
+
+export const API_BASE = resolveApiBaseUrl(
+  process.env.EXPO_PUBLIC_API_BASE_URL,
+  typeof __DEV__ !== "undefined" && __DEV__,
+);
 export const API_REQUEST_TIMEOUT_MS = 20_000;
 
 export class ApiRequestError extends Error {
