@@ -1,4 +1,4 @@
-import { accessHeaders } from "../household/accessContext";
+import { mobileRequestHeaders } from "../household/requestIdentity";
 import { API_BASE, requestJson, requestResponseJson } from "./request";
 import type { ConfirmDraftResult, ExternalProductCandidate, ProductDetail, RecoveryPhoto, ReviewDraft } from "./types";
 
@@ -16,7 +16,7 @@ export async function createImageDraft(args: {
     `${API_BASE}/receipt-drafts/from-image?intakeId=${encodeURIComponent(args.intakeId)}`,
     {
     method: "POST",
-    headers: accessHeaders(),
+    headers: mobileRequestHeaders(),
     body: form,
     },
   );
@@ -44,7 +44,7 @@ export async function uploadRecoveryPhoto(args: {
   form.append("file", { uri: args.uri, name: args.originalName, type } as unknown as Blob);
   const result = await requestResponseJson<{ recoveryPhoto?: RecoveryPhoto }>(
     `${API_BASE}/receipt-drafts/${encodeURIComponent(args.draftId)}/recovery-photos?photoId=${encodeURIComponent(args.photoId)}`,
-    { method: "POST", headers: accessHeaders(), body: form },
+    { method: "POST", headers: mobileRequestHeaders(), body: form },
   );
   if (!result.recoveryPhoto) throw new Error("Recovery photo upload completed without retained evidence");
   return result.recoveryPhoto;
@@ -63,7 +63,7 @@ export function recoveryPhotoMediaSource(draftId: string, photoId: string): {
 } {
   return {
     uri: `${API_BASE}/receipt-drafts/${encodeURIComponent(draftId)}/recovery-photos/${encodeURIComponent(photoId)}/media`,
-    headers: accessHeaders(),
+    headers: mobileRequestHeaders(),
   };
 }
 

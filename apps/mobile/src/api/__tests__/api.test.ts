@@ -39,6 +39,11 @@ import {
   uploadHouseholdTransferImportChunk,
 } from "../../api";
 import { getMobileAccessContext } from "../../household/accessContext";
+import {
+  activateMobileRequestIdentity,
+  clearMobileRequestIdentity,
+  sessionMobileRequestIdentity,
+} from "../../household/requestIdentity";
 import { replayFailureState } from "../../offline/outbox";
 import { requestResponseJson } from "../request";
 
@@ -129,6 +134,50 @@ test("GET requests preserve configured household identity and omit body headers"
   } finally {
     restoreEnvironment("EXPO_PUBLIC_GROCERIES_HOUSEHOLD_ID", previousHousehold);
     restoreEnvironment("EXPO_PUBLIC_GROCERIES_MEMBER_ID", previousMember);
+  }
+});
+
+test("authenticated mobile session uses bearer auth for JSON, multipart, and retained media requests", async () => {
+  const identity = sessionMobileRequestIdentity({
+    token: "mobile-session-token",
+    householdId: "household:session",
+    memberId: "member:session",
+  });
+  activateMobileRequestIdentity(identity);
+
+  try {
+    await withRecordingFormData(async () => {
+      await withFetch(({ input }) => {
+        const path = new URL(String(input)).pathname;
+        if (path.endsWith("/pantry")) return jsonResponse({ pantry: [] });
+        if (path.endsWith("/receipt-drafts/from-image")) {
+          return jsonResponse({ draft: { id: "draft-session" } });
+        }
+        throw new Error(`Unexpected request ${path}`);
+      }, async (requests) => {
+        assert.deepEqual(await fetchPantry(), []);
+        await createImageDraft({
+          intakeId: "session-intake",
+          uri: "file:///receipt.jpg",
+          originalName: "receipt.jpg",
+        });
+
+        assert.equal(requests.length, 2);
+        for (const request of requests) {
+          const headers = requestHeaders(request);
+          assert.equal(headers.get("authorization"), "Bearer mobile-session-token");
+          assert.equal(headers.get("x-groceries-household-id"), null);
+          assert.equal(headers.get("x-groceries-member-id"), null);
+        }
+
+        const media = recoveryPhotoMediaSource("draft-session", "photo-session");
+        assert.equal(media.headers.authorization, "Bearer mobile-session-token");
+        assert.equal(media.headers["x-groceries-household-id"], undefined);
+        assert.equal(media.headers["x-groceries-member-id"], undefined);
+      });
+    });
+  } finally {
+    clearMobileRequestIdentity(identity);
   }
 });
 

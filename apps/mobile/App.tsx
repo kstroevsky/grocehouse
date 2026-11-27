@@ -1,9 +1,8 @@
 import * as ImagePicker from "expo-image-picker";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AppState, BackHandler } from "react-native";
 import type * as SQLite from "expo-sqlite";
 import type { RecipeBatchIngredientOverride, RecipeDefinition } from "@groceries/domain";
-import { getMobileAccessContext } from "./src/household/accessContext";
 import {
   closePreparedDish,
   cookRecipeVersion,
@@ -38,6 +37,20 @@ import { createMobileHouseholdLifecycle } from "./src/household/mobileHouseholdL
 import { createMobileHouseholdRuntime } from "./src/household/mobileHouseholdRuntime";
 import { useMobileHouseholdState } from "./src/household/mobileHouseholdState";
 import {
+  installMobileSession,
+  loadMobileSession,
+  revokeAndClearMobileSession,
+} from "./src/household/mobileSession";
+import {
+  activateMobileRequestIdentity,
+  authenticatedMobileSessionsRequired,
+  clearMobileRequestIdentity,
+  legacyMobileRequestIdentity,
+  mobileRequestAccess,
+  sessionMobileRequestIdentity,
+  type MobileRequestIdentity,
+} from "./src/household/requestIdentity";
+import {
   exportHouseholdTransferArchive,
   importHouseholdTransferArchive,
   type HouseholdTransferImportAttempt,
@@ -54,6 +67,7 @@ import { HouseholdTransferScreen } from "./src/screens/householdTransferScreen";
 import { CookScreen, type CookRecipeDraft, type PreparedDishMealDraft } from "./src/screens/cookScreen";
 import { KitchenScreen } from "./src/screens/kitchenScreen";
 import { ProductDetailScreen } from "./src/screens/productDetailScreen";
+import { SessionScreen } from "./src/screens/sessionScreen";
 import { useProductWorkflow } from "./src/products/productWorkflow";
 import {
   releaseRecoveryPhotoSource,
@@ -96,8 +110,87 @@ function previewSavedRecipes(recipes: readonly RecipeSummary[]): Promise<RecipeP
   );
 }
 
+function sessionErrorMessage(reason: unknown): string {
+  return reason instanceof Error ? reason.message : "Household session failed.";
+}
+
 export default function App() {
-  const access = useMemo(() => getMobileAccessContext(), []);
+  const requireAuthenticatedSessions = authenticatedMobileSessionsRequired();
+  const [identity, setIdentity] = useState<MobileRequestIdentity | null | undefined>(() => {
+    if (requireAuthenticatedSessions) return undefined;
+    const legacyIdentity = legacyMobileRequestIdentity();
+    activateMobileRequestIdentity(legacyIdentity);
+    return legacyIdentity;
+  });
+  const [sessionBusy, setSessionBusy] = useState(false);
+  const [sessionError, setSessionError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!requireAuthenticatedSessions) return;
+    let active = true;
+    void loadMobileSession()
+      .then((session) => {
+        if (!active) return;
+        if (!session) {
+          setIdentity(null);
+          return;
+        }
+        const nextIdentity = sessionMobileRequestIdentity(session);
+        activateMobileRequestIdentity(nextIdentity);
+        setIdentity(nextIdentity);
+      })
+      .catch((reason: unknown) => {
+        if (!active) return;
+        clearMobileRequestIdentity();
+        setSessionError(sessionErrorMessage(reason));
+        setIdentity(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [requireAuthenticatedSessions]);
+
+  useEffect(() => () => clearMobileRequestIdentity(), []);
+
+  async function connectSession(token: string): Promise<void> {
+    if (sessionBusy) return;
+    setSessionBusy(true);
+    setSessionError(null);
+    try {
+      const session = await installMobileSession(token);
+      const nextIdentity = sessionMobileRequestIdentity(session);
+      activateMobileRequestIdentity(nextIdentity);
+      setIdentity(nextIdentity);
+    } catch (reason) {
+      setSessionError(sessionErrorMessage(reason));
+    } finally {
+      setSessionBusy(false);
+    }
+  }
+
+  if (identity === undefined || identity === null) {
+    return <SessionScreen
+      loading={identity === undefined}
+      busy={sessionBusy}
+      error={sessionError}
+      onConnect={(token) => void connectSession(token)}
+    />;
+  }
+
+  return <HouseholdApp
+    identity={identity}
+    onLoggedOut={(reason) => {
+      setSessionError(reason === null ? null : sessionErrorMessage(reason));
+      setIdentity(null);
+    }}
+  />;
+}
+
+function HouseholdApp(props: {
+  identity: MobileRequestIdentity;
+  onLoggedOut(reason: unknown | null): void;
+}) {
+  const access = mobileRequestAccess(props.identity);
   const [db, setDb] = useState<SQLite.SQLiteDatabase | null>(null);
   const [screen, setScreen] = useState<Screen>("kitchen");
   const receiptState = useMobileReceiptState();
@@ -152,6 +245,8 @@ export default function App() {
   const receiptReviewUiState = useReceiptReviewUiState(householdState.products, receiptState.draft);
   const inventoryUiState = useMobileInventoryUiState(householdState.movements);
   const appState = useRef(AppState.currentState);
+  const householdLifecycleRef = useRef<{ shutdown(): Promise<void> } | null>(null);
+  const [sessionTransitioning, setSessionTransitioning] = useState(false);
 
   function householdRuntime(database: SQLite.SQLiteDatabase) {
     return createMobileHouseholdRuntime(database, access, {
@@ -199,7 +294,15 @@ export default function App() {
     onError: actionFeedback.reportError,
   });
 
-  useEffect(householdLifecycle.initialize, []);
+  useEffect(() => {
+    householdLifecycleRef.current = householdLifecycle;
+    const cleanup = householdLifecycle.initialize();
+    return () => {
+      cleanup();
+      void householdLifecycle.shutdown();
+      if (householdLifecycleRef.current === householdLifecycle) householdLifecycleRef.current = null;
+    };
+  }, []);
 
   useEffect(() => {
     if (!db) return;
@@ -238,6 +341,21 @@ export default function App() {
     });
     return () => subscription.remove();
   }, []);
+
+  async function logOut(): Promise<void> {
+    if (props.identity.kind !== "session" || sessionTransitioning) return;
+    setSessionTransitioning(true);
+    let revokeError: unknown | null = null;
+    await householdLifecycleRef.current?.shutdown();
+    setDb(null);
+    try {
+      await revokeAndClearMobileSession(props.identity.session);
+    } catch (reason) {
+      revokeError = reason;
+    }
+    clearMobileRequestIdentity(props.identity);
+    props.onLoggedOut(revokeError);
+  }
 
   const household = db ? householdRuntime(db) : null;
   const receiptRuntime = createMobileReceiptRuntime(db, access, household, {
@@ -744,7 +862,7 @@ export default function App() {
 
   return <KitchenScreen
     databaseReady={Boolean(db)}
-    busy={actionFeedback.busy}
+    busy={actionFeedback.busy || sessionTransitioning}
     session={receiptState.session}
     stocktake={householdState.stocktake}
     failedOperations={householdState.failedOperations}
@@ -759,6 +877,7 @@ export default function App() {
     schema={householdState.schema}
     onShowHistory={openHistoryScreen}
     onShowTransfer={() => setScreen("transfer")}
+    onLogOut={props.identity.kind === "session" ? () => void logOut() : undefined}
     onShowCook={openCookScreen}
     onAddPurchase={() => setScreen("intake")}
     onTakeReceipt={() => receiptMediaActions?.takeReceipt()}

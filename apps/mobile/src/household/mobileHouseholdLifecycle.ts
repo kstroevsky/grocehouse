@@ -30,13 +30,15 @@ export function createMobileHouseholdLifecycle<Database, State extends string>(
   const activeWork = new Set<Promise<unknown>>();
   let databaseToClose: Database | null = null;
   let closeStarted = false;
+  let closePromise: Promise<void> | null = null;
+  let cleanupInitialization: (() => void) | null = null;
 
   function closeWhenIdle(): void {
     if (databaseToClose === null || closeStarted || activeWork.size > 0) return;
     const database = databaseToClose;
     databaseToClose = null;
     closeStarted = true;
-    void dependencies.closeDatabase(database).catch(() => undefined);
+    closePromise = dependencies.closeDatabase(database).catch(() => undefined);
   }
 
   function trackWork<Result>(work: Promise<Result>): Promise<Result> {
@@ -72,7 +74,7 @@ export function createMobileHouseholdLifecycle<Database, State extends string>(
       onError: dependencies.onError,
     }));
 
-    return () => {
+    const cleanup = () => {
       active = false;
       if (publishedDatabase !== null) {
         const database = publishedDatabase;
@@ -80,6 +82,8 @@ export function createMobileHouseholdLifecycle<Database, State extends string>(
         requestClose(database);
       }
     };
+    cleanupInitialization = cleanup;
+    return cleanup;
   }
 
   function subscribeForeground(database: Database): () => void {
@@ -96,5 +100,12 @@ export function createMobileHouseholdLifecycle<Database, State extends string>(
     });
   }
 
-  return { initialize, subscribeForeground };
+  async function shutdown(): Promise<void> {
+    cleanupInitialization?.();
+    await Promise.allSettled([...activeWork]);
+    closeWhenIdle();
+    if (closePromise) await closePromise;
+  }
+
+  return { initialize, subscribeForeground, shutdown };
 }

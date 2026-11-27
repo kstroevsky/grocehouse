@@ -24,6 +24,11 @@ import {
 import { createMobileHouseholdLifecycle } from "../src/household/mobileHouseholdLifecycle";
 import { createMobileHouseholdRuntime } from "../src/household/mobileHouseholdRuntime";
 import {
+  installMobileSession,
+  loadMobileSession,
+  revokeAndClearMobileSession,
+} from "../src/household/mobileSession";
+import {
   exportHouseholdTransferArchive,
   importHouseholdTransferArchive,
   type HouseholdTransferImportAttempt,
@@ -46,6 +51,11 @@ import { createMobileStocktakeActions } from "../src/stocktake/mobileStocktake";
 import { useMobileActionFeedback } from "../src/ui/mobileActionFeedback";
 
 jest.mock("../src/household/mobileHouseholdLifecycle", () => ({ createMobileHouseholdLifecycle: jest.fn() }));
+jest.mock("../src/household/mobileSession", () => ({
+  installMobileSession: jest.fn(),
+  loadMobileSession: jest.fn(),
+  revokeAndClearMobileSession: jest.fn(),
+}));
 jest.mock("../src/api/recipes", () => ({
   cookRecipeVersion: jest.fn(),
   fetchRecipes: jest.fn(),
@@ -445,6 +455,7 @@ beforeEach(() => {
       return () => {};
     },
     subscribeForeground: () => () => {},
+    shutdown: async () => {},
   }));
 
   jest.mocked(createMobileInventoryActions).mockReturnValue({
@@ -634,6 +645,57 @@ test("App entry flow wires navigation through every rendered mobile screen", asy
   expect(pressHardwareBack()).toBe(true);
   expect(invalidateProductRequests).toHaveBeenCalledTimes(1);
   expect(screen.getByRole("header", { name: "Kitchen" })).toBeTruthy();
+});
+
+test("authenticated session bootstrap drains the old household lifecycle before logout completes", async () => {
+  const previousAuthenticatedSessions = process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS;
+  process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS = "true";
+  const session = {
+    token: "session-app-token",
+    householdId: "household:app",
+    memberId: "member:app",
+  };
+  const shutdown = jest.fn(async () => {});
+  jest.mocked(loadMobileSession).mockResolvedValue(null);
+  jest.mocked(installMobileSession).mockResolvedValue(session);
+  jest.mocked(revokeAndClearMobileSession).mockResolvedValue(undefined);
+  jest.mocked(createMobileHouseholdLifecycle).mockImplementation((bindings) => ({
+    initialize: () => {
+      bindings.onDatabase({ closeAsync: jest.fn() } as never);
+      return () => {};
+    },
+    subscribeForeground: () => () => {},
+    shutdown,
+  }));
+
+  try {
+    render(<App />);
+    expect(await screen.findByText("Connect household")).toBeTruthy();
+    fireEvent.changeText(screen.getByLabelText("Household session token"), " session-app-token ");
+    fireEvent.press(screen.getByLabelText("Connect"));
+
+    expect(await screen.findByText("Kitchen")).toBeTruthy();
+    expect(installMobileSession).toHaveBeenCalledWith(" session-app-token ");
+    expect(createMobileHouseholdRuntime).toHaveBeenCalledWith(
+      expect.anything(),
+      { householdId: "household:app", memberId: "member:app" },
+      expect.anything(),
+    );
+
+    fireEvent.press(screen.getByLabelText("Log out"));
+    expect(await screen.findByText("Connect household")).toBeTruthy();
+    expect(shutdown).toHaveBeenCalled();
+    expect(revokeAndClearMobileSession).toHaveBeenCalledWith(session);
+    expect(shutdown.mock.invocationCallOrder[0]).toBeLessThan(
+      jest.mocked(revokeAndClearMobileSession).mock.invocationCallOrder[0],
+    );
+  } finally {
+    if (previousAuthenticatedSessions === undefined) {
+      delete process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS;
+    } else {
+      process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS = previousAuthenticatedSessions;
+    }
+  }
 });
 
 test("App restores a persisted household transfer attempt and clears it after resumed import", async () => {

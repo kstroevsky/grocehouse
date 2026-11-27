@@ -35,6 +35,7 @@ interface KitchenScreenProps {
   schema: string;
   onShowHistory(): void;
   onShowTransfer(): void;
+  onLogOut?(): void;
   onShowCook(): void;
   onAddPurchase(): void;
   onTakeReceipt(): void;
@@ -91,6 +92,17 @@ export function KitchenScreen(props: KitchenScreenProps) {
             >
               <Text style={styles.link}>History</Text>
             </Pressable>
+            {props.onLogOut ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Log out"
+                disabled={props.busy}
+                style={styles.linkButton}
+                onPress={props.onLogOut}
+              >
+                <Text style={styles.link}>Log out</Text>
+              </Pressable>
+            ) : null}
           </View>
         </View>
 
