@@ -1,4 +1,5 @@
 import type { StocktakeItem, StocktakeObservationViewType, StocktakeSession } from "@groceries/domain";
+import type { StocktakePhotoAnalysis } from "@groceries/contracts";
 import { API_BASE, requestJson, requestMobileResponseJson } from "./request";
 import type { PantryItem } from "./types";
 
@@ -43,6 +44,14 @@ export async function uploadStocktakeObservation(args: {
     { method: "POST", body: form },
   );
   return result.stocktake;
+}
+
+export async function analyzeStocktakePhotos(sessionId: string): Promise<StocktakePhotoAnalysis> {
+  const result = await requestJson<{ analysis: StocktakePhotoAnalysis }>(
+    `/stocktakes/${encodeURIComponent(sessionId)}/analyze-photos`,
+    { method: "POST" },
+  );
+  return result.analysis;
 }
 
 export async function updateStocktakeItem(args: {

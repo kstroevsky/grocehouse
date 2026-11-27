@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  analyzeStocktakePhotos,
   ApiRequestError,
   ApiRequestTimeoutError,
   applyStocktake,
@@ -670,6 +671,28 @@ test("stocktake creation and apply preserve encoded session IDs and operation me
     assert.ok(requestUrl(requests[1]).pathname.endsWith("/stocktakes/session%2Fone/apply"));
     assert.equal(requests[1].init?.method, "POST");
     assert.deepEqual(requestBody(requests[1]), { operationId: "apply-op-1", eventAt: "2026-11-22T00:00:00.000Z" });
+  });
+});
+
+test("stocktake photo analysis posts to the encoded session and returns analysis evidence", async () => {
+  const analysis = {
+    proposals: [{
+      proposalId: "proposal-milk",
+      displayName: "Whole milk",
+      stocktakeItemId: "item-milk",
+      packageState: "opened" as const,
+      quantity: { status: "unknown" as const },
+      confidence: 0.82,
+      evidenceObservationIds: ["observation-1"],
+    }],
+    followUps: [],
+  };
+  await withFetch(() => jsonResponse({ analysis }), async (requests) => {
+    assert.deepEqual(await analyzeStocktakePhotos("stocktake /one"), analysis);
+
+    const request = requests[0];
+    assert.ok(requestUrl(request).pathname.endsWith("/stocktakes/stocktake%20%2Fone/analyze-photos"));
+    assert.equal(request.init?.method, "POST");
   });
 });
 

@@ -1479,17 +1479,20 @@ test("stocktake validates the rendered count input before dispatching review act
   const stocktake = openStocktake();
   const onInputChange = jest.fn();
   const onReviewItem = jest.fn();
+  const onAnalyzePhotos = jest.fn();
   const onChooseObservation = jest.fn();
   const onTakeObservation = jest.fn();
   const onBack = jest.fn();
   const onCancel = jest.fn();
   const commonProps = {
     stocktake,
+    analysis: null,
     busy: false,
     message: null,
     error: null,
     onInputChange,
     onReviewItem,
+    onAnalyzePhotos,
     onChooseObservation,
     onTakeObservation,
     onApply: jest.fn(),
@@ -1513,8 +1516,73 @@ test("stocktake validates the rendered count input before dispatching review act
   fireEvent.press(screen.getByRole("button", { name: "Back to Kitchen" }));
   fireEvent.press(screen.getByRole("button", { name: "Cancel stocktake" }));
   expect(onReviewItem).toHaveBeenCalledWith(stocktake.items[0], "count");
+  expect(onAnalyzePhotos).not.toHaveBeenCalled();
   expect(onTakeObservation).toHaveBeenCalledWith("label");
   expect(onChooseObservation).toHaveBeenCalledWith("label");
   expect(onBack).toHaveBeenCalledTimes(1);
   expect(onCancel).toHaveBeenCalledTimes(1);
+});
+
+test("stocktake presents photo proposals and lets follow-ups select the next capture purpose", () => {
+  const stocktake = {
+    ...openStocktake(),
+    observations: [{
+      id: "observation-overview",
+      viewType: "overview" as const,
+      contentType: "image/jpeg" as const,
+      sizeBytes: 1024,
+      capturedAt: "2026-11-27T12:00:00.000Z",
+      createdAt: "2026-11-27T12:00:01.000Z",
+    }],
+  };
+  const onAnalyzePhotos = jest.fn();
+  const onTakeObservation = jest.fn();
+  render(
+    <StocktakeScreen
+      stocktake={stocktake}
+      analysis={{
+        proposals: [{
+          proposalId: "proposal-milk",
+          displayName: "Whole milk carton",
+          stocktakeItemId: "item-milk",
+          packageState: "opened",
+          quantity: { status: "estimated", value: 2, unit: "piece" },
+          confidence: 0.82,
+          evidenceObservationIds: ["observation-overview"],
+        }],
+        followUps: [{
+          requestId: "follow-up-barcode",
+          viewType: "barcode",
+          prompt: "Capture the barcode side of the carton.",
+          relatedProposalIds: ["proposal-milk"],
+        }],
+      }}
+      input=""
+      busy={false}
+      message={null}
+      error={null}
+      onInputChange={jest.fn()}
+      onReviewItem={jest.fn()}
+      onAnalyzePhotos={onAnalyzePhotos}
+      onChooseObservation={jest.fn()}
+      onTakeObservation={onTakeObservation}
+      onApply={jest.fn()}
+      onCancel={jest.fn()}
+      onBack={jest.fn()}
+    />,
+  );
+
+  fireEvent.press(screen.getByRole("button", { name: "Analyze photos" }));
+  expect(onAnalyzePhotos).toHaveBeenCalledTimes(1);
+  expect(screen.getByText("Whole milk carton")).toBeTruthy();
+  expect(screen.getByText("Matched current item · Whole milk")).toBeTruthy();
+  expect(screen.getByText("Package · Opened")).toBeTruthy();
+  expect(screen.getByText("Quantity · 2× · estimated")).toBeTruthy();
+  expect(screen.getByText("Confidence · 82%")).toBeTruthy();
+  expect(screen.getByText("Capture the barcode side of the carton.")).toBeTruthy();
+  expect(screen.getByText("Related · Whole milk carton")).toBeTruthy();
+
+  fireEvent.press(screen.getByRole("button", { name: "Use Barcode purpose" }));
+  fireEvent.press(screen.getByRole("button", { name: "Take stocktake photo" }));
+  expect(onTakeObservation).toHaveBeenCalledWith("barcode");
 });
