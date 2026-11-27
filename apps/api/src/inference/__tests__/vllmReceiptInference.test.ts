@@ -70,6 +70,22 @@ test("vLLM receipt extractor sends a multimodal structured-output request and no
   const messages = requestBody?.messages as Array<{ content: Array<Record<string, unknown>> }>;
   assert.match(String(messages[0]?.content[1]?.image_url && (messages[0].content[1].image_url as { url: string }).url), /^data:image\/png;base64,/);
   assert.equal((requestBody?.response_format as { type?: string })?.type, "json_schema");
+  const responseSchema = ((requestBody?.response_format as {
+    json_schema?: { schema?: { properties?: Record<string, unknown> } };
+  })?.json_schema?.schema);
+  assert.ok(responseSchema?.properties);
+  assert.equal(responseSchema.properties.id, undefined);
+  assert.equal(responseSchema.properties.parser, undefined);
+  assert.equal(responseSchema.properties.reviewRevision, undefined);
+  const lineSchema = responseSchema.properties.lines as {
+    items?: { properties?: Record<string, unknown> };
+  };
+  assert.ok(lineSchema.items?.properties);
+  assert.equal(lineSchema.items.properties.id, undefined);
+  assert.equal(lineSchema.items.properties.sequence, undefined);
+  assert.equal(lineSchema.items.properties.productId, undefined);
+  assert.equal(lineSchema.items.properties.productResolution, undefined);
+  assert.equal(lineSchema.items.properties.confirmationState, undefined);
   assert.equal(draft.id, "draft-123");
   assert.deepEqual(draft.parser, { provider: identity.provider, version: identity.parserVersion });
   assert.equal(draft.lines[0]?.id, "line-1");
