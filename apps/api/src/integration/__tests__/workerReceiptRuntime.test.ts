@@ -6,6 +6,7 @@ import type { Database } from "../../db/database.js";
 import { createTestDatabase } from "../../db/testDatabase.js";
 import type { AccessContext } from "../../household/accessContext.js";
 import type { ReceiptMediaObjectStore } from "../../receipts/receiptObjectMediaStore.js";
+import { createRemoteReceiptExtractionStrategy } from "../../receipts/remoteReceiptExtractor.js";
 import { pngUploadBytes } from "../../testing/receiptImageFixtures.js";
 import { createWorkerReceiptExtractionService } from "../../workerReceiptRuntime.js";
 
@@ -139,6 +140,57 @@ test("Worker receipt runtime resumes retained media after restart without duplic
   assert.deepEqual(
     Object.fromEntries(Object.entries(counts.rows[0] ?? {}).map(([key, value]) => [key, Number(value)])),
     { intakes: 1, sources: 1, drafts: 1, attempts: 2 },
+  );
+});
+
+test("Worker remote extraction failure leaves authoritative receipt effects empty and retryable", async (context) => {
+  const db = await createTestDatabase();
+  context.after(() => db.close());
+  await seedWorkerRuntimeAccess(db);
+
+  const bytes = pngUploadBytes("remote worker receipt failure");
+  const intakeId = "worker-runtime-remote-failure-001";
+  const runtime = createWorkerReceiptExtractionService(db, {
+    objectStore: memoryObjectStore(new Map()),
+    processingOwner: "worker-runtime-remote-failure",
+    strategies: [createRemoteReceiptExtractionStrategy({
+      endpoint: "https://inference.example/receipts/extract",
+      identity: { provider: "remote-receipt-test", parserVersion: "remote-parser-v1" },
+      async fetcher() {
+        return new Response("upstream unavailable", { status: 503 });
+      },
+    })],
+  });
+
+  await runtime.acceptImageIntake(access, {
+    intakeId,
+    originalName: "receipt.png",
+    contentType: "image/png",
+    buffer: bytes,
+  });
+  await assert.rejects(
+    runtime.extractAcceptedReceipt(access, intakeId),
+    (error: Error & { statusCode?: number }) => error.statusCode === 422,
+  );
+
+  const intake = await runtime.readIntake(access.householdId, intakeId) as {
+    state: string;
+    attempts: number;
+  };
+  assert.equal(intake.state, "failed");
+  assert.equal(intake.attempts, 1);
+
+  const counts = await db.query<Record<string, number | string>>(
+    `SELECT
+       (SELECT count(*) FROM receipt_drafts WHERE household_id=$1) AS drafts,
+       (SELECT count(*) FROM purchases WHERE household_id=$1) AS purchases,
+       (SELECT count(*) FROM stock_movements WHERE household_id=$1) AS movements,
+       (SELECT count(*) FROM price_observations WHERE household_id=$1) AS prices`,
+    [access.householdId],
+  );
+  assert.deepEqual(
+    Object.fromEntries(Object.entries(counts.rows[0] ?? {}).map(([key, value]) => [key, Number(value)])),
+    { drafts: 0, purchases: 0, movements: 0, prices: 0 },
   );
 });
 
