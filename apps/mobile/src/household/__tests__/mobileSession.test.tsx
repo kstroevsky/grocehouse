@@ -1,6 +1,7 @@
 import * as SecureStore from "expo-secure-store";
 import { ApiRequestError, requestResponseJson } from "../../api/request";
 import {
+  clearMobileSession,
   installMobileSession,
   loadMobileSession,
   revokeAndClearMobileSession,
@@ -49,6 +50,13 @@ test("load removes malformed secure session records", async () => {
 
   await expect(loadMobileSession()).resolves.toBeNull();
   expect(SecureStore.deleteItemAsync).toHaveBeenCalledWith("grocehouse.household-session.v1");
+});
+
+test("clear removes the persisted secure session without a server request", async () => {
+  await clearMobileSession();
+
+  expect(SecureStore.deleteItemAsync).toHaveBeenCalledWith("grocehouse.household-session.v1");
+  expect(requestResponseJson).not.toHaveBeenCalled();
 });
 
 test("load revalidates a persisted session before returning server-derived identity", async () => {

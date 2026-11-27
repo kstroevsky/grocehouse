@@ -43,6 +43,7 @@ import {
   activateMobileRequestIdentity,
   clearMobileRequestIdentity,
   sessionMobileRequestIdentity,
+  subscribeMobileSessionRejected,
 } from "../../household/requestIdentity";
 import { replayFailureState } from "../../offline/outbox";
 import { requestResponseJson } from "../request";
@@ -178,6 +179,81 @@ test("authenticated mobile session uses bearer auth for JSON, multipart, and ret
     });
   } finally {
     clearMobileRequestIdentity(identity);
+  }
+});
+
+test("authenticated JSON and multipart 401 responses reject the active mobile session", async () => {
+  const identity = sessionMobileRequestIdentity({
+    token: "mobile-session-rejected",
+    householdId: "household:session",
+    memberId: "member:session",
+  });
+  const rejections: Array<{ identity: typeof identity; reason: unknown }> = [];
+  const unsubscribe = subscribeMobileSessionRejected((rejectedIdentity, reason) => {
+    rejections.push({ identity: rejectedIdentity, reason });
+  });
+  activateMobileRequestIdentity(identity);
+
+  try {
+    await withRecordingFormData(async () => {
+      await withFetch(() => jsonResponse({ message: "Authenticated session is invalid or expired" }, 401, "Unauthorized"), async () => {
+        await assert.rejects(fetchPantry(), ApiRequestError);
+        await assert.rejects(createImageDraft({
+          intakeId: "session-rejected-intake",
+          uri: "file:///receipt.jpg",
+          originalName: "receipt.jpg",
+        }), ApiRequestError);
+      });
+    });
+
+    assert.equal(rejections.length, 2);
+    for (const rejection of rejections) {
+      assert.equal(rejection.identity, identity);
+      assert.ok(rejection.reason instanceof ApiRequestError);
+      assert.equal(rejection.reason.status, 401);
+    }
+  } finally {
+    unsubscribe();
+    clearMobileRequestIdentity(identity);
+  }
+});
+
+test("a delayed 401 from an old session does not reject the replacement active session", async () => {
+  const previousIdentity = sessionMobileRequestIdentity({
+    token: "mobile-session-previous",
+    householdId: "household:previous",
+    memberId: "member:previous",
+  });
+  const replacementIdentity = sessionMobileRequestIdentity({
+    token: "mobile-session-replacement",
+    householdId: "household:replacement",
+    memberId: "member:replacement",
+  });
+  const rejections: Array<{ identity: typeof previousIdentity; reason: unknown }> = [];
+  const unsubscribe = subscribeMobileSessionRejected((rejectedIdentity, reason) => {
+    rejections.push({ identity: rejectedIdentity, reason });
+  });
+  let resolveResponse!: (response: Response) => void;
+  const response = new Promise<Response>((resolve) => {
+    resolveResponse = resolve;
+  });
+  activateMobileRequestIdentity(previousIdentity);
+
+  try {
+    await withFetch(() => response, async (requests) => {
+      const pendingRequest = fetchPantry();
+      assert.equal(requests.length, 1);
+      assert.equal(requestHeaders(requests[0]).get("authorization"), "Bearer mobile-session-previous");
+
+      activateMobileRequestIdentity(replacementIdentity);
+      resolveResponse(jsonResponse({ message: "Authenticated session is invalid or expired" }, 401, "Unauthorized"));
+
+      await assert.rejects(pendingRequest, ApiRequestError);
+      assert.equal(rejections.length, 0);
+    });
+  } finally {
+    unsubscribe();
+    clearMobileRequestIdentity(replacementIdentity);
   }
 });
 

@@ -1,4 +1,8 @@
-import { mobileRequestHeaders } from "../household/requestIdentity";
+import {
+  activeMobileRequestIdentity,
+  mobileRequestHeaders,
+  rejectMobileSession,
+} from "../household/requestIdentity";
 
 export const API_BASE = process.env.EXPO_PUBLIC_API_BASE_URL?.trim() || "http://127.0.0.1:4310";
 export const API_REQUEST_TIMEOUT_MS = 20_000;
@@ -29,14 +33,29 @@ function parseResponseBody(text: string, response: Response): unknown {
 
 export async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers);
-  for (const [name, value] of Object.entries(mobileRequestHeaders())) headers.set(name, value);
   if (init?.body !== undefined && !headers.has("content-type")) {
     headers.set("content-type", "application/json");
   }
-  return requestResponseJson<T>(`${API_BASE}${path}`, {
+  return requestMobileResponseJson<T>(`${API_BASE}${path}`, {
     ...init,
     headers,
   });
+}
+
+export async function requestMobileResponseJson<T>(
+  input: RequestInfo | URL,
+  init?: RequestInit,
+  timeoutMs = API_REQUEST_TIMEOUT_MS,
+): Promise<T> {
+  const requestIdentity = activeMobileRequestIdentity();
+  const headers = new Headers(init?.headers);
+  for (const [name, value] of Object.entries(mobileRequestHeaders())) headers.set(name, value);
+  try {
+    return await requestResponseJson<T>(input, { ...init, headers }, timeoutMs);
+  } catch (error) {
+    if (error instanceof ApiRequestError && error.status === 401) rejectMobileSession(requestIdentity, error);
+    throw error;
+  }
 }
 
 export async function responseJson<T>(response: Response): Promise<T> {

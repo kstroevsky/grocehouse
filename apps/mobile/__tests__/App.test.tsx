@@ -24,10 +24,14 @@ import {
 import { createMobileHouseholdLifecycle } from "../src/household/mobileHouseholdLifecycle";
 import { createMobileHouseholdRuntime } from "../src/household/mobileHouseholdRuntime";
 import {
+  clearMobileSession,
   installMobileSession,
   loadMobileSession,
   revokeAndClearMobileSession,
 } from "../src/household/mobileSession";
+import {
+  rejectActiveMobileSession,
+} from "../src/household/requestIdentity";
 import {
   exportHouseholdTransferArchive,
   importHouseholdTransferArchive,
@@ -52,6 +56,7 @@ import { useMobileActionFeedback } from "../src/ui/mobileActionFeedback";
 
 jest.mock("../src/household/mobileHouseholdLifecycle", () => ({ createMobileHouseholdLifecycle: jest.fn() }));
 jest.mock("../src/household/mobileSession", () => ({
+  clearMobileSession: jest.fn(),
   installMobileSession: jest.fn(),
   loadMobileSession: jest.fn(),
   revokeAndClearMobileSession: jest.fn(),
@@ -717,6 +722,50 @@ test("authenticated bootstrap mounts the household runtime after persisted sessi
       expect.anything(),
       { householdId: "household:restored", memberId: "member:restored" },
       expect.anything(),
+    );
+  } finally {
+    if (previousAuthenticatedSessions === undefined) {
+      delete process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS;
+    } else {
+      process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS = previousAuthenticatedSessions;
+    }
+  }
+});
+
+test("authenticated 401 drains the household lifecycle before clearing the rejected session", async () => {
+  const previousAuthenticatedSessions = process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS;
+  process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS = "true";
+  const session = {
+    token: "session-rejected-token",
+    householdId: "household:rejected",
+    memberId: "member:rejected",
+  };
+  const shutdown = jest.fn(async () => {});
+  jest.mocked(loadMobileSession).mockResolvedValue(session);
+  jest.mocked(clearMobileSession).mockResolvedValue(undefined);
+  jest.mocked(createMobileHouseholdLifecycle).mockImplementation((bindings) => ({
+    initialize: () => {
+      bindings.onDatabase({ closeAsync: jest.fn() } as never);
+      return () => {};
+    },
+    subscribeForeground: () => () => {},
+    shutdown,
+  }));
+
+  try {
+    render(<App />);
+    expect(await screen.findByText("Kitchen")).toBeTruthy();
+
+    const rejection = new ApiRequestError("Authenticated session is invalid or expired", 401);
+    act(() => rejectActiveMobileSession(rejection));
+
+    expect(await screen.findByText("Connect household")).toBeTruthy();
+    expect(await screen.findByText("Authenticated session is invalid or expired")).toBeTruthy();
+    expect(shutdown).toHaveBeenCalledTimes(1);
+    expect(clearMobileSession).toHaveBeenCalledTimes(1);
+    expect(revokeAndClearMobileSession).not.toHaveBeenCalled();
+    expect(shutdown.mock.invocationCallOrder[0]).toBeLessThan(
+      jest.mocked(clearMobileSession).mock.invocationCallOrder[0],
     );
   } finally {
     if (previousAuthenticatedSessions === undefined) {
