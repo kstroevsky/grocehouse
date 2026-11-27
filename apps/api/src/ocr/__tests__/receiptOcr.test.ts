@@ -123,6 +123,18 @@ test("real Kaufland Vision fixture preserves totals, money-only lines, and multi
   assert.ok(deposits.every((line) => line.rawText === "Pfandartikel"));
 });
 
+test("Kaufland cash tender and change recover an unreadable printed total", () => {
+  const draft = buildReceiptDraftFromVisionResult(
+    visionFixture("vision-kaufland-cash-tender.tsv"),
+    "draft:kaufland-cash-tender",
+  );
+
+  assert.equal(draft.storeName, "Kaufland");
+  assert.equal(draft.printedTotal!.minor, 6175);
+  assert.equal(draft.lines.length, 21);
+  assert.equal(draft.lines.reduce((sum, line) => sum + line.paidAmount.minor, 0), 6175);
+});
+
 test("picker-reencoded Kaufland total stays reviewable when the cents fragment is corrupt", () => {
   const fixture = visionFixture("vision-kaufland.tsv");
   const corruptTotal = fixture.observations.map((observation) => (
