@@ -4,7 +4,28 @@ import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { createLocalReceiptMediaStore } from "../receiptMediaStore.js";
+import {
+  createLocalReceiptMediaStore,
+  createObjectReceiptMediaStore,
+  type ReceiptMediaObjectStore,
+} from "../receiptMediaStore.js";
+
+function memoryObjectStore(objects = new Map<string, Buffer>()): ReceiptMediaObjectStore {
+  return {
+    async put(storageKey, bytes) {
+      objects.set(storageKey, Buffer.from(bytes));
+    },
+    async get(storageKey) {
+      const bytes = objects.get(storageKey);
+      if (!bytes) return null;
+      return {
+        async arrayBuffer() {
+          return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+        },
+      };
+    },
+  };
+}
 
 test("concurrent receipt media persistence publishes one complete content-addressed file", async () => {
   const root = await mkdtemp(join(tmpdir(), "groceries-receipt-media-store-test-"));
@@ -45,4 +66,36 @@ test("receipt media persistence repairs a corrupt object at its expected hash pa
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("object receipt media storage persists and reads verified content-addressed bytes", async () => {
+  const objects = new Map<string, Buffer>();
+  const store = createObjectReceiptMediaStore(memoryObjectStore(objects));
+  const bytes = Buffer.from("durable object receipt media");
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+
+  const persisted = await store.persist(bytes, sha256);
+
+  assert.deepEqual(persisted, {
+    storageKey: `sha256/${sha256.slice(0, 2)}/${sha256}`,
+    sizeBytes: bytes.length,
+  });
+  assert.deepEqual(objects.get(persisted.storageKey), bytes);
+  assert.deepEqual(await store.read(persisted.storageKey, sha256), bytes);
+});
+
+test("object receipt media storage rejects missing and corrupted retained bytes", async () => {
+  const objects = new Map<string, Buffer>();
+  const store = createObjectReceiptMediaStore(memoryObjectStore(objects));
+  const bytes = Buffer.from("expected durable media");
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  const storageKey = `sha256/${sha256.slice(0, 2)}/${sha256}`;
+
+  await assert.rejects(
+    store.read(storageKey, sha256),
+    (error: NodeJS.ErrnoException) => error.code === "ENOENT",
+  );
+
+  objects.set(storageKey, Buffer.from("corrupt durable media"));
+  await assert.rejects(store.read(storageKey, sha256), /failed hash verification/i);
 });
