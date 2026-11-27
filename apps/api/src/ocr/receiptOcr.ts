@@ -11,7 +11,7 @@ const visionScript = resolve(here, "vision_ocr.swift");
 
 export const receiptOcrIdentity = {
   provider: "vision-macos",
-  parserVersion: "p1-ordered-columns-v1",
+  parserVersion: "p1-ordered-columns-v2",
 } as const;
 
 interface VisionObservation {
@@ -178,6 +178,26 @@ function findReceiptTotalLabel(observations: VisionObservation[]): { observation
   return approximate ? { observation: approximate, exact: false } : undefined;
 }
 
+function extractMoneyBesideLabel(
+  observations: VisionObservation[],
+  labelPattern: RegExp,
+): { minor: number; confidence: number } | null {
+  const label = observations.find((observation) => labelPattern.test(observation.text.trim()));
+  if (!label) return null;
+  const labelY = middleY(label);
+  const direct = observations
+    .filter((observation) => (
+      observation.x > 0.5
+      && Math.abs(middleY(observation) - labelY) <= 0.015
+      && /\d/.test(observation.text)
+    ))
+    .map((observation) => ({ observation, parsed: parseSingleMoney(observation.text) }))
+    .filter(({ parsed }) => parsed.minor !== undefined && parsed.minor >= 0)
+    .sort((a, b) => Math.abs(middleY(a.observation) - labelY) - Math.abs(middleY(b.observation) - labelY))[0];
+  if (direct?.parsed.minor === undefined) return null;
+  return { minor: direct.parsed.minor, confidence: direct.parsed.confidence };
+}
+
 function extractPrintedTotal(observations: VisionObservation[]): { minor: number; confidence: number } | null {
   const totalLabel = findReceiptTotalLabel(observations);
   if (!totalLabel) throw new Error("OCR could not locate the receipt total label");
@@ -191,7 +211,13 @@ function extractPrintedTotal(observations: VisionObservation[]): { minor: number
     && /\d/.test(observation.text)
   ));
   const prominent = nearby.filter((observation) => observation.height >= sum.height);
-  const totalCandidates = prominent.length > 0 ? prominent : nearby;
+  const nearest = [...nearby]
+    .sort((a, b) => Math.abs(middleY(a) - sumY) - Math.abs(middleY(b) - sumY))[0];
+  const nearestY = nearest ? middleY(nearest) : null;
+  const nearestRow = nearestY === null
+    ? []
+    : nearby.filter((observation) => Math.abs(middleY(observation) - nearestY) <= 0.01);
+  const totalCandidates = prominent.length > 0 ? prominent : nearestRow;
   const direct = totalCandidates
     .map((observation) => ({ observation, parsed: parseSingleMoney(observation.text) }))
     .filter(({ parsed }) => parsed.minor !== undefined && parsed.minor > 0)
@@ -209,6 +235,15 @@ function extractPrintedTotal(observations: VisionObservation[]): { minor: number
     .join("");
   if (digits.length >= 3 && digits.length <= 6) {
     return { minor: Number(digits), confidence: 0.35 };
+  }
+
+  const cashTender = extractMoneyBesideLabel(observations, /^euro$/i);
+  const change = extractMoneyBesideLabel(observations, /^r(?:ü|ue)ckgeld$/i);
+  if (cashTender && change && cashTender.minor > change.minor) {
+    return {
+      minor: cashTender.minor - change.minor,
+      confidence: Math.min(cashTender.confidence, change.confidence, 0.7),
+    };
   }
   return null;
 }
