@@ -223,6 +223,17 @@ export interface StocktakeItem {
   countedRemaining?: number;
 }
 
+export type StocktakeObservationViewType = "overview" | "perspective" | "package" | "barcode" | "label";
+
+export interface StocktakeObservation {
+  id: string;
+  viewType: StocktakeObservationViewType;
+  contentType: "image/png" | "image/jpeg";
+  sizeBytes: number;
+  capturedAt?: string;
+  createdAt: string;
+}
+
 export interface StocktakeSession {
   id: string;
   locationScope?: string;
@@ -230,6 +241,7 @@ export interface StocktakeSession {
   createdAt: string;
   appliedAt?: string;
   items: StocktakeItem[];
+  observations?: StocktakeObservation[];
 }
 
 export interface ConfirmationResult {
