@@ -1,4 +1,4 @@
-import { receiptDraftSchema } from "@groceries/contracts";
+import { receiptDraftSchema, receiptLineCandidateSchema } from "@groceries/contracts";
 import type { ReceiptDraft } from "@groceries/domain";
 import { Agent } from "undici";
 import { z } from "zod";
@@ -21,7 +21,24 @@ export interface VllmReceiptInferenceOptions {
 
 const DEFAULT_TIMEOUT_MS = 25_000;
 const DEFAULT_MAX_RESPONSE_BYTES = 1024 * 1024;
-const receiptDraftJsonSchema = z.toJSONSchema(receiptDraftSchema);
+const modelReceiptLineSchema = receiptLineCandidateSchema.omit({
+  id: true,
+  sequence: true,
+  productId: true,
+  productResolution: true,
+  confirmationState: true,
+});
+const modelReceiptDraftSchema = receiptDraftSchema.omit({
+  id: true,
+  parser: true,
+  reviewRevision: true,
+  productMatchRevision: true,
+  productMatchesReviewedRevision: true,
+  duplicateReview: true,
+}).extend({
+  lines: z.array(modelReceiptLineSchema).min(1),
+});
+const receiptDraftJsonSchema = z.toJSONSchema(modelReceiptDraftSchema);
 
 function positiveInteger(value: number, name: string): number {
   if (!Number.isInteger(value) || value <= 0) {
@@ -138,13 +155,12 @@ function normalizeModelDraft(
   };
 }
 
-function inferencePrompt(draftId: string, identity: ReceiptExtractorIdentity & { parserVersion: string }): string {
+function inferencePrompt(): string {
   return [
     "Extract the grocery receipt into the supplied JSON schema using only evidence visible in the image.",
     "Preserve readable receipt line text. Represent discounts and deposits as their own lines with the appropriate role.",
     "Use EUR amounts in integer minor units. Set printedTotal to null when the printed total is unreadable.",
-    "Use confidence values to reflect uncertainty. Do not invent product IDs, review state, or product-resolution state.",
-    `Use draft id ${JSON.stringify(draftId)}, parser provider ${JSON.stringify(identity.provider)}, and parser version ${JSON.stringify(identity.parserVersion)}.`,
+    "Use confidence values to reflect uncertainty.",
   ].join(" ");
 }
 
@@ -183,7 +199,7 @@ export function createVllmReceiptExtractor(options: VllmReceiptInferenceOptions)
           messages: [{
             role: "user",
             content: [
-              { type: "text", text: inferencePrompt(draftId, identity) },
+              { type: "text", text: inferencePrompt() },
               {
                 type: "image_url",
                 image_url: { url: `data:${mediaType};base64,${image.toString("base64")}` },
