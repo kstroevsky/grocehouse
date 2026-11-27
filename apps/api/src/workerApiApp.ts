@@ -1,14 +1,14 @@
 import { apiHealthStatus, apiReadinessStatus } from "./apiStatus.js";
 import type { Database } from "./db/database.js";
 import { requireAccessFromHeaders } from "./household/accessContext.js";
-import type { ReceiptIntakeRoutesService } from "./routes/receipts/receiptIntakeRoutes.js";
+import type { ReceiptIntakeService } from "./receipts/receiptExtraction.js";
 import { validateReceiptImageUpload } from "./routes/receipts/receiptImageUpload.js";
 
 const maxReceiptImageBytes = 25 * 1024 * 1024;
 
 export interface WorkerApiAppOptions {
   requiredMigrationNames: readonly string[];
-  receiptExtraction?: ReceiptIntakeRoutesService;
+  receiptExtraction?: ReceiptIntakeService;
 }
 
 function jsonResponse(body: unknown, status = 200, includeBody = true): Response {

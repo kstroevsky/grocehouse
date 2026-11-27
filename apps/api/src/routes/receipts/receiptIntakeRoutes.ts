@@ -5,7 +5,7 @@ import {
 import type { ReceiptDraft } from "@groceries/domain";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { AccessContext } from "../../household/accessContext.js";
-import type { ReceiptImageIntakeInput } from "../../receipts/receiptExtraction.js";
+import type { ReceiptIntakeService } from "../../receipts/receiptExtraction.js";
 import { validateReceiptImageUpload } from "./receiptImageUpload.js";
 
 type ApiError = (statusCode: number, message: string) => Error & { statusCode: number };
@@ -14,12 +14,7 @@ type FixtureDraftCreator = (
   body: CreateFixtureDraftRequest,
 ) => Promise<ReceiptDraft>;
 
-export interface ReceiptIntakeRoutesService {
-  acceptImageIntake(access: AccessContext, input: ReceiptImageIntakeInput): Promise<void>;
-  readIntake(householdId: string, intakeId: string): Promise<unknown>;
-  ensureIntake(householdId: string, intakeId: string): Promise<void>;
-  extractAcceptedReceipt(access: AccessContext, intakeId: string): Promise<ReceiptDraft>;
-}
+export type ReceiptIntakeRoutesService = ReceiptIntakeService;
 
 interface ReceiptIntakeRouteDependencies {
   accessFor(request: FastifyRequest): AccessContext;

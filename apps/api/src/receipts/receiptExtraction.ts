@@ -47,6 +47,13 @@ export interface ReceiptImageIntakeInput {
   buffer: Buffer;
 }
 
+export interface ReceiptIntakeService {
+  acceptImageIntake(access: AccessContext, input: ReceiptImageIntakeInput): Promise<void>;
+  readIntake(householdId: string, intakeId: string): Promise<unknown>;
+  ensureIntake(householdId: string, intakeId: string): Promise<void>;
+  extractAcceptedReceipt(access: AccessContext, intakeId: string): Promise<ReceiptDraft>;
+}
+
 type LoadDraft = (
   db: DatabaseSession,
   draftId: string,
@@ -597,7 +604,7 @@ export function createReceiptExtractionService({
   processingOwner,
   loadDraft,
   persistExtractedDraft,
-}: ReceiptExtractionServiceDependencies) {
+}: ReceiptExtractionServiceDependencies): ReceiptIntakeService {
   const activeReceiptExtractions = new Map<string, Promise<ReceiptDraft>>();
 
   async function acceptImageIntake(access: AccessContext, input: ReceiptImageIntakeInput): Promise<void> {
