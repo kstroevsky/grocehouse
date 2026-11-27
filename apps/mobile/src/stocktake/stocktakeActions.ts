@@ -80,6 +80,10 @@ function stocktakeObservationName(asset: StocktakeObservationImageAsset, observa
   return `${observationId}.jpg`;
 }
 
+function stocktakeObservationViewLabel(viewType: StocktakeObservationViewType): string {
+  return `${viewType.charAt(0).toUpperCase()}${viewType.slice(1)}`;
+}
+
 export function createStocktakeObservationActions(runtime: StocktakeObservationActionsRuntime) {
   async function retainObservation(
     result: StocktakeObservationPickerResult,
@@ -104,7 +108,7 @@ export function createStocktakeObservationActions(runtime: StocktakeObservationA
         contentType: prepared.contentType,
       });
       runtime.setStocktake(next);
-      runtime.setMessage(`${viewType === "overview" ? "Overview" : "Perspective"} stocktake photo retained`);
+      runtime.setMessage(`${stocktakeObservationViewLabel(viewType)} stocktake photo retained`);
     } finally {
       prepared.release();
     }

@@ -1505,14 +1505,16 @@ test("stocktake validates the rendered count input before dispatching review act
 
   view.rerender(<StocktakeScreen {...commonProps} input="2" />);
   fireEvent.press(screen.getByRole("button", { name: "Save count" }));
-  fireEvent.press(screen.getByRole("button", { name: "Perspective" }));
+  expect(screen.getByRole("button", { name: "Package" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Barcode" })).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Label" }));
   fireEvent.press(screen.getByRole("button", { name: "Take stocktake photo" }));
   fireEvent.press(screen.getByRole("button", { name: "Choose stocktake photo" }));
   fireEvent.press(screen.getByRole("button", { name: "Back to Kitchen" }));
   fireEvent.press(screen.getByRole("button", { name: "Cancel stocktake" }));
   expect(onReviewItem).toHaveBeenCalledWith(stocktake.items[0], "count");
-  expect(onTakeObservation).toHaveBeenCalledWith("perspective");
-  expect(onChooseObservation).toHaveBeenCalledWith("perspective");
+  expect(onTakeObservation).toHaveBeenCalledWith("label");
+  expect(onChooseObservation).toHaveBeenCalledWith("label");
   expect(onBack).toHaveBeenCalledTimes(1);
   expect(onCancel).toHaveBeenCalledTimes(1);
 });

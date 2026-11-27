@@ -7,6 +7,18 @@ import { styles } from "../ui/appStyles";
 import { quantity } from "../ui/displayFormatting";
 import { stocktakeScreenModel } from "../stocktake/stocktakeScreenModel";
 
+const observationViewTypes: StocktakeObservationViewType[] = [
+  "overview",
+  "perspective",
+  "package",
+  "barcode",
+  "label",
+];
+
+function observationViewLabel(viewType: StocktakeObservationViewType): string {
+  return `${viewType.charAt(0).toUpperCase()}${viewType.slice(1)}`;
+}
+
 export function StocktakeScreen(props: {
   stocktake: StocktakeSession;
   input: string;
@@ -48,19 +60,16 @@ export function StocktakeScreen(props: {
         <Text style={styles.sectionTitle}>Photos</Text>
         <View style={styles.card}>
           <Text style={styles.strong}>{observations.length} photo{observations.length === 1 ? "" : "s"} retained</Text>
-          <Text style={styles.note}>Purpose · {observationViewType === "overview" ? "Overview" : "Perspective"}</Text>
-          <Button
-            label="Overview"
-            secondary={observationViewType !== "overview"}
-            disabled={props.busy}
-            onPress={() => setObservationViewType("overview")}
-          />
-          <Button
-            label="Perspective"
-            secondary={observationViewType !== "perspective"}
-            disabled={props.busy}
-            onPress={() => setObservationViewType("perspective")}
-          />
+          <Text style={styles.note}>Purpose · {observationViewLabel(observationViewType)}</Text>
+          {observationViewTypes.map((viewType) => (
+            <Button
+              key={viewType}
+              label={observationViewLabel(viewType)}
+              secondary={observationViewType !== viewType}
+              disabled={props.busy}
+              onPress={() => setObservationViewType(viewType)}
+            />
+          ))}
           <Button
             label="Take stocktake photo"
             disabled={props.busy}
@@ -74,7 +83,7 @@ export function StocktakeScreen(props: {
           />
           {observations.map((observation) => (
             <Text style={styles.note} key={observation.id}>
-              {observation.viewType === "overview" ? "Overview" : observation.viewType === "perspective" ? "Perspective" : observation.viewType} photo
+              {observationViewLabel(observation.viewType)} photo
             </Text>
           ))}
         </View>
