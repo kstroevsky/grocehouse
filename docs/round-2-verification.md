@@ -293,6 +293,24 @@ The same Mi A3 authenticated QA build then exercised accepted-response loss for 
 
 Later on 27 November 2026, paired isolated Mi A3 release builds exercised the Android cleartext boundary against the same loopback API endpoint through ADB reverse. The default release package `com.kstroevsky.groceries.httpsqa`, SHA-256 `b259153da9140540adb878efa17466077a8e779b5bcd1694fb455ac3da5d08ac`, declared `android:usesCleartextTraffic="false"`. Launch plus an explicit **Sync household** action produced the app's network-failure state while the host listener on the bundled `http://127.0.0.1:4310` endpoint recorded zero requests. A second isolated package, `com.kstroevsky.groceries.httpsqacleartext`, SHA-256 `98ec78a28b9db0188529914d860d25dd507e5b5900422b72534330b6ba2358db`, was built with `-PgrocehouseAllowCleartextRelease=true` and its own application ID suffix. Its packaged manifest declared `android:usesCleartextTraffic="true"`, and the same launch plus sync sequence produced two host-observed `GET /household/snapshot` requests. This closes the Android release cleartext-enforcement and isolated-QA escape-hatch check. The independent Worker HTTPS endpoint and end-to-end deployed transport remain open deployment gates.
 
+## Local vLLM receipt-inference boundary — 27 November 2026
+
+The local development host is an Apple M1 Pro with 32 GB RAM. An isolated `vllm-metal` 0.34.0 environment served `mlx-community/Qwen3-VL-4B-Instruct-4bit` on `127.0.0.1:8000` with an 8,192-token model limit. `/v1/models` returned the configured model and the server accepted OpenAI-compatible multimodal chat-completion requests with JSON-schema structured output.
+
+A synthetic receipt-like PNG containing three grocery lines and a printed total produced the following measured path.
+
+- Direct vLLM multimodal structured output returned the first line as `MILK 1L` at `1.29` in 58.171 seconds.
+
+- The Grocehouse inference gateway returned HTTP 200 in 135.735 seconds with the requested draft ID, configured provider `vllm-local`, configured parser version `qwen3-vl-4b-smoke-v1`, stable generated line IDs, and a payload accepted by `receiptDraftSchema`.
+
+- The Worker path initially demonstrated the existing timeout gap. A 180-second Worker request reached the gateway, retained the source object, and recorded one failed extraction attempt after the gateway's own 180-second vLLM timeout elapsed.
+
+- Commit `11f38ef` adds the validated optional Worker binding `RECEIPT_INFERENCE_TIMEOUT_MS` while leaving the 30-second default unchanged. The focused Cloudflare Worker integration file passed 5 tests, API typecheck passed under Node 22.23.5, and `git diff --check` passed before commit.
+
+- With the gateway and Worker request windows both set to 300 seconds, the normal Worker intake path returned HTTP 200 in 175.698 seconds. One retained source object remained available. One extraction attempt was persisted as `completed` with provider `vllm-local`, model `mlx-community/Qwen3-VL-4B-Instruct-4bit`, parser version `qwen3-vl-4b-smoke-v1`, and no error text.
+
+The run proves the local Worker → authenticated inference gateway → vLLM boundary and the existing retained-intake extraction ownership path. It is development evidence only. The synthetic image was not a quality fixture and the model classified the three grocery lines as discounts while leaving `printedTotal` null. Real redacted receipts, repeat-shop correction burden, the held-out corpus, concurrency, representative cold starts, invocation and idle cost, deployed HTTPS inference, account-backed Hyperdrive, production R2, and deployed retry/restart evidence remain open.
+
 ## First frozen development extraction benchmark — 27 November 2026
 
 The Kaufland JPEG with SHA-256 `05d5d630cfa455a9cf576d08a92c95105081e030cd9f86ef25f5c2ff5a98fca2` is now frozen as development data in the P2 corpus manifest. The extraction truth was frozen at `2026-11-27T20:47:08.000Z` with 37 ordered rows, printed total 56.66 EUR, 26 stock rows, nine deposits, one discount, and one bag. Matcher eligibility remains empty for this record so the extraction benchmark does not invent product-identity ground truth.
