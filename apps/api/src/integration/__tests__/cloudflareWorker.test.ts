@@ -165,6 +165,7 @@ test("Cloudflare Worker builds remote receipt extraction from environment bindin
     RECEIPT_INFERENCE_PROVIDER: "worker-remote-test",
     RECEIPT_INFERENCE_MODEL: "vision-model-test",
     RECEIPT_INFERENCE_PARSER_VERSION: "worker-remote-v1",
+    RECEIPT_INFERENCE_TIMEOUT_MS: "180000",
   };
   const worker = createCloudflareWorker({
     async openDatabase() {
@@ -251,6 +252,41 @@ test("Cloudflare Worker rejects partial remote inference configuration", async (
   await assert.rejects(
     worker.fetch(new Request("https://worker.example/health"), env),
     /receipt inference configuration is incomplete/,
+  );
+  assert.equal(closeCalls, 1);
+});
+
+test("Cloudflare Worker rejects an invalid remote inference timeout", async (context) => {
+  const db = await createTestDatabase();
+  context.after(() => db.close());
+  let closeCalls = 0;
+  const worker = createCloudflareWorker({
+    async openDatabase() {
+      return {
+        ...db,
+        async close() {
+          closeCalls += 1;
+        },
+      };
+    },
+  });
+  const env: CloudflareWorkerEnv = {
+    HYPERDRIVE: { connectionString: "postgres://hyperdrive.example.invalid/grocehouse" },
+    RECEIPT_MEDIA: {
+      async put() {},
+      async get() {
+        return null;
+      },
+    },
+    RECEIPT_INFERENCE_ENDPOINT: "https://inference.example/receipts/extract",
+    RECEIPT_INFERENCE_PROVIDER: "worker-remote-test",
+    RECEIPT_INFERENCE_PARSER_VERSION: "worker-remote-v1",
+    RECEIPT_INFERENCE_TIMEOUT_MS: "0",
+  };
+
+  await assert.rejects(
+    worker.fetch(new Request("https://worker.example/health"), env),
+    /RECEIPT_INFERENCE_TIMEOUT_MS must be a positive integer/,
   );
   assert.equal(closeCalls, 1);
 });

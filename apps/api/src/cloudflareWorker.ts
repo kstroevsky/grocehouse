@@ -30,6 +30,7 @@ export interface CloudflareWorkerEnv {
   RECEIPT_INFERENCE_PROVIDER?: string;
   RECEIPT_INFERENCE_MODEL?: string;
   RECEIPT_INFERENCE_PARSER_VERSION?: string;
+  RECEIPT_INFERENCE_TIMEOUT_MS?: string;
 }
 
 export interface CloudflareWorkerDependencies {
@@ -37,6 +38,15 @@ export interface CloudflareWorkerDependencies {
   receiptStrategies?: ReceiptExtractionStrategy[];
   receiptInferenceFetcher?: RemoteReceiptExtractionFetcher;
   createProcessingOwner?: () => string;
+}
+
+function optionalPositiveInteger(value: string | undefined, name: string): number | undefined {
+  if (value === undefined || value.trim() === "") return undefined;
+  const parsed = Number(value);
+  if (!Number.isInteger(parsed) || parsed <= 0) {
+    throw new Error(`${name} must be a positive integer`);
+  }
+  return parsed;
 }
 
 export function createR2ReceiptMediaObjectStore(bucket: R2ReceiptMediaBucket): ReceiptMediaObjectStore {
@@ -60,6 +70,7 @@ function receiptStrategiesFromEnv(
     env.RECEIPT_INFERENCE_PROVIDER,
     env.RECEIPT_INFERENCE_MODEL,
     env.RECEIPT_INFERENCE_PARSER_VERSION,
+    env.RECEIPT_INFERENCE_TIMEOUT_MS,
   ];
   if (!configuredValues.some((value) => value !== undefined && value.length > 0)) return [];
 
@@ -67,6 +78,10 @@ function receiptStrategiesFromEnv(
   const provider = env.RECEIPT_INFERENCE_PROVIDER?.trim();
   const parserVersion = env.RECEIPT_INFERENCE_PARSER_VERSION?.trim();
   const model = env.RECEIPT_INFERENCE_MODEL?.trim();
+  const timeoutMs = optionalPositiveInteger(
+    env.RECEIPT_INFERENCE_TIMEOUT_MS,
+    "RECEIPT_INFERENCE_TIMEOUT_MS",
+  );
   if (!endpoint || !provider || !parserVersion) {
     throw new Error("Cloudflare receipt inference configuration is incomplete");
   }
@@ -79,6 +94,7 @@ function receiptStrategiesFromEnv(
       parserVersion,
       ...(model ? { model } : {}),
     },
+    ...(timeoutMs !== undefined ? { timeoutMs } : {}),
     fetcher,
   })];
 }
