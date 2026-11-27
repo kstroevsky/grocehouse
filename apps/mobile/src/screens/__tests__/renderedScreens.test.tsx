@@ -650,6 +650,18 @@ test("history preserves matching metrics and each history row type", () => {
           { unit: "piece", quantity: 1, movementCount: 1 },
         ],
         waste: [{ unit: "ml", quantity: 125, movementCount: 1 }],
+        availableNutrition: {
+          lotCount: 3,
+          completeLotCount: 2,
+          estimatedLotCount: 1,
+          status: "incomplete",
+          nutrients: [
+            { key: "energyKcal", unit: "kcal", value: null, knownValue: 500, status: "incomplete" },
+            { key: "proteinG", unit: "g", value: 20, knownValue: 20, status: "exact" },
+            { key: "fatG", unit: "g", value: 12, knownValue: 12, status: "estimated" },
+            { key: "carbohydrateG", unit: "g", value: null, knownValue: 0, status: "incomplete" },
+          ],
+        },
         meals: {
           household: [{ unit: "piece", quantity: 1.5, mealCount: 2 }],
           members: [{
@@ -760,12 +772,15 @@ test("history preserves matching metrics and each history row type", () => {
   expect(screen.getByText("3,00 €")).toBeTruthy();
   expect(screen.getByText("350 g + 1× · 3 movements")).toBeTruthy();
   expect(screen.getByText("125 ml · 1 movement")).toBeTruthy();
+  expect(screen.getByText("Available pantry nutrition")).toBeTruthy();
+  expect(screen.getByText("Energy 500 kcal known · Protein 20 g · Fat 12 g est. · Carbs unavailable · 2/3 lots complete · 1 estimated · incomplete")).toBeTruthy();
   expect(screen.getByText("1.5× · 2 meals")).toBeTruthy();
   expect(screen.getByText("1× · 1 meal")).toBeTruthy();
   expect(screen.getByText("3,25 € known · 1/2 meals complete · incomplete")).toBeTruthy();
   expect(screen.getByText("1,75 € · 1/1 meals complete")).toBeTruthy();
   expect(screen.getByText("Energy 420 kcal known · Protein unavailable · Fat 14 g est. · 1/2 meals complete · 1 estimated · incomplete")).toBeTruthy();
   expect(screen.getByText("Energy 210 kcal · Protein 8 g · 1/1 meals complete")).toBeTruthy();
+  expect(screen.getByText(/current positive pantry remainder/)).toBeTruthy();
   expect(screen.getByText(/Preparation use does not count as eating/)).toBeTruthy();
   expect(screen.getByText("67% (2/3)")).toBeTruthy();
   expect(screen.getByText("History Market")).toBeTruthy();

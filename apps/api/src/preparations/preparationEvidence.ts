@@ -59,7 +59,7 @@ export interface PreparationEvidenceSnapshot {
   };
 }
 
-const NUTRIENTS: ReadonlyArray<{
+export const NUTRIENTS: ReadonlyArray<{
   key: NutritionKey;
   unit: "kcal" | "g";
   aliases: readonly string[];

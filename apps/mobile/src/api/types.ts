@@ -109,6 +109,14 @@ export interface HouseholdStatisticsNutrition {
   nutrients: HouseholdStatisticsNutrient[];
 }
 
+export interface HouseholdStatisticsAvailableNutrition {
+  lotCount: number;
+  completeLotCount: number;
+  estimatedLotCount: number;
+  status: "exact" | "estimated" | "incomplete";
+  nutrients: HouseholdStatisticsNutrient[];
+}
+
 export interface HouseholdStatistics {
   spending: {
     currency: "EUR";
@@ -120,6 +128,7 @@ export interface HouseholdStatistics {
   };
   foodUse: HouseholdStatisticsQuantity[];
   waste: HouseholdStatisticsQuantity[];
+  availableNutrition?: HouseholdStatisticsAvailableNutrition;
   meals: {
     household: HouseholdStatisticsMealQuantity[];
     members: Array<{

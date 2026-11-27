@@ -199,6 +199,13 @@ test("prepared dishes record assigned meals and closure on the stock ledger with
           nutrients: Array<{ key: string; unit: string; value: number | null; knownValue: number; status: string }>;
         }>;
       };
+      availableNutrition: {
+        lotCount: number;
+        completeLotCount: number;
+        estimatedLotCount: number;
+        status: string;
+        nutrients: Array<{ key: string; unit: string; value: number | null; knownValue: number; status: string }>;
+      };
     };
   }>().statistics;
   const recordedMeals = recordedStatistics.meals;
@@ -235,6 +242,18 @@ test("prepared dishes record assigned meals and closure on the stock ledger with
     memberId: assignedMemberId,
     ...recordedStatistics.nutrition.household,
   }]);
+  assert.deepEqual(recordedStatistics.availableNutrition, {
+    lotCount: 1,
+    completeLotCount: 1,
+    estimatedLotCount: 0,
+    status: "exact",
+    nutrients: [
+      { key: "energyKcal", unit: "kcal", knownValue: 182, value: 182, status: "exact" },
+      { key: "proteinG", unit: "g", knownValue: 5, value: 5, status: "exact" },
+      { key: "fatG", unit: "g", knownValue: 0.5, value: 0.5, status: "exact" },
+      { key: "carbohydrateG", unit: "g", knownValue: 38, value: 38, status: "exact" },
+    ],
+  });
 
   const closePayload = {
     operationId: "prepared-dish-close-0001",
@@ -379,6 +398,71 @@ test("prepared dishes record assigned meals and closure on the stock ledger with
       nutrients: [],
     },
     members: [],
+  });
+});
+
+test("available pantry nutrition keeps exact, estimated, and missing ordinary-lot evidence visible", async (context) => {
+  const { app, db } = await createTestServer();
+  context.after(() => app.close());
+  await seed(db);
+  await addNutrition(db);
+  await db.query(
+    `INSERT INTO products(id, kind, display_name, owner_household_id) VALUES
+       ('product:prepared-estimated','generic','Estimated item',NULL),
+       ('product:prepared-missing','generic','Missing conversion item',NULL)`,
+  );
+  await db.query(
+    `INSERT INTO stock_lots(
+       id, household_id, product_id, purchase_line_id, acquired_quantity, remaining_quantity, normalized_unit
+     ) VALUES
+       ('lot:prepared-estimated',$1,'product:prepared-estimated',NULL,2,2,'piece'),
+       ('lot:prepared-missing',$1,'product:prepared-missing',NULL,1,1,'piece')`,
+    [householdId],
+  );
+  const nutriments = JSON.stringify({
+    energy_kcal_100g: 100,
+    proteins_100g: 2,
+    fat_100g: 3,
+    carbohydrates_100g: 4,
+  });
+  await db.query(
+    `INSERT INTO enrichment_fields(
+       id, product_id, field_name, value_json, provider, provider_record_id, fetched_at, confidence, user_override
+     ) VALUES
+       ('enrichment:prepared-estimated:nutriments','product:prepared-estimated','nutriments',$1::jsonb,'manual','estimated','2026-11-27T12:00:00.000Z',1,false),
+       ('enrichment:prepared-missing:nutriments','product:prepared-missing','nutriments',$1::jsonb,'manual','missing','2026-11-27T12:00:00.000Z',1,false)`,
+    [nutriments],
+  );
+  await db.query(
+    `INSERT INTO product_conversion_edges(
+       household_id, product_id, id, from_unit, to_unit, factor, status, provenance_kind
+     ) VALUES($1,'product:prepared-estimated','piece-to-g','piece','g',50,'estimated','user_measurement')`,
+    [householdId],
+  );
+
+  const response = await app.inject({ method: "GET", url: "/history/statistics", headers: headers() });
+  assert.equal(response.statusCode, 200, response.body);
+  assert.deepEqual(response.json<{
+    statistics: {
+      availableNutrition: {
+        lotCount: number;
+        completeLotCount: number;
+        estimatedLotCount: number;
+        status: string;
+        nutrients: Array<{ key: string; unit: string; value: number | null; knownValue: number; status: string }>;
+      };
+    };
+  }>().statistics.availableNutrition, {
+    lotCount: 3,
+    completeLotCount: 2,
+    estimatedLotCount: 1,
+    status: "incomplete",
+    nutrients: [
+      { key: "energyKcal", unit: "kcal", knownValue: 464, value: null, status: "incomplete" },
+      { key: "proteinG", unit: "g", knownValue: 12, value: null, status: "incomplete" },
+      { key: "fatG", unit: "g", knownValue: 4, value: null, status: "incomplete" },
+      { key: "carbohydrateG", unit: "g", knownValue: 80, value: null, status: "incomplete" },
+    ],
   });
 });
 

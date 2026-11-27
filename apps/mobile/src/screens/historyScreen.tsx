@@ -2,6 +2,7 @@ import { StatusBar } from "expo-status-bar";
 import { SectionList, Text, View } from "react-native";
 import type {
   HouseholdStatistics,
+  HouseholdStatisticsAvailableNutrition,
   HouseholdStatisticsMealCost,
   HouseholdStatisticsMealQuantity,
   HouseholdStatisticsNutrition,
@@ -66,6 +67,35 @@ function statisticNutrition(summary: HouseholdStatisticsNutrition | undefined): 
   }).join(" · ");
   const complete = `${summary.completeMealCount}/${summary.mealCount} meals complete`;
   const estimated = summary.estimatedMealCount > 0 ? ` · ${summary.estimatedMealCount} estimated` : "";
+  const incomplete = summary.status === "incomplete" ? " · incomplete" : "";
+  return `${nutrients || "Nutrition unavailable"} · ${complete}${estimated}${incomplete}`;
+}
+
+function statisticAvailableNutrition(summary: HouseholdStatisticsAvailableNutrition | undefined): string {
+  if (!summary || summary.lotCount === 0) return "None available";
+  const labels: Record<string, string> = {
+    energyKcal: "Energy",
+    proteinG: "Protein",
+    fatG: "Fat",
+    carbohydrateG: "Carbs",
+  };
+  const order = ["energyKcal", "proteinG", "fatG", "carbohydrateG"];
+  const nutrients = [...summary.nutrients].sort((left, right) => {
+    const leftIndex = order.indexOf(left.key);
+    const rightIndex = order.indexOf(right.key);
+    if (leftIndex === -1 && rightIndex === -1) return left.key.localeCompare(right.key);
+    if (leftIndex === -1) return 1;
+    if (rightIndex === -1) return -1;
+    return leftIndex - rightIndex;
+  }).map((nutrient) => {
+    const label = labels[nutrient.key] ?? nutrient.key;
+    if (nutrient.status === "incomplete" && nutrient.knownValue === 0) return `${label} unavailable`;
+    const amount = Number(nutrient.knownValue.toFixed(1));
+    const qualifier = nutrient.status === "incomplete" ? " known" : nutrient.status === "estimated" ? " est." : "";
+    return `${label} ${amount} ${nutrient.unit}${qualifier}`;
+  }).join(" · ");
+  const complete = `${summary.completeLotCount}/${summary.lotCount} lots complete`;
+  const estimated = summary.estimatedLotCount > 0 ? ` · ${summary.estimatedLotCount} estimated` : "";
   const incomplete = summary.status === "incomplete" ? " · incomplete" : "";
   return `${nutrients || "Nutrition unavailable"} · ${complete}${estimated}${incomplete}`;
 }
@@ -176,6 +206,12 @@ export function HistoryScreen(props: {
                       <Text style={styles.note}>Food discarded</Text>
                       <Text style={styles.strong}>{statisticQuantity(props.statistics.waste)}</Text>
                     </View>
+                    {props.statistics.availableNutrition ? (
+                      <View style={styles.metricRow}>
+                        <Text style={styles.note}>Available pantry nutrition</Text>
+                        <Text style={styles.strong}>{statisticAvailableNutrition(props.statistics.availableNutrition)}</Text>
+                      </View>
+                    ) : null}
                     <View style={styles.metricRow}>
                       <Text style={styles.note}>Household meals</Text>
                       <Text style={styles.strong}>{statisticMeals(props.statistics.meals.household)}</Text>
@@ -211,7 +247,7 @@ export function HistoryScreen(props: {
                       </View>
                     ) : null}
                     <Text style={styles.note}>
-                      Totals use recorded household purchases, movements, and assigned meals. Meal cost and nutrition scale the immutable preparation evidence to each recorded meal and keep incomplete or estimated contributions visible. Reversed use, discard, and meal records are excluded. Preparation use does not count as eating. The receipt-line difference can include pending lines or receipt-level adjustments.
+                      Totals use recorded household purchases, movements, current positive pantry remainder, and assigned meals. Available pantry nutrition uses product nutrition and quantity conversions for ordinary lots and immutable preparation evidence for prepared food. Meal cost and nutrition scale the immutable preparation evidence to each recorded meal. Incomplete or estimated contributions stay visible. Reversed use, discard, and meal records are excluded. Preparation use does not count as eating. The receipt-line difference can include pending lines or receipt-level adjustments.
                     </Text>
                   </>
                 ) : null}
