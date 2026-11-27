@@ -107,6 +107,32 @@ test("scores same-image extraction routes independently from matcher identity", 
   assert.equal(qwen?.lineOrderPreservedRate, 0);
 });
 
+test("keeps unmeasured review effort distinct from measured zero corrections", () => {
+  const result = scoreReceiptExtractionCorpus(
+    { version: 1, receipts: [receipt()] },
+    [run({ reviewDurationMs: null, manualCorrections: null })],
+    "development",
+  );
+  const vision = result.routes[0];
+
+  assert.equal(vision?.reviewDurationMs, null);
+  assert.equal(vision?.averageReviewDurationMs, null);
+  assert.equal(vision?.manualCorrections, null);
+  assert.equal(vision?.receipts[0]?.reviewDurationMs, null);
+  assert.equal(vision?.receipts[0]?.manualCorrections, null);
+});
+
+test("requires review duration and correction count to be measured together", () => {
+  assert.throws(
+    () => scoreReceiptExtractionCorpus(
+      { version: 1, receipts: [receipt()] },
+      [run({ reviewDurationMs: null })],
+      "development",
+    ),
+    /reviewDurationMs and manualCorrections must both be measured or both be null/,
+  );
+});
+
 test("reports unmatched, spurious, transcription, role, quantity, and money errors", () => {
   const twoLineReceipt = receipt({
     extractionGroundTruth: {

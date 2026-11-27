@@ -34,8 +34,8 @@ export interface ReceiptExtractionRun {
   route: ExtractionRouteIdentity;
   state: "completed" | "failed";
   elapsedMs: number;
-  reviewDurationMs: number;
-  manualCorrections: number;
+  reviewDurationMs: number | null;
+  manualCorrections: number | null;
   printedTotalMinor: number | null;
   lines: ReceiptExtractionLineRun[];
   errorText?: string;
@@ -65,8 +65,8 @@ export interface ReceiptExtractionScore {
   reconciledToPrintedTotal: boolean;
   lineOrderPreserved: boolean;
   elapsedMs: number;
-  reviewDurationMs: number;
-  manualCorrections: number;
+  reviewDurationMs: number | null;
+  manualCorrections: number | null;
 }
 
 export interface ExtractionRouteScore {
@@ -103,9 +103,9 @@ export interface ExtractionRouteScore {
   lineOrderPreservedRate: number | null;
   elapsedMs: number;
   averageElapsedMs: number | null;
-  reviewDurationMs: number;
+  reviewDurationMs: number | null;
   averageReviewDurationMs: number | null;
-  manualCorrections: number;
+  manualCorrections: number | null;
   costs: Record<string, number>;
   receipts: ReceiptExtractionScore[];
 }
@@ -194,8 +194,13 @@ function validateRun(receipt: ReceiptCorpusEntry, truth: ReceiptExtractionGround
 
   validateRoute(run.route, receipt.receiptId);
   assertNonNegativeFinite(run.elapsedMs, `${receipt.receiptId}: elapsedMs`);
-  assertNonNegativeFinite(run.reviewDurationMs, `${receipt.receiptId}: reviewDurationMs`);
-  assertNonNegativeInteger(run.manualCorrections, `${receipt.receiptId}: manualCorrections`);
+  if ((run.reviewDurationMs === null) !== (run.manualCorrections === null)) {
+    throw new Error(`${receipt.receiptId}: reviewDurationMs and manualCorrections must both be measured or both be null`);
+  }
+  if (run.reviewDurationMs !== null && run.manualCorrections !== null) {
+    assertNonNegativeFinite(run.reviewDurationMs, `${receipt.receiptId}: reviewDurationMs`);
+    assertNonNegativeInteger(run.manualCorrections, `${receipt.receiptId}: manualCorrections`);
+  }
   if (run.printedTotalMinor !== null) assertMoneyMinor(run.printedTotalMinor, `${receipt.receiptId}: run printedTotalMinor`);
   if (run.state === "failed") assertNonEmpty(run.errorText ?? "", `${receipt.receiptId}: failed run errorText`);
 
@@ -355,7 +360,16 @@ export function scoreReceiptExtractionCorpus(
     const annotatedLines = receiptScores.reduce((sum, score) => sum + score.annotatedLines, 0);
     const matchedLines = receiptScores.reduce((sum, score) => sum + score.matchedLines, 0);
     const elapsedMs = receiptScores.reduce((sum, score) => sum + score.elapsedMs, 0);
-    const reviewDurationMs = receiptScores.reduce((sum, score) => sum + score.reviewDurationMs, 0);
+    const reviewedReceipts = receiptScores.filter(
+      (score): score is ReceiptExtractionScore & { reviewDurationMs: number; manualCorrections: number } =>
+        score.reviewDurationMs !== null && score.manualCorrections !== null,
+    );
+    const reviewDurationMs = reviewedReceipts.length > 0
+      ? reviewedReceipts.reduce((sum, score) => sum + score.reviewDurationMs, 0)
+      : null;
+    const manualCorrections = reviewedReceipts.length > 0
+      ? reviewedReceipts.reduce((sum, score) => sum + score.manualCorrections, 0)
+      : null;
     const costs: Record<string, number> = {};
     for (const run of routeRuns) {
       if (!run.cost) continue;
@@ -411,8 +425,8 @@ export function scoreReceiptExtractionCorpus(
       elapsedMs,
       averageElapsedMs: ratio(elapsedMs, routeRuns.length),
       reviewDurationMs,
-      averageReviewDurationMs: ratio(reviewDurationMs, routeRuns.length),
-      manualCorrections: receiptScores.reduce((sum, score) => sum + score.manualCorrections, 0),
+      averageReviewDurationMs: reviewDurationMs === null ? null : ratio(reviewDurationMs, reviewedReceipts.length),
+      manualCorrections,
       costs,
       receipts: receiptScores,
     };
