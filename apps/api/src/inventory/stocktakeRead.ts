@@ -21,6 +21,15 @@ interface StocktakeItemRow extends Record<string, unknown> {
   counted_quantity: number | string | null;
 }
 
+interface StocktakeObservationRow extends Record<string, unknown> {
+  client_observation_id: string;
+  view_type: "overview" | "perspective" | "package" | "barcode" | "label";
+  content_type: "image/png" | "image/jpeg";
+  size_bytes: number | string;
+  captured_at: string | Date | null;
+  created_at: string | Date;
+}
+
 function apiError(statusCode: number, message: string): Error & { statusCode: number } {
   return Object.assign(new Error(message), { statusCode });
 }
@@ -52,6 +61,13 @@ export async function loadStocktake(
       ORDER BY p.display_name, i.id`,
     [session.id],
   );
+  const observationResult = await db.query<StocktakeObservationRow>(
+    `SELECT client_observation_id, view_type, content_type, size_bytes, captured_at, created_at
+       FROM stocktake_observations
+      WHERE session_id=$1
+      ORDER BY created_at, id`,
+    [session.id],
+  );
   return {
     id: session.client_session_id,
     locationScope: session.location_scope ?? undefined,
@@ -68,6 +84,14 @@ export async function loadStocktake(
       location: item.location ?? undefined,
       state: item.state,
       countedRemaining: item.counted_quantity === null ? undefined : Number(item.counted_quantity),
+    })),
+    observations: observationResult.rows.map((observation) => ({
+      id: observation.client_observation_id,
+      viewType: observation.view_type,
+      contentType: observation.content_type,
+      sizeBytes: Number(observation.size_bytes),
+      capturedAt: observation.captured_at ? iso(observation.captured_at) : undefined,
+      createdAt: iso(observation.created_at),
     })),
   };
 }

@@ -9,6 +9,22 @@ export const createStocktakeRequestSchema = z.object({
 
 export type CreateStocktakeRequest = z.infer<typeof createStocktakeRequestSchema>;
 
+export const stocktakeObservationViewTypeSchema = z.enum([
+  "overview",
+  "perspective",
+  "package",
+  "barcode",
+  "label",
+]);
+
+export const uploadStocktakeObservationQuerySchema = z.object({
+  observationId: z.string().trim().min(8).max(200).regex(/^[A-Za-z0-9._:-]+$/),
+  viewType: stocktakeObservationViewTypeSchema,
+  capturedAt: z.string().datetime().optional(),
+});
+
+export type UploadStocktakeObservationQuery = z.infer<typeof uploadStocktakeObservationQuerySchema>;
+
 const stocktakeItemExpectedStateSchema = z.discriminatedUnion("expectedState", [
   z.object({ expectedState: z.literal("unseen") }),
   z.object({ expectedState: z.literal("skipped") }),

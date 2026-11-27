@@ -296,6 +296,7 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
     loadStocktake,
     loadOpenStocktake,
     loadPantry,
+    mediaStore: receiptMediaStore,
   });
 
   registerProductCatalogRoutes(app, { db, accessFor, loadProducts, matchingMetricsSummary });
