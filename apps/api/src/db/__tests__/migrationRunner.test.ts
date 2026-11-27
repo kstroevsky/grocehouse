@@ -5,7 +5,8 @@ import { dirname, join, resolve } from "node:path";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { openDatabase, type Database } from "../client.js";
-import { MigrationApplyError, runMigrations } from "../migrationRunner.js";
+import { requiredMigrationNames } from "../migrationManifest.js";
+import { loadMigrationNames, MigrationApplyError, runMigrations } from "../migrationRunner.js";
 
 const productionMigrationsDirectory = resolve(
   dirname(fileURLToPath(import.meta.url)),
@@ -44,6 +45,10 @@ async function installHistoricalMigrationState(db: Database, throughName: string
     await db.query("INSERT INTO schema_migrations(name) VALUES($1)", [name]);
   }
 }
+
+test("checked-in migration manifest matches production migration files", async () => {
+  assert.deepEqual([...requiredMigrationNames], await loadMigrationNames());
+});
 
 test("production migrations apply once through the pinned PGlite transaction", async (context) => {
   const db = await openDatabase("pglite:");

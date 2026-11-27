@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { ReceiptDraft } from "@groceries/domain";
 import type { Database } from "../../db/database.js";
-import { loadMigrationNames } from "../../db/migrationRunner.js";
+import { requiredMigrationNames } from "../../db/migrationManifest.js";
 import { createTestDatabase } from "../../db/testDatabase.js";
 import type { AccessContext } from "../../household/accessContext.js";
 import { issueHouseholdSession } from "../../household/sessionAccess.js";
@@ -62,7 +62,7 @@ function receiptRequest(
 test("Worker API preserves health and readiness payloads", async (context) => {
   const db = await createTestDatabase();
   context.after(() => db.close());
-  const app = createWorkerApiApp(db, { requiredMigrationNames: await loadMigrationNames() });
+  const app = createWorkerApiApp(db, { requiredMigrationNames });
 
   const health = await app.fetch(new Request("https://worker.example/health"));
   assert.equal(health.status, 200);
@@ -121,7 +121,7 @@ test("Worker readiness stays privacy-safe when the database is unavailable", asy
 test("Worker API returns a bounded JSON 404 for unknown routes", async (context) => {
   const db = await createTestDatabase();
   context.after(() => db.close());
-  const app = createWorkerApiApp(db, { requiredMigrationNames: await loadMigrationNames() });
+  const app = createWorkerApiApp(db, { requiredMigrationNames });
 
   const response = await app.fetch(new Request("https://worker.example/unknown"));
   assert.equal(response.status, 404);
@@ -150,7 +150,7 @@ test("Worker receipt routes require an authenticated household session", async (
     },
   };
   const app = createWorkerApiApp(db, {
-    requiredMigrationNames: await loadMigrationNames(),
+    requiredMigrationNames,
     receiptExtraction,
   });
 
@@ -197,7 +197,7 @@ test("Worker receipt routes preserve intake, status, retry, and upload validatio
     },
   };
   const app = createWorkerApiApp(db, {
-    requiredMigrationNames: await loadMigrationNames(),
+    requiredMigrationNames,
     receiptExtraction,
   });
 
@@ -276,7 +276,7 @@ test("Worker receipt upload enforces a single image and the 25 MiB file limit", 
     },
   };
   const app = createWorkerApiApp(db, {
-    requiredMigrationNames: await loadMigrationNames(),
+    requiredMigrationNames,
     receiptExtraction,
   });
 
