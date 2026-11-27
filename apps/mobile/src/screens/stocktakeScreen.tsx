@@ -1,6 +1,7 @@
 import { StatusBar } from "expo-status-bar";
 import { useState } from "react";
 import { Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import type { StocktakePhotoAnalysis } from "@groceries/contracts";
 import type { StocktakeItem, StocktakeObservationViewType, StocktakeSession } from "@groceries/domain";
 import { Button } from "../ui/appControls";
 import { styles } from "../ui/appStyles";
@@ -15,18 +16,29 @@ const observationViewTypes: StocktakeObservationViewType[] = [
   "label",
 ];
 
+function wordLabel(value: string): string {
+  return `${value.charAt(0).toUpperCase()}${value.slice(1)}`;
+}
+
 function observationViewLabel(viewType: StocktakeObservationViewType): string {
-  return `${viewType.charAt(0).toUpperCase()}${viewType.slice(1)}`;
+  return wordLabel(viewType);
+}
+
+function photoQuantityLabel(proposal: StocktakePhotoAnalysis["proposals"][number]): string {
+  if (proposal.quantity.status === "unknown") return "Unknown";
+  return `${quantity(proposal.quantity.value, proposal.quantity.unit)} · ${proposal.quantity.status}`;
 }
 
 export function StocktakeScreen(props: {
   stocktake: StocktakeSession;
+  analysis: StocktakePhotoAnalysis | null;
   input: string;
   busy: boolean;
   message: string | null;
   error: string | null;
   onInputChange: (value: string) => void;
   onReviewItem: (item: StocktakeItem, action: "count" | "skip") => void;
+  onAnalyzePhotos: () => void;
   onChooseObservation: (viewType: StocktakeObservationViewType) => void;
   onTakeObservation: (viewType: StocktakeObservationViewType) => void;
   onApply: () => void;
@@ -81,12 +93,68 @@ export function StocktakeScreen(props: {
             disabled={props.busy}
             onPress={() => props.onChooseObservation(observationViewType)}
           />
+          <Button
+            label="Analyze photos"
+            secondary
+            disabled={props.busy || observations.length === 0}
+            onPress={props.onAnalyzePhotos}
+          />
           {observations.map((observation) => (
             <Text style={styles.note} key={observation.id}>
               {observationViewLabel(observation.viewType)} photo
             </Text>
           ))}
         </View>
+
+        {props.analysis ? (
+          <>
+            <Text style={styles.sectionTitle}>Photo analysis</Text>
+            {props.analysis.proposals.length === 0 ? <Text style={styles.empty}>No item proposals.</Text> : null}
+            {props.analysis.proposals.map((proposal) => {
+              const matchedItem = proposal.stocktakeItemId
+                ? props.stocktake.items.find((item) => item.id === proposal.stocktakeItemId)
+                : undefined;
+              return (
+                <View style={styles.card} key={proposal.proposalId}>
+                  <Text style={styles.strong}>{proposal.displayName}</Text>
+                  <Text style={styles.note}>
+                    {matchedItem ? `Matched current item · ${matchedItem.displayName}` : "No current item match"}
+                  </Text>
+                  <Text style={styles.note}>Package · {wordLabel(proposal.packageState)}</Text>
+                  <Text style={styles.note}>Quantity · {photoQuantityLabel(proposal)}</Text>
+                  <Text style={styles.note}>Confidence · {Math.round(proposal.confidence * 100)}%</Text>
+                </View>
+              );
+            })}
+
+            {props.analysis.followUps.length > 0 ? (
+              <>
+                <Text style={styles.sectionTitle}>Requested follow-up photos</Text>
+                {props.analysis.followUps.map((followUp) => {
+                  const relatedNames = followUp.relatedProposalIds.flatMap((proposalId) => {
+                    const proposal = props.analysis?.proposals.find((candidate) => candidate.proposalId === proposalId);
+                    return proposal ? [proposal.displayName] : [];
+                  });
+                  return (
+                    <View style={styles.card} key={followUp.requestId}>
+                      <Text style={styles.strong}>{observationViewLabel(followUp.viewType)} photo</Text>
+                      <Text>{followUp.prompt}</Text>
+                      <Text style={styles.note}>
+                        Related · {relatedNames.length > 0 ? relatedNames.join(", ") : "General stocktake"}
+                      </Text>
+                      <Button
+                        label={`Use ${observationViewLabel(followUp.viewType)} purpose`}
+                        secondary
+                        disabled={props.busy}
+                        onPress={() => setObservationViewType(followUp.viewType)}
+                      />
+                    </View>
+                  );
+                })}
+              </>
+            ) : null}
+          </>
+        ) : null}
 
         {currentItem ? (
           <>
