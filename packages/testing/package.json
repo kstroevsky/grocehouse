@@ -9,7 +9,8 @@
     "test": "node --import tsx --test $(find src -type f -name '*.test.ts' -print | sort)",
     "fixtures:write": "tsx src/write-fixtures.ts",
     "p2:score": "tsx src/score-held-out.ts",
-    "p2:score-extraction": "tsx src/score-extraction.ts"
+    "p2:score-extraction": "tsx src/score-extraction.ts",
+    "p2:record-extraction": "tsx src/record-extraction.ts"
   },
   "dependencies": {
     "@groceries/domain": "workspace:*"
