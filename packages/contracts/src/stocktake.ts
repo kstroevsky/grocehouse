@@ -25,6 +25,45 @@ export const uploadStocktakeObservationQuerySchema = z.object({
 
 export type UploadStocktakeObservationQuery = z.infer<typeof uploadStocktakeObservationQuerySchema>;
 
+export const stocktakePhotoQuantitySchema = z.discriminatedUnion("status", [
+  z.object({ status: z.literal("unknown") }),
+  z.object({
+    status: z.literal("observed"),
+    value: z.number().nonnegative(),
+    unit: z.enum(["piece", "g", "ml"]),
+  }),
+  z.object({
+    status: z.literal("estimated"),
+    value: z.number().nonnegative(),
+    unit: z.enum(["piece", "g", "ml"]),
+  }),
+]);
+
+export const stocktakePhotoProposalSchema = z.object({
+  proposalId: z.string().trim().min(1).max(80),
+  displayName: z.string().trim().min(1).max(200),
+  stocktakeItemId: z.string().trim().min(1).max(200).optional(),
+  barcode: z.string().trim().min(4).max(32).optional(),
+  packageState: z.enum(["sealed", "opened", "unknown"]),
+  quantity: stocktakePhotoQuantitySchema,
+  confidence: z.number().min(0).max(1),
+  evidenceObservationIds: z.array(z.string().trim().min(1).max(200)).min(1).max(20),
+});
+
+export const stocktakePhotoFollowUpSchema = z.object({
+  requestId: z.string().trim().min(1).max(80),
+  viewType: z.enum(["perspective", "package", "barcode", "label"]),
+  prompt: z.string().trim().min(1).max(500),
+  relatedProposalIds: z.array(z.string().trim().min(1).max(80)).max(20),
+});
+
+export const stocktakePhotoAnalysisSchema = z.object({
+  proposals: z.array(stocktakePhotoProposalSchema).max(100),
+  followUps: z.array(stocktakePhotoFollowUpSchema).max(20),
+});
+
+export type StocktakePhotoAnalysis = z.infer<typeof stocktakePhotoAnalysisSchema>;
+
 const stocktakeItemExpectedStateSchema = z.discriminatedUnion("expectedState", [
   z.object({ expectedState: z.literal("unseen") }),
   z.object({ expectedState: z.literal("skipped") }),

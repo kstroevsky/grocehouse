@@ -6,6 +6,7 @@ import {
   uploadStocktakeObservationQuerySchema,
   updateStocktakeItemRequestSchema,
 } from "@groceries/contracts";
+import type { StocktakeSession } from "@groceries/domain";
 import {
   householdScopedId,
   operationStorageId,
@@ -14,10 +15,14 @@ import {
 import type { Database, DatabaseSession } from "../../db/client.js";
 import { validateImageUpload } from "../../media/imageUpload.js";
 import { lockOperationKey, payloadHash, readExistingOperation } from "../../operationIntents.js";
+import {
+  type StocktakePhotoAnalyzer,
+  validateStocktakePhotoAnalysis,
+} from "../../inventory/stocktakePhotoAnalysis.js";
 
 type ApiError = (statusCode: number, message: string) => Error & { statusCode: number };
-type StocktakeReader = (db: DatabaseSession, householdId: string, clientSessionId: string) => Promise<unknown>;
-type OpenStocktakeReader = (db: DatabaseSession, householdId: string) => Promise<unknown>;
+type StocktakeReader = (db: DatabaseSession, householdId: string, clientSessionId: string) => Promise<StocktakeSession>;
+type OpenStocktakeReader = (db: DatabaseSession, householdId: string) => Promise<StocktakeSession | undefined>;
 type PantryReader = (db: DatabaseSession, householdId: string) => Promise<unknown[]>;
 
 interface StocktakeMediaStore {
@@ -33,6 +38,10 @@ interface StocktakeObservationRow extends Record<string, unknown> {
   content_type: "image/png" | "image/jpeg";
 }
 
+interface StocktakeAnalysisObservationRow extends StocktakeObservationRow {
+  client_observation_id: string;
+}
+
 interface StocktakeRouteDependencies {
   db: Database;
   accessFor(request: FastifyRequest): AccessContext;
@@ -41,6 +50,7 @@ interface StocktakeRouteDependencies {
   loadOpenStocktake: OpenStocktakeReader;
   loadPantry: PantryReader;
   mediaStore: StocktakeMediaStore;
+  photoAnalyzer?: StocktakePhotoAnalyzer;
 }
 
 function normalizedOptionalTimestamp(value: string | Date | null | undefined): string | undefined {
@@ -83,6 +93,23 @@ async function findStocktakeObservation(
   return result.rows[0];
 }
 
+async function loadStocktakeAnalysisObservations(
+  db: DatabaseSession,
+  householdId: string,
+  sessionId: string,
+): Promise<StocktakeAnalysisObservationRow[]> {
+  const result = await db.query<StocktakeAnalysisObservationRow>(
+    `SELECT o.client_observation_id, o.sha256, o.view_type, o.captured_at,
+            o.media_storage_key, o.content_type
+       FROM stocktake_observations o
+       JOIN stocktake_sessions s ON s.id=o.session_id
+      WHERE o.household_id=$1 AND s.client_session_id=$2
+      ORDER BY o.created_at, o.id`,
+    [householdId, sessionId],
+  );
+  return result.rows;
+}
+
 function requireMatchingObservationRetry(
   existing: StocktakeObservationRow | undefined,
   expected: { sha256: string; viewType: StocktakeObservationRow["view_type"]; capturedAt?: string },
@@ -109,6 +136,7 @@ export function registerStocktakeRoutes(
     loadOpenStocktake,
     loadPantry,
     mediaStore,
+    photoAnalyzer,
   }: StocktakeRouteDependencies,
 ): void {
   app.post("/stocktakes", async (request) => {
@@ -325,6 +353,49 @@ export function registerStocktakeRoutes(
       if (!observation) throw apiError(404, `Stocktake observation ${request.params.observationId} was not found`);
       const buffer = await mediaStore.read(observation.media_storage_key, observation.sha256);
       return reply.type(observation.content_type).send(buffer);
+    },
+  );
+
+  app.post<{ Params: { sessionId: string } }>(
+    "/stocktakes/:sessionId/analyze-photos",
+    async (request) => {
+      const access = accessFor(request);
+      if (!photoAnalyzer) throw apiError(503, "Stocktake photo analysis is not configured");
+      await requireOpenStocktake(db, access.householdId, request.params.sessionId, apiError);
+      const stocktake = await loadStocktake(db, access.householdId, request.params.sessionId);
+      const observationRows = await loadStocktakeAnalysisObservations(
+        db,
+        access.householdId,
+        request.params.sessionId,
+      );
+      if (observationRows.length === 0) {
+        throw apiError(409, "Add at least one stocktake photo before analysis");
+      }
+
+      const observations = await Promise.all(observationRows.map(async (observation) => ({
+        id: observation.client_observation_id,
+        viewType: observation.view_type,
+        contentType: observation.content_type,
+        capturedAt: normalizedOptionalTimestamp(observation.captured_at),
+        image: await mediaStore.read(observation.media_storage_key, observation.sha256),
+      })));
+      const analysisInput = {
+        sessionId: stocktake.id,
+        locationScope: stocktake.locationScope,
+        items: stocktake.items,
+        observations,
+      };
+
+      try {
+        const analysis = validateStocktakePhotoAnalysis(
+          analysisInput,
+          await photoAnalyzer(analysisInput),
+        );
+        return { analysis };
+      } catch (error) {
+        request.log.error({ err: error }, "Stocktake photo analysis failed");
+        throw apiError(502, "Stocktake photo analysis failed");
+      }
     },
   );
 
