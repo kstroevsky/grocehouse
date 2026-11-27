@@ -1,5 +1,5 @@
 import * as SecureStore from "expo-secure-store";
-import { API_BASE, requestResponseJson } from "../api/request";
+import { API_BASE, ApiRequestError, requestResponseJson } from "../api/request";
 import type { AccessContext } from "./accessContext";
 import type { MobileSessionIdentity } from "./requestIdentity";
 
@@ -29,22 +29,43 @@ function authorizationHeaders(token: string): Record<string, string> {
   return { authorization: `Bearer ${token}` };
 }
 
+async function validateMobileSession(token: string): Promise<MobileSessionIdentity> {
+  const access = await requestResponseJson<AccessContext>(`${API_BASE}/session`, {
+    headers: authorizationHeaders(token),
+  });
+  return { token, ...access };
+}
+
 export async function loadMobileSession(): Promise<MobileSessionIdentity | null> {
   const stored = await SecureStore.getItemAsync(SESSION_KEY);
   if (!stored) return null;
   const session = parseStoredSession(stored);
-  if (session) return session;
-  await SecureStore.deleteItemAsync(SESSION_KEY);
-  return null;
+  if (!session) {
+    await SecureStore.deleteItemAsync(SESSION_KEY);
+    return null;
+  }
+  try {
+    const validatedSession = await validateMobileSession(session.token);
+    if (
+      validatedSession.householdId !== session.householdId ||
+      validatedSession.memberId !== session.memberId
+    ) {
+      await SecureStore.setItemAsync(SESSION_KEY, JSON.stringify(validatedSession));
+    }
+    return validatedSession;
+  } catch (error) {
+    if (error instanceof ApiRequestError && error.status === 401) {
+      await SecureStore.deleteItemAsync(SESSION_KEY);
+      return null;
+    }
+    throw error;
+  }
 }
 
 export async function installMobileSession(tokenInput: string): Promise<MobileSessionIdentity> {
   const token = tokenInput.trim();
   if (!token) throw new Error("Session token is required.");
-  const access = await requestResponseJson<AccessContext>(`${API_BASE}/session`, {
-    headers: authorizationHeaders(token),
-  });
-  const session = { token, ...access };
+  const session = await validateMobileSession(token);
   await SecureStore.setItemAsync(SESSION_KEY, JSON.stringify(session));
   return session;
 }
