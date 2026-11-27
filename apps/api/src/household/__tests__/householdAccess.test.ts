@@ -331,6 +331,17 @@ test("authenticated session mode derives access from bearer session state", asyn
     );
   }
 
+  const sessionIdentity = await harness.app.inject({
+    method: "GET",
+    url: "/session",
+    headers: { authorization: `Bearer ${tokenA}` },
+  });
+  assert.equal(sessionIdentity.statusCode, 200, sessionIdentity.body);
+  assert.deepEqual(sessionIdentity.json(), {
+    householdId: householdOne,
+    memberId: memberA,
+  });
+
   const logout = await harness.app.inject({
     method: "DELETE",
     url: "/session",
