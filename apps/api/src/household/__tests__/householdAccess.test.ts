@@ -61,6 +61,10 @@ function headers(access: Access) {
   };
 }
 
+function sessionHeaders(token: string) {
+  return { authorization: `Bearer ${token}` };
+}
+
 async function seedHouseholds(db: Database) {
   await db.query(
     `INSERT INTO households(id, display_name)
@@ -378,6 +382,95 @@ test("authenticated session mode derives access from bearer session state", asyn
     headers: { authorization: `Bearer ${tokenC}` },
   });
   assert.equal(removedMembership.statusCode, 401);
+});
+
+test("independent sessions for one member share household writes while foreign sessions stay isolated", async (context) => {
+  const harness = await createTestServer({
+    databaseUrl: postgresDatabaseUrl ?? "pglite:",
+    resetDatabase: postgresDatabaseUrl !== undefined,
+    routeDependencies: { allowLegacyAccess: false, requireAuthenticatedSession: true },
+  });
+  context.after(() => harness.app.close());
+  await seedHouseholds(harness.db);
+
+  const expiresAt = new Date(Date.now() + 60 * 60 * 1000);
+  const firstSession = (await issueHouseholdSession(harness.db, accessA, expiresAt)).token;
+  const secondSession = (await issueHouseholdSession(harness.db, accessA, expiresAt)).token;
+  const foreignSession = (await issueHouseholdSession(harness.db, accessC, expiresAt)).token;
+
+  assert.notEqual(firstSession, secondSession);
+
+  const created = await harness.app.inject({
+    method: "POST",
+    url: "/receipt-drafts/from-fixture",
+    headers: sessionHeaders(firstSession),
+    payload: {
+      intakeId: "same-member-sessions-0001",
+      fixtureId: "edeka",
+      originalName: "same-member-sessions.jpg",
+    },
+  });
+  assert.equal(created.statusCode, 200, created.body);
+  const draft = created.json<{ draft: Draft }>().draft;
+
+  const sharedRead = await harness.app.inject({
+    method: "GET",
+    url: `/receipt-drafts/${encodeURIComponent(draft.id)}`,
+    headers: sessionHeaders(secondSession),
+  });
+  assert.equal(sharedRead.statusCode, 200, sharedRead.body);
+
+  const confirmed = await harness.app.inject({
+    method: "POST",
+    url: `/receipt-drafts/${encodeURIComponent(draft.id)}/confirm`,
+    headers: sessionHeaders(secondSession),
+    payload: confirmationPayload(draft, "same-member-sessions-confirm-0001"),
+  });
+  assert.equal(confirmed.statusCode, 200, confirmed.body);
+
+  const firstPantry = await harness.app.inject({
+    method: "GET",
+    url: "/pantry",
+    headers: sessionHeaders(firstSession),
+  });
+  const secondPantry = await harness.app.inject({
+    method: "GET",
+    url: "/pantry",
+    headers: sessionHeaders(secondSession),
+  });
+  assert.equal(firstPantry.statusCode, 200, firstPantry.body);
+  assert.equal(secondPantry.statusCode, 200, secondPantry.body);
+  assert.deepEqual(firstPantry.json(), secondPantry.json());
+  assert.ok(firstPantry.json<{ pantry: PantryItem[] }>().pantry.length > 0);
+
+  const foreignRead = await harness.app.inject({
+    method: "GET",
+    url: `/receipt-drafts/${encodeURIComponent(draft.id)}`,
+    headers: sessionHeaders(foreignSession),
+  });
+  assert.equal(foreignRead.statusCode, 404, foreignRead.body);
+
+  const revoked = await harness.app.inject({
+    method: "DELETE",
+    url: "/session",
+    headers: sessionHeaders(firstSession),
+  });
+  assert.equal(revoked.statusCode, 200, revoked.body);
+
+  const revokedRead = await harness.app.inject({
+    method: "GET",
+    url: "/pantry",
+    headers: sessionHeaders(firstSession),
+  });
+  assert.equal(revokedRead.statusCode, 401, revokedRead.body);
+
+  const survivingRead = await harness.app.inject({
+    method: "GET",
+    url: "/pantry",
+    headers: sessionHeaders(secondSession),
+  });
+  assert.equal(survivingRead.statusCode, 200, survivingRead.body);
+  assert.deepEqual(survivingRead.json(), secondPantry.json());
 });
 
 test("same intake IDs and duplicate detection are isolated by household", async (context) => {
