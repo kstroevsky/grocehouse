@@ -114,6 +114,11 @@ export function StocktakeScreen(props: {
               const matchedItem = proposal.stocktakeItemId
                 ? props.stocktake.items.find((item) => item.id === proposal.stocktakeItemId)
                 : undefined;
+              const countProposal = matchedItem?.id === currentItem?.id
+                && proposal.quantity.status !== "unknown"
+                && proposal.quantity.unit === currentItem.unit
+                ? proposal.quantity
+                : null;
               return (
                 <View style={styles.card} key={proposal.proposalId}>
                   <Text style={styles.strong}>{proposal.displayName}</Text>
@@ -123,6 +128,14 @@ export function StocktakeScreen(props: {
                   <Text style={styles.note}>Package · {wordLabel(proposal.packageState)}</Text>
                   <Text style={styles.note}>Quantity · {photoQuantityLabel(proposal)}</Text>
                   <Text style={styles.note}>Confidence · {Math.round(proposal.confidence * 100)}%</Text>
+                  {countProposal ? (
+                    <Button
+                      label={`Use ${quantity(countProposal.value, countProposal.unit)} ${countProposal.status === "observed" ? "count" : "estimate"}`}
+                      secondary
+                      disabled={props.busy}
+                      onPress={() => props.onInputChange(String(countProposal.value))}
+                    />
+                  ) : null}
                 </View>
               );
             })}

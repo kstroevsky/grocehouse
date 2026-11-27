@@ -1536,6 +1536,8 @@ test("stocktake presents photo proposals and lets follow-ups select the next cap
     }],
   };
   const onAnalyzePhotos = jest.fn();
+  const onInputChange = jest.fn();
+  const onReviewItem = jest.fn();
   const onTakeObservation = jest.fn();
   render(
     <StocktakeScreen
@@ -1549,6 +1551,22 @@ test("stocktake presents photo proposals and lets follow-ups select the next cap
           quantity: { status: "estimated", value: 2, unit: "piece" },
           confidence: 0.82,
           evidenceObservationIds: ["observation-overview"],
+        }, {
+          proposalId: "proposal-milk-weight",
+          displayName: "Whole milk weight",
+          stocktakeItemId: "item-milk",
+          packageState: "opened",
+          quantity: { status: "observed", value: 250, unit: "g" },
+          confidence: 0.71,
+          evidenceObservationIds: ["observation-overview"],
+        }, {
+          proposalId: "proposal-milk-unknown",
+          displayName: "Whole milk presence",
+          stocktakeItemId: "item-milk",
+          packageState: "opened",
+          quantity: { status: "unknown" },
+          confidence: 0.65,
+          evidenceObservationIds: ["observation-overview"],
         }],
         followUps: [{
           requestId: "follow-up-barcode",
@@ -1561,8 +1579,8 @@ test("stocktake presents photo proposals and lets follow-ups select the next cap
       busy={false}
       message={null}
       error={null}
-      onInputChange={jest.fn()}
-      onReviewItem={jest.fn()}
+      onInputChange={onInputChange}
+      onReviewItem={onReviewItem}
       onAnalyzePhotos={onAnalyzePhotos}
       onChooseObservation={jest.fn()}
       onTakeObservation={onTakeObservation}
@@ -1575,12 +1593,16 @@ test("stocktake presents photo proposals and lets follow-ups select the next cap
   fireEvent.press(screen.getByRole("button", { name: "Analyze photos" }));
   expect(onAnalyzePhotos).toHaveBeenCalledTimes(1);
   expect(screen.getByText("Whole milk carton")).toBeTruthy();
-  expect(screen.getByText("Matched current item · Whole milk")).toBeTruthy();
-  expect(screen.getByText("Package · Opened")).toBeTruthy();
+  expect(screen.getAllByText("Matched current item · Whole milk")).toHaveLength(3);
+  expect(screen.getAllByText("Package · Opened")).toHaveLength(3);
   expect(screen.getByText("Quantity · 2× · estimated")).toBeTruthy();
   expect(screen.getByText("Confidence · 82%")).toBeTruthy();
   expect(screen.getByText("Capture the barcode side of the carton.")).toBeTruthy();
   expect(screen.getByText("Related · Whole milk carton")).toBeTruthy();
+  expect(screen.getAllByRole("button", { name: /^Use .* (count|estimate)$/ })).toHaveLength(1);
+  fireEvent.press(screen.getByRole("button", { name: "Use 2× estimate" }));
+  expect(onInputChange).toHaveBeenCalledWith("2");
+  expect(onReviewItem).not.toHaveBeenCalled();
 
   fireEvent.press(screen.getByRole("button", { name: "Use Barcode purpose" }));
   fireEvent.press(screen.getByRole("button", { name: "Take stocktake photo" }));
