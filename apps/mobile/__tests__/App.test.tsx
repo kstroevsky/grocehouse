@@ -671,6 +671,7 @@ test("authenticated session bootstrap drains the old household lifecycle before 
   try {
     render(<App />);
     expect(await screen.findByText("Connect household")).toBeTruthy();
+    expect(createMobileHouseholdLifecycle).not.toHaveBeenCalled();
     fireEvent.changeText(screen.getByLabelText("Household session token"), " session-app-token ");
     fireEvent.press(screen.getByLabelText("Connect"));
 
@@ -688,6 +689,34 @@ test("authenticated session bootstrap drains the old household lifecycle before 
     expect(revokeAndClearMobileSession).toHaveBeenCalledWith(session);
     expect(shutdown.mock.invocationCallOrder[0]).toBeLessThan(
       jest.mocked(revokeAndClearMobileSession).mock.invocationCallOrder[0],
+    );
+  } finally {
+    if (previousAuthenticatedSessions === undefined) {
+      delete process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS;
+    } else {
+      process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS = previousAuthenticatedSessions;
+    }
+  }
+});
+
+test("authenticated bootstrap mounts the household runtime after persisted session validation", async () => {
+  const previousAuthenticatedSessions = process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS;
+  process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS = "true";
+  const session = {
+    token: "session-restored-token",
+    householdId: "household:restored",
+    memberId: "member:restored",
+  };
+  jest.mocked(loadMobileSession).mockResolvedValue(session);
+
+  try {
+    render(<App />);
+
+    expect(await screen.findByText("Kitchen")).toBeTruthy();
+    expect(createMobileHouseholdRuntime).toHaveBeenCalledWith(
+      expect.anything(),
+      { householdId: "household:restored", memberId: "member:restored" },
+      expect.anything(),
     );
   } finally {
     if (previousAuthenticatedSessions === undefined) {
