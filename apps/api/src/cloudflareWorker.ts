@@ -6,6 +6,10 @@ import type {
   ReceiptMediaObjectBody,
   ReceiptMediaObjectStore,
 } from "./receipts/receiptObjectMediaStore.js";
+import {
+  createRemoteReceiptExtractionStrategy,
+  type RemoteReceiptExtractionFetcher,
+} from "./receipts/remoteReceiptExtractor.js";
 import { createWorkerApiApp } from "./workerApiApp.js";
 import { createWorkerReceiptExtractionService } from "./workerReceiptRuntime.js";
 
@@ -21,11 +25,17 @@ export interface R2ReceiptMediaBucket {
 export interface CloudflareWorkerEnv {
   HYPERDRIVE: HyperdriveBinding;
   RECEIPT_MEDIA: R2ReceiptMediaBucket;
+  RECEIPT_INFERENCE_ENDPOINT?: string;
+  RECEIPT_INFERENCE_TOKEN?: string;
+  RECEIPT_INFERENCE_PROVIDER?: string;
+  RECEIPT_INFERENCE_MODEL?: string;
+  RECEIPT_INFERENCE_PARSER_VERSION?: string;
 }
 
 export interface CloudflareWorkerDependencies {
   openDatabase?: (connectionString: string) => Promise<Database>;
   receiptStrategies?: ReceiptExtractionStrategy[];
+  receiptInferenceFetcher?: RemoteReceiptExtractionFetcher;
   createProcessingOwner?: () => string;
 }
 
@@ -40,9 +50,41 @@ export function createR2ReceiptMediaObjectStore(bucket: R2ReceiptMediaBucket): R
   };
 }
 
+function receiptStrategiesFromEnv(
+  env: CloudflareWorkerEnv,
+  fetcher?: RemoteReceiptExtractionFetcher,
+): ReceiptExtractionStrategy[] {
+  const configuredValues = [
+    env.RECEIPT_INFERENCE_ENDPOINT,
+    env.RECEIPT_INFERENCE_TOKEN,
+    env.RECEIPT_INFERENCE_PROVIDER,
+    env.RECEIPT_INFERENCE_MODEL,
+    env.RECEIPT_INFERENCE_PARSER_VERSION,
+  ];
+  if (!configuredValues.some((value) => value !== undefined && value.length > 0)) return [];
+
+  const endpoint = env.RECEIPT_INFERENCE_ENDPOINT?.trim();
+  const provider = env.RECEIPT_INFERENCE_PROVIDER?.trim();
+  const parserVersion = env.RECEIPT_INFERENCE_PARSER_VERSION?.trim();
+  const model = env.RECEIPT_INFERENCE_MODEL?.trim();
+  if (!endpoint || !provider || !parserVersion) {
+    throw new Error("Cloudflare receipt inference configuration is incomplete");
+  }
+
+  return [createRemoteReceiptExtractionStrategy({
+    endpoint,
+    bearerToken: env.RECEIPT_INFERENCE_TOKEN,
+    identity: {
+      provider,
+      parserVersion,
+      ...(model ? { model } : {}),
+    },
+    fetcher,
+  })];
+}
+
 export function createCloudflareWorker(dependencies: CloudflareWorkerDependencies = {}) {
   const openDatabase = dependencies.openDatabase ?? openHyperdrivePostgresDatabase;
-  const receiptStrategies = dependencies.receiptStrategies ?? [];
   const createProcessingOwner = dependencies.createProcessingOwner
     ?? (() => `cloudflare-worker:${globalThis.crypto.randomUUID()}`);
 
@@ -50,6 +92,8 @@ export function createCloudflareWorker(dependencies: CloudflareWorkerDependencie
     async fetch(request: Request, env: CloudflareWorkerEnv): Promise<Response> {
       const db = await openDatabase(env.HYPERDRIVE.connectionString);
       try {
+        const receiptStrategies = dependencies.receiptStrategies
+          ?? receiptStrategiesFromEnv(env, dependencies.receiptInferenceFetcher);
         const receiptExtraction = receiptStrategies.length > 0
           ? createWorkerReceiptExtractionService(db, {
               objectStore: createR2ReceiptMediaObjectStore(env.RECEIPT_MEDIA),

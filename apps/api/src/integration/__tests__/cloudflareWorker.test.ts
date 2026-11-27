@@ -126,6 +126,135 @@ test("Cloudflare Worker composes Hyperdrive-shaped database access and R2 receip
   );
 });
 
+test("Cloudflare Worker builds remote receipt extraction from environment bindings", async (context) => {
+  const db = await createTestDatabase();
+  context.after(() => db.close());
+  await db.query("INSERT INTO households(id, display_name) VALUES($1,$2)", [
+    access.householdId,
+    "Cloudflare Worker household",
+  ]);
+  await db.query("INSERT INTO members(id, display_name) VALUES($1,$2)", [
+    access.memberId,
+    "Cloudflare Worker member",
+  ]);
+  await db.query("INSERT INTO household_memberships(household_id, member_id) VALUES($1,$2)", [
+    access.householdId,
+    access.memberId,
+  ]);
+  const session = await issueHouseholdSession(db, access, new Date(Date.now() + 60_000));
+
+  const retainedObjects = new Map<string, Uint8Array>();
+  const env: CloudflareWorkerEnv = {
+    HYPERDRIVE: { connectionString: "postgres://hyperdrive.example.invalid/grocehouse" },
+    RECEIPT_MEDIA: {
+      async put(storageKey, bytes) {
+        retainedObjects.set(storageKey, Uint8Array.from(bytes));
+      },
+      async get(storageKey) {
+        const bytes = retainedObjects.get(storageKey);
+        if (!bytes) return null;
+        return {
+          async arrayBuffer() {
+            return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+          },
+        };
+      },
+    },
+    RECEIPT_INFERENCE_ENDPOINT: "https://inference.example/receipts/extract",
+    RECEIPT_INFERENCE_TOKEN: "worker-secret-token",
+    RECEIPT_INFERENCE_PROVIDER: "worker-remote-test",
+    RECEIPT_INFERENCE_MODEL: "vision-model-test",
+    RECEIPT_INFERENCE_PARSER_VERSION: "worker-remote-v1",
+  };
+  const worker = createCloudflareWorker({
+    async openDatabase() {
+      return {
+        ...db,
+        async close() {},
+      };
+    },
+    createProcessingOwner: () => "cloudflare-worker:remote-test-owner",
+    async receiptInferenceFetcher(input, init) {
+      assert.equal(String(input), env.RECEIPT_INFERENCE_ENDPOINT);
+      const headers = new Headers(init?.headers);
+      assert.equal(headers.get("authorization"), `Bearer ${env.RECEIPT_INFERENCE_TOKEN}`);
+      const draftId = headers.get("x-grocehouse-receipt-draft-id");
+      assert.ok(draftId);
+      assert.deepEqual(Buffer.from(init?.body as Uint8Array), pngUploadBytes("cloudflare remote receipt"));
+      return new Response(JSON.stringify({
+        ...edekaReceipt,
+        id: draftId,
+        parser: {
+          provider: env.RECEIPT_INFERENCE_PROVIDER,
+          version: env.RECEIPT_INFERENCE_PARSER_VERSION,
+        },
+        lines: edekaReceipt.lines.map((line) => ({ ...line })),
+      }), { status: 200 });
+    },
+  });
+
+  const response = await worker.fetch(
+    receiptRequest(
+      "https://worker.example/receipt-drafts/from-image?intakeId=cloudflare-remote-intake-001",
+      `Bearer ${session.token}`,
+      pngUploadBytes("cloudflare remote receipt"),
+    ),
+    env,
+  );
+
+  assert.equal(response.status, 200);
+  const body = await response.json() as { draft: ReceiptDraft };
+  assert.equal(body.draft.parser.provider, env.RECEIPT_INFERENCE_PROVIDER);
+  assert.equal(body.draft.parser.version, env.RECEIPT_INFERENCE_PARSER_VERSION);
+  const attempt = await db.query<{
+    provider: string;
+    provider_model: string | null;
+    parser_version: string | null;
+  } & Record<string, unknown>>(
+    `SELECT provider, provider_model, parser_version
+       FROM receipt_extraction_attempts
+      WHERE household_id=$1`,
+    [access.householdId],
+  );
+  assert.deepEqual(attempt.rows[0], {
+    provider: env.RECEIPT_INFERENCE_PROVIDER,
+    provider_model: env.RECEIPT_INFERENCE_MODEL,
+    parser_version: env.RECEIPT_INFERENCE_PARSER_VERSION,
+  });
+});
+
+test("Cloudflare Worker rejects partial remote inference configuration", async (context) => {
+  const db = await createTestDatabase();
+  context.after(() => db.close());
+  let closeCalls = 0;
+  const worker = createCloudflareWorker({
+    async openDatabase() {
+      return {
+        ...db,
+        async close() {
+          closeCalls += 1;
+        },
+      };
+    },
+  });
+  const env: CloudflareWorkerEnv = {
+    HYPERDRIVE: { connectionString: "postgres://hyperdrive.example.invalid/grocehouse" },
+    RECEIPT_MEDIA: {
+      async put() {},
+      async get() {
+        return null;
+      },
+    },
+    RECEIPT_INFERENCE_ENDPOINT: "https://inference.example/receipts/extract",
+  };
+
+  await assert.rejects(
+    worker.fetch(new Request("https://worker.example/health"), env),
+    /receipt inference configuration is incomplete/,
+  );
+  assert.equal(closeCalls, 1);
+});
+
 test("Cloudflare Worker leaves receipt routes disabled until a Worker-safe extractor is configured", async (context) => {
   const db = await createTestDatabase();
   context.after(() => db.close());
