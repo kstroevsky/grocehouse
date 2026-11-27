@@ -377,6 +377,178 @@
           }
         ]
       }
+    },
+    {
+      "receiptId": "kaufland-20260929-102244-dev",
+      "retailerScope": "kaufland-nuernberg",
+      "split": "development",
+      "sourceKind": "real_redacted",
+      "sourceRef": "private/development/kaufland/20260929_102244.jpg",
+      "sourceSha256": "0c7824a5eee5f55ac2e55abc87c42228d64ce23ee26db7fe3760d5becd3a392a",
+      "frozenAt": "2026-11-27T21:20:46.000Z",
+      "shoppingContext": "repeat",
+      "eligibleStockLineIds": [],
+      "repeatAliasEligibleLineIds": [],
+      "groundTruthByLineId": {},
+      "extractionGroundTruth": {
+        "printedTotalMinor": 6175,
+        "lines": [
+          {
+            "lineId": "line-01",
+            "rawText": "KPur.P.Unterkeule",
+            "role": "stock",
+            "paidAmountMinor": 1377,
+            "acquisitionQuantity": { "value": 3, "unit": "piece" },
+            "explicitCount": 3
+          },
+          {
+            "lineId": "line-02",
+            "rawText": "Kinder Maxi-King",
+            "role": "stock",
+            "paidAmountMinor": 447,
+            "acquisitionQuantity": { "value": 3, "unit": "piece" },
+            "explicitCount": 3
+          },
+          {
+            "lineId": "line-03",
+            "rawText": "Latz.Bio-Olivenöl",
+            "role": "stock",
+            "paidAmountMinor": 998,
+            "acquisitionQuantity": { "value": 2, "unit": "piece" },
+            "explicitCount": 2
+          },
+          {
+            "lineId": "line-04",
+            "rawText": "Trauben 500g rot",
+            "role": "stock",
+            "paidAmountMinor": 149,
+            "acquisitionQuantity": { "value": 1, "unit": "piece" },
+            "packageQuantity": { "value": 500, "unit": "g" }
+          },
+          {
+            "lineId": "line-05",
+            "rawText": "Monster Fiesta Man",
+            "role": "stock",
+            "paidAmountMinor": 159,
+            "acquisitionQuantity": { "value": 1, "unit": "piece" }
+          },
+          {
+            "lineId": "line-06",
+            "rawText": "Pfandartikel",
+            "role": "deposit",
+            "paidAmountMinor": 25
+          },
+          {
+            "lineId": "line-07",
+            "rawText": "Müllermilch",
+            "role": "stock",
+            "paidAmountMinor": 149,
+            "acquisitionQuantity": { "value": 1, "unit": "piece" }
+          },
+          {
+            "lineId": "line-08",
+            "rawText": "Pfandartikel",
+            "role": "deposit",
+            "paidAmountMinor": 25
+          },
+          {
+            "lineId": "line-09",
+            "rawText": "Müllermilch",
+            "role": "stock",
+            "paidAmountMinor": 358,
+            "acquisitionQuantity": { "value": 2, "unit": "piece" },
+            "explicitCount": 2
+          },
+          {
+            "lineId": "line-10",
+            "rawText": "Pfandartikel",
+            "role": "deposit",
+            "paidAmountMinor": 50,
+            "explicitCount": 2
+          },
+          {
+            "lineId": "line-11",
+            "rawText": "KIG.Espresso Fl.",
+            "role": "stock",
+            "paidAmountMinor": 276,
+            "acquisitionQuantity": { "value": 4, "unit": "piece" },
+            "explicitCount": 4
+          },
+          {
+            "lineId": "line-12",
+            "rawText": "K Card XTRA Rabatt",
+            "role": "discount",
+            "paidAmountMinor": -40
+          },
+          {
+            "lineId": "line-13",
+            "rawText": "Pfandartikel",
+            "role": "deposit",
+            "paidAmountMinor": 100,
+            "explicitCount": 4
+          },
+          {
+            "lineId": "line-14",
+            "rawText": "Erdbeeren 400g St.",
+            "role": "stock",
+            "paidAmountMinor": 249,
+            "acquisitionQuantity": { "value": 1, "unit": "piece" },
+            "packageQuantity": { "value": 400, "unit": "g" }
+          },
+          {
+            "lineId": "line-15",
+            "rawText": "Möv.der Himmlische",
+            "role": "stock",
+            "paidAmountMinor": 599,
+            "acquisitionQuantity": { "value": 1, "unit": "piece" }
+          },
+          {
+            "lineId": "line-16",
+            "rawText": "Knackige Mousse",
+            "role": "stock",
+            "paidAmountMinor": 188,
+            "acquisitionQuantity": { "value": 1, "unit": "piece" }
+          },
+          {
+            "lineId": "line-17",
+            "rawText": "Arla Skyr m.Frucht",
+            "role": "stock",
+            "paidAmountMinor": 139,
+            "acquisitionQuantity": { "value": 1, "unit": "piece" }
+          },
+          {
+            "lineId": "line-18",
+            "rawText": "Kiwi gelb St.",
+            "role": "stock",
+            "paidAmountMinor": 395,
+            "acquisitionQuantity": { "value": 5, "unit": "piece" },
+            "explicitCount": 5
+          },
+          {
+            "lineId": "line-19",
+            "rawText": "Paprika Mix 500g",
+            "role": "stock",
+            "paidAmountMinor": 333,
+            "acquisitionQuantity": { "value": 3, "unit": "piece" },
+            "packageQuantity": { "value": 500, "unit": "g" },
+            "explicitCount": 3
+          },
+          {
+            "lineId": "line-20",
+            "rawText": "KBio Kräutert Minz",
+            "role": "stock",
+            "paidAmountMinor": 149,
+            "acquisitionQuantity": { "value": 1, "unit": "piece" }
+          },
+          {
+            "lineId": "line-21",
+            "rawText": "Papiertasche",
+            "role": "bag",
+            "paidAmountMinor": 50,
+            "explicitCount": 2
+          }
+        ]
+      }
     }
   ]
 }
