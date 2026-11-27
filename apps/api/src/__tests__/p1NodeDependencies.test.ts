@@ -1,0 +1,25 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { createNodeP1RouteDependencies } from "../p1NodeDependencies.js";
+
+test("node route dependencies leave stocktake photo analysis disabled without configuration", () => {
+  const dependencies = createNodeP1RouteDependencies({}, {});
+  assert.equal(dependencies.stocktakePhotoAnalyzer, undefined);
+});
+
+test("node route dependencies configure the vLLM stocktake analyzer from scoped settings", () => {
+  const dependencies = createNodeP1RouteDependencies({}, {
+    STOCKTAKE_VLLM_CHAT_COMPLETIONS_ENDPOINT: "http://127.0.0.1:8000/v1/chat/completions",
+    STOCKTAKE_VLLM_MODEL: "vision-model",
+    STOCKTAKE_VLLM_REQUEST_TIMEOUT_MS: "180000",
+  });
+  assert.equal(typeof dependencies.stocktakePhotoAnalyzer, "function");
+});
+
+test("node route dependency overrides take precedence over stocktake environment settings", () => {
+  const analyzer = async () => ({ proposals: [], followUps: [] });
+  const dependencies = createNodeP1RouteDependencies({ stocktakePhotoAnalyzer: analyzer }, {
+    STOCKTAKE_VLLM_MODEL: "incomplete-on-purpose",
+  });
+  assert.equal(dependencies.stocktakePhotoAnalyzer, analyzer);
+});

@@ -63,6 +63,10 @@ Tracked native sources currently cover Android. The mobile package exposes both 
 | `PORT` | API | Defaults to `4310`. |
 | `GROCERIES_TRUSTED_NETWORK` | API | Required as `true` or `1` before binding `HOST` to a non-loopback address. Non-loopback mode requires explicit household/member headers and disables the headerless legacy fallback. Use this only for bounded trusted-network pre-beta testing. Independent shared deployment uses authenticated sessions over HTTPS. |
 | `GROCERIES_RECEIPT_MEDIA_DIR` | API | Overrides the durable retained-receipt media root. API processes that share a database must use the same media root. |
+| `STOCKTAKE_VLLM_CHAT_COMPLETIONS_ENDPOINT` | API | Optional OpenAI-compatible chat-completions endpoint for stocktake multi-view analysis. Configure it together with `STOCKTAKE_VLLM_MODEL` to enable `POST /stocktakes/:sessionId/analyze-photos`. |
+| `STOCKTAKE_VLLM_MODEL` | API | Model identifier sent to the configured stocktake vLLM endpoint. Required when stocktake photo analysis is enabled. |
+| `STOCKTAKE_VLLM_REQUEST_TIMEOUT_MS` | API | Optional positive request timeout for stocktake multi-view inference. The analyzer defaults to 120 seconds. |
+| `STOCKTAKE_VLLM_API_KEY` | API | Optional bearer credential for the stocktake vLLM endpoint. |
 | `USDA_FDC_API_KEY` | API | Optional USDA FoodData Central provider credential. |
 | `OPENFOODFACTS_CONTACT` | API | Optional contact string used in Open Food Facts requests. |
 | `EXPO_PUBLIC_API_BASE_URL` | Mobile | Defaults to `http://127.0.0.1:4310` for local development. Release mobile code rejects configured non-loopback `http://` endpoints. Use `https://` for remote release endpoints. |
