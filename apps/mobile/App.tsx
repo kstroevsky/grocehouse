@@ -37,6 +37,7 @@ import { createMobileHouseholdLifecycle } from "./src/household/mobileHouseholdL
 import { createMobileHouseholdRuntime } from "./src/household/mobileHouseholdRuntime";
 import { useMobileHouseholdState } from "./src/household/mobileHouseholdState";
 import {
+  clearMobileSession,
   installMobileSession,
   loadMobileSession,
   revokeAndClearMobileSession,
@@ -47,6 +48,7 @@ import {
   clearMobileRequestIdentity,
   legacyMobileRequestIdentity,
   mobileRequestAccess,
+  subscribeMobileSessionRejected,
   sessionMobileRequestIdentity,
   type MobileRequestIdentity,
 } from "./src/household/requestIdentity";
@@ -246,6 +248,7 @@ function HouseholdApp(props: {
   const inventoryUiState = useMobileInventoryUiState(householdState.movements);
   const appState = useRef(AppState.currentState);
   const householdLifecycleRef = useRef<{ shutdown(): Promise<void> } | null>(null);
+  const sessionTransitioningRef = useRef(false);
   const [sessionTransitioning, setSessionTransitioning] = useState(false);
 
   function householdRuntime(database: SQLite.SQLiteDatabase) {
@@ -294,13 +297,42 @@ function HouseholdApp(props: {
     onError: actionFeedback.reportError,
   });
 
+  async function endAuthenticatedSession(reason: unknown | null, revoke: boolean): Promise<void> {
+    if (props.identity.kind !== "session" || sessionTransitioningRef.current) return;
+    sessionTransitioningRef.current = true;
+    setSessionTransitioning(true);
+    let transitionReason = reason;
+    const householdLifecycle = householdLifecycleRef.current;
+    householdLifecycleRef.current = null;
+    await householdLifecycle?.shutdown();
+    setDb(null);
+    try {
+      if (revoke) await revokeAndClearMobileSession(props.identity.session);
+      else await clearMobileSession();
+    } catch (error) {
+      if (transitionReason === null) transitionReason = error;
+    }
+    clearMobileRequestIdentity(props.identity);
+    props.onLoggedOut(transitionReason);
+  }
+
+  useEffect(() => {
+    if (props.identity.kind !== "session") return;
+    return subscribeMobileSessionRejected((identity, reason) => {
+      if (identity !== props.identity) return;
+      void endAuthenticatedSession(reason, false);
+    });
+  }, [props.identity]);
+
   useEffect(() => {
     householdLifecycleRef.current = householdLifecycle;
     const cleanup = householdLifecycle.initialize();
     return () => {
       cleanup();
-      void householdLifecycle.shutdown();
-      if (householdLifecycleRef.current === householdLifecycle) householdLifecycleRef.current = null;
+      if (householdLifecycleRef.current === householdLifecycle) {
+        householdLifecycleRef.current = null;
+        void householdLifecycle.shutdown();
+      }
     };
   }, []);
 
@@ -343,18 +375,7 @@ function HouseholdApp(props: {
   }, []);
 
   async function logOut(): Promise<void> {
-    if (props.identity.kind !== "session" || sessionTransitioning) return;
-    setSessionTransitioning(true);
-    let revokeError: unknown | null = null;
-    await householdLifecycleRef.current?.shutdown();
-    setDb(null);
-    try {
-      await revokeAndClearMobileSession(props.identity.session);
-    } catch (reason) {
-      revokeError = reason;
-    }
-    clearMobileRequestIdentity(props.identity);
-    props.onLoggedOut(revokeError);
+    await endAuthenticatedSession(null, true);
   }
 
   const household = db ? householdRuntime(db) : null;

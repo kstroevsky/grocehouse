@@ -36,12 +36,16 @@ async function validateMobileSession(token: string): Promise<MobileSessionIdenti
   return { token, ...access };
 }
 
+export async function clearMobileSession(): Promise<void> {
+  await SecureStore.deleteItemAsync(SESSION_KEY);
+}
+
 export async function loadMobileSession(): Promise<MobileSessionIdentity | null> {
   const stored = await SecureStore.getItemAsync(SESSION_KEY);
   if (!stored) return null;
   const session = parseStoredSession(stored);
   if (!session) {
-    await SecureStore.deleteItemAsync(SESSION_KEY);
+    await clearMobileSession();
     return null;
   }
   try {
@@ -55,7 +59,7 @@ export async function loadMobileSession(): Promise<MobileSessionIdentity | null>
     return validatedSession;
   } catch (error) {
     if (error instanceof ApiRequestError && error.status === 401) {
-      await SecureStore.deleteItemAsync(SESSION_KEY);
+      await clearMobileSession();
       return null;
     }
     throw error;
@@ -80,6 +84,6 @@ export async function revokeAndClearMobileSession(session: MobileSessionIdentity
   } catch (error) {
     revokeError = error;
   }
-  await SecureStore.deleteItemAsync(SESSION_KEY);
+  await clearMobileSession();
   if (revokeError !== undefined) throw revokeError;
 }
