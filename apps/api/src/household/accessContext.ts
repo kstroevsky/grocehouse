@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { FastifyRequest } from "fastify";
 import type { DatabaseSession } from "../db/client.js";
+import { resolveHouseholdSession } from "./sessionAccess.js";
 
 export const LEGACY_HOUSEHOLD_ID = "household:legacy";
 export const LEGACY_MEMBER_ID = "member:legacy";
@@ -12,6 +13,7 @@ export interface AccessContext {
 
 interface RequestAccessOptions {
   allowLegacyAccess?: boolean;
+  requireAuthenticatedSession?: boolean;
 }
 
 function apiError(statusCode: number, message: string): Error & { statusCode: number } {
@@ -23,11 +25,29 @@ function headerValue(value: string | string[] | undefined): string | undefined {
   return value?.trim() || undefined;
 }
 
+function bearerToken(value: string | string[] | undefined): string | undefined {
+  const authorization = headerValue(value);
+  if (!authorization) return undefined;
+  const match = /^Bearer\s+([^\s]+)$/i.exec(authorization);
+  return match?.[1];
+}
+
 export async function requireRequestAccess(
   db: DatabaseSession,
   request: FastifyRequest,
   options: RequestAccessOptions = {},
 ): Promise<AccessContext> {
+  const authorization = headerValue(request.headers.authorization);
+  const sessionToken = bearerToken(request.headers.authorization);
+  if (sessionToken) {
+    const sessionAccess = await resolveHouseholdSession(db, sessionToken);
+    if (!sessionAccess) throw apiError(401, "Authenticated session is invalid or expired");
+    return sessionAccess;
+  }
+  if (options.requireAuthenticatedSession) {
+    throw apiError(401, authorization ? "Authenticated session is invalid" : "Authenticated session is required");
+  }
+
   const householdHeader = headerValue(request.headers["x-groceries-household-id"]);
   const memberHeader = headerValue(request.headers["x-groceries-member-id"]);
   if (Boolean(householdHeader) !== Boolean(memberHeader)) {

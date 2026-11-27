@@ -82,6 +82,7 @@ import {
 
 export interface P1RouteDependencies {
   allowLegacyAccess?: boolean;
+  requireAuthenticatedSession?: boolean;
   receiptExtractor?: ReceiptExtractor;
   receiptExtractorIdentity?: ReceiptExtractorIdentity;
   receiptFallbackExtractors?: ReceiptExtractionStrategy[];
@@ -173,6 +174,7 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
       request,
       await requireRequestAccess(db, request, {
         allowLegacyAccess: dependencies.allowLegacyAccess ?? true,
+        requireAuthenticatedSession: dependencies.requireAuthenticatedSession ?? false,
       }),
     );
   });
