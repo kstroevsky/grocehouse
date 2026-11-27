@@ -7,6 +7,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "node --import tsx --test $(find src -type f -name '*.test.ts' -print | sort)",
     "start": "tsx src/server.ts",
+    "inference:serve": "tsx src/inference/receiptInferenceServer.ts",
     "db:migrate": "tsx src/db/migrate.ts",
     "db:seed": "tsx src/db/seed.ts",
     "session:issue": "tsx src/household/sessionAdmin.ts issue",
@@ -23,7 +24,8 @@
     "@tesseract.js-data/deu": "^1.0.0",
     "fastify": "^5.0.0",
     "pg": "^8.16.3",
-    "tesseract.js": "^7.0.0"
+    "tesseract.js": "^7.0.0",
+    "zod": "^4.0.0"
   },
   "devDependencies": {
     "@types/pg": "^8.11.0",
