@@ -1,5 +1,6 @@
 import { receiptDraftSchema } from "@groceries/contracts";
 import type { ReceiptDraft } from "@groceries/domain";
+import { Agent } from "undici";
 import { z } from "zod";
 import type { ReceiptExtractor, ReceiptExtractorIdentity } from "../receipts/receiptExtraction.js";
 
@@ -153,7 +154,13 @@ export function createVllmReceiptExtractor(options: VllmReceiptInferenceOptions)
     options.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES,
     "maxResponseBytes",
   );
-  const fetcher = options.fetcher ?? globalThis.fetch;
+  const dispatcher = options.fetcher
+    ? undefined
+    : new Agent({ headersTimeout: timeoutMs, bodyTimeout: timeoutMs });
+  const fetcher = options.fetcher ?? ((input, init) => globalThis.fetch(input, {
+    ...init,
+    dispatcher,
+  } as RequestInit));
   const identity = { ...options.identity };
 
   return async (image, draftId): Promise<ReceiptDraft> => {

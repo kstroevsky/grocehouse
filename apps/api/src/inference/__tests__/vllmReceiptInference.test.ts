@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
 import test from "node:test";
+import { Agent, getGlobalDispatcher, setGlobalDispatcher } from "undici";
 import { createVllmReceiptExtractor } from "../vllmReceiptInference.js";
 
 const identity = {
@@ -79,6 +81,46 @@ test("vLLM receipt extractor sends a multimodal structured-output request and no
   assert.equal(draft.productMatchRevision, undefined);
   assert.equal(draft.productMatchesReviewedRevision, undefined);
   assert.equal(draft.duplicateReview, undefined);
+});
+
+test("vLLM receipt extractor keeps its configured timeout beyond Undici's global headers timeout", async () => {
+  const responseBody = JSON.stringify({
+    choices: [{ message: { content: JSON.stringify(modelDraft()) } }],
+  });
+  const server = createServer((_request, response) => {
+    setTimeout(() => {
+      response.writeHead(200, {
+        "Content-Type": "application/json",
+        "Content-Length": Buffer.byteLength(responseBody),
+      });
+      response.end(responseBody);
+    }, 80);
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+
+  const previousDispatcher = getGlobalDispatcher();
+  const shortTimeoutDispatcher = new Agent({ headersTimeout: 20, bodyTimeout: 20 });
+  setGlobalDispatcher(shortTimeoutDispatcher);
+  try {
+    const extractor = createVllmReceiptExtractor({
+      endpoint: `http://127.0.0.1:${address.port}/v1/chat/completions`,
+      model: identity.model,
+      identity,
+      timeoutMs: 5_000,
+    });
+
+    const draft = await extractor(pngBytes(), "draft-delayed-headers");
+    assert.equal(draft.id, "draft-delayed-headers");
+  } finally {
+    setGlobalDispatcher(previousDispatcher);
+    await shortTimeoutDispatcher.close();
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  }
 });
 
 test("vLLM receipt extractor rejects unsupported image formats before transport", async () => {
