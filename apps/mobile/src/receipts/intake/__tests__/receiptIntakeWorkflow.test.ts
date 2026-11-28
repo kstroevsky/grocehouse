@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { ReviewDraft } from "../../../api";
+import { ReceiptIntakePendingError, type ReviewDraft } from "../../../api";
 import { canonicalPayloadJson, type OutboxRecord, type ReplayDispatchResult } from "../../../offline/outbox";
 import type { ReceiptSessionRow } from "../../../localDb";
 import {
@@ -544,6 +544,24 @@ test("receipt analysis queues the retained source and opens review only for its 
   }]);
   assert.deepEqual(h.calls.replayed, ["receipt-draft:session-a"]);
   assert.deepEqual(h.calls.screens, ["review"]);
+  assert.equal(h.calls.refreshed, 2);
+});
+
+test("receipt analysis keeps accepted asynchronous extraction queued without surfacing an error", async () => {
+  const h = harness();
+  h.runtime.replayThroughOperation = async (operationId) => {
+    h.calls.replayed.push(operationId);
+    throw new ReceiptIntakePendingError({
+      intakeId: "session-a",
+      state: "pending",
+    });
+  };
+
+  await createReceiptIntakeWorkflow(h.runtime).analyzeReceipt();
+
+  assert.deepEqual(h.calls.replayed, ["receipt-draft:session-a"]);
+  assert.deepEqual(h.calls.messages, ["Receipt analysis is processing and will resume automatically."]);
+  assert.deepEqual(h.calls.screens, []);
   assert.equal(h.calls.refreshed, 2);
 });
 

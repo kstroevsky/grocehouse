@@ -13,6 +13,7 @@ import {
   type RemoteReceiptExtractionFetcher,
 } from "./receipts/remoteReceiptExtractor.js";
 import { createWorkerApiApp } from "./workerApiApp.js";
+import { createWorkerReceiptExtractionService } from "./workerReceiptRuntime.js";
 
 export interface HyperdriveBinding {
   connectionString: string;
@@ -23,15 +24,49 @@ export interface R2ReceiptMediaBucket {
   get(storageKey: string): Promise<ReceiptMediaObjectBody | null>;
 }
 
+export interface ReceiptExtractionQueueMessage {
+  householdId: string;
+  memberId: string;
+  intakeId: string;
+}
+
+export interface ReceiptExtractionQueue {
+  send(message: ReceiptExtractionQueueMessage): Promise<void>;
+}
+
+export interface ReceiptExtractionQueueBatch {
+  messages: Array<{ body: unknown }>;
+}
+
 export interface CloudflareWorkerEnv {
   HYPERDRIVE: HyperdriveBinding;
   RECEIPT_MEDIA: R2ReceiptMediaBucket;
+  RECEIPT_EXTRACTION_QUEUE?: ReceiptExtractionQueue;
   RECEIPT_INFERENCE_ENDPOINT?: string;
   RECEIPT_INFERENCE_TOKEN?: string;
   RECEIPT_INFERENCE_PROVIDER?: string;
   RECEIPT_INFERENCE_MODEL?: string;
   RECEIPT_INFERENCE_PARSER_VERSION?: string;
   RECEIPT_INFERENCE_TIMEOUT_MS?: string;
+}
+
+function receiptExtractionQueueMessage(body: unknown): ReceiptExtractionQueueMessage {
+  if (typeof body !== "object" || body === null) {
+    throw new Error("Receipt extraction queue message is invalid");
+  }
+  const candidate = body as Partial<ReceiptExtractionQueueMessage>;
+  if (
+    typeof candidate.householdId !== "string" || candidate.householdId.length === 0
+    || typeof candidate.memberId !== "string" || candidate.memberId.length === 0
+    || typeof candidate.intakeId !== "string" || candidate.intakeId.length < 8 || candidate.intakeId.length > 200
+  ) {
+    throw new Error("Receipt extraction queue message is invalid");
+  }
+  return {
+    householdId: candidate.householdId,
+    memberId: candidate.memberId,
+    intakeId: candidate.intakeId,
+  };
 }
 
 export interface CloudflareWorkerDependencies {
@@ -112,6 +147,9 @@ export function createCloudflareWorker(dependencies: CloudflareWorkerDependencie
         const receiptStrategies = dependencies.receiptStrategies
           ?? receiptStrategiesFromEnv(env, dependencies.receiptInferenceFetcher);
         const [receiptStrategy, ...receiptFallbackExtractors] = receiptStrategies;
+        if (receiptStrategy && !env.RECEIPT_EXTRACTION_QUEUE) {
+          throw new Error("Cloudflare receipt extraction queue is required when receipt extraction is configured");
+        }
         const routeDependencies: P1RouteDependencies = {
           allowLegacyAccess: false,
           requireAuthenticatedSession: true,
@@ -122,6 +160,13 @@ export function createCloudflareWorker(dependencies: CloudflareWorkerDependencie
                 receiptExtractor: receiptStrategy.extractor,
                 receiptExtractorIdentity: receiptStrategy.identity,
                 receiptFallbackExtractors,
+                receiptExtractionDispatcher: async (access, intakeId) => {
+                  await env.RECEIPT_EXTRACTION_QUEUE!.send({
+                    householdId: access.householdId,
+                    memberId: access.memberId,
+                    intakeId,
+                  });
+                },
               }
             : {}),
         };
@@ -129,6 +174,31 @@ export function createCloudflareWorker(dependencies: CloudflareWorkerDependencie
           requiredMigrationNames,
           routeDependencies,
         }).fetch(request);
+      } finally {
+        await db.close();
+      }
+    },
+    async queue(batch: ReceiptExtractionQueueBatch, env: CloudflareWorkerEnv): Promise<void> {
+      const receiptStrategies = dependencies.receiptStrategies
+        ?? receiptStrategiesFromEnv(env, dependencies.receiptInferenceFetcher);
+      if (receiptStrategies.length === 0) {
+        throw new Error("Cloudflare receipt extraction is not configured");
+      }
+      const db = await openDatabase(env.HYPERDRIVE.connectionString);
+      try {
+        const receiptExtraction = createWorkerReceiptExtractionService(db, {
+          objectStore: createR2ReceiptMediaObjectStore(env.RECEIPT_MEDIA),
+          strategies: receiptStrategies,
+          processingOwner: createProcessingOwner(),
+        });
+        for (const message of batch.messages) {
+          const queued = receiptExtractionQueueMessage(message.body);
+          await receiptExtraction.ensureIntake(queued.householdId, queued.intakeId);
+          await receiptExtraction.extractAcceptedReceipt(
+            { householdId: queued.householdId, memberId: queued.memberId },
+            queued.intakeId,
+          );
+        }
       } finally {
         await db.close();
       }
