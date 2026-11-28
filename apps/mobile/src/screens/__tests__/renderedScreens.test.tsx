@@ -276,6 +276,7 @@ test("cook saves a pantry recipe and renders stock-aware preview evidence", () =
   const onCookRecipe = jest.fn();
   const onEatPreparedDish = jest.fn();
   const onClosePreparedDish = jest.fn();
+  const onFreezePreparedDish = jest.fn();
   const onBack = jest.fn();
   render(
     <CookScreen
@@ -297,6 +298,7 @@ test("cook saves a pantry recipe and renders stock-aware preview evidence", () =
           unit: "piece",
           remaining: 1,
           eaten: 1,
+          location: "fridge",
           preparedAt: "2026-11-25T20:00:00.000Z",
           preparedByMemberId: "member-rendered",
           active: true,
@@ -316,6 +318,7 @@ test("cook saves a pantry recipe and renders stock-aware preview evidence", () =
           unit: "piece",
           remaining: 0.5,
           eaten: 1.5,
+          location: "freezer",
           preparedAt: "2026-11-25T20:30:00.000Z",
           preparedByMemberId: "member-rendered",
           active: true,
@@ -392,6 +395,7 @@ test("cook saves a pantry recipe and renders stock-aware preview evidence", () =
       onCookRecipe={onCookRecipe}
       onEatPreparedDish={onEatPreparedDish}
       onClosePreparedDish={onClosePreparedDish}
+      onFreezePreparedDish={onFreezePreparedDish}
       onBack={onBack}
     />,
   );
@@ -399,7 +403,18 @@ test("cook saves a pantry recipe and renders stock-aware preview evidence", () =
   expect(screen.getByText("Enough stock")).toBeTruthy();
   expect(screen.getByText("Pantry bowl leftovers")).toBeTruthy();
   expect(screen.getByText("Prepared 2× · 1× remaining")).toBeTruthy();
+  expect(screen.getByText("Stored · fridge")).toBeTruthy();
+  expect(screen.getByText("Stored · freezer")).toBeTruthy();
   expect(screen.queryByText("Old soup")).toBeNull();
+  const freezeButton = screen.getByRole("button", { name: "Freeze remaining Pantry bowl leftovers" });
+  const frozenButton = screen.getByRole("button", { name: "Freeze remaining Half serving" });
+  expect(freezeButton).toBeEnabled();
+  expect(frozenButton).toBeDisabled();
+  expect(screen.getByText("Frozen")).toBeTruthy();
+  fireEvent.press(freezeButton);
+  expect(onFreezePreparedDish).toHaveBeenCalledWith(
+    expect.objectContaining({ preparationId: "preparation-active", location: "fridge" }),
+  );
   const onePortionButton = screen.getByRole("button", { name: "Ate one portion of Pantry bowl leftovers" });
   const halfButton = screen.getByRole("button", { name: "Ate half of Pantry bowl leftovers" });
   const eatAllButton = screen.getByRole("button", { name: "Ate all of Pantry bowl leftovers" });
@@ -562,6 +577,7 @@ test("cook ranks stock-aware saved recipe suggestions and previews a selection",
       onCookRecipe={jest.fn()}
       onEatPreparedDish={jest.fn()}
       onClosePreparedDish={jest.fn()}
+      onFreezePreparedDish={jest.fn()}
       onBack={jest.fn()}
     />,
   );
@@ -600,6 +616,7 @@ test("cook saves multiple pantry ingredients in one recipe draft", () => {
       onCookRecipe={jest.fn()}
       onEatPreparedDish={jest.fn()}
       onClosePreparedDish={jest.fn()}
+      onFreezePreparedDish={jest.fn()}
       onBack={jest.fn()}
     />,
   );
@@ -667,6 +684,7 @@ test("cook reviews deterministic lot deductions before committing", () => {
       onCookRecipe={onCookRecipe}
       onEatPreparedDish={jest.fn()}
       onClosePreparedDish={jest.fn()}
+      onFreezePreparedDish={jest.fn()}
       onBack={jest.fn()}
     />,
   );
@@ -740,6 +758,7 @@ test("cook re-previews scaled servings before committing", () => {
     onReviewedIngredientAmountsChange: jest.fn(),
     onEatPreparedDish: jest.fn(),
     onClosePreparedDish: jest.fn(),
+    onFreezePreparedDish: jest.fn(),
     onBack: jest.fn(),
   };
   const view = render(<CookScreen {...props} preview={preview} />);
@@ -820,6 +839,7 @@ test("cook makes estimated stock conversions visible before committing", () => {
       onCookRecipe={jest.fn()}
       onEatPreparedDish={jest.fn()}
       onClosePreparedDish={jest.fn()}
+      onFreezePreparedDish={jest.fn()}
       onBack={jest.fn()}
     />,
   );
@@ -909,6 +929,7 @@ test("cook re-previews and commits reviewed amounts for multiple ingredients", (
     onReviewedIngredientAmountsChange,
     onEatPreparedDish: jest.fn(),
     onClosePreparedDish: jest.fn(),
+    onFreezePreparedDish: jest.fn(),
     onBack: jest.fn(),
   };
   const view = render(<CookScreen {...baseProps} preview={preview} />);
@@ -1064,6 +1085,7 @@ test("cook re-previews stored substitutions before committing batch-specific ing
     onReviewedIngredientAmountsChange,
     onEatPreparedDish: jest.fn(),
     onClosePreparedDish: jest.fn(),
+    onFreezePreparedDish: jest.fn(),
     onBack: jest.fn(),
   };
   const view = render(<CookScreen {...baseProps} preview={originalPreview} />);
@@ -1184,6 +1206,7 @@ test("cook can link prior ingredient use and deduct only the remaining amount fr
       onCookRecipe={onCookRecipe}
       onEatPreparedDish={jest.fn()}
       onClosePreparedDish={jest.fn()}
+      onFreezePreparedDish={jest.fn()}
       onBack={jest.fn()}
     />,
   );
@@ -1225,6 +1248,7 @@ test("cook can link prior ingredient use and deduct only the remaining amount fr
       onCookRecipe={onCookRecipe}
       onEatPreparedDish={jest.fn()}
       onClosePreparedDish={jest.fn()}
+      onFreezePreparedDish={jest.fn()}
       onBack={jest.fn()}
     />,
   );

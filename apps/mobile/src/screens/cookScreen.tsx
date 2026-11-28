@@ -59,6 +59,7 @@ interface CookScreenProps {
   onReviewedIngredientAmountsChange?(): void;
   onEatPreparedDish(dish: PreparedDishSummary, quantity: number, meal: PreparedDishMealDraft): void;
   onClosePreparedDish(dish: PreparedDishSummary): void;
+  onFreezePreparedDish(dish: PreparedDishSummary): void;
   onBack(): void;
 }
 
@@ -390,6 +391,13 @@ export function CookScreen(props: CookScreenProps) {
                 Prepared {quantity(dish.outputQuantity, dish.unit)} · {quantity(dish.remaining, dish.unit)} remaining
               </Text>
               <Text style={styles.note}>Recipe · {dish.recipeName}</Text>
+              <Text style={styles.note}>Stored · {dish.location ?? "unspecified"}</Text>
+              <SmallButton
+                label={`Freeze remaining ${dish.outputProductName}`}
+                text={dish.location === "freezer" ? "Frozen" : "Freeze remainder"}
+                disabled={props.busy || dish.location === "freezer"}
+                onPress={() => props.onFreezePreparedDish(dish)}
+              />
               <View style={styles.correctionRow}>
                 <SmallButton
                   label={`Ate one portion of ${dish.outputProductName}`}
