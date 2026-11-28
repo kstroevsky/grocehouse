@@ -922,7 +922,7 @@ test("malformed recovery writes return 400 without changing receipt or evidence 
   }
 });
 
-test("photo candidates stay harmless until explicit assignment and rejection invalidates stale evidence", async () => {
+test("photo candidates stay harmless until explicit assignment and a wrong match can be reassigned", async () => {
   const db = await createTestDatabase();
   const mediaRoot = await mkdtemp(join(tmpdir(), "groceries-recovery-candidate-"));
   const app = await createApp(db, mediaRoot);
@@ -1043,11 +1043,11 @@ test("photo candidates stay harmless until explicit assignment and rejection inv
     const candidates = recovery[0]?.candidates ?? [];
     const rejectedCandidate = candidates.find((candidate) => candidate.clientCandidateId === "candidate-tea-001");
     const extraCandidate = candidates.find((candidate) => candidate.clientCandidateId === "candidate-extra-001");
-    assert.equal(rejectedCandidate?.state, "rejected");
-    assert.equal(rejectedCandidate?.assignments[0]?.state, "rejected");
+    assert.equal(rejectedCandidate?.state, "proposed");
+    assert.equal(rejectedCandidate?.assignments[0]?.state, "superseded");
     assert.equal(extraCandidate?.state, "proposed");
 
-    const reassignRejected = await app.inject({
+    const reassigned = await app.inject({
       method: "PATCH",
       url: `/receipt-drafts/${encodeURIComponent(draft.id)}/recovery-photos/photo-assignment-001/candidates/candidate-tea-001/assignment`,
       headers: headers(accessA),
@@ -1058,7 +1058,15 @@ test("photo candidates stay harmless until explicit assignment and rejection inv
         productId: "gtin:0400000000100",
       },
     });
-    assert.equal(reassignRejected.statusCode, 409, reassignRejected.body);
+    assert.equal(reassigned.statusCode, 200, reassigned.body);
+    const reassignedRecovery = await readRecovery(app, accessA, draft.id);
+    const reassignedCandidate = reassignedRecovery[0]?.candidates
+      .find((candidate) => candidate.clientCandidateId === "candidate-tea-001");
+    assert.equal(reassignedCandidate?.state, "assigned");
+    assert.deepEqual(
+      reassignedCandidate?.assignments.map((assignment) => assignment.state).sort(),
+      ["accepted", "superseded"],
+    );
   } finally {
     await app.close();
     await db.close();

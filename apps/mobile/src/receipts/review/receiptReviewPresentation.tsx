@@ -157,6 +157,7 @@ export function RecoveryEvidenceSection(props: {
     line: ReceiptLineCandidate;
     productId: string;
   }) => Promise<boolean>;
+  onClearAssignment: (line: ReceiptLineCandidate) => void;
   onReject: (photo: RecoveryPhoto, candidate: RecoveryCandidate) => Promise<boolean>;
 }) {
   const [activeCandidateId, setActiveCandidateId] = useState<string | null>(null);
@@ -247,9 +248,19 @@ export function RecoveryEvidenceSection(props: {
                   </Text>
                 ) : null}
                 {accepted ? (
-                  <Text style={styles.success}>
-                    Assigned · {assignedLine?.rawText ?? accepted.lineId} · {acceptedProduct?.displayName ?? accepted.productId}
-                  </Text>
+                  <>
+                    <Text style={styles.success}>
+                      Assigned · {assignedLine?.rawText ?? accepted.lineId} · {acceptedProduct?.displayName ?? accepted.productId}
+                    </Text>
+                    {assignedLine ? (
+                      <Button
+                        label="Change assignment"
+                        secondary
+                        disabled={props.disabled}
+                        onPress={() => props.onClearAssignment(assignedLine)}
+                      />
+                    ) : null}
+                  </>
                 ) : candidate.state === "rejected" ? (
                   <Text style={styles.warningText}>Detection rejected</Text>
                 ) : (

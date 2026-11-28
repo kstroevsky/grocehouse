@@ -192,6 +192,7 @@ export function ReceiptReviewScreen(props: {
             onRetryUpload={props.onRetryRecoveryUpload}
             onRefresh={props.onRefreshRecoveryEvidence}
             onAssign={props.onAssignRecoveryEvidence}
+            onClearAssignment={props.onRejectProduct}
             onReject={props.onRejectRecoveryEvidence}
           />
         ) : null}
