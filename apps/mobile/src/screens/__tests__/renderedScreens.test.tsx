@@ -1623,9 +1623,9 @@ test("stocktake presents photo proposals and lets follow-ups capture the request
   expect(onOpenProductDetail).toHaveBeenCalledWith("product-milk");
 
   fireEvent.press(screen.getByRole("button", { name: "Take Barcode photo" }));
-  expect(onTakeObservation).toHaveBeenCalledWith("barcode");
+  expect(onTakeObservation).toHaveBeenCalledWith("barcode", true);
   fireEvent.press(screen.getByRole("button", { name: "Choose Barcode photo" }));
-  expect(onChooseObservation).toHaveBeenCalledWith("barcode");
+  expect(onChooseObservation).toHaveBeenCalledWith("barcode", true);
 });
 
 test("stocktake withholds photo-count prefill while compatible quantities still conflict", () => {

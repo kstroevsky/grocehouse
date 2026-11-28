@@ -282,9 +282,12 @@ test("stocktake observation actions retain selected evidence without changing re
       calls.push(`stocktake:${next.observations?.length ?? 0}`);
     },
     setMessage: (message) => calls.push(`message:${message}`),
+    reanalyzeStocktakePhotos: async (next) => {
+      calls.push(`reanalyze:${next.id}:${next.observations?.length ?? 0}`);
+    },
   };
 
-  await createStocktakeObservationActions(runtime).chooseObservation("label");
+  await createStocktakeObservationActions(runtime).chooseObservation("label", true);
 
   assert.deepEqual(calls, [
     "busy",
@@ -292,6 +295,7 @@ test("stocktake observation actions retain selected evidence without changing re
     "upload:stocktake-1:stocktake-observation-1:label:file:///stocktake/prepared-fridge.jpg:fridge.jpg:image/jpeg",
     "stocktake:1",
     "message:Label stocktake photo retained",
+    "reanalyze:stocktake-1:1",
     "release",
   ]);
   assert.deepEqual(active.items, []);
