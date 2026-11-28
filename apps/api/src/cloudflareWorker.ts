@@ -1,17 +1,18 @@
 import type { Database } from "./db/database.js";
 import { openHyperdrivePostgresDatabase } from "./db/hyperdrivePostgresDatabase.js";
 import { requiredMigrationNames } from "./db/migrationManifest.js";
+import type { P1RouteDependencies } from "./p1.js";
 import type { ReceiptExtractionStrategy } from "./receipts/receiptExtraction.js";
 import type {
   ReceiptMediaObjectBody,
   ReceiptMediaObjectStore,
 } from "./receipts/receiptObjectMediaStore.js";
+import { createObjectReceiptMediaStore } from "./receipts/receiptObjectMediaStore.js";
 import {
   createRemoteReceiptExtractionStrategy,
   type RemoteReceiptExtractionFetcher,
 } from "./receipts/remoteReceiptExtractor.js";
 import { createWorkerApiApp } from "./workerApiApp.js";
-import { createWorkerReceiptExtractionService } from "./workerReceiptRuntime.js";
 
 export interface HyperdriveBinding {
   connectionString: string;
@@ -110,16 +111,23 @@ export function createCloudflareWorker(dependencies: CloudflareWorkerDependencie
       try {
         const receiptStrategies = dependencies.receiptStrategies
           ?? receiptStrategiesFromEnv(env, dependencies.receiptInferenceFetcher);
-        const receiptExtraction = receiptStrategies.length > 0
-          ? createWorkerReceiptExtractionService(db, {
-              objectStore: createR2ReceiptMediaObjectStore(env.RECEIPT_MEDIA),
-              strategies: receiptStrategies,
-              processingOwner: createProcessingOwner(),
-            })
-          : undefined;
+        const [receiptStrategy, ...receiptFallbackExtractors] = receiptStrategies;
+        const routeDependencies: P1RouteDependencies = {
+          allowLegacyAccess: false,
+          requireAuthenticatedSession: true,
+          receiptMediaStore: createObjectReceiptMediaStore(createR2ReceiptMediaObjectStore(env.RECEIPT_MEDIA)),
+          processingOwner: createProcessingOwner(),
+          ...(receiptStrategy
+            ? {
+                receiptExtractor: receiptStrategy.extractor,
+                receiptExtractorIdentity: receiptStrategy.identity,
+                receiptFallbackExtractors,
+              }
+            : {}),
+        };
         return await createWorkerApiApp(db, {
           requiredMigrationNames,
-          receiptExtraction,
+          routeDependencies,
         }).fetch(request);
       } finally {
         await db.close();

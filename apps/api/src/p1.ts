@@ -76,11 +76,11 @@ import {
 export interface P1RouteDependencies {
   allowLegacyAccess?: boolean;
   requireAuthenticatedSession?: boolean;
-  receiptExtractor: ReceiptExtractor;
-  receiptExtractorIdentity: ReceiptExtractorIdentity;
+  receiptExtractor?: ReceiptExtractor;
+  receiptExtractorIdentity?: ReceiptExtractorIdentity;
   receiptFallbackExtractors?: ReceiptExtractionStrategy[];
   receiptMediaStore: ReceiptMediaStore;
-  householdTransferStore: HouseholdTransferStore;
+  householdTransferStore?: HouseholdTransferStore;
   recoveryPhotoDetector?: RecoveryPhotoDetector;
   recoveryPhotoDetectorIdentity?: RecoveryPhotoDetectorIdentity;
   processingOwner: string;
@@ -132,10 +132,16 @@ function isHouseholdOwnedProductId(productId: string): boolean {
 }
 
 export function registerP1Routes(app: FastifyInstance, db: Database, dependencies: P1RouteDependencies) {
-  const receiptExtractionStrategies: ReceiptExtractionStrategy[] = [
-    { extractor: dependencies.receiptExtractor, identity: dependencies.receiptExtractorIdentity },
-    ...(dependencies.receiptFallbackExtractors ?? []),
-  ];
+  if ((dependencies.receiptExtractor === undefined) !== (dependencies.receiptExtractorIdentity === undefined)) {
+    throw new Error("Receipt extractor and identity must be configured together");
+  }
+  const receiptExtractionStrategies: ReceiptExtractionStrategy[] = dependencies.receiptExtractor
+    && dependencies.receiptExtractorIdentity
+    ? [
+        { extractor: dependencies.receiptExtractor, identity: dependencies.receiptExtractorIdentity },
+        ...(dependencies.receiptFallbackExtractors ?? []),
+      ]
+    : [];
   const receiptMediaStore = dependencies.receiptMediaStore;
   const householdTransferStore = dependencies.householdTransferStore;
   const recoveryPhotoDetector = dependencies.recoveryPhotoDetector;
@@ -144,14 +150,16 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
     throw new Error("Recovery photo detector and identity must be configured together");
   }
   const processingOwner = dependencies.processingOwner;
-  const receiptExtraction = createReceiptExtractionService({
-    db,
-    mediaStore: receiptMediaStore,
-    strategies: receiptExtractionStrategies,
-    processingOwner,
-    loadDraft,
-    persistExtractedDraft: persistExtractedImageDraft,
-  });
+  const receiptExtraction = receiptExtractionStrategies.length > 0
+    ? createReceiptExtractionService({
+        db,
+        mediaStore: receiptMediaStore,
+        strategies: receiptExtractionStrategies,
+        processingOwner,
+        loadDraft,
+        persistExtractedDraft: persistExtractedImageDraft,
+      })
+    : undefined;
   const receiptRecovery = createReceiptRecoveryService({
     db,
     mediaStore: receiptMediaStore,
@@ -178,21 +186,23 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
   };
 
   const fixtureReceipts = dependencies.fixtureReceipts;
-  registerReceiptIntakeRoutes(app, {
-    accessFor,
-    apiError,
-    receiptExtraction,
-    ...(fixtureReceipts
-      ? {
-          createFixtureDraft: (access, body) => createDeterministicFixtureDraft(
-            db,
-            access,
-            fixtureReceipts,
-            body,
-          ),
-        }
-      : {}),
-  });
+  if (receiptExtraction) {
+    registerReceiptIntakeRoutes(app, {
+      accessFor,
+      apiError,
+      receiptExtraction,
+      ...(fixtureReceipts
+        ? {
+            createFixtureDraft: (access, body) => createDeterministicFixtureDraft(
+              db,
+              access,
+              fixtureReceipts,
+              body,
+            ),
+          }
+        : {}),
+    });
+  }
 
   registerReceiptRecoveryRoutes(app, {
     db,
@@ -259,13 +269,15 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
     matchingMetricsSummary,
   });
 
-  registerHouseholdTransferRoutes(app, {
-    db,
-    accessFor,
-    apiError,
-    receiptMediaStore,
-    transferStore: householdTransferStore,
-  });
+  if (householdTransferStore) {
+    registerHouseholdTransferRoutes(app, {
+      db,
+      accessFor,
+      apiError,
+      receiptMediaStore,
+      transferStore: householdTransferStore,
+    });
+  }
 
   registerSessionRoutes(app, { db, apiError });
 
