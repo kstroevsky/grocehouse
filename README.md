@@ -63,10 +63,10 @@ Tracked native sources currently cover Android. The mobile package exposes both 
 | `PORT` | API | Defaults to `4310`. |
 | `GROCERIES_TRUSTED_NETWORK` | API | Required as `true` or `1` before binding `HOST` to a non-loopback address. Non-loopback mode requires explicit household/member headers and disables the headerless legacy fallback. Use this only for bounded trusted-network pre-beta testing. Independent shared deployment uses authenticated sessions over HTTPS. |
 | `GROCERIES_RECEIPT_MEDIA_DIR` | API | Overrides the durable retained-receipt media root. API processes that share a database must use the same media root. |
-| `STOCKTAKE_VLLM_CHAT_COMPLETIONS_ENDPOINT` | API | Optional OpenAI-compatible chat-completions endpoint shared by stocktake multi-view analysis and grouped receipt-recovery photo detection. Configure it together with `STOCKTAKE_VLLM_MODEL` to enable both inference paths. |
-| `STOCKTAKE_VLLM_MODEL` | API | Model identifier sent to the configured photo-inference endpoint. Required when the shared stocktake and recovery-photo inference path is enabled. |
-| `STOCKTAKE_VLLM_REQUEST_TIMEOUT_MS` | API | Optional positive request timeout for stocktake and recovery-photo inference. Both analyzers default to 120 seconds. |
-| `STOCKTAKE_VLLM_API_KEY` | API | Optional bearer credential for the shared stocktake and recovery-photo inference endpoint. |
+| `STOCKTAKE_VLLM_CHAT_COMPLETIONS_ENDPOINT` | API / Cloudflare Worker | Optional OpenAI-compatible chat-completions endpoint for stocktake multi-view analysis. The Node API also shares it with grouped receipt-recovery photo detection. Configure it together with `STOCKTAKE_VLLM_MODEL`. |
+| `STOCKTAKE_VLLM_MODEL` | API / Cloudflare Worker | Model identifier sent to the configured stocktake photo-inference endpoint. The Node API also uses it for grouped recovery-photo detection. |
+| `STOCKTAKE_VLLM_REQUEST_TIMEOUT_MS` | API / Cloudflare Worker | Optional positive request timeout for stocktake photo inference. The Node API also applies it to grouped recovery-photo detection. Both analyzers default to 120 seconds. |
+| `STOCKTAKE_VLLM_API_KEY` | API / Cloudflare Worker | Optional bearer credential for stocktake photo inference. The Node API also uses it for grouped recovery-photo detection. |
 | `RECOVERY_PHOTO_INFERENCE_ENDPOINT` | Cloudflare Worker | Optional OpenAI-compatible chat-completions endpoint for grouped receipt-recovery photo detection in the Worker runtime. Configure it together with `RECOVERY_PHOTO_INFERENCE_MODEL`. |
 | `RECOVERY_PHOTO_INFERENCE_MODEL` | Cloudflare Worker | Model identifier sent to the Worker recovery-photo inference endpoint. Required when Worker recovery-photo inference is enabled. |
 | `RECOVERY_PHOTO_INFERENCE_TIMEOUT_MS` | Cloudflare Worker | Optional positive Worker recovery-photo request timeout. Defaults to 120 seconds. |
