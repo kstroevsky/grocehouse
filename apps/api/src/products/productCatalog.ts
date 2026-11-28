@@ -1,5 +1,13 @@
 import type { Database, DatabaseSession } from "../db/client.js";
-import type { OpenFoodFactsProduct, OpenPriceObservation } from "./productData.js";
+import {
+  lookupOpenFoodFactsProduct,
+  normalizeGtin,
+  type OpenFoodFactsProduct,
+  type OpenPriceObservation,
+} from "./productData.js";
+
+const OPEN_FOOD_FACTS_FOUND_LOOKUP_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const OPEN_FOOD_FACTS_NOT_FOUND_LOOKUP_TTL_MS = 6 * 60 * 60 * 1000;
 
 interface CacheRow extends Record<string, unknown> {
   result_status: "found" | "not_found";
@@ -201,6 +209,61 @@ export async function persistOpenFoodFactsProduct(
     kind: row.kind,
     displayName: row.display_name,
     barcode: row.barcode,
+  };
+}
+
+export async function lookupExactOpenFoodFactsProduct(
+  db: Database,
+  rawBarcode: string,
+): Promise<{
+  barcode: string;
+  product: OpenFoodFactsProduct | null;
+  persistedProduct?: PersistedProduct;
+  cacheHit: boolean;
+}> {
+  const barcode = normalizeGtin(rawBarcode);
+  const cached = await readLookupCache<OpenFoodFactsProduct | null>(db, "openfoodfacts", barcode);
+  if (cached?.status === "not_found") {
+    return { barcode, product: null, cacheHit: true };
+  }
+
+  const product = cached?.status === "found"
+    ? cached.response
+    : await lookupOpenFoodFactsProduct(barcode);
+  if (!product) {
+    if (!cached) {
+      await writeLookupCache(
+        db,
+        "openfoodfacts",
+        barcode,
+        "not_found",
+        null,
+        OPEN_FOOD_FACTS_NOT_FOUND_LOOKUP_TTL_MS,
+      );
+    }
+    return { barcode, product: null, cacheHit: Boolean(cached) };
+  }
+
+  const persistedProduct = await db.transaction(async (tx) => {
+    const persisted = await persistOpenFoodFactsProduct(tx, product);
+    if (!cached) {
+      await writeLookupCache(
+        tx,
+        "openfoodfacts",
+        barcode,
+        "found",
+        product,
+        OPEN_FOOD_FACTS_FOUND_LOOKUP_TTL_MS,
+      );
+    }
+    return persisted;
+  });
+
+  return {
+    barcode,
+    product,
+    persistedProduct,
+    cacheHit: Boolean(cached),
   };
 }
 
