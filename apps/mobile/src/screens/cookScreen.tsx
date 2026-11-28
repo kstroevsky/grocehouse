@@ -598,6 +598,19 @@ export function CookScreen(props: CookScreenProps) {
                     <Text style={styles.label}>{demand.required.unit}</Text>
                   </View>
                   <Text style={demand.missing === null ? styles.warningText : styles.note}>{missing}</Text>
+                  {demand.candidateLots.map((candidate) => {
+                    const converted = candidate.conversion.output;
+                    return candidate.conversion.status === "estimated" && converted ? (
+                      <Text style={styles.warningText} key={`conversion-estimate:${candidate.lotId}`}>
+                        Estimated stock conversion · {quantity(candidate.conversion.input.value, candidate.conversion.input.unit)} ≈ {quantity(converted.value, converted.unit)}
+                      </Text>
+                    ) : null;
+                  })}
+                  {demand.status === "estimated" && !demand.candidateLots.some(
+                    (candidate) => candidate.conversion.status === "estimated" && candidate.conversion.output,
+                  ) ? (
+                    <Text style={styles.warningText}>Estimated quantity conversion is used for this ingredient.</Text>
+                  ) : null}
                   {demand.conversionGapLotIds.length > 0 ? (
                     <Text style={styles.warningText}>Conversion evidence missing for {demand.conversionGapLotIds.length} lot{demand.conversionGapLotIds.length === 1 ? "" : "s"}.</Text>
                   ) : null}

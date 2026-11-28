@@ -683,6 +683,66 @@ test("cook reviews deterministic lot deductions before committing", () => {
   }]);
 });
 
+test("cook makes estimated stock conversions visible before committing", () => {
+  const pantry = [pantryItem(1)];
+  const preview = {
+    recipe: { id: "recipe-estimated", version: 1, name: "Estimated bowl" },
+    servings: 1,
+    availability: {
+      status: "estimated" as const,
+      issues: [],
+      demands: [{
+        ingredientPath: ["ingredient-1"],
+        productId: pantry[0].productId,
+        required: { value: 100, unit: "g" as const },
+        available: { value: 200, unit: "g" as const },
+        missing: { value: 0, unit: "g" as const },
+        status: "estimated" as const,
+        candidateLots: [{
+          lotId: pantry[0].lotId,
+          remaining: { value: 2, unit: "piece" as const, dimension: "count" as const },
+          conversion: {
+            status: "estimated" as const,
+            input: { value: 2, unit: "piece" as const },
+            output: { value: 200, unit: "g" as const },
+            path: [{
+              edgeId: "product-1:piece:g",
+              fromUnit: "piece" as const,
+              toUnit: "g" as const,
+              factor: 100,
+              status: "estimated" as const,
+              provenance: { kind: "package_label" },
+            }],
+          },
+        }],
+        conversionGapLotIds: [],
+      }],
+    },
+  };
+
+  render(
+    <CookScreen
+      pantry={pantry}
+      movements={[]}
+      recipes={[{ id: "recipe-estimated", version: 1, name: "Estimated bowl", servings: 1 }]}
+      preparedDishes={[]}
+      preview={preview}
+      selectedRecipeId="recipe-estimated"
+      busy={false}
+      message={null}
+      error={null}
+      onSaveRecipe={jest.fn()}
+      onPreviewRecipe={jest.fn()}
+      onCookRecipe={jest.fn()}
+      onEatPreparedDish={jest.fn()}
+      onClosePreparedDish={jest.fn()}
+      onBack={jest.fn()}
+    />,
+  );
+
+  expect(screen.getByText("Estimated stock conversion · 2× ≈ 200 g")).toBeTruthy();
+});
+
 test("cook re-previews and commits reviewed amounts for multiple ingredients", () => {
   const pantry = [pantryItem(1), pantryItem(2)];
   const onPreviewRecipe = jest.fn();
