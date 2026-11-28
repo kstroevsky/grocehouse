@@ -127,6 +127,97 @@ test("vLLM stocktake analyzer generates stable server-owned identities", async (
   assert.equal(first.followUps[0]?.requestId, second.followUps[0]?.requestId);
 });
 
+test("vLLM stocktake analyzer reconciles compatible repeated sightings across views", async () => {
+  const analyzer = createVllmStocktakePhotoAnalyzer({
+    endpoint: "http://127.0.0.1:8000/v1/chat/completions",
+    model: "vision-test",
+    fetcher: async () => completion(modelAnalysis({
+      proposals: [{
+        ...modelAnalysis().proposals[0],
+        confidence: 0.72,
+        evidenceObservationIds: ["fridge-perspective-1"],
+      }, {
+        ...modelAnalysis().proposals[0],
+        confidence: 0.91,
+        evidenceObservationIds: ["fridge-label-1"],
+      }],
+      followUps: [{
+        viewType: "barcode",
+        prompt: "Capture the barcode from the first view.",
+        relatedProposalIndexes: [0],
+      }, {
+        viewType: "barcode",
+        prompt: "Capture the barcode from the second view.",
+        relatedProposalIndexes: [1],
+      }, {
+        viewType: "perspective",
+        prompt: "Capture another angle.",
+        relatedProposalIndexes: [0, 1],
+      }],
+    })),
+  });
+
+  const analysis = await analyzer(analysisInput());
+
+  assert.equal(analysis.proposals.length, 1);
+  assert.equal(analysis.proposals[0]?.confidence, 0.91);
+  assert.deepEqual(analysis.proposals[0]?.evidenceObservationIds, [
+    "fridge-perspective-1",
+    "fridge-label-1",
+  ]);
+  assert.equal(analysis.followUps.length, 2);
+  assert.deepEqual(analysis.followUps[0]?.relatedProposalIds, [analysis.proposals[0]?.proposalId]);
+  assert.deepEqual(analysis.followUps[1]?.relatedProposalIds, [analysis.proposals[0]?.proposalId]);
+});
+
+test("vLLM stocktake analyzer keeps conflicting sightings separate for review", async () => {
+  const analyzer = createVllmStocktakePhotoAnalyzer({
+    endpoint: "http://127.0.0.1:8000/v1/chat/completions",
+    model: "vision-test",
+    fetcher: async () => completion(modelAnalysis({
+      proposals: [{
+        ...modelAnalysis().proposals[0],
+        packageState: "opened",
+        evidenceObservationIds: ["fridge-perspective-1"],
+      }, {
+        ...modelAnalysis().proposals[0],
+        packageState: "sealed",
+        evidenceObservationIds: ["fridge-label-1"],
+      }],
+      followUps: [],
+    })),
+  });
+
+  const analysis = await analyzer(analysisInput());
+
+  assert.equal(analysis.proposals.length, 2);
+  assert.notEqual(analysis.proposals[0]?.proposalId, analysis.proposals[1]?.proposalId);
+});
+
+test("vLLM stocktake analyzer leaves cross-view observed quantities separate for overlap review", async () => {
+  const analyzer = createVllmStocktakePhotoAnalyzer({
+    endpoint: "http://127.0.0.1:8000/v1/chat/completions",
+    model: "vision-test",
+    fetcher: async () => completion(modelAnalysis({
+      proposals: [{
+        ...modelAnalysis().proposals[0],
+        quantity: { status: "observed", value: 1, unit: "piece" },
+        evidenceObservationIds: ["fridge-perspective-1"],
+      }, {
+        ...modelAnalysis().proposals[0],
+        quantity: { status: "observed", value: 1, unit: "piece" },
+        evidenceObservationIds: ["fridge-label-1"],
+      }],
+      followUps: [],
+    })),
+  });
+
+  const analysis = await analyzer(analysisInput());
+
+  assert.equal(analysis.proposals.length, 2);
+  assert.notEqual(analysis.proposals[0]?.proposalId, analysis.proposals[1]?.proposalId);
+});
+
 test("vLLM stocktake analyzer only keeps barcodes backed by a barcode view", async () => {
   const barcode = "4006381333931";
   const analyzer = createVllmStocktakePhotoAnalyzer({
