@@ -547,7 +547,7 @@ test("App entry flow wires navigation through every rendered mobile screen", asy
   expect(previewRecipeVersion).toHaveBeenCalledWith("recipe-app", 1, 1);
   expect(screen.getByText("Use 1× from Whole milk")).toBeTruthy();
   fireEvent.changeText(screen.getByLabelText("Actual amount used for Whole milk (ingredient-1)"), "2");
-  expect(screen.getByRole("button", { name: "Cook Pantry bowl" })).toBeDisabled();
+  await waitFor(() => expect(screen.getByRole("button", { name: "Cook Pantry bowl" })).toBeDisabled());
   fireEvent.press(screen.getByRole("button", { name: "Update preview with reviewed amounts" }));
   await waitFor(() => expect(previewRecipeVersion).toHaveBeenCalledWith("recipe-app", 1, 1, [{
     ingredientPath: ["ingredient-1"],
