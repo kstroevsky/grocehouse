@@ -1617,3 +1617,51 @@ test("stocktake presents photo proposals and lets follow-ups select the next cap
   fireEvent.press(screen.getByRole("button", { name: "Take stocktake photo" }));
   expect(onTakeObservation).toHaveBeenCalledWith("barcode");
 });
+
+test("stocktake withholds photo-count prefill while compatible quantities still conflict", () => {
+  const stocktake = openStocktake();
+  render(
+    <StocktakeScreen
+      stocktake={stocktake}
+      analysis={{
+        proposals: [{
+          proposalId: "proposal-milk-one",
+          displayName: "Whole milk first view",
+          stocktakeItemId: "item-milk",
+          packageState: "opened",
+          quantity: { status: "observed", value: 1, unit: "piece" },
+          confidence: 0.87,
+          evidenceObservationIds: ["observation-overview"],
+        }, {
+          proposalId: "proposal-milk-two",
+          displayName: "Whole milk second view",
+          stocktakeItemId: "item-milk",
+          packageState: "opened",
+          quantity: { status: "estimated", value: 2, unit: "piece" },
+          confidence: 0.73,
+          evidenceObservationIds: ["observation-package"],
+        }],
+        followUps: [],
+      }}
+      openableLotIds={[]}
+      input=""
+      busy={false}
+      message={null}
+      error={null}
+      onInputChange={jest.fn()}
+      onReviewItem={jest.fn()}
+      onMarkOpened={jest.fn()}
+      onAnalyzePhotos={jest.fn()}
+      onChooseObservation={jest.fn()}
+      onTakeObservation={jest.fn()}
+      onApply={jest.fn()}
+      onCancel={jest.fn()}
+      onBack={jest.fn()}
+    />,
+  );
+
+  expect(screen.getByText(
+    "Multiple photo quantities match Whole milk. Review them or capture another view before using a photo count.",
+  )).toBeTruthy();
+  expect(screen.queryAllByRole("button", { name: /^Use .* (count|estimate)$/ })).toHaveLength(0);
+});
