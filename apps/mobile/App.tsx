@@ -803,6 +803,7 @@ function HouseholdApp(props: {
         const pantryItem = householdState.pantry.find((candidate) => candidate.lotId === item.lotId);
         if (pantryItem) void inventoryActions?.markLotOpened(pantryItem);
       }}
+      onOpenProductDetail={(productId) => void openProductDetail(productId, "stocktake")}
       onAnalyzePhotos={analyzeActiveStocktakePhotos}
       onChooseObservation={(viewType) => void stocktakeObservationActions.chooseObservation(viewType)}
       onTakeObservation={(viewType) => void stocktakeObservationActions.takeObservation(viewType)}

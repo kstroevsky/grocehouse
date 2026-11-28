@@ -28,7 +28,7 @@ export interface VllmStocktakePhotoAnalysisOptions {
 const DEFAULT_TIMEOUT_MS = 120_000;
 const DEFAULT_MAX_TOKENS = 1024;
 const DEFAULT_MAX_RESPONSE_BYTES = 1024 * 1024;
-const modelProposalSchema = stocktakePhotoProposalSchema.omit({ proposalId: true }).extend({
+const modelProposalSchema = stocktakePhotoProposalSchema.omit({ proposalId: true, productId: true }).extend({
   overlapGroupId: z.string().trim().min(1).max(100).optional(),
 });
 const modelFollowUpSchema = stocktakePhotoFollowUpSchema

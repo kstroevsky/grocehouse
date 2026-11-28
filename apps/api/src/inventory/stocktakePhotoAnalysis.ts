@@ -20,6 +20,8 @@ export type StocktakePhotoAnalyzer = (
   input: StocktakePhotoAnalysisInput,
 ) => Promise<StocktakePhotoAnalysis>;
 
+export type StocktakeBarcodeProductResolver = (barcode: string) => Promise<string | undefined>;
+
 function hasDuplicates(values: readonly string[]): boolean {
   return new Set(values).size !== values.length;
 }
@@ -29,9 +31,13 @@ export function validateStocktakePhotoAnalysis(
   analysis: unknown,
 ): StocktakePhotoAnalysis {
   const parsed = stocktakePhotoAnalysisSchema.parse(analysis);
+  const sanitized = {
+    ...parsed,
+    proposals: parsed.proposals.map(({ productId: _untrustedProductId, ...proposal }) => proposal),
+  };
   const observationIds = new Set(input.observations.map((observation) => observation.id));
   const itemIds = new Set(input.items.map((item) => item.id));
-  const proposalIds = parsed.proposals.map((proposal) => proposal.proposalId);
+  const proposalIds = sanitized.proposals.map((proposal) => proposal.proposalId);
 
   if (hasDuplicates(proposalIds)) {
     throw new Error("Stocktake photo analysis returned duplicate proposal IDs");
@@ -43,7 +49,7 @@ export function validateStocktakePhotoAnalysis(
     throw new Error("Stocktake photo analysis returned duplicate follow-up IDs");
   }
 
-  for (const proposal of parsed.proposals) {
+  for (const proposal of sanitized.proposals) {
     if (hasDuplicates(proposal.evidenceObservationIds)) {
       throw new Error(`Stocktake photo proposal ${proposal.proposalId} repeated an evidence observation`);
     }
@@ -55,7 +61,7 @@ export function validateStocktakePhotoAnalysis(
     }
   }
 
-  for (const followUp of parsed.followUps) {
+  for (const followUp of sanitized.followUps) {
     if (hasDuplicates(followUp.relatedProposalIds)) {
       throw new Error(`Stocktake photo follow-up ${followUp.requestId} repeated a proposal`);
     }
@@ -64,5 +70,42 @@ export function validateStocktakePhotoAnalysis(
     }
   }
 
-  return parsed;
+  return sanitized;
+}
+
+export async function enrichStocktakePhotoAnalysisProducts(
+  input: StocktakePhotoAnalysisInput,
+  analysis: StocktakePhotoAnalysis,
+  resolveBarcodeProduct: StocktakeBarcodeProductResolver,
+): Promise<StocktakePhotoAnalysis> {
+  const itemProductIds = new Map(input.items.map((item) => [item.id, item.productId] as const));
+  const barcodeProductIds = new Map<string, string | undefined>();
+  const proposals: StocktakePhotoAnalysis["proposals"] = [];
+
+  for (const proposal of analysis.proposals) {
+    const matchedProductId = proposal.stocktakeItemId
+      ? itemProductIds.get(proposal.stocktakeItemId)
+      : undefined;
+    if (matchedProductId) {
+      proposals.push({ ...proposal, productId: matchedProductId });
+      continue;
+    }
+    if (!proposal.barcode) {
+      proposals.push(proposal);
+      continue;
+    }
+
+    let productId = barcodeProductIds.get(proposal.barcode);
+    if (!barcodeProductIds.has(proposal.barcode)) {
+      try {
+        productId = await resolveBarcodeProduct(proposal.barcode);
+      } catch {
+        productId = undefined;
+      }
+      barcodeProductIds.set(proposal.barcode, productId);
+    }
+    proposals.push(productId ? { ...proposal, productId } : proposal);
+  }
+
+  return stocktakePhotoAnalysisSchema.parse({ ...analysis, proposals });
 }

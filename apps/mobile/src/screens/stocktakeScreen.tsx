@@ -40,6 +40,7 @@ export function StocktakeScreen(props: {
   onInputChange: (value: string) => void;
   onReviewItem: (item: StocktakeItem, action: "count" | "skip") => void;
   onMarkOpened: (item: StocktakeItem) => void;
+  onOpenProductDetail: (productId: string) => void;
   onAnalyzePhotos: () => void;
   onChooseObservation: (viewType: StocktakeObservationViewType) => void;
   onTakeObservation: (viewType: StocktakeObservationViewType) => void;
@@ -153,6 +154,15 @@ export function StocktakeScreen(props: {
                   <Text style={styles.note}>Package · {wordLabel(proposal.packageState)}</Text>
                   <Text style={styles.note}>Quantity · {photoQuantityLabel(proposal)}</Text>
                   <Text style={styles.note}>Confidence · {Math.round(proposal.confidence * 100)}%</Text>
+                  {proposal.barcode ? <Text style={styles.note}>Barcode · {proposal.barcode}</Text> : null}
+                  {proposal.productId ? (
+                    <Button
+                      label="View product facts"
+                      secondary
+                      disabled={props.busy}
+                      onPress={() => props.onOpenProductDetail(proposal.productId!)}
+                    />
+                  ) : null}
                   {countProposal ? (
                     <Button
                       label={`Use ${quantity(countProposal.value, countProposal.unit)} ${countProposal.status === "observed" ? "count" : "estimate"}`}

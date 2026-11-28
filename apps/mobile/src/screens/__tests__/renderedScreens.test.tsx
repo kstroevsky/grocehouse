@@ -1494,6 +1494,7 @@ test("stocktake validates the rendered count input before dispatching review act
     onInputChange,
     onReviewItem,
     onMarkOpened: jest.fn(),
+    onOpenProductDetail: jest.fn(),
     onAnalyzePhotos,
     onChooseObservation,
     onTakeObservation,
@@ -1541,6 +1542,7 @@ test("stocktake presents photo proposals and lets follow-ups capture the request
   const onInputChange = jest.fn();
   const onReviewItem = jest.fn();
   const onMarkOpened = jest.fn();
+  const onOpenProductDetail = jest.fn();
   const onChooseObservation = jest.fn();
   const onTakeObservation = jest.fn();
   render(
@@ -1551,6 +1553,8 @@ test("stocktake presents photo proposals and lets follow-ups capture the request
           proposalId: "proposal-milk",
           displayName: "Whole milk carton",
           stocktakeItemId: "item-milk",
+          productId: "product-milk",
+          barcode: "4006381333931",
           packageState: "opened",
           quantity: { status: "estimated", value: 2, unit: "piece" },
           confidence: 0.82,
@@ -1587,6 +1591,7 @@ test("stocktake presents photo proposals and lets follow-ups capture the request
       onInputChange={onInputChange}
       onReviewItem={onReviewItem}
       onMarkOpened={onMarkOpened}
+      onOpenProductDetail={onOpenProductDetail}
       onAnalyzePhotos={onAnalyzePhotos}
       onChooseObservation={onChooseObservation}
       onTakeObservation={onTakeObservation}
@@ -1603,6 +1608,7 @@ test("stocktake presents photo proposals and lets follow-ups capture the request
   expect(screen.getAllByText("Package · Opened")).toHaveLength(3);
   expect(screen.getByText("Quantity · 2× · estimated")).toBeTruthy();
   expect(screen.getByText("Confidence · 82%")).toBeTruthy();
+  expect(screen.getByText("Barcode · 4006381333931")).toBeTruthy();
   expect(screen.getByText("Capture the barcode side of the carton.")).toBeTruthy();
   expect(screen.getByText("Related · Whole milk carton")).toBeTruthy();
   expect(screen.getAllByRole("button", { name: /^Use .* (count|estimate)$/ })).toHaveLength(1);
@@ -1613,6 +1619,8 @@ test("stocktake presents photo proposals and lets follow-ups capture the request
   fireEvent.press(screen.getByRole("button", { name: "Mark Whole milk opened" }));
   expect(onMarkOpened).toHaveBeenCalledWith(stocktake.items[0]);
   expect(onReviewItem).not.toHaveBeenCalled();
+  fireEvent.press(screen.getByRole("button", { name: "View product facts" }));
+  expect(onOpenProductDetail).toHaveBeenCalledWith("product-milk");
 
   fireEvent.press(screen.getByRole("button", { name: "Take Barcode photo" }));
   expect(onTakeObservation).toHaveBeenCalledWith("barcode");
@@ -1653,6 +1661,7 @@ test("stocktake withholds photo-count prefill while compatible quantities still 
       onInputChange={jest.fn()}
       onReviewItem={jest.fn()}
       onMarkOpened={jest.fn()}
+      onOpenProductDetail={jest.fn()}
       onAnalyzePhotos={jest.fn()}
       onChooseObservation={jest.fn()}
       onTakeObservation={jest.fn()}
