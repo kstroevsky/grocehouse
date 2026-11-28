@@ -16,9 +16,11 @@ import type { Database, DatabaseSession } from "../../db/client.js";
 import { validateImageUpload } from "../../media/imageUpload.js";
 import { lockOperationKey, payloadHash, readExistingOperation } from "../../operationIntents.js";
 import {
+  enrichStocktakePhotoAnalysisProducts,
   type StocktakePhotoAnalyzer,
   validateStocktakePhotoAnalysis,
 } from "../../inventory/stocktakePhotoAnalysis.js";
+import { lookupExactOpenFoodFactsProduct } from "../../products/productCatalog.js";
 
 type ApiError = (statusCode: number, message: string) => Error & { statusCode: number };
 type StocktakeReader = (db: DatabaseSession, householdId: string, clientSessionId: string) => Promise<StocktakeSession>;
@@ -387,9 +389,14 @@ export function registerStocktakeRoutes(
       };
 
       try {
-        const analysis = validateStocktakePhotoAnalysis(
+        const validatedAnalysis = validateStocktakePhotoAnalysis(
           analysisInput,
           await photoAnalyzer(analysisInput),
+        );
+        const analysis = await enrichStocktakePhotoAnalysisProducts(
+          analysisInput,
+          validatedAnalysis,
+          async (barcode) => (await lookupExactOpenFoodFactsProduct(db, barcode)).persistedProduct?.id,
         );
         return { analysis };
       } catch (error) {

@@ -43,6 +43,7 @@ export const stocktakePhotoProposalSchema = z.object({
   proposalId: z.string().trim().min(1).max(80),
   displayName: z.string().trim().min(1).max(200),
   stocktakeItemId: z.string().trim().min(1).max(200).optional(),
+  productId: z.string().trim().min(1).max(200).optional(),
   barcode: z.string().trim().min(4).max(32).optional(),
   packageState: z.enum(["sealed", "opened", "unknown"]),
   quantity: stocktakePhotoQuantitySchema,

@@ -37,6 +37,7 @@ async function waitForBlockedQueries(
 interface StocktakeItem {
   id: string;
   lotId: string;
+  productId: string;
   expectedRemaining: number;
   unit: "piece" | "g" | "ml";
   location?: string;
@@ -452,8 +453,11 @@ test("stocktake photo analysis groups retained evidence without mutating househo
     url: `/stocktakes/${encodeURIComponent(stocktake.id)}/analyze-photos`,
   });
   assert.equal(response.statusCode, 200, response.body);
-  const analysis = response.json<{ analysis: { proposals: Array<{ quantity: { status: string }; evidenceObservationIds: string[] }> } }>().analysis;
+  const analysis = response.json<{
+    analysis: { proposals: Array<{ productId?: string; quantity: { status: string }; evidenceObservationIds: string[] }> };
+  }>().analysis;
   assert.equal(analysis.proposals[0]?.quantity.status, "unknown");
+  assert.equal(analysis.proposals[0]?.productId, stocktake.items[0]?.productId);
   assert.deepEqual(analysis.proposals[0]?.evidenceObservationIds, [
     "stocktake-photo-analysis-view-0001",
     "stocktake-photo-analysis-view-0002",
@@ -470,6 +474,82 @@ test("stocktake photo analysis groups retained evidence without mutating househo
   const stocktakeAfter = (await app.inject({ method: "GET", url: `/stocktakes/${encodeURIComponent(stocktake.id)}` })).body;
   assert.deepEqual(after, before);
   assert.equal(stocktakeAfter, stocktakeBefore);
+});
+
+test("stocktake photo analysis enriches an unmatched barcode with exact product facts", async (context) => {
+  const barcode = "4006381333931";
+  const originalFetch = globalThis.fetch;
+  let providerCalls = 0;
+  globalThis.fetch = (async () => {
+    providerCalls += 1;
+    return new Response(JSON.stringify({
+      status: "success",
+      product: {
+        code: barcode,
+        product_name_de: "Photo milk",
+        brands: "Example Dairy",
+        quantity: "1 l",
+        product_quantity: 1,
+        product_quantity_unit: "l",
+        ingredients_text: "Milk",
+        nutriments: { energy_kcal_100g: 64 },
+      },
+    }), { status: 200, headers: { "content-type": "application/json" } });
+  }) as typeof fetch;
+  context.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  const { app } = await createTestServer({
+    databaseUrl: postgresDatabaseUrl ?? "pglite:",
+    resetDatabase: postgresDatabaseUrl !== undefined,
+    routeDependencies: {
+      stocktakePhotoAnalyzer: async (input) => ({
+        proposals: [{
+          proposalId: "proposal-photo-milk",
+          displayName: "Milk package",
+          barcode,
+          packageState: "sealed",
+          quantity: { status: "unknown" },
+          confidence: 0.91,
+          evidenceObservationIds: input.observations.map((observation) => observation.id),
+        }],
+        followUps: [],
+      }),
+    },
+  });
+  context.after(() => app.close());
+
+  await createConfirmedLots(app, "stocktake-photo-product-enrichment-1");
+  const stocktake = await createStocktake(app, "stocktake-session-product-enrichment-0001", "fridge");
+  const uploaded = await uploadStocktakeObservation(
+    app,
+    stocktake.id,
+    "stocktake-photo-product-barcode-0001",
+    jpegBytes("barcode"),
+    "barcode",
+  );
+  assert.equal(uploaded.statusCode, 200, uploaded.body);
+
+  const response = await app.inject({
+    method: "POST",
+    url: `/stocktakes/${encodeURIComponent(stocktake.id)}/analyze-photos`,
+  });
+  assert.equal(response.statusCode, 200, response.body);
+  const proposal = response.json<{ analysis: { proposals: Array<{ productId?: string }> } }>().analysis.proposals[0];
+  assert.equal(proposal?.productId, `gtin:${barcode}`);
+  assert.equal(providerCalls, 1);
+
+  const detailResponse = await app.inject({
+    method: "GET",
+    url: `/products/${encodeURIComponent(`gtin:${barcode}`)}`,
+  });
+  assert.equal(detailResponse.statusCode, 200, detailResponse.body);
+  const detail = detailResponse.json<{
+    detail: { fields: Array<{ fieldName: string; provider: string; providerRecordId?: string }> };
+  }>().detail;
+  assert.equal(detail.fields.find((field) => field.fieldName === "ingredients")?.provider, "openfoodfacts");
+  assert.equal(detail.fields.find((field) => field.fieldName === "ingredients")?.providerRecordId, barcode);
 });
 
 test("stocktake photo analysis rejects invalid analyzer references", async (context) => {
