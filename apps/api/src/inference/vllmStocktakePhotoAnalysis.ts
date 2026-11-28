@@ -238,6 +238,34 @@ function normalizeModelAnalysis(
       relatedProposalIds,
     });
   }
+
+  const numericProposalsByItemAndUnit = new Map<string, typeof proposals>();
+  for (const proposal of proposals) {
+    if (!proposal.stocktakeItemId || proposal.quantity.status === "unknown") continue;
+    const key = JSON.stringify({
+      stocktakeItemId: proposal.stocktakeItemId,
+      unit: proposal.quantity.unit,
+    });
+    const group = numericProposalsByItemAndUnit.get(key) ?? [];
+    group.push(proposal);
+    numericProposalsByItemAndUnit.set(key, group);
+  }
+  for (const group of numericProposalsByItemAndUnit.values()) {
+    if (group.length < 2) continue;
+    const relatedProposalIds = group.map((proposal) => proposal.proposalId);
+    const requestId = stableId("follow-up", {
+      viewType: "perspective",
+      relatedProposalIds: [...relatedProposalIds].sort(),
+    });
+    if (followUpsById.has(requestId)) continue;
+    const stocktakeItem = input.items.find((item) => item.id === group[0]?.stocktakeItemId);
+    followUpsById.set(requestId, {
+      requestId,
+      viewType: "perspective",
+      prompt: `Capture one perspective showing all visible ${stocktakeItem?.displayName ?? group[0]?.displayName ?? "matching"} packages together so their quantity can be reconciled.`,
+      relatedProposalIds,
+    });
+  }
   const followUps = [...followUpsById.values()];
 
   return validateStocktakePhotoAnalysis(input, { proposals, followUps });
