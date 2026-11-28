@@ -79,6 +79,7 @@ export function ProductDetailScreen(props: {
             <Text selectable style={styles.fieldValue}>{formatProductValue(field.value)}</Text>
             <Text style={styles.note}>
               {field.provider} · record {field.providerRecordId ?? "not supplied"} · {new Date(field.fetchedAt).toLocaleDateString("de-DE")}
+              {field.confidence !== undefined ? ` · confidence ${Math.round(field.confidence * 100)}%` : ""}
               {field.userOverride ? " · user override" : ""}
             </Text>
           </View>

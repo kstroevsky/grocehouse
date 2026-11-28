@@ -39,6 +39,42 @@ export const stocktakePhotoQuantitySchema = z.discriminatedUnion("status", [
   }),
 ]);
 
+const stocktakePhotoLabelFactEvidence = {
+  confidence: z.number().min(0).max(1),
+  evidenceObservationId: z.string().trim().min(1).max(200),
+};
+
+export const stocktakePhotoLabelFactSchema = z.discriminatedUnion("fieldName", [
+  z.object({
+    fieldName: z.literal("product_name"),
+    value: z.string().trim().min(1).max(200),
+    ...stocktakePhotoLabelFactEvidence,
+  }),
+  z.object({
+    fieldName: z.literal("brand"),
+    value: z.string().trim().min(1).max(200),
+    ...stocktakePhotoLabelFactEvidence,
+  }),
+  z.object({
+    fieldName: z.literal("variant"),
+    value: z.string().trim().min(1).max(200),
+    ...stocktakePhotoLabelFactEvidence,
+  }),
+  z.object({
+    fieldName: z.literal("quantity_text"),
+    value: z.string().trim().min(1).max(100),
+    ...stocktakePhotoLabelFactEvidence,
+  }),
+  z.object({
+    fieldName: z.literal("package_quantity"),
+    value: z.object({
+      value: z.number().positive(),
+      unit: z.enum(["piece", "g", "kg", "ml", "l"]),
+    }),
+    ...stocktakePhotoLabelFactEvidence,
+  }),
+]);
+
 export const stocktakePhotoProposalSchema = z.object({
   proposalId: z.string().trim().min(1).max(80),
   displayName: z.string().trim().min(1).max(200),
@@ -49,6 +85,7 @@ export const stocktakePhotoProposalSchema = z.object({
   quantity: stocktakePhotoQuantitySchema,
   confidence: z.number().min(0).max(1),
   evidenceObservationIds: z.array(z.string().trim().min(1).max(200)).min(1).max(20),
+  labelFacts: z.array(stocktakePhotoLabelFactSchema).max(20).optional(),
 });
 
 export const stocktakePhotoFollowUpSchema = z.object({

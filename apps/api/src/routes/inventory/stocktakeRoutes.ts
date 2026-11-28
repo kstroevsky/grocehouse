@@ -16,11 +16,15 @@ import type { Database, DatabaseSession } from "../../db/client.js";
 import { validateImageUpload } from "../../media/imageUpload.js";
 import { lockOperationKey, payloadHash, readExistingOperation } from "../../operationIntents.js";
 import {
+  collectStocktakePhotoLabelEnrichments,
   enrichStocktakePhotoAnalysisProducts,
   type StocktakePhotoAnalyzer,
   validateStocktakePhotoAnalysis,
 } from "../../inventory/stocktakePhotoAnalysis.js";
-import { lookupExactOpenFoodFactsProduct } from "../../products/productCatalog.js";
+import {
+  lookupExactOpenFoodFactsProduct,
+  persistProductEnrichmentField,
+} from "../../products/productCatalog.js";
 
 type ApiError = (statusCode: number, message: string) => Error & { statusCode: number };
 type StocktakeReader = (db: DatabaseSession, householdId: string, clientSessionId: string) => Promise<StocktakeSession>;
@@ -398,6 +402,25 @@ export function registerStocktakeRoutes(
           validatedAnalysis,
           async (barcode) => (await lookupExactOpenFoodFactsProduct(db, barcode)).persistedProduct?.id,
         );
+        const labelEnrichments = collectStocktakePhotoLabelEnrichments(
+          analysisInput,
+          analysis,
+          new Date().toISOString(),
+        );
+        if (labelEnrichments.length > 0) {
+          await db.transaction(async (tx) => {
+            for (const field of labelEnrichments) {
+              await persistProductEnrichmentField(tx, field.productId, {
+                fieldName: field.fieldName,
+                value: field.value,
+                provider: "stocktake_label",
+                providerRecordId: field.providerRecordId,
+                fetchedAt: field.fetchedAt,
+                confidence: field.confidence,
+              });
+            }
+          });
+        }
         return { analysis };
       } catch (error) {
         request.log.error({ err: error }, "Stocktake photo analysis failed");

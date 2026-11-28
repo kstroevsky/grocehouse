@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { StocktakePhotoAnalysisInput } from "../stocktakePhotoAnalysis.js";
 import {
+  collectStocktakePhotoLabelEnrichments,
   enrichStocktakePhotoAnalysisProducts,
   validateStocktakePhotoAnalysis,
 } from "../stocktakePhotoAnalysis.js";
@@ -101,6 +102,67 @@ test("stocktake photo product enrichment reuses barcode lookup and keeps provide
   assert.equal(enriched.proposals[0]?.productId, "gtin:4006381333931");
   assert.equal(enriched.proposals[1]?.productId, "gtin:4006381333931");
   assert.equal(enriched.proposals[2]?.productId, undefined);
+});
+
+test("stocktake label facts require direct package evidence and retain source time", async () => {
+  const analysisInput = input();
+  analysisInput.observations.push({
+    id: "fridge-label-1",
+    viewType: "label",
+    contentType: "image/jpeg",
+    capturedAt: "2026-11-27T20:15:00.000Z",
+    image: Buffer.from([0xff, 0xd8, 0xff, 0x02]),
+  });
+  const base = validAnalysis();
+  const validated = validateStocktakePhotoAnalysis(analysisInput, {
+    proposals: [{
+      ...base.proposals[0],
+      evidenceObservationIds: ["fridge-view-1", "fridge-label-1"],
+      labelFacts: [{
+        fieldName: "package_quantity",
+        value: { value: 500, unit: "g" },
+        confidence: 0.96,
+        evidenceObservationId: "fridge-label-1",
+      }],
+    }],
+    followUps: [],
+  });
+  const enriched = await enrichStocktakePhotoAnalysisProducts(
+    analysisInput,
+    validated,
+    async () => undefined,
+  );
+  assert.deepEqual(
+    collectStocktakePhotoLabelEnrichments(
+      analysisInput,
+      enriched,
+      "2026-11-27T21:00:00.000Z",
+    ),
+    [{
+      productId: "product-1",
+      fieldName: "package_quantity",
+      value: { value: 500, unit: "g" },
+      providerRecordId: "stocktake-session-1:fridge-label-1:proposal-1",
+      fetchedAt: "2026-11-27T20:15:00.000Z",
+      confidence: 0.96,
+    }],
+  );
+
+  assert.throws(
+    () => validateStocktakePhotoAnalysis(analysisInput, {
+      proposals: [{
+        ...base.proposals[0],
+        labelFacts: [{
+          fieldName: "brand",
+          value: "Example",
+          confidence: 0.9,
+          evidenceObservationId: "fridge-view-1",
+        }],
+      }],
+      followUps: [],
+    }),
+    /used non-label evidence for a label fact/,
+  );
 });
 
 test("stocktake photo analysis rejects references outside the current stocktake", () => {

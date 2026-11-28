@@ -5,7 +5,7 @@ import type { StocktakePhotoAnalysis } from "@groceries/contracts";
 import type { StocktakeItem, StocktakeObservationViewType, StocktakeSession } from "@groceries/domain";
 import { Button } from "../ui/appControls";
 import { styles } from "../ui/appStyles";
-import { quantity } from "../ui/displayFormatting";
+import { formatProductValue, quantity } from "../ui/displayFormatting";
 import { stocktakeScreenModel } from "../stocktake/stocktakeScreenModel";
 
 const observationViewTypes: StocktakeObservationViewType[] = [
@@ -155,6 +155,14 @@ export function StocktakeScreen(props: {
                   <Text style={styles.note}>Quantity · {photoQuantityLabel(proposal)}</Text>
                   <Text style={styles.note}>Confidence · {Math.round(proposal.confidence * 100)}%</Text>
                   {proposal.barcode ? <Text style={styles.note}>Barcode · {proposal.barcode}</Text> : null}
+                  {(proposal.labelFacts ?? []).map((fact) => (
+                    <Text
+                      key={`${fact.fieldName}:${fact.evidenceObservationId}:${JSON.stringify(fact.value)}`}
+                      style={styles.note}
+                    >
+                      Label · {fact.fieldName.replace(/_/g, " ")} · {formatProductValue(fact.value)} · {Math.round(fact.confidence * 100)}%
+                    </Text>
+                  ))}
                   {proposal.productId ? (
                     <Button
                       label="View product facts"

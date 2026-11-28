@@ -513,6 +513,12 @@ test("stocktake photo analysis enriches an unmatched barcode with exact product 
           quantity: { status: "unknown" },
           confidence: 0.91,
           evidenceObservationIds: input.observations.map((observation) => observation.id),
+          labelFacts: [{
+            fieldName: "brand",
+            value: "Package Dairy",
+            confidence: 0.94,
+            evidenceObservationId: "stocktake-photo-product-label-0001",
+          }],
         }],
         followUps: [],
       }),
@@ -530,6 +536,15 @@ test("stocktake photo analysis enriches an unmatched barcode with exact product 
     "barcode",
   );
   assert.equal(uploaded.statusCode, 200, uploaded.body);
+  const uploadedLabel = await uploadStocktakeObservation(
+    app,
+    stocktake.id,
+    "stocktake-photo-product-label-0001",
+    jpegBytes("label"),
+    "label",
+    "2026-11-26T14:15:00.000Z",
+  );
+  assert.equal(uploadedLabel.statusCode, 200, uploadedLabel.body);
 
   const response = await app.inject({
     method: "POST",
@@ -546,10 +561,30 @@ test("stocktake photo analysis enriches an unmatched barcode with exact product 
   });
   assert.equal(detailResponse.statusCode, 200, detailResponse.body);
   const detail = detailResponse.json<{
-    detail: { fields: Array<{ fieldName: string; provider: string; providerRecordId?: string }> };
+    detail: {
+      fields: Array<{
+        fieldName: string;
+        value: unknown;
+        provider: string;
+        providerRecordId?: string;
+        fetchedAt: string;
+        confidence?: number;
+      }>;
+    };
   }>().detail;
   assert.equal(detail.fields.find((field) => field.fieldName === "ingredients")?.provider, "openfoodfacts");
   assert.equal(detail.fields.find((field) => field.fieldName === "ingredients")?.providerRecordId, barcode);
+  const brandFields = detail.fields.filter((field) => field.fieldName === "brand");
+  assert.equal(brandFields.length, 2);
+  assert.equal(brandFields.find((field) => field.provider === "openfoodfacts")?.value, "Example Dairy");
+  const labelBrand = brandFields.find((field) => field.provider === "stocktake_label");
+  assert.equal(labelBrand?.value, "Package Dairy");
+  assert.equal(
+    labelBrand?.providerRecordId,
+    `${stocktake.id}:stocktake-photo-product-label-0001:proposal-photo-milk`,
+  );
+  assert.equal(labelBrand?.fetchedAt, "2026-11-26T14:15:00.000Z");
+  assert.equal(labelBrand?.confidence, 0.94);
 });
 
 test("stocktake photo analysis rejects invalid analyzer references", async (context) => {
