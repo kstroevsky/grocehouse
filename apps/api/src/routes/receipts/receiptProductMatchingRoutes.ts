@@ -12,7 +12,8 @@ import { provisionalProductId, recordProductAliasRejection } from "../../product
 import { searchOpenFoodFactsProducts, type OpenFoodFactsProduct } from "../../products/productData.js";
 import { readLookupCache, writeLookupCache } from "../../products/productCatalog.js";
 
-const SEARCH_LOOKUP_TTL_MS = 24 * 60 * 60 * 1000;
+const SEARCH_FOUND_LOOKUP_TTL_MS = 24 * 60 * 60 * 1000;
+const SEARCH_NOT_FOUND_LOOKUP_TTL_MS = 6 * 60 * 60 * 1000;
 const OPEN_FOOD_FACTS_SEARCH_CACHE_PROVIDER = "openfoodfacts_search_v2";
 
 type ApiError = (statusCode: number, message: string) => Error & { statusCode: number };
@@ -220,7 +221,7 @@ export function registerReceiptProductDecisionRoutes(
         await supersedeRecoveryAssignmentsForLine(
           tx,
           request.params.lineId,
-          body.action === "reject" ? "rejected" : "proposed",
+          "proposed",
         );
       }
       await tx.query(
@@ -324,7 +325,7 @@ export function registerReceiptProductLookupRoutes(
           lookupKey,
           products.length > 0 ? "found" : "not_found",
           products,
-          SEARCH_LOOKUP_TTL_MS,
+          products.length > 0 ? SEARCH_FOUND_LOOKUP_TTL_MS : SEARCH_NOT_FOUND_LOOKUP_TTL_MS,
         );
         return { products, cacheHit: false };
       } catch (error) {

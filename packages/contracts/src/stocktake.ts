@@ -9,6 +9,109 @@ export const createStocktakeRequestSchema = z.object({
 
 export type CreateStocktakeRequest = z.infer<typeof createStocktakeRequestSchema>;
 
+export const stocktakeObservationViewTypeSchema = z.enum([
+  "overview",
+  "perspective",
+  "package",
+  "barcode",
+  "label",
+]);
+
+export const uploadStocktakeObservationQuerySchema = z.object({
+  observationId: z.string().trim().min(8).max(200).regex(/^[A-Za-z0-9._:-]+$/),
+  viewType: stocktakeObservationViewTypeSchema,
+  capturedAt: z.string().datetime().optional(),
+});
+
+export type UploadStocktakeObservationQuery = z.infer<typeof uploadStocktakeObservationQuerySchema>;
+
+export const stocktakePhotoQuantitySchema = z.discriminatedUnion("status", [
+  z.object({ status: z.literal("unknown") }),
+  z.object({
+    status: z.literal("observed"),
+    value: z.number().nonnegative(),
+    unit: z.enum(["piece", "g", "ml"]),
+  }),
+  z.object({
+    status: z.literal("estimated"),
+    value: z.number().nonnegative(),
+    unit: z.enum(["piece", "g", "ml"]),
+  }),
+]);
+
+const stocktakePhotoLabelFactEvidence = {
+  confidence: z.number().min(0).max(1),
+  evidenceObservationId: z.string().trim().min(1).max(200),
+};
+
+export const stocktakePhotoLabelFactSchema = z.discriminatedUnion("fieldName", [
+  z.object({
+    fieldName: z.literal("product_name"),
+    value: z.string().trim().min(1).max(200),
+    ...stocktakePhotoLabelFactEvidence,
+  }),
+  z.object({
+    fieldName: z.literal("brand"),
+    value: z.string().trim().min(1).max(200),
+    ...stocktakePhotoLabelFactEvidence,
+  }),
+  z.object({
+    fieldName: z.literal("variant"),
+    value: z.string().trim().min(1).max(200),
+    ...stocktakePhotoLabelFactEvidence,
+  }),
+  z.object({
+    fieldName: z.literal("quantity_text"),
+    value: z.string().trim().min(1).max(100),
+    ...stocktakePhotoLabelFactEvidence,
+  }),
+  z.object({
+    fieldName: z.literal("package_quantity"),
+    value: z.object({
+      value: z.number().positive(),
+      unit: z.enum(["piece", "g", "kg", "ml", "l"]),
+    }),
+    ...stocktakePhotoLabelFactEvidence,
+  }),
+]);
+
+export const stocktakePhotoProposalSchema = z.object({
+  proposalId: z.string().trim().min(1).max(80),
+  displayName: z.string().trim().min(1).max(200),
+  stocktakeItemId: z.string().trim().min(1).max(200).optional(),
+  productId: z.string().trim().min(1).max(200).optional(),
+  barcode: z.string().trim().min(4).max(32).optional(),
+  packageState: z.enum(["sealed", "opened", "unknown"]),
+  quantity: stocktakePhotoQuantitySchema,
+  confidence: z.number().min(0).max(1),
+  evidenceObservationIds: z.array(z.string().trim().min(1).max(200)).min(1).max(20),
+  labelFacts: z.array(stocktakePhotoLabelFactSchema).max(20).optional(),
+});
+
+export const stocktakePhotoFollowUpSchema = z.object({
+  requestId: z.string().trim().min(1).max(80),
+  viewType: z.enum(["perspective", "package", "barcode", "label"]),
+  prompt: z.string().trim().min(1).max(500),
+  relatedProposalIds: z.array(z.string().trim().min(1).max(80)).max(20),
+});
+
+export const stocktakePhotoAnalysisSchema = z.object({
+  proposals: z.array(stocktakePhotoProposalSchema).max(100),
+  followUps: z.array(stocktakePhotoFollowUpSchema).max(20),
+});
+
+export type StocktakePhotoAnalysis = z.infer<typeof stocktakePhotoAnalysisSchema>;
+
+export const resolveStocktakePhotoBarcodeRequestSchema = z.object({
+  analysis: stocktakePhotoAnalysisSchema,
+  requestId: z.string().trim().min(1).max(80),
+  proposalId: z.string().trim().min(1).max(80),
+  barcode: z.string().trim().min(8).max(32),
+  barcodeType: z.enum(["upc_e"]).optional(),
+});
+
+export type ResolveStocktakePhotoBarcodeRequest = z.infer<typeof resolveStocktakePhotoBarcodeRequestSchema>;
+
 const stocktakeItemExpectedStateSchema = z.discriminatedUnion("expectedState", [
   z.object({ expectedState: z.literal("unseen") }),
   z.object({ expectedState: z.literal("skipped") }),

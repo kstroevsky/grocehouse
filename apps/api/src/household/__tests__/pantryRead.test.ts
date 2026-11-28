@@ -110,6 +110,63 @@ test("pantry read model matches the public pantry projection with freshness evid
     assessedAt: "2026-11-11T08:30:00.000Z",
   });
 
+  await db.query(
+    `INSERT INTO enrichment_fields
+      (id, product_id, field_name, value_json, provider, provider_record_id, fetched_at, confidence, user_override)
+     VALUES($1,$2,'opened_shelf_life_days',$3::jsonb,'pantry-read-agreement',$4,'2026-11-11T00:00:00.000Z',1,false)`,
+    [
+      `pantry-read-shelf-life-agreement:${lot.productId}`,
+      lot.productId,
+      JSON.stringify({ days: 5 }),
+      `pantry-read-shelf-life-agreement:${lot.productId}`,
+    ],
+  );
+  const agreed = (await loadPantry(db, LEGACY_HOUSEHOLD_ID)).find((item) => item.lotId === lot.lotId);
+  assert.ok(agreed);
+  assert.deepEqual(agreed.openedShelfLife, {
+    days: 5,
+    provider: "pantry-read-agreement",
+    fetchedAt: "2026-11-11T00:00:00.000Z",
+  });
+
+  await db.query(
+    `INSERT INTO enrichment_fields
+      (id, product_id, field_name, value_json, provider, provider_record_id, fetched_at, confidence, user_override)
+     VALUES($1,$2,'opened_shelf_life_days',$3::jsonb,'pantry-read-conflict',$4,'2026-11-12T00:00:00.000Z',1,false)`,
+    [
+      `pantry-read-shelf-life-conflict:${lot.productId}`,
+      lot.productId,
+      JSON.stringify({ days: 7 }),
+      `pantry-read-shelf-life-conflict:${lot.productId}`,
+    ],
+  );
+
+  const conflicted = (await loadPantry(db, LEGACY_HOUSEHOLD_ID)).find((item) => item.lotId === lot.lotId);
+  assert.ok(conflicted);
+  assert.equal(conflicted.openedShelfLife, undefined);
+  assert.deepEqual(conflicted.effectiveExpiry, {
+    date: "2026-11-20",
+    basis: ["printed_expiry"],
+  });
+
+  await db.query(
+    `UPDATE enrichment_fields
+        SET user_override=true
+      WHERE id=$1`,
+    [`pantry-read-shelf-life:${lot.productId}`],
+  );
+  const overridden = (await loadPantry(db, LEGACY_HOUSEHOLD_ID)).find((item) => item.lotId === lot.lotId);
+  assert.ok(overridden);
+  assert.deepEqual(overridden.openedShelfLife, {
+    days: 5,
+    provider: "pantry-read-test",
+    fetchedAt: "2026-11-01T00:00:00.000Z",
+  });
+  assert.deepEqual(overridden.effectiveExpiry, {
+    date: "2026-11-15",
+    basis: ["opened_shelf_life"],
+  });
+
   await db.query("INSERT INTO households(id, display_name) VALUES($1,$2)", [
     "household:pantry-read-other",
     "Pantry read other",

@@ -60,6 +60,9 @@ importers:
 
   apps/mobile:
     dependencies:
+      '@groceries/contracts':
+        specifier: workspace:*
+        version: link:../../packages/contracts
       '@groceries/domain':
         specifier: workspace:*
         version: link:../../packages/domain

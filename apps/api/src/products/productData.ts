@@ -23,6 +23,7 @@ export interface OpenFoodFactsProduct {
   barcode: string;
   displayName: string;
   brand?: string;
+  marketTags?: string[];
   quantityText?: string;
   packageQuantity?: Quantity;
   ingredients?: string;
@@ -222,6 +223,7 @@ function mapOpenFoodFactsProduct(product: Record<string, unknown>, requestedBarc
     barcode: requestedBarcode,
     displayName,
     brand: textValue(product.brands),
+    marketTags: stringArray(product.countries_tags),
     quantityText: stringValue(product.quantity),
     packageQuantity: parsePackageQuantity(product),
     ingredients: stringValue(product.ingredients_text_de) ?? stringValue(product.ingredients_text),
@@ -242,6 +244,7 @@ const PRODUCT_FIELDS = [
   "product_name_de",
   "product_name_en",
   "brands",
+  "countries_tags",
   "quantity",
   "product_quantity",
   "product_quantity_unit",
@@ -256,6 +259,7 @@ const PRODUCT_FIELDS = [
   "nutriscore_grade",
   "nova_group",
   "last_modified_t",
+  "last_modified",
 ].join(",");
 
 export async function lookupOpenFoodFactsProduct(

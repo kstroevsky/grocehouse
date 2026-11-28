@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import type { StocktakePhotoAnalysisInput } from "../stocktakePhotoAnalysis.js";
 import { createTestServer } from "../../testing/testServer.js";
 
 const postgresDatabaseUrl = process.env.GROCERIES_STOCKTAKE_TEST_DATABASE_URL;
@@ -36,6 +37,7 @@ async function waitForBlockedQueries(
 interface StocktakeItem {
   id: string;
   lotId: string;
+  productId: string;
   expectedRemaining: number;
   unit: "piece" | "g" | "ml";
   location?: string;
@@ -43,11 +45,56 @@ interface StocktakeItem {
   countedRemaining?: number;
 }
 
+interface StocktakeObservation {
+  id: string;
+  viewType: "overview" | "perspective" | "package" | "barcode" | "label";
+  contentType: "image/png" | "image/jpeg";
+  sizeBytes: number;
+  capturedAt?: string;
+  createdAt: string;
+}
+
 interface Stocktake {
   id: string;
   locationScope?: string;
   state: "open" | "applied" | "cancelled";
   items: StocktakeItem[];
+  observations: StocktakeObservation[];
+}
+
+function multipartPayload(bytes: Buffer, filename = "fridge.jpg", contentType = "image/jpeg") {
+  const boundary = "----groceries-stocktake-photo-test";
+  return {
+    contentType: `multipart/form-data; boundary=${boundary}`,
+    body: Buffer.concat([
+      Buffer.from(
+        `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${filename}"\r\nContent-Type: ${contentType}\r\n\r\n`,
+      ),
+      bytes,
+      Buffer.from(`\r\n--${boundary}--\r\n`),
+    ]),
+  };
+}
+
+function jpegBytes(label: string): Buffer {
+  return Buffer.concat([Buffer.from([0xff, 0xd8, 0xff]), Buffer.from(label)]);
+}
+
+async function uploadStocktakeObservation(
+  app: Awaited<ReturnType<typeof createHarness>>["app"],
+  sessionId: string,
+  observationId: string,
+  bytes: Buffer,
+  viewType = "perspective",
+  capturedAt = "2026-11-27T20:10:00.000Z",
+) {
+  const multipart = multipartPayload(bytes);
+  return app.inject({
+    method: "POST",
+    url: `/stocktakes/${encodeURIComponent(sessionId)}/observations?observationId=${encodeURIComponent(observationId)}&viewType=${encodeURIComponent(viewType)}&capturedAt=${encodeURIComponent(capturedAt)}`,
+    headers: { "content-type": multipart.contentType },
+    payload: multipart.body,
+  });
 }
 
 async function createConfirmedLots(
@@ -211,6 +258,112 @@ test("stocktake creation snapshots positive lots, scopes by location, and retrie
   assert.equal(Number(remaining.rows[0]?.remaining_quantity), lots[0]!.remaining);
 });
 
+test("stocktake photo observations persist multi-view evidence without mutating stock", async (context) => {
+  const { app, db } = await createHarness();
+  context.after(() => app.close());
+
+  const lots = await createConfirmedLots(app, "stocktake-photo-observation-1");
+  assert.ok(lots[0]);
+  await db.query("UPDATE stock_lots SET location='fridge' WHERE id=$1", [lots[0].lotId]);
+  const stocktake = await createStocktake(app, "stocktake-session-photo-observation-0001", "fridge");
+  const initialRemaining = await db.query<{ id: string; remaining_quantity: number | string } & Record<string, unknown>>(
+    "SELECT id, remaining_quantity FROM stock_lots ORDER BY id",
+  );
+  const initialMovementCount = await db.query<{ count: number | string } & Record<string, unknown>>(
+    "SELECT count(*)::int AS count FROM stock_movements",
+  );
+  const bytes = jpegBytes("fridge perspective one");
+
+  const uploaded = await uploadStocktakeObservation(
+    app,
+    stocktake.id,
+    "fridge-view-0001",
+    bytes,
+  );
+  assert.equal(uploaded.statusCode, 200, uploaded.body);
+  const afterUpload = uploaded.json<{ stocktake: Stocktake }>().stocktake;
+  assert.equal(afterUpload.observations.length, 1);
+  assert.deepEqual(
+    {
+      id: afterUpload.observations[0]?.id,
+      viewType: afterUpload.observations[0]?.viewType,
+      contentType: afterUpload.observations[0]?.contentType,
+      sizeBytes: afterUpload.observations[0]?.sizeBytes,
+      capturedAt: afterUpload.observations[0]?.capturedAt,
+    },
+    {
+      id: "fridge-view-0001",
+      viewType: "perspective",
+      contentType: "image/jpeg",
+      sizeBytes: bytes.length,
+      capturedAt: "2026-11-27T20:10:00.000Z",
+    },
+  );
+  assert.ok(afterUpload.observations[0]?.createdAt);
+
+  const replayed = await uploadStocktakeObservation(app, stocktake.id, "fridge-view-0001", bytes);
+  assert.equal(replayed.statusCode, 200, replayed.body);
+  assert.equal(replayed.json<{ stocktake: Stocktake }>().stocktake.observations.length, 1);
+
+  const conflictingBytes = await uploadStocktakeObservation(
+    app,
+    stocktake.id,
+    "fridge-view-0001",
+    jpegBytes("different fridge evidence"),
+  );
+  assert.equal(conflictingBytes.statusCode, 409, conflictingBytes.body);
+
+  const conflictingView = await uploadStocktakeObservation(
+    app,
+    stocktake.id,
+    "fridge-view-0001",
+    bytes,
+    "overview",
+  );
+  assert.equal(conflictingView.statusCode, 409, conflictingView.body);
+
+  const media = await app.inject({
+    method: "GET",
+    url: `/stocktakes/${encodeURIComponent(stocktake.id)}/observations/fridge-view-0001/media`,
+  });
+  assert.equal(media.statusCode, 200, media.body);
+  assert.equal(media.headers["content-type"], "image/jpeg");
+  assert.deepEqual(media.rawPayload, bytes);
+
+  const observationRows = await db.query<{ count: number | string } & Record<string, unknown>>(
+    "SELECT count(*)::int AS count FROM stocktake_observations",
+  );
+  assert.equal(Number(observationRows.rows[0]?.count), 1);
+  const afterRemaining = await db.query<{ id: string; remaining_quantity: number | string } & Record<string, unknown>>(
+    "SELECT id, remaining_quantity FROM stock_lots ORDER BY id",
+  );
+  const afterMovementCount = await db.query<{ count: number | string } & Record<string, unknown>>(
+    "SELECT count(*)::int AS count FROM stock_movements",
+  );
+  assert.deepEqual(afterRemaining.rows, initialRemaining.rows);
+  assert.equal(Number(afterMovementCount.rows[0]?.count), Number(initialMovementCount.rows[0]?.count));
+  const applied = await app.inject({
+    method: "POST",
+    url: `/stocktakes/${encodeURIComponent(stocktake.id)}/apply`,
+    payload: { operationId: "stocktake-photo-apply-0001" },
+  });
+  assert.equal(applied.statusCode, 200, applied.body);
+  const closedUpload = await uploadStocktakeObservation(
+    app,
+    stocktake.id,
+    "fridge-view-0002",
+    jpegBytes("late evidence"),
+  );
+  assert.equal(closedUpload.statusCode, 409, closedUpload.body);
+
+  const mediaAfterApply = await app.inject({
+    method: "GET",
+    url: `/stocktakes/${encodeURIComponent(stocktake.id)}/observations/fridge-view-0001/media`,
+  });
+  assert.equal(mediaAfterApply.statusCode, 200, mediaAfterApply.body);
+  assert.deepEqual(mediaAfterApply.rawPayload, bytes);
+});
+
 test("concurrent PostgreSQL stocktake creation converges on one household session", { skip: !postgresDatabaseUrl }, async (context) => {
   const { app, db } = await createHarness();
   context.after(() => app.close());
@@ -238,6 +391,451 @@ test("concurrent PostgreSQL stocktake creation converges on one household sessio
       WHERE state='open'`,
   );
   assert.equal(Number(openCount.rows[0]?.count), 1);
+});
+
+test("stocktake photo analysis groups retained evidence without mutating household state", async (context) => {
+  let analyzerInput: StocktakePhotoAnalysisInput | undefined;
+  const { app } = await createTestServer({
+    databaseUrl: postgresDatabaseUrl ?? "pglite:",
+    resetDatabase: postgresDatabaseUrl !== undefined,
+    routeDependencies: {
+      stocktakePhotoAnalyzer: async (input) => {
+        analyzerInput = input;
+        return {
+          proposals: [{
+            proposalId: "proposal-yogurt",
+            displayName: input.items[0]?.displayName ?? "Yogurt",
+            stocktakeItemId: input.items[0]?.id,
+            packageState: "opened",
+            quantity: { status: "unknown" },
+            confidence: 0.82,
+            evidenceObservationIds: input.observations.map((observation) => observation.id),
+          }],
+          followUps: [{
+            requestId: "follow-up-yogurt-label",
+            viewType: "label",
+            prompt: "Photograph the opened package label so the exact variant can be checked.",
+            relatedProposalIds: ["proposal-yogurt"],
+          }],
+        };
+      },
+    },
+  });
+  context.after(() => app.close());
+
+  await createConfirmedLots(app, "stocktake-photo-analysis-1");
+  const stocktake = await createStocktake(app, "stocktake-session-photo-analysis-0001", "fridge");
+  const firstObservation = jpegBytes("perspective-one");
+  const secondObservation = jpegBytes("package-two");
+  const uploadedFirst = await uploadStocktakeObservation(
+    app,
+    stocktake.id,
+    "stocktake-photo-analysis-view-0001",
+    firstObservation,
+    "perspective",
+  );
+  assert.equal(uploadedFirst.statusCode, 200, uploadedFirst.body);
+  const uploadedSecond = await uploadStocktakeObservation(
+    app,
+    stocktake.id,
+    "stocktake-photo-analysis-view-0002",
+    secondObservation,
+    "package",
+  );
+  assert.equal(uploadedSecond.statusCode, 200, uploadedSecond.body);
+
+  const stateUrls = ["/pantry", "/history/purchases", "/history/movements", "/history/prices"];
+  const before = await Promise.all(stateUrls.map(async (url) => (await app.inject({ method: "GET", url })).body));
+  const stocktakeBefore = (await app.inject({ method: "GET", url: `/stocktakes/${encodeURIComponent(stocktake.id)}` })).body;
+
+  const response = await app.inject({
+    method: "POST",
+    url: `/stocktakes/${encodeURIComponent(stocktake.id)}/analyze-photos`,
+  });
+  assert.equal(response.statusCode, 200, response.body);
+  const analysis = response.json<{
+    analysis: { proposals: Array<{ productId?: string; quantity: { status: string }; evidenceObservationIds: string[] }> };
+  }>().analysis;
+  assert.equal(analysis.proposals[0]?.quantity.status, "unknown");
+  assert.equal(analysis.proposals[0]?.productId, stocktake.items[0]?.productId);
+  assert.deepEqual(analysis.proposals[0]?.evidenceObservationIds, [
+    "stocktake-photo-analysis-view-0001",
+    "stocktake-photo-analysis-view-0002",
+  ]);
+
+  assert.equal(analyzerInput?.sessionId, stocktake.id);
+  assert.equal(analyzerInput?.locationScope, "fridge");
+  assert.equal(analyzerInput?.observations.length, 2);
+  assert.deepEqual(analyzerInput?.observations.map((observation) => observation.viewType), ["perspective", "package"]);
+  assert.deepEqual(analyzerInput?.observations[0]?.image, firstObservation);
+  assert.deepEqual(analyzerInput?.observations[1]?.image, secondObservation);
+
+  const after = await Promise.all(stateUrls.map(async (url) => (await app.inject({ method: "GET", url })).body));
+  const stocktakeAfter = (await app.inject({ method: "GET", url: `/stocktakes/${encodeURIComponent(stocktake.id)}` })).body;
+  assert.deepEqual(after, before);
+  assert.equal(stocktakeAfter, stocktakeBefore);
+});
+
+test("stocktake photo review and apply preserve lots absent from photo proposals", async (context) => {
+  const { app } = await createTestServer({
+    databaseUrl: postgresDatabaseUrl ?? "pglite:",
+    resetDatabase: postgresDatabaseUrl !== undefined,
+    routeDependencies: {
+      stocktakePhotoAnalyzer: async (input) => {
+        const matched = input.items[0];
+        const evidence = input.observations[0];
+        assert.ok(matched);
+        assert.ok(evidence);
+        return {
+          proposals: [{
+            proposalId: "proposal-reviewed-lot",
+            displayName: matched.displayName,
+            stocktakeItemId: matched.id,
+            packageState: "sealed",
+            quantity: {
+              status: "observed",
+              value: matched.expectedRemaining + 1,
+              unit: matched.unit,
+            },
+            confidence: 0.95,
+            evidenceObservationIds: [evidence.id],
+          }],
+          followUps: [],
+        };
+      },
+    },
+  });
+  context.after(() => app.close());
+
+  const lots = await createConfirmedLots(app, "stocktake-photo-preserve-1");
+  assert.ok(lots.length >= 2);
+  const stocktake = await createStocktake(app, "stocktake-session-photo-preserve-0001");
+  assert.ok(stocktake.items.length >= 2);
+  const reviewed = stocktake.items[0]!;
+  const unseen = stocktake.items[1]!;
+
+  const pantryBeforeResponse = await app.inject({ method: "GET", url: "/pantry" });
+  assert.equal(pantryBeforeResponse.statusCode, 200, pantryBeforeResponse.body);
+  const pantryBefore = pantryBeforeResponse.json<{
+    pantry: Array<{ lotId: string; remaining: number; unit: "piece" | "g" | "ml" }>;
+  }>().pantry;
+  const reviewedBefore = pantryBefore.find((item) => item.lotId === reviewed.lotId);
+  const unseenBefore = pantryBefore.find((item) => item.lotId === unseen.lotId);
+  assert.ok(reviewedBefore);
+  assert.ok(unseenBefore);
+
+  const uploaded = await uploadStocktakeObservation(
+    app,
+    stocktake.id,
+    "stocktake-photo-preserve-view-0001",
+    jpegBytes("one visible package"),
+    "overview",
+  );
+  assert.equal(uploaded.statusCode, 200, uploaded.body);
+
+  const analyzed = await app.inject({
+    method: "POST",
+    url: `/stocktakes/${encodeURIComponent(stocktake.id)}/analyze-photos`,
+  });
+  assert.equal(analyzed.statusCode, 200, analyzed.body);
+  const analysis = analyzed.json<{
+    analysis: {
+      proposals: Array<{
+        stocktakeItemId?: string;
+        quantity: { status: "observed" | "estimated" | "unknown"; value?: number; unit?: "piece" | "g" | "ml" };
+      }>;
+    };
+  }>().analysis;
+  assert.equal(analysis.proposals.length, 1);
+  assert.equal(analysis.proposals[0]?.stocktakeItemId, reviewed.id);
+  assert.equal(analysis.proposals.some((proposal) => proposal.stocktakeItemId === unseen.id), false);
+  const reviewedRemaining = analysis.proposals[0]?.quantity.value;
+  assert.equal(reviewedRemaining, reviewed.expectedRemaining + 1);
+
+  const reviewedResponse = await app.inject({
+    method: "PATCH",
+    url: `/stocktakes/${encodeURIComponent(stocktake.id)}/items/${encodeURIComponent(reviewed.id)}`,
+    payload: {
+      action: "count",
+      countedRemaining: reviewedRemaining,
+      expectedState: reviewed.state,
+      operationId: "stocktake-photo-preserve-review-0001",
+    },
+  });
+  assert.equal(reviewedResponse.statusCode, 200, reviewedResponse.body);
+
+  const applied = await app.inject({
+    method: "POST",
+    url: `/stocktakes/${encodeURIComponent(stocktake.id)}/apply`,
+    payload: { operationId: "stocktake-photo-preserve-apply-0001" },
+  });
+  assert.equal(applied.statusCode, 200, applied.body);
+  const appliedBody = applied.json<{
+    result: { corrections: Array<{ lotId: string; remaining: number }> };
+    stocktake: Stocktake;
+  }>();
+  assert.deepEqual(appliedBody.result.corrections.map((correction) => correction.lotId), [reviewed.lotId]);
+  assert.equal(appliedBody.stocktake.items.find((item) => item.id === reviewed.id)?.state, "counted");
+  assert.equal(appliedBody.stocktake.items.find((item) => item.id === unseen.id)?.state, "unseen");
+
+  const pantryAfterResponse = await app.inject({ method: "GET", url: "/pantry" });
+  assert.equal(pantryAfterResponse.statusCode, 200, pantryAfterResponse.body);
+  const pantryAfter = pantryAfterResponse.json<{
+    pantry: Array<{ lotId: string; remaining: number; unit: "piece" | "g" | "ml" }>;
+  }>().pantry;
+  assert.equal(pantryAfter.find((item) => item.lotId === reviewed.lotId)?.remaining, reviewedRemaining);
+  assert.equal(pantryAfter.find((item) => item.lotId === unseen.lotId)?.remaining, unseenBefore.remaining);
+});
+
+test("stocktake photo analysis enriches an unmatched barcode with exact product facts", async (context) => {
+  const barcode = "4006381333931";
+  const originalFetch = globalThis.fetch;
+  let providerCalls = 0;
+  globalThis.fetch = (async () => {
+    providerCalls += 1;
+    return new Response(JSON.stringify({
+      status: "success",
+      product: {
+        code: barcode,
+        product_name_de: "Photo milk",
+        brands: "Example Dairy",
+        quantity: "1 l",
+        product_quantity: 1,
+        product_quantity_unit: "l",
+        ingredients_text: "Milk",
+        nutriments: { energy_kcal_100g: 64 },
+      },
+    }), { status: 200, headers: { "content-type": "application/json" } });
+  }) as typeof fetch;
+  context.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  const { app } = await createTestServer({
+    databaseUrl: postgresDatabaseUrl ?? "pglite:",
+    resetDatabase: postgresDatabaseUrl !== undefined,
+    routeDependencies: {
+      stocktakePhotoAnalyzer: async (input) => ({
+        proposals: [{
+          proposalId: "proposal-photo-milk",
+          displayName: "Milk package",
+          barcode,
+          packageState: "sealed",
+          quantity: { status: "unknown" },
+          confidence: 0.91,
+          evidenceObservationIds: input.observations.map((observation) => observation.id),
+          labelFacts: [{
+            fieldName: "brand",
+            value: "Package Dairy",
+            confidence: 0.94,
+            evidenceObservationId: "stocktake-photo-product-label-0001",
+          }],
+        }],
+        followUps: [],
+      }),
+    },
+  });
+  context.after(() => app.close());
+
+  await createConfirmedLots(app, "stocktake-photo-product-enrichment-1");
+  const stocktake = await createStocktake(app, "stocktake-session-product-enrichment-0001", "fridge");
+  const uploaded = await uploadStocktakeObservation(
+    app,
+    stocktake.id,
+    "stocktake-photo-product-barcode-0001",
+    jpegBytes("barcode"),
+    "barcode",
+  );
+  assert.equal(uploaded.statusCode, 200, uploaded.body);
+  const uploadedLabel = await uploadStocktakeObservation(
+    app,
+    stocktake.id,
+    "stocktake-photo-product-label-0001",
+    jpegBytes("label"),
+    "label",
+    "2026-11-26T14:15:00.000Z",
+  );
+  assert.equal(uploadedLabel.statusCode, 200, uploadedLabel.body);
+
+  const response = await app.inject({
+    method: "POST",
+    url: `/stocktakes/${encodeURIComponent(stocktake.id)}/analyze-photos`,
+  });
+  assert.equal(response.statusCode, 200, response.body);
+  const proposal = response.json<{ analysis: { proposals: Array<{ productId?: string }> } }>().analysis.proposals[0];
+  assert.equal(proposal?.productId, `gtin:${barcode}`);
+  assert.equal(providerCalls, 1);
+
+  const detailResponse = await app.inject({
+    method: "GET",
+    url: `/products/${encodeURIComponent(`gtin:${barcode}`)}`,
+  });
+  assert.equal(detailResponse.statusCode, 200, detailResponse.body);
+  const detail = detailResponse.json<{
+    detail: {
+      fields: Array<{
+        fieldName: string;
+        value: unknown;
+        provider: string;
+        providerRecordId?: string;
+        fetchedAt: string;
+        confidence?: number;
+      }>;
+    };
+  }>().detail;
+  assert.equal(detail.fields.find((field) => field.fieldName === "ingredients")?.provider, "openfoodfacts");
+  assert.equal(detail.fields.find((field) => field.fieldName === "ingredients")?.providerRecordId, barcode);
+  const brandFields = detail.fields.filter((field) => field.fieldName === "brand");
+  assert.equal(brandFields.length, 2);
+  assert.equal(brandFields.find((field) => field.provider === "openfoodfacts")?.value, "Example Dairy");
+  const labelBrand = brandFields.find((field) => field.provider === "stocktake_label");
+  assert.equal(labelBrand?.value, "Package Dairy");
+  assert.equal(
+    labelBrand?.providerRecordId,
+    `${stocktake.id}:stocktake-photo-product-label-0001:proposal-photo-milk`,
+  );
+  assert.equal(labelBrand?.fetchedAt, "2026-11-26T14:15:00.000Z");
+  assert.equal(labelBrand?.confidence, 0.94);
+});
+
+test("stocktake scanner barcode resolves a targeted follow-up without changing household stock history", async (context) => {
+  const barcode = "5410126262025";
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async () => new Response(JSON.stringify({
+    status: "success",
+    product: {
+      code: barcode,
+      product_name: "Philadelphia",
+      brands: "Philadelphia",
+      quantity: "175 g",
+    },
+  }), { status: 200, headers: { "content-type": "application/json" } })) as typeof fetch;
+  context.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  const { app } = await createTestServer({
+    databaseUrl: postgresDatabaseUrl ?? "pglite:",
+    resetDatabase: postgresDatabaseUrl !== undefined,
+  });
+  context.after(() => app.close());
+
+  await createConfirmedLots(app, "stocktake-photo-scanner-resolution-1");
+  const stocktake = await createStocktake(app, "stocktake-session-scanner-resolution-0001", "fridge");
+  const observationId = "stocktake-photo-scanner-overview-0001";
+  const uploaded = await uploadStocktakeObservation(
+    app,
+    stocktake.id,
+    observationId,
+    jpegBytes("overview"),
+    "overview",
+  );
+  assert.equal(uploaded.statusCode, 200, uploaded.body);
+
+  const analysis = {
+    proposals: [{
+      proposalId: "proposal-philadelphia",
+      displayName: "PHILADELPHIA",
+      packageState: "opened",
+      quantity: { status: "unknown" },
+      confidence: 0.95,
+      evidenceObservationIds: [observationId],
+    }],
+    followUps: [{
+      requestId: "follow-up-philadelphia-barcode",
+      viewType: "barcode",
+      prompt: "Confirm the PHILADELPHIA barcode.",
+      relatedProposalIds: ["proposal-philadelphia"],
+    }],
+  };
+  const payload = {
+    analysis,
+    requestId: "follow-up-philadelphia-barcode",
+    proposalId: "proposal-philadelphia",
+    barcode,
+  };
+  const stateUrls = ["/pantry", "/history/purchases", "/history/movements", "/history/prices"];
+  const before = await Promise.all(stateUrls.map(async (url) => (await app.inject({ method: "GET", url })).body));
+
+  const invalidBarcode = await app.inject({
+    method: "POST",
+    url: `/stocktakes/${encodeURIComponent(stocktake.id)}/resolve-photo-barcode`,
+    payload: { ...payload, barcode: "123" },
+  });
+  assert.equal(invalidBarcode.statusCode, 400, invalidBarcode.body);
+
+  const staleFollowUp = await app.inject({
+    method: "POST",
+    url: `/stocktakes/${encodeURIComponent(stocktake.id)}/resolve-photo-barcode`,
+    payload: { ...payload, requestId: "follow-up-from-stale-analysis" },
+  });
+  assert.equal(staleFollowUp.statusCode, 409, staleFollowUp.body);
+
+  const first = await app.inject({
+    method: "POST",
+    url: `/stocktakes/${encodeURIComponent(stocktake.id)}/resolve-photo-barcode`,
+    payload,
+  });
+  assert.equal(first.statusCode, 200, first.body);
+  const firstAnalysis = first.json<{
+    analysis: {
+      proposals: Array<{ barcode?: string; productId?: string; quantity: { status: string } }>;
+      followUps: unknown[];
+    };
+  }>().analysis;
+  assert.equal(firstAnalysis.proposals[0]?.barcode, barcode);
+  assert.equal(firstAnalysis.proposals[0]?.productId, `gtin:${barcode}`);
+  assert.equal(firstAnalysis.proposals[0]?.quantity.status, "unknown");
+  assert.deepEqual(firstAnalysis.followUps, []);
+
+  const retry = await app.inject({
+    method: "POST",
+    url: `/stocktakes/${encodeURIComponent(stocktake.id)}/resolve-photo-barcode`,
+    payload,
+  });
+  assert.equal(retry.statusCode, 200, retry.body);
+  assert.deepEqual(retry.json(), first.json());
+
+  const after = await Promise.all(stateUrls.map(async (url) => (await app.inject({ method: "GET", url })).body));
+  assert.deepEqual(after, before);
+});
+
+test("stocktake photo analysis rejects invalid analyzer references", async (context) => {
+  const { app } = await createTestServer({
+    databaseUrl: postgresDatabaseUrl ?? "pglite:",
+    resetDatabase: postgresDatabaseUrl !== undefined,
+    routeDependencies: {
+      stocktakePhotoAnalyzer: async () => ({
+        proposals: [{
+          proposalId: "proposal-invalid",
+          displayName: "Unknown item",
+          packageState: "unknown",
+          quantity: { status: "unknown" },
+          confidence: 0.4,
+          evidenceObservationIds: ["observation-from-another-stocktake"],
+        }],
+        followUps: [],
+      }),
+    },
+  });
+  context.after(() => app.close());
+
+  await createConfirmedLots(app, "stocktake-photo-analysis-invalid-1");
+  const stocktake = await createStocktake(app, "stocktake-session-photo-analysis-invalid-0001");
+  const uploaded = await uploadStocktakeObservation(
+    app,
+    stocktake.id,
+    "stocktake-photo-analysis-invalid-view-0001",
+    jpegBytes("overview"),
+    "overview",
+  );
+  assert.equal(uploaded.statusCode, 200, uploaded.body);
+
+  const response = await app.inject({
+    method: "POST",
+    url: `/stocktakes/${encodeURIComponent(stocktake.id)}/analyze-photos`,
+  });
+  assert.equal(response.statusCode, 502, response.body);
 });
 
 test("stocktake item edits replay by operation id and reject stale same-item writes", async (context) => {

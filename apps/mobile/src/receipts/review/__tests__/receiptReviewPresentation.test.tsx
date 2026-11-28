@@ -195,6 +195,7 @@ test("recovery assignment exposes labelled touch targets and blocks choices whil
     onRetryUpload: jest.fn(async () => true),
     onRefresh: jest.fn(async () => true),
     onAssign,
+    onClearAssignment: jest.fn(),
     onReject: jest.fn(async () => true),
   };
   const view = render(<RecoveryEvidenceSection {...commonProps} disabled={false} />);
@@ -226,5 +227,50 @@ test("recovery assignment exposes labelled touch targets and blocks choices whil
     candidate: photo.candidates[0],
     line,
     productId: "product-oat",
+  }));
+});
+
+test("accepted recovery evidence exposes a direct assignment correction", () => {
+  const photo = recoveryPhoto();
+  photo.candidates[0] = {
+    ...photo.candidates[0]!,
+    state: "assigned",
+    assignments: [{
+      id: "assignment-milk",
+      clientAssignmentId: "client-assignment-milk",
+      lineId: line.id,
+      productId: "product-milk",
+      state: "accepted",
+      confirmedByMemberId: "member-a",
+      confirmedAt: "2026-11-24T08:01:00.000Z",
+    }],
+  };
+  const onClearAssignment = jest.fn();
+
+  render(
+    <RecoveryEvidenceSection
+      draftId="draft-rendered"
+      photos={[photo]}
+      pendingUpload={null}
+      lines={[{ ...line, productId: "product-milk", productResolution: "recovery_photo" }]}
+      unresolvedLines={[]}
+      products={recoveryProducts}
+      disabled={false}
+      onChoosePhoto={jest.fn()}
+      onTakePhoto={jest.fn()}
+      onRetryUpload={jest.fn(async () => true)}
+      onRefresh={jest.fn(async () => true)}
+      onAssign={jest.fn(async () => true)}
+      onClearAssignment={onClearAssignment}
+      onReject={jest.fn(async () => true)}
+    />,
+  );
+
+  fireEvent.press(screen.getByRole("button", { name: "Change assignment" }));
+
+  expect(onClearAssignment).toHaveBeenCalledWith(expect.objectContaining({
+    id: line.id,
+    productId: "product-milk",
+    productResolution: "recovery_photo",
   }));
 });

@@ -21,6 +21,7 @@ function openFoodFactsProduct(overrides: Partial<OpenFoodFactsProduct> = {}): Op
     barcode,
     displayName: "Green ice tea strawberry",
     brand: "Lipton",
+    marketTags: ["en:netherlands"],
     quantityText: "1,5 l",
     packageQuantity: { value: 1.5, unit: "l" },
     ingredients: "Water, tea extract",
@@ -147,6 +148,7 @@ test("barcode product enrichment persists field provenance without replacing use
     assert.equal(detail.fields.find((field) => field.fieldName === "barcode")?.value, barcode);
     assert.equal(detail.fields.find((field) => field.fieldName === "brand")?.value, "My corrected brand");
     assert.equal(detail.fields.find((field) => field.fieldName === "brand")?.userOverride, true);
+    assert.deepEqual(detail.fields.find((field) => field.fieldName === "market_tags")?.value, ["en:netherlands"]);
     assert.equal(detail.fields.find((field) => field.fieldName === "ingredients")?.provider, "openfoodfacts");
     assert.equal(detail.fields.find((field) => field.fieldName === "ingredients")?.providerRecordId, barcode);
   } finally {

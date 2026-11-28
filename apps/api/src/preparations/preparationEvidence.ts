@@ -1,5 +1,9 @@
 import { convertQuantity, normalizeQuantity, type ConversionStatus, type PriceBasis } from "@groceries/domain";
 import type { DatabaseSession } from "../db/client.js";
+import {
+  loadEffectiveEnrichmentFields,
+  type EffectiveEnrichmentFieldRow,
+} from "../products/effectiveEnrichment.js";
 import { loadProductConversionSettings } from "../products/productConversions.js";
 
 type StockUnit = "piece" | "g" | "ml";
@@ -22,17 +26,6 @@ interface EvidenceLotRow extends Record<string, unknown> {
   package_quantity: number | string | null;
   package_unit: "piece" | "g" | "kg" | "ml" | "l" | null;
   price_basis_json: PriceBasis | string | null;
-}
-
-interface EnrichmentRow extends Record<string, unknown> {
-  id: string;
-  product_id: string;
-  value_json: Record<string, unknown> | string;
-  provider: string;
-  provider_record_id: string | null;
-  fetched_at: string | Date;
-  confidence: number | string | null;
-  user_override: boolean;
 }
 
 export interface NutrientSnapshot {
@@ -126,26 +119,6 @@ async function loadEvidenceLots(
   return new Map(result.rows.map((row) => [row.id, row]));
 }
 
-async function loadNutrimentFields(
-  db: DatabaseSession,
-  productIds: readonly string[],
-): Promise<Map<string, EnrichmentRow>> {
-  const unique = [...new Set(productIds)];
-  const placeholders = unique.map((_, index) => `$${index + 1}`).join(",");
-  const result = await db.query<EnrichmentRow>(
-    `SELECT id, product_id, value_json, provider, provider_record_id, fetched_at, confidence, user_override
-       FROM enrichment_fields
-      WHERE field_name='nutriments' AND product_id IN (${placeholders})
-      ORDER BY product_id, user_override DESC, fetched_at DESC, id DESC`,
-    unique,
-  );
-  const selected = new Map<string, EnrichmentRow>();
-  for (const row of result.rows) {
-    if (!selected.has(row.product_id)) selected.set(row.product_id, row);
-  }
-  return selected;
-}
-
 function costForInput(input: EvidenceInput, lot: EvidenceLotRow): Record<string, unknown> {
   const basis = jsonValue<PriceBasis>(lot.price_basis_json);
   const paidMinor = lot.paid_minor === null ? undefined : Number(lot.paid_minor);
@@ -204,7 +177,7 @@ export async function buildPreparationEvidenceSnapshot(
 ): Promise<PreparationEvidenceSnapshot> {
   const lots = await loadEvidenceLots(db, householdId, inputs.map((input) => input.lotId));
   const productIds = [...new Set(inputs.map((input) => lots.get(input.lotId)?.product_id).filter((id): id is string => Boolean(id)))];
-  const nutrimentFields = productIds.length > 0 ? await loadNutrimentFields(db, productIds) : new Map<string, EnrichmentRow>();
+  const nutrimentFields = await loadEffectiveEnrichmentFields(db, productIds, "nutriments");
 
   const costInputs: Array<Record<string, unknown>> = [];
   const nutritionInputs: Array<Record<string, unknown>> = [];
@@ -219,8 +192,12 @@ export async function buildPreparationEvidenceSnapshot(
     costInputs.push(cost);
     if (cost.status !== "exact") allCostsKnown = false;
 
-    const field = nutrimentFields.get(lot.product_id);
-    const nutriments = field ? jsonValue<Record<string, unknown>>(field.value_json) : null;
+    const field: EffectiveEnrichmentFieldRow | undefined = nutrimentFields.get(lot.product_id);
+    const fieldValue = field?.value_json;
+    const nutriments = typeof fieldValue === "string"
+      || (fieldValue !== null && typeof fieldValue === "object" && !Array.isArray(fieldValue))
+      ? jsonValue<Record<string, unknown>>(fieldValue as Record<string, unknown> | string)
+      : null;
     const settings = await loadProductConversionSettings(db, householdId, lot.product_id);
     const mass = convertQuantity({ value: input.quantity, unit: input.unit }, "g", settings.edges);
     const nutrientValues: Record<string, unknown> = {};

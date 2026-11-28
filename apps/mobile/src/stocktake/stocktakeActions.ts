@@ -1,4 +1,4 @@
-import type { StocktakeItem, StocktakeSession } from "@groceries/domain";
+import type { StocktakeItem, StocktakeObservationViewType, StocktakeSession } from "@groceries/domain";
 import type {
   ApplyStocktakeOutcome,
   CancelStocktakeOutcome,
@@ -34,6 +34,120 @@ export interface StocktakeActionsRuntime {
   setScreen(screen: "kitchen" | "stocktake"): void;
   setMessage(message: string): void;
   setError(error: string): void;
+}
+
+interface StocktakeObservationImageAsset {
+  uri: string;
+  fileName?: string | null;
+  width?: number | null;
+  height?: number | null;
+}
+
+interface StocktakeObservationPickerResult {
+  canceled: boolean;
+  assets?: StocktakeObservationImageAsset[] | null;
+}
+
+export interface StocktakeObservationActionsRuntime {
+  runBusy(work: () => Promise<void>): Promise<boolean>;
+  currentStocktake(): StocktakeSession | null;
+  requestCameraPermission(): Promise<{ granted: boolean }>;
+  chooseImage(): Promise<StocktakeObservationPickerResult>;
+  takeImage(): Promise<StocktakeObservationPickerResult>;
+  prepareObservationImage(source: {
+    uri: string;
+    originalName: string;
+    width?: number | null;
+    height?: number | null;
+  }): Promise<{
+    uri: string;
+    originalName: string;
+    contentType: "image/jpeg";
+    release(): void;
+  }>;
+  uploadObservation(args: {
+    sessionId: string;
+    observationId: string;
+    viewType: StocktakeObservationViewType;
+    uri: string;
+    originalName: string;
+    contentType?: "image/jpeg" | "image/png";
+    capturedAt?: string;
+  }): Promise<StocktakeSession>;
+  nextObservationId(prefix: string): string;
+  setStocktake(stocktake: StocktakeSession): void;
+  setMessage(message: string): void;
+  reanalyzeStocktakePhotos?(stocktake: StocktakeSession): Promise<void>;
+}
+
+function stocktakeObservationName(asset: StocktakeObservationImageAsset, observationId: string): string {
+  const fileName = asset.fileName?.trim();
+  if (fileName) return fileName;
+  return `${observationId}.jpg`;
+}
+
+function stocktakeObservationViewLabel(viewType: StocktakeObservationViewType): string {
+  return `${viewType.charAt(0).toUpperCase()}${viewType.slice(1)}`;
+}
+
+export function createStocktakeObservationActions(runtime: StocktakeObservationActionsRuntime) {
+  async function retainObservation(
+    result: StocktakeObservationPickerResult,
+    viewType: StocktakeObservationViewType,
+    reanalyze: boolean,
+    capturedAt?: string,
+  ): Promise<void> {
+    if (result.canceled || !result.assets?.[0]) return;
+    const stocktake = runtime.currentStocktake();
+    if (!stocktake) return;
+    const asset = result.assets[0];
+    const observationId = runtime.nextObservationId("stocktake-observation");
+    const prepared = await runtime.prepareObservationImage({
+      uri: asset.uri,
+      originalName: stocktakeObservationName(asset, observationId),
+      width: asset.width,
+      height: asset.height,
+    });
+    try {
+      const next = await runtime.uploadObservation({
+        sessionId: stocktake.id,
+        observationId,
+        viewType,
+        uri: prepared.uri,
+        originalName: prepared.originalName,
+        contentType: prepared.contentType,
+        ...(capturedAt ? { capturedAt } : {}),
+      });
+      runtime.setStocktake(next);
+      runtime.setMessage(`${stocktakeObservationViewLabel(viewType)} stocktake photo retained`);
+      if (reanalyze) await runtime.reanalyzeStocktakePhotos?.(next);
+    } finally {
+      prepared.release();
+    }
+  }
+
+  async function chooseObservation(
+    viewType: StocktakeObservationViewType,
+    reanalyze = false,
+  ): Promise<boolean> {
+    if (!runtime.currentStocktake()) return false;
+    return runtime.runBusy(async () => retainObservation(await runtime.chooseImage(), viewType, reanalyze));
+  }
+
+  async function takeObservation(
+    viewType: StocktakeObservationViewType,
+    reanalyze = false,
+  ): Promise<boolean> {
+    if (!runtime.currentStocktake()) return false;
+    return runtime.runBusy(async () => {
+      const permission = await runtime.requestCameraPermission();
+      if (!permission.granted) throw new Error("Camera permission is required to take a stocktake photo.");
+      const result = await runtime.takeImage();
+      await retainObservation(result, viewType, reanalyze, new Date().toISOString());
+    });
+  }
+
+  return { chooseObservation, takeObservation };
 }
 
 export function createStocktakeActions(runtime: StocktakeActionsRuntime) {

@@ -1,5 +1,6 @@
 import { convertQuantity, type PriceBasis, type QuantityConversionEdge } from "@groceries/domain";
 import type { DatabaseSession } from "../db/client.js";
+import { loadEffectiveEnrichmentFields } from "../products/effectiveEnrichment.js";
 import {
   NUTRIENTS,
   type NutrientSnapshot,
@@ -365,15 +366,9 @@ export async function householdStatistics(db: DatabaseSession, householdId: stri
     normalized_unit: "piece" | "g" | "ml";
     output_quantity: number | string | null;
     nutrition_json: PreparationEvidenceSnapshot["nutrition"] | string | null;
-    nutriments_json: Record<string, unknown> | string | null;
   } & Record<string, unknown>>(
     `SELECT lot.id AS lot_id, lot.product_id, lot.remaining_quantity, lot.normalized_unit,
-            preparation.output_quantity, evidence.nutrition_json,
-            (SELECT field.value_json
-               FROM enrichment_fields field
-              WHERE field.product_id=lot.product_id AND field.field_name='nutriments'
-              ORDER BY field.user_override DESC, field.fetched_at DESC, field.id DESC
-              LIMIT 1) AS nutriments_json
+            preparation.output_quantity, evidence.nutrition_json
        FROM stock_lots lot
        LEFT JOIN recipe_preparations preparation
          ON preparation.household_id=lot.household_id
@@ -384,6 +379,11 @@ export async function householdStatistics(db: DatabaseSession, householdId: stri
         AND lot.remaining_quantity > 0
       ORDER BY lot.id`,
     [householdId],
+  );
+  const nutrimentFields = await loadEffectiveEnrichmentFields(
+    db,
+    pantryResult.rows.map((row) => row.product_id),
+    "nutriments",
   );
   const conversionResult = await db.query<{
     product_id: string;
@@ -429,7 +429,11 @@ export async function householdStatistics(db: DatabaseSession, householdId: stri
       continue;
     }
 
-    const nutriments = jsonValue<Record<string, unknown>>(row.nutriments_json);
+    const nutrimentFieldValue = nutrimentFields.get(row.product_id)?.value_json;
+    const nutriments = typeof nutrimentFieldValue === "string"
+      || (nutrimentFieldValue !== null && typeof nutrimentFieldValue === "object" && !Array.isArray(nutrimentFieldValue))
+      ? jsonValue<Record<string, unknown>>(nutrimentFieldValue as Record<string, unknown> | string)
+      : undefined;
     const mass = convertQuantity(
       { value: remaining, unit: row.normalized_unit },
       "g",

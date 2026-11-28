@@ -3,20 +3,12 @@ import { operationStorageId } from "../household/accessContext.js";
 import type { Database, DatabaseSession } from "../db/client.js";
 import { lockOperationKey, payloadHash, readExistingOperation } from "../operationIntents.js";
 import {
+  lookupExactOpenFoodFactsProduct,
   loadProductDetail,
   persistOpenFoodFactsProduct,
-  readLookupCache,
-  writeLookupCache,
 } from "../products/productCatalog.js";
-import {
-  lookupOpenFoodFactsProduct,
-  normalizeGtin,
-  type OpenFoodFactsProduct,
-} from "../products/productData.js";
+import { normalizeGtin } from "../products/productData.js";
 import { loadDraft } from "./receiptDraftPersistence.js";
-
-const FOUND_LOOKUP_TTL_MS = 30 * 24 * 60 * 60 * 1000;
-const NOT_FOUND_LOOKUP_TTL_MS = 6 * 60 * 60 * 1000;
 
 function apiError(statusCode: number, message: string): Error & { statusCode: number } {
   return Object.assign(new Error(message), { statusCode });
@@ -63,30 +55,6 @@ export async function requireUnresolvedProductLine(
     throw apiError(409, "Reject the current product match before searching for another product");
   }
   return line;
-}
-
-async function lookupCachedOpenFoodFacts(
-  db: Database,
-  barcode: string,
-): Promise<{ product: OpenFoodFactsProduct | null; cacheHit: boolean }> {
-  const cached = await readLookupCache<OpenFoodFactsProduct | null>(db, "openfoodfacts", barcode);
-  if (cached?.status === "not_found") return { product: null, cacheHit: true };
-
-  let product = cached?.status === "found" ? cached.response : null;
-  if (!cached) product = await lookupOpenFoodFactsProduct(barcode);
-
-  if (product) {
-    await db.transaction(async (tx) => {
-      await persistOpenFoodFactsProduct(tx, product!);
-      if (!cached) {
-        await writeLookupCache(tx, "openfoodfacts", barcode, "found", product, FOUND_LOOKUP_TTL_MS);
-      }
-    });
-  } else if (!cached) {
-    await writeLookupCache(db, "openfoodfacts", barcode, "not_found", null, NOT_FOUND_LOOKUP_TTL_MS);
-  }
-
-  return { product, cacheHit: Boolean(cached) };
 }
 
 export async function resolveDraftLineWithBarcode(
@@ -172,9 +140,9 @@ export async function resolveDraftLineWithBarcode(
     });
   }
 
-  let lookup: { product: OpenFoodFactsProduct | null; cacheHit: boolean };
+  let lookup: Awaited<ReturnType<typeof lookupExactOpenFoodFactsProduct>>;
   try {
-    lookup = await lookupCachedOpenFoodFacts(db, barcode);
+    lookup = await lookupExactOpenFoodFactsProduct(db, barcode);
   } catch (error) {
     throw apiError(502, error instanceof Error ? error.message : "Open Food Facts lookup failed");
   }

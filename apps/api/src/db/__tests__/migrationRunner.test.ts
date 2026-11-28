@@ -55,13 +55,13 @@ test("production migrations apply once through the pinned PGlite transaction", a
   context.after(() => db.close());
 
   const first = await runMigrations(db);
-  assert.equal(first.length, 25);
+  assert.equal(first.length, requiredMigrationNames.length);
   assert.equal(await tableExists(db, "schema_migrations"), true);
   assert.equal(await tableExists(db, "stock_movements"), true);
   assert.equal(await tableExists(db, "shopping_minimum_rules"), true);
 
   const markers = await db.query<{ count: number }>("SELECT count(*)::int AS count FROM schema_migrations");
-  assert.equal(markers.rows[0]?.count, 25);
+  assert.equal(markers.rows[0]?.count, requiredMigrationNames.length);
   assert.deepEqual(await runMigrations(db), []);
 });
 
@@ -160,6 +160,7 @@ test("historical household, receipt ledger, and shopping data survives the remai
     "023_nullable_receipt_draft_total.sql",
     "024_nullable_purchase_total.sql",
     "025_household_sessions.sql",
+    "026_stocktake_observations.sql",
   ]);
 
   const receipt = await db.query<{ id: string; status: string }>(
@@ -182,8 +183,8 @@ test("historical household, receipt ledger, and shopping data survives the remai
   );
   assert.deepEqual(shopping.rows, [{ id: "shopping:history", source_movement_id: null }]);
   const markers = await db.query<{ name: string }>("SELECT name FROM schema_migrations ORDER BY name");
-  assert.equal(markers.rows.length, 25);
-  assert.equal(markers.rows.at(-1)?.name, "025_household_sessions.sql");
+  assert.equal(markers.rows.length, requiredMigrationNames.length);
+  assert.equal(markers.rows.at(-1)?.name, requiredMigrationNames.at(-1));
 });
 
 test("PGlite rolls back DDL and marker setup together, then retries cleanly", async (context) => {
