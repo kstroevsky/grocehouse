@@ -217,6 +217,10 @@ test("vLLM stocktake analyzer leaves cross-view observed quantities separate for
 
   assert.equal(analysis.proposals.length, 2);
   assert.notEqual(analysis.proposals[0]?.proposalId, analysis.proposals[1]?.proposalId);
+  assert.equal(analysis.followUps.length, 1);
+  assert.equal(analysis.followUps[0]?.viewType, "perspective");
+  assert.match(analysis.followUps[0]?.prompt ?? "", /Greek yogurt/);
+  assert.deepEqual(analysis.followUps[0]?.relatedProposalIds, analysis.proposals.map((proposal) => proposal.proposalId));
 });
 
 test("vLLM stocktake analyzer reconciles explicitly overlapping numeric quantities by maximum view amount", async () => {
