@@ -683,6 +683,90 @@ test("cook reviews deterministic lot deductions before committing", () => {
   }]);
 });
 
+test("cook re-previews scaled servings before committing", () => {
+  const pantry = [{ ...pantryItem(1), remaining: 4, acquired: 4 }];
+  const onPreviewRecipe = jest.fn();
+  const onCookRecipe = jest.fn();
+  const preview = {
+    recipe: { id: "recipe-scaled", version: 1, name: "Scaled bowl" },
+    servings: 1,
+    availability: {
+      status: "exact" as const,
+      issues: [],
+      demands: [{
+        ingredientPath: ["ingredient-1"],
+        productId: pantry[0].productId,
+        required: { value: 1, unit: "piece" as const },
+        available: { value: 4, unit: "piece" as const },
+        missing: { value: 0, unit: "piece" as const },
+        status: "exact" as const,
+        candidateLots: [{
+          lotId: pantry[0].lotId,
+          remaining: { value: 4, unit: "piece" as const, dimension: "count" as const },
+          conversion: {
+            status: "exact" as const,
+            input: { value: 4, unit: "piece" as const },
+            output: { value: 4, unit: "piece" as const },
+            path: [],
+          },
+        }],
+        conversionGapLotIds: [],
+      }],
+    },
+  };
+  const scaledPreview = {
+    ...preview,
+    servings: 2,
+    availability: {
+      ...preview.availability,
+      demands: [{
+        ...preview.availability.demands[0],
+        required: { value: 2, unit: "piece" as const },
+      }],
+    },
+  };
+  const props = {
+    pantry,
+    movements: [],
+    recipes: [{ id: "recipe-scaled", version: 1, name: "Scaled bowl", servings: 1 }],
+    preparedDishes: [],
+    selectedRecipeId: "recipe-scaled",
+    busy: false,
+    message: null,
+    error: null,
+    onSaveRecipe: jest.fn(),
+    onPreviewRecipe,
+    onCookRecipe,
+    onReviewedIngredientAmountsChange: jest.fn(),
+    onEatPreparedDish: jest.fn(),
+    onClosePreparedDish: jest.fn(),
+    onBack: jest.fn(),
+  };
+  const view = render(<CookScreen {...props} preview={preview} />);
+
+  fireEvent.changeText(screen.getByLabelText("Servings to cook"), "2");
+  expect(screen.getByRole("button", { name: "Cook Scaled bowl" })).toBeDisabled();
+  fireEvent.press(screen.getByRole("button", { name: "Update preview for servings" }));
+  expect(onPreviewRecipe).toHaveBeenCalledWith(
+    { id: "recipe-scaled", version: 1, name: "Scaled bowl", servings: 2 },
+    [],
+  );
+
+  view.rerender(<CookScreen {...props} preview={scaledPreview} />);
+  expect(screen.getByLabelText("Servings to cook").props.value).toBe("2");
+  expect(screen.getByText("Prepared yield 2×")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Cook Scaled bowl" })).toBeEnabled();
+  fireEvent.press(screen.getByRole("button", { name: "Cook Scaled bowl" }));
+
+  expect(onCookRecipe).toHaveBeenCalledWith(scaledPreview, [{
+    ingredientPath: ["ingredient-1"],
+    lotId: pantry[0].lotId,
+    expectedRemaining: pantry[0].remaining,
+    quantity: 2,
+    unit: "piece",
+  }]);
+});
+
 test("cook makes estimated stock conversions visible before committing", () => {
   const pantry = [pantryItem(1)];
   const preview = {
@@ -860,6 +944,13 @@ test("cook re-previews and commits reviewed amounts for multiple ingredients", (
       unit: "piece",
     },
   ], reviewedOverrides);
+
+  fireEvent.changeText(screen.getByLabelText("Servings to cook"), "2");
+  fireEvent.press(screen.getByRole("button", { name: "Update preview for servings" }));
+  expect(onPreviewRecipe).toHaveBeenLastCalledWith(
+    { id: "recipe-reviewed", version: 3, name: "Reviewed bowl", servings: 2 },
+    [],
+  );
 });
 
 test("cook re-previews stored substitutions before committing batch-specific ingredient use", () => {
