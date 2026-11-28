@@ -139,6 +139,7 @@ test("vLLM stocktake analyzer reconciles compatible repeated sightings across vi
         evidenceObservationIds: ["fridge-perspective-1"],
       }, {
         ...modelAnalysis().proposals[0],
+        displayName: "Greek yoghurt 500 g",
         confidence: 0.91,
         evidenceObservationIds: ["fridge-label-1"],
       }],
@@ -161,6 +162,7 @@ test("vLLM stocktake analyzer reconciles compatible repeated sightings across vi
   const analysis = await analyzer(analysisInput());
 
   assert.equal(analysis.proposals.length, 1);
+  assert.equal(analysis.proposals[0]?.displayName, "Greek yogurt");
   assert.equal(analysis.proposals[0]?.confidence, 0.91);
   assert.deepEqual(analysis.proposals[0]?.evidenceObservationIds, [
     "fridge-perspective-1",
@@ -182,6 +184,7 @@ test("vLLM stocktake analyzer keeps conflicting sightings separate for review", 
         evidenceObservationIds: ["fridge-perspective-1"],
       }, {
         ...modelAnalysis().proposals[0],
+        displayName: "Greek yoghurt 500 g",
         packageState: "sealed",
         evidenceObservationIds: ["fridge-label-1"],
       }],
@@ -192,6 +195,10 @@ test("vLLM stocktake analyzer keeps conflicting sightings separate for review", 
   const analysis = await analyzer(analysisInput());
 
   assert.equal(analysis.proposals.length, 2);
+  assert.deepEqual(analysis.proposals.map((proposal) => proposal.displayName), [
+    "Greek yogurt",
+    "Greek yogurt",
+  ]);
   assert.notEqual(analysis.proposals[0]?.proposalId, analysis.proposals[1]?.proposalId);
 });
 
@@ -236,6 +243,7 @@ test("vLLM stocktake analyzer reconciles explicitly overlapping numeric quantiti
         evidenceObservationIds: ["fridge-perspective-1"],
       }, {
         ...modelAnalysis().proposals[0],
+        displayName: "Yogurt pot",
         overlapGroupId: "yogurt-front-shelf",
         quantity: { status: "estimated", value: 2, unit: "piece" },
         confidence: 0.9,
@@ -252,6 +260,7 @@ test("vLLM stocktake analyzer reconciles explicitly overlapping numeric quantiti
   const analysis = await analyzer(analysisInput());
 
   assert.equal(analysis.proposals.length, 1);
+  assert.equal(analysis.proposals[0]?.displayName, "Greek yogurt");
   assert.deepEqual(analysis.proposals[0]?.quantity, {
     status: "estimated",
     value: 2,
