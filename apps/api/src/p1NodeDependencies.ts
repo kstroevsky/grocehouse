@@ -1,6 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { createLocalHouseholdTransferStore } from "./household/householdTransferStore.js";
 import { resolveStocktakePhotoAnalysisConfig } from "./inference/stocktakePhotoAnalysisConfig.js";
+import {
+  createVllmRecoveryPhotoDetector,
+  createVllmRecoveryPhotoDetectorIdentity,
+} from "./inference/vllmRecoveryPhotoDetection.js";
 import { createVllmStocktakePhotoAnalyzer } from "./inference/vllmStocktakePhotoAnalysis.js";
 import { extractReceiptFromImage, receiptOcrIdentity } from "./ocr/receiptOcr.js";
 import type { P1RouteDependencies, P1RouteDependencyOverrides } from "./p1.js";
@@ -13,6 +17,9 @@ export function createNodeP1RouteDependencies(
   const stocktakePhotoAnalysisConfig = overrides.stocktakePhotoAnalyzer
     ? undefined
     : resolveStocktakePhotoAnalysisConfig(env);
+  const recoveryPhotoDetectionConfig = overrides.recoveryPhotoDetector
+    ? undefined
+    : stocktakePhotoAnalysisConfig;
   return {
     ...overrides,
     receiptExtractor: overrides.receiptExtractor ?? extractReceiptFromImage,
@@ -22,6 +29,14 @@ export function createNodeP1RouteDependencies(
     stocktakePhotoAnalyzer: overrides.stocktakePhotoAnalyzer
       ?? (stocktakePhotoAnalysisConfig
         ? createVllmStocktakePhotoAnalyzer(stocktakePhotoAnalysisConfig)
+        : undefined),
+    recoveryPhotoDetector: overrides.recoveryPhotoDetector
+      ?? (recoveryPhotoDetectionConfig
+        ? createVllmRecoveryPhotoDetector(recoveryPhotoDetectionConfig)
+        : undefined),
+    recoveryPhotoDetectorIdentity: overrides.recoveryPhotoDetectorIdentity
+      ?? (recoveryPhotoDetectionConfig
+        ? createVllmRecoveryPhotoDetectorIdentity(recoveryPhotoDetectionConfig.model)
         : undefined),
     processingOwner: overrides.processingOwner ?? randomUUID(),
   };
