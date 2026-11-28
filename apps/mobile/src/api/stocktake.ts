@@ -3,6 +3,8 @@ import type { StocktakePhotoAnalysis } from "@groceries/contracts";
 import { API_BASE, requestJson, requestMobileResponseJson } from "./request";
 import type { PantryItem } from "./types";
 
+const STOCKTAKE_PHOTO_ANALYSIS_REQUEST_TIMEOUT_MS = 330_000;
+
 export async function fetchOpenStocktake(): Promise<StocktakeSession | null> {
   return (await requestJson<{ stocktake: StocktakeSession | null }>("/stocktakes/open")).stocktake;
 }
@@ -47,9 +49,10 @@ export async function uploadStocktakeObservation(args: {
 }
 
 export async function analyzeStocktakePhotos(sessionId: string): Promise<StocktakePhotoAnalysis> {
-  const result = await requestJson<{ analysis: StocktakePhotoAnalysis }>(
-    `/stocktakes/${encodeURIComponent(sessionId)}/analyze-photos`,
+  const result = await requestMobileResponseJson<{ analysis: StocktakePhotoAnalysis }>(
+    `${API_BASE}/stocktakes/${encodeURIComponent(sessionId)}/analyze-photos`,
     { method: "POST" },
+    STOCKTAKE_PHOTO_ANALYSIS_REQUEST_TIMEOUT_MS,
   );
   return result.analysis;
 }
