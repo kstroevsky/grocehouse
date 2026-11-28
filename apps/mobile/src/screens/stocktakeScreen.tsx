@@ -51,6 +51,18 @@ export function StocktakeScreen(props: {
   const model = stocktakeScreenModel(props.stocktake, props.input);
   const currentItem = model.currentItem;
   const observations = props.stocktake.observations ?? [];
+  const compatibleQuantityProposalIds = currentItem
+    ? (props.analysis?.proposals ?? []).flatMap((proposal) => (
+        proposal.stocktakeItemId === currentItem.id
+        && proposal.quantity.status !== "unknown"
+        && proposal.quantity.unit === currentItem.unit
+          ? [proposal.proposalId]
+          : []
+      ))
+    : [];
+  const usableQuantityProposalId = compatibleQuantityProposalIds.length === 1
+    ? compatibleQuantityProposalIds[0]
+    : undefined;
   const openedProposalId = currentItem && props.openableLotIds.includes(currentItem.lotId)
     ? props.analysis?.proposals.find((proposal) => (
       proposal.stocktakeItemId === currentItem.id && proposal.packageState === "opened"
@@ -117,11 +129,17 @@ export function StocktakeScreen(props: {
           <>
             <Text style={styles.sectionTitle}>Photo analysis</Text>
             {props.analysis.proposals.length === 0 ? <Text style={styles.empty}>No item proposals.</Text> : null}
+            {currentItem && compatibleQuantityProposalIds.length > 1 ? (
+              <Text style={styles.note}>
+                Multiple photo quantities match {currentItem.displayName}. Review them or capture another view before using a photo count.
+              </Text>
+            ) : null}
             {props.analysis.proposals.map((proposal) => {
               const matchedItem = proposal.stocktakeItemId
                 ? props.stocktake.items.find((item) => item.id === proposal.stocktakeItemId)
                 : undefined;
-              const countProposal = matchedItem?.id === currentItem?.id
+              const countProposal = proposal.proposalId === usableQuantityProposalId
+                && matchedItem?.id === currentItem?.id
                 && proposal.quantity.status !== "unknown"
                 && proposal.quantity.unit === currentItem.unit
                 ? proposal.quantity
