@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { AppState, BackHandler } from "react-native";
 import type * as SQLite from "expo-sqlite";
 import type { StocktakePhotoAnalysis } from "@groceries/contracts";
-import type { RecipeBatchIngredientOverride, RecipeDefinition } from "@groceries/domain";
+import type { RecipeBatchIngredientOverride, RecipeDefinition, StocktakeSession } from "@groceries/domain";
 import {
   analyzeStocktakePhotos,
   closePreparedDish,
@@ -470,6 +470,7 @@ function HouseholdApp(props: {
       householdState.setStocktake(stocktake);
     },
     setMessage: actionFeedback.setMessage,
+    reanalyzeStocktakePhotos: analyzeStocktakePhotosFor,
   });
   const inventoryActions = db && household ? createMobileInventoryActions(db, access, {
     runBusy: actionFeedback.runBusy,
@@ -495,17 +496,19 @@ function HouseholdApp(props: {
     setMessage: actionFeedback.setMessage,
   }) : null;
 
+  async function analyzeStocktakePhotosFor(stocktake: StocktakeSession): Promise<void> {
+    setStocktakePhotoAnalysis(null);
+    const analysis = await analyzeStocktakePhotos(stocktake.id);
+    setStocktakePhotoAnalysis({ sessionId: stocktake.id, analysis });
+    actionFeedback.setMessage(
+      `Photo analysis found ${analysis.proposals.length} proposal${analysis.proposals.length === 1 ? "" : "s"}.`,
+    );
+  }
+
   function analyzeActiveStocktakePhotos(): void {
     const stocktake = householdState.stocktake;
     if (!stocktake || (stocktake.observations?.length ?? 0) === 0) return;
-    setStocktakePhotoAnalysis(null);
-    void actionFeedback.runBusy(async () => {
-      const analysis = await analyzeStocktakePhotos(stocktake.id);
-      setStocktakePhotoAnalysis({ sessionId: stocktake.id, analysis });
-      actionFeedback.setMessage(
-        `Photo analysis found ${analysis.proposals.length} proposal${analysis.proposals.length === 1 ? "" : "s"}.`,
-      );
-    });
+    void actionFeedback.runBusy(() => analyzeStocktakePhotosFor(stocktake));
   }
 
   function openCookScreen(): void {

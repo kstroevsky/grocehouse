@@ -76,6 +76,7 @@ export interface StocktakeObservationActionsRuntime {
   nextObservationId(prefix: string): string;
   setStocktake(stocktake: StocktakeSession): void;
   setMessage(message: string): void;
+  reanalyzeStocktakePhotos?(stocktake: StocktakeSession): Promise<void>;
 }
 
 function stocktakeObservationName(asset: StocktakeObservationImageAsset, observationId: string): string {
@@ -92,6 +93,7 @@ export function createStocktakeObservationActions(runtime: StocktakeObservationA
   async function retainObservation(
     result: StocktakeObservationPickerResult,
     viewType: StocktakeObservationViewType,
+    reanalyze: boolean,
   ): Promise<void> {
     if (result.canceled || !result.assets?.[0]) return;
     const stocktake = runtime.currentStocktake();
@@ -115,22 +117,29 @@ export function createStocktakeObservationActions(runtime: StocktakeObservationA
       });
       runtime.setStocktake(next);
       runtime.setMessage(`${stocktakeObservationViewLabel(viewType)} stocktake photo retained`);
+      if (reanalyze) await runtime.reanalyzeStocktakePhotos?.(next);
     } finally {
       prepared.release();
     }
   }
 
-  async function chooseObservation(viewType: StocktakeObservationViewType): Promise<boolean> {
+  async function chooseObservation(
+    viewType: StocktakeObservationViewType,
+    reanalyze = false,
+  ): Promise<boolean> {
     if (!runtime.currentStocktake()) return false;
-    return runtime.runBusy(async () => retainObservation(await runtime.chooseImage(), viewType));
+    return runtime.runBusy(async () => retainObservation(await runtime.chooseImage(), viewType, reanalyze));
   }
 
-  async function takeObservation(viewType: StocktakeObservationViewType): Promise<boolean> {
+  async function takeObservation(
+    viewType: StocktakeObservationViewType,
+    reanalyze = false,
+  ): Promise<boolean> {
     if (!runtime.currentStocktake()) return false;
     return runtime.runBusy(async () => {
       const permission = await runtime.requestCameraPermission();
       if (!permission.granted) throw new Error("Camera permission is required to take a stocktake photo.");
-      await retainObservation(await runtime.takeImage(), viewType);
+      await retainObservation(await runtime.takeImage(), viewType, reanalyze);
     });
   }
 

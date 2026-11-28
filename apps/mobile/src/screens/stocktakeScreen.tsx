@@ -42,8 +42,8 @@ export function StocktakeScreen(props: {
   onMarkOpened: (item: StocktakeItem) => void;
   onOpenProductDetail: (productId: string) => void;
   onAnalyzePhotos: () => void;
-  onChooseObservation: (viewType: StocktakeObservationViewType) => void;
-  onTakeObservation: (viewType: StocktakeObservationViewType) => void;
+  onChooseObservation: (viewType: StocktakeObservationViewType, reanalyze?: boolean) => void;
+  onTakeObservation: (viewType: StocktakeObservationViewType, reanalyze?: boolean) => void;
   onApply: () => void;
   onCancel: () => void;
   onBack: () => void;
@@ -201,13 +201,13 @@ export function StocktakeScreen(props: {
                       <Button
                         label={`Take ${observationViewLabel(followUp.viewType)} photo`}
                         disabled={props.busy}
-                        onPress={() => props.onTakeObservation(followUp.viewType)}
+                        onPress={() => props.onTakeObservation(followUp.viewType, true)}
                       />
                       <Button
                         label={`Choose ${observationViewLabel(followUp.viewType)} photo`}
                         secondary
                         disabled={props.busy}
-                        onPress={() => props.onChooseObservation(followUp.viewType)}
+                        onPress={() => props.onChooseObservation(followUp.viewType, true)}
                       />
                     </View>
                   );
