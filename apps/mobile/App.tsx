@@ -790,12 +790,19 @@ function HouseholdApp(props: {
       analysis={stocktakePhotoAnalysis?.sessionId === householdState.stocktake.id
         ? stocktakePhotoAnalysis.analysis
         : null}
+      openableLotIds={inventoryActions
+        ? householdState.pantry.filter((item) => !item.openedAt).map((item) => item.lotId)
+        : []}
       input={stocktakeInput}
       busy={actionFeedback.busy}
       message={actionFeedback.message}
       error={actionFeedback.error}
       onInputChange={setStocktakeInput}
       onReviewItem={(item, action) => void stocktakeActions?.reviewItem(item, action)}
+      onMarkOpened={(item) => {
+        const pantryItem = householdState.pantry.find((candidate) => candidate.lotId === item.lotId);
+        if (pantryItem) void inventoryActions?.markLotOpened(pantryItem);
+      }}
       onAnalyzePhotos={analyzeActiveStocktakePhotos}
       onChooseObservation={(viewType) => void stocktakeObservationActions.chooseObservation(viewType)}
       onTakeObservation={(viewType) => void stocktakeObservationActions.takeObservation(viewType)}

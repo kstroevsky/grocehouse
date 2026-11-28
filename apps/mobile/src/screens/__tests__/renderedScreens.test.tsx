@@ -1487,11 +1487,13 @@ test("stocktake validates the rendered count input before dispatching review act
   const commonProps = {
     stocktake,
     analysis: null,
+    openableLotIds: [],
     busy: false,
     message: null,
     error: null,
     onInputChange,
     onReviewItem,
+    onMarkOpened: jest.fn(),
     onAnalyzePhotos,
     onChooseObservation,
     onTakeObservation,
@@ -1538,6 +1540,7 @@ test("stocktake presents photo proposals and lets follow-ups select the next cap
   const onAnalyzePhotos = jest.fn();
   const onInputChange = jest.fn();
   const onReviewItem = jest.fn();
+  const onMarkOpened = jest.fn();
   const onTakeObservation = jest.fn();
   render(
     <StocktakeScreen
@@ -1575,12 +1578,14 @@ test("stocktake presents photo proposals and lets follow-ups select the next cap
           relatedProposalIds: ["proposal-milk"],
         }],
       }}
+      openableLotIds={["lot-milk"]}
       input=""
       busy={false}
       message={null}
       error={null}
       onInputChange={onInputChange}
       onReviewItem={onReviewItem}
+      onMarkOpened={onMarkOpened}
       onAnalyzePhotos={onAnalyzePhotos}
       onChooseObservation={jest.fn()}
       onTakeObservation={onTakeObservation}
@@ -1600,8 +1605,12 @@ test("stocktake presents photo proposals and lets follow-ups select the next cap
   expect(screen.getByText("Capture the barcode side of the carton.")).toBeTruthy();
   expect(screen.getByText("Related · Whole milk carton")).toBeTruthy();
   expect(screen.getAllByRole("button", { name: /^Use .* (count|estimate)$/ })).toHaveLength(1);
+  expect(screen.getAllByRole("button", { name: "Mark Whole milk opened" })).toHaveLength(1);
   fireEvent.press(screen.getByRole("button", { name: "Use 2× estimate" }));
   expect(onInputChange).toHaveBeenCalledWith("2");
+  expect(onReviewItem).not.toHaveBeenCalled();
+  fireEvent.press(screen.getByRole("button", { name: "Mark Whole milk opened" }));
+  expect(onMarkOpened).toHaveBeenCalledWith(stocktake.items[0]);
   expect(onReviewItem).not.toHaveBeenCalled();
 
   fireEvent.press(screen.getByRole("button", { name: "Use Barcode purpose" }));
