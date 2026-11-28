@@ -9,6 +9,7 @@ import {
   closePreparedDish,
   cookRecipeVersion,
   eatPreparedDish,
+  freezePreparedDish,
   fetchHouseholdMembers,
   fetchHouseholdStatistics,
   fetchPreparedDishes,
@@ -28,6 +29,7 @@ import {
   type HouseholdStatistics,
   type PreparedDishCloseRequest,
   type PreparedDishEatRequest,
+  type PreparedDishFreezeRequest,
   type PreparedDishSummary,
   type UsdaFoodCandidate,
 } from "./src/api";
@@ -226,6 +228,7 @@ function HouseholdApp(props: {
   const preparedDishOperationRef = useRef<
     | { kind: "eat"; preparationId: string; request: PreparedDishEatRequest }
     | { kind: "close"; preparationId: string; request: PreparedDishCloseRequest }
+    | { kind: "freeze"; preparationId: string; request: PreparedDishFreezeRequest }
     | null
   >(null);
   const [transferImportAttempt, setTransferImportAttempt] = useState<HouseholdTransferImportAttempt | null>(null);
@@ -792,6 +795,28 @@ function HouseholdApp(props: {
     });
   }
 
+  function freezeActivePreparedDish(dish: PreparedDishSummary): void {
+    void actionFeedback.runBusy(async () => {
+      if (!household) throw new Error("Kitchen data is still loading.");
+      const retained = preparedDishOperationRef.current;
+      const request = retained?.kind === "freeze"
+        && retained.preparationId === dish.preparationId
+        && retained.request.expectedRemaining === dish.remaining
+        ? retained.request
+        : {
+          operationId: operationId("prepared-dish-freeze"),
+          expectedRemaining: dish.remaining,
+        };
+      preparedDishOperationRef.current = { kind: "freeze", preparationId: dish.preparationId, request };
+
+      await freezePreparedDish(dish.preparationId, request);
+      await household.refreshRemote();
+      setPreparedDishes(await fetchPreparedDishes());
+      preparedDishOperationRef.current = null;
+      actionFeedback.setMessage(`Moved ${dish.outputProductName} to the freezer.`);
+    });
+  }
+
   if (screen === "cook") {
     return <CookScreen
       pantry={householdState.pantry}
@@ -815,6 +840,7 @@ function HouseholdApp(props: {
       }}
       onEatPreparedDish={recordPreparedDishMeal}
       onClosePreparedDish={closeActivePreparedDish}
+      onFreezePreparedDish={freezeActivePreparedDish}
       onBack={() => setScreen("kitchen")}
     />;
   }

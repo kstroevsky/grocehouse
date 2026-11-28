@@ -16,6 +16,7 @@ import {
   createImageDraft,
   deleteProductConversionEdge,
   eatPreparedDish,
+  freezePreparedDish,
   fetchPreparedDishes,
   fetchRecipeVersion,
   fetchRecipes,
@@ -459,7 +460,7 @@ test("preparation transport lists prepared dishes", async () => {
   });
 });
 
-test("preparation transport records meals and closes encoded prepared dishes", async () => {
+test("preparation transport records meals, freezes, and closes encoded prepared dishes", async () => {
   await withFetch(({ input }) => {
     const url = new URL(String(input));
     if (url.pathname.endsWith("/eat")) {
@@ -475,6 +476,20 @@ test("preparation transport records meals and closes encoded prepared dishes", a
           eatenAt: "2026-11-26T00:00:00.000Z",
           memberId: "member-1",
           recordedByMemberId: "member-1",
+        },
+        pantry: [],
+      });
+    }
+    if (url.pathname.endsWith("/freeze")) {
+      return jsonResponse({
+        result: {
+          preparationId: "preparation/1",
+          lotId: "prepared-lot",
+          remaining: 0.5,
+          unit: "piece",
+          location: "freezer",
+          frozenAt: "2026-11-26T00:03:00.000Z",
+          frozenByMemberId: "member-1",
         },
         pantry: [],
       });
@@ -500,12 +515,16 @@ test("preparation transport records meals and closes encoded prepared dishes", a
       quantity: 0.5,
       unit: "piece",
     });
+    await freezePreparedDish("preparation/1", {
+      operationId: "prepared-dish-freeze-1",
+      expectedRemaining: 0.5,
+    });
     await closePreparedDish("preparation/1", {
       operationId: "prepared-dish-close-1",
       expectedRemaining: 0.5,
     });
 
-    assert.equal(requests.length, 2);
+    assert.equal(requests.length, 3);
     assert.ok(requestUrl(requests[0]).pathname.endsWith("/preparations/preparation%2F1/eat"));
     assert.equal(requests[0].init?.method, "POST");
     assert.deepEqual(requestBody(requests[0]), {
@@ -514,9 +533,15 @@ test("preparation transport records meals and closes encoded prepared dishes", a
       quantity: 0.5,
       unit: "piece",
     });
-    assert.ok(requestUrl(requests[1]).pathname.endsWith("/preparations/preparation%2F1/close"));
+    assert.ok(requestUrl(requests[1]).pathname.endsWith("/preparations/preparation%2F1/freeze"));
     assert.equal(requests[1].init?.method, "POST");
     assert.deepEqual(requestBody(requests[1]), {
+      operationId: "prepared-dish-freeze-1",
+      expectedRemaining: 0.5,
+    });
+    assert.ok(requestUrl(requests[2]).pathname.endsWith("/preparations/preparation%2F1/close"));
+    assert.equal(requests[2].init?.method, "POST");
+    assert.deepEqual(requestBody(requests[2]), {
       operationId: "prepared-dish-close-1",
       expectedRemaining: 0.5,
     });

@@ -1,4 +1,8 @@
-import type { PreparedDishCloseRequest, PreparedDishEatRequest } from "@groceries/contracts";
+import type {
+  PreparedDishCloseRequest,
+  PreparedDishEatRequest,
+  PreparedDishFreezeRequest,
+} from "@groceries/contracts";
 import type { AccessContext } from "../household/accessContext.js";
 import { operationStorageId } from "../household/accessContext.js";
 import type { Database, DatabaseSession } from "../db/client.js";
@@ -307,6 +311,7 @@ interface LockedPreparedDish extends Record<string, unknown> {
   output_lot_id: string;
   remaining_quantity: number | string;
   normalized_unit: StockUnit;
+  location: string | null;
 }
 
 async function lockPreparedDish(
@@ -315,7 +320,7 @@ async function lockPreparedDish(
   preparationId: string,
 ): Promise<LockedPreparedDish> {
   const result = await db.query<LockedPreparedDish>(
-    `SELECT preparation.output_lot_id, lot.remaining_quantity, lot.normalized_unit
+    `SELECT preparation.output_lot_id, lot.remaining_quantity, lot.normalized_unit, lot.location
        FROM recipe_preparations preparation
        JOIN stock_lots lot
          ON lot.id=preparation.output_lot_id
@@ -447,6 +452,79 @@ export async function eatPreparedDish(
       eatenAt,
       memberId: assignedMemberId,
       recordedByMemberId: access.memberId,
+    };
+    await tx.query(
+      `UPDATE operation_intents
+          SET state='committed', result_json=$3::jsonb, updated_at=now()
+        WHERE id=$1 AND household_id=$2`,
+      [storageOperationId, access.householdId, JSON.stringify(result)],
+    );
+    return result;
+  });
+}
+
+export interface PreparedDishFreezeResult extends JsonObject {
+  preparationId: string;
+  lotId: string;
+  remaining: number;
+  unit: StockUnit;
+  location: "freezer";
+  frozenAt: string;
+  frozenByMemberId: string;
+}
+
+export async function freezePreparedDish(
+  db: Database,
+  access: AccessContext,
+  preparationId: string,
+  body: PreparedDishFreezeRequest,
+): Promise<PreparedDishFreezeResult> {
+  const storageOperationId = operationStorageId(access.householdId, body.operationId);
+  const hash = payloadHash({
+    kind: "prepared_dish_freeze",
+    preparationId,
+    expectedRemaining: body.expectedRemaining,
+    eventAt: body.eventAt ?? null,
+  });
+
+  return db.transaction(async (tx) => {
+    await lockOperationKey(tx, storageOperationId);
+    const prior = await readExistingOperation(tx, access.householdId, body.operationId, hash);
+    if (prior) return prior as PreparedDishFreezeResult;
+
+    const preparedDish = await lockPreparedDish(tx, access.householdId, preparationId);
+    const remaining = Number(preparedDish.remaining_quantity);
+    if (Math.abs(remaining - body.expectedRemaining) > EPSILON) {
+      throw apiError(
+        409,
+        `Prepared dish changed from expected ${body.expectedRemaining} to ${remaining} ${preparedDish.normalized_unit}`,
+      );
+    }
+    if (remaining <= EPSILON) throw apiError(409, `Preparation ${preparationId} has no remaining food to freeze`);
+    if (preparedDish.location === "freezer") {
+      throw apiError(409, `Preparation ${preparationId} is already frozen`);
+    }
+
+    const frozenAt = body.eventAt ?? new Date().toISOString();
+    await tx.query(
+      `INSERT INTO operation_intents
+        (id, household_id, client_operation_id, kind, payload_hash, state, original_event_at)
+       VALUES($1,$2,$3,'prepared_dish_freeze',$4,'started',$5)`,
+      [storageOperationId, access.householdId, body.operationId, hash, frozenAt],
+    );
+    await tx.query(
+      "UPDATE stock_lots SET location='freezer' WHERE id=$1 AND household_id=$2",
+      [preparedDish.output_lot_id, access.householdId],
+    );
+
+    const result: PreparedDishFreezeResult = {
+      preparationId,
+      lotId: preparedDish.output_lot_id,
+      remaining,
+      unit: preparedDish.normalized_unit,
+      location: "freezer",
+      frozenAt,
+      frozenByMemberId: access.memberId,
     };
     await tx.query(
       `UPDATE operation_intents

@@ -15,6 +15,7 @@ import type {
   MinimumStockRuleRequest,
   PreparedDishCloseRequest,
   PreparedDishEatRequest,
+  PreparedDishFreezeRequest,
   ProductConversionEdgeRequest,
   ProductUnitPreferencesRequest,
   ReceiptRecoveryAssignmentRequest,
@@ -53,6 +54,7 @@ test("package root preserves every runtime schema export", () => {
     "openLotRequestSchema",
     "preparedDishCloseRequestSchema",
     "preparedDishEatRequestSchema",
+    "preparedDishFreezeRequestSchema",
     "priceBasisSchema",
     "productConversionEdgeRequestSchema",
     "productUnitPreferencesRequestSchema",
@@ -113,6 +115,7 @@ type PublicRequestTypes = [
   MinimumStockRuleRequest,
   PreparedDishCloseRequest,
   PreparedDishEatRequest,
+  PreparedDishFreezeRequest,
   ProductConversionEdgeRequest,
   ProductUnitPreferencesRequest,
   ReceiptRecoveryAssignmentRequest,
@@ -130,5 +133,5 @@ type PublicRequestTypes = [
   UpdateStocktakeItemRequest,
 ];
 
-const publicRequestTypeCount: PublicRequestTypes["length"] = 28;
+const publicRequestTypeCount: PublicRequestTypes["length"] = 29;
 void publicRequestTypeCount;

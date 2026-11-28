@@ -22,3 +22,11 @@ export const preparedDishCloseRequestSchema = z.object({
 });
 
 export type PreparedDishCloseRequest = z.infer<typeof preparedDishCloseRequestSchema>;
+
+export const preparedDishFreezeRequestSchema = z.object({
+  operationId: z.string().min(8),
+  expectedRemaining: z.number().positive().finite(),
+  eventAt: z.string().datetime().optional(),
+});
+
+export type PreparedDishFreezeRequest = z.infer<typeof preparedDishFreezeRequestSchema>;

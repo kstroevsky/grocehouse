@@ -8,6 +8,7 @@ import {
   closePreparedDish,
   cookRecipeVersion,
   eatPreparedDish,
+  freezePreparedDish,
   fetchHouseholdMembers,
   fetchHouseholdStatistics,
   fetchPreparedDishes,
@@ -79,6 +80,7 @@ jest.mock("../src/api/preparations", () => ({
   closePreparedDish: jest.fn(),
   eatPreparedDish: jest.fn(),
   fetchPreparedDishes: jest.fn(),
+  freezePreparedDish: jest.fn(),
 }));
 jest.mock("../src/household/mobileHouseholdRuntime", () => ({ createMobileHouseholdRuntime: jest.fn() }));
 jest.mock("../src/household/mobileHouseholdTransfer", () => ({
@@ -150,6 +152,7 @@ const preparedDish: PreparedDishSummary = {
   unit: "piece",
   remaining: 1,
   eaten: 0,
+  location: "fridge",
   preparedAt: "2026-11-25T20:00:00.000Z",
   preparedByMemberId: "member-app",
   active: true,
@@ -310,6 +313,18 @@ beforeEach(() => {
       remaining: 0,
       closedAt: "2026-11-26T00:05:00.000Z",
       closedByMemberId: "member-app",
+    },
+    pantry: [],
+  });
+  jest.mocked(freezePreparedDish).mockResolvedValue({
+    result: {
+      preparationId: "preparation-app",
+      lotId: "prepared-lot",
+      remaining: 1,
+      unit: "piece",
+      location: "freezer",
+      frozenAt: "2026-11-26T00:03:00.000Z",
+      frozenByMemberId: "member-app",
     },
     pantry: [],
   });
@@ -1022,6 +1037,68 @@ test("cooking releases a permanently rejected linked-use request so the selectio
     quantity: 1,
     unit: "piece",
   }]);
+});
+
+test("prepared dish freeze sends current remaining state and reconciles storage location", async () => {
+  jest.mocked(fetchPreparedDishes)
+    .mockResolvedValueOnce([preparedDish])
+    .mockResolvedValueOnce([{ ...preparedDish, location: "freezer" }]);
+
+  render(<App />);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Cook from pantry" })).toBeEnabled());
+  fireEvent.press(screen.getByRole("button", { name: "Cook from pantry" }));
+  await waitFor(() => expect(screen.getByText("Stored · fridge")).toBeTruthy());
+
+  fireEvent.press(screen.getByRole("button", { name: "Freeze remaining Pantry bowl" }));
+
+  await waitFor(() => expect(freezePreparedDish).toHaveBeenCalledWith("preparation-app", {
+    operationId: expect.stringMatching(/^prepared-dish-freeze-/),
+    expectedRemaining: 1,
+  }));
+  await waitFor(() => expect(fetchPreparedDishes).toHaveBeenCalledTimes(2));
+  expect(refreshRemote).toHaveBeenCalledTimes(1);
+  await waitFor(() => expect(screen.getByText("Stored · freezer")).toBeTruthy());
+  expect(screen.getByRole("button", { name: "Freeze remaining Pantry bowl" })).toBeDisabled();
+});
+
+test("freezing retries the original request while a committed move is still reconciling", async () => {
+  const actionFeedback = jest.mocked(useMobileActionFeedback)();
+  jest.mocked(useMobileActionFeedback).mockReturnValue({
+    ...actionFeedback,
+    runBusy: async (work) => {
+      try {
+        await work();
+        return true;
+      } catch {
+        return false;
+      }
+    },
+  });
+  jest.mocked(fetchPreparedDishes)
+    .mockResolvedValueOnce([preparedDish])
+    .mockRejectedValueOnce(new Error("prepared dish refresh failed"))
+    .mockResolvedValueOnce([{ ...preparedDish, location: "freezer" }]);
+
+  render(<App />);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Cook from pantry" })).toBeEnabled());
+  fireEvent.press(screen.getByRole("button", { name: "Cook from pantry" }));
+  await waitFor(() => expect(screen.getByText("Stored · fridge")).toBeTruthy());
+
+  fireEvent.press(screen.getByRole("button", { name: "Freeze remaining Pantry bowl" }));
+  await waitFor(() => expect(freezePreparedDish).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(fetchPreparedDishes).toHaveBeenCalledTimes(2));
+  const firstFreeze = jest.mocked(freezePreparedDish).mock.calls[0];
+
+  fireEvent.press(screen.getByRole("button", { name: "Freeze remaining Pantry bowl" }));
+
+  await waitFor(() => expect(freezePreparedDish).toHaveBeenCalledTimes(2));
+  expect(jest.mocked(freezePreparedDish).mock.calls[1]).toEqual(firstFreeze);
+  expect(firstFreeze?.[1]).toEqual(expect.objectContaining({
+    operationId: expect.stringMatching(/^prepared-dish-freeze-/),
+    expectedRemaining: 1,
+  }));
+  await waitFor(() => expect(fetchPreparedDishes).toHaveBeenCalledTimes(3));
+  expect(refreshRemote).toHaveBeenCalledTimes(2);
 });
 
 test("prepared dish meal and close actions send current remaining state and reconcile", async () => {
