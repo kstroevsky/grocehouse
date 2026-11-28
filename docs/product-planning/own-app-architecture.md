@@ -226,11 +226,11 @@ flowchart LR
     REM --> EAT
     OUT --> CLOSE[Close dish and discard remaining food]
     CLOSE --> M
-    OUT --> FREEZE[Later freezing extension]
+    OUT --> FREEZE[Move remaining dish to freezer]
     M --> UNDO[Logical reversal / explicit conflict]
 ```
 
-The cooking transaction deducts actual ingredient lots and creates the preparation, recipe reference, nutrition/cost evidence snapshot, and active prepared-food lot **atomically**. A failed output rolls back the cooking effects. Recording optional eating creates a dated meal and consumes the prepared lot once. Closing records remaining food as discard. Freezing, substitutions, recursive recipes, and advanced scaling retain their later delivery scope.
+The cooking transaction deducts actual ingredient lots and creates the preparation, recipe reference, nutrition/cost evidence snapshot, and active prepared-food lot **atomically**. A failed output rolls back the cooking effects. Recording optional eating creates a dated meal and consumes the prepared lot once. Closing records remaining food as discard. The current cooking flow also supports reviewed substitutions, serving scaling, and moving an active prepared remainder from fridge storage to the freezer. Recursive recipes, thaw/shelf-life handling, and advanced yield accounting retain later delivery scope.
 
 The server already persists versioned recipes, previews ingredient availability, cooks into a prepared lot and records eating and closure. The current eating request accepts a positive quantity in a supported unit, expected remaining quantity, an optional timestamp and an optional member ID per meal. Omitted member ID assigns the recorded meal to the acting member. Prototype the explicit percentage reference and assignment UI before changing the wire contract. Household and personal statistics must derive from the recorded meal and never count its preparation movements as eating. [Preparation requests](../../packages/contracts/src/preparations.ts) · [Preparation routes](../../apps/api/src/routes/preparations/preparationRoutes.ts)
 
@@ -242,7 +242,7 @@ Extend the durable, location-scoped stocktake with fridge photos. Package photos
 
 ### Derived recipe, shopping, and nutrition layer
 
-Stock-aware suggestions, recipe saving, actual ingredient use, and assigned meal statistics belong to the first cooking release. The graph below also retains later scaling, substitution, sub-recipe, and shopping capabilities, whose delivery follows the development plan. Their presence here defines reusable interfaces and preserved requirements.
+Stock-aware suggestions, recipe saving, actual ingredient use, assigned meal statistics, serving scaling, and reviewed substitutions belong to the current cooking release. The graph below also retains later sub-recipe and shopping capabilities, whose delivery follows the development plan. Their presence here defines reusable interfaces and preserved requirements.
 
 ```mermaid
 flowchart LR
@@ -516,4 +516,4 @@ The 19 November cross-check reproduced stale review and overlapping PGlite rollb
 - Export/restore the household with original media and history to a separate installation. Test interruption and replay of archived pending commands against preserved committed outcomes.
 - Measure effort and corrections on repeat shops, source/quantity drift, extra photos, provider failures, and actual costs. Keep the 25–40 real redacted receipt corpus across 3–4 retailer scopes and optical camera barcode check visible as outstanding evidence. Preserve purchase-lineage split isolation and never tune on held-out receipts.
 
-Delivery starts from the merged baseline. Finish authenticated shared-deployment and receipt/pantry quality work alongside early statistics, then deliver photos/enrichment and cooking/assigned meals, and complete offline household acceptance and transfer. Shopping lists follow cooking help. Earlier GS1, preferred-unit, sub-recipe, substitution, freezing, advanced accounting and price-analysis requirements retain their backlog and comparator scope.
+Delivery starts from the merged baseline. Finish authenticated shared-deployment and receipt/pantry quality work alongside early statistics, then deliver photos/enrichment and cooking/assigned meals, and complete offline household acceptance and transfer. Shopping lists follow cooking help. Earlier GS1, preferred-unit, sub-recipe, thaw/shelf-life, advanced accounting and price-analysis requirements retain their backlog and comparator scope.
