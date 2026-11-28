@@ -61,6 +61,12 @@ interface RecoveryAssignmentRow extends Record<string, unknown> {
   superseded_at: string | Date | null;
 }
 
+interface RecoveryPhotoDetectionOperationRow extends Record<string, unknown> {
+  id: string;
+  state: "started" | "committed" | "failed";
+  result_json: JsonObject | string | null;
+}
+
 export type RecoveryPhotoDetectionCandidate = Omit<
   ReceiptRecoveryCandidateRequest,
   "candidateId" | "provider" | "providerVersion"
@@ -164,6 +170,27 @@ function recoveryPhotoDetectionClientOperationId(
     .digest("hex")
     .slice(0, 32);
   return `recovery-detect:${digest}`;
+}
+
+function recoveryPhotoDetectionStatus(
+  householdId: string,
+  photo: RecoveryPhotoRow,
+  identity: RecoveryPhotoDetectorIdentity | undefined,
+  operationsById: ReadonlyMap<string, RecoveryPhotoDetectionOperationRow>,
+) {
+  if (!identity) return { state: "unavailable" as const };
+  const operationId = operationStorageId(
+    householdId,
+    recoveryPhotoDetectionClientOperationId(photo, identity),
+  );
+  const operation = operationsById.get(operationId);
+  if (!operation) return { state: "not_started" as const };
+  if (operation.state === "started") return { state: "in_progress" as const };
+  if (operation.state === "committed") return { state: "completed" as const };
+  const result = jsonValue<{ error?: unknown }>(operation.result_json);
+  return typeof result?.error === "string"
+    ? { state: "failed" as const, error: result.error }
+    : { state: "failed" as const };
 }
 
 function normalizeDetectedRecoveryCandidates(
@@ -478,6 +505,7 @@ async function loadRecoveryPhotos(
   householdId: string,
   draftId: string,
   isProvisionalProductId: IsProvisionalProductId,
+  detectorIdentity?: RecoveryPhotoDetectorIdentity,
 ) {
   const draft = await db.query<{ id: string } & Record<string, unknown>>(
     `SELECT id FROM receipt_drafts WHERE id=$1 AND household_id=$2`,
@@ -517,6 +545,26 @@ async function loadRecoveryPhotos(
     [householdId, draftId],
   );
   if (photos.rows.length === 0) return [];
+
+  const detectionOperationIds = detectorIdentity
+    ? photos.rows.map((photo) => operationStorageId(
+        householdId,
+        recoveryPhotoDetectionClientOperationId(photo, detectorIdentity),
+      ))
+    : [];
+  const detectionOperations = detectionOperationIds.length === 0
+    ? []
+    : (await db.query<RecoveryPhotoDetectionOperationRow>(
+        `SELECT id, state, result_json
+           FROM operation_intents
+          WHERE household_id=$1
+            AND kind='receipt-recovery-photo-detection'
+            AND id = ANY($2::text[])`,
+        [householdId, detectionOperationIds],
+      )).rows;
+  const detectionOperationsById = new Map(
+    detectionOperations.map((operation) => [operation.id, operation]),
+  );
 
   const candidates = await db.query<RecoveryCandidateRow>(
     `SELECT c.id, c.recovery_photo_id, c.client_candidate_id, c.provider, c.provider_version,
@@ -563,6 +611,12 @@ async function loadRecoveryPhotos(
     sha256: photo.sha256,
     createdByMemberId: photo.created_by_member_id,
     createdAt: iso(photo.created_at),
+    detection: recoveryPhotoDetectionStatus(
+      householdId,
+      photo,
+      detectorIdentity,
+      detectionOperationsById,
+    ),
     candidates: candidates.rows
       .filter((candidate) => candidate.recovery_photo_id === photo.id)
       .map((candidate) => {
@@ -668,7 +722,7 @@ export function createReceiptRecoveryService({
   return {
     detectRecoveryPhoto,
     loadRecoveryPhotos: (session: DatabaseSession, householdId: string, draftId: string) =>
-      loadRecoveryPhotos(session, householdId, draftId, isProvisionalProductId),
+      loadRecoveryPhotos(session, householdId, draftId, isProvisionalProductId, detectorIdentity),
     requireEditableRecoveryDraft,
     requireRecoveryPhoto,
     persistRecoveryCandidate: (

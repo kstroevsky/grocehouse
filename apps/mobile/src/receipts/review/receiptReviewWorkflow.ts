@@ -52,6 +52,7 @@ export interface ReceiptReviewWorkflowRuntime {
     cacheHit: boolean;
   }>;
   fetchRecoveryPhotos(draftId: string): Promise<RecoveryPhoto[]>;
+  retryRecoveryPhotoDetection(draftId: string, photoId: string): Promise<RecoveryPhoto>;
   hasRecoveryPhotos(): boolean;
   updateActiveDraft(draft: ReviewDraft): void;
   replaceRecoveryPhotos(draftId: string, photos: RecoveryPhoto[]): void;
@@ -234,6 +235,18 @@ export function createReceiptReviewWorkflow(runtime: ReceiptReviewWorkflowRuntim
     return true;
   }
 
+  async function retryRecoveryPhotoDetection(photo: RecoveryPhoto): Promise<boolean> {
+    const context = activeContext(runtime);
+    if (!context) return false;
+    await runtime.retryRecoveryPhotoDetection(context.draftId, photo.clientPhotoId);
+    const photos = await runtime.fetchRecoveryPhotos(context.draftId);
+    if (runtime.isCurrentDraft(context.sessionId, context.draftId)) {
+      runtime.replaceRecoveryPhotos(context.draftId, photos);
+      runtime.setMessage("Package detection retried");
+    }
+    return true;
+  }
+
   async function assignRecoveryEvidence(args: {
     photo: RecoveryPhoto;
     candidate: RecoveryCandidate;
@@ -300,6 +313,7 @@ export function createReceiptReviewWorkflow(runtime: ReceiptReviewWorkflowRuntim
     chooseExternalProduct,
     rejectProductIdentity,
     refreshRecoveryEvidence,
+    retryRecoveryPhotoDetection,
     assignRecoveryEvidence,
     rejectRecoveryEvidence,
     decideDuplicate,

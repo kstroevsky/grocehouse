@@ -70,6 +70,7 @@ function recoveryPhoto(): RecoveryPhoto {
     sha256: "sha-milk",
     createdByMemberId: "member-a",
     createdAt: "2026-11-24T08:00:00.000Z",
+    detection: { state: "completed" },
     candidates: [{
       id: "candidate-milk",
       clientCandidateId: "client-candidate-milk",
@@ -194,6 +195,7 @@ test("recovery assignment exposes labelled touch targets and blocks choices whil
     onTakePhoto: jest.fn(),
     onRetryUpload: jest.fn(async () => true),
     onRefresh: jest.fn(async () => true),
+    onRetryDetection: jest.fn(async () => true),
     onAssign,
     onClearAssignment: jest.fn(),
     onReject: jest.fn(async () => true),
@@ -260,6 +262,7 @@ test("accepted recovery evidence exposes a direct assignment correction", () => 
       onTakePhoto={jest.fn()}
       onRetryUpload={jest.fn(async () => true)}
       onRefresh={jest.fn(async () => true)}
+      onRetryDetection={jest.fn(async () => true)}
       onAssign={jest.fn(async () => true)}
       onClearAssignment={onClearAssignment}
       onReject={jest.fn(async () => true)}
@@ -273,4 +276,37 @@ test("accepted recovery evidence exposes a direct assignment correction", () => 
     productId: "product-milk",
     productResolution: "recovery_photo",
   }));
+});
+
+test("recovery photos distinguish failed, in-progress, and completed empty detection", () => {
+  const onRetryDetection = jest.fn(async () => true);
+  const failed = { ...recoveryPhoto(), id: "failed", clientPhotoId: "failed", detection: { state: "failed" as const, error: "vision timeout" }, candidates: [] };
+  const inProgress = { ...recoveryPhoto(), id: "running", clientPhotoId: "running", detection: { state: "in_progress" as const }, candidates: [] };
+  const completed = { ...recoveryPhoto(), id: "empty", clientPhotoId: "empty", detection: { state: "completed" as const }, candidates: [] };
+
+  render(
+    <RecoveryEvidenceSection
+      draftId="draft-rendered"
+      photos={[failed, inProgress, completed]}
+      pendingUpload={null}
+      lines={[line]}
+      unresolvedLines={[line]}
+      products={recoveryProducts}
+      disabled={false}
+      onChoosePhoto={jest.fn()}
+      onTakePhoto={jest.fn()}
+      onRetryUpload={jest.fn(async () => true)}
+      onRefresh={jest.fn(async () => true)}
+      onRetryDetection={onRetryDetection}
+      onAssign={jest.fn(async () => true)}
+      onClearAssignment={jest.fn()}
+      onReject={jest.fn(async () => true)}
+    />,
+  );
+
+  expect(screen.getByText(/Package detection failed · vision timeout/)).toBeTruthy();
+  expect(screen.getByText("Package detection is in progress.")).toBeTruthy();
+  expect(screen.getByText("No package detections were proposed. The photo is retained for retry or manual reconciliation.")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Retry detection" }));
+  expect(onRetryDetection).toHaveBeenCalledWith(failed);
 });

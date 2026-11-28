@@ -8,6 +8,7 @@ import type {
 
 interface ReceiptReviewActionWorkflow {
   refreshRecoveryEvidence(): Promise<boolean>;
+  retryRecoveryPhotoDetection(photo: RecoveryPhoto): Promise<boolean>;
   assignRecoveryEvidence(args: {
     photo: RecoveryPhoto;
     candidate: RecoveryCandidate;
@@ -43,6 +44,14 @@ export function createReceiptReviewActions(runtime: ReceiptReviewActionsRuntime)
     return runtime.runBusy(async () => {
       await runtime.review.refreshRecoveryEvidence();
     });
+  }
+
+  async function retryRecoveryPhotoDetection(photo: RecoveryPhoto): Promise<boolean> {
+    let retried = false;
+    const completed = await runtime.runBusy(async () => {
+      retried = await runtime.review.retryRecoveryPhotoDetection(photo);
+    });
+    return completed && retried;
   }
 
   async function assignRecoveryEvidence(args: {
@@ -131,6 +140,7 @@ export function createReceiptReviewActions(runtime: ReceiptReviewActionsRuntime)
 
   return {
     refreshRecoveryEvidence,
+    retryRecoveryPhotoDetection,
     assignRecoveryEvidence,
     rejectRecoveryEvidence,
     savePrintedTotal,

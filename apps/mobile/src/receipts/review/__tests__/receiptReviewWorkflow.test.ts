@@ -79,6 +79,7 @@ function harness(overrides: Partial<ReceiptReviewWorkflowRuntime> = {}) {
     fetchProductDetail: async (productId) => productDetail(productId),
     searchExternalProducts: async () => ({ products: [], cacheHit: false }),
     fetchRecoveryPhotos: async () => [],
+    retryRecoveryPhotoDetection: async (draftId, photoId) => ({ id: photoId, clientPhotoId: photoId, detection: { state: "completed" } } as RecoveryPhoto),
     hasRecoveryPhotos: () => false,
     updateActiveDraft: (draft) => {
       currentDraft = draft;
@@ -350,6 +351,37 @@ test("recovery refresh reports a completed fetch but discards evidence after a r
   assert.equal(refreshed, true);
   assert.deepEqual(h.replacedPhotos, []);
   assert.deepEqual(h.messages, []);
+});
+
+test("recovery detection retry refreshes retained evidence without changing receipt lines", async () => {
+  const photos: RecoveryPhoto[] = [{
+    id: "photo-a",
+    clientPhotoId: "photo-a",
+    originalName: "photo-a.jpg",
+    contentType: "image/jpeg",
+    sizeBytes: 100,
+    sha256: "sha-photo-a",
+    createdByMemberId: "member-a",
+    createdAt: "2026-11-28T12:00:00.000Z",
+    detection: { state: "completed" },
+    candidates: [],
+  }];
+  const retryCalls: Array<{ draftId: string; photoId: string }> = [];
+  const h = harness({
+    retryRecoveryPhotoDetection: async (draftId, photoId) => {
+      retryCalls.push({ draftId, photoId });
+      return photos[0]!;
+    },
+    fetchRecoveryPhotos: async () => photos,
+  });
+
+  const retried = await createReceiptReviewWorkflow(h.runtime).retryRecoveryPhotoDetection({ clientPhotoId: "photo-a" } as RecoveryPhoto);
+
+  assert.equal(retried, true);
+  assert.deepEqual(retryCalls, [{ draftId: "draft-a", photoId: "photo-a" }]);
+  assert.deepEqual(h.replacedPhotos, [{ draftId: "draft-a", photos }]);
+  assert.deepEqual(h.recoveryCalls, []);
+  assert.deepEqual(h.messages, ["Package detection retried"]);
 });
 
 test("recovery rejection preserves both revision guards and reports the active result", async () => {

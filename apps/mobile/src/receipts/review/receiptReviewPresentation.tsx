@@ -151,6 +151,7 @@ export function RecoveryEvidenceSection(props: {
   onTakePhoto: () => void;
   onRetryUpload: () => Promise<boolean>;
   onRefresh: () => Promise<boolean>;
+  onRetryDetection: (photo: RecoveryPhoto) => Promise<boolean>;
   onAssign: (args: {
     photo: RecoveryPhoto;
     candidate: RecoveryCandidate;
@@ -216,7 +217,21 @@ export function RecoveryEvidenceSection(props: {
         <View style={styles.recoveryPhotoCard} key={photo.id}>
           <Image source={recoveryPhotoMediaSource(props.draftId, photo.clientPhotoId)} style={styles.recoveryImage} resizeMode="contain" />
           <Text style={styles.note}>{photo.originalName} · {Math.max(1, Math.round(photo.sizeBytes / 1024))} KB</Text>
-          {photo.candidates.length === 0 ? (
+          {photo.detection?.state === "failed" ? (
+            <View style={styles.identityCard}>
+              <Text style={styles.empty}>Package detection failed{photo.detection.error ? ` · ${photo.detection.error}` : "."}</Text>
+              <Button label="Retry detection" disabled={props.disabled} onPress={() => void props.onRetryDetection(photo)} />
+            </View>
+          ) : photo.detection?.state === "in_progress" ? (
+            <Text style={styles.note}>Package detection is in progress.</Text>
+          ) : photo.detection?.state === "not_started" ? (
+            <View style={styles.identityCard}>
+              <Text style={styles.note}>Package detection has not started.</Text>
+              <Button label="Retry detection" disabled={props.disabled} onPress={() => void props.onRetryDetection(photo)} />
+            </View>
+          ) : !photo.detection || photo.detection.state === "unavailable" ? (
+            <Text style={styles.note}>Package detection is unavailable. The photo is retained for manual reconciliation.</Text>
+          ) : photo.candidates.length === 0 ? (
             <Text style={styles.empty}>No package detections were proposed. The photo is retained for retry or manual reconciliation.</Text>
           ) : photo.candidates.map((candidate) => {
             const accepted = candidate.assignments.find((assignment) => assignment.state === "accepted");

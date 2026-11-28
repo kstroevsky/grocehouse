@@ -1018,6 +1018,9 @@ function HouseholdApp(props: {
       onRefreshRecoveryEvidence={() => receiptReviewActions
         ? receiptReviewActions.refreshRecoveryEvidence()
         : Promise.resolve(false)}
+      onRetryRecoveryDetection={(photo) => receiptReviewActions
+        ? receiptReviewActions.retryRecoveryPhotoDetection(photo)
+        : Promise.resolve(false)}
       onAssignRecoveryEvidence={(args) => receiptReviewActions
         ? receiptReviewActions.assignRecoveryEvidence(args)
         : Promise.resolve(false)}

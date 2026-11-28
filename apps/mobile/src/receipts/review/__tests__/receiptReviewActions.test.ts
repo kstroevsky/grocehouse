@@ -23,6 +23,10 @@ function runtime(overrides: Partial<ReceiptReviewActionsRuntime> = {}) {
         calls.push("refresh-recovery");
         return true;
       },
+      retryRecoveryPhotoDetection: async () => {
+        calls.push("retry-recovery-detection");
+        return true;
+      },
       assignRecoveryEvidence: async (args) => {
         calls.push(`assign:${args.productId}`);
         return true;
@@ -107,10 +111,12 @@ test("recovery evidence actions preserve completion and mutation outcomes", asyn
   const actions = createReceiptReviewActions(state.runtime);
 
   assert.equal(await actions.refreshRecoveryEvidence(), true);
+  assert.equal(await actions.retryRecoveryPhotoDetection(photo), true);
   assert.equal(await actions.assignRecoveryEvidence({ photo, candidate, line, productId: product.id }), true);
   assert.equal(await actions.rejectRecoveryEvidence(photo, candidate), true);
   assert.deepEqual(state.calls, [
     "busy", "refresh-recovery",
+    "busy", "retry-recovery-detection",
     "busy", "assign:product-1",
     "busy", "reject-recovery",
   ]);

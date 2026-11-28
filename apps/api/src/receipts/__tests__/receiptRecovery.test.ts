@@ -60,6 +60,10 @@ interface RecoveryCandidate {
 interface RecoveryPhoto {
   clientPhotoId: string;
   sha256: string;
+  detection: {
+    state: "unavailable" | "not_started" | "in_progress" | "completed" | "failed";
+    error?: string;
+  };
   candidates: RecoveryCandidate[];
 }
 
@@ -143,6 +147,19 @@ async function uploadPhoto(
     url: `/receipt-drafts/${encodeURIComponent(draftId)}/recovery-photos?photoId=${encodeURIComponent(photoId)}`,
     headers: { ...headers(access), "content-type": multipartBody.contentType },
     payload: multipartBody.body,
+  });
+}
+
+async function retryPhotoDetection(
+  app: FastifyInstance,
+  access: Access,
+  draftId: string,
+  photoId: string,
+) {
+  return app.inject({
+    method: "POST",
+    url: `/receipt-drafts/${encodeURIComponent(draftId)}/recovery-photos/${encodeURIComponent(photoId)}/detection`,
+    headers: headers(access),
   });
 }
 
@@ -649,7 +666,9 @@ test("empty recovery detections are durable and do not call the provider again",
 
     const first = await uploadPhoto(app, accessA, draft.id, "photo-empty-detector-001", bytes);
     assert.equal(first.statusCode, 200, first.body);
-    assert.equal(first.json<{ recoveryPhoto: RecoveryPhoto }>().recoveryPhoto.candidates.length, 0);
+    const firstPhoto = first.json<{ recoveryPhoto: RecoveryPhoto }>().recoveryPhoto;
+    assert.equal(firstPhoto.candidates.length, 0);
+    assert.deepEqual(firstPhoto.detection, { state: "completed" });
     const repeated = await uploadPhoto(app, accessA, draft.id, "photo-empty-detector-001", bytes);
     assert.equal(repeated.statusCode, 200, repeated.body);
     assert.equal(detectorCalls, 1);
@@ -693,11 +712,21 @@ test("failed recovery detection keeps the photo durable and can be retried", asy
     const retained = await readRecovery(app, accessA, draft.id);
     assert.equal(retained.length, 1);
     assert.equal(retained[0]?.candidates.length, 0);
+    assert.deepEqual(retained[0]?.detection, {
+      state: "failed",
+      error: "temporary detector failure",
+    });
 
-    const retried = await uploadPhoto(app, accessA, draft.id, "photo-detector-retry-001", bytes);
+    const retried = await retryPhotoDetection(app, accessA, draft.id, "photo-detector-retry-001");
     assert.equal(retried.statusCode, 200, retried.body);
     assert.equal(detectorCalls, 2);
-    assert.equal(retried.json<{ recoveryPhoto: RecoveryPhoto }>().recoveryPhoto.candidates.length, 1);
+    const retriedPhoto = retried.json<{ recoveryPhoto: RecoveryPhoto }>().recoveryPhoto;
+    assert.equal(retriedPhoto.candidates.length, 1);
+    assert.deepEqual(retriedPhoto.detection, { state: "completed" });
+
+    const committedRetry = await retryPhotoDetection(app, accessA, draft.id, "photo-detector-retry-001");
+    assert.equal(committedRetry.statusCode, 200, committedRetry.body);
+    assert.equal(detectorCalls, 2);
 
     const operation = await db.query<{ state: string } & Record<string, unknown>>(
       `SELECT state

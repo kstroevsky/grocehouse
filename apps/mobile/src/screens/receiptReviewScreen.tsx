@@ -51,6 +51,7 @@ export function ReceiptReviewScreen(props: {
   onTakeRecoveryPhoto: () => void;
   onRetryRecoveryUpload: () => Promise<boolean>;
   onRefreshRecoveryEvidence: () => Promise<boolean>;
+  onRetryRecoveryDetection: (photo: RecoveryPhoto) => Promise<boolean>;
   onAssignRecoveryEvidence: (args: {
     photo: RecoveryPhoto;
     candidate: RecoveryCandidate;
@@ -191,6 +192,7 @@ export function ReceiptReviewScreen(props: {
             onTakePhoto={props.onTakeRecoveryPhoto}
             onRetryUpload={props.onRetryRecoveryUpload}
             onRefresh={props.onRefreshRecoveryEvidence}
+            onRetryDetection={props.onRetryRecoveryDetection}
             onAssign={props.onAssignRecoveryEvidence}
             onClearAssignment={props.onRejectProduct}
             onReject={props.onRejectRecoveryEvidence}
