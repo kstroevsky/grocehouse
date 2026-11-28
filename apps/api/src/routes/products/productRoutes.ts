@@ -18,7 +18,8 @@ import {
 } from "../../products/productCatalog.js";
 
 const OPEN_PRICES_LOOKUP_TTL_MS = 12 * 60 * 60 * 1000;
-const USDA_LOOKUP_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const USDA_FOUND_LOOKUP_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const USDA_NOT_FOUND_LOOKUP_TTL_MS = 24 * 60 * 60 * 1000;
 
 interface ProductRouteDependencies {
   db: Database;
@@ -133,7 +134,7 @@ export function registerExternalProductDataRoutes(
         lookupKey,
         candidates.length > 0 ? "found" : "not_found",
         candidates,
-        USDA_LOOKUP_TTL_MS,
+        candidates.length > 0 ? USDA_FOUND_LOOKUP_TTL_MS : USDA_NOT_FOUND_LOOKUP_TTL_MS,
       );
       return { candidates, cacheHit: false };
     } catch (error) {
@@ -171,7 +172,7 @@ export function registerExternalProductDataRoutes(
       } catch (error) {
         throw apiError(502, error instanceof Error ? error.message : "USDA food details lookup failed");
       }
-      await writeLookupCache(db, "usda_fooddata_central_detail", lookupKey, "found", food, USDA_LOOKUP_TTL_MS);
+      await writeLookupCache(db, "usda_fooddata_central_detail", lookupKey, "found", food, USDA_FOUND_LOOKUP_TTL_MS);
     }
     await persistUsdaFoodMapping(db, product.id, parsed.data.fdcId, food);
     return { detail: await loadProductDetail(db, product.id), cacheHit: Boolean(cached) };

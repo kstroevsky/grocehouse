@@ -58,6 +58,7 @@ test("Open Food Facts v3 success response resolves the exact requested barcode",
       code: validBarcode,
       product_name_de: "Green ice tea strawberry",
       brands: "Lipton",
+      countries_tags: ["en:netherlands"],
       quantity: "1,5 l",
       product_quantity: 1.5,
       product_quantity_unit: "l",
@@ -71,6 +72,7 @@ test("Open Food Facts v3 success response resolves the exact requested barcode",
   assert.equal(product.barcode, validBarcode);
   assert.equal(product.displayName, "Green ice tea strawberry");
   assert.equal(product.brand, "Lipton");
+  assert.deepEqual(product.marketTags, ["en:netherlands"]);
   assert.deepEqual(product.packageQuantity, { value: 1.5, unit: "l" });
   assert.equal(product.ingredients, "Water, tea extract");
 });
