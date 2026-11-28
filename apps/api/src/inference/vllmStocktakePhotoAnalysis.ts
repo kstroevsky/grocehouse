@@ -115,12 +115,19 @@ function stableId(prefix: "proposal" | "follow-up", value: unknown): string {
 }
 
 function proposalIdentity(proposal: z.infer<typeof modelProposalSchema>) {
-  return {
+  const identity = {
     displayName: proposal.displayName.trim().toLocaleLowerCase("en"),
     stocktakeItemId: proposal.stocktakeItemId ?? null,
     barcode: proposal.barcode ?? null,
-    evidenceObservationIds: [...proposal.evidenceObservationIds].sort(),
+    packageState: proposal.packageState,
+    quantity: proposal.quantity,
   };
+  return proposal.quantity.status === "unknown"
+    ? identity
+    : {
+        ...identity,
+        evidenceObservationIds: [...proposal.evidenceObservationIds].sort(),
+      };
 }
 
 function normalizeModelAnalysis(
@@ -135,41 +142,65 @@ function normalizeModelAnalysis(
   const observationViewTypes = new Map(
     input.observations.map((observation) => [observation.id, observation.viewType] as const),
   );
-  const proposals = parsed.data.proposals.map((proposal) => {
+  const normalizedModelProposals = parsed.data.proposals.map((proposal) => {
     const hasBarcodeEvidence = proposal.evidenceObservationIds.some(
       (observationId) => observationViewTypes.get(observationId) === "barcode",
     );
     const { barcode, ...proposalWithoutBarcode } = proposal;
-    const normalizedProposal = barcode && hasBarcodeEvidence
+    return barcode && hasBarcodeEvidence
       ? proposal
       : proposalWithoutBarcode;
-    return {
-      ...normalizedProposal,
-      proposalId: stableId("proposal", proposalIdentity(normalizedProposal)),
-    };
   });
-  const proposalIds = proposals.map((proposal) => proposal.proposalId);
-  const followUps = parsed.data.followUps.map((followUp) => {
+  const proposalKeys = normalizedModelProposals.map((proposal) => JSON.stringify(proposalIdentity(proposal)));
+  const proposalsByKey = new Map<string, z.infer<typeof modelProposalSchema>>();
+  for (const [index, proposal] of normalizedModelProposals.entries()) {
+    const key = proposalKeys[index]!;
+    const existing = proposalsByKey.get(key);
+    if (!existing) {
+      proposalsByKey.set(key, { ...proposal, evidenceObservationIds: [...proposal.evidenceObservationIds] });
+      continue;
+    }
+    proposalsByKey.set(key, {
+      ...existing,
+      confidence: Math.max(existing.confidence, proposal.confidence),
+      evidenceObservationIds: [...new Set([
+        ...existing.evidenceObservationIds,
+        ...proposal.evidenceObservationIds,
+      ])],
+    });
+  }
+  const proposalIdByKey = new Map<string, string>();
+  const proposals = [...proposalsByKey.entries()].map(([key, proposal]) => {
+    const proposalId = stableId("proposal", proposalIdentity(proposal));
+    proposalIdByKey.set(key, proposalId);
+    return { ...proposal, proposalId };
+  });
+  const proposalIdsByModelIndex = proposalKeys.map((key) => proposalIdByKey.get(key)!);
+  const followUpsById = new Map<string, StocktakePhotoAnalysis["followUps"][number]>();
+  for (const followUp of parsed.data.followUps) {
     if (new Set(followUp.relatedProposalIndexes).size !== followUp.relatedProposalIndexes.length) {
       throw new Error("vLLM structured stocktake content repeated a related proposal index");
     }
-    const relatedProposalIds = followUp.relatedProposalIndexes.map((proposalIndex) => {
-      const proposalId = proposalIds[proposalIndex];
+    const relatedProposalIds = [...new Set(followUp.relatedProposalIndexes.map((proposalIndex) => {
+      const proposalId = proposalIdsByModelIndex[proposalIndex];
       if (!proposalId) {
         throw new Error("vLLM structured stocktake content referenced an unknown proposal index");
       }
       return proposalId;
-    });
+    }))];
     const { relatedProposalIndexes: _relatedProposalIndexes, ...publicFollowUp } = followUp;
-    return {
+    const requestId = stableId("follow-up", {
+      viewType: followUp.viewType,
+      relatedProposalIds: [...relatedProposalIds].sort(),
+    });
+    if (followUpsById.has(requestId)) continue;
+    followUpsById.set(requestId, {
       ...publicFollowUp,
-      requestId: stableId("follow-up", {
-        viewType: followUp.viewType,
-        relatedProposalIds: [...relatedProposalIds].sort(),
-      }),
+      requestId,
       relatedProposalIds,
-    };
-  });
+    });
+  }
+  const followUps = [...followUpsById.values()];
 
   return validateStocktakePhotoAnalysis(input, { proposals, followUps });
 }
