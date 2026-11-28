@@ -3,6 +3,7 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import {
   applyStocktakeRequestSchema,
   createStocktakeRequestSchema,
+  resolveStocktakePhotoBarcodeRequestSchema,
   uploadStocktakeObservationQuerySchema,
   updateStocktakeItemRequestSchema,
 } from "@groceries/contracts";
@@ -18,6 +19,7 @@ import { lockOperationKey, payloadHash, readExistingOperation } from "../../oper
 import {
   collectStocktakePhotoLabelEnrichments,
   enrichStocktakePhotoAnalysisProducts,
+  resolveStocktakePhotoBarcodeFollowUp,
   type StocktakePhotoAnalyzer,
   validateStocktakePhotoAnalysis,
 } from "../../inventory/stocktakePhotoAnalysis.js";
@@ -25,6 +27,7 @@ import {
   lookupExactOpenFoodFactsProduct,
   persistProductEnrichmentField,
 } from "../../products/productCatalog.js";
+import { normalizeGtin } from "../../products/productData.js";
 
 type ApiError = (statusCode: number, message: string) => Error & { statusCode: number };
 type StocktakeReader = (db: DatabaseSession, householdId: string, clientSessionId: string) => Promise<StocktakeSession>;
@@ -426,6 +429,62 @@ export function registerStocktakeRoutes(
         request.log.error({ err: error }, "Stocktake photo analysis failed");
         throw apiError(502, "Stocktake photo analysis failed");
       }
+    },
+  );
+
+  app.post<{ Params: { sessionId: string } }>(
+    "/stocktakes/:sessionId/resolve-photo-barcode",
+    async (request) => {
+      const access = accessFor(request);
+      const parsed = resolveStocktakePhotoBarcodeRequestSchema.safeParse(request.body);
+      if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "Invalid stocktake barcode request");
+      await requireOpenStocktake(db, access.householdId, request.params.sessionId, apiError);
+      const stocktake = await loadStocktake(db, access.householdId, request.params.sessionId);
+      const observationRows = await loadStocktakeAnalysisObservations(
+        db,
+        access.householdId,
+        request.params.sessionId,
+      );
+      const analysisInput = {
+        sessionId: stocktake.id,
+        locationScope: stocktake.locationScope,
+        items: stocktake.items,
+        observations: observationRows.map((observation) => ({
+          id: observation.client_observation_id,
+          viewType: observation.view_type,
+          contentType: observation.content_type,
+          capturedAt: normalizedOptionalTimestamp(observation.captured_at),
+          image: Buffer.alloc(0),
+        })),
+      };
+
+      let barcode: string;
+      try {
+        barcode = normalizeGtin(parsed.data.barcode, parsed.data.barcodeType);
+      } catch (error) {
+        throw apiError(400, error instanceof Error ? error.message : "Invalid barcode");
+      }
+
+      let resolved;
+      try {
+        const validated = validateStocktakePhotoAnalysis(analysisInput, parsed.data.analysis);
+        resolved = resolveStocktakePhotoBarcodeFollowUp(validated, {
+          requestId: parsed.data.requestId,
+          proposalId: parsed.data.proposalId,
+          barcode,
+        });
+      } catch (error) {
+        throw apiError(409, error instanceof Error ? error.message : "Stocktake barcode follow-up could not be resolved");
+      }
+
+      const analysis = await enrichStocktakePhotoAnalysisProducts(
+        analysisInput,
+        resolved,
+        async (resolvedBarcode) => (
+          await lookupExactOpenFoodFactsProduct(db, resolvedBarcode)
+        ).persistedProduct?.id,
+      );
+      return { analysis };
     },
   );
 

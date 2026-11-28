@@ -16,6 +16,25 @@ import { StocktakeScreen } from "../stocktakeScreen";
 import { CookScreen, deriveCookInputs, rankRecipeSuggestions } from "../cookScreen";
 import { HouseholdTransferScreen } from "../householdTransferScreen";
 
+jest.mock("expo-camera", () => {
+  const React = require("react");
+  const { View } = require("react-native");
+  const grantedPermission = {
+    granted: true,
+    status: "granted",
+    canAskAgain: true,
+    expires: "never",
+  };
+  return {
+    CameraView: (props: object) => React.createElement(View, { ...props, testID: "barcode-camera" }),
+    useCameraPermissions: () => [
+      grantedPermission,
+      jest.fn(async () => grantedPermission),
+      jest.fn(async () => grantedPermission),
+    ],
+  };
+});
+
 function packagedProductDetail(barcode?: string): ProductDetail {
   return {
     product: {
@@ -1513,6 +1532,7 @@ test("stocktake validates the rendered count input before dispatching review act
     onMarkOpened: jest.fn(),
     onOpenProductDetail: jest.fn(),
     onAnalyzePhotos,
+    onResolveBarcode: jest.fn(),
     onChooseObservation,
     onTakeObservation,
     onApply: jest.fn(),
@@ -1560,6 +1580,7 @@ test("stocktake presents photo proposals and lets follow-ups capture the request
   const onReviewItem = jest.fn();
   const onMarkOpened = jest.fn();
   const onOpenProductDetail = jest.fn();
+  const onResolveBarcode = jest.fn(async () => undefined);
   const onChooseObservation = jest.fn();
   const onTakeObservation = jest.fn();
   render(
@@ -1616,6 +1637,7 @@ test("stocktake presents photo proposals and lets follow-ups capture the request
       onMarkOpened={onMarkOpened}
       onOpenProductDetail={onOpenProductDetail}
       onAnalyzePhotos={onAnalyzePhotos}
+      onResolveBarcode={onResolveBarcode}
       onChooseObservation={onChooseObservation}
       onTakeObservation={onTakeObservation}
       onApply={jest.fn()}
@@ -1645,6 +1667,17 @@ test("stocktake presents photo proposals and lets follow-ups capture the request
   expect(onReviewItem).not.toHaveBeenCalled();
   fireEvent.press(screen.getByRole("button", { name: "View product facts" }));
   expect(onOpenProductDetail).toHaveBeenCalledWith("product-milk");
+
+  fireEvent.press(screen.getByRole("button", { name: "Scan barcode" }));
+  const barcodeCamera = screen.getByTestId("barcode-camera");
+  fireEvent(barcodeCamera, "barcodeScanned", { data: " 5410126262025 ", type: "ean13" });
+  expect(onResolveBarcode).toHaveBeenCalledWith(
+    "follow-up-barcode",
+    "proposal-milk",
+    "5410126262025",
+    undefined,
+  );
+  expect(screen.queryByTestId("barcode-camera")).toBeNull();
 
   fireEvent.press(screen.getByRole("button", { name: "Take Barcode photo" }));
   expect(onTakeObservation).toHaveBeenCalledWith("barcode", true);
@@ -1724,6 +1757,7 @@ test("stocktake photo quantity requires explicit save before a durable item upda
     onMarkOpened: jest.fn(),
     onOpenProductDetail: jest.fn(),
     onAnalyzePhotos: jest.fn(),
+    onResolveBarcode: jest.fn(),
     onChooseObservation: jest.fn(),
     onTakeObservation: jest.fn(),
     onApply: jest.fn(),
@@ -1788,6 +1822,7 @@ test("stocktake withholds photo-count prefill while compatible quantities still 
       onMarkOpened={jest.fn()}
       onOpenProductDetail={jest.fn()}
       onAnalyzePhotos={jest.fn()}
+      onResolveBarcode={jest.fn()}
       onChooseObservation={jest.fn()}
       onTakeObservation={jest.fn()}
       onApply={jest.fn()}

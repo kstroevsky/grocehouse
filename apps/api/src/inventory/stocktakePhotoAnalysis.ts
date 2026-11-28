@@ -35,6 +35,38 @@ function hasDuplicates(values: readonly string[]): boolean {
   return new Set(values).size !== values.length;
 }
 
+export function resolveStocktakePhotoBarcodeFollowUp(
+  analysis: StocktakePhotoAnalysis,
+  args: {
+    requestId: string;
+    proposalId: string;
+    barcode: string;
+  },
+): StocktakePhotoAnalysis {
+  const followUp = analysis.followUps.find((candidate) => candidate.requestId === args.requestId);
+  if (!followUp) throw new Error(`Stocktake photo follow-up ${args.requestId} was not found`);
+  if (followUp.viewType !== "barcode") {
+    throw new Error(`Stocktake photo follow-up ${args.requestId} is not a barcode request`);
+  }
+  if (!followUp.relatedProposalIds.includes(args.proposalId)) {
+    throw new Error(`Stocktake photo follow-up ${args.requestId} does not reference proposal ${args.proposalId}`);
+  }
+  const proposal = analysis.proposals.find((candidate) => candidate.proposalId === args.proposalId);
+  if (!proposal) throw new Error(`Stocktake photo proposal ${args.proposalId} was not found`);
+  if (proposal.barcode && proposal.barcode !== args.barcode) {
+    throw new Error(`Stocktake photo proposal ${args.proposalId} already has a different barcode`);
+  }
+
+  return {
+    proposals: analysis.proposals.map((candidate) => (
+      candidate.proposalId === args.proposalId
+        ? { ...candidate, barcode: args.barcode }
+        : candidate
+    )),
+    followUps: analysis.followUps.filter((candidate) => candidate.requestId !== args.requestId),
+  };
+}
+
 export function validateStocktakePhotoAnalysis(
   input: StocktakePhotoAnalysisInput,
   analysis: unknown,

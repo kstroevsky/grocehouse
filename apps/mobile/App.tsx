@@ -15,6 +15,7 @@ import {
   fetchRecipes,
   lookupDraftLineBarcode,
   previewRecipeVersion,
+  resolveStocktakePhotoBarcode,
   saveRecipeVersion,
   ApiRequestError,
   uploadStocktakeObservation,
@@ -511,6 +512,29 @@ function HouseholdApp(props: {
     void actionFeedback.runBusy(() => analyzeStocktakePhotosFor(stocktake));
   }
 
+  function resolveActiveStocktakeBarcode(
+    requestId: string,
+    proposalId: string,
+    barcode: string,
+    barcodeType?: "upc_e",
+  ): void {
+    const stocktake = householdState.stocktake;
+    const currentAnalysis = stocktakePhotoAnalysis;
+    if (!stocktake || currentAnalysis?.sessionId !== stocktake.id) return;
+    void actionFeedback.runBusy(async () => {
+      const analysis = await resolveStocktakePhotoBarcode({
+        sessionId: stocktake.id,
+        analysis: currentAnalysis.analysis,
+        requestId,
+        proposalId,
+        barcode,
+        ...(barcodeType ? { barcodeType } : {}),
+      });
+      setStocktakePhotoAnalysis({ sessionId: stocktake.id, analysis });
+      actionFeedback.setMessage(`Barcode ${barcode} linked to the stocktake photo proposal.`);
+    });
+  }
+
   function openCookScreen(): void {
     setScreen("cook");
     setRecipeSuggestions([]);
@@ -808,6 +832,7 @@ function HouseholdApp(props: {
       }}
       onOpenProductDetail={(productId) => void openProductDetail(productId, "stocktake")}
       onAnalyzePhotos={analyzeActiveStocktakePhotos}
+      onResolveBarcode={resolveActiveStocktakeBarcode}
       onChooseObservation={(viewType) => void stocktakeObservationActions.chooseObservation(viewType)}
       onTakeObservation={(viewType) => void stocktakeObservationActions.takeObservation(viewType)}
       onApply={() => void stocktakeActions?.apply()}

@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   applyStocktakeRequestSchema,
   createStocktakeRequestSchema,
+  resolveStocktakePhotoBarcodeRequestSchema,
   stocktakePhotoAnalysisSchema,
   uploadStocktakeObservationQuerySchema,
   undoMovementRequestSchema,
@@ -82,6 +83,33 @@ test("stocktake photo analysis keeps unknown quantities and targeted follow-ups 
       }],
     }],
   }).success, false);
+});
+
+test("stocktake barcode follow-up resolution validates analysis and scanner identity", () => {
+  const analysis = {
+    proposals: [{
+      proposalId: "proposal-1",
+      displayName: "Opened yogurt",
+      packageState: "opened" as const,
+      quantity: { status: "unknown" as const },
+      confidence: 0.78,
+      evidenceObservationIds: ["fridge-view-0001"],
+    }],
+    followUps: [{
+      requestId: "follow-up-barcode",
+      viewType: "barcode" as const,
+      prompt: "Scan the yogurt barcode.",
+      relatedProposalIds: ["proposal-1"],
+    }],
+  };
+  const payload = {
+    analysis,
+    requestId: "follow-up-barcode",
+    proposalId: "proposal-1",
+    barcode: "5410126262025",
+  };
+  assert.deepEqual(resolveStocktakePhotoBarcodeRequestSchema.parse(payload), payload);
+  assert.equal(resolveStocktakePhotoBarcodeRequestSchema.safeParse({ ...payload, barcode: "123" }).success, false);
 });
 
 test("count and skip actions preserve their distinct expected-state payloads", () => {

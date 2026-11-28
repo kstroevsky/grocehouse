@@ -57,6 +57,30 @@ export async function analyzeStocktakePhotos(sessionId: string): Promise<Stockta
   return result.analysis;
 }
 
+export async function resolveStocktakePhotoBarcode(args: {
+  sessionId: string;
+  analysis: StocktakePhotoAnalysis;
+  requestId: string;
+  proposalId: string;
+  barcode: string;
+  barcodeType?: "upc_e";
+}): Promise<StocktakePhotoAnalysis> {
+  const result = await requestJson<{ analysis: StocktakePhotoAnalysis }>(
+    `/stocktakes/${encodeURIComponent(args.sessionId)}/resolve-photo-barcode`,
+    {
+      method: "POST",
+      body: JSON.stringify({
+        analysis: args.analysis,
+        requestId: args.requestId,
+        proposalId: args.proposalId,
+        barcode: args.barcode,
+        ...(args.barcodeType ? { barcodeType: args.barcodeType } : {}),
+      }),
+    },
+  );
+  return result.analysis;
+}
+
 export async function updateStocktakeItem(args: {
   sessionId: string;
   itemId: string;

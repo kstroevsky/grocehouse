@@ -102,6 +102,16 @@ export const stocktakePhotoAnalysisSchema = z.object({
 
 export type StocktakePhotoAnalysis = z.infer<typeof stocktakePhotoAnalysisSchema>;
 
+export const resolveStocktakePhotoBarcodeRequestSchema = z.object({
+  analysis: stocktakePhotoAnalysisSchema,
+  requestId: z.string().trim().min(1).max(80),
+  proposalId: z.string().trim().min(1).max(80),
+  barcode: z.string().trim().min(8).max(32),
+  barcodeType: z.enum(["upc_e"]).optional(),
+});
+
+export type ResolveStocktakePhotoBarcodeRequest = z.infer<typeof resolveStocktakePhotoBarcodeRequestSchema>;
+
 const stocktakeItemExpectedStateSchema = z.discriminatedUnion("expectedState", [
   z.object({ expectedState: z.literal("unseen") }),
   z.object({ expectedState: z.literal("skipped") }),

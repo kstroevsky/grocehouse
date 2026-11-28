@@ -698,6 +698,108 @@ test("stocktake photo analysis enriches an unmatched barcode with exact product 
   assert.equal(labelBrand?.confidence, 0.94);
 });
 
+test("stocktake scanner barcode resolves a targeted follow-up without changing household stock history", async (context) => {
+  const barcode = "5410126262025";
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async () => new Response(JSON.stringify({
+    status: "success",
+    product: {
+      code: barcode,
+      product_name: "Philadelphia",
+      brands: "Philadelphia",
+      quantity: "175 g",
+    },
+  }), { status: 200, headers: { "content-type": "application/json" } })) as typeof fetch;
+  context.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  const { app } = await createTestServer({
+    databaseUrl: postgresDatabaseUrl ?? "pglite:",
+    resetDatabase: postgresDatabaseUrl !== undefined,
+  });
+  context.after(() => app.close());
+
+  await createConfirmedLots(app, "stocktake-photo-scanner-resolution-1");
+  const stocktake = await createStocktake(app, "stocktake-session-scanner-resolution-0001", "fridge");
+  const observationId = "stocktake-photo-scanner-overview-0001";
+  const uploaded = await uploadStocktakeObservation(
+    app,
+    stocktake.id,
+    observationId,
+    jpegBytes("overview"),
+    "overview",
+  );
+  assert.equal(uploaded.statusCode, 200, uploaded.body);
+
+  const analysis = {
+    proposals: [{
+      proposalId: "proposal-philadelphia",
+      displayName: "PHILADELPHIA",
+      packageState: "opened",
+      quantity: { status: "unknown" },
+      confidence: 0.95,
+      evidenceObservationIds: [observationId],
+    }],
+    followUps: [{
+      requestId: "follow-up-philadelphia-barcode",
+      viewType: "barcode",
+      prompt: "Confirm the PHILADELPHIA barcode.",
+      relatedProposalIds: ["proposal-philadelphia"],
+    }],
+  };
+  const payload = {
+    analysis,
+    requestId: "follow-up-philadelphia-barcode",
+    proposalId: "proposal-philadelphia",
+    barcode,
+  };
+  const stateUrls = ["/pantry", "/history/purchases", "/history/movements", "/history/prices"];
+  const before = await Promise.all(stateUrls.map(async (url) => (await app.inject({ method: "GET", url })).body));
+
+  const invalidBarcode = await app.inject({
+    method: "POST",
+    url: `/stocktakes/${encodeURIComponent(stocktake.id)}/resolve-photo-barcode`,
+    payload: { ...payload, barcode: "123" },
+  });
+  assert.equal(invalidBarcode.statusCode, 400, invalidBarcode.body);
+
+  const staleFollowUp = await app.inject({
+    method: "POST",
+    url: `/stocktakes/${encodeURIComponent(stocktake.id)}/resolve-photo-barcode`,
+    payload: { ...payload, requestId: "follow-up-from-stale-analysis" },
+  });
+  assert.equal(staleFollowUp.statusCode, 409, staleFollowUp.body);
+
+  const first = await app.inject({
+    method: "POST",
+    url: `/stocktakes/${encodeURIComponent(stocktake.id)}/resolve-photo-barcode`,
+    payload,
+  });
+  assert.equal(first.statusCode, 200, first.body);
+  const firstAnalysis = first.json<{
+    analysis: {
+      proposals: Array<{ barcode?: string; productId?: string; quantity: { status: string } }>;
+      followUps: unknown[];
+    };
+  }>().analysis;
+  assert.equal(firstAnalysis.proposals[0]?.barcode, barcode);
+  assert.equal(firstAnalysis.proposals[0]?.productId, `gtin:${barcode}`);
+  assert.equal(firstAnalysis.proposals[0]?.quantity.status, "unknown");
+  assert.deepEqual(firstAnalysis.followUps, []);
+
+  const retry = await app.inject({
+    method: "POST",
+    url: `/stocktakes/${encodeURIComponent(stocktake.id)}/resolve-photo-barcode`,
+    payload,
+  });
+  assert.equal(retry.statusCode, 200, retry.body);
+  assert.deepEqual(retry.json(), first.json());
+
+  const after = await Promise.all(stateUrls.map(async (url) => (await app.inject({ method: "GET", url })).body));
+  assert.deepEqual(after, before);
+});
+
 test("stocktake photo analysis rejects invalid analyzer references", async (context) => {
   const { app } = await createTestServer({
     databaseUrl: postgresDatabaseUrl ?? "pglite:",
