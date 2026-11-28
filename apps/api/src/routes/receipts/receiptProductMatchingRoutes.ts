@@ -220,7 +220,7 @@ export function registerReceiptProductDecisionRoutes(
         await supersedeRecoveryAssignmentsForLine(
           tx,
           request.params.lineId,
-          body.action === "reject" ? "rejected" : "proposed",
+          "proposed",
         );
       }
       await tx.query(
