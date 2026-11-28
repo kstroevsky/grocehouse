@@ -862,6 +862,165 @@ test("cook re-previews and commits reviewed amounts for multiple ingredients", (
   ], reviewedOverrides);
 });
 
+test("cook re-previews stored substitutions before committing batch-specific ingredient use", () => {
+  const pantry = [pantryItem(1), pantryItem(2)];
+  const onPreviewRecipe = jest.fn();
+  const onCookRecipe = jest.fn();
+  const onReviewedIngredientAmountsChange = jest.fn();
+  const recipeDefinition = {
+    id: "recipe-substitution",
+    version: 4,
+    name: "Substitution bowl",
+    servings: 1,
+    ingredients: [{
+      id: "ingredient-1",
+      kind: "product" as const,
+      productId: pantry[0].productId,
+      quantity: { value: 1, unit: "piece" as const },
+      substitutions: [{
+        id: "use-second-product",
+        productId: pantry[1].productId,
+        quantity: { value: 0.5, unit: "piece" as const },
+        status: "estimated" as const,
+        provenance: { kind: "package_label" },
+      }],
+    }],
+  };
+  const originalPreview = {
+    recipe: { id: recipeDefinition.id, version: recipeDefinition.version, name: recipeDefinition.name },
+    servings: 1,
+    availability: {
+      status: "exact" as const,
+      issues: [],
+      demands: [{
+        ingredientPath: ["ingredient-1"],
+        productId: pantry[0].productId,
+        required: { value: 1, unit: "piece" as const },
+        available: { value: 2, unit: "piece" as const },
+        missing: { value: 0, unit: "piece" as const },
+        status: "exact" as const,
+        candidateLots: [{
+          lotId: pantry[0].lotId,
+          remaining: { value: 2, unit: "piece" as const, dimension: "count" as const },
+          conversion: {
+            status: "exact" as const,
+            input: { value: 2, unit: "piece" as const },
+            output: { value: 2, unit: "piece" as const },
+            path: [],
+          },
+        }],
+        conversionGapLotIds: [],
+      }],
+    },
+  };
+  const substitutedPreview = {
+    ...originalPreview,
+    availability: {
+      status: "estimated" as const,
+      issues: [],
+      demands: [{
+        ingredientPath: ["ingredient-1"],
+        productId: pantry[1].productId,
+        required: { value: 0.5, unit: "piece" as const },
+        available: { value: 3, unit: "piece" as const },
+        missing: { value: 0, unit: "piece" as const },
+        status: "estimated" as const,
+        candidateLots: [{
+          lotId: pantry[1].lotId,
+          remaining: { value: 3, unit: "piece" as const, dimension: "count" as const },
+          conversion: {
+            status: "exact" as const,
+            input: { value: 3, unit: "piece" as const },
+            output: { value: 3, unit: "piece" as const },
+            path: [],
+          },
+        }],
+        conversionGapLotIds: [],
+      }],
+    },
+  };
+  const reviewedSubstitutedPreview = {
+    ...substitutedPreview,
+    availability: {
+      ...substitutedPreview.availability,
+      demands: [{
+        ...substitutedPreview.availability.demands[0],
+        required: { value: 0.75, unit: "piece" as const },
+      }],
+    },
+  };
+  const selectionOverride = {
+    ingredientPath: ["ingredient-1"],
+    selection: { kind: "substitution" as const, substitutionId: "use-second-product" },
+  };
+  const reviewedOverride = {
+    ...selectionOverride,
+    quantity: { value: 0.75, unit: "piece" as const },
+  };
+  const baseProps = {
+    pantry,
+    movements: [],
+    recipes: [{ id: recipeDefinition.id, version: recipeDefinition.version, name: recipeDefinition.name, servings: 1 }],
+    recipeDefinition,
+    preparedDishes: [],
+    selectedRecipeId: recipeDefinition.id,
+    busy: false,
+    message: null,
+    error: null,
+    onSaveRecipe: jest.fn(),
+    onPreviewRecipe,
+    onCookRecipe,
+    onReviewedIngredientAmountsChange,
+    onEatPreparedDish: jest.fn(),
+    onClosePreparedDish: jest.fn(),
+    onBack: jest.fn(),
+  };
+  const view = render(<CookScreen {...baseProps} preview={originalPreview} />);
+
+  fireEvent.changeText(
+    screen.getByLabelText("Actual amount used for Pantry item 1 (ingredient-1)"),
+    "1.5",
+  );
+  fireEvent.press(screen.getByRole("button", { name: "Substitute · Pantry item 2 · estimated" }));
+  expect(screen.getByRole("button", { name: "Cook Substitution bowl" })).toBeDisabled();
+  fireEvent.press(screen.getByRole("button", { name: "Update preview with ingredient choices" }));
+
+  expect(onPreviewRecipe).toHaveBeenNthCalledWith(
+    1,
+    { id: recipeDefinition.id, version: recipeDefinition.version, name: recipeDefinition.name, servings: 1 },
+    [selectionOverride],
+  );
+
+  view.rerender(<CookScreen {...baseProps} preview={substitutedPreview} />);
+  expect(screen.getByRole("button", { name: "Substitute · Pantry item 2 · estimated ✓" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Cook Substitution bowl" })).toBeEnabled();
+
+  fireEvent.changeText(
+    screen.getByLabelText("Actual amount used for Pantry item 2 (ingredient-1)"),
+    "0.75",
+  );
+  expect(screen.getByRole("button", { name: "Cook Substitution bowl" })).toBeDisabled();
+  fireEvent.press(screen.getByRole("button", { name: "Update preview with reviewed amounts" }));
+
+  expect(onPreviewRecipe).toHaveBeenNthCalledWith(
+    2,
+    { id: recipeDefinition.id, version: recipeDefinition.version, name: recipeDefinition.name, servings: 1 },
+    [reviewedOverride],
+  );
+
+  view.rerender(<CookScreen {...baseProps} preview={reviewedSubstitutedPreview} />);
+  expect(screen.getByRole("button", { name: "Cook Substitution bowl" })).toBeEnabled();
+  fireEvent.press(screen.getByRole("button", { name: "Cook Substitution bowl" }));
+
+  expect(onCookRecipe).toHaveBeenCalledWith(reviewedSubstitutedPreview, [{
+    ingredientPath: ["ingredient-1"],
+    lotId: pantry[1].lotId,
+    expectedRemaining: pantry[1].remaining,
+    quantity: 0.75,
+    unit: "piece",
+  }], [reviewedOverride]);
+});
+
 test("cook can link prior ingredient use and deduct only the remaining amount from current stock", () => {
   const onCookRecipe = jest.fn();
   const pantry = [pantryItem(1)];

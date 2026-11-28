@@ -17,6 +17,7 @@ import {
   deleteProductConversionEdge,
   eatPreparedDish,
   fetchPreparedDishes,
+  fetchRecipeVersion,
   fetchRecipes,
   fetchHouseholdMembers,
   fetchHouseholdTransferExportChunk,
@@ -322,7 +323,7 @@ test("household transfer transport creates, resumes, chunks, and finalizes sessi
   });
 });
 
-test("recipe transport lists, saves, previews, and cooks encoded recipe versions", async () => {
+test("recipe transport lists, loads, saves, previews, and cooks encoded recipe versions", async () => {
   const savedRecipe = {
     id: "recipe/one",
     version: 2,
@@ -340,6 +341,9 @@ test("recipe transport lists, saves, previews, and cooks encoded recipe versions
     const url = new URL(String(input));
     if (url.pathname.endsWith("/recipes") && init?.method === undefined) {
       return jsonResponse({ recipes: [{ id: savedRecipe.id, version: 2, name: savedRecipe.name, servings: 2 }] });
+    }
+    if (url.pathname.endsWith("/recipes/recipe%2Fone/versions/2") && init?.method === undefined) {
+      return jsonResponse({ recipe: savedRecipe });
     }
     if (init?.method === "PUT") return jsonResponse({ recipe: savedRecipe, created: true });
     if (url.pathname.endsWith("/cook")) {
@@ -364,6 +368,7 @@ test("recipe transport lists, saves, previews, and cooks encoded recipe versions
     });
   }, async (requests) => {
     assert.deepEqual(await fetchRecipes(), [{ id: "recipe/one", version: 2, name: "Pantry pasta", servings: 2 }]);
+    assert.deepEqual(await fetchRecipeVersion(savedRecipe.id, 2), savedRecipe);
     assert.deepEqual(await saveRecipeVersion(savedRecipe), { recipe: savedRecipe, created: true });
     assert.deepEqual(await previewRecipeVersion(savedRecipe.id, 2, 2), {
       recipe: { id: savedRecipe.id, version: 2, name: savedRecipe.name },
@@ -393,21 +398,23 @@ test("recipe transport lists, saves, previews, and cooks encoded recipe versions
       pantry: [],
     });
 
-    assert.equal(requests.length, 4);
+    assert.equal(requests.length, 5);
     assert.ok(requestUrl(requests[0]).pathname.endsWith("/recipes"));
     assert.ok(requestUrl(requests[1]).pathname.endsWith("/recipes/recipe%2Fone/versions/2"));
-    assert.equal(requests[1].init?.method, "PUT");
-    assert.deepEqual(requestBody(requests[1]), {
+    assert.equal(requests[1].init?.method, undefined);
+    assert.ok(requestUrl(requests[2]).pathname.endsWith("/recipes/recipe%2Fone/versions/2"));
+    assert.equal(requests[2].init?.method, "PUT");
+    assert.deepEqual(requestBody(requests[2]), {
       name: "Pantry pasta",
       servings: 2,
       ingredients: savedRecipe.ingredients,
     });
-    assert.ok(requestUrl(requests[2]).pathname.endsWith("/recipes/recipe%2Fone/versions/2/preview"));
-    assert.equal(requests[2].init?.method, "POST");
-    assert.deepEqual(requestBody(requests[2]), { servings: 2 });
-    assert.ok(requestUrl(requests[3]).pathname.endsWith("/recipes/recipe%2Fone/versions/2/cook"));
+    assert.ok(requestUrl(requests[3]).pathname.endsWith("/recipes/recipe%2Fone/versions/2/preview"));
     assert.equal(requests[3].init?.method, "POST");
-    assert.deepEqual(requestBody(requests[3]), {
+    assert.deepEqual(requestBody(requests[3]), { servings: 2 });
+    assert.ok(requestUrl(requests[4]).pathname.endsWith("/recipes/recipe%2Fone/versions/2/cook"));
+    assert.equal(requests[4].init?.method, "POST");
+    assert.deepEqual(requestBody(requests[4]), {
       operationId: "recipe-cook-123",
       servings: 2,
       inputs: [{

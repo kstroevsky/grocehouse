@@ -12,6 +12,7 @@ import {
   fetchHouseholdMembers,
   fetchHouseholdStatistics,
   fetchPreparedDishes,
+  fetchRecipeVersion,
   fetchRecipes,
   lookupDraftLineBarcode,
   previewRecipeVersion,
@@ -216,6 +217,7 @@ function HouseholdApp(props: {
   const [householdStatisticsLoading, setHouseholdStatisticsLoading] = useState(false);
   const [householdStatisticsError, setHouseholdStatisticsError] = useState<string | null>(null);
   const [recipePreview, setRecipePreview] = useState<RecipePreview | null>(null);
+  const [recipeDefinition, setRecipeDefinition] = useState<RecipeDefinition | null>(null);
   const cookOperationRef = useRef<{
     recipeId: string;
     recipeVersion: number;
@@ -602,9 +604,13 @@ function HouseholdApp(props: {
   function previewSavedRecipe(recipe: RecipeSummary, overrides?: RecipeBatchIngredientOverride[]): void {
     cookOperationRef.current = null;
     void actionFeedback.runBusy(async () => {
-      const preview = overrides
-        ? await previewRecipeVersion(recipe.id, recipe.version, recipe.servings, overrides)
-        : await previewRecipeVersion(recipe.id, recipe.version, recipe.servings);
+      const [definition, preview] = await Promise.all([
+        fetchRecipeVersion(recipe.id, recipe.version),
+        overrides
+          ? previewRecipeVersion(recipe.id, recipe.version, recipe.servings, overrides)
+          : previewRecipeVersion(recipe.id, recipe.version, recipe.servings),
+      ]);
+      setRecipeDefinition(definition);
       setRecipePreview(preview);
       if (!overrides) {
         setRecipeSuggestions((current) => current.map((suggestion) =>
@@ -639,6 +645,7 @@ function HouseholdApp(props: {
         previewRecipeVersion(saved.recipe.id, saved.recipe.version, saved.recipe.servings),
       ]);
       setRecipes(nextRecipes);
+      setRecipeDefinition(saved.recipe);
       cookOperationRef.current = null;
       setRecipePreview(preview);
       let suggestionsRefreshed = true;
@@ -795,6 +802,7 @@ function HouseholdApp(props: {
       householdMembers={householdMembers}
       currentMemberId={access.memberId}
       preview={recipePreview}
+      recipeDefinition={recipeDefinition}
       selectedRecipeId={recipePreview?.recipe.id ?? null}
       busy={actionFeedback.busy}
       message={actionFeedback.message}
