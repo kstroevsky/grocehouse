@@ -39,6 +39,8 @@ export interface StocktakeActionsRuntime {
 interface StocktakeObservationImageAsset {
   uri: string;
   fileName?: string | null;
+  width?: number | null;
+  height?: number | null;
 }
 
 interface StocktakeObservationPickerResult {
@@ -55,6 +57,8 @@ export interface StocktakeObservationActionsRuntime {
   prepareObservationImage(source: {
     uri: string;
     originalName: string;
+    width?: number | null;
+    height?: number | null;
   }): Promise<{
     uri: string;
     originalName: string;
@@ -97,6 +101,8 @@ export function createStocktakeObservationActions(runtime: StocktakeObservationA
     const prepared = await runtime.prepareObservationImage({
       uri: asset.uri,
       originalName: stocktakeObservationName(asset, observationId),
+      width: asset.width,
+      height: asset.height,
     });
     try {
       const next = await runtime.uploadObservation({

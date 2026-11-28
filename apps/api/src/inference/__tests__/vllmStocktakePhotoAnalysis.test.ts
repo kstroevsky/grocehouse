@@ -76,6 +76,7 @@ test("vLLM stocktake analyzer sends every retained view in one structured reques
 
   assert.equal(requestBody?.model, "vision-test");
   assert.equal(requestBody?.temperature, 0);
+  assert.equal(requestBody?.max_tokens, 1024);
   const messages = requestBody?.messages as Array<{ content: Array<Record<string, unknown>> }>;
   const content = messages[0]?.content ?? [];
   const imageUrls = content
@@ -87,6 +88,8 @@ test("vLLM stocktake analyzer sends every retained view in one structured reques
   assert.match(String(content[0]?.text), /fridge-perspective-1/);
   assert.match(String(content[0]?.text), /fridge-label-1/);
   assert.match(String(content[0]?.text), /stocktake-item-yogurt/);
+  assert.match(String(content[0]?.text), /only grocery inventory products or packages/i);
+  assert.match(String(content[0]?.text), /empty proposals and followUps/i);
   assert.equal((requestBody?.response_format as { type?: string })?.type, "json_schema");
   const responseSchema = (requestBody?.response_format as {
     json_schema?: { schema?: { properties?: Record<string, unknown> } };

@@ -1,12 +1,24 @@
 import { File } from "expo-file-system";
 import { ImageManipulator, SaveFormat } from "expo-image-manipulator";
 
-export async function normalizeImageSourceToJpeg(uri: string): Promise<string> {
+export interface NormalizeImageSourceToJpegOptions {
+  resize?: { width?: number | null; height?: number | null };
+  compress?: number;
+}
+
+export async function normalizeImageSourceToJpeg(
+  uri: string,
+  options: NormalizeImageSourceToJpegOptions = {},
+): Promise<string> {
   const context = ImageManipulator.manipulate(uri);
   try {
+    if (options.resize) context.resize(options.resize);
     const image = await context.renderAsync();
     try {
-      const normalized = await image.saveAsync({ compress: 1, format: SaveFormat.JPEG });
+      const normalized = await image.saveAsync({
+        compress: options.compress ?? 1,
+        format: SaveFormat.JPEG,
+      });
       return normalized.uri;
     } finally {
       image.release();
