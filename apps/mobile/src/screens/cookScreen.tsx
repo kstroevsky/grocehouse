@@ -288,9 +288,19 @@ export function CookScreen(props: CookScreenProps) {
           const mealQuantity = positiveNumber(mealQuantityInputs[dish.preparationId] ?? "");
           const selectedMealMemberId = mealMemberInputs[dish.preparationId] ?? currentMemberId;
           const mealEventAt = normalizedEventAt(mealEventAtInputs[dish.preparationId] ?? "");
+          const meal = mealEventAt === null ? null : {
+            ...(selectedMealMemberId && selectedMealMemberId !== currentMemberId
+              ? { memberId: selectedMealMemberId }
+              : {}),
+            ...(mealEventAt ? { eventAt: mealEventAt } : {}),
+          };
           const canRecordMeal = mealQuantity !== null
             && mealQuantity - dish.remaining <= EPSILON
-            && mealEventAt !== null;
+            && meal !== null;
+          const canEatOnePortion = dish.unit === "piece"
+            && dish.remaining + EPSILON >= 1
+            && meal !== null;
+          const canEatAll = dish.remaining > EPSILON && meal !== null;
           return (
             <View style={styles.card} key={dish.preparationId}>
               <Text style={styles.strong}>{dish.outputProductName}</Text>
@@ -298,6 +308,24 @@ export function CookScreen(props: CookScreenProps) {
                 Prepared {quantity(dish.outputQuantity, dish.unit)} · {quantity(dish.remaining, dish.unit)} remaining
               </Text>
               <Text style={styles.note}>Recipe · {dish.recipeName}</Text>
+              <View style={styles.correctionRow}>
+                <SmallButton
+                  label={`Ate one portion of ${dish.outputProductName}`}
+                  text="Ate one portion"
+                  disabled={props.busy || !canEatOnePortion}
+                  onPress={() => {
+                    if (meal) props.onEatPreparedDish(dish, 1, meal);
+                  }}
+                />
+                <SmallButton
+                  label={`Ate all of ${dish.outputProductName}`}
+                  text="Ate all"
+                  disabled={props.busy || !canEatAll}
+                  onPress={() => {
+                    if (meal) props.onEatPreparedDish(dish, dish.remaining, meal);
+                  }}
+                />
+              </View>
               <View style={styles.correctionRow}>
                 <TextInput
                   accessibilityLabel={`Eaten amount for ${dish.outputProductName}`}
@@ -317,13 +345,8 @@ export function CookScreen(props: CookScreenProps) {
                   text="Record eaten"
                   disabled={props.busy || !canRecordMeal}
                   onPress={() => {
-                    if (mealQuantity !== null && mealEventAt !== null) {
-                      props.onEatPreparedDish(dish, mealQuantity, {
-                        ...(selectedMealMemberId && selectedMealMemberId !== currentMemberId
-                          ? { memberId: selectedMealMemberId }
-                          : {}),
-                        ...(mealEventAt ? { eventAt: mealEventAt } : {}),
-                      });
+                    if (mealQuantity !== null && meal) {
+                      props.onEatPreparedDish(dish, mealQuantity, meal);
                     }
                   }}
                 />
