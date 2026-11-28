@@ -1,11 +1,16 @@
 import type { Database } from "./db/database.js";
 import { openHyperdrivePostgresDatabase } from "./db/hyperdrivePostgresDatabase.js";
 import { requiredMigrationNames } from "./db/migrationManifest.js";
+import { resolveStocktakePhotoAnalysisConfig } from "./inference/stocktakePhotoAnalysisConfig.js";
 import {
   createVllmRecoveryPhotoDetector,
   createVllmRecoveryPhotoDetectorIdentity,
   type VllmRecoveryPhotoDetectionFetcher,
 } from "./inference/vllmRecoveryPhotoDetection.js";
+import {
+  createVllmStocktakePhotoAnalyzer,
+  type VllmStocktakePhotoAnalysisFetcher,
+} from "./inference/vllmStocktakePhotoAnalysis.js";
 import type { P1RouteDependencies } from "./p1.js";
 import type { ReceiptExtractionStrategy } from "./receipts/receiptExtraction.js";
 import type {
@@ -57,6 +62,10 @@ export interface CloudflareWorkerEnv {
   RECOVERY_PHOTO_INFERENCE_TOKEN?: string;
   RECOVERY_PHOTO_INFERENCE_MODEL?: string;
   RECOVERY_PHOTO_INFERENCE_TIMEOUT_MS?: string;
+  STOCKTAKE_VLLM_CHAT_COMPLETIONS_ENDPOINT?: string;
+  STOCKTAKE_VLLM_MODEL?: string;
+  STOCKTAKE_VLLM_API_KEY?: string;
+  STOCKTAKE_VLLM_REQUEST_TIMEOUT_MS?: string;
 }
 
 function receiptExtractionQueueMessage(body: unknown): ReceiptExtractionQueueMessage {
@@ -83,6 +92,7 @@ export interface CloudflareWorkerDependencies {
   receiptStrategies?: ReceiptExtractionStrategy[];
   receiptInferenceFetcher?: RemoteReceiptExtractionFetcher;
   recoveryPhotoInferenceFetcher?: VllmRecoveryPhotoDetectionFetcher;
+  stocktakePhotoInferenceFetcher?: VllmStocktakePhotoAnalysisFetcher;
   createProcessingOwner?: () => string;
 }
 
@@ -179,6 +189,25 @@ function recoveryPhotoDetectionFromEnv(
   };
 }
 
+function stocktakePhotoAnalysisFromEnv(
+  env: CloudflareWorkerEnv,
+  fetcher?: VllmStocktakePhotoAnalysisFetcher,
+): Pick<P1RouteDependencies, "stocktakePhotoAnalyzer"> {
+  const config = resolveStocktakePhotoAnalysisConfig({
+    STOCKTAKE_VLLM_CHAT_COMPLETIONS_ENDPOINT: env.STOCKTAKE_VLLM_CHAT_COMPLETIONS_ENDPOINT,
+    STOCKTAKE_VLLM_MODEL: env.STOCKTAKE_VLLM_MODEL,
+    STOCKTAKE_VLLM_API_KEY: env.STOCKTAKE_VLLM_API_KEY,
+    STOCKTAKE_VLLM_REQUEST_TIMEOUT_MS: env.STOCKTAKE_VLLM_REQUEST_TIMEOUT_MS,
+  });
+  if (!config) return {};
+  return {
+    stocktakePhotoAnalyzer: createVllmStocktakePhotoAnalyzer({
+      ...config,
+      fetcher: fetcher ?? ((input, init) => globalThis.fetch(input, init)),
+    }),
+  };
+}
+
 export function createCloudflareWorker(dependencies: CloudflareWorkerDependencies = {}) {
   const openDatabase = dependencies.openDatabase ?? openHyperdrivePostgresDatabase;
   const createProcessingOwner = dependencies.createProcessingOwner
@@ -194,6 +223,10 @@ export function createCloudflareWorker(dependencies: CloudflareWorkerDependencie
           env,
           dependencies.recoveryPhotoInferenceFetcher,
         );
+        const stocktakePhotoAnalysis = stocktakePhotoAnalysisFromEnv(
+          env,
+          dependencies.stocktakePhotoInferenceFetcher,
+        );
         const [receiptStrategy, ...receiptFallbackExtractors] = receiptStrategies;
         if (receiptStrategy && !env.RECEIPT_EXTRACTION_QUEUE) {
           throw new Error("Cloudflare receipt extraction queue is required when receipt extraction is configured");
@@ -204,6 +237,7 @@ export function createCloudflareWorker(dependencies: CloudflareWorkerDependencie
           receiptMediaStore: createObjectReceiptMediaStore(createR2ReceiptMediaObjectStore(env.RECEIPT_MEDIA)),
           processingOwner: createProcessingOwner(),
           ...recoveryPhotoDetection,
+          ...stocktakePhotoAnalysis,
           ...(receiptStrategy
             ? {
                 receiptExtractor: receiptStrategy.extractor,

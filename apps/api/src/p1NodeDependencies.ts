@@ -1,14 +1,26 @@
 import { randomUUID } from "node:crypto";
+import { Agent } from "undici";
 import { createLocalHouseholdTransferStore } from "./household/householdTransferStore.js";
 import { resolveStocktakePhotoAnalysisConfig } from "./inference/stocktakePhotoAnalysisConfig.js";
 import {
   createVllmRecoveryPhotoDetector,
   createVllmRecoveryPhotoDetectorIdentity,
 } from "./inference/vllmRecoveryPhotoDetection.js";
-import { createVllmStocktakePhotoAnalyzer } from "./inference/vllmStocktakePhotoAnalysis.js";
+import {
+  createVllmStocktakePhotoAnalyzer,
+  type VllmStocktakePhotoAnalysisFetcher,
+} from "./inference/vllmStocktakePhotoAnalysis.js";
 import { extractReceiptFromImage, receiptOcrIdentity } from "./ocr/receiptOcr.js";
 import type { P1RouteDependencies, P1RouteDependencyOverrides } from "./p1.js";
 import { createLocalReceiptMediaStore } from "./receipts/receiptMediaStore.js";
+
+function createNodeStocktakePhotoAnalysisFetcher(timeoutMs = 120_000): VllmStocktakePhotoAnalysisFetcher {
+  const dispatcher = new Agent({ headersTimeout: timeoutMs, bodyTimeout: timeoutMs });
+  return (input, init) => globalThis.fetch(input, {
+    ...init,
+    dispatcher,
+  } as RequestInit);
+}
 
 export function createNodeP1RouteDependencies(
   overrides: P1RouteDependencyOverrides = {},
@@ -28,7 +40,10 @@ export function createNodeP1RouteDependencies(
     householdTransferStore: overrides.householdTransferStore ?? createLocalHouseholdTransferStore(),
     stocktakePhotoAnalyzer: overrides.stocktakePhotoAnalyzer
       ?? (stocktakePhotoAnalysisConfig
-        ? createVllmStocktakePhotoAnalyzer(stocktakePhotoAnalysisConfig)
+        ? createVllmStocktakePhotoAnalyzer({
+            ...stocktakePhotoAnalysisConfig,
+            fetcher: createNodeStocktakePhotoAnalysisFetcher(stocktakePhotoAnalysisConfig.timeoutMs),
+          })
         : undefined),
     recoveryPhotoDetector: overrides.recoveryPhotoDetector
       ?? (recoveryPhotoDetectionConfig

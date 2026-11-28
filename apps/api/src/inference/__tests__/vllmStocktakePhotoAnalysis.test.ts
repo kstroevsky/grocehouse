@@ -1,7 +1,5 @@
 import assert from "node:assert/strict";
-import { createServer } from "node:http";
 import test from "node:test";
-import { Agent, getGlobalDispatcher, setGlobalDispatcher } from "undici";
 import type { StocktakePhotoAnalysisInput } from "../../inventory/stocktakePhotoAnalysis.js";
 import { createVllmStocktakePhotoAnalyzer } from "../vllmStocktakePhotoAnalysis.js";
 
@@ -300,45 +298,6 @@ test("vLLM stocktake analyzer only keeps barcodes backed by a barcode view", asy
   };
   const withBarcodeView = await analyzer(inputWithBarcodeView);
   assert.equal(withBarcodeView.proposals[0]?.barcode, barcode);
-});
-
-test("vLLM stocktake analyzer keeps its configured timeout beyond Undici's global headers timeout", async () => {
-  const responseBody = JSON.stringify({
-    choices: [{ message: { content: JSON.stringify(modelAnalysis()) } }],
-  });
-  const server = createServer((_request, response) => {
-    setTimeout(() => {
-      response.writeHead(200, {
-        "Content-Type": "application/json",
-        "Content-Length": Buffer.byteLength(responseBody),
-      });
-      response.end(responseBody);
-    }, 80);
-  });
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", resolve);
-  });
-  const address = server.address();
-  assert.ok(address && typeof address !== "string");
-
-  const previousDispatcher = getGlobalDispatcher();
-  const shortTimeoutDispatcher = new Agent({ headersTimeout: 20, bodyTimeout: 20 });
-  setGlobalDispatcher(shortTimeoutDispatcher);
-  try {
-    const analyzer = createVllmStocktakePhotoAnalyzer({
-      endpoint: `http://127.0.0.1:${address.port}/v1/chat/completions`,
-      model: "vision-test",
-      timeoutMs: 5_000,
-    });
-
-    const analysis = await analyzer(analysisInput());
-    assert.equal(analysis.proposals[0]?.displayName, "Greek yogurt");
-  } finally {
-    setGlobalDispatcher(previousDispatcher);
-    await shortTimeoutDispatcher.close();
-    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
-  }
 });
 
 test("vLLM stocktake analyzer enforces its timeout when transport ignores abort", async () => {

@@ -1,10 +1,8 @@
-import { createHash } from "node:crypto";
 import {
   stocktakePhotoFollowUpSchema,
   stocktakePhotoProposalSchema,
   type StocktakePhotoAnalysis,
 } from "@groceries/contracts";
-import { Agent } from "undici";
 import { z } from "zod";
 import {
   type StocktakePhotoAnalysisInput,
@@ -111,8 +109,10 @@ function chatCompletionContent(payload: unknown): string {
   return content;
 }
 
-function stableId(prefix: "proposal" | "follow-up", value: unknown): string {
-  const digest = createHash("sha256").update(JSON.stringify(value)).digest("hex").slice(0, 20);
+async function stableId(prefix: "proposal" | "follow-up", value: unknown): Promise<string> {
+  const bytes = new TextEncoder().encode(JSON.stringify(value));
+  const digestBytes = new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256", bytes));
+  const digest = Array.from(digestBytes, (byte) => byte.toString(16).padStart(2, "0")).join("").slice(0, 20);
   return `${prefix}-${digest}`;
 }
 
@@ -149,10 +149,10 @@ function proposalMergeIdentity(proposal: z.infer<typeof modelProposalSchema>) {
   };
 }
 
-function normalizeModelAnalysis(
+async function normalizeModelAnalysis(
   input: StocktakePhotoAnalysisInput,
   payload: unknown,
-): StocktakePhotoAnalysis {
+): Promise<StocktakePhotoAnalysis> {
   const parsed = modelAnalysisSchema.safeParse(payload);
   if (!parsed.success) {
     throw new Error("vLLM structured stocktake content did not match the stocktake analysis schema");
@@ -216,12 +216,13 @@ function normalizeModelAnalysis(
     });
   }
   const proposalIdByKey = new Map<string, string>();
-  const proposals = [...proposalsByKey.entries()].map(([key, proposal]) => {
+  const proposals: StocktakePhotoAnalysis["proposals"] = [];
+  for (const [key, proposal] of proposalsByKey.entries()) {
     const { overlapGroupId: _overlapGroupId, ...publicProposal } = proposal;
-    const proposalId = stableId("proposal", proposalIdentity(publicProposal));
+    const proposalId = await stableId("proposal", proposalIdentity(publicProposal));
     proposalIdByKey.set(key, proposalId);
-    return { ...publicProposal, proposalId };
-  });
+    proposals.push({ ...publicProposal, proposalId });
+  }
   const proposalIdsByModelIndex = proposalKeys.map((key) => proposalIdByKey.get(key)!);
   const followUpsById = new Map<string, StocktakePhotoAnalysis["followUps"][number]>();
   for (const followUp of parsed.data.followUps) {
@@ -236,7 +237,7 @@ function normalizeModelAnalysis(
       return proposalId;
     }))];
     const { relatedProposalIndexes: _relatedProposalIndexes, ...publicFollowUp } = followUp;
-    const requestId = stableId("follow-up", {
+    const requestId = await stableId("follow-up", {
       viewType: followUp.viewType,
       relatedProposalIds: [...relatedProposalIds].sort(),
     });
@@ -262,7 +263,7 @@ function normalizeModelAnalysis(
   for (const group of numericProposalsByItemAndUnit.values()) {
     if (group.length < 2) continue;
     const relatedProposalIds = group.map((proposal) => proposal.proposalId);
-    const requestId = stableId("follow-up", {
+    const requestId = await stableId("follow-up", {
       viewType: "perspective",
       relatedProposalIds: [...relatedProposalIds].sort(),
     });
@@ -349,13 +350,7 @@ export function createVllmStocktakePhotoAnalyzer(
     options.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES,
     "maxResponseBytes",
   );
-  const dispatcher = options.fetcher
-    ? undefined
-    : new Agent({ headersTimeout: timeoutMs, bodyTimeout: timeoutMs });
-  const fetcher = options.fetcher ?? ((input, init) => globalThis.fetch(input, {
-    ...init,
-    dispatcher,
-  } as RequestInit));
+  const fetcher = options.fetcher ?? ((input, init) => globalThis.fetch(input, init));
 
   return async (input): Promise<StocktakePhotoAnalysis> => {
     if (input.observations.length === 0) {
@@ -414,7 +409,7 @@ export function createVllmStocktakePhotoAnalyzer(
         }
         throw error;
       }
-      return normalizeModelAnalysis(input, modelAnalysis);
+      return await normalizeModelAnalysis(input, modelAnalysis);
     });
   };
 }
