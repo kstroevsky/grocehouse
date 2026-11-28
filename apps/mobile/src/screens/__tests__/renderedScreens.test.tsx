@@ -244,10 +244,10 @@ test("cook saves a pantry recipe and renders stock-aware preview evidence", () =
           outputProductId: "prepared-product-partial",
           outputProductName: "Half serving",
           outputLotId: "prepared-lot-partial",
-          outputQuantity: 1,
+          outputQuantity: 2,
           unit: "piece",
           remaining: 0.5,
-          eaten: 0.5,
+          eaten: 1.5,
           preparedAt: "2026-11-25T20:30:00.000Z",
           preparedByMemberId: "member-rendered",
           active: true,
@@ -333,9 +333,33 @@ test("cook saves a pantry recipe and renders stock-aware preview evidence", () =
   expect(screen.getByText("Prepared 2× · 1× remaining")).toBeTruthy();
   expect(screen.queryByText("Old soup")).toBeNull();
   const onePortionButton = screen.getByRole("button", { name: "Ate one portion of Pantry bowl leftovers" });
+  const halfButton = screen.getByRole("button", { name: "Ate half of Pantry bowl leftovers" });
   const eatAllButton = screen.getByRole("button", { name: "Ate all of Pantry bowl leftovers" });
   expect(onePortionButton).toBeEnabled();
+  expect(halfButton).toBeDisabled();
   expect(eatAllButton).toBeEnabled();
+  expect(screen.getAllByText("Choose Original or Remaining before recording half.")).toHaveLength(2);
+  fireEvent.press(screen.getByRole("button", {
+    name: "Use current remaining amount as half basis for Pantry bowl leftovers",
+  }));
+  expect(screen.getByText("Half of current remainder · 0.5×")).toBeTruthy();
+  expect(halfButton).toBeEnabled();
+  fireEvent.press(halfButton);
+  expect(onEatPreparedDish).toHaveBeenLastCalledWith(
+    expect.objectContaining({ preparationId: "preparation-active" }),
+    0.5,
+    {},
+  );
+  fireEvent.press(screen.getByRole("button", {
+    name: "Use original prepared amount as half basis for Pantry bowl leftovers",
+  }));
+  expect(screen.getByText("Half of original prepared amount · 1×")).toBeTruthy();
+  fireEvent.press(halfButton);
+  expect(onEatPreparedDish).toHaveBeenLastCalledWith(
+    expect.objectContaining({ preparationId: "preparation-active" }),
+    1,
+    {},
+  );
   fireEvent.press(onePortionButton);
   expect(onEatPreparedDish).toHaveBeenLastCalledWith(
     expect.objectContaining({ preparationId: "preparation-active" }),
@@ -343,8 +367,14 @@ test("cook saves a pantry recipe and renders stock-aware preview evidence", () =
     {},
   );
   const partialPortionButton = screen.getByRole("button", { name: "Ate one portion of Half serving" });
+  const partialHalfButton = screen.getByRole("button", { name: "Ate half of Half serving" });
   const partialEatAllButton = screen.getByRole("button", { name: "Ate all of Half serving" });
   expect(partialPortionButton).toBeDisabled();
+  fireEvent.press(screen.getByRole("button", {
+    name: "Use original prepared amount as half basis for Half serving",
+  }));
+  expect(partialHalfButton).toBeDisabled();
+  expect(screen.getByText("Half of original prepared amount exceeds the remaining dish.")).toBeTruthy();
   expect(partialEatAllButton).toBeEnabled();
   fireEvent.press(partialEatAllButton);
   expect(onEatPreparedDish).toHaveBeenLastCalledWith(
