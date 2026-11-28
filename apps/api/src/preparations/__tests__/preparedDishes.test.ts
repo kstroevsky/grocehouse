@@ -466,6 +466,74 @@ test("available pantry nutrition keeps exact, estimated, and missing ordinary-lo
   });
 });
 
+test("available pantry nutrition suppresses conflicting provider facts until a user override resolves them", async (context) => {
+  const { app, db } = await createTestServer();
+  context.after(() => app.close());
+  await seed(db);
+  await addNutrition(db);
+  await db.query(
+    `INSERT INTO enrichment_fields(
+       id, product_id, field_name, value_json, provider, provider_record_id, fetched_at, confidence, user_override
+     ) VALUES('enrichment:prepared-flour:nutriments-conflict','product:prepared-flour','nutriments',$1::jsonb,
+              'conflicting-provider','prepared-flour-conflict','2026-11-21T11:00:00.000Z',0.9,false)`,
+    [JSON.stringify({
+      energy_kcal_100g: 400,
+      proteins_100g: 12,
+      fat_100g: 2,
+      carbohydrates_100g: 80,
+    })],
+  );
+
+  const conflicted = await app.inject({ method: "GET", url: "/history/statistics", headers: headers() });
+  assert.equal(conflicted.statusCode, 200, conflicted.body);
+  const conflictedNutrition = conflicted.json<{
+    statistics: {
+      availableNutrition: {
+        lotCount: number;
+        completeLotCount: number;
+        estimatedLotCount: number;
+        status: string;
+        nutrients: Array<{ key: string; unit: string; value: number | null; knownValue: number; status: string }>;
+      };
+    };
+  }>().statistics.availableNutrition;
+  assert.equal(conflictedNutrition.lotCount, 1);
+  assert.equal(conflictedNutrition.completeLotCount, 0);
+  assert.equal(conflictedNutrition.estimatedLotCount, 0);
+  assert.equal(conflictedNutrition.status, "incomplete");
+  assert.ok(conflictedNutrition.nutrients.every((nutrient) => nutrient.value === null && nutrient.knownValue === 0));
+
+  await db.query(
+    `UPDATE enrichment_fields
+        SET user_override=true
+      WHERE id='enrichment:prepared-flour:nutriments'`,
+  );
+  const overridden = await app.inject({ method: "GET", url: "/history/statistics", headers: headers() });
+  assert.equal(overridden.statusCode, 200, overridden.body);
+  assert.deepEqual(overridden.json<{
+    statistics: {
+      availableNutrition: {
+        lotCount: number;
+        completeLotCount: number;
+        estimatedLotCount: number;
+        status: string;
+        nutrients: Array<{ key: string; unit: string; value: number | null; knownValue: number; status: string }>;
+      };
+    };
+  }>().statistics.availableNutrition, {
+    lotCount: 1,
+    completeLotCount: 1,
+    estimatedLotCount: 0,
+    status: "exact",
+    nutrients: [
+      { key: "energyKcal", unit: "kcal", knownValue: 364, value: 364, status: "exact" },
+      { key: "proteinG", unit: "g", knownValue: 10, value: 10, status: "exact" },
+      { key: "fatG", unit: "g", knownValue: 1, value: 1, status: "exact" },
+      { key: "carbohydrateG", unit: "g", knownValue: 76, value: 76, status: "exact" },
+    ],
+  });
+});
+
 test("meal statistics keep incomplete preparation nutrition visible", async (context) => {
   const { app, db } = await createTestServer();
   context.after(() => app.close());

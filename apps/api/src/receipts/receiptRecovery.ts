@@ -8,6 +8,7 @@ import type { AccessContext } from "../household/accessContext.js";
 import { householdScopedId, operationStorageId } from "../household/accessContext.js";
 import type { Database, DatabaseSession } from "../db/client.js";
 import { lockOperationKey, payloadHash } from "../operationIntents.js";
+import { lookupExactOpenFoodFactsProduct } from "../products/productCatalog.js";
 import type { ReceiptMediaStore } from "./receiptMediaStore.js";
 import { suggestRecoveryReceiptLines } from "./recoveryMatching.js";
 
@@ -186,6 +187,30 @@ function normalizeDetectedRecoveryCandidates(
       candidateId: `detected:${digest}:${occurrence}`,
     });
   });
+}
+
+async function enrichDetectedRecoveryCandidates(
+  db: Database,
+  candidates: ReceiptRecoveryCandidateRequest[],
+): Promise<ReceiptRecoveryCandidateRequest[]> {
+  const enriched: ReceiptRecoveryCandidateRequest[] = [];
+  for (const candidate of candidates) {
+    if (candidate.productId || !candidate.barcode) {
+      enriched.push(candidate);
+      continue;
+    }
+    try {
+      const lookup = await lookupExactOpenFoodFactsProduct(db, candidate.barcode);
+      enriched.push(
+        lookup.persistedProduct
+          ? { ...candidate, productId: lookup.persistedProduct.id }
+          : candidate,
+      );
+    } catch {
+      enriched.push(candidate);
+    }
+  }
+  return enriched;
 }
 
 async function persistRecoveryCandidate(
@@ -421,7 +446,10 @@ async function runRecoveryPhotoDetection(
       originalName: photo.original_name,
       contentType: photo.content_type,
     });
-    const candidates = normalizeDetectedRecoveryCandidates(detected, identity);
+    const candidates = await enrichDetectedRecoveryCandidates(
+      db,
+      normalizeDetectedRecoveryCandidates(detected, identity),
+    );
     await finishRecoveryPhotoDetection(
       db,
       access,

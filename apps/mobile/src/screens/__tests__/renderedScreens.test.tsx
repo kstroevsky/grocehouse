@@ -1,8 +1,12 @@
-import { fireEvent, render, screen } from "@testing-library/react-native";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react-native";
 import { eur, type ReceiptLineCandidate, type StocktakeSession } from "@groceries/domain";
 import { SectionList } from "react-native";
 import type { PantryItem, ProductDetail, RecipePreview, ReviewDraft } from "../../api";
 import type { OutboxRow, ReceiptSessionRow } from "../../localDb";
+import type { OutboxRecord } from "../../offline/outbox";
+import { createStocktakeActions, type StocktakeActionsRuntime } from "../../stocktake/stocktakeActions";
+import { parseStocktakeCount } from "../../stocktake/stocktakeScreenModel";
+import { createStocktakeWorkflow, type StocktakeWorkflowRuntime } from "../../stocktake/stocktakeWorkflow";
 import { HistoryScreen } from "../historyScreen";
 import { KitchenScreen } from "../kitchenScreen";
 import { ProductDetailScreen } from "../productDetailScreen";
@@ -11,6 +15,25 @@ import { ReceiptReviewScreen } from "../receiptReviewScreen";
 import { StocktakeScreen } from "../stocktakeScreen";
 import { CookScreen, deriveCookInputs, rankRecipeSuggestions } from "../cookScreen";
 import { HouseholdTransferScreen } from "../householdTransferScreen";
+
+jest.mock("expo-camera", () => {
+  const React = require("react");
+  const { View } = require("react-native");
+  const grantedPermission = {
+    granted: true,
+    status: "granted",
+    canAskAgain: true,
+    expires: "never",
+  };
+  return {
+    CameraView: (props: object) => React.createElement(View, { ...props, testID: "barcode-camera" }),
+    useCameraPermissions: () => [
+      grantedPermission,
+      jest.fn(async () => grantedPermission),
+      jest.fn(async () => grantedPermission),
+    ],
+  };
+});
 
 function packagedProductDetail(barcode?: string): ProductDetail {
   return {
@@ -1231,11 +1254,24 @@ test("product detail keeps barcode-dependent refresh disabled and exposes error 
   view.rerender(
     <ProductDetailScreen
       {...commonProps}
-      detail={packagedProductDetail("4006381333931")}
+      detail={{
+        ...packagedProductDetail("4006381333931"),
+        fields: [{
+          fieldName: "brand",
+          value: "Package Dairy",
+          provider: "stocktake_label",
+          providerRecordId: "stocktake-1:label-1:proposal-1",
+          fetchedAt: "2026-11-27T12:00:00.000Z",
+          confidence: 0.93,
+          userOverride: false,
+        }],
+      }}
       error="Price provider unavailable"
     />,
   );
   expect(screen.getByRole("alert")).toHaveTextContent("Price provider unavailable");
+  expect(screen.getByText("Package Dairy")).toBeTruthy();
+  expect(screen.getByText(/stocktake_label .* confidence 93%/)).toBeTruthy();
   fireEvent.press(screen.getByRole("button", { name: "Refresh public prices" }));
   fireEvent.press(screen.getByRole("button", { name: "Back" }));
   expect(onRefreshPrices).toHaveBeenCalledTimes(1);
@@ -1479,15 +1515,26 @@ test("stocktake validates the rendered count input before dispatching review act
   const stocktake = openStocktake();
   const onInputChange = jest.fn();
   const onReviewItem = jest.fn();
+  const onAnalyzePhotos = jest.fn();
+  const onChooseObservation = jest.fn();
+  const onTakeObservation = jest.fn();
   const onBack = jest.fn();
   const onCancel = jest.fn();
   const commonProps = {
     stocktake,
+    analysis: null,
+    openableLotIds: [],
     busy: false,
     message: null,
     error: null,
     onInputChange,
     onReviewItem,
+    onMarkOpened: jest.fn(),
+    onOpenProductDetail: jest.fn(),
+    onAnalyzePhotos,
+    onResolveBarcode: jest.fn(),
+    onChooseObservation,
+    onTakeObservation,
     onApply: jest.fn(),
     onCancel,
     onBack,
@@ -1501,9 +1548,291 @@ test("stocktake validates the rendered count input before dispatching review act
 
   view.rerender(<StocktakeScreen {...commonProps} input="2" />);
   fireEvent.press(screen.getByRole("button", { name: "Save count" }));
+  expect(screen.getByRole("button", { name: "Package" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Barcode" })).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Label" }));
+  fireEvent.press(screen.getByRole("button", { name: "Take stocktake photo" }));
+  fireEvent.press(screen.getByRole("button", { name: "Choose stocktake photo" }));
   fireEvent.press(screen.getByRole("button", { name: "Back to Kitchen" }));
   fireEvent.press(screen.getByRole("button", { name: "Cancel stocktake" }));
   expect(onReviewItem).toHaveBeenCalledWith(stocktake.items[0], "count");
+  expect(onAnalyzePhotos).not.toHaveBeenCalled();
+  expect(onTakeObservation).toHaveBeenCalledWith("label");
+  expect(onChooseObservation).toHaveBeenCalledWith("label");
   expect(onBack).toHaveBeenCalledTimes(1);
   expect(onCancel).toHaveBeenCalledTimes(1);
+});
+
+test("stocktake presents photo proposals and lets follow-ups capture the requested view directly", () => {
+  const stocktake = {
+    ...openStocktake(),
+    observations: [{
+      id: "observation-overview",
+      viewType: "overview" as const,
+      contentType: "image/jpeg" as const,
+      sizeBytes: 1024,
+      capturedAt: "2026-11-27T12:00:00.000Z",
+      createdAt: "2026-11-27T12:00:01.000Z",
+    }],
+  };
+  const onAnalyzePhotos = jest.fn();
+  const onInputChange = jest.fn();
+  const onReviewItem = jest.fn();
+  const onMarkOpened = jest.fn();
+  const onOpenProductDetail = jest.fn();
+  const onResolveBarcode = jest.fn(async () => undefined);
+  const onChooseObservation = jest.fn();
+  const onTakeObservation = jest.fn();
+  render(
+    <StocktakeScreen
+      stocktake={stocktake}
+      analysis={{
+        proposals: [{
+          proposalId: "proposal-milk",
+          displayName: "Whole milk carton",
+          stocktakeItemId: "item-milk",
+          productId: "product-milk",
+          barcode: "4006381333931",
+          packageState: "opened",
+          quantity: { status: "estimated", value: 2, unit: "piece" },
+          confidence: 0.82,
+          evidenceObservationIds: ["observation-overview"],
+          labelFacts: [{
+            fieldName: "variant",
+            value: "Whole milk 3.5%",
+            confidence: 0.93,
+            evidenceObservationId: "observation-overview",
+          }],
+        }, {
+          proposalId: "proposal-milk-weight",
+          displayName: "Whole milk weight",
+          stocktakeItemId: "item-milk",
+          packageState: "opened",
+          quantity: { status: "observed", value: 250, unit: "g" },
+          confidence: 0.71,
+          evidenceObservationIds: ["observation-overview"],
+        }, {
+          proposalId: "proposal-milk-unknown",
+          displayName: "Whole milk presence",
+          stocktakeItemId: "item-milk",
+          packageState: "opened",
+          quantity: { status: "unknown" },
+          confidence: 0.65,
+          evidenceObservationIds: ["observation-overview"],
+        }],
+        followUps: [{
+          requestId: "follow-up-barcode",
+          viewType: "barcode",
+          prompt: "Capture the barcode side of the carton.",
+          relatedProposalIds: ["proposal-milk"],
+        }],
+      }}
+      openableLotIds={["lot-milk"]}
+      input=""
+      busy={false}
+      message={null}
+      error={null}
+      onInputChange={onInputChange}
+      onReviewItem={onReviewItem}
+      onMarkOpened={onMarkOpened}
+      onOpenProductDetail={onOpenProductDetail}
+      onAnalyzePhotos={onAnalyzePhotos}
+      onResolveBarcode={onResolveBarcode}
+      onChooseObservation={onChooseObservation}
+      onTakeObservation={onTakeObservation}
+      onApply={jest.fn()}
+      onCancel={jest.fn()}
+      onBack={jest.fn()}
+    />,
+  );
+
+  fireEvent.press(screen.getByRole("button", { name: "Analyze photos" }));
+  expect(onAnalyzePhotos).toHaveBeenCalledTimes(1);
+  expect(screen.getByText("Whole milk carton")).toBeTruthy();
+  expect(screen.getAllByText("Matched current item · Whole milk")).toHaveLength(3);
+  expect(screen.getAllByText("Package · Opened")).toHaveLength(3);
+  expect(screen.getByText("Quantity · 2× · estimated")).toBeTruthy();
+  expect(screen.getByText("Confidence · 82%")).toBeTruthy();
+  expect(screen.getByText("Barcode · 4006381333931")).toBeTruthy();
+  expect(screen.getByText("Label · variant · Whole milk 3.5% · 93%")).toBeTruthy();
+  expect(screen.getByText("Capture the barcode side of the carton.")).toBeTruthy();
+  expect(screen.getByText("Related · Whole milk carton")).toBeTruthy();
+  expect(screen.getAllByRole("button", { name: /^Use .* (count|estimate)$/ })).toHaveLength(1);
+  expect(screen.getAllByRole("button", { name: "Mark Whole milk opened" })).toHaveLength(1);
+  fireEvent.press(screen.getByRole("button", { name: "Use 2× estimate" }));
+  expect(onInputChange).toHaveBeenCalledWith("2");
+  expect(onReviewItem).not.toHaveBeenCalled();
+  fireEvent.press(screen.getByRole("button", { name: "Mark Whole milk opened" }));
+  expect(onMarkOpened).toHaveBeenCalledWith(stocktake.items[0]);
+  expect(onReviewItem).not.toHaveBeenCalled();
+  fireEvent.press(screen.getByRole("button", { name: "View product facts" }));
+  expect(onOpenProductDetail).toHaveBeenCalledWith("product-milk");
+
+  fireEvent.press(screen.getByRole("button", { name: "Scan barcode" }));
+  const barcodeCamera = screen.getByTestId("barcode-camera");
+  fireEvent(barcodeCamera, "barcodeScanned", { data: " 5410126262025 ", type: "ean13" });
+  expect(onResolveBarcode).toHaveBeenCalledWith(
+    "follow-up-barcode",
+    "proposal-milk",
+    "5410126262025",
+    undefined,
+  );
+  expect(screen.queryByTestId("barcode-camera")).toBeNull();
+
+  fireEvent.press(screen.getByRole("button", { name: "Take Barcode photo" }));
+  expect(onTakeObservation).toHaveBeenCalledWith("barcode", true);
+  fireEvent.press(screen.getByRole("button", { name: "Choose Barcode photo" }));
+  expect(onChooseObservation).toHaveBeenCalledWith("barcode", true);
+});
+
+test("stocktake photo quantity requires explicit save before a durable item update", async () => {
+  const stocktake = openStocktake();
+  let input = "";
+  const enqueued: Array<{ operationId: string; kind: string; payload: Record<string, unknown> }> = [];
+  const workflowRuntime: StocktakeWorkflowRuntime<OutboxRecord> = {
+    unresolvedRows: async () => [],
+    enqueue: async (operation) => {
+      enqueued.push(operation);
+      return {
+        operation_id: operation.operationId,
+        kind: operation.kind,
+        payload_json: JSON.stringify(operation.payload),
+        payload_hash: `hash:${operation.operationId}`,
+        event_at: "2026-11-28T08:00:00.000Z",
+        state: "pending",
+        attempts: 0,
+        last_error: null,
+      };
+    },
+    replayThrough: async () => null,
+    getOperation: async () => null,
+    refreshLocal: async () => undefined,
+    refreshFailed: async () => undefined,
+    refreshOpenStocktakeCache: async () => undefined,
+    nextOperationId: (prefix) => `${prefix}-photo-1`,
+  };
+  const workflow = createStocktakeWorkflow(workflowRuntime);
+  const setInput = (value: string) => {
+    input = value;
+  };
+  const actionsRuntime: StocktakeActionsRuntime = {
+    runBusy: async (work) => {
+      await work();
+      return true;
+    },
+    currentStocktake: () => stocktake,
+    stocktakeInput: () => input,
+    parseCount: parseStocktakeCount,
+    workflow,
+    refreshRemote: async () => undefined,
+    setStocktake: () => undefined,
+    setStocktakeInput: setInput,
+    setScreen: () => undefined,
+    setMessage: () => undefined,
+    setError: (error) => {
+      throw new Error(error);
+    },
+  };
+  const actions = createStocktakeActions(actionsRuntime);
+  const commonProps: Omit<Parameters<typeof StocktakeScreen>[0], "input"> = {
+    stocktake,
+    analysis: {
+      proposals: [{
+        proposalId: "proposal-milk-photo-count",
+        displayName: "Whole milk carton",
+        stocktakeItemId: "item-milk",
+        packageState: "sealed",
+        quantity: { status: "estimated", value: 2, unit: "piece" },
+        confidence: 0.9,
+        evidenceObservationIds: ["observation-overview"],
+      }],
+      followUps: [],
+    },
+    openableLotIds: [],
+    busy: false,
+    message: null,
+    error: null,
+    onInputChange: setInput,
+    onReviewItem: (item, action) => void actions.reviewItem(item, action),
+    onMarkOpened: jest.fn(),
+    onOpenProductDetail: jest.fn(),
+    onAnalyzePhotos: jest.fn(),
+    onResolveBarcode: jest.fn(),
+    onChooseObservation: jest.fn(),
+    onTakeObservation: jest.fn(),
+    onApply: jest.fn(),
+    onCancel: jest.fn(),
+    onBack: jest.fn(),
+  };
+  const view = render(<StocktakeScreen {...commonProps} input={input} />);
+
+  fireEvent.press(screen.getByRole("button", { name: "Use 2× estimate" }));
+  expect(input).toBe("2");
+  expect(enqueued).toHaveLength(0);
+
+  view.rerender(<StocktakeScreen {...commonProps} input={input} />);
+  fireEvent.press(screen.getByRole("button", { name: "Save count" }));
+
+  await waitFor(() => expect(enqueued).toHaveLength(1));
+  expect(enqueued[0]).toEqual({
+    operationId: "stocktake-item-photo-1",
+    kind: "stocktake_item_update",
+    payload: {
+      sessionId: "stocktake-rendered",
+      itemId: "item-milk",
+      action: "count",
+      countedRemaining: 2,
+      expectedState: "unseen",
+    },
+  });
+});
+
+test("stocktake withholds photo-count prefill while compatible quantities still conflict", () => {
+  const stocktake = openStocktake();
+  render(
+    <StocktakeScreen
+      stocktake={stocktake}
+      analysis={{
+        proposals: [{
+          proposalId: "proposal-milk-one",
+          displayName: "Whole milk first view",
+          stocktakeItemId: "item-milk",
+          packageState: "opened",
+          quantity: { status: "observed", value: 1, unit: "piece" },
+          confidence: 0.87,
+          evidenceObservationIds: ["observation-overview"],
+        }, {
+          proposalId: "proposal-milk-two",
+          displayName: "Whole milk second view",
+          stocktakeItemId: "item-milk",
+          packageState: "opened",
+          quantity: { status: "estimated", value: 2, unit: "piece" },
+          confidence: 0.73,
+          evidenceObservationIds: ["observation-package"],
+        }],
+        followUps: [],
+      }}
+      openableLotIds={[]}
+      input=""
+      busy={false}
+      message={null}
+      error={null}
+      onInputChange={jest.fn()}
+      onReviewItem={jest.fn()}
+      onMarkOpened={jest.fn()}
+      onOpenProductDetail={jest.fn()}
+      onAnalyzePhotos={jest.fn()}
+      onResolveBarcode={jest.fn()}
+      onChooseObservation={jest.fn()}
+      onTakeObservation={jest.fn()}
+      onApply={jest.fn()}
+      onCancel={jest.fn()}
+      onBack={jest.fn()}
+    />,
+  );
+
+  expect(screen.getByText(
+    "Multiple photo quantities match Whole milk. Review them or capture another view before using a photo count.",
+  )).toBeTruthy();
+  expect(screen.queryAllByRole("button", { name: /^Use .* (count|estimate)$/ })).toHaveLength(0);
 });

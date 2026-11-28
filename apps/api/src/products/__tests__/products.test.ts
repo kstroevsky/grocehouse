@@ -387,6 +387,12 @@ test("external product search is limited to unresolved receipt lines and selecti
     });
     assert.equal(search.statusCode, 200, search.body);
     assert.equal(search.json<{ products: Array<{ barcode: string }> }>().products[0]?.barcode, barcode);
+    const positiveSearchCache = await db.query<{ ttl_seconds: number } & Record<string, unknown>>(
+      `SELECT EXTRACT(EPOCH FROM (expires_at - fetched_at))::integer AS ttl_seconds
+         FROM external_lookup_cache
+        WHERE provider='openfoodfacts_search_v2' AND lookup_key='lipton strawberry'`,
+    );
+    assert.equal(Number(positiveSearchCache.rows[0]?.ttl_seconds), 24 * 60 * 60);
 
     const choosePayload = {
       barcode,
@@ -426,6 +432,50 @@ test("external product search is limited to unresolved receipt lines and selecti
     const metrics = await app.inject({ method: "GET", url: "/matching-metrics" });
     assert.equal(metrics.json<{ externalSearches: number; manualQueryCharacters: number }>().externalSearches, 1);
     assert.equal(metrics.json<{ manualQueryCharacters: number }>().manualQueryCharacters, "Lipton strawberry".length);
+  } finally {
+    globalThis.fetch = originalFetch;
+    await app.close();
+    await db.close();
+  }
+});
+
+test("external product search caches empty results for the shorter negative TTL", async () => {
+  const { app, db } = await createHarness();
+  const originalFetch = globalThis.fetch;
+  let providerCalls = 0;
+  globalThis.fetch = (async (input) => {
+    const url = String(input);
+    if (url.includes("search.openfoodfacts.org/search")) {
+      providerCalls += 1;
+      return jsonResponse({ hits: [] });
+    }
+    return jsonResponse({}, 404);
+  }) as typeof fetch;
+
+  try {
+    const { draft, line } = await createKauflandDraft(app, "empty-external-search");
+    const request = {
+      method: "POST" as const,
+      url: `/receipt-drafts/${draft.id}/lines/${line.id}/products/search`,
+      payload: { query: "No matching product" },
+    };
+    const firstSearch = await app.inject(request);
+    const cachedSearch = await app.inject(request);
+    assert.deepEqual(firstSearch.json<{ products: unknown[]; cacheHit: boolean }>(), {
+      products: [],
+      cacheHit: false,
+    });
+    assert.deepEqual(cachedSearch.json<{ products: unknown[]; cacheHit: boolean }>(), {
+      products: [],
+      cacheHit: true,
+    });
+    assert.equal(providerCalls, 1);
+    const negativeSearchCache = await db.query<{ ttl_seconds: number } & Record<string, unknown>>(
+      `SELECT EXTRACT(EPOCH FROM (expires_at - fetched_at))::integer AS ttl_seconds
+         FROM external_lookup_cache
+        WHERE provider='openfoodfacts_search_v2' AND lookup_key='no matching product'`,
+    );
+    assert.equal(Number(negativeSearchCache.rows[0]?.ttl_seconds), 6 * 60 * 60);
   } finally {
     globalThis.fetch = originalFetch;
     await app.close();
@@ -507,6 +557,12 @@ test("Open Prices and USDA enrichment persist provider provenance on the product
     assert.equal(search.statusCode, 200, search.body);
     assert.equal(search.json<{ candidates: Array<{ fdcId: number }> }>().candidates[0]?.fdcId, 123);
     assert.equal(search.json<{ cacheHit: boolean }>().cacheHit, false);
+    const positiveUsdaCache = await db.query<{ ttl_seconds: number } & Record<string, unknown>>(
+      `SELECT EXTRACT(EPOCH FROM (expires_at - fetched_at))::integer AS ttl_seconds
+         FROM external_lookup_cache
+        WHERE provider='usda_fooddata_central_search' AND lookup_key='raw tomatoes'`,
+    );
+    assert.equal(Number(positiveUsdaCache.rows[0]?.ttl_seconds), 7 * 24 * 60 * 60);
     const cachedSearch = await app.inject({
       method: "POST",
       url: `/products/${encodeURIComponent(genericProductId)}/usda/search`,
@@ -607,6 +663,12 @@ test("external product data routes cache empty provider results", async () => {
       cacheHit: true,
     });
     assert.equal(usdaSearchCalls, 1);
+    const negativeUsdaCache = await db.query<{ ttl_seconds: number } & Record<string, unknown>>(
+      `SELECT EXTRACT(EPOCH FROM (expires_at - fetched_at))::integer AS ttl_seconds
+         FROM external_lookup_cache
+        WHERE provider='usda_fooddata_central_search' AND lookup_key='empty oats'`,
+    );
+    assert.equal(Number(negativeUsdaCache.rows[0]?.ttl_seconds), 24 * 60 * 60);
   } finally {
     globalThis.fetch = originalFetch;
     if (previousApiKey === undefined) delete process.env.USDA_FDC_API_KEY;

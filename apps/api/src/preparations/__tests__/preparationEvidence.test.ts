@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { Database } from "../../db/client.js";
 import { createTestServer } from "../../testing/testServer.js";
+import { buildPreparationEvidenceSnapshot } from "../preparationEvidence.js";
 
 const householdId = "household:preparation-evidence";
 const memberId = "member:preparation-evidence";
@@ -118,6 +119,63 @@ async function addNutrition(db: Database) {
     ],
   );
 }
+
+test("preparation nutrition stays incomplete on provider conflict until a user override resolves it", async (context) => {
+  const { app, db } = await createTestServer();
+  context.after(() => app.close());
+  await seed(db);
+  await addPurchaseBackedLot(db, "lot:evidence-conflict");
+  await addNutrition(db);
+  await db.query(
+    `INSERT INTO enrichment_fields(
+       id, product_id, field_name, value_json, provider, provider_record_id, fetched_at, confidence, user_override
+     ) VALUES($1,$2,'nutriments',$3::jsonb,'conflicting-provider','conflicting-flour',$4,0.9,false)`,
+    [
+      "enrichment:evidence-flour:nutriments-conflict",
+      productId,
+      JSON.stringify({
+        energy_kcal_100g: 400,
+        proteins_100g: 12,
+        fat_100g: 2,
+        carbohydrates_100g: 80,
+      }),
+      "2026-11-21T11:00:00.000Z",
+    ],
+  );
+
+  const conflicted = await buildPreparationEvidenceSnapshot(
+    db,
+    householdId,
+    [{ lotId: "lot:evidence-conflict", quantity: 250, unit: "g" }],
+    { quantity: 400, unit: "g" },
+  );
+  assert.equal(conflicted.nutrition.status, "incomplete");
+  assert.ok(Object.values(conflicted.nutrition.totals).every((nutrient) => nutrient.value === null));
+  assert.equal(conflicted.nutrition.inputs[0]?.source, null);
+
+  await db.query(
+    `UPDATE enrichment_fields
+        SET user_override=true
+      WHERE id='enrichment:evidence-flour:nutriments'`,
+  );
+  const overridden = await buildPreparationEvidenceSnapshot(
+    db,
+    householdId,
+    [{ lotId: "lot:evidence-conflict", quantity: 250, unit: "g" }],
+    { quantity: 400, unit: "g" },
+  );
+  assert.equal(overridden.nutrition.status, "exact");
+  assert.equal(overridden.nutrition.totals.energyKcal.value, 910);
+  assert.deepEqual(overridden.nutrition.inputs[0]?.source, {
+    enrichmentFieldId: "enrichment:evidence-flour:nutriments",
+    provider: "openfoodfacts",
+    providerRecordId: "test-flour",
+    fetchedAt: "2026-11-20T11:00:00.000Z",
+    confidence: 0.95,
+    userOverride: true,
+    basis: { quantity: 100, unit: "g" },
+  });
+});
 
 test("cooking snapshots proportional purchase cost and nutrition, then meals scale the immutable batch evidence", async (context) => {
   const { app, db } = await createTestServer();

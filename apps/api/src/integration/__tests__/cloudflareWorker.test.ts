@@ -37,6 +37,28 @@ function extractedDraft(draftId: string): ReceiptDraft {
   };
 }
 
+async function seedEditableRecoveryDraft(db: Database, draftId: string) {
+  const sourceId = `source:${draftId}`;
+  await db.query(
+    `INSERT INTO receipt_sources(id, kind, original_name, sha256, created_at, household_id)
+     VALUES($1,'fixture','cloudflare-recovery.png',$2,now(),$3)`,
+    [sourceId, "a".repeat(64), access.householdId],
+  );
+  await db.query(
+    `INSERT INTO receipt_drafts
+      (id, source_id, store_name, purchased_at, currency, printed_total_minor,
+       parser_provider, parser_version, status, household_id)
+     VALUES($1,$2,'Cloudflare recovery shop',now(),'EUR',199,'worker-test','cloudflare-v1','needs_review',$3)`,
+    [draftId, sourceId, access.householdId],
+  );
+  await db.query(
+    `INSERT INTO receipt_line_candidates
+      (id, draft_id, sequence, raw_text, role, paid_minor, currency, confidence)
+     VALUES($1,$2,0,'BIO VOLLMILCH 1L','stock',199,'EUR',0.5)`,
+    [`line:${draftId}`, draftId],
+  );
+}
+
 test("Cloudflare Worker composes Hyperdrive-shaped database access and R2 receipt retention", async (context) => {
   const db = await createTestDatabase();
   context.after(() => db.close());
@@ -291,6 +313,336 @@ test("Cloudflare Worker builds remote receipt extraction from environment bindin
     provider_model: env.RECEIPT_INFERENCE_MODEL,
     parser_version: env.RECEIPT_INFERENCE_PARSER_VERSION,
   });
+});
+
+test("Cloudflare Worker scopes recovery photo inference and retries without inventory mutation", async (context) => {
+  const db = await createTestDatabase();
+  context.after(() => db.close());
+  await db.query("INSERT INTO households(id, display_name) VALUES($1,$2)", [
+    access.householdId,
+    "Cloudflare Worker household",
+  ]);
+  await db.query("INSERT INTO members(id, display_name) VALUES($1,$2)", [
+    access.memberId,
+    "Cloudflare Worker member",
+  ]);
+  await db.query("INSERT INTO household_memberships(household_id, member_id) VALUES($1,$2)", [
+    access.householdId,
+    access.memberId,
+  ]);
+  const session = await issueHouseholdSession(db, access, new Date(Date.now() + 60_000));
+  const draftId = "draft:cloudflare-recovery-001";
+  await seedEditableRecoveryDraft(db, draftId);
+
+  const retainedObjects = new Map<string, Uint8Array>();
+  const baseEnv: CloudflareWorkerEnv = {
+    HYPERDRIVE: { connectionString: "postgres://hyperdrive.example.invalid/grocehouse" },
+    RECEIPT_MEDIA: {
+      async put(storageKey, bytes) {
+        retainedObjects.set(storageKey, Uint8Array.from(bytes));
+      },
+      async get(storageKey) {
+        const bytes = retainedObjects.get(storageKey);
+        if (!bytes) return null;
+        return {
+          async arrayBuffer() {
+            return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+          },
+        };
+      },
+    },
+  };
+  const configuredEnv: CloudflareWorkerEnv = {
+    ...baseEnv,
+    RECOVERY_PHOTO_INFERENCE_ENDPOINT: "https://inference.example/v1/chat/completions",
+    RECOVERY_PHOTO_INFERENCE_TOKEN: "recovery-worker-token",
+    RECOVERY_PHOTO_INFERENCE_MODEL: "recovery-vision-model",
+    RECOVERY_PHOTO_INFERENCE_TIMEOUT_MS: "60000",
+  };
+  let inferenceCalls = 0;
+  const worker = createCloudflareWorker({
+    async openDatabase() {
+      return {
+        ...db,
+        async close() {},
+      };
+    },
+    async recoveryPhotoInferenceFetcher(input, init) {
+      inferenceCalls += 1;
+      assert.equal(String(input), configuredEnv.RECOVERY_PHOTO_INFERENCE_ENDPOINT);
+      const headers = new Headers(init?.headers);
+      assert.equal(headers.get("authorization"), `Bearer ${configuredEnv.RECOVERY_PHOTO_INFERENCE_TOKEN}`);
+      const body = JSON.parse(String(init?.body)) as {
+        model?: string;
+        messages?: Array<{ content?: Array<{ image_url?: { url?: string } }> }>;
+      };
+      assert.equal(body.model, configuredEnv.RECOVERY_PHOTO_INFERENCE_MODEL);
+      assert.match(body.messages?.[0]?.content?.[1]?.image_url?.url ?? "", /^data:image\/png;base64,/);
+      if (inferenceCalls === 1) {
+        return new Response("temporary inference failure", { status: 503 });
+      }
+      return Response.json({
+        choices: [{
+          message: {
+            content: JSON.stringify({
+              candidates: [{
+                label: "Bio Vollmilch 1L",
+                barcode: "4008400404322",
+                packQuantity: { value: 1, unit: "l" },
+                confidence: 0.97,
+              }],
+            }),
+          },
+        }],
+      });
+    },
+  });
+  const authorization = `Bearer ${session.token}`;
+  const disabledBytes = pngUploadBytes("cloudflare recovery disabled");
+  const disabledResponse = await worker.fetch(
+    receiptRequest(
+      `https://worker.example/receipt-drafts/${encodeURIComponent(draftId)}/recovery-photos?photoId=cloudflare-photo-disabled-001`,
+      authorization,
+      disabledBytes,
+    ),
+    baseEnv,
+  );
+  assert.equal(disabledResponse.status, 200);
+  assert.equal(inferenceCalls, 0);
+  const disabledBody = await disabledResponse.json() as {
+    recoveryPhoto: { candidates: unknown[] };
+  };
+  assert.deepEqual(disabledBody.recoveryPhoto.candidates, []);
+
+  const retryBytes = pngUploadBytes("cloudflare recovery retry");
+  const retryUrl = `https://worker.example/receipt-drafts/${encodeURIComponent(draftId)}/recovery-photos?photoId=cloudflare-photo-retry-001`;
+  const failed = await worker.fetch(receiptRequest(retryUrl, authorization, retryBytes), configuredEnv);
+  assert.equal(failed.status, 500);
+  assert.equal(inferenceCalls, 1);
+
+  const retried = await worker.fetch(receiptRequest(retryUrl, authorization, retryBytes), configuredEnv);
+  assert.equal(retried.status, 200);
+  assert.equal(inferenceCalls, 2);
+  const retriedBody = await retried.json() as {
+    recoveryPhoto: {
+      candidates: Array<{ label?: string; barcode?: string; provider?: string; providerVersion?: string }>;
+    };
+  };
+  assert.deepEqual(
+    retriedBody.recoveryPhoto.candidates.map((candidate) => ({
+      label: candidate.label,
+      barcode: candidate.barcode,
+      provider: candidate.provider,
+      providerVersion: candidate.providerVersion,
+    })),
+    [{
+      label: "Bio Vollmilch 1L",
+      barcode: "4008400404322",
+      provider: "vllm-recovery-photo",
+      providerVersion: "1:recovery-vision-model",
+    }],
+  );
+
+  const durableCounts = await db.query<{
+    photos: number | string;
+    retry_candidates: number | string;
+    operations: number | string;
+    committed_operations: number | string;
+    purchases: number | string;
+    stock_lots: number | string;
+    prices: number | string;
+  } & Record<string, unknown>>(
+    `SELECT
+       (SELECT count(*) FROM receipt_recovery_photos WHERE household_id=$1 AND receipt_draft_id=$2) AS photos,
+       (SELECT count(*) FROM receipt_recovery_candidates candidate
+          JOIN receipt_recovery_photos photo ON photo.id=candidate.recovery_photo_id
+         WHERE photo.household_id=$1 AND photo.receipt_draft_id=$2 AND photo.client_photo_id=$3) AS retry_candidates,
+       (SELECT count(*) FROM operation_intents
+         WHERE household_id=$1 AND kind='receipt-recovery-photo-detection') AS operations,
+       (SELECT count(*) FROM operation_intents
+         WHERE household_id=$1 AND kind='receipt-recovery-photo-detection' AND state='committed') AS committed_operations,
+       (SELECT count(*) FROM purchases WHERE household_id=$1) AS purchases,
+       (SELECT count(*) FROM stock_lots WHERE household_id=$1) AS stock_lots,
+       (SELECT count(*) FROM price_observations WHERE household_id=$1) AS prices`,
+    [access.householdId, draftId, "cloudflare-photo-retry-001"],
+  );
+  assert.deepEqual(
+    Object.fromEntries(Object.entries(durableCounts.rows[0] ?? {}).map(([key, value]) => [key, Number(value)])),
+    {
+      photos: 2,
+      retry_candidates: 1,
+      operations: 1,
+      committed_operations: 1,
+      purchases: 0,
+      stock_lots: 0,
+      prices: 0,
+    },
+  );
+});
+
+test("Cloudflare Worker runs stocktake multi-view analysis through scoped vLLM settings", async (context) => {
+  const db = await createTestDatabase();
+  context.after(() => db.close());
+  await db.query("INSERT INTO households(id, display_name) VALUES($1,$2)", [
+    access.householdId,
+    "Cloudflare Worker household",
+  ]);
+  await db.query("INSERT INTO members(id, display_name) VALUES($1,$2)", [
+    access.memberId,
+    "Cloudflare Worker member",
+  ]);
+  await db.query("INSERT INTO household_memberships(household_id, member_id) VALUES($1,$2)", [
+    access.householdId,
+    access.memberId,
+  ]);
+  const session = await issueHouseholdSession(db, access, new Date(Date.now() + 60_000));
+  const retainedObjects = new Map<string, Uint8Array>();
+  const baseEnv: CloudflareWorkerEnv = {
+    HYPERDRIVE: { connectionString: "postgres://hyperdrive.example.invalid/grocehouse" },
+    RECEIPT_MEDIA: {
+      async put(storageKey, bytes) {
+        retainedObjects.set(storageKey, Uint8Array.from(bytes));
+      },
+      async get(storageKey) {
+        const bytes = retainedObjects.get(storageKey);
+        if (!bytes) return null;
+        return {
+          async arrayBuffer() {
+            return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+          },
+        };
+      },
+    },
+  };
+  const configuredEnv: CloudflareWorkerEnv = {
+    ...baseEnv,
+    STOCKTAKE_VLLM_CHAT_COMPLETIONS_ENDPOINT: "https://inference.example/v1/chat/completions",
+    STOCKTAKE_VLLM_MODEL: "stocktake-vision-model",
+    STOCKTAKE_VLLM_API_KEY: "stocktake-worker-token",
+    STOCKTAKE_VLLM_REQUEST_TIMEOUT_MS: "60000",
+  };
+  let inferenceCalls = 0;
+  const worker = createCloudflareWorker({
+    async openDatabase() {
+      return {
+        ...db,
+        async close() {},
+      };
+    },
+    async stocktakePhotoInferenceFetcher(input, init) {
+      inferenceCalls += 1;
+      assert.equal(String(input), configuredEnv.STOCKTAKE_VLLM_CHAT_COMPLETIONS_ENDPOINT);
+      const headers = new Headers(init?.headers);
+      assert.equal(headers.get("authorization"), `Bearer ${configuredEnv.STOCKTAKE_VLLM_API_KEY}`);
+      const body = JSON.parse(String(init?.body)) as {
+        model?: string;
+        messages?: Array<{ content?: Array<{ image_url?: { url?: string } }> }>;
+      };
+      assert.equal(body.model, configuredEnv.STOCKTAKE_VLLM_MODEL);
+      const imageUrl = body.messages?.[0]?.content
+        ?.find((block) => block.image_url)
+        ?.image_url?.url;
+      assert.match(imageUrl ?? "", /^data:image\/png;base64,/);
+      return Response.json({
+        choices: [{
+          message: {
+            content: JSON.stringify({
+              proposals: [{
+                displayName: "Greek yogurt",
+                packageState: "opened",
+                quantity: { status: "unknown" },
+                confidence: 0.84,
+                evidenceObservationIds: ["cloudflare-stocktake-view-001"],
+              }],
+              followUps: [{
+                viewType: "label",
+                prompt: "Capture the yogurt label clearly.",
+                relatedProposalIndexes: [0],
+              }],
+            }),
+          },
+        }],
+      });
+    },
+  });
+  const authorization = `Bearer ${session.token}`;
+  const createResponse = await worker.fetch(new Request("https://worker.example/stocktakes", {
+    method: "POST",
+    headers: {
+      authorization,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({ sessionId: "cloudflare-stocktake-001", locationScope: "fridge" }),
+  }), baseEnv);
+  assert.equal(createResponse.status, 200);
+
+  const uploadResponse = await worker.fetch(
+    receiptRequest(
+      "https://worker.example/stocktakes/cloudflare-stocktake-001/observations?observationId=cloudflare-stocktake-view-001&viewType=perspective",
+      authorization,
+      pngUploadBytes("cloudflare stocktake perspective"),
+    ),
+    baseEnv,
+  );
+  assert.equal(uploadResponse.status, 200);
+  assert.equal(retainedObjects.size, 1);
+
+  const disabled = await worker.fetch(new Request(
+    "https://worker.example/stocktakes/cloudflare-stocktake-001/analyze-photos",
+    { method: "POST", headers: { authorization } },
+  ), baseEnv);
+  assert.equal(disabled.status, 503);
+  assert.equal(inferenceCalls, 0);
+
+  const analyzed = await worker.fetch(new Request(
+    "https://worker.example/stocktakes/cloudflare-stocktake-001/analyze-photos",
+    { method: "POST", headers: { authorization } },
+  ), configuredEnv);
+  assert.equal(analyzed.status, 200);
+  assert.equal(inferenceCalls, 1);
+  const body = await analyzed.json() as {
+    analysis: {
+      proposals: Array<{ proposalId: string; quantity: { status: string } }>;
+      followUps: Array<{ requestId: string; viewType: string; relatedProposalIds: string[] }>;
+    };
+  };
+  assert.equal(body.analysis.proposals[0]?.quantity.status, "unknown");
+  assert.match(body.analysis.proposals[0]?.proposalId ?? "", /^proposal-[0-9a-f]{20}$/);
+  assert.equal(body.analysis.followUps[0]?.viewType, "label");
+  assert.match(body.analysis.followUps[0]?.requestId ?? "", /^follow-up-[0-9a-f]{20}$/);
+  assert.deepEqual(body.analysis.followUps[0]?.relatedProposalIds, [body.analysis.proposals[0]?.proposalId]);
+});
+
+test("Cloudflare Worker rejects partial recovery photo inference configuration", async (context) => {
+  const db = await createTestDatabase();
+  context.after(() => db.close());
+  let closeCalls = 0;
+  const worker = createCloudflareWorker({
+    async openDatabase() {
+      return {
+        ...db,
+        async close() {
+          closeCalls += 1;
+        },
+      };
+    },
+  });
+  const env: CloudflareWorkerEnv = {
+    HYPERDRIVE: { connectionString: "postgres://hyperdrive.example.invalid/grocehouse" },
+    RECEIPT_MEDIA: {
+      async put() {},
+      async get() {
+        return null;
+      },
+    },
+    RECOVERY_PHOTO_INFERENCE_ENDPOINT: "https://inference.example/v1/chat/completions",
+  };
+
+  await assert.rejects(
+    worker.fetch(new Request("https://worker.example/health"), env),
+    /recovery photo inference configuration is incomplete/,
+  );
+  assert.equal(closeCalls, 1);
 });
 
 test("Cloudflare Worker rejects partial remote inference configuration", async (context) => {

@@ -1,25 +1,82 @@
 import { StatusBar } from "expo-status-bar";
+import { useState } from "react";
 import { Pressable, ScrollView, Text, TextInput, View } from "react-native";
-import type { StocktakeItem, StocktakeSession } from "@groceries/domain";
+import type { StocktakePhotoAnalysis } from "@groceries/contracts";
+import type { StocktakeItem, StocktakeObservationViewType, StocktakeSession } from "@groceries/domain";
 import { Button } from "../ui/appControls";
 import { styles } from "../ui/appStyles";
-import { quantity } from "../ui/displayFormatting";
+import { BarcodeScanner } from "../ui/barcodeScanner";
+import { formatProductValue, quantity } from "../ui/displayFormatting";
 import { stocktakeScreenModel } from "../stocktake/stocktakeScreenModel";
+
+const observationViewTypes: StocktakeObservationViewType[] = [
+  "overview",
+  "perspective",
+  "package",
+  "barcode",
+  "label",
+];
+
+function wordLabel(value: string): string {
+  return `${value.charAt(0).toUpperCase()}${value.slice(1)}`;
+}
+
+function observationViewLabel(viewType: StocktakeObservationViewType): string {
+  return wordLabel(viewType);
+}
+
+function photoQuantityLabel(proposal: StocktakePhotoAnalysis["proposals"][number]): string {
+  if (proposal.quantity.status === "unknown") return "Unknown";
+  return `${quantity(proposal.quantity.value, proposal.quantity.unit)} · ${proposal.quantity.status}`;
+}
 
 export function StocktakeScreen(props: {
   stocktake: StocktakeSession;
+  analysis: StocktakePhotoAnalysis | null;
+  openableLotIds: readonly string[];
   input: string;
   busy: boolean;
   message: string | null;
   error: string | null;
   onInputChange: (value: string) => void;
   onReviewItem: (item: StocktakeItem, action: "count" | "skip") => void;
+  onMarkOpened: (item: StocktakeItem) => void;
+  onOpenProductDetail: (productId: string) => void;
+  onAnalyzePhotos: () => void;
+  onResolveBarcode: (
+    requestId: string,
+    proposalId: string,
+    barcode: string,
+    barcodeType?: "upc_e",
+  ) => void | Promise<void>;
+  onChooseObservation: (viewType: StocktakeObservationViewType, reanalyze?: boolean) => void;
+  onTakeObservation: (viewType: StocktakeObservationViewType, reanalyze?: boolean) => void;
   onApply: () => void;
   onCancel: () => void;
   onBack: () => void;
 }) {
+  const [observationViewType, setObservationViewType] = useState<StocktakeObservationViewType>("overview");
+  const [scannerFollowUpId, setScannerFollowUpId] = useState<string | null>(null);
   const model = stocktakeScreenModel(props.stocktake, props.input);
   const currentItem = model.currentItem;
+  const observations = props.stocktake.observations ?? [];
+  const compatibleQuantityProposalIds = currentItem
+    ? (props.analysis?.proposals ?? []).flatMap((proposal) => (
+        proposal.stocktakeItemId === currentItem.id
+        && proposal.quantity.status !== "unknown"
+        && proposal.quantity.unit === currentItem.unit
+          ? [proposal.proposalId]
+          : []
+      ))
+    : [];
+  const usableQuantityProposalId = compatibleQuantityProposalIds.length === 1
+    ? compatibleQuantityProposalIds[0]
+    : undefined;
+  const openedProposalId = currentItem && props.openableLotIds.includes(currentItem.lotId)
+    ? props.analysis?.proposals.find((proposal) => (
+      proposal.stocktakeItemId === currentItem.id && proposal.packageState === "opened"
+    ))?.proposalId
+    : undefined;
 
   return (
     <View style={styles.screen}>
@@ -39,6 +96,167 @@ export function StocktakeScreen(props: {
             <Text style={styles.link}>Kitchen</Text>
           </Pressable>
         </View>
+
+        <Text style={styles.sectionTitle}>Photos</Text>
+        <View style={styles.card}>
+          <Text style={styles.strong}>{observations.length} photo{observations.length === 1 ? "" : "s"} retained</Text>
+          <Text style={styles.note}>Purpose · {observationViewLabel(observationViewType)}</Text>
+          {observationViewTypes.map((viewType) => (
+            <Button
+              key={viewType}
+              label={observationViewLabel(viewType)}
+              secondary={observationViewType !== viewType}
+              disabled={props.busy}
+              onPress={() => setObservationViewType(viewType)}
+            />
+          ))}
+          <Button
+            label="Take stocktake photo"
+            disabled={props.busy}
+            onPress={() => props.onTakeObservation(observationViewType)}
+          />
+          <Button
+            label="Choose stocktake photo"
+            secondary
+            disabled={props.busy}
+            onPress={() => props.onChooseObservation(observationViewType)}
+          />
+          <Button
+            label="Analyze photos"
+            secondary
+            disabled={props.busy || observations.length === 0}
+            onPress={props.onAnalyzePhotos}
+          />
+          {observations.map((observation) => (
+            <Text style={styles.note} key={observation.id}>
+              {observationViewLabel(observation.viewType)} photo
+            </Text>
+          ))}
+        </View>
+
+        {props.analysis ? (
+          <>
+            <Text style={styles.sectionTitle}>Photo analysis</Text>
+            {props.analysis.proposals.length === 0 ? <Text style={styles.empty}>No item proposals.</Text> : null}
+            {currentItem && compatibleQuantityProposalIds.length > 1 ? (
+              <Text style={styles.note}>
+                Multiple photo quantities match {currentItem.displayName}. Review them or capture another view before using a photo count.
+              </Text>
+            ) : null}
+            {props.analysis.proposals.map((proposal) => {
+              const matchedItem = proposal.stocktakeItemId
+                ? props.stocktake.items.find((item) => item.id === proposal.stocktakeItemId)
+                : undefined;
+              const countProposal = proposal.proposalId === usableQuantityProposalId
+                && matchedItem?.id === currentItem?.id
+                && proposal.quantity.status !== "unknown"
+                && proposal.quantity.unit === currentItem.unit
+                ? proposal.quantity
+                : null;
+              return (
+                <View style={styles.card} key={proposal.proposalId}>
+                  <Text style={styles.strong}>{proposal.displayName}</Text>
+                  <Text style={styles.note}>
+                    {matchedItem ? `Matched current item · ${matchedItem.displayName}` : "No current item match"}
+                  </Text>
+                  <Text style={styles.note}>Package · {wordLabel(proposal.packageState)}</Text>
+                  <Text style={styles.note}>Quantity · {photoQuantityLabel(proposal)}</Text>
+                  <Text style={styles.note}>Confidence · {Math.round(proposal.confidence * 100)}%</Text>
+                  {proposal.barcode ? <Text style={styles.note}>Barcode · {proposal.barcode}</Text> : null}
+                  {(proposal.labelFacts ?? []).map((fact) => (
+                    <Text
+                      key={`${fact.fieldName}:${fact.evidenceObservationId}:${JSON.stringify(fact.value)}`}
+                      style={styles.note}
+                    >
+                      Label · {fact.fieldName.replace(/_/g, " ")} · {formatProductValue(fact.value)} · {Math.round(fact.confidence * 100)}%
+                    </Text>
+                  ))}
+                  {proposal.productId ? (
+                    <Button
+                      label="View product facts"
+                      secondary
+                      disabled={props.busy}
+                      onPress={() => props.onOpenProductDetail(proposal.productId!)}
+                    />
+                  ) : null}
+                  {countProposal ? (
+                    <Button
+                      label={`Use ${quantity(countProposal.value, countProposal.unit)} ${countProposal.status === "observed" ? "count" : "estimate"}`}
+                      secondary
+                      disabled={props.busy}
+                      onPress={() => props.onInputChange(String(countProposal.value))}
+                    />
+                  ) : null}
+                  {proposal.proposalId === openedProposalId && matchedItem ? (
+                    <Button
+                      label={`Mark ${matchedItem.displayName} opened`}
+                      secondary
+                      disabled={props.busy}
+                      onPress={() => props.onMarkOpened(matchedItem)}
+                    />
+                  ) : null}
+                </View>
+              );
+            })}
+
+            {props.analysis.followUps.length > 0 ? (
+              <>
+                <Text style={styles.sectionTitle}>Requested follow-up photos</Text>
+                {props.analysis.followUps.map((followUp) => {
+                  const relatedNames = followUp.relatedProposalIds.flatMap((proposalId) => {
+                    const proposal = props.analysis?.proposals.find((candidate) => candidate.proposalId === proposalId);
+                    return proposal ? [proposal.displayName] : [];
+                  });
+                  const barcodeProposalId = followUp.viewType === "barcode"
+                    && followUp.relatedProposalIds.length === 1
+                    ? followUp.relatedProposalIds[0]
+                    : undefined;
+                  return (
+                    <View style={styles.card} key={followUp.requestId}>
+                      <Text style={styles.strong}>{observationViewLabel(followUp.viewType)} photo</Text>
+                      <Text>{followUp.prompt}</Text>
+                      <Text style={styles.note}>
+                        Related · {relatedNames.length > 0 ? relatedNames.join(", ") : "General stocktake"}
+                      </Text>
+                      {barcodeProposalId ? (
+                        <>
+                          <Button
+                            label="Scan barcode"
+                            disabled={props.busy}
+                            onPress={() => setScannerFollowUpId(followUp.requestId)}
+                          />
+                          {scannerFollowUpId === followUp.requestId ? (
+                            <BarcodeScanner
+                              active
+                              onClose={() => setScannerFollowUpId(null)}
+                              onScanned={({ value, barcodeType }) => props.onResolveBarcode(
+                                followUp.requestId,
+                                barcodeProposalId,
+                                value,
+                                barcodeType,
+                              )}
+                            />
+                          ) : null}
+                        </>
+                      ) : null}
+                      <Button
+                        label={`Take ${observationViewLabel(followUp.viewType)} photo`}
+                        disabled={props.busy}
+                        onPress={() => props.onTakeObservation(followUp.viewType, true)}
+                      />
+                      <Button
+                        label={`Choose ${observationViewLabel(followUp.viewType)} photo`}
+                        secondary
+                        disabled={props.busy}
+                        onPress={() => props.onChooseObservation(followUp.viewType, true)}
+                      />
+                    </View>
+                  );
+                })}
+              </>
+            ) : null}
+          </>
+        ) : null}
 
         {currentItem ? (
           <>

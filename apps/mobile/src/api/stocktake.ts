@@ -1,6 +1,9 @@
-import type { StocktakeItem, StocktakeSession } from "@groceries/domain";
-import { requestJson } from "./request";
+import type { StocktakeItem, StocktakeObservationViewType, StocktakeSession } from "@groceries/domain";
+import type { StocktakePhotoAnalysis } from "@groceries/contracts";
+import { API_BASE, requestJson, requestMobileResponseJson } from "./request";
 import type { PantryItem } from "./types";
+
+const STOCKTAKE_PHOTO_ANALYSIS_REQUEST_TIMEOUT_MS = 330_000;
 
 export async function fetchOpenStocktake(): Promise<StocktakeSession | null> {
   return (await requestJson<{ stocktake: StocktakeSession | null }>("/stocktakes/open")).stocktake;
@@ -18,6 +21,64 @@ export async function createStocktake(args: {
     }),
   });
   return result.stocktake;
+}
+
+export async function uploadStocktakeObservation(args: {
+  sessionId: string;
+  observationId: string;
+  viewType: StocktakeObservationViewType;
+  uri: string;
+  originalName: string;
+  contentType?: "image/jpeg" | "image/png";
+  capturedAt?: string;
+}): Promise<StocktakeSession> {
+  const form = new FormData();
+  const lowerName = args.originalName.toLowerCase();
+  const type = args.contentType ?? (lowerName.endsWith(".png") ? "image/png" : "image/jpeg");
+  form.append("file", { uri: args.uri, name: args.originalName, type } as unknown as Blob);
+  const query = [
+    `observationId=${encodeURIComponent(args.observationId)}`,
+    `viewType=${encodeURIComponent(args.viewType)}`,
+    ...(args.capturedAt ? [`capturedAt=${encodeURIComponent(args.capturedAt)}`] : []),
+  ].join("&");
+  const result = await requestMobileResponseJson<{ stocktake: StocktakeSession }>(
+    `${API_BASE}/stocktakes/${encodeURIComponent(args.sessionId)}/observations?${query}`,
+    { method: "POST", body: form },
+  );
+  return result.stocktake;
+}
+
+export async function analyzeStocktakePhotos(sessionId: string): Promise<StocktakePhotoAnalysis> {
+  const result = await requestMobileResponseJson<{ analysis: StocktakePhotoAnalysis }>(
+    `${API_BASE}/stocktakes/${encodeURIComponent(sessionId)}/analyze-photos`,
+    { method: "POST" },
+    STOCKTAKE_PHOTO_ANALYSIS_REQUEST_TIMEOUT_MS,
+  );
+  return result.analysis;
+}
+
+export async function resolveStocktakePhotoBarcode(args: {
+  sessionId: string;
+  analysis: StocktakePhotoAnalysis;
+  requestId: string;
+  proposalId: string;
+  barcode: string;
+  barcodeType?: "upc_e";
+}): Promise<StocktakePhotoAnalysis> {
+  const result = await requestJson<{ analysis: StocktakePhotoAnalysis }>(
+    `/stocktakes/${encodeURIComponent(args.sessionId)}/resolve-photo-barcode`,
+    {
+      method: "POST",
+      body: JSON.stringify({
+        analysis: args.analysis,
+        requestId: args.requestId,
+        proposalId: args.proposalId,
+        barcode: args.barcode,
+        ...(args.barcodeType ? { barcodeType: args.barcodeType } : {}),
+      }),
+    },
+  );
+  return result.analysis;
 }
 
 export async function updateStocktakeItem(args: {

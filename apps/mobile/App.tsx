@@ -2,8 +2,10 @@ import * as ImagePicker from "expo-image-picker";
 import { useEffect, useRef, useState } from "react";
 import { AppState, BackHandler } from "react-native";
 import type * as SQLite from "expo-sqlite";
-import type { RecipeBatchIngredientOverride, RecipeDefinition } from "@groceries/domain";
+import type { StocktakePhotoAnalysis } from "@groceries/contracts";
+import type { RecipeBatchIngredientOverride, RecipeDefinition, StocktakeSession } from "@groceries/domain";
 import {
+  analyzeStocktakePhotos,
   closePreparedDish,
   cookRecipeVersion,
   eatPreparedDish,
@@ -13,8 +15,10 @@ import {
   fetchRecipes,
   lookupDraftLineBarcode,
   previewRecipeVersion,
+  resolveStocktakePhotoBarcode,
   saveRecipeVersion,
   ApiRequestError,
+  uploadStocktakeObservation,
   type RecipeCookRequest,
   type RecipePreview,
   type RecipeCookInput,
@@ -64,6 +68,8 @@ import { createMobileQueuedChangesActions } from "./src/offline/mobileQueuedChan
 import { createMobileReceiptRuntime } from "./src/receipts/mobileReceiptRuntime";
 import { useMobileReceiptState } from "./src/receipts/mobileReceiptState";
 import { createMobileStocktakeActions } from "./src/stocktake/mobileStocktake";
+import { createStocktakeObservationActions } from "./src/stocktake/stocktakeActions";
+import { prepareStocktakeObservationImage } from "./src/stocktake/stocktakeObservationSource";
 import { HistoryScreen } from "./src/screens/historyScreen";
 import { HouseholdTransferScreen } from "./src/screens/householdTransferScreen";
 import { CookScreen, type CookRecipeDraft, type PreparedDishMealDraft } from "./src/screens/cookScreen";
@@ -198,6 +204,10 @@ function HouseholdApp(props: {
   const receiptState = useMobileReceiptState();
   const householdState = useMobileHouseholdState();
   const [stocktakeInput, setStocktakeInput] = useState("");
+  const [stocktakePhotoAnalysis, setStocktakePhotoAnalysis] = useState<{
+    sessionId: string;
+    analysis: StocktakePhotoAnalysis;
+  } | null>(null);
   const [recipes, setRecipes] = useState<RecipeSummary[]>([]);
   const [recipeSuggestions, setRecipeSuggestions] = useState<RecipePreview[]>([]);
   const [preparedDishes, setPreparedDishes] = useState<PreparedDishSummary[]>([]);
@@ -447,6 +457,22 @@ function HouseholdApp(props: {
     setError: actionFeedback.setError,
     nextOperationId: operationId,
   }) : null;
+  const stocktakeObservationActions = createStocktakeObservationActions({
+    runBusy: actionFeedback.runBusy,
+    currentStocktake: () => householdState.stocktake,
+    requestCameraPermission: ImagePicker.requestCameraPermissionsAsync,
+    chooseImage: () => ImagePicker.launchImageLibraryAsync({ mediaTypes: ["images"], quality: 1 }),
+    takeImage: () => ImagePicker.launchCameraAsync({ mediaTypes: ["images"], quality: 1 }),
+    prepareObservationImage: prepareStocktakeObservationImage,
+    uploadObservation: uploadStocktakeObservation,
+    nextObservationId: operationId,
+    setStocktake: (stocktake) => {
+      setStocktakePhotoAnalysis(null);
+      householdState.setStocktake(stocktake);
+    },
+    setMessage: actionFeedback.setMessage,
+    reanalyzeStocktakePhotos: analyzeStocktakePhotosFor,
+  });
   const inventoryActions = db && household ? createMobileInventoryActions(db, access, {
     runBusy: actionFeedback.runBusy,
     replayQueuedOperations: household.replayQueuedOperations,
@@ -470,6 +496,44 @@ function HouseholdApp(props: {
     synchronizeHouseholdState: household.synchronizeHouseholdState,
     setMessage: actionFeedback.setMessage,
   }) : null;
+
+  async function analyzeStocktakePhotosFor(stocktake: StocktakeSession): Promise<void> {
+    setStocktakePhotoAnalysis(null);
+    const analysis = await analyzeStocktakePhotos(stocktake.id);
+    setStocktakePhotoAnalysis({ sessionId: stocktake.id, analysis });
+    actionFeedback.setMessage(
+      `Photo analysis found ${analysis.proposals.length} proposal${analysis.proposals.length === 1 ? "" : "s"}.`,
+    );
+  }
+
+  function analyzeActiveStocktakePhotos(): void {
+    const stocktake = householdState.stocktake;
+    if (!stocktake || (stocktake.observations?.length ?? 0) === 0) return;
+    void actionFeedback.runBusy(() => analyzeStocktakePhotosFor(stocktake));
+  }
+
+  function resolveActiveStocktakeBarcode(
+    requestId: string,
+    proposalId: string,
+    barcode: string,
+    barcodeType?: "upc_e",
+  ): void {
+    const stocktake = householdState.stocktake;
+    const currentAnalysis = stocktakePhotoAnalysis;
+    if (!stocktake || currentAnalysis?.sessionId !== stocktake.id) return;
+    void actionFeedback.runBusy(async () => {
+      const analysis = await resolveStocktakePhotoBarcode({
+        sessionId: stocktake.id,
+        analysis: currentAnalysis.analysis,
+        requestId,
+        proposalId,
+        barcode,
+        ...(barcodeType ? { barcodeType } : {}),
+      });
+      setStocktakePhotoAnalysis({ sessionId: stocktake.id, analysis });
+      actionFeedback.setMessage(`Barcode ${barcode} linked to the stocktake photo proposal.`);
+    });
+  }
 
   function openCookScreen(): void {
     setScreen("cook");
@@ -750,12 +814,27 @@ function HouseholdApp(props: {
   if (screen === "stocktake" && householdState.stocktake) {
     return <StocktakeScreen
       stocktake={householdState.stocktake}
+      analysis={stocktakePhotoAnalysis?.sessionId === householdState.stocktake.id
+        ? stocktakePhotoAnalysis.analysis
+        : null}
+      openableLotIds={inventoryActions
+        ? householdState.pantry.filter((item) => !item.openedAt).map((item) => item.lotId)
+        : []}
       input={stocktakeInput}
       busy={actionFeedback.busy}
       message={actionFeedback.message}
       error={actionFeedback.error}
       onInputChange={setStocktakeInput}
       onReviewItem={(item, action) => void stocktakeActions?.reviewItem(item, action)}
+      onMarkOpened={(item) => {
+        const pantryItem = householdState.pantry.find((candidate) => candidate.lotId === item.lotId);
+        if (pantryItem) void inventoryActions?.markLotOpened(pantryItem);
+      }}
+      onOpenProductDetail={(productId) => void openProductDetail(productId, "stocktake")}
+      onAnalyzePhotos={analyzeActiveStocktakePhotos}
+      onResolveBarcode={resolveActiveStocktakeBarcode}
+      onChooseObservation={(viewType) => void stocktakeObservationActions.chooseObservation(viewType)}
+      onTakeObservation={(viewType) => void stocktakeObservationActions.takeObservation(viewType)}
       onApply={() => void stocktakeActions?.apply()}
       onCancel={() => void stocktakeActions?.cancel()}
       onBack={() => setScreen("kitchen")}

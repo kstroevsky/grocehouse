@@ -12,6 +12,7 @@ import {
 import { matchingMetricsSummary } from "./matchingMetricsRead.js";
 import { loadPantry } from "./household/pantryRead.js";
 import { loadOpenStocktake, loadStocktake } from "./inventory/stocktakeRead.js";
+import type { StocktakePhotoAnalyzer } from "./inventory/stocktakePhotoAnalysis.js";
 import {
   createReceiptExtractionService,
   type ReceiptExtractionStrategy,
@@ -84,6 +85,7 @@ export interface P1RouteDependencies {
   householdTransferStore?: HouseholdTransferStore;
   recoveryPhotoDetector?: RecoveryPhotoDetector;
   recoveryPhotoDetectorIdentity?: RecoveryPhotoDetectorIdentity;
+  stocktakePhotoAnalyzer?: StocktakePhotoAnalyzer;
   processingOwner: string;
   fixtureReceipts?: Readonly<Record<"edeka" | "kaufland", ReceiptDraft>>;
 }
@@ -296,6 +298,8 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
     loadStocktake,
     loadOpenStocktake,
     loadPantry,
+    mediaStore: receiptMediaStore,
+    photoAnalyzer: dependencies.stocktakePhotoAnalyzer,
   });
 
   registerProductCatalogRoutes(app, { db, accessFor, loadProducts, matchingMetricsSummary });

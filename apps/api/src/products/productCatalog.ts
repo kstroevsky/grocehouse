@@ -1,5 +1,13 @@
 import type { Database, DatabaseSession } from "../db/client.js";
-import type { OpenFoodFactsProduct, OpenPriceObservation } from "./productData.js";
+import {
+  lookupOpenFoodFactsProduct,
+  normalizeGtin,
+  type OpenFoodFactsProduct,
+  type OpenPriceObservation,
+} from "./productData.js";
+
+const OPEN_FOOD_FACTS_FOUND_LOOKUP_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const OPEN_FOOD_FACTS_NOT_FOUND_LOOKUP_TTL_MS = 6 * 60 * 60 * 1000;
 
 interface CacheRow extends Record<string, unknown> {
   result_status: "found" | "not_found";
@@ -13,6 +21,15 @@ interface ProductRow extends Record<string, unknown> {
   kind: "packaged" | "generic";
   display_name: string;
   barcode: string | null;
+}
+
+export interface ProductEnrichmentFieldInput {
+  fieldName: string;
+  value: unknown;
+  provider: string;
+  providerRecordId: string;
+  fetchedAt: string;
+  confidence?: number;
 }
 
 function apiError(statusCode: number, message: string): Error & { statusCode: number } {
@@ -169,6 +186,7 @@ export async function persistOpenFoodFactsProduct(
     { name: "product_name", value: product.displayName },
     { name: "barcode", value: product.barcode },
     { name: "brand", value: product.brand },
+    { name: "market_tags", value: product.marketTags },
     { name: "quantity_text", value: product.quantityText },
     { name: "package_quantity", value: product.packageQuantity },
     { name: "ingredients", value: product.ingredients },
@@ -201,6 +219,88 @@ export async function persistOpenFoodFactsProduct(
     kind: row.kind,
     displayName: row.display_name,
     barcode: row.barcode,
+  };
+}
+
+export async function persistProductEnrichmentField(
+  db: DatabaseSession,
+  productId: string,
+  field: ProductEnrichmentFieldInput,
+): Promise<void> {
+  await db.query(
+    `INSERT INTO enrichment_fields
+      (id, product_id, field_name, value_json, provider, provider_record_id, fetched_at, confidence, user_override)
+     VALUES($1,$2,$3,$4::jsonb,$5,$6,$7,$8,false)
+     ON CONFLICT(product_id, field_name, provider, provider_record_id)
+     DO UPDATE SET value_json=EXCLUDED.value_json,
+                   fetched_at=EXCLUDED.fetched_at,
+                   confidence=EXCLUDED.confidence
+     WHERE enrichment_fields.user_override=false`,
+    [
+      `enrichment:${field.provider}:${productId}:${field.fieldName}:${field.providerRecordId}`,
+      productId,
+      field.fieldName,
+      JSON.stringify(field.value),
+      field.provider,
+      field.providerRecordId,
+      field.fetchedAt,
+      field.confidence ?? null,
+    ],
+  );
+}
+
+export async function lookupExactOpenFoodFactsProduct(
+  db: Database,
+  rawBarcode: string,
+): Promise<{
+  barcode: string;
+  product: OpenFoodFactsProduct | null;
+  persistedProduct?: PersistedProduct;
+  cacheHit: boolean;
+}> {
+  const barcode = normalizeGtin(rawBarcode);
+  const cached = await readLookupCache<OpenFoodFactsProduct | null>(db, "openfoodfacts", barcode);
+  if (cached?.status === "not_found") {
+    return { barcode, product: null, cacheHit: true };
+  }
+
+  const product = cached?.status === "found"
+    ? cached.response
+    : await lookupOpenFoodFactsProduct(barcode);
+  if (!product) {
+    if (!cached) {
+      await writeLookupCache(
+        db,
+        "openfoodfacts",
+        barcode,
+        "not_found",
+        null,
+        OPEN_FOOD_FACTS_NOT_FOUND_LOOKUP_TTL_MS,
+      );
+    }
+    return { barcode, product: null, cacheHit: Boolean(cached) };
+  }
+
+  const persistedProduct = await db.transaction(async (tx) => {
+    const persisted = await persistOpenFoodFactsProduct(tx, product);
+    if (!cached) {
+      await writeLookupCache(
+        tx,
+        "openfoodfacts",
+        barcode,
+        "found",
+        product,
+        OPEN_FOOD_FACTS_FOUND_LOOKUP_TTL_MS,
+      );
+    }
+    return persisted;
+  });
+
+  return {
+    barcode,
+    product,
+    persistedProduct,
+    cacheHit: Boolean(cached),
   };
 }
 
