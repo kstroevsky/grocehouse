@@ -161,13 +161,22 @@ function normalizeModelAnalysis(
   const observationViewTypes = new Map(
     input.observations.map((observation) => [observation.id, observation.viewType] as const),
   );
+  const stocktakeItemDisplayNames = new Map(
+    input.items.map((item) => [item.id, item.displayName] as const),
+  );
   const normalizedModelProposals = parsed.data.proposals.map((proposal) => {
-    const hasBarcodeEvidence = proposal.evidenceObservationIds.some(
+    const matchedDisplayName = proposal.stocktakeItemId
+      ? stocktakeItemDisplayNames.get(proposal.stocktakeItemId)
+      : undefined;
+    const normalizedProposal = matchedDisplayName
+      ? { ...proposal, displayName: matchedDisplayName }
+      : proposal;
+    const hasBarcodeEvidence = normalizedProposal.evidenceObservationIds.some(
       (observationId) => observationViewTypes.get(observationId) === "barcode",
     );
-    const { barcode, ...proposalWithoutBarcode } = proposal;
+    const { barcode, ...proposalWithoutBarcode } = normalizedProposal;
     return barcode && hasBarcodeEvidence
-      ? proposal
+      ? normalizedProposal
       : proposalWithoutBarcode;
   });
   const proposalKeys = normalizedModelProposals.map((proposal) => JSON.stringify(proposalMergeIdentity(proposal)));
