@@ -209,6 +209,22 @@ export function registerReceiptRecoveryRoutes(
     return { recoveryPhotos: await loadRecoveryPhotos(db, access.householdId, request.params.draftId) };
   });
 
+  app.post<{ Params: { draftId: string; photoId: string } }>(
+    "/receipt-drafts/:draftId/recovery-photos/:photoId/detection",
+    async (request) => {
+      const access = accessFor(request);
+      await requireEditableRecoveryDraft(db, access.householdId, request.params.draftId);
+      await requireRecoveryPhoto(db, access.householdId, request.params.draftId, request.params.photoId);
+      const detection = detectRecoveryPhoto(access, request.params.draftId, request.params.photoId);
+      if (!detection) throw apiError(503, "Recovery photo detection is unavailable");
+      await detection;
+      const recoveryPhotos = await loadRecoveryPhotos(db, access.householdId, request.params.draftId);
+      const recoveryPhoto = recoveryPhotos.find((photo) => photo.clientPhotoId === request.params.photoId);
+      if (!recoveryPhoto) throw apiError(404, `Recovery photo ${request.params.photoId} was not found`);
+      return { recoveryPhoto };
+    },
+  );
+
   app.get<{ Params: { draftId: string; photoId: string } }>(
     "/receipt-drafts/:draftId/recovery-photos/:photoId/media",
     async (request, reply) => {

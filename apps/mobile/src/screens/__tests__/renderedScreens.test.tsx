@@ -2004,6 +2004,7 @@ test("receipt review exposes confirmation, error feedback and navigation for a r
       onTakeRecoveryPhoto={jest.fn()}
       onRetryRecoveryUpload={jest.fn(async () => true)}
       onRefreshRecoveryEvidence={jest.fn(async () => true)}
+      onRetryRecoveryDetection={jest.fn(async () => true)}
       onAssignRecoveryEvidence={jest.fn(async () => true)}
       onRejectRecoveryEvidence={jest.fn(async () => true)}
       onSavePrintedTotal={jest.fn(async () => {})}
@@ -2059,6 +2060,7 @@ test("receipt review renders and saves a missing printed total before final comp
       onTakeRecoveryPhoto={jest.fn()}
       onRetryRecoveryUpload={jest.fn(async () => true)}
       onRefreshRecoveryEvidence={jest.fn(async () => true)}
+      onRetryRecoveryDetection={jest.fn(async () => true)}
       onAssignRecoveryEvidence={jest.fn(async () => true)}
       onRejectRecoveryEvidence={jest.fn(async () => true)}
       onSavePrintedTotal={onSavePrintedTotal}
@@ -2116,6 +2118,7 @@ test("receipt review offers source recovery instead of rendering a broken retain
       onTakeRecoveryPhoto={jest.fn()}
       onRetryRecoveryUpload={jest.fn(async () => true)}
       onRefreshRecoveryEvidence={jest.fn(async () => true)}
+      onRetryRecoveryDetection={jest.fn(async () => true)}
       onAssignRecoveryEvidence={jest.fn(async () => true)}
       onRejectRecoveryEvidence={jest.fn(async () => true)}
       onSavePrintedTotal={jest.fn(async () => {})}

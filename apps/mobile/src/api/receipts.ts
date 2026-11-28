@@ -86,6 +86,14 @@ export async function fetchRecoveryPhotos(draftId: string): Promise<RecoveryPhot
   return result.recoveryPhotos;
 }
 
+export async function retryRecoveryPhotoDetection(draftId: string, photoId: string): Promise<RecoveryPhoto> {
+  const result = await requestJson<{ recoveryPhoto: RecoveryPhoto }>(
+    `/receipt-drafts/${encodeURIComponent(draftId)}/recovery-photos/${encodeURIComponent(photoId)}/detection`,
+    { method: "POST" },
+  );
+  return result.recoveryPhoto;
+}
+
 export function recoveryPhotoMediaSource(draftId: string, photoId: string): {
   uri: string;
   headers: Record<string, string>;

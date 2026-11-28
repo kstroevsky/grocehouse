@@ -24,6 +24,7 @@ function photo(id: string): RecoveryPhoto {
     sha256: `sha:${id}`,
     createdByMemberId: "member-1",
     createdAt: "2026-11-22T12:00:00.000Z",
+    detection: { state: "completed" },
     candidates: [],
   };
 }
@@ -45,6 +46,7 @@ function actionBindings() {
       },
       review: {
         refreshRecoveryEvidence: async () => true,
+        retryRecoveryPhotoDetection: async () => true,
         assignRecoveryEvidence: async () => true,
         rejectRecoveryEvidence: async () => true,
         savePrintedTotal: async () => undefined,
