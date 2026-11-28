@@ -84,6 +84,25 @@ async function createHarness() {
   return harness;
 }
 
+test("household member listing is scoped to the authenticated household", async (context) => {
+  const { app } = await createHarness();
+  context.after(() => app.close());
+
+  const first = await app.inject({ method: "GET", url: "/household/members", headers: headers(accessB) });
+  const second = await app.inject({ method: "GET", url: "/household/members", headers: headers(accessC) });
+  assert.equal(first.statusCode, 200, first.body);
+  assert.equal(second.statusCode, 200, second.body);
+  assert.deepEqual(first.json(), {
+    members: [
+      { memberId: memberA, displayName: "Test member A" },
+      { memberId: memberB, displayName: "Test member B" },
+    ],
+  });
+  assert.deepEqual(second.json(), {
+    members: [{ memberId: memberC, displayName: "Test member C" }],
+  });
+});
+
 async function createDraft(
   app: FastifyInstance,
   access: Access | undefined,
@@ -565,6 +584,54 @@ test("pantry, stock actions, undo, and histories are household-scoped with equal
   assert.ok(Number.isInteger(firstPrice.paidMinor));
   assert.equal(firstPrice.currency, "EUR");
   assert.equal(typeof firstPrice.basis, "object");
+
+  const discardQuantity = Math.min(1, lot.remaining);
+  const discard = await app.inject({
+    method: "POST",
+    url: `/lots/${encodeURIComponent(lot.lotId)}/action`,
+    headers: headers(accessB),
+    payload: {
+      operationId: "statistics-discard",
+      kind: "discard",
+      quantity: discardQuantity,
+      unit: lot.unit,
+    },
+  });
+  assert.equal(discard.statusCode, 200, discard.body);
+
+  const statisticsH1 = await app.inject({ method: "GET", url: "/history/statistics", headers: headers(accessB) });
+  const statisticsH2 = await app.inject({ method: "GET", url: "/history/statistics", headers: headers(accessC) });
+  assert.equal(statisticsH1.statusCode, 200, statisticsH1.body);
+  assert.equal(statisticsH2.statusCode, 200, statisticsH2.body);
+  const h1Statistics = statisticsH1.json<{
+    statistics: {
+      spending: {
+        currency: "EUR";
+        purchaseCount: number;
+        confirmedLineCount: number;
+        receiptTotalMinor: number;
+        confirmedLineTotalMinor: number;
+        receiptLineDifferenceMinor: number;
+      };
+      foodUse: Array<{ unit: "piece" | "g" | "ml"; quantity: number; movementCount: number }>;
+      waste: Array<{ unit: "piece" | "g" | "ml"; quantity: number; movementCount: number }>;
+    };
+  }>().statistics;
+  const h2Statistics = statisticsH2.json<{ statistics: { spending: { purchaseCount: number } } }>().statistics;
+  const expectedReceiptTotal = h1Purchases.reduce((total, purchase) => total + purchase.printedTotalMinor, 0);
+  const expectedConfirmedLineTotal = firstDraft.lines.reduce((total, line) => total + line.paidAmount.minor, 0);
+  assert.equal(h1Statistics.spending.currency, "EUR");
+  assert.equal(h1Statistics.spending.purchaseCount, h1Purchases.length);
+  assert.equal(h1Statistics.spending.confirmedLineCount, firstDraft.lines.length);
+  assert.equal(h1Statistics.spending.receiptTotalMinor, expectedReceiptTotal);
+  assert.equal(h1Statistics.spending.confirmedLineTotalMinor, expectedConfirmedLineTotal);
+  assert.equal(
+    h1Statistics.spending.receiptLineDifferenceMinor,
+    expectedReceiptTotal - expectedConfirmedLineTotal,
+  );
+  assert.deepEqual(h1Statistics.foodUse, []);
+  assert.deepEqual(h1Statistics.waste, [{ unit: lot.unit, quantity: discardQuantity, movementCount: 1 }]);
+  assert.equal(h2Statistics.spending.purchaseCount, h2Purchases.length);
 });
 
 test("alias learning and alias rejection stay household-scoped", async (context) => {

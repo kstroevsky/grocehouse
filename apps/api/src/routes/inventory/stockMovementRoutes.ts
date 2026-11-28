@@ -218,6 +218,20 @@ export function registerStockMovementRoutes(
         [movement.id, access.householdId],
       );
       if (reversal.rows[0]) throw apiError(409, `Movement ${movement.id} is already reversed`);
+      const linkedPreparation = await tx.query<{ preparation_id: string } & Record<string, unknown>>(
+        `SELECT input.preparation_id
+           FROM recipe_preparation_inputs input
+           JOIN recipe_preparations preparation ON preparation.id=input.preparation_id
+          WHERE input.movement_id=$1 AND preparation.household_id=$2
+          LIMIT 1`,
+        [movement.id, access.householdId],
+      );
+      if (linkedPreparation.rows[0]) {
+        throw apiError(
+          409,
+          `Movement ${movement.id} is linked to preparation ${linkedPreparation.rows[0].preparation_id} and cannot be undone`,
+        );
+      }
 
       const lotResult = await tx.query<{ remaining_quantity: number | string } & Record<string, unknown>>(
         `SELECT remaining_quantity

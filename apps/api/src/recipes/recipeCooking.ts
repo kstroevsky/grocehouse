@@ -24,9 +24,21 @@ interface LockedLotRow extends Record<string, unknown> {
   freshness_assessment: string | null;
 }
 
+interface LockedMovementRow extends Record<string, unknown> {
+  id: string;
+  kind: string;
+  lot_id: string;
+  quantity: number | string;
+  normalized_unit: "piece" | "g" | "ml";
+  occurred_at: Date | string;
+  reason: string | null;
+}
+
 interface PreparedInput {
+  source: "fresh" | "linked";
   ingredientPath: string[];
   lotId: string;
+  movementId?: string;
   expectedRemaining: number;
   quantity: number;
   unit: "piece" | "g" | "ml";
@@ -101,6 +113,58 @@ async function loadAndLockLots(
   return new Map(result.rows.map((row) => [row.id, row]));
 }
 
+async function loadAndLockLinkedMovements(
+  tx: DatabaseSession,
+  householdId: string,
+  movementIds: readonly string[],
+): Promise<{
+  movements: Map<string, LockedMovementRow>;
+  reversedMovementIds: Set<string>;
+  linkedPreparationIds: Map<string, string>;
+}> {
+  const uniqueMovementIds = [...new Set(movementIds)].sort();
+  if (uniqueMovementIds.length === 0) {
+    return {
+      movements: new Map(),
+      reversedMovementIds: new Set(),
+      linkedPreparationIds: new Map(),
+    };
+  }
+  const placeholders = uniqueMovementIds.map((_, index) => `$${index + 2}`).join(",");
+  const movements = await tx.query<LockedMovementRow>(
+    `SELECT id, kind, lot_id, quantity, normalized_unit, occurred_at, metadata->>'reason' AS reason
+       FROM stock_movements
+      WHERE household_id=$1
+        AND id IN (${placeholders})
+      ORDER BY id
+      FOR UPDATE`,
+    [householdId, ...uniqueMovementIds],
+  );
+  const reversals = await tx.query<{ reverses_movement_id: string } & Record<string, unknown>>(
+    `SELECT reverses_movement_id
+       FROM stock_movements
+      WHERE household_id=$1
+        AND reverses_movement_id IN (${placeholders})`,
+    [householdId, ...uniqueMovementIds],
+  );
+  const links = await tx.query<{
+    movement_id: string;
+    preparation_id: string;
+  } & Record<string, unknown>>(
+    `SELECT input.movement_id, input.preparation_id
+       FROM recipe_preparation_inputs input
+       JOIN recipe_preparations preparation ON preparation.id=input.preparation_id
+      WHERE preparation.household_id=$1
+        AND input.movement_id IN (${placeholders})`,
+    [householdId, ...uniqueMovementIds],
+  );
+  return {
+    movements: new Map(movements.rows.map((row) => [row.id, row])),
+    reversedMovementIds: new Set(reversals.rows.map((row) => row.reverses_movement_id)),
+    linkedPreparationIds: new Map(links.rows.map((row) => [row.movement_id, row.preparation_id])),
+  };
+}
+
 async function resolveOutputProduct(
   tx: DatabaseSession,
   access: AccessContext,
@@ -170,8 +234,43 @@ export async function cookRecipe(
       throw apiError(409, `Recipe demand is unresolved: ${preview.demand.issues.map((issue) => issue.kind).join(", ")}`);
     }
 
+    const preparedAt = body.eventAt ?? new Date().toISOString();
     const demandByPath = new Map(preview.availability.demands.map((demand) => [pathKey(demand.ingredientPath), demand]));
-    const lots = await loadAndLockLots(tx, access.householdId, body.inputs.map((input) => input.lotId));
+    const linkedInputs = body.inputs.filter((input) => "linkedMovementId" in input);
+    const linked = await loadAndLockLinkedMovements(
+      tx,
+      access.householdId,
+      linkedInputs.map((input) => input.linkedMovementId),
+    );
+    for (const input of linkedInputs) {
+      const movement = linked.movements.get(input.linkedMovementId);
+      if (!movement) throw apiError(404, `Movement ${input.linkedMovementId} was not found`);
+      if (movement.kind !== "consume") {
+        throw apiError(409, `Movement ${movement.id} is ${movement.kind}, not an ingredient-use movement`);
+      }
+      if (movement.reason === "prepared_dish_meal") {
+        throw apiError(409, `Movement ${movement.id} records prepared-dish eating and cannot be linked as ingredient use`);
+      }
+      if (linked.reversedMovementIds.has(movement.id)) {
+        throw apiError(409, `Movement ${movement.id} is already reversed`);
+      }
+      const linkedPreparationId = linked.linkedPreparationIds.get(movement.id);
+      if (linkedPreparationId) {
+        throw apiError(409, `Movement ${movement.id} is already linked to preparation ${linkedPreparationId}`);
+      }
+      if (new Date(movement.occurred_at).getTime() > new Date(preparedAt).getTime()) {
+        throw apiError(409, `Movement ${movement.id} occurs after the preparation time`);
+      }
+    }
+
+    const lotIds = body.inputs.flatMap((input) => {
+      if ("linkedMovementId" in input) {
+        const movement = linked.movements.get(input.linkedMovementId);
+        return movement ? [movement.lot_id] : [];
+      }
+      return [input.lotId];
+    });
+    const lots = await loadAndLockLots(tx, access.householdId, lotIds);
     const expectedByLot = new Map<string, number>();
     const deductionByLot = new Map<string, number>();
     const convertedByDemand = new Map<string, number>();
@@ -182,26 +281,50 @@ export async function cookRecipe(
     for (const input of body.inputs) {
       const demand = demandByPath.get(pathKey(input.ingredientPath));
       if (!demand) throw apiError(400, `Recipe input path ${input.ingredientPath.join("/")} was not found`);
-      const lot = lots.get(input.lotId);
-      if (!lot) throw apiError(404, `Lot ${input.lotId} was not found`);
+      let movement: LockedMovementRow | undefined;
+      let lotId: string;
+      let quantity: number;
+      let unit: "piece" | "g" | "ml";
+      let expectedRemaining: number;
+      if ("linkedMovementId" in input) {
+        movement = linked.movements.get(input.linkedMovementId)!;
+        lotId = movement.lot_id;
+        quantity = Number(movement.quantity);
+        unit = movement.normalized_unit;
+        expectedRemaining = Number(lots.get(lotId)?.remaining_quantity);
+      } else {
+        lotId = input.lotId;
+        quantity = input.quantity;
+        unit = input.unit;
+        expectedRemaining = input.expectedRemaining;
+      }
+      const lot = lots.get(lotId);
+      if (!lot) throw apiError(404, `Lot ${lotId} was not found`);
       if (lot.product_id !== demand.productId) {
-        throw apiError(409, `Lot ${input.lotId} contains ${lot.product_id}, expected ${demand.productId}`);
+        throw apiError(409, `Lot ${lotId} contains ${lot.product_id}, expected ${demand.productId}`);
       }
-      if (lot.normalized_unit !== input.unit) {
-        throw apiError(400, `Lot ${input.lotId} uses ${lot.normalized_unit}, not ${input.unit}`);
-      }
-      if (lot.freshness_assessment === "spoiled") {
-        throw apiError(409, `Lot ${input.lotId} is marked spoiled`);
+      if (lot.normalized_unit !== unit) {
+        if (movement) {
+          throw apiError(409, `Movement ${movement.id} uses ${unit}, but lot ${lotId} uses ${lot.normalized_unit}`);
+        }
+        throw apiError(400, `Lot ${lotId} uses ${lot.normalized_unit}, not ${unit}`);
       }
 
       const currentRemaining = Number(lot.remaining_quantity);
-      const priorExpected = expectedByLot.get(input.lotId);
-      if (priorExpected !== undefined && Math.abs(priorExpected - input.expectedRemaining) > EPSILON) {
-        throw apiError(400, `Lot ${input.lotId} has conflicting expected remaining quantities`);
-      }
-      expectedByLot.set(input.lotId, input.expectedRemaining);
-      if (Math.abs(currentRemaining - input.expectedRemaining) > EPSILON) {
-        throw apiError(409, `Lot ${input.lotId} changed from expected ${input.expectedRemaining} to ${currentRemaining} ${input.unit}`);
+      if (!movement) {
+        if (lot.freshness_assessment === "spoiled") {
+          throw apiError(409, `Lot ${lotId} is marked spoiled`);
+        }
+        const priorExpected = expectedByLot.get(lotId);
+        if (priorExpected !== undefined && Math.abs(priorExpected - expectedRemaining) > EPSILON) {
+          throw apiError(400, `Lot ${lotId} has conflicting expected remaining quantities`);
+        }
+        expectedByLot.set(lotId, expectedRemaining);
+        if (Math.abs(currentRemaining - expectedRemaining) > EPSILON) {
+          throw apiError(409, `Lot ${lotId} changed from expected ${expectedRemaining} to ${currentRemaining} ${unit}`);
+        }
+      } else {
+        expectedRemaining = currentRemaining;
       }
 
       let settings = settingsByProduct.get(demand.productId);
@@ -210,24 +333,26 @@ export async function cookRecipe(
         settingsByProduct.set(demand.productId, settings);
       }
       const conversion = convertQuantity(
-        { value: input.quantity, unit: input.unit },
+        { value: quantity, unit },
         demand.required.unit,
         settings.edges,
       );
       if (!conversion.output) {
-        throw apiError(409, `Lot ${input.lotId} cannot be converted from ${input.unit} to ${demand.required.unit}`);
+        throw apiError(409, `Lot ${lotId} cannot be converted from ${unit} to ${demand.required.unit}`);
       }
 
       const demandKey = pathKey(input.ingredientPath);
       convertedByDemand.set(demandKey, (convertedByDemand.get(demandKey) ?? 0) + conversion.output.value);
-      deductionByLot.set(input.lotId, (deductionByLot.get(input.lotId) ?? 0) + input.quantity);
+      if (!movement) deductionByLot.set(lotId, (deductionByLot.get(lotId) ?? 0) + quantity);
       preparationStatus = combineStatus(preparationStatus, conversion.status);
       preparedInputs.push({
+        source: movement ? "linked" : "fresh",
         ingredientPath: [...input.ingredientPath],
-        lotId: input.lotId,
-        expectedRemaining: input.expectedRemaining,
-        quantity: input.quantity,
-        unit: input.unit,
+        lotId,
+        ...(movement ? { movementId: movement.id } : {}),
+        expectedRemaining,
+        quantity,
+        unit,
         conversion,
         demand,
       });
@@ -251,7 +376,6 @@ export async function cookRecipe(
       }
     }
 
-    const preparedAt = body.eventAt ?? new Date().toISOString();
     await tx.query(
       `INSERT INTO operation_intents
         (id, household_id, client_operation_id, kind, payload_hash, state, original_event_at)
@@ -285,37 +409,43 @@ export async function cookRecipe(
     );
 
     const inputMovements: RecipeCookingResult["inputMovements"] = [];
+    const freshDeductedByLot = new Map<string, number>();
     for (const [index, input] of preparedInputs.entries()) {
-      const movementId = `${storageOperationId}:prepared-input:${index}`;
       const previousRemaining = Number(lots.get(input.lotId)!.remaining_quantity);
-      const alreadyDeducted = preparedInputs
-        .slice(0, index)
-        .filter((prior) => prior.lotId === input.lotId)
-        .reduce((sum, prior) => sum + prior.quantity, 0);
-      const remaining = previousRemaining - alreadyDeducted - input.quantity;
-      await tx.query(
-        `INSERT INTO stock_movements
-          (id, household_id, operation_id, kind, lot_id, quantity, normalized_unit, occurred_at, metadata)
-         VALUES($1,$2,$3,'prepared_input',$4,$5,$6,$7,$8::jsonb)`,
-        [
-          movementId,
-          access.householdId,
-          storageOperationId,
-          input.lotId,
-          input.quantity,
-          input.unit,
-          preparedAt,
-          JSON.stringify({
-            preparationId,
-            recipeId: recipe.id,
-            recipeVersion: recipe.version,
-            ingredientPath: input.ingredientPath,
-            expectedRemaining: input.expectedRemaining,
-            demand: input.demand.required,
-            conversion: input.conversion,
-          }),
-        ],
-      );
+      const previousFreshDeduction = freshDeductedByLot.get(input.lotId) ?? 0;
+      const currentFreshDeduction = input.source === "fresh"
+        ? previousFreshDeduction + input.quantity
+        : previousFreshDeduction;
+      if (input.source === "fresh") freshDeductedByLot.set(input.lotId, currentFreshDeduction);
+      const movementId = input.movementId ?? `${storageOperationId}:prepared-input:${index}`;
+      const remaining = input.source === "linked"
+        ? previousRemaining - (deductionByLot.get(input.lotId) ?? 0)
+        : previousRemaining - currentFreshDeduction;
+      if (input.source === "fresh") {
+        await tx.query(
+          `INSERT INTO stock_movements
+            (id, household_id, operation_id, kind, lot_id, quantity, normalized_unit, occurred_at, metadata)
+           VALUES($1,$2,$3,'prepared_input',$4,$5,$6,$7,$8::jsonb)`,
+          [
+            movementId,
+            access.householdId,
+            storageOperationId,
+            input.lotId,
+            input.quantity,
+            input.unit,
+            preparedAt,
+            JSON.stringify({
+              preparationId,
+              recipeId: recipe.id,
+              recipeVersion: recipe.version,
+              ingredientPath: input.ingredientPath,
+              expectedRemaining: input.expectedRemaining,
+              demand: input.demand.required,
+              conversion: input.conversion,
+            }),
+          ],
+        );
+      }
       inputMovements.push({
         movementId,
         ingredientPath: input.ingredientPath,

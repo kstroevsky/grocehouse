@@ -103,13 +103,23 @@ export const recipePreviewRequestSchema = z.object({
 
 export type RecipePreviewRequest = z.infer<typeof recipePreviewRequestSchema>;
 
-export const recipeCookInputRequestSchema = z.object({
+const recipeFreshCookInputRequestSchema = z.object({
   ingredientPath: z.array(z.string().trim().min(1).max(200)).min(1).max(50),
   lotId: z.string().trim().min(1).max(500),
   expectedRemaining: z.number().nonnegative().finite(),
   quantity: z.number().positive().finite(),
   unit: stockUnitSchema,
 });
+
+const recipeLinkedCookInputRequestSchema = z.object({
+  ingredientPath: z.array(z.string().trim().min(1).max(200)).min(1).max(50),
+  linkedMovementId: z.string().trim().min(1).max(500),
+});
+
+export const recipeCookInputRequestSchema = z.union([
+  recipeFreshCookInputRequestSchema,
+  recipeLinkedCookInputRequestSchema,
+]);
 
 export const recipeCookRequestSchema = z.object({
   operationId: z.string().min(8),
@@ -139,7 +149,19 @@ export const recipeCookRequestSchema = z.object({
   }
 
   const inputKeys = new Set<string>();
+  const linkedMovementIds = new Set<string>();
   for (const [index, input] of request.inputs.entries()) {
+    if ("linkedMovementId" in input) {
+      if (linkedMovementIds.has(input.linkedMovementId)) {
+        context.addIssue({
+          code: "custom",
+          message: `Duplicate linked recipe movement: ${input.linkedMovementId}`,
+          path: ["inputs", index, "linkedMovementId"],
+        });
+      }
+      linkedMovementIds.add(input.linkedMovementId);
+      continue;
+    }
     const key = JSON.stringify([input.ingredientPath, input.lotId]);
     if (inputKeys.has(key)) {
       context.addIssue({

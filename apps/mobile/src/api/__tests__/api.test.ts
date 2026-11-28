@@ -5,16 +5,25 @@ import {
   ApiRequestTimeoutError,
   applyStocktake,
   assignRecoveryCandidate,
+  closePreparedDish,
+  cookRecipeVersion,
   confirmDraft,
   correctStock,
   createStocktake,
   createImageDraft,
   deleteProductConversionEdge,
+  eatPreparedDish,
+  fetchPreparedDishes,
+  fetchRecipes,
+  fetchHouseholdMembers,
+  fetchHouseholdStatistics,
   fetchHouseholdPantrySync,
   fetchHouseholdSnapshot,
   fetchPantry,
   fetchProductDetail,
+  previewRecipeVersion,
   recoveryPhotoMediaSource,
+  saveRecipeVersion,
   saveProductConversionEdge,
   saveProductUnitPreferences,
   stockAction,
@@ -116,6 +125,200 @@ test("GET requests preserve configured household identity and omit body headers"
   }
 });
 
+test("recipe transport lists, saves, previews, and cooks encoded recipe versions", async () => {
+  const savedRecipe = {
+    id: "recipe/one",
+    version: 2,
+    name: "Pantry pasta",
+    servings: 2,
+    ingredients: [{
+      id: "ingredient-1",
+      kind: "product" as const,
+      productId: "product-pasta",
+      quantity: { value: 200, unit: "g" as const },
+    }],
+  };
+
+  await withFetch(({ input, init }) => {
+    const url = new URL(String(input));
+    if (url.pathname.endsWith("/recipes") && init?.method === undefined) {
+      return jsonResponse({ recipes: [{ id: savedRecipe.id, version: 2, name: savedRecipe.name, servings: 2 }] });
+    }
+    if (init?.method === "PUT") return jsonResponse({ recipe: savedRecipe, created: true });
+    if (url.pathname.endsWith("/cook")) {
+      return jsonResponse({
+        result: {
+          preparationId: "preparation-1",
+          recipeId: savedRecipe.id,
+          recipeVersion: 2,
+          servings: 2,
+          status: "exact",
+          output: { quantity: 2, unit: "piece" },
+        },
+        pantry: [],
+      });
+    }
+    return jsonResponse({
+      preview: {
+        recipe: { id: savedRecipe.id, version: 2, name: savedRecipe.name },
+        servings: 2,
+        availability: { status: "exact", demands: [], issues: [] },
+      },
+    });
+  }, async (requests) => {
+    assert.deepEqual(await fetchRecipes(), [{ id: "recipe/one", version: 2, name: "Pantry pasta", servings: 2 }]);
+    assert.deepEqual(await saveRecipeVersion(savedRecipe), { recipe: savedRecipe, created: true });
+    assert.deepEqual(await previewRecipeVersion(savedRecipe.id, 2, 2), {
+      recipe: { id: savedRecipe.id, version: 2, name: savedRecipe.name },
+      servings: 2,
+      availability: { status: "exact", demands: [], issues: [] },
+    });
+    assert.deepEqual(await cookRecipeVersion(savedRecipe.id, 2, {
+      operationId: "recipe-cook-123",
+      servings: 2,
+      inputs: [{
+        ingredientPath: ["ingredient-1"],
+        lotId: "lot-pasta",
+        expectedRemaining: 300,
+        quantity: 200,
+        unit: "g",
+      }],
+      output: { displayName: savedRecipe.name, quantity: 2, unit: "piece" },
+    }), {
+      result: {
+        preparationId: "preparation-1",
+        recipeId: savedRecipe.id,
+        recipeVersion: 2,
+        servings: 2,
+        status: "exact",
+        output: { quantity: 2, unit: "piece" },
+      },
+      pantry: [],
+    });
+
+    assert.equal(requests.length, 4);
+    assert.ok(requestUrl(requests[0]).pathname.endsWith("/recipes"));
+    assert.ok(requestUrl(requests[1]).pathname.endsWith("/recipes/recipe%2Fone/versions/2"));
+    assert.equal(requests[1].init?.method, "PUT");
+    assert.deepEqual(requestBody(requests[1]), {
+      name: "Pantry pasta",
+      servings: 2,
+      ingredients: savedRecipe.ingredients,
+    });
+    assert.ok(requestUrl(requests[2]).pathname.endsWith("/recipes/recipe%2Fone/versions/2/preview"));
+    assert.equal(requests[2].init?.method, "POST");
+    assert.deepEqual(requestBody(requests[2]), { servings: 2 });
+    assert.ok(requestUrl(requests[3]).pathname.endsWith("/recipes/recipe%2Fone/versions/2/cook"));
+    assert.equal(requests[3].init?.method, "POST");
+    assert.deepEqual(requestBody(requests[3]), {
+      operationId: "recipe-cook-123",
+      servings: 2,
+      inputs: [{
+        ingredientPath: ["ingredient-1"],
+        lotId: "lot-pasta",
+        expectedRemaining: 300,
+        quantity: 200,
+        unit: "g",
+      }],
+      output: { displayName: "Pantry pasta", quantity: 2, unit: "piece" },
+    });
+  });
+});
+
+test("preparation transport lists prepared dishes", async () => {
+  const preparedDish = {
+    preparationId: "preparation-1",
+    recipeId: "recipe-1",
+    recipeVersion: 2,
+    recipeName: "Pantry pasta",
+    servings: 2,
+    status: "exact" as const,
+    outputProductId: "prepared-product",
+    outputProductName: "Pantry pasta",
+    outputLotId: "prepared-lot",
+    outputQuantity: 2,
+    unit: "piece" as const,
+    remaining: 1,
+    eaten: 1,
+    preparedAt: "2026-11-25T20:00:00.000Z",
+    preparedByMemberId: "member-1",
+    active: true,
+    explicitlyClosed: false,
+  };
+
+  await withFetch(() => jsonResponse({ preparations: [preparedDish] }), async (requests) => {
+    assert.deepEqual(await fetchPreparedDishes(), [preparedDish]);
+    assert.equal(requests.length, 1);
+    assert.ok(requestUrl(requests[0]).pathname.endsWith("/preparations"));
+    assert.equal(requests[0].init?.method, undefined);
+    assert.equal(requests[0].init?.body, undefined);
+  });
+});
+
+test("preparation transport records meals and closes encoded prepared dishes", async () => {
+  await withFetch(({ input }) => {
+    const url = new URL(String(input));
+    if (url.pathname.endsWith("/eat")) {
+      return jsonResponse({
+        result: {
+          mealId: "meal-1",
+          preparationId: "preparation/1",
+          movementId: "movement-eat",
+          lotId: "prepared-lot",
+          quantity: 0.5,
+          unit: "piece",
+          remaining: 0.5,
+          eatenAt: "2026-11-26T00:00:00.000Z",
+          memberId: "member-1",
+          recordedByMemberId: "member-1",
+        },
+        pantry: [],
+      });
+    }
+    return jsonResponse({
+      result: {
+        closureId: "closure-1",
+        preparationId: "preparation/1",
+        movementId: "movement-close",
+        lotId: "prepared-lot",
+        discardedQuantity: 0.5,
+        unit: "piece",
+        remaining: 0,
+        closedAt: "2026-11-26T00:05:00.000Z",
+        closedByMemberId: "member-1",
+      },
+      pantry: [],
+    });
+  }, async (requests) => {
+    await eatPreparedDish("preparation/1", {
+      operationId: "prepared-dish-eat-1",
+      expectedRemaining: 1,
+      quantity: 0.5,
+      unit: "piece",
+    });
+    await closePreparedDish("preparation/1", {
+      operationId: "prepared-dish-close-1",
+      expectedRemaining: 0.5,
+    });
+
+    assert.equal(requests.length, 2);
+    assert.ok(requestUrl(requests[0]).pathname.endsWith("/preparations/preparation%2F1/eat"));
+    assert.equal(requests[0].init?.method, "POST");
+    assert.deepEqual(requestBody(requests[0]), {
+      operationId: "prepared-dish-eat-1",
+      expectedRemaining: 1,
+      quantity: 0.5,
+      unit: "piece",
+    });
+    assert.ok(requestUrl(requests[1]).pathname.endsWith("/preparations/preparation%2F1/close"));
+    assert.equal(requests[1].init?.method, "POST");
+    assert.deepEqual(requestBody(requests[1]), {
+      operationId: "prepared-dish-close-1",
+      expectedRemaining: 0.5,
+    });
+  });
+});
+
 test("API transport bounds stalled fetch and response body consumption", async () => {
   await withFetch(({ init }) => new Promise<Response>((_resolve, reject) => {
     const signal = init?.signal;
@@ -169,6 +372,49 @@ test("household snapshot revision is encoded and omitted when absent", async () 
 
     await fetchHouseholdSnapshot();
     assert.equal(requestUrl(requests[2]).search, "");
+  });
+});
+
+test("household member transport reads the authenticated household member list", async () => {
+  const members = [
+    { memberId: "member-1", displayName: "Alex" },
+    { memberId: "member-2", displayName: "Sam" },
+  ];
+  await withFetch(() => jsonResponse({ members }), async (requests) => {
+    assert.deepEqual(await fetchHouseholdMembers(), members);
+    assert.equal(requests.length, 1);
+    assert.ok(requestUrl(requests[0]).pathname.endsWith("/household/members"));
+    assert.equal(requests[0].init?.method, undefined);
+    assert.equal(requests[0].init?.body, undefined);
+  });
+});
+
+test("household statistics transport reads the recorded evidence summary", async () => {
+  const statistics = {
+    spending: {
+      currency: "EUR" as const,
+      purchaseCount: 2,
+      confirmedLineCount: 5,
+      receiptTotalMinor: 4200,
+      confirmedLineTotalMinor: 3900,
+      receiptLineDifferenceMinor: 300,
+    },
+    foodUse: [{ unit: "g" as const, quantity: 350, movementCount: 2 }],
+    waste: [{ unit: "piece" as const, quantity: 1, movementCount: 1 }],
+    meals: {
+      household: [{ unit: "piece" as const, quantity: 1.5, mealCount: 2 }],
+      members: [{
+        memberId: "member:legacy",
+        quantities: [{ unit: "piece" as const, quantity: 1, mealCount: 1 }],
+      }],
+    },
+  };
+  await withFetch(() => jsonResponse({ statistics }), async (requests) => {
+    assert.deepEqual(await fetchHouseholdStatistics(), statistics);
+    assert.equal(requests.length, 1);
+    assert.ok(requestUrl(requests[0]).pathname.endsWith("/history/statistics"));
+    assert.equal(requests[0].init?.method, undefined);
+    assert.equal(requests[0].init?.body, undefined);
   });
 });
 

@@ -119,8 +119,18 @@ test("recipe previews and cooking reject duplicate paths and repeated lot inputs
     servings: 2,
     inputs: [
       { ingredientPath: ["ingredient-001"], lotId: "lot-001", expectedRemaining: 4, quantity: 1, unit: "piece" },
+      { ingredientPath: ["ingredient-002"], linkedMovementId: "movement-001" },
     ],
     output: { quantity: 2, unit: "piece" },
   };
   assert.deepEqual(recipeCookRequestSchema.parse(validCookRequest), validCookRequest);
+
+  const duplicateLinkedMovement = {
+    ...validCookRequest,
+    inputs: [
+      { ingredientPath: ["ingredient-001"], linkedMovementId: "movement-001" },
+      { ingredientPath: ["ingredient-002"], linkedMovementId: "movement-001" },
+    ],
+  };
+  assert.equal(recipeCookRequestSchema.safeParse(duplicateLinkedMovement).success, false);
 });

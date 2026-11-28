@@ -26,6 +26,7 @@ interface HistoryRouteDependencies extends RouteAccessDependencies {
   historyPurchases: HouseholdReader;
   historyMovements: HouseholdReader;
   historyPrices: HouseholdReader;
+  householdStatistics: HouseholdReader;
 }
 
 interface LotEventRouteDependencies extends PantryRouteDependencies {
@@ -46,7 +47,7 @@ export function registerPantryRoutes(
 
 export function registerHistoryRoutes(
   app: FastifyInstance,
-  { db, accessFor, historyPurchases, historyMovements, historyPrices }: HistoryRouteDependencies,
+  { db, accessFor, historyPurchases, historyMovements, historyPrices, householdStatistics }: HistoryRouteDependencies,
 ): void {
   app.get("/history/purchases", async (request) => {
     const access = accessFor(request);
@@ -59,6 +60,10 @@ export function registerHistoryRoutes(
   app.get("/history/prices", async (request) => {
     const access = accessFor(request);
     return { prices: await historyPrices(db, access.householdId) };
+  });
+  app.get("/history/statistics", async (request) => {
+    const access = accessFor(request);
+    return { statistics: await householdStatistics(db, access.householdId) };
   });
 }
 

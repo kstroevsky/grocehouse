@@ -1,5 +1,45 @@
-import type { PriceBasis } from "@groceries/domain";
+import { convertQuantity, type PriceBasis, type QuantityConversionEdge } from "@groceries/domain";
 import type { DatabaseSession } from "../db/client.js";
+import {
+  NUTRIENTS,
+  type NutrientSnapshot,
+  type PreparationEvidenceSnapshot,
+} from "../preparations/preparationEvidence.js";
+
+type NutritionStatus = "exact" | "estimated" | "incomplete";
+type MealCostStatus = "exact" | "incomplete";
+
+interface MealCostAccumulator {
+  mealCount: number;
+  completeMealCount: number;
+  status: MealCostStatus;
+  knownMinor: number;
+}
+
+interface NutritionAccumulator {
+  mealCount: number;
+  completeMealCount: number;
+  estimatedMealCount: number;
+  status: NutritionStatus;
+  nutrients: Map<string, {
+    unit: NutrientSnapshot["unit"];
+    knownValue: number;
+    status: NutritionStatus;
+    mealCount: number;
+  }>;
+}
+
+interface AvailableNutritionAccumulator {
+  lotCount: number;
+  completeLotCount: number;
+  estimatedLotCount: number;
+  status: NutritionStatus;
+  nutrients: Map<string, {
+    unit: NutrientSnapshot["unit"];
+    knownValue: number;
+    status: NutritionStatus;
+  }>;
+}
 
 function iso(value: string | Date): string {
   return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
@@ -13,6 +53,185 @@ function jsonValue<T>(value: T | string | null): T | undefined {
   } catch {
     return undefined;
   }
+}
+
+function combineNutritionStatus(left: NutritionStatus, right: NutritionStatus): NutritionStatus {
+  if (left === "incomplete" || right === "incomplete") return "incomplete";
+  if (left === "estimated" || right === "estimated") return "estimated";
+  return "exact";
+}
+
+function mealCostAccumulator(): MealCostAccumulator {
+  return {
+    mealCount: 0,
+    completeMealCount: 0,
+    status: "exact",
+    knownMinor: 0,
+  };
+}
+
+function recordMealCost(
+  accumulator: MealCostAccumulator,
+  cost: PreparationEvidenceSnapshot["cost"] | undefined,
+  fraction: number,
+  mealCount: number,
+): void {
+  accumulator.mealCount += mealCount;
+  if (!cost || !Number.isFinite(fraction) || fraction <= 0 || !Number.isFinite(cost.knownMinor) || cost.knownMinor < 0) {
+    accumulator.status = "incomplete";
+    return;
+  }
+
+  accumulator.knownMinor += cost.knownMinor * fraction;
+  if (cost.status === "exact") accumulator.completeMealCount += mealCount;
+  else accumulator.status = "incomplete";
+}
+
+function summarizeMealCost(accumulator: MealCostAccumulator) {
+  return {
+    currency: "EUR" as const,
+    mealCount: accumulator.mealCount,
+    completeMealCount: accumulator.completeMealCount,
+    status: accumulator.status,
+    knownMinor: accumulator.knownMinor,
+    totalMinor: accumulator.status === "exact" ? accumulator.knownMinor : null,
+  };
+}
+
+function nutritionAccumulator(): NutritionAccumulator {
+  return {
+    mealCount: 0,
+    completeMealCount: 0,
+    estimatedMealCount: 0,
+    status: "exact",
+    nutrients: new Map(),
+  };
+}
+
+function recordMealNutrition(
+  accumulator: NutritionAccumulator,
+  nutrition: PreparationEvidenceSnapshot["nutrition"] | undefined,
+  fraction: number,
+  mealCount: number,
+): void {
+  accumulator.mealCount += mealCount;
+  if (!nutrition?.totals || !Number.isFinite(fraction) || fraction <= 0) {
+    accumulator.status = "incomplete";
+    return;
+  }
+
+  accumulator.status = combineNutritionStatus(accumulator.status, nutrition.status);
+  if (nutrition.status !== "incomplete") accumulator.completeMealCount += mealCount;
+  const nutrients = Object.entries(nutrition.totals);
+  if (nutrients.some(([, nutrient]) => nutrient.status === "estimated")) accumulator.estimatedMealCount += mealCount;
+
+  for (const [key, nutrient] of nutrients) {
+    const current = accumulator.nutrients.get(key) ?? {
+      unit: nutrient.unit,
+      knownValue: 0,
+      status: "exact" as const,
+      mealCount: 0,
+    };
+    current.knownValue += nutrient.knownValue * fraction;
+    current.status = combineNutritionStatus(current.status, nutrient.status);
+    current.mealCount += mealCount;
+    accumulator.nutrients.set(key, current);
+  }
+}
+
+function summarizeNutrition(accumulator: NutritionAccumulator) {
+  return {
+    mealCount: accumulator.mealCount,
+    completeMealCount: accumulator.completeMealCount,
+    estimatedMealCount: accumulator.estimatedMealCount,
+    status: accumulator.status,
+    nutrients: [...accumulator.nutrients.entries()]
+      .map(([key, nutrient]) => {
+        const status = nutrient.mealCount === accumulator.mealCount ? nutrient.status : "incomplete" as const;
+        return {
+          key,
+          unit: nutrient.unit,
+          knownValue: nutrient.knownValue,
+          value: status === "incomplete" ? null : nutrient.knownValue,
+          status,
+        };
+      })
+      .sort((left, right) => left.key.localeCompare(right.key)),
+  };
+}
+
+function availableNutritionAccumulator(): AvailableNutritionAccumulator {
+  return {
+    lotCount: 0,
+    completeLotCount: 0,
+    estimatedLotCount: 0,
+    status: "exact",
+    nutrients: new Map(NUTRIENTS.map((nutrient) => [nutrient.key, {
+      unit: nutrient.unit,
+      knownValue: 0,
+      status: "exact" as const,
+    }])),
+  };
+}
+
+function finiteNumber(value: unknown): number | undefined {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string") {
+    const parsed = Number(value);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return undefined;
+}
+
+function nutrimentValue(nutriments: Record<string, unknown> | undefined, aliases: readonly string[]): number | undefined {
+  if (!nutriments) return undefined;
+  for (const alias of aliases) {
+    const value = finiteNumber(nutriments[alias]);
+    if (value !== undefined) return value;
+  }
+  return undefined;
+}
+
+function recordAvailableNutrition(
+  accumulator: AvailableNutritionAccumulator,
+  nutrition: PreparationEvidenceSnapshot["nutrition"] | undefined,
+  fraction = 1,
+): void {
+  accumulator.lotCount += 1;
+  const valid = nutrition?.totals && Number.isFinite(fraction) && fraction > 0;
+  const lotStatus = valid ? nutrition.status : "incomplete";
+  accumulator.status = combineNutritionStatus(accumulator.status, lotStatus);
+  if (lotStatus !== "incomplete") accumulator.completeLotCount += 1;
+  if (lotStatus === "estimated" || (valid && Object.values(nutrition.totals).some((nutrient) => nutrient.status === "estimated"))) {
+    accumulator.estimatedLotCount += 1;
+  }
+
+  for (const nutrientDefinition of NUTRIENTS) {
+    const current = accumulator.nutrients.get(nutrientDefinition.key)!;
+    const nutrient = valid ? nutrition.totals[nutrientDefinition.key] : undefined;
+    if (!nutrient) {
+      current.status = "incomplete";
+      continue;
+    }
+    current.knownValue += nutrient.knownValue * fraction;
+    current.status = combineNutritionStatus(current.status, nutrient.status);
+  }
+}
+
+function summarizeAvailableNutrition(accumulator: AvailableNutritionAccumulator) {
+  return {
+    lotCount: accumulator.lotCount,
+    completeLotCount: accumulator.completeLotCount,
+    estimatedLotCount: accumulator.estimatedLotCount,
+    status: accumulator.status,
+    nutrients: [...accumulator.nutrients.entries()].map(([key, nutrient]) => ({
+      key,
+      unit: nutrient.unit,
+      knownValue: nutrient.knownValue,
+      value: nutrient.status === "incomplete" ? null : nutrient.knownValue,
+      status: nutrient.status,
+    })),
+  };
 }
 
 export async function historyPurchases(db: DatabaseSession, householdId: string) {
@@ -80,6 +299,259 @@ export async function historyMovements(db: DatabaseSession, householdId: string)
     occurredAt: iso(row.occurred_at),
     reversesMovementId: row.reverses_movement_id ?? undefined,
   }));
+}
+
+export async function householdStatistics(db: DatabaseSession, householdId: string) {
+  const spendingResult = await db.query<{
+    purchase_count: number | string;
+    confirmed_line_count: number | string;
+    receipt_total_minor: number | string;
+    confirmed_line_total_minor: number | string;
+  } & Record<string, unknown>>(
+    `SELECT count(p.id)::int AS purchase_count,
+            coalesce(sum(line_totals.line_count), 0)::int AS confirmed_line_count,
+            coalesce(sum(p.printed_total_minor), 0)::bigint AS receipt_total_minor,
+            coalesce(sum(line_totals.paid_minor), 0)::bigint AS confirmed_line_total_minor
+       FROM purchases p
+       LEFT JOIN (
+         SELECT purchase_id, count(*)::int AS line_count, sum(paid_minor)::bigint AS paid_minor
+           FROM purchase_lines
+          GROUP BY purchase_id
+       ) line_totals ON line_totals.purchase_id=p.id
+      WHERE p.household_id=$1`,
+    [householdId],
+  );
+  const spending = spendingResult.rows[0];
+  const receiptTotalMinor = Number(spending?.receipt_total_minor ?? 0);
+  const confirmedLineTotalMinor = Number(spending?.confirmed_line_total_minor ?? 0);
+
+  const movementResult = await db.query<{
+    kind: "consume" | "discard";
+    normalized_unit: "piece" | "g" | "ml";
+    quantity: number | string;
+    movement_count: number | string;
+  } & Record<string, unknown>>(
+    `SELECT movement.kind, movement.normalized_unit,
+            sum(movement.quantity) AS quantity,
+            count(*)::int AS movement_count
+       FROM stock_movements movement
+      WHERE movement.household_id=$1
+        AND movement.kind IN ('consume', 'discard')
+        AND NOT EXISTS (
+          SELECT 1
+            FROM stock_movements reversal
+           WHERE reversal.household_id=movement.household_id
+             AND reversal.reverses_movement_id=movement.id
+        )
+      GROUP BY movement.kind, movement.normalized_unit
+      ORDER BY movement.kind, movement.normalized_unit`,
+    [householdId],
+  );
+
+  const movementTotals = (kind: "consume" | "discard") => movementResult.rows
+    .filter((row) => row.kind === kind)
+    .map((row) => ({
+      unit: row.normalized_unit,
+      quantity: Number(row.quantity),
+      movementCount: Number(row.movement_count),
+    }));
+
+  const pantryResult = await db.query<{
+    lot_id: string;
+    product_id: string;
+    remaining_quantity: number | string;
+    normalized_unit: "piece" | "g" | "ml";
+    output_quantity: number | string | null;
+    nutrition_json: PreparationEvidenceSnapshot["nutrition"] | string | null;
+    nutriments_json: Record<string, unknown> | string | null;
+  } & Record<string, unknown>>(
+    `SELECT lot.id AS lot_id, lot.product_id, lot.remaining_quantity, lot.normalized_unit,
+            preparation.output_quantity, evidence.nutrition_json,
+            (SELECT field.value_json
+               FROM enrichment_fields field
+              WHERE field.product_id=lot.product_id AND field.field_name='nutriments'
+              ORDER BY field.user_override DESC, field.fetched_at DESC, field.id DESC
+              LIMIT 1) AS nutriments_json
+       FROM stock_lots lot
+       LEFT JOIN recipe_preparations preparation
+         ON preparation.household_id=lot.household_id
+        AND preparation.output_lot_id=lot.id
+       LEFT JOIN recipe_preparation_evidence evidence
+         ON evidence.preparation_id=preparation.id
+      WHERE lot.household_id=$1
+        AND lot.remaining_quantity > 0
+      ORDER BY lot.id`,
+    [householdId],
+  );
+  const conversionResult = await db.query<{
+    product_id: string;
+    id: string;
+    from_unit: QuantityConversionEdge["fromUnit"];
+    to_unit: QuantityConversionEdge["toUnit"];
+    factor: number | string | null;
+    status: QuantityConversionEdge["status"];
+    provenance_kind: string;
+    provenance_reference: string | null;
+    provenance_note: string | null;
+  } & Record<string, unknown>>(
+    `SELECT product_id, id, from_unit, to_unit, factor, status,
+            provenance_kind, provenance_reference, provenance_note
+       FROM product_conversion_edges
+      WHERE household_id=$1
+      ORDER BY product_id, id`,
+    [householdId],
+  );
+  const conversionEdges = new Map<string, QuantityConversionEdge[]>();
+  for (const row of conversionResult.rows) {
+    const edges = conversionEdges.get(row.product_id) ?? [];
+    edges.push({
+      id: row.id,
+      fromUnit: row.from_unit,
+      toUnit: row.to_unit,
+      factor: row.factor === null ? undefined : Number(row.factor),
+      status: row.status,
+      provenance: {
+        kind: row.provenance_kind,
+        ...(row.provenance_reference ? { reference: row.provenance_reference } : {}),
+        ...(row.provenance_note ? { note: row.provenance_note } : {}),
+      },
+    });
+    conversionEdges.set(row.product_id, edges);
+  }
+  const availableNutrition = availableNutritionAccumulator();
+  for (const row of pantryResult.rows) {
+    const remaining = Number(row.remaining_quantity);
+    if (row.output_quantity !== null) {
+      const nutrition = jsonValue<PreparationEvidenceSnapshot["nutrition"]>(row.nutrition_json);
+      recordAvailableNutrition(availableNutrition, nutrition, remaining / Number(row.output_quantity));
+      continue;
+    }
+
+    const nutriments = jsonValue<Record<string, unknown>>(row.nutriments_json);
+    const mass = convertQuantity(
+      { value: remaining, unit: row.normalized_unit },
+      "g",
+      conversionEdges.get(row.product_id) ?? [],
+    );
+    const totals = Object.fromEntries(NUTRIENTS.map((nutrient) => {
+      const per100g = nutrimentValue(nutriments, nutrient.aliases);
+      const known = per100g !== undefined && mass.output !== undefined;
+      const status: NutritionStatus = known ? mass.status : "incomplete";
+      const knownValue = known ? per100g * mass.output!.value / 100 : 0;
+      return [nutrient.key, {
+        value: status === "incomplete" ? null : knownValue,
+        knownValue,
+        unit: nutrient.unit,
+        status,
+      }];
+    })) as PreparationEvidenceSnapshot["nutrition"]["totals"];
+    const status = NUTRIENTS.reduce<NutritionStatus>(
+      (current, nutrient) => combineNutritionStatus(current, totals[nutrient.key].status),
+      "exact",
+    );
+    recordAvailableNutrition(availableNutrition, {
+      status,
+      basis: { quantity: remaining, unit: row.normalized_unit },
+      totals,
+      inputs: [],
+    });
+  }
+
+  const mealResult = await db.query<{
+    member_id: string;
+    unit: "piece" | "g" | "ml";
+    quantity: number | string;
+    meal_count: number | string;
+    output_quantity: number | string;
+    cost_json: PreparationEvidenceSnapshot["cost"] | string | null;
+    nutrition_json: PreparationEvidenceSnapshot["nutrition"] | string | null;
+  } & Record<string, unknown>>(
+    `SELECT meal.member_id, meal.unit, sum(meal.quantity) AS quantity, count(*)::int AS meal_count,
+            preparation.output_quantity, evidence.cost_json, evidence.nutrition_json
+       FROM recipe_meals meal
+       JOIN recipe_preparations preparation
+         ON preparation.id=meal.preparation_id
+        AND preparation.household_id=meal.household_id
+       LEFT JOIN recipe_preparation_evidence evidence
+         ON evidence.preparation_id=meal.preparation_id
+      WHERE meal.household_id=$1
+        AND meal.reversal_movement_id IS NULL
+      GROUP BY meal.member_id, meal.unit, meal.preparation_id, preparation.output_quantity, evidence.cost_json, evidence.nutrition_json
+      ORDER BY meal.member_id, meal.preparation_id, meal.unit`,
+    [householdId],
+  );
+  const householdMeals = new Map<"piece" | "g" | "ml", { quantity: number; mealCount: number }>();
+  const memberMeals = new Map<string, Array<{ unit: "piece" | "g" | "ml"; quantity: number; mealCount: number }>>();
+  const householdMealCost = mealCostAccumulator();
+  const memberMealCost = new Map<string, MealCostAccumulator>();
+  const householdNutrition = nutritionAccumulator();
+  const memberNutrition = new Map<string, NutritionAccumulator>();
+  for (const row of mealResult.rows) {
+    const quantity = Number(row.quantity);
+    const mealCount = Number(row.meal_count);
+    const household = householdMeals.get(row.unit) ?? { quantity: 0, mealCount: 0 };
+    household.quantity += quantity;
+    household.mealCount += mealCount;
+    householdMeals.set(row.unit, household);
+    const member = memberMeals.get(row.member_id) ?? [];
+    const memberQuantity = member.find((item) => item.unit === row.unit);
+    if (memberQuantity) {
+      memberQuantity.quantity += quantity;
+      memberQuantity.mealCount += mealCount;
+    } else {
+      member.push({ unit: row.unit, quantity, mealCount });
+    }
+    memberMeals.set(row.member_id, member);
+
+    const cost = jsonValue<PreparationEvidenceSnapshot["cost"]>(row.cost_json);
+    const nutrition = jsonValue<PreparationEvidenceSnapshot["nutrition"]>(row.nutrition_json);
+    const fraction = quantity / Number(row.output_quantity);
+    recordMealCost(householdMealCost, cost, fraction, mealCount);
+    const personalMealCost = memberMealCost.get(row.member_id) ?? mealCostAccumulator();
+    recordMealCost(personalMealCost, cost, fraction, mealCount);
+    memberMealCost.set(row.member_id, personalMealCost);
+    recordMealNutrition(householdNutrition, nutrition, fraction, mealCount);
+    const personalNutrition = memberNutrition.get(row.member_id) ?? nutritionAccumulator();
+    recordMealNutrition(personalNutrition, nutrition, fraction, mealCount);
+    memberNutrition.set(row.member_id, personalNutrition);
+  }
+
+  return {
+    spending: {
+      currency: "EUR" as const,
+      purchaseCount: Number(spending?.purchase_count ?? 0),
+      confirmedLineCount: Number(spending?.confirmed_line_count ?? 0),
+      receiptTotalMinor,
+      confirmedLineTotalMinor,
+      receiptLineDifferenceMinor: receiptTotalMinor - confirmedLineTotalMinor,
+    },
+    foodUse: movementTotals("consume"),
+    waste: movementTotals("discard"),
+    availableNutrition: summarizeAvailableNutrition(availableNutrition),
+    meals: {
+      household: [...householdMeals.entries()]
+        .map(([unit, total]) => ({ unit, ...total }))
+        .sort((left, right) => left.unit.localeCompare(right.unit)),
+      members: [...memberMeals.entries()].map(([memberId, quantities]) => ({
+        memberId,
+        quantities: quantities.sort((left, right) => left.unit.localeCompare(right.unit)),
+      })),
+    },
+    mealCost: {
+      household: summarizeMealCost(householdMealCost),
+      members: [...memberMealCost.entries()].map(([memberId, cost]) => ({
+        memberId,
+        ...summarizeMealCost(cost),
+      })),
+    },
+    nutrition: {
+      household: summarizeNutrition(householdNutrition),
+      members: [...memberNutrition.entries()].map(([memberId, nutrition]) => ({
+        memberId,
+        ...summarizeNutrition(nutrition),
+      })),
+    },
+  };
 }
 
 export async function historyPrices(db: DatabaseSession, householdId: string) {

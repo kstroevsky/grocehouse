@@ -72,6 +72,80 @@ export interface MovementItem {
   reversesMovementId?: string;
 }
 
+export interface HouseholdStatisticsQuantity {
+  unit: "piece" | "g" | "ml";
+  quantity: number;
+  movementCount: number;
+}
+
+export interface HouseholdStatisticsMealQuantity {
+  unit: "piece" | "g" | "ml";
+  quantity: number;
+  mealCount: number;
+}
+
+export interface HouseholdStatisticsMealCost {
+  currency: "EUR";
+  mealCount: number;
+  completeMealCount: number;
+  status: "exact" | "incomplete";
+  knownMinor: number;
+  totalMinor: number | null;
+}
+
+export interface HouseholdStatisticsNutrient {
+  key: string;
+  unit: "kcal" | "g";
+  value: number | null;
+  knownValue: number;
+  status: "exact" | "estimated" | "incomplete";
+}
+
+export interface HouseholdStatisticsNutrition {
+  mealCount: number;
+  completeMealCount: number;
+  estimatedMealCount: number;
+  status: "exact" | "estimated" | "incomplete";
+  nutrients: HouseholdStatisticsNutrient[];
+}
+
+export interface HouseholdStatisticsAvailableNutrition {
+  lotCount: number;
+  completeLotCount: number;
+  estimatedLotCount: number;
+  status: "exact" | "estimated" | "incomplete";
+  nutrients: HouseholdStatisticsNutrient[];
+}
+
+export interface HouseholdStatistics {
+  spending: {
+    currency: "EUR";
+    purchaseCount: number;
+    confirmedLineCount: number;
+    receiptTotalMinor: number;
+    confirmedLineTotalMinor: number;
+    receiptLineDifferenceMinor: number;
+  };
+  foodUse: HouseholdStatisticsQuantity[];
+  waste: HouseholdStatisticsQuantity[];
+  availableNutrition?: HouseholdStatisticsAvailableNutrition;
+  meals: {
+    household: HouseholdStatisticsMealQuantity[];
+    members: Array<{
+      memberId: string;
+      quantities: HouseholdStatisticsMealQuantity[];
+    }>;
+  };
+  mealCost?: {
+    household: HouseholdStatisticsMealCost;
+    members: Array<HouseholdStatisticsMealCost & { memberId: string }>;
+  };
+  nutrition?: {
+    household: HouseholdStatisticsNutrition;
+    members: Array<HouseholdStatisticsNutrition & { memberId: string }>;
+  };
+}
+
 export interface PurchaseItem {
   id: string;
   receiptDraftId: string;

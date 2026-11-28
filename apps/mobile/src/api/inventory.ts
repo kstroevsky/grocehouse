@@ -1,5 +1,11 @@
 import { requestJson } from "./request";
-import type { MovementItem, PantryItem, PriceHistoryItem, PurchaseItem } from "./types";
+import type {
+  HouseholdStatistics,
+  MovementItem,
+  PantryItem,
+  PriceHistoryItem,
+  PurchaseItem,
+} from "./types";
 
 export async function fetchPantry(): Promise<PantryItem[]> {
   return (await requestJson<{ pantry: PantryItem[] }>("/pantry")).pantry;
@@ -15,6 +21,10 @@ export async function fetchPurchases(): Promise<PurchaseItem[]> {
 
 export async function fetchPrices(): Promise<PriceHistoryItem[]> {
   return (await requestJson<{ prices: PriceHistoryItem[] }>("/history/prices")).prices;
+}
+
+export async function fetchHouseholdStatistics(): Promise<HouseholdStatistics> {
+  return (await requestJson<{ statistics: HouseholdStatistics }>("/history/statistics")).statistics;
 }
 
 export async function stockAction(args: {
