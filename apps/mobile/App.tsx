@@ -1,9 +1,8 @@
 import * as ImagePicker from "expo-image-picker";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AppState, BackHandler } from "react-native";
 import type * as SQLite from "expo-sqlite";
 import type { RecipeBatchIngredientOverride, RecipeDefinition } from "@groceries/domain";
-import { getMobileAccessContext } from "./src/household/accessContext";
 import {
   closePreparedDish,
   cookRecipeVersion,
@@ -27,11 +26,37 @@ import {
   type PreparedDishSummary,
   type UsdaFoodCandidate,
 } from "./src/api";
-import { recoverInterruptedOperations } from "./src/localDb";
+import {
+  clearHouseholdTransferImportAttempt,
+  readHouseholdTransferImportAttempt,
+  recoverInterruptedOperations,
+  saveHouseholdTransferImportAttempt,
+} from "./src/localDb";
 import { openLocalDatabase } from "./src/localDb/database";
 import { createMobileHouseholdLifecycle } from "./src/household/mobileHouseholdLifecycle";
 import { createMobileHouseholdRuntime } from "./src/household/mobileHouseholdRuntime";
 import { useMobileHouseholdState } from "./src/household/mobileHouseholdState";
+import {
+  clearMobileSession,
+  installMobileSession,
+  loadMobileSession,
+  revokeAndClearMobileSession,
+} from "./src/household/mobileSession";
+import {
+  activateMobileRequestIdentity,
+  authenticatedMobileSessionsRequired,
+  clearMobileRequestIdentity,
+  legacyMobileRequestIdentity,
+  mobileRequestAccess,
+  subscribeMobileSessionRejected,
+  sessionMobileRequestIdentity,
+  type MobileRequestIdentity,
+} from "./src/household/requestIdentity";
+import {
+  exportHouseholdTransferArchive,
+  importHouseholdTransferArchive,
+  type HouseholdTransferImportAttempt,
+} from "./src/household/mobileHouseholdTransfer";
 import { useMobileActionFeedback } from "./src/ui/mobileActionFeedback";
 import { createMobileInventoryActions } from "./src/inventory/mobileInventory";
 import { useMobileInventoryUiState } from "./src/inventory/mobileInventoryUiState";
@@ -40,9 +65,11 @@ import { createMobileReceiptRuntime } from "./src/receipts/mobileReceiptRuntime"
 import { useMobileReceiptState } from "./src/receipts/mobileReceiptState";
 import { createMobileStocktakeActions } from "./src/stocktake/mobileStocktake";
 import { HistoryScreen } from "./src/screens/historyScreen";
+import { HouseholdTransferScreen } from "./src/screens/householdTransferScreen";
 import { CookScreen, type CookRecipeDraft, type PreparedDishMealDraft } from "./src/screens/cookScreen";
 import { KitchenScreen } from "./src/screens/kitchenScreen";
 import { ProductDetailScreen } from "./src/screens/productDetailScreen";
+import { SessionScreen } from "./src/screens/sessionScreen";
 import { useProductWorkflow } from "./src/products/productWorkflow";
 import {
   releaseRecoveryPhotoSource,
@@ -61,7 +88,7 @@ import {
 } from "./src/receipts/intake/receiptSource";
 import { StocktakeScreen } from "./src/screens/stocktakeScreen";
 
-type Screen = "kitchen" | "cook" | "intake" | "review" | "history" | "product" | "stocktake";
+type Screen = "kitchen" | "cook" | "intake" | "review" | "history" | "transfer" | "product" | "stocktake";
 
 function operationId(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -85,8 +112,87 @@ function previewSavedRecipes(recipes: readonly RecipeSummary[]): Promise<RecipeP
   );
 }
 
+function sessionErrorMessage(reason: unknown): string {
+  return reason instanceof Error ? reason.message : "Household session failed.";
+}
+
 export default function App() {
-  const access = useMemo(() => getMobileAccessContext(), []);
+  const requireAuthenticatedSessions = authenticatedMobileSessionsRequired();
+  const [identity, setIdentity] = useState<MobileRequestIdentity | null | undefined>(() => {
+    if (requireAuthenticatedSessions) return undefined;
+    const legacyIdentity = legacyMobileRequestIdentity();
+    activateMobileRequestIdentity(legacyIdentity);
+    return legacyIdentity;
+  });
+  const [sessionBusy, setSessionBusy] = useState(false);
+  const [sessionError, setSessionError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!requireAuthenticatedSessions) return;
+    let active = true;
+    void loadMobileSession()
+      .then((session) => {
+        if (!active) return;
+        if (!session) {
+          setIdentity(null);
+          return;
+        }
+        const nextIdentity = sessionMobileRequestIdentity(session);
+        activateMobileRequestIdentity(nextIdentity);
+        setIdentity(nextIdentity);
+      })
+      .catch((reason: unknown) => {
+        if (!active) return;
+        clearMobileRequestIdentity();
+        setSessionError(sessionErrorMessage(reason));
+        setIdentity(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [requireAuthenticatedSessions]);
+
+  useEffect(() => () => clearMobileRequestIdentity(), []);
+
+  async function connectSession(token: string): Promise<void> {
+    if (sessionBusy) return;
+    setSessionBusy(true);
+    setSessionError(null);
+    try {
+      const session = await installMobileSession(token);
+      const nextIdentity = sessionMobileRequestIdentity(session);
+      activateMobileRequestIdentity(nextIdentity);
+      setIdentity(nextIdentity);
+    } catch (reason) {
+      setSessionError(sessionErrorMessage(reason));
+    } finally {
+      setSessionBusy(false);
+    }
+  }
+
+  if (identity === undefined || identity === null) {
+    return <SessionScreen
+      loading={identity === undefined}
+      busy={sessionBusy}
+      error={sessionError}
+      onConnect={(token) => void connectSession(token)}
+    />;
+  }
+
+  return <HouseholdApp
+    identity={identity}
+    onLoggedOut={(reason) => {
+      setSessionError(reason === null ? null : sessionErrorMessage(reason));
+      setIdentity(null);
+    }}
+  />;
+}
+
+function HouseholdApp(props: {
+  identity: MobileRequestIdentity;
+  onLoggedOut(reason: unknown | null): void;
+}) {
+  const access = mobileRequestAccess(props.identity);
   const [db, setDb] = useState<SQLite.SQLiteDatabase | null>(null);
   const [screen, setScreen] = useState<Screen>("kitchen");
   const receiptState = useMobileReceiptState();
@@ -110,6 +216,8 @@ export default function App() {
     | { kind: "close"; preparationId: string; request: PreparedDishCloseRequest }
     | null
   >(null);
+  const [transferImportAttempt, setTransferImportAttempt] = useState<HouseholdTransferImportAttempt | null>(null);
+  const transferImportAttemptRevisionRef = useRef(0);
   const actionFeedback = useMobileActionFeedback();
   const screenRef = useRef(screen);
   screenRef.current = screen;
@@ -139,6 +247,9 @@ export default function App() {
   const receiptReviewUiState = useReceiptReviewUiState(householdState.products, receiptState.draft);
   const inventoryUiState = useMobileInventoryUiState(householdState.movements);
   const appState = useRef(AppState.currentState);
+  const householdLifecycleRef = useRef<{ shutdown(): Promise<void> } | null>(null);
+  const sessionTransitioningRef = useRef(false);
+  const [sessionTransitioning, setSessionTransitioning] = useState(false);
 
   function householdRuntime(database: SQLite.SQLiteDatabase) {
     return createMobileHouseholdRuntime(database, access, {
@@ -186,7 +297,62 @@ export default function App() {
     onError: actionFeedback.reportError,
   });
 
-  useEffect(householdLifecycle.initialize, []);
+  async function endAuthenticatedSession(reason: unknown | null, revoke: boolean): Promise<void> {
+    if (props.identity.kind !== "session" || sessionTransitioningRef.current) return;
+    sessionTransitioningRef.current = true;
+    setSessionTransitioning(true);
+    let transitionReason = reason;
+    const householdLifecycle = householdLifecycleRef.current;
+    householdLifecycleRef.current = null;
+    await householdLifecycle?.shutdown();
+    setDb(null);
+    try {
+      if (revoke) await revokeAndClearMobileSession(props.identity.session);
+      else await clearMobileSession();
+    } catch (error) {
+      if (transitionReason === null) transitionReason = error;
+    }
+    clearMobileRequestIdentity(props.identity);
+    props.onLoggedOut(transitionReason);
+  }
+
+  useEffect(() => {
+    if (props.identity.kind !== "session") return;
+    return subscribeMobileSessionRejected((identity, reason) => {
+      if (identity !== props.identity) return;
+      void endAuthenticatedSession(reason, false);
+    });
+  }, [props.identity]);
+
+  useEffect(() => {
+    householdLifecycleRef.current = householdLifecycle;
+    const cleanup = householdLifecycle.initialize();
+    return () => {
+      cleanup();
+      if (householdLifecycleRef.current === householdLifecycle) {
+        householdLifecycleRef.current = null;
+        void householdLifecycle.shutdown();
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!db) return;
+    let active = true;
+    const revision = transferImportAttemptRevisionRef.current;
+    void readHouseholdTransferImportAttempt(db, access)
+      .then((attempt) => {
+        if (active && revision === transferImportAttemptRevisionRef.current) {
+          setTransferImportAttempt(attempt);
+        }
+      })
+      .catch((error: unknown) => {
+        if (active) actionFeedback.reportError(error);
+      });
+    return () => {
+      active = false;
+    };
+  }, [db, access]);
 
   useEffect(() => {
     if (!db) return;
@@ -207,6 +373,10 @@ export default function App() {
     });
     return () => subscription.remove();
   }, []);
+
+  async function logOut(): Promise<void> {
+    await endAuthenticatedSession(null, true);
+  }
 
   const household = db ? householdRuntime(db) : null;
   const receiptRuntime = createMobileReceiptRuntime(db, access, household, {
@@ -328,6 +498,41 @@ export default function App() {
         setHouseholdStatisticsError(error instanceof Error ? error.message : "Statistics refresh failed");
       })
       .finally(() => setHouseholdStatisticsLoading(false));
+  }
+
+  function exportHouseholdArchive(): void {
+    void actionFeedback.runBusy(async () => {
+      const result = await exportHouseholdTransferArchive();
+      if (!result) return;
+      actionFeedback.setMessage(`Saved ${result.fileName} · ${result.sizeBytes} bytes.`);
+    });
+  }
+
+  function importHouseholdArchive(): void {
+    void actionFeedback.runBusy(async () => {
+      if (!db) throw new Error("Local database is still starting");
+      const result = await importHouseholdTransferArchive(
+        transferImportAttempt,
+        async (attempt) => {
+          transferImportAttemptRevisionRef.current += 1;
+          if (attempt) await saveHouseholdTransferImportAttempt(db, access, attempt);
+          else await clearHouseholdTransferImportAttempt(db, access);
+          setTransferImportAttempt(attempt);
+        },
+      );
+      if (!result) return;
+      const success = `Imported ${result.insertedRecords} new records · ${result.existingRecords} already present.`;
+      if (!household) {
+        actionFeedback.setMessage(success);
+        return;
+      }
+      try {
+        await household.refreshRemote();
+        actionFeedback.setMessage(success);
+      } catch {
+        actionFeedback.setMessage(`${success} Use Sync household to refresh this device.`);
+      }
+    });
   }
 
   function previewSavedRecipe(recipe: RecipeSummary, overrides?: RecipeBatchIngredientOverride[]): void {
@@ -623,6 +828,9 @@ export default function App() {
       onSaveReviewedAmount={(line, paidMinor) => receiptReviewActions
         ? receiptReviewActions.saveReviewedAmount(line, paidMinor)
         : Promise.resolve()}
+      onSavePrintedTotal={(printedTotalMinor) => receiptReviewActions
+        ? receiptReviewActions.savePrintedTotal(printedTotalMinor)
+        : Promise.resolve()}
       onDecideDuplicate={(action) => receiptReviewActions?.decideDuplicate(action)}
       onRecoverConfirmation={() => receiptReviewActions?.recoverConfirmation()}
       onConfirmPurchase={() => receiptReviewActions?.confirmPurchase()}
@@ -661,9 +869,21 @@ export default function App() {
     />;
   }
 
+  if (screen === "transfer") {
+    return <HouseholdTransferScreen
+      busy={actionFeedback.busy}
+      message={actionFeedback.message}
+      error={actionFeedback.error}
+      resumeImportAvailable={Boolean(transferImportAttempt)}
+      onExport={exportHouseholdArchive}
+      onImport={importHouseholdArchive}
+      onBack={() => setScreen("kitchen")}
+    />;
+  }
+
   return <KitchenScreen
     databaseReady={Boolean(db)}
-    busy={actionFeedback.busy}
+    busy={actionFeedback.busy || sessionTransitioning}
     session={receiptState.session}
     stocktake={householdState.stocktake}
     failedOperations={householdState.failedOperations}
@@ -677,6 +897,8 @@ export default function App() {
     failedQueued={householdState.failedQueued}
     schema={householdState.schema}
     onShowHistory={openHistoryScreen}
+    onShowTransfer={() => setScreen("transfer")}
+    onLogOut={props.identity.kind === "session" ? () => void logOut() : undefined}
     onShowCook={openCookScreen}
     onAddPurchase={() => setScreen("intake")}
     onTakeReceipt={() => receiptMediaActions?.takeReceipt()}

@@ -62,7 +62,7 @@ function createConfirmation(
     receiptDraftId: input.draft.id,
     storeName: input.draft.storeName,
     purchasedAt: input.draft.purchasedAt,
-    printedTotal: { ...input.draft.printedTotal },
+    printedTotal: input.draft.printedTotal ? { ...input.draft.printedTotal } : null,
     lines: purchaseLines,
   };
 

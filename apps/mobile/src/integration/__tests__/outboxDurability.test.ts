@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
-import { eur, type StocktakeSession } from "@groceries/domain";
+import { eur, type ReceiptDraft, type StocktakeSession } from "@groceries/domain";
 import type { SQLiteDatabase } from "expo-sqlite";
 import type { ConfirmDraftResult, PantryItem, RecoveryPhoto, ReviewDraft } from "../../api";
 import type { AccessContext } from "../../household/accessContext";
@@ -108,12 +108,24 @@ interface ApiTestServer {
   };
 }
 
-async function createApiTestServer(): Promise<ApiTestServer> {
+type ReceiptExtractor = (imagePath: string, draftId: string) => Promise<ReceiptDraft>;
+
+async function createApiTestServer(receiptExtractor?: ReceiptExtractor): Promise<ApiTestServer> {
   const moduleUrl = new URL("../../../../api/src/testing/testServer.ts", import.meta.url).href;
   const module = await import(moduleUrl) as {
-    createTestServer(): Promise<ApiTestServer>;
+    createTestServer(options?: {
+      routeDependencies?: {
+        receiptExtractor?: ReceiptExtractor;
+        receiptExtractorIdentity?: { provider: string; model?: string; parserVersion?: string };
+      };
+    }): Promise<ApiTestServer>;
   };
-  const server = await module.createTestServer();
+  const server = await module.createTestServer(receiptExtractor ? {
+    routeDependencies: {
+      receiptExtractor,
+      receiptExtractorIdentity: { provider: "mobile-integration-test", parserVersion: "test-v1" },
+    },
+  } : undefined);
   await server.db.query(
     "INSERT INTO households(id, display_name) VALUES($1,$2)",
     [access.householdId, "R07 durable outbox"],
@@ -526,25 +538,49 @@ test("partial confirmation replay keeps one successor operation after queue clea
   }
 });
 
-test("receipt confirmation survives lost response and repeated local application without duplicating server effects", async (context) => {
-  const server = await createApiTestServer();
-  context.after(() => server.app.close());
-  const created = await server.app.inject({
-    method: "POST",
-    url: "/receipt-drafts/from-fixture",
-    headers: accessHeaders,
-    payload: {
-      intakeId: "r08-partial-confirmation-durability",
-      fixtureId: "edeka",
-      originalName: "r08-partial-confirmation.jpg",
-    },
+test("incomplete OCR receipt survives lost response and restart without duplicating stock or price effects", async (context) => {
+  let extractionCount = 0;
+  const server = await createApiTestServer(async (_imagePath, draftId) => {
+    extractionCount += 1;
+    return {
+      id: draftId,
+      storeName: "R08 OCR market",
+      purchasedAt: "2026-11-24T12:00:00.000Z",
+      currency: "EUR",
+      printedTotal: eur(300),
+      parser: { provider: "mobile-integration-test", version: "test-v1" },
+      lines: [
+        {
+          id: "ready-item",
+          sequence: 1,
+          rawText: "READY ITEM",
+          role: "stock",
+          paidAmount: eur(100),
+          acquisitionQuantity: { value: 1, unit: "piece" },
+          productId: "ocr:r08-ready-item",
+          priceBasis: { kind: "line", paid: eur(100) },
+          confidence: 0.99,
+        },
+        {
+          id: "missing-evidence-item",
+          sequence: 2,
+          rawText: "MISSING EVIDENCE ITEM",
+          role: "stock",
+          paidAmount: eur(200),
+          acquisitionQuantity: { value: 1, unit: "piece" },
+          productId: "ocr:r08-missing-evidence-item",
+          priceBasis: { kind: "line", paid: eur(200) },
+          confidence: 0.2,
+        },
+      ],
+    };
   });
-  assert.equal(created.statusCode, 200, created.body);
-  let currentDraft = created.json<{ draft: ReviewDraft }>().draft;
+  context.after(() => server.app.close());
 
   const temporary = temporaryDatabasePath();
   let testDatabase = await openMigratedDatabase(temporary.filename);
-  let currentSession: ReceiptSessionRow;
+  let currentSession!: ReceiptSessionRow;
+  let currentDraft!: ReviewDraft;
   let operationId = "";
   let blockedLineId = "";
   let selectedLineIds: string[] = [];
@@ -562,16 +598,6 @@ test("receipt confirmation survives lost response and repeated local application
     assert.equal(response.statusCode, 200, response.body);
     return response.json<{ draft: ReviewDraft }>().draft;
   }
-
-  const lowConfidenceLine = currentDraft.lines.find((line) => line.role === "stock");
-  assert.ok(lowConfidenceLine);
-  blockedLineId = lowConfidenceLine.id;
-  await server.db.query(
-    "UPDATE receipt_line_candidates SET confidence=$1 WHERE id=$2 AND draft_id=$3",
-    [0.2, blockedLineId, currentDraft.id],
-  );
-  currentDraft = await fetchDraft(currentDraft.id);
-  assert.equal(currentDraft.lines.find((line) => line.id === blockedLineId)?.confidence, 0.2);
 
   async function dispatch(row: Awaited<ReturnType<typeof pendingOutbox>>[number]): Promise<ReplayDispatchResult> {
     dispatchCount += 1;
@@ -629,15 +655,71 @@ test("receipt confirmation survives lost response and repeated local application
 
   try {
     const session = await createReceiptSession(testDatabase.database, access, {
-      uri: "file:///receipts/r08-partial-confirmation.jpg",
-      name: "r08-partial-confirmation.jpg",
+      uri: "file:///receipt-sources/r08-incomplete-ocr.jpg",
+      name: "r08-incomplete-ocr.jpg",
     });
-    await markReceiptForReview(testDatabase.database, access, {
-      sessionId: session.id,
-      serverDraftId: currentDraft.id,
+    const draftOperationId = `receipt-draft:${session.id}`;
+    await enqueueOperation(testDatabase.database, access, {
+      operationId: draftOperationId,
+      kind: "receipt_draft_create",
+      payload: {
+        sessionId: session.id,
+        uri: session.source_uri,
+        originalName: session.source_name,
+      },
+      eventAt: "2026-11-24T12:00:00.000Z",
     });
+    const receiptBytes = jpegUploadBytes("r08 incomplete OCR receipt");
+    const intakeTransport = createMobileReplayTransport({
+      receiptSourceAvailable: (uri) => uri === session.source_uri,
+      prepareReceiptUpload: async (source) => {
+        assert.equal(source.uri, session.source_uri);
+        assert.equal(source.originalName, session.source_name);
+        return {
+          uri: source.uri,
+          originalName: source.originalName,
+          contentType: "image/jpeg",
+          release: () => undefined,
+        };
+      },
+      retryAcceptedReceiptIntake: async () => null,
+      createImageDraft: async ({ intakeId, originalName }) => {
+        const multipart = multipartPayload(receiptBytes, originalName);
+        const response = await server.app.inject({
+          method: "POST",
+          url: `/receipt-drafts/from-image?intakeId=${encodeURIComponent(intakeId)}`,
+          headers: { ...accessHeaders, "content-type": multipart.contentType },
+          payload: multipart.body,
+        });
+        assert.equal(response.statusCode, 200, response.body);
+        return response.json<{ draft: ReviewDraft }>().draft;
+      },
+    });
+    const intakeReplay = createMobileOutboxReplayCoordinatorFromBindings({
+      application: replayApplication(testDatabase.database),
+      replay: {
+        pendingRows: () => pendingOutbox(testDatabase.database, access),
+        claim: (id) => markOperationSending(testDatabase.database, access, id),
+        dispatch: (row) => dispatchMobileOutboxOperation(row, intakeTransport),
+        clear: (id) => clearOperation(testDatabase.database, access, id),
+        markFailed: (id, error) => markOperationFailed(testDatabase.database, access, id, error),
+        markPending: (id, error) => markOperationPending(testDatabase.database, access, id, error),
+        releaseRecoveryPhotoSource: () => undefined,
+      },
+    });
+    const intakeResult = await intakeReplay.replayThroughOperation(draftOperationId);
+    assert.equal(intakeResult?.kind, "receipt_draft_create");
+    assert.equal(extractionCount, 1);
+    currentDraft = intakeResult?.result as ReviewDraft;
+    assert.equal(currentDraft.lines.length, 2);
+    blockedLineId = currentDraft.lines.find((line) => line.confidence === 0.2)?.id ?? "";
+    assert.ok(blockedLineId);
+    assert.equal(await outboxOperation(testDatabase.database, access, draftOperationId), null);
+
     const reviewedSession = await receiptSession(testDatabase.database, access, session.id);
     assert.ok(reviewedSession?.confirm_operation_id);
+    assert.equal(reviewedSession.server_draft_id, currentDraft.id);
+    assert.equal(reviewedSession.status, "review");
     currentSession = reviewedSession;
     operationId = reviewedSession.confirm_operation_id;
 
@@ -703,6 +785,21 @@ test("receipt confirmation survives lost response and repeated local application
     assert.notEqual(successorOperationId, operationId);
     assert.equal((await outboxOperation(testDatabase.database, access, operationId))?.state, "pending");
 
+    const activeIncompleteSession = await activeReceiptSession(testDatabase.database, access);
+    assert.equal(activeIncompleteSession?.id, currentSession.id);
+    assert.equal(activeIncompleteSession?.status, "review");
+    assert.equal(activeIncompleteSession?.server_draft_id, currentDraft.id);
+    assert.equal(activeIncompleteSession?.confirm_operation_id, successorOperationId);
+    const resumedDraft = await fetchDraft(currentDraft.id);
+    assert.deepEqual(
+      resumedDraft.lines.filter((line) => line.confirmationState !== "confirmed").map((line) => line.id).sort(),
+      pendingAfterCommit,
+    );
+    assert.deepEqual(
+      resumedDraft.lines.filter((line) => line.confirmationState === "confirmed").map((line) => line.id).sort(),
+      [...selectedLineIds].sort(),
+    );
+
     const newerSession = await createReceiptSession(testDatabase.database, access, {
       uri: "file:///receipts/r08-newer.jpg",
       name: "r08-newer.jpg",
@@ -753,12 +850,28 @@ test("receipt confirmation survives lost response and repeated local application
         WHERE line.purchase_id=$1 AND movement.kind='purchase'`,
       [purchaseId],
     );
+    const stockLots = await server.db.query<{ count: number | string } & Record<string, unknown>>(
+      `SELECT count(*) AS count
+         FROM stock_lots lot
+         JOIN purchase_lines line ON line.id=lot.purchase_line_id
+        WHERE line.purchase_id=$1`,
+      [purchaseId],
+    );
+    const priceObservations = await server.db.query<{ count: number | string } & Record<string, unknown>>(
+      `SELECT count(*) AS count
+         FROM price_observations price
+         JOIN purchase_lines line ON line.id=price.purchase_line_id
+        WHERE line.purchase_id=$1`,
+      [purchaseId],
+    );
     const selectedStockCount = currentDraft.lines.filter(
       (line) => selectedLineIds.includes(line.id) && line.role === "stock",
     ).length;
     assert.equal(Number(purchases.rows[0]?.count), 1);
     assert.equal(Number(purchaseLines.rows[0]?.count), selectedLineIds.length);
     assert.equal(Number(purchaseMovements.rows[0]?.count), selectedStockCount);
+    assert.equal(Number(stockLots.rows[0]?.count), selectedStockCount);
+    assert.equal(Number(priceObservations.rows[0]?.count), selectedStockCount);
     assert.equal(dispatchCount, 3);
   } finally {
     testDatabase.close();

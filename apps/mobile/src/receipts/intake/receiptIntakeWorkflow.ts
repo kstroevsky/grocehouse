@@ -1,4 +1,4 @@
-import type { ReviewDraft } from "../../api";
+import { ReceiptIntakePendingError, type ReviewDraft } from "../../api";
 import type {
   OutboxRecord,
   ReceiptDraftCreatePayload,
@@ -242,6 +242,14 @@ export function createReceiptIntakeWorkflow(runtime: ReceiptIntakeWorkflowRuntim
     let dispatched: ReplayDispatchResult | null;
     try {
       dispatched = await runtime.replayThroughOperation(queued.operation_id);
+    } catch (reason) {
+      if (reason instanceof ReceiptIntakePendingError) {
+        if (runtime.activeSessionId() === sessionId) {
+          runtime.setMessage("Receipt analysis is processing and will resume automatically.");
+        }
+        return;
+      }
+      throw reason;
     } finally {
       await runtime.refreshLocal();
     }

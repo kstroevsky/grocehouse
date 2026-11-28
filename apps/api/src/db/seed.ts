@@ -14,7 +14,7 @@ try {
       `INSERT INTO receipt_drafts (id, source_id, store_name, purchased_at, currency, printed_total_minor, parser_provider, parser_version, status)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'reviewed')
        ON CONFLICT (id) DO NOTHING`,
-      [fixture.id, `source:${fixture.id}`, fixture.storeName, fixture.purchasedAt, fixture.currency, fixture.printedTotal.minor, fixture.parser.provider, fixture.parser.version],
+      [fixture.id, `source:${fixture.id}`, fixture.storeName, fixture.purchasedAt, fixture.currency, fixture.printedTotal!.minor, fixture.parser.provider, fixture.parser.version],
     );
     for (const line of fixture.lines) {
       await db.query(

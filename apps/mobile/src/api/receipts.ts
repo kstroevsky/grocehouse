@@ -1,6 +1,36 @@
-import { accessHeaders } from "../household/accessContext";
-import { API_BASE, requestJson, requestResponseJson } from "./request";
+import { mobileRequestHeaders } from "../household/requestIdentity";
+import { API_BASE, requestJson, requestMobileResponseJson } from "./request";
 import type { ConfirmDraftResult, ExternalProductCandidate, ProductDetail, RecoveryPhoto, ReviewDraft } from "./types";
+
+export interface ReceiptIntakeStatus {
+  intakeId: string;
+  state: "pending" | "processing" | "failed" | "completed";
+  draftId?: string;
+}
+
+export class ReceiptIntakePendingError extends Error {
+  constructor(public readonly intake: ReceiptIntakeStatus) {
+    super(`Receipt intake ${intake.intakeId} is ${intake.state}`);
+    this.name = "ReceiptIntakePendingError";
+  }
+}
+
+type ReceiptDraftResponse = {
+  draft?: ReviewDraft;
+  intake?: ReceiptIntakeStatus;
+};
+
+function reviewDraftFromResponse(result: ReceiptDraftResponse): ReviewDraft {
+  if (result.draft) return result.draft;
+  if (
+    result.intake
+    && typeof result.intake.intakeId === "string"
+    && ["pending", "processing", "failed"].includes(result.intake.state)
+  ) {
+    throw new ReceiptIntakePendingError(result.intake);
+  }
+  throw new Error("Receipt intake response did not include a review draft or queued intake");
+}
 
 export async function createImageDraft(args: {
   intakeId: string;
@@ -12,23 +42,22 @@ export async function createImageDraft(args: {
   const lowerName = args.originalName.toLowerCase();
   const type = args.contentType ?? (lowerName.endsWith(".png") ? "image/png" : "image/jpeg");
   form.append("file", { uri: args.uri, name: args.originalName, type } as unknown as Blob);
-  const result = await requestResponseJson<{ draft: ReviewDraft }>(
+  const result = await requestMobileResponseJson<ReceiptDraftResponse>(
     `${API_BASE}/receipt-drafts/from-image?intakeId=${encodeURIComponent(args.intakeId)}`,
     {
     method: "POST",
-    headers: accessHeaders(),
     body: form,
     },
   );
-  return result.draft;
+  return reviewDraftFromResponse(result);
 }
 
 export async function retryReceiptIntake(intakeId: string): Promise<ReviewDraft> {
-  const result = await requestJson<{ draft: ReviewDraft }>(
+  const result = await requestJson<ReceiptDraftResponse>(
     `/receipt-intakes/${encodeURIComponent(intakeId)}/retry`,
     { method: "POST" },
   );
-  return result.draft;
+  return reviewDraftFromResponse(result);
 }
 
 export async function uploadRecoveryPhoto(args: {
@@ -42,9 +71,9 @@ export async function uploadRecoveryPhoto(args: {
   const lowerName = args.originalName.toLowerCase();
   const type = args.contentType ?? (lowerName.endsWith(".png") ? "image/png" : "image/jpeg");
   form.append("file", { uri: args.uri, name: args.originalName, type } as unknown as Blob);
-  const result = await requestResponseJson<{ recoveryPhoto?: RecoveryPhoto }>(
+  const result = await requestMobileResponseJson<{ recoveryPhoto?: RecoveryPhoto }>(
     `${API_BASE}/receipt-drafts/${encodeURIComponent(args.draftId)}/recovery-photos?photoId=${encodeURIComponent(args.photoId)}`,
-    { method: "POST", headers: accessHeaders(), body: form },
+    { method: "POST", body: form },
   );
   if (!result.recoveryPhoto) throw new Error("Recovery photo upload completed without retained evidence");
   return result.recoveryPhoto;
@@ -63,7 +92,7 @@ export function recoveryPhotoMediaSource(draftId: string, photoId: string): {
 } {
   return {
     uri: `${API_BASE}/receipt-drafts/${encodeURIComponent(draftId)}/recovery-photos/${encodeURIComponent(photoId)}/media`,
-    headers: accessHeaders(),
+    headers: mobileRequestHeaders(),
   };
 }
 
@@ -170,6 +199,25 @@ export async function updateDraftLineAmount(
       method: "PATCH",
       body: JSON.stringify({
         paidMinor,
+        ...(operationId ? { operationId, reviewRevision: draft.reviewRevision, ...(eventAt ? { eventAt } : {}) } : {}),
+      }),
+    },
+  );
+  return result.draft;
+}
+
+export async function updateDraftPrintedTotal(
+  draft: Pick<ReviewDraft, "id" | "reviewRevision">,
+  printedTotalMinor: number,
+  operationId?: string,
+  eventAt?: string,
+): Promise<ReviewDraft> {
+  const result = await requestJson<{ draft: ReviewDraft }>(
+    `/receipt-drafts/${encodeURIComponent(draft.id)}/printed-total`,
+    {
+      method: "PATCH",
+      body: JSON.stringify({
+        printedTotalMinor,
         ...(operationId ? { operationId, reviewRevision: draft.reviewRevision, ...(eventAt ? { eventAt } : {}) } : {}),
       }),
     },

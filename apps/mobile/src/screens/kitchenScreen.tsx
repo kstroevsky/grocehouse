@@ -34,6 +34,8 @@ interface KitchenScreenProps {
   failedQueued: number;
   schema: string;
   onShowHistory(): void;
+  onShowTransfer(): void;
+  onLogOut?(): void;
   onShowCook(): void;
   onAddPurchase(): void;
   onTakeReceipt(): void;
@@ -73,14 +75,35 @@ export function KitchenScreen(props: KitchenScreenProps) {
             <Text accessibilityRole="header" style={styles.title}>Kitchen</Text>
             <Text style={styles.subtitle}>What you have now</Text>
           </View>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="History"
-            style={styles.linkButton}
-            onPress={props.onShowHistory}
-          >
-            <Text style={styles.link}>History</Text>
-          </Pressable>
+          <View style={styles.actionRow}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Household transfer"
+              style={styles.linkButton}
+              onPress={props.onShowTransfer}
+            >
+              <Text style={styles.link}>Transfer</Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="History"
+              style={styles.linkButton}
+              onPress={props.onShowHistory}
+            >
+              <Text style={styles.link}>History</Text>
+            </Pressable>
+            {props.onLogOut ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Log out"
+                disabled={props.busy}
+                style={styles.linkButton}
+                onPress={props.onLogOut}
+              >
+                <Text style={styles.link}>Log out</Text>
+              </Pressable>
+            ) : null}
+          </View>
         </View>
 
         <Button label="Add purchase" onPress={props.onAddPurchase} disabled={!props.databaseReady || props.busy} />

@@ -76,6 +76,34 @@ test("receipt review model blocks confirmation for unresolved duplicate decision
   assert.equal(receiptReviewScreenModel(draft(ready, "distinct_purchase")).duplicateBlocksConfirmation, false);
 });
 
+test("missing printed total preserves known line evidence and blocks only final completion", () => {
+  const finalDraft = draft([line({ id: "ready", paidMinor: 199, ready: true })]);
+  finalDraft.printedTotal = null;
+  const finalModel = receiptReviewScreenModel(finalDraft);
+
+  assert.deepEqual(finalModel.readyForConfirmation.map((item) => item.id), ["ready"]);
+  assert.equal(finalModel.computedMinor, 199);
+  assert.equal(finalModel.itemSumCheck?.state, "insufficient_evidence");
+  assert.equal(finalModel.completionBlocked, true);
+  assert.deepEqual(
+    receiptReviewConfirmationState(finalModel, { busy: false, confirmationNeedsRecovery: false }),
+    { disabled: true, label: "Enter printed total to finish" },
+  );
+
+  const partialDraft = draft([
+    line({ id: "ready", paidMinor: 199, ready: true }),
+    line({ id: "unresolved", paidMinor: 250 }),
+  ]);
+  partialDraft.printedTotal = null;
+  const partialModel = receiptReviewScreenModel(partialDraft);
+
+  assert.equal(partialModel.completionBlocked, false);
+  assert.deepEqual(
+    receiptReviewConfirmationState(partialModel, { busy: false, confirmationNeedsRecovery: false }),
+    { disabled: false, label: "Confirm 1 ready line" },
+  );
+});
+
 test("receipt review confirmation state preserves labels and blocking rules", () => {
   const readyModel = receiptReviewScreenModel(draft([
     line({ id: "ready-1", paidMinor: 199, ready: true }),

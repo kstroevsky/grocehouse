@@ -25,7 +25,8 @@
           "cameraPermission": "Allow Groceries to take photos of receipts.",
           "microphonePermission": false
         }
-      ]
+      ],
+      "expo-secure-store"
     ]
   }
 }

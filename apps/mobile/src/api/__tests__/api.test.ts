@@ -9,6 +9,8 @@ import {
   cookRecipeVersion,
   confirmDraft,
   correctStock,
+  createHouseholdTransferExport,
+  createHouseholdTransferImport,
   createStocktake,
   createImageDraft,
   deleteProductConversionEdge,
@@ -16,6 +18,8 @@ import {
   fetchPreparedDishes,
   fetchRecipes,
   fetchHouseholdMembers,
+  fetchHouseholdTransferExportChunk,
+  fetchHouseholdTransferImport,
   fetchHouseholdStatistics,
   fetchHouseholdPantrySync,
   fetchHouseholdSnapshot,
@@ -23,15 +27,26 @@ import {
   fetchProductDetail,
   previewRecipeVersion,
   recoveryPhotoMediaSource,
+  ReceiptIntakePendingError,
+  retryReceiptIntake,
   saveRecipeVersion,
   saveProductConversionEdge,
   saveProductUnitPreferences,
   stockAction,
+  finalizeHouseholdTransferImport,
   undoMovement,
+  updateDraftPrintedTotal,
   updateStocktakeItem,
   uploadRecoveryPhoto,
+  uploadHouseholdTransferImportChunk,
 } from "../../api";
 import { getMobileAccessContext } from "../../household/accessContext";
+import {
+  activateMobileRequestIdentity,
+  clearMobileRequestIdentity,
+  sessionMobileRequestIdentity,
+  subscribeMobileSessionRejected,
+} from "../../household/requestIdentity";
 import { replayFailureState } from "../../offline/outbox";
 import { requestResponseJson } from "../request";
 
@@ -123,6 +138,186 @@ test("GET requests preserve configured household identity and omit body headers"
     restoreEnvironment("EXPO_PUBLIC_GROCERIES_HOUSEHOLD_ID", previousHousehold);
     restoreEnvironment("EXPO_PUBLIC_GROCERIES_MEMBER_ID", previousMember);
   }
+});
+
+test("authenticated mobile session uses bearer auth for JSON, multipart, and retained media requests", async () => {
+  const identity = sessionMobileRequestIdentity({
+    token: "mobile-session-token",
+    householdId: "household:session",
+    memberId: "member:session",
+  });
+  activateMobileRequestIdentity(identity);
+
+  try {
+    await withRecordingFormData(async () => {
+      await withFetch(({ input }) => {
+        const path = new URL(String(input)).pathname;
+        if (path.endsWith("/pantry")) return jsonResponse({ pantry: [] });
+        if (path.endsWith("/receipt-drafts/from-image")) {
+          return jsonResponse({ draft: { id: "draft-session" } });
+        }
+        throw new Error(`Unexpected request ${path}`);
+      }, async (requests) => {
+        assert.deepEqual(await fetchPantry(), []);
+        await createImageDraft({
+          intakeId: "session-intake",
+          uri: "file:///receipt.jpg",
+          originalName: "receipt.jpg",
+        });
+
+        assert.equal(requests.length, 2);
+        for (const request of requests) {
+          const headers = requestHeaders(request);
+          assert.equal(headers.get("authorization"), "Bearer mobile-session-token");
+          assert.equal(headers.get("x-groceries-household-id"), null);
+          assert.equal(headers.get("x-groceries-member-id"), null);
+        }
+
+        const media = recoveryPhotoMediaSource("draft-session", "photo-session");
+        assert.equal(media.headers.authorization, "Bearer mobile-session-token");
+        assert.equal(media.headers["x-groceries-household-id"], undefined);
+        assert.equal(media.headers["x-groceries-member-id"], undefined);
+      });
+    });
+  } finally {
+    clearMobileRequestIdentity(identity);
+  }
+});
+
+test("authenticated JSON and multipart 401 responses reject the active mobile session", async () => {
+  const identity = sessionMobileRequestIdentity({
+    token: "mobile-session-rejected",
+    householdId: "household:session",
+    memberId: "member:session",
+  });
+  const rejections: Array<{ identity: typeof identity; reason: unknown }> = [];
+  const unsubscribe = subscribeMobileSessionRejected((rejectedIdentity, reason) => {
+    rejections.push({ identity: rejectedIdentity, reason });
+  });
+  activateMobileRequestIdentity(identity);
+
+  try {
+    await withRecordingFormData(async () => {
+      await withFetch(() => jsonResponse({ message: "Authenticated session is invalid or expired" }, 401, "Unauthorized"), async () => {
+        await assert.rejects(fetchPantry(), ApiRequestError);
+        await assert.rejects(createImageDraft({
+          intakeId: "session-rejected-intake",
+          uri: "file:///receipt.jpg",
+          originalName: "receipt.jpg",
+        }), ApiRequestError);
+      });
+    });
+
+    assert.equal(rejections.length, 2);
+    for (const rejection of rejections) {
+      assert.equal(rejection.identity, identity);
+      assert.ok(rejection.reason instanceof ApiRequestError);
+      assert.equal(rejection.reason.status, 401);
+    }
+  } finally {
+    unsubscribe();
+    clearMobileRequestIdentity(identity);
+  }
+});
+
+test("a delayed 401 from an old session does not reject the replacement active session", async () => {
+  const previousIdentity = sessionMobileRequestIdentity({
+    token: "mobile-session-previous",
+    householdId: "household:previous",
+    memberId: "member:previous",
+  });
+  const replacementIdentity = sessionMobileRequestIdentity({
+    token: "mobile-session-replacement",
+    householdId: "household:replacement",
+    memberId: "member:replacement",
+  });
+  const rejections: Array<{ identity: typeof previousIdentity; reason: unknown }> = [];
+  const unsubscribe = subscribeMobileSessionRejected((rejectedIdentity, reason) => {
+    rejections.push({ identity: rejectedIdentity, reason });
+  });
+  let resolveResponse!: (response: Response) => void;
+  const response = new Promise<Response>((resolve) => {
+    resolveResponse = resolve;
+  });
+  activateMobileRequestIdentity(previousIdentity);
+
+  try {
+    await withFetch(() => response, async (requests) => {
+      const pendingRequest = fetchPantry();
+      assert.equal(requests.length, 1);
+      assert.equal(requestHeaders(requests[0]).get("authorization"), "Bearer mobile-session-previous");
+
+      activateMobileRequestIdentity(replacementIdentity);
+      resolveResponse(jsonResponse({ message: "Authenticated session is invalid or expired" }, 401, "Unauthorized"));
+
+      await assert.rejects(pendingRequest, ApiRequestError);
+      assert.equal(rejections.length, 0);
+    });
+  } finally {
+    unsubscribe();
+    clearMobileRequestIdentity(replacementIdentity);
+  }
+});
+
+test("household transfer transport creates, resumes, chunks, and finalizes sessions", async () => {
+  const exportSession = {
+    sessionId: "export-12345678",
+    direction: "export" as const,
+    sizeBytes: 3,
+    sha256: "a".repeat(64),
+    chunkSizeBytes: 524288,
+    chunkCount: 1,
+    expiresAt: "2026-11-27T00:00:00.000Z",
+  };
+  const importSession = {
+    ...exportSession,
+    sessionId: "import-12345678",
+    direction: "import" as const,
+    receivedChunkIndexes: [],
+    missingChunkIndexes: [0],
+    complete: false,
+  };
+
+  await withFetch(({ input, init }) => {
+    const path = new URL(String(input)).pathname;
+    if (path.endsWith("/household/transfer/exports") && init?.method === "POST") {
+      return jsonResponse({ transfer: exportSession });
+    }
+    if (path.endsWith("/household/transfer/exports/export-12345678/chunks/0")) {
+      return jsonResponse({ chunk: { index: 0, sizeBytes: 3, sha256: "b".repeat(64), bytesBase64: "YWJj" } });
+    }
+    if (path.endsWith("/household/transfer/imports") && init?.method === "POST") {
+      return jsonResponse({ transfer: importSession });
+    }
+    if (path.endsWith("/household/transfer/imports/import-12345678") && init?.method === undefined) {
+      return jsonResponse({ transfer: importSession });
+    }
+    if (path.endsWith("/household/transfer/imports/import-12345678/chunks/0")) {
+      return jsonResponse({ chunk: { index: 0, sizeBytes: 3, sha256: "b".repeat(64) } });
+    }
+    return jsonResponse({ result: { insertedRecords: 2, existingRecords: 5 } });
+  }, async (requests) => {
+    assert.deepEqual(await createHouseholdTransferExport(), exportSession);
+    assert.equal((await fetchHouseholdTransferExportChunk(exportSession.sessionId, 0)).bytesBase64, "YWJj");
+    assert.deepEqual(
+      await createHouseholdTransferImport({ sizeBytes: 3, sha256: "c".repeat(64) }),
+      importSession,
+    );
+    assert.deepEqual(await fetchHouseholdTransferImport(importSession.sessionId), importSession);
+    assert.equal(
+      (await uploadHouseholdTransferImportChunk(importSession.sessionId, 0, "YWJj")).sizeBytes,
+      3,
+    );
+    assert.deepEqual(await finalizeHouseholdTransferImport(importSession.sessionId), {
+      insertedRecords: 2,
+      existingRecords: 5,
+    });
+
+    assert.equal(requests.length, 6);
+    assert.deepEqual(requestBody(requests[2]), { sizeBytes: 3, sha256: "c".repeat(64) });
+    assert.deepEqual(requestBody(requests[4]), { bytesBase64: "YWJj" });
+    assert.equal(requests[5].init?.method, "POST");
+  });
 });
 
 test("recipe transport lists, saves, previews, and cooks encoded recipe versions", async () => {
@@ -500,6 +695,22 @@ test("receipt confirmation preserves revision guards and an optional line subset
   });
 });
 
+test("printed receipt total edits preserve revision and replay identity", async () => {
+  const draft = { id: "draft /one", reviewRevision: 7 };
+  await withFetch(() => jsonResponse({ draft: { ...draft, printedTotal: { currency: "EUR", minor: 500 } } }), async (requests) => {
+    await updateDraftPrintedTotal(draft, 500, "printed-total-op-1", "2026-11-22T00:00:00.000Z");
+
+    assert.equal(requestUrl(requests[0]).pathname.endsWith("/receipt-drafts/draft%20%2Fone/printed-total"), true);
+    assert.equal(requests[0].init?.method, "PATCH");
+    assert.deepEqual(requestBody(requests[0]), {
+      printedTotalMinor: 500,
+      operationId: "printed-total-op-1",
+      reviewRevision: 7,
+      eventAt: "2026-11-22T00:00:00.000Z",
+    });
+  });
+});
+
 test("receipt intake uses multipart upload with an encoded intake identifier", async () => {
   await withRecordingFormData(() => withFetch(() => jsonResponse({ draft: { id: "draft-1" } }), async (requests) => {
     assert.deepEqual(await createImageDraft({
@@ -522,6 +733,44 @@ test("receipt intake uses multipart upload with an encoded intake identifier", a
       name: "file",
       value: { uri: "file:///receipts/receipt.PNG", name: "Receipt.PNG", type: "image/png" },
     }]);
+  }));
+});
+
+test("queued receipt intake responses stay retryable until a review draft exists", async () => {
+  await withRecordingFormData(() => withFetch(({ input }) => {
+    const path = new URL(String(input)).pathname;
+    if (path.endsWith("/receipt-drafts/from-image")) {
+      return jsonResponse({
+        intake: { intakeId: "queued-intake-001", state: "pending" },
+      }, 202, "Accepted");
+    }
+    if (path.endsWith("/receipt-intakes/queued-intake-001/retry")) {
+      return jsonResponse({
+        intake: { intakeId: "queued-intake-001", state: "processing" },
+      }, 202, "Accepted");
+    }
+    throw new Error(`Unexpected request ${path}`);
+  }, async () => {
+    await assert.rejects(
+      createImageDraft({
+        intakeId: "queued-intake-001",
+        uri: "file:///receipts/queued.jpg",
+        originalName: "queued.jpg",
+      }),
+      (error: unknown) => (
+        error instanceof ReceiptIntakePendingError
+        && error.intake.intakeId === "queued-intake-001"
+        && error.intake.state === "pending"
+      ),
+    );
+
+    await assert.rejects(
+      retryReceiptIntake("queued-intake-001"),
+      (error: unknown) => (
+        error instanceof ReceiptIntakePendingError
+        && error.intake.state === "processing"
+      ),
+    );
   }));
 });
 

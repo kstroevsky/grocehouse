@@ -27,7 +27,7 @@ interface ReceiptIntakeRow extends Record<string, unknown> {
   media_size_bytes: number | string | null;
 }
 
-export type ReceiptExtractor = (imagePath: string, draftId: string) => Promise<ReceiptDraft>;
+export type ReceiptExtractor = (image: Buffer, draftId: string) => Promise<ReceiptDraft>;
 
 export interface ReceiptExtractorIdentity {
   provider: string;
@@ -45,6 +45,30 @@ export interface ReceiptImageIntakeInput {
   originalName: string;
   contentType: string;
   buffer: Buffer;
+}
+
+export interface ReceiptIntakeStatus {
+  intakeId: string;
+  state: "pending" | "processing" | "failed" | "completed";
+  attempts: number;
+  lastError?: string | undefined;
+  draftId?: string | undefined;
+  source: {
+    originalName: string;
+    sha256: string;
+    contentType?: string | undefined;
+    sizeBytes?: number | undefined;
+  };
+  createdAt: string;
+  updatedAt: string;
+  completedAt?: string | undefined;
+}
+
+export interface ReceiptIntakeService {
+  acceptImageIntake(access: AccessContext, input: ReceiptImageIntakeInput): Promise<void>;
+  readIntake(householdId: string, intakeId: string): Promise<ReceiptIntakeStatus>;
+  ensureIntake(householdId: string, intakeId: string): Promise<void>;
+  extractAcceptedReceipt(access: AccessContext, intakeId: string): Promise<ReceiptDraft>;
 }
 
 type LoadDraft = (
@@ -79,7 +103,7 @@ function iso(value: string | Date): string {
   return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
 }
 
-function receiptIntakeResponse(row: ReceiptIntakeRow) {
+function receiptIntakeResponse(row: ReceiptIntakeRow): ReceiptIntakeStatus {
   return {
     intakeId: row.client_intake_id,
     state: row.state,
@@ -487,9 +511,9 @@ async function runReceiptExtraction(
     throw apiError(500, "Stored receipt source is unavailable or corrupted");
   }
 
-  let imagePath: string;
+  let image: Buffer;
   try {
-    imagePath = await mediaStore.resolvePath(intake.media_storage_key, intake.sha256);
+    image = await mediaStore.read(intake.media_storage_key, intake.sha256);
   } catch (error) {
     await db.query(
       `UPDATE receipt_intakes
@@ -515,7 +539,7 @@ async function runReceiptExtraction(
     }
     let extracted: ReceiptDraft;
     try {
-      extracted = await strategy.extractor(imagePath, intake.draft_id);
+      extracted = await strategy.extractor(image, intake.draft_id);
     } catch (error) {
       lastFailure = error;
       if (index < strategies.length - 1) {
@@ -597,7 +621,7 @@ export function createReceiptExtractionService({
   processingOwner,
   loadDraft,
   persistExtractedDraft,
-}: ReceiptExtractionServiceDependencies) {
+}: ReceiptExtractionServiceDependencies): ReceiptIntakeService {
   const activeReceiptExtractions = new Map<string, Promise<ReceiptDraft>>();
 
   async function acceptImageIntake(access: AccessContext, input: ReceiptImageIntakeInput): Promise<void> {

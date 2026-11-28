@@ -25,7 +25,7 @@ export async function readExistingOperation(
   db: DatabaseSession,
   householdId: string,
   operationId: string,
-  expectedHash: string,
+  expectedHash: string | readonly string[],
 ): Promise<JsonObject | undefined> {
   const result = await db.query<{
     payload_hash: string;
@@ -40,7 +40,8 @@ export async function readExistingOperation(
   );
   const row = result.rows[0];
   if (!row) return undefined;
-  if (row.payload_hash !== expectedHash) {
+  const expectedHashes = typeof expectedHash === "string" ? [expectedHash] : expectedHash;
+  if (!expectedHashes.includes(row.payload_hash)) {
     throw apiError(409, `Operation ${operationId} was already used with a different payload`);
   }
   if (row.state !== "committed") {

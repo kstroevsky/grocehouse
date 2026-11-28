@@ -1,5 +1,7 @@
 import { execFile } from "node:child_process";
-import { dirname, resolve } from "node:path";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import type { ReceiptDraft, ReceiptLineCandidate, ReceiptLineRole, SourceRegion } from "@groceries/domain";
@@ -11,7 +13,7 @@ const visionScript = resolve(here, "vision_ocr.swift");
 
 export const receiptOcrIdentity = {
   provider: "vision-macos",
-  parserVersion: "p1-ordered-columns-v1",
+  parserVersion: "p1-ordered-columns-v2",
 } as const;
 
 interface VisionObservation {
@@ -155,9 +157,54 @@ function detectStore(observations: VisionObservation[]): string {
   return firstUseful?.text.trim() ?? "Unknown store";
 }
 
-function extractPrintedTotal(observations: VisionObservation[]): { minor: number; confidence: number } {
-  const sum = observations.find((observation) => /\bsumme\b/i.test(observation.text));
-  if (!sum) throw new Error("OCR could not locate the receipt total label");
+function findReceiptTotalLabel(observations: VisionObservation[]): { observation: VisionObservation; exact: boolean } | undefined {
+  const exact = observations.find((observation) => (
+    [observation.text, ...observation.alternatives].some((candidate) => /\bsumme\b/i.test(candidate))
+  ));
+  if (exact) return { observation: exact, exact: true };
+
+  const approximate = observations.find((observation) => {
+    if (observation.x >= 0.52 || observation.confidence > 0.6) return false;
+    const resemblesSumme = [observation.text, ...observation.alternatives]
+      .some((candidate) => /^su(?:m|n)e$/i.test(candidate.trim()));
+    if (!resemblesSumme) return false;
+
+    const labelY = middleY(observation);
+    return observations.some((candidate) => {
+      const candidateY = middleY(candidate);
+      return candidateY < labelY
+        && candidateY > labelY - 0.1
+        && /^(?:kartenzahlung|euro|rückgeld|bar)$/i.test(candidate.text.trim());
+    });
+  });
+  return approximate ? { observation: approximate, exact: false } : undefined;
+}
+
+function extractMoneyBesideLabel(
+  observations: VisionObservation[],
+  labelPattern: RegExp,
+): { minor: number; confidence: number } | null {
+  const label = observations.find((observation) => labelPattern.test(observation.text.trim()));
+  if (!label) return null;
+  const labelY = middleY(label);
+  const direct = observations
+    .filter((observation) => (
+      observation.x > 0.5
+      && Math.abs(middleY(observation) - labelY) <= 0.015
+      && /\d/.test(observation.text)
+    ))
+    .map((observation) => ({ observation, parsed: parseSingleMoney(observation.text) }))
+    .filter(({ parsed }) => parsed.minor !== undefined && parsed.minor >= 0)
+    .sort((a, b) => Math.abs(middleY(a.observation) - labelY) - Math.abs(middleY(b.observation) - labelY))[0];
+  if (direct?.parsed.minor === undefined) return null;
+  return { minor: direct.parsed.minor, confidence: direct.parsed.confidence };
+}
+
+function extractPrintedTotal(observations: VisionObservation[]): { minor: number; confidence: number } | null {
+  const totalLabel = findReceiptTotalLabel(observations);
+  if (!totalLabel) throw new Error("OCR could not locate the receipt total label");
+  if (!totalLabel.exact) return null;
+  const sum = totalLabel.observation;
   const sumY = middleY(sum);
   const nearby = observations.filter((observation) => (
     observation.x > 0.5
@@ -166,7 +213,13 @@ function extractPrintedTotal(observations: VisionObservation[]): { minor: number
     && /\d/.test(observation.text)
   ));
   const prominent = nearby.filter((observation) => observation.height >= sum.height);
-  const totalCandidates = prominent.length > 0 ? prominent : nearby;
+  const nearest = [...nearby]
+    .sort((a, b) => Math.abs(middleY(a) - sumY) - Math.abs(middleY(b) - sumY))[0];
+  const nearestY = nearest ? middleY(nearest) : null;
+  const nearestRow = nearestY === null
+    ? []
+    : nearby.filter((observation) => Math.abs(middleY(observation) - nearestY) <= 0.01);
+  const totalCandidates = prominent.length > 0 ? prominent : nearestRow;
   const direct = totalCandidates
     .map((observation) => ({ observation, parsed: parseSingleMoney(observation.text) }))
     .filter(({ parsed }) => parsed.minor !== undefined && parsed.minor > 0)
@@ -177,13 +230,24 @@ function extractPrintedTotal(observations: VisionObservation[]): { minor: number
 
   const digits = [...totalCandidates]
     .sort((a, b) => b.y - a.y || a.x - b.x)
-    .map((observation) => normalizeOcrNumber(observation.text).replace(/\D/g, ""))
+    .map((observation) => normalizeOcrNumber(observation.text))
+    .filter((fragment) => /^\d+$/.test(fragment) || (/^[,.]/.test(fragment) && /\d/.test(fragment)))
+    .map((fragment) => fragment.replace(/\D/g, ""))
     .filter(Boolean)
     .join("");
   if (digits.length >= 3 && digits.length <= 6) {
     return { minor: Number(digits), confidence: 0.35 };
   }
-  throw new Error("OCR found the total area but could not read the printed amount");
+
+  const cashTender = extractMoneyBesideLabel(observations, /^euro$/i);
+  const change = extractMoneyBesideLabel(observations, /^r(?:ü|ue)ckgeld$/i);
+  if (cashTender && change && cashTender.minor > change.minor) {
+    return {
+      minor: cashTender.minor - change.minor,
+      confidence: Math.min(cashTender.confidence, change.confidence, 0.7),
+    };
+  }
+  return null;
 }
 
 function multiplierBetween(
@@ -221,9 +285,10 @@ function splitRowCount(
   return count > 1 && count < 100 ? count : undefined;
 }
 
-function parseReceiptLines(observations: VisionObservation[], printedTotalMinor: number): ParsedLine[] {
-  const sum = observations.find((observation) => /\bsumme\b/i.test(observation.text));
-  if (!sum) throw new Error("OCR could not locate the receipt total label");
+function parseReceiptLines(observations: VisionObservation[], printedTotalMinor: number | null): ParsedLine[] {
+  const totalLabel = findReceiptTotalLabel(observations);
+  if (!totalLabel) throw new Error("OCR could not locate the receipt total label");
+  const sum = totalLabel.observation;
   const sumY = middleY(sum);
   const headers = observations.filter((observation) => (
     middleY(observation) > sumY
@@ -285,7 +350,7 @@ function parseReceiptLines(observations: VisionObservation[], printedTotalMinor:
   });
 
   const missing = lines.filter((line) => line.charge.minor === undefined);
-  if (missing.length === 1) {
+  if (missing.length === 1 && printedTotalMinor !== null) {
     const known = lines.reduce((sumValue, line) => sumValue + (line.charge.minor ?? 0), 0);
     const residual = printedTotalMinor - known;
     const missingLine = missing[0];
@@ -298,7 +363,7 @@ function parseReceiptLines(observations: VisionObservation[], printedTotalMinor:
 
 export function buildReceiptDraftFromVisionResult(result: VisionResult, draftId: string): ReceiptDraft {
   const printedTotal = extractPrintedTotal(result.observations);
-  const parsedLines = parseReceiptLines(result.observations, printedTotal.minor);
+  const parsedLines = parseReceiptLines(result.observations, printedTotal?.minor ?? null);
   const storeName = detectStore(result.observations);
 
   const lines: ReceiptLineCandidate[] = parsedLines.map((line, sequence) => {
@@ -327,7 +392,7 @@ export function buildReceiptDraftFromVisionResult(result: VisionResult, draftId:
   });
 
   const computed = lines.reduce((sumValue, line) => sumValue + line.paidAmount.minor, 0);
-  if (computed !== printedTotal.minor) {
+  if (printedTotal && computed !== printedTotal.minor) {
     throw new Error(`OCR lines total ${computed} cents but printed total is ${printedTotal.minor} cents`);
   }
 
@@ -336,19 +401,26 @@ export function buildReceiptDraftFromVisionResult(result: VisionResult, draftId:
     storeName,
     purchasedAt: parsedCaptureTime(result.capturedAt),
     currency: "EUR",
-    printedTotal: { minor: printedTotal.minor, currency: "EUR" },
+    printedTotal: printedTotal ? { minor: printedTotal.minor, currency: "EUR" } : null,
     parser: { provider: receiptOcrIdentity.provider, version: receiptOcrIdentity.parserVersion },
     lines,
   };
 }
 
-export async function extractReceiptFromImage(imagePath: string, draftId: string): Promise<ReceiptDraft> {
+export async function extractReceiptFromImage(image: Buffer, draftId: string): Promise<ReceiptDraft> {
   if (process.platform !== "darwin") {
     throw new Error("The current pilot OCR provider requires the macOS backend");
   }
-  const { stdout } = await execFileAsync("swift", [visionScript, imagePath], {
-    maxBuffer: 10 * 1024 * 1024,
-    timeout: 30_000,
-  });
-  return buildReceiptDraftFromVisionResult(JSON.parse(stdout) as VisionResult, draftId);
+  const directory = await mkdtemp(join(tmpdir(), "groceries-receipt-ocr-"));
+  const imagePath = join(directory, "receipt-image");
+  try {
+    await writeFile(imagePath, image);
+    const { stdout } = await execFileAsync("swift", [visionScript, imagePath], {
+      maxBuffer: 10 * 1024 * 1024,
+      timeout: 30_000,
+    });
+    return buildReceiptDraftFromVisionResult(JSON.parse(stdout) as VisionResult, draftId);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 }
