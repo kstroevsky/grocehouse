@@ -404,7 +404,6 @@ test("grouped recovery uploads persist detector proposals once and replay them a
       {
         label: "Lipton tea",
         brand: "Lipton",
-        barcode: "0400000000100",
         sourceRegion: { page: 0, x: 0.01, y: 0.02, width: 0.1, height: 0.08 },
         confidence: 0.91,
       },
@@ -478,6 +477,154 @@ test("grouped recovery uploads persist detector proposals once and replay them a
     assert.equal(operations.rows.length, 1);
     assert.equal(operations.rows[0]?.state, "committed");
   } finally {
+    await app.close();
+    await db.close();
+    await rm(mediaRoot, { recursive: true, force: true });
+  }
+});
+
+test("detected recovery barcodes enrich exact products without mutating stock and replay after restart", async () => {
+  const db = await createTestDatabase();
+  const mediaRoot = await mkdtemp(join(tmpdir(), "groceries-recovery-barcode-enrichment-"));
+  const exactBarcode = "8711327624511";
+  const missingBarcode = "4006381333931";
+  const originalFetch = globalThis.fetch;
+  let providerCalls = 0;
+  let detectorCalls = 0;
+
+  globalThis.fetch = (async (input) => {
+    providerCalls += 1;
+    const url = String(input);
+    if (url.includes(exactBarcode)) {
+      return new Response(JSON.stringify({
+        status: "success",
+        product: {
+          code: exactBarcode,
+          product_name: "Green ice tea strawberry",
+          brands: "Lipton",
+          quantity: "1.5 l",
+          product_quantity: 1.5,
+          product_quantity_unit: "l",
+        },
+      }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    return new Response(null, { status: 404 });
+  }) as typeof fetch;
+
+  const detectorIdentity = { provider: "test-package-vision", providerVersion: "barcode-enrichment-v1" };
+  const detector: NonNullable<P1RouteDependencies["recoveryPhotoDetector"]> = async () => {
+    detectorCalls += 1;
+    return [
+      { label: "Lipton tea", brand: "Lipton", barcode: exactBarcode, confidence: 0.96 },
+      { label: "Unknown package", barcode: missingBarcode, confidence: 0.72 },
+      { label: "Unreadable barcode", barcode: "not-a-barcode", confidence: 0.41 },
+    ];
+  };
+  let app = await createApp(db, mediaRoot, {
+    recoveryPhotoDetector: detector,
+    recoveryPhotoDetectorIdentity: detectorIdentity,
+  });
+
+  try {
+    await seedAccess(db);
+    const draft = await createDraft(app, accessA, "recovery-barcode-enrichment-001");
+    const bytes = jpegUploadBytes("barcode enrichment photo bytes");
+
+    const first = await uploadPhoto(app, accessA, draft.id, "photo-barcode-enrichment-001", bytes);
+    assert.equal(first.statusCode, 200, first.body);
+    const firstPhoto = first.json<{ recoveryPhoto: RecoveryPhoto }>().recoveryPhoto;
+    assert.equal(detectorCalls, 1);
+    assert.equal(providerCalls, 2);
+    assert.equal(firstPhoto.candidates.length, 3);
+
+    const exact = firstPhoto.candidates.find((candidate) => candidate.barcode === exactBarcode);
+    const missing = firstPhoto.candidates.find((candidate) => candidate.barcode === missingBarcode);
+    const invalid = firstPhoto.candidates.find((candidate) => candidate.barcode === "not-a-barcode");
+    assert.equal(exact?.productId, `gtin:${exactBarcode}`);
+    assert.equal(missing?.productId, undefined);
+    assert.equal(invalid?.productId, undefined);
+
+    const durableMutationCounts = await db.query<{
+      purchases: number | string;
+      lots: number | string;
+      movements: number | string;
+      prices: number | string;
+    } & Record<string, unknown>>(
+      `SELECT (SELECT count(*)::int FROM purchases) AS purchases,
+              (SELECT count(*)::int FROM stock_lots) AS lots,
+              (SELECT count(*)::int FROM stock_movements) AS movements,
+              (SELECT count(*)::int FROM price_observations) AS prices`,
+    );
+    assert.deepEqual(
+      [
+        Number(durableMutationCounts.rows[0]?.purchases),
+        Number(durableMutationCounts.rows[0]?.lots),
+        Number(durableMutationCounts.rows[0]?.movements),
+        Number(durableMutationCounts.rows[0]?.prices),
+      ],
+      [0, 0, 0, 0],
+    );
+
+    const persistedBeforeRestart = await db.query<{
+      products: number | string;
+      enrichment_fields: number | string;
+      candidates: number | string;
+    } & Record<string, unknown>>(
+      `SELECT
+         (SELECT count(*)::int FROM products WHERE id=$1) AS products,
+         (SELECT count(*)::int FROM enrichment_fields WHERE product_id=$1 AND provider='openfoodfacts') AS enrichment_fields,
+         (SELECT count(*)::int
+            FROM receipt_recovery_candidates c
+            JOIN receipt_recovery_photos p ON p.id=c.recovery_photo_id
+           WHERE p.household_id=$2 AND p.receipt_draft_id=$3 AND p.client_photo_id=$4) AS candidates`,
+      [`gtin:${exactBarcode}`, accessA.householdId, draft.id, "photo-barcode-enrichment-001"],
+    );
+    assert.equal(Number(persistedBeforeRestart.rows[0]?.products), 1);
+    assert.ok(Number(persistedBeforeRestart.rows[0]?.enrichment_fields) >= 3);
+    assert.equal(Number(persistedBeforeRestart.rows[0]?.candidates), 3);
+
+    await app.close();
+    globalThis.fetch = (async () => {
+      throw new Error("committed recovery enrichment must replay without provider access");
+    }) as typeof fetch;
+    app = await createApp(db, mediaRoot, {
+      recoveryPhotoDetector: async () => {
+        detectorCalls += 1;
+        throw new Error("committed recovery detection must replay without detector access");
+      },
+      recoveryPhotoDetectorIdentity: detectorIdentity,
+    });
+
+    const afterRestart = await uploadPhoto(app, accessA, draft.id, "photo-barcode-enrichment-001", bytes);
+    assert.equal(afterRestart.statusCode, 200, afterRestart.body);
+    const replayedPhoto = afterRestart.json<{ recoveryPhoto: RecoveryPhoto }>().recoveryPhoto;
+    assert.equal(detectorCalls, 1);
+    assert.equal(providerCalls, 2);
+    assert.equal(
+      replayedPhoto.candidates.find((candidate) => candidate.barcode === exactBarcode)?.productId,
+      `gtin:${exactBarcode}`,
+    );
+
+    const persistedAfterRestart = await db.query<{
+      products: number | string;
+      enrichment_fields: number | string;
+      candidates: number | string;
+    } & Record<string, unknown>>(
+      `SELECT
+         (SELECT count(*)::int FROM products WHERE id=$1) AS products,
+         (SELECT count(*)::int FROM enrichment_fields WHERE product_id=$1 AND provider='openfoodfacts') AS enrichment_fields,
+         (SELECT count(*)::int
+            FROM receipt_recovery_candidates c
+            JOIN receipt_recovery_photos p ON p.id=c.recovery_photo_id
+           WHERE p.household_id=$2 AND p.receipt_draft_id=$3 AND p.client_photo_id=$4) AS candidates`,
+      [`gtin:${exactBarcode}`, accessA.householdId, draft.id, "photo-barcode-enrichment-001"],
+    );
+    assert.deepEqual(persistedAfterRestart.rows[0], persistedBeforeRestart.rows[0]);
+  } finally {
+    globalThis.fetch = originalFetch;
     await app.close();
     await db.close();
     await rm(mediaRoot, { recursive: true, force: true });
