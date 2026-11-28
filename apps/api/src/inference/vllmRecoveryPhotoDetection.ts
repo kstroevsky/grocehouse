@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
 import { receiptRecoveryCandidateRequestSchema } from "@groceries/contracts";
-import { Agent } from "undici";
 import { z } from "zod";
 import type {
   RecoveryPhotoDetectionCandidate,
@@ -167,13 +166,7 @@ export function createVllmRecoveryPhotoDetector(
     options.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES,
     "maxResponseBytes",
   );
-  const dispatcher = options.fetcher
-    ? undefined
-    : new Agent({ headersTimeout: timeoutMs, bodyTimeout: timeoutMs });
-  const fetcher = options.fetcher ?? ((input, init) => globalThis.fetch(input, {
-    ...init,
-    dispatcher,
-  } as RequestInit));
+  const fetcher = options.fetcher ?? ((input, init) => globalThis.fetch(input, init));
 
   return async (image, context): Promise<RecoveryPhotoDetectionCandidate[]> => {
     if (image.length === 0) throw new Error("Recovery photo detection requires a non-empty image");

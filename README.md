@@ -67,6 +67,10 @@ Tracked native sources currently cover Android. The mobile package exposes both 
 | `STOCKTAKE_VLLM_MODEL` | API | Model identifier sent to the configured photo-inference endpoint. Required when the shared stocktake and recovery-photo inference path is enabled. |
 | `STOCKTAKE_VLLM_REQUEST_TIMEOUT_MS` | API | Optional positive request timeout for stocktake and recovery-photo inference. Both analyzers default to 120 seconds. |
 | `STOCKTAKE_VLLM_API_KEY` | API | Optional bearer credential for the shared stocktake and recovery-photo inference endpoint. |
+| `RECOVERY_PHOTO_INFERENCE_ENDPOINT` | Cloudflare Worker | Optional OpenAI-compatible chat-completions endpoint for grouped receipt-recovery photo detection in the Worker runtime. Configure it together with `RECOVERY_PHOTO_INFERENCE_MODEL`. |
+| `RECOVERY_PHOTO_INFERENCE_MODEL` | Cloudflare Worker | Model identifier sent to the Worker recovery-photo inference endpoint. Required when Worker recovery-photo inference is enabled. |
+| `RECOVERY_PHOTO_INFERENCE_TIMEOUT_MS` | Cloudflare Worker | Optional positive Worker recovery-photo request timeout. Defaults to 120 seconds. |
+| `RECOVERY_PHOTO_INFERENCE_TOKEN` | Cloudflare Worker | Optional bearer credential for the Worker recovery-photo inference endpoint. |
 | `USDA_FDC_API_KEY` | API | Optional USDA FoodData Central provider credential. |
 | `OPENFOODFACTS_CONTACT` | API | Optional contact string used in Open Food Facts requests. |
 | `EXPO_PUBLIC_API_BASE_URL` | Mobile | Defaults to `http://127.0.0.1:4310` for local development. Release mobile code rejects configured non-loopback `http://` endpoints. Use `https://` for remote release endpoints. |
