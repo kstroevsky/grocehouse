@@ -186,6 +186,7 @@ export async function persistOpenFoodFactsProduct(
     { name: "product_name", value: product.displayName },
     { name: "barcode", value: product.barcode },
     { name: "brand", value: product.brand },
+    { name: "market_tags", value: product.marketTags },
     { name: "quantity_text", value: product.quantityText },
     { name: "package_quantity", value: product.packageQuantity },
     { name: "ingredients", value: product.ingredients },
