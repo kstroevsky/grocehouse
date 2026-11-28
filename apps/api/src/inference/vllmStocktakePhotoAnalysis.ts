@@ -30,7 +30,9 @@ export interface VllmStocktakePhotoAnalysisOptions {
 const DEFAULT_TIMEOUT_MS = 120_000;
 const DEFAULT_MAX_TOKENS = 1024;
 const DEFAULT_MAX_RESPONSE_BYTES = 1024 * 1024;
-const modelProposalSchema = stocktakePhotoProposalSchema.omit({ proposalId: true });
+const modelProposalSchema = stocktakePhotoProposalSchema.omit({ proposalId: true }).extend({
+  overlapGroupId: z.string().trim().min(1).max(100).optional(),
+});
 const modelFollowUpSchema = stocktakePhotoFollowUpSchema
   .omit({ requestId: true, relatedProposalIds: true })
   .extend({
@@ -114,7 +116,9 @@ function stableId(prefix: "proposal" | "follow-up", value: unknown): string {
   return `${prefix}-${digest}`;
 }
 
-function proposalIdentity(proposal: z.infer<typeof modelProposalSchema>) {
+type PublicProposal = Omit<StocktakePhotoAnalysis["proposals"][number], "proposalId">;
+
+function proposalIdentity(proposal: PublicProposal) {
   const identity = {
     displayName: proposal.displayName.trim().toLocaleLowerCase("en"),
     stocktakeItemId: proposal.stocktakeItemId ?? null,
@@ -128,6 +132,21 @@ function proposalIdentity(proposal: z.infer<typeof modelProposalSchema>) {
         ...identity,
         evidenceObservationIds: [...proposal.evidenceObservationIds].sort(),
       };
+}
+
+function proposalMergeIdentity(proposal: z.infer<typeof modelProposalSchema>) {
+  const { overlapGroupId, ...publicProposal } = proposal;
+  if (proposal.quantity.status === "unknown" || !overlapGroupId) {
+    return proposalIdentity(publicProposal);
+  }
+  return {
+    displayName: proposal.displayName.trim().toLocaleLowerCase("en"),
+    stocktakeItemId: proposal.stocktakeItemId ?? null,
+    barcode: proposal.barcode ?? null,
+    packageState: proposal.packageState,
+    quantityUnit: proposal.quantity.unit,
+    overlapGroupId,
+  };
 }
 
 function normalizeModelAnalysis(
@@ -151,7 +170,7 @@ function normalizeModelAnalysis(
       ? proposal
       : proposalWithoutBarcode;
   });
-  const proposalKeys = normalizedModelProposals.map((proposal) => JSON.stringify(proposalIdentity(proposal)));
+  const proposalKeys = normalizedModelProposals.map((proposal) => JSON.stringify(proposalMergeIdentity(proposal)));
   const proposalsByKey = new Map<string, z.infer<typeof modelProposalSchema>>();
   for (const [index, proposal] of normalizedModelProposals.entries()) {
     const key = proposalKeys[index]!;
@@ -160,8 +179,26 @@ function normalizeModelAnalysis(
       proposalsByKey.set(key, { ...proposal, evidenceObservationIds: [...proposal.evidenceObservationIds] });
       continue;
     }
+    let quantity = existing.quantity;
+    if (
+      existing.overlapGroupId
+      && proposal.overlapGroupId
+      && existing.quantity.status !== "unknown"
+      && proposal.quantity.status !== "unknown"
+      && (
+        proposal.quantity.value > existing.quantity.value
+        || (
+          proposal.quantity.value === existing.quantity.value
+          && existing.quantity.status === "estimated"
+          && proposal.quantity.status === "observed"
+        )
+      )
+    ) {
+      quantity = proposal.quantity;
+    }
     proposalsByKey.set(key, {
       ...existing,
+      quantity,
       confidence: Math.max(existing.confidence, proposal.confidence),
       evidenceObservationIds: [...new Set([
         ...existing.evidenceObservationIds,
@@ -171,9 +208,10 @@ function normalizeModelAnalysis(
   }
   const proposalIdByKey = new Map<string, string>();
   const proposals = [...proposalsByKey.entries()].map(([key, proposal]) => {
-    const proposalId = stableId("proposal", proposalIdentity(proposal));
+    const { overlapGroupId: _overlapGroupId, ...publicProposal } = proposal;
+    const proposalId = stableId("proposal", proposalIdentity(publicProposal));
     proposalIdByKey.set(key, proposalId);
-    return { ...proposal, proposalId };
+    return { ...publicProposal, proposalId };
   });
   const proposalIdsByModelIndex = proposalKeys.map((key) => proposalIdByKey.get(key)!);
   const followUpsById = new Map<string, StocktakePhotoAnalysis["followUps"][number]>();
@@ -230,7 +268,9 @@ function inferencePrompt(input: StocktakePhotoAnalysisInput): string {
     "Set stocktakeItemId only when visible evidence identifies the product as that current item.",
     "Omit barcode unless its digits are directly readable in an observation. Never invent or infer a barcode from a product name, package appearance, or current item.",
     "Do not assert package state or numeric quantity from the current item list. Use quantity status unknown when presence is visible but amount is not directly visible or visually bounded.",
-    "The same physical package may appear in multiple overlapping views. Merge repeated sightings and never sum duplicates across views.",
+    "The same physical package group may appear in multiple overlapping views. Never sum repeated sightings across views.",
+    "When overlapping views show the same physical product group with different bounded numeric quantities, emit one proposal per view and reuse one overlapGroupId for that group. Omit overlapGroupId when overlap is uncertain or the views cover distinct stock.",
+    "When an overlapping group has a consistent quantity across views, one proposal may cite all supporting observations instead.",
     "Only use stocktakeItemId values from the supplied current items and evidenceObservationIds from the supplied observations.",
     "A visible opened package can establish presence even when its remaining amount is not observable. Use quantity status unknown in that case.",
     "Use observed only when the amount is directly visible. Use estimated only when visual evidence supports a bounded estimate.",
