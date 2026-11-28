@@ -1231,11 +1231,24 @@ test("product detail keeps barcode-dependent refresh disabled and exposes error 
   view.rerender(
     <ProductDetailScreen
       {...commonProps}
-      detail={packagedProductDetail("4006381333931")}
+      detail={{
+        ...packagedProductDetail("4006381333931"),
+        fields: [{
+          fieldName: "brand",
+          value: "Package Dairy",
+          provider: "stocktake_label",
+          providerRecordId: "stocktake-1:label-1:proposal-1",
+          fetchedAt: "2026-11-27T12:00:00.000Z",
+          confidence: 0.93,
+          userOverride: false,
+        }],
+      }}
       error="Price provider unavailable"
     />,
   );
   expect(screen.getByRole("alert")).toHaveTextContent("Price provider unavailable");
+  expect(screen.getByText("Package Dairy")).toBeTruthy();
+  expect(screen.getByText(/stocktake_label .* confidence 93%/)).toBeTruthy();
   fireEvent.press(screen.getByRole("button", { name: "Refresh public prices" }));
   fireEvent.press(screen.getByRole("button", { name: "Back" }));
   expect(onRefreshPrices).toHaveBeenCalledTimes(1);
@@ -1559,6 +1572,12 @@ test("stocktake presents photo proposals and lets follow-ups capture the request
           quantity: { status: "estimated", value: 2, unit: "piece" },
           confidence: 0.82,
           evidenceObservationIds: ["observation-overview"],
+          labelFacts: [{
+            fieldName: "variant",
+            value: "Whole milk 3.5%",
+            confidence: 0.93,
+            evidenceObservationId: "observation-overview",
+          }],
         }, {
           proposalId: "proposal-milk-weight",
           displayName: "Whole milk weight",
@@ -1609,6 +1628,7 @@ test("stocktake presents photo proposals and lets follow-ups capture the request
   expect(screen.getByText("Quantity · 2× · estimated")).toBeTruthy();
   expect(screen.getByText("Confidence · 82%")).toBeTruthy();
   expect(screen.getByText("Barcode · 4006381333931")).toBeTruthy();
+  expect(screen.getByText("Label · variant · Whole milk 3.5% · 93%")).toBeTruthy();
   expect(screen.getByText("Capture the barcode side of the carton.")).toBeTruthy();
   expect(screen.getByText("Related · Whole milk carton")).toBeTruthy();
   expect(screen.getAllByRole("button", { name: /^Use .* (count|estimate)$/ })).toHaveLength(1);

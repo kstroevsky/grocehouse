@@ -23,6 +23,15 @@ interface ProductRow extends Record<string, unknown> {
   barcode: string | null;
 }
 
+export interface ProductEnrichmentFieldInput {
+  fieldName: string;
+  value: unknown;
+  provider: string;
+  providerRecordId: string;
+  fetchedAt: string;
+  confidence?: number;
+}
+
 function apiError(statusCode: number, message: string): Error & { statusCode: number } {
   return Object.assign(new Error(message), { statusCode });
 }
@@ -210,6 +219,33 @@ export async function persistOpenFoodFactsProduct(
     displayName: row.display_name,
     barcode: row.barcode,
   };
+}
+
+export async function persistProductEnrichmentField(
+  db: DatabaseSession,
+  productId: string,
+  field: ProductEnrichmentFieldInput,
+): Promise<void> {
+  await db.query(
+    `INSERT INTO enrichment_fields
+      (id, product_id, field_name, value_json, provider, provider_record_id, fetched_at, confidence, user_override)
+     VALUES($1,$2,$3,$4::jsonb,$5,$6,$7,$8,false)
+     ON CONFLICT(product_id, field_name, provider, provider_record_id)
+     DO UPDATE SET value_json=EXCLUDED.value_json,
+                   fetched_at=EXCLUDED.fetched_at,
+                   confidence=EXCLUDED.confidence
+     WHERE enrichment_fields.user_override=false`,
+    [
+      `enrichment:${field.provider}:${productId}:${field.fieldName}:${field.providerRecordId}`,
+      productId,
+      field.fieldName,
+      JSON.stringify(field.value),
+      field.provider,
+      field.providerRecordId,
+      field.fetchedAt,
+      field.confidence ?? null,
+    ],
+  );
 }
 
 export async function lookupExactOpenFoodFactsProduct(

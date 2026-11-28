@@ -117,6 +117,24 @@ async function stableId(prefix: "proposal" | "follow-up", value: unknown): Promi
 }
 
 type PublicProposal = Omit<StocktakePhotoAnalysis["proposals"][number], "proposalId">;
+type PublicLabelFact = NonNullable<PublicProposal["labelFacts"]>[number];
+
+function mergeLabelFacts(
+  first: readonly PublicLabelFact[] | undefined,
+  second: readonly PublicLabelFact[] | undefined,
+): PublicLabelFact[] | undefined {
+  const facts = new Map<string, PublicLabelFact>();
+  for (const fact of [...(first ?? []), ...(second ?? [])]) {
+    const key = JSON.stringify({
+      fieldName: fact.fieldName,
+      value: fact.value,
+      evidenceObservationId: fact.evidenceObservationId,
+    });
+    const existing = facts.get(key);
+    facts.set(key, existing && existing.confidence > fact.confidence ? existing : fact);
+  }
+  return facts.size > 0 ? [...facts.values()] : undefined;
+}
 
 function proposalIdentity(proposal: PublicProposal) {
   const identity = {
@@ -174,10 +192,18 @@ async function normalizeModelAnalysis(
     const hasBarcodeEvidence = normalizedProposal.evidenceObservationIds.some(
       (observationId) => observationViewTypes.get(observationId) === "barcode",
     );
-    const { barcode, ...proposalWithoutBarcode } = normalizedProposal;
-    return barcode && hasBarcodeEvidence
-      ? normalizedProposal
-      : proposalWithoutBarcode;
+    const { barcode, labelFacts: candidateLabelFacts, ...proposalWithoutTrustedEvidence } = normalizedProposal;
+    const labelFacts = candidateLabelFacts?.filter((fact) => {
+      const viewType = observationViewTypes.get(fact.evidenceObservationId);
+      return normalizedProposal.evidenceObservationIds.includes(fact.evidenceObservationId)
+        && (viewType === "label" || viewType === "package");
+    });
+    const proposalWithTrustedEvidence: z.infer<typeof modelProposalSchema> = {
+      ...proposalWithoutTrustedEvidence,
+      ...(labelFacts && labelFacts.length > 0 ? { labelFacts } : {}),
+      ...(barcode && hasBarcodeEvidence ? { barcode } : {}),
+    };
+    return proposalWithTrustedEvidence;
   });
   const proposalKeys = normalizedModelProposals.map((proposal) => JSON.stringify(proposalMergeIdentity(proposal)));
   const proposalsByKey = new Map<string, z.infer<typeof modelProposalSchema>>();
@@ -205,6 +231,7 @@ async function normalizeModelAnalysis(
     ) {
       quantity = proposal.quantity;
     }
+    const labelFacts = mergeLabelFacts(existing.labelFacts, proposal.labelFacts);
     proposalsByKey.set(key, {
       ...existing,
       quantity,
@@ -213,6 +240,7 @@ async function normalizeModelAnalysis(
         ...existing.evidenceObservationIds,
         ...proposal.evidenceObservationIds,
       ])],
+      ...(labelFacts ? { labelFacts } : {}),
     });
   }
   const proposalIdByKey = new Map<string, string>();
@@ -305,6 +333,8 @@ function inferencePrompt(input: StocktakePhotoAnalysisInput): string {
     "Create a proposal only for a product or package supported by visible image evidence. Never copy a current item's expected inventory quantity into a visual quantity.",
     "Set stocktakeItemId only when visible evidence identifies the product as that current item.",
     "Omit barcode unless its digits are directly readable in an observation. Never invent or infer a barcode from a product name, package appearance, or current item.",
+    "Use labelFacts only for product_name, brand, variant, quantity_text, or package_quantity text and values that are directly readable in a package or label observation. Each label fact must cite exactly one evidenceObservationId from that package or label view.",
+    "Preserve directly printed product names, brands, variants, and quantity text without filling missing words or units from recognition, current stock, or web knowledge. Use package_quantity only when both its numeric amount and unit are directly readable.",
     "Do not assert package state or numeric quantity from the current item list. Use quantity status unknown when presence is visible but amount is not directly visible or visually bounded.",
     "The same physical package group may appear in multiple overlapping views. Never sum repeated sightings across views.",
     "When overlapping views show the same physical product group with different bounded numeric quantities, emit one proposal per view and reuse one overlapGroupId for that group. Omit overlapGroupId when overlap is uncertain or the views cover distinct stock.",

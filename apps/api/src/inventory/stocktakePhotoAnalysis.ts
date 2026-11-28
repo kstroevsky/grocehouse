@@ -22,6 +22,15 @@ export type StocktakePhotoAnalyzer = (
 
 export type StocktakeBarcodeProductResolver = (barcode: string) => Promise<string | undefined>;
 
+export interface StocktakePhotoLabelEnrichment {
+  productId: string;
+  fieldName: string;
+  value: unknown;
+  providerRecordId: string;
+  fetchedAt: string;
+  confidence: number;
+}
+
 function hasDuplicates(values: readonly string[]): boolean {
   return new Set(values).size !== values.length;
 }
@@ -36,6 +45,9 @@ export function validateStocktakePhotoAnalysis(
     proposals: parsed.proposals.map(({ productId: _untrustedProductId, ...proposal }) => proposal),
   };
   const observationIds = new Set(input.observations.map((observation) => observation.id));
+  const observationViewTypes = new Map(
+    input.observations.map((observation) => [observation.id, observation.viewType] as const),
+  );
   const itemIds = new Set(input.items.map((item) => item.id));
   const proposalIds = sanitized.proposals.map((proposal) => proposal.proposalId);
 
@@ -58,6 +70,21 @@ export function validateStocktakePhotoAnalysis(
     }
     if (proposal.stocktakeItemId && !itemIds.has(proposal.stocktakeItemId)) {
       throw new Error(`Stocktake photo proposal ${proposal.proposalId} referenced an unknown stocktake item`);
+    }
+    const labelFactKeys = (proposal.labelFacts ?? []).map(
+      (fact) => `${fact.fieldName}:${fact.evidenceObservationId}`,
+    );
+    if (hasDuplicates(labelFactKeys)) {
+      throw new Error(`Stocktake photo proposal ${proposal.proposalId} repeated label fact evidence`);
+    }
+    for (const fact of proposal.labelFacts ?? []) {
+      if (!proposal.evidenceObservationIds.includes(fact.evidenceObservationId)) {
+        throw new Error(`Stocktake photo proposal ${proposal.proposalId} used label evidence outside the proposal`);
+      }
+      const viewType = observationViewTypes.get(fact.evidenceObservationId);
+      if (viewType !== "label" && viewType !== "package") {
+        throw new Error(`Stocktake photo proposal ${proposal.proposalId} used non-label evidence for a label fact`);
+      }
     }
   }
 
@@ -108,4 +135,28 @@ export async function enrichStocktakePhotoAnalysisProducts(
   }
 
   return stocktakePhotoAnalysisSchema.parse({ ...analysis, proposals });
+}
+
+export function collectStocktakePhotoLabelEnrichments(
+  input: StocktakePhotoAnalysisInput,
+  analysis: StocktakePhotoAnalysis,
+  fallbackFetchedAt: string,
+): StocktakePhotoLabelEnrichment[] {
+  const observations = new Map(input.observations.map((observation) => [observation.id, observation] as const));
+  const enrichments: StocktakePhotoLabelEnrichment[] = [];
+  for (const proposal of analysis.proposals) {
+    if (!proposal.productId) continue;
+    for (const fact of proposal.labelFacts ?? []) {
+      const observation = observations.get(fact.evidenceObservationId);
+      enrichments.push({
+        productId: proposal.productId,
+        fieldName: fact.fieldName,
+        value: fact.value,
+        providerRecordId: `${input.sessionId}:${fact.evidenceObservationId}:${proposal.proposalId}`,
+        fetchedAt: observation?.capturedAt ?? fallbackFetchedAt,
+        confidence: fact.confidence,
+      });
+    }
+  }
+  return enrichments;
 }

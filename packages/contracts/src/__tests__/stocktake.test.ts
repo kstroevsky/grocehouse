@@ -41,6 +41,17 @@ test("stocktake photo analysis keeps unknown quantities and targeted follow-ups 
       quantity: { status: "unknown" },
       confidence: 0.78,
       evidenceObservationIds: ["fridge-view-0001", "fridge-view-0002"],
+      labelFacts: [{
+        fieldName: "variant",
+        value: "Greek style",
+        confidence: 0.91,
+        evidenceObservationId: "fridge-view-0002",
+      }, {
+        fieldName: "package_quantity",
+        value: { value: 500, unit: "g" },
+        confidence: 0.98,
+        evidenceObservationId: "fridge-view-0002",
+      }],
     }],
     followUps: [{
       requestId: "follow-up-1",
@@ -58,6 +69,18 @@ test("stocktake photo analysis keeps unknown quantities and targeted follow-ups 
   assert.equal(stocktakePhotoAnalysisSchema.safeParse({
     ...analysis,
     followUps: [{ ...analysis.followUps[0], viewType: "overview" }],
+  }).success, false);
+  assert.equal(stocktakePhotoAnalysisSchema.safeParse({
+    ...analysis,
+    proposals: [{
+      ...analysis.proposals[0],
+      labelFacts: [{
+        fieldName: "package_quantity",
+        value: { value: 500, unit: "oz" },
+        confidence: 0.98,
+        evidenceObservationId: "fridge-view-0002",
+      }],
+    }],
   }).success, false);
 });
 

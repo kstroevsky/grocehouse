@@ -40,6 +40,12 @@ function modelAnalysis(overrides: Record<string, unknown> = {}) {
       quantity: { status: "unknown" },
       confidence: 0.84,
       evidenceObservationIds: ["fridge-perspective-1", "fridge-label-1"],
+      labelFacts: [{
+        fieldName: "variant",
+        value: "Greek style",
+        confidence: 0.92,
+        evidenceObservationId: "fridge-label-1",
+      }],
     }],
     followUps: [{
       viewType: "barcode",
@@ -91,6 +97,7 @@ test("vLLM stocktake analyzer sends every retained view in one structured reques
   assert.match(String(content[0]?.text), /only an identity reference/i);
   assert.match(String(content[0]?.text), /Never copy a current item's expected inventory quantity/i);
   assert.match(String(content[0]?.text), /Omit barcode unless its digits are directly readable/i);
+  assert.match(String(content[0]?.text), /Use labelFacts only/i);
   assert.match(String(content[0]?.text), /reuse one overlapGroupId/i);
   assert.doesNotMatch(String(content[0]?.text), /expectedRemaining/);
   assert.equal((requestBody?.response_format as { type?: string })?.type, "json_schema");
@@ -106,6 +113,12 @@ test("vLLM stocktake analyzer sends every retained view in one structured reques
     "fridge-perspective-1",
     "fridge-label-1",
   ]);
+  assert.deepEqual(analysis.proposals[0]?.labelFacts, [{
+    fieldName: "variant",
+    value: "Greek style",
+    confidence: 0.92,
+    evidenceObservationId: "fridge-label-1",
+  }]);
   assert.match(analysis.followUps[0]?.requestId ?? "", /^follow-up-[0-9a-f]{20}$/);
   assert.deepEqual(analysis.followUps[0]?.relatedProposalIds, [
     analysis.proposals[0]?.proposalId,
@@ -298,6 +311,29 @@ test("vLLM stocktake analyzer only keeps barcodes backed by a barcode view", asy
   };
   const withBarcodeView = await analyzer(inputWithBarcodeView);
   assert.equal(withBarcodeView.proposals[0]?.barcode, barcode);
+});
+
+test("vLLM stocktake analyzer withholds label facts without direct package or label evidence", async () => {
+  const analyzer = createVllmStocktakePhotoAnalyzer({
+    endpoint: "http://127.0.0.1:8000/v1/chat/completions",
+    model: "vision-test",
+    fetcher: async () => completion(modelAnalysis({
+      proposals: [{
+        ...modelAnalysis().proposals[0],
+        evidenceObservationIds: ["fridge-perspective-1"],
+        labelFacts: [{
+          fieldName: "brand",
+          value: "Inferred Dairy",
+          confidence: 0.95,
+          evidenceObservationId: "fridge-perspective-1",
+        }],
+      }],
+      followUps: [],
+    })),
+  });
+
+  const analysis = await analyzer(analysisInput());
+  assert.equal(analysis.proposals[0]?.labelFacts, undefined);
 });
 
 test("vLLM stocktake analyzer enforces its timeout when transport ignores abort", async () => {
