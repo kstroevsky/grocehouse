@@ -1,8 +1,12 @@
-import { fireEvent, render, screen } from "@testing-library/react-native";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react-native";
 import { eur, type ReceiptLineCandidate, type StocktakeSession } from "@groceries/domain";
 import { SectionList } from "react-native";
 import type { PantryItem, ProductDetail, RecipePreview, ReviewDraft } from "../../api";
 import type { OutboxRow, ReceiptSessionRow } from "../../localDb";
+import type { OutboxRecord } from "../../offline/outbox";
+import { createStocktakeActions, type StocktakeActionsRuntime } from "../../stocktake/stocktakeActions";
+import { parseStocktakeCount } from "../../stocktake/stocktakeScreenModel";
+import { createStocktakeWorkflow, type StocktakeWorkflowRuntime } from "../../stocktake/stocktakeWorkflow";
 import { HistoryScreen } from "../historyScreen";
 import { KitchenScreen } from "../kitchenScreen";
 import { ProductDetailScreen } from "../productDetailScreen";
@@ -1646,6 +1650,107 @@ test("stocktake presents photo proposals and lets follow-ups capture the request
   expect(onTakeObservation).toHaveBeenCalledWith("barcode", true);
   fireEvent.press(screen.getByRole("button", { name: "Choose Barcode photo" }));
   expect(onChooseObservation).toHaveBeenCalledWith("barcode", true);
+});
+
+test("stocktake photo quantity requires explicit save before a durable item update", async () => {
+  const stocktake = openStocktake();
+  let input = "";
+  const enqueued: Array<{ operationId: string; kind: string; payload: Record<string, unknown> }> = [];
+  const workflowRuntime: StocktakeWorkflowRuntime<OutboxRecord> = {
+    unresolvedRows: async () => [],
+    enqueue: async (operation) => {
+      enqueued.push(operation);
+      return {
+        operation_id: operation.operationId,
+        kind: operation.kind,
+        payload_json: JSON.stringify(operation.payload),
+        payload_hash: `hash:${operation.operationId}`,
+        event_at: "2026-11-28T08:00:00.000Z",
+        state: "pending",
+        attempts: 0,
+        last_error: null,
+      };
+    },
+    replayThrough: async () => null,
+    getOperation: async () => null,
+    refreshLocal: async () => undefined,
+    refreshFailed: async () => undefined,
+    refreshOpenStocktakeCache: async () => undefined,
+    nextOperationId: (prefix) => `${prefix}-photo-1`,
+  };
+  const workflow = createStocktakeWorkflow(workflowRuntime);
+  const setInput = (value: string) => {
+    input = value;
+  };
+  const actionsRuntime: StocktakeActionsRuntime = {
+    runBusy: async (work) => {
+      await work();
+      return true;
+    },
+    currentStocktake: () => stocktake,
+    stocktakeInput: () => input,
+    parseCount: parseStocktakeCount,
+    workflow,
+    refreshRemote: async () => undefined,
+    setStocktake: () => undefined,
+    setStocktakeInput: setInput,
+    setScreen: () => undefined,
+    setMessage: () => undefined,
+    setError: (error) => {
+      throw new Error(error);
+    },
+  };
+  const actions = createStocktakeActions(actionsRuntime);
+  const commonProps: Omit<Parameters<typeof StocktakeScreen>[0], "input"> = {
+    stocktake,
+    analysis: {
+      proposals: [{
+        proposalId: "proposal-milk-photo-count",
+        displayName: "Whole milk carton",
+        stocktakeItemId: "item-milk",
+        packageState: "sealed",
+        quantity: { status: "estimated", value: 2, unit: "piece" },
+        confidence: 0.9,
+        evidenceObservationIds: ["observation-overview"],
+      }],
+      followUps: [],
+    },
+    openableLotIds: [],
+    busy: false,
+    message: null,
+    error: null,
+    onInputChange: setInput,
+    onReviewItem: (item, action) => void actions.reviewItem(item, action),
+    onMarkOpened: jest.fn(),
+    onOpenProductDetail: jest.fn(),
+    onAnalyzePhotos: jest.fn(),
+    onChooseObservation: jest.fn(),
+    onTakeObservation: jest.fn(),
+    onApply: jest.fn(),
+    onCancel: jest.fn(),
+    onBack: jest.fn(),
+  };
+  const view = render(<StocktakeScreen {...commonProps} input={input} />);
+
+  fireEvent.press(screen.getByRole("button", { name: "Use 2× estimate" }));
+  expect(input).toBe("2");
+  expect(enqueued).toHaveLength(0);
+
+  view.rerender(<StocktakeScreen {...commonProps} input={input} />);
+  fireEvent.press(screen.getByRole("button", { name: "Save count" }));
+
+  await waitFor(() => expect(enqueued).toHaveLength(1));
+  expect(enqueued[0]).toEqual({
+    operationId: "stocktake-item-photo-1",
+    kind: "stocktake_item_update",
+    payload: {
+      sessionId: "stocktake-rendered",
+      itemId: "item-milk",
+      action: "count",
+      countedRemaining: 2,
+      expectedState: "unseen",
+    },
+  });
 });
 
 test("stocktake withholds photo-count prefill while compatible quantities still conflict", () => {
