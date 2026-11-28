@@ -491,73 +491,77 @@ export function ProductIdentitySection(props: {
                     onPress={() => props.onMatch(line, product)}
                   />
                 ))}
-                <Text style={styles.sectionTitle}>Exact barcode lookup</Text>
-                <TextInput
-                  accessibilityLabel={`Barcode for ${line.rawText}`}
-                  placeholder="EAN / UPC / GTIN"
-                  value={barcode}
-                  onChangeText={setBarcode}
-                  keyboardType="number-pad"
-                  maxLength={32}
-                  style={styles.productSearch}
-                />
-                <View style={styles.actionRow}>
-                  <SmallButton
-                    label={`Scan barcode for ${line.rawText}`}
-                    text="Scan"
-                    disabled={props.disabled}
-                    onPress={() => void startScanner(line)}
-                  />
-                  <SmallButton
-                    label={`Look up exact barcode for ${line.rawText}`}
-                    text="Look up"
-                    disabled={props.disabled || barcode.trim().length < 8}
-                    onPress={() => props.onBarcodeLookup(line, barcode.trim())}
-                  />
-                </View>
-                {scannerError ? <Text accessibilityRole="alert" style={styles.error}>{scannerError}</Text> : null}
-                {scannerLineId === line.id ? (
-                  <View style={styles.scannerCard}>
-                    <CameraView
-                      style={styles.cameraPreview}
-                      facing="back"
-                      barcodeScannerSettings={{ barcodeTypes: ["ean13", "ean8", "upc_a", "upc_e", "itf14"] }}
-                      onBarcodeScanned={(result) => handleBarcodeScanned(line, result)}
+                {unresolved ? (
+                  <>
+                    <Text style={styles.sectionTitle}>Exact barcode lookup</Text>
+                    <TextInput
+                      accessibilityLabel={`Barcode for ${line.rawText}`}
+                      placeholder="EAN / UPC / GTIN"
+                      value={barcode}
+                      onChangeText={setBarcode}
+                      keyboardType="number-pad"
+                      maxLength={32}
+                      style={styles.productSearch}
                     />
-                    <Text style={styles.note}>Center the product barcode in the camera view.</Text>
-                    <Button label="Close scanner" secondary onPress={() => setScannerLineId(null)} />
-                  </View>
-                ) : null}
+                    <View style={styles.actionRow}>
+                      <SmallButton
+                        label={`Scan barcode for ${line.rawText}`}
+                        text="Scan"
+                        disabled={props.disabled}
+                        onPress={() => void startScanner(line)}
+                      />
+                      <SmallButton
+                        label={`Look up exact barcode for ${line.rawText}`}
+                        text="Look up"
+                        disabled={props.disabled || barcode.trim().length < 8}
+                        onPress={() => props.onBarcodeLookup(line, barcode.trim())}
+                      />
+                    </View>
+                    {scannerError ? <Text accessibilityRole="alert" style={styles.error}>{scannerError}</Text> : null}
+                    {scannerLineId === line.id ? (
+                      <View style={styles.scannerCard}>
+                        <CameraView
+                          style={styles.cameraPreview}
+                          facing="back"
+                          barcodeScannerSettings={{ barcodeTypes: ["ean13", "ean8", "upc_a", "upc_e", "itf14"] }}
+                          onBarcodeScanned={(result) => handleBarcodeScanned(line, result)}
+                        />
+                        <Text style={styles.note}>Center the product barcode in the camera view.</Text>
+                        <Button label="Close scanner" secondary onPress={() => setScannerLineId(null)} />
+                      </View>
+                    ) : null}
 
-                <Text style={styles.sectionTitle}>Search product catalogue</Text>
-                <TextInput
-                  accessibilityLabel={`Search online products for ${line.rawText}`}
-                  placeholder="Product name or brand"
-                  value={externalQuery}
-                  onChangeText={setExternalQuery}
-                  style={styles.productSearch}
-                />
-                <Button
-                  label="Search Open Food Facts"
-                  secondary
-                  disabled={props.disabled || externalQuery.trim().length < 2}
-                  onPress={() => void searchExternal(line)}
-                />
-                {externalResultsLineId === line.id ? externalResults.map((product) => (
-                  <View style={styles.identityCard} key={product.barcode}>
-                    <Text style={styles.strong}>{product.displayName}</Text>
-                    <Text style={styles.note}>
-                      {[product.brand, product.quantityText, product.barcode].filter(Boolean).join(" · ")}
-                    </Text>
-                    <Button
-                      label="Verify exact barcode and use product"
-                      disabled={props.disabled}
-                      onPress={() => props.onChooseExternal(line, product)}
+                    <Text style={styles.sectionTitle}>Search product catalogue</Text>
+                    <TextInput
+                      accessibilityLabel={`Search online products for ${line.rawText}`}
+                      placeholder="Product name or brand"
+                      value={externalQuery}
+                      onChangeText={setExternalQuery}
+                      style={styles.productSearch}
                     />
-                  </View>
-                )) : null}
-                {externalResultsLineId === line.id && externalResults.length === 0 ? (
-                  <Text style={styles.note}>No exact catalogue candidates found.</Text>
+                    <Button
+                      label="Search Open Food Facts"
+                      secondary
+                      disabled={props.disabled || externalQuery.trim().length < 2}
+                      onPress={() => void searchExternal(line)}
+                    />
+                    {externalResultsLineId === line.id ? externalResults.map((product) => (
+                      <View style={styles.identityCard} key={product.barcode}>
+                        <Text style={styles.strong}>{product.displayName}</Text>
+                        <Text style={styles.note}>
+                          {[product.brand, product.quantityText, product.barcode].filter(Boolean).join(" · ")}
+                        </Text>
+                        <Button
+                          label="Verify exact barcode and use product"
+                          disabled={props.disabled}
+                          onPress={() => props.onChooseExternal(line, product)}
+                        />
+                      </View>
+                    )) : null}
+                    {externalResultsLineId === line.id && externalResults.length === 0 ? (
+                      <Text style={styles.note}>No exact catalogue candidates found.</Text>
+                    ) : null}
+                  </>
                 ) : null}
               </View>
             ) : null}

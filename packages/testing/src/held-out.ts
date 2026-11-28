@@ -1,3 +1,5 @@
+import type { Quantity, ReceiptLineRole } from "@groceries/domain";
+
 export const P2_HELD_OUT_REQUIREMENTS = {
   minimumReceipts: 25,
   maximumReceipts: 40,
@@ -13,6 +15,21 @@ export type FrozenLineGroundTruth =
   | { identity: "known"; productId: string }
   | { identity: "unknown" };
 
+export interface ReceiptExtractionGroundTruthLine {
+  lineId: string;
+  rawText: string;
+  role: ReceiptLineRole;
+  paidAmountMinor: number;
+  acquisitionQuantity?: Quantity;
+  packageQuantity?: Quantity;
+  explicitCount?: number;
+}
+
+export interface ReceiptExtractionGroundTruth {
+  printedTotalMinor: number | null;
+  lines: ReceiptExtractionGroundTruthLine[];
+}
+
 export interface ReceiptCorpusEntry {
   receiptId: string;
   retailerScope: string;
@@ -25,6 +42,7 @@ export interface ReceiptCorpusEntry {
   eligibleStockLineIds: string[];
   repeatAliasEligibleLineIds: string[];
   groundTruthByLineId: Record<string, FrozenLineGroundTruth>;
+  extractionGroundTruth?: ReceiptExtractionGroundTruth;
 }
 
 export interface ReceiptCorpusManifest {

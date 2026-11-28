@@ -51,7 +51,7 @@ export const receiptDraftSchema = z.object({
   storeName: z.string().min(1),
   purchasedAt: z.string().datetime(),
   currency: z.literal("EUR"),
-  printedTotal: moneySchema,
+  printedTotal: moneySchema.nullable(),
   parser: z.object({ provider: z.string().min(1), version: z.string().min(1) }),
   lines: z.array(receiptLineCandidateSchema).min(1),
   integrityChecks: z.array(receiptIntegrityCheckSchema).optional(),
@@ -124,6 +124,16 @@ export const updateDraftLineRequestSchema = z.object({
 );
 
 export type UpdateDraftLineRequest = z.infer<typeof updateDraftLineRequestSchema>;
+
+export const updateDraftPrintedTotalRequestSchema = z.object({
+  printedTotalMinor: z.number().int().nonnegative(),
+  ...receiptReviewMutationGuardShape,
+}).refine(
+  ({ operationId, reviewRevision }) => (operationId === undefined) === (reviewRevision === undefined),
+  { message: "operationId and reviewRevision must be provided together", path: ["operationId"] },
+);
+
+export type UpdateDraftPrintedTotalRequest = z.infer<typeof updateDraftPrintedTotalRequestSchema>;
 
 export const resolveDraftLineProductRequestSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("create"), ...receiptReviewMutationGuardShape, productMatchRevision: z.number().int().nonnegative().optional() }),

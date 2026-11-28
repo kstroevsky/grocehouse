@@ -43,7 +43,7 @@ interface DraftRow extends Record<string, unknown> {
   store_name: string;
   purchased_at: string | Date;
   currency: "EUR";
-  printed_total_minor: number | string;
+  printed_total_minor: number | string | null;
   parser_provider: string;
   parser_version: string;
   status: string;
@@ -129,7 +129,9 @@ export async function loadDraft(
     storeName: row.store_name,
     purchasedAt: iso(row.purchased_at),
     currency: row.currency,
-    printedTotal: { minor: Number(row.printed_total_minor), currency: row.currency },
+    printedTotal: row.printed_total_minor === null
+      ? null
+      : { minor: Number(row.printed_total_minor), currency: row.currency },
     parser: { provider: row.parser_provider, version: row.parser_version },
     status: row.status,
     reviewRevision: Number(row.review_revision),
@@ -177,7 +179,7 @@ function buildReceiptImportIdentity(draft: ReceiptDraft, sourceSha256: string): 
     normalizeRetailerScope(draft.storeName),
     draft.purchasedAt,
     draft.currency,
-    draft.printedTotal.minor,
+    draft.printedTotal?.minor ?? `missing:${sourceSha256}`,
   ].join("|");
   const contentFingerprint = createHash("sha256").update(JSON.stringify({
     retailerIdentityKey,
@@ -312,7 +314,7 @@ export async function persistExtractedImageDraft(
       extracted.storeName,
       extracted.purchasedAt,
       extracted.currency,
-      extracted.printedTotal.minor,
+      extracted.printedTotal?.minor ?? null,
       extracted.parser.provider,
       extracted.parser.version,
       duplicate ? "needs_review" : "clear",
@@ -406,7 +408,7 @@ export async function createDeterministicFixtureDraft(
         fixture.storeName,
         fixture.purchasedAt,
         fixture.currency,
-        fixture.printedTotal.minor,
+        fixture.printedTotal!.minor,
         "deterministic-fixture",
         fixture.parser.version,
         duplicate ? "needs_review" : "clear",

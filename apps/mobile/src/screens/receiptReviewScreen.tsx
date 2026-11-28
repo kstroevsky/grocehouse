@@ -1,5 +1,6 @@
 import { StatusBar } from "expo-status-bar";
-import { Image, ScrollView, Text, View } from "react-native";
+import { useState } from "react";
+import { Image, ScrollView, Text, TextInput, View } from "react-native";
 import type { ReceiptLineCandidate } from "@groceries/domain";
 import type {
   ExternalProductCandidate,
@@ -58,6 +59,7 @@ export function ReceiptReviewScreen(props: {
   }) => Promise<boolean>;
   onRejectRecoveryEvidence: (photo: RecoveryPhoto, candidate: RecoveryCandidate) => Promise<boolean>;
   onSaveReviewedAmount: (line: ReceiptLineCandidate, paidMinor: number) => Promise<void>;
+  onSavePrintedTotal: (printedTotalMinor: number) => Promise<void>;
   onDecideDuplicate: (action: "same_purchase" | "distinct_purchase") => void;
   onRecoverConfirmation: () => void;
   onConfirmPurchase: () => void;
@@ -75,7 +77,9 @@ export function ReceiptReviewScreen(props: {
       <StatusBar style="dark" />
       <ScrollView contentContainerStyle={styles.content}>
         <Text accessibilityRole="header" style={styles.title}>Review receipt</Text>
-        <Text style={styles.subtitle}>{props.draft.storeName} · {euro(props.draft.printedTotal.minor)}</Text>
+        <Text style={styles.subtitle}>
+          {props.draft.storeName} · {props.draft.printedTotal === null ? "total unknown" : euro(props.draft.printedTotal.minor)}
+        </Text>
         {props.sourceAvailable ? (
           <Image source={{ uri: props.sourceUri }} style={styles.receiptImage} resizeMode="contain" />
         ) : (
@@ -101,10 +105,12 @@ export function ReceiptReviewScreen(props: {
               <Text style={styles.strong}>{euro(model.computedMinor)}</Text>
             </View>
           ) : null}
-          <View style={styles.summaryRow}>
-            <Text style={styles.label}>Printed total</Text>
-            <Text style={styles.strong}>{euro(props.draft.printedTotal.minor)}</Text>
-          </View>
+          <EditablePrintedTotal
+            key={props.draft.printedTotal?.minor ?? "missing"}
+            printedTotalMinor={props.draft.printedTotal?.minor ?? null}
+            disabled={props.busy}
+            onSave={props.onSavePrintedTotal}
+          />
         </View>
 
         {model.duplicateState !== "clear" ? (
@@ -221,4 +227,54 @@ export function ReceiptReviewScreen(props: {
       </ScrollView>
     </View>
   );
+}
+
+function EditablePrintedTotal(props: {
+  printedTotalMinor: number | null;
+  disabled: boolean;
+  onSave: (printedTotalMinor: number) => Promise<void>;
+}) {
+  const [value, setValue] = useState(
+    props.printedTotalMinor === null ? "" : (props.printedTotalMinor / 100).toFixed(2).replace(".", ","),
+  );
+  const validMinor = parseEuroMinorInput(value);
+
+  return (
+    <View>
+      <View style={styles.summaryRow}>
+        <Text style={styles.label}>Printed total</Text>
+        <Text style={props.printedTotalMinor === null ? styles.warningText : styles.strong}>
+          {props.printedTotalMinor === null ? "Unknown" : euro(props.printedTotalMinor)}
+        </Text>
+      </View>
+      {props.printedTotalMinor === null ? (
+        <Text style={styles.note}>Enter the amount printed beside the receipt total before completing the receipt.</Text>
+      ) : null}
+      <View style={styles.amountEditRow}>
+        <TextInput
+          accessibilityLabel="Printed receipt total"
+          value={value}
+          onChangeText={setValue}
+          placeholder="0,00"
+          inputMode="decimal"
+          style={styles.amountInput}
+        />
+        <Text>€</Text>
+        <Button
+          label="Save printed total"
+          onPress={() => validMinor === undefined ? Promise.resolve() : props.onSave(validMinor)}
+          disabled={props.disabled || validMinor === undefined}
+        />
+      </View>
+    </View>
+  );
+}
+
+function parseEuroMinorInput(value: string): number | undefined {
+  const match = /^(\d+)(?:[.,](\d{1,2}))?$/.exec(value.trim());
+  if (!match) return undefined;
+  const major = Number(match[1]);
+  const cents = Number((match[2] ?? "").padEnd(2, "0"));
+  const minor = major * 100 + cents;
+  return Number.isSafeInteger(minor) ? minor : undefined;
 }

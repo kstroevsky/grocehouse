@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -30,6 +30,13 @@ const productionRouteTree = `├── /health (GET, HEAD)
 ├── /household/sync (GET, HEAD)
 ├── /household/snapshot (GET, HEAD)
 ├── /household/members (GET, HEAD)
+├── /household/transfer/exports (POST)
+│   └── /:sessionId (GET, HEAD)
+│       └── /chunks/:index (GET, HEAD)
+├── /household/transfer/imports (POST)
+│   └── /:sessionId (GET, HEAD)
+│       ├── /chunks/:index (PUT)
+│       └── /finalize (POST)
 ├── /history/purchases (GET, HEAD)
 ├── /history/prices (GET, HEAD)
 ├── /history/movements (GET, HEAD)
@@ -47,6 +54,7 @@ const productionRouteTree = `├── /health (GET, HEAD)
 │   │       ├── s/barcode (POST)
 │   │       └── s/search (POST)
 │   │           └── /choose (POST)
+│   ├── /printed-total (PATCH)
 │   └── /confirm (POST)
 ├── /receipt-intakes/:intakeId (GET, HEAD)
 │   └── /retry (POST)
@@ -75,6 +83,7 @@ const productionRouteTree = `├── /health (GET, HEAD)
 ├── /shopping/recurring-suggestions (GET, HEAD)
 ├── /shopping/minimum-stock-rules (GET, HEAD)
 ├── /shopping/minimum-stock/refresh (POST)
+├── /session (GET, HEAD, DELETE)
 ├── /stocktakes (POST)
 │   ├── /open (GET, HEAD)
 │   └── /:sessionId (GET, HEAD)
@@ -220,8 +229,7 @@ test("production API composition accepts multipart receipt uploads and retains t
     );
     const storedIntake = intake.rows[0];
     assert.ok(storedIntake);
-    const mediaPath = await mediaStore.resolvePath(storedIntake.media_storage_key, storedIntake.sha256);
-    assert.deepEqual(await readFile(mediaPath), bytes);
+    assert.deepEqual(await mediaStore.read(storedIntake.media_storage_key, storedIntake.sha256), bytes);
   } finally {
     await app.close();
     await rm(mediaRoot, { recursive: true, force: true });
@@ -247,7 +255,7 @@ test("production API rejects repeated receipt upload query identities before dur
           persistCalls += 1;
           return localStore.persist(buffer, expectedSha256);
         },
-        resolvePath: localStore.resolvePath,
+        read: localStore.read,
       },
     },
   });

@@ -1,4 +1,5 @@
 export * from "./api/household";
+export * from "./api/householdTransfer";
 export * from "./api/inventory";
 export * from "./api/preparations";
 export * from "./api/products";

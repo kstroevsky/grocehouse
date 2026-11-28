@@ -4,6 +4,10 @@ export function activeReceiptSessionKey(access: AccessContext): string {
   return `active_receipt_session:${access.householdId}:${access.memberId}`;
 }
 
+export function householdTransferImportAttemptKey(access: AccessContext): string {
+  return `household_transfer_import_attempt:${access.householdId}:${access.memberId}`;
+}
+
 export function householdSyncRevisionKey(access: AccessContext): string {
   return `household_sync_revision:${access.householdId}:${access.memberId}`;
 }

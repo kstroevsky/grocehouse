@@ -3,12 +3,13 @@ import Fastify from "fastify";
 import test from "node:test";
 import { createTestDatabase } from "../../db/testDatabase.js";
 import { registerP1Routes } from "../../p1.js";
+import { createNodeP1RouteDependencies } from "../../p1NodeDependencies.js";
 import { registerTestP1Routes } from "../testRoutes.js";
 
 test("production route registration does not expose deterministic receipt fixtures", async () => {
   const db = await createTestDatabase();
   const app = Fastify();
-  registerP1Routes(app, db);
+  registerP1Routes(app, db, createNodeP1RouteDependencies());
 
   try {
     const response = await app.inject({

@@ -79,9 +79,24 @@ test("receipt integrity reports arithmetic mismatches without inferring OCR comp
   assert.equal(checks.find((check) => check.rule === "quantity_unit_price")?.state, "fail");
 });
 
+test("missing printed totals preserve the known line sum and block receipt completion", () => {
+  const draft = structuredClone(basicReceipt);
+  draft.printedTotal = null;
+
+  const checks = evaluateReceiptIntegrity(draft);
+  const receiptTotal = checks.find((check) => check.rule === "receipt_total");
+  const itemSum = checks.find((check) => check.rule === "item_sum");
+
+  assert.equal(receiptTotal?.state, "insufficient_evidence");
+  assert.equal(itemSum?.state, "insufficient_evidence");
+  assert.equal(itemSum?.evidence?.computedMinor, 300);
+  assert.deepEqual(itemSum?.evidence?.includedLineIds, ["line-a", "deposit"]);
+  assert.equal(receiptIntegrityAllowsCompletion(checks), false);
+});
+
 test("item sums include signed discounts and deposit returns", () => {
   const draft = structuredClone(basicReceipt);
-  draft.printedTotal.minor = 250;
+  draft.printedTotal!.minor = 250;
   draft.lines.push(
     {
       id: "discount",
@@ -157,7 +172,7 @@ test("quantity and unit-price checks normalize mass, volume, and piece units", (
 
   for (const [index, example] of examples.entries()) {
     const draft = structuredClone(basicReceipt);
-    draft.printedTotal.minor = example.amountMinor;
+    draft.printedTotal!.minor = example.amountMinor;
     draft.lines = [{
       id: `unit-price-${index}`,
       sequence: 1,
@@ -184,7 +199,7 @@ test("quantity and unit-price checks reject incompatible dimensions and skip ret
   ]);
 
   const returns = structuredClone(basicReceipt);
-  returns.printedTotal.minor = 10;
+  returns.printedTotal!.minor = 10;
   returns.lines = [
     {
       id: "purchase",
@@ -249,7 +264,7 @@ test("package multipliers are not misread as quantity × unit-price evidence", (
     role: "stock",
     paidAmount: { minor: 666, currency: "EUR" },
   }];
-  draft.printedTotal.minor = 666;
+  draft.printedTotal!.minor = 666;
 
   const check = evaluateReceiptIntegrity(draft)
     .find((integrityCheck) => integrityCheck.rule === "quantity_unit_price");
@@ -280,7 +295,7 @@ test("approval readiness keeps verified stock approvable while receipt-level dis
   stock.productId = "generic:product-a";
   stock.acquisitionQuantity = { value: 1, unit: "piece" };
   stock.priceBasis = { kind: "piece", paid: { ...stock.paidAmount }, pieces: 1 };
-  draft.printedTotal.minor += 10;
+  draft.printedTotal!.minor += 10;
 
   const checks = evaluateReceiptIntegrity(draft);
   assert.equal(receiptIntegrityAllowsCompletion(checks), false);
@@ -310,7 +325,7 @@ test("item sums detect aggregate overflow without rounding minor units", () => {
     { id: "large-a", sequence: 1, rawText: "A", role: "stock", paidAmount: { minor: Number.MAX_SAFE_INTEGER, currency: "EUR" } },
     { id: "large-b", sequence: 2, rawText: "B", role: "stock", paidAmount: { minor: Number.MAX_SAFE_INTEGER, currency: "EUR" } },
   ];
-  draft.printedTotal.minor = Number.MAX_SAFE_INTEGER;
+  draft.printedTotal!.minor = Number.MAX_SAFE_INTEGER;
 
   const check = evaluateReceiptIntegrity(draft).find((integrityCheck) => integrityCheck.rule === "item_sum");
   assert.equal(check?.state, "fail");

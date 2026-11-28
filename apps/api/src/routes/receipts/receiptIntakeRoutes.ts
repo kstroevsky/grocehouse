@@ -3,9 +3,9 @@ import {
   type CreateFixtureDraftRequest,
 } from "@groceries/contracts";
 import type { ReceiptDraft } from "@groceries/domain";
-import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { AccessContext } from "../../household/accessContext.js";
-import type { ReceiptImageIntakeInput } from "../../receipts/receiptExtraction.js";
+import type { ReceiptIntakeService } from "../../receipts/receiptExtraction.js";
 import { validateReceiptImageUpload } from "./receiptImageUpload.js";
 
 type ApiError = (statusCode: number, message: string) => Error & { statusCode: number };
@@ -14,18 +14,40 @@ type FixtureDraftCreator = (
   body: CreateFixtureDraftRequest,
 ) => Promise<ReceiptDraft>;
 
-export interface ReceiptIntakeRoutesService {
-  acceptImageIntake(access: AccessContext, input: ReceiptImageIntakeInput): Promise<void>;
-  readIntake(householdId: string, intakeId: string): Promise<unknown>;
-  ensureIntake(householdId: string, intakeId: string): Promise<void>;
-  extractAcceptedReceipt(access: AccessContext, intakeId: string): Promise<ReceiptDraft>;
-}
+export type ReceiptIntakeRoutesService = ReceiptIntakeService;
 
 interface ReceiptIntakeRouteDependencies {
   accessFor(request: FastifyRequest): AccessContext;
   apiError: ApiError;
   receiptExtraction: ReceiptIntakeRoutesService;
+  dispatchReceiptExtraction?: (access: AccessContext, intakeId: string) => Promise<void>;
   createFixtureDraft?: FixtureDraftCreator;
+}
+
+async function receiptIntakeResponse(
+  reply: FastifyReply,
+  access: AccessContext,
+  intakeId: string,
+  receiptExtraction: ReceiptIntakeRoutesService,
+  dispatchReceiptExtraction?: (access: AccessContext, intakeId: string) => Promise<void>,
+) {
+  if (!dispatchReceiptExtraction) {
+    return { draft: await receiptExtraction.extractAcceptedReceipt(access, intakeId) };
+  }
+
+  const accepted = await receiptExtraction.readIntake(access.householdId, intakeId);
+  if (accepted.state === "completed") {
+    return { draft: await receiptExtraction.extractAcceptedReceipt(access, intakeId) };
+  }
+
+  await dispatchReceiptExtraction(access, intakeId);
+  const queued = await receiptExtraction.readIntake(access.householdId, intakeId);
+  if (queued.state === "completed") {
+    return { draft: await receiptExtraction.extractAcceptedReceipt(access, intakeId) };
+  }
+
+  reply.code(202);
+  return { intake: queued };
 }
 
 export function registerReceiptIntakeRoutes(
@@ -34,10 +56,11 @@ export function registerReceiptIntakeRoutes(
     accessFor,
     apiError,
     receiptExtraction,
+    dispatchReceiptExtraction,
     createFixtureDraft,
   }: ReceiptIntakeRouteDependencies,
 ): void {
-  app.post<{ Querystring: { intakeId?: string | string[] } }>("/receipt-drafts/from-image", async (request) => {
+  app.post<{ Querystring: { intakeId?: string | string[] } }>("/receipt-drafts/from-image", async (request, reply) => {
     const access = accessFor(request);
     const intakeId = typeof request.query.intakeId === "string" ? request.query.intakeId.trim() : undefined;
     if (!intakeId || intakeId.length < 8 || intakeId.length > 200) {
@@ -61,7 +84,7 @@ export function registerReceiptIntakeRoutes(
       contentType: upload.mimetype,
       buffer,
     });
-    return { draft: await receiptExtraction.extractAcceptedReceipt(access, intakeId) };
+    return receiptIntakeResponse(reply, access, intakeId, receiptExtraction, dispatchReceiptExtraction);
   });
 
   app.get<{ Params: { intakeId: string } }>("/receipt-intakes/:intakeId", async (request) => {
@@ -71,12 +94,12 @@ export function registerReceiptIntakeRoutes(
     return { intake: await receiptExtraction.readIntake(access.householdId, intakeId) };
   });
 
-  app.post<{ Params: { intakeId: string } }>("/receipt-intakes/:intakeId/retry", async (request) => {
+  app.post<{ Params: { intakeId: string } }>("/receipt-intakes/:intakeId/retry", async (request, reply) => {
     const access = accessFor(request);
     const intakeId = request.params.intakeId.trim();
     if (!intakeId) throw apiError(400, "Receipt intake ID is required");
     await receiptExtraction.ensureIntake(access.householdId, intakeId);
-    return { draft: await receiptExtraction.extractAcceptedReceipt(access, intakeId) };
+    return receiptIntakeResponse(reply, access, intakeId, receiptExtraction, dispatchReceiptExtraction);
   });
 
   if (createFixtureDraft) {

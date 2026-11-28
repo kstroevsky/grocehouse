@@ -125,7 +125,7 @@ export interface ReceiptDraft {
   storeName: string;
   purchasedAt: string;
   currency: Currency;
-  printedTotal: Money;
+  printedTotal: Money | null;
   parser: { provider: string; version: string };
   lines: ReceiptLineCandidate[];
   integrityChecks?: ReceiptIntegrityCheck[];
@@ -166,7 +166,7 @@ export interface Purchase {
   receiptDraftId: string;
   storeName: string;
   purchasedAt: string;
-  printedTotal: Money;
+  printedTotal: Money | null;
   lines: PurchaseLine[];
 }
 

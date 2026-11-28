@@ -1,7 +1,13 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { link, mkdir, open, readFile, unlink } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  receiptMediaSha256,
+  receiptMediaStorageKey,
+  requireReceiptMediaStorageKey,
+  verifyReceiptMedia,
+} from "./receiptMediaIntegrity.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const defaultReceiptMediaRoot = resolve(here, "../../work/receipt-media");
@@ -13,27 +19,17 @@ export interface PersistedReceiptMedia {
 
 export interface ReceiptMediaStore {
   persist(buffer: Buffer, expectedSha256: string): Promise<PersistedReceiptMedia>;
-  resolvePath(storageKey: string, expectedSha256: string): Promise<string>;
-}
-
-function sha256(buffer: Buffer): string {
-  return createHash("sha256").update(buffer).digest("hex");
-}
-
-function storageKeyFor(hash: string): string {
-  return `sha256/${hash.slice(0, 2)}/${hash}`;
+  read(storageKey: string, expectedSha256: string): Promise<Buffer>;
 }
 
 function storagePath(root: string, storageKey: string): string {
-  if (!/^sha256\/[a-f0-9]{2}\/[a-f0-9]{64}$/.test(storageKey)) {
-    throw new Error("Receipt media storage key is invalid");
-  }
+  requireReceiptMediaStorageKey(storageKey);
   return resolve(root, storageKey);
 }
 
 async function hasExpectedContents(path: string, expectedSha256: string): Promise<boolean> {
   try {
-    return sha256(await readFile(path)) === expectedSha256;
+    return receiptMediaSha256(await readFile(path)) === expectedSha256;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
     throw error;
@@ -45,12 +41,12 @@ export function createLocalReceiptMediaStore(
 ): ReceiptMediaStore {
   return {
     async persist(buffer, expectedSha256) {
-      const actualSha256 = sha256(buffer);
+      const actualSha256 = receiptMediaSha256(buffer);
       if (actualSha256 !== expectedSha256) {
         throw new Error("Receipt media hash did not match the accepted source hash");
       }
 
-      const storageKey = storageKeyFor(expectedSha256);
+      const storageKey = receiptMediaStorageKey(expectedSha256);
       const path = storagePath(root, storageKey);
       await mkdir(dirname(path), { recursive: true });
 
@@ -92,13 +88,11 @@ export function createLocalReceiptMediaStore(
       return { storageKey, sizeBytes: buffer.length };
     },
 
-    async resolvePath(storageKey, expectedSha256) {
+    async read(storageKey, expectedSha256) {
       const path = storagePath(root, storageKey);
       const buffer = await readFile(path);
-      if (sha256(buffer) !== expectedSha256) {
-        throw new Error("Persisted receipt media failed hash verification");
-      }
-      return path;
+      verifyReceiptMedia(buffer, expectedSha256);
+      return buffer;
     },
   };
 }

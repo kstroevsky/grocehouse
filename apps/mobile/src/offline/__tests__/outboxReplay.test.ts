@@ -149,6 +149,46 @@ test("mobile replay prepares historical receipt and recovery uploads before tran
   assert.deepEqual(releasedSources, ["file:///queued/receipt.heic", "file:///queued/fallback.jpg"]);
 });
 
+test("mobile replay maps printed-total edits to the guarded receipt API", async () => {
+  const originalFetch = globalThis.fetch;
+  const requests: Array<{ input: RequestInfo | URL; init?: RequestInit }> = [];
+  globalThis.fetch = (async (input, init) => {
+    requests.push({ input, init });
+    return new Response(JSON.stringify({
+      draft: { id: "draft /one", reviewRevision: 5, printedTotal: { currency: "EUR", minor: 500 } },
+    }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  }) as typeof fetch;
+
+  try {
+    const result = await createMobileReplayTransport().updateDraftPrintedTotal({
+      draftId: "draft /one",
+      printedTotalMinor: 500,
+      reviewRevision: 4,
+      operationId: "printed-total-operation-1",
+      eventAt: "2026-11-24T10:00:00.000Z",
+    });
+
+    assert.deepEqual(result, {
+      id: "draft /one",
+      reviewRevision: 5,
+      printedTotal: { currency: "EUR", minor: 500 },
+    });
+    assert.equal(new URL(String(requests[0]?.input)).pathname.endsWith("/receipt-drafts/draft%20%2Fone/printed-total"), true);
+    assert.equal(requests[0]?.init?.method, "PATCH");
+    assert.deepEqual(JSON.parse(String(requests[0]?.init?.body)), {
+      printedTotalMinor: 500,
+      operationId: "printed-total-operation-1",
+      reviewRevision: 4,
+      eventAt: "2026-11-24T10:00:00.000Z",
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("replayed receipt draft reconciles an accepted intake before preparing historical bytes", async () => {
   const events: string[] = [];
   const acceptedDraft = { id: "draft-existing" };

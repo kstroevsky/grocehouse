@@ -61,15 +61,18 @@ Tracked native sources currently cover Android. The mobile package exposes both 
 | `DATABASE_URL` | API | Defaults to repo-local `pglite:.pglite/p0`. Use a PostgreSQL URL for PostgreSQL-backed development and migration checks. |
 | `HOST` | API | Defaults to `127.0.0.1`. |
 | `PORT` | API | Defaults to `4310`. |
-| `GROCERIES_TRUSTED_NETWORK` | API | Required as `true` or `1` before binding `HOST` to a non-loopback address. Non-loopback mode requires explicit household/member headers and disables the headerless legacy fallback. Use this mode only on a trusted network until authenticated remote identity is implemented. |
+| `GROCERIES_TRUSTED_NETWORK` | API | Required as `true` or `1` before binding `HOST` to a non-loopback address. Non-loopback mode requires explicit household/member headers and disables the headerless legacy fallback. Use this only for bounded trusted-network pre-beta testing. Independent shared deployment uses authenticated sessions over HTTPS. |
 | `GROCERIES_RECEIPT_MEDIA_DIR` | API | Overrides the durable retained-receipt media root. API processes that share a database must use the same media root. |
 | `USDA_FDC_API_KEY` | API | Optional USDA FoodData Central provider credential. |
 | `OPENFOODFACTS_CONTACT` | API | Optional contact string used in Open Food Facts requests. |
-| `EXPO_PUBLIC_API_BASE_URL` | Mobile | Defaults to `http://127.0.0.1:4310`. |
-| `EXPO_PUBLIC_GROCERIES_HOUSEHOLD_ID` | Mobile | Optional household identifier. Configure it together with the member identifier. |
-| `EXPO_PUBLIC_GROCERIES_MEMBER_ID` | Mobile | Optional member identifier. Configure it together with the household identifier. |
+| `EXPO_PUBLIC_API_BASE_URL` | Mobile | Defaults to `http://127.0.0.1:4310` for local development. Release mobile code rejects configured non-loopback `http://` endpoints. Use `https://` for remote release endpoints. |
+| `EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS` | Mobile | Set to `true` to require an authenticated household session before mounting household state. This is only a mode flag and must never contain a credential. |
+| `EXPO_PUBLIC_GROCERIES_HOUSEHOLD_ID` | Mobile | Legacy development household identifier used only when authenticated sessions are disabled. Configure it together with the member identifier. |
+| `EXPO_PUBLIC_GROCERIES_MEMBER_ID` | Mobile | Legacy development member identifier used only when authenticated sessions are disabled. Configure it together with the household identifier. |
 
-The current access boundary checks household/member membership while the caller supplies those identifiers. Headerless requests use fixed legacy IDs only on loopback binds. A non-loopback bind fails at startup unless `GROCERIES_TRUSTED_NETWORK=true` or `1` is explicitly configured, and that mode requires the household/member headers. Shared or untrusted deployment remains gated on authenticated server-derived identity and transport review.
+The API can issue and revoke bounded household sessions and derives the household/member identity from the bearer token. With authenticated sessions enabled, the mobile app accepts an operator-issued token through the connect screen, validates it through `GET /session`, stores the token and derived identity with `expo-secure-store`, and sends only `Authorization: Bearer ...` on protected requests. Do not put bearer tokens in any `EXPO_PUBLIC_*` variable or plaintext mobile storage. The household/member environment identifiers remain a development fallback when authenticated sessions are disabled.
+
+Headerless API requests use fixed legacy IDs only on loopback binds. A non-loopback bind still fails at startup unless `GROCERIES_TRUSTED_NETWORK=true` or `1` is explicitly configured. That trusted-network escape hatch is for bounded pre-beta testing while the API is served over HTTP. Release mobile code requires HTTPS for configured non-loopback endpoints. Android release builds also set `usesCleartextTraffic=false` by default. An isolated release-style QA package can enable local cleartext with `-PgrocehouseAllowCleartextRelease=true` together with a non-empty `-PgrocehouseApplicationIdSuffix=.qa...`. Gradle requires the isolated application ID suffix whenever release cleartext is enabled. Independent shared deployment still needs a deployed HTTPS endpoint plus retained-media and end-to-end workflow evidence.
 
 ## Offline state and compatibility
 

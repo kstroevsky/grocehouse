@@ -10,6 +10,7 @@ import type { PantryItem } from "../../api";
 import type { AccessContext } from "../../household/accessContext";
 import {
   activeReceiptSession,
+  clearHouseholdTransferImportAttempt,
   clearOperation,
   completeReceiptSession,
   createReceiptSession,
@@ -24,6 +25,7 @@ import {
   outboxOperation,
   pendingOutbox,
   readHouseholdReadCache,
+  readHouseholdTransferImportAttempt,
   readPantryCache,
   receiptSourceOwned,
   receiptSession,
@@ -37,6 +39,7 @@ import {
   replaceHouseholdSnapshotFromSync,
   replacePantryCache,
   replacePantryCacheFromSync,
+  saveHouseholdTransferImportAttempt,
   schemaVersion,
   unresolvedOutbox,
   type HouseholdReadSnapshot,
@@ -165,6 +168,36 @@ test("database facade reports the persisted schema version", async () => {
     assert.equal(await schemaVersion(testDatabase.database), "6");
   } finally {
     testDatabase.close();
+  }
+});
+
+test("household transfer import attempt survives restart and stays scoped to the active member", async () => {
+  const path = temporaryDatabasePath();
+  let first: TestDatabase | null = null;
+  let reopened: TestDatabase | null = null;
+  const attempt = {
+    fileUri: "file:///documents/household-transfer-imports/import-1.json",
+    sizeBytes: 1_024,
+    sha256: "a".repeat(64),
+    sessionId: "transfer-import-1",
+  };
+  try {
+    first = await openMigratedDatabase(path.filename);
+    await saveHouseholdTransferImportAttempt(first.database, householdA, attempt);
+    assert.deepEqual(await readHouseholdTransferImportAttempt(first.database, householdA), attempt);
+    assert.equal(await readHouseholdTransferImportAttempt(first.database, householdAOtherMember), null);
+    assert.equal(await readHouseholdTransferImportAttempt(first.database, householdB), null);
+    first.close();
+    first = null;
+
+    reopened = await openMigratedDatabase(path.filename);
+    assert.deepEqual(await readHouseholdTransferImportAttempt(reopened.database, householdA), attempt);
+    await clearHouseholdTransferImportAttempt(reopened.database, householdA);
+    assert.equal(await readHouseholdTransferImportAttempt(reopened.database, householdA), null);
+  } finally {
+    first?.close();
+    reopened?.close();
+    path.cleanup();
   }
 });
 

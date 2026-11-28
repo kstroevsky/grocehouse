@@ -39,7 +39,7 @@ test("real E-Center Vision fixture reconciles and keeps the inferred amount revi
   const draft = buildReceiptDraftFromVisionResult(visionFixture("vision-edeka.tsv"), "draft:edeka-vision");
 
   assert.equal(draft.storeName, "E-CENTER PLÄRRER");
-  assert.equal(draft.printedTotal.minor, 2015);
+  assert.equal(draft.printedTotal!.minor, 2015);
   assert.equal(draft.lines.length, 11);
   assert.equal(draft.lines.reduce((sum, line) => sum + line.paidAmount.minor, 0), 2015);
 
@@ -61,11 +61,46 @@ test("real E-Center Vision fixture reconciles and keeps the inferred amount revi
   });
 });
 
+test("incomplete single charge is inferred from a readable printed total and stays reviewable", () => {
+  const draft = buildReceiptDraftFromVisionResult(
+    visionFixture("vision-incomplete-single-line.tsv"),
+    "draft:incomplete-single-line",
+  );
+
+  assert.equal(draft.storeName, "E-CENTER PLÄRRER");
+  assert.equal(draft.printedTotal!.minor, 500);
+  assert.equal(draft.lines.length, 2);
+  assert.equal(draft.lines.reduce((sum, line) => sum + line.paidAmount.minor, 0), 500);
+
+  const milk = lineByText(draft, "MILCH");
+  assert.equal(milk.paidAmount.minor, 200);
+  assert.equal(milk.confidence, 0.95);
+
+  const bread = lineByText(draft, "BROT");
+  assert.equal(bread.paidAmount.minor, 300);
+  assert.equal(bread.confidence, 0.3);
+  assert.deepEqual(bread.priceBasis, { kind: "line", paid: { minor: 300, currency: "EUR" } });
+});
+
+test("readable item charges remain reviewable when the printed total amount is missing", () => {
+  const draft = buildReceiptDraftFromVisionResult(
+    visionFixture("vision-missing-total.tsv"),
+    "draft:missing-total",
+  );
+
+  assert.equal(draft.storeName, "E-CENTER PLÄRRER");
+  assert.equal(draft.printedTotal, null);
+  assert.equal(draft.lines.length, 2);
+  assert.equal(draft.lines.reduce((sum, line) => sum + line.paidAmount.minor, 0), 500);
+  assert.equal(lineByText(draft, "MILCH").paidAmount.minor, 200);
+  assert.equal(lineByText(draft, "BROT").paidAmount.minor, 300);
+});
+
 test("real Kaufland Vision fixture preserves totals, money-only lines, and multipliers", () => {
   const draft = buildReceiptDraftFromVisionResult(visionFixture("vision-kaufland.tsv"), "draft:kaufland-vision");
 
   assert.equal(draft.storeName, "Kaufland");
-  assert.equal(draft.printedTotal.minor, 5666);
+  assert.equal(draft.printedTotal!.minor, 5666);
   assert.equal(draft.lines.length, 37);
   assert.equal(draft.lines.reduce((sum, line) => sum + line.paidAmount.minor, 0), 5666);
 
@@ -86,4 +121,65 @@ test("real Kaufland Vision fixture preserves totals, money-only lines, and multi
   const deposits = draft.lines.filter((line) => line.role === "deposit");
   assert.ok(deposits.length >= 1);
   assert.ok(deposits.every((line) => line.rawText === "Pfandartikel"));
+});
+
+test("Kaufland cash tender and change recover an unreadable printed total", () => {
+  const draft = buildReceiptDraftFromVisionResult(
+    visionFixture("vision-kaufland-cash-tender.tsv"),
+    "draft:kaufland-cash-tender",
+  );
+
+  assert.equal(draft.storeName, "Kaufland");
+  assert.equal(draft.printedTotal!.minor, 6175);
+  assert.equal(draft.lines.length, 21);
+  assert.equal(draft.lines.reduce((sum, line) => sum + line.paidAmount.minor, 0), 6175);
+});
+
+test("picker-reencoded Kaufland total stays reviewable when the cents fragment is corrupt", () => {
+  const fixture = visionFixture("vision-kaufland.tsv");
+  const corruptTotal = fixture.observations.map((observation) => (
+    observation.text === ",6.,6"
+      ? {
+          ...observation,
+          text: "1, 5.6",
+          x: 0.603093,
+          y: 0.136628,
+          width: 0.072165,
+          height: 0.036372,
+          confidence: 0.3,
+        }
+      : observation
+  ));
+
+  const draft = buildReceiptDraftFromVisionResult(
+    { observations: corruptTotal },
+    "draft:kaufland-picker-reencoded",
+  );
+
+  assert.equal(draft.printedTotal, null);
+  assert.equal(draft.lines.length, 37);
+  assert.equal(draft.lines.reduce((sum, line) => sum + line.paidAmount.minor, 0), 5666);
+});
+
+test("low-confidence Kaufland total-label OCR miss keeps readable lines reviewable", () => {
+  const fixture = visionFixture("vision-kaufland.tsv");
+  const misreadTotalLabel = fixture.observations.map((observation) => (
+    observation.text === "Summe"
+      ? {
+          ...observation,
+          text: "Sune",
+          confidence: 0.5,
+          alternatives: ["Sune", "Sunire", "Sume"],
+        }
+      : observation
+  ));
+
+  const draft = buildReceiptDraftFromVisionResult(
+    { observations: misreadTotalLabel },
+    "draft:kaufland-total-label-miss",
+  );
+
+  assert.equal(draft.printedTotal, null);
+  assert.equal(draft.lines.length, 37);
+  assert.equal(draft.lines.reduce((sum, line) => sum + line.paidAmount.minor, 0), 5666);
 });

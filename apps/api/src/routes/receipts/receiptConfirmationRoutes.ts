@@ -102,7 +102,19 @@ export function registerReceiptConfirmationRoutes(
             eventAt: body.eventAt ?? null,
             reviewedDraft: reviewedDraftContent(draft),
           });
-      const prior = await readExistingOperation(tx, access.householdId, body.operationId, hash);
+      const replayHashes = [hash];
+      if (requestedLineIds && draft.printedTotal !== null) {
+        replayHashes.push(payloadHash({
+          kind: "confirm-purchase",
+          draftId: request.params.draftId,
+          lineIds: requestedLineIds,
+          reviewRevision: body.reviewRevision,
+          productMatchRevision: body.productMatchRevision,
+          eventAt: body.eventAt ?? null,
+          reviewedDraft: reviewedDraftContent({ ...draft, printedTotal: null, lines: selectedLines }),
+        }));
+      }
+      const prior = await readExistingOperation(tx, access.householdId, body.operationId, replayHashes);
       if (prior) return prior;
 
       if (draft.reviewRevision !== body.reviewRevision || draft.productMatchRevision !== body.productMatchRevision) {
@@ -208,8 +220,8 @@ export function registerReceiptConfirmationRoutes(
             confirmation.purchase.receiptDraftId,
             confirmation.purchase.storeName,
             confirmation.purchase.purchasedAt,
-            confirmation.purchase.printedTotal.currency,
-            confirmation.purchase.printedTotal.minor,
+            confirmation.purchase.printedTotal?.currency ?? draft.currency,
+            confirmation.purchase.printedTotal?.minor ?? null,
           ],
         );
       }

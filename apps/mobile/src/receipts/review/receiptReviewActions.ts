@@ -15,6 +15,7 @@ interface ReceiptReviewActionWorkflow {
     productId: string;
   }): Promise<boolean>;
   rejectRecoveryEvidence(photo: RecoveryPhoto, candidate: RecoveryCandidate): Promise<boolean>;
+  savePrintedTotal(printedTotalMinor: number): Promise<void>;
   saveReviewedAmount(line: ReceiptLineCandidate, paidMinor: number): Promise<void>;
   rememberProductIdentity(line: ReceiptLineCandidate, action: "create" | "create_generic"): Promise<void>;
   matchProductIdentity(line: ReceiptLineCandidate, product: ProductOption): Promise<void>;
@@ -63,6 +64,10 @@ export function createReceiptReviewActions(runtime: ReceiptReviewActionsRuntime)
       rejected = await runtime.review.rejectRecoveryEvidence(photo, candidate);
     });
     return completed && rejected;
+  }
+
+  async function savePrintedTotal(printedTotalMinor: number): Promise<void> {
+    await runtime.runBusy(() => runtime.review.savePrintedTotal(printedTotalMinor));
   }
 
   async function saveReviewedAmount(line: ReceiptLineCandidate, paidMinor: number): Promise<void> {
@@ -128,6 +133,7 @@ export function createReceiptReviewActions(runtime: ReceiptReviewActionsRuntime)
     refreshRecoveryEvidence,
     assignRecoveryEvidence,
     rejectRecoveryEvidence,
+    savePrintedTotal,
     saveReviewedAmount,
     rememberProductIdentity,
     rememberGenericProductIdentity,

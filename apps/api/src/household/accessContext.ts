@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { FastifyRequest } from "fastify";
 import type { DatabaseSession } from "../db/client.js";
+import { householdSessionBearerToken, resolveHouseholdSession } from "./sessionAccess.js";
 
 export const LEGACY_HOUSEHOLD_ID = "household:legacy";
 export const LEGACY_MEMBER_ID = "member:legacy";
@@ -12,6 +13,13 @@ export interface AccessContext {
 
 interface RequestAccessOptions {
   allowLegacyAccess?: boolean;
+  requireAuthenticatedSession?: boolean;
+}
+
+export interface RequestAccessHeaders {
+  authorization?: string | string[];
+  householdId?: string | string[];
+  memberId?: string | string[];
 }
 
 function apiError(statusCode: number, message: string): Error & { statusCode: number } {
@@ -23,13 +31,24 @@ function headerValue(value: string | string[] | undefined): string | undefined {
   return value?.trim() || undefined;
 }
 
-export async function requireRequestAccess(
+export async function requireAccessFromHeaders(
   db: DatabaseSession,
-  request: FastifyRequest,
+  headers: RequestAccessHeaders,
   options: RequestAccessOptions = {},
 ): Promise<AccessContext> {
-  const householdHeader = headerValue(request.headers["x-groceries-household-id"]);
-  const memberHeader = headerValue(request.headers["x-groceries-member-id"]);
+  const authorization = headerValue(headers.authorization);
+  const sessionToken = householdSessionBearerToken(headers.authorization);
+  if (sessionToken) {
+    const sessionAccess = await resolveHouseholdSession(db, sessionToken);
+    if (!sessionAccess) throw apiError(401, "Authenticated session is invalid or expired");
+    return sessionAccess;
+  }
+  if (options.requireAuthenticatedSession) {
+    throw apiError(401, authorization ? "Authenticated session is invalid" : "Authenticated session is required");
+  }
+
+  const householdHeader = headerValue(headers.householdId);
+  const memberHeader = headerValue(headers.memberId);
   if (Boolean(householdHeader) !== Boolean(memberHeader)) {
     throw apiError(400, "Household and member access headers must be provided together");
   }
@@ -51,6 +70,22 @@ export async function requireRequestAccess(
     throw apiError(404, "Household access was not found");
   }
   return access;
+}
+
+export async function requireRequestAccess(
+  db: DatabaseSession,
+  request: FastifyRequest,
+  options: RequestAccessOptions = {},
+): Promise<AccessContext> {
+  return requireAccessFromHeaders(
+    db,
+    {
+      authorization: request.headers.authorization,
+      householdId: request.headers["x-groceries-household-id"],
+      memberId: request.headers["x-groceries-member-id"],
+    },
+    options,
+  );
 }
 
 function scopeHash(householdId: string): string {

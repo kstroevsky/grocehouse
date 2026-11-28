@@ -4,6 +4,7 @@ import type { OutboxRecord, ReplayDispatchResult } from "../../offline/outbox";
 export type ReceiptReviewOperationKind =
   | "receipt_duplicate_review"
   | "receipt_line_amount"
+  | "receipt_printed_total"
   | "receipt_product_resolution";
 
 export type ReceiptProductLookupOperationKind =

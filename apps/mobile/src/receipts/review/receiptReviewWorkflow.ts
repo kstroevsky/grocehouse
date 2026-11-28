@@ -70,6 +70,19 @@ function activeContext(runtime: ReceiptReviewWorkflowRuntime) {
 }
 
 export function createReceiptReviewWorkflow(runtime: ReceiptReviewWorkflowRuntime) {
+  async function savePrintedTotal(printedTotalMinor: number): Promise<void> {
+    const context = activeContext(runtime);
+    if (!context) return;
+    const updated = await runtime.queue.queueReviewEdit("receipt_printed_total", {
+      draftId: context.draftId,
+      printedTotalMinor,
+      reviewRevision: context.draft.reviewRevision,
+    });
+    if (!updated || !runtime.isCurrentDraft(context.sessionId, context.draftId)) return;
+    runtime.updateActiveDraft(updated);
+    runtime.setMessage("Updated printed receipt total");
+  }
+
   async function saveReviewedAmount(line: ReceiptLineCandidate, paidMinor: number): Promise<void> {
     const context = activeContext(runtime);
     if (!context) return;
@@ -278,6 +291,7 @@ export function createReceiptReviewWorkflow(runtime: ReceiptReviewWorkflowRuntim
   }
 
   return {
+    savePrintedTotal,
     saveReviewedAmount,
     rememberProductIdentity,
     matchProductIdentity,
