@@ -38,7 +38,7 @@ The field-level contract for this stage is the following.
 - Keenable-derived facts must retain the original page URL and source date when available. They enter as source-backed proposals and require source validation before durable use.
 - Conflicting identity-critical fields and materially conflicting nutrition, ingredient, or shelf-life facts require review or an explicit provider-selection rule before downstream use.
 
-The current implementation still has an important limitation. Some operational readers choose `user_override` first and then the newest enrichment row by `fetched_at`. Pantry shelf-life selection and history nutrition aggregation currently behave this way. Visible provenance therefore does not yet prevent a newer conflicting provider value from affecting operational output. Multi-provider nutrition or shelf-life should not be treated as production-safe until an explicit effective-value rule is implemented and tested.
+Operational shelf-life and nutrition readers now use one effective-value rule. A user override wins. Matching non-user provider values remain usable, with the newest agreeing row supplying the displayed provenance. Materially conflicting non-user values produce no operational enrichment value, so pantry expiry, available-nutrition statistics, and preparation evidence stay incomplete until review resolves the conflict. The underlying provider rows and their provenance remain stored.
 
 ## Cache freshness
 
@@ -63,7 +63,7 @@ Keenable terms allow API Output for internal business purposes and restrict stan
 
 - Expand the exact-product benchmark beyond four products before selecting a production search provider on coverage, accuracy, latency, and cost.
 - Measure German household-product coverage and correction burden on development data, then reserve held-out products and receipts for acceptance.
-- Define and implement the effective-value rule for competing nutrition, ingredient, shelf-life, market, and package facts before multiple providers can silently drive cooking or statistics.
+- Extend the effective-value policy when ingredient, market, or package facts become operational inputs. Nutrition and shelf-life conflicts are now guarded in pantry, statistics, and preparation evidence.
 - Define source validation and third-party content retention rules before persisting Keenable-discovered page facts at scale.
 - Resolve the Open Food Facts ODbL persistence and mixed-database design as a production integration gate.
 

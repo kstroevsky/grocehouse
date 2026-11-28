@@ -1,4 +1,5 @@
 import type { DatabaseSession } from "../db/client.js";
+import { loadEffectiveEnrichmentFields } from "../products/effectiveEnrichment.js";
 
 function iso(value: string | Date): string {
   return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
@@ -61,9 +62,6 @@ export async function loadPantry(db: DatabaseSession, householdId: string) {
     printed_expiry_value: unknown | null;
     printed_expiry_source: string | null;
     printed_expiry_observed_at: string | Date | null;
-    opened_shelf_life_value: unknown | null;
-    opened_shelf_life_provider: string | null;
-    opened_shelf_life_fetched_at: string | Date | null;
     freshness_at: string | Date | null;
     freshness_metadata: unknown | null;
   } & Record<string, unknown>>(
@@ -90,21 +88,6 @@ export async function loadPantry(db: DatabaseSession, householdId: string) {
               WHERE evidence.household_id=l.household_id AND evidence.lot_id=l.id AND evidence.kind='printed_expiry'
               ORDER BY evidence.observed_at, evidence.id
               LIMIT 1) AS printed_expiry_observed_at,
-            (SELECT field.value_json
-               FROM enrichment_fields field
-              WHERE field.product_id=l.product_id AND field.field_name='opened_shelf_life_days'
-              ORDER BY field.user_override DESC, field.fetched_at DESC, field.id DESC
-              LIMIT 1) AS opened_shelf_life_value,
-            (SELECT field.provider
-               FROM enrichment_fields field
-              WHERE field.product_id=l.product_id AND field.field_name='opened_shelf_life_days'
-              ORDER BY field.user_override DESC, field.fetched_at DESC, field.id DESC
-              LIMIT 1) AS opened_shelf_life_provider,
-            (SELECT field.fetched_at
-               FROM enrichment_fields field
-              WHERE field.product_id=l.product_id AND field.field_name='opened_shelf_life_days'
-              ORDER BY field.user_override DESC, field.fetched_at DESC, field.id DESC
-              LIMIT 1) AS opened_shelf_life_fetched_at,
             (SELECT e.occurred_at
                FROM stock_lot_events e
               WHERE e.household_id=l.household_id AND e.lot_id=l.id AND e.kind='freshness_assessment'
@@ -123,11 +106,17 @@ export async function loadPantry(db: DatabaseSession, householdId: string) {
       ORDER BY pu.purchased_at DESC NULLS LAST, pl.sequence NULLS LAST, l.created_at DESC, l.id`,
     [householdId],
   );
+  const shelfLifeFields = await loadEffectiveEnrichmentFields(
+    db,
+    result.rows.map((row) => row.product_id),
+    "opened_shelf_life_days",
+  );
   return result.rows.map((row) => {
     const printedValue = jsonValue<{ date?: unknown }>(row.printed_expiry_value as { date?: unknown } | string | null);
     const printedExpiry = typeof printedValue?.date === "string" ? printedValue.date : undefined;
     const openedAt = row.opened_at ? iso(row.opened_at) : undefined;
-    const shelfLifeDays = openedShelfLifeDays(row.opened_shelf_life_value);
+    const shelfLifeField = shelfLifeFields.get(row.product_id);
+    const shelfLifeDays = openedShelfLifeDays(shelfLifeField?.value_json ?? null);
     const expiry = effectiveExpiry({ printedExpiry, openedAt, openedShelfLifeDays: shelfLifeDays });
     const freshness = jsonValue<{ assessment?: unknown; note?: unknown }>(
       row.freshness_metadata as { assessment?: unknown; note?: unknown } | string | null,
@@ -167,12 +156,12 @@ export async function loadPantry(db: DatabaseSession, householdId: string) {
             },
           }
         : {}),
-      ...(shelfLifeDays && row.opened_shelf_life_provider && row.opened_shelf_life_fetched_at
+      ...(shelfLifeDays && shelfLifeField
         ? {
             openedShelfLife: {
               days: shelfLifeDays,
-              provider: row.opened_shelf_life_provider,
-              fetchedAt: iso(row.opened_shelf_life_fetched_at),
+              provider: shelfLifeField.provider,
+              fetchedAt: iso(shelfLifeField.fetched_at),
             },
           }
         : {}),
