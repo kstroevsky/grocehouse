@@ -90,6 +90,10 @@ test("vLLM stocktake analyzer sends every retained view in one structured reques
   assert.match(String(content[0]?.text), /stocktake-item-yogurt/);
   assert.match(String(content[0]?.text), /only grocery inventory products or packages/i);
   assert.match(String(content[0]?.text), /empty proposals and followUps/i);
+  assert.match(String(content[0]?.text), /only an identity reference/i);
+  assert.match(String(content[0]?.text), /Never copy a current item's expected inventory quantity/i);
+  assert.match(String(content[0]?.text), /Omit barcode unless its digits are directly readable/i);
+  assert.doesNotMatch(String(content[0]?.text), /expectedRemaining/);
   assert.equal((requestBody?.response_format as { type?: string })?.type, "json_schema");
   const responseSchema = (requestBody?.response_format as {
     json_schema?: { schema?: { properties?: Record<string, unknown> } };
@@ -121,6 +125,33 @@ test("vLLM stocktake analyzer generates stable server-owned identities", async (
 
   assert.equal(first.proposals[0]?.proposalId, second.proposals[0]?.proposalId);
   assert.equal(first.followUps[0]?.requestId, second.followUps[0]?.requestId);
+});
+
+test("vLLM stocktake analyzer only keeps barcodes backed by a barcode view", async () => {
+  const barcode = "4006381333931";
+  const analyzer = createVllmStocktakePhotoAnalyzer({
+    endpoint: "http://127.0.0.1:8000/v1/chat/completions",
+    model: "vision-test",
+    fetcher: async () => completion(modelAnalysis({
+      proposals: [{
+        ...modelAnalysis().proposals[0],
+        barcode,
+        evidenceObservationIds: ["fridge-label-1"],
+      }],
+      followUps: [],
+    })),
+  });
+
+  const withoutBarcodeView = await analyzer(analysisInput());
+  assert.equal(withoutBarcodeView.proposals[0]?.barcode, undefined);
+
+  const inputWithBarcodeView = analysisInput();
+  inputWithBarcodeView.observations[1] = {
+    ...inputWithBarcodeView.observations[1]!,
+    viewType: "barcode",
+  };
+  const withBarcodeView = await analyzer(inputWithBarcodeView);
+  assert.equal(withBarcodeView.proposals[0]?.barcode, barcode);
 });
 
 test("vLLM stocktake analyzer keeps its configured timeout beyond Undici's global headers timeout", async () => {
@@ -160,6 +191,23 @@ test("vLLM stocktake analyzer keeps its configured timeout beyond Undici's globa
     await shortTimeoutDispatcher.close();
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
   }
+});
+
+test("vLLM stocktake analyzer enforces its timeout when transport ignores abort", async () => {
+  const analyzer = createVllmStocktakePhotoAnalyzer({
+    endpoint: "http://127.0.0.1:8000/v1/chat/completions",
+    model: "vision-test",
+    timeoutMs: 20,
+    fetcher: async () => new Promise<Response>(() => {}),
+  });
+
+  const boundedAnalysis = Promise.race([
+    analyzer(analysisInput()),
+    new Promise<never>((_resolve, reject) => {
+      setTimeout(() => reject(new Error("test harness timeout")), 1_000);
+    }),
+  ]);
+  await assert.rejects(boundedAnalysis, /timed out after 20 ms/);
 });
 
 test("vLLM stocktake analyzer rejects provider references outside the current stocktake", async () => {
