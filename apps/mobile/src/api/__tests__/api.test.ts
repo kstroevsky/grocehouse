@@ -27,6 +27,8 @@ import {
   fetchProductDetail,
   previewRecipeVersion,
   recoveryPhotoMediaSource,
+  ReceiptIntakePendingError,
+  retryReceiptIntake,
   saveRecipeVersion,
   saveProductConversionEdge,
   saveProductUnitPreferences,
@@ -731,6 +733,44 @@ test("receipt intake uses multipart upload with an encoded intake identifier", a
       name: "file",
       value: { uri: "file:///receipts/receipt.PNG", name: "Receipt.PNG", type: "image/png" },
     }]);
+  }));
+});
+
+test("queued receipt intake responses stay retryable until a review draft exists", async () => {
+  await withRecordingFormData(() => withFetch(({ input }) => {
+    const path = new URL(String(input)).pathname;
+    if (path.endsWith("/receipt-drafts/from-image")) {
+      return jsonResponse({
+        intake: { intakeId: "queued-intake-001", state: "pending" },
+      }, 202, "Accepted");
+    }
+    if (path.endsWith("/receipt-intakes/queued-intake-001/retry")) {
+      return jsonResponse({
+        intake: { intakeId: "queued-intake-001", state: "processing" },
+      }, 202, "Accepted");
+    }
+    throw new Error(`Unexpected request ${path}`);
+  }, async () => {
+    await assert.rejects(
+      createImageDraft({
+        intakeId: "queued-intake-001",
+        uri: "file:///receipts/queued.jpg",
+        originalName: "queued.jpg",
+      }),
+      (error: unknown) => (
+        error instanceof ReceiptIntakePendingError
+        && error.intake.intakeId === "queued-intake-001"
+        && error.intake.state === "pending"
+      ),
+    );
+
+    await assert.rejects(
+      retryReceiptIntake("queued-intake-001"),
+      (error: unknown) => (
+        error instanceof ReceiptIntakePendingError
+        && error.intake.state === "processing"
+      ),
+    );
   }));
 });
 

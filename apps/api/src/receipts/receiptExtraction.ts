@@ -47,9 +47,26 @@ export interface ReceiptImageIntakeInput {
   buffer: Buffer;
 }
 
+export interface ReceiptIntakeStatus {
+  intakeId: string;
+  state: "pending" | "processing" | "failed" | "completed";
+  attempts: number;
+  lastError?: string | undefined;
+  draftId?: string | undefined;
+  source: {
+    originalName: string;
+    sha256: string;
+    contentType?: string | undefined;
+    sizeBytes?: number | undefined;
+  };
+  createdAt: string;
+  updatedAt: string;
+  completedAt?: string | undefined;
+}
+
 export interface ReceiptIntakeService {
   acceptImageIntake(access: AccessContext, input: ReceiptImageIntakeInput): Promise<void>;
-  readIntake(householdId: string, intakeId: string): Promise<unknown>;
+  readIntake(householdId: string, intakeId: string): Promise<ReceiptIntakeStatus>;
   ensureIntake(householdId: string, intakeId: string): Promise<void>;
   extractAcceptedReceipt(access: AccessContext, intakeId: string): Promise<ReceiptDraft>;
 }
@@ -86,7 +103,7 @@ function iso(value: string | Date): string {
   return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
 }
 
-function receiptIntakeResponse(row: ReceiptIntakeRow) {
+function receiptIntakeResponse(row: ReceiptIntakeRow): ReceiptIntakeStatus {
   return {
     intakeId: row.client_intake_id,
     state: row.state,

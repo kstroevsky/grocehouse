@@ -10,6 +10,7 @@ import { pngUploadBytes } from "../../testing/receiptImageFixtures.js";
 import {
   createCloudflareWorker,
   type CloudflareWorkerEnv,
+  type ReceiptExtractionQueueMessage,
 } from "../../cloudflareWorker.js";
 
 const access: AccessContext = {
@@ -54,6 +55,7 @@ test("Cloudflare Worker composes Hyperdrive-shaped database access and R2 receip
   const session = await issueHouseholdSession(db, access, new Date(Date.now() + 60_000));
 
   const retainedObjects = new Map<string, Uint8Array>();
+  const queuedMessages: ReceiptExtractionQueueMessage[] = [];
   const env: CloudflareWorkerEnv = {
     HYPERDRIVE: { connectionString: "postgres://hyperdrive.example.invalid/grocehouse" },
     RECEIPT_MEDIA: {
@@ -70,6 +72,11 @@ test("Cloudflare Worker composes Hyperdrive-shaped database access and R2 receip
         };
       },
     },
+    RECEIPT_EXTRACTION_QUEUE: {
+      async send(message) {
+        queuedMessages.push(message);
+      },
+    },
   };
   let openedConnectionString: string | undefined;
   let closeCalls = 0;
@@ -79,6 +86,7 @@ test("Cloudflare Worker composes Hyperdrive-shaped database access and R2 receip
       closeCalls += 1;
     },
   };
+  let extractionCalls = 0;
   const worker = createCloudflareWorker({
     async openDatabase(connectionString) {
       openedConnectionString = connectionString;
@@ -89,6 +97,7 @@ test("Cloudflare Worker composes Hyperdrive-shaped database access and R2 receip
       identity: { provider: "worker-test", parserVersion: "cloudflare-v1" },
       async extractor(image, draftId) {
         assert.deepEqual(image, pngUploadBytes("cloudflare receipt"));
+        extractionCalls += 1;
         return extractedDraft(draftId);
       },
     }],
@@ -103,13 +112,20 @@ test("Cloudflare Worker composes Hyperdrive-shaped database access and R2 receip
     env,
   );
 
-  assert.equal(response.status, 200);
+  assert.equal(response.status, 202);
   assert.equal(openedConnectionString, env.HYPERDRIVE.connectionString);
   assert.equal(closeCalls, 1);
   assert.equal(retainedObjects.size, 1);
-  const body = await response.json() as { draft: ReceiptDraft };
-  assert.equal(body.draft.parser.provider, "worker-test");
-  const counts = await db.query<{
+  assert.equal(extractionCalls, 0);
+  assert.deepEqual(queuedMessages, [{
+    householdId: access.householdId,
+    memberId: access.memberId,
+    intakeId: "cloudflare-intake-001",
+  }]);
+  const accepted = await response.json() as { intake: { intakeId: string; state: string } };
+  assert.equal(accepted.intake.intakeId, "cloudflare-intake-001");
+  assert.equal(accepted.intake.state, "pending");
+  const acceptedCounts = await db.query<{
     intakes: number | string;
     sources: number | string;
     drafts: number | string;
@@ -121,8 +137,42 @@ test("Cloudflare Worker composes Hyperdrive-shaped database access and R2 receip
     [access.householdId, "cloudflare-intake-001"],
   );
   assert.deepEqual(
-    Object.fromEntries(Object.entries(counts.rows[0] ?? {}).map(([key, value]) => [key, Number(value)])),
-    { intakes: 1, sources: 1, drafts: 1 },
+    Object.fromEntries(Object.entries(acceptedCounts.rows[0] ?? {}).map(([key, value]) => [key, Number(value)])),
+    { intakes: 1, sources: 1, drafts: 0 },
+  );
+
+  await worker.queue({ messages: [{ body: queuedMessages[0] }] }, env);
+  await worker.queue({ messages: [{ body: queuedMessages[0] }] }, env);
+  assert.equal(extractionCalls, 1);
+
+  const status = await worker.fetch(new Request(
+    "https://worker.example/receipt-intakes/cloudflare-intake-001",
+    { headers: { authorization: `Bearer ${session.token}` } },
+  ), env);
+  assert.equal(status.status, 200);
+  assert.equal((await status.json() as { intake: { state: string } }).intake.state, "completed");
+
+  const retried = await worker.fetch(new Request(
+    "https://worker.example/receipt-intakes/cloudflare-intake-001/retry",
+    { method: "POST", headers: { authorization: `Bearer ${session.token}` } },
+  ), env);
+  assert.equal(retried.status, 200);
+  assert.equal((await retried.json() as { draft: ReceiptDraft }).draft.parser.provider, "worker-test");
+  assert.equal(queuedMessages.length, 1);
+
+  const completedCounts = await db.query<{
+    drafts: number | string;
+    attempts: number | string;
+  } & Record<string, unknown>>(
+    `SELECT
+       (SELECT count(*) FROM receipt_drafts WHERE household_id=$1) AS drafts,
+       (SELECT count(*) FROM receipt_extraction_attempts
+          WHERE intake_id=(SELECT id FROM receipt_intakes WHERE household_id=$1 AND client_intake_id=$2)) AS attempts`,
+    [access.householdId, "cloudflare-intake-001"],
+  );
+  assert.deepEqual(
+    Object.fromEntries(Object.entries(completedCounts.rows[0] ?? {}).map(([key, value]) => [key, Number(value)])),
+    { drafts: 1, attempts: 1 },
   );
 });
 
@@ -144,6 +194,7 @@ test("Cloudflare Worker builds remote receipt extraction from environment bindin
   const session = await issueHouseholdSession(db, access, new Date(Date.now() + 60_000));
 
   const retainedObjects = new Map<string, Uint8Array>();
+  const queuedMessages: ReceiptExtractionQueueMessage[] = [];
   const env: CloudflareWorkerEnv = {
     HYPERDRIVE: { connectionString: "postgres://hyperdrive.example.invalid/grocehouse" },
     RECEIPT_MEDIA: {
@@ -166,7 +217,13 @@ test("Cloudflare Worker builds remote receipt extraction from environment bindin
     RECEIPT_INFERENCE_MODEL: "vision-model-test",
     RECEIPT_INFERENCE_PARSER_VERSION: "worker-remote-v1",
     RECEIPT_INFERENCE_TIMEOUT_MS: "180000",
+    RECEIPT_EXTRACTION_QUEUE: {
+      async send(message) {
+        queuedMessages.push(message);
+      },
+    },
   };
+  let inferenceCalls = 0;
   const worker = createCloudflareWorker({
     async openDatabase() {
       return {
@@ -176,6 +233,7 @@ test("Cloudflare Worker builds remote receipt extraction from environment bindin
     },
     createProcessingOwner: () => "cloudflare-worker:remote-test-owner",
     async receiptInferenceFetcher(input, init) {
+      inferenceCalls += 1;
       assert.equal(String(input), env.RECEIPT_INFERENCE_ENDPOINT);
       const headers = new Headers(init?.headers);
       assert.equal(headers.get("authorization"), `Bearer ${env.RECEIPT_INFERENCE_TOKEN}`);
@@ -203,8 +261,19 @@ test("Cloudflare Worker builds remote receipt extraction from environment bindin
     env,
   );
 
-  assert.equal(response.status, 200);
-  const body = await response.json() as { draft: ReceiptDraft };
+  assert.equal(response.status, 202);
+  assert.equal(inferenceCalls, 0);
+  assert.equal(queuedMessages.length, 1);
+
+  await worker.queue({ messages: [{ body: queuedMessages[0] }] }, env);
+  assert.equal(inferenceCalls, 1);
+
+  const completed = await worker.fetch(new Request(
+    "https://worker.example/receipt-intakes/cloudflare-remote-intake-001/retry",
+    { method: "POST", headers: { authorization: `Bearer ${session.token}` } },
+  ), env);
+  assert.equal(completed.status, 200);
+  const body = await completed.json() as { draft: ReceiptDraft };
   assert.equal(body.draft.parser.provider, env.RECEIPT_INFERENCE_PROVIDER);
   assert.equal(body.draft.parser.version, env.RECEIPT_INFERENCE_PARSER_VERSION);
   const attempt = await db.query<{

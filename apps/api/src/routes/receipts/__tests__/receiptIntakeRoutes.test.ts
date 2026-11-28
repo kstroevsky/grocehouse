@@ -4,6 +4,7 @@ import multipart from "@fastify/multipart";
 import type { ReceiptDraft } from "@groceries/domain";
 import Fastify from "fastify";
 import type { AccessContext } from "../../../household/accessContext.js";
+import type { ReceiptIntakeStatus } from "../../../receipts/receiptExtraction.js";
 import { jpegUploadBytes, pngUploadBytes } from "../../../testing/receiptImageFixtures.js";
 import {
   registerReceiptIntakeRoutes,
@@ -27,6 +28,23 @@ const draft: ReceiptDraft = {
 
 function apiError(statusCode: number, message: string): Error & { statusCode: number } {
   return Object.assign(new Error(message), { statusCode });
+}
+
+function intakeStatus(state: ReceiptIntakeStatus["state"]): ReceiptIntakeStatus {
+  return {
+    intakeId: "route-intake-001",
+    state,
+    attempts: state === "completed" ? 1 : 0,
+    ...(state === "completed" ? { draftId: draft.id, completedAt: "2026-11-23T00:00:01.000Z" } : {}),
+    source: {
+      originalName: "receipt.bin",
+      sha256: "a".repeat(64),
+      contentType: "image/png",
+      sizeBytes: pngUploadBytes("receipt bytes").length,
+    },
+    createdAt: "2026-11-23T00:00:00.000Z",
+    updatedAt: "2026-11-23T00:00:01.000Z",
+  };
 }
 
 function multipartPayload(bytes: Buffer, contentType: string) {
@@ -58,7 +76,7 @@ test("receipt intake routes preserve upload validation and extraction orchestrat
       assert.equal(householdId, access.householdId);
       assert.equal(intakeId, "route-intake-001");
       calls.push("read");
-      return { state: "completed" };
+      return intakeStatus("completed");
     },
     async ensureIntake(householdId, intakeId) {
       assert.equal(householdId, access.householdId);
@@ -145,12 +163,86 @@ test("receipt intake routes preserve upload validation and extraction orchestrat
 
     const status = await app.inject({ method: "GET", url: "/receipt-intakes/route-intake-001" });
     assert.equal(status.statusCode, 200, status.body);
-    assert.deepEqual(status.json(), { intake: { state: "completed" } });
+    assert.equal(status.json<{ intake: ReceiptIntakeStatus }>().intake.state, "completed");
 
     const retried = await app.inject({ method: "POST", url: "/receipt-intakes/route-intake-001/retry" });
     assert.equal(retried.statusCode, 200, retried.body);
     assert.equal(retried.json<{ draft: ReceiptDraft }>().draft.id, draft.id);
     assert.deepEqual(calls, ["accept", "extract", "read", "ensure", "extract"]);
+  } finally {
+    await app.close();
+  }
+});
+
+test("receipt intake routes enqueue asynchronous extraction without running it in the request", async () => {
+  const calls: string[] = [];
+  let state: ReceiptIntakeStatus["state"] = "pending";
+  const receiptExtraction: ReceiptIntakeRoutesService = {
+    async acceptImageIntake(receivedAccess, input) {
+      assert.deepEqual(receivedAccess, access);
+      assert.equal(input.intakeId, "route-intake-001");
+      calls.push("accept");
+    },
+    async readIntake(householdId, intakeId) {
+      assert.equal(householdId, access.householdId);
+      assert.equal(intakeId, "route-intake-001");
+      calls.push("read");
+      return intakeStatus(state);
+    },
+    async ensureIntake(householdId, intakeId) {
+      assert.equal(householdId, access.householdId);
+      assert.equal(intakeId, "route-intake-001");
+      calls.push("ensure");
+    },
+    async extractAcceptedReceipt(receivedAccess, intakeId) {
+      assert.deepEqual(receivedAccess, access);
+      assert.equal(intakeId, "route-intake-001");
+      calls.push("extract");
+      return draft;
+    },
+  };
+  const app = Fastify();
+  await app.register(multipart, { limits: { files: 1, fileSize: 1024 * 1024 } });
+  registerReceiptIntakeRoutes(app, {
+    accessFor: () => access,
+    apiError,
+    receiptExtraction,
+    dispatchReceiptExtraction: async (receivedAccess, intakeId) => {
+      assert.deepEqual(receivedAccess, access);
+      assert.equal(intakeId, "route-intake-001");
+      calls.push("dispatch");
+    },
+  });
+  await app.ready();
+
+  try {
+    const image = multipartPayload(pngUploadBytes("receipt bytes"), "image/png");
+    const created = await app.inject({
+      method: "POST",
+      url: "/receipt-drafts/from-image?intakeId=route-intake-001",
+      headers: { "content-type": image.contentType },
+      payload: image.body,
+    });
+    assert.equal(created.statusCode, 202, created.body);
+    assert.equal(created.json<{ intake: ReceiptIntakeStatus }>().intake.state, "pending");
+    assert.deepEqual(calls, ["accept", "read", "dispatch", "read"]);
+
+    const retried = await app.inject({ method: "POST", url: "/receipt-intakes/route-intake-001/retry" });
+    assert.equal(retried.statusCode, 202, retried.body);
+    assert.equal(retried.json<{ intake: ReceiptIntakeStatus }>().intake.state, "pending");
+    assert.deepEqual(calls, [
+      "accept", "read", "dispatch", "read",
+      "ensure", "read", "dispatch", "read",
+    ]);
+
+    state = "completed";
+    const completedRetry = await app.inject({
+      method: "POST",
+      url: "/receipt-intakes/route-intake-001/retry",
+    });
+    assert.equal(completedRetry.statusCode, 200, completedRetry.body);
+    assert.equal(completedRetry.json<{ draft: ReceiptDraft }>().draft.id, draft.id);
+    assert.deepEqual(calls.slice(-3), ["ensure", "read", "extract"]);
   } finally {
     await app.close();
   }

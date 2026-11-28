@@ -2,6 +2,36 @@ import { mobileRequestHeaders } from "../household/requestIdentity";
 import { API_BASE, requestJson, requestMobileResponseJson } from "./request";
 import type { ConfirmDraftResult, ExternalProductCandidate, ProductDetail, RecoveryPhoto, ReviewDraft } from "./types";
 
+export interface ReceiptIntakeStatus {
+  intakeId: string;
+  state: "pending" | "processing" | "failed" | "completed";
+  draftId?: string;
+}
+
+export class ReceiptIntakePendingError extends Error {
+  constructor(public readonly intake: ReceiptIntakeStatus) {
+    super(`Receipt intake ${intake.intakeId} is ${intake.state}`);
+    this.name = "ReceiptIntakePendingError";
+  }
+}
+
+type ReceiptDraftResponse = {
+  draft?: ReviewDraft;
+  intake?: ReceiptIntakeStatus;
+};
+
+function reviewDraftFromResponse(result: ReceiptDraftResponse): ReviewDraft {
+  if (result.draft) return result.draft;
+  if (
+    result.intake
+    && typeof result.intake.intakeId === "string"
+    && ["pending", "processing", "failed"].includes(result.intake.state)
+  ) {
+    throw new ReceiptIntakePendingError(result.intake);
+  }
+  throw new Error("Receipt intake response did not include a review draft or queued intake");
+}
+
 export async function createImageDraft(args: {
   intakeId: string;
   uri: string;
@@ -12,22 +42,22 @@ export async function createImageDraft(args: {
   const lowerName = args.originalName.toLowerCase();
   const type = args.contentType ?? (lowerName.endsWith(".png") ? "image/png" : "image/jpeg");
   form.append("file", { uri: args.uri, name: args.originalName, type } as unknown as Blob);
-  const result = await requestMobileResponseJson<{ draft: ReviewDraft }>(
+  const result = await requestMobileResponseJson<ReceiptDraftResponse>(
     `${API_BASE}/receipt-drafts/from-image?intakeId=${encodeURIComponent(args.intakeId)}`,
     {
     method: "POST",
     body: form,
     },
   );
-  return result.draft;
+  return reviewDraftFromResponse(result);
 }
 
 export async function retryReceiptIntake(intakeId: string): Promise<ReviewDraft> {
-  const result = await requestJson<{ draft: ReviewDraft }>(
+  const result = await requestJson<ReceiptDraftResponse>(
     `/receipt-intakes/${encodeURIComponent(intakeId)}/retry`,
     { method: "POST" },
   );
-  return result.draft;
+  return reviewDraftFromResponse(result);
 }
 
 export async function uploadRecoveryPhoto(args: {

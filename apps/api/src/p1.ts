@@ -79,6 +79,7 @@ export interface P1RouteDependencies {
   receiptExtractor?: ReceiptExtractor;
   receiptExtractorIdentity?: ReceiptExtractorIdentity;
   receiptFallbackExtractors?: ReceiptExtractionStrategy[];
+  receiptExtractionDispatcher?: (access: AccessContext, intakeId: string) => Promise<void>;
   receiptMediaStore: ReceiptMediaStore;
   householdTransferStore?: HouseholdTransferStore;
   recoveryPhotoDetector?: RecoveryPhotoDetector;
@@ -191,6 +192,7 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
       accessFor,
       apiError,
       receiptExtraction,
+      dispatchReceiptExtraction: dependencies.receiptExtractionDispatcher,
       ...(fixtureReceipts
         ? {
             createFixtureDraft: (access, body) => createDeterministicFixtureDraft(
