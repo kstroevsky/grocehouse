@@ -24,4 +24,5 @@ export const requiredMigrationNames = [
   "023_nullable_receipt_draft_total.sql",
   "024_nullable_purchase_total.sql",
   "025_household_sessions.sql",
+  "026_stocktake_observations.sql",
 ] as const;
