@@ -253,10 +253,18 @@ test("stocktake observation actions retain selected evidence without changing re
     },
     currentStocktake: () => active,
     requestCameraPermission: async () => ({ granted: true }),
-    chooseImage: async () => ({ canceled: false, assets: [{ uri: "file:///stocktake/fridge.heic", fileName: "fridge.heic" }] }),
+    chooseImage: async () => ({
+      canceled: false,
+      assets: [{
+        uri: "file:///stocktake/fridge.heic",
+        fileName: "fridge.heic",
+        width: 3000,
+        height: 4000,
+      }],
+    }),
     takeImage: async () => ({ canceled: true }),
     prepareObservationImage: async (source) => {
-      calls.push(`prepare:${source.uri}:${source.originalName}`);
+      calls.push(`prepare:${source.uri}:${source.originalName}:${source.width}x${source.height}`);
       return {
         uri: "file:///stocktake/prepared-fridge.jpg",
         originalName: "fridge.jpg",
@@ -280,7 +288,7 @@ test("stocktake observation actions retain selected evidence without changing re
 
   assert.deepEqual(calls, [
     "busy",
-    "prepare:file:///stocktake/fridge.heic:fridge.heic",
+    "prepare:file:///stocktake/fridge.heic:fridge.heic:3000x4000",
     "upload:stocktake-1:stocktake-observation-1:label:file:///stocktake/prepared-fridge.jpg:fridge.jpg:image/jpeg",
     "stocktake:1",
     "message:Label stocktake photo retained",
