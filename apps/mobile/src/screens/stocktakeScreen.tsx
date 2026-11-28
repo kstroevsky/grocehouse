@@ -5,6 +5,7 @@ import type { StocktakePhotoAnalysis } from "@groceries/contracts";
 import type { StocktakeItem, StocktakeObservationViewType, StocktakeSession } from "@groceries/domain";
 import { Button } from "../ui/appControls";
 import { styles } from "../ui/appStyles";
+import { BarcodeScanner } from "../ui/barcodeScanner";
 import { formatProductValue, quantity } from "../ui/displayFormatting";
 import { stocktakeScreenModel } from "../stocktake/stocktakeScreenModel";
 
@@ -42,6 +43,12 @@ export function StocktakeScreen(props: {
   onMarkOpened: (item: StocktakeItem) => void;
   onOpenProductDetail: (productId: string) => void;
   onAnalyzePhotos: () => void;
+  onResolveBarcode: (
+    requestId: string,
+    proposalId: string,
+    barcode: string,
+    barcodeType?: "upc_e",
+  ) => void | Promise<void>;
   onChooseObservation: (viewType: StocktakeObservationViewType, reanalyze?: boolean) => void;
   onTakeObservation: (viewType: StocktakeObservationViewType, reanalyze?: boolean) => void;
   onApply: () => void;
@@ -49,6 +56,7 @@ export function StocktakeScreen(props: {
   onBack: () => void;
 }) {
   const [observationViewType, setObservationViewType] = useState<StocktakeObservationViewType>("overview");
+  const [scannerFollowUpId, setScannerFollowUpId] = useState<string | null>(null);
   const model = stocktakeScreenModel(props.stocktake, props.input);
   const currentItem = model.currentItem;
   const observations = props.stocktake.observations ?? [];
@@ -199,6 +207,10 @@ export function StocktakeScreen(props: {
                     const proposal = props.analysis?.proposals.find((candidate) => candidate.proposalId === proposalId);
                     return proposal ? [proposal.displayName] : [];
                   });
+                  const barcodeProposalId = followUp.viewType === "barcode"
+                    && followUp.relatedProposalIds.length === 1
+                    ? followUp.relatedProposalIds[0]
+                    : undefined;
                   return (
                     <View style={styles.card} key={followUp.requestId}>
                       <Text style={styles.strong}>{observationViewLabel(followUp.viewType)} photo</Text>
@@ -206,6 +218,27 @@ export function StocktakeScreen(props: {
                       <Text style={styles.note}>
                         Related · {relatedNames.length > 0 ? relatedNames.join(", ") : "General stocktake"}
                       </Text>
+                      {barcodeProposalId ? (
+                        <>
+                          <Button
+                            label="Scan barcode"
+                            disabled={props.busy}
+                            onPress={() => setScannerFollowUpId(followUp.requestId)}
+                          />
+                          {scannerFollowUpId === followUp.requestId ? (
+                            <BarcodeScanner
+                              active
+                              onClose={() => setScannerFollowUpId(null)}
+                              onScanned={({ value, barcodeType }) => props.onResolveBarcode(
+                                followUp.requestId,
+                                barcodeProposalId,
+                                value,
+                                barcodeType,
+                              )}
+                            />
+                          ) : null}
+                        </>
+                      ) : null}
                       <Button
                         label={`Take ${observationViewLabel(followUp.viewType)} photo`}
                         disabled={props.busy}

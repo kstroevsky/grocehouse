@@ -4,6 +4,7 @@ import type { StocktakePhotoAnalysisInput } from "../stocktakePhotoAnalysis.js";
 import {
   collectStocktakePhotoLabelEnrichments,
   enrichStocktakePhotoAnalysisProducts,
+  resolveStocktakePhotoBarcodeFollowUp,
   validateStocktakePhotoAnalysis,
 } from "../stocktakePhotoAnalysis.js";
 
@@ -52,6 +53,69 @@ function validAnalysis() {
 
 test("stocktake photo analysis accepts linked evidence and keeps unknown quantity explicit", () => {
   assert.deepEqual(validateStocktakePhotoAnalysis(input(), validAnalysis()), validAnalysis());
+});
+
+test("stocktake barcode follow-up resolves only its related proposal and preserves quantity", () => {
+  const base = validAnalysis();
+  const analysis = validateStocktakePhotoAnalysis(input(), {
+    ...base,
+    followUps: [{
+      ...base.followUps[0],
+      requestId: "follow-up-barcode",
+      viewType: "barcode",
+      prompt: "Scan the yogurt barcode.",
+    }],
+  });
+  const resolved = resolveStocktakePhotoBarcodeFollowUp(analysis, {
+    requestId: "follow-up-barcode",
+    proposalId: "proposal-1",
+    barcode: "5410126262025",
+  });
+  assert.equal(resolved.proposals[0]?.barcode, "5410126262025");
+  assert.deepEqual(resolved.proposals[0]?.quantity, { status: "unknown" });
+  assert.deepEqual(resolved.followUps, []);
+
+  assert.throws(
+    () => resolveStocktakePhotoBarcodeFollowUp(analysis, {
+      requestId: "follow-up-barcode",
+      proposalId: "another-proposal",
+      barcode: "5410126262025",
+    }),
+    /does not reference proposal/,
+  );
+
+  assert.throws(
+    () => resolveStocktakePhotoBarcodeFollowUp(analysis, {
+      requestId: "missing-follow-up",
+      proposalId: "proposal-1",
+      barcode: "5410126262025",
+    }),
+    /was not found/,
+  );
+
+  assert.throws(
+    () => resolveStocktakePhotoBarcodeFollowUp({
+      ...analysis,
+      followUps: [{ ...analysis.followUps[0]!, viewType: "label" }],
+    }, {
+      requestId: "follow-up-barcode",
+      proposalId: "proposal-1",
+      barcode: "5410126262025",
+    }),
+    /not a barcode request/,
+  );
+
+  assert.throws(
+    () => resolveStocktakePhotoBarcodeFollowUp({
+      ...analysis,
+      proposals: [{ ...analysis.proposals[0]!, barcode: "4006381333931" }],
+    }, {
+      requestId: "follow-up-barcode",
+      proposalId: "proposal-1",
+      barcode: "5410126262025",
+    }),
+    /already has a different barcode/,
+  );
 });
 
 test("stocktake photo analysis discards analyzer product IDs and derives trusted product identity", async () => {

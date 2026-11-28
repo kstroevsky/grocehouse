@@ -1,6 +1,5 @@
-import { CameraView, useCameraPermissions, type BarcodeScanningResult } from "expo-camera";
-import { useEffect, useMemo, useRef, useState } from "react";
-import { BackHandler, Image, Pressable, Text, TextInput, View } from "react-native";
+import { useEffect, useMemo, useState } from "react";
+import { Image, Pressable, Text, TextInput, View } from "react-native";
 import type { ReceiptLineCandidate } from "@groceries/domain";
 import {
   recoveryPhotoMediaSource,
@@ -12,6 +11,7 @@ import {
 } from "../../api";
 import { Button, SmallButton } from "../../ui/appControls";
 import { styles } from "../../ui/appStyles";
+import { BarcodeScanner } from "../../ui/barcodeScanner";
 import { euro, formatProductValue, isUnresolvedProductId, quantity } from "../../ui/displayFormatting";
 import type { PendingRecoveryUpload } from "../intake/receiptIntakeWorkflow";
 import { recoveryCropLayout } from "../intake/recoveryCrop";
@@ -371,48 +371,10 @@ export function ProductIdentitySection(props: {
   const [externalResults, setExternalResults] = useState<ExternalProductCandidate[]>([]);
   const [externalResultsLineId, setExternalResultsLineId] = useState<string | null>(null);
   const [scannerLineId, setScannerLineId] = useState<string | null>(null);
-  const [scannerError, setScannerError] = useState<string | null>(null);
-  const [permission, requestPermission] = useCameraPermissions();
-  const scanLockedRef = useRef(false);
-  const lastScannedRef = useRef<string | null>(null);
-
-  useEffect(() => {
-    if (!scannerLineId) return;
-    const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
-      setScannerLineId(null);
-      return true;
-    });
-    return () => subscription.remove();
-  }, [scannerLineId]);
 
   const filteredProducts = props.products
     .filter((product) => product.displayName.toLowerCase().includes(props.search.trim().toLowerCase()))
     .slice(0, 8);
-
-  async function startScanner(line: ReceiptLineCandidate) {
-    const currentPermission = permission?.granted ? permission : await requestPermission();
-    if (!currentPermission.granted) {
-      setScannerError("Camera permission is required to scan a barcode.");
-      return;
-    }
-    scanLockedRef.current = false;
-    lastScannedRef.current = null;
-    setScannerError(null);
-    setScannerLineId(line.id);
-  }
-
-  function handleBarcodeScanned(line: ReceiptLineCandidate, result: BarcodeScanningResult) {
-    const scannedValue = result.data.trim();
-    if (!scannedValue || scanLockedRef.current || lastScannedRef.current === scannedValue) return;
-    scanLockedRef.current = true;
-    lastScannedRef.current = scannedValue;
-    setBarcode(scannedValue);
-    setScannerLineId(null);
-    const barcodeType = result.type === "upc_e" ? "upc_e" : undefined;
-    void props.onBarcodeLookup(line, scannedValue, barcodeType).finally(() => {
-      scanLockedRef.current = false;
-    });
-  }
 
   async function searchExternal(line: ReceiptLineCandidate) {
     const query = externalQuery.trim();
@@ -519,7 +481,7 @@ export function ProductIdentitySection(props: {
                         label={`Scan barcode for ${line.rawText}`}
                         text="Scan"
                         disabled={props.disabled}
-                        onPress={() => void startScanner(line)}
+                        onPress={() => setScannerLineId(line.id)}
                       />
                       <SmallButton
                         label={`Look up exact barcode for ${line.rawText}`}
@@ -528,18 +490,15 @@ export function ProductIdentitySection(props: {
                         onPress={() => props.onBarcodeLookup(line, barcode.trim())}
                       />
                     </View>
-                    {scannerError ? <Text accessibilityRole="alert" style={styles.error}>{scannerError}</Text> : null}
                     {scannerLineId === line.id ? (
-                      <View style={styles.scannerCard}>
-                        <CameraView
-                          style={styles.cameraPreview}
-                          facing="back"
-                          barcodeScannerSettings={{ barcodeTypes: ["ean13", "ean8", "upc_a", "upc_e", "itf14"] }}
-                          onBarcodeScanned={(result) => handleBarcodeScanned(line, result)}
-                        />
-                        <Text style={styles.note}>Center the product barcode in the camera view.</Text>
-                        <Button label="Close scanner" secondary onPress={() => setScannerLineId(null)} />
-                      </View>
+                      <BarcodeScanner
+                        active
+                        onClose={() => setScannerLineId(null)}
+                        onScanned={({ value, barcodeType }) => {
+                          setBarcode(value);
+                          return props.onBarcodeLookup(line, value, barcodeType);
+                        }}
+                      />
                     ) : null}
 
                     <Text style={styles.sectionTitle}>Search product catalogue</Text>
