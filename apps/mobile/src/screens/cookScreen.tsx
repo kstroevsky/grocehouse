@@ -208,9 +208,10 @@ export function CookScreen(props: CookScreenProps) {
   }>>([{ key: 1, productId: "", quantityInput: "1" }]);
   const [nextRecipeIngredientKey, setNextRecipeIngredientKey] = useState(2);
   const [mealQuantityInputs, setMealQuantityInputs] = useState<Record<string, string>>({});
+  const [mealPercentageInputs, setMealPercentageInputs] = useState<Record<string, string>>({});
   const [mealMemberInputs, setMealMemberInputs] = useState<Record<string, string>>({});
   const [mealEventAtInputs, setMealEventAtInputs] = useState<Record<string, string>>({});
-  const [mealHalfBasisInputs, setMealHalfBasisInputs] = useState<Record<string, "original" | "remaining">>({});
+  const [mealPortionBasisInputs, setMealPortionBasisInputs] = useState<Record<string, "original" | "remaining">>({});
   const [reviewedIngredientAmounts, setReviewedIngredientAmounts] = useState<{
     preview: RecipePreview | null;
     byPath: Record<string, string>;
@@ -287,22 +288,31 @@ export function CookScreen(props: CookScreenProps) {
         {activePreparedDishes.length === 0 ? <Text style={styles.empty}>No active prepared dishes.</Text> : null}
         {activePreparedDishes.map((dish) => {
           const mealQuantity = positiveNumber(mealQuantityInputs[dish.preparationId] ?? "");
+          const mealPercentage = positiveNumber(mealPercentageInputs[dish.preparationId] ?? "");
           const selectedMealMemberId = mealMemberInputs[dish.preparationId] ?? currentMemberId;
           const mealEventAt = normalizedEventAt(mealEventAtInputs[dish.preparationId] ?? "");
-          const halfBasis = mealHalfBasisInputs[dish.preparationId];
+          const portionBasis = mealPortionBasisInputs[dish.preparationId];
           const meal = mealEventAt === null ? null : {
             ...(selectedMealMemberId && selectedMealMemberId !== currentMemberId
               ? { memberId: selectedMealMemberId }
               : {}),
             ...(mealEventAt ? { eventAt: mealEventAt } : {}),
           };
-          const halfQuantity = halfBasis === "original"
+          const halfQuantity = portionBasis === "original"
             ? dish.outputQuantity / 2
-            : halfBasis === "remaining"
+            : portionBasis === "remaining"
               ? dish.remaining / 2
               : null;
           const halfExceedsRemaining = halfQuantity !== null
             && halfQuantity - dish.remaining > EPSILON;
+          const percentageValid = mealPercentage !== null && mealPercentage <= 100;
+          const percentageQuantity = portionBasis === "original" && percentageValid
+            ? dish.outputQuantity * mealPercentage / 100
+            : portionBasis === "remaining" && percentageValid
+              ? dish.remaining * mealPercentage / 100
+              : null;
+          const percentageExceedsRemaining = percentageQuantity !== null
+            && percentageQuantity - dish.remaining > EPSILON;
           const canRecordMeal = mealQuantity !== null
             && mealQuantity - dish.remaining <= EPSILON
             && meal !== null;
@@ -312,6 +322,10 @@ export function CookScreen(props: CookScreenProps) {
           const canEatHalf = halfQuantity !== null
             && halfQuantity > EPSILON
             && !halfExceedsRemaining
+            && meal !== null;
+          const canRecordPercentage = percentageQuantity !== null
+            && percentageQuantity > EPSILON
+            && !percentageExceedsRemaining
             && meal !== null;
           const canEatAll = dish.remaining > EPSILON && meal !== null;
           return (
@@ -341,19 +355,19 @@ export function CookScreen(props: CookScreenProps) {
               </View>
               <View style={styles.correctionRow}>
                 <SmallButton
-                  label={`Use original prepared amount as half basis for ${dish.outputProductName}`}
-                  text={halfBasis === "original" ? "Original ✓" : "Original"}
+                  label={`Use original prepared amount as portion basis for ${dish.outputProductName}`}
+                  text={portionBasis === "original" ? "Original ✓" : "Original"}
                   disabled={props.busy}
-                  onPress={() => setMealHalfBasisInputs((current) => ({
+                  onPress={() => setMealPortionBasisInputs((current) => ({
                     ...current,
                     [dish.preparationId]: "original",
                   }))}
                 />
                 <SmallButton
-                  label={`Use current remaining amount as half basis for ${dish.outputProductName}`}
-                  text={halfBasis === "remaining" ? "Remaining ✓" : "Remaining"}
+                  label={`Use current remaining amount as portion basis for ${dish.outputProductName}`}
+                  text={portionBasis === "remaining" ? "Remaining ✓" : "Remaining"}
                   disabled={props.busy}
-                  onPress={() => setMealHalfBasisInputs((current) => ({
+                  onPress={() => setMealPortionBasisInputs((current) => ({
                     ...current,
                     [dish.preparationId]: "remaining",
                   }))}
@@ -369,16 +383,51 @@ export function CookScreen(props: CookScreenProps) {
                   }}
                 />
               </View>
-              {halfBasis === undefined ? (
-                <Text style={styles.note}>Choose Original or Remaining before recording half.</Text>
+              {portionBasis === undefined ? (
+                <Text style={styles.note}>Choose Original or Remaining before recording half or a percentage.</Text>
               ) : halfExceedsRemaining ? (
                 <Text style={styles.warningText}>Half of original prepared amount exceeds the remaining dish.</Text>
               ) : (
                 <Text style={styles.note}>
-                  {halfBasis === "original" ? "Half of original prepared amount" : "Half of current remainder"}
+                  {portionBasis === "original" ? "Half of original prepared amount" : "Half of current remainder"}
                   {` · ${quantity(halfQuantity ?? 0, dish.unit)}`}
                 </Text>
               )}
+              <View style={styles.correctionRow}>
+                <TextInput
+                  accessibilityLabel={`Eaten percentage for ${dish.outputProductName}`}
+                  style={styles.correctionInput}
+                  value={mealPercentageInputs[dish.preparationId] ?? ""}
+                  onChangeText={(value) => setMealPercentageInputs((current) => ({
+                    ...current,
+                    [dish.preparationId]: value,
+                  }))}
+                  editable={!props.busy}
+                  keyboardType="decimal-pad"
+                  placeholder="Percent"
+                />
+                <Text style={styles.label}>%</Text>
+                <SmallButton
+                  label={`Record eaten percentage for ${dish.outputProductName}`}
+                  text="Record %"
+                  disabled={props.busy || !canRecordPercentage}
+                  onPress={() => {
+                    if (percentageQuantity !== null && !percentageExceedsRemaining && meal) {
+                      props.onEatPreparedDish(dish, percentageQuantity, meal);
+                    }
+                  }}
+                />
+              </View>
+              {mealPercentage !== null && mealPercentage > 100 ? (
+                <Text style={styles.warningText}>Percentage must be 100 or less.</Text>
+              ) : percentageExceedsRemaining ? (
+                <Text style={styles.warningText}>Percentage of original prepared amount exceeds the remaining dish.</Text>
+              ) : percentageQuantity !== null ? (
+                <Text style={styles.note}>
+                  {`${mealPercentage}% of ${portionBasis === "original" ? "original prepared amount" : "current remainder"}`}
+                  {` · ${quantity(percentageQuantity, dish.unit)}`}
+                </Text>
+              ) : null}
               <View style={styles.correctionRow}>
                 <TextInput
                   accessibilityLabel={`Eaten amount for ${dish.outputProductName}`}
