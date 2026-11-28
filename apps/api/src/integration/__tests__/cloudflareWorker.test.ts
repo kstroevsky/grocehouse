@@ -294,6 +294,19 @@ test("Cloudflare Worker rejects an invalid remote inference timeout", async (con
 test("Cloudflare Worker leaves receipt routes disabled until a Worker-safe extractor is configured", async (context) => {
   const db = await createTestDatabase();
   context.after(() => db.close());
+  await db.query("INSERT INTO households(id, display_name) VALUES($1,$2)", [
+    access.householdId,
+    "Cloudflare Worker household",
+  ]);
+  await db.query("INSERT INTO members(id, display_name) VALUES($1,$2)", [
+    access.memberId,
+    "Cloudflare Worker member",
+  ]);
+  await db.query("INSERT INTO household_memberships(household_id, member_id) VALUES($1,$2)", [
+    access.householdId,
+    access.memberId,
+  ]);
+  const session = await issueHouseholdSession(db, access, new Date(Date.now() + 60_000));
   let closeCalls = 0;
   const worker = createCloudflareWorker({
     async openDatabase() {
@@ -316,7 +329,9 @@ test("Cloudflare Worker leaves receipt routes disabled until a Worker-safe extra
   };
 
   const response = await worker.fetch(
-    new Request("https://worker.example/receipt-intakes/cloudflare-intake-001"),
+    new Request("https://worker.example/receipt-intakes/cloudflare-intake-001", {
+      headers: { authorization: `Bearer ${session.token}` },
+    }),
     env,
   );
   assert.equal(response.status, 404);

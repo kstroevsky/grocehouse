@@ -1,0 +1,19 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "grocehouse-api-pilot",
+  "main": "src/cloudflareWorker.ts",
+  "compatibility_date": "2026-11-28",
+  "compatibility_flags": ["nodejs_compat"],
+  "hyperdrive": [
+    {
+      "binding": "HYPERDRIVE",
+      "id": "replace-with-hyperdrive-id"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "RECEIPT_MEDIA",
+      "bucket_name": "grocehouse-receipt-media-pilot"
+    }
+  ]
+}
