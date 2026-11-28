@@ -32,12 +32,14 @@ function photoQuantityLabel(proposal: StocktakePhotoAnalysis["proposals"][number
 export function StocktakeScreen(props: {
   stocktake: StocktakeSession;
   analysis: StocktakePhotoAnalysis | null;
+  openableLotIds: readonly string[];
   input: string;
   busy: boolean;
   message: string | null;
   error: string | null;
   onInputChange: (value: string) => void;
   onReviewItem: (item: StocktakeItem, action: "count" | "skip") => void;
+  onMarkOpened: (item: StocktakeItem) => void;
   onAnalyzePhotos: () => void;
   onChooseObservation: (viewType: StocktakeObservationViewType) => void;
   onTakeObservation: (viewType: StocktakeObservationViewType) => void;
@@ -49,6 +51,11 @@ export function StocktakeScreen(props: {
   const model = stocktakeScreenModel(props.stocktake, props.input);
   const currentItem = model.currentItem;
   const observations = props.stocktake.observations ?? [];
+  const openedProposalId = currentItem && props.openableLotIds.includes(currentItem.lotId)
+    ? props.analysis?.proposals.find((proposal) => (
+      proposal.stocktakeItemId === currentItem.id && proposal.packageState === "opened"
+    ))?.proposalId
+    : undefined;
 
   return (
     <View style={styles.screen}>
@@ -134,6 +141,14 @@ export function StocktakeScreen(props: {
                       secondary
                       disabled={props.busy}
                       onPress={() => props.onInputChange(String(countProposal.value))}
+                    />
+                  ) : null}
+                  {proposal.proposalId === openedProposalId && matchedItem ? (
+                    <Button
+                      label={`Mark ${matchedItem.displayName} opened`}
+                      secondary
+                      disabled={props.busy}
+                      onPress={() => props.onMarkOpened(matchedItem)}
                     />
                   ) : null}
                 </View>
