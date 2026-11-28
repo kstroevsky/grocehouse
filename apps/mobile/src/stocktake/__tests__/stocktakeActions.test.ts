@@ -301,6 +301,45 @@ test("stocktake observation actions retain selected evidence without changing re
   assert.deepEqual(active.items, []);
 });
 
+test("stocktake camera evidence records a capture time for source provenance", async () => {
+  let capturedAt: string | undefined;
+  const runtime: StocktakeObservationActionsRuntime = {
+    runBusy: async (work) => {
+      await work();
+      return true;
+    },
+    currentStocktake: stocktake,
+    requestCameraPermission: async () => ({ granted: true }),
+    chooseImage: async () => ({ canceled: true }),
+    takeImage: async () => ({
+      canceled: false,
+      assets: [{ uri: "file:///stocktake/camera.jpg", fileName: "camera.jpg" }],
+    }),
+    prepareObservationImage: async (source) => ({
+      uri: source.uri,
+      originalName: source.originalName,
+      contentType: "image/jpeg",
+      release: () => undefined,
+    }),
+    uploadObservation: async (args) => {
+      capturedAt = args.capturedAt;
+      return stocktake();
+    },
+    nextObservationId: () => "stocktake-observation-1",
+    setStocktake: () => undefined,
+    setMessage: () => undefined,
+  };
+
+  const before = Date.now();
+  await createStocktakeObservationActions(runtime).takeObservation("label");
+  const after = Date.now();
+
+  assert.ok(capturedAt);
+  const captureTime = Date.parse(capturedAt);
+  assert.ok(Number.isFinite(captureTime));
+  assert.ok(captureTime >= before && captureTime <= after);
+});
+
 test("stocktake camera evidence requires permission before capture", async () => {
   let captureCalls = 0;
   const runtime: StocktakeObservationActionsRuntime = {

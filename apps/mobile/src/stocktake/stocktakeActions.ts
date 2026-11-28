@@ -72,6 +72,7 @@ export interface StocktakeObservationActionsRuntime {
     uri: string;
     originalName: string;
     contentType?: "image/jpeg" | "image/png";
+    capturedAt?: string;
   }): Promise<StocktakeSession>;
   nextObservationId(prefix: string): string;
   setStocktake(stocktake: StocktakeSession): void;
@@ -94,6 +95,7 @@ export function createStocktakeObservationActions(runtime: StocktakeObservationA
     result: StocktakeObservationPickerResult,
     viewType: StocktakeObservationViewType,
     reanalyze: boolean,
+    capturedAt?: string,
   ): Promise<void> {
     if (result.canceled || !result.assets?.[0]) return;
     const stocktake = runtime.currentStocktake();
@@ -114,6 +116,7 @@ export function createStocktakeObservationActions(runtime: StocktakeObservationA
         uri: prepared.uri,
         originalName: prepared.originalName,
         contentType: prepared.contentType,
+        ...(capturedAt ? { capturedAt } : {}),
       });
       runtime.setStocktake(next);
       runtime.setMessage(`${stocktakeObservationViewLabel(viewType)} stocktake photo retained`);
@@ -139,7 +142,8 @@ export function createStocktakeObservationActions(runtime: StocktakeObservationA
     return runtime.runBusy(async () => {
       const permission = await runtime.requestCameraPermission();
       if (!permission.granted) throw new Error("Camera permission is required to take a stocktake photo.");
-      await retainObservation(await runtime.takeImage(), viewType, reanalyze);
+      const result = await runtime.takeImage();
+      await retainObservation(result, viewType, reanalyze, new Date().toISOString());
     });
   }
 
