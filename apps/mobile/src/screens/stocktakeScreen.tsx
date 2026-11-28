@@ -189,10 +189,15 @@ export function StocktakeScreen(props: {
                         Related · {relatedNames.length > 0 ? relatedNames.join(", ") : "General stocktake"}
                       </Text>
                       <Button
-                        label={`Use ${observationViewLabel(followUp.viewType)} purpose`}
+                        label={`Take ${observationViewLabel(followUp.viewType)} photo`}
+                        disabled={props.busy}
+                        onPress={() => props.onTakeObservation(followUp.viewType)}
+                      />
+                      <Button
+                        label={`Choose ${observationViewLabel(followUp.viewType)} photo`}
                         secondary
                         disabled={props.busy}
-                        onPress={() => setObservationViewType(followUp.viewType)}
+                        onPress={() => props.onChooseObservation(followUp.viewType)}
                       />
                     </View>
                   );

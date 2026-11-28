@@ -1525,7 +1525,7 @@ test("stocktake validates the rendered count input before dispatching review act
   expect(onCancel).toHaveBeenCalledTimes(1);
 });
 
-test("stocktake presents photo proposals and lets follow-ups select the next capture purpose", () => {
+test("stocktake presents photo proposals and lets follow-ups capture the requested view directly", () => {
   const stocktake = {
     ...openStocktake(),
     observations: [{
@@ -1541,6 +1541,7 @@ test("stocktake presents photo proposals and lets follow-ups select the next cap
   const onInputChange = jest.fn();
   const onReviewItem = jest.fn();
   const onMarkOpened = jest.fn();
+  const onChooseObservation = jest.fn();
   const onTakeObservation = jest.fn();
   render(
     <StocktakeScreen
@@ -1587,7 +1588,7 @@ test("stocktake presents photo proposals and lets follow-ups select the next cap
       onReviewItem={onReviewItem}
       onMarkOpened={onMarkOpened}
       onAnalyzePhotos={onAnalyzePhotos}
-      onChooseObservation={jest.fn()}
+      onChooseObservation={onChooseObservation}
       onTakeObservation={onTakeObservation}
       onApply={jest.fn()}
       onCancel={jest.fn()}
@@ -1613,9 +1614,10 @@ test("stocktake presents photo proposals and lets follow-ups select the next cap
   expect(onMarkOpened).toHaveBeenCalledWith(stocktake.items[0]);
   expect(onReviewItem).not.toHaveBeenCalled();
 
-  fireEvent.press(screen.getByRole("button", { name: "Use Barcode purpose" }));
-  fireEvent.press(screen.getByRole("button", { name: "Take stocktake photo" }));
+  fireEvent.press(screen.getByRole("button", { name: "Take Barcode photo" }));
   expect(onTakeObservation).toHaveBeenCalledWith("barcode");
+  fireEvent.press(screen.getByRole("button", { name: "Choose Barcode photo" }));
+  expect(onChooseObservation).toHaveBeenCalledWith("barcode");
 });
 
 test("stocktake withholds photo-count prefill while compatible quantities still conflict", () => {
