@@ -29,6 +29,8 @@ import {
   renewReceiptConfirmationOperation,
   replaceCachedStocktake,
   replacePantryCache,
+  restoreHouseholdTransferPendingOutbox,
+  snapshotHouseholdTransferPendingOutbox,
   type ReceiptSessionRow,
 } from "../../localDb";
 import { migrateLocalDatabase, type LocalMigrationDatabase } from "../../localDb/localDbMigrations";
@@ -471,6 +473,45 @@ async function createConfirmedLot(server: ApiTestServer, intakeId: string) {
   }>().pantry.find((candidate) => candidate.remaining > 0);
   assert.ok(lot, "The receipt fixture should create at least one positive stock lot");
   return lot;
+}
+
+function transferredStockActionCoordinator(server: ApiTestServer, database: SQLiteDatabase) {
+  return createMobileOutboxReplayCoordinatorFromBindings({
+    application: replayApplication(database),
+    replay: {
+      pendingRows: () => pendingOutbox(database, access),
+      claim: (id) => markOperationSending(database, access, id),
+      dispatch: async (row) => {
+        const payload = JSON.parse(row.payload_json) as {
+          lotId: string;
+          kind: "consume" | "discard";
+          expectedRemaining?: number;
+          quantity: number;
+          unit: "piece" | "g" | "ml";
+        };
+        assert.equal(row.kind, payload.kind);
+        const response = await server.app.inject({
+          method: "POST",
+          url: `/lots/${encodeURIComponent(payload.lotId)}/action`,
+          headers: accessHeaders,
+          payload: {
+            operationId: row.operation_id,
+            kind: payload.kind,
+            ...(payload.expectedRemaining !== undefined ? { expectedRemaining: payload.expectedRemaining } : {}),
+            quantity: payload.quantity,
+            unit: payload.unit,
+            eventAt: row.event_at,
+          },
+        });
+        assert.equal(response.statusCode, 200, response.body);
+        return { kind: "stock_action" as const, payload, result: response.json() };
+      },
+      clear: (id) => clearOperation(database, access, id),
+      markFailed: (id, error) => markOperationFailed(database, access, id, error),
+      markPending: (id, error) => markOperationPending(database, access, id, error),
+      releaseRecoveryPhotoSource: () => undefined,
+    },
+  });
 }
 
 test("partial confirmation replay keeps one successor operation after queue clear failure and restart", async () => {
@@ -999,6 +1040,168 @@ test("lost stock-action response replays one server effect from the reopened dur
   } finally {
     testDatabase.close();
     temporary.cleanup();
+  }
+});
+
+test("transferred uncommitted stock action replays once and stays cleared after destination restart", async (context) => {
+  const server = await createApiTestServer();
+  context.after(() => server.app.close());
+  const lot = await createConfirmedLot(server, "r07-tu01");
+  const quantity = lot.remaining / 4;
+  const operationId = "r07-transfer-uncommitted-consume";
+  const eventAt = "2026-11-26T02:00:00.000Z";
+  const sourceTemporary = temporaryDatabasePath();
+  const destinationTemporary = temporaryDatabasePath();
+  const sourceDatabase = await openMigratedDatabase(sourceTemporary.filename);
+  let destinationDatabase = await openMigratedDatabase(destinationTemporary.filename);
+
+  try {
+    await enqueueOperation(sourceDatabase.database, access, {
+      operationId,
+      kind: "consume",
+      payload: {
+        lotId: lot.lotId,
+        kind: "consume",
+        expectedRemaining: lot.remaining,
+        quantity,
+        unit: lot.unit,
+      },
+      eventAt,
+    });
+    const operations = await snapshotHouseholdTransferPendingOutbox(sourceDatabase.database, access);
+    assert.deepEqual(
+      await restoreHouseholdTransferPendingOutbox(destinationDatabase.database, access, {
+        content: "mobile_outbox_v1",
+        memberId: access.memberId,
+        operations,
+      }),
+      { inserted: 1, existing: 0 },
+    );
+    assert.deepEqual(
+      (await pendingOutbox(destinationDatabase.database, access)).map((row) => row.operation_id),
+      [operationId],
+    );
+
+    const replayed = await transferredStockActionCoordinator(server, destinationDatabase.database)
+      .replayThroughOperation(operationId);
+    assert.ok(
+      replayed,
+      (await outboxOperation(destinationDatabase.database, access, operationId))?.last_error
+        ?? "Transferred operation did not replay",
+    );
+    assert.equal(replayed?.kind, "stock_action");
+    assert.equal(await outboxOperation(destinationDatabase.database, access, operationId), null);
+
+    const movementCount = await server.db.query<{ count: number | string } & Record<string, unknown>>(
+      `SELECT count(*) AS count
+         FROM stock_movements movement
+         JOIN operation_intents intent
+           ON intent.id=movement.operation_id
+          AND intent.household_id=movement.household_id
+        WHERE intent.household_id=$1
+          AND intent.client_operation_id=$2`,
+      [access.householdId, operationId],
+    );
+    assert.equal(Number(movementCount.rows[0]?.count), 1);
+    const restoredLot = await server.db.query<{ remaining_quantity: number | string } & Record<string, unknown>>(
+      "SELECT remaining_quantity FROM stock_lots WHERE household_id=$1 AND id=$2",
+      [access.householdId, lot.lotId],
+    );
+    assert.equal(Number(restoredLot.rows[0]?.remaining_quantity), lot.remaining - quantity);
+
+    destinationDatabase.close();
+    destinationDatabase = await openMigratedDatabase(destinationTemporary.filename);
+    await recoverInterruptedOperations(destinationDatabase.database, access);
+    assert.deepEqual(await pendingOutbox(destinationDatabase.database, access), []);
+    assert.equal(await outboxOperation(destinationDatabase.database, access, operationId), null);
+  } finally {
+    sourceDatabase.close();
+    destinationDatabase.close();
+    sourceTemporary.cleanup();
+    destinationTemporary.cleanup();
+  }
+});
+
+test("transferred pending stock action clears after replaying an already committed server intent", async (context) => {
+  const server = await createApiTestServer();
+  context.after(() => server.app.close());
+  const lot = await createConfirmedLot(server, "r07-tc01");
+  const quantity = lot.remaining / 4;
+  const operationId = "r07-transfer-committed-consume";
+  const eventAt = "2026-11-26T02:05:00.000Z";
+  const sourceTemporary = temporaryDatabasePath();
+  const destinationTemporary = temporaryDatabasePath();
+  const sourceDatabase = await openMigratedDatabase(sourceTemporary.filename);
+  let destinationDatabase = await openMigratedDatabase(destinationTemporary.filename);
+
+  try {
+    await enqueueOperation(sourceDatabase.database, access, {
+      operationId,
+      kind: "consume",
+      payload: {
+        lotId: lot.lotId,
+        kind: "consume",
+        expectedRemaining: lot.remaining,
+        quantity,
+        unit: lot.unit,
+      },
+      eventAt,
+    });
+    const operations = await snapshotHouseholdTransferPendingOutbox(sourceDatabase.database, access);
+
+    const committed = await server.app.inject({
+      method: "POST",
+      url: `/lots/${encodeURIComponent(lot.lotId)}/action`,
+      headers: accessHeaders,
+      payload: {
+        operationId,
+        kind: "consume",
+        expectedRemaining: lot.remaining,
+        quantity,
+        unit: lot.unit,
+        eventAt,
+      },
+    });
+    assert.equal(committed.statusCode, 200, committed.body);
+    const committedBody = committed.json();
+
+    await restoreHouseholdTransferPendingOutbox(destinationDatabase.database, access, {
+      content: "mobile_outbox_v1",
+      memberId: access.memberId,
+      operations,
+    });
+    const replayed = await transferredStockActionCoordinator(server, destinationDatabase.database)
+      .replayThroughOperation(operationId);
+    assert.equal(replayed?.kind, "stock_action");
+    assert.deepEqual(replayed?.result, committedBody);
+    assert.equal(await outboxOperation(destinationDatabase.database, access, operationId), null);
+
+    const movementCount = await server.db.query<{ count: number | string } & Record<string, unknown>>(
+      `SELECT count(*) AS count
+         FROM stock_movements movement
+         JOIN operation_intents intent
+           ON intent.id=movement.operation_id
+          AND intent.household_id=movement.household_id
+        WHERE intent.household_id=$1
+          AND intent.client_operation_id=$2`,
+      [access.householdId, operationId],
+    );
+    assert.equal(Number(movementCount.rows[0]?.count), 1);
+    const restoredLot = await server.db.query<{ remaining_quantity: number | string } & Record<string, unknown>>(
+      "SELECT remaining_quantity FROM stock_lots WHERE household_id=$1 AND id=$2",
+      [access.householdId, lot.lotId],
+    );
+    assert.equal(Number(restoredLot.rows[0]?.remaining_quantity), lot.remaining - quantity);
+
+    destinationDatabase.close();
+    destinationDatabase = await openMigratedDatabase(destinationTemporary.filename);
+    await recoverInterruptedOperations(destinationDatabase.database, access);
+    assert.deepEqual(await pendingOutbox(destinationDatabase.database, access), []);
+  } finally {
+    sourceDatabase.close();
+    destinationDatabase.close();
+    sourceTemporary.cleanup();
+    destinationTemporary.cleanup();
   }
 });
 

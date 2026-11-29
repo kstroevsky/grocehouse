@@ -266,7 +266,7 @@ export function assertOperationPayloadCompatible(
   }
 }
 
-export function recoveredOutboxState(state: OutboxState): OutboxState {
+export function recoveredOutboxState(state: OutboxState): Exclude<OutboxState, "sending"> {
   return state === "sending" ? "pending" : state;
 }
 

@@ -185,6 +185,24 @@ function retainedAttempt(sessionId = "import-existing"): HouseholdTransferImport
   };
 }
 
+function transferPendingState() {
+  return {
+    content: "mobile_outbox_v1" as const,
+    memberId: "member-transfer",
+    operations: [{
+      operationId: "transfer-pending-0001",
+      kind: "consume",
+      payloadJson: '{"kind":"consume","lotId":"lot:one","quantity":1,"unit":"piece"}',
+      payloadHash: "fnv1a32:12345678",
+      eventAt: "2026-11-26T01:05:00.000Z",
+      state: "pending" as const,
+      attempts: 1,
+      lastError: "offline",
+      createdAt: "2026-11-26T01:05:00.000Z",
+    }],
+  };
+}
+
 beforeEach(() => {
   fileSystem.__files.clear();
   fileSystem.__deletedUris.length = 0;
@@ -352,4 +370,87 @@ test("successful resumed import uploads missing chunks, clears persistence, and 
   expect(uploadImportChunk).toHaveBeenCalledWith(attempt.sessionId, 0, "1,2,3");
   expect(onAttemptChange).toHaveBeenLastCalledWith(null);
   expect(fileSystem.__files.has(attempt.fileUri)).toBe(false);
+});
+
+test("pending transfer state is restored before import persistence and retained archive are cleared", async () => {
+  const attempt = retainedAttempt("import-pending-state");
+  fileSystem.__files.set(attempt.fileUri, Uint8Array.from([1, 2, 3]));
+  fetchImport.mockResolvedValueOnce(importStatus(attempt.sessionId));
+  finalizeImport.mockResolvedValueOnce({
+    insertedRecords: 1,
+    existingRecords: 2,
+    pendingState: transferPendingState(),
+  });
+  const events: string[] = [];
+  const onAttemptChange = jest.fn(async (next: HouseholdTransferImportAttempt | null) => {
+    events.push(next ? "persist" : "clear");
+  });
+  const restorePendingState = jest.fn(async () => {
+    expect(fileSystem.__files.has(attempt.fileUri)).toBe(true);
+    events.push("restore");
+  });
+
+  await expect(importHouseholdTransferArchive(attempt, onAttemptChange, restorePendingState)).resolves.toEqual({
+    insertedRecords: 1,
+    existingRecords: 2,
+  });
+
+  expect(restorePendingState).toHaveBeenCalledWith(transferPendingState());
+  expect(events).toEqual(["restore", "clear"]);
+  expect(fileSystem.__files.has(attempt.fileUri)).toBe(false);
+});
+
+test("pending-state restore failure retains the import attempt and archive for an idempotent retry", async () => {
+  const attempt = retainedAttempt("import-pending-retry");
+  fileSystem.__files.set(attempt.fileUri, Uint8Array.from([1, 2, 3]));
+  fetchImport
+    .mockResolvedValueOnce(importStatus(attempt.sessionId))
+    .mockResolvedValueOnce(importStatus(attempt.sessionId));
+  finalizeImport
+    .mockResolvedValueOnce({
+      insertedRecords: 3,
+      existingRecords: 0,
+      pendingState: transferPendingState(),
+    })
+    .mockResolvedValueOnce({
+      insertedRecords: 0,
+      existingRecords: 3,
+      pendingState: transferPendingState(),
+    });
+  const onAttemptChange = jest.fn(async () => {});
+  const failedRestore = jest.fn(async () => {
+    throw new Error("local restore failed");
+  });
+
+  await expect(importHouseholdTransferArchive(attempt, onAttemptChange, failedRestore))
+    .rejects.toThrow("local restore failed");
+  expect(onAttemptChange).not.toHaveBeenCalled();
+  expect(fileSystem.__files.has(attempt.fileUri)).toBe(true);
+
+  const successfulRestore = jest.fn(async () => {});
+  await expect(importHouseholdTransferArchive(attempt, onAttemptChange, successfulRestore)).resolves.toEqual({
+    insertedRecords: 0,
+    existingRecords: 3,
+  });
+  expect(successfulRestore).toHaveBeenCalledWith(transferPendingState());
+  expect(onAttemptChange).toHaveBeenCalledWith(null);
+  expect(fileSystem.__files.has(attempt.fileUri)).toBe(false);
+});
+
+test("pending transfer state without a local restore target retains the import for retry", async () => {
+  const attempt = retainedAttempt("import-pending-no-restore");
+  fileSystem.__files.set(attempt.fileUri, Uint8Array.from([1, 2, 3]));
+  fetchImport.mockResolvedValueOnce(importStatus(attempt.sessionId));
+  finalizeImport.mockResolvedValueOnce({
+    insertedRecords: 1,
+    existingRecords: 0,
+    pendingState: transferPendingState(),
+  });
+  const onAttemptChange = jest.fn(async () => {});
+
+  await expect(importHouseholdTransferArchive(attempt, onAttemptChange))
+    .rejects.toThrow("Transfer archive contains pending work but no local restore target is available");
+
+  expect(onAttemptChange).not.toHaveBeenCalled();
+  expect(fileSystem.__files.has(attempt.fileUri)).toBe(true);
 });

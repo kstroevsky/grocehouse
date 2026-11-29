@@ -11,13 +11,20 @@ import { importHouseholdTransferBackup } from "../householdBackupImport.js";
 import {
   decodeHouseholdTransferBackup,
   exportHouseholdTransferBackup,
+  householdTransferPendingState,
+  householdTransferStocktakeObservations,
 } from "../householdTransferBackup.js";
+import { createHouseholdTransferPendingState } from "../householdTransferPendingState.js";
 
 const householdId = "household:transfer";
 const memberId = "member:transfer";
 const sourceId = "source:transfer";
 const legacyHouseholdId = "household:legacy";
 const legacyMemberId = "member:legacy";
+
+function emptyPendingState(targetMemberId = memberId) {
+  return createHouseholdTransferPendingState(targetMemberId, []);
+}
 
 function sha256(buffer: Buffer): string {
   return createHash("sha256").update(buffer).digest("hex");
@@ -106,9 +113,11 @@ test("full transfer backup restores retained receipt bytes into a separate insta
     source.db,
     sourceMediaStore,
     householdId,
+    emptyPendingState(),
     new Date("2026-11-26T02:00:00Z"),
   );
-  assert.equal(exported.formatVersion, 3);
+  assert.equal(exported.formatVersion, 4);
+  assert.deepEqual(exported.pendingState, emptyPendingState());
   assert.equal(exported.media.content, "embedded_base64");
   assert.equal(exported.media.objects.length, 2);
   assert.equal(
@@ -122,6 +131,15 @@ test("full transfer backup restores retained receipt bytes into a separate insta
   assert.equal(exported.tables.receipt_sources.length, 3);
   assert.equal(exported.tables.stocktake_observations.length, 1);
   assert.equal(exported.recordCounts.stocktake_observations, 1);
+
+  const legacyV3WithObservation = JSON.parse(JSON.stringify(exported)) as {
+    formatVersion: number;
+    pendingState?: unknown;
+  };
+  legacyV3WithObservation.formatVersion = 3;
+  delete legacyV3WithObservation.pendingState;
+  const decodedLegacyV3WithObservation = decodeHouseholdTransferBackup(legacyV3WithObservation, householdId);
+  assert.equal(householdTransferStocktakeObservations(decodedLegacyV3WithObservation).length, 1);
 
   const missingObservationMedia = JSON.parse(JSON.stringify(exported)) as {
     media: { objects: Array<{ storageKey: string }> };
@@ -227,14 +245,17 @@ test("full transfer backup keeps format-v2 archives importable", async (context)
     source.db,
     sourceMediaStore,
     householdId,
+    emptyPendingState(),
     new Date("2026-11-26T03:00:00Z"),
   );
   const legacyV2 = JSON.parse(JSON.stringify(current)) as {
     formatVersion: number;
+    pendingState?: unknown;
     tables: Record<string, unknown>;
     recordCounts: Record<string, unknown>;
   };
   legacyV2.formatVersion = 2;
+  delete legacyV2.pendingState;
   delete legacyV2.tables.stocktake_observations;
   delete legacyV2.recordCounts.stocktake_observations;
 
@@ -247,6 +268,46 @@ test("full transfer backup keeps format-v2 archives importable", async (context)
   const replay = await importHouseholdTransferBackup(target.db, targetMediaStore, decoded);
   assert.equal(replay.insertedRecords, 0);
   assert.equal(replay.existingByTable.stocktake_observations, 0);
+});
+
+test("full transfer backup keeps format-v3 archives importable without pending mobile state", async (context) => {
+  const source = await createTestServer();
+  const target = await createTestServer();
+  const sourceMediaRoot = await mkdtemp(join(tmpdir(), "groceries-transfer-v3-source-"));
+  const targetMediaRoot = await mkdtemp(join(tmpdir(), "groceries-transfer-v3-target-"));
+  context.after(async () => {
+    await Promise.all([source.app.close(), target.app.close()]);
+    await Promise.all([
+      rm(sourceMediaRoot, { recursive: true, force: true }),
+      rm(targetMediaRoot, { recursive: true, force: true }),
+    ]);
+  });
+
+  const sourceMediaStore = createLocalReceiptMediaStore(sourceMediaRoot);
+  const targetMediaStore = createLocalReceiptMediaStore(targetMediaRoot);
+  await seedRetainedSource(source.db, sourceMediaStore, Buffer.from("legacy transfer v3 receipt bytes", "utf8"));
+  const current = await exportHouseholdTransferBackup(
+    source.db,
+    sourceMediaStore,
+    householdId,
+    emptyPendingState(),
+    new Date("2026-11-26T03:30:00Z"),
+  );
+  const legacyV3 = JSON.parse(JSON.stringify(current)) as {
+    formatVersion: number;
+    pendingState?: unknown;
+  };
+  legacyV3.formatVersion = 3;
+  delete legacyV3.pendingState;
+
+  const decoded = decodeHouseholdTransferBackup(legacyV3, householdId);
+  assert.equal(decoded.formatVersion, 3);
+  assert.equal(householdTransferPendingState(decoded), null);
+  const imported = await importHouseholdTransferBackup(target.db, targetMediaStore, decoded);
+  assert.equal(imported.insertedRecords > 0, true);
+
+  const replay = await importHouseholdTransferBackup(target.db, targetMediaStore, decoded);
+  assert.equal(replay.insertedRecords, 0);
 });
 
 test("full transfer backup replaces pristine legacy seed identity in a separate installation", async (context) => {
@@ -283,7 +344,7 @@ test("full transfer backup replaces pristine legacy seed identity in a separate 
   const sourceMediaStore = createLocalReceiptMediaStore(sourceMediaRoot);
   const targetMediaStore = createLocalReceiptMediaStore(targetMediaRoot);
   const decoded = decodeHouseholdTransferBackup(
-    await exportHouseholdTransferBackup(source.db, sourceMediaStore, legacyHouseholdId),
+    await exportHouseholdTransferBackup(source.db, sourceMediaStore, legacyHouseholdId, emptyPendingState(legacyMemberId)),
     legacyHouseholdId,
   );
   const imported = await importHouseholdTransferBackup(target.db, targetMediaStore, decoded);
@@ -351,6 +412,7 @@ test("full transfer backup keeps legacy seed conflicts when the destination is n
       source.db,
       createLocalReceiptMediaStore(sourceMediaRoot),
       legacyHouseholdId,
+      emptyPendingState(legacyMemberId),
     ),
     legacyHouseholdId,
   );
@@ -378,7 +440,7 @@ test("full transfer backup rejects missing retained source media instead of sile
   );
 
   await assert.rejects(
-    exportHouseholdTransferBackup(source.db, createLocalReceiptMediaStore(sourceMediaRoot), householdId),
+    exportHouseholdTransferBackup(source.db, createLocalReceiptMediaStore(sourceMediaRoot), householdId, emptyPendingState()),
     /media_storage_key must be a non-empty string/,
   );
 });
@@ -400,7 +462,7 @@ test("failed transfer media persistence rolls back destination database rows", a
   const targetMediaStore = createLocalReceiptMediaStore(targetMediaRoot);
   await seedRetainedSource(source.db, sourceMediaStore, Buffer.from("rollback receipt bytes", "utf8"));
   const decoded = decodeHouseholdTransferBackup(
-    await exportHouseholdTransferBackup(source.db, sourceMediaStore, householdId),
+    await exportHouseholdTransferBackup(source.db, sourceMediaStore, householdId, emptyPendingState()),
     householdId,
   );
   const failingMediaStore: ReceiptMediaStore = {
@@ -436,7 +498,7 @@ test("transfer decoder rejects corrupted embedded bytes before restore", async (
 
   const sourceMediaStore = createLocalReceiptMediaStore(sourceMediaRoot);
   await seedRetainedSource(source.db, sourceMediaStore, Buffer.from("uncorrupted receipt bytes", "utf8"));
-  const exported = await exportHouseholdTransferBackup(source.db, sourceMediaStore, householdId);
+  const exported = await exportHouseholdTransferBackup(source.db, sourceMediaStore, householdId, emptyPendingState());
   const corrupted = structuredClone(exported);
   corrupted.media.objects[0]!.bytesBase64 = Buffer.from("corrupted receipt bytes", "utf8").toString("base64");
 

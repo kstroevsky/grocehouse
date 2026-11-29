@@ -8,6 +8,8 @@ import {
   fetchHouseholdTransferImport,
   finalizeHouseholdTransferImport,
   uploadHouseholdTransferImportChunk,
+  type HouseholdTransferPendingOperation,
+  type HouseholdTransferPendingState,
   type HouseholdTransferImportStatus,
 } from "../api";
 import { base64ToBytes, bytesToBase64, createSha256Digest, sha256Hex } from "./transferBytes";
@@ -136,7 +138,9 @@ function validateImportIdentity(
   }
 }
 
-export async function exportHouseholdTransferArchive(): Promise<HouseholdTransferExportResult | null> {
+export async function exportHouseholdTransferArchive(
+  pendingOperations: HouseholdTransferPendingOperation[] = [],
+): Promise<HouseholdTransferExportResult | null> {
   let directoryUri: string;
   try {
     directoryUri = (await Directory.pickDirectoryAsync()).uri;
@@ -145,7 +149,7 @@ export async function exportHouseholdTransferArchive(): Promise<HouseholdTransfe
     throw error;
   }
   const directory = new Directory(directoryUri);
-  const transfer = await createHouseholdTransferExport();
+  const transfer = await createHouseholdTransferExport({ pendingOperations });
   const fileName = transferFileName();
   const file = directory.createFile(fileName, "application/json");
   const contentUriWriter = file.uri.startsWith("content://")
@@ -245,6 +249,7 @@ async function newImportAttempt(
 export async function importHouseholdTransferArchive(
   previousAttempt: HouseholdTransferImportAttempt | null,
   onAttemptChange: (attempt: HouseholdTransferImportAttempt | null) => Promise<void>,
+  restorePendingState?: (pendingState: HouseholdTransferPendingState) => Promise<void>,
 ): Promise<HouseholdTransferImportOutcome | null> {
   const attempt = previousAttempt ?? await newImportAttempt(onAttemptChange);
   if (!attempt) return null;
@@ -267,6 +272,10 @@ export async function importHouseholdTransferArchive(
   }
 
   const result = await finalizeHouseholdTransferImport(status.sessionId);
+  if (result.pendingState) {
+    if (!restorePendingState) throw new Error("Transfer archive contains pending work but no local restore target is available");
+    await restorePendingState(result.pendingState);
+  }
   await onAttemptChange(null);
   releaseImportArchive(attempt.fileUri);
   return { insertedRecords: result.insertedRecords, existingRecords: result.existingRecords };

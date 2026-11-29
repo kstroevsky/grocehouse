@@ -284,6 +284,22 @@ test("household transfer transport creates, resumes, chunks, and finalizes sessi
     missingChunkIndexes: [0],
     complete: false,
   };
+  const pendingOperation = {
+    operationId: "transfer-pending-0001",
+    kind: "consume",
+    payloadJson: '{"kind":"consume","lotId":"lot:one","quantity":1,"unit":"piece"}',
+    payloadHash: "fnv1a32:12345678",
+    eventAt: "2026-11-26T01:05:00.000Z",
+    state: "pending" as const,
+    attempts: 1,
+    lastError: "offline",
+    createdAt: "2026-11-26T01:05:00.000Z",
+  };
+  const pendingState = {
+    content: "mobile_outbox_v1" as const,
+    memberId: "member-transfer",
+    operations: [pendingOperation],
+  };
 
   await withFetch(({ input, init }) => {
     const path = new URL(String(input)).pathname;
@@ -302,9 +318,9 @@ test("household transfer transport creates, resumes, chunks, and finalizes sessi
     if (path.endsWith("/household/transfer/imports/import-12345678/chunks/0")) {
       return jsonResponse({ chunk: { index: 0, sizeBytes: 3, sha256: "b".repeat(64) } });
     }
-    return jsonResponse({ result: { insertedRecords: 2, existingRecords: 5 } });
+    return jsonResponse({ result: { insertedRecords: 2, existingRecords: 5, pendingState } });
   }, async (requests) => {
-    assert.deepEqual(await createHouseholdTransferExport(), exportSession);
+    assert.deepEqual(await createHouseholdTransferExport({ pendingOperations: [pendingOperation] }), exportSession);
     assert.equal((await fetchHouseholdTransferExportChunk(exportSession.sessionId, 0)).bytesBase64, "YWJj");
     assert.deepEqual(
       await createHouseholdTransferImport({ sizeBytes: 3, sha256: "c".repeat(64) }),
@@ -318,13 +334,27 @@ test("household transfer transport creates, resumes, chunks, and finalizes sessi
     assert.deepEqual(await finalizeHouseholdTransferImport(importSession.sessionId), {
       insertedRecords: 2,
       existingRecords: 5,
+      pendingState,
     });
 
     assert.equal(requests.length, 6);
+    assert.deepEqual(requestBody(requests[0]), { pendingOperations: [pendingOperation] });
     assert.deepEqual(requestBody(requests[2]), { sizeBytes: 3, sha256: "c".repeat(64) });
     assert.deepEqual(requestBody(requests[4]), { bytesBase64: "YWJj" });
     assert.equal(requests[5].init?.method, "POST");
   });
+});
+
+test("household transfer finalize accepts legacy results without pending state", async () => {
+  await withFetch(
+    () => jsonResponse({ result: { insertedRecords: 1, existingRecords: 4 } }),
+    async () => {
+      assert.deepEqual(await finalizeHouseholdTransferImport("import-legacy"), {
+        insertedRecords: 1,
+        existingRecords: 4,
+      });
+    },
+  );
 });
 
 test("recipe transport lists, loads, saves, previews, and cooks encoded recipe versions", async () => {
