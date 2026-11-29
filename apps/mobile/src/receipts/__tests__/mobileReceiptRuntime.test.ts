@@ -56,6 +56,7 @@ function actionBindings() {
         lookupProductBarcode: async () => undefined,
         searchExternalProducts: async () => [],
         chooseExternalProduct: async () => undefined,
+        importExternalProductForRecovery: async () => null,
         rejectProductIdentity: async () => undefined,
         decideDuplicate: async () => undefined,
       },

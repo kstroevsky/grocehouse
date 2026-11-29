@@ -46,6 +46,7 @@ export function ReceiptReviewScreen(props: {
   onBarcodeLookup: (line: ReceiptLineCandidate, barcode: string, barcodeType?: "upc_e") => Promise<void>;
   onSearchExternal: (line: ReceiptLineCandidate, query: string) => Promise<ExternalProductCandidate[]>;
   onChooseExternal: (line: ReceiptLineCandidate, product: ExternalProductCandidate) => void;
+  onImportExternalForRecovery: (product: ExternalProductCandidate) => Promise<ProductOption | null>;
   onOpenProductDetail: (productId: string) => void;
   onChooseRecoveryPhoto: () => void;
   onTakeRecoveryPhoto: () => void;
@@ -193,6 +194,8 @@ export function ReceiptReviewScreen(props: {
             onRetryUpload={props.onRetryRecoveryUpload}
             onRefresh={props.onRefreshRecoveryEvidence}
             onRetryDetection={props.onRetryRecoveryDetection}
+            onSearchExternal={props.onSearchExternal}
+            onImportExternalProduct={props.onImportExternalForRecovery}
             onAssign={props.onAssignRecoveryEvidence}
             onClearAssignment={props.onRejectProduct}
             onReject={props.onRejectRecoveryEvidence}

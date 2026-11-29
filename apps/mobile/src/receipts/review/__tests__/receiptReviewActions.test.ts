@@ -57,6 +57,10 @@ function runtime(overrides: Partial<ReceiptReviewActionsRuntime> = {}) {
       chooseExternalProduct: async (_, selected) => {
         calls.push(`external:${selected.barcode}`);
       },
+      importExternalProductForRecovery: async (selected) => {
+        calls.push(`import-external:${selected.barcode}`);
+        return product;
+      },
       rejectProductIdentity: async () => {
         calls.push("reject-product");
       },
@@ -112,11 +116,13 @@ test("recovery evidence actions preserve completion and mutation outcomes", asyn
 
   assert.equal(await actions.refreshRecoveryEvidence(), true);
   assert.equal(await actions.retryRecoveryPhotoDetection(photo), true);
+  assert.deepEqual(await actions.importExternalProductForRecovery(external), product);
   assert.equal(await actions.assignRecoveryEvidence({ photo, candidate, line, productId: product.id }), true);
   assert.equal(await actions.rejectRecoveryEvidence(photo, candidate), true);
   assert.deepEqual(state.calls, [
     "busy", "refresh-recovery",
     "busy", "retry-recovery-detection",
+    "busy", "import-external:400000000001",
     "busy", "assign:product-1",
     "busy", "reject-recovery",
   ]);

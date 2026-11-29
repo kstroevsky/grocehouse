@@ -6,6 +6,8 @@ import { unitSchema } from "./common.js";
 
 export const externalProductSearchRequestSchema = z.object({ query: z.string().trim().min(2).max(100) });
 
+export const externalProductImportRequestSchema = z.object({ barcode: z.string().trim().min(1).max(32) });
+
 export const usdaSearchRequestSchema = z.object({ query: z.string().trim().min(2).max(100) });
 
 export const usdaMapRequestSchema = z.object({ fdcId: z.number().int().positive() });

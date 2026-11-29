@@ -1,16 +1,22 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
-import { usdaMapRequestSchema, usdaSearchRequestSchema } from "@groceries/contracts";
+import {
+  externalProductImportRequestSchema,
+  usdaMapRequestSchema,
+  usdaSearchRequestSchema,
+} from "@groceries/contracts";
 import type { AccessContext } from "../../household/accessContext.js";
 import type { Database, DatabaseSession } from "../../db/client.js";
 import {
   fetchOpenPrices,
   fetchUsdaFoodDetails,
+  normalizeGtin,
   searchUsdaFoods,
   type OpenPriceObservation,
   type UsdaFoodCandidate,
 } from "../../products/productData.js";
 import {
   loadProductDetail,
+  lookupExactOpenFoodFactsProduct,
   persistOpenPrices,
   persistUsdaFoodMapping,
   readLookupCache,
@@ -27,6 +33,7 @@ interface ProductRouteDependencies {
   requireAccessibleProduct(db: DatabaseSession, householdId: string, productId: string): Promise<void>;
   loadProducts(db: DatabaseSession, householdId: string): Promise<unknown[]>;
   matchingMetricsSummary(db: DatabaseSession, householdId: string): Promise<unknown>;
+  lookupExactOpenFoodFactsProduct: typeof lookupExactOpenFoodFactsProduct;
   apiError(statusCode: number, message: string): Error & { statusCode: number };
 }
 
@@ -42,7 +49,7 @@ type ExternalProductDataRouteDependencies = Pick<
 
 type ProductCatalogRouteDependencies = Pick<
   ProductRouteDependencies,
-  "db" | "accessFor" | "loadProducts" | "matchingMetricsSummary"
+  "db" | "accessFor" | "loadProducts" | "matchingMetricsSummary" | "lookupExactOpenFoodFactsProduct" | "apiError"
 >;
 
 export function registerProductDetailRoutes(
@@ -181,11 +188,48 @@ export function registerExternalProductDataRoutes(
 
 export function registerProductCatalogRoutes(
   app: FastifyInstance,
-  { db, accessFor, loadProducts, matchingMetricsSummary }: ProductCatalogRouteDependencies,
+  {
+    db,
+    accessFor,
+    loadProducts,
+    matchingMetricsSummary,
+    lookupExactOpenFoodFactsProduct: lookupExactProduct,
+    apiError,
+  }: ProductCatalogRouteDependencies,
 ): void {
   app.get("/products", async (request) => {
     const access = accessFor(request);
     return { products: await loadProducts(db, access.householdId) };
+  });
+  app.post("/products/open-food-facts/import", async (request) => {
+    accessFor(request);
+    const parsed = externalProductImportRequestSchema.safeParse(request.body);
+    if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "A product barcode is required");
+
+    let barcode: string;
+    try {
+      barcode = normalizeGtin(parsed.data.barcode);
+    } catch (error) {
+      throw apiError(400, error instanceof Error ? error.message : "Invalid barcode");
+    }
+
+    let lookup: Awaited<ReturnType<typeof lookupExactOpenFoodFactsProduct>>;
+    try {
+      lookup = await lookupExactProduct(db, barcode);
+    } catch (error) {
+      throw apiError(502, error instanceof Error ? error.message : "Open Food Facts lookup failed");
+    }
+    const product = lookup.persistedProduct;
+    return {
+      barcode: lookup.barcode,
+      product: product ? {
+        id: product.id,
+        kind: product.kind,
+        displayName: product.displayName,
+        ...(product.barcode ? { barcode: product.barcode } : {}),
+      } : null,
+      cacheHit: lookup.cacheHit,
+    };
   });
   app.get("/matching-metrics", async (request) => {
     const access = accessFor(request);

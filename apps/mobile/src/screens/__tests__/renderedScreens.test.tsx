@@ -1999,6 +1999,7 @@ test("receipt review exposes confirmation, error feedback and navigation for a r
       onBarcodeLookup={jest.fn(async () => {})}
       onSearchExternal={jest.fn(async () => [])}
       onChooseExternal={jest.fn()}
+      onImportExternalForRecovery={jest.fn(async () => null)}
       onOpenProductDetail={jest.fn()}
       onChooseRecoveryPhoto={jest.fn()}
       onTakeRecoveryPhoto={jest.fn()}
@@ -2055,6 +2056,7 @@ test("receipt review renders and saves a missing printed total before final comp
       onBarcodeLookup={jest.fn(async () => {})}
       onSearchExternal={jest.fn(async () => [])}
       onChooseExternal={jest.fn()}
+      onImportExternalForRecovery={jest.fn(async () => null)}
       onOpenProductDetail={jest.fn()}
       onChooseRecoveryPhoto={jest.fn()}
       onTakeRecoveryPhoto={jest.fn()}
@@ -2113,6 +2115,7 @@ test("receipt review offers source recovery instead of rendering a broken retain
       onBarcodeLookup={jest.fn(async () => {})}
       onSearchExternal={jest.fn(async () => [])}
       onChooseExternal={jest.fn()}
+      onImportExternalForRecovery={jest.fn(async () => null)}
       onOpenProductDetail={jest.fn()}
       onChooseRecoveryPhoto={jest.fn()}
       onTakeRecoveryPhoto={jest.fn()}

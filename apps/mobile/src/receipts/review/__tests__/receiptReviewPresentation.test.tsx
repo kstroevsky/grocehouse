@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react-
 import { eur, type ReceiptLineCandidate } from "@groceries/domain";
 import { useCameraPermissions } from "expo-camera";
 import { BackHandler } from "react-native";
-import type { ProductOption, RecoveryPhoto } from "../../../api";
+import type { ExternalProductCandidate, ProductOption, RecoveryPhoto } from "../../../api";
 import { ProductIdentitySection, RecoveryEvidenceSection } from "../receiptReviewPresentation";
 
 jest.mock("expo-camera", () => {
@@ -196,6 +196,8 @@ test("recovery assignment exposes labelled touch targets and blocks choices whil
     onRetryUpload: jest.fn(async () => true),
     onRefresh: jest.fn(async () => true),
     onRetryDetection: jest.fn(async () => true),
+    onSearchExternal: jest.fn(async () => []),
+    onImportExternalProduct: jest.fn(async () => null),
     onAssign,
     onClearAssignment: jest.fn(),
     onReject: jest.fn(async () => true),
@@ -232,6 +234,66 @@ test("recovery assignment exposes labelled touch targets and blocks choices whil
   }));
 });
 
+test("recovery assignment imports an external catalogue result before the explicit line mutation", async () => {
+  const photo = recoveryPhoto();
+  const external: ExternalProductCandidate = {
+    barcode: "7622300318178",
+    displayName: "Philadelphia So leicht",
+    quantityText: "175 g",
+  };
+  const imported: ProductOption = {
+    id: "gtin:7622300318178",
+    kind: "packaged",
+    displayName: external.displayName,
+    barcode: external.barcode,
+  };
+  const onSearchExternal = jest.fn(async () => [external]);
+  const onImportExternalProduct = jest.fn(async () => imported);
+  const onAssign = jest.fn(async () => true);
+
+  render(
+    <RecoveryEvidenceSection
+      draftId="draft-rendered"
+      photos={[photo]}
+      pendingUpload={null}
+      lines={[line]}
+      unresolvedLines={[line]}
+      products={recoveryProducts}
+      disabled={false}
+      onChoosePhoto={jest.fn()}
+      onTakePhoto={jest.fn()}
+      onRetryUpload={jest.fn(async () => true)}
+      onRefresh={jest.fn(async () => true)}
+      onRetryDetection={jest.fn(async () => true)}
+      onSearchExternal={onSearchExternal}
+      onImportExternalProduct={onImportExternalProduct}
+      onAssign={onAssign}
+      onClearAssignment={jest.fn()}
+      onReject={jest.fn(async () => true)}
+    />,
+  );
+
+  fireEvent.press(screen.getByRole("button", { name: "Assign detection" }));
+  fireEvent.press(screen.getByRole("button", { name: "Assign detection to receipt line Whole milk" }));
+  fireEvent.changeText(screen.getByLabelText("Search products for recovery assignment"), "Philadelphia");
+  fireEvent.press(screen.getByRole("button", { name: "Search Open Food Facts" }));
+
+  await waitFor(() => expect(onSearchExternal).toHaveBeenCalledWith(line, "Philadelphia"));
+  fireEvent.press(screen.getByRole("button", { name: `Import product ${external.displayName} ${external.barcode}` }));
+  await waitFor(() => expect(onImportExternalProduct).toHaveBeenCalledWith(external));
+  expect(onAssign).not.toHaveBeenCalled();
+  expect(screen.getByRole("button", { name: `Select product ${imported.displayName}` }).props.accessibilityState)
+    .toEqual({ disabled: false, selected: true });
+
+  fireEvent.press(screen.getByRole("button", { name: "Assign to selected line" }));
+  await waitFor(() => expect(onAssign).toHaveBeenCalledWith({
+    photo,
+    candidate: photo.candidates[0],
+    line,
+    productId: imported.id,
+  }));
+});
+
 test("accepted recovery evidence exposes a direct assignment correction", () => {
   const photo = recoveryPhoto();
   photo.candidates[0] = {
@@ -263,6 +325,8 @@ test("accepted recovery evidence exposes a direct assignment correction", () => 
       onRetryUpload={jest.fn(async () => true)}
       onRefresh={jest.fn(async () => true)}
       onRetryDetection={jest.fn(async () => true)}
+      onSearchExternal={jest.fn(async () => [])}
+      onImportExternalProduct={jest.fn(async () => null)}
       onAssign={jest.fn(async () => true)}
       onClearAssignment={onClearAssignment}
       onReject={jest.fn(async () => true)}
@@ -298,6 +362,8 @@ test("recovery photos distinguish failed, in-progress, and completed empty detec
       onRetryUpload={jest.fn(async () => true)}
       onRefresh={jest.fn(async () => true)}
       onRetryDetection={onRetryDetection}
+      onSearchExternal={jest.fn(async () => [])}
+      onImportExternalProduct={jest.fn(async () => null)}
       onAssign={jest.fn(async () => true)}
       onClearAssignment={jest.fn()}
       onReject={jest.fn(async () => true)}

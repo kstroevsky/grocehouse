@@ -1009,6 +1009,9 @@ function HouseholdApp(props: {
         ? receiptReviewActions.searchExternalProducts(line, query)
         : Promise.resolve([])}
       onChooseExternal={(line, product) => receiptReviewActions?.chooseExternalProduct(line, product)}
+      onImportExternalForRecovery={(product) => receiptReviewActions
+        ? receiptReviewActions.importExternalProductForRecovery(product)
+        : Promise.resolve(null)}
       onOpenProductDetail={(productId) => openProductDetail(productId, "review")}
       onChooseRecoveryPhoto={() => receiptMediaActions?.chooseRecoveryPhoto()}
       onTakeRecoveryPhoto={() => receiptMediaActions?.takeRecoveryPhoto()}
