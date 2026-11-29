@@ -3,12 +3,63 @@ import test from "node:test";
 import {
   conversionProvenanceSchema,
   externalProductSearchRequestSchema,
+  manualProductFieldRequestSchema,
   productConversionEdgeRequestSchema,
   productUnitPreferencesRequestSchema,
   unitSchema,
   usdaMapRequestSchema,
   usdaSearchRequestSchema,
 } from "@groceries/contracts";
+
+test("manual product facts accept verified text and per-100-g nutrition only", () => {
+  assert.deepEqual(
+    manualProductFieldRequestSchema.parse({ fieldName: "ingredients", value: "  Milk, cocoa  " }),
+    { fieldName: "ingredients", value: "Milk, cocoa" },
+  );
+  assert.deepEqual(
+    manualProductFieldRequestSchema.parse({ fieldName: "allergens", value: "  Contains milk  " }),
+    { fieldName: "allergens", value: "Contains milk" },
+  );
+  assert.deepEqual(
+    manualProductFieldRequestSchema.parse({
+      fieldName: "nutriments",
+      value: {
+        "energy-kcal_100g": 64,
+        proteins_100g: 3.4,
+        fat_100g: 3.6,
+        carbohydrates_100g: null,
+      },
+    }),
+    {
+      fieldName: "nutriments",
+      value: {
+        "energy-kcal_100g": 64,
+        proteins_100g: 3.4,
+        fat_100g: 3.6,
+        carbohydrates_100g: null,
+      },
+    },
+  );
+  assert.equal(manualProductFieldRequestSchema.safeParse({ fieldName: "allergens", value: "   " }).success, false);
+  assert.equal(manualProductFieldRequestSchema.safeParse({
+    fieldName: "nutriments",
+    value: {
+      "energy-kcal_100g": null,
+      proteins_100g: null,
+      fat_100g: null,
+      carbohydrates_100g: null,
+    },
+  }).success, false);
+  assert.equal(manualProductFieldRequestSchema.safeParse({
+    fieldName: "nutriments",
+    value: {
+      "energy-kcal_100g": -1,
+      proteins_100g: null,
+      fat_100g: null,
+      carbohydrates_100g: null,
+    },
+  }).success, false);
+});
 
 test("conversion edges require a coherent unit pair and factor for complete conversions", () => {
   const valid = {

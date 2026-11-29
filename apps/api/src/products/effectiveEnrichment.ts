@@ -13,6 +13,7 @@ export interface EffectiveEnrichmentFieldRow extends Record<string, unknown> {
 
 export async function loadEffectiveEnrichmentFields(
   db: DatabaseSession,
+  householdId: string,
   productIds: readonly string[],
   fieldName: string,
 ): Promise<Map<string, EffectiveEnrichmentFieldRow>> {
@@ -25,16 +26,22 @@ export async function loadEffectiveEnrichmentFields(
             field.fetched_at, field.confidence, field.user_override
        FROM enrichment_fields field
       WHERE field.field_name=$1
-        AND field.product_id=ANY($2::text[])
+        AND field.product_id=ANY($3::text[])
         AND (
-          field.user_override=true
+          (
+            field.user_override=true
+            AND (field.household_id IS NULL OR field.household_id=$2)
+          )
           OR (
+            field.user_override=false
+            AND
             NOT EXISTS (
               SELECT 1
                 FROM enrichment_fields override_field
                WHERE override_field.product_id=field.product_id
                  AND override_field.field_name=field.field_name
                  AND override_field.user_override=true
+                 AND (override_field.household_id IS NULL OR override_field.household_id=$2)
             )
             AND NOT EXISTS (
               SELECT 1
@@ -46,8 +53,10 @@ export async function loadEffectiveEnrichmentFields(
             )
           )
         )
-      ORDER BY field.product_id, field.user_override DESC, field.fetched_at DESC, field.id DESC`,
-    [fieldName, uniqueProductIds],
+      ORDER BY field.product_id, field.user_override DESC,
+               CASE WHEN field.household_id=$2 THEN 1 ELSE 0 END DESC,
+               field.fetched_at DESC, field.id DESC`,
+    [fieldName, householdId, uniqueProductIds],
   );
 
   return new Map(result.rows.map((row) => [row.product_id, row]));

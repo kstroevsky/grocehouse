@@ -3,7 +3,9 @@ import {
   fetchProductDetail,
   mapUsdaFood,
   refreshOpenPrices,
+  saveManualProductField,
   searchUsdaFoods,
+  type ManualProductFieldRequest,
   type ProductDetail,
   type UsdaFoodCandidate,
 } from "../api";
@@ -137,6 +139,23 @@ export function useProductWorkflow<ReturnTarget>(args: {
     });
   }
 
+  async function saveManualProductFact(field: ManualProductFieldRequest) {
+    if (!state.detail) return;
+    const productId = state.detail.product.id;
+    const request = requestTracker.begin();
+    await args.runBusy(async () => {
+      const result = await resolveCurrentProductRequest(
+        requestTracker,
+        request,
+        () => saveManualProductField(productId, field),
+      );
+      if (!result.current) return;
+      dispatch({ type: "replace_detail", detail: result.value, expectedProductId: productId });
+      const label = field.fieldName === "nutriments" ? "Nutrition" : field.fieldName[0].toUpperCase() + field.fieldName.slice(1);
+      args.setMessage(`${label} saved`);
+    });
+  }
+
   async function searchGenericFood() {
     if (!state.detail) return;
     const productId = state.detail.product.id;
@@ -194,6 +213,7 @@ export function useProductWorkflow<ReturnTarget>(args: {
     invalidateProductRequests,
     openProductDetail,
     refreshProductPrices,
+    saveManualProductFact,
     searchGenericFood,
     selectGenericFood,
   };

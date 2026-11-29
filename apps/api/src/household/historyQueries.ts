@@ -382,6 +382,7 @@ export async function householdStatistics(db: DatabaseSession, householdId: stri
   );
   const nutrimentFields = await loadEffectiveEnrichmentFields(
     db,
+    householdId,
     pantryResult.rows.map((row) => row.product_id),
     "nutriments",
   );

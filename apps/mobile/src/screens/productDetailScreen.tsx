@@ -1,9 +1,64 @@
 import { StatusBar } from "expo-status-bar";
+import { useState } from "react";
 import { ScrollView, Text, TextInput, View } from "react-native";
-import type { ProductDetail, UsdaFoodCandidate } from "../api";
+import type { ManualProductFieldRequest, ProductDetail, UsdaFoodCandidate } from "../api";
 import { Button } from "../ui/appControls";
 import { styles } from "../ui/appStyles";
 import { formatProductValue } from "../ui/displayFormatting";
+
+type ManualNutriments = Extract<ManualProductFieldRequest, { fieldName: "nutriments" }>['value'];
+
+function manualOverrideValue(detail: ProductDetail, fieldName: string): unknown {
+  return detail.fields.find((field) => field.fieldName === fieldName && field.provider === "manual" && field.userOverride)?.value
+    ?? detail.fields.find((field) => field.fieldName === fieldName && field.userOverride)?.value;
+}
+
+function manualTextValue(detail: ProductDetail, fieldName: "ingredients" | "allergens"): string {
+  const value = manualOverrideValue(detail, fieldName);
+  return typeof value === "string" ? value : "";
+}
+
+function manualNutrimentsValue(detail: ProductDetail): ManualNutriments {
+  const value = manualOverrideValue(detail, "nutriments");
+  const record = value && typeof value === "object" ? value as Record<string, unknown> : {};
+  const nutrient = (key: keyof ManualNutriments) => {
+    const candidate = record[key];
+    return typeof candidate === "number" && Number.isFinite(candidate) && candidate >= 0 ? candidate : null;
+  };
+  return {
+    "energy-kcal_100g": nutrient("energy-kcal_100g"),
+    proteins_100g: nutrient("proteins_100g"),
+    fat_100g: nutrient("fat_100g"),
+    carbohydrates_100g: nutrient("carbohydrates_100g"),
+  };
+}
+
+function parseOptionalNonnegativeNumber(value: string): number | null | undefined {
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  const parsed = Number(trimmed.replace(",", "."));
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : undefined;
+}
+
+function manualNutrimentsFromInputs(inputs: {
+  energy: string;
+  proteins: string;
+  fat: string;
+  carbohydrates: string;
+}): ManualNutriments | undefined {
+  const energy = parseOptionalNonnegativeNumber(inputs.energy);
+  const proteins = parseOptionalNonnegativeNumber(inputs.proteins);
+  const fat = parseOptionalNonnegativeNumber(inputs.fat);
+  const carbohydrates = parseOptionalNonnegativeNumber(inputs.carbohydrates);
+  if (energy === undefined || proteins === undefined || fat === undefined || carbohydrates === undefined) return undefined;
+  if (energy === null && proteins === null && fat === null && carbohydrates === null) return undefined;
+  return {
+    "energy-kcal_100g": energy,
+    proteins_100g: proteins,
+    fat_100g: fat,
+    carbohydrates_100g: carbohydrates,
+  };
+}
 
 export function ProductDetailScreen(props: {
   detail: ProductDetail;
@@ -13,12 +68,21 @@ export function ProductDetailScreen(props: {
   message: string | null;
   error: string | null;
   onRefreshPrices: () => void;
+  onSaveManualField: (field: ManualProductFieldRequest) => void;
   onUsdaQueryChange: (value: string) => void;
   onSearchGenericFood: () => void;
   onSelectGenericFood: (candidate: UsdaFoodCandidate) => void;
   onBack: () => void;
 }) {
   const product = props.detail.product;
+  const initialNutriments = manualNutrimentsValue(props.detail);
+  const [ingredients, setIngredients] = useState(() => manualTextValue(props.detail, "ingredients"));
+  const [allergens, setAllergens] = useState(() => manualTextValue(props.detail, "allergens"));
+  const [energy, setEnergy] = useState(() => initialNutriments["energy-kcal_100g"]?.toString() ?? "");
+  const [proteins, setProteins] = useState(() => initialNutriments.proteins_100g?.toString() ?? "");
+  const [fat, setFat] = useState(() => initialNutriments.fat_100g?.toString() ?? "");
+  const [carbohydrates, setCarbohydrates] = useState(() => initialNutriments.carbohydrates_100g?.toString() ?? "");
+  const nutriments = manualNutrimentsFromInputs({ energy, proteins, fat, carbohydrates });
 
   return (
     <View style={styles.screen}>
@@ -60,6 +124,83 @@ export function ProductDetailScreen(props: {
               ))}
             </View>
           )}
+        </View>
+
+        <Text style={styles.sectionTitle}>Product facts</Text>
+        <View style={styles.card}>
+          <Text style={styles.strong}>Ingredients</Text>
+          <TextInput
+            accessibilityLabel="Ingredients"
+            multiline
+            placeholder="Enter ingredients from the package"
+            value={ingredients}
+            onChangeText={setIngredients}
+            style={styles.productSearch}
+          />
+          <Button
+            label="Save ingredients"
+            disabled={props.busy || !ingredients.trim()}
+            onPress={() => props.onSaveManualField({ fieldName: "ingredients", value: ingredients.trim() })}
+          />
+        </View>
+        <View style={styles.card}>
+          <Text style={styles.strong}>Allergens</Text>
+          <TextInput
+            accessibilityLabel="Allergens"
+            multiline
+            placeholder="Enter declared allergens"
+            value={allergens}
+            onChangeText={setAllergens}
+            style={styles.productSearch}
+          />
+          <Button
+            label="Save allergens"
+            disabled={props.busy || !allergens.trim()}
+            onPress={() => props.onSaveManualField({ fieldName: "allergens", value: allergens.trim() })}
+          />
+        </View>
+        <View style={styles.card}>
+          <Text style={styles.strong}>Nutrition per 100 g</Text>
+          <TextInput
+            accessibilityLabel="Energy kcal per 100 g"
+            keyboardType="decimal-pad"
+            placeholder="Energy kcal"
+            value={energy}
+            onChangeText={setEnergy}
+            style={styles.productSearch}
+          />
+          <TextInput
+            accessibilityLabel="Protein per 100 g"
+            keyboardType="decimal-pad"
+            placeholder="Protein g"
+            value={proteins}
+            onChangeText={setProteins}
+            style={styles.productSearch}
+          />
+          <TextInput
+            accessibilityLabel="Fat per 100 g"
+            keyboardType="decimal-pad"
+            placeholder="Fat g"
+            value={fat}
+            onChangeText={setFat}
+            style={styles.productSearch}
+          />
+          <TextInput
+            accessibilityLabel="Carbohydrates per 100 g"
+            keyboardType="decimal-pad"
+            placeholder="Carbohydrates g"
+            value={carbohydrates}
+            onChangeText={setCarbohydrates}
+            style={styles.productSearch}
+          />
+          <Text style={styles.note}>Leave unknown values blank. At least one non-negative value is required.</Text>
+          <Button
+            label="Save nutrition"
+            disabled={props.busy || !nutriments}
+            onPress={() => {
+              if (nutriments) props.onSaveManualField({ fieldName: "nutriments", value: nutriments });
+            }}
+          />
         </View>
 
         <Text style={styles.sectionTitle}>Public price observations</Text>

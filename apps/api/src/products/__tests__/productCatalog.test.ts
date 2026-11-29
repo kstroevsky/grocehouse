@@ -253,7 +253,7 @@ test("barcode product enrichment persists field provenance without replacing use
     );
     await db.transaction((tx) => persistOpenFoodFactsProduct(tx, openFoodFactsProduct({ brand: "Provider brand" })));
 
-    const detail = await loadProductDetail(db, persisted.id);
+    const detail = await loadProductDetail(db, LEGACY_HOUSEHOLD_ID, persisted.id);
     assert.ok(detail);
     assert.equal(detail.product.barcode, barcode);
     assert.equal(detail.fields.find((field) => field.fieldName === "barcode")?.value, barcode);
@@ -289,7 +289,7 @@ test("public price observations remain separate and reject a mismatched product 
       },
     ]));
 
-    const detail = await loadProductDetail(db, product.id);
+    const detail = await loadProductDetail(db, LEGACY_HOUSEHOLD_ID, product.id);
     assert.equal(detail?.publicPrices.length, 1);
     assert.equal(detail?.publicPrices[0]?.id, "open-price:price-good");
     assert.equal(detail?.publicPrices[0]?.price, 1.79);
