@@ -62,6 +62,46 @@ export interface ShoppingIntent {
   resolvedAt: string | null;
 }
 
+export interface RecurringShoppingPurchaseEvidence {
+  purchaseId: string;
+  storeName: string;
+  purchasedAt: string;
+  lineCount: number;
+}
+
+export interface RecurringShoppingCoPurchaseEvidence {
+  productId: string;
+  productName: string;
+  pairSessionCount: number;
+  support: number;
+  confidence: number;
+  lift: number;
+  sourcePurchaseIds: string[];
+}
+
+export interface RecurringShoppingSuggestion {
+  productId: string;
+  productName: string;
+  activeShoppingIntentIds: string[];
+  evidence: {
+    method: "confirmed_purchase_history_v1";
+    purchaseLineCount: number;
+    shoppingSessionCount: number;
+    totalShoppingSessionCount: number;
+    support: number;
+    purchases: RecurringShoppingPurchaseEvidence[];
+    intervalDays: number[];
+    typicalIntervalDays: number | null;
+    lastPurchasedAt: string;
+    nextExpectedAt: string | null;
+    asOf: string;
+    daysSinceLastPurchase: number;
+    elapsedToTypicalIntervalRatio: number | null;
+    timingStatus: "due" | "upcoming" | "insufficient_interval";
+    coPurchases: RecurringShoppingCoPurchaseEvidence[];
+  };
+}
+
 export interface MinimumStockRefreshResult {
   intents: ShoppingIntent[];
   resolvedIntentIds: string[];
