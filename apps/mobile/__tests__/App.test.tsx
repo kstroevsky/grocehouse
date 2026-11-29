@@ -557,6 +557,7 @@ beforeEach(() => {
       lookupProductBarcode: jest.fn(),
       searchExternalProducts: jest.fn(async () => []),
       chooseExternalProduct: jest.fn(),
+      importExternalProductForRecovery: jest.fn(async () => null),
       rejectProductIdentity: jest.fn(),
       decideDuplicate: jest.fn(),
       resumeReview: jest.fn(async () => bindings.setScreen("review")),

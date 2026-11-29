@@ -23,6 +23,7 @@ interface ReceiptReviewActionWorkflow {
   lookupProductBarcode(line: ReceiptLineCandidate, barcode: string, barcodeType?: "upc_e"): Promise<void>;
   searchExternalProducts(line: ReceiptLineCandidate, query: string): Promise<ExternalProductCandidate[]>;
   chooseExternalProduct(line: ReceiptLineCandidate, product: ExternalProductCandidate): Promise<void>;
+  importExternalProductForRecovery(product: ExternalProductCandidate): Promise<ProductOption | null>;
   rejectProductIdentity(line: ReceiptLineCandidate): Promise<void>;
   decideDuplicate(action: "same_purchase" | "distinct_purchase"): Promise<void>;
 }
@@ -118,6 +119,14 @@ export function createReceiptReviewActions(runtime: ReceiptReviewActionsRuntime)
     await runtime.runBusy(() => runtime.review.chooseExternalProduct(line, product));
   }
 
+  async function importExternalProductForRecovery(product: ExternalProductCandidate): Promise<ProductOption | null> {
+    let imported: ProductOption | null = null;
+    await runtime.runBusy(async () => {
+      imported = await runtime.review.importExternalProductForRecovery(product);
+    });
+    return imported;
+  }
+
   async function rejectProductIdentity(line: ReceiptLineCandidate): Promise<void> {
     await runtime.runBusy(() => runtime.review.rejectProductIdentity(line));
   }
@@ -151,6 +160,7 @@ export function createReceiptReviewActions(runtime: ReceiptReviewActionsRuntime)
     lookupProductBarcode,
     searchExternalProducts,
     chooseExternalProduct,
+    importExternalProductForRecovery,
     rejectProductIdentity,
     decideDuplicate,
     resumeReview,

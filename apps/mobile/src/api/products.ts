@@ -77,3 +77,14 @@ export async function fetchMatchingMetrics(): Promise<MatchingMetrics> {
 export async function fetchProducts(): Promise<ProductOption[]> {
   return (await requestJson<{ products: ProductOption[] }>("/products")).products;
 }
+
+export async function importOpenFoodFactsProduct(barcode: string): Promise<{
+  barcode: string;
+  product: ProductOption | null;
+  cacheHit: boolean;
+}> {
+  return requestJson("/products/open-food-facts/import", {
+    method: "POST",
+    body: JSON.stringify({ barcode }),
+  });
+}

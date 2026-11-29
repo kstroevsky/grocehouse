@@ -78,6 +78,7 @@ function harness(overrides: Partial<ReceiptReviewWorkflowRuntime> = {}) {
     },
     fetchProductDetail: async (productId) => productDetail(productId),
     searchExternalProducts: async () => ({ products: [], cacheHit: false }),
+    importExternalProduct: async (barcode) => ({ barcode, product: null, cacheHit: false }),
     fetchRecoveryPhotos: async () => [],
     retryRecoveryPhotoDetection: async (draftId, photoId) => ({ id: photoId, clientPhotoId: photoId, detection: { state: "completed" } } as RecoveryPhoto),
     hasRecoveryPhotos: () => false,
@@ -183,6 +184,54 @@ test("external search discards candidates that arrive after a receipt switch", a
 
   assert.deepEqual(result, []);
   assert.deepEqual(h.messages, []);
+});
+
+test("recovery catalogue import returns a persisted product without changing the receipt line", async () => {
+  const candidate = { barcode: "7622300318178", displayName: "Philadelphia So leicht" } as ExternalProductCandidate;
+  const imported: ProductOption = {
+    id: "gtin:7622300318178",
+    kind: "packaged",
+    displayName: "Philadelphia So leicht",
+    barcode: candidate.barcode,
+  };
+  const importCalls: string[] = [];
+  const h = harness({
+    importExternalProduct: async (barcode) => {
+      importCalls.push(barcode);
+      return { barcode, product: imported, cacheHit: false };
+    },
+  });
+
+  const result = await createReceiptReviewWorkflow(h.runtime).importExternalProductForRecovery(candidate);
+
+  assert.deepEqual(result, imported);
+  assert.deepEqual(importCalls, [candidate.barcode]);
+  assert.deepEqual(h.reviewCalls, []);
+  assert.deepEqual(h.lookupCalls, []);
+  assert.deepEqual(h.recoveryCalls, []);
+  assert.deepEqual(h.updatedDrafts, []);
+  assert.deepEqual(h.messages, ["Verified catalogue product · Philadelphia So leicht"]);
+});
+
+test("recovery catalogue import discards a result after the active receipt changes", async () => {
+  const candidate = { barcode: "3153126826003", displayName: "Le Rustique" } as ExternalProductCandidate;
+  let h: ReturnType<typeof harness>;
+  h = harness({
+    importExternalProduct: async (barcode) => {
+      h.setActive(false);
+      return {
+        barcode,
+        product: { id: `gtin:${barcode}`, kind: "packaged", displayName: "Le Rustique", barcode },
+        cacheHit: true,
+      };
+    },
+  });
+
+  const result = await createReceiptReviewWorkflow(h.runtime).importExternalProductForRecovery(candidate);
+
+  assert.equal(result, null);
+  assert.deepEqual(h.messages, []);
+  assert.deepEqual(h.updatedDrafts, []);
 });
 
 test("rejecting a product refreshes recovery evidence before opening matching for the line", async () => {
