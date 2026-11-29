@@ -134,6 +134,15 @@ test("count review validates input before busy work and forwards the parsed quan
   assert.deepEqual(valid.calls, ["busy", "review:count:1.5", "input:"]);
 });
 
+test("count review can confirm the expected quantity without depending on typed input", async () => {
+  const state = runtime();
+  state.setInput("not-a-number");
+
+  await createStocktakeActions(state.runtime).reviewItem(item(), "count", item().expectedRemaining);
+
+  assert.deepEqual(state.calls, ["busy", "review:count:2", "input:"]);
+});
+
 test("skip review omits a count and reports queued updates", async () => {
   const state = runtime();
   state.runtime.workflow = {

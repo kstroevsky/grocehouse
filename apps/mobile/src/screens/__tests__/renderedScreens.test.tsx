@@ -2171,6 +2171,8 @@ test("stocktake validates the rendered count input before dispatching review act
 
   const quantityInput = screen.getByLabelText("Actual remaining quantity for Whole milk");
   expect(screen.getByRole("button", { name: "Save count" })).toBeDisabled();
+  fireEvent.press(screen.getByRole("button", { name: "Confirm expected" }));
+  expect(onReviewItem).toHaveBeenCalledWith(stocktake.items[0], "count", 3);
   fireEvent.changeText(quantityInput, "2");
   expect(onInputChange).toHaveBeenCalledWith("2");
 

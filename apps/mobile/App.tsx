@@ -945,7 +945,7 @@ function HouseholdApp(props: {
       message={actionFeedback.message}
       error={actionFeedback.error}
       onInputChange={setStocktakeInput}
-      onReviewItem={(item, action) => void stocktakeActions?.reviewItem(item, action)}
+      onReviewItem={(item, action, countedRemaining) => void stocktakeActions?.reviewItem(item, action, countedRemaining)}
       onMarkOpened={(item) => {
         const pantryItem = householdState.pantry.find((candidate) => candidate.lotId === item.lotId);
         if (pantryItem) void inventoryActions?.markLotOpened(pantryItem);

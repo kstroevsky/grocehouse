@@ -173,10 +173,14 @@ export function createStocktakeActions(runtime: StocktakeActionsRuntime) {
     });
   }
 
-  async function reviewItem(item: StocktakeItem, action: "count" | "skip"): Promise<void> {
+  async function reviewItem(
+    item: StocktakeItem,
+    action: "count" | "skip",
+    countedRemaining?: number,
+  ): Promise<void> {
     const stocktake = runtime.currentStocktake();
     if (!stocktake) return;
-    const parsedCount = runtime.parseCount(runtime.stocktakeInput());
+    const parsedCount = countedRemaining ?? runtime.parseCount(runtime.stocktakeInput());
     if (action === "count" && (!Number.isFinite(parsedCount) || parsedCount < 0)) {
       runtime.setError("Enter a valid quantity of zero or more.");
       return;
