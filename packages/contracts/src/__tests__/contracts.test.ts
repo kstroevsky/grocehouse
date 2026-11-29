@@ -47,6 +47,7 @@ test("package root preserves every runtime schema export", () => {
     "createShoppingIntentRequestSchema",
     "createStocktakeRequestSchema",
     "deleteMinimumStockRuleRequestSchema",
+    "externalProductImportRequestSchema",
     "externalProductSearchRequestSchema",
     "fixtureReceiptIdSchema",
     "minimumStockRuleRequestSchema",
