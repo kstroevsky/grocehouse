@@ -180,6 +180,7 @@ function kitchenProps(overrides: Partial<KitchenProps> = {}): KitchenProps {
     onShowHistory: jest.fn(),
     onShowTransfer: jest.fn(),
     onShowCook: jest.fn(),
+    onShowRestock: jest.fn(),
     onAddPurchase: jest.fn(),
     onTakeReceipt: jest.fn(),
     onChooseReceipt: jest.fn(),
@@ -206,11 +207,13 @@ test("kitchen exposes navigation and database readiness through the rendered con
   const onShowHistory = jest.fn();
   const onShowTransfer = jest.fn();
   const onShowCook = jest.fn();
+  const onShowRestock = jest.fn();
   const onAddPurchase = jest.fn();
   const commonProps = kitchenProps({
     onShowHistory,
     onShowTransfer,
     onShowCook,
+    onShowRestock,
     onAddPurchase,
   });
   const view = render(<KitchenScreen {...commonProps} databaseReady={false} />);
@@ -218,6 +221,7 @@ test("kitchen exposes navigation and database readiness through the rendered con
   expect(screen.getByText("No stock yet. Add a receipt to begin.")).toBeTruthy();
   expect(screen.getByRole("button", { name: "Add purchase" })).toBeDisabled();
   expect(screen.getByRole("button", { name: "Cook from pantry" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Restock minima" })).toBeDisabled();
   expect(screen.getByRole("button", { name: "History" })).toHaveStyle({ minHeight: 48, minWidth: 48 });
   expect(screen.getByRole("button", { name: "Household transfer" })).toHaveStyle({ minHeight: 48, minWidth: 48 });
   fireEvent.press(screen.getByRole("button", { name: "Household transfer" }));
@@ -228,8 +232,10 @@ test("kitchen exposes navigation and database readiness through the rendered con
   view.rerender(<KitchenScreen {...commonProps} databaseReady />);
   fireEvent.press(screen.getByRole("button", { name: "Add purchase" }));
   fireEvent.press(screen.getByRole("button", { name: "Cook from pantry" }));
+  fireEvent.press(screen.getByRole("button", { name: "Restock minima" }));
   expect(onAddPurchase).toHaveBeenCalledTimes(1);
   expect(onShowCook).toHaveBeenCalledTimes(1);
+  expect(onShowRestock).toHaveBeenCalledTimes(1);
 });
 
 test("household transfer presents export, import resume, and feedback actions", () => {

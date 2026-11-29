@@ -1,4 +1,4 @@
-import type { PriceBasis, ReceiptDraft, StocktakeSession } from "@groceries/domain";
+import type { PriceBasis, ReceiptDraft, StocktakeSession, Unit } from "@groceries/domain";
 
 export interface PantryItem {
   lotId: string;
@@ -31,6 +31,40 @@ export interface PantryItem {
     note?: string;
     assessedAt: string;
   };
+}
+
+export interface MinimumStockRule {
+  productId: string;
+  productName: string;
+  minimum: { value: number; unit: Unit };
+  target: { value: number; unit: Unit } | null;
+  createdByMemberId: string;
+  updatedByMemberId: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ShoppingIntent {
+  id: string;
+  productId: string;
+  productName: string;
+  sourceMovementId: string | null;
+  origin: Record<string, unknown> & { kind: "explicit_user" | "recipe" | "minimum_stock" | "depletion_event" };
+  quantity: { value: number; unit: Unit } | null;
+  unit: Unit | null;
+  quantityStatus: "exact" | "estimated" | "incomplete";
+  state: "active" | "resolved";
+  resolution: "completed" | "no_longer_needed" | "dismissed" | null;
+  createdByMemberId: string;
+  resolvedByMemberId: string | null;
+  createdAt: string;
+  updatedAt: string;
+  resolvedAt: string | null;
+}
+
+export interface MinimumStockRefreshResult {
+  intents: ShoppingIntent[];
+  resolvedIntentIds: string[];
 }
 
 export interface HouseholdPantrySync {

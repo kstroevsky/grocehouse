@@ -15,10 +15,14 @@ import {
   fetchPreparedDishes,
   fetchRecipeVersion,
   fetchRecipes,
+  fetchMinimumStockRules,
   lookupDraftLineBarcode,
   previewRecipeVersion,
+  refreshMinimumStockSuggestions,
+  removeMinimumStockRule,
   resolveStocktakePhotoBarcode,
   saveRecipeVersion,
+  saveMinimumStockRule,
   ApiRequestError,
   uploadStocktakeObservation,
   type RecipeCookRequest,
@@ -27,10 +31,12 @@ import {
   type RecipeSummary,
   type HouseholdMember,
   type HouseholdStatistics,
+  type MinimumStockRule,
   type PreparedDishCloseRequest,
   type PreparedDishEatRequest,
   type PreparedDishFreezeRequest,
   type PreparedDishSummary,
+  type ShoppingIntent,
   type UsdaFoodCandidate,
 } from "./src/api";
 import {
@@ -96,8 +102,10 @@ import {
   retainedReceiptSourceAvailable,
 } from "./src/receipts/intake/receiptSource";
 import { StocktakeScreen } from "./src/screens/stocktakeScreen";
+import { RestockScreen } from "./src/screens/restockScreen";
+import { createMinimumStockActions } from "./src/shopping/minimumStockActions";
 
-type Screen = "kitchen" | "cook" | "intake" | "review" | "history" | "transfer" | "product" | "stocktake";
+type Screen = "kitchen" | "cook" | "intake" | "review" | "history" | "transfer" | "product" | "stocktake" | "restock";
 
 function operationId(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -206,6 +214,8 @@ function HouseholdApp(props: {
   const [screen, setScreen] = useState<Screen>("kitchen");
   const receiptState = useMobileReceiptState();
   const householdState = useMobileHouseholdState();
+  const [minimumStockRules, setMinimumStockRules] = useState<MinimumStockRule[]>([]);
+  const [minimumStockIntents, setMinimumStockIntents] = useState<ShoppingIntent[]>([]);
   const [stocktakeInput, setStocktakeInput] = useState("");
   const [stocktakePhotoAnalysis, setStocktakePhotoAnalysis] = useState<{
     sessionId: string;
@@ -261,6 +271,17 @@ function HouseholdApp(props: {
   invalidateProductRequestsRef.current = invalidateProductRequests;
   const receiptReviewUiState = useReceiptReviewUiState(householdState.products, receiptState.draft);
   const inventoryUiState = useMobileInventoryUiState(householdState.movements);
+  const minimumStockActions = createMinimumStockActions({
+    runBusy: actionFeedback.runBusy,
+    operationId,
+    fetchRules: fetchMinimumStockRules,
+    saveRule: saveMinimumStockRule,
+    removeRule: removeMinimumStockRule,
+    refresh: refreshMinimumStockSuggestions,
+    setRules: setMinimumStockRules,
+    setIntents: setMinimumStockIntents,
+    setMessage: actionFeedback.setMessage,
+  });
   const appState = useRef(AppState.currentState);
   const householdLifecycleRef = useRef<{ shutdown(): Promise<void> } | null>(null);
   const sessionTransitioningRef = useRef(false);
@@ -994,6 +1015,21 @@ function HouseholdApp(props: {
     />;
   }
 
+  if (screen === "restock") {
+    return <RestockScreen
+      pantry={householdState.pantry}
+      rules={minimumStockRules}
+      intents={minimumStockIntents}
+      busy={actionFeedback.busy}
+      message={actionFeedback.message}
+      error={actionFeedback.error}
+      onSave={(productId, unit, minimum, target) => void minimumStockActions.save(productId, unit, minimum, target)}
+      onRemove={(productId) => void minimumStockActions.remove(productId)}
+      onRefresh={() => void minimumStockActions.refresh()}
+      onBack={() => setScreen("kitchen")}
+    />;
+  }
+
   return <KitchenScreen
     databaseReady={Boolean(db)}
     busy={actionFeedback.busy || sessionTransitioning}
@@ -1013,6 +1049,10 @@ function HouseholdApp(props: {
     onShowTransfer={() => setScreen("transfer")}
     onLogOut={props.identity.kind === "session" ? () => void logOut() : undefined}
     onShowCook={openCookScreen}
+    onShowRestock={() => {
+      setScreen("restock");
+      void minimumStockActions.load();
+    }}
     onAddPurchase={() => setScreen("intake")}
     onTakeReceipt={() => receiptMediaActions?.takeReceipt()}
     onChooseReceipt={() => receiptMediaActions?.chooseReceipt()}
