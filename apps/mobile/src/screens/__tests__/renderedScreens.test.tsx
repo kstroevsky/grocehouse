@@ -221,7 +221,7 @@ test("kitchen exposes navigation and database readiness through the rendered con
   expect(screen.getByText("No stock yet. Add a receipt to begin.")).toBeTruthy();
   expect(screen.getByRole("button", { name: "Add purchase" })).toBeDisabled();
   expect(screen.getByRole("button", { name: "Cook from pantry" })).toBeDisabled();
-  expect(screen.getByRole("button", { name: "Restock minima" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Shopping" })).toBeDisabled();
   expect(screen.getByRole("button", { name: "History" })).toHaveStyle({ minHeight: 48, minWidth: 48 });
   expect(screen.getByRole("button", { name: "Household transfer" })).toHaveStyle({ minHeight: 48, minWidth: 48 });
   fireEvent.press(screen.getByRole("button", { name: "Household transfer" }));
@@ -232,7 +232,7 @@ test("kitchen exposes navigation and database readiness through the rendered con
   view.rerender(<KitchenScreen {...commonProps} databaseReady />);
   fireEvent.press(screen.getByRole("button", { name: "Add purchase" }));
   fireEvent.press(screen.getByRole("button", { name: "Cook from pantry" }));
-  fireEvent.press(screen.getByRole("button", { name: "Restock minima" }));
+  fireEvent.press(screen.getByRole("button", { name: "Shopping" }));
   expect(onAddPurchase).toHaveBeenCalledTimes(1);
   expect(onShowCook).toHaveBeenCalledTimes(1);
   expect(onShowRestock).toHaveBeenCalledTimes(1);

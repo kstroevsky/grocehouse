@@ -1,8 +1,15 @@
 import { useState } from "react";
 import type { Unit } from "@groceries/domain";
 import { Pressable, ScrollView, Text, TextInput, View } from "react-native";
-import type { MinimumStockRule, PantryItem, ShoppingIntent } from "../api";
-import { Button } from "../ui/appControls";
+import type {
+  MinimumStockRule,
+  PantryItem,
+  ProductOption,
+  RecurringShoppingSuggestion,
+  ShoppingIntent,
+} from "../api";
+import type { ShoppingResolution } from "../shopping/shoppingActions";
+import { Button, SmallButton } from "../ui/appControls";
 import { styles } from "../ui/appStyles";
 import { quantity } from "../ui/displayFormatting";
 
@@ -47,6 +54,19 @@ export function restockEditors(
 function positiveNumber(value: string): number | null {
   const parsed = Number(value.trim().replace(",", "."));
   return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+}
+
+function shoppingOriginLabel(kind: ShoppingIntent["origin"]["kind"]): string {
+  if (kind === "explicit_user") return "Household addition";
+  if (kind === "recipe") return "Recipe plan";
+  if (kind === "minimum_stock") return "Minimum stock";
+  return "Stock depletion";
+}
+
+function recurringTimingLabel(status: RecurringShoppingSuggestion["evidence"]["timingStatus"]): string {
+  if (status === "due") return "Due based on purchase history";
+  if (status === "upcoming") return "Upcoming based on purchase history";
+  return "Needs more interval history";
 }
 
 function RuleEditor(props: {
@@ -120,25 +140,38 @@ function RuleEditor(props: {
 
 export function RestockScreen(props: {
   pantry: readonly PantryItem[];
+  products: readonly ProductOption[];
   rules: readonly MinimumStockRule[];
   intents: readonly ShoppingIntent[];
+  recurringSuggestions: readonly RecurringShoppingSuggestion[];
   busy: boolean;
   message: string | null;
   error: string | null;
+  onAddProduct(productId: string): void;
+  onResolve(intentId: string, resolution: ShoppingResolution): void;
   onSave(productId: string, unit: Unit, minimum: number, target?: number): void;
   onRemove(productId: string): void;
   onRefresh(): void;
   onBack(): void;
 }) {
   const editors = restockEditors(props.pantry, props.rules);
+  const [productSearch, setProductSearch] = useState("");
+  const normalizedSearch = productSearch.trim().toLocaleLowerCase();
+  const activeProductIds = new Set(props.intents.map((intent) => intent.productId));
+  const matchingProducts = normalizedSearch
+    ? [...props.products]
+        .filter((product) => product.displayName.toLocaleLowerCase().includes(normalizedSearch))
+        .sort((left, right) => left.displayName.localeCompare(right.displayName) || left.id.localeCompare(right.id))
+        .slice(0, 8)
+    : [];
 
   return (
     <View style={styles.screen}>
       <ScrollView contentContainerStyle={styles.content}>
         <View style={styles.headerRow}>
           <View>
-            <Text accessibilityRole="header" style={styles.title}>Restock</Text>
-            <Text style={styles.note}>Explicit minimums only</Text>
+            <Text accessibilityRole="header" style={styles.title}>Shopping</Text>
+            <Text style={styles.note}>Household list and restock planning</Text>
           </View>
           <Pressable accessibilityRole="button" accessibilityLabel="Back to Kitchen" style={styles.linkButton} onPress={props.onBack}>
             <Text style={styles.link}>Kitchen</Text>
@@ -148,18 +181,91 @@ export function RestockScreen(props: {
         {props.message ? <Text style={styles.success}>{props.message}</Text> : null}
         {props.error ? <Text accessibilityRole="alert" style={styles.error}>{props.error}</Text> : null}
 
-        <Text style={styles.sectionTitle}>Suggestions</Text>
-        {props.intents.length === 0 ? <Text style={styles.empty}>Nothing is below an explicit minimum.</Text> : null}
+        <Text style={styles.sectionTitle}>Shopping list</Text>
+        {props.intents.length === 0 ? <Text style={styles.empty}>The household shopping list is empty.</Text> : null}
         {props.intents.map((intent) => (
           <View style={styles.card} key={intent.id}>
             <Text style={styles.itemName}>{intent.productName}</Text>
             <Text style={styles.strong}>
-              {intent.quantity ? `Restock ${quantity(intent.quantity.value, intent.quantity.unit)}` : "Restock amount needs conversion review"}
+              {intent.quantity ? `Need ${quantity(intent.quantity.value, intent.quantity.unit)}` : "Quantity not set"}
             </Text>
+            <Text style={styles.note}>Source · {shoppingOriginLabel(intent.origin.kind)}</Text>
             {intent.quantityStatus !== "exact" ? <Text style={styles.note}>Quantity status · {intent.quantityStatus}</Text> : null}
+            {typeof intent.origin.note === "string" ? <Text style={styles.note}>{intent.origin.note}</Text> : null}
+            <View style={styles.correctionRow}>
+              <SmallButton
+                label={`Mark ${intent.productName} bought`}
+                text="Bought"
+                disabled={props.busy}
+                onPress={() => props.onResolve(intent.id, "completed")}
+              />
+              <SmallButton
+                label={`Remove ${intent.productName} as no longer needed`}
+                text="Not needed"
+                disabled={props.busy}
+                onPress={() => props.onResolve(intent.id, "no_longer_needed")}
+              />
+              <SmallButton
+                label={`Dismiss ${intent.productName}`}
+                text="Dismiss"
+                disabled={props.busy}
+                onPress={() => props.onResolve(intent.id, "dismissed")}
+              />
+            </View>
           </View>
         ))}
-        <Button label="Refresh restock suggestions" secondary disabled={props.busy} onPress={props.onRefresh} />
+        <Button label="Refresh shopping" secondary disabled={props.busy} onPress={props.onRefresh} />
+
+        <Text style={styles.sectionTitle}>Add item</Text>
+        <TextInput
+          accessibilityLabel="Shopping product search"
+          placeholder="Find a known household product"
+          value={productSearch}
+          onChangeText={setProductSearch}
+          editable={!props.busy}
+          style={styles.productSearch}
+        />
+        {!normalizedSearch ? <Text style={styles.empty}>Search known household products to add one.</Text> : null}
+        {normalizedSearch && matchingProducts.length === 0 ? <Text style={styles.empty}>No matching household product.</Text> : null}
+        {matchingProducts.map((product) => {
+          const active = activeProductIds.has(product.id);
+          return (
+            <View style={styles.card} key={product.id}>
+              <Text style={styles.itemName}>{product.displayName}</Text>
+              <Button
+                label={active ? `${product.displayName} already on shopping list` : `Add ${product.displayName}`}
+                secondary
+                disabled={props.busy || active}
+                onPress={() => props.onAddProduct(product.id)}
+              />
+            </View>
+          );
+        })}
+
+        <Text style={styles.sectionTitle}>Recurring suggestions</Text>
+        {props.recurringSuggestions.length === 0 ? <Text style={styles.empty}>No recurring purchase suggestions yet.</Text> : null}
+        {props.recurringSuggestions.map((suggestion) => {
+          const active = activeProductIds.has(suggestion.productId) || suggestion.activeShoppingIntentIds.length > 0;
+          return (
+            <View style={styles.card} key={suggestion.productId}>
+              <Text style={styles.itemName}>{suggestion.productName}</Text>
+              <Text style={styles.strong}>{recurringTimingLabel(suggestion.evidence.timingStatus)}</Text>
+              <Text style={styles.note}>
+                Evidence · {suggestion.evidence.shoppingSessionCount} confirmed shopping sessions
+              </Text>
+              <Text style={styles.note}>Last purchase · {suggestion.evidence.lastPurchasedAt.slice(0, 10)}</Text>
+              {suggestion.evidence.typicalIntervalDays === null ? null : (
+                <Text style={styles.note}>Typical interval · {suggestion.evidence.typicalIntervalDays} days</Text>
+              )}
+              <Button
+                label={active ? `${suggestion.productName} already on shopping list` : `Add ${suggestion.productName} from recurring suggestion`}
+                secondary
+                disabled={props.busy || active}
+                onPress={() => props.onAddProduct(suggestion.productId)}
+              />
+            </View>
+          );
+        })}
 
         <Text style={styles.sectionTitle}>Minimums</Text>
         {editors.length === 0 ? <Text style={styles.empty}>Add pantry stock before setting a restock minimum.</Text> : null}

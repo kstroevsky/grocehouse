@@ -8,18 +8,22 @@ import {
   analyzeStocktakePhotos,
   closePreparedDish,
   cookRecipeVersion,
+  createShoppingIntent,
   eatPreparedDish,
   freezePreparedDish,
   fetchHouseholdMembers,
   fetchHouseholdStatistics,
   fetchPreparedDishes,
+  fetchRecurringShoppingSuggestions,
   fetchRecipeVersion,
   fetchRecipes,
   fetchMinimumStockRules,
+  fetchShoppingIntents,
   lookupDraftLineBarcode,
   previewRecipeVersion,
   refreshMinimumStockSuggestions,
   removeMinimumStockRule,
+  resolveShoppingIntent,
   resolveStocktakePhotoBarcode,
   saveRecipeVersion,
   saveMinimumStockRule,
@@ -36,6 +40,7 @@ import {
   type PreparedDishEatRequest,
   type PreparedDishFreezeRequest,
   type PreparedDishSummary,
+  type RecurringShoppingSuggestion,
   type ShoppingIntent,
   type UsdaFoodCandidate,
 } from "./src/api";
@@ -103,7 +108,7 @@ import {
 } from "./src/receipts/intake/receiptSource";
 import { StocktakeScreen } from "./src/screens/stocktakeScreen";
 import { RestockScreen } from "./src/screens/restockScreen";
-import { createMinimumStockActions } from "./src/shopping/minimumStockActions";
+import { createShoppingActions } from "./src/shopping/shoppingActions";
 
 type Screen = "kitchen" | "cook" | "intake" | "review" | "history" | "transfer" | "product" | "stocktake" | "restock";
 
@@ -215,7 +220,8 @@ function HouseholdApp(props: {
   const receiptState = useMobileReceiptState();
   const householdState = useMobileHouseholdState();
   const [minimumStockRules, setMinimumStockRules] = useState<MinimumStockRule[]>([]);
-  const [minimumStockIntents, setMinimumStockIntents] = useState<ShoppingIntent[]>([]);
+  const [shoppingIntents, setShoppingIntents] = useState<ShoppingIntent[]>([]);
+  const [recurringShoppingSuggestions, setRecurringShoppingSuggestions] = useState<RecurringShoppingSuggestion[]>([]);
   const [stocktakeInput, setStocktakeInput] = useState("");
   const [stocktakePhotoAnalysis, setStocktakePhotoAnalysis] = useState<{
     sessionId: string;
@@ -271,15 +277,20 @@ function HouseholdApp(props: {
   invalidateProductRequestsRef.current = invalidateProductRequests;
   const receiptReviewUiState = useReceiptReviewUiState(householdState.products, receiptState.draft);
   const inventoryUiState = useMobileInventoryUiState(householdState.movements);
-  const minimumStockActions = createMinimumStockActions({
+  const shoppingActions = createShoppingActions({
     runBusy: actionFeedback.runBusy,
     operationId,
     fetchRules: fetchMinimumStockRules,
+    fetchIntents: fetchShoppingIntents,
+    fetchRecurringSuggestions: fetchRecurringShoppingSuggestions,
+    createIntent: (productId, request) => createShoppingIntent({ productId, ...request }),
+    resolveIntent: resolveShoppingIntent,
     saveRule: saveMinimumStockRule,
     removeRule: removeMinimumStockRule,
-    refresh: refreshMinimumStockSuggestions,
+    refreshMinimumStock: refreshMinimumStockSuggestions,
     setRules: setMinimumStockRules,
-    setIntents: setMinimumStockIntents,
+    setIntents: setShoppingIntents,
+    setRecurringSuggestions: setRecurringShoppingSuggestions,
     setMessage: actionFeedback.setMessage,
   });
   const appState = useRef(AppState.currentState);
@@ -1018,14 +1029,18 @@ function HouseholdApp(props: {
   if (screen === "restock") {
     return <RestockScreen
       pantry={householdState.pantry}
+      products={householdState.products}
       rules={minimumStockRules}
-      intents={minimumStockIntents}
+      intents={shoppingIntents}
+      recurringSuggestions={recurringShoppingSuggestions}
       busy={actionFeedback.busy}
       message={actionFeedback.message}
       error={actionFeedback.error}
-      onSave={(productId, unit, minimum, target) => void minimumStockActions.save(productId, unit, minimum, target)}
-      onRemove={(productId) => void minimumStockActions.remove(productId)}
-      onRefresh={() => void minimumStockActions.refresh()}
+      onAddProduct={(productId) => void shoppingActions.add(productId)}
+      onResolve={(intentId, resolution) => void shoppingActions.resolve(intentId, resolution)}
+      onSave={(productId, unit, minimum, target) => void shoppingActions.save(productId, unit, minimum, target)}
+      onRemove={(productId) => void shoppingActions.remove(productId)}
+      onRefresh={() => void shoppingActions.refresh()}
       onBack={() => setScreen("kitchen")}
     />;
   }
@@ -1051,7 +1066,7 @@ function HouseholdApp(props: {
     onShowCook={openCookScreen}
     onShowRestock={() => {
       setScreen("restock");
-      void minimumStockActions.load();
+      void shoppingActions.load();
     }}
     onAddPurchase={() => setScreen("intake")}
     onTakeReceipt={() => receiptMediaActions?.takeReceipt()}
