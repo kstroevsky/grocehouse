@@ -188,6 +188,22 @@ async function readRecovery(app: FastifyInstance, access: Access, draftId: strin
   return response.json<{ recoveryPhotos: RecoveryPhoto[] }>().recoveryPhotos;
 }
 
+async function waitForRecoveryPhotoState(
+  app: FastifyInstance,
+  access: Access,
+  draftId: string,
+  photoId: string,
+  state: RecoveryPhoto["detection"]["state"],
+): Promise<RecoveryPhoto> {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    const photos = await readRecovery(app, access, draftId);
+    const photo = photos.find((candidate) => candidate.clientPhotoId === photoId);
+    if (photo?.detection.state === state) return photo;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error(`Recovery photo ${photoId} did not reach detection state ${state}`);
+}
+
 async function insertProduct(db: Database, id: string, name: string) {
   await db.query(
     `INSERT INTO products(id, kind, display_name, owner_household_id)
@@ -694,11 +710,20 @@ test("failed recovery detection keeps the photo durable and can be retried", asy
   const db = await createTestDatabase();
   const mediaRoot = await mkdtemp(join(tmpdir(), "groceries-recovery-detector-retry-"));
   let detectorCalls = 0;
+  let signalRetryStarted!: () => void;
+  let resolveRetryCandidates!: (candidates: Array<{ label: string; confidence: number }>) => void;
+  const retryStarted = new Promise<void>((resolve) => {
+    signalRetryStarted = resolve;
+  });
+  const retryCandidates = new Promise<Array<{ label: string; confidence: number }>>((resolve) => {
+    resolveRetryCandidates = resolve;
+  });
   const app = await createApp(db, mediaRoot, {
     recoveryPhotoDetector: async () => {
       detectorCalls += 1;
       if (detectorCalls === 1) throw new Error("temporary detector failure");
-      return [{ label: "Recovered package", confidence: 0.77 }];
+      signalRetryStarted();
+      return retryCandidates;
     },
     recoveryPhotoDetectorIdentity: { provider: "test-package-vision", providerVersion: "retry-v1" },
   });
@@ -719,10 +744,21 @@ test("failed recovery detection keeps the photo durable and can be retried", asy
 
     const retried = await retryPhotoDetection(app, accessA, draft.id, "photo-detector-retry-001");
     assert.equal(retried.statusCode, 200, retried.body);
-    assert.equal(detectorCalls, 2);
     const retriedPhoto = retried.json<{ recoveryPhoto: RecoveryPhoto }>().recoveryPhoto;
-    assert.equal(retriedPhoto.candidates.length, 1);
-    assert.deepEqual(retriedPhoto.detection, { state: "completed" });
+    assert.equal(retriedPhoto.candidates.length, 0);
+    assert.deepEqual(retriedPhoto.detection, { state: "in_progress" });
+
+    await retryStarted;
+    assert.equal(detectorCalls, 2);
+    resolveRetryCandidates([{ label: "Recovered package", confidence: 0.77 }]);
+    const completedPhoto = await waitForRecoveryPhotoState(
+      app,
+      accessA,
+      draft.id,
+      "photo-detector-retry-001",
+      "completed",
+    );
+    assert.equal(completedPhoto.candidates.length, 1);
 
     const committedRetry = await retryPhotoDetection(app, accessA, draft.id, "photo-detector-retry-001");
     assert.equal(committedRetry.statusCode, 200, committedRetry.body);
