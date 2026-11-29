@@ -303,7 +303,10 @@ function HouseholdApp(props: {
     setMessage: actionFeedback.setMessage,
   });
   const appState = useRef(AppState.currentState);
-  const householdLifecycleRef = useRef<{ shutdown(): Promise<void> } | null>(null);
+  const householdLifecycleRef = useRef<{
+    subscribeForeground(database: SQLite.SQLiteDatabase): () => void;
+    shutdown(): Promise<void>;
+  } | null>(null);
   const sessionTransitioningRef = useRef(false);
   const [sessionTransitioning, setSessionTransitioning] = useState(false);
 
@@ -412,7 +415,7 @@ function HouseholdApp(props: {
 
   useEffect(() => {
     if (!db) return;
-    return householdLifecycle.subscribeForeground(db);
+    return householdLifecycleRef.current?.subscribeForeground(db);
   }, [db]);
 
   useEffect(() => {

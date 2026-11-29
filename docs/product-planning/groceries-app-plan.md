@@ -87,7 +87,7 @@ The scoped API/SQLite paths and partial approvals are now available. Retain expl
 
 ### Current delivery and evidence gates
 
-Round-two implementation and regressions are closed under the pre-beta policy. Start feature work from the guarded receipt, cache/replay, stocktake, preparation and shopping foundations. Keep the real-receipt corpus and the independent deployment proof moving in parallel. Continue to prioritize fewer repeat-receipt corrections, then stock-aware cooking, then household-facing shopping. The basic household Shopping surface is now wired against the existing intent, recurring-suggestion and minimum-stock contracts, so its next gate is household acceptance and later planning automation. Early statistics can use the ledger already being collected.
+Round-two implementation and regressions are closed under the pre-beta policy. Start feature work from the guarded receipt, cache/replay, stocktake, preparation and shopping foundations. Keep the real-receipt corpus and the independent deployment proof moving in parallel. Continue to prioritize fewer repeat-receipt corrections, then stock-aware cooking, then household-facing shopping. The basic household Shopping surface is wired against the existing intent, recurring-suggestion and minimum-stock contracts. A bounded Mi A3 run now covers explicit add, all three resolution choices, restart persistence without duplicate active intent, minimum-stock provenance, narrow-device action fit, and the empty recurring-suggestion state. Household usability acceptance and later planning automation remain open. Early statistics can use the ledger already being collected.
 
 | Work | Next increment and usable evidence | Decision or response if blocked |
 |---|---|---|
