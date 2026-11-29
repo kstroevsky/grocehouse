@@ -638,6 +638,12 @@ test("stocktake photo analysis enriches an unmatched barcode with exact product 
               evidenceObservationId: "stocktake-photo-product-label-0001",
             },
             {
+              fieldName: "pack_count",
+              value: 6,
+              confidence: 0.93,
+              evidenceObservationId: "stocktake-photo-product-label-0001",
+            },
+            {
               fieldName: "allergens",
               value: "Milk",
               confidence: 0.99,
@@ -646,10 +652,14 @@ test("stocktake photo analysis enriches an unmatched barcode with exact product 
             {
               fieldName: "nutriments",
               value: {
-                "energy-kcal_100g": 65,
-                proteins_100g: 3.4,
-                fat_100g: 3.6,
-                carbohydrates_100g: null,
+                basis: {
+                  kind: "serving",
+                  printedText: "per glass (200 ml)",
+                },
+                "energy-kcal": 130,
+                proteins_g: 6.8,
+                fat_g: 7.2,
+                carbohydrates_g: null,
               },
               confidence: 0.9,
               evidenceObservationId: "stocktake-photo-product-label-0001",
@@ -731,14 +741,24 @@ test("stocktake photo analysis enriches an unmatched barcode with exact product 
     detail.fields.find((field) => field.fieldName === "allergens" && field.provider === "stocktake_label")?.value,
     "Milk",
   );
+  const labelPackCount = detail.fields.find(
+    (field) => field.fieldName === "pack_count" && field.provider === "stocktake_label",
+  );
+  assert.equal(labelPackCount?.value, 6);
+  assert.equal(labelPackCount?.fetchedAt, "2026-11-26T14:15:00.000Z");
+  assert.equal(labelPackCount?.confidence, 0.93);
   const labelNutriments = detail.fields.find(
     (field) => field.fieldName === "nutriments" && field.provider === "stocktake_label",
   );
   assert.deepEqual(labelNutriments?.value, {
-    "energy-kcal_100g": 65,
-    proteins_100g: 3.4,
-    fat_100g: 3.6,
-    carbohydrates_100g: null,
+    basis: {
+      kind: "serving",
+      printedText: "per glass (200 ml)",
+    },
+    "energy-kcal": 130,
+    proteins_g: 6.8,
+    fat_g: 7.2,
+    carbohydrates_g: null,
   });
   assert.equal(
     labelNutriments?.providerRecordId,
