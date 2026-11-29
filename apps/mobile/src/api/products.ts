@@ -68,6 +68,17 @@ export async function refreshOpenPrices(productId: string): Promise<ProductDetai
   return result.detail;
 }
 
+export async function refreshWebProductFacts(productId: string): Promise<{
+  detail: ProductDetail;
+  matchedSources: number;
+  fieldsPersisted: number;
+}> {
+  return requestJson(
+    `/products/${encodeURIComponent(productId)}/web-facts/refresh`,
+    { method: "POST" },
+  );
+}
+
 export async function searchUsdaFoods(productId: string, query: string): Promise<UsdaFoodCandidate[]> {
   const result = await requestJson<{ candidates: UsdaFoodCandidate[] }>(
     `/products/${encodeURIComponent(productId)}/usda/search`,

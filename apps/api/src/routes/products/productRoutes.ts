@@ -8,6 +8,7 @@ import {
 import type { AccessContext } from "../../household/accessContext.js";
 import type { Database, DatabaseSession } from "../../db/client.js";
 import {
+  fetchExactWebProductSources,
   fetchOpenPrices,
   fetchUsdaFoodDetails,
   normalizeGtin,
@@ -18,6 +19,7 @@ import {
 import {
   loadProductDetail,
   lookupExactOpenFoodFactsProduct,
+  persistExactWebProductSources,
   persistHouseholdProductOverride,
   persistOpenPrices,
   persistUsdaFoodMapping,
@@ -91,6 +93,41 @@ export function registerExternalProductDataRoutes(
   app: FastifyInstance,
   { db, accessFor, apiError }: ExternalProductDataRouteDependencies,
 ): void {
+  app.post<{ Params: { productId: string } }>("/products/:productId/web-facts/refresh", async (request) => {
+    const access = accessFor(request);
+    const productResult = await db.query<{
+      id: string;
+      kind: "packaged" | "generic";
+      barcode: string | null;
+    } & Record<string, unknown>>(
+      `SELECT id, kind, barcode
+         FROM products
+        WHERE id=$1
+          AND (owner_household_id IS NULL OR owner_household_id=$2)
+        LIMIT 1`,
+      [request.params.productId, access.householdId],
+    );
+    const product = productResult.rows[0];
+    if (!product) throw apiError(404, `Product ${request.params.productId} was not found`);
+    if (product.kind !== "packaged" || !product.barcode) {
+      throw apiError(409, "Web product facts require a packaged product with a verified barcode");
+    }
+
+    let sources;
+    try {
+      sources = await fetchExactWebProductSources(product.barcode);
+    } catch (error) {
+      throw apiError(502, error instanceof Error ? error.message : "Web product lookup failed");
+    }
+    const fetchedAt = new Date().toISOString();
+    const fieldsPersisted = await db.transaction((tx) => persistExactWebProductSources(tx, product.id, sources, fetchedAt));
+    return {
+      detail: await loadProductDetail(db, access.householdId, product.id),
+      matchedSources: sources.length,
+      fieldsPersisted,
+    };
+  });
+
   app.post<{ Params: { productId: string } }>("/products/:productId/open-prices/refresh", async (request) => {
     const access = accessFor(request);
     const productResult = await db.query<{

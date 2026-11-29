@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  fetchExactWebProductSources,
   fetchOpenPrices,
   fetchUsdaFoodDetails,
   lookupOpenFoodFactsProduct,
@@ -233,6 +234,138 @@ test("provider timeout errors propagate and outbound requests carry an abort sig
     }),
     (error: unknown) => error instanceof Error && error.name === "TimeoutError",
   );
+});
+
+test("exact web enrichment searches by GTIN, validates fetched content, and extracts bounded facts", async () => {
+  const requests: Array<{ url: string; init?: RequestInit }> = [];
+  const sources = await fetchExactWebProductSources(validBarcode, async (input, init) => {
+    const url = String(input);
+    requests.push({ url, init });
+    if (url.endsWith("/search/public")) {
+      return jsonResponse({
+        results: [
+          {
+            title: "Exact product page",
+            url: "https://example.test/products/tea",
+            published_at: "2026-10-01",
+          },
+          {
+            title: "Nearby product",
+            url: "https://example.test/products/other",
+          },
+        ],
+      });
+    }
+    return jsonResponse({
+      results: [
+        {
+          url: "https://example.test/products/tea",
+          title: "Exact product page",
+          content: [
+            `GTIN: ${validBarcode}`,
+            "Product name: Green tea strawberry",
+            "Brand: Example Brand",
+            "Net quantity: 1 l",
+            "Pack count: 2",
+            "Ingredients: Water, tea extract",
+            "Allergens: None declared",
+            "| Nutrition | per 100 g |",
+            "| --- | --- |",
+            "| Energy | 22 kcal |",
+            "| Protein | 0.1 g |",
+            "| Fat | 0 g |",
+            "| Carbohydrates | 5.2 g |",
+          ].join("\n"),
+        },
+        {
+          url: "https://example.test/products/tea#duplicate",
+          content: `GTIN: ${validBarcode}\nBrand: Duplicate exact page`,
+        },
+        {
+          url: "https://example.test/products/other",
+          content: "GTIN: 4006381333931\nBrand: Wrong product",
+        },
+      ],
+    });
+  });
+
+  assert.equal(requests.length, 2);
+  assert.equal(new Headers(requests[0]!.init?.headers).get("x-keenable-title"), "Grocehouse exact product enrichment");
+  assert.deepEqual(JSON.parse(String(requests[0]!.init?.body)), {
+    query: validBarcode,
+    max_results: 5,
+    snippet_max_length: 500,
+  });
+  assert.deepEqual(JSON.parse(String(requests[1]!.init?.body)), {
+    urls: ["https://example.test/products/tea", "https://example.test/products/other"],
+    content: { max_chars: 12_000 },
+    retrieval: { max_age_hours: 0 },
+  });
+  assert.deepEqual(sources, [{
+    url: "https://example.test/products/tea",
+    title: "Exact product page",
+    sourceDate: "2026-10-01",
+    facts: [
+      { fieldName: "product_name", value: "Green tea strawberry" },
+      { fieldName: "brand", value: "Example Brand" },
+      { fieldName: "quantity_text", value: "1 l" },
+      { fieldName: "package_quantity", value: { value: 1, unit: "l" } },
+      { fieldName: "pack_count", value: 2 },
+      { fieldName: "ingredients", value: "Water, tea extract" },
+      { fieldName: "allergens", value: "None declared" },
+      {
+        fieldName: "nutriments",
+        value: {
+          "energy-kcal_100g": 22,
+          proteins_100g: 0.1,
+          fat_100g: 0,
+          carbohydrates_100g: 5.2,
+        },
+      },
+    ],
+  }]);
+});
+
+test("exact web enrichment reports provider errors and ignores unusable search results", async () => {
+  await assert.rejects(
+    fetchExactWebProductSources(validBarcode, async () => jsonResponse({ message: "unavailable" }, 503)),
+    /Keenable search returned HTTP 503/,
+  );
+
+  const sources = await fetchExactWebProductSources(validBarcode, async () => jsonResponse({
+    results: [{ url: "javascript:alert(1)" }, { title: "Missing URL" }],
+  }));
+  assert.deepEqual(sources, []);
+
+  await assert.rejects(
+    fetchExactWebProductSources(validBarcode, async () => jsonResponse({ results: { url: "https://example.test" } })),
+    /Keenable search returned an invalid response/,
+  );
+
+  let requestCount = 0;
+  await assert.rejects(
+    fetchExactWebProductSources(validBarcode, async () => {
+      requestCount += 1;
+      return requestCount === 1
+        ? jsonResponse({ results: [{ url: "https://example.test/product" }] })
+        : jsonResponse({ results: "invalid" });
+    }),
+    /Keenable fetch returned an invalid response/,
+  );
+
+  let oversizedRequestCount = 0;
+  const oversizedSources = await fetchExactWebProductSources(validBarcode, async () => {
+    oversizedRequestCount += 1;
+    return oversizedRequestCount === 1
+      ? jsonResponse({ results: [{ url: "https://example.test/product" }] })
+      : jsonResponse({
+        results: [{
+          url: "https://example.test/product",
+          content: `GTIN: ${validBarcode}\nBrand: Oversized response\n${"x".repeat(12_001)}`,
+        }],
+      });
+  });
+  assert.deepEqual(oversizedSources, []);
 });
 
 test("USDA nutrition details preserve the provider payload and report rate limits", async () => {

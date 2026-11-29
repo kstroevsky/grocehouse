@@ -269,6 +269,7 @@ function HouseholdApp(props: {
     invalidateProductRequests,
     openProductDetail,
     refreshProductPrices,
+    refreshProductWebFacts,
     saveManualProductFact,
     searchGenericFood,
     selectGenericFood,
@@ -972,6 +973,7 @@ function HouseholdApp(props: {
       message={actionFeedback.message}
       error={actionFeedback.error}
       onRefreshPrices={refreshProductPrices}
+      onRefreshWebFacts={refreshProductWebFacts}
       onSaveManualField={(field) => void saveManualProductFact(field)}
       onUsdaQueryChange={setUsdaQuery}
       onSearchGenericFood={searchGenericFood}

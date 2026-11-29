@@ -2,6 +2,7 @@ import type { Database, DatabaseSession } from "../db/client.js";
 import {
   lookupOpenFoodFactsProduct,
   normalizeGtin,
+  type ExactWebProductSource,
   type OpenFoodFactsProduct,
   type OpenPriceObservation,
 } from "./productData.js";
@@ -247,6 +248,45 @@ export async function persistProductEnrichmentField(
       field.confidence ?? null,
     ],
   );
+}
+
+export async function persistExactWebProductSources(
+  tx: DatabaseSession,
+  productId: string,
+  sources: ExactWebProductSource[],
+  fetchedAt = new Date().toISOString(),
+): Promise<number> {
+  let fieldsPersisted = 0;
+  for (const source of sources) {
+    const fields: ProductEnrichmentFieldInput[] = [
+      ...source.facts.map((fact) => ({
+        fieldName: fact.fieldName,
+        value: fact.value,
+        provider: "keenable",
+        providerRecordId: source.url,
+        fetchedAt,
+      })),
+      {
+        fieldName: "source_url",
+        value: source.url,
+        provider: "keenable",
+        providerRecordId: source.url,
+        fetchedAt,
+      },
+      ...(source.sourceDate ? [{
+        fieldName: "source_date",
+        value: source.sourceDate,
+        provider: "keenable",
+        providerRecordId: source.url,
+        fetchedAt,
+      }] : []),
+    ];
+    for (const field of fields) {
+      await persistProductEnrichmentField(tx, productId, field);
+      fieldsPersisted += 1;
+    }
+  }
+  return fieldsPersisted;
 }
 
 export async function persistHouseholdProductOverride(
