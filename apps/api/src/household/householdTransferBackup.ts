@@ -10,9 +10,14 @@ import {
   type HouseholdBackupTable,
   type HouseholdBackupV1,
 } from "./householdBackup.js";
+import {
+  decodeHouseholdTransferPendingState,
+  type HouseholdTransferPendingState,
+} from "./householdTransferPendingState.js";
 
 const HOUSEHOLD_TRANSFER_V2_FORMAT_VERSION = 2;
-export const HOUSEHOLD_TRANSFER_FORMAT_VERSION = 3;
+const HOUSEHOLD_TRANSFER_V3_FORMAT_VERSION = 3;
+export const HOUSEHOLD_TRANSFER_FORMAT_VERSION = 4;
 export const HOUSEHOLD_TRANSFER_MEDIA_CONTENT = "embedded_base64";
 export const HOUSEHOLD_TRANSFER_STOCKTAKE_OBSERVATION_TABLE = "stocktake_observations";
 export const HOUSEHOLD_TRANSFER_V3_STOCKTAKE_OBSERVATION_COLUMNS = [
@@ -60,7 +65,7 @@ export interface HouseholdBackupV2 {
 
 export interface HouseholdBackupV3 {
   kind: typeof HOUSEHOLD_BACKUP_KIND;
-  formatVersion: typeof HOUSEHOLD_TRANSFER_FORMAT_VERSION;
+  formatVersion: typeof HOUSEHOLD_TRANSFER_V3_FORMAT_VERSION;
   exportedAt: string;
   householdId: string;
   media: {
@@ -71,7 +76,21 @@ export interface HouseholdBackupV3 {
   tables: Record<HouseholdTransferTable, HouseholdBackupRow[]>;
 }
 
-export type HouseholdTransferBackup = HouseholdBackupV2 | HouseholdBackupV3;
+export interface HouseholdBackupV4 {
+  kind: typeof HOUSEHOLD_BACKUP_KIND;
+  formatVersion: typeof HOUSEHOLD_TRANSFER_FORMAT_VERSION;
+  exportedAt: string;
+  householdId: string;
+  media: {
+    content: typeof HOUSEHOLD_TRANSFER_MEDIA_CONTENT;
+    objects: HouseholdTransferMediaObject[];
+  };
+  pendingState: HouseholdTransferPendingState;
+  recordCounts: Record<HouseholdTransferTable, number>;
+  tables: Record<HouseholdTransferTable, HouseholdBackupRow[]>;
+}
+
+export type HouseholdTransferBackup = HouseholdBackupV2 | HouseholdBackupV3 | HouseholdBackupV4;
 
 export interface HouseholdTransferMediaBytes {
   storageKey: string;
@@ -147,7 +166,8 @@ function stocktakeObservationMediaReference(row: HouseholdBackupRow, index: numb
 }
 
 export function householdTransferStocktakeObservations(backup: HouseholdTransferBackup): HouseholdBackupRow[] {
-  return backup.formatVersion === HOUSEHOLD_TRANSFER_FORMAT_VERSION
+  return backup.formatVersion === HOUSEHOLD_TRANSFER_V3_FORMAT_VERSION
+    || backup.formatVersion === HOUSEHOLD_TRANSFER_FORMAT_VERSION
     ? backup.tables.stocktake_observations
     : [];
 }
@@ -374,8 +394,9 @@ export async function exportHouseholdTransferBackup(
   db: Database,
   mediaStore: ReceiptMediaStore,
   householdId: string,
+  pendingState: HouseholdTransferPendingState,
   exportedAt = new Date(),
-): Promise<HouseholdBackupV3> {
+): Promise<HouseholdBackupV4> {
   const { logical, stocktakeObservations } = await db.transaction(async (tx) => {
     await tx.exec("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
     const logical = await exportHouseholdBackupSnapshot(tx, householdId, exportedAt);
@@ -391,12 +412,13 @@ export async function exportHouseholdTransferBackup(
     ...logical.recordCounts,
     stocktake_observations: stocktakeObservations.length,
   } as Record<HouseholdTransferTable, number>;
-  const backup: HouseholdBackupV3 = {
+  const backup: HouseholdBackupV4 = {
     kind: logical.kind,
     formatVersion: HOUSEHOLD_TRANSFER_FORMAT_VERSION,
     exportedAt: logical.exportedAt,
     householdId: logical.householdId,
     media: { content: HOUSEHOLD_TRANSFER_MEDIA_CONTENT, objects: [] },
+    pendingState,
     recordCounts,
     tables,
   };
@@ -420,6 +442,7 @@ export function decodeHouseholdTransferBackup(input: unknown, expectedHouseholdI
   if (root.kind !== HOUSEHOLD_BACKUP_KIND) throw transferError("kind is unsupported");
   if (
     root.formatVersion !== HOUSEHOLD_TRANSFER_V2_FORMAT_VERSION
+    && root.formatVersion !== HOUSEHOLD_TRANSFER_V3_FORMAT_VERSION
     && root.formatVersion !== HOUSEHOLD_TRANSFER_FORMAT_VERSION
   ) {
     throw transferError("formatVersion is unsupported");
@@ -457,9 +480,8 @@ export function decodeHouseholdTransferBackup(input: unknown, expectedHouseholdI
     rawObservations,
     recordCounts.stocktake_observations,
   );
-  const backup: HouseholdBackupV3 = {
+  const common: Omit<HouseholdBackupV3, "formatVersion"> = {
     kind: logical.kind,
-    formatVersion: HOUSEHOLD_TRANSFER_FORMAT_VERSION,
     exportedAt: logical.exportedAt,
     householdId: logical.householdId,
     media: { content: HOUSEHOLD_TRANSFER_MEDIA_CONTENT, objects },
@@ -472,8 +494,38 @@ export function decodeHouseholdTransferBackup(input: unknown, expectedHouseholdI
       stocktake_observations: stocktakeObservations,
     } as Record<HouseholdTransferTable, HouseholdBackupRow[]>,
   };
+  if (root.formatVersion === HOUSEHOLD_TRANSFER_V3_FORMAT_VERSION) {
+    const backup: HouseholdBackupV3 = {
+      ...common,
+      formatVersion: HOUSEHOLD_TRANSFER_V3_FORMAT_VERSION,
+    };
+    householdTransferMediaBytes(backup);
+    return backup;
+  }
+  let pendingState: HouseholdTransferPendingState;
+  try {
+    pendingState = decodeHouseholdTransferPendingState(root.pendingState);
+  } catch (error) {
+    throw transferError(error instanceof Error ? error.message : "pendingState is invalid");
+  }
+  const backup: HouseholdBackupV4 = {
+    ...common,
+    formatVersion: HOUSEHOLD_TRANSFER_FORMAT_VERSION,
+    pendingState,
+  };
   householdTransferMediaBytes(backup);
   return backup;
+}
+
+export function householdTransferPendingState(
+  backup: HouseholdTransferBackup,
+  expectedMemberId?: string,
+): HouseholdTransferPendingState | null {
+  if (backup.formatVersion !== HOUSEHOLD_TRANSFER_FORMAT_VERSION) return null;
+  if (expectedMemberId && backup.pendingState.memberId !== expectedMemberId) {
+    throw transferError("pendingState belongs to another member");
+  }
+  return backup.pendingState;
 }
 
 export function householdTransferBackupSummary(backup: HouseholdTransferBackup) {

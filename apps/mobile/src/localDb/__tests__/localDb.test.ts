@@ -41,6 +41,8 @@ import {
   replacePantryCacheFromSync,
   saveHouseholdTransferImportAttempt,
   schemaVersion,
+  snapshotHouseholdTransferPendingOutbox,
+  restoreHouseholdTransferPendingOutbox,
   unresolvedOutbox,
   type HouseholdReadSnapshot,
 } from "../../localDb";
@@ -790,6 +792,154 @@ test("outbox persistence preserves scoped identity, retry transitions, and faile
     assert.equal(await outboxOperation(testDatabase.database, householdA, "stock-action-third"), null);
   } finally {
     testDatabase.close();
+  }
+});
+
+test("household transfer snapshots unresolved outbox work in replay order without leaking other scopes", async () => {
+  const testDatabase = await openMigratedDatabase();
+  try {
+    await enqueueOperation(testDatabase.database, householdA, {
+      operationId: "transfer-consume-1",
+      kind: "consume",
+      payload: { lotId: "lot-apple", quantity: 1, unit: "piece" },
+      eventAt: "2026-11-29T10:00:00.000Z",
+    });
+    await enqueueOperation(testDatabase.database, householdA, {
+      operationId: "transfer-discard-1",
+      kind: "discard",
+      payload: { lotId: "lot-banana", quantity: 1, unit: "piece" },
+      eventAt: "2026-11-29T10:01:00.000Z",
+    });
+    await enqueueOperation(testDatabase.database, householdA, {
+      operationId: "transfer-correction-1",
+      kind: "correction",
+      payload: { lotId: "lot-orange", correctedRemaining: 3, unit: "piece" },
+      eventAt: "2026-11-29T10:02:00.000Z",
+    });
+    await enqueueOperation(testDatabase.database, householdAOtherMember, {
+      operationId: "other-member-transfer-work",
+      kind: "consume",
+      payload: { lotId: "lot-pear", quantity: 1, unit: "piece" },
+      eventAt: "2026-11-29T09:59:00.000Z",
+    });
+    await enqueueOperation(testDatabase.database, householdB, {
+      operationId: "other-household-transfer-work",
+      kind: "consume",
+      payload: { lotId: "lot-grape", quantity: 1, unit: "piece" },
+      eventAt: "2026-11-29T09:58:00.000Z",
+    });
+
+    assert.equal(await markOperationSending(testDatabase.database, householdA, "transfer-consume-1"), true);
+    assert.equal(await markOperationSending(testDatabase.database, householdA, "transfer-discard-1"), true);
+    await markOperationFailed(testDatabase.database, householdA, "transfer-discard-1", "Revision conflict");
+
+    const snapshot = await snapshotHouseholdTransferPendingOutbox(testDatabase.database, householdA);
+    assert.deepEqual(
+      snapshot.map((operation) => [
+        operation.operationId,
+        operation.kind,
+        operation.state,
+        operation.attempts,
+        operation.lastError,
+        operation.createdAt,
+      ]),
+      [
+        ["transfer-consume-1", "consume", "pending", 1, "Interrupted while sending", "2026-11-29T10:00:00.000Z"],
+        ["transfer-discard-1", "discard", "failed", 1, "Revision conflict", "2026-11-29T10:01:00.000Z"],
+        ["transfer-correction-1", "correction", "pending", 0, null, "2026-11-29T10:02:00.000Z"],
+      ],
+    );
+  } finally {
+    testDatabase.close();
+  }
+});
+
+test("household transfer rejects pending work that still depends on installation-local media", async () => {
+  const testDatabase = await openMigratedDatabase();
+  try {
+    await enqueueOperation(testDatabase.database, householdA, {
+      operationId: "transfer-receipt-media-1",
+      kind: "receipt_draft_create",
+      payload: {
+        sessionId: "session-transfer-media-1",
+        uri: "file:///receipts/transfer-media-1.jpg",
+        originalName: "transfer-media-1.jpg",
+      },
+      eventAt: "2026-11-29T10:03:00.000Z",
+    });
+
+    await assert.rejects(
+      snapshotHouseholdTransferPendingOutbox(testDatabase.database, householdA),
+      /retained local media and cannot be transferred yet/,
+    );
+  } finally {
+    testDatabase.close();
+  }
+});
+
+test("household transfer restore is restart-durable, idempotent, scoped, and rejects identity conflicts", async () => {
+  const source = await openMigratedDatabase();
+  const destinationPath = temporaryDatabasePath();
+  let destination: TestDatabase | null = null;
+  let reopened: TestDatabase | null = null;
+  try {
+    await enqueueOperation(source.database, householdA, {
+      operationId: "restore-consume-1",
+      kind: "consume",
+      payload: { lotId: "lot-apple", quantity: 1, unit: "piece" },
+      eventAt: "2026-11-29T11:00:00.000Z",
+    });
+    await enqueueOperation(source.database, householdA, {
+      operationId: "restore-discard-1",
+      kind: "discard",
+      payload: { lotId: "lot-banana", quantity: 1, unit: "piece" },
+      eventAt: "2026-11-29T11:01:00.000Z",
+    });
+    assert.equal(await markOperationSending(source.database, householdA, "restore-discard-1"), true);
+    await markOperationFailed(source.database, householdA, "restore-discard-1", "Needs review");
+    const operations = await snapshotHouseholdTransferPendingOutbox(source.database, householdA);
+    const pendingState = { content: "mobile_outbox_v1" as const, memberId: householdA.memberId, operations };
+
+    destination = await openMigratedDatabase(destinationPath.filename);
+    assert.deepEqual(
+      await restoreHouseholdTransferPendingOutbox(destination.database, householdA, pendingState),
+      { inserted: 2, existing: 0 },
+    );
+    assert.deepEqual(
+      await restoreHouseholdTransferPendingOutbox(destination.database, householdA, pendingState),
+      { inserted: 0, existing: 2 },
+    );
+    await assert.rejects(
+      restoreHouseholdTransferPendingOutbox(destination.database, householdAOtherMember, pendingState),
+      /belongs to another member/,
+    );
+
+    destination.close();
+    destination = null;
+    reopened = await openMigratedDatabase(destinationPath.filename);
+    assert.deepEqual(
+      (await unresolvedOutbox(reopened.database, householdA)).map((row) => [row.operation_id, row.state, row.last_error]),
+      [
+        ["restore-consume-1", "pending", null],
+        ["restore-discard-1", "failed", "Needs review"],
+      ],
+    );
+
+    await reopened.database.runAsync(
+      "UPDATE outbox_items SET payload_json='{}' WHERE household_id=? AND member_id=? AND operation_id=?",
+      householdA.householdId,
+      householdA.memberId,
+      "restore-consume-1",
+    );
+    await assert.rejects(
+      restoreHouseholdTransferPendingOutbox(reopened.database, householdA, pendingState),
+      /conflicts with existing local work/,
+    );
+  } finally {
+    source.close();
+    destination?.close();
+    reopened?.close();
+    destinationPath.cleanup();
   }
 });
 

@@ -26,14 +26,36 @@ export interface HouseholdTransferExportChunk extends HouseholdTransferChunk {
   bytesBase64: string;
 }
 
+export interface HouseholdTransferPendingOperation {
+  operationId: string;
+  kind: string;
+  payloadJson: string;
+  payloadHash: string;
+  eventAt: string;
+  state: "pending" | "failed";
+  attempts: number;
+  lastError: string | null;
+  createdAt: string;
+}
+
+export interface HouseholdTransferPendingState {
+  content: "mobile_outbox_v1";
+  memberId: string;
+  operations: HouseholdTransferPendingOperation[];
+}
+
 export interface HouseholdTransferImportResult {
   insertedRecords: number;
   existingRecords: number;
+  pendingState?: HouseholdTransferPendingState | null;
 }
 
-export async function createHouseholdTransferExport(): Promise<HouseholdTransferSession> {
+export async function createHouseholdTransferExport(input?: {
+  pendingOperations: HouseholdTransferPendingOperation[];
+}): Promise<HouseholdTransferSession> {
   return (await requestJson<{ transfer: HouseholdTransferSession }>("/household/transfer/exports", {
     method: "POST",
+    ...(input ? { body: JSON.stringify(input) } : {}),
   })).transfer;
 }
 

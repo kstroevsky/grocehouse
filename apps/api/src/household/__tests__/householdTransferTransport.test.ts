@@ -38,6 +38,15 @@ function sha256(buffer: Buffer): string {
   return createHash("sha256").update(buffer).digest("hex");
 }
 
+function pendingPayloadDigest(payloadJson: string): string {
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < payloadJson.length; index += 1) {
+    hash ^= payloadJson.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return `fnv1a32:${(hash >>> 0).toString(16).padStart(8, "0")}`;
+}
+
 function headers(id = householdId, member = memberId) {
   return {
     "x-groceries-household-id": id,
@@ -111,6 +120,44 @@ async function uploadChunk(
   });
 }
 
+async function readExportArchive(
+  app: Awaited<ReturnType<typeof createTestServer>>["app"],
+  transfer: HouseholdTransferSessionDescriptor,
+): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  for (let index = 0; index < transfer.chunkCount; index += 1) {
+    chunks.push(Buffer.from((await exportChunk(app, transfer, index)).bytesBase64, "base64"));
+  }
+  return Buffer.concat(chunks);
+}
+
+async function stageImportArchive(
+  app: Awaited<ReturnType<typeof createTestServer>>["app"],
+  archive: Buffer,
+  requestHeaders = headers(),
+): Promise<ImportStatus> {
+  const created = await app.inject({
+    method: "POST",
+    url: "/household/transfer/imports",
+    headers: requestHeaders,
+    payload: { sizeBytes: archive.length, sha256: sha256(archive) },
+  });
+  assert.equal(created.statusCode, 200, created.body);
+  const transfer = created.json<{ transfer: ImportStatus }>().transfer;
+  for (let index = 0; index < transfer.chunkCount; index += 1) {
+    const offset = index * HOUSEHOLD_TRANSFER_CHUNK_SIZE_BYTES;
+    const chunk = archive.subarray(offset, Math.min(offset + HOUSEHOLD_TRANSFER_CHUNK_SIZE_BYTES, archive.length));
+    const uploaded = await app.inject({
+      method: "PUT",
+      url: `/household/transfer/imports/${transfer.sessionId}/chunks/${index}`,
+      headers: requestHeaders,
+      payload: { bytesBase64: chunk.toString("base64") },
+    });
+    assert.equal(uploaded.statusCode, 200, uploaded.body);
+  }
+  return transfer;
+}
+
 test("staged transfer moves an archive above 4 MiB across restart and replays safely", async (context) => {
   const sourceMediaRoot = await mkdtemp(join(tmpdir(), "groceries-transport-source-media-"));
   const sourceTransferRoot = await mkdtemp(join(tmpdir(), "groceries-transport-source-stage-"));
@@ -149,10 +196,59 @@ test("staged transfer moves an archive above 4 MiB across restart and replays sa
   const { digest, persisted } = await seedRetainedSource(source.db, sourceMediaStore, receiptBytes);
   await seedAccess(target.db);
 
+  const lotId = "lot:transport-pending";
+  const operationId = "transport-consume-committed-0001";
+  const eventAt = "2026-11-26T01:05:00.000Z";
+  const stockPayload = {
+    expectedRemaining: 5,
+    kind: "consume" as const,
+    lotId,
+    quantity: 2,
+    unit: "piece" as const,
+  };
+  await source.db.query(
+    `INSERT INTO products(id, kind, display_name, owner_household_id)
+     VALUES('product:transport-pending','generic','Transport pending item',$1)`,
+    [householdId],
+  );
+  await source.db.query(
+    `INSERT INTO stock_lots(
+       id, household_id, product_id, purchase_line_id, acquired_quantity, remaining_quantity, normalized_unit
+     ) VALUES($1,$2,'product:transport-pending',NULL,5,5,'piece')`,
+    [lotId, householdId],
+  );
+  const committedResponse = await source.app.inject({
+    method: "POST",
+    url: `/lots/${encodeURIComponent(lotId)}/action`,
+    headers: headers(),
+    payload: { ...stockPayload, operationId, eventAt },
+  });
+  assert.equal(committedResponse.statusCode, 200, committedResponse.body);
+  const committedResult = committedResponse.json<{ result: Record<string, unknown> }>().result;
+  const payloadJson = JSON.stringify({
+    expectedRemaining: stockPayload.expectedRemaining,
+    kind: stockPayload.kind,
+    lotId: stockPayload.lotId,
+    quantity: stockPayload.quantity,
+    unit: stockPayload.unit,
+  });
+  const pendingOperation = {
+    operationId,
+    kind: stockPayload.kind,
+    payloadJson,
+    payloadHash: pendingPayloadDigest(payloadJson),
+    eventAt,
+    state: "pending" as const,
+    attempts: 1,
+    lastError: "Connection closed after request was sent",
+    createdAt: eventAt,
+  };
+
   const exportResponse = await source.app.inject({
     method: "POST",
     url: "/household/transfer/exports",
     headers: headers(),
+    payload: { pendingOperations: [pendingOperation] },
   });
   assert.equal(exportResponse.statusCode, 200, exportResponse.body);
   const exported = exportResponse.json<{ transfer: HouseholdTransferSessionDescriptor }>().transfer;
@@ -235,7 +331,22 @@ test("staged transfer moves an archive above 4 MiB across restart and replays sa
     headers: headers(),
   });
   assert.equal(finalized.statusCode, 200, finalized.body);
-  assert.equal(finalized.json().result.insertedRecords > 0, true);
+  const finalizedResult = finalized.json<{
+    result: {
+      insertedRecords: number;
+      pendingState: {
+        content: string;
+        memberId: string;
+        operations: typeof pendingOperation[];
+      } | null;
+    };
+  }>().result;
+  assert.equal(finalizedResult.insertedRecords > 0, true);
+  assert.deepEqual(finalizedResult.pendingState, {
+    content: "mobile_outbox_v1",
+    memberId,
+    operations: [pendingOperation],
+  });
 
   const restoredSource = await target.db.query<{
     media_storage_key: string;
@@ -261,6 +372,212 @@ test("staged transfer moves an archive above 4 MiB across restart and replays sa
     [sourceId],
   );
   assert.equal(Number(sourceCount.rows[0]?.count), 1);
+
+  const replayedStockAction = await target.app.inject({
+    method: "POST",
+    url: `/lots/${encodeURIComponent(lotId)}/action`,
+    headers: headers(),
+    payload: { ...stockPayload, operationId, eventAt },
+  });
+  assert.equal(replayedStockAction.statusCode, 200, replayedStockAction.body);
+  assert.deepEqual(replayedStockAction.json<{ result: Record<string, unknown> }>().result, committedResult);
+  const restoredMovementCount = await target.db.query<{ count: number | string }>(
+    `SELECT count(*)::int AS count
+       FROM stock_movements movement
+       JOIN operation_intents intent
+         ON intent.id=movement.operation_id
+        AND intent.household_id=movement.household_id
+      WHERE intent.household_id=$1
+        AND intent.client_operation_id=$2`,
+    [householdId, operationId],
+  );
+  assert.equal(Number(restoredMovementCount.rows[0]?.count), 1);
+  const restoredLot = await target.db.query<{ remaining_quantity: number | string }>(
+    "SELECT remaining_quantity FROM stock_lots WHERE household_id=$1 AND id=$2",
+    [householdId, lotId],
+  );
+  assert.equal(Number(restoredLot.rows[0]?.remaining_quantity), 3);
+});
+
+test("transfer export rejects malformed and installation-local pending operations", async (context) => {
+  const transferRoot = await mkdtemp(join(tmpdir(), "groceries-transport-pending-validation-"));
+  const { app, db } = await createTestServer({
+    routeDependencies: {
+      householdTransferStore: createLocalHouseholdTransferStore(transferRoot),
+    },
+  });
+  context.after(async () => {
+    await app.close();
+    await rm(transferRoot, { recursive: true, force: true });
+  });
+  await seedAccess(db);
+
+  const malformedPayloadJson = JSON.stringify({ lotId: "lot:invalid", quantity: 1, unit: "piece" });
+  const malformed = await app.inject({
+    method: "POST",
+    url: "/household/transfer/exports",
+    headers: headers(),
+    payload: {
+      pendingOperations: [{
+        operationId: "pending-malformed-0001",
+        kind: "consume",
+        payloadJson: malformedPayloadJson,
+        payloadHash: "fnv1a32:00000000",
+        eventAt: seededAt,
+        state: "pending",
+        attempts: 0,
+        lastError: null,
+        createdAt: seededAt,
+      }],
+    },
+  });
+  assert.equal(malformed.statusCode, 400, malformed.body);
+  assert.match(malformed.body, /payloadHash does not match payloadJson/);
+
+  const nonCanonicalPayloadJson = '{"quantity":1,"lotId":"lot:invalid","unit":"piece"}';
+  const nonCanonical = await app.inject({
+    method: "POST",
+    url: "/household/transfer/exports",
+    headers: headers(),
+    payload: {
+      pendingOperations: [{
+        operationId: "pending-non-canonical-0001",
+        kind: "consume",
+        payloadJson: nonCanonicalPayloadJson,
+        payloadHash: pendingPayloadDigest(nonCanonicalPayloadJson),
+        eventAt: seededAt,
+        state: "pending",
+        attempts: 0,
+        lastError: null,
+        createdAt: seededAt,
+      }],
+    },
+  });
+  assert.equal(nonCanonical.statusCode, 400, nonCanonical.body);
+  assert.match(nonCanonical.body, /canonical JSON/);
+
+  const localMediaPayloadJson = JSON.stringify({
+    sessionId: "pending-local-media-session",
+    uri: "file:///retained/receipt.jpg",
+    originalName: "receipt.jpg",
+  });
+  const localMedia = await app.inject({
+    method: "POST",
+    url: "/household/transfer/exports",
+    headers: headers(),
+    payload: {
+      pendingOperations: [{
+        operationId: "pending-local-media-0001",
+        kind: "receipt_draft_create",
+        payloadJson: localMediaPayloadJson,
+        payloadHash: pendingPayloadDigest(localMediaPayloadJson),
+        eventAt: seededAt,
+        state: "pending",
+        attempts: 0,
+        lastError: null,
+        createdAt: seededAt,
+      }],
+    },
+  });
+  assert.equal(localMedia.statusCode, 400, localMedia.body);
+  assert.match(localMedia.body, /retained local media/);
+});
+
+test("transfer finalize rejects v4 pending state owned by another authenticated member", async (context) => {
+  const sourceTransferRoot = await mkdtemp(join(tmpdir(), "groceries-transport-member-source-"));
+  const targetTransferRoot = await mkdtemp(join(tmpdir(), "groceries-transport-member-target-"));
+  const source = await createTestServer({
+    routeDependencies: { householdTransferStore: createLocalHouseholdTransferStore(sourceTransferRoot) },
+  });
+  const target = await createTestServer({
+    routeDependencies: { householdTransferStore: createLocalHouseholdTransferStore(targetTransferRoot) },
+  });
+  context.after(async () => {
+    await Promise.all([source.app.close(), target.app.close()]);
+    await Promise.all([
+      rm(sourceTransferRoot, { recursive: true, force: true }),
+      rm(targetTransferRoot, { recursive: true, force: true }),
+    ]);
+  });
+  await seedAccess(source.db);
+  await seedAccess(target.db, true);
+  await target.db.query(
+    "INSERT INTO household_memberships(household_id, member_id, joined_at) VALUES($1,$2,$3)",
+    [householdId, otherMemberId, seededAt],
+  );
+
+  const exportedResponse = await source.app.inject({
+    method: "POST",
+    url: "/household/transfer/exports",
+    headers: headers(),
+    payload: { pendingOperations: [] },
+  });
+  assert.equal(exportedResponse.statusCode, 200, exportedResponse.body);
+  const exported = exportedResponse.json<{ transfer: HouseholdTransferSessionDescriptor }>().transfer;
+  const archive = await readExportArchive(source.app, exported);
+  const otherMemberHeaders = headers(householdId, otherMemberId);
+  const imported = await stageImportArchive(target.app, archive, otherMemberHeaders);
+
+  const finalized = await target.app.inject({
+    method: "POST",
+    url: `/household/transfer/imports/${imported.sessionId}/finalize`,
+    headers: otherMemberHeaders,
+  });
+  assert.equal(finalized.statusCode, 400, finalized.body);
+  assert.match(finalized.body, /pendingState belongs to another member/);
+});
+
+test("transfer finalize keeps v2 and v3 archives compatible without pending mobile state", async (context) => {
+  const sourceTransferRoot = await mkdtemp(join(tmpdir(), "groceries-transport-legacy-source-"));
+  const targetTransferRoot = await mkdtemp(join(tmpdir(), "groceries-transport-legacy-target-"));
+  const source = await createTestServer({
+    routeDependencies: { householdTransferStore: createLocalHouseholdTransferStore(sourceTransferRoot) },
+  });
+  const target = await createTestServer({
+    routeDependencies: { householdTransferStore: createLocalHouseholdTransferStore(targetTransferRoot) },
+  });
+  context.after(async () => {
+    await Promise.all([source.app.close(), target.app.close()]);
+    await Promise.all([
+      rm(sourceTransferRoot, { recursive: true, force: true }),
+      rm(targetTransferRoot, { recursive: true, force: true }),
+    ]);
+  });
+  await seedAccess(source.db);
+  await seedAccess(target.db);
+
+  const exportedResponse = await source.app.inject({
+    method: "POST",
+    url: "/household/transfer/exports",
+    headers: headers(),
+    payload: { pendingOperations: [] },
+  });
+  assert.equal(exportedResponse.statusCode, 200, exportedResponse.body);
+  const exported = exportedResponse.json<{ transfer: HouseholdTransferSessionDescriptor }>().transfer;
+  const current = JSON.parse((await readExportArchive(source.app, exported)).toString("utf8")) as {
+    formatVersion: number;
+    pendingState?: unknown;
+    tables: Record<string, unknown>;
+    recordCounts: Record<string, unknown>;
+  };
+
+  for (const formatVersion of [2, 3] as const) {
+    const legacy = structuredClone(current);
+    legacy.formatVersion = formatVersion;
+    delete legacy.pendingState;
+    if (formatVersion === 2) {
+      delete legacy.tables.stocktake_observations;
+      delete legacy.recordCounts.stocktake_observations;
+    }
+    const imported = await stageImportArchive(target.app, Buffer.from(JSON.stringify(legacy), "utf8"));
+    const finalized = await target.app.inject({
+      method: "POST",
+      url: `/household/transfer/imports/${imported.sessionId}/finalize`,
+      headers: headers(),
+    });
+    assert.equal(finalized.statusCode, 200, finalized.body);
+    assert.equal(finalized.json<{ result: { pendingState: unknown } }>().result.pendingState, null);
+  }
 });
 
 test("incomplete or hash-corrupt staged imports do not publish household rows", async (context) => {

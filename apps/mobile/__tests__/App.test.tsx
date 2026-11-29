@@ -49,7 +49,9 @@ import { useMobileInventoryUiState } from "../src/inventory/mobileInventoryUiSta
 import {
   clearHouseholdTransferImportAttempt,
   readHouseholdTransferImportAttempt,
+  restoreHouseholdTransferPendingOutbox,
   saveHouseholdTransferImportAttempt,
+  snapshotHouseholdTransferPendingOutbox,
 } from "../src/localDb";
 import type { ReceiptSessionRow } from "../src/localDb/receiptSessions";
 import { createMobileQueuedChangesActions } from "../src/offline/mobileQueuedChanges";
@@ -107,7 +109,9 @@ jest.mock("../src/localDb", () => ({
   clearHouseholdTransferImportAttempt: jest.fn(),
   readHouseholdTransferImportAttempt: jest.fn(),
   recoverInterruptedOperations: jest.fn(),
+  restoreHouseholdTransferPendingOutbox: jest.fn(),
   saveHouseholdTransferImportAttempt: jest.fn(),
+  snapshotHouseholdTransferPendingOutbox: jest.fn(),
 }));
 jest.mock("../src/household/mobileHouseholdState", () => ({ useMobileHouseholdState: jest.fn() }));
 jest.mock("../src/inventory/mobileInventory", () => ({ createMobileInventoryActions: jest.fn() }));
@@ -245,8 +249,10 @@ beforeEach(() => {
   jest.clearAllMocks();
   hardwareBackHandlers = [];
   jest.mocked(readHouseholdTransferImportAttempt).mockResolvedValue(null);
+  jest.mocked(restoreHouseholdTransferPendingOutbox).mockResolvedValue({ inserted: 0, existing: 0 });
   jest.mocked(saveHouseholdTransferImportAttempt).mockResolvedValue(undefined);
   jest.mocked(clearHouseholdTransferImportAttempt).mockResolvedValue(undefined);
+  jest.mocked(snapshotHouseholdTransferPendingOutbox).mockResolvedValue([]);
   jest.mocked(exportHouseholdTransferArchive).mockResolvedValue({
     fileName: "grocehouse-household-test.json",
     fileUri: "file:///exports/grocehouse-household-test.json",
