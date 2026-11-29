@@ -225,7 +225,7 @@ export async function resolveDraftLineWithBarcode(
           WHERE receipt_draft_id=$1 AND household_id=$2`,
         [draftId, householdId],
       );
-      product = await loadProductDetail(tx, persisted.id) ?? undefined;
+      product = await loadProductDetail(tx, householdId, persisted.id) ?? undefined;
     }
     const result = {
       draft: await loadDraft(tx, draftId, householdId),

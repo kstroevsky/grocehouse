@@ -4,6 +4,8 @@ import Fastify from "fastify";
 import test from "node:test";
 import { registerTestP1Routes } from "../../testing/testRoutes.js";
 import { createTestDatabase } from "../../db/testDatabase.js";
+import { LEGACY_HOUSEHOLD_ID } from "../../household/accessContext.js";
+import { loadEffectiveEnrichmentFields } from "../effectiveEnrichment.js";
 
 const barcode = "8711327624511";
 
@@ -596,6 +598,152 @@ test("Open Prices and USDA enrichment persist provider provenance on the product
     globalThis.fetch = originalFetch;
     if (previousApiKey === undefined) delete process.env.USDA_FDC_API_KEY;
     else process.env.USDA_FDC_API_KEY = previousApiKey;
+    await app.close();
+    await db.close();
+  }
+});
+
+test("manual product facts are household scoped, update in place, and override provider facts", async () => {
+  const { app, db } = await createHarness();
+  const productId = "gtin:4006381333931";
+  const secondHouseholdId = "household:manual-product-facts";
+  const secondMemberId = "member:manual-product-facts";
+  const secondHouseholdHeaders = {
+    "x-groceries-household-id": secondHouseholdId,
+    "x-groceries-member-id": secondMemberId,
+  };
+
+  try {
+    await db.query(
+      `INSERT INTO products(id, kind, display_name, barcode)
+       VALUES($1,'packaged','Shared product',$2)`,
+      [productId, "4006381333931"],
+    );
+    await db.query(
+      `INSERT INTO enrichment_fields
+        (id, product_id, field_name, value_json, provider, provider_record_id, fetched_at, confidence, user_override)
+       VALUES($1,$2,'ingredients',$3::jsonb,'openfoodfacts','provider-record',now(),0.9,false)`,
+      ["enrichment:provider:ingredients", productId, JSON.stringify("Provider ingredients")],
+    );
+    await db.query("INSERT INTO households(id, display_name) VALUES($1,$2)", [secondHouseholdId, "Second household"]);
+    await db.query("INSERT INTO members(id, display_name) VALUES($1,$2)", [secondMemberId, "Second member"]);
+    await db.query(
+      "INSERT INTO household_memberships(household_id, member_id) VALUES($1,$2)",
+      [secondHouseholdId, secondMemberId],
+    );
+
+    const firstSave = await app.inject({
+      method: "PUT",
+      url: `/products/${encodeURIComponent(productId)}/manual-field`,
+      payload: { fieldName: "ingredients", value: "Legacy household ingredients" },
+    });
+    assert.equal(firstSave.statusCode, 200, firstSave.body);
+    const firstManualField = firstSave
+      .json<{ detail: { fields: Array<{
+        fieldName: string;
+        value: unknown;
+        provider: string;
+        providerRecordId: string | null;
+        fetchedAt: string;
+        confidence?: number;
+        userOverride: boolean;
+      }> } }>()
+      .detail.fields.find((field) => field.fieldName === "ingredients" && field.provider === "manual");
+    assert.ok(firstManualField);
+    assert.equal(firstManualField.value, "Legacy household ingredients");
+    assert.equal(firstManualField.providerRecordId, LEGACY_HOUSEHOLD_ID);
+    assert.equal(firstManualField.confidence, undefined);
+    assert.equal(firstManualField.userOverride, true);
+
+    const repeatedSave = await app.inject({
+      method: "PUT",
+      url: `/products/${encodeURIComponent(productId)}/manual-field`,
+      payload: { fieldName: "ingredients", value: "Updated legacy ingredients" },
+    });
+    assert.equal(repeatedSave.statusCode, 200, repeatedSave.body);
+    const manualRows = await db.query<{ household_id: string; value_json: unknown } & Record<string, unknown>>(
+      `SELECT household_id, value_json
+         FROM enrichment_fields
+        WHERE product_id=$1 AND field_name='ingredients' AND provider='manual'`,
+      [productId],
+    );
+    assert.equal(manualRows.rows.length, 1);
+    assert.equal(manualRows.rows[0]?.household_id, LEGACY_HOUSEHOLD_ID);
+    assert.equal(manualRows.rows[0]?.value_json, "Updated legacy ingredients");
+
+    const legacyEffective = await loadEffectiveEnrichmentFields(db, LEGACY_HOUSEHOLD_ID, [productId], "ingredients");
+    assert.equal(legacyEffective.get(productId)?.provider, "manual");
+    assert.equal(legacyEffective.get(productId)?.value_json, "Updated legacy ingredients");
+
+    const secondDetail = await app.inject({
+      method: "GET",
+      url: `/products/${encodeURIComponent(productId)}`,
+      headers: secondHouseholdHeaders,
+    });
+    assert.equal(secondDetail.statusCode, 200, secondDetail.body);
+    assert.equal(
+      secondDetail
+        .json<{ detail: { fields: Array<{ fieldName: string; provider: string }> } }>()
+        .detail.fields.some((field) => field.fieldName === "ingredients" && field.provider === "manual"),
+      false,
+    );
+    const secondEffectiveBeforeSave = await loadEffectiveEnrichmentFields(db, secondHouseholdId, [productId], "ingredients");
+    assert.equal(secondEffectiveBeforeSave.get(productId)?.provider, "openfoodfacts");
+    assert.equal(secondEffectiveBeforeSave.get(productId)?.value_json, "Provider ingredients");
+
+    await db.query(
+      `INSERT INTO enrichment_fields
+        (id, product_id, field_name, value_json, provider, provider_record_id, fetched_at, confidence, user_override)
+       VALUES($1,$2,'ingredients',$3::jsonb,'manual','legacy-global',now(),NULL,true)`,
+      ["enrichment:legacy-global:ingredients", productId, JSON.stringify("Legacy global ingredients")],
+    );
+    const secondEffectiveWithLegacyOverride = await loadEffectiveEnrichmentFields(
+      db,
+      secondHouseholdId,
+      [productId],
+      "ingredients",
+    );
+    assert.equal(secondEffectiveWithLegacyOverride.get(productId)?.value_json, "Legacy global ingredients");
+
+    const secondSave = await app.inject({
+      method: "PUT",
+      url: `/products/${encodeURIComponent(productId)}/manual-field`,
+      headers: secondHouseholdHeaders,
+      payload: { fieldName: "ingredients", value: "Second household ingredients" },
+    });
+    assert.equal(secondSave.statusCode, 200, secondSave.body);
+    const secondManualFields = secondSave
+      .json<{ detail: { fields: Array<{ fieldName: string; value: unknown; provider: string; userOverride: boolean }> } }>()
+      .detail.fields.filter((field) => field.fieldName === "ingredients" && field.provider === "manual" && field.userOverride);
+    assert.equal(secondManualFields[0]?.value, "Second household ingredients");
+    assert.equal(secondManualFields[1]?.value, "Legacy global ingredients");
+
+    const legacyEffectiveAfterSecondSave = await loadEffectiveEnrichmentFields(db, LEGACY_HOUSEHOLD_ID, [productId], "ingredients");
+    assert.equal(legacyEffectiveAfterSecondSave.get(productId)?.value_json, "Updated legacy ingredients");
+    const secondEffectiveAfterSave = await loadEffectiveEnrichmentFields(db, secondHouseholdId, [productId], "ingredients");
+    assert.equal(secondEffectiveAfterSave.get(productId)?.provider, "manual");
+    assert.equal(secondEffectiveAfterSave.get(productId)?.value_json, "Second household ingredients");
+
+    const invalidAllergens = await app.inject({
+      method: "PUT",
+      url: `/products/${encodeURIComponent(productId)}/manual-field`,
+      payload: { fieldName: "allergens", value: "   " },
+    });
+    assert.equal(invalidAllergens.statusCode, 400, invalidAllergens.body);
+
+    const privateProductId = "generic:second-household-private";
+    await db.query(
+      `INSERT INTO products(id, kind, display_name, owner_household_id)
+       VALUES($1,'generic','Second household private product',$2)`,
+      [privateProductId, secondHouseholdId],
+    );
+    const inaccessibleSave = await app.inject({
+      method: "PUT",
+      url: `/products/${encodeURIComponent(privateProductId)}/manual-field`,
+      payload: { fieldName: "ingredients", value: "Should not save" },
+    });
+    assert.equal(inaccessibleSave.statusCode, 404, inaccessibleSave.body);
+  } finally {
     await app.close();
     await db.close();
   }

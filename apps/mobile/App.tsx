@@ -269,6 +269,7 @@ function HouseholdApp(props: {
     invalidateProductRequests,
     openProductDetail,
     refreshProductPrices,
+    saveManualProductFact,
     searchGenericFood,
     selectGenericFood,
   } = useProductWorkflow<Screen>({
@@ -963,6 +964,7 @@ function HouseholdApp(props: {
 
   if (screen === "product" && productDetail) {
     return <ProductDetailScreen
+      key={productDetail.product.id}
       detail={productDetail}
       busy={actionFeedback.busy}
       usdaQuery={usdaQuery}
@@ -970,6 +972,7 @@ function HouseholdApp(props: {
       message={actionFeedback.message}
       error={actionFeedback.error}
       onRefreshPrices={refreshProductPrices}
+      onSaveManualField={(field) => void saveManualProductFact(field)}
       onUsdaQueryChange={setUsdaQuery}
       onSearchGenericFood={searchGenericFood}
       onSelectGenericFood={selectGenericFood}

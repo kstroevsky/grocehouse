@@ -586,6 +586,7 @@ beforeEach(() => {
         return Promise.resolve();
       },
       refreshProductPrices: jest.fn(async () => {}),
+      saveManualProductFact: jest.fn(async () => {}),
       searchGenericFood: jest.fn(async () => {}),
       selectGenericFood: jest.fn(async () => {}),
     };

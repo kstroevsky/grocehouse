@@ -1856,6 +1856,7 @@ test("product detail keeps barcode-dependent refresh disabled and exposes error 
     usdaCandidates: [],
     message: null,
     onRefreshPrices,
+    onSaveManualField: jest.fn(),
     onUsdaQueryChange: jest.fn(),
     onSearchGenericFood: jest.fn(),
     onSelectGenericFood: jest.fn(),
@@ -1898,6 +1899,61 @@ test("product detail keeps barcode-dependent refresh disabled and exposes error 
   fireEvent.press(screen.getByRole("button", { name: "Back" }));
   expect(onRefreshPrices).toHaveBeenCalledTimes(1);
   expect(onBack).toHaveBeenCalledTimes(1);
+});
+
+test("product detail saves manual ingredients, allergens, and partial per-100g nutrition", () => {
+  const onSaveManualField = jest.fn();
+  render(
+    <ProductDetailScreen
+      detail={{
+        ...packagedProductDetail("4006381333931"),
+        fields: [{
+          fieldName: "ingredients",
+          value: "Oats",
+          provider: "manual",
+          providerRecordId: "household:legacy",
+          fetchedAt: "2026-11-29T04:00:00.000Z",
+          userOverride: true,
+        }],
+      }}
+      busy={false}
+      usdaQuery=""
+      usdaCandidates={[]}
+      message={null}
+      error={null}
+      onRefreshPrices={jest.fn()}
+      onSaveManualField={onSaveManualField}
+      onUsdaQueryChange={jest.fn()}
+      onSearchGenericFood={jest.fn()}
+      onSelectGenericFood={jest.fn()}
+      onBack={jest.fn()}
+    />,
+  );
+
+  const ingredientsInput = screen.getByLabelText("Ingredients");
+  expect(ingredientsInput.props.value).toBe("Oats");
+  fireEvent.changeText(ingredientsInput, "Oats, water");
+  fireEvent.press(screen.getByRole("button", { name: "Save ingredients" }));
+  expect(onSaveManualField).toHaveBeenNthCalledWith(1, { fieldName: "ingredients", value: "Oats, water" });
+
+  expect(screen.getByRole("button", { name: "Save allergens" })).toBeDisabled();
+  fireEvent.changeText(screen.getByLabelText("Allergens"), "Milk");
+  fireEvent.press(screen.getByRole("button", { name: "Save allergens" }));
+  expect(onSaveManualField).toHaveBeenNthCalledWith(2, { fieldName: "allergens", value: "Milk" });
+
+  expect(screen.getByRole("button", { name: "Save nutrition" })).toBeDisabled();
+  fireEvent.changeText(screen.getByLabelText("Energy kcal per 100 g"), "42,5");
+  fireEvent.changeText(screen.getByLabelText("Protein per 100 g"), "3.2");
+  fireEvent.press(screen.getByRole("button", { name: "Save nutrition" }));
+  expect(onSaveManualField).toHaveBeenNthCalledWith(3, {
+    fieldName: "nutriments",
+    value: {
+      "energy-kcal_100g": 42.5,
+      proteins_100g: 3.2,
+      fat_100g: null,
+      carbohydrates_100g: null,
+    },
+  });
 });
 
 test("receipt intake exposes the real image actions and disables them until the database is ready", () => {

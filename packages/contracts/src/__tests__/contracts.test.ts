@@ -50,6 +50,7 @@ test("package root preserves every runtime schema export", () => {
     "externalProductImportRequestSchema",
     "externalProductSearchRequestSchema",
     "fixtureReceiptIdSchema",
+    "manualProductFieldRequestSchema",
     "minimumStockRuleRequestSchema",
     "moneySchema",
     "openLotRequestSchema",

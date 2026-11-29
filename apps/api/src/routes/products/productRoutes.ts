@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import {
   externalProductImportRequestSchema,
+  manualProductFieldRequestSchema,
   usdaMapRequestSchema,
   usdaSearchRequestSchema,
 } from "@groceries/contracts";
@@ -17,6 +18,7 @@ import {
 import {
   loadProductDetail,
   lookupExactOpenFoodFactsProduct,
+  persistHouseholdProductOverride,
   persistOpenPrices,
   persistUsdaFoodMapping,
   readLookupCache,
@@ -59,7 +61,27 @@ export function registerProductDetailRoutes(
   app.get<{ Params: { productId: string } }>("/products/:productId", async (request) => {
     const access = accessFor(request);
     await requireAccessibleProduct(db, access.householdId, request.params.productId);
-    const detail = await loadProductDetail(db, request.params.productId);
+    const detail = await loadProductDetail(db, access.householdId, request.params.productId);
+    if (!detail) throw apiError(404, `Product ${request.params.productId} was not found`);
+    return { detail };
+  });
+
+  app.put<{ Params: { productId: string } }>("/products/:productId/manual-field", async (request) => {
+    const access = accessFor(request);
+    const parsed = manualProductFieldRequestSchema.safeParse(request.body);
+    if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "Invalid manual product field");
+
+    const detail = await db.transaction(async (tx) => {
+      await requireAccessibleProduct(tx, access.householdId, request.params.productId);
+      await persistHouseholdProductOverride(
+        tx,
+        access.householdId,
+        request.params.productId,
+        parsed.data.fieldName,
+        parsed.data.value,
+      );
+      return loadProductDetail(tx, access.householdId, request.params.productId);
+    });
     if (!detail) throw apiError(404, `Product ${request.params.productId} was not found`);
     return { detail };
   });
@@ -104,7 +126,7 @@ export function registerExternalProductDataRoutes(
       );
     }
     await db.transaction((tx) => persistOpenPrices(tx, product.id, product.barcode!, observations));
-    return { detail: await loadProductDetail(db, product.id), cacheHit: Boolean(cached) };
+    return { detail: await loadProductDetail(db, access.householdId, product.id), cacheHit: Boolean(cached) };
   });
 
   app.post<{ Params: { productId: string } }>("/products/:productId/usda/search", async (request) => {
@@ -182,7 +204,7 @@ export function registerExternalProductDataRoutes(
       await writeLookupCache(db, "usda_fooddata_central_detail", lookupKey, "found", food, USDA_FOUND_LOOKUP_TTL_MS);
     }
     await persistUsdaFoodMapping(db, product.id, parsed.data.fdcId, food);
-    return { detail: await loadProductDetail(db, product.id), cacheHit: Boolean(cached) };
+    return { detail: await loadProductDetail(db, access.householdId, product.id), cacheHit: Boolean(cached) };
   });
 }
 
