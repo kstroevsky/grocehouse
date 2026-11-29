@@ -9,9 +9,12 @@ import {
   type HouseholdBackupV1,
 } from "./householdBackup.js";
 import {
+  HOUSEHOLD_TRANSFER_STOCKTAKE_OBSERVATION_TABLE,
+  HOUSEHOLD_TRANSFER_V3_STOCKTAKE_OBSERVATION_COLUMNS,
   householdTransferLogicalBackup,
   householdTransferMediaBytes,
-  type HouseholdBackupV2,
+  householdTransferStocktakeObservations,
+  type HouseholdTransferBackup,
 } from "./householdTransferBackup.js";
 import { HOUSEHOLD_BACKUP_V1_TABLE_SCHEMAS } from "./householdBackupV1Schema.js";
 
@@ -26,6 +29,15 @@ export interface HouseholdBackupImportResult {
   existingRecords: number;
   insertedByTable: Record<HouseholdBackupTable, number>;
   existingByTable: Record<HouseholdBackupTable, number>;
+}
+
+export interface HouseholdTransferImportResult extends HouseholdBackupImportResult {
+  insertedByTable: HouseholdBackupImportResult["insertedByTable"] & {
+    stocktake_observations: number;
+  };
+  existingByTable: HouseholdBackupImportResult["existingByTable"] & {
+    stocktake_observations: number;
+  };
 }
 
 export class HouseholdBackupImportConflictError extends Error {}
@@ -282,6 +294,148 @@ async function insertRow(
   );
 }
 
+function validateStocktakeObservationImportRow(row: HouseholdBackupRow, index: number): void {
+  const actual = Object.keys(row).sort();
+  const expected = [...HOUSEHOLD_TRANSFER_V3_STOCKTAKE_OBSERVATION_COLUMNS].sort();
+  if (actual.length !== expected.length || actual.some((column, position) => column !== expected[position])) {
+    throw new HouseholdBackupSchemaError(
+      `Backup ${HOUSEHOLD_TRANSFER_STOCKTAKE_OBSERVATION_TABLE}[${index}] columns do not match format v3`,
+    );
+  }
+  if (row.id === null || row.id === undefined) {
+    throw new HouseholdBackupSchemaError(
+      `Backup ${HOUSEHOLD_TRANSFER_STOCKTAKE_OBSERVATION_TABLE}.id primary key is missing`,
+    );
+  }
+}
+
+async function loadStocktakeObservationSchema(db: DatabaseSession): Promise<LiveTableSchema> {
+  const columns = await db.query<{ column_name: string; data_type: string; ordinal_position: number }>(
+    `SELECT column_name,data_type,ordinal_position
+       FROM information_schema.columns
+      WHERE table_schema='public' AND table_name=$1
+      ORDER BY ordinal_position`,
+    [HOUSEHOLD_TRANSFER_STOCKTAKE_OBSERVATION_TABLE],
+  );
+  const primaryKeys = await db.query<{ column_name: string; ordinal_position: number }>(
+    `SELECT kcu.column_name,kcu.ordinal_position
+       FROM information_schema.table_constraints tc
+       JOIN information_schema.key_column_usage kcu
+         ON kcu.constraint_name=tc.constraint_name
+        AND kcu.constraint_schema=tc.constraint_schema
+        AND kcu.table_name=tc.table_name
+      WHERE tc.table_schema='public'
+        AND tc.constraint_type='PRIMARY KEY'
+        AND tc.table_name=$1
+      ORDER BY kcu.ordinal_position`,
+    [HOUSEHOLD_TRANSFER_STOCKTAKE_OBSERVATION_TABLE],
+  );
+  const schema: LiveTableSchema = {
+    columns: new Set(columns.rows.map((row) => row.column_name)),
+    columnTypes: new Map(columns.rows.map((row) => [row.column_name, row.data_type])),
+    primaryKey: primaryKeys.rows.map((row) => row.column_name),
+  };
+  if (schema.columns.size === 0) {
+    throw new HouseholdBackupSchemaError(
+      `Backup table ${HOUSEHOLD_TRANSFER_STOCKTAKE_OBSERVATION_TABLE} is missing`,
+    );
+  }
+  const missingColumns = HOUSEHOLD_TRANSFER_V3_STOCKTAKE_OBSERVATION_COLUMNS.filter(
+    (column) => !schema.columns.has(column),
+  );
+  if (missingColumns.length > 0) {
+    throw new HouseholdBackupSchemaError(
+      `Backup table ${HOUSEHOLD_TRANSFER_STOCKTAKE_OBSERVATION_TABLE} is missing format-v3 columns: ${missingColumns.join(",")}`,
+    );
+  }
+  if (schema.primaryKey.length !== 1 || schema.primaryKey[0] !== "id") {
+    throw new HouseholdBackupSchemaError(
+      `Backup table ${HOUSEHOLD_TRANSFER_STOCKTAKE_OBSERVATION_TABLE} primary key is incompatible with format v3`,
+    );
+  }
+  return schema;
+}
+
+async function existingStocktakeObservation(
+  db: DatabaseSession,
+  row: HouseholdBackupRow,
+): Promise<HouseholdBackupRow | undefined> {
+  const columns = HOUSEHOLD_TRANSFER_V3_STOCKTAKE_OBSERVATION_COLUMNS.map(quoteIdentifier).join(",");
+  const result = await db.query<{ data: HouseholdBackupRow }>(
+    `SELECT to_jsonb(existing_v3) AS data
+       FROM (
+         SELECT ${columns}
+           FROM ${quoteIdentifier(HOUSEHOLD_TRANSFER_STOCKTAKE_OBSERVATION_TABLE)}
+          WHERE id=$1
+       ) existing_v3`,
+    [row.id],
+  );
+  return result.rows[0]?.data;
+}
+
+async function assertStocktakeObservationIdentityAvailable(
+  db: DatabaseSession,
+  row: HouseholdBackupRow,
+): Promise<void> {
+  const existing = await db.query<{ id: string }>(
+    `SELECT id
+       FROM stocktake_observations
+      WHERE session_id=$1 AND client_observation_id=$2`,
+    [row.session_id, row.client_observation_id],
+  );
+  const existingId = existing.rows[0]?.id;
+  if (existingId && existingId !== row.id) {
+    throw new HouseholdBackupImportConflictError(
+      `Backup stocktake_observations conflicts with existing session_id=${String(row.session_id)},client_observation_id=${String(row.client_observation_id)}`,
+    );
+  }
+}
+
+async function insertStocktakeObservation(
+  db: DatabaseSession,
+  row: HouseholdBackupRow,
+): Promise<void> {
+  const columns = HOUSEHOLD_TRANSFER_V3_STOCKTAKE_OBSERVATION_COLUMNS;
+  const placeholders = columns.map((_, index) => `$${index + 1}`).join(",");
+  await db.query(
+    `INSERT INTO ${quoteIdentifier(HOUSEHOLD_TRANSFER_STOCKTAKE_OBSERVATION_TABLE)}
+       (${columns.map(quoteIdentifier).join(",")})
+     VALUES(${placeholders})`,
+    columns.map((column) => row[column]),
+  );
+}
+
+async function importStocktakeObservations(
+  db: DatabaseSession,
+  rows: readonly HouseholdBackupRow[],
+): Promise<{ inserted: number; existing: number }> {
+  if (rows.length === 0) return { inserted: 0, existing: 0 };
+  await loadStocktakeObservationSchema(db);
+  const seenIds = new Set<string>();
+  const missing: HouseholdBackupRow[] = [];
+  let existingCount = 0;
+  for (const [index, row] of rows.entries()) {
+    validateStocktakeObservationImportRow(row, index);
+    const id = String(row.id);
+    if (seenIds.has(id)) {
+      throw new HouseholdBackupSchemaError("Backup stocktake_observations contains a duplicate primary key");
+    }
+    seenIds.add(id);
+    const existing = await existingStocktakeObservation(db, row);
+    if (existing) {
+      if (canonicalJson(existing) !== canonicalJson(row)) {
+        throw new HouseholdBackupImportConflictError(`Backup stocktake_observations conflicts with existing id=${id}`);
+      }
+      existingCount += 1;
+      continue;
+    }
+    await assertStocktakeObservationIdentityAvailable(db, row);
+    missing.push(row);
+  }
+  for (const row of missing) await insertStocktakeObservation(db, row);
+  return { inserted: missing.length, existing: existingCount };
+}
+
 async function importHouseholdBackupTransaction(
   tx: DatabaseSession,
   backup: HouseholdBackupV1,
@@ -347,14 +501,17 @@ export async function importHouseholdBackup(db: Database, backup: HouseholdBacku
 export async function importHouseholdTransferBackup(
   db: Database,
   mediaStore: ReceiptMediaStore,
-  backup: HouseholdBackupV2,
-): Promise<HouseholdBackupImportResult> {
+  backup: HouseholdTransferBackup,
+): Promise<HouseholdTransferImportResult> {
   const logical = householdTransferLogicalBackup(backup);
   const media = householdTransferMediaBytes(backup);
+  const stocktakeObservations = householdTransferStocktakeObservations(backup);
   return db.transaction(async (tx) => {
     await tx.exec("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE");
     await tx.query("SELECT id FROM households WHERE id=$1 FOR UPDATE", [logical.householdId]);
-    return importHouseholdBackupTransaction(tx, logical, async () => {
+    let observationCounts = { inserted: 0, existing: 0 };
+    const baseResult = await importHouseholdBackupTransaction(tx, logical, async () => {
+      observationCounts = await importStocktakeObservations(tx, stocktakeObservations);
       for (const object of media) {
         const persisted = await mediaStore.persist(object.buffer, object.sha256);
         if (persisted.storageKey !== object.storageKey || persisted.sizeBytes !== object.sizeBytes) {
@@ -362,5 +519,17 @@ export async function importHouseholdTransferBackup(
         }
       }
     });
+    return {
+      insertedRecords: baseResult.insertedRecords + observationCounts.inserted,
+      existingRecords: baseResult.existingRecords + observationCounts.existing,
+      insertedByTable: {
+        ...baseResult.insertedByTable,
+        stocktake_observations: observationCounts.inserted,
+      },
+      existingByTable: {
+        ...baseResult.existingByTable,
+        stocktake_observations: observationCounts.existing,
+      },
+    };
   });
 }
