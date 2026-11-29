@@ -1849,6 +1849,7 @@ test("history retains a renderable final record and exposes its back footer", ()
 
 test("product detail keeps barcode-dependent refresh disabled and exposes error and back states", () => {
   const onRefreshPrices = jest.fn();
+  const onRefreshWebFacts = jest.fn();
   const onBack = jest.fn();
   const commonProps = {
     busy: false,
@@ -1856,6 +1857,7 @@ test("product detail keeps barcode-dependent refresh disabled and exposes error 
     usdaCandidates: [],
     message: null,
     onRefreshPrices,
+    onRefreshWebFacts,
     onSaveManualField: jest.fn(),
     onUsdaQueryChange: jest.fn(),
     onSearchGenericFood: jest.fn(),
@@ -1871,6 +1873,7 @@ test("product detail keeps barcode-dependent refresh disabled and exposes error 
   );
 
   expect(screen.getByRole("button", { name: "Refresh public prices" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Refresh web product facts" })).toBeDisabled();
   expect(screen.getByText("No public price observations saved.")).toBeTruthy();
   expect(screen.getByText("No external product fields have been saved yet.")).toBeTruthy();
 
@@ -1896,8 +1899,10 @@ test("product detail keeps barcode-dependent refresh disabled and exposes error 
   expect(screen.getByText("Package Dairy")).toBeTruthy();
   expect(screen.getByText(/stocktake_label .* confidence 93%/)).toBeTruthy();
   fireEvent.press(screen.getByRole("button", { name: "Refresh public prices" }));
+  fireEvent.press(screen.getByRole("button", { name: "Refresh web product facts" }));
   fireEvent.press(screen.getByRole("button", { name: "Back" }));
   expect(onRefreshPrices).toHaveBeenCalledTimes(1);
+  expect(onRefreshWebFacts).toHaveBeenCalledTimes(1);
   expect(onBack).toHaveBeenCalledTimes(1);
 });
 
@@ -1922,6 +1927,7 @@ test("product detail saves manual ingredients, allergens, and partial per-100g n
       message={null}
       error={null}
       onRefreshPrices={jest.fn()}
+      onRefreshWebFacts={jest.fn()}
       onSaveManualField={onSaveManualField}
       onUsdaQueryChange={jest.fn()}
       onSearchGenericFood={jest.fn()}

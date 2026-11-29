@@ -68,6 +68,7 @@ export function ProductDetailScreen(props: {
   message: string | null;
   error: string | null;
   onRefreshPrices: () => void;
+  onRefreshWebFacts: () => void;
   onSaveManualField: (field: ManualProductFieldRequest) => void;
   onUsdaQueryChange: (value: string) => void;
   onSearchGenericFood: () => void;
@@ -94,12 +95,20 @@ export function ProductDetailScreen(props: {
           <Text style={styles.note}>{product.kind === "generic" ? "Generic food" : "Packaged product"}</Text>
           <Text style={styles.note}>GTIN · {product.barcode ?? "No verified barcode"}</Text>
           {product.kind === "packaged" ? (
-            <Button
-              label={props.busy ? "Refreshing prices…" : "Refresh public prices"}
-              secondary
-              disabled={props.busy || !product.barcode}
-              onPress={props.onRefreshPrices}
-            />
+            <>
+              <Button
+                label={props.busy ? "Refreshing web facts…" : "Refresh web product facts"}
+                secondary
+                disabled={props.busy || !product.barcode}
+                onPress={props.onRefreshWebFacts}
+              />
+              <Button
+                label={props.busy ? "Refreshing prices…" : "Refresh public prices"}
+                secondary
+                disabled={props.busy || !product.barcode}
+                onPress={props.onRefreshPrices}
+              />
+            </>
           ) : (
             <View style={styles.productPicker}>
               <Text style={styles.sectionTitle}>USDA FoodData Central</Text>

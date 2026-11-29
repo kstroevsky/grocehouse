@@ -282,8 +282,9 @@ test("recovery assignment imports an external catalogue result before the explic
   fireEvent.press(screen.getByRole("button", { name: `Import product ${external.displayName} ${external.barcode}` }));
   await waitFor(() => expect(onImportExternalProduct).toHaveBeenCalledWith(external));
   expect(onAssign).not.toHaveBeenCalled();
-  expect(screen.getByRole("button", { name: `Select product ${imported.displayName}` }).props.accessibilityState)
-    .toEqual({ disabled: false, selected: true });
+  await waitFor(() => expect(
+    screen.getByRole("button", { name: `Select product ${imported.displayName}` }).props.accessibilityState,
+  ).toEqual({ disabled: false, selected: true }));
 
   fireEvent.press(screen.getByRole("button", { name: "Assign to selected line" }));
   await waitFor(() => expect(onAssign).toHaveBeenCalledWith({

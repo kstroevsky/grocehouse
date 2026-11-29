@@ -25,6 +25,14 @@ The USDA result is intentionally narrow. It used only four European GTINs and th
 
 The Keenable run used the public keyless endpoints. Search returned ranked metadata and fetch returned page content. Fetch latency was materially higher than the structured Open Food Facts exact lookup in this sample. Keenable vendor latency claims are not Grocehouse measurements.
 
+## Implementation checkpoint — 2026-11-29
+
+Grocehouse now has a bounded on-demand Keenable fallback for packaged products with a verified barcode. The API searches by normalized GTIN, fetches at most three HTTP(S) candidate pages, and accepts a page only when the fetched content itself contains the exact normalized GTIN. Accepted pages contribute only directly labeled, size-bounded product facts. The current extractor covers product name, brand, package quantity/count, ingredients, allergens, and a limited per-100-g nutrition subset.
+
+Persisted rows keep `keenable` as the provider, the original page URL as provider record identity and source URL, the fetch timestamp, and the search result source date when available. Fetched page bodies are not retained. Multiple exact pages remain separate provider records so existing effective-value conflict handling can surface material disagreement. Provider/search failures map to a controlled refresh failure, and malformed result shapes or duplicate fetched URLs do not create durable facts.
+
+Production search-provider selection, third-party content-retention policy, and broader exact-product coverage gates remain open below.
+
 ## Provenance and effective values
 
 Grocehouse stores enrichment by `(product_id, field_name, provider, provider_record_id)`. Separate providers can therefore coexist for the same field. Refreshing the same provider record updates its value and fetch time while a user override remains protected.

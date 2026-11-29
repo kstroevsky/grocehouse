@@ -603,6 +603,79 @@ test("Open Prices and USDA enrichment persist provider provenance on the product
   }
 });
 
+test("web product enrichment persists only exact-GTIN page facts with source provenance", async () => {
+  const { app, db } = await createHarness();
+  const originalFetch = globalThis.fetch;
+  let exactPage = false;
+  globalThis.fetch = (async (input) => {
+    const url = String(input);
+    if (url.endsWith("/search/public")) {
+      return jsonResponse({
+        results: [{
+          title: "Product source",
+          url: "https://example.test/product",
+          published_at: "2026-11-20",
+        }],
+      });
+    }
+    if (url.endsWith("/fetch/public")) {
+      return jsonResponse({
+        results: [{
+          url: "https://example.test/product",
+          content: exactPage
+            ? `GTIN: ${barcode}\nBrand: Exact Tea\nNet quantity: 500 ml\nIngredients: Water, tea`
+            : "GTIN: 4006381333931\nBrand: Wrong product",
+        }],
+      });
+    }
+    return jsonResponse({}, 404);
+  }) as typeof fetch;
+
+  const productId = `gtin:${barcode}`;
+  try {
+    await db.query(
+      "INSERT INTO products(id, kind, display_name, barcode) VALUES($1,'packaged',$2,$3)",
+      [productId, "Green ice tea strawberry", barcode],
+    );
+
+    const rejected = await app.inject({
+      method: "POST",
+      url: `/products/${encodeURIComponent(productId)}/web-facts/refresh`,
+    });
+    assert.equal(rejected.statusCode, 200, rejected.body);
+    assert.equal(rejected.json<{ matchedSources: number }>().matchedSources, 0);
+    assert.equal(rejected.json<{ fieldsPersisted: number }>().fieldsPersisted, 0);
+    const rejectedRows = await db.query<{ count: number } & Record<string, unknown>>(
+      "SELECT COUNT(*)::integer AS count FROM enrichment_fields WHERE product_id=$1 AND provider='keenable'",
+      [productId],
+    );
+    assert.equal(Number(rejectedRows.rows[0]?.count), 0);
+
+    exactPage = true;
+    const accepted = await app.inject({
+      method: "POST",
+      url: `/products/${encodeURIComponent(productId)}/web-facts/refresh`,
+    });
+    assert.equal(accepted.statusCode, 200, accepted.body);
+    const body = accepted.json<{
+      matchedSources: number;
+      fieldsPersisted: number;
+      detail: { fields: Array<{ fieldName: string; value: unknown; provider: string; providerRecordId: string }> };
+    }>();
+    assert.equal(body.matchedSources, 1);
+    assert.equal(body.fieldsPersisted, 6);
+    assert.equal(body.detail.fields.find((field) => field.fieldName === "brand" && field.provider === "keenable")?.value, "Exact Tea");
+    assert.deepEqual(body.detail.fields.find((field) => field.fieldName === "package_quantity" && field.provider === "keenable")?.value, { value: 500, unit: "ml" });
+    assert.equal(body.detail.fields.find((field) => field.fieldName === "source_url")?.value, "https://example.test/product");
+    assert.equal(body.detail.fields.find((field) => field.fieldName === "source_date")?.value, "2026-11-20");
+    assert.ok(body.detail.fields.filter((field) => field.provider === "keenable").every((field) => field.providerRecordId === "https://example.test/product"));
+  } finally {
+    globalThis.fetch = originalFetch;
+    await app.close();
+    await db.close();
+  }
+});
+
 test("manual product facts are household scoped, update in place, and override provider facts", async () => {
   const { app, db } = await createHarness();
   const productId = "gtin:4006381333931";
@@ -856,11 +929,23 @@ test("external product data routes enforce product eligibility and map provider 
     });
     assert.equal(privateProduct.statusCode, 404);
 
+    const privateWebProduct = await app.inject({
+      method: "POST",
+      url: "/products/product%3Aexternal-private/web-facts/refresh",
+    });
+    assert.equal(privateWebProduct.statusCode, 404);
+
     const missingBarcode = await app.inject({
       method: "POST",
       url: "/products/product%3Aexternal-no-barcode/open-prices/refresh",
     });
     assert.equal(missingBarcode.statusCode, 409);
+
+    const missingWebBarcode = await app.inject({
+      method: "POST",
+      url: "/products/product%3Aexternal-no-barcode/web-facts/refresh",
+    });
+    assert.equal(missingWebBarcode.statusCode, 409);
 
     const privateUsdaProduct = await app.inject({
       method: "POST",
@@ -902,6 +987,13 @@ test("external product data routes enforce product eligibility and map provider 
     });
     assert.equal(openPricesFailure.statusCode, 502);
     assert.match(openPricesFailure.json<{ message: string }>().message, /provider offline/);
+
+    const webFactsFailure = await app.inject({
+      method: "POST",
+      url: "/products/product%3Aexternal-failure/web-facts/refresh",
+    });
+    assert.equal(webFactsFailure.statusCode, 502);
+    assert.match(webFactsFailure.json<{ message: string }>().message, /provider offline/);
 
     const usdaSearchFailure = await app.inject({
       method: "POST",
