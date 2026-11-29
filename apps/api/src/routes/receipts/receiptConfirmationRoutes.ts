@@ -23,6 +23,7 @@ type DraftReader = (
 type PantryReader = (db: DatabaseSession, householdId: string) => Promise<unknown[]>;
 type ReviewedDraftContent = (draft: ReceiptDraft) => unknown;
 type HouseholdOwnedProductId = (productId: string) => boolean;
+type ExactProductLookup = typeof import("../../products/productCatalog.js").lookupExactOpenFoodFactsProduct;
 
 interface ReceiptConfirmationRouteDependencies {
   db: Database;
@@ -32,6 +33,34 @@ interface ReceiptConfirmationRouteDependencies {
   loadPantry: PantryReader;
   reviewedDraftContent: ReviewedDraftContent;
   isHouseholdOwnedProductId: HouseholdOwnedProductId;
+  lookupExactOpenFoodFactsProduct: ExactProductLookup;
+}
+
+async function enrichConfirmedReceiptProducts(
+  db: Database,
+  householdId: string,
+  receiptDraftId: string,
+  lookupExactProduct: ExactProductLookup,
+): Promise<void> {
+  const products = await db.query<{ product_id: string } & Record<string, unknown>>(
+    `SELECT DISTINCT line.product_id
+       FROM purchase_lines line
+       JOIN purchases purchase ON purchase.id=line.purchase_id
+      WHERE purchase.receipt_draft_id=$1
+        AND purchase.household_id=$2
+        AND line.product_id LIKE 'gtin:%'
+      ORDER BY line.product_id`,
+    [receiptDraftId, householdId],
+  );
+  const attempts = await Promise.allSettled(
+    products.rows.map((row) => lookupExactProduct(db, row.product_id.slice("gtin:".length))),
+  );
+  const failures = attempts
+    .filter((attempt): attempt is PromiseRejectedResult => attempt.status === "rejected")
+    .map((attempt) => attempt.reason);
+  if (failures.length > 0) {
+    throw new AggregateError(failures, "One or more confirmed products could not be enriched");
+  }
 }
 
 export function registerReceiptConfirmationRoutes(
@@ -44,6 +73,7 @@ export function registerReceiptConfirmationRoutes(
     loadPantry,
     reviewedDraftContent,
     isHouseholdOwnedProductId,
+    lookupExactOpenFoodFactsProduct,
   }: ReceiptConfirmationRouteDependencies,
 ): void {
   app.post<{ Params: { draftId: string } }>("/receipt-drafts/:draftId/confirm", async (request) => {
@@ -378,6 +408,17 @@ export function registerReceiptConfirmationRoutes(
       );
       return summary;
     });
+
+    try {
+      await enrichConfirmedReceiptProducts(
+        db,
+        access.householdId,
+        request.params.draftId,
+        lookupExactOpenFoodFactsProduct,
+      );
+    } catch (error) {
+      request.log.warn({ err: error }, "Confirmed receipt product enrichment failed");
+    }
 
     return { confirmation: result, pantry: await loadPantry(db, access.householdId) };
   });

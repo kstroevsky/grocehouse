@@ -1426,7 +1426,13 @@ test("guarded recovery assignment and rejection are replay-safe and reject stale
 test("recovery assignment is limited to pending stock lines in the same draft", async () => {
   const db = await createTestDatabase();
   const mediaRoot = await mkdtemp(join(tmpdir(), "groceries-recovery-line-scope-"));
-  const app = await createApp(db, mediaRoot);
+  const app = await createApp(db, mediaRoot, {
+    lookupExactOpenFoodFactsProduct: async (_lookupDb, barcode) => ({
+      barcode,
+      product: null,
+      cacheHit: false,
+    }),
+  });
   try {
     await seedAccess(db);
     await insertProduct(db, "gtin:0400000000200", "Scoped product");

@@ -245,6 +245,7 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
     loadPantry,
     reviewedDraftContent,
     isHouseholdOwnedProductId,
+    lookupExactOpenFoodFactsProduct: dependencies.lookupExactOpenFoodFactsProduct ?? lookupExactOpenFoodFactsProduct,
   });
 
   registerReceiptProductLookupRoutes(app, {
