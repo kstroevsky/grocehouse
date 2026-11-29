@@ -920,6 +920,32 @@ test("authenticated bootstrap mounts the household runtime after persisted sessi
   }
 });
 
+test("foreground sync stays on the lifecycle instance that owns database shutdown", async () => {
+  const initializedSubscribeForeground = jest.fn(() => () => {});
+  const laterSubscribeForeground = jest.fn(() => () => {});
+  let lifecycleCount = 0;
+
+  jest.mocked(createMobileHouseholdLifecycle).mockImplementation((bindings) => {
+    lifecycleCount += 1;
+    const subscribeForeground = lifecycleCount === 1
+      ? initializedSubscribeForeground
+      : laterSubscribeForeground;
+    return {
+      initialize: () => {
+        bindings.onDatabase({ closeAsync: jest.fn() } as never);
+        return () => {};
+      },
+      subscribeForeground,
+      shutdown: async () => {},
+    };
+  });
+
+  render(<App />);
+  expect(await screen.findByText("Kitchen")).toBeTruthy();
+  await waitFor(() => expect(initializedSubscribeForeground).toHaveBeenCalledTimes(1));
+  expect(laterSubscribeForeground).not.toHaveBeenCalled();
+});
+
 test("authenticated 401 drains the household lifecycle before clearing the rejected session", async () => {
   const previousAuthenticatedSessions = process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS;
   process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS = "true";
