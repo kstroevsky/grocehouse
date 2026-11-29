@@ -624,12 +624,37 @@ test("stocktake photo analysis enriches an unmatched barcode with exact product 
           quantity: { status: "unknown" },
           confidence: 0.91,
           evidenceObservationIds: input.observations.map((observation) => observation.id),
-          labelFacts: [{
-            fieldName: "brand",
-            value: "Package Dairy",
-            confidence: 0.94,
-            evidenceObservationId: "stocktake-photo-product-label-0001",
-          }],
+          labelFacts: [
+            {
+              fieldName: "brand",
+              value: "Package Dairy",
+              confidence: 0.94,
+              evidenceObservationId: "stocktake-photo-product-label-0001",
+            },
+            {
+              fieldName: "ingredients",
+              value: "Milk, vitamin D",
+              confidence: 0.92,
+              evidenceObservationId: "stocktake-photo-product-label-0001",
+            },
+            {
+              fieldName: "allergens",
+              value: "Milk",
+              confidence: 0.99,
+              evidenceObservationId: "stocktake-photo-product-label-0001",
+            },
+            {
+              fieldName: "nutriments",
+              value: {
+                "energy-kcal_100g": 65,
+                proteins_100g: 3.4,
+                fat_100g: 3.6,
+                carbohydrates_100g: null,
+              },
+              confidence: 0.9,
+              evidenceObservationId: "stocktake-photo-product-label-0001",
+            },
+          ],
         }],
         followUps: [],
       }),
@@ -696,6 +721,31 @@ test("stocktake photo analysis enriches an unmatched barcode with exact product 
   );
   assert.equal(labelBrand?.fetchedAt, "2026-11-26T14:15:00.000Z");
   assert.equal(labelBrand?.confidence, 0.94);
+  const labelIngredients = detail.fields.find(
+    (field) => field.fieldName === "ingredients" && field.provider === "stocktake_label",
+  );
+  assert.equal(labelIngredients?.value, "Milk, vitamin D");
+  assert.equal(labelIngredients?.fetchedAt, "2026-11-26T14:15:00.000Z");
+  assert.equal(labelIngredients?.confidence, 0.92);
+  assert.equal(
+    detail.fields.find((field) => field.fieldName === "allergens" && field.provider === "stocktake_label")?.value,
+    "Milk",
+  );
+  const labelNutriments = detail.fields.find(
+    (field) => field.fieldName === "nutriments" && field.provider === "stocktake_label",
+  );
+  assert.deepEqual(labelNutriments?.value, {
+    "energy-kcal_100g": 65,
+    proteins_100g: 3.4,
+    fat_100g: 3.6,
+    carbohydrates_100g: null,
+  });
+  assert.equal(
+    labelNutriments?.providerRecordId,
+    `${stocktake.id}:stocktake-photo-product-label-0001:proposal-photo-milk`,
+  );
+  assert.equal(labelNutriments?.fetchedAt, "2026-11-26T14:15:00.000Z");
+  assert.equal(labelNutriments?.confidence, 0.9);
 });
 
 test("stocktake scanner barcode resolves a targeted follow-up without changing household stock history", async (context) => {

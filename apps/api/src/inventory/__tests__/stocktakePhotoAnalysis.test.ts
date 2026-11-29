@@ -187,6 +187,21 @@ test("stocktake label facts require direct package evidence and retain source ti
         value: { value: 500, unit: "g" },
         confidence: 0.96,
         evidenceObservationId: "fridge-label-1",
+      }, {
+        fieldName: "ingredients",
+        value: "Milk, yogurt cultures",
+        confidence: 0.93,
+        evidenceObservationId: "fridge-label-1",
+      }, {
+        fieldName: "nutriments",
+        value: {
+          "energy-kcal_100g": 97,
+          proteins_100g: 9,
+          fat_100g: 5,
+          carbohydrates_100g: null,
+        },
+        confidence: 0.91,
+        evidenceObservationId: "fridge-label-1",
       }],
     }],
     followUps: [],
@@ -209,6 +224,25 @@ test("stocktake label facts require direct package evidence and retain source ti
       providerRecordId: "stocktake-session-1:fridge-label-1:proposal-1",
       fetchedAt: "2026-11-27T20:15:00.000Z",
       confidence: 0.96,
+    }, {
+      productId: "product-1",
+      fieldName: "ingredients",
+      value: "Milk, yogurt cultures",
+      providerRecordId: "stocktake-session-1:fridge-label-1:proposal-1",
+      fetchedAt: "2026-11-27T20:15:00.000Z",
+      confidence: 0.93,
+    }, {
+      productId: "product-1",
+      fieldName: "nutriments",
+      value: {
+        "energy-kcal_100g": 97,
+        proteins_100g: 9,
+        fat_100g: 5,
+        carbohydrates_100g: null,
+      },
+      providerRecordId: "stocktake-session-1:fridge-label-1:proposal-1",
+      fetchedAt: "2026-11-27T20:15:00.000Z",
+      confidence: 0.91,
     }],
   );
 

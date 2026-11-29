@@ -52,6 +52,26 @@ test("stocktake photo analysis keeps unknown quantities and targeted follow-ups 
         value: { value: 500, unit: "g" },
         confidence: 0.98,
         evidenceObservationId: "fridge-view-0002",
+      }, {
+        fieldName: "ingredients",
+        value: "Milk, yogurt cultures",
+        confidence: 0.96,
+        evidenceObservationId: "fridge-view-0002",
+      }, {
+        fieldName: "allergens",
+        value: "Contains milk",
+        confidence: 0.99,
+        evidenceObservationId: "fridge-view-0002",
+      }, {
+        fieldName: "nutriments",
+        value: {
+          "energy-kcal_100g": 97,
+          proteins_100g: 9,
+          fat_100g: 5,
+          carbohydrates_100g: null,
+        },
+        confidence: 0.94,
+        evidenceObservationId: "fridge-view-0002",
       }],
     }],
     followUps: [{
@@ -78,6 +98,23 @@ test("stocktake photo analysis keeps unknown quantities and targeted follow-ups 
       labelFacts: [{
         fieldName: "package_quantity",
         value: { value: 500, unit: "oz" },
+        confidence: 0.98,
+        evidenceObservationId: "fridge-view-0002",
+      }],
+    }],
+  }).success, false);
+  assert.equal(stocktakePhotoAnalysisSchema.safeParse({
+    ...analysis,
+    proposals: [{
+      ...analysis.proposals[0],
+      labelFacts: [{
+        fieldName: "nutriments",
+        value: {
+          "energy-kcal_100g": null,
+          proteins_100g: null,
+          fat_100g: null,
+          carbohydrates_100g: null,
+        },
         confidence: 0.98,
         evidenceObservationId: "fridge-view-0002",
       }],

@@ -73,6 +73,29 @@ export const stocktakePhotoLabelFactSchema = z.discriminatedUnion("fieldName", [
     }),
     ...stocktakePhotoLabelFactEvidence,
   }),
+  z.object({
+    fieldName: z.literal("ingredients"),
+    value: z.string().trim().min(1).max(8000),
+    ...stocktakePhotoLabelFactEvidence,
+  }),
+  z.object({
+    fieldName: z.literal("allergens"),
+    value: z.string().trim().min(1).max(2000),
+    ...stocktakePhotoLabelFactEvidence,
+  }),
+  z.object({
+    fieldName: z.literal("nutriments"),
+    value: z.object({
+      "energy-kcal_100g": z.number().nonnegative().nullable(),
+      proteins_100g: z.number().nonnegative().nullable(),
+      fat_100g: z.number().nonnegative().nullable(),
+      carbohydrates_100g: z.number().nonnegative().nullable(),
+    }).refine(
+      (value) => Object.values(value).some((nutrient) => nutrient !== null),
+      "At least one per-100g nutrient must be readable",
+    ),
+    ...stocktakePhotoLabelFactEvidence,
+  }),
 ]);
 
 export const stocktakePhotoProposalSchema = z.object({
