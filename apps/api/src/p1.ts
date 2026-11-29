@@ -214,6 +214,7 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
     apiError,
     receiptMediaStore,
     detectRecoveryPhoto: receiptRecovery.detectRecoveryPhoto,
+    startRecoveryPhotoDetectionRetry: receiptRecovery.startRecoveryPhotoDetectionRetry,
     loadRecoveryPhotos: receiptRecovery.loadRecoveryPhotos,
     requireEditableRecoveryDraft: receiptRecovery.requireEditableRecoveryDraft,
     requireRecoveryPhoto: receiptRecovery.requireRecoveryPhoto,

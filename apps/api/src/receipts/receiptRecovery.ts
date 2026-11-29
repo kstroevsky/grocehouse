@@ -449,26 +449,25 @@ async function failRecoveryPhotoDetection(
   });
 }
 
-async function runRecoveryPhotoDetection(
+async function continueRecoveryPhotoDetection(
   db: Database,
   mediaStore: ReceiptMediaStore,
   detector: RecoveryPhotoDetector,
   identity: RecoveryPhotoDetectorIdentity,
   access: AccessContext,
-  draftId: string,
-  clientPhotoId: string,
+  photo: RecoveryPhotoRow,
+  claim: {
+    storageOperationId: string;
+    operationHash: string;
+    runToken: string;
+  },
   requireAccessibleProduct: RequireAccessibleProduct,
 ): Promise<void> {
-  const photo = await requireRecoveryPhoto(db, access.householdId, draftId, clientPhotoId);
-  const claim = await claimRecoveryPhotoDetection(db, access, photo, identity);
-  if (claim.alreadyCompleted) return;
-  if (!claim.runToken) throw new Error("Recovery photo detection claim did not allocate an attempt token");
-
   try {
     const image = await mediaStore.read(photo.media_storage_key, photo.sha256);
     const detected = await detector(image, {
-      draftId,
-      photoId: clientPhotoId,
+      draftId: photo.receipt_draft_id,
+      photoId: photo.client_photo_id,
       sha256: photo.sha256,
       originalName: photo.original_name,
       contentType: photo.content_type,
@@ -498,6 +497,39 @@ async function runRecoveryPhotoDetection(
     );
     throw error;
   }
+}
+
+async function startRecoveryPhotoDetection(
+  db: Database,
+  mediaStore: ReceiptMediaStore,
+  detector: RecoveryPhotoDetector,
+  identity: RecoveryPhotoDetectorIdentity,
+  access: AccessContext,
+  draftId: string,
+  clientPhotoId: string,
+  requireAccessibleProduct: RequireAccessibleProduct,
+): Promise<{ completion?: Promise<void> }> {
+  const photo = await requireRecoveryPhoto(db, access.householdId, draftId, clientPhotoId);
+  const claim = await claimRecoveryPhotoDetection(db, access, photo, identity);
+  if (claim.alreadyCompleted) return {};
+  if (!claim.runToken) throw new Error("Recovery photo detection claim did not allocate an attempt token");
+
+  return {
+    completion: continueRecoveryPhotoDetection(
+      db,
+      mediaStore,
+      detector,
+      identity,
+      access,
+      photo,
+      {
+        storageOperationId: claim.storageOperationId,
+        operationHash: claim.operationHash,
+        runToken: claim.runToken,
+      },
+      requireAccessibleProduct,
+    ),
+  };
 }
 
 async function loadRecoveryPhotos(
@@ -686,18 +718,22 @@ export function createReceiptRecoveryService({
   requireAccessibleProduct,
   isProvisionalProductId,
 }: ReceiptRecoveryServiceDependencies) {
-  const activeRecoveryPhotoDetections = new Map<string, Promise<void>>();
+  const activeRecoveryPhotoDetections = new Map<string, {
+    started: Promise<void>;
+    completion: Promise<void>;
+  }>();
 
-  function detectRecoveryPhoto(
+  function trackedRecoveryPhotoDetection(
     access: AccessContext,
     draftId: string,
     clientPhotoId: string,
-  ): Promise<void> | undefined {
+  ) {
     if (!detector || !detectorIdentity) return undefined;
     const key = `${access.householdId}\0${draftId}\0${clientPhotoId}\0${detectorIdentity.provider}\0${detectorIdentity.providerVersion ?? ""}`;
     const active = activeRecoveryPhotoDetections.get(key);
     if (active) return active;
-    const running = runRecoveryPhotoDetection(
+
+    const starting = startRecoveryPhotoDetection(
       db,
       mediaStore,
       detector,
@@ -707,20 +743,44 @@ export function createReceiptRecoveryService({
       clientPhotoId,
       requireAccessibleProduct,
     );
-    activeRecoveryPhotoDetections.set(key, running);
-    running.then(
+    const tracked = {
+      started: starting.then(() => undefined),
+      completion: starting.then(async ({ completion }) => {
+        if (completion) await completion;
+      }),
+    };
+    void tracked.started.catch(() => undefined);
+    activeRecoveryPhotoDetections.set(key, tracked);
+    tracked.completion.then(
       () => {
-        if (activeRecoveryPhotoDetections.get(key) === running) activeRecoveryPhotoDetections.delete(key);
+        if (activeRecoveryPhotoDetections.get(key) === tracked) activeRecoveryPhotoDetections.delete(key);
       },
       () => {
-        if (activeRecoveryPhotoDetections.get(key) === running) activeRecoveryPhotoDetections.delete(key);
+        if (activeRecoveryPhotoDetections.get(key) === tracked) activeRecoveryPhotoDetections.delete(key);
       },
     );
-    return running;
+    return tracked;
+  }
+
+  function detectRecoveryPhoto(
+    access: AccessContext,
+    draftId: string,
+    clientPhotoId: string,
+  ): Promise<void> | undefined {
+    return trackedRecoveryPhotoDetection(access, draftId, clientPhotoId)?.completion;
+  }
+
+  function startRecoveryPhotoDetectionRetry(
+    access: AccessContext,
+    draftId: string,
+    clientPhotoId: string,
+  ): Promise<void> | undefined {
+    return trackedRecoveryPhotoDetection(access, draftId, clientPhotoId)?.started;
   }
 
   return {
     detectRecoveryPhoto,
+    startRecoveryPhotoDetectionRetry,
     loadRecoveryPhotos: (session: DatabaseSession, householdId: string, draftId: string) =>
       loadRecoveryPhotos(session, householdId, draftId, isProvisionalProductId, detectorIdentity),
     requireEditableRecoveryDraft,
