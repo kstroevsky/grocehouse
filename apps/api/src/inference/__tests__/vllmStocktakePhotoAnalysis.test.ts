@@ -98,8 +98,10 @@ test("vLLM stocktake analyzer sends every retained view in one structured reques
   assert.match(String(content[0]?.text), /Never copy a current item's expected inventory quantity/i);
   assert.match(String(content[0]?.text), /Omit barcode unless its digits are directly readable/i);
   assert.match(String(content[0]?.text), /Use labelFacts only/i);
-  assert.match(String(content[0]?.text), /ingredients, allergens, or nutriments/i);
-  assert.match(String(content[0]?.text), /basis is directly printed as per 100 g/i);
+  assert.match(String(content[0]?.text), /package_quantity, pack_count, ingredients, allergens, or nutriments/i);
+  assert.match(String(content[0]?.text), /another directly printed basis/i);
+  assert.match(String(content[0]?.text), /Never derive pack_count/i);
+  assert.match(String(content[0]?.text), /Never convert between nutrition bases or units/i);
   assert.match(String(content[0]?.text), /Never infer allergens from ingredient names/i);
   assert.match(String(content[0]?.text), /reuse one overlapGroupId/i);
   assert.doesNotMatch(String(content[0]?.text), /expectedRemaining/);
@@ -136,6 +138,11 @@ test("vLLM stocktake analyzer keeps directly readable product facts in the label
       proposals: [{
         ...modelAnalysis().proposals[0],
         labelFacts: [{
+          fieldName: "pack_count",
+          value: 4,
+          confidence: 0.97,
+          evidenceObservationId: "fridge-label-1",
+        }, {
           fieldName: "ingredients",
           value: "Milk, yogurt cultures",
           confidence: 0.96,
@@ -148,10 +155,14 @@ test("vLLM stocktake analyzer keeps directly readable product facts in the label
         }, {
           fieldName: "nutriments",
           value: {
-            "energy-kcal_100g": 97,
-            proteins_100g: 9,
-            fat_100g: 5,
-            carbohydrates_100g: null,
+            basis: {
+              kind: "serving",
+              printedText: "per portion (150 g)",
+            },
+            "energy-kcal": 146,
+            proteins_g: 13.5,
+            fat_g: 7.5,
+            carbohydrates_g: null,
           },
           confidence: 0.94,
           evidenceObservationId: "fridge-label-1",
@@ -163,6 +174,11 @@ test("vLLM stocktake analyzer keeps directly readable product facts in the label
   const analysis = await analyzer(analysisInput());
 
   assert.deepEqual(analysis.proposals[0]?.labelFacts, [{
+    fieldName: "pack_count",
+    value: 4,
+    confidence: 0.97,
+    evidenceObservationId: "fridge-label-1",
+  }, {
     fieldName: "ingredients",
     value: "Milk, yogurt cultures",
     confidence: 0.96,
@@ -175,10 +191,14 @@ test("vLLM stocktake analyzer keeps directly readable product facts in the label
   }, {
     fieldName: "nutriments",
     value: {
-      "energy-kcal_100g": 97,
-      proteins_100g: 9,
-      fat_100g: 5,
-      carbohydrates_100g: null,
+      basis: {
+        kind: "serving",
+        printedText: "per portion (150 g)",
+      },
+      "energy-kcal": 146,
+      proteins_g: 13.5,
+      fat_g: 7.5,
+      carbohydrates_g: null,
     },
     confidence: 0.94,
     evidenceObservationId: "fridge-label-1",
