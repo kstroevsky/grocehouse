@@ -194,7 +194,7 @@ function referencedProductIds(tables: Record<HouseholdBackupTable, HouseholdBack
   return [...ids].sort();
 }
 
-async function exportHouseholdBackupSnapshot(
+export async function exportHouseholdBackupSnapshot(
   db: DatabaseSession,
   householdId: string,
   exportedAt: Date,

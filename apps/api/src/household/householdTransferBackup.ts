@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
-import type { Database } from "../db/client.js";
+import type { Database, DatabaseSession } from "../db/client.js";
 import type { ReceiptMediaStore } from "../receipts/receiptMediaStore.js";
 import {
   decodeHouseholdBackup,
-  exportHouseholdBackup,
+  exportHouseholdBackupSnapshot,
   HOUSEHOLD_BACKUP_KIND,
   HOUSEHOLD_BACKUP_TABLES,
   type HouseholdBackupRow,
@@ -11,8 +11,32 @@ import {
   type HouseholdBackupV1,
 } from "./householdBackup.js";
 
-export const HOUSEHOLD_TRANSFER_FORMAT_VERSION = 2;
+const HOUSEHOLD_TRANSFER_V2_FORMAT_VERSION = 2;
+export const HOUSEHOLD_TRANSFER_FORMAT_VERSION = 3;
 export const HOUSEHOLD_TRANSFER_MEDIA_CONTENT = "embedded_base64";
+export const HOUSEHOLD_TRANSFER_STOCKTAKE_OBSERVATION_TABLE = "stocktake_observations";
+export const HOUSEHOLD_TRANSFER_V3_STOCKTAKE_OBSERVATION_COLUMNS = [
+  "id",
+  "household_id",
+  "session_id",
+  "client_observation_id",
+  "view_type",
+  "media_storage_key",
+  "original_name",
+  "content_type",
+  "size_bytes",
+  "sha256",
+  "captured_at",
+  "created_by_member_id",
+  "created_at",
+] as const;
+export type HouseholdTransferTable =
+  | HouseholdBackupTable
+  | typeof HOUSEHOLD_TRANSFER_STOCKTAKE_OBSERVATION_TABLE;
+export const HOUSEHOLD_TRANSFER_TABLES = Object.freeze([
+  ...HOUSEHOLD_BACKUP_TABLES,
+  HOUSEHOLD_TRANSFER_STOCKTAKE_OBSERVATION_TABLE,
+] as const);
 
 export interface HouseholdTransferMediaObject {
   storageKey: string;
@@ -23,7 +47,7 @@ export interface HouseholdTransferMediaObject {
 
 export interface HouseholdBackupV2 {
   kind: typeof HOUSEHOLD_BACKUP_KIND;
-  formatVersion: typeof HOUSEHOLD_TRANSFER_FORMAT_VERSION;
+  formatVersion: typeof HOUSEHOLD_TRANSFER_V2_FORMAT_VERSION;
   exportedAt: string;
   householdId: string;
   media: {
@@ -33,6 +57,21 @@ export interface HouseholdBackupV2 {
   recordCounts: Record<HouseholdBackupTable, number>;
   tables: Record<HouseholdBackupTable, HouseholdBackupRow[]>;
 }
+
+export interface HouseholdBackupV3 {
+  kind: typeof HOUSEHOLD_BACKUP_KIND;
+  formatVersion: typeof HOUSEHOLD_TRANSFER_FORMAT_VERSION;
+  exportedAt: string;
+  householdId: string;
+  media: {
+    content: typeof HOUSEHOLD_TRANSFER_MEDIA_CONTENT;
+    objects: HouseholdTransferMediaObject[];
+  };
+  recordCounts: Record<HouseholdTransferTable, number>;
+  tables: Record<HouseholdTransferTable, HouseholdBackupRow[]>;
+}
+
+export type HouseholdTransferBackup = HouseholdBackupV2 | HouseholdBackupV3;
 
 export interface HouseholdTransferMediaBytes {
   storageKey: string;
@@ -97,10 +136,27 @@ function recoveryPhotoMediaReference(row: HouseholdBackupRow, index: number): Me
   };
 }
 
-function mediaReferences(backup: Pick<HouseholdBackupV1, "tables">): MediaReference[] {
+function stocktakeObservationMediaReference(row: HouseholdBackupRow, index: number): MediaReference {
+  const label = `tables.stocktake_observations[${index}]`;
+  return {
+    storageKey: requiredString(row, "media_storage_key", label),
+    sha256: requiredString(row, "sha256", label),
+    sizeBytes: requiredSize(row, "size_bytes", label),
+    label,
+  };
+}
+
+export function householdTransferStocktakeObservations(backup: HouseholdTransferBackup): HouseholdBackupRow[] {
+  return backup.formatVersion === HOUSEHOLD_TRANSFER_FORMAT_VERSION
+    ? backup.tables.stocktake_observations
+    : [];
+}
+
+function mediaReferences(backup: HouseholdTransferBackup): MediaReference[] {
   const references = [
     ...backup.tables.receipt_sources.map(receiptSourceMediaReference),
     ...backup.tables.receipt_recovery_photos.map(recoveryPhotoMediaReference),
+    ...householdTransferStocktakeObservations(backup).map(stocktakeObservationMediaReference),
   ].filter((reference): reference is MediaReference => reference !== null);
   const byStorageKey = new Map<string, MediaReference>();
   for (const reference of references) {
@@ -132,7 +188,7 @@ function asObject(value: unknown, label: string): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
-export function householdTransferLogicalBackup(backup: HouseholdBackupV2): HouseholdBackupV1 {
+export function householdTransferLogicalBackup(backup: HouseholdTransferBackup): HouseholdBackupV1 {
   return {
     kind: backup.kind,
     formatVersion: 1,
@@ -144,8 +200,8 @@ export function householdTransferLogicalBackup(backup: HouseholdBackupV2): House
   };
 }
 
-export function householdTransferMediaBytes(backup: HouseholdBackupV2): HouseholdTransferMediaBytes[] {
-  const references = mediaReferences(householdTransferLogicalBackup(backup));
+export function householdTransferMediaBytes(backup: HouseholdTransferBackup): HouseholdTransferMediaBytes[] {
+  const references = mediaReferences(backup);
   const referenceByStorageKey = new Map(references.map((reference) => [reference.storageKey, reference]));
   const seen = new Set<string>();
   const decoded = backup.media.objects.map((object, index) => {
@@ -161,8 +217,157 @@ export function householdTransferMediaBytes(backup: HouseholdBackupV2): Househol
     if (sha256(buffer) !== object.sha256) throw transferError(`${label}.sha256 does not match embedded bytes`);
     return { storageKey: object.storageKey, sha256: object.sha256, sizeBytes: object.sizeBytes, buffer };
   });
-  if (seen.size !== references.length) throw transferError("media objects do not cover every retained household source");
+  if (seen.size !== references.length) throw transferError("media objects do not cover every retained household media reference");
   return decoded.sort((left, right) => left.storageKey.localeCompare(right.storageKey));
+}
+
+function assertExactKeys(value: Record<string, unknown>, expected: readonly string[], label: string): void {
+  const actual = Object.keys(value).sort();
+  const sortedExpected = [...expected].sort();
+  if (actual.length !== sortedExpected.length || actual.some((key, index) => key !== sortedExpected[index])) {
+    throw transferError(`${label} keys do not match format ${label === "tables" ? "tables" : "record counts"}`);
+  }
+}
+
+function transferLogicalBackupFromRoot(
+  root: Record<string, unknown>,
+  expectedHouseholdId: string | undefined,
+  tables: Record<string, unknown>,
+  recordCounts: Record<string, unknown>,
+): HouseholdBackupV1 {
+  const logicalTables = Object.fromEntries(
+    HOUSEHOLD_BACKUP_TABLES.map((table) => [table, tables[table]]),
+  );
+  const logicalRecordCounts = Object.fromEntries(
+    HOUSEHOLD_BACKUP_TABLES.map((table) => [table, recordCounts[table]]),
+  );
+  return decodeHouseholdBackup(
+    {
+      kind: root.kind,
+      formatVersion: 1,
+      exportedAt: root.exportedAt,
+      householdId: root.householdId,
+      media: { content: "descriptors_only" },
+      recordCounts: logicalRecordCounts,
+      tables: logicalTables,
+    },
+    expectedHouseholdId,
+  );
+}
+
+function validateStocktakeObservationRows(
+  logical: HouseholdBackupV1,
+  values: unknown[],
+  recordCount: unknown,
+): HouseholdBackupRow[] {
+  if (!Number.isSafeInteger(recordCount) || Number(recordCount) < 0) {
+    throw transferError("recordCounts.stocktake_observations must be a non-negative safe integer");
+  }
+  if (Number(recordCount) !== values.length) {
+    throw transferError("recordCounts.stocktake_observations does not match tables.stocktake_observations");
+  }
+
+  const expectedColumns = [...HOUSEHOLD_TRANSFER_V3_STOCKTAKE_OBSERVATION_COLUMNS].sort();
+  const sessionIds = new Set(
+    logical.tables.stocktake_sessions
+      .map((row) => row.id)
+      .filter((id): id is string => typeof id === "string" && id.length > 0),
+  );
+  const memberIds = new Set(
+    logical.tables.members
+      .map((row) => row.id)
+      .filter((id): id is string => typeof id === "string" && id.length > 0),
+  );
+  const ids = new Set<string>();
+  const clientIdentities = new Set<string>();
+
+  return values.map((value, index) => {
+    const label = `tables.stocktake_observations[${index}]`;
+    const row = asObject(value, label);
+    const actualColumns = Object.keys(row).sort();
+    if (
+      actualColumns.length !== expectedColumns.length
+      || actualColumns.some((column, position) => column !== expectedColumns[position])
+    ) {
+      throw transferError(`${label} columns do not match format v3`);
+    }
+
+    const id = requiredString(row, "id", label);
+    if (ids.has(id)) throw transferError("tables.stocktake_observations contains a duplicate id");
+    ids.add(id);
+    if (row.household_id !== logical.householdId) throw transferError(`${label} belongs to another household`);
+
+    const sessionId = requiredString(row, "session_id", label);
+    if (!sessionIds.has(sessionId)) throw transferError(`${label}.session_id references data outside this backup`);
+    const memberId = requiredString(row, "created_by_member_id", label);
+    if (!memberIds.has(memberId)) throw transferError(`${label}.created_by_member_id references data outside this backup`);
+
+    const clientObservationId = requiredString(row, "client_observation_id", label);
+    const clientIdentity = `${sessionId}\0${clientObservationId}`;
+    if (clientIdentities.has(clientIdentity)) {
+      throw transferError("tables.stocktake_observations contains a duplicate session/client observation identity");
+    }
+    clientIdentities.add(clientIdentity);
+
+    if (!["overview", "perspective", "package", "barcode", "label"].includes(String(row.view_type))) {
+      throw transferError(`${label}.view_type is unsupported`);
+    }
+    requiredString(row, "media_storage_key", label);
+    requiredString(row, "original_name", label);
+    if (row.content_type !== "image/png" && row.content_type !== "image/jpeg") {
+      throw transferError(`${label}.content_type is unsupported`);
+    }
+    if (requiredSize(row, "size_bytes", label) <= 0) {
+      throw transferError(`${label}.size_bytes must be a positive safe integer`);
+    }
+    const digest = requiredString(row, "sha256", label);
+    if (!/^[a-f0-9]{64}$/.test(digest)) throw transferError(`${label}.sha256 must be a lowercase SHA-256 digest`);
+    if (row.captured_at !== null && (typeof row.captured_at !== "string" || !row.captured_at)) {
+      throw transferError(`${label}.captured_at must be null or a non-empty string`);
+    }
+    requiredString(row, "created_at", label);
+    return row;
+  });
+}
+
+function decodeMediaObjects(media: Record<string, unknown>): HouseholdTransferMediaObject[] {
+  if (!Array.isArray(media.objects)) throw transferError("media.objects must be an array");
+  return media.objects.map((value, index) => {
+    const object = asObject(value, `media.objects[${index}]`);
+    if (typeof object.storageKey !== "string" || !object.storageKey) {
+      throw transferError(`media.objects[${index}].storageKey must be a non-empty string`);
+    }
+    if (typeof object.sha256 !== "string" || !object.sha256) {
+      throw transferError(`media.objects[${index}].sha256 must be a non-empty string`);
+    }
+    if (typeof object.sizeBytes !== "number" || !Number.isSafeInteger(object.sizeBytes) || object.sizeBytes < 0) {
+      throw transferError(`media.objects[${index}].sizeBytes must be a non-negative safe integer`);
+    }
+    if (typeof object.bytesBase64 !== "string") {
+      throw transferError(`media.objects[${index}].bytesBase64 must be a string`);
+    }
+    return {
+      storageKey: object.storageKey,
+      sha256: object.sha256,
+      sizeBytes: object.sizeBytes,
+      bytesBase64: object.bytesBase64,
+    };
+  });
+}
+
+async function queryStocktakeObservations(db: DatabaseSession, householdId: string): Promise<HouseholdBackupRow[]> {
+  const columns = HOUSEHOLD_TRANSFER_V3_STOCKTAKE_OBSERVATION_COLUMNS.join(",");
+  const result = await db.query<{ data: HouseholdBackupRow }>(
+    `SELECT to_jsonb(row_data) AS data
+       FROM (
+         SELECT ${columns}
+           FROM stocktake_observations
+          WHERE household_id=$1
+          ORDER BY session_id,created_at,id
+       ) row_data`,
+    [householdId],
+  );
+  return result.rows.map((row) => row.data);
 }
 
 export async function exportHouseholdTransferBackup(
@@ -170,10 +375,33 @@ export async function exportHouseholdTransferBackup(
   mediaStore: ReceiptMediaStore,
   householdId: string,
   exportedAt = new Date(),
-): Promise<HouseholdBackupV2> {
-  const logical = await exportHouseholdBackup(db, householdId, exportedAt);
+): Promise<HouseholdBackupV3> {
+  const { logical, stocktakeObservations } = await db.transaction(async (tx) => {
+    await tx.exec("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
+    const logical = await exportHouseholdBackupSnapshot(tx, householdId, exportedAt);
+    const stocktakeObservations = await queryStocktakeObservations(tx, householdId);
+    validateStocktakeObservationRows(logical, stocktakeObservations, stocktakeObservations.length);
+    return { logical, stocktakeObservations };
+  });
+  const tables = {
+    ...logical.tables,
+    stocktake_observations: stocktakeObservations,
+  } as Record<HouseholdTransferTable, HouseholdBackupRow[]>;
+  const recordCounts = {
+    ...logical.recordCounts,
+    stocktake_observations: stocktakeObservations.length,
+  } as Record<HouseholdTransferTable, number>;
+  const backup: HouseholdBackupV3 = {
+    kind: logical.kind,
+    formatVersion: HOUSEHOLD_TRANSFER_FORMAT_VERSION,
+    exportedAt: logical.exportedAt,
+    householdId: logical.householdId,
+    media: { content: HOUSEHOLD_TRANSFER_MEDIA_CONTENT, objects: [] },
+    recordCounts,
+    tables,
+  };
   const objects: HouseholdTransferMediaObject[] = [];
-  for (const reference of mediaReferences(logical)) {
+  for (const reference of mediaReferences(backup)) {
     const buffer = await mediaStore.read(reference.storageKey, reference.sha256);
     if (buffer.length !== reference.sizeBytes) throw transferError(`${reference.label} size does not match retained media`);
     objects.push({
@@ -183,70 +411,72 @@ export async function exportHouseholdTransferBackup(
       bytesBase64: buffer.toString("base64"),
     });
   }
-  return {
+  backup.media.objects = objects;
+  return backup;
+}
+
+export function decodeHouseholdTransferBackup(input: unknown, expectedHouseholdId?: string): HouseholdTransferBackup {
+  const root = asObject(input, "backup");
+  if (root.kind !== HOUSEHOLD_BACKUP_KIND) throw transferError("kind is unsupported");
+  if (
+    root.formatVersion !== HOUSEHOLD_TRANSFER_V2_FORMAT_VERSION
+    && root.formatVersion !== HOUSEHOLD_TRANSFER_FORMAT_VERSION
+  ) {
+    throw transferError("formatVersion is unsupported");
+  }
+  const media = asObject(root.media, "media");
+  if (media.content !== HOUSEHOLD_TRANSFER_MEDIA_CONTENT) throw transferError("media content mode is unsupported");
+  const objects = decodeMediaObjects(media);
+  const tables = asObject(root.tables, "tables");
+  const recordCounts = asObject(root.recordCounts, "recordCounts");
+
+  if (root.formatVersion === HOUSEHOLD_TRANSFER_V2_FORMAT_VERSION) {
+    assertExactKeys(tables, HOUSEHOLD_BACKUP_TABLES, "tables");
+    assertExactKeys(recordCounts, HOUSEHOLD_BACKUP_TABLES, "recordCounts");
+    const logical = transferLogicalBackupFromRoot(root, expectedHouseholdId, tables, recordCounts);
+    const backup: HouseholdBackupV2 = {
+      kind: logical.kind,
+      formatVersion: HOUSEHOLD_TRANSFER_V2_FORMAT_VERSION,
+      exportedAt: logical.exportedAt,
+      householdId: logical.householdId,
+      media: { content: HOUSEHOLD_TRANSFER_MEDIA_CONTENT, objects },
+      recordCounts: logical.recordCounts,
+      tables: logical.tables,
+    };
+    householdTransferMediaBytes(backup);
+    return backup;
+  }
+
+  assertExactKeys(tables, HOUSEHOLD_TRANSFER_TABLES, "tables");
+  assertExactKeys(recordCounts, HOUSEHOLD_TRANSFER_TABLES, "recordCounts");
+  const logical = transferLogicalBackupFromRoot(root, expectedHouseholdId, tables, recordCounts);
+  const rawObservations = tables.stocktake_observations;
+  if (!Array.isArray(rawObservations)) throw transferError("tables.stocktake_observations must be an array");
+  const stocktakeObservations = validateStocktakeObservationRows(
+    logical,
+    rawObservations,
+    recordCounts.stocktake_observations,
+  );
+  const backup: HouseholdBackupV3 = {
     kind: logical.kind,
     formatVersion: HOUSEHOLD_TRANSFER_FORMAT_VERSION,
     exportedAt: logical.exportedAt,
     householdId: logical.householdId,
     media: { content: HOUSEHOLD_TRANSFER_MEDIA_CONTENT, objects },
-    recordCounts: logical.recordCounts,
-    tables: logical.tables,
-  };
-}
-
-export function decodeHouseholdTransferBackup(input: unknown, expectedHouseholdId?: string): HouseholdBackupV2 {
-  const root = asObject(input, "backup");
-  if (root.kind !== HOUSEHOLD_BACKUP_KIND) throw transferError("kind is unsupported");
-  if (root.formatVersion !== HOUSEHOLD_TRANSFER_FORMAT_VERSION) throw transferError("formatVersion is unsupported");
-  const media = asObject(root.media, "media");
-  if (media.content !== HOUSEHOLD_TRANSFER_MEDIA_CONTENT) throw transferError("media content mode is unsupported");
-  if (!Array.isArray(media.objects)) throw transferError("media.objects must be an array");
-
-  const logical = decodeHouseholdBackup(
-    {
-      ...root,
-      formatVersion: 1,
-      media: { content: "descriptors_only" },
-    },
-    expectedHouseholdId,
-  );
-  const backup: HouseholdBackupV2 = {
-    kind: logical.kind,
-    formatVersion: HOUSEHOLD_TRANSFER_FORMAT_VERSION,
-    exportedAt: logical.exportedAt,
-    householdId: logical.householdId,
-    media: {
-      content: HOUSEHOLD_TRANSFER_MEDIA_CONTENT,
-      objects: media.objects.map((value, index) => {
-        const object = asObject(value, `media.objects[${index}]`);
-        if (typeof object.storageKey !== "string" || !object.storageKey) {
-          throw transferError(`media.objects[${index}].storageKey must be a non-empty string`);
-        }
-        if (typeof object.sha256 !== "string" || !object.sha256) {
-          throw transferError(`media.objects[${index}].sha256 must be a non-empty string`);
-        }
-        if (typeof object.sizeBytes !== "number" || !Number.isSafeInteger(object.sizeBytes) || object.sizeBytes < 0) {
-          throw transferError(`media.objects[${index}].sizeBytes must be a non-negative safe integer`);
-        }
-        if (typeof object.bytesBase64 !== "string") {
-          throw transferError(`media.objects[${index}].bytesBase64 must be a string`);
-        }
-        return {
-          storageKey: object.storageKey,
-          sha256: object.sha256,
-          sizeBytes: object.sizeBytes,
-          bytesBase64: object.bytesBase64,
-        };
-      }),
-    },
-    recordCounts: logical.recordCounts,
-    tables: logical.tables,
+    recordCounts: {
+      ...logical.recordCounts,
+      stocktake_observations: stocktakeObservations.length,
+    } as Record<HouseholdTransferTable, number>,
+    tables: {
+      ...logical.tables,
+      stocktake_observations: stocktakeObservations,
+    } as Record<HouseholdTransferTable, HouseholdBackupRow[]>,
   };
   householdTransferMediaBytes(backup);
   return backup;
 }
 
-export function householdTransferBackupSummary(backup: HouseholdBackupV2) {
+export function householdTransferBackupSummary(backup: HouseholdTransferBackup) {
   return {
     kind: backup.kind,
     formatVersion: backup.formatVersion,
@@ -258,6 +488,6 @@ export function householdTransferBackupSummary(backup: HouseholdBackupV2) {
       totalBytes: backup.media.objects.reduce((total, object) => total + object.sizeBytes, 0),
     },
     recordCounts: backup.recordCounts,
-    totalRecords: HOUSEHOLD_BACKUP_TABLES.reduce((total, table) => total + backup.recordCounts[table], 0),
+    totalRecords: Object.values(backup.recordCounts).reduce((total, count) => total + count, 0),
   };
 }

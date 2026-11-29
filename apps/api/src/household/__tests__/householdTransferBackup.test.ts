@@ -56,6 +56,12 @@ test("full transfer backup restores retained receipt bytes into a separate insta
   const targetMediaStore = createLocalReceiptMediaStore(targetMediaRoot);
   const receiptBytes = Buffer.from("retained receipt transfer bytes", "utf8");
   const { digest, persisted } = await seedRetainedSource(source.db, sourceMediaStore, receiptBytes);
+  const observationBytes = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+    "base64",
+  );
+  const observationDigest = sha256(observationBytes);
+  const observationPersisted = await sourceMediaStore.persist(observationBytes, observationDigest);
   await source.db.query(
     `INSERT INTO receipt_sources(id, household_id, kind, original_name, sha256, retention_state, created_at)
      VALUES
@@ -76,6 +82,25 @@ test("full transfer backup restores retained receipt bytes into a separate insta
        acquisition_quantity, acquisition_unit, product_id
      ) VALUES('candidate:fixture-transfer','draft:fixture-transfer',0,'Fixture pending','stock',111,'EUR',1,'piece','fixture:pending')`,
   );
+  await source.db.query(
+    `INSERT INTO stocktake_sessions(
+       id, household_id, client_session_id, location_scope, state, created_by_member_id, created_at, updated_at
+     ) VALUES(
+       'stocktake:transfer',$1,'client-stocktake:transfer','pantry','open',$2,
+       '2026-11-26T01:40:00Z','2026-11-26T01:41:00Z'
+     )`,
+    [householdId, memberId],
+  );
+  await source.db.query(
+    `INSERT INTO stocktake_observations(
+       id, household_id, session_id, client_observation_id, view_type, media_storage_key,
+       original_name, content_type, size_bytes, sha256, captured_at, created_by_member_id, created_at
+     ) VALUES(
+       'stocktake-observation:transfer',$1,'stocktake:transfer','client-observation:transfer','overview',$2,
+       'pantry-overview.png','image/png',$3,$4,'2026-11-26T01:39:00Z',$5,'2026-11-26T01:42:00Z'
+     )`,
+    [householdId, observationPersisted.storageKey, observationPersisted.sizeBytes, observationDigest, memberId],
+  );
 
   const exported = await exportHouseholdTransferBackup(
     source.db,
@@ -83,12 +108,31 @@ test("full transfer backup restores retained receipt bytes into a separate insta
     householdId,
     new Date("2026-11-26T02:00:00Z"),
   );
-  assert.equal(exported.formatVersion, 2);
+  assert.equal(exported.formatVersion, 3);
   assert.equal(exported.media.content, "embedded_base64");
-  assert.equal(exported.media.objects.length, 1);
-  assert.equal(exported.media.objects[0]?.storageKey, persisted.storageKey);
-  assert.equal(exported.media.objects[0]?.bytesBase64, receiptBytes.toString("base64"));
+  assert.equal(exported.media.objects.length, 2);
+  assert.equal(
+    exported.media.objects.find((object) => object.storageKey === persisted.storageKey)?.bytesBase64,
+    receiptBytes.toString("base64"),
+  );
+  assert.equal(
+    exported.media.objects.find((object) => object.storageKey === observationPersisted.storageKey)?.bytesBase64,
+    observationBytes.toString("base64"),
+  );
   assert.equal(exported.tables.receipt_sources.length, 3);
+  assert.equal(exported.tables.stocktake_observations.length, 1);
+  assert.equal(exported.recordCounts.stocktake_observations, 1);
+
+  const missingObservationMedia = JSON.parse(JSON.stringify(exported)) as {
+    media: { objects: Array<{ storageKey: string }> };
+  };
+  missingObservationMedia.media.objects = missingObservationMedia.media.objects.filter(
+    (object) => object.storageKey !== observationPersisted.storageKey,
+  );
+  assert.throws(
+    () => decodeHouseholdTransferBackup(missingObservationMedia, householdId),
+    /media objects do not cover every retained household media reference/,
+  );
 
   const decoded = decodeHouseholdTransferBackup(JSON.parse(JSON.stringify(exported)), householdId);
   const imported = await importHouseholdTransferBackup(target.db, targetMediaStore, decoded);
@@ -104,7 +148,44 @@ test("full transfer backup restores retained receipt bytes into a separate insta
     media_size_bytes: receiptBytes.length,
     sha256: digest,
   });
-    assert.deepEqual(await targetMediaStore.read(persisted.storageKey, digest), receiptBytes);
+  assert.deepEqual(await targetMediaStore.read(persisted.storageKey, digest), receiptBytes);
+  const restoredObservation = await target.db.query<{
+    household_id: string;
+    session_id: string;
+    client_observation_id: string;
+    view_type: string;
+    media_storage_key: string;
+    original_name: string;
+    content_type: string;
+    size_bytes: number | string;
+    sha256: string;
+    created_by_member_id: string;
+  }>(
+    `SELECT household_id,session_id,client_observation_id,view_type,media_storage_key,
+            original_name,content_type,size_bytes,sha256,created_by_member_id
+       FROM stocktake_observations
+      WHERE id='stocktake-observation:transfer'`,
+  );
+  assert.deepEqual(restoredObservation.rows[0], {
+    household_id: householdId,
+    session_id: "stocktake:transfer",
+    client_observation_id: "client-observation:transfer",
+    view_type: "overview",
+    media_storage_key: observationPersisted.storageKey,
+    original_name: "pantry-overview.png",
+    content_type: "image/png",
+    size_bytes: observationBytes.length,
+    sha256: observationDigest,
+    created_by_member_id: memberId,
+  });
+  assert.deepEqual(
+    await targetMediaStore.read(observationPersisted.storageKey, observationDigest),
+    observationBytes,
+  );
+  const restoredStocktake = await target.db.query<{ state: string; location_scope: string | null }>(
+    "SELECT state,location_scope FROM stocktake_sessions WHERE id='stocktake:transfer'",
+  );
+  assert.deepEqual(restoredStocktake.rows[0], { state: "open", location_scope: "pantry" });
   const restoredDescriptors = await target.db.query<{ id: string; kind: string; media_storage_key: string | null }>(
     `SELECT id,kind,media_storage_key FROM receipt_sources
      WHERE id IN ('source:fixture-transfer','source:fixture-reference-transfer') ORDER BY id`,
@@ -122,7 +203,50 @@ test("full transfer backup restores retained receipt bytes into a separate insta
 
   const replay = await importHouseholdTransferBackup(target.db, targetMediaStore, decoded);
   assert.equal(replay.insertedRecords, 0);
+  assert.equal(replay.existingByTable.stocktake_observations, 1);
   assert.equal(replay.existingRecords, Object.values(decoded.recordCounts).reduce((total, count) => total + count, 0));
+});
+
+test("full transfer backup keeps format-v2 archives importable", async (context) => {
+  const source = await createTestServer();
+  const target = await createTestServer();
+  const sourceMediaRoot = await mkdtemp(join(tmpdir(), "groceries-transfer-v2-source-"));
+  const targetMediaRoot = await mkdtemp(join(tmpdir(), "groceries-transfer-v2-target-"));
+  context.after(async () => {
+    await Promise.all([source.app.close(), target.app.close()]);
+    await Promise.all([
+      rm(sourceMediaRoot, { recursive: true, force: true }),
+      rm(targetMediaRoot, { recursive: true, force: true }),
+    ]);
+  });
+
+  const sourceMediaStore = createLocalReceiptMediaStore(sourceMediaRoot);
+  const targetMediaStore = createLocalReceiptMediaStore(targetMediaRoot);
+  await seedRetainedSource(source.db, sourceMediaStore, Buffer.from("legacy transfer v2 receipt bytes", "utf8"));
+  const current = await exportHouseholdTransferBackup(
+    source.db,
+    sourceMediaStore,
+    householdId,
+    new Date("2026-11-26T03:00:00Z"),
+  );
+  const legacyV2 = JSON.parse(JSON.stringify(current)) as {
+    formatVersion: number;
+    tables: Record<string, unknown>;
+    recordCounts: Record<string, unknown>;
+  };
+  legacyV2.formatVersion = 2;
+  delete legacyV2.tables.stocktake_observations;
+  delete legacyV2.recordCounts.stocktake_observations;
+
+  const decoded = decodeHouseholdTransferBackup(legacyV2, householdId);
+  assert.equal(decoded.formatVersion, 2);
+  const imported = await importHouseholdTransferBackup(target.db, targetMediaStore, decoded);
+  assert.equal(imported.insertedRecords > 0, true);
+  assert.equal(imported.insertedByTable.stocktake_observations, 0);
+
+  const replay = await importHouseholdTransferBackup(target.db, targetMediaStore, decoded);
+  assert.equal(replay.insertedRecords, 0);
+  assert.equal(replay.existingByTable.stocktake_observations, 0);
 });
 
 test("full transfer backup replaces pristine legacy seed identity in a separate installation", async (context) => {
