@@ -98,6 +98,9 @@ test("vLLM stocktake analyzer sends every retained view in one structured reques
   assert.match(String(content[0]?.text), /Never copy a current item's expected inventory quantity/i);
   assert.match(String(content[0]?.text), /Omit barcode unless its digits are directly readable/i);
   assert.match(String(content[0]?.text), /Use labelFacts only/i);
+  assert.match(String(content[0]?.text), /ingredients, allergens, or nutriments/i);
+  assert.match(String(content[0]?.text), /basis is directly printed as per 100 g/i);
+  assert.match(String(content[0]?.text), /Never infer allergens from ingredient names/i);
   assert.match(String(content[0]?.text), /reuse one overlapGroupId/i);
   assert.doesNotMatch(String(content[0]?.text), /expectedRemaining/);
   assert.equal((requestBody?.response_format as { type?: string })?.type, "json_schema");
@@ -123,6 +126,63 @@ test("vLLM stocktake analyzer sends every retained view in one structured reques
   assert.deepEqual(analysis.followUps[0]?.relatedProposalIds, [
     analysis.proposals[0]?.proposalId,
   ]);
+});
+
+test("vLLM stocktake analyzer keeps directly readable product facts in the label evidence", async () => {
+  const analyzer = createVllmStocktakePhotoAnalyzer({
+    endpoint: "http://127.0.0.1:8000/v1/chat/completions",
+    model: "vision-test",
+    fetcher: async () => completion(modelAnalysis({
+      proposals: [{
+        ...modelAnalysis().proposals[0],
+        labelFacts: [{
+          fieldName: "ingredients",
+          value: "Milk, yogurt cultures",
+          confidence: 0.96,
+          evidenceObservationId: "fridge-label-1",
+        }, {
+          fieldName: "allergens",
+          value: "Contains milk",
+          confidence: 0.99,
+          evidenceObservationId: "fridge-label-1",
+        }, {
+          fieldName: "nutriments",
+          value: {
+            "energy-kcal_100g": 97,
+            proteins_100g: 9,
+            fat_100g: 5,
+            carbohydrates_100g: null,
+          },
+          confidence: 0.94,
+          evidenceObservationId: "fridge-label-1",
+        }],
+      }],
+    })),
+  });
+
+  const analysis = await analyzer(analysisInput());
+
+  assert.deepEqual(analysis.proposals[0]?.labelFacts, [{
+    fieldName: "ingredients",
+    value: "Milk, yogurt cultures",
+    confidence: 0.96,
+    evidenceObservationId: "fridge-label-1",
+  }, {
+    fieldName: "allergens",
+    value: "Contains milk",
+    confidence: 0.99,
+    evidenceObservationId: "fridge-label-1",
+  }, {
+    fieldName: "nutriments",
+    value: {
+      "energy-kcal_100g": 97,
+      proteins_100g: 9,
+      fat_100g: 5,
+      carbohydrates_100g: null,
+    },
+    confidence: 0.94,
+    evidenceObservationId: "fridge-label-1",
+  }]);
 });
 
 test("vLLM stocktake analyzer generates stable server-owned identities", async () => {
