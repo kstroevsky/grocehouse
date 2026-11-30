@@ -300,6 +300,13 @@ test("household transfer transport creates, resumes, chunks, and finalizes sessi
     memberId: "member-transfer",
     operations: [pendingOperation],
   };
+  const pendingMedia = [{
+    operationId: "transfer-media-0001",
+    kind: "receipt_draft_create" as const,
+    sha256: "d".repeat(64),
+    sizeBytes: 3,
+    bytesBase64: "YWJj",
+  }];
 
   await withFetch(({ input, init }) => {
     const path = new URL(String(input)).pathname;
@@ -318,9 +325,9 @@ test("household transfer transport creates, resumes, chunks, and finalizes sessi
     if (path.endsWith("/household/transfer/imports/import-12345678/chunks/0")) {
       return jsonResponse({ chunk: { index: 0, sizeBytes: 3, sha256: "b".repeat(64) } });
     }
-    return jsonResponse({ result: { insertedRecords: 2, existingRecords: 5, pendingState } });
+    return jsonResponse({ result: { insertedRecords: 2, existingRecords: 5, pendingState, pendingMedia } });
   }, async (requests) => {
-    assert.deepEqual(await createHouseholdTransferExport({ pendingOperations: [pendingOperation] }), exportSession);
+    assert.deepEqual(await createHouseholdTransferExport({ pendingOperations: [pendingOperation], pendingMedia }), exportSession);
     assert.equal((await fetchHouseholdTransferExportChunk(exportSession.sessionId, 0)).bytesBase64, "YWJj");
     assert.deepEqual(
       await createHouseholdTransferImport({ sizeBytes: 3, sha256: "c".repeat(64) }),
@@ -335,10 +342,11 @@ test("household transfer transport creates, resumes, chunks, and finalizes sessi
       insertedRecords: 2,
       existingRecords: 5,
       pendingState,
+      pendingMedia,
     });
 
     assert.equal(requests.length, 6);
-    assert.deepEqual(requestBody(requests[0]), { pendingOperations: [pendingOperation] });
+    assert.deepEqual(requestBody(requests[0]), { pendingOperations: [pendingOperation], pendingMedia });
     assert.deepEqual(requestBody(requests[2]), { sizeBytes: 3, sha256: "c".repeat(64) });
     assert.deepEqual(requestBody(requests[4]), { bytesBase64: "YWJj" });
     assert.equal(requests[5].init?.method, "POST");

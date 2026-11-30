@@ -79,6 +79,29 @@ export function retainReceiptSource(source: { uri: string; name: string }): { ur
   return { uri: retained.uri, name: source.name };
 }
 
+export function materializeTransferredReceiptSource(source: {
+  operationId: string;
+  sha256: string;
+  originalName: string;
+  bytes: Uint8Array;
+}): { uri: string; name: string } {
+  const directory = receiptSourceDirectory();
+  directory.create({ idempotent: true, intermediates: true });
+  const retained = new File(
+    directory,
+    `transfer-${encodeURIComponent(source.operationId)}-${source.sha256}${safeExtension(source.originalName, "")}`,
+  );
+  try {
+    retained.create({ overwrite: true });
+    retained.write(source.bytes);
+    if (retained.size !== source.bytes.length) throw new Error("Transferred receipt source was not written completely");
+    return { uri: retained.uri, name: source.originalName };
+  } catch (error) {
+    if (retained.exists) retained.delete();
+    throw error;
+  }
+}
+
 export function releaseReceiptSource(uri: string): void {
   const directory = receiptSourceDirectory();
   if (!uri.startsWith(directory.uri)) return;

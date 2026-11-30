@@ -7,13 +7,16 @@ import {
   importHouseholdTransferBackup,
 } from "../../household/householdBackupImport.js";
 import {
+  decodeHouseholdTransferPendingMediaObjects,
   decodeHouseholdTransferBackup,
   exportHouseholdTransferBackup,
   householdTransferBackupSummary,
+  householdTransferPendingMedia,
   householdTransferPendingState,
 } from "../../household/householdTransferBackup.js";
 import { createHouseholdTransferPendingState } from "../../household/householdTransferPendingState.js";
 import {
+  HOUSEHOLD_TRANSFER_MAX_ARCHIVE_BYTES,
   HouseholdTransferArchiveTooLargeError,
   HouseholdTransferSessionConflictError,
   HouseholdTransferSessionNotFoundError,
@@ -55,6 +58,11 @@ function exportPendingOperations(input: unknown): unknown {
   return objectBody(input).pendingOperations;
 }
 
+function exportPendingMedia(input: unknown): unknown {
+  if (input === undefined || input === null) return undefined;
+  return objectBody(input).pendingMedia;
+}
+
 function chunkBytes(input: unknown): Buffer {
   const body = objectBody(input);
   if (typeof body.bytesBase64 !== "string" || !body.bytesBase64) {
@@ -88,24 +96,37 @@ export function registerHouseholdTransferRoutes(
   app: FastifyInstance,
   { db, accessFor, apiError, receiptMediaStore, transferStore }: HouseholdTransferRouteDependencies,
 ): void {
-  app.post("/household/transfer/exports", async (request) => {
-    const access = accessFor(request);
-    try {
-      let pendingState;
+  app.post(
+    "/household/transfer/exports",
+    { bodyLimit: HOUSEHOLD_TRANSFER_MAX_ARCHIVE_BYTES },
+    async (request) => {
+      const access = accessFor(request);
       try {
-        pendingState = createHouseholdTransferPendingState(access.memberId, exportPendingOperations(request.body));
-      } catch (error) {
-        throw new HouseholdTransferSessionValidationError(
-          error instanceof Error ? error.message : "Pending state is invalid",
+        let pendingState;
+        let pendingMedia;
+        try {
+          pendingState = createHouseholdTransferPendingState(access.memberId, exportPendingOperations(request.body));
+          pendingMedia = decodeHouseholdTransferPendingMediaObjects(exportPendingMedia(request.body) ?? [], pendingState);
+        } catch (error) {
+          throw new HouseholdTransferSessionValidationError(
+            error instanceof Error ? error.message : "Pending state is invalid",
+          );
+        }
+        const backup = await exportHouseholdTransferBackup(
+          db,
+          receiptMediaStore,
+          access.householdId,
+          pendingState,
+          undefined,
+          pendingMedia,
         );
+        const archive = Buffer.from(JSON.stringify(backup), "utf8");
+        return { transfer: await transferStore.createExport(access.householdId, archive) };
+      } catch (error) {
+        transferError(apiError, error);
       }
-      const backup = await exportHouseholdTransferBackup(db, receiptMediaStore, access.householdId, pendingState);
-      const archive = Buffer.from(JSON.stringify(backup), "utf8");
-      return { transfer: await transferStore.createExport(access.householdId, archive) };
-    } catch (error) {
-      transferError(apiError, error);
-    }
-  });
+    },
+  );
 
   app.get<{ Params: { sessionId: string } }>("/household/transfer/exports/:sessionId", async (request) => {
     const access = accessFor(request);
@@ -188,15 +209,17 @@ export function registerHouseholdTransferRoutes(
           throw error;
         }
         let pendingState;
+        let pendingMedia;
         try {
           pendingState = householdTransferPendingState(backup, access.memberId);
+          pendingMedia = householdTransferPendingMedia(backup, access.memberId);
         } catch (error) {
           if (error instanceof Error) throw apiError(400, error.message);
           throw error;
         }
         const result = await importHouseholdTransferBackup(db, receiptMediaStore, backup);
         return {
-          result: { ...result, pendingState },
+          result: { ...result, pendingState, pendingMedia },
           summary: householdTransferBackupSummary(backup),
         };
       } catch (error) {

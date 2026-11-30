@@ -21,6 +21,7 @@ export interface HouseholdTransferPendingState {
 }
 
 const SUPPORTED_PENDING_KINDS = new Set([
+  "receipt_draft_create",
   "confirm_purchase",
   "receipt_duplicate_review",
   "receipt_line_amount",
@@ -30,6 +31,7 @@ const SUPPORTED_PENDING_KINDS = new Set([
   "receipt_external_product_choose",
   "receipt_recovery_assignment",
   "receipt_recovery_rejection",
+  "receipt_recovery_photo_upload",
   "stocktake_create",
   "stocktake_apply",
   "stocktake_cancel",
@@ -41,11 +43,6 @@ const SUPPORTED_PENDING_KINDS = new Set([
   "open_lot",
   "printed_expiry",
   "freshness_assessment",
-]);
-
-const LOCAL_MEDIA_PENDING_KINDS = new Set([
-  "receipt_draft_create",
-  "receipt_recovery_photo_upload",
 ]);
 
 function pendingPayloadDigest(value: string): string {
@@ -74,9 +71,6 @@ function decodePendingOperation(value: unknown, index: number): HouseholdTransfe
   const row = objectValue(value, label);
   const operationId = requiredString(row.operationId, `${label}.operationId`);
   const kind = requiredString(row.kind, `${label}.kind`);
-  if (LOCAL_MEDIA_PENDING_KINDS.has(kind)) {
-    throw new Error(`${label}.kind ${kind} requires retained local media and cannot be transferred yet`);
-  }
   if (!SUPPORTED_PENDING_KINDS.has(kind)) throw new Error(`${label}.kind ${kind} is unsupported`);
   const payloadJson = requiredString(row.payloadJson, `${label}.payloadJson`);
   let parsedPayload: unknown;

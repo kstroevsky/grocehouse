@@ -83,6 +83,15 @@ jest.mock("expo-file-system", () => {
       return files.get(this.uri)?.length ?? 0;
     }
 
+    create(options?: { overwrite?: boolean }): void {
+      if (this.exists && !options?.overwrite) throw new Error("File already exists");
+      files.set(this.uri, new Uint8Array());
+    }
+
+    write(bytes: Uint8Array): void {
+      files.set(this.uri, bytes.slice());
+    }
+
     copy(destination: MockFile): void {
       if (this.uri.startsWith("content://")) {
         throw new Error("This method cannot be used with content URIs");
@@ -203,6 +212,71 @@ function transferPendingState() {
   };
 }
 
+function pendingPayloadDigest(payloadJson: string): string {
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < payloadJson.length; index += 1) {
+    hash ^= payloadJson.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return `fnv1a32:${(hash >>> 0).toString(16).padStart(8, "0")}`;
+}
+
+function mediaTransferPendingState() {
+  const receiptPayloadJson = JSON.stringify({
+    originalName: "receipt-transfer.jpg",
+    sessionId: "receipt-session-transfer",
+    uri: "file:///documents/receipt-sources/source-receipt-transfer.jpg",
+  });
+  const recoveryPayloadJson = JSON.stringify({
+    draftId: "draft-transfer",
+    originalName: "recovery-transfer.jpg",
+    photoId: "photo-transfer",
+    uri: "file:///documents/receipt-recovery-media/source-recovery-transfer.jpg",
+  });
+  return {
+    content: "mobile_outbox_v1" as const,
+    memberId: "member-transfer",
+    operations: [
+      {
+        operationId: "transfer-receipt-0001",
+        kind: "receipt_draft_create",
+        payloadJson: receiptPayloadJson,
+        payloadHash: pendingPayloadDigest(receiptPayloadJson),
+        eventAt: "2026-11-26T01:10:00.000Z",
+        state: "pending" as const,
+        attempts: 1,
+        lastError: "offline",
+        createdAt: "2026-11-26T01:10:00.000Z",
+      },
+      {
+        operationId: "transfer-recovery-0001",
+        kind: "receipt_recovery_photo_upload",
+        payloadJson: recoveryPayloadJson,
+        payloadHash: pendingPayloadDigest(recoveryPayloadJson),
+        eventAt: "2026-11-26T01:11:00.000Z",
+        state: "pending" as const,
+        attempts: 2,
+        lastError: "offline",
+        createdAt: "2026-11-26T01:11:00.000Z",
+      },
+    ],
+  };
+}
+
+function mediaObject(
+  operationId: string,
+  kind: "receipt_draft_create" | "receipt_recovery_photo_upload",
+  bytesBase64: string,
+) {
+  return {
+    operationId,
+    kind,
+    sha256: digest,
+    sizeBytes: bytesBase64.split(",").length,
+    bytesBase64,
+  };
+}
+
 beforeEach(() => {
   fileSystem.__files.clear();
   fileSystem.__deletedUris.length = 0;
@@ -269,6 +343,47 @@ test("export writes Android SAF content URIs without opening them as files", asy
   ]);
   expect(result).toEqual(expect.objectContaining({ sizeBytes: 4, sha256: digest }));
   expect(Array.from(fileSystem.__files.get(result?.fileUri ?? "") ?? [])).toEqual([1, 2, 3, 4]);
+});
+
+test("export embeds retained receipt and recovery media for transferable pending work", async () => {
+  const pendingState = mediaTransferPendingState();
+  const receiptUri = JSON.parse(pendingState.operations[0]!.payloadJson).uri as string;
+  const recoveryUri = JSON.parse(pendingState.operations[1]!.payloadJson).uri as string;
+  fileSystem.__files.set(receiptUri, Uint8Array.from([7, 8]));
+  fileSystem.__files.set(recoveryUri, Uint8Array.from([9, 10, 11]));
+  pickDirectory.mockResolvedValueOnce(new ExpoFileSystem.Directory("file:///exports"));
+  createExport.mockResolvedValueOnce({
+    sessionId: "export-media",
+    direction: "export",
+    sizeBytes: 1,
+    sha256: digest,
+    chunkSizeBytes: 1,
+    chunkCount: 1,
+    expiresAt: "2026-11-27T00:00:00.000Z",
+  });
+  fetchExportChunk.mockResolvedValueOnce({ index: 0, sizeBytes: 1, sha256: digest, bytesBase64: "12" });
+
+  await expect(exportHouseholdTransferArchive(pendingState.operations)).resolves.toEqual(
+    expect.objectContaining({ sizeBytes: 1, sha256: digest }),
+  );
+
+  expect(createExport).toHaveBeenCalledWith({
+    pendingOperations: pendingState.operations,
+    pendingMedia: [
+      mediaObject("transfer-receipt-0001", "receipt_draft_create", "7,8"),
+      mediaObject("transfer-recovery-0001", "receipt_recovery_photo_upload", "9,10,11"),
+    ],
+  });
+});
+
+test("export rejects missing retained pending media before creating a server transfer", async () => {
+  const pendingState = mediaTransferPendingState();
+  pickDirectory.mockResolvedValueOnce(new ExpoFileSystem.Directory("file:///exports"));
+
+  await expect(exportHouseholdTransferArchive(pendingState.operations))
+    .rejects.toThrow("Pending operation transfer-receipt-0001 retained media is unavailable");
+
+  expect(createExport).not.toHaveBeenCalled();
 });
 
 test("new import deletes its retained copy when session setup fails", async () => {
@@ -398,6 +513,152 @@ test("pending transfer state is restored before import persistence and retained 
   expect(restorePendingState).toHaveBeenCalledWith(transferPendingState());
   expect(events).toEqual(["restore", "clear"]);
   expect(fileSystem.__files.has(attempt.fileUri)).toBe(false);
+});
+
+test("media-backed pending import materializes destination files and rewrites canonical payload identity", async () => {
+  const attempt = retainedAttempt("import-pending-media");
+  const pendingState = mediaTransferPendingState();
+  fileSystem.__files.set(attempt.fileUri, Uint8Array.from([1, 2, 3]));
+  fetchImport.mockResolvedValueOnce(importStatus(attempt.sessionId));
+  finalizeImport.mockResolvedValueOnce({
+    insertedRecords: 1,
+    existingRecords: 2,
+    pendingState,
+    pendingMedia: [
+      mediaObject("transfer-receipt-0001", "receipt_draft_create", "7,8"),
+      mediaObject("transfer-recovery-0001", "receipt_recovery_photo_upload", "9,10,11"),
+    ],
+  });
+  const restored: unknown[] = [];
+  const restorePendingState = jest.fn(async (state) => {
+    restored.push(state);
+  });
+
+  await expect(importHouseholdTransferArchive(attempt, jest.fn(async () => {}), restorePendingState)).resolves.toEqual({
+    insertedRecords: 1,
+    existingRecords: 2,
+  });
+
+  const receiptUri = `file:///documents/receipt-sources/transfer-transfer-receipt-0001-${digest}.jpg`;
+  const recoveryUri = `file:///documents/receipt-recovery-media/transfer-transfer-recovery-0001-${digest}.jpg`;
+  const receiptPayloadJson = JSON.stringify({
+    originalName: "receipt-transfer.jpg",
+    sessionId: "receipt-session-transfer",
+    uri: receiptUri,
+  });
+  const recoveryPayloadJson = JSON.stringify({
+    draftId: "draft-transfer",
+    originalName: "recovery-transfer.jpg",
+    photoId: "photo-transfer",
+    uri: recoveryUri,
+  });
+  expect(restored).toEqual([{
+    ...pendingState,
+    operations: [
+      {
+        ...pendingState.operations[0],
+        payloadJson: receiptPayloadJson,
+        payloadHash: pendingPayloadDigest(receiptPayloadJson),
+      },
+      {
+        ...pendingState.operations[1],
+        payloadJson: recoveryPayloadJson,
+        payloadHash: pendingPayloadDigest(recoveryPayloadJson),
+      },
+    ],
+  }]);
+  expect(Array.from(fileSystem.__files.get(receiptUri) ?? [])).toEqual([7, 8]);
+  expect(Array.from(fileSystem.__files.get(recoveryUri) ?? [])).toEqual([9, 10, 11]);
+});
+
+test("pending media integrity failure leaves the import retained and does not restore local work", async () => {
+  const attempt = retainedAttempt("import-pending-media-integrity");
+  const pendingState = mediaTransferPendingState();
+  fileSystem.__files.set(attempt.fileUri, Uint8Array.from([1, 2, 3]));
+  fetchImport.mockResolvedValueOnce(importStatus(attempt.sessionId));
+  finalizeImport.mockResolvedValueOnce({
+    insertedRecords: 0,
+    existingRecords: 0,
+    pendingState: { ...pendingState, operations: [pendingState.operations[0]!] },
+    pendingMedia: [{
+      ...mediaObject("transfer-receipt-0001", "receipt_draft_create", "7,8"),
+      sha256: "b".repeat(64),
+    }],
+  });
+  const onAttemptChange = jest.fn(async () => {});
+  const restorePendingState = jest.fn(async () => {});
+
+  await expect(importHouseholdTransferArchive(attempt, onAttemptChange, restorePendingState))
+    .rejects.toThrow("failed integrity validation");
+
+  expect(restorePendingState).not.toHaveBeenCalled();
+  expect(onAttemptChange).not.toHaveBeenCalled();
+  expect(fileSystem.__files.has(attempt.fileUri)).toBe(true);
+  expect([...fileSystem.__files.keys()].some((uri) => uri.includes("receipt-sources/transfer-"))).toBe(false);
+});
+
+test("media-backed restore failure removes materialized files and retry rematerializes deterministically", async () => {
+  const attempt = retainedAttempt("import-pending-media-retry");
+  const pendingState = mediaTransferPendingState();
+  const receiptState = { ...pendingState, operations: [pendingState.operations[0]!] };
+  const pendingMedia = [mediaObject("transfer-receipt-0001", "receipt_draft_create", "7,8")];
+  const receiptUri = `file:///documents/receipt-sources/transfer-transfer-receipt-0001-${digest}.jpg`;
+  fileSystem.__files.set(attempt.fileUri, Uint8Array.from([1, 2, 3]));
+  fetchImport
+    .mockResolvedValueOnce(importStatus(attempt.sessionId))
+    .mockResolvedValueOnce(importStatus(attempt.sessionId));
+  finalizeImport
+    .mockResolvedValueOnce({ insertedRecords: 1, existingRecords: 0, pendingState: receiptState, pendingMedia })
+    .mockResolvedValueOnce({ insertedRecords: 0, existingRecords: 1, pendingState: receiptState, pendingMedia });
+  const onAttemptChange = jest.fn(async () => {});
+  const failedRestore = jest.fn(async () => {
+    expect(Array.from(fileSystem.__files.get(receiptUri) ?? [])).toEqual([7, 8]);
+    throw new Error("local restore failed");
+  });
+
+  await expect(importHouseholdTransferArchive(attempt, onAttemptChange, failedRestore))
+    .rejects.toThrow("local restore failed");
+  expect(fileSystem.__files.has(receiptUri)).toBe(false);
+  expect(fileSystem.__files.has(attempt.fileUri)).toBe(true);
+
+  const successfulRestore = jest.fn(async () => {});
+  await expect(importHouseholdTransferArchive(attempt, onAttemptChange, successfulRestore)).resolves.toEqual({
+    insertedRecords: 0,
+    existingRecords: 1,
+  });
+  expect(fileSystem.__files.has(receiptUri)).toBe(true);
+  expect(successfulRestore).toHaveBeenCalledTimes(1);
+  expect(onAttemptChange).toHaveBeenLastCalledWith(null);
+});
+
+test("duplicate and unreferenced pending media are rejected before local restore", async () => {
+  const pendingState = mediaTransferPendingState();
+  const receiptState = { ...pendingState, operations: [pendingState.operations[0]!] };
+  const receiptMedia = mediaObject("transfer-receipt-0001", "receipt_draft_create", "7,8");
+
+  for (const [sessionId, pendingMedia, expectedMessage] of [
+    ["import-pending-media-duplicate", [receiptMedia, receiptMedia], "is duplicated"],
+    [
+      "import-pending-media-unreferenced",
+      [receiptMedia, mediaObject("other-operation", "receipt_draft_create", "9,10")],
+      "unreferenced pending media",
+    ],
+  ] as const) {
+    const attempt = retainedAttempt(sessionId);
+    fileSystem.__files.set(attempt.fileUri, Uint8Array.from([1, 2, 3]));
+    fetchImport.mockResolvedValueOnce(importStatus(attempt.sessionId));
+    finalizeImport.mockResolvedValueOnce({
+      insertedRecords: 0,
+      existingRecords: 0,
+      pendingState: receiptState,
+      pendingMedia: [...pendingMedia],
+    });
+    const restorePendingState = jest.fn(async () => {});
+
+    await expect(importHouseholdTransferArchive(attempt, jest.fn(async () => {}), restorePendingState))
+      .rejects.toThrow(expectedMessage);
+    expect(restorePendingState).not.toHaveBeenCalled();
+  }
 });
 
 test("pending-state restore failure retains the import attempt and archive for an idempotent retry", async () => {

@@ -44,14 +44,26 @@ export interface HouseholdTransferPendingState {
   operations: HouseholdTransferPendingOperation[];
 }
 
+export type HouseholdTransferPendingMediaKind = "receipt_draft_create" | "receipt_recovery_photo_upload";
+
+export interface HouseholdTransferPendingMediaObject {
+  operationId: string;
+  kind: HouseholdTransferPendingMediaKind;
+  sha256: string;
+  sizeBytes: number;
+  bytesBase64: string;
+}
+
 export interface HouseholdTransferImportResult {
   insertedRecords: number;
   existingRecords: number;
   pendingState?: HouseholdTransferPendingState | null;
+  pendingMedia?: HouseholdTransferPendingMediaObject[];
 }
 
 export async function createHouseholdTransferExport(input?: {
   pendingOperations: HouseholdTransferPendingOperation[];
+  pendingMedia?: HouseholdTransferPendingMediaObject[];
 }): Promise<HouseholdTransferSession> {
   return (await requestJson<{ transfer: HouseholdTransferSession }>("/household/transfer/exports", {
     method: "POST",

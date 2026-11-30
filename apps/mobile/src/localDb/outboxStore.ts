@@ -31,6 +31,7 @@ export interface HouseholdTransferPendingState {
 }
 
 const TRANSFERABLE_OUTBOX_KINDS = new Set([
+  "receipt_draft_create",
   "confirm_purchase",
   "receipt_duplicate_review",
   "receipt_line_amount",
@@ -40,6 +41,7 @@ const TRANSFERABLE_OUTBOX_KINDS = new Set([
   "receipt_external_product_choose",
   "receipt_recovery_assignment",
   "receipt_recovery_rejection",
+  "receipt_recovery_photo_upload",
   "stocktake_create",
   "stocktake_apply",
   "stocktake_cancel",
@@ -53,20 +55,12 @@ const TRANSFERABLE_OUTBOX_KINDS = new Set([
   "freshness_assessment",
 ]);
 
-const LOCAL_MEDIA_OUTBOX_KINDS = new Set([
-  "receipt_draft_create",
-  "receipt_recovery_photo_upload",
-]);
-
 interface TransferOutboxRow extends OutboxRow {
   created_at: string;
 }
 
 function validateTransferOperation(operation: HouseholdTransferPendingOperation): void {
   if (!operation.operationId) throw new Error("Pending operation has no operation identity");
-  if (LOCAL_MEDIA_OUTBOX_KINDS.has(operation.kind)) {
-    throw new Error(`Pending ${operation.kind} work uses retained local media and cannot be transferred yet`);
-  }
   if (!TRANSFERABLE_OUTBOX_KINDS.has(operation.kind)) throw new Error(`Pending operation kind ${operation.kind} cannot be transferred`);
   let parsed: unknown;
   try {
