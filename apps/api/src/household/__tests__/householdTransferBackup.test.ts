@@ -11,6 +11,7 @@ import { importHouseholdTransferBackup } from "../householdBackupImport.js";
 import {
   decodeHouseholdTransferBackup,
   exportHouseholdTransferBackup,
+  householdTransferPendingMedia,
   householdTransferPendingState,
   householdTransferStocktakeObservations,
 } from "../householdTransferBackup.js";
@@ -28,6 +29,15 @@ function emptyPendingState(targetMemberId = memberId) {
 
 function sha256(buffer: Buffer): string {
   return createHash("sha256").update(buffer).digest("hex");
+}
+
+function pendingPayloadDigest(payloadJson: string): string {
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < payloadJson.length; index += 1) {
+    hash ^= payloadJson.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return `fnv1a32:${(hash >>> 0).toString(16).padStart(8, "0")}`;
 }
 
 async function seedRetainedSource(db: Database, mediaStore: ReceiptMediaStore, bytes: Buffer) {
@@ -109,15 +119,42 @@ test("full transfer backup restores retained receipt bytes into a separate insta
     [householdId, observationPersisted.storageKey, observationPersisted.sizeBytes, observationDigest, memberId],
   );
 
+  const pendingBytes = Buffer.from("pending receipt transfer bytes", "utf8");
+  const pendingPayloadJson = JSON.stringify({
+    originalName: "pending-receipt.jpg",
+    sessionId: "pending-session:transfer",
+    uri: "file:///source-installation/receipt-sources/pending-receipt.jpg",
+  });
+  const pendingOperation = {
+    operationId: "pending-receipt:transfer",
+    kind: "receipt_draft_create",
+    payloadJson: pendingPayloadJson,
+    payloadHash: pendingPayloadDigest(pendingPayloadJson),
+    eventAt: "2026-11-26T01:50:00.000Z",
+    state: "pending" as const,
+    attempts: 1,
+    lastError: "offline",
+    createdAt: "2026-11-26T01:50:00.000Z",
+  };
+  const pendingState = createHouseholdTransferPendingState(memberId, [pendingOperation]);
+  const pendingMedia = [{
+    operationId: pendingOperation.operationId,
+    kind: "receipt_draft_create" as const,
+    sha256: sha256(pendingBytes),
+    sizeBytes: pendingBytes.length,
+    bytesBase64: pendingBytes.toString("base64"),
+  }];
   const exported = await exportHouseholdTransferBackup(
     source.db,
     sourceMediaStore,
     householdId,
-    emptyPendingState(),
+    pendingState,
     new Date("2026-11-26T02:00:00Z"),
+    pendingMedia,
   );
-  assert.equal(exported.formatVersion, 4);
-  assert.deepEqual(exported.pendingState, emptyPendingState());
+  assert.equal(exported.formatVersion, 5);
+  assert.deepEqual(exported.pendingState, pendingState);
+  assert.deepEqual(exported.pendingMedia.objects, pendingMedia);
   assert.equal(exported.media.content, "embedded_base64");
   assert.equal(exported.media.objects.length, 2);
   assert.equal(
@@ -135,11 +172,29 @@ test("full transfer backup restores retained receipt bytes into a separate insta
   const legacyV3WithObservation = JSON.parse(JSON.stringify(exported)) as {
     formatVersion: number;
     pendingState?: unknown;
+    pendingMedia?: unknown;
   };
   legacyV3WithObservation.formatVersion = 3;
   delete legacyV3WithObservation.pendingState;
+  delete legacyV3WithObservation.pendingMedia;
   const decodedLegacyV3WithObservation = decodeHouseholdTransferBackup(legacyV3WithObservation, householdId);
   assert.equal(householdTransferStocktakeObservations(decodedLegacyV3WithObservation).length, 1);
+
+  const legacyV4 = JSON.parse(JSON.stringify(exported)) as {
+    formatVersion: number;
+    pendingState: unknown;
+    pendingMedia?: unknown;
+  };
+  legacyV4.formatVersion = 4;
+  delete legacyV4.pendingMedia;
+  assert.throws(
+    () => decodeHouseholdTransferBackup(legacyV4, householdId),
+    /format 4 cannot restore media-backed pending operations/,
+  );
+  legacyV4.pendingState = emptyPendingState();
+  const decodedLegacyV4 = decodeHouseholdTransferBackup(legacyV4, householdId);
+  assert.deepEqual(householdTransferPendingState(decodedLegacyV4), emptyPendingState());
+  assert.deepEqual(householdTransferPendingMedia(decodedLegacyV4), []);
 
   const missingObservationMedia = JSON.parse(JSON.stringify(exported)) as {
     media: { objects: Array<{ storageKey: string }> };
@@ -153,6 +208,7 @@ test("full transfer backup restores retained receipt bytes into a separate insta
   );
 
   const decoded = decodeHouseholdTransferBackup(JSON.parse(JSON.stringify(exported)), householdId);
+  assert.deepEqual(householdTransferPendingMedia(decoded, memberId), pendingMedia);
   const imported = await importHouseholdTransferBackup(target.db, targetMediaStore, decoded);
   assert.equal(imported.insertedRecords > 0, true);
 
@@ -251,11 +307,13 @@ test("full transfer backup keeps format-v2 archives importable", async (context)
   const legacyV2 = JSON.parse(JSON.stringify(current)) as {
     formatVersion: number;
     pendingState?: unknown;
+    pendingMedia?: unknown;
     tables: Record<string, unknown>;
     recordCounts: Record<string, unknown>;
   };
   legacyV2.formatVersion = 2;
   delete legacyV2.pendingState;
+  delete legacyV2.pendingMedia;
   delete legacyV2.tables.stocktake_observations;
   delete legacyV2.recordCounts.stocktake_observations;
 
@@ -296,9 +354,11 @@ test("full transfer backup keeps format-v3 archives importable without pending m
   const legacyV3 = JSON.parse(JSON.stringify(current)) as {
     formatVersion: number;
     pendingState?: unknown;
+    pendingMedia?: unknown;
   };
   legacyV3.formatVersion = 3;
   delete legacyV3.pendingState;
+  delete legacyV3.pendingMedia;
 
   const decoded = decodeHouseholdTransferBackup(legacyV3, householdId);
   assert.equal(decoded.formatVersion, 3);

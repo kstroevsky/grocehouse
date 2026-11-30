@@ -854,7 +854,7 @@ test("household transfer snapshots unresolved outbox work in replay order withou
   }
 });
 
-test("household transfer rejects pending work that still depends on installation-local media", async () => {
+test("household transfer snapshots both media-backed pending receipt operations", async () => {
   const testDatabase = await openMigratedDatabase();
   try {
     await enqueueOperation(testDatabase.database, householdA, {
@@ -867,11 +867,26 @@ test("household transfer rejects pending work that still depends on installation
       },
       eventAt: "2026-11-29T10:03:00.000Z",
     });
+    await enqueueOperation(testDatabase.database, householdA, {
+      operationId: "transfer-recovery-media-1",
+      kind: "receipt_recovery_photo_upload",
+      payload: {
+        draftId: "draft-transfer-media-1",
+        photoId: "photo-transfer-media-1",
+        uri: "file:///receipts/recovery-transfer-media-1.jpg",
+        originalName: "recovery-transfer-media-1.jpg",
+      },
+      eventAt: "2026-11-29T10:04:00.000Z",
+    });
 
-    await assert.rejects(
-      snapshotHouseholdTransferPendingOutbox(testDatabase.database, householdA),
-      /retained local media and cannot be transferred yet/,
-    );
+    const snapshot = await snapshotHouseholdTransferPendingOutbox(testDatabase.database, householdA);
+    assert.equal(snapshot.length, 2);
+    assert.deepEqual(snapshot.map((operation) => [operation.operationId, operation.kind]), [
+      ["transfer-receipt-media-1", "receipt_draft_create"],
+      ["transfer-recovery-media-1", "receipt_recovery_photo_upload"],
+    ]);
+    assert.equal(JSON.parse(snapshot[0]!.payloadJson).uri, "file:///receipts/transfer-media-1.jpg");
+    assert.equal(JSON.parse(snapshot[1]!.payloadJson).uri, "file:///receipts/recovery-transfer-media-1.jpg");
   } finally {
     testDatabase.close();
   }

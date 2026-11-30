@@ -17,7 +17,8 @@ import {
 
 const HOUSEHOLD_TRANSFER_V2_FORMAT_VERSION = 2;
 const HOUSEHOLD_TRANSFER_V3_FORMAT_VERSION = 3;
-export const HOUSEHOLD_TRANSFER_FORMAT_VERSION = 4;
+const HOUSEHOLD_TRANSFER_V4_FORMAT_VERSION = 4;
+export const HOUSEHOLD_TRANSFER_FORMAT_VERSION = 5;
 export const HOUSEHOLD_TRANSFER_MEDIA_CONTENT = "embedded_base64";
 export const HOUSEHOLD_TRANSFER_STOCKTAKE_OBSERVATION_TABLE = "stocktake_observations";
 export const HOUSEHOLD_TRANSFER_V3_STOCKTAKE_OBSERVATION_COLUMNS = [
@@ -45,6 +46,16 @@ export const HOUSEHOLD_TRANSFER_TABLES = Object.freeze([
 
 export interface HouseholdTransferMediaObject {
   storageKey: string;
+  sha256: string;
+  sizeBytes: number;
+  bytesBase64: string;
+}
+
+export type HouseholdTransferPendingMediaKind = "receipt_draft_create" | "receipt_recovery_photo_upload";
+
+export interface HouseholdTransferPendingMediaObject {
+  operationId: string;
+  kind: HouseholdTransferPendingMediaKind;
   sha256: string;
   sizeBytes: number;
   bytesBase64: string;
@@ -78,7 +89,7 @@ export interface HouseholdBackupV3 {
 
 export interface HouseholdBackupV4 {
   kind: typeof HOUSEHOLD_BACKUP_KIND;
-  formatVersion: typeof HOUSEHOLD_TRANSFER_FORMAT_VERSION;
+  formatVersion: typeof HOUSEHOLD_TRANSFER_V4_FORMAT_VERSION;
   exportedAt: string;
   householdId: string;
   media: {
@@ -90,7 +101,25 @@ export interface HouseholdBackupV4 {
   tables: Record<HouseholdTransferTable, HouseholdBackupRow[]>;
 }
 
-export type HouseholdTransferBackup = HouseholdBackupV2 | HouseholdBackupV3 | HouseholdBackupV4;
+export interface HouseholdBackupV5 {
+  kind: typeof HOUSEHOLD_BACKUP_KIND;
+  formatVersion: typeof HOUSEHOLD_TRANSFER_FORMAT_VERSION;
+  exportedAt: string;
+  householdId: string;
+  media: {
+    content: typeof HOUSEHOLD_TRANSFER_MEDIA_CONTENT;
+    objects: HouseholdTransferMediaObject[];
+  };
+  pendingState: HouseholdTransferPendingState;
+  pendingMedia: {
+    content: typeof HOUSEHOLD_TRANSFER_MEDIA_CONTENT;
+    objects: HouseholdTransferPendingMediaObject[];
+  };
+  recordCounts: Record<HouseholdTransferTable, number>;
+  tables: Record<HouseholdTransferTable, HouseholdBackupRow[]>;
+}
+
+export type HouseholdTransferBackup = HouseholdBackupV2 | HouseholdBackupV3 | HouseholdBackupV4 | HouseholdBackupV5;
 
 export interface HouseholdTransferMediaBytes {
   storageKey: string;
@@ -167,6 +196,7 @@ function stocktakeObservationMediaReference(row: HouseholdBackupRow, index: numb
 
 export function householdTransferStocktakeObservations(backup: HouseholdTransferBackup): HouseholdBackupRow[] {
   return backup.formatVersion === HOUSEHOLD_TRANSFER_V3_FORMAT_VERSION
+    || backup.formatVersion === HOUSEHOLD_TRANSFER_V4_FORMAT_VERSION
     || backup.formatVersion === HOUSEHOLD_TRANSFER_FORMAT_VERSION
     ? backup.tables.stocktake_observations
     : [];
@@ -232,7 +262,11 @@ export function householdTransferMediaBytes(backup: HouseholdTransferBackup): Ho
     if (!reference) throw transferError(`${label}.storageKey is not referenced by this household`);
     if (object.sha256 !== reference.sha256) throw transferError(`${label}.sha256 does not match its household reference`);
     if (object.sizeBytes !== reference.sizeBytes) throw transferError(`${label}.sizeBytes does not match its household reference`);
-    const buffer = decodeBase64(object.bytesBase64, label);
+    if (typeof object.bytesBase64 !== "string") {
+      throw transferError(`${label}.bytesBase64 must be a string`);
+    }
+    const bytesBase64 = object.bytesBase64;
+    const buffer = decodeBase64(bytesBase64, label);
     if (buffer.length !== object.sizeBytes) throw transferError(`${label}.sizeBytes does not match embedded bytes`);
     if (sha256(buffer) !== object.sha256) throw transferError(`${label}.sha256 does not match embedded bytes`);
     return { storageKey: object.storageKey, sha256: object.sha256, sizeBytes: object.sizeBytes, buffer };
@@ -375,6 +409,61 @@ function decodeMediaObjects(media: Record<string, unknown>): HouseholdTransferMe
   });
 }
 
+function pendingMediaKind(value: string): value is HouseholdTransferPendingMediaKind {
+  return value === "receipt_draft_create" || value === "receipt_recovery_photo_upload";
+}
+
+export function decodeHouseholdTransferPendingMediaObjects(
+  input: unknown,
+  pendingState: HouseholdTransferPendingState,
+): HouseholdTransferPendingMediaObject[] {
+  if (!Array.isArray(input)) throw transferError("pendingMedia.objects must be an array");
+  const expected = new Map<string, HouseholdTransferPendingMediaKind>();
+  for (const operation of pendingState.operations) {
+    if (pendingMediaKind(operation.kind)) expected.set(operation.operationId, operation.kind);
+  }
+  const seen = new Set<string>();
+  const objects = input.map((value, index) => {
+    const label = `pendingMedia.objects[${index}]`;
+    const object = asObject(value, label);
+    if (typeof object.operationId !== "string" || !object.operationId) {
+      throw transferError(`${label}.operationId must be a non-empty string`);
+    }
+    if (seen.has(object.operationId)) throw transferError(`${label}.operationId is duplicated`);
+    seen.add(object.operationId);
+    if (typeof object.kind !== "string" || !pendingMediaKind(object.kind)) {
+      throw transferError(`${label}.kind is unsupported`);
+    }
+    const expectedKind = expected.get(object.operationId);
+    if (!expectedKind) throw transferError(`${label}.operationId is not referenced by pending work`);
+    if (object.kind !== expectedKind) throw transferError(`${label}.kind does not match its pending operation`);
+    if (typeof object.sha256 !== "string" || !/^[a-f0-9]{64}$/.test(object.sha256)) {
+      throw transferError(`${label}.sha256 must be a lowercase SHA-256 digest`);
+    }
+    if (typeof object.sizeBytes !== "number" || !Number.isSafeInteger(object.sizeBytes) || object.sizeBytes <= 0) {
+      throw transferError(`${label}.sizeBytes must be a positive safe integer`);
+    }
+    if (typeof object.bytesBase64 !== "string") {
+      throw transferError(`${label}.bytesBase64 must be a string`);
+    }
+    const bytesBase64 = object.bytesBase64;
+    const buffer = decodeBase64(bytesBase64, label);
+    if (buffer.length !== object.sizeBytes) throw transferError(`${label}.sizeBytes does not match embedded bytes`);
+    if (sha256(buffer) !== object.sha256) throw transferError(`${label}.sha256 does not match embedded bytes`);
+    return {
+      operationId: object.operationId,
+      kind: object.kind,
+      sha256: object.sha256,
+      sizeBytes: object.sizeBytes,
+      bytesBase64,
+    };
+  });
+  if (seen.size !== expected.size) {
+    throw transferError("pending media objects do not cover every media-backed pending operation");
+  }
+  return objects.sort((left, right) => left.operationId.localeCompare(right.operationId));
+}
+
 async function queryStocktakeObservations(db: DatabaseSession, householdId: string): Promise<HouseholdBackupRow[]> {
   const columns = HOUSEHOLD_TRANSFER_V3_STOCKTAKE_OBSERVATION_COLUMNS.join(",");
   const result = await db.query<{ data: HouseholdBackupRow }>(
@@ -396,7 +485,8 @@ export async function exportHouseholdTransferBackup(
   householdId: string,
   pendingState: HouseholdTransferPendingState,
   exportedAt = new Date(),
-): Promise<HouseholdBackupV4> {
+  pendingMedia: unknown = [],
+): Promise<HouseholdBackupV5> {
   const { logical, stocktakeObservations } = await db.transaction(async (tx) => {
     await tx.exec("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
     const logical = await exportHouseholdBackupSnapshot(tx, householdId, exportedAt);
@@ -412,13 +502,17 @@ export async function exportHouseholdTransferBackup(
     ...logical.recordCounts,
     stocktake_observations: stocktakeObservations.length,
   } as Record<HouseholdTransferTable, number>;
-  const backup: HouseholdBackupV4 = {
+  const backup: HouseholdBackupV5 = {
     kind: logical.kind,
     formatVersion: HOUSEHOLD_TRANSFER_FORMAT_VERSION,
     exportedAt: logical.exportedAt,
     householdId: logical.householdId,
     media: { content: HOUSEHOLD_TRANSFER_MEDIA_CONTENT, objects: [] },
     pendingState,
+    pendingMedia: {
+      content: HOUSEHOLD_TRANSFER_MEDIA_CONTENT,
+      objects: decodeHouseholdTransferPendingMediaObjects(pendingMedia, pendingState),
+    },
     recordCounts,
     tables,
   };
@@ -443,6 +537,7 @@ export function decodeHouseholdTransferBackup(input: unknown, expectedHouseholdI
   if (
     root.formatVersion !== HOUSEHOLD_TRANSFER_V2_FORMAT_VERSION
     && root.formatVersion !== HOUSEHOLD_TRANSFER_V3_FORMAT_VERSION
+    && root.formatVersion !== HOUSEHOLD_TRANSFER_V4_FORMAT_VERSION
     && root.formatVersion !== HOUSEHOLD_TRANSFER_FORMAT_VERSION
   ) {
     throw transferError("formatVersion is unsupported");
@@ -508,10 +603,30 @@ export function decodeHouseholdTransferBackup(input: unknown, expectedHouseholdI
   } catch (error) {
     throw transferError(error instanceof Error ? error.message : "pendingState is invalid");
   }
-  const backup: HouseholdBackupV4 = {
+  if (root.formatVersion === HOUSEHOLD_TRANSFER_V4_FORMAT_VERSION) {
+    if (pendingState.operations.some((operation) => pendingMediaKind(operation.kind))) {
+      throw transferError("format 4 cannot restore media-backed pending operations without pending media bytes");
+    }
+    const backup: HouseholdBackupV4 = {
+      ...common,
+      formatVersion: HOUSEHOLD_TRANSFER_V4_FORMAT_VERSION,
+      pendingState,
+    };
+    householdTransferMediaBytes(backup);
+    return backup;
+  }
+  const pendingMedia = asObject(root.pendingMedia, "pendingMedia");
+  if (pendingMedia.content !== HOUSEHOLD_TRANSFER_MEDIA_CONTENT) {
+    throw transferError("pendingMedia content mode is unsupported");
+  }
+  const backup: HouseholdBackupV5 = {
     ...common,
     formatVersion: HOUSEHOLD_TRANSFER_FORMAT_VERSION,
     pendingState,
+    pendingMedia: {
+      content: HOUSEHOLD_TRANSFER_MEDIA_CONTENT,
+      objects: decodeHouseholdTransferPendingMediaObjects(pendingMedia.objects, pendingState),
+    },
   };
   householdTransferMediaBytes(backup);
   return backup;
@@ -521,11 +636,25 @@ export function householdTransferPendingState(
   backup: HouseholdTransferBackup,
   expectedMemberId?: string,
 ): HouseholdTransferPendingState | null {
-  if (backup.formatVersion !== HOUSEHOLD_TRANSFER_FORMAT_VERSION) return null;
+  if (
+    backup.formatVersion !== HOUSEHOLD_TRANSFER_V4_FORMAT_VERSION
+    && backup.formatVersion !== HOUSEHOLD_TRANSFER_FORMAT_VERSION
+  ) return null;
   if (expectedMemberId && backup.pendingState.memberId !== expectedMemberId) {
     throw transferError("pendingState belongs to another member");
   }
   return backup.pendingState;
+}
+
+export function householdTransferPendingMedia(
+  backup: HouseholdTransferBackup,
+  expectedMemberId?: string,
+): HouseholdTransferPendingMediaObject[] {
+  if (backup.formatVersion !== HOUSEHOLD_TRANSFER_FORMAT_VERSION) return [];
+  if (expectedMemberId && backup.pendingState.memberId !== expectedMemberId) {
+    throw transferError("pendingMedia belongs to another member");
+  }
+  return backup.pendingMedia.objects;
 }
 
 export function householdTransferBackupSummary(backup: HouseholdTransferBackup) {

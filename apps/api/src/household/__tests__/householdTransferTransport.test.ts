@@ -339,6 +339,7 @@ test("staged transfer moves an archive above 4 MiB across restart and replays sa
         memberId: string;
         operations: typeof pendingOperation[];
       } | null;
+      pendingMedia: unknown[];
     };
   }>().result;
   assert.equal(finalizedResult.insertedRecords > 0, true);
@@ -347,6 +348,7 @@ test("staged transfer moves an archive above 4 MiB across restart and replays sa
     memberId,
     operations: [pendingOperation],
   });
+  assert.deepEqual(finalizedResult.pendingMedia, []);
 
   const restoredSource = await target.db.query<{
     media_storage_key: string;
@@ -399,7 +401,7 @@ test("staged transfer moves an archive above 4 MiB across restart and replays sa
   assert.equal(Number(restoredLot.rows[0]?.remaining_quantity), 3);
 });
 
-test("transfer export rejects malformed and installation-local pending operations", async (context) => {
+test("transfer export validates media-backed pending operations and embedded bytes", async (context) => {
   const transferRoot = await mkdtemp(join(tmpdir(), "groceries-transport-pending-validation-"));
   const { app, db } = await createTestServer({
     routeDependencies: {
@@ -457,30 +459,117 @@ test("transfer export rejects malformed and installation-local pending operation
   assert.match(nonCanonical.body, /canonical JSON/);
 
   const localMediaPayloadJson = JSON.stringify({
+    originalName: "receipt.jpg",
     sessionId: "pending-local-media-session",
     uri: "file:///retained/receipt.jpg",
-    originalName: "receipt.jpg",
   });
+  const localMediaOperation = {
+    operationId: "pending-local-media-0001",
+    kind: "receipt_draft_create",
+    payloadJson: localMediaPayloadJson,
+    payloadHash: pendingPayloadDigest(localMediaPayloadJson),
+    eventAt: seededAt,
+    state: "pending",
+    attempts: 0,
+    lastError: null,
+    createdAt: seededAt,
+  };
+  const localMediaBytes = Buffer.from("pending receipt image bytes", "utf8");
+  const localMediaObject = {
+    operationId: localMediaOperation.operationId,
+    kind: localMediaOperation.kind,
+    sha256: sha256(localMediaBytes),
+    sizeBytes: localMediaBytes.length,
+    bytesBase64: localMediaBytes.toString("base64"),
+  };
+
+  const missingMedia = await app.inject({
+    method: "POST",
+    url: "/household/transfer/exports",
+    headers: headers(),
+    payload: {
+      pendingOperations: [localMediaOperation],
+      pendingMedia: [],
+    },
+  });
+  assert.equal(missingMedia.statusCode, 400, missingMedia.body);
+  assert.match(missingMedia.body, /do not cover every media-backed pending operation/);
+
+  const corruptMedia = await app.inject({
+    method: "POST",
+    url: "/household/transfer/exports",
+    headers: headers(),
+    payload: {
+      pendingOperations: [localMediaOperation],
+      pendingMedia: [{ ...localMediaObject, bytesBase64: Buffer.from("different").toString("base64") }],
+    },
+  });
+  assert.equal(corruptMedia.statusCode, 400, corruptMedia.body);
+  assert.match(corruptMedia.body, /sizeBytes does not match embedded bytes|sha256 does not match embedded bytes/);
+
+  const mismatchedKind = await app.inject({
+    method: "POST",
+    url: "/household/transfer/exports",
+    headers: headers(),
+    payload: {
+      pendingOperations: [localMediaOperation],
+      pendingMedia: [{ ...localMediaObject, kind: "receipt_recovery_photo_upload" }],
+    },
+  });
+  assert.equal(mismatchedKind.statusCode, 400, mismatchedKind.body);
+  assert.match(mismatchedKind.body, /kind does not match its pending operation/);
+
+  const unreferencedMedia = await app.inject({
+    method: "POST",
+    url: "/household/transfer/exports",
+    headers: headers(),
+    payload: {
+      pendingOperations: [localMediaOperation],
+      pendingMedia: [{ ...localMediaObject, operationId: "pending-local-media-unreferenced" }],
+    },
+  });
+  assert.equal(unreferencedMedia.statusCode, 400, unreferencedMedia.body);
+  assert.match(unreferencedMedia.body, /operationId is not referenced by pending work/);
+
+  const duplicateMedia = await app.inject({
+    method: "POST",
+    url: "/household/transfer/exports",
+    headers: headers(),
+    payload: {
+      pendingOperations: [localMediaOperation],
+      pendingMedia: [localMediaObject, localMediaObject],
+    },
+  });
+  assert.equal(duplicateMedia.statusCode, 400, duplicateMedia.body);
+  assert.match(duplicateMedia.body, /operationId is duplicated/);
+
   const localMedia = await app.inject({
     method: "POST",
     url: "/household/transfer/exports",
     headers: headers(),
     payload: {
-      pendingOperations: [{
-        operationId: "pending-local-media-0001",
-        kind: "receipt_draft_create",
-        payloadJson: localMediaPayloadJson,
-        payloadHash: pendingPayloadDigest(localMediaPayloadJson),
-        eventAt: seededAt,
-        state: "pending",
-        attempts: 0,
-        lastError: null,
-        createdAt: seededAt,
+      pendingOperations: [localMediaOperation],
+      pendingMedia: [localMediaObject],
+    },
+  });
+  assert.equal(localMedia.statusCode, 200, localMedia.body);
+
+  const cameraMediaBytes = Buffer.alloc(6 * 1024 * 1024, 0x61);
+  const cameraMedia = await app.inject({
+    method: "POST",
+    url: "/household/transfer/exports",
+    headers: headers(),
+    payload: {
+      pendingOperations: [localMediaOperation],
+      pendingMedia: [{
+        ...localMediaObject,
+        sha256: sha256(cameraMediaBytes),
+        sizeBytes: cameraMediaBytes.length,
+        bytesBase64: cameraMediaBytes.toString("base64"),
       }],
     },
   });
-  assert.equal(localMedia.statusCode, 400, localMedia.body);
-  assert.match(localMedia.body, /retained local media/);
+  assert.equal(cameraMedia.statusCode, 200, cameraMedia.body);
 });
 
 test("transfer finalize rejects v4 pending state owned by another authenticated member", async (context) => {

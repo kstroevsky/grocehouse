@@ -8,10 +8,21 @@ import {
   fetchHouseholdTransferImport,
   finalizeHouseholdTransferImport,
   uploadHouseholdTransferImportChunk,
+  type HouseholdTransferPendingMediaKind,
+  type HouseholdTransferPendingMediaObject,
   type HouseholdTransferPendingOperation,
   type HouseholdTransferPendingState,
   type HouseholdTransferImportStatus,
 } from "../api";
+import { serializeOutboxPayload } from "../offline/outbox";
+import {
+  materializeTransferredReceiptSource,
+  releaseReceiptSource,
+} from "../receipts/intake/receiptSource";
+import {
+  materializeTransferredRecoveryPhotoSource,
+  releaseRecoveryPhotoSource,
+} from "../receipts/intake/recoveryMedia";
 import { base64ToBytes, bytesToBase64, createSha256Digest, sha256Hex } from "./transferBytes";
 import type { HouseholdTransferImportAttemptRecord } from "../localDb/householdTransferAttempts";
 
@@ -138,6 +149,126 @@ function validateImportIdentity(
   }
 }
 
+function pendingMediaKind(value: string): value is HouseholdTransferPendingMediaKind {
+  return value === "receipt_draft_create" || value === "receipt_recovery_photo_upload";
+}
+
+function pendingMediaPayload(operation: HouseholdTransferPendingOperation): {
+  payload: Record<string, unknown>;
+  uri: string;
+  originalName: string;
+} {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(operation.payloadJson);
+  } catch {
+    throw new Error(`Pending operation ${operation.operationId} has invalid payload JSON`);
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new Error(`Pending operation ${operation.operationId} has invalid media payload`);
+  }
+  const payload = parsed as Record<string, unknown>;
+  if (typeof payload.uri !== "string" || !payload.uri) {
+    throw new Error(`Pending operation ${operation.operationId} has no retained media URI`);
+  }
+  if (typeof payload.originalName !== "string" || !payload.originalName) {
+    throw new Error(`Pending operation ${operation.operationId} has no original media name`);
+  }
+  return { payload, uri: payload.uri, originalName: payload.originalName };
+}
+
+function pendingMediaBytes(operation: HouseholdTransferPendingOperation): Uint8Array {
+  const { uri } = pendingMediaPayload(operation);
+  const file = new File(uri);
+  if (!file.exists || !Number.isSafeInteger(file.size) || file.size <= 0) {
+    throw new Error(`Pending operation ${operation.operationId} retained media is unavailable`);
+  }
+  return readExactChunk(file, 0, file.size, file.size);
+}
+
+function collectPendingMedia(
+  pendingOperations: HouseholdTransferPendingOperation[],
+): HouseholdTransferPendingMediaObject[] {
+  return pendingOperations.flatMap((operation) => {
+    if (!pendingMediaKind(operation.kind)) return [];
+    const bytes = pendingMediaBytes(operation);
+    return [{
+      operationId: operation.operationId,
+      kind: operation.kind,
+      sha256: sha256Hex(bytes),
+      sizeBytes: bytes.length,
+      bytesBase64: bytesToBase64(bytes),
+    }];
+  });
+}
+
+function materializePendingMedia(
+  pendingState: HouseholdTransferPendingState,
+  pendingMedia: HouseholdTransferPendingMediaObject[],
+): { pendingState: HouseholdTransferPendingState; cleanup(): void } {
+  const byOperationId = new Map<string, HouseholdTransferPendingMediaObject>();
+  for (const object of pendingMedia) {
+    if (byOperationId.has(object.operationId)) {
+      throw new Error(`Transferred pending media for ${object.operationId} is duplicated`);
+    }
+    byOperationId.set(object.operationId, object);
+  }
+  const cleanup: Array<() => void> = [];
+  const used = new Set<string>();
+  try {
+    const operations = pendingState.operations.map((operation) => {
+      if (!pendingMediaKind(operation.kind)) return operation;
+      const object = byOperationId.get(operation.operationId);
+      if (!object) throw new Error(`Pending operation ${operation.operationId} has no transferred media`);
+      if (object.kind !== operation.kind) {
+        throw new Error(`Transferred pending media for ${operation.operationId} has the wrong kind`);
+      }
+      if (!/^[a-f0-9]{64}$/.test(object.sha256)) {
+        throw new Error(`Transferred pending media for ${operation.operationId} has an invalid SHA-256`);
+      }
+      const bytes = base64ToBytes(object.bytesBase64);
+      if (bytesToBase64(bytes) !== object.bytesBase64) {
+        throw new Error(`Transferred pending media for ${operation.operationId} is not canonical base64`);
+      }
+      if (object.sizeBytes !== bytes.length || object.sizeBytes <= 0) {
+        throw new Error(`Transferred pending media for ${operation.operationId} has an invalid size`);
+      }
+      if (sha256Hex(bytes) !== object.sha256) {
+        throw new Error(`Transferred pending media for ${operation.operationId} failed integrity validation`);
+      }
+      const { payload, originalName } = pendingMediaPayload(operation);
+      const materialized = operation.kind === "receipt_draft_create"
+        ? materializeTransferredReceiptSource({
+          operationId: operation.operationId,
+          sha256: object.sha256,
+          originalName,
+          bytes,
+        })
+        : materializeTransferredRecoveryPhotoSource({
+          operationId: operation.operationId,
+          sha256: object.sha256,
+          originalName,
+          bytes,
+        });
+      cleanup.push(() => {
+        if (operation.kind === "receipt_draft_create") releaseReceiptSource(materialized.uri);
+        else releaseRecoveryPhotoSource(materialized.uri);
+      });
+      used.add(operation.operationId);
+      const serialized = serializeOutboxPayload({ ...payload, uri: materialized.uri });
+      return { ...operation, ...serialized };
+    });
+    if (used.size !== pendingMedia.length) throw new Error("Transfer contains unreferenced pending media");
+    return {
+      pendingState: { ...pendingState, operations },
+      cleanup: () => cleanup.reverse().forEach((release) => release()),
+    };
+  } catch (error) {
+    cleanup.reverse().forEach((release) => release());
+    throw error;
+  }
+}
+
 export async function exportHouseholdTransferArchive(
   pendingOperations: HouseholdTransferPendingOperation[] = [],
 ): Promise<HouseholdTransferExportResult | null> {
@@ -149,7 +280,8 @@ export async function exportHouseholdTransferArchive(
     throw error;
   }
   const directory = new Directory(directoryUri);
-  const transfer = await createHouseholdTransferExport({ pendingOperations });
+  const pendingMedia = collectPendingMedia(pendingOperations);
+  const transfer = await createHouseholdTransferExport({ pendingOperations, pendingMedia });
   const fileName = transferFileName();
   const file = directory.createFile(fileName, "application/json");
   const contentUriWriter = file.uri.startsWith("content://")
@@ -274,7 +406,15 @@ export async function importHouseholdTransferArchive(
   const result = await finalizeHouseholdTransferImport(status.sessionId);
   if (result.pendingState) {
     if (!restorePendingState) throw new Error("Transfer archive contains pending work but no local restore target is available");
-    await restorePendingState(result.pendingState);
+    const materialized = materializePendingMedia(result.pendingState, result.pendingMedia ?? []);
+    try {
+      await restorePendingState(materialized.pendingState);
+    } catch (error) {
+      materialized.cleanup();
+      throw error;
+    }
+  } else if ((result.pendingMedia?.length ?? 0) > 0) {
+    throw new Error("Transfer archive contains pending media without pending work");
   }
   await onAttemptChange(null);
   releaseImportArchive(attempt.fileUri);

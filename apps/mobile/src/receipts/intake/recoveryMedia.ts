@@ -20,6 +20,29 @@ export function retainRecoveryPhotoSource(
   return { uri: retained.uri, originalName: source.originalName };
 }
 
+export function materializeTransferredRecoveryPhotoSource(source: {
+  operationId: string;
+  sha256: string;
+  originalName: string;
+  bytes: Uint8Array;
+}): { uri: string; originalName: string } {
+  const directory = recoveryMediaDirectory();
+  directory.create({ idempotent: true, intermediates: true });
+  const retained = new File(
+    directory,
+    `transfer-${encodeURIComponent(source.operationId)}-${source.sha256}${safeExtension(source.originalName, "")}`,
+  );
+  try {
+    retained.create({ overwrite: true });
+    retained.write(source.bytes);
+    if (retained.size !== source.bytes.length) throw new Error("Transferred recovery photo was not written completely");
+    return { uri: retained.uri, originalName: source.originalName };
+  } catch (error) {
+    if (retained.exists) retained.delete();
+    throw error;
+  }
+}
+
 export function releaseRecoveryPhotoSource(uri: string): void {
   const directory = recoveryMediaDirectory();
   if (!uri.startsWith(directory.uri)) return;
