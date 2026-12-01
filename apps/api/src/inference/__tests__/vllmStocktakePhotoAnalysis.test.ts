@@ -366,6 +366,75 @@ test("vLLM stocktake analyzer reconciles explicitly overlapping numeric quantiti
   assert.deepEqual(analysis.followUps[0]?.relatedProposalIds, [analysis.proposals[0]?.proposalId]);
 });
 
+test("vLLM stocktake analyzer keeps matching observed overlap quantities authoritative", async () => {
+  const analyzer = createVllmStocktakePhotoAnalyzer({
+    endpoint: "http://127.0.0.1:8000/v1/chat/completions",
+    model: "vision-test",
+    fetcher: async () => completion(modelAnalysis({
+      proposals: [{
+        ...modelAnalysis().proposals[0],
+        overlapGroupId: "yogurt-front-shelf",
+        quantity: { status: "observed", value: 3, unit: "piece" },
+        evidenceObservationIds: ["fridge-perspective-1"],
+      }, {
+        ...modelAnalysis().proposals[0],
+        overlapGroupId: "yogurt-front-shelf",
+        quantity: { status: "observed", value: 3, unit: "piece" },
+        evidenceObservationIds: ["fridge-label-1"],
+      }],
+      followUps: [],
+    })),
+  });
+
+  const analysis = await analyzer(analysisInput());
+
+  assert.equal(analysis.proposals.length, 1);
+  assert.deepEqual(analysis.proposals[0]?.quantity, {
+    status: "observed",
+    value: 3,
+    unit: "piece",
+  });
+  assert.deepEqual(analysis.proposals[0]?.evidenceObservationIds, [
+    "fridge-perspective-1",
+    "fridge-label-1",
+  ]);
+  assert.equal(analysis.followUps.length, 0);
+});
+
+test("vLLM stocktake analyzer leaves conflicting observed overlap quantities unresolved", async () => {
+  const analyzer = createVllmStocktakePhotoAnalyzer({
+    endpoint: "http://127.0.0.1:8000/v1/chat/completions",
+    model: "vision-test",
+    fetcher: async () => completion(modelAnalysis({
+      proposals: [{
+        ...modelAnalysis().proposals[0],
+        overlapGroupId: "yogurt-front-shelf",
+        quantity: { status: "observed", value: 2, unit: "piece" },
+        evidenceObservationIds: ["fridge-perspective-1"],
+      }, {
+        ...modelAnalysis().proposals[0],
+        overlapGroupId: "yogurt-front-shelf",
+        quantity: { status: "observed", value: 3, unit: "piece" },
+        evidenceObservationIds: ["fridge-label-1"],
+      }],
+      followUps: [],
+    })),
+  });
+
+  const analysis = await analyzer(analysisInput());
+
+  assert.equal(analysis.proposals.length, 1);
+  assert.deepEqual(analysis.proposals[0]?.quantity, { status: "unknown" });
+  assert.deepEqual(analysis.proposals[0]?.evidenceObservationIds, [
+    "fridge-perspective-1",
+    "fridge-label-1",
+  ]);
+  assert.equal(analysis.followUps.length, 1);
+  assert.equal(analysis.followUps[0]?.viewType, "perspective");
+  assert.match(analysis.followUps[0]?.prompt ?? "", /views disagree on their quantity/i);
+  assert.deepEqual(analysis.followUps[0]?.relatedProposalIds, [analysis.proposals[0]?.proposalId]);
+});
+
 test("vLLM stocktake analyzer only keeps barcodes backed by a barcode view", async () => {
   const barcode = "4006381333931";
   const analyzer = createVllmStocktakePhotoAnalyzer({
