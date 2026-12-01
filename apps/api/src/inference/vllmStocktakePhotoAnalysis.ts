@@ -206,12 +206,31 @@ async function normalizeModelAnalysis(
     return proposalWithTrustedEvidence;
   });
   const proposalKeys = normalizedModelProposals.map((proposal) => JSON.stringify(proposalMergeIdentity(proposal)));
+  const observedQuantityValuesByKey = new Map<string, Set<number>>();
+  for (const [index, proposal] of normalizedModelProposals.entries()) {
+    if (!proposal.overlapGroupId || proposal.quantity.status !== "observed") continue;
+    const key = proposalKeys[index]!;
+    const values = observedQuantityValuesByKey.get(key) ?? new Set<number>();
+    values.add(proposal.quantity.value);
+    observedQuantityValuesByKey.set(key, values);
+  }
+  const conflictingObservedQuantityKeys = new Set(
+    [...observedQuantityValuesByKey.entries()]
+      .filter(([, values]) => values.size > 1)
+      .map(([key]) => key),
+  );
   const proposalsByKey = new Map<string, z.infer<typeof modelProposalSchema>>();
   for (const [index, proposal] of normalizedModelProposals.entries()) {
     const key = proposalKeys[index]!;
     const existing = proposalsByKey.get(key);
     if (!existing) {
-      proposalsByKey.set(key, { ...proposal, evidenceObservationIds: [...proposal.evidenceObservationIds] });
+      proposalsByKey.set(key, {
+        ...proposal,
+        quantity: conflictingObservedQuantityKeys.has(key)
+          ? { status: "unknown" }
+          : proposal.quantity,
+        evidenceObservationIds: [...proposal.evidenceObservationIds],
+      });
       continue;
     }
     let quantity = existing.quantity;
@@ -274,6 +293,24 @@ async function normalizeModelAnalysis(
       ...publicFollowUp,
       requestId,
       relatedProposalIds,
+    });
+  }
+
+  for (const key of conflictingObservedQuantityKeys) {
+    const proposalId = proposalIdByKey.get(key);
+    const proposal = proposals.find((candidate) => candidate.proposalId === proposalId);
+    if (!proposalId || !proposal) continue;
+    const requestId = await stableId("follow-up", {
+      viewType: "perspective",
+      relatedProposalIds: [proposalId],
+    });
+    if (followUpsById.has(requestId)) continue;
+    const stocktakeItem = input.items.find((item) => item.id === proposal.stocktakeItemId);
+    followUpsById.set(requestId, {
+      requestId,
+      viewType: "perspective",
+      prompt: `Capture one perspective showing all visible ${stocktakeItem?.displayName ?? proposal.displayName} packages together because the current views disagree on their quantity.`,
+      relatedProposalIds: [proposalId],
     });
   }
 
