@@ -27,6 +27,11 @@ export interface CookRecipeDraft {
     productId: string;
     quantity: number;
     unit: PantryItem["unit"];
+    substitutions?: Array<{
+      productId: string;
+      quantity: number;
+      unit: PantryItem["unit"];
+    }>;
   }>;
 }
 
@@ -216,8 +221,14 @@ export function CookScreen(props: CookScreenProps) {
     key: number;
     productId: string;
     quantityInput: string;
-  }>>([{ key: 1, productId: "", quantityInput: "1" }]);
+    substitutions: Array<{
+      key: number;
+      productId: string;
+      quantityInput: string;
+    }>;
+  }>>([{ key: 1, productId: "", quantityInput: "1", substitutions: [] }]);
   const [nextRecipeIngredientKey, setNextRecipeIngredientKey] = useState(2);
+  const [nextRecipeSubstitutionKey, setNextRecipeSubstitutionKey] = useState(1);
   const [mealQuantityInputs, setMealQuantityInputs] = useState<Record<string, string>>({});
   const [mealPercentageInputs, setMealPercentageInputs] = useState<Record<string, string>>({});
   const [mealMemberInputs, setMealMemberInputs] = useState<Record<string, string>>({});
@@ -244,8 +255,32 @@ export function CookScreen(props: CookScreenProps) {
   const recipeIngredientDrafts = recipeIngredients.map((ingredient) => {
     const product = pantryProducts.find((item) => item.productId === ingredient.productId) ?? pantryProducts[0];
     const amount = positiveNumber(ingredient.quantityInput);
-    return product && amount !== null
-      ? { productId: product.productId, quantity: amount, unit: product.unit }
+    const substitutions = ingredient.substitutions.map((substitution) => {
+      const substitutionProduct = pantryProducts.find((item) => item.productId === substitution.productId);
+      const substitutionAmount = positiveNumber(substitution.quantityInput);
+      return substitutionProduct
+        && substitutionProduct.productId !== product?.productId
+        && substitutionAmount !== null
+        ? {
+            productId: substitutionProduct.productId,
+            quantity: substitutionAmount,
+            unit: substitutionProduct.unit,
+          }
+        : null;
+    });
+    return product && amount !== null && substitutions.every((substitution) => substitution !== null)
+      ? {
+          productId: product.productId,
+          quantity: amount,
+          unit: product.unit,
+          ...(substitutions.length > 0
+            ? {
+                substitutions: substitutions.filter(
+                  (substitution): substitution is NonNullable<typeof substitution> => substitution !== null,
+                ),
+              }
+            : {}),
+        }
       : null;
   });
   const canSave = Boolean(
@@ -921,6 +956,10 @@ export function CookScreen(props: CookScreenProps) {
             </View>
             {recipeIngredients.map((ingredient, index) => {
               const selectedProduct = pantryProducts.find((item) => item.productId === ingredient.productId) ?? pantryProducts[0];
+              const substitutionProductIds = new Set(ingredient.substitutions.map((substitution) => substitution.productId));
+              const availableSubstitution = pantryProducts.find((item) =>
+                item.productId !== selectedProduct?.productId && !substitutionProductIds.has(item.productId)
+              );
               return (
                 <View style={styles.card} key={ingredient.key}>
                   <Text style={styles.strong}>Ingredient {index + 1}</Text>
@@ -947,11 +986,120 @@ export function CookScreen(props: CookScreenProps) {
                         text={item.productId === selectedProduct?.productId ? `${item.displayName} ✓` : item.displayName}
                         disabled={props.busy}
                         onPress={() => setRecipeIngredients((current) => current.map((entry) =>
-                          entry.key === ingredient.key ? { ...entry, productId: item.productId } : entry
+                          entry.key === ingredient.key
+                            ? {
+                                ...entry,
+                                productId: item.productId,
+                                substitutions: entry.substitutions.filter(
+                                  (substitution) => substitution.productId !== item.productId,
+                                ),
+                              }
+                            : entry
                         ))}
                       />
                     ))}
                   </View>
+                  {ingredient.substitutions.map((substitution, substitutionIndex) => {
+                    const substitutionProduct = pantryProducts.find(
+                      (item) => item.productId === substitution.productId,
+                    );
+                    return (
+                      <View key={substitution.key}>
+                        <Text style={styles.note}>Substitution {substitutionIndex + 1}</Text>
+                        <View style={styles.correctionRow}>
+                          <Text style={styles.label}>Amount</Text>
+                          <TextInput
+                            accessibilityLabel={`Recipe ingredient ${index + 1} substitution ${substitutionIndex + 1} amount`}
+                            style={styles.correctionInput}
+                            value={substitution.quantityInput}
+                            onChangeText={(value) => setRecipeIngredients((current) => current.map((entry) =>
+                              entry.key === ingredient.key
+                                ? {
+                                    ...entry,
+                                    substitutions: entry.substitutions.map((candidate) =>
+                                      candidate.key === substitution.key
+                                        ? { ...candidate, quantityInput: value }
+                                        : candidate
+                                    ),
+                                  }
+                                : entry
+                            ))}
+                            editable={!props.busy}
+                            keyboardType="decimal-pad"
+                          />
+                          <Text style={styles.label}>{substitutionProduct?.unit}</Text>
+                        </View>
+                        <Text style={styles.note}>Selected · {substitutionProduct?.displayName}</Text>
+                        <View style={styles.identityList}>
+                          {pantryProducts
+                            .filter((item) => item.productId !== selectedProduct?.productId)
+                            .map((item) => (
+                              <SmallButton
+                                key={item.productId}
+                                label={`Use ${item.displayName} as substitution ${substitutionIndex + 1} for recipe ingredient ${index + 1}`}
+                                text={item.productId === substitution.productId ? `${item.displayName} ✓` : item.displayName}
+                                disabled={
+                                  props.busy
+                                  || (
+                                    item.productId !== substitution.productId
+                                    && substitutionProductIds.has(item.productId)
+                                  )
+                                }
+                                onPress={() => setRecipeIngredients((current) => current.map((entry) =>
+                                  entry.key === ingredient.key
+                                    ? {
+                                        ...entry,
+                                        substitutions: entry.substitutions.map((candidate) =>
+                                          candidate.key === substitution.key
+                                            ? { ...candidate, productId: item.productId }
+                                            : candidate
+                                        ),
+                                      }
+                                    : entry
+                                ))}
+                              />
+                            ))}
+                        </View>
+                        <SmallButton
+                          label={`Remove substitution ${substitutionIndex + 1} from recipe ingredient ${index + 1}`}
+                          text="Remove substitution"
+                          disabled={props.busy}
+                          onPress={() => setRecipeIngredients((current) => current.map((entry) =>
+                            entry.key === ingredient.key
+                              ? {
+                                  ...entry,
+                                  substitutions: entry.substitutions.filter(
+                                    (candidate) => candidate.key !== substitution.key,
+                                  ),
+                                }
+                              : entry
+                          ))}
+                        />
+                      </View>
+                    );
+                  })}
+                  <SmallButton
+                    label={`Add substitution for recipe ingredient ${index + 1}`}
+                    text="Add substitution"
+                    disabled={props.busy || !availableSubstitution}
+                    onPress={() => {
+                      if (!availableSubstitution) return;
+                      const key = nextRecipeSubstitutionKey;
+                      setNextRecipeSubstitutionKey(key + 1);
+                      setRecipeIngredients((current) => current.map((entry) =>
+                        entry.key === ingredient.key
+                          ? {
+                              ...entry,
+                              substitutions: [...entry.substitutions, {
+                                key,
+                                productId: availableSubstitution.productId,
+                                quantityInput: "1",
+                              }],
+                            }
+                          : entry
+                      ));
+                    }}
+                  />
                   {recipeIngredients.length > 1 ? (
                     <SmallButton
                       label={`Remove recipe ingredient ${index + 1}`}
@@ -970,7 +1118,10 @@ export function CookScreen(props: CookScreenProps) {
               onPress={() => {
                 const key = nextRecipeIngredientKey;
                 setNextRecipeIngredientKey(key + 1);
-                setRecipeIngredients((current) => [...current, { key, productId: "", quantityInput: "1" }]);
+                setRecipeIngredients((current) => [
+                  ...current,
+                  { key, productId: "", quantityInput: "1", substitutions: [] },
+                ]);
               }}
             />
             <Button

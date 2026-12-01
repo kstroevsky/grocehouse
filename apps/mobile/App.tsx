@@ -680,6 +680,17 @@ function HouseholdApp(props: {
           kind: "product" as const,
           productId: ingredient.productId,
           quantity: { value: ingredient.quantity, unit: ingredient.unit },
+          ...(ingredient.substitutions?.length
+            ? {
+                substitutions: ingredient.substitutions.map((substitution, substitutionIndex) => ({
+                  id: `substitution-${index + 1}-${substitutionIndex + 1}`,
+                  productId: substitution.productId,
+                  quantity: { value: substitution.quantity, unit: substitution.unit },
+                  status: "estimated" as const,
+                  provenance: { kind: "recipe_author" },
+                })),
+              }
+            : {}),
         })),
       };
       const saved = await saveRecipeVersion(recipe);
