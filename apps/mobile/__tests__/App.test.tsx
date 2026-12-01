@@ -603,6 +603,17 @@ function pressHardwareBack(): boolean {
 }
 
 test("App entry flow wires navigation through every rendered mobile screen", async () => {
+  const householdState = jest.mocked(useMobileHouseholdState)();
+  const substitutionPantryItem: PantryItem = {
+    ...pantryItem,
+    lotId: "lot-oat",
+    productId: "product-oat",
+    displayName: "Oat milk",
+  };
+  jest.mocked(useMobileHouseholdState).mockReturnValue({
+    ...householdState,
+    pantry: [pantryItem, substitutionPantryItem],
+  });
   render(<App />);
 
   await waitFor(() => expect(screen.getByRole("button", { name: "Add purchase" })).toBeEnabled());
@@ -628,6 +639,8 @@ test("App entry flow wires navigation through every rendered mobile screen", asy
   expect(fetchPreparedDishes).toHaveBeenCalledTimes(1);
   expect(screen.getByText("Prepared 1× · 1× remaining")).toBeTruthy();
   await waitFor(() => expect(screen.getByRole("button", { name: "Preview Pantry bowl" })).toBeTruthy());
+  fireEvent.press(screen.getByRole("button", { name: "Add substitution for recipe ingredient 1" }));
+  fireEvent.changeText(screen.getByLabelText("Recipe ingredient 1 substitution 1 amount"), "2");
   fireEvent.press(screen.getByRole("button", { name: "Save recipe and preview" }));
   await waitFor(() => expect(saveRecipeVersion).toHaveBeenCalledWith(expect.objectContaining({
     id: "mobile:Pantry recipe",
@@ -638,6 +651,13 @@ test("App entry flow wires navigation through every rendered mobile screen", asy
       kind: "product",
       productId: pantryItem.productId,
       quantity: { value: 1, unit: pantryItem.unit },
+      substitutions: [{
+        id: "substitution-1-1",
+        productId: substitutionPantryItem.productId,
+        quantity: { value: 2, unit: substitutionPantryItem.unit },
+        status: "estimated",
+        provenance: { kind: "recipe_author" },
+      }],
     }],
   })));
   await waitFor(() => expect(previewRecipeVersion).toHaveBeenCalledWith("mobile:Pantry recipe", 4, 1));

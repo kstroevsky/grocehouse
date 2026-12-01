@@ -703,6 +703,53 @@ test("cook saves multiple pantry ingredients in one recipe draft", () => {
   });
 });
 
+test("cook saves user-authored substitutions with pantry recipe ingredients", () => {
+  const onSaveRecipe = jest.fn();
+  render(
+    <CookScreen
+      pantry={[
+        pantryItem(1),
+        { ...pantryItem(2), displayName: "Beans" },
+      ]}
+      movements={[]}
+      recipes={[]}
+      preparedDishes={[]}
+      preview={null}
+      selectedRecipeId={null}
+      busy={false}
+      message={null}
+      error={null}
+      onSaveRecipe={onSaveRecipe}
+      onPreviewRecipe={jest.fn()}
+      onAddMissingToShopping={jest.fn()}
+      onCookRecipe={jest.fn()}
+      onEatPreparedDish={jest.fn()}
+      onClosePreparedDish={jest.fn()}
+      onFreezePreparedDish={jest.fn()}
+      onBack={jest.fn()}
+    />,
+  );
+
+  fireEvent.press(screen.getByRole("button", { name: "Add substitution for recipe ingredient 1" }));
+  fireEvent.changeText(screen.getByLabelText("Recipe ingredient 1 substitution 1 amount"), "0.75");
+  fireEvent.press(screen.getByRole("button", { name: "Save recipe and preview" }));
+
+  expect(onSaveRecipe).toHaveBeenCalledWith({
+    name: "Pantry recipe",
+    servings: 1,
+    ingredients: [{
+      productId: "product-1",
+      quantity: 1,
+      unit: "piece",
+      substitutions: [{
+        productId: "product-2",
+        quantity: 0.75,
+        unit: "piece",
+      }],
+    }],
+  });
+});
+
 test("cook reviews deterministic lot deductions before committing", () => {
   const onCookRecipe = jest.fn();
   const pantry = [pantryItem(1)];
