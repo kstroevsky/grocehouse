@@ -19,6 +19,7 @@ import {
   freezePreparedDish,
   fetchPreparedDishes,
   fetchRecipeVersion,
+  fetchRecipeVersionGraph,
   fetchRecipes,
   fetchHouseholdMembers,
   fetchHouseholdTransferExportChunk,
@@ -427,6 +428,51 @@ test("recipe transport lists, loads, saves, previews, and cooks encoded recipe v
       }],
       output: { displayName: "Pantry pasta", quantity: 2, unit: "piece" },
     });
+  });
+});
+
+test("recipe graph transport loads nested recipe versions once across repeated references and cycles", async () => {
+  const nestedRecipe = {
+    id: "recipe-sauce",
+    version: 2,
+    name: "Sauce",
+    servings: 1,
+    ingredients: [{
+      id: "root-loop",
+      kind: "recipe" as const,
+      recipeId: "recipe-root",
+      recipeVersion: 1,
+      servings: 1,
+    }],
+  };
+  const rootRecipe = {
+    id: "recipe-root",
+    version: 1,
+    name: "Dinner",
+    servings: 1,
+    ingredients: [{
+      id: "sauce-a",
+      kind: "recipe" as const,
+      recipeId: nestedRecipe.id,
+      recipeVersion: nestedRecipe.version,
+      servings: 1,
+    }, {
+      id: "sauce-b",
+      kind: "recipe" as const,
+      recipeId: nestedRecipe.id,
+      recipeVersion: nestedRecipe.version,
+      servings: 1,
+    }],
+  };
+
+  await withFetch(({ input }) => {
+    const url = new URL(String(input));
+    if (url.pathname.endsWith("/recipes/recipe-root/versions/1")) return jsonResponse({ recipe: rootRecipe });
+    if (url.pathname.endsWith("/recipes/recipe-sauce/versions/2")) return jsonResponse({ recipe: nestedRecipe });
+    throw new Error(`Unexpected recipe graph request: ${url.pathname}`);
+  }, async (requests) => {
+    assert.deepEqual(await fetchRecipeVersionGraph(rootRecipe.id, rootRecipe.version), [rootRecipe, nestedRecipe]);
+    assert.equal(requests.length, 2);
   });
 });
 

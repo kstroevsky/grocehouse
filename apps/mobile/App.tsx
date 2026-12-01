@@ -16,7 +16,7 @@ import {
   fetchHouseholdStatistics,
   fetchPreparedDishes,
   fetchRecurringShoppingSuggestions,
-  fetchRecipeVersion,
+  fetchRecipeVersionGraph,
   fetchRecipes,
   fetchMinimumStockRules,
   fetchShoppingIntents,
@@ -237,6 +237,7 @@ function HouseholdApp(props: {
   const [householdStatisticsError, setHouseholdStatisticsError] = useState<string | null>(null);
   const [recipePreview, setRecipePreview] = useState<RecipePreview | null>(null);
   const [recipeDefinition, setRecipeDefinition] = useState<RecipeDefinition | null>(null);
+  const [nestedRecipeDefinitions, setNestedRecipeDefinitions] = useState<RecipeDefinition[]>([]);
   const cookOperationRef = useRef<{
     recipeId: string;
     recipeVersion: number;
@@ -646,13 +647,14 @@ function HouseholdApp(props: {
     cookOperationRef.current = null;
     recipeShoppingOperationRef.current = null;
     void actionFeedback.runBusy(async () => {
-      const [definition, preview] = await Promise.all([
-        fetchRecipeVersion(recipe.id, recipe.version),
+      const [definitions, preview] = await Promise.all([
+        fetchRecipeVersionGraph(recipe.id, recipe.version),
         overrides
           ? previewRecipeVersion(recipe.id, recipe.version, recipe.servings, overrides)
           : previewRecipeVersion(recipe.id, recipe.version, recipe.servings),
       ]);
-      setRecipeDefinition(definition);
+      setRecipeDefinition(definitions[0] ?? null);
+      setNestedRecipeDefinitions(definitions.slice(1));
       setRecipePreview(preview);
       if (!overrides) {
         setRecipeSuggestions((current) => current.map((suggestion) =>
@@ -700,6 +702,7 @@ function HouseholdApp(props: {
       ]);
       setRecipes(nextRecipes);
       setRecipeDefinition(saved.recipe);
+      setNestedRecipeDefinitions([]);
       cookOperationRef.current = null;
       setRecipePreview(preview);
       let suggestionsRefreshed = true;
@@ -908,6 +911,7 @@ function HouseholdApp(props: {
       currentMemberId={access.memberId}
       preview={recipePreview}
       recipeDefinition={recipeDefinition}
+      nestedRecipeDefinitions={nestedRecipeDefinitions}
       selectedRecipeId={recipePreview?.recipe.id ?? null}
       busy={actionFeedback.busy}
       message={actionFeedback.message}
