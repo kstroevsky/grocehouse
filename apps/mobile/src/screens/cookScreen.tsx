@@ -50,6 +50,7 @@ interface CookScreenProps {
   currentMemberId?: string;
   preview: RecipePreview | null;
   recipeDefinition?: RecipeDefinition | null;
+  nestedRecipeDefinitions?: RecipeDefinition[];
   selectedRecipeId: string | null;
   busy: boolean;
   message: string | null;
@@ -109,6 +110,10 @@ export function rankRecipeSuggestions(previews: readonly RecipePreview[]): Recip
 
 function ingredientPathKey(path: readonly string[]): string {
   return JSON.stringify(path);
+}
+
+function recipeDefinitionKey(recipe: Pick<RecipeDefinition, "id" | "version">): string {
+  return `${recipe.id}\0${recipe.version}`;
 }
 
 function positiveNumber(value: string): number | null {
@@ -299,9 +304,35 @@ export function CookScreen(props: CookScreenProps) {
     && props.recipeDefinition.version === props.preview.recipe.version
     ? props.recipeDefinition
     : null;
+  const recipeDefinitionByKey = new Map<string, RecipeDefinition>();
+  if (selectedRecipeDefinition) recipeDefinitionByKey.set(recipeDefinitionKey(selectedRecipeDefinition), selectedRecipeDefinition);
+  for (const definition of props.nestedRecipeDefinitions ?? []) {
+    recipeDefinitionByKey.set(recipeDefinitionKey(definition), definition);
+  }
   const productIngredientByPath = new Map<string, RecipeProductIngredient>();
-  for (const ingredient of selectedRecipeDefinition?.ingredients ?? []) {
-    if (ingredient.kind === "product") productIngredientByPath.set(ingredientPathKey([ingredient.id]), ingredient);
+  const indexProductIngredients = (
+    definition: RecipeDefinition,
+    parentPath: string[],
+    stack: ReadonlySet<string>,
+  ): void => {
+    for (const ingredient of definition.ingredients) {
+      const currentPath = [...parentPath, ingredient.id];
+      if (ingredient.kind === "product") {
+        productIngredientByPath.set(ingredientPathKey(currentPath), ingredient);
+        continue;
+      }
+      const nestedKey = `${ingredient.recipeId}\0${ingredient.recipeVersion}`;
+      const nestedDefinition = recipeDefinitionByKey.get(nestedKey);
+      if (!nestedDefinition || stack.has(nestedKey)) continue;
+      indexProductIngredients(nestedDefinition, currentPath, new Set([...stack, nestedKey]));
+    }
+  };
+  if (selectedRecipeDefinition) {
+    indexProductIngredients(
+      selectedRecipeDefinition,
+      [],
+      new Set([recipeDefinitionKey(selectedRecipeDefinition)]),
+    );
   }
   const reviewedAmountByPath = reviewedIngredientAmounts.preview === props.preview
     ? reviewedIngredientAmounts.byPath

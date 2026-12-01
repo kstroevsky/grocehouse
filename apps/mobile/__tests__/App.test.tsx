@@ -14,6 +14,7 @@ import {
   fetchHouseholdStatistics,
   fetchPreparedDishes,
   fetchRecipeVersion,
+  fetchRecipeVersionGraph,
   fetchRecipes,
   fetchShoppingIntents,
   previewRecipeVersion,
@@ -69,6 +70,7 @@ jest.mock("../src/household/mobileSession", () => ({
 jest.mock("../src/api/recipes", () => ({
   cookRecipeVersion: jest.fn(),
   fetchRecipeVersion: jest.fn(),
+  fetchRecipeVersionGraph: jest.fn(),
   fetchRecipes: jest.fn(),
   previewRecipeVersion: jest.fn(),
   saveRecipeVersion: jest.fn(),
@@ -304,6 +306,9 @@ beforeEach(() => {
       quantity: { value: 1, unit: "piece" },
     }],
   }));
+  jest.mocked(fetchRecipeVersionGraph).mockImplementation(async (recipeId, version) => [
+    await jest.mocked(fetchRecipeVersion)(recipeId, version),
+  ]);
   jest.mocked(eatPreparedDish).mockResolvedValue({
     result: {
       mealId: "meal-app",
