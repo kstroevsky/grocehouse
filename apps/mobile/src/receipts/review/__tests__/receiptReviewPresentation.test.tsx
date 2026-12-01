@@ -234,6 +234,71 @@ test("recovery assignment exposes labelled touch targets and blocks choices whil
   }));
 });
 
+test("grouped recovery photo assigns different detections to different receipt lines", async () => {
+  const secondLine: ReceiptLineCandidate = {
+    ...line,
+    id: "line-oat",
+    sequence: 2,
+    rawText: "Oat milk",
+    paidAmount: eur(249),
+  };
+  const photo = recoveryPhoto();
+  photo.candidates.push({
+    ...photo.candidates[0]!,
+    id: "candidate-oat",
+    clientCandidateId: "client-candidate-oat",
+    label: "Oat milk",
+    productId: "product-oat",
+    suggestedLineId: secondLine.id,
+    suggestedLineScore: 0.96,
+  });
+  const onAssign = jest.fn(async () => true);
+
+  render(
+    <RecoveryEvidenceSection
+      draftId="draft-rendered"
+      photos={[photo]}
+      pendingUpload={null}
+      lines={[line, secondLine]}
+      unresolvedLines={[line, secondLine]}
+      products={recoveryProducts}
+      disabled={false}
+      onChoosePhoto={jest.fn()}
+      onTakePhoto={jest.fn()}
+      onRetryUpload={jest.fn(async () => true)}
+      onRefresh={jest.fn(async () => true)}
+      onRetryDetection={jest.fn(async () => true)}
+      onSearchExternal={jest.fn(async () => [])}
+      onImportExternalProduct={jest.fn(async () => null)}
+      onAssign={onAssign}
+      onClearAssignment={jest.fn()}
+      onReject={jest.fn(async () => true)}
+    />,
+  );
+
+  fireEvent.press(screen.getAllByRole("button", { name: "Assign detection" })[0]!);
+  fireEvent.press(screen.getByRole("button", { name: "Assign detection to receipt line Whole milk" }));
+  fireEvent.press(screen.getByRole("button", { name: "Assign to selected line" }));
+
+  await waitFor(() => expect(onAssign).toHaveBeenNthCalledWith(1, {
+    photo,
+    candidate: photo.candidates[0],
+    line,
+    productId: "product-milk",
+  }));
+
+  fireEvent.press(screen.getAllByRole("button", { name: "Assign detection" })[1]!);
+  fireEvent.press(screen.getByRole("button", { name: "Assign detection to receipt line Oat milk" }));
+  fireEvent.press(screen.getByRole("button", { name: "Assign to selected line" }));
+
+  await waitFor(() => expect(onAssign).toHaveBeenNthCalledWith(2, {
+    photo,
+    candidate: photo.candidates[1],
+    line: secondLine,
+    productId: "product-oat",
+  }));
+});
+
 test("recovery assignment imports an external catalogue result before the explicit line mutation", async () => {
   const photo = recoveryPhoto();
   const external: ExternalProductCandidate = {
