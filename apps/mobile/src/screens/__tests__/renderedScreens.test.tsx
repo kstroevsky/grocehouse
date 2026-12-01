@@ -398,6 +398,7 @@ test("cook saves a pantry recipe and renders stock-aware preview evidence", () =
       error={null}
       onSaveRecipe={onSaveRecipe}
       onPreviewRecipe={onPreviewRecipe}
+      onAddMissingToShopping={jest.fn()}
       onCookRecipe={onCookRecipe}
       onEatPreparedDish={onEatPreparedDish}
       onClosePreparedDish={onClosePreparedDish}
@@ -580,6 +581,7 @@ test("cook ranks stock-aware saved recipe suggestions and previews a selection",
       error={null}
       onSaveRecipe={jest.fn()}
       onPreviewRecipe={onPreviewRecipe}
+      onAddMissingToShopping={jest.fn()}
       onCookRecipe={jest.fn()}
       onEatPreparedDish={jest.fn()}
       onClosePreparedDish={jest.fn()}
@@ -601,6 +603,63 @@ test("cook ranks stock-aware saved recipe suggestions and previews a selection",
   });
 });
 
+test("cook adds missing requirements to Shopping only from the current preview", () => {
+  const preview = recipeSuggestionPreview("recipe-shopping", "Shopping bowl", 1);
+  const scaledPreview = {
+    ...preview,
+    servings: 2,
+    availability: {
+      ...preview.availability,
+      demands: [{
+        ...preview.availability.demands[0],
+        required: { value: 4, unit: "piece" as const },
+        available: { value: 2, unit: "piece" as const },
+        missing: { value: 2, unit: "piece" as const },
+      }],
+    },
+  };
+  const onPreviewRecipe = jest.fn();
+  const onAddMissingToShopping = jest.fn();
+  const props = {
+    pantry: [pantryItem(1)],
+    movements: [],
+    recipes: [{ id: "recipe-shopping", version: 1, name: "Shopping bowl", servings: 1 }],
+    preparedDishes: [],
+    selectedRecipeId: "recipe-shopping",
+    busy: false,
+    message: null,
+    error: null,
+    onSaveRecipe: jest.fn(),
+    onPreviewRecipe,
+    onAddMissingToShopping,
+    onCookRecipe: jest.fn(),
+    onEatPreparedDish: jest.fn(),
+    onClosePreparedDish: jest.fn(),
+    onFreezePreparedDish: jest.fn(),
+    onBack: jest.fn(),
+  };
+  const view = render(<CookScreen {...props} preview={preview} />);
+
+  const addButton = screen.getByRole("button", { name: "Add missing to Shopping" });
+  expect(addButton).toBeEnabled();
+  fireEvent.press(addButton);
+  expect(onAddMissingToShopping).toHaveBeenCalledWith(preview);
+
+  fireEvent.changeText(screen.getByLabelText("Servings to cook"), "2");
+  expect(addButton).toBeDisabled();
+  fireEvent.press(screen.getByRole("button", { name: "Update preview for servings" }));
+  expect(onPreviewRecipe).toHaveBeenCalledWith(
+    { id: "recipe-shopping", version: 1, name: "Shopping bowl", servings: 2 },
+    [],
+  );
+
+  view.rerender(<CookScreen {...props} preview={scaledPreview} />);
+  const scaledAddButton = screen.getByRole("button", { name: "Add missing to Shopping" });
+  expect(scaledAddButton).toBeEnabled();
+  fireEvent.press(scaledAddButton);
+  expect(onAddMissingToShopping).toHaveBeenLastCalledWith(scaledPreview);
+});
+
 test("cook saves multiple pantry ingredients in one recipe draft", () => {
   const onSaveRecipe = jest.fn();
   render(
@@ -619,6 +678,7 @@ test("cook saves multiple pantry ingredients in one recipe draft", () => {
       error={null}
       onSaveRecipe={onSaveRecipe}
       onPreviewRecipe={jest.fn()}
+      onAddMissingToShopping={jest.fn()}
       onCookRecipe={jest.fn()}
       onEatPreparedDish={jest.fn()}
       onClosePreparedDish={jest.fn()}
@@ -687,6 +747,7 @@ test("cook reviews deterministic lot deductions before committing", () => {
       error={null}
       onSaveRecipe={jest.fn()}
       onPreviewRecipe={jest.fn()}
+      onAddMissingToShopping={jest.fn()}
       onCookRecipe={onCookRecipe}
       onEatPreparedDish={jest.fn()}
       onClosePreparedDish={jest.fn()}
@@ -760,6 +821,7 @@ test("cook re-previews scaled servings before committing", () => {
     error: null,
     onSaveRecipe: jest.fn(),
     onPreviewRecipe,
+    onAddMissingToShopping: jest.fn(),
     onCookRecipe,
     onReviewedIngredientAmountsChange: jest.fn(),
     onEatPreparedDish: jest.fn(),
@@ -842,6 +904,7 @@ test("cook makes estimated stock conversions visible before committing", () => {
       error={null}
       onSaveRecipe={jest.fn()}
       onPreviewRecipe={jest.fn()}
+      onAddMissingToShopping={jest.fn()}
       onCookRecipe={jest.fn()}
       onEatPreparedDish={jest.fn()}
       onClosePreparedDish={jest.fn()}
@@ -931,6 +994,7 @@ test("cook re-previews and commits reviewed amounts for multiple ingredients", (
     error: null,
     onSaveRecipe: jest.fn(),
     onPreviewRecipe,
+    onAddMissingToShopping: jest.fn(),
     onCookRecipe,
     onReviewedIngredientAmountsChange,
     onEatPreparedDish: jest.fn(),
@@ -1087,6 +1151,7 @@ test("cook re-previews stored substitutions before committing batch-specific ing
     error: null,
     onSaveRecipe: jest.fn(),
     onPreviewRecipe,
+    onAddMissingToShopping: jest.fn(),
     onCookRecipe,
     onReviewedIngredientAmountsChange,
     onEatPreparedDish: jest.fn(),
@@ -1209,6 +1274,7 @@ test("cook can link prior ingredient use and deduct only the remaining amount fr
       error={null}
       onSaveRecipe={jest.fn()}
       onPreviewRecipe={jest.fn()}
+      onAddMissingToShopping={jest.fn()}
       onCookRecipe={onCookRecipe}
       onEatPreparedDish={jest.fn()}
       onClosePreparedDish={jest.fn()}
@@ -1251,6 +1317,7 @@ test("cook can link prior ingredient use and deduct only the remaining amount fr
       error={null}
       onSaveRecipe={jest.fn()}
       onPreviewRecipe={jest.fn()}
+      onAddMissingToShopping={jest.fn()}
       onCookRecipe={onCookRecipe}
       onEatPreparedDish={jest.fn()}
       onClosePreparedDish={jest.fn()}

@@ -2,12 +2,13 @@ import * as ImagePicker from "expo-image-picker";
 import { useEffect, useRef, useState } from "react";
 import { AppState, BackHandler } from "react-native";
 import type * as SQLite from "expo-sqlite";
-import type { StocktakePhotoAnalysis } from "@groceries/contracts";
+import type { AddRecipeShoppingRequest, StocktakePhotoAnalysis } from "@groceries/contracts";
 import type { RecipeBatchIngredientOverride, RecipeDefinition, StocktakeSession } from "@groceries/domain";
 import {
   analyzeStocktakePhotos,
   closePreparedDish,
   cookRecipeVersion,
+  createRecipeShoppingIntents,
   createShoppingIntent,
   eatPreparedDish,
   freezePreparedDish,
@@ -120,7 +121,7 @@ function mobileRecipeId(name: string): string {
   return `mobile:${name.trim().slice(0, 193)}`;
 }
 
-function isPermanentCookRequestFailure(error: unknown): boolean {
+function isPermanentOperationRequestFailure(error: unknown): boolean {
   return error instanceof ApiRequestError &&
     error.status >= 400 &&
     error.status < 500 &&
@@ -240,6 +241,11 @@ function HouseholdApp(props: {
     recipeId: string;
     recipeVersion: number;
     request: RecipeCookRequest;
+  } | null>(null);
+  const recipeShoppingOperationRef = useRef<{
+    recipeId: string;
+    recipeVersion: number;
+    request: AddRecipeShoppingRequest;
   } | null>(null);
   const preparedDishOperationRef = useRef<
     | { kind: "eat"; preparationId: string; request: PreparedDishEatRequest }
@@ -638,6 +644,7 @@ function HouseholdApp(props: {
 
   function previewSavedRecipe(recipe: RecipeSummary, overrides?: RecipeBatchIngredientOverride[]): void {
     cookOperationRef.current = null;
+    recipeShoppingOperationRef.current = null;
     void actionFeedback.runBusy(async () => {
       const [definition, preview] = await Promise.all([
         fetchRecipeVersion(recipe.id, recipe.version),
@@ -659,6 +666,7 @@ function HouseholdApp(props: {
 
   function savePantryRecipe(draft: CookRecipeDraft): void {
     cookOperationRef.current = null;
+    recipeShoppingOperationRef.current = null;
     void actionFeedback.runBusy(async () => {
       const recipeId = mobileRecipeId(draft.name);
       const currentVersion = recipes.find((recipe) => recipe.id === recipeId)?.version ?? 0;
@@ -724,7 +732,7 @@ function HouseholdApp(props: {
       try {
         await cookRecipeVersion(attempt.recipeId, attempt.recipeVersion, attempt.request);
       } catch (error) {
-        if (isPermanentCookRequestFailure(error)) cookOperationRef.current = null;
+        if (isPermanentOperationRequestFailure(error)) cookOperationRef.current = null;
         throw error;
       }
       await household.refreshRemote();
@@ -736,6 +744,7 @@ function HouseholdApp(props: {
         ),
         fetchPreparedDishes(),
       ]);
+      recipeShoppingOperationRef.current = null;
       setRecipePreview(nextPreview);
       setPreparedDishes(nextPreparedDishes);
       cookOperationRef.current = null;
@@ -750,6 +759,34 @@ function HouseholdApp(props: {
       actionFeedback.setMessage(
         `Cooked ${preview.recipe.name}.${suggestionsRefreshed ? "" : " Recipe suggestions need refresh."}`,
       );
+    });
+  }
+
+  function addPreviewedRecipeToShopping(
+    preview: RecipePreview,
+    overrides?: RecipeBatchIngredientOverride[],
+  ): void {
+    void actionFeedback.runBusy(async () => {
+      const attempt = recipeShoppingOperationRef.current ?? {
+        recipeId: preview.recipe.id,
+        recipeVersion: preview.recipe.version,
+        request: {
+          operationId: operationId("recipe-shopping"),
+          servings: preview.servings,
+          ...(overrides ? { overrides } : {}),
+        },
+      };
+      recipeShoppingOperationRef.current = attempt;
+
+      try {
+        await createRecipeShoppingIntents(attempt.recipeId, attempt.recipeVersion, attempt.request);
+      } catch (error) {
+        if (isPermanentOperationRequestFailure(error)) recipeShoppingOperationRef.current = null;
+        throw error;
+      }
+      setShoppingIntents(await fetchShoppingIntents());
+      recipeShoppingOperationRef.current = null;
+      actionFeedback.setMessage(`Added missing ingredients from ${preview.recipe.name} to Shopping.`);
     });
   }
 
@@ -866,9 +903,11 @@ function HouseholdApp(props: {
       error={actionFeedback.error}
       onSaveRecipe={savePantryRecipe}
       onPreviewRecipe={previewSavedRecipe}
+      onAddMissingToShopping={addPreviewedRecipeToShopping}
       onCookRecipe={cookPreviewedRecipe}
       onReviewedIngredientAmountsChange={() => {
         cookOperationRef.current = null;
+        recipeShoppingOperationRef.current = null;
       }}
       onEatPreparedDish={recordPreparedDishMeal}
       onClosePreparedDish={closeActivePreparedDish}

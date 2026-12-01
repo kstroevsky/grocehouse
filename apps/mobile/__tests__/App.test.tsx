@@ -7,6 +7,7 @@ import App from "../App";
 import {
   closePreparedDish,
   cookRecipeVersion,
+  createRecipeShoppingIntents,
   eatPreparedDish,
   freezePreparedDish,
   fetchHouseholdMembers,
@@ -14,6 +15,7 @@ import {
   fetchPreparedDishes,
   fetchRecipeVersion,
   fetchRecipes,
+  fetchShoppingIntents,
   previewRecipeVersion,
   saveRecipeVersion,
   ApiRequestError,
@@ -22,6 +24,7 @@ import {
   type PreparedDishSummary,
   type ProductDetail,
   type ReviewDraft,
+  type ShoppingIntent,
 } from "../src/api";
 import { createMobileHouseholdLifecycle } from "../src/household/mobileHouseholdLifecycle";
 import { createMobileHouseholdRuntime } from "../src/household/mobileHouseholdRuntime";
@@ -69,6 +72,17 @@ jest.mock("../src/api/recipes", () => ({
   fetchRecipes: jest.fn(),
   previewRecipeVersion: jest.fn(),
   saveRecipeVersion: jest.fn(),
+}));
+jest.mock("../src/api/shopping", () => ({
+  createRecipeShoppingIntents: jest.fn(),
+  createShoppingIntent: jest.fn(),
+  fetchMinimumStockRules: jest.fn(async () => []),
+  fetchRecurringShoppingSuggestions: jest.fn(async () => []),
+  fetchShoppingIntents: jest.fn(),
+  refreshMinimumStockSuggestions: jest.fn(),
+  removeMinimumStockRule: jest.fn(),
+  resolveShoppingIntent: jest.fn(),
+  saveMinimumStockRule: jest.fn(),
 }));
 jest.mock("../src/api/household", () => ({
   fetchHouseholdMembers: jest.fn(),
@@ -128,6 +142,7 @@ jest.mock("expo-camera", () => {
 let hardwareBackHandlers: Array<Parameters<typeof BackHandler.addEventListener>[1]> = [];
 const invalidateProductRequests = jest.fn();
 const refreshRemote = jest.fn(async () => {});
+const setActionMessage = jest.fn();
 
 const pantryItem: PantryItem = {
   lotId: "lot-milk",
@@ -237,6 +252,8 @@ beforeEach(() => {
     sha256: "b".repeat(64),
   });
   jest.mocked(importHouseholdTransferArchive).mockResolvedValue(null);
+  jest.mocked(createRecipeShoppingIntents).mockResolvedValue([]);
+  jest.mocked(fetchShoppingIntents).mockResolvedValue([]);
   jest.mocked(fetchRecipes).mockResolvedValue([
     {
       id: "mobile:Pantry recipe",
@@ -436,7 +453,7 @@ beforeEach(() => {
     busy: false,
     message: null,
     error: null,
-    setMessage: jest.fn(),
+    setMessage: setActionMessage,
     setError: jest.fn(),
     runBusy: async (work) => {
       await work();
@@ -679,6 +696,119 @@ test("App entry flow wires navigation through every rendered mobile screen", asy
   expect(pressHardwareBack()).toBe(true);
   expect(invalidateProductRequests).toHaveBeenCalledTimes(1);
   expect(screen.getByRole("header", { name: "Kitchen" })).toBeTruthy();
+});
+
+test("recipe shopping retry reuses one operation through reconciliation failure", async () => {
+  const shoppingIntent: ShoppingIntent = {
+    id: "intent-recipe-milk",
+    productId: pantryItem.productId,
+    productName: pantryItem.displayName,
+    sourceMovementId: null,
+    origin: {
+      kind: "recipe",
+      recipeId: "recipe-app",
+      recipeVersion: 1,
+      ingredientPath: ["ingredient-1"],
+    },
+    quantity: { value: 1, unit: "piece" },
+    unit: "piece",
+    quantityStatus: "exact",
+    state: "active",
+    resolution: null,
+    createdByMemberId: "member:legacy",
+    resolvedByMemberId: null,
+    createdAt: "2026-12-01T18:00:00.000Z",
+    updatedAt: "2026-12-01T18:00:00.000Z",
+    resolvedAt: null,
+  };
+  jest.mocked(previewRecipeVersion).mockImplementation(async (recipeId, version, servings, overrides) => ({
+    recipe: {
+      id: recipeId,
+      version,
+      name: recipeId === "recipe-app" ? "Pantry bowl" : "Pantry recipe",
+    },
+    servings,
+    availability: {
+      status: "exact",
+      issues: [],
+      demands: [{
+        ingredientPath: ["ingredient-1"],
+        productId: pantryItem.productId,
+        required: overrides?.find((override) => override.ingredientPath.join("/") === "ingredient-1")?.quantity
+          ?? { value: servings, unit: "piece" },
+        available: { value: 0, unit: "piece" },
+        missing: { value: servings, unit: "piece" },
+        status: "exact",
+        candidateLots: [],
+        conversionGapLotIds: [],
+      }],
+    },
+  }));
+  jest.mocked(createRecipeShoppingIntents).mockResolvedValue([shoppingIntent]);
+  jest.mocked(fetchShoppingIntents).mockReset();
+  jest.mocked(fetchShoppingIntents)
+    .mockRejectedValueOnce(new Error("shopping reconciliation unavailable"))
+    .mockResolvedValue([shoppingIntent]);
+  jest.mocked(useMobileActionFeedback).mockReturnValue({
+    busy: false,
+    message: null,
+    error: null,
+    setMessage: setActionMessage,
+    setError: jest.fn(),
+    runBusy: async (work) => {
+      try {
+        await work();
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    reportError: jest.fn(),
+  });
+
+  render(<App />);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Cook from pantry" })).toBeEnabled());
+  fireEvent.press(screen.getByRole("button", { name: "Cook from pantry" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Preview Pantry bowl" })).toBeTruthy());
+  fireEvent.press(screen.getByRole("button", { name: "Preview Pantry bowl" }));
+  const addButton = await screen.findByRole("button", { name: "Add missing to Shopping" });
+  expect(addButton).toBeEnabled();
+
+  fireEvent.changeText(screen.getByLabelText("Servings to cook"), "2");
+  fireEvent.changeText(screen.getByLabelText("Actual amount used for Whole milk (ingredient-1)"), "2");
+  expect(addButton).toBeDisabled();
+  fireEvent.press(screen.getByRole("button", { name: "Update recipe preview" }));
+  await waitFor(() => expect(previewRecipeVersion).toHaveBeenCalledWith("recipe-app", 1, 2, [{
+    ingredientPath: ["ingredient-1"],
+    quantity: { value: 2, unit: "piece" },
+  }]));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Add missing to Shopping" })).toBeEnabled());
+
+  fireEvent.press(screen.getByRole("button", { name: "Add missing to Shopping" }));
+  await waitFor(() => expect(createRecipeShoppingIntents).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(fetchShoppingIntents).toHaveBeenCalledTimes(1));
+  expect(setActionMessage).not.toHaveBeenCalledWith("Added missing ingredients from Pantry bowl to Shopping.");
+
+  fireEvent.press(screen.getByRole("button", { name: "Add missing to Shopping" }));
+  await waitFor(() => expect(createRecipeShoppingIntents).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(fetchShoppingIntents).toHaveBeenCalledTimes(2));
+  const firstRequest = jest.mocked(createRecipeShoppingIntents).mock.calls[0]?.[2];
+  const secondRequest = jest.mocked(createRecipeShoppingIntents).mock.calls[1]?.[2];
+  expect(firstRequest).toEqual({
+    operationId: expect.stringMatching(/^recipe-shopping-/),
+    servings: 2,
+    overrides: [{
+      ingredientPath: ["ingredient-1"],
+      quantity: { value: 2, unit: "piece" },
+    }],
+  });
+  expect(secondRequest).toEqual(firstRequest);
+  expect(setActionMessage).toHaveBeenCalledWith("Added missing ingredients from Pantry bowl to Shopping.");
+
+  fireEvent.press(screen.getByRole("button", { name: "Back to Kitchen" }));
+  fireEvent.press(screen.getByRole("button", { name: "Shopping" }));
+  await waitFor(() => expect(screen.getByRole("header", { name: "Shopping" })).toBeTruthy());
+  await waitFor(() => expect(screen.getAllByText(pantryItem.displayName).length).toBeGreaterThan(0));
 });
 
 test("authenticated session bootstrap drains the old household lifecycle before logout completes", async () => {

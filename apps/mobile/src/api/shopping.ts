@@ -1,4 +1,5 @@
 import type {
+  AddRecipeShoppingRequest,
   CreateShoppingIntentRequest,
   DeleteMinimumStockRuleRequest,
   MinimumStockRuleRequest,
@@ -20,6 +21,18 @@ export async function fetchShoppingIntents(): Promise<ShoppingIntent[]> {
 export async function createShoppingIntent(request: CreateShoppingIntentRequest): Promise<ShoppingIntent[]> {
   const response = await requestJson<{ result: { intents: ShoppingIntent[] } }>(
     "/shopping/intents",
+    { method: "POST", body: JSON.stringify(request) },
+  );
+  return response.result.intents;
+}
+
+export async function createRecipeShoppingIntents(
+  recipeId: string,
+  version: number,
+  request: AddRecipeShoppingRequest,
+): Promise<ShoppingIntent[]> {
+  const response = await requestJson<{ result: { intents: ShoppingIntent[] } }>(
+    `/recipes/${encodeURIComponent(recipeId)}/versions/${version}/shopping-intents`,
     { method: "POST", body: JSON.stringify(request) },
   );
   return response.result.intents;
