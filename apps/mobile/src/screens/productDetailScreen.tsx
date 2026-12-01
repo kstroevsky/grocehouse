@@ -8,6 +8,17 @@ import { formatProductValue } from "../ui/displayFormatting";
 
 type ManualNutriments = Extract<ManualProductFieldRequest, { fieldName: "nutriments" }>['value'];
 
+const PRODUCT_FACT_LABELS: Record<string, string> = {
+  product_name: "Product name",
+  brand: "Brand",
+  quantity_text: "Package quantity",
+  package_quantity: "Parsed package quantity",
+  pack_count: "Pack count",
+  ingredients: "Ingredients",
+  allergens: "Allergens",
+  nutriments: "Nutrition",
+};
+
 function manualOverrideValue(detail: ProductDetail, fieldName: string): unknown {
   return detail.fields.find((field) => field.fieldName === fieldName && field.provider === "manual" && field.userOverride)?.value
     ?? detail.fields.find((field) => field.fieldName === fieldName && field.userOverride)?.value;
@@ -76,6 +87,7 @@ export function ProductDetailScreen(props: {
   onBack: () => void;
 }) {
   const product = props.detail.product;
+  const savedProductFacts = props.detail.fields.filter((field) => PRODUCT_FACT_LABELS[field.fieldName]);
   const initialNutriments = manualNutrimentsValue(props.detail);
   const [ingredients, setIngredients] = useState(() => manualTextValue(props.detail, "ingredients"));
   const [allergens, setAllergens] = useState(() => manualTextValue(props.detail, "allergens"));
@@ -135,7 +147,21 @@ export function ProductDetailScreen(props: {
           )}
         </View>
 
-        <Text style={styles.sectionTitle}>Product facts</Text>
+        <Text style={styles.sectionTitle}>Saved product facts</Text>
+        {savedProductFacts.map((field) => (
+          <View style={styles.card} key={`${field.fieldName}:${field.provider}:${field.providerRecordId ?? ""}`}>
+            <Text style={styles.strong}>{PRODUCT_FACT_LABELS[field.fieldName]}</Text>
+            <Text selectable style={styles.fieldValue}>{formatProductValue(field.value)}</Text>
+            <Text style={styles.note}>
+              {field.provider} · {new Date(field.fetchedAt).toLocaleDateString("de-DE")}
+              {field.confidence !== undefined ? ` · confidence ${Math.round(field.confidence * 100)}%` : ""}
+              {field.userOverride ? " · user override" : ""}
+            </Text>
+          </View>
+        ))}
+        {savedProductFacts.length === 0 ? <Text style={styles.empty}>No saved product facts yet.</Text> : null}
+
+        <Text style={styles.sectionTitle}>Manual corrections</Text>
         <View style={styles.card}>
           <Text style={styles.strong}>Ingredients</Text>
           <TextInput
