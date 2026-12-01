@@ -958,6 +958,72 @@ test("household transfer restore is restart-durable, idempotent, scoped, and rej
   }
 });
 
+test("household transfer restore reconstructs the active pending receipt session", async () => {
+  const source = await openMigratedDatabase();
+  const destinationPath = temporaryDatabasePath();
+  let destination: TestDatabase | null = null;
+  let reopened: TestDatabase | null = null;
+  try {
+    const sourceSession = await createReceiptSession(source.database, householdA, {
+      uri: "file:///receipts/transferred-incomplete.jpg",
+      name: "transferred-incomplete.jpg",
+    });
+    const operationId = `receipt-draft:${sourceSession.id}`;
+    await enqueueOperation(source.database, householdA, {
+      operationId,
+      kind: "receipt_draft_create",
+      payload: {
+        sessionId: sourceSession.id,
+        uri: sourceSession.source_uri,
+        originalName: sourceSession.source_name,
+      },
+      eventAt: "2026-11-30T23:00:00.000Z",
+    });
+    const pendingState = {
+      content: "mobile_outbox_v1" as const,
+      memberId: householdA.memberId,
+      operations: await snapshotHouseholdTransferPendingOutbox(source.database, householdA),
+    };
+
+    destination = await openMigratedDatabase(destinationPath.filename);
+    assert.deepEqual(
+      await restoreHouseholdTransferPendingOutbox(destination.database, householdA, pendingState),
+      { inserted: 1, existing: 0 },
+    );
+    const restoredSession = await activeReceiptSession(destination.database, householdA);
+    assert.equal(restoredSession?.id, sourceSession.id);
+    assert.equal(restoredSession?.source_uri, sourceSession.source_uri);
+    assert.equal(restoredSession?.source_name, sourceSession.source_name);
+    assert.equal(restoredSession?.status, "selected");
+    assert.equal(restoredSession?.server_draft_id, null);
+    assert.equal(restoredSession?.updated_at, pendingState.operations[0]!.createdAt);
+    assert.deepEqual(
+      await restoreHouseholdTransferPendingOutbox(destination.database, householdA, pendingState),
+      { inserted: 0, existing: 1 },
+    );
+
+    destination.close();
+    destination = null;
+    reopened = await openMigratedDatabase(destinationPath.filename);
+    assert.equal((await activeReceiptSession(reopened.database, householdA))?.id, sourceSession.id);
+
+    await clearOperation(reopened.database, householdA, operationId);
+    await completeReceiptSession(reopened.database, householdA, sourceSession.id);
+    assert.equal(await activeReceiptSession(reopened.database, householdA), null);
+    assert.deepEqual(
+      await restoreHouseholdTransferPendingOutbox(reopened.database, householdA, pendingState),
+      { inserted: 0, existing: 1 },
+    );
+    assert.equal(await outboxOperation(reopened.database, householdA, operationId), null);
+    assert.equal(await activeReceiptSession(reopened.database, householdA), null);
+  } finally {
+    source.close();
+    destination?.close();
+    reopened?.close();
+    destinationPath.cleanup();
+  }
+});
+
 test("failed receipt confirmation recovery is atomic and rotates only the reviewed session operation", async () => {
   const testDatabase = await openMigratedDatabase();
   try {

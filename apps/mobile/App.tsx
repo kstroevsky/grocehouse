@@ -647,6 +647,7 @@ function HouseholdApp(props: {
         return;
       }
       try {
+        await household.refreshLocal();
         await household.refreshRemote();
         actionFeedback.setMessage(success);
       } catch {
