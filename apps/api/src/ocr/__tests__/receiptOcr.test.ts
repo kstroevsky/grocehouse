@@ -82,6 +82,27 @@ test("incomplete single charge is inferred from a readable printed total and sta
   assert.deepEqual(bread.priceBasis, { kind: "line", paid: { minor: 300, currency: "EUR" } });
 });
 
+test("camera-framed incomplete receipt tolerates translated columns and perspective skew", () => {
+  const draft = buildReceiptDraftFromVisionResult({
+    observations: [
+      { text: "E-CENTER PLÄRRER", alternatives: [], confidence: 1, x: 0.682, y: 0.8203, width: 0.2, height: 0.04 },
+      { text: "EUR", alternatives: [], confidence: 1, x: 0.6525, y: 0.8089, width: 0.0585, height: 0.0317 },
+      { text: "MILCH", alternatives: [], confidence: 1, x: 0.6208, y: 0.7357, width: 0.0813, height: 0.0388 },
+      { text: "2,00", alternatives: [], confidence: 1, x: 0.8597, y: 0.6817, width: 0.0582, height: 0.028 },
+      { text: "BROT", alternatives: [], confidence: 1, x: 0.5917, y: 0.678, width: 0.0695, height: 0.0329 },
+      { text: ",00", alternatives: [], confidence: 1, x: 0.8275, y: 0.625, width: 0.0407, height: 0.0174 },
+      { text: "SUMME", alternatives: [], confidence: 1, x: 0.5404, y: 0.5643, width: 0.0952, height: 0.0405 },
+      { text: "5,00", alternatives: [], confidence: 1, x: 0.7583, y: 0.5188, width: 0.0588, height: 0.0268 },
+    ],
+  }, "draft:camera-framed-incomplete");
+
+  assert.equal(draft.printedTotal!.minor, 500);
+  assert.equal(draft.lines.length, 2);
+  assert.equal(lineByText(draft, "MILCH").paidAmount.minor, 200);
+  assert.equal(lineByText(draft, "BROT").paidAmount.minor, 300);
+  assert.equal(lineByText(draft, "BROT").confidence, 0.3);
+});
+
 test("readable item charges remain reviewable when the printed total amount is missing", () => {
   const draft = buildReceiptDraftFromVisionResult(
     visionFixture("vision-missing-total.tsv"),
