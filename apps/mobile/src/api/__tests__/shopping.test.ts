@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  createRecipeShoppingIntents,
   createShoppingIntent,
   fetchMinimumStockRules,
   fetchRecurringShoppingSuggestions,
@@ -158,6 +159,45 @@ test("shopping-list transport uses active-intent, explicit-create, resolve, and 
       resolution: "completed",
     });
     assert.equal(new URL(String(requests[3].input)).pathname.endsWith("/shopping/recurring-suggestions"), true);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("recipe shopping transport sends the reviewed servings and overrides", async () => {
+  const originalFetch = globalThis.fetch;
+  const requests: CapturedRequest[] = [];
+
+  globalThis.fetch = (async (input, init) => {
+    requests.push({ input, init });
+    return response({ result: { intents: [] } });
+  }) as typeof fetch;
+
+  try {
+    assert.deepEqual(await createRecipeShoppingIntents("recipe/one", 3, {
+      operationId: "recipe-shopping-0001",
+      servings: 2,
+      overrides: [{
+        ingredientPath: ["ingredient-1"],
+        quantity: { value: 3, unit: "piece" },
+      }],
+    }), []);
+
+    assert.equal(requests[0].init?.method, "POST");
+    assert.equal(
+      new URL(String(requests[0].input)).pathname.endsWith(
+        "/recipes/recipe%2Fone/versions/3/shopping-intents",
+      ),
+      true,
+    );
+    assert.deepEqual(JSON.parse(String(requests[0].init?.body)), {
+      operationId: "recipe-shopping-0001",
+      servings: 2,
+      overrides: [{
+        ingredientPath: ["ingredient-1"],
+        quantity: { value: 3, unit: "piece" },
+      }],
+    });
   } finally {
     globalThis.fetch = originalFetch;
   }

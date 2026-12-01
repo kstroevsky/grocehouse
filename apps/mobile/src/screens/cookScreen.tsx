@@ -51,6 +51,10 @@ interface CookScreenProps {
   error: string | null;
   onSaveRecipe(recipe: CookRecipeDraft): void;
   onPreviewRecipe(recipe: RecipeSummary, overrides?: RecipeBatchIngredientOverride[]): void;
+  onAddMissingToShopping(
+    preview: RecipePreview,
+    overrides?: RecipeBatchIngredientOverride[],
+  ): void;
   onCookRecipe(
     preview: RecipePreview,
     inputs: RecipeCookInput[],
@@ -328,6 +332,9 @@ export function CookScreen(props: CookScreenProps) {
   const cookInputs = props.preview
     ? deriveCookInputs(props.preview, props.pantry, props.movements, linkedMovementByPath)
     : null;
+  const hasShoppingRequirements = props.preview?.availability.demands.some(
+    (demand) => demand.missing === null || demand.missing.value > EPSILON,
+  ) ?? false;
   const activePreparedDishes = props.preparedDishes.filter((dish) => dish.active);
 
   return (
@@ -843,6 +850,16 @@ export function CookScreen(props: CookScreenProps) {
             ) : null}
             {!reviewedAmountsValid ? (
               <Text style={styles.warningText}>Actual ingredient amounts must be positive numbers.</Text>
+            ) : null}
+            {hasShoppingRequirements ? (
+              <Button
+                label="Add missing to Shopping"
+                secondary
+                disabled={props.busy || reviewedPreviewDirty || reviewedServingsDirty || !reviewedAmountsValid}
+                onPress={() => reviewedOverrides
+                  ? props.onAddMissingToShopping(props.preview!, reviewedOverrides)
+                  : props.onAddMissingToShopping(props.preview!)}
+              />
             ) : null}
             {cookInputs ? (
               <View style={styles.card}>
