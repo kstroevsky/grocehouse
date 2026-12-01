@@ -147,6 +147,7 @@ jest.mock("expo-camera", () => {
 
 let hardwareBackHandlers: Array<Parameters<typeof BackHandler.addEventListener>[1]> = [];
 const invalidateProductRequests = jest.fn();
+const refreshLocal = jest.fn(async () => {});
 const refreshRemote = jest.fn(async () => {});
 const setActionMessage = jest.fn();
 
@@ -505,7 +506,7 @@ beforeEach(() => {
   jest.mocked(createMobileHouseholdRuntime).mockReturnValue({
     replayQueuedOperations: jest.fn(async () => ({ succeeded: 0, failed: 0 })),
     replayThroughOperation: jest.fn(async () => null),
-    refreshLocal: jest.fn(async () => {}),
+    refreshLocal,
     refreshHouseholdPantry: jest.fn(async () => {}),
     refreshRemote,
     synchronizeHouseholdState: jest.fn(async () => ({ succeeded: 0, failed: 0 })),
@@ -1025,7 +1026,9 @@ test("App restores a persisted household transfer attempt and clears it after re
     { householdId: "household:legacy", memberId: "member:legacy" },
   );
   expect(saveHouseholdTransferImportAttempt).not.toHaveBeenCalled();
+  expect(refreshLocal).toHaveBeenCalledTimes(1);
   expect(refreshRemote).toHaveBeenCalledTimes(1);
+  expect(refreshLocal.mock.invocationCallOrder[0]).toBeLessThan(refreshRemote.mock.invocationCallOrder[0]);
 });
 
 test("App persists a new household transfer attempt before offering resume", async () => {

@@ -6,7 +6,9 @@ import {
   replayablePendingPrefix,
   serializeOutboxPayload,
   type OutboxRecord,
+  type ReceiptDraftCreatePayload,
 } from "../offline/outbox";
+import { activeReceiptSessionKey } from "./keys";
 
 export interface OutboxRow extends OutboxRecord {}
 
@@ -84,6 +86,36 @@ function validateTransferOperation(operation: HouseholdTransferPendingOperation)
   }
 }
 
+interface TransferredReceiptSession {
+  operationId: string;
+  sessionId: string;
+  uri: string;
+  originalName: string;
+  updatedAt: string;
+}
+
+function transferredReceiptSession(operation: HouseholdTransferPendingOperation): TransferredReceiptSession | null {
+  if (operation.kind !== "receipt_draft_create") return null;
+  const payload = JSON.parse(operation.payloadJson) as Partial<ReceiptDraftCreatePayload>;
+  if (
+    typeof payload.sessionId !== "string"
+    || !payload.sessionId
+    || typeof payload.uri !== "string"
+    || !payload.uri
+    || typeof payload.originalName !== "string"
+    || !payload.originalName
+  ) {
+    throw new Error(`Pending operation ${operation.operationId} has invalid receipt session data`);
+  }
+  return {
+    operationId: operation.operationId,
+    sessionId: payload.sessionId,
+    uri: payload.uri,
+    originalName: payload.originalName,
+    updatedAt: operation.createdAt,
+  };
+}
+
 export async function snapshotHouseholdTransferPendingOutbox(
   db: SQLiteDatabase,
   access: AccessContext,
@@ -126,11 +158,82 @@ export async function restoreHouseholdTransferPendingOutbox(
     if (seen.has(operation.operationId)) throw new Error(`Pending operation ${operation.operationId} is duplicated`);
     seen.add(operation.operationId);
   }
+  const transferredReceiptSessions = pendingState.operations
+    .map(transferredReceiptSession)
+    .filter((session): session is TransferredReceiptSession => session !== null);
+  if (transferredReceiptSessions.length > 1) {
+    throw new Error("Pending transfer state contains multiple active receipt sessions");
+  }
+  const transferredReceipt = transferredReceiptSessions[0] ?? null;
 
   let inserted = 0;
   let existing = 0;
   await db.withExclusiveTransactionAsync(async (transaction) => {
+    let completedReceiptOperationId: string | null = null;
+    if (transferredReceipt) {
+      const activeSession = await transaction.getFirstAsync<{ id: string }>(
+        `SELECT s.id
+           FROM receipt_sessions s
+           JOIN local_meta m ON m.key=? AND m.value=s.id
+          WHERE s.household_id=? AND s.member_id=?
+            AND s.status IN ('selected','review')`,
+        activeReceiptSessionKey(access),
+        access.householdId,
+        access.memberId,
+      );
+      if (activeSession && activeSession.id !== transferredReceipt.sessionId) {
+        throw new Error(`Pending receipt session ${transferredReceipt.sessionId} conflicts with existing local receipt work`);
+      }
+
+      const existingSession = await transaction.getFirstAsync<{
+        source_uri: string;
+        source_name: string;
+        status: "selected" | "review" | "confirmed";
+      }>(
+        `SELECT source_uri,source_name,status
+           FROM receipt_sessions
+          WHERE household_id=? AND member_id=? AND id=?`,
+        access.householdId,
+        access.memberId,
+        transferredReceipt.sessionId,
+      );
+      if (existingSession) {
+        if (
+          existingSession.source_uri !== transferredReceipt.uri
+          || existingSession.source_name !== transferredReceipt.originalName
+        ) {
+          throw new Error(`Pending receipt session ${transferredReceipt.sessionId} conflicts with existing local work`);
+        }
+        if (existingSession.status === "confirmed") {
+          completedReceiptOperationId = transferredReceipt.operationId;
+        }
+      } else {
+        await transaction.runAsync(
+          `INSERT INTO receipt_sessions(
+            household_id,member_id,id,source_uri,source_name,status,updated_at
+          ) VALUES(?,?,?,?,?,'selected',?)`,
+          access.householdId,
+          access.memberId,
+          transferredReceipt.sessionId,
+          transferredReceipt.uri,
+          transferredReceipt.originalName,
+          transferredReceipt.updatedAt,
+        );
+      }
+      if (!completedReceiptOperationId) {
+        await transaction.runAsync(
+          `INSERT OR REPLACE INTO local_meta(key,value) VALUES(?,?)`,
+          activeReceiptSessionKey(access),
+          transferredReceipt.sessionId,
+        );
+      }
+    }
+
     for (const operation of pendingState.operations) {
+      if (operation.operationId === completedReceiptOperationId) {
+        existing += 1;
+        continue;
+      }
       const current = await transaction.getFirstAsync<OutboxRow>(
         `SELECT operation_id,kind,payload_json,payload_hash,event_at,state,attempts,last_error
            FROM outbox_items
