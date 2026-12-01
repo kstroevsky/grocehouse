@@ -1874,6 +1874,7 @@ test("product detail keeps barcode-dependent refresh disabled and exposes error 
 
   expect(screen.getByRole("button", { name: "Refresh public prices" })).toBeDisabled();
   expect(screen.getByRole("button", { name: "Refresh web product facts" })).toBeDisabled();
+  expect(screen.getByText("No saved product facts yet.")).toBeTruthy();
   expect(screen.getByText("No public price observations saved.")).toBeTruthy();
   expect(screen.getByText("No external product fields have been saved yet.")).toBeTruthy();
 
@@ -1896,14 +1897,75 @@ test("product detail keeps barcode-dependent refresh disabled and exposes error 
     />,
   );
   expect(screen.getByRole("alert")).toHaveTextContent("Price provider unavailable");
-  expect(screen.getByText("Package Dairy")).toBeTruthy();
-  expect(screen.getByText(/stocktake_label .* confidence 93%/)).toBeTruthy();
+  expect(screen.getByText("Saved product facts")).toBeTruthy();
+  expect(screen.getByText("Brand")).toBeTruthy();
+  expect(screen.getAllByText("Package Dairy").length).toBeGreaterThan(0);
+  expect(screen.getAllByText(/stocktake_label .* confidence 93%/).length).toBeGreaterThan(0);
   fireEvent.press(screen.getByRole("button", { name: "Refresh public prices" }));
   fireEvent.press(screen.getByRole("button", { name: "Refresh web product facts" }));
   fireEvent.press(screen.getByRole("button", { name: "Back" }));
   expect(onRefreshPrices).toHaveBeenCalledTimes(1);
   expect(onRefreshWebFacts).toHaveBeenCalledTimes(1);
   expect(onBack).toHaveBeenCalledTimes(1);
+});
+
+test("product detail surfaces saved package and nutrition facts with their source", () => {
+  render(
+    <ProductDetailScreen
+      detail={{
+        ...packagedProductDetail("4006381333931"),
+        fields: [
+          {
+            fieldName: "quantity_text",
+            value: "500 ml",
+            provider: "keenable",
+            providerRecordId: "https://example.test/product",
+            fetchedAt: "2026-11-30T12:00:00.000Z",
+            userOverride: false,
+          },
+          {
+            fieldName: "pack_count",
+            value: 2,
+            provider: "stocktake_label",
+            providerRecordId: "stocktake-1:label-1:proposal-1",
+            fetchedAt: "2026-11-30T13:00:00.000Z",
+            confidence: 0.88,
+            userOverride: false,
+          },
+          {
+            fieldName: "nutriments",
+            value: { "energy-kcal_100g": 64, proteins_100g: 3.4 },
+            provider: "stocktake_label",
+            providerRecordId: "stocktake-1:label-1:proposal-1",
+            fetchedAt: "2026-11-30T13:00:00.000Z",
+            confidence: 0.9,
+            userOverride: false,
+          },
+        ],
+      }}
+      busy={false}
+      usdaQuery=""
+      usdaCandidates={[]}
+      message={null}
+      error={null}
+      onRefreshPrices={jest.fn()}
+      onRefreshWebFacts={jest.fn()}
+      onSaveManualField={jest.fn()}
+      onUsdaQueryChange={jest.fn()}
+      onSearchGenericFood={jest.fn()}
+      onSelectGenericFood={jest.fn()}
+      onBack={jest.fn()}
+    />,
+  );
+
+  expect(screen.getByText("Package quantity")).toBeTruthy();
+  expect(screen.getAllByText("500 ml").length).toBeGreaterThan(0);
+  expect(screen.getByText("Pack count")).toBeTruthy();
+  expect(screen.getAllByText("2").length).toBeGreaterThan(0);
+  expect(screen.getByText("Nutrition")).toBeTruthy();
+  expect(screen.getAllByText(/energy-kcal_100g/).length).toBeGreaterThan(0);
+  expect(screen.getAllByText(/keenable/).length).toBeGreaterThan(0);
+  expect(screen.getAllByText(/stocktake_label .* confidence 88%/).length).toBeGreaterThan(0);
 });
 
 test("product detail saves manual ingredients, allergens, and partial per-100g nutrition", () => {
