@@ -31,6 +31,23 @@ function analysisInput(): StocktakePhotoAnalysisInput {
   };
 }
 
+function reconciliationInput(): StocktakePhotoAnalysisInput {
+  return {
+    ...analysisInput(),
+    observations: [{
+      id: "fridge-overview-1",
+      viewType: "overview",
+      contentType: "image/jpeg",
+      image: Buffer.from([0xff, 0xd8, 0xff, 0x02]),
+    }, {
+      id: "fridge-perspective-1",
+      viewType: "perspective",
+      contentType: "image/jpeg",
+      image: Buffer.from([0xff, 0xd8, 0xff, 0x03]),
+    }],
+  };
+}
+
 function modelAnalysis(overrides: Record<string, unknown> = {}) {
   return {
     proposals: [{
@@ -59,6 +76,70 @@ function modelAnalysis(overrides: Record<string, unknown> = {}) {
 function completion(content: unknown): Response {
   return Response.json({ choices: [{ message: { content: JSON.stringify(content) } }] });
 }
+
+test("vLLM stocktake analyzer uses a compact reconciliation schema for overview and perspective views", async () => {
+  let requestBody: Record<string, unknown> | undefined;
+  const analyzer = createVllmStocktakePhotoAnalyzer({
+    endpoint: "http://127.0.0.1:8000/v1/chat/completions",
+    model: "vision-test",
+    fetcher: async (_input, init) => {
+      requestBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return completion({
+        proposals: [{
+          displayName: "Greek yogurt",
+          stocktakeItemId: "stocktake-item-yogurt",
+          quantityStatus: "observed",
+          quantityValue: 3,
+          quantityUnit: "piece",
+          confidence: 0.96,
+          evidenceObservationIds: ["fridge-overview-1", "fridge-perspective-1"],
+          overlapGroupId: null,
+        }],
+        followUps: [],
+      });
+    },
+  });
+
+  const analysis = await analyzer(reconciliationInput());
+
+  const messages = requestBody?.messages as Array<{ content: Array<Record<string, unknown>> }>;
+  const prompt = String(messages[0]?.content[0]?.text);
+  assert.match(prompt, /Current item "stocktake-item-yogurt" is "Greek yogurt" with unit piece/i);
+  assert.match(prompt, /Observation "fridge-overview-1" has viewType overview/i);
+  assert.match(prompt, /If N separate "Greek yogurt" packages are directly visible/i);
+  assert.match(prompt, /Do not mark a directly countable package total estimated/i);
+  assert.match(prompt, /empty lids, sleeves, rings, trays, wrappers/i);
+  assert.doesNotMatch(prompt, /nutriments/i);
+  assert.doesNotMatch(prompt, /expectedRemaining/);
+  const responseSchema = (requestBody?.response_format as {
+    json_schema?: { schema?: { properties?: Record<string, unknown> } };
+  })?.json_schema?.schema;
+  const proposalsSchema = responseSchema?.properties?.proposals as {
+    items?: { properties?: Record<string, unknown> };
+  };
+  const proposalProperties = proposalsSchema.items?.properties;
+  assert.ok(proposalProperties);
+  assert.equal("packageState" in proposalProperties, false);
+  assert.equal("labelFacts" in proposalProperties, false);
+  assert.deepEqual(proposalProperties.stocktakeItemId, {
+    anyOf: [{ type: "string", enum: ["stocktake-item-yogurt"] }, { type: "null" }],
+  });
+  assert.deepEqual(
+    (proposalProperties.evidenceObservationIds as { items?: unknown }).items,
+    { type: "string", enum: ["fridge-overview-1", "fridge-perspective-1"] },
+  );
+  assert.equal(analysis.proposals[0]?.packageState, "unknown");
+  assert.deepEqual(analysis.proposals[0]?.quantity, {
+    status: "observed",
+    value: 3,
+    unit: "piece",
+  });
+  assert.deepEqual(analysis.proposals[0]?.evidenceObservationIds, [
+    "fridge-overview-1",
+    "fridge-perspective-1",
+  ]);
+  assert.equal(analysis.followUps.length, 0);
+});
 
 test("vLLM stocktake analyzer sends every retained view in one structured request", async () => {
   let requestBody: Record<string, unknown> | undefined;
@@ -103,6 +184,9 @@ test("vLLM stocktake analyzer sends every retained view in one structured reques
   assert.match(String(content[0]?.text), /Never derive pack_count/i);
   assert.match(String(content[0]?.text), /Never convert between nutrition bases or units/i);
   assert.match(String(content[0]?.text), /Never infer allergens from ingredient names/i);
+  assert.match(String(content[0]?.text), /Count each visibly intact retail package as one unit/i);
+  assert.match(String(content[0]?.text), /packageState must not suppress a directly visible package count/i);
+  assert.match(String(content[0]?.text), /visibly empty packaging/i);
   assert.match(String(content[0]?.text), /reuse one overlapGroupId/i);
   assert.doesNotMatch(String(content[0]?.text), /expectedRemaining/);
   assert.equal((requestBody?.response_format as { type?: string })?.type, "json_schema");
