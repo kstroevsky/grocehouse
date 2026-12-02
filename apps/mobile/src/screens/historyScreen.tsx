@@ -60,6 +60,14 @@ function averageIntakeToConfirmation(metrics: MatchingMetricsCohort): string | n
   return `${Math.round(metrics.averageIntakeToConfirmationMs / 1000)} s`;
 }
 
+function medianTrackedInterventions(metrics: MatchingMetricsCohort): string | null {
+  if (metrics.medianTrackedInterventionsPerReceipt === undefined) return null;
+  if (metrics.medianTrackedInterventionsPerReceipt === null) return "Not measured";
+  return Number.isInteger(metrics.medianTrackedInterventionsPerReceipt)
+    ? String(metrics.medianTrackedInterventionsPerReceipt)
+    : metrics.medianTrackedInterventionsPerReceipt.toFixed(1);
+}
+
 function statisticQuantity(items: HouseholdStatisticsQuantity[]): string {
   if (items.length === 0) return "None recorded";
   const movementCount = items.reduce((total, item) => total + item.movementCount, 0);
@@ -343,6 +351,24 @@ export function HistoryScreen(props: {
                     <Text style={styles.strong}>{props.matchingMetrics.confirmationActions} · {props.matchingMetrics.recoveryPhotos}</Text>
                   </View>
                 ) : null}
+                {props.matchingMetrics.partialConfirmationActions !== undefined
+                  && props.matchingMetrics.finalConfirmationActions !== undefined ? (
+                    <View style={styles.metricRow}>
+                      <Text style={styles.note}>Partial confirmations · final confirmations</Text>
+                      <Text style={styles.strong}>
+                        {props.matchingMetrics.partialConfirmationActions} · {props.matchingMetrics.finalConfirmationActions}
+                      </Text>
+                    </View>
+                  ) : null}
+                {props.matchingMetrics.trackedInterventions !== undefined
+                  && medianTrackedInterventions(props.matchingMetrics) !== null ? (
+                    <View style={styles.metricRow}>
+                      <Text style={styles.note}>Tracked receipt interventions · median per receipt</Text>
+                      <Text style={styles.strong}>
+                        {props.matchingMetrics.trackedInterventions} · {medianTrackedInterventions(props.matchingMetrics)}
+                      </Text>
+                    </View>
+                  ) : null}
                 <View style={styles.metricRow}>
                   <Text style={styles.note}>Completed reviews · average review time</Text>
                   <Text style={styles.strong}>
@@ -406,6 +432,19 @@ export function HistoryScreen(props: {
                       <Text style={styles.note}>Repeat retailer visits · product-search characters/session</Text>
                       <Text style={styles.strong}>{manualProductSearchCharactersPerSession(props.matchingMetrics.retailerCohorts.repeat)}</Text>
                     </View>
+                    {medianTrackedInterventions(props.matchingMetrics.retailerCohorts.first) !== null
+                      && medianTrackedInterventions(props.matchingMetrics.retailerCohorts.repeat) !== null ? (
+                        <>
+                          <View style={styles.metricRow}>
+                            <Text style={styles.note}>First visit per retailer · median tracked interventions/receipt</Text>
+                            <Text style={styles.strong}>{medianTrackedInterventions(props.matchingMetrics.retailerCohorts.first)}</Text>
+                          </View>
+                          <View style={styles.metricRow}>
+                            <Text style={styles.note}>Repeat retailer visits · median tracked interventions/receipt</Text>
+                            <Text style={styles.strong}>{medianTrackedInterventions(props.matchingMetrics.retailerCohorts.repeat)}</Text>
+                          </View>
+                        </>
+                      ) : null}
                     <View style={styles.metricRow}>
                       <Text style={styles.note}>First visit per retailer · average review duration</Text>
                       <Text style={styles.strong}>{averageReviewDuration(props.matchingMetrics.retailerCohorts.first)}</Text>
@@ -442,7 +481,7 @@ export function HistoryScreen(props: {
                       ) : null}
                   </>
                 ) : null}
-                <Text style={styles.note}>False preselection counts only rejected automatic retailer/history matches. Retailer cohorts use the earliest matching session in each normalized retailer scope as the first visit. Match corrections cover product identity and recovery changes. Tracked receipt edits add durable amount and printed-total edits. Product-search typing counts only recorded manual matching query characters. Review duration starts when matching metrics are initialized for the draft and ends when confirmation is recorded. Intake-to-review-ready wait starts when durable receipt intake is accepted and ends when the review draft is persisted, so queued and retry time is included when that intake later completes. Intake-to-confirmation time spans durable receipt intake acceptance through recorded confirmation. Confirmation actions and recovery photos are counted separately. Retry actions count explicit queued-change presses when receipt work is present and package-detection retry presses. Taps, abandoned imports and other uninstrumented effort remain outside these counters. A zero-denominator result is not a passed gate.</Text>
+                <Text style={styles.note}>False preselection counts only rejected automatic retailer/history matches. Retailer cohorts use the earliest matching session in each normalized retailer scope as the first visit. Match corrections cover product identity and recovery changes. Tracked receipt edits add durable amount and printed-total edits. Tracked interventions count durable semantic actions for product decisions, duplicate decisions, edits, barcode scans, online searches, recovery evidence, confirmations and per-receipt package-detection retries. Initial capture/import and queued-change retry counts are reported separately. Literal tap count remains open. Product-search typing counts only recorded manual matching query characters. Review duration starts when matching metrics are initialized for the draft and ends when confirmation is recorded. Intake-to-review-ready wait starts when durable receipt intake is accepted and ends when the review draft is persisted, so queued and retry time is included when that intake later completes. Intake-to-confirmation time spans durable receipt intake acceptance through recorded confirmation. Confirmation type counts separate partial saves from actions that finish a receipt. Retry actions count explicit queued-change presses when receipt work is present and package-detection retry presses. Abandoned imports and other uninstrumented effort remain outside these counters. A zero-denominator result is not a passed gate.</Text>
               </View>
             ) : null}
           </>

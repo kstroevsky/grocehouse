@@ -385,9 +385,13 @@ export interface MatchingMetricsCohort {
   lineAmountEdits?: number;
   printedTotalEdits?: number;
   confirmationActions?: number;
+  partialConfirmationActions?: number;
+  finalConfirmationActions?: number;
   recoveryPhotos?: number;
   barcodeScans: number;
   externalSearches: number;
+  trackedInterventions?: number;
+  medianTrackedInterventionsPerReceipt?: number | null;
   manualQueryCharacters: number;
   completedReviews: number;
   averageReviewDurationMs: number | null;

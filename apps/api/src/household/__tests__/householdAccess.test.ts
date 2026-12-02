@@ -1074,6 +1074,27 @@ test("matching metrics read model matches public reads and stays household scope
     ],
   );
   await db.query(
+    `UPDATE operation_intents
+        SET result_json=result_json || '{"fullyConfirmed":false}'::jsonb
+      WHERE id='metrics-confirm-first-1' AND household_id=$1`,
+    [householdOne],
+  );
+  // metrics-confirm-first-2 deliberately omits fullyConfirmed to cover legacy full-confirmation results.
+  await db.query(
+    `INSERT INTO operation_intents
+      (id, kind, payload_hash, state, result_json, original_event_at, household_id, client_operation_id)
+     VALUES
+      ('metrics-action-first-product','receipt_product_resolution','hash:first:product','committed',$1::jsonb,now(),$3,'metrics-action-first-product'),
+      ('metrics-action-first-duplicate','receipt_duplicate_review','hash:first:duplicate','committed',$1::jsonb,now(),$3,'metrics-action-first-duplicate'),
+      ('metrics-action-repeat-external','receipt_external_product_choose','hash:repeat:external','committed',$2::jsonb,now(),$3,'metrics-action-repeat-external'),
+      ('metrics-action-repeat-recovery','receipt_recovery_assignment','hash:repeat:recovery','committed',$2::jsonb,now(),$3,'metrics-action-repeat-recovery')`,
+    [
+      JSON.stringify({ draft: { id: firstDraft.id } }),
+      JSON.stringify({ draft: { id: secondDraft.id } }),
+      householdOne,
+    ],
+  );
+  await db.query(
     `INSERT INTO receipt_recovery_photos
       (id, household_id, receipt_draft_id, client_photo_id, media_storage_key, original_name,
        content_type, size_bytes, sha256, created_by_member_id)
@@ -1120,12 +1141,16 @@ test("matching metrics read model matches public reads and stays household scope
     lineAmountEdits: 3,
     printedTotalEdits: 1,
     confirmationActions: 3,
+    partialConfirmationActions: 1,
+    finalConfirmationActions: 2,
     recoveryPhotos: 2,
     retryActions: 2,
     queuedReceiptRetryActions: 1,
     recoveryPhotoDetectionRetryActions: 1,
     barcodeScans: 8,
     externalSearches: 8,
+    trackedInterventions: 30,
+    medianTrackedInterventionsPerReceipt: 6,
     manualQueryCharacters: 9,
     completedReviews: 2,
     averageReviewDurationMs: 1500,
@@ -1145,9 +1170,13 @@ test("matching metrics read model matches public reads and stays household scope
         lineAmountEdits: 2,
         printedTotalEdits: 1,
         confirmationActions: 2,
+        partialConfirmationActions: 1,
+        finalConfirmationActions: 1,
         recoveryPhotos: 1,
         barcodeScans: 7,
         externalSearches: 8,
+        trackedInterventions: 24,
+        medianTrackedInterventionsPerReceipt: 12,
         manualQueryCharacters: 9,
         completedReviews: 1,
         averageReviewDurationMs: 2000,
@@ -1167,9 +1196,13 @@ test("matching metrics read model matches public reads and stays household scope
         lineAmountEdits: 1,
         printedTotalEdits: 0,
         confirmationActions: 1,
+        partialConfirmationActions: 0,
+        finalConfirmationActions: 1,
         recoveryPhotos: 1,
         barcodeScans: 1,
         externalSearches: 0,
+        trackedInterventions: 6,
+        medianTrackedInterventionsPerReceipt: 6,
         manualQueryCharacters: 0,
         completedReviews: 1,
         averageReviewDurationMs: 1000,
@@ -1182,7 +1215,11 @@ test("matching metrics read model matches public reads and stays household scope
   assert.equal(secondDirect.lineAmountEdits, 0);
   assert.equal(secondDirect.printedTotalEdits, 1);
   assert.equal(secondDirect.confirmationActions, 1);
+  assert.equal(secondDirect.partialConfirmationActions, 0);
+  assert.equal(secondDirect.finalConfirmationActions, 1);
   assert.equal(secondDirect.recoveryPhotos, 1);
+  assert.equal(secondDirect.trackedInterventions, 3);
+  assert.equal(secondDirect.medianTrackedInterventionsPerReceipt, 3);
   assert.equal(secondDirect.retryActions, 1);
   assert.equal(secondDirect.queuedReceiptRetryActions, 1);
   assert.equal(secondDirect.recoveryPhotoDetectionRetryActions, 0);
@@ -1196,7 +1233,11 @@ test("matching metrics read model matches public reads and stays household scope
   assert.equal(emptyDirect.lineAmountEdits, 0);
   assert.equal(emptyDirect.printedTotalEdits, 0);
   assert.equal(emptyDirect.confirmationActions, 0);
+  assert.equal(emptyDirect.partialConfirmationActions, 0);
+  assert.equal(emptyDirect.finalConfirmationActions, 0);
   assert.equal(emptyDirect.recoveryPhotos, 0);
+  assert.equal(emptyDirect.trackedInterventions, 0);
+  assert.equal(emptyDirect.medianTrackedInterventionsPerReceipt, null);
   assert.equal(emptyDirect.retryActions, 0);
   assert.equal(emptyDirect.queuedReceiptRetryActions, 0);
   assert.equal(emptyDirect.recoveryPhotoDetectionRetryActions, 0);
