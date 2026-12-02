@@ -20,6 +20,12 @@ interface MatchingMetricsRow extends Record<string, unknown> {
   average_review_duration_ms: number | string | null;
 }
 
+interface ReceiptRetryMetricsRow extends Record<string, unknown> {
+  retry_actions: number | string;
+  queued_retry_actions: number | string;
+  recovery_photo_detection_retry_actions: number | string;
+}
+
 function summarizeMatchingMetrics(row: MatchingMetricsRow | undefined) {
   const eligible = Number(row?.repeat_alias_eligible ?? 0);
   const automaticPreselections = Number(row?.automatic_preselections ?? 0);
@@ -115,10 +121,24 @@ export async function matchingMetricsSummary(db: DatabaseSession, householdId: s
       GROUP BY cohort`,
     [householdId],
   );
+  const retryResult = await db.query<ReceiptRetryMetricsRow>(
+    `SELECT count(*)::int AS retry_actions,
+            count(*) FILTER (WHERE result_json->>'action'='queued_changes')::int AS queued_retry_actions,
+            count(*) FILTER (WHERE result_json->>'action'='recovery_photo_detection')::int AS recovery_photo_detection_retry_actions
+       FROM operation_intents
+      WHERE household_id=$1
+        AND state='committed'
+        AND kind='receipt_retry_action'`,
+    [householdId],
+  );
   const rows = new Map(result.rows.map((row) => [row.cohort, row]));
   const overall = summarizeMatchingMetrics(rows.get("all"));
+  const retryMetrics = retryResult.rows[0];
   return {
     ...overall,
+    retryActions: Number(retryMetrics?.retry_actions ?? 0),
+    queuedReceiptRetryActions: Number(retryMetrics?.queued_retry_actions ?? 0),
+    recoveryPhotoDetectionRetryActions: Number(retryMetrics?.recovery_photo_detection_retry_actions ?? 0),
     retailerCohorts: {
       first: summarizeMatchingMetrics(rows.get("first")),
       repeat: summarizeMatchingMetrics(rows.get("repeat")),

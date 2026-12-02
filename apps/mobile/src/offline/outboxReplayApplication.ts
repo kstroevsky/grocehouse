@@ -181,6 +181,8 @@ export function createOutboxReplayApplication<
       return;
     }
 
+    if (dispatched.kind === "receipt_retry_action") return;
+
     await runtime.replacePantryCache(dispatched.result as PantryItem[]);
   }
 

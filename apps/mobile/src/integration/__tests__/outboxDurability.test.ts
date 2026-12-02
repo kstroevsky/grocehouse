@@ -2022,6 +2022,7 @@ test("discarding failed media operations removes durable rows before releasing r
   try {
     const actions = createMobileQueuedChangesActionsFromBindings({
       unresolvedRows: async () => [],
+      enqueueOperation: async () => { throw new Error("unexpected telemetry enqueue"); },
       discardFailedOperation: async (operationId) => {
         await discardFailedOperation(testDatabase.database, access, operationId);
         assert.equal(await outboxOperation(testDatabase.database, access, operationId), null);
@@ -2046,6 +2047,7 @@ test("discarding failed media operations removes durable rows before releasing r
         releases.push(`recovery:${uri}`);
       },
       synchronizeHouseholdState: async () => ({ succeeded: 0, failed: 0 }),
+      nextOperationId: (prefix) => `${prefix}:unexpected`,
       setMessage: () => undefined,
     });
 
@@ -2111,6 +2113,7 @@ test("discarding a failed receipt upload preserves media owned by the durable ac
 
     const actions = createMobileQueuedChangesActionsFromBindings({
       unresolvedRows: async () => [],
+      enqueueOperation: async () => { throw new Error("unexpected telemetry enqueue"); },
       discardFailedOperation: (id) => discardFailedOperation(testDatabase.database, access, id),
       receiptSourceOwned: (uri) => receiptSourceOwned(testDatabase.database, access, uri),
     }, {
@@ -2127,6 +2130,7 @@ test("discarding a failed receipt upload preserves media owned by the durable ac
       },
       releaseRecoveryPhotoSource: () => undefined,
       synchronizeHouseholdState: async () => ({ succeeded: 0, failed: 0 }),
+      nextOperationId: (prefix) => `${prefix}:unexpected`,
       setMessage: () => undefined,
     });
 

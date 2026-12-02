@@ -52,6 +52,7 @@ const unexpectedFreshnessTransport = {
   uploadRecoveryPhoto: async () => { throw new Error("unexpected recovery photo upload"); },
   assignRecoveryCandidate: async () => { throw new Error("unexpected recovery assignment"); },
   rejectRecoveryCandidate: async () => { throw new Error("unexpected recovery rejection"); },
+  recordReceiptRetryAction: async () => { throw new Error("unexpected receipt retry telemetry"); },
   createStocktake: async () => { throw new Error("unexpected stocktake create"); },
   applyStocktake: async () => { throw new Error("unexpected stocktake apply"); },
   cancelStocktake: async () => { throw new Error("unexpected stocktake cancel"); },
@@ -63,10 +64,48 @@ const unexpectedFreshnessTransport = {
   "createReceiptDraft" | "createManualReceiptDraft" | "recoverFailedReceiptIntake" | "resolveDuplicateReview" | "updateDraftPrintedTotal" | "updateDraftLineAmount"
   | "resolveDraftLineProduct"
   | "lookupDraftLineBarcode" | "chooseDraftLineSearchProduct" | "uploadRecoveryPhoto"
-  | "assignRecoveryCandidate" | "rejectRecoveryCandidate"
+  | "assignRecoveryCandidate" | "rejectRecoveryCandidate" | "recordReceiptRetryAction"
   | "createStocktake" | "applyStocktake" | "cancelStocktake" | "updateStocktakeItem"
   | "openLot" | "recordPrintedExpiry" | "recordFreshnessAssessment"
 >;
+
+test("receipt retry telemetry replay preserves one durable user-action identity", async () => {
+  const payload = serializeOutboxPayload({
+    action: "recovery_photo_detection",
+    draftId: "draft-a",
+    photoId: "photo-a",
+  });
+  const persisted = row({
+    operation_id: "receipt-retry:operation-a",
+    kind: "receipt_retry_action",
+    payload_json: payload.payloadJson,
+    payload_hash: payload.payloadHash,
+    event_at: "2026-12-02T09:00:00.000Z",
+  });
+  const calls: unknown[] = [];
+  const transport: ReplayTransport = {
+    ...unexpectedFreshnessTransport,
+    recordReceiptRetryAction: async (args) => {
+      calls.push(args);
+      return { recorded: true };
+    },
+    confirmPurchase: async () => { throw new Error("unexpected confirmation"); },
+    stockAction: async () => { throw new Error("unexpected stock action"); },
+    correctStock: async () => { throw new Error("unexpected stock correction"); },
+    undoMovement: async () => { throw new Error("unexpected undo"); },
+  };
+
+  const dispatched = await dispatchOutboxOperation(persisted, transport);
+
+  assert.equal(dispatched.kind, "receipt_retry_action");
+  assert.deepEqual(calls, [{
+    action: "recovery_photo_detection",
+    draftId: "draft-a",
+    photoId: "photo-a",
+    operationId: "receipt-retry:operation-a",
+    eventAt: "2026-12-02T09:00:00.000Z",
+  }]);
+});
 
 test("canonical payload and digest are stable across object key order", () => {
   const a = canonicalPayloadJson({ z: 2, nested: { b: 2, a: 1 }, a: 1 });

@@ -1,5 +1,5 @@
 import type { ProductDetail, RecoveryPhoto, ReviewDraft } from "../../api";
-import type { OutboxRecord, ReplayDispatchResult } from "../../offline/outbox";
+import type { OutboxRecord, ReceiptRetryActionPayload, ReplayDispatchResult } from "../../offline/outbox";
 
 export type ReceiptReviewOperationKind =
   | "receipt_duplicate_review"
@@ -23,7 +23,7 @@ export interface ReceiptProductLookupResult {
 
 interface EnqueueReceiptOperation {
   operationId: string;
-  kind: ReceiptReviewOperationKind | ReceiptProductLookupOperationKind | ReceiptRecoveryOperationKind;
+  kind: ReceiptReviewOperationKind | ReceiptProductLookupOperationKind | ReceiptRecoveryOperationKind | "receipt_retry_action";
   payload: Record<string, unknown>;
 }
 
@@ -42,6 +42,19 @@ export interface ReceiptQueueRuntime<Row extends OutboxRecord = OutboxRecord> {
 }
 
 export function createReceiptQueue<Row extends OutboxRecord>(runtime: ReceiptQueueRuntime<Row>) {
+  async function recordRetryAction(payload: ReceiptRetryActionPayload): Promise<void> {
+    try {
+      const queued = await runtime.enqueue({
+        operationId: runtime.nextOperationId("receipt-retry"),
+        kind: "receipt_retry_action",
+        payload,
+      });
+      await runtime.replayThrough(queued.operation_id);
+    } catch {
+      // Telemetry must not prevent the user's package-detection retry.
+    }
+  }
+
   async function queueReviewEdit(
     kind: ReceiptReviewOperationKind,
     payload: { draftId: string } & Record<string, unknown>,
@@ -137,5 +150,5 @@ export function createReceiptQueue<Row extends OutboxRecord>(runtime: ReceiptQue
     return false;
   }
 
-  return { queueReviewEdit, queueProductLookup, queueRecoveryEvidenceMutation };
+  return { recordRetryAction, queueReviewEdit, queueProductLookup, queueRecoveryEvidenceMutation };
 }

@@ -58,11 +58,15 @@ function harness(overrides: Partial<ReceiptReviewWorkflowRuntime> = {}) {
   const reviewCalls: Array<{ kind: string; payload: Record<string, unknown> }> = [];
   const lookupCalls: Array<{ kind: string; payload: Record<string, unknown> }> = [];
   const recoveryCalls: Array<{ kind: string; payload: Record<string, unknown> }> = [];
+  const retryActions: Array<Record<string, unknown>> = [];
   const runtime: ReceiptReviewWorkflowRuntime = {
     currentSession: () => ({ id: "session-a", server_draft_id: currentDraft.id }),
     currentDraft: () => currentDraft,
     isCurrentDraft: () => active,
     queue: {
+      recordRetryAction: async (payload) => {
+        retryActions.push(payload);
+      },
       queueReviewEdit: async (kind, payload) => {
         reviewCalls.push({ kind, payload });
         return reviewDraft(currentDraft.id, currentDraft.reviewRevision + 1, currentDraft.productMatchRevision);
@@ -106,6 +110,7 @@ function harness(overrides: Partial<ReceiptReviewWorkflowRuntime> = {}) {
     reviewCalls,
     lookupCalls,
     recoveryCalls,
+    retryActions,
   };
 }
 
@@ -427,6 +432,7 @@ test("recovery detection retry refreshes retained evidence without changing rece
   const retried = await createReceiptReviewWorkflow(h.runtime).retryRecoveryPhotoDetection({ clientPhotoId: "photo-a" } as RecoveryPhoto);
 
   assert.equal(retried, true);
+  assert.deepEqual(h.retryActions, [{ action: "recovery_photo_detection", draftId: "draft-a", photoId: "photo-a" }]);
   assert.deepEqual(retryCalls, [{ draftId: "draft-a", photoId: "photo-a" }]);
   assert.deepEqual(h.replacedPhotos, [{ draftId: "draft-a", photos }]);
   assert.deepEqual(h.recoveryCalls, []);

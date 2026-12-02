@@ -1,4 +1,5 @@
 import {
+  receiptRetryActionRequestSchema,
   resolveDuplicateReviewRequestSchema,
   updateDraftLineRequestSchema,
   updateDraftPrintedTotalRequestSchema,
@@ -15,20 +16,70 @@ type DraftReader = (
   draftId: string,
   householdId: string,
 ) => Promise<ReceiptDraft & { status: string }>;
+type RecoveryPhotoReader = (
+  db: DatabaseSession,
+  householdId: string,
+  draftId: string,
+  photoId: string,
+) => Promise<unknown>;
 interface ReceiptReviewRouteDependencies {
   db: Database;
   accessFor(request: FastifyRequest): AccessContext;
   apiError: ApiError;
   loadDraft: DraftReader;
+  requireRecoveryPhoto: RecoveryPhotoReader;
 }
 
 export function registerReceiptReviewRoutes(
   app: FastifyInstance,
-  { db, accessFor, apiError, loadDraft }: ReceiptReviewRouteDependencies,
+  { db, accessFor, apiError, loadDraft, requireRecoveryPhoto }: ReceiptReviewRouteDependencies,
 ): void {
   app.get<{ Params: { draftId: string } }>("/receipt-drafts/:draftId", async (request) => {
     const access = accessFor(request);
     return { draft: await loadDraft(db, request.params.draftId, access.householdId) };
+  });
+
+  app.post("/receipt-effort/retry-actions", async (request) => {
+    const access = accessFor(request);
+    const parsed = receiptRetryActionRequestSchema.safeParse(request.body);
+    if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "Invalid receipt retry action");
+    const body = parsed.data;
+    return db.transaction(async (tx) => {
+      const storageOperationId = operationStorageId(access.householdId, body.operationId);
+      const hash = payloadHash({
+        kind: "receipt-retry-action",
+        action: body.action,
+        receiptDraftId: body.action === "recovery_photo_detection" ? body.draftId : null,
+        photoId: body.action === "recovery_photo_detection" ? body.photoId : null,
+        eventAt: body.eventAt ?? null,
+      });
+      await lockOperationKey(tx, storageOperationId);
+      const prior = await readExistingOperation(tx, access.householdId, body.operationId, hash);
+      if (prior) return prior;
+      if (body.action === "recovery_photo_detection") {
+        await requireRecoveryPhoto(tx, access.householdId, body.draftId, body.photoId);
+      }
+      await tx.query(
+        `INSERT INTO operation_intents
+          (id, household_id, client_operation_id, kind, payload_hash, state, original_event_at)
+         VALUES($1,$2,$3,'receipt_retry_action',$4,'started',$5)`,
+        [storageOperationId, access.householdId, body.operationId, hash, body.eventAt ?? new Date().toISOString()],
+      );
+      const result = {
+        recorded: true,
+        action: body.action,
+        ...(body.action === "recovery_photo_detection"
+          ? { receiptDraftId: body.draftId, photoId: body.photoId }
+          : {}),
+      };
+      await tx.query(
+        `UPDATE operation_intents
+            SET state='committed', result_json=$3::jsonb, updated_at=now()
+          WHERE id=$1 AND household_id=$2`,
+        [storageOperationId, access.householdId, JSON.stringify(result)],
+      );
+      return result;
+    });
   });
 
   app.patch<{ Params: { draftId: string } }>("/receipt-drafts/:draftId/duplicate-review", async (request) => {

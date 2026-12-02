@@ -117,6 +117,16 @@ export async function retryRecoveryPhotoDetection(draftId: string, photoId: stri
   return result.recoveryPhoto;
 }
 
+export async function recordReceiptRetryAction(args:
+  | { action: "queued_changes"; operationId: string; eventAt?: string }
+  | { action: "recovery_photo_detection"; draftId: string; photoId: string; operationId: string; eventAt?: string }
+): Promise<{ recorded: true; action: "queued_changes" | "recovery_photo_detection" }> {
+  return requestJson("/receipt-effort/retry-actions", {
+    method: "POST",
+    body: JSON.stringify(args),
+  });
+}
+
 export function recoveryPhotoMediaSource(draftId: string, photoId: string): {
   uri: string;
   headers: Record<string, string>;

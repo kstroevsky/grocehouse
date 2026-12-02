@@ -152,6 +152,26 @@ export const updateDraftPrintedTotalRequestSchema = z.object({
 
 export type UpdateDraftPrintedTotalRequest = z.infer<typeof updateDraftPrintedTotalRequestSchema>;
 
+const receiptRetryActionGuardShape = {
+  operationId: z.string().min(8),
+  eventAt: z.string().datetime().optional(),
+};
+
+export const receiptRetryActionRequestSchema = z.discriminatedUnion("action", [
+  z.object({
+    action: z.literal("queued_changes"),
+    ...receiptRetryActionGuardShape,
+  }),
+  z.object({
+    action: z.literal("recovery_photo_detection"),
+    draftId: z.string().min(1),
+    photoId: z.string().min(1),
+    ...receiptRetryActionGuardShape,
+  }),
+]);
+
+export type ReceiptRetryActionRequest = z.infer<typeof receiptRetryActionRequestSchema>;
+
 export const resolveDraftLineProductRequestSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("create"), ...receiptReviewMutationGuardShape, productMatchRevision: z.number().int().nonnegative().optional() }),
   z.object({ action: z.literal("create_generic"), ...receiptReviewMutationGuardShape, productMatchRevision: z.number().int().nonnegative().optional() }),

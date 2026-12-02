@@ -341,6 +341,16 @@ export function HistoryScreen(props: {
                   <Text style={styles.note}>Manual product-search characters</Text>
                   <Text style={styles.strong}>{props.matchingMetrics.manualQueryCharacters}</Text>
                 </View>
+                {props.matchingMetrics.retryActions !== undefined
+                  && props.matchingMetrics.queuedReceiptRetryActions !== undefined
+                  && props.matchingMetrics.recoveryPhotoDetectionRetryActions !== undefined ? (
+                    <View style={styles.metricRow}>
+                      <Text style={styles.note}>User-triggered receipt retries · queued changes · package detection</Text>
+                      <Text style={styles.strong}>
+                        {props.matchingMetrics.retryActions} · {props.matchingMetrics.queuedReceiptRetryActions} · {props.matchingMetrics.recoveryPhotoDetectionRetryActions}
+                      </Text>
+                    </View>
+                  ) : null}
                 {props.matchingMetrics.retailerCohorts ? (
                   <>
                     <View style={styles.metricRow}>
@@ -382,7 +392,7 @@ export function HistoryScreen(props: {
                     </View>
                   </>
                 ) : null}
-                <Text style={styles.note}>False preselection counts only rejected automatic retailer/history matches. Retailer cohorts use the earliest matching session in each normalized retailer scope as the first visit. Match corrections cover product identity and recovery changes. Tracked receipt edits add durable amount and printed-total edits. Product-search typing counts only recorded manual matching query characters. Review duration starts when matching metrics are initialized for the draft and ends when confirmation is recorded. Confirmation actions and recovery photos are counted separately. Taps, waits, abandoned imports and other uninstrumented effort remain outside these counters. A zero-denominator result is not a passed gate.</Text>
+                <Text style={styles.note}>False preselection counts only rejected automatic retailer/history matches. Retailer cohorts use the earliest matching session in each normalized retailer scope as the first visit. Match corrections cover product identity and recovery changes. Tracked receipt edits add durable amount and printed-total edits. Product-search typing counts only recorded manual matching query characters. Review duration starts when matching metrics are initialized for the draft and ends when confirmation is recorded. Confirmation actions and recovery photos are counted separately. Retry actions count explicit queued-change presses when receipt work is present and package-detection retry presses. Taps, waits, abandoned imports and other uninstrumented effort remain outside these counters. A zero-denominator result is not a passed gate.</Text>
               </View>
             ) : null}
           </>

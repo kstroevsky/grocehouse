@@ -7,6 +7,7 @@ import type {
   RecoveryPhoto,
   ReviewDraft,
 } from "../../api";
+import type { ReceiptRetryActionPayload } from "../../offline/outbox";
 import type {
   ReceiptProductLookupOperationKind,
   ReceiptProductLookupResult,
@@ -20,6 +21,7 @@ interface ReceiptSessionIdentity {
 }
 
 interface ReceiptReviewQueue {
+  recordRetryAction(payload: ReceiptRetryActionPayload): Promise<void>;
   queueReviewEdit(
     kind: ReceiptReviewOperationKind,
     payload: { draftId: string } & Record<string, unknown>,
@@ -254,6 +256,11 @@ export function createReceiptReviewWorkflow(runtime: ReceiptReviewWorkflowRuntim
   async function retryRecoveryPhotoDetection(photo: RecoveryPhoto): Promise<boolean> {
     const context = activeContext(runtime);
     if (!context) return false;
+    await runtime.queue.recordRetryAction({
+      action: "recovery_photo_detection",
+      draftId: context.draftId,
+      photoId: photo.clientPhotoId,
+    });
     await runtime.retryRecoveryPhotoDetection(context.draftId, photo.clientPhotoId);
     const photos = await runtime.fetchRecoveryPhotos(context.draftId);
     if (runtime.isCurrentDraft(context.sessionId, context.draftId)) {

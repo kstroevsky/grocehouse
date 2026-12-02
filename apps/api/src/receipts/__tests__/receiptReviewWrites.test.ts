@@ -104,6 +104,84 @@ test("malformed review writes return 400 without changing receipt state", async 
   assert.equal(intents.rows[0]?.count, 0);
 });
 
+test("receipt retry actions persist one idempotent user action and validate recovery-photo identity", async (context) => {
+  const { app, db } = await createTestServer({ databaseUrl: "pglite:" });
+  context.after(() => app.close());
+  const draft = await createDraft(app, "receipt-retry-actions-0001");
+  await db.query(
+    `INSERT INTO receipt_recovery_photos
+      (id, household_id, receipt_draft_id, client_photo_id, media_storage_key, original_name,
+       content_type, size_bytes, sha256, created_by_member_id)
+     VALUES($1,'household:legacy',$2,$3,$4,'retry.jpg','image/jpeg',1,'sha:retry','member:legacy')`,
+    ["receipt-retry-photo-row-1", draft.id, "photo-retry-1", "media:receipt-retry-photo-1"],
+  );
+
+  const queuedPayload = {
+    action: "queued_changes",
+    operationId: "receipt-retry-queued-0001",
+    eventAt: "2026-12-02T09:00:00.000Z",
+  };
+  const first = await app.inject({ method: "POST", url: "/receipt-effort/retry-actions", payload: queuedPayload });
+  const replay = await app.inject({ method: "POST", url: "/receipt-effort/retry-actions", payload: queuedPayload });
+  assert.equal(first.statusCode, 200, first.body);
+  assert.equal(replay.statusCode, 200, replay.body);
+  assert.deepEqual(replay.json(), first.json());
+
+  const reused = await app.inject({
+    method: "POST",
+    url: "/receipt-effort/retry-actions",
+    payload: {
+      action: "recovery_photo_detection",
+      draftId: draft.id,
+      photoId: "photo-retry-1",
+      operationId: queuedPayload.operationId,
+      eventAt: queuedPayload.eventAt,
+    },
+  });
+  assert.equal(reused.statusCode, 409, reused.body);
+
+  const detection = await app.inject({
+    method: "POST",
+    url: "/receipt-effort/retry-actions",
+    payload: {
+      action: "recovery_photo_detection",
+      draftId: draft.id,
+      photoId: "photo-retry-1",
+      operationId: "receipt-retry-detection-0001",
+      eventAt: "2026-12-02T09:01:00.000Z",
+    },
+  });
+  assert.equal(detection.statusCode, 200, detection.body);
+
+  const missingPhoto = await app.inject({
+    method: "POST",
+    url: "/receipt-effort/retry-actions",
+    payload: {
+      action: "recovery_photo_detection",
+      draftId: draft.id,
+      photoId: "missing-photo",
+      operationId: "receipt-retry-missing-photo-0001",
+    },
+  });
+  assert.equal(missingPhoto.statusCode, 404, missingPhoto.body);
+
+  const metrics = await app.inject({ method: "GET", url: "/matching-metrics" });
+  assert.equal(metrics.statusCode, 200, metrics.body);
+  const parsedMetrics = metrics.json<{
+    retryActions: number;
+    queuedReceiptRetryActions: number;
+    recoveryPhotoDetectionRetryActions: number;
+  }>();
+  assert.equal(parsedMetrics.retryActions, 2);
+  assert.equal(parsedMetrics.queuedReceiptRetryActions, 1);
+  assert.equal(parsedMetrics.recoveryPhotoDetectionRetryActions, 1);
+
+  const intents = await db.query<{ count: number } & Record<string, unknown>>(
+    "SELECT count(*)::int AS count FROM operation_intents WHERE kind='receipt_retry_action' AND household_id='household:legacy'",
+  );
+  assert.equal(intents.rows[0]?.count, 2);
+});
+
 test("guarded amount edits replay one committed result and reject stale writes", async (context) => {
   const { app, db } = await createTestServer({ databaseUrl: "pglite:" });
   context.after(() => app.close());

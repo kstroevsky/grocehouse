@@ -20,6 +20,7 @@ import type {
   ProductUnitPreferencesRequest,
   ReceiptRecoveryAssignmentRequest,
   ReceiptRecoveryCandidateRequest,
+  ReceiptRetryActionRequest,
   RefreshMinimumStockRequest,
   ResolveDraftLineProductRequest,
   ResolveDuplicateReviewRequest,
@@ -68,6 +69,7 @@ test("package root preserves every runtime schema export", () => {
     "receiptLineRoleSchema",
     "receiptRecoveryAssignmentRequestSchema",
     "receiptRecoveryCandidateRequestSchema",
+    "receiptRetryActionRequestSchema",
     "recipeBatchIngredientOverrideRequestSchema",
     "recipeBatchSelectionRequestSchema",
     "recipeCookInputRequestSchema",
@@ -123,6 +125,7 @@ type PublicRequestTypes = [
   ProductUnitPreferencesRequest,
   ReceiptRecoveryAssignmentRequest,
   ReceiptRecoveryCandidateRequest,
+  ReceiptRetryActionRequest,
   RefreshMinimumStockRequest,
   ResolveDraftLineProductRequest,
   ResolveDuplicateReviewRequest,
@@ -136,5 +139,5 @@ type PublicRequestTypes = [
   UpdateStocktakeItemRequest,
 ];
 
-const publicRequestTypeCount: PublicRequestTypes["length"] = 29;
+const publicRequestTypeCount: PublicRequestTypes["length"] = 30;
 void publicRequestTypeCount;
