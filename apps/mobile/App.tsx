@@ -88,7 +88,7 @@ import { useMobileReceiptState } from "./src/receipts/mobileReceiptState";
 import { createMobileStocktakeActions } from "./src/stocktake/mobileStocktake";
 import { createStocktakeObservationActions } from "./src/stocktake/stocktakeActions";
 import { prepareStocktakeObservationImage } from "./src/stocktake/stocktakeObservationSource";
-import { HistoryScreen } from "./src/screens/historyScreen";
+import { HistoryScreen, StatisticsScreen } from "./src/screens/historyScreen";
 import { HouseholdTransferScreen } from "./src/screens/householdTransferScreen";
 import { CookScreen, type CookRecipeDraft, type PreparedDishMealDraft } from "./src/screens/cookScreen";
 import { KitchenScreen } from "./src/screens/kitchenScreen";
@@ -115,7 +115,7 @@ import { StocktakeScreen } from "./src/screens/stocktakeScreen";
 import { RestockScreen } from "./src/screens/restockScreen";
 import { createShoppingActions } from "./src/shopping/shoppingActions";
 
-type Screen = "kitchen" | "cook" | "intake" | "review" | "history" | "transfer" | "product" | "stocktake" | "restock";
+type Screen = "kitchen" | "cook" | "intake" | "review" | "history" | "statistics" | "transfer" | "product" | "stocktake" | "restock";
 
 function operationId(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -608,6 +608,10 @@ function HouseholdApp(props: {
 
   function openHistoryScreen(): void {
     setScreen("history");
+  }
+
+  function openStatisticsScreen(): void {
+    setScreen("statistics");
     setHouseholdStatisticsLoading(true);
     setHouseholdStatisticsError(null);
     void fetchHouseholdStatistics()
@@ -1084,14 +1088,21 @@ function HouseholdApp(props: {
 
   if (screen === "history") {
     return <HistoryScreen
+      matchingMetrics={null}
+      purchases={householdState.purchases}
+      prices={householdState.prices}
+      movements={householdState.movements}
+      onBack={() => setScreen("kitchen")}
+    />;
+  }
+
+  if (screen === "statistics") {
+    return <StatisticsScreen
       statistics={householdStatistics}
       statisticsLoading={householdStatisticsLoading}
       statisticsError={householdStatisticsError}
       currentMemberId={access.memberId}
       matchingMetrics={householdState.matchingMetrics}
-      purchases={householdState.purchases}
-      prices={householdState.prices}
-      movements={householdState.movements}
       onBack={() => setScreen("kitchen")}
     />;
   }
@@ -1143,6 +1154,7 @@ function HouseholdApp(props: {
     failedQueued={householdState.failedQueued}
     schema={householdState.schema}
     onShowHistory={openHistoryScreen}
+    onShowStatistics={openStatisticsScreen}
     onShowTransfer={() => setScreen("transfer")}
     onLogOut={props.identity.kind === "session" ? () => void logOut() : undefined}
     onShowCook={openCookScreen}

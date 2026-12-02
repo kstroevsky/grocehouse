@@ -648,6 +648,11 @@ test("App entry flow wires navigation through every rendered mobile screen", asy
 
   fireEvent.press(screen.getByRole("button", { name: "History" }));
   expect(screen.getByRole("header", { name: "History" })).toBeTruthy();
+  expect(pressHardwareBack()).toBe(true);
+  expect(screen.getByRole("header", { name: "Kitchen" })).toBeTruthy();
+
+  fireEvent.press(screen.getByRole("button", { name: "Statistics" }));
+  expect(screen.getByRole("header", { name: "Statistics" })).toBeTruthy();
   await waitFor(() => expect(fetchHouseholdStatistics).toHaveBeenCalledTimes(1));
   await waitFor(() => expect(screen.getByText("Recorded statistics")).toBeTruthy());
   expect(pressHardwareBack()).toBe(true);

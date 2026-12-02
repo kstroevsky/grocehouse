@@ -35,6 +35,7 @@ interface KitchenScreenProps {
   failedQueued: number;
   schema: string;
   onShowHistory(): void;
+  onShowStatistics(): void;
   onShowTransfer(): void;
   onLogOut?(): void;
   onShowCook(): void;
@@ -111,6 +112,7 @@ export function KitchenScreen(props: KitchenScreenProps) {
         <Button label="Add purchase" onPress={props.onAddPurchase} disabled={!props.databaseReady || props.busy} />
         <Button label="Cook from pantry" secondary onPress={props.onShowCook} disabled={!props.databaseReady || props.busy} />
         <Button label="Shopping" secondary onPress={props.onShowRestock} disabled={!props.databaseReady || props.busy} />
+        <Button label="Statistics" secondary onPress={props.onShowStatistics} disabled={!props.databaseReady || props.busy} />
         {!props.session ? <Button label="Take receipt photo" secondary onPress={props.onTakeReceipt} disabled={!props.databaseReady || props.busy} /> : null}
         {!props.session ? <Button label="Choose receipt image" secondary onPress={props.onChooseReceipt} disabled={!props.databaseReady || props.busy} /> : null}
 

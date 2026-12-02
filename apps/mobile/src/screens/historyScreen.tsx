@@ -148,6 +148,7 @@ export function HistoryScreen(props: {
   purchases: PurchaseItem[];
   prices: PriceHistoryItem[];
   movements: MovementItem[];
+  statisticsOnly?: boolean;
   onBack: () => void;
 }) {
   const personalMeals = props.statistics?.meals.members
@@ -156,7 +157,7 @@ export function HistoryScreen(props: {
     .find((member) => member.memberId === props.currentMemberId);
   const personalNutrition = props.statistics?.nutrition?.members
     .find((member) => member.memberId === props.currentMemberId);
-  const sections = [
+  const sections = props.statisticsOnly ? [] : [
     { title: "Purchases", data: props.purchases as HistoryItem[] },
     { title: "Paid prices", data: props.prices as HistoryItem[] },
     { title: "Movements", data: props.movements as HistoryItem[] },
@@ -174,7 +175,7 @@ export function HistoryScreen(props: {
         windowSize={7}
         ListHeaderComponent={(
           <>
-            <Text accessibilityRole="header" style={styles.title}>History</Text>
+            <Text accessibilityRole="header" style={styles.title}>{props.statisticsOnly ? "Statistics" : "History"}</Text>
             {props.statistics || props.statisticsLoading || props.statisticsError ? (
               <View style={styles.card}>
                 <Text style={styles.sectionTitle}>Recorded statistics</Text>
@@ -298,5 +299,29 @@ export function HistoryScreen(props: {
         ListFooterComponent={<Button label="Back to Kitchen" secondary onPress={props.onBack} />}
       />
     </View>
+  );
+}
+
+export function StatisticsScreen(props: {
+  statistics: HouseholdStatistics | null;
+  statisticsLoading: boolean;
+  statisticsError: string | null;
+  currentMemberId: string;
+  matchingMetrics: MatchingMetrics | null;
+  onBack: () => void;
+}) {
+  return (
+    <HistoryScreen
+      statistics={props.statistics}
+      statisticsLoading={props.statisticsLoading}
+      statisticsError={props.statisticsError}
+      currentMemberId={props.currentMemberId}
+      matchingMetrics={props.matchingMetrics}
+      purchases={[]}
+      prices={[]}
+      movements={[]}
+      statisticsOnly
+      onBack={props.onBack}
+    />
   );
 }

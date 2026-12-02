@@ -7,7 +7,7 @@ import type { OutboxRecord } from "../../offline/outbox";
 import { createStocktakeActions, type StocktakeActionsRuntime } from "../../stocktake/stocktakeActions";
 import { parseStocktakeCount } from "../../stocktake/stocktakeScreenModel";
 import { createStocktakeWorkflow, type StocktakeWorkflowRuntime } from "../../stocktake/stocktakeWorkflow";
-import { HistoryScreen } from "../historyScreen";
+import { HistoryScreen, StatisticsScreen } from "../historyScreen";
 import { KitchenScreen } from "../kitchenScreen";
 import { ProductDetailScreen } from "../productDetailScreen";
 import { ReceiptIntakeScreen } from "../receiptIntakeScreen";
@@ -179,6 +179,7 @@ function kitchenProps(overrides: Partial<KitchenProps> = {}): KitchenProps {
     failedQueued: 0,
     schema: "6",
     onShowHistory: jest.fn(),
+    onShowStatistics: jest.fn(),
     onShowTransfer: jest.fn(),
     onShowCook: jest.fn(),
     onShowRestock: jest.fn(),
@@ -206,12 +207,14 @@ function kitchenProps(overrides: Partial<KitchenProps> = {}): KitchenProps {
 
 test("kitchen exposes navigation and database readiness through the rendered controls", () => {
   const onShowHistory = jest.fn();
+  const onShowStatistics = jest.fn();
   const onShowTransfer = jest.fn();
   const onShowCook = jest.fn();
   const onShowRestock = jest.fn();
   const onAddPurchase = jest.fn();
   const commonProps = kitchenProps({
     onShowHistory,
+    onShowStatistics,
     onShowTransfer,
     onShowCook,
     onShowRestock,
@@ -223,6 +226,7 @@ test("kitchen exposes navigation and database readiness through the rendered con
   expect(screen.getByRole("button", { name: "Add purchase" })).toBeDisabled();
   expect(screen.getByRole("button", { name: "Cook from pantry" })).toBeDisabled();
   expect(screen.getByRole("button", { name: "Shopping" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Statistics" })).toBeDisabled();
   expect(screen.getByRole("button", { name: "History" })).toHaveStyle({ minHeight: 48, minWidth: 48 });
   expect(screen.getByRole("button", { name: "Household transfer" })).toHaveStyle({ minHeight: 48, minWidth: 48 });
   fireEvent.press(screen.getByRole("button", { name: "Household transfer" }));
@@ -234,9 +238,44 @@ test("kitchen exposes navigation and database readiness through the rendered con
   fireEvent.press(screen.getByRole("button", { name: "Add purchase" }));
   fireEvent.press(screen.getByRole("button", { name: "Cook from pantry" }));
   fireEvent.press(screen.getByRole("button", { name: "Shopping" }));
+  fireEvent.press(screen.getByRole("button", { name: "Statistics" }));
   expect(onAddPurchase).toHaveBeenCalledTimes(1);
   expect(onShowCook).toHaveBeenCalledTimes(1);
   expect(onShowRestock).toHaveBeenCalledTimes(1);
+  expect(onShowStatistics).toHaveBeenCalledTimes(1);
+});
+
+test("statistics exposes the dedicated household statistics destination", () => {
+  const onBack = jest.fn();
+  render(
+    <StatisticsScreen
+      statistics={{
+        spending: {
+          currency: "EUR",
+          purchaseCount: 1,
+          confirmedLineCount: 2,
+          receiptTotalMinor: 750,
+          confirmedLineTotalMinor: 750,
+          receiptLineDifferenceMinor: 0,
+        },
+        foodUse: [],
+        waste: [],
+        meals: { household: [], members: [] },
+      }}
+      statisticsLoading={false}
+      statisticsError={null}
+      currentMemberId={currentMemberId}
+      matchingMetrics={null}
+      onBack={onBack}
+    />,
+  );
+
+  expect(screen.getByRole("header", { name: "Statistics" })).toBeTruthy();
+  expect(screen.getByText("Recorded statistics")).toBeTruthy();
+  expect(screen.getAllByText("7,50 €")).toHaveLength(2);
+  expect(screen.queryByText("Purchases")).toBeNull();
+  fireEvent.press(screen.getByRole("button", { name: "Back to Kitchen" }));
+  expect(onBack).toHaveBeenCalledTimes(1);
 });
 
 test("household transfer presents export, import resume, and feedback actions", () => {
