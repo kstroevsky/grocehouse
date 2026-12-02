@@ -1,3 +1,4 @@
+import { isManualReceiptSource } from "../localDb/receiptSessionSource";
 import { StatusBar } from "expo-status-bar";
 import type { StocktakeSession } from "@groceries/domain";
 import { Pressable, ScrollView, Text, TextInput, View } from "react-native";
@@ -115,10 +116,10 @@ export function KitchenScreen(props: KitchenScreenProps) {
 
         {props.session ? (
           <View style={styles.noticeCard}>
-            <Text style={styles.strong}>{props.session.status === "review" ? "Receipt ready to review" : "Receipt image selected"}</Text>
+            <Text style={styles.strong}>{isManualReceiptSource(props.session.source_uri) ? (props.session.status === "review" ? "Manual purchase ready to review" : "Manual purchase queued") : (props.session.status === "review" ? "Receipt ready to review" : "Receipt image selected")}</Text>
             <Text style={styles.note}>{props.session.source_name}</Text>
             <Button
-              label={props.session.status === "review" ? "Resume review" : "Continue receipt"}
+              label={props.session.status === "review" ? "Resume review" : isManualReceiptSource(props.session.source_uri) ? "Continue manual purchase" : "Continue receipt"}
               onPress={props.onResumeReview}
               disabled={props.busy}
             />
@@ -164,7 +165,7 @@ export function KitchenScreen(props: KitchenScreenProps) {
               />
             ) : (
               <Button
-                label="Discard failed change and continue"
+                label={failedOperation.kind === "receipt_manual_draft_create" ? "Discard rejected manual purchase" : "Discard failed change and continue"}
                 secondary
                 onPress={() => props.onDiscardFailedChange(failedOperation)}
                 disabled={props.busy}

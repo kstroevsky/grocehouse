@@ -1,5 +1,6 @@
 import { ReceiptIntakePendingError, type ReviewDraft } from "../../api";
 import type {
+  ManualReceiptEvidence,
   OutboxRecord,
   ReceiptDraftCreatePayload,
   ReceiptRecoveryPhotoUploadPayload,
@@ -7,6 +8,7 @@ import type {
 } from "../../offline/outbox";
 import { canonicalPayloadJson } from "../../offline/outbox";
 import type { ReceiptSessionRow } from "../../localDb";
+import { isManualReceiptSource, manualReceiptOperationId } from "../../localDb/receiptSessionSource";
 
 export interface ReceiptImageAsset {
   uri: string;
@@ -50,6 +52,7 @@ export interface ReceiptIntakeWorkflowRuntime {
   activateSession(session: ReceiptSessionRow): void;
   setActiveSession(session: ReceiptSessionRow): void;
   setActiveDraft(draft: ReviewDraft): void;
+  createManualSession(evidence: ManualReceiptEvidence): Promise<ReceiptSessionRow>;
   createSession(source: { uri: string; name: string }): Promise<ReceiptSessionRow>;
   replaceSessionSource(sessionId: string, source: { uri: string; name: string }): Promise<ReceiptSessionRow>;
   normalizeReceiptImage(source: { uri: string; originalName: string }): Promise<{ uri: string; originalName: string }>;
@@ -99,6 +102,10 @@ export function createReceiptIntakeWorkflow(runtime: ReceiptIntakeWorkflowRuntim
   }
 
   async function startReceiptSession(asset: ReceiptImageAsset): Promise<void> {
+    const session = runtime.currentSession();
+    if (session && isManualReceiptSource(session.source_uri)) {
+      throw new Error("Finish the active manual purchase first.");
+    }
     const retained = await normalizedReceiptSource(asset, `receipt-${runtime.now()}.jpg`);
     const previous = runtime.beginSessionTransition();
     let next: ReceiptSessionRow;
@@ -115,7 +122,7 @@ export function createReceiptIntakeWorkflow(runtime: ReceiptIntakeWorkflowRuntim
 
   async function restoreReceiptSource(asset: ReceiptImageAsset): Promise<void> {
     const session = runtime.currentSession();
-    if (!session) return;
+    if (!session || isManualReceiptSource(session.source_uri)) return;
     const retained = await normalizedReceiptSource(asset, `receipt-${runtime.now()}.jpg`);
     let next: ReceiptSessionRow;
     try {
@@ -200,9 +207,54 @@ export function createReceiptIntakeWorkflow(runtime: ReceiptIntakeWorkflowRuntim
     await replayRecoveryUpload(upload);
   }
 
+  async function replayManualPurchase(session: ReceiptSessionRow | null): Promise<void> {
+    if (!session || !isManualReceiptSource(session.source_uri) || session.status !== "selected") return;
+    const operationId = manualReceiptOperationId(session.id);
+    const queued = await runtime.outboxOperation(operationId);
+    if (!queued || queued.kind !== "receipt_manual_draft_create") {
+      runtime.setMessage("The saved purchase needs recovery before it can be submitted.");
+      return;
+    }
+    if (queued.state === "failed") {
+      runtime.setMessage("Review the rejected manual purchase in Kitchen before starting again.");
+      return;
+    }
+    const dispatched = await runtime.replayThroughOperation(operationId);
+    await runtime.refreshLocal();
+    if (runtime.activeSessionId() !== session.id) return;
+    if (dispatched?.kind === "receipt_manual_draft_create") {
+      const draft = dispatched.result as ReviewDraft;
+      if (runtime.activeDraftId() === draft.id && runtime.isIntakeCurrent()) runtime.setScreen("review");
+      return;
+    }
+    const remaining = await runtime.outboxOperation(operationId);
+    runtime.setMessage(remaining?.state === "failed"
+      ? "Review the rejected manual purchase in Kitchen."
+      : "Manual purchase saved locally and queued for retry.");
+  }
+
+  async function retryManualPurchase(): Promise<void> {
+    await replayManualPurchase(runtime.currentSession());
+  }
+
+  async function submitManualPurchase(evidence: ManualReceiptEvidence): Promise<void> {
+    if (runtime.currentSession()) throw new Error("Finish the active receipt first.");
+    const previous = runtime.beginSessionTransition();
+    let next: ReceiptSessionRow;
+    try {
+      next = await runtime.createManualSession(evidence);
+    } catch (reason) {
+      runtime.restoreSessionTransition(previous);
+      throw reason;
+    }
+    runtime.activateSession(next);
+    await runtime.refreshLocal();
+    await replayManualPurchase(next);
+  }
+
   async function analyzeReceipt(): Promise<void> {
     const session = runtime.currentSession();
-    if (!session) return;
+    if (!session || isManualReceiptSource(session.source_uri)) return;
     const sessionId = session.id;
     const operationId = `receipt-draft:${sessionId}`;
     const payload: ReceiptDraftCreatePayload = {
@@ -276,6 +328,8 @@ export function createReceiptIntakeWorkflow(runtime: ReceiptIntakeWorkflowRuntim
 
   return {
     startReceiptSession,
+    submitManualPurchase,
+    retryManualPurchase,
     restoreReceiptSource,
     enqueueRecoveryUpload,
     submitRecoveryUpload,

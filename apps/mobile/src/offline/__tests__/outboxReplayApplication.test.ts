@@ -185,6 +185,21 @@ test("receipt draft replay publishes the reviewed draft only while the durable s
   assert.deepEqual(stale.draftWrites, []);
 });
 
+test("confirmed manual creation replay completes its session without reopening review", async () => {
+  const payload = { sessionId: "session-a", evidence: { storeName: "Market", purchasedAt: "2026-12-02T10:00:00.000Z", printedTotalMinor: 199, lines: [{ label: "Apples", quantity: { value: 1, unit: "piece" as const }, paidMinor: 199 }] } };
+  const result = { ...draft(), status: "confirmed" as const };
+  const active = harness();
+  await createOutboxReplayApplication(active.runtime).apply({ kind: "receipt_manual_draft_create", payload, result }, { operation_id: "receipt-manual:session-a" });
+  assert.deepEqual(active.events, ["mark-review:session-a:draft-a", "complete:session-a", "active-session:none", "active-draft:none"]);
+  assert.deepEqual(active.draftWrites, []);
+  assert.deepEqual(active.screens, ["kitchen"]);
+  const stale = harness();
+  stale.setActiveSessionGuard(false);
+  await createOutboxReplayApplication(stale.runtime).apply({ kind: "receipt_manual_draft_create", payload, result }, { operation_id: "receipt-manual:session-a" });
+  assert.deepEqual(stale.events, ["mark-review:session-a:draft-a", "complete:session-a"]);
+  assert.deepEqual(stale.screens, []);
+});
+
 test("partial confirmation writes pantry before rotating the durable confirmation operation", async () => {
   const h = harness();
 

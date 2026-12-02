@@ -44,12 +44,22 @@ export function createOutboxReplayApplication<
     dispatched: ReplayDispatchResult,
     row: { operation_id: string },
   ): Promise<void> {
-    if (dispatched.kind === "receipt_draft_create") {
+    if (dispatched.kind === "receipt_draft_create" || dispatched.kind === "receipt_manual_draft_create") {
       const nextDraft = dispatched.result as ReviewDraft;
+      const prior = await runtime.receiptSession(dispatched.payload.sessionId);
       await runtime.markReceiptForReview({
         sessionId: dispatched.payload.sessionId,
         serverDraftId: nextDraft.id,
       });
+      if (dispatched.kind === "receipt_manual_draft_create" && nextDraft.status === "confirmed") {
+        await runtime.completeReceiptSession(dispatched.payload.sessionId);
+        if (runtime.isActiveReceiptSession(dispatched.payload.sessionId)) {
+          runtime.setActiveSession(null);
+          runtime.setActiveDraft(null);
+          runtime.setScreen("kitchen");
+        }
+        return;
+      }
       const [nextSession, currentSession] = await Promise.all([
         runtime.receiptSession(dispatched.payload.sessionId),
         runtime.activeReceiptSession(),
@@ -59,7 +69,9 @@ export function createOutboxReplayApplication<
         && currentSession?.id === dispatched.payload.sessionId
         && nextSession?.server_draft_id === nextDraft.id
       ) {
-        runtime.setActiveDraft(nextDraft);
+        if (dispatched.kind === "receipt_draft_create" || !prior?.server_draft_id || runtime.activeDraftId() !== nextDraft.id) {
+          runtime.setActiveDraft(nextDraft);
+        }
         runtime.setActiveSession(nextSession);
       }
       return;

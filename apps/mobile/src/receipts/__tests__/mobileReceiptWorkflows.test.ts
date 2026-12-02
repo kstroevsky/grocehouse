@@ -32,6 +32,7 @@ function bindings(createSession: MobileReceiptWorkflowData["createSession"]) {
   const events: string[] = [];
 
   const data: MobileReceiptWorkflowData = {
+    createManualSession: async () => { throw new Error("Unexpected manual session"); },
     createSession,
     replaceSessionSource: async (sessionId, source) => {
       events.push(`replace-source:${sessionId}:${source.uri}`);

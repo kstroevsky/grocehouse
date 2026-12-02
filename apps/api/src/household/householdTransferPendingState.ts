@@ -1,3 +1,4 @@
+import { createManualReceiptDraftRequestSchema } from "@groceries/contracts";
 import { canonicalJson } from "../canonicalJson.js";
 
 export const HOUSEHOLD_TRANSFER_PENDING_STATE_CONTENT = "mobile_outbox_v1";
@@ -22,6 +23,7 @@ export interface HouseholdTransferPendingState {
 
 const SUPPORTED_PENDING_KINDS = new Set([
   "receipt_draft_create",
+  "receipt_manual_draft_create",
   "confirm_purchase",
   "receipt_duplicate_review",
   "receipt_line_amount",
@@ -80,6 +82,15 @@ function decodePendingOperation(value: unknown, index: number): HouseholdTransfe
     throw new Error(`${label}.payloadJson must contain valid JSON`);
   }
   if (canonicalJson(parsedPayload) !== payloadJson) throw new Error(`${label}.payloadJson must use canonical JSON`);
+  if (kind === "receipt_manual_draft_create") {
+    const payload = objectValue(parsedPayload, `${label}.payloadJson`);
+    const sessionId = requiredString(payload.sessionId, `${label}.sessionId`);
+    if (operationId !== `receipt-manual:${sessionId}` || operationId.length > 200
+      || Object.keys(payload).some((key) => key !== "sessionId" && key !== "evidence")
+      || !createManualReceiptDraftRequestSchema.omit({ operationId: true }).safeParse(payload.evidence).success) {
+      throw new Error(`${label} has invalid manual purchase data`);
+    }
+  }
   const payloadHash = requiredString(row.payloadHash, `${label}.payloadHash`);
   if (payloadHash !== pendingPayloadDigest(payloadJson)) throw new Error(`${label}.payloadHash does not match payloadJson`);
   const eventAt = requiredString(row.eventAt, `${label}.eventAt`);
@@ -107,10 +118,13 @@ export function decodeHouseholdTransferPendingOperations(input: unknown): Househ
   if (!Array.isArray(input)) throw new Error("pendingOperations must be an array");
   const operations = input.map(decodePendingOperation);
   const seen = new Set<string>();
+  let receiptCreationCount = 0;
   for (const operation of operations) {
     if (seen.has(operation.operationId)) throw new Error(`pending operation ${operation.operationId} is duplicated`);
     seen.add(operation.operationId);
+    if (operation.kind === "receipt_draft_create" || operation.kind === "receipt_manual_draft_create") receiptCreationCount += 1;
   }
+  if (receiptCreationCount > 1) throw new Error("Pending transfer state contains multiple active receipt sessions");
   return operations;
 }
 

@@ -1,3 +1,8 @@
+import {
+  createManualReceiptDraftRequestSchema,
+  type CreateManualReceiptDraftRequest,
+} from "@groceries/contracts";
+import { manualReceiptOperationId } from "../localDb/receiptSessionSource";
 import type { StocktakeSession } from "@groceries/domain";
 
 export type OutboxState = "pending" | "sending" | "failed";
@@ -34,6 +39,26 @@ export interface ReceiptDraftCreatePayload {
   sessionId: string;
   uri: string;
   originalName: string;
+}
+
+export type ManualReceiptEvidence = Omit<CreateManualReceiptDraftRequest, "operationId">;
+
+export interface ManualReceiptDraftCreatePayload {
+  sessionId: string;
+  evidence: ManualReceiptEvidence;
+}
+
+export function manualReceiptDraftPayload(payload: unknown, operationId: string): ManualReceiptDraftCreatePayload {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    throw new InvalidOutboxOperationError(`Outbox operation ${operationId} has invalid manual purchase data`);
+  }
+  const record = payload as Record<string, unknown>;
+  const sessionId = requiredString(record, "sessionId", operationId);
+  const parsed = createManualReceiptDraftRequestSchema.omit({ operationId: true }).safeParse(record.evidence);
+  if (operationId !== manualReceiptOperationId(sessionId) || operationId.length > 200 || !parsed.success || Object.keys(record).some((key) => key !== "sessionId" && key !== "evidence")) {
+    throw new InvalidOutboxOperationError(`Outbox operation ${operationId} has invalid manual purchase data`);
+  }
+  return { sessionId, evidence: parsed.data };
 }
 
 export interface StockActionPayload {
@@ -167,6 +192,7 @@ export interface ReceiptRecoveryRejectionPayload {
 export type ReplayDispatchResult =
   | { kind: "confirm_purchase"; result: unknown; payload: ConfirmPurchasePayload }
   | { kind: "receipt_draft_create"; result: unknown; payload: ReceiptDraftCreatePayload }
+  | { kind: "receipt_manual_draft_create"; result: unknown; payload: ManualReceiptDraftCreatePayload }
   | { kind: "receipt_duplicate_review"; result: unknown; payload: ReceiptDuplicateReviewPayload }
   | { kind: "receipt_line_amount"; result: unknown; payload: ReceiptLineAmountPayload }
   | { kind: "receipt_printed_total"; result: unknown; payload: ReceiptPrintedTotalPayload }
@@ -192,6 +218,7 @@ export interface ReplayTransport {
   createReceiptDraft(
     args: ReceiptDraftCreatePayload & { operationId: string; eventAt: string; attempts: number },
   ): Promise<unknown>;
+  createManualReceiptDraft(args: CreateManualReceiptDraftRequest): Promise<unknown>;
   resolveDuplicateReview(args: ReceiptDuplicateReviewPayload & { operationId: string; eventAt: string }): Promise<unknown>;
   updateDraftLineAmount(args: ReceiptLineAmountPayload & { operationId: string; eventAt: string }): Promise<unknown>;
   updateDraftPrintedTotal(args: ReceiptPrintedTotalPayload & { operationId: string; eventAt: string }): Promise<unknown>;
@@ -367,6 +394,13 @@ export async function dispatchOutboxOperation(
     throw new InvalidOutboxOperationError(`Outbox operation ${row.operation_id} payload digest does not match`);
   }
   const payload = recordPayload(row);
+  if (row.kind === "receipt_manual_draft_create") {
+    const command = manualReceiptDraftPayload(payload, row.operation_id);
+    const request = createManualReceiptDraftRequestSchema.safeParse({ ...command.evidence, operationId: row.operation_id });
+    if (!request.success) throw new InvalidOutboxOperationError(`Outbox operation ${row.operation_id} has invalid manual purchase identity`);
+    const result = await transport.createManualReceiptDraft(request.data);
+    return { kind: "receipt_manual_draft_create", result, payload: command };
+  }
   if (row.kind === "receipt_draft_create") {
     const command: ReceiptDraftCreatePayload = {
       sessionId: requiredString(payload, "sessionId", row.operation_id),

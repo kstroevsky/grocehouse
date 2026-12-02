@@ -2,6 +2,7 @@ import type { SQLiteDatabase } from "expo-sqlite";
 import type { AccessContext } from "../household/accessContext";
 import {
   assertOperationPayloadCompatible,
+  manualReceiptDraftPayload,
   recoveredOutboxState,
   replayablePendingPrefix,
   serializeOutboxPayload,
@@ -9,6 +10,7 @@ import {
   type ReceiptDraftCreatePayload,
 } from "../offline/outbox";
 import { activeReceiptSessionKey } from "./keys";
+import { MANUAL_RECEIPT_SOURCE_URI, MANUAL_RECEIPT_SOURCE_NAME } from "./receiptSessionSource";
 
 export interface OutboxRow extends OutboxRecord {
   next_retry_at: string | null;
@@ -36,6 +38,7 @@ export interface HouseholdTransferPendingState {
 
 const TRANSFERABLE_OUTBOX_KINDS = new Set([
   "receipt_draft_create",
+  "receipt_manual_draft_create",
   "confirm_purchase",
   "receipt_duplicate_review",
   "receipt_line_amount",
@@ -106,6 +109,11 @@ interface TransferredReceiptSession {
 }
 
 function transferredReceiptSession(operation: HouseholdTransferPendingOperation): TransferredReceiptSession | null {
+  if (operation.kind === "receipt_manual_draft_create") {
+    const payload = manualReceiptDraftPayload(JSON.parse(operation.payloadJson), operation.operationId);
+    return { operationId: operation.operationId, sessionId: payload.sessionId, uri: MANUAL_RECEIPT_SOURCE_URI,
+      originalName: MANUAL_RECEIPT_SOURCE_NAME, updatedAt: operation.createdAt };
+  }
   if (operation.kind !== "receipt_draft_create") return null;
   const payload = JSON.parse(operation.payloadJson) as Partial<ReceiptDraftCreatePayload>;
   if (
@@ -153,6 +161,7 @@ export async function snapshotHouseholdTransferPendingOutbox(
       createdAt: row.created_at,
     };
     validateTransferOperation(operation);
+    if (operation.kind === "receipt_manual_draft_create") transferredReceiptSession(operation);
     return operation;
   });
 }
@@ -469,14 +478,30 @@ export async function discardFailedOperation(
   access: AccessContext,
   operationId: string,
 ): Promise<void> {
-  const result = await db.runAsync(
-    `DELETE FROM outbox_items
-      WHERE household_id=? AND member_id=? AND operation_id=? AND state='failed'`,
-    access.householdId,
-    access.memberId,
-    operationId,
-  );
-  if (result.changes !== 1) throw new Error(`Failed operation ${operationId} is no longer available for recovery`);
+  await db.withExclusiveTransactionAsync(async (transaction) => {
+    const row = await outboxOperation(transaction, access, operationId);
+    if (!row || row.state !== "failed") throw new Error(`Failed operation ${operationId} is no longer available for recovery`);
+    if (row.kind === "receipt_manual_draft_create") {
+      const { sessionId } = manualReceiptDraftPayload(JSON.parse(row.payload_json), operationId);
+      // A rejected creation can be abandoned, but a bound or confirmed draft
+      // must retain its local session. Creation alone never commits a purchase.
+      const removed = await transaction.runAsync(
+        `DELETE FROM receipt_sessions WHERE household_id=? AND member_id=? AND id=?
+          AND status='selected' AND server_draft_id IS NULL AND source_uri=?`,
+        access.householdId, access.memberId, sessionId, MANUAL_RECEIPT_SOURCE_URI,
+      );
+      if (removed.changes !== 1) throw new Error("The manual purchase is already bound to review or no longer available.");
+      await transaction.runAsync(
+        `DELETE FROM local_meta WHERE key=? AND value=?`, activeReceiptSessionKey(access), sessionId,
+      );
+    }
+    const result = await transaction.runAsync(
+      `DELETE FROM outbox_items
+        WHERE household_id=? AND member_id=? AND operation_id=? AND state='failed'`,
+      access.householdId, access.memberId, operationId,
+    );
+    if (result.changes !== 1) throw new Error(`Failed operation ${operationId} is no longer available for recovery`);
+  });
 }
 
 export async function enqueueSampleOperation(db: SQLiteDatabase, access: AccessContext): Promise<string> {

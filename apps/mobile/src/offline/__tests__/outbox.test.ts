@@ -41,6 +41,7 @@ function row(overrides: Partial<OutboxRecord> = {}): OutboxRecord {
 
 const unexpectedFreshnessTransport = {
   createReceiptDraft: async () => { throw new Error("unexpected receipt draft creation"); },
+  createManualReceiptDraft: async () => { throw new Error("unexpected manual draft creation"); },
   resolveDuplicateReview: async () => { throw new Error("unexpected duplicate review"); },
   updateDraftPrintedTotal: async () => { throw new Error("unexpected printed total edit"); },
   updateDraftLineAmount: async () => { throw new Error("unexpected receipt amount edit"); },
@@ -58,7 +59,7 @@ const unexpectedFreshnessTransport = {
   recordPrintedExpiry: async () => { throw new Error("unexpected printed expiry"); },
   recordFreshnessAssessment: async () => { throw new Error("unexpected freshness assessment"); },
 } satisfies Pick<ReplayTransport,
-  "createReceiptDraft" | "resolveDuplicateReview" | "updateDraftPrintedTotal" | "updateDraftLineAmount"
+  "createReceiptDraft" | "createManualReceiptDraft" | "resolveDuplicateReview" | "updateDraftPrintedTotal" | "updateDraftLineAmount"
   | "resolveDraftLineProduct"
   | "lookupDraftLineBarcode" | "chooseDraftLineSearchProduct" | "uploadRecoveryPhoto"
   | "assignRecoveryCandidate" | "rejectRecoveryCandidate"

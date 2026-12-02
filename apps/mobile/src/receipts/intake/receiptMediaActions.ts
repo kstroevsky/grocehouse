@@ -1,5 +1,7 @@
 import type { PendingRecoveryUpload, ReceiptImageAsset } from "./receiptIntakeWorkflow";
 
+import type { ManualReceiptEvidence } from "../../offline/outbox";
+
 interface ReceiptMediaPickerResult {
   canceled: boolean;
   assets?: ReceiptImageAsset[] | null;
@@ -11,6 +13,8 @@ interface ReceiptMediaIntake {
   enqueueRecoveryUpload(asset: ReceiptImageAsset): Promise<void>;
   submitRecoveryUpload(upload: PendingRecoveryUpload): Promise<void>;
   analyzeReceipt(): Promise<void>;
+  submitManualPurchase(evidence: ManualReceiptEvidence): Promise<void>;
+  retryManualPurchase(): Promise<void>;
 }
 
 export interface ReceiptMediaActionsRuntime {
@@ -85,5 +89,7 @@ export function createReceiptMediaActions(runtime: ReceiptMediaActionsRuntime) {
     chooseRecoveryPhoto,
     takeRecoveryPhoto,
     analyzeReceipt,
+    submitManualPurchase: (evidence: ManualReceiptEvidence) => runtime.runBusy(() => runtime.intake.submitManualPurchase(evidence)),
+    retryManualPurchase: () => runtime.runBusy(() => runtime.intake.retryManualPurchase()),
   };
 }

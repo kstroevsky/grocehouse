@@ -30,6 +30,8 @@ function runtime(overrides: Partial<ReceiptMediaActionsRuntime> = {}) {
       submitRecoveryUpload: async (upload) => {
         calls.push(`retry:${upload.operationId}`);
       },
+      submitManualPurchase: async () => { throw new Error("Unexpected manual purchase"); },
+      retryManualPurchase: async () => { throw new Error("Unexpected manual retry"); },
       analyzeReceipt: async () => {
         calls.push("analyze");
       },

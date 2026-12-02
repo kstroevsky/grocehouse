@@ -14,6 +14,7 @@ import {
   clearOperation,
   completeReceiptSession,
   createReceiptSession,
+  createManualReceiptSession,
   discardFailedOperation,
   enqueueOperation,
   householdSnapshotRevision,
@@ -1131,4 +1132,73 @@ test("completing receipt sessions preserves history and does not clear a newer a
   } finally {
     testDatabase.close();
   }
+});
+
+const manualEvidence = {
+  storeName: "Local market", purchasedAt: "2026-12-02T10:00:00.000Z", printedTotalMinor: 399,
+  lines: [{ label: "Apples", quantity: { value: 0.75, unit: "kg" as const }, paidMinor: 399 }],
+};
+
+test("manual purchase creation is atomic, scoped, and transferable across restarts", async () => {
+  const source = await openMigratedDatabase();
+  const destinationPath = temporaryDatabasePath();
+  let destination = await openMigratedDatabase(destinationPath.filename);
+  try {
+    source.failNextRunContaining("INSERT OR REPLACE INTO local_meta");
+    await assert.rejects(createManualReceiptSession(source.database, householdA, manualEvidence));
+    assert.equal(await activeReceiptSession(source.database, householdA), null);
+    assert.equal((await unresolvedOutbox(source.database, householdA)).length, 0);
+    const session = await createManualReceiptSession(source.database, householdA, manualEvidence);
+    const operationId = `receipt-manual:${session.id}`;
+    await assert.rejects(createManualReceiptSession(source.database, householdA, manualEvidence));
+    await assert.rejects(createReceiptSession(source.database, householdA, { uri: "file:///image.jpg", name: "image.jpg" }));
+    assert.equal(await activeReceiptSession(source.database, householdAOtherMember), null);
+    const operations = await snapshotHouseholdTransferPendingOutbox(source.database, householdA);
+    assert.equal(operations.length, 1);
+    assert.equal(operations[0]?.operationId, operationId);
+    assert.deepEqual(JSON.parse(operations[0]!.payloadJson), { sessionId: session.id, evidence: manualEvidence });
+    const pending = { content: "mobile_outbox_v1" as const, memberId: householdA.memberId, operations };
+    assert.deepEqual(await restoreHouseholdTransferPendingOutbox(destination.database, householdA, pending), { inserted: 1, existing: 0 });
+    destination.close();
+    destination = await openMigratedDatabase(destinationPath.filename);
+    assert.equal((await activeReceiptSession(destination.database, householdA))?.source_uri, "manual:purchase");
+    assert.deepEqual(await restoreHouseholdTransferPendingOutbox(destination.database, householdA, pending), { inserted: 0, existing: 1 });
+    await markReceiptForReview(destination.database, householdA, { sessionId: session.id, serverDraftId: "draft-manual" });
+    await assert.rejects(markReceiptForReview(destination.database, householdA, { sessionId: session.id, serverDraftId: "different-draft" }));
+    await completeReceiptSession(destination.database, householdA, session.id);
+    await clearOperation(destination.database, householdA, operationId);
+    assert.deepEqual(await restoreHouseholdTransferPendingOutbox(destination.database, householdA, pending), { inserted: 0, existing: 1 });
+    assert.equal(await activeReceiptSession(destination.database, householdA), null);
+    assert.equal((await unresolvedOutbox(destination.database, householdA)).length, 0);
+  } finally {
+    source.close();
+    destination.close();
+    destinationPath.cleanup();
+  }
+});
+
+
+test("discarding a rejected manual purchase is atomic and protects bound sessions", async () => {
+  const db = await openMigratedDatabase();
+  try {
+    const session = await createManualReceiptSession(db.database, householdA, manualEvidence);
+    const id = `receipt-manual:${session.id}`;
+    assert.equal(await markOperationSending(db.database, householdA, id), true);
+    await markOperationFailed(db.database, householdA, id, "Invalid evidence");
+    await assert.rejects(discardFailedOperation(db.database, householdAOtherMember, id));
+    db.failNextRunContaining("DELETE FROM outbox_items");
+    await assert.rejects(discardFailedOperation(db.database, householdA, id));
+    assert.equal((await activeReceiptSession(db.database, householdA))?.id, session.id);
+    assert.equal((await outboxOperation(db.database, householdA, id))?.state, "failed");
+    await discardFailedOperation(db.database, householdA, id);
+    assert.equal(await activeReceiptSession(db.database, householdA), null);
+    assert.equal((await unresolvedOutbox(db.database, householdA)).length, 0);
+    const bound = await createManualReceiptSession(db.database, householdA, manualEvidence);
+    const boundId = `receipt-manual:${bound.id}`;
+    await markReceiptForReview(db.database, householdA, { sessionId: bound.id, serverDraftId: "bound-draft" });
+    assert.equal(await markOperationSending(db.database, householdA, boundId), true);
+    await markOperationFailed(db.database, householdA, boundId, "Rejected");
+    await assert.rejects(discardFailedOperation(db.database, householdA, boundId));
+    assert.equal((await activeReceiptSession(db.database, householdA))?.server_draft_id, "bound-draft");
+  } finally { db.close(); }
 });

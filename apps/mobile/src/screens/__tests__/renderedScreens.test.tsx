@@ -2153,6 +2153,8 @@ test("receipt intake exposes the real image actions and disables them until the 
 
   const view = render(
     <ReceiptIntakeScreen
+      onSubmitManual={jest.fn()}
+      onRetryManual={jest.fn()}
       session={null}
       sourceAvailable
       busy={false}
@@ -2172,6 +2174,8 @@ test("receipt intake exposes the real image actions and disables them until the 
 
   view.rerender(
     <ReceiptIntakeScreen
+      onSubmitManual={jest.fn()}
+      onRetryManual={jest.fn()}
       session={null}
       sourceAvailable
       busy={false}
@@ -2197,6 +2201,8 @@ test("receipt intake offers source recovery and blocks analysis when retained me
   const onRestoreSource = jest.fn();
   render(
     <ReceiptIntakeScreen
+      onSubmitManual={jest.fn()}
+      onRetryManual={jest.fn()}
       session={receiptSessionForRender()}
       sourceAvailable={false}
       busy={false}
@@ -2712,4 +2718,35 @@ test("stocktake withholds photo-count prefill while compatible quantities still 
     "Multiple photo quantities match Whole milk. Review them or capture another view before using a photo count.",
   )).toBeTruthy();
   expect(screen.queryAllByRole("button", { name: /^Use .* (count|estimate)$/ })).toHaveLength(0);
+});
+
+
+test("manual intake validates editable evidence and submits decimal-comma quantities and amounts", () => {
+  const onSubmitManual = jest.fn();
+  const onRetryManual = jest.fn();
+  const props = { sourceAvailable: false, busy: false, databaseReady: true, message: null, error: null,
+    onAnalyze: jest.fn(), onSubmitManual, onRetryManual, onTakePhoto: jest.fn(), onChooseImage: jest.fn(), onRestoreSource: jest.fn(), onBack: jest.fn() };
+  const view = render(<ReceiptIntakeScreen {...props} session={null} />);
+  fireEvent.press(screen.getByRole("button", { name: "Enter purchase manually" }));
+  fireEvent.press(screen.getByRole("button", { name: "Review manual purchase" }));
+  expect(screen.getByRole("alert")).toBeTruthy();
+  expect(onSubmitManual).not.toHaveBeenCalled();
+  fireEvent.changeText(screen.getByLabelText("Store name"), " Market ");
+  fireEvent.changeText(screen.getByLabelText("Purchase date and time"), "2026-12-02 10:15");
+  fireEvent.changeText(screen.getByLabelText("Paid total"), "3,99");
+  fireEvent.changeText(screen.getByLabelText("Item 1 name"), "Apples");
+  fireEvent.changeText(screen.getByLabelText("Item 1 quantity"), "0,75");
+  fireEvent.press(screen.getByRole("button", { name: "Item 1 unit kg" }));
+  fireEvent.changeText(screen.getByLabelText("Item 1 paid amount"), "3,99");
+  fireEvent.press(screen.getByRole("button", { name: "Add item" }));
+  fireEvent.press(screen.getByRole("button", { name: "Remove item 2" }));
+  fireEvent.press(screen.getByRole("button", { name: "Review manual purchase" }));
+  expect(onSubmitManual).toHaveBeenCalledWith({ storeName: "Market", purchasedAt: new Date("2026-12-02T10:15").toISOString(),
+    printedTotalMinor: 399, lines: [{ label: "Apples", quantity: { value: 0.75, unit: "kg" }, paidMinor: 399 }] });
+  view.rerender(<ReceiptIntakeScreen {...props} session={{ ...receiptSessionForRender(), source_uri: "manual:purchase", source_name: "Manual purchase", server_draft_id: null }} />);
+  expect(screen.queryByRole("button", { name: "Restore receipt image" })).toBeNull();
+  fireEvent.press(screen.getByRole("button", { name: "Retry manual purchase" }));
+  expect(onRetryManual).toHaveBeenCalledTimes(1);
+  view.rerender(<ReceiptIntakeScreen {...props} session={{ ...receiptSessionForRender(), source_uri: "manual:purchase", source_name: "Manual purchase", server_draft_id: "draft-manual" }} />);
+  expect(screen.getByRole("button", { name: "Continue manual purchase review" })).toBeTruthy();
 });

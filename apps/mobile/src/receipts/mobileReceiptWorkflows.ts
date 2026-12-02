@@ -17,6 +17,7 @@ import {
 import {
   activeReceiptSession,
   createReceiptSession,
+  createManualReceiptSession,
   enqueueOperation,
   outboxOperation,
   reconcileReceiptDraftSession,
@@ -47,6 +48,7 @@ interface CurrentRef<T> {
 }
 
 export interface MobileReceiptWorkflowData {
+  createManualSession(evidence: Parameters<typeof createManualReceiptSession>[2]): Promise<ReceiptSessionRow>;
   createSession(source: Parameters<typeof createReceiptSession>[2]): Promise<ReceiptSessionRow>;
   replaceSessionSource(
     sessionId: string,
@@ -161,6 +163,7 @@ export function createMobileReceiptWorkflowsFromBindings(
     setActiveSession: state.setActiveSession,
     setActiveDraft: state.setActiveDraft,
     createSession: data.createSession,
+    createManualSession: data.createManualSession,
     replaceSessionSource: data.replaceSessionSource,
     normalizeReceiptImage: state.normalizeReceiptImage,
     releaseNormalizedReceiptImage: state.releaseNormalizedReceiptImage,
@@ -258,6 +261,7 @@ export function createMobileReceiptWorkflows(
 ) {
   const data: MobileReceiptWorkflowData = {
     createSession: (source) => createReceiptSession(database, access, source),
+    createManualSession: (evidence) => createManualReceiptSession(database, access, evidence),
     replaceSessionSource: (sessionId, source) => replaceReceiptSessionSource(database, access, sessionId, source),
     replaceQueuedReceiptDraftSource: (operationId, payload) => replaceReceiptDraftCreatePayload(
       database,

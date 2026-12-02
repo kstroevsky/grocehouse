@@ -1,3 +1,4 @@
+import type { CreateManualReceiptDraftRequest } from "@groceries/contracts";
 import { mobileRequestHeaders } from "../household/requestIdentity";
 import { API_BASE, requestJson, requestMobileResponseJson } from "./request";
 import type { ConfirmDraftResult, ExternalProductCandidate, ProductDetail, RecoveryPhoto, ReviewDraft } from "./types";
@@ -49,6 +50,14 @@ export async function createImageDraft(args: {
     body: form,
     },
   );
+  return reviewDraftFromResponse(result);
+}
+
+export async function createManualReceiptDraft(args: CreateManualReceiptDraftRequest): Promise<ReviewDraft> {
+  const result = await requestJson<ReceiptDraftResponse>("/receipt-drafts/manual", {
+    method: "POST",
+    body: JSON.stringify(args),
+  });
   return reviewDraftFromResponse(result);
 }
 

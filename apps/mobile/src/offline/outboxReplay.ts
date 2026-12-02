@@ -7,6 +7,8 @@ import {
   chooseDraftLineSearchProduct,
   correctStock,
   createImageDraft,
+  createManualReceiptDraft,
+  fetchDraft,
   createStocktake,
   lookupDraftLineBarcode,
   openLot,
@@ -39,6 +41,8 @@ interface MobileReplayTransportDependencies {
   receiptSourceAvailable(uri: string): boolean;
   retryAcceptedReceiptIntake(sessionId: string): Promise<unknown | null>;
   createImageDraft(args: Parameters<typeof createImageDraft>[0]): Promise<unknown>;
+  createManualReceiptDraft: typeof createManualReceiptDraft;
+  fetchDraft: typeof fetchDraft;
   uploadRecoveryPhoto(args: Parameters<typeof uploadRecoveryPhoto>[0]): Promise<unknown>;
 }
 
@@ -69,6 +73,17 @@ export function createMobileReplayTransport(
   const uploadReceiptRecoveryPhoto = overrides.uploadRecoveryPhoto ?? uploadRecoveryPhoto;
 
   return {
+    createManualReceiptDraft: async (args) => {
+      const created = await (overrides.createManualReceiptDraft ?? createManualReceiptDraft)(args);
+      // Idempotent creation replay returns its original snapshot. Load the
+      // latest server revision before making the draft actionable.
+      try {
+        return await (overrides.fetchDraft ?? fetchDraft)(created.id);
+      } catch (reason) {
+        // Creation succeeded. Keep the same durable identity until review can be loaded.
+        throw new Error("Manual purchase saved on server; review could not be loaded", { cause: reason });
+      }
+    },
     confirmPurchase: ({ draftId, reviewRevision, productMatchRevision, lineIds, operationId, eventAt }) =>
       confirmDraft({ id: draftId, reviewRevision, productMatchRevision }, operationId, lineIds, eventAt),
     createReceiptDraft: async ({ sessionId, uri, originalName, operationId, attempts }) => {
@@ -294,7 +309,10 @@ export function createOutboxReplayCoordinator<Row extends OutboxRecord>(
     } catch (reason) {
       const message = reason instanceof Error ? reason.message : String(reason);
       await serializeLocalMutation(async () => {
-        if (replayFailureState(reason) === "failed") {
+        const manualRejection = row.kind === "receipt_manual_draft_create"
+          && !(reason instanceof InvalidOutboxOperationError)
+          && !(row.attempts === 0 && reason instanceof ApiRequestError && [400, 422].includes(reason.status));
+        if (!manualRejection && replayFailureState(reason) === "failed") {
           await runtime.markFailed(row.operation_id, message);
         } else {
           await runtime.markPending(row.operation_id, message);
