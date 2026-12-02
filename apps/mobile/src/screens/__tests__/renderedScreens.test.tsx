@@ -1773,6 +1773,8 @@ test("history preserves matching metrics and each history row type", () => {
         corrections: 1,
         lineAmountEdits: 2,
         printedTotalEdits: 1,
+        confirmationActions: 2,
+        recoveryPhotos: 1,
         barcodeScans: 2,
         externalSearches: 3,
         manualQueryCharacters: 12,
@@ -1791,6 +1793,8 @@ test("history preserves matching metrics and each history row type", () => {
             corrections: 1,
             lineAmountEdits: 1,
             printedTotalEdits: 1,
+            confirmationActions: 1,
+            recoveryPhotos: 1,
             barcodeScans: 1,
             externalSearches: 2,
             manualQueryCharacters: 8,
@@ -1809,6 +1813,8 @@ test("history preserves matching metrics and each history row type", () => {
             corrections: 0,
             lineAmountEdits: 1,
             printedTotalEdits: 0,
+            confirmationActions: 1,
+            recoveryPhotos: 0,
             barcodeScans: 1,
             externalSearches: 1,
             manualQueryCharacters: 4,
@@ -1858,7 +1864,8 @@ test("history preserves matching metrics and each history row type", () => {
   expect(screen.getByText("Repeat retailer visits · match corrections/session")).toBeTruthy();
   expect(screen.getByText("0.0 (0/3)")).toBeTruthy();
   expect(screen.getByText("Amount edits · printed-total edits")).toBeTruthy();
-  expect(screen.getByText("2 · 1")).toBeTruthy();
+  expect(screen.getByText("Confirmation actions · recovery photos")).toBeTruthy();
+  expect(screen.getAllByText("2 · 1")).toHaveLength(2);
   expect(screen.getByText("First visit per retailer · tracked receipt edits/session")).toBeTruthy();
   expect(screen.getByText("3.0 (3/1)")).toBeTruthy();
   expect(screen.getByText("Repeat retailer visits · tracked receipt edits/session")).toBeTruthy();

@@ -1034,14 +1034,31 @@ test("matching metrics read model matches public reads and stays household scope
       ('metrics-edit-first-amount-2','receipt_line_amount','hash:first:amount:2','committed',$1::jsonb,now(),$4,'metrics-edit-first-amount-2'),
       ('metrics-edit-first-total-1','receipt_printed_total','hash:first:total:1','committed',$1::jsonb,now(),$4,'metrics-edit-first-total-1'),
       ('metrics-edit-repeat-amount-1','receipt_line_amount','hash:repeat:amount:1','committed',$2::jsonb,now(),$4,'metrics-edit-repeat-amount-1'),
-      ('metrics-edit-other-total-1','receipt_printed_total','hash:other:total:1','committed',$3::jsonb,now(),$5,'metrics-edit-other-total-1')`,
+      ('metrics-edit-other-total-1','receipt_printed_total','hash:other:total:1','committed',$3::jsonb,now(),$5,'metrics-edit-other-total-1'),
+      ('metrics-confirm-first-1','confirm_purchase','hash:first:confirm:1','committed',$6::jsonb,now(),$4,'metrics-confirm-first-1'),
+      ('metrics-confirm-first-2','confirm_purchase','hash:first:confirm:2','committed',$6::jsonb,now(),$4,'metrics-confirm-first-2'),
+      ('metrics-confirm-repeat-1','confirm_purchase','hash:repeat:confirm:1','committed',$7::jsonb,now(),$4,'metrics-confirm-repeat-1'),
+      ('metrics-confirm-other-1','confirm_purchase','hash:other:confirm:1','committed',$8::jsonb,now(),$5,'metrics-confirm-other-1')`,
     [
       JSON.stringify({ draft: { id: firstDraft.id } }),
       JSON.stringify({ draft: { id: secondDraft.id } }),
       JSON.stringify({ draft: { id: otherHouseholdDraft.id } }),
       householdOne,
       householdTwo,
+      JSON.stringify({ receiptDraftId: firstDraft.id }),
+      JSON.stringify({ receiptDraftId: secondDraft.id }),
+      JSON.stringify({ receiptDraftId: otherHouseholdDraft.id }),
     ],
+  );
+  await db.query(
+    `INSERT INTO receipt_recovery_photos
+      (id, household_id, receipt_draft_id, client_photo_id, media_storage_key, original_name,
+       content_type, size_bytes, sha256, created_by_member_id)
+     VALUES
+      ('metrics-photo-first-1',$1,$2,'photo-first-1','media:first:1','first.jpg','image/jpeg',1,'sha:first:1',$5),
+      ('metrics-photo-repeat-1',$1,$3,'photo-repeat-1','media:repeat:1','repeat.jpg','image/jpeg',1,'sha:repeat:1',$5),
+      ('metrics-photo-other-1',$4,$6,'photo-other-1','media:other:1','other.jpg','image/jpeg',1,'sha:other:1',$7)`,
+    [householdOne, firstDraft.id, secondDraft.id, householdTwo, memberA, otherHouseholdDraft.id, accessC.memberId],
   );
 
   const first = await app.inject({ method: "GET", url: "/matching-metrics", headers: headers(accessB) });
@@ -1064,6 +1081,8 @@ test("matching metrics read model matches public reads and stays household scope
     corrections: 7,
     lineAmountEdits: 3,
     printedTotalEdits: 1,
+    confirmationActions: 3,
+    recoveryPhotos: 2,
     barcodeScans: 8,
     externalSearches: 8,
     manualQueryCharacters: 9,
@@ -1082,6 +1101,8 @@ test("matching metrics read model matches public reads and stays household scope
         corrections: 6,
         lineAmountEdits: 2,
         printedTotalEdits: 1,
+        confirmationActions: 2,
+        recoveryPhotos: 1,
         barcodeScans: 7,
         externalSearches: 8,
         manualQueryCharacters: 9,
@@ -1100,6 +1121,8 @@ test("matching metrics read model matches public reads and stays household scope
         corrections: 1,
         lineAmountEdits: 1,
         printedTotalEdits: 0,
+        confirmationActions: 1,
+        recoveryPhotos: 1,
         barcodeScans: 1,
         externalSearches: 0,
         manualQueryCharacters: 0,
@@ -1111,6 +1134,8 @@ test("matching metrics read model matches public reads and stays household scope
   assert.equal(secondDirect.sessions, 1);
   assert.equal(secondDirect.lineAmountEdits, 0);
   assert.equal(secondDirect.printedTotalEdits, 1);
+  assert.equal(secondDirect.confirmationActions, 1);
+  assert.equal(secondDirect.recoveryPhotos, 1);
   assert.equal(secondDirect.retailerCohorts.first.sessions, 1);
   assert.equal(secondDirect.retailerCohorts.first.lineAmountEdits, 0);
   assert.equal(secondDirect.retailerCohorts.first.printedTotalEdits, 1);
@@ -1119,6 +1144,8 @@ test("matching metrics read model matches public reads and stays household scope
   assert.equal(emptyDirect.sessions, 0);
   assert.equal(emptyDirect.lineAmountEdits, 0);
   assert.equal(emptyDirect.printedTotalEdits, 0);
+  assert.equal(emptyDirect.confirmationActions, 0);
+  assert.equal(emptyDirect.recoveryPhotos, 0);
   assert.equal(emptyDirect.repeatAliasHitRate, null);
   assert.equal(emptyDirect.falsePreselectionRate, null);
   assert.equal(emptyDirect.retailerCohorts.first.sessions, 0);
