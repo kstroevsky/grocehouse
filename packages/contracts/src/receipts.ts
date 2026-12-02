@@ -82,6 +82,23 @@ export const createFixtureDraftRequestSchema = z.object({
 
 export type CreateFixtureDraftRequest = z.infer<typeof createFixtureDraftRequestSchema>;
 
+export const createManualReceiptDraftRequestSchema = z.object({
+  operationId: z.string().min(8).max(200),
+  storeName: z.string().trim().min(1).max(200),
+  purchasedAt: z.string().datetime(),
+  printedTotalMinor: z.number().int().nonnegative().max(100_000_000).nullable(),
+  lines: z.array(z.object({
+    label: z.string().trim().min(1).max(300),
+    quantity: quantitySchema.refine(({ value, unit }) =>
+      value <= 1_000_000 && (unit !== "piece" || Number.isInteger(value)),
+      "Quantity must be bounded and pieces must be whole numbers"),
+    paidMinor: z.number().int().nonnegative().max(1_000_000),
+  }).strict()).min(1).max(100),
+}).strict();
+
+export type CreateManualReceiptDraftRequest = z.infer<typeof createManualReceiptDraftRequestSchema>;
+
+
 export const confirmDraftRequestSchema = z.object({
   operationId: z.string().min(8),
   reviewRevision: z.number().int().nonnegative().optional(),

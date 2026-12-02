@@ -157,7 +157,7 @@ function requiredSize(row: HouseholdBackupRow, field: string, label: string): nu
 
 function receiptSourceMediaReference(row: HouseholdBackupRow, index: number): MediaReference | null {
   const label = `tables.receipt_sources[${index}]`;
-  const descriptorOnly = row.kind === "fixture" || row.kind === "fixture-reference";
+  const descriptorOnly = row.kind === "fixture" || row.kind === "fixture-reference" || row.kind === "manual-entry";
   if (
     descriptorOnly
     && row.media_storage_key == null

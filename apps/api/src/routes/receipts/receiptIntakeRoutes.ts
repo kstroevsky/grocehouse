@@ -1,5 +1,7 @@
 import {
   createFixtureDraftRequestSchema,
+  createManualReceiptDraftRequestSchema,
+  type CreateManualReceiptDraftRequest,
   type CreateFixtureDraftRequest,
 } from "@groceries/contracts";
 import type { ReceiptDraft } from "@groceries/domain";
@@ -13,6 +15,24 @@ type FixtureDraftCreator = (
   access: AccessContext,
   body: CreateFixtureDraftRequest,
 ) => Promise<ReceiptDraft>;
+
+export function registerManualReceiptDraftRoute(
+  app: FastifyInstance,
+  dependencies: {
+    accessFor(request: FastifyRequest): AccessContext;
+    apiError: ApiError;
+    createManualDraft(access: AccessContext, body: CreateManualReceiptDraftRequest): Promise<Record<string, unknown>>;
+  },
+): void {
+  app.post("/receipt-drafts/manual", async (request) => {
+    const access = dependencies.accessFor(request);
+    const parsed = createManualReceiptDraftRequestSchema.safeParse(request.body);
+    if (!parsed.success) {
+      throw dependencies.apiError(400, parsed.error.issues[0]?.message ?? "Invalid manual purchase");
+    }
+    return dependencies.createManualDraft(access, parsed.data);
+  });
+}
 
 export type ReceiptIntakeRoutesService = ReceiptIntakeService;
 
