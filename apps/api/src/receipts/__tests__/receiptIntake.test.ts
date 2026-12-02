@@ -357,10 +357,11 @@ test("image intake survives extraction failure and retries with stable source id
       state: string;
       attempt_count: number;
       last_error: string | null;
+      completed_at: string | Date | null;
       source_count: number;
       draft_count: number;
     } & Record<string, unknown>>(
-      `SELECT i.state, i.attempt_count, i.last_error,
+      `SELECT i.state, i.attempt_count, i.last_error, i.completed_at,
               (SELECT count(*)::int FROM receipt_sources) AS source_count,
               (SELECT count(*)::int FROM receipt_drafts) AS draft_count
          FROM receipt_intakes i
@@ -370,6 +371,7 @@ test("image intake survives extraction failure and retries with stable source id
     assert.equal(failedState.rows[0]?.state, "failed");
     assert.equal(Number(failedState.rows[0]?.attempt_count), 1);
     assert.match(failedState.rows[0]?.last_error ?? "", /simulated provider failure/);
+    assert.equal(failedState.rows[0]?.completed_at, null);
     assert.equal(Number(failedState.rows[0]?.source_count), 1);
     assert.equal(Number(failedState.rows[0]?.draft_count), 0);
 
@@ -390,6 +392,16 @@ test("image intake survives extraction failure and retries with stable source id
     const draftId = retried.json<{ draft: { id: string } }>().draft.id;
     assert.equal(draftId, "draft:durable-intake-001");
     assert.equal(extractorCalls, 2);
+
+    const completedState = await db.query<{
+      state: string;
+      completed_at: string | Date | null;
+    } & Record<string, unknown>>(
+      `SELECT state, completed_at FROM receipt_intakes WHERE client_intake_id=$1`,
+      ["durable-intake-001"],
+    );
+    assert.equal(completedState.rows[0]?.state, "completed");
+    assert.notEqual(completedState.rows[0]?.completed_at, null);
 
     const attempts = await db.query<{
       attempt_number: number;
