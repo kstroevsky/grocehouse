@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { CreateFixtureDraftRequest } from "@groceries/contracts";
+import type { CreateFixtureDraftRequest, CreateManualReceiptDraftRequest } from "@groceries/contracts";
 import {
   evaluateReceiptIntegrity,
   type PriceBasis,
@@ -9,14 +9,18 @@ import {
 import type { Database, DatabaseSession } from "../db/client.js";
 import {
   normalizeProductAliasLabel,
+  provisionalProductId,
   normalizeRetailerScope,
   resolveProductAliasesWithStats,
 } from "../products/productAliases.js";
 import {
   type AccessContext,
   householdScopedId,
+  operationStorageId,
   LEGACY_HOUSEHOLD_ID,
 } from "../household/accessContext.js";
+
+import { lockOperationKey, payloadHash, readExistingOperation } from "../operationIntents.js";
 
 type FixtureReceipts = Readonly<Record<"edeka" | "kaufland", ReceiptDraft>>;
 
@@ -283,8 +287,10 @@ export async function persistExtractedImageDraft(
   sourceId: string,
   sourceSha256: string,
   extracted: ReceiptDraft,
+  sourceKind: "image" | "manual-entry" = "image",
 ): Promise<void> {
-  const draftId = householdScopedId("draft", access.householdId, intakeId);
+  const manual = sourceKind === "manual-entry";
+  const draftId = householdScopedId(manual ? "manual-draft" : "draft", access.householdId, intakeId);
   if (extracted.id !== draftId) throw new Error("Receipt extractor returned an unexpected draft identity");
 
   const alreadyCreated = await tx.query<{ id: string } & Record<string, unknown>>(
@@ -331,7 +337,9 @@ export async function persistExtractedImageDraft(
          explicit_count, product_id, price_basis_json, confidence, source_region, product_resolution)
        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14::jsonb,$15,$16::jsonb,$17)`,
       [
-        candidateStorageId(access.householdId, intakeId, line.id),
+        manual
+          ? householdScopedId("manual-candidate", access.householdId, `${intakeId}:${line.id}`)
+          : candidateStorageId(access.householdId, intakeId, line.id),
         draftId,
         line.sequence,
         line.rawText,
@@ -351,15 +359,82 @@ export async function persistExtractedImageDraft(
       ],
     );
   }
-  await initializeMatchingMetrics(
-    tx,
-    access.householdId,
-    draftId,
-    extracted.storeName,
-    resolvedLines,
-    aliasResolution.eligibleCount,
-    aliasResolution.hitCount,
-  );
+  if (!manual) {
+    await initializeMatchingMetrics(
+      tx,
+      access.householdId,
+      draftId,
+      extracted.storeName,
+      resolvedLines,
+      aliasResolution.eligibleCount,
+      aliasResolution.hitCount,
+    );
+  }
+}
+
+export async function createManualReceiptDraft(
+  db: Database,
+  access: AccessContext,
+  body: CreateManualReceiptDraftRequest,
+): Promise<Record<string, unknown>> {
+  const { operationId, ...evidence } = body;
+  const purchasedAt = new Date(evidence.purchasedAt).toISOString();
+  const normalizedEvidence = { ...evidence, purchasedAt };
+  const hash = payloadHash({ kind: "receipt_manual_draft_create", evidence: normalizedEvidence });
+  const storageId = operationStorageId(access.householdId, operationId);
+  const draftId = householdScopedId("manual-draft", access.householdId, operationId);
+  const sourceId = householdScopedId("manual-source", access.householdId, operationId);
+
+  return db.transaction(async (tx) => {
+    await lockOperationKey(tx, storageId);
+    const prior = await readExistingOperation(tx, access.householdId, operationId, hash);
+    if (prior) return prior;
+
+    const sourceSha256 = payloadHash(normalizedEvidence);
+    await lockOperationKey(tx, `manual-receipt:${access.householdId}:${sourceSha256}`);
+    const draft: ReceiptDraft = {
+      id: draftId,
+      storeName: evidence.storeName,
+      purchasedAt,
+      currency: "EUR",
+      printedTotal: evidence.printedTotalMinor === null
+        ? null
+        : { minor: evidence.printedTotalMinor, currency: "EUR" },
+      parser: { provider: "manual-entry", version: "1" },
+      lines: evidence.lines.map((line, index) => {
+        const paid = { minor: line.paidMinor, currency: "EUR" as const };
+        const quantity = line.quantity;
+        const priceBasis: PriceBasis = quantity.unit === "piece"
+          ? { kind: "piece", paid, pieces: quantity.value }
+          : { kind: quantity.unit === "g" || quantity.unit === "kg" ? "mass" : "volume", paid, quantity };
+        return {
+          id: String(index),
+          sequence: index,
+          rawText: line.label,
+          role: "stock",
+          paidAmount: paid,
+          acquisitionQuantity: quantity,
+          priceBasis,
+          productId: provisionalProductId(evidence.storeName, line.label),
+          confidence: 1,
+        };
+      }),
+    };
+    await tx.query(
+      `INSERT INTO receipt_sources(id, household_id, kind, original_name, sha256, created_at)
+       VALUES($1,$2,'manual-entry','Manual purchase',$3,now())`,
+      [sourceId, access.householdId, sourceSha256],
+    );
+    await persistExtractedImageDraft(tx, access, operationId, sourceId, sourceSha256, draft, "manual-entry");
+    const result = { draft: await loadDraft(tx, draftId, access.householdId) };
+    await tx.query(
+      `INSERT INTO operation_intents
+        (id, household_id, client_operation_id, kind, payload_hash, state, original_event_at, result_json)
+       VALUES($1,$2,$3,'receipt_manual_draft_create',$4,'committed',now(),$5::jsonb)`,
+      [storageId, access.householdId, operationId, hash, JSON.stringify(result)],
+    );
+    return result;
+  });
 }
 
 export async function createDeterministicFixtureDraft(

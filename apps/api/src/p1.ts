@@ -59,7 +59,7 @@ import { registerStocktakeRoutes } from "./routes/inventory/stocktakeRoutes.js";
 import { registerReceiptReviewRoutes } from "./routes/receipts/receiptReviewRoutes.js";
 import { registerReceiptRecoveryRoutes } from "./routes/receipts/receiptRecoveryRoutes.js";
 import { registerReceiptConfirmationRoutes } from "./routes/receipts/receiptConfirmationRoutes.js";
-import { registerReceiptIntakeRoutes } from "./routes/receipts/receiptIntakeRoutes.js";
+import { registerManualReceiptDraftRoute, registerReceiptIntakeRoutes } from "./routes/receipts/receiptIntakeRoutes.js";
 import {
   registerReceiptProductDecisionRoutes,
   registerReceiptProductLookupRoutes,
@@ -70,6 +70,7 @@ import {
 } from "./household/accessContext.js";
 import {
   createDeterministicFixtureDraft,
+  createManualReceiptDraft,
   loadDraft,
   persistExtractedImageDraft,
   scopeProvisionalProductId,
@@ -189,6 +190,12 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
     if (!access) throw apiError(500, "Request access context was not initialized");
     return access;
   };
+
+  registerManualReceiptDraftRoute(app, {
+    accessFor,
+    apiError,
+    createManualDraft: (access, body) => createManualReceiptDraft(db, access, body),
+  });
 
   const fixtureReceipts = dependencies.fixtureReceipts;
   if (receiptExtraction) {
