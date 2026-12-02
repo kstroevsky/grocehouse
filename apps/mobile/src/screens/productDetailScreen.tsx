@@ -19,6 +19,67 @@ const PRODUCT_FACT_LABELS: Record<string, string> = {
   nutriments: "Nutrition",
 };
 
+const CORE_NUTRIMENT_FIELDS = [
+  "energy-kcal_100g",
+  "proteins_100g",
+  "fat_100g",
+  "carbohydrates_100g",
+] as const;
+
+function canonicalFactValue(value: unknown): string {
+  if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "undefined";
+  if (Array.isArray(value)) return `[${value.map(canonicalFactValue).join(",")}]`;
+  const record = value as Record<string, unknown>;
+  return `{${Object.keys(record).sort().map((key) => `${JSON.stringify(key)}:${canonicalFactValue(record[key])}`).join(",")}}`;
+}
+
+function usableFactValue(detail: ProductDetail, fieldName: string): unknown {
+  const fields = detail.fields.filter((field) => field.fieldName === fieldName);
+  const override = fields.find((field) => field.userOverride);
+  if (override) return override.value;
+
+  const values = fields
+    .map((field) => field.value)
+    .filter((value) => value !== null && value !== undefined);
+  if (values.length === 0) return undefined;
+  const firstValue = canonicalFactValue(values[0]);
+  return values.every((value) => canonicalFactValue(value) === firstValue) ? values[0] : undefined;
+}
+
+function hasUsableFact(detail: ProductDetail, fieldNames: readonly string[]): boolean {
+  return fieldNames.some((fieldName) => usableFactValue(detail, fieldName) !== undefined);
+}
+
+function nutritionCoverageLabel(detail: ProductDetail): string {
+  const value = usableFactValue(detail, "nutriments");
+  if (!value || typeof value !== "object") return "Unknown";
+  const values = value as Record<string, unknown>;
+  const knownCount = CORE_NUTRIMENT_FIELDS.filter((nutrient) => {
+    const candidate = values[nutrient];
+    return typeof candidate === "number" && Number.isFinite(candidate) && candidate >= 0;
+  }).length;
+  if (knownCount === 0) return "Unknown";
+  if (knownCount < CORE_NUTRIMENT_FIELDS.length) {
+    return `Partial · ${knownCount}/${CORE_NUTRIMENT_FIELDS.length} core fields`;
+  }
+  return "Known";
+}
+
+function productFactCoverage(detail: ProductDetail): Array<{ label: string; status: string }> {
+  const coverage = [
+    { label: "Ingredients", status: hasUsableFact(detail, ["ingredients"]) ? "Known" : "Unknown" },
+    { label: "Allergens", status: hasUsableFact(detail, ["allergens"]) ? "Known" : "Unknown" },
+    { label: "Nutrition per 100 g", status: nutritionCoverageLabel(detail) },
+  ];
+  if (detail.product.kind === "packaged") {
+    coverage.unshift(
+      { label: "Package quantity", status: hasUsableFact(detail, ["quantity_text", "package_quantity"]) ? "Known" : "Unknown" },
+      { label: "Pack count", status: hasUsableFact(detail, ["pack_count"]) ? "Known" : "Unknown" },
+    );
+  }
+  return coverage;
+}
+
 function manualOverrideValue(detail: ProductDetail, fieldName: string): unknown {
   return detail.fields.find((field) => field.fieldName === fieldName && field.provider === "manual" && field.userOverride)?.value
     ?? detail.fields.find((field) => field.fieldName === fieldName && field.userOverride)?.value;
@@ -88,6 +149,7 @@ export function ProductDetailScreen(props: {
 }) {
   const product = props.detail.product;
   const savedProductFacts = props.detail.fields.filter((field) => PRODUCT_FACT_LABELS[field.fieldName]);
+  const factCoverage = productFactCoverage(props.detail);
   const initialNutriments = manualNutrimentsValue(props.detail);
   const [ingredients, setIngredients] = useState(() => manualTextValue(props.detail, "ingredients"));
   const [allergens, setAllergens] = useState(() => manualTextValue(props.detail, "allergens"));
@@ -145,6 +207,14 @@ export function ProductDetailScreen(props: {
               ))}
             </View>
           )}
+        </View>
+
+        <Text style={styles.sectionTitle}>Product fact coverage</Text>
+        <View style={styles.card}>
+          {factCoverage.map((fact) => (
+            <Text key={fact.label} style={styles.note}>{fact.label} · {fact.status}</Text>
+          ))}
+          <Text style={styles.note}>Unknown means no usable saved evidence is available for that fact.</Text>
         </View>
 
         <Text style={styles.sectionTitle}>Saved product facts</Text>

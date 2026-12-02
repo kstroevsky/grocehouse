@@ -1874,6 +1874,11 @@ test("product detail keeps barcode-dependent refresh disabled and exposes error 
 
   expect(screen.getByRole("button", { name: "Refresh public prices" })).toBeDisabled();
   expect(screen.getByRole("button", { name: "Refresh web product facts" })).toBeDisabled();
+  expect(screen.getByText("Package quantity · Unknown")).toBeTruthy();
+  expect(screen.getByText("Pack count · Unknown")).toBeTruthy();
+  expect(screen.getByText("Ingredients · Unknown")).toBeTruthy();
+  expect(screen.getByText("Allergens · Unknown")).toBeTruthy();
+  expect(screen.getByText("Nutrition per 100 g · Unknown")).toBeTruthy();
   expect(screen.getByText("No saved product facts yet.")).toBeTruthy();
   expect(screen.getByText("No public price observations saved.")).toBeTruthy();
   expect(screen.getByText("No external product fields have been saved yet.")).toBeTruthy();
@@ -1963,9 +1968,126 @@ test("product detail surfaces saved package and nutrition facts with their sourc
   expect(screen.getByText("Pack count")).toBeTruthy();
   expect(screen.getAllByText("2").length).toBeGreaterThan(0);
   expect(screen.getByText("Nutrition")).toBeTruthy();
+  expect(screen.getByText("Package quantity · Known")).toBeTruthy();
+  expect(screen.getByText("Pack count · Known")).toBeTruthy();
+  expect(screen.getByText("Ingredients · Unknown")).toBeTruthy();
+  expect(screen.getByText("Allergens · Unknown")).toBeTruthy();
+  expect(screen.getByText("Nutrition per 100 g · Partial · 2/4 core fields")).toBeTruthy();
   expect(screen.getAllByText(/energy-kcal_100g/).length).toBeGreaterThan(0);
   expect(screen.getAllByText(/keenable/).length).toBeGreaterThan(0);
   expect(screen.getAllByText(/stocktake_label .* confidence 88%/).length).toBeGreaterThan(0);
+});
+
+test("product fact coverage suppresses conflicting provider values and honors manual overrides", () => {
+  const detail = packagedProductDetail("4006381333931");
+  render(
+    <ProductDetailScreen
+      detail={{
+        ...detail,
+        fields: [
+          {
+            fieldName: "quantity_text",
+            value: "500 ml",
+            provider: "openfoodfacts",
+            providerRecordId: "4006381333931",
+            fetchedAt: "2026-11-30T12:00:00.000Z",
+            userOverride: false,
+          },
+          {
+            fieldName: "quantity_text",
+            value: "1 l",
+            provider: "keenable",
+            providerRecordId: "https://example.test/product",
+            fetchedAt: "2026-11-30T13:00:00.000Z",
+            userOverride: false,
+          },
+          {
+            fieldName: "pack_count",
+            value: 2,
+            provider: "openfoodfacts",
+            providerRecordId: "4006381333931",
+            fetchedAt: "2026-11-30T12:00:00.000Z",
+            userOverride: false,
+          },
+          {
+            fieldName: "pack_count",
+            value: 2,
+            provider: "stocktake_label",
+            providerRecordId: "stocktake-1:label-1:proposal-1",
+            fetchedAt: "2026-11-30T13:00:00.000Z",
+            userOverride: false,
+          },
+          {
+            fieldName: "ingredients",
+            value: "Milk",
+            provider: "openfoodfacts",
+            providerRecordId: "4006381333931",
+            fetchedAt: "2026-11-30T12:00:00.000Z",
+            userOverride: false,
+          },
+          {
+            fieldName: "ingredients",
+            value: "Oats",
+            provider: "manual",
+            providerRecordId: "household:legacy",
+            fetchedAt: "2026-11-30T14:00:00.000Z",
+            userOverride: true,
+          },
+          {
+            fieldName: "allergens",
+            value: "Milk",
+            provider: "openfoodfacts",
+            providerRecordId: "4006381333931",
+            fetchedAt: "2026-11-30T12:00:00.000Z",
+            userOverride: false,
+          },
+          {
+            fieldName: "allergens",
+            value: "Soy",
+            provider: "keenable",
+            providerRecordId: "https://example.test/product",
+            fetchedAt: "2026-11-30T13:00:00.000Z",
+            userOverride: false,
+          },
+          {
+            fieldName: "nutriments",
+            value: { "energy-kcal_100g": 64, proteins_100g: 3.4, fat_100g: 1.5, carbohydrates_100g: 8.2 },
+            provider: "openfoodfacts",
+            providerRecordId: "4006381333931",
+            fetchedAt: "2026-11-30T12:00:00.000Z",
+            userOverride: false,
+          },
+          {
+            fieldName: "nutriments",
+            value: { "energy-kcal_100g": 70, proteins_100g: 3.4, fat_100g: 1.5, carbohydrates_100g: 8.2 },
+            provider: "stocktake_label",
+            providerRecordId: "stocktake-1:label-1:proposal-1",
+            fetchedAt: "2026-11-30T13:00:00.000Z",
+            userOverride: false,
+          },
+        ],
+      }}
+      busy={false}
+      usdaQuery=""
+      usdaCandidates={[]}
+      message={null}
+      error={null}
+      onRefreshPrices={jest.fn()}
+      onRefreshWebFacts={jest.fn()}
+      onSaveManualField={jest.fn()}
+      onUsdaQueryChange={jest.fn()}
+      onSearchGenericFood={jest.fn()}
+      onSelectGenericFood={jest.fn()}
+      onBack={jest.fn()}
+    />,
+  );
+
+  expect(screen.getByText("Package quantity · Unknown")).toBeTruthy();
+  expect(screen.getByText("Pack count · Known")).toBeTruthy();
+  expect(screen.getByText("Ingredients · Known")).toBeTruthy();
+  expect(screen.getByText("Allergens · Unknown")).toBeTruthy();
+  expect(screen.getByText("Nutrition per 100 g · Unknown")).toBeTruthy();
+  expect(screen.getByText("Unknown means no usable saved evidence is available for that fact.")).toBeTruthy();
 });
 
 test("product detail saves manual ingredients, allergens, and partial per-100g nutrition", () => {
