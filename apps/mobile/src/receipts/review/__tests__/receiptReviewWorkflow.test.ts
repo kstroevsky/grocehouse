@@ -9,6 +9,7 @@ import type {
   RecoveryPhoto,
   ReviewDraft,
 } from "../../../api";
+import type { ReceiptReviewControlPressPayload } from "../../../offline/outbox";
 import { createReceiptReviewWorkflow, type ReceiptReviewWorkflowRuntime } from "../receiptReviewWorkflow";
 
 function reviewDraft(id = "draft-a", reviewRevision = 2, productMatchRevision = 3): ReviewDraft {
@@ -59,11 +60,15 @@ function harness(overrides: Partial<ReceiptReviewWorkflowRuntime> = {}) {
   const lookupCalls: Array<{ kind: string; payload: Record<string, unknown> }> = [];
   const recoveryCalls: Array<{ kind: string; payload: Record<string, unknown> }> = [];
   const retryActions: Array<Record<string, unknown>> = [];
+  const controlPresses: ReceiptReviewControlPressPayload[] = [];
   const runtime: ReceiptReviewWorkflowRuntime = {
     currentSession: () => ({ id: "session-a", server_draft_id: currentDraft.id }),
     currentDraft: () => currentDraft,
     isCurrentDraft: () => active,
     queue: {
+      recordReviewControlPress: async (payload) => {
+        controlPresses.push(payload);
+      },
       recordRetryAction: async (payload) => {
         retryActions.push(payload);
       },
@@ -111,8 +116,21 @@ function harness(overrides: Partial<ReceiptReviewWorkflowRuntime> = {}) {
     lookupCalls,
     recoveryCalls,
     retryActions,
+    controlPresses,
   };
 }
+
+test("review control presses are attributed only to the active receipt draft", async () => {
+  const active = harness();
+  await createReceiptReviewWorkflow(active.runtime).recordControlPress("save_reviewed_amount");
+  assert.deepEqual(active.controlPresses, [{ draftId: "draft-a", action: "save_reviewed_amount" }]);
+
+  const stale = harness({
+    currentSession: () => ({ id: "session-a", server_draft_id: "draft-other" }),
+  });
+  await createReceiptReviewWorkflow(stale.runtime).recordControlPress("save_reviewed_amount");
+  assert.deepEqual(stale.controlPresses, []);
+});
 
 test("reviewed amount keeps the captured revision guard and updates the active draft", async () => {
   const h = harness();

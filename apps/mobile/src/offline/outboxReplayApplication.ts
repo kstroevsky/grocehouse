@@ -181,7 +181,7 @@ export function createOutboxReplayApplication<
       return;
     }
 
-    if (dispatched.kind === "receipt_retry_action") return;
+    if (dispatched.kind === "receipt_retry_action" || dispatched.kind === "receipt_review_control_press") return;
 
     await runtime.replacePantryCache(dispatched.result as PantryItem[]);
   }

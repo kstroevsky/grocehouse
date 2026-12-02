@@ -172,6 +172,36 @@ export const receiptRetryActionRequestSchema = z.discriminatedUnion("action", [
 
 export type ReceiptRetryActionRequest = z.infer<typeof receiptRetryActionRequestSchema>;
 
+export const receiptReviewControlPressActionSchema = z.enum([
+  "refresh_recovery_evidence",
+  "retry_recovery_photo_detection",
+  "assign_recovery_evidence",
+  "reject_recovery_evidence",
+  "save_printed_total",
+  "save_reviewed_amount",
+  "create_product",
+  "create_generic_product",
+  "match_product",
+  "search_external_products",
+  "choose_external_product",
+  "import_external_product_for_recovery",
+  "reject_product",
+  "decide_duplicate",
+  "confirm_purchase",
+  "recover_confirmation",
+]);
+
+export type ReceiptReviewControlPressAction = z.infer<typeof receiptReviewControlPressActionSchema>;
+
+export const receiptReviewControlPressRequestSchema = z.object({
+  operationId: z.string().min(8),
+  draftId: z.string().min(1),
+  action: receiptReviewControlPressActionSchema,
+  eventAt: z.string().datetime().optional(),
+});
+
+export type ReceiptReviewControlPressRequest = z.infer<typeof receiptReviewControlPressRequestSchema>;
+
 export const resolveDraftLineProductRequestSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("create"), ...receiptReviewMutationGuardShape, productMatchRevision: z.number().int().nonnegative().optional() }),
   z.object({ action: z.literal("create_generic"), ...receiptReviewMutationGuardShape, productMatchRevision: z.number().int().nonnegative().optional() }),

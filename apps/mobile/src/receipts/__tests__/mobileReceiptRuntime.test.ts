@@ -48,6 +48,7 @@ function actionBindings() {
         analyzeReceipt: async () => undefined,
       },
       review: {
+        recordControlPress: async () => undefined,
         refreshRecoveryEvidence: async () => true,
         retryRecoveryPhotoDetection: async () => true,
         assignRecoveryEvidence: async () => true,

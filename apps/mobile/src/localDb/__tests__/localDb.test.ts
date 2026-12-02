@@ -827,6 +827,38 @@ test("outbox persistence preserves scoped identity, retry transitions, and faile
   }
 });
 
+test("review control telemetry never blocks later state-changing outbox work", async () => {
+  const testDatabase = await openMigratedDatabase();
+  try {
+    await enqueueOperation(testDatabase.database, householdA, {
+      operationId: "review-control-first",
+      kind: "receipt_review_control_press",
+      payload: { draftId: "draft-a", action: "save_reviewed_amount" },
+      eventAt: "2026-11-21T09:30:00.000Z",
+    });
+    await enqueueOperation(testDatabase.database, householdA, {
+      operationId: "stock-action-after-control",
+      kind: "stock_action",
+      payload: { lotId: "lot-apple", quantity: 1, unit: "piece" },
+      eventAt: "2026-11-21T09:31:00.000Z",
+    });
+
+    assert.deepEqual((await pendingOutbox(testDatabase.database, householdA)).map((row) => row.operation_id), [
+      "stock-action-after-control",
+      "review-control-first",
+    ]);
+
+    assert.equal(await markOperationSending(testDatabase.database, householdA, "review-control-first"), true);
+    await markOperationFailed(testDatabase.database, householdA, "review-control-first", "Telemetry rejected");
+
+    assert.deepEqual((await pendingOutbox(testDatabase.database, householdA)).map((row) => row.operation_id), [
+      "stock-action-after-control",
+    ]);
+  } finally {
+    testDatabase.close();
+  }
+});
+
 test("household transfer snapshots unresolved outbox work in replay order without leaking other scopes", async () => {
   const testDatabase = await openMigratedDatabase();
   try {
@@ -924,7 +956,7 @@ test("household transfer snapshots both media-backed pending receipt operations"
   }
 });
 
-test("household transfer round-trips receipt retry telemetry as non-media pending work", async () => {
+test("household transfer round-trips receipt telemetry as non-media pending work", async () => {
   const source = await openMigratedDatabase();
   const destinationPath = temporaryDatabasePath();
   let destination: TestDatabase | null = null;
@@ -935,22 +967,36 @@ test("household transfer round-trips receipt retry telemetry as non-media pendin
       payload: { action: "queued_changes" },
       eventAt: "2026-12-02T09:00:00.000Z",
     });
+    await enqueueOperation(source.database, householdA, {
+      operationId: "transfer-receipt-review-control-1",
+      kind: "receipt_review_control_press",
+      payload: { draftId: "draft-transfer-review-control-1", action: "save_printed_total" },
+      eventAt: "2026-12-02T09:01:00.000Z",
+    });
 
     const operations = await snapshotHouseholdTransferPendingOutbox(source.database, householdA);
     assert.deepEqual(operations.map((operation) => [operation.operationId, operation.kind]), [
       ["transfer-receipt-retry-1", "receipt_retry_action"],
+      ["transfer-receipt-review-control-1", "receipt_review_control_press"],
     ]);
     const pendingState = { content: "mobile_outbox_v1" as const, memberId: householdA.memberId, operations };
 
     destination = await openMigratedDatabase(destinationPath.filename);
     assert.deepEqual(
       await restoreHouseholdTransferPendingOutbox(destination.database, householdA, pendingState),
-      { inserted: 1, existing: 0 },
+      { inserted: 2, existing: 0 },
     );
     const restored = await outboxOperation(destination.database, householdA, "transfer-receipt-retry-1");
     assert.equal(restored?.kind, "receipt_retry_action");
     assert.deepEqual(JSON.parse(restored!.payload_json), { action: "queued_changes" });
     assert.equal(restored?.event_at, "2026-12-02T09:00:00.000Z");
+    const restoredControl = await outboxOperation(destination.database, householdA, "transfer-receipt-review-control-1");
+    assert.equal(restoredControl?.kind, "receipt_review_control_press");
+    assert.deepEqual(JSON.parse(restoredControl!.payload_json), {
+      action: "save_printed_total",
+      draftId: "draft-transfer-review-control-1",
+    });
+    assert.equal(restoredControl?.event_at, "2026-12-02T09:01:00.000Z");
   } finally {
     source.close();
     destination?.close();

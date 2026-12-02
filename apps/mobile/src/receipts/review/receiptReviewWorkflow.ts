@@ -1,4 +1,5 @@
 import type { ReceiptLineCandidate } from "@groceries/domain";
+import type { ReceiptReviewControlPressAction } from "@groceries/contracts";
 import type {
   ExternalProductCandidate,
   ProductDetail,
@@ -7,7 +8,7 @@ import type {
   RecoveryPhoto,
   ReviewDraft,
 } from "../../api";
-import type { ReceiptRetryActionPayload } from "../../offline/outbox";
+import type { ReceiptReviewControlPressPayload, ReceiptRetryActionPayload } from "../../offline/outbox";
 import type {
   ReceiptProductLookupOperationKind,
   ReceiptProductLookupResult,
@@ -21,6 +22,7 @@ interface ReceiptSessionIdentity {
 }
 
 interface ReceiptReviewQueue {
+  recordReviewControlPress(payload: ReceiptReviewControlPressPayload): Promise<void>;
   recordRetryAction(payload: ReceiptRetryActionPayload): Promise<void>;
   queueReviewEdit(
     kind: ReceiptReviewOperationKind,
@@ -78,6 +80,12 @@ function activeContext(runtime: ReceiptReviewWorkflowRuntime) {
 }
 
 export function createReceiptReviewWorkflow(runtime: ReceiptReviewWorkflowRuntime) {
+  async function recordControlPress(action: ReceiptReviewControlPressAction): Promise<void> {
+    const context = activeContext(runtime);
+    if (!context) return;
+    await runtime.queue.recordReviewControlPress({ draftId: context.draftId, action });
+  }
+
   async function savePrintedTotal(printedTotalMinor: number): Promise<void> {
     const context = activeContext(runtime);
     if (!context) return;
@@ -327,6 +335,7 @@ export function createReceiptReviewWorkflow(runtime: ReceiptReviewWorkflowRuntim
   }
 
   return {
+    recordControlPress,
     savePrintedTotal,
     saveReviewedAmount,
     rememberProductIdentity,

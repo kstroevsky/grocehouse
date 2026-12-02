@@ -149,7 +149,23 @@ test("full transfer backup restores retained receipt bytes into a separate insta
     lastError: null,
     createdAt: "2026-11-26T01:51:00.000Z",
   };
-  const pendingState = createHouseholdTransferPendingState(memberId, [pendingOperation, retryOperation]);
+  const controlPressPayloadJson = JSON.stringify({ action: "save_reviewed_amount", draftId: "draft-transfer" });
+  const controlPressOperation = {
+    operationId: "receipt-review-control:transfer",
+    kind: "receipt_review_control_press",
+    payloadJson: controlPressPayloadJson,
+    payloadHash: pendingPayloadDigest(controlPressPayloadJson),
+    eventAt: "2026-11-26T01:52:00.000Z",
+    state: "pending" as const,
+    attempts: 0,
+    lastError: null,
+    createdAt: "2026-11-26T01:52:00.000Z",
+  };
+  const pendingState = createHouseholdTransferPendingState(memberId, [
+    pendingOperation,
+    retryOperation,
+    controlPressOperation,
+  ]);
   const pendingMedia = [{
     operationId: pendingOperation.operationId,
     kind: "receipt_draft_create" as const,

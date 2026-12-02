@@ -68,6 +68,14 @@ function medianTrackedInterventions(metrics: MatchingMetricsCohort): string | nu
     : metrics.medianTrackedInterventionsPerReceipt.toFixed(1);
 }
 
+function medianReviewControlPresses(metrics: MatchingMetricsCohort): string | null {
+  if (metrics.medianReviewControlPressesPerReceipt === undefined) return null;
+  if (metrics.medianReviewControlPressesPerReceipt === null) return "Not measured";
+  return Number.isInteger(metrics.medianReviewControlPressesPerReceipt)
+    ? String(metrics.medianReviewControlPressesPerReceipt)
+    : metrics.medianReviewControlPressesPerReceipt.toFixed(1);
+}
+
 function statisticQuantity(items: HouseholdStatisticsQuantity[]): string {
   if (items.length === 0) return "None recorded";
   const movementCount = items.reduce((total, item) => total + item.movementCount, 0);
@@ -369,6 +377,15 @@ export function HistoryScreen(props: {
                       </Text>
                     </View>
                   ) : null}
+                {props.matchingMetrics.reviewControlPresses !== undefined
+                  && medianReviewControlPresses(props.matchingMetrics) !== null ? (
+                    <View style={styles.metricRow}>
+                      <Text style={styles.note}>Tracked actionable review-control presses · median per receipt</Text>
+                      <Text style={styles.strong}>
+                        {props.matchingMetrics.reviewControlPresses} · {medianReviewControlPresses(props.matchingMetrics)}
+                      </Text>
+                    </View>
+                  ) : null}
                 <View style={styles.metricRow}>
                   <Text style={styles.note}>Completed reviews · average review time</Text>
                   <Text style={styles.strong}>
@@ -442,6 +459,19 @@ export function HistoryScreen(props: {
                           <View style={styles.metricRow}>
                             <Text style={styles.note}>Repeat retailer visits · median tracked interventions/receipt</Text>
                             <Text style={styles.strong}>{medianTrackedInterventions(props.matchingMetrics.retailerCohorts.repeat)}</Text>
+                          </View>
+                        </>
+                      ) : null}
+                    {medianReviewControlPresses(props.matchingMetrics.retailerCohorts.first) !== null
+                      && medianReviewControlPresses(props.matchingMetrics.retailerCohorts.repeat) !== null ? (
+                        <>
+                          <View style={styles.metricRow}>
+                            <Text style={styles.note}>First visit per retailer · median actionable review-control presses/receipt</Text>
+                            <Text style={styles.strong}>{medianReviewControlPresses(props.matchingMetrics.retailerCohorts.first)}</Text>
+                          </View>
+                          <View style={styles.metricRow}>
+                            <Text style={styles.note}>Repeat retailer visits · median actionable review-control presses/receipt</Text>
+                            <Text style={styles.strong}>{medianReviewControlPresses(props.matchingMetrics.retailerCohorts.repeat)}</Text>
                           </View>
                         </>
                       ) : null}

@@ -52,6 +52,7 @@ const TRANSFERABLE_OUTBOX_KINDS = new Set([
   "receipt_recovery_rejection",
   "receipt_recovery_photo_upload",
   "receipt_retry_action",
+  "receipt_review_control_press",
   "stocktake_create",
   "stocktake_apply",
   "stocktake_cancel",
@@ -565,7 +566,12 @@ export async function pendingOutbox(
   access: AccessContext,
   options: { includeScheduled?: boolean; now?: Date } = {},
 ): Promise<OutboxRow[]> {
-  const pending = replayablePendingPrefix(await unresolvedOutbox(db, access));
+  const unresolved = await unresolvedOutbox(db, access);
+  // Control-press telemetry is durable, but it must never become an ordering barrier for state-changing work.
+  const pending = replayablePendingPrefix([
+    ...unresolved.filter((row) => row.kind !== "receipt_review_control_press"),
+    ...unresolved.filter((row) => row.kind === "receipt_review_control_press"),
+  ]);
   if (options.includeScheduled !== false) return pending;
   const now = (options.now ?? new Date()).toISOString();
   const scheduledIndex = pending.findIndex((row) => row.next_retry_at !== null && row.next_retry_at > now);

@@ -1151,6 +1151,8 @@ test("matching metrics read model matches public reads and stays household scope
     externalSearches: 8,
     trackedInterventions: 30,
     medianTrackedInterventionsPerReceipt: 6,
+    reviewControlPresses: 0,
+    medianReviewControlPressesPerReceipt: 0,
     manualQueryCharacters: 9,
     completedReviews: 2,
     averageReviewDurationMs: 1500,
@@ -1177,6 +1179,8 @@ test("matching metrics read model matches public reads and stays household scope
         externalSearches: 8,
         trackedInterventions: 24,
         medianTrackedInterventionsPerReceipt: 12,
+        reviewControlPresses: 0,
+        medianReviewControlPressesPerReceipt: 0,
         manualQueryCharacters: 9,
         completedReviews: 1,
         averageReviewDurationMs: 2000,
@@ -1203,6 +1207,8 @@ test("matching metrics read model matches public reads and stays household scope
         externalSearches: 0,
         trackedInterventions: 6,
         medianTrackedInterventionsPerReceipt: 6,
+        reviewControlPresses: 0,
+        medianReviewControlPressesPerReceipt: 0,
         manualQueryCharacters: 0,
         completedReviews: 1,
         averageReviewDurationMs: 1000,
@@ -1220,6 +1226,8 @@ test("matching metrics read model matches public reads and stays household scope
   assert.equal(secondDirect.recoveryPhotos, 1);
   assert.equal(secondDirect.trackedInterventions, 3);
   assert.equal(secondDirect.medianTrackedInterventionsPerReceipt, 3);
+  assert.equal(secondDirect.reviewControlPresses, 0);
+  assert.equal(secondDirect.medianReviewControlPressesPerReceipt, 0);
   assert.equal(secondDirect.retryActions, 1);
   assert.equal(secondDirect.queuedReceiptRetryActions, 1);
   assert.equal(secondDirect.recoveryPhotoDetectionRetryActions, 0);
@@ -1238,6 +1246,8 @@ test("matching metrics read model matches public reads and stays household scope
   assert.equal(emptyDirect.recoveryPhotos, 0);
   assert.equal(emptyDirect.trackedInterventions, 0);
   assert.equal(emptyDirect.medianTrackedInterventionsPerReceipt, null);
+  assert.equal(emptyDirect.reviewControlPresses, 0);
+  assert.equal(emptyDirect.medianReviewControlPressesPerReceipt, null);
   assert.equal(emptyDirect.retryActions, 0);
   assert.equal(emptyDirect.queuedReceiptRetryActions, 0);
   assert.equal(emptyDirect.recoveryPhotoDetectionRetryActions, 0);

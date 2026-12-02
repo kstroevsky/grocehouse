@@ -36,6 +36,7 @@ const SUPPORTED_PENDING_KINDS = new Set([
   "receipt_recovery_rejection",
   "receipt_recovery_photo_upload",
   "receipt_retry_action",
+  "receipt_review_control_press",
   "stocktake_create",
   "stocktake_apply",
   "stocktake_cancel",

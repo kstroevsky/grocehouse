@@ -1,4 +1,4 @@
-import type { CreateManualReceiptDraftRequest } from "@groceries/contracts";
+import type { CreateManualReceiptDraftRequest, ReceiptReviewControlPressAction } from "@groceries/contracts";
 import { mobileRequestHeaders } from "../household/requestIdentity";
 import { API_BASE, requestJson, requestMobileResponseJson } from "./request";
 import type { ConfirmDraftResult, ExternalProductCandidate, ProductDetail, RecoveryPhoto, ReviewDraft } from "./types";
@@ -122,6 +122,18 @@ export async function recordReceiptRetryAction(args:
   | { action: "recovery_photo_detection"; draftId: string; photoId: string; operationId: string; eventAt?: string }
 ): Promise<{ recorded: true; action: "queued_changes" | "recovery_photo_detection" }> {
   return requestJson("/receipt-effort/retry-actions", {
+    method: "POST",
+    body: JSON.stringify(args),
+  });
+}
+
+export async function recordReceiptReviewControlPress(args: {
+  draftId: string;
+  action: ReceiptReviewControlPressAction;
+  operationId: string;
+  eventAt?: string;
+}): Promise<{ recorded: true; action: ReceiptReviewControlPressAction; receiptDraftId: string }> {
+  return requestJson("/receipt-effort/review-control-presses", {
     method: "POST",
     body: JSON.stringify(args),
   });

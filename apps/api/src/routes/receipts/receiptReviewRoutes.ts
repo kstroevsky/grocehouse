@@ -1,4 +1,5 @@
 import {
+  receiptReviewControlPressRequestSchema,
   receiptRetryActionRequestSchema,
   resolveDuplicateReviewRequestSchema,
   updateDraftLineRequestSchema,
@@ -71,6 +72,44 @@ export function registerReceiptReviewRoutes(
         ...(body.action === "recovery_photo_detection"
           ? { receiptDraftId: body.draftId, photoId: body.photoId }
           : {}),
+      };
+      await tx.query(
+        `UPDATE operation_intents
+            SET state='committed', result_json=$3::jsonb, updated_at=now()
+          WHERE id=$1 AND household_id=$2`,
+        [storageOperationId, access.householdId, JSON.stringify(result)],
+      );
+      return result;
+    });
+  });
+
+  app.post("/receipt-effort/review-control-presses", async (request) => {
+    const access = accessFor(request);
+    const parsed = receiptReviewControlPressRequestSchema.safeParse(request.body);
+    if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "Invalid receipt review control press");
+    const body = parsed.data;
+    return db.transaction(async (tx) => {
+      const storageOperationId = operationStorageId(access.householdId, body.operationId);
+      const hash = payloadHash({
+        kind: "receipt-review-control-press",
+        receiptDraftId: body.draftId,
+        action: body.action,
+        eventAt: body.eventAt ?? null,
+      });
+      await lockOperationKey(tx, storageOperationId);
+      const prior = await readExistingOperation(tx, access.householdId, body.operationId, hash);
+      if (prior) return prior;
+      await loadDraft(tx, body.draftId, access.householdId);
+      await tx.query(
+        `INSERT INTO operation_intents
+          (id, household_id, client_operation_id, kind, payload_hash, state, original_event_at)
+         VALUES($1,$2,$3,'receipt_review_control_press',$4,'started',$5)`,
+        [storageOperationId, access.householdId, body.operationId, hash, body.eventAt ?? new Date().toISOString()],
+      );
+      const result = {
+        recorded: true,
+        action: body.action,
+        receiptDraftId: body.draftId,
       };
       await tx.query(
         `UPDATE operation_intents
