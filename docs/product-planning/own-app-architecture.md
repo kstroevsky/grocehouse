@@ -353,7 +353,7 @@ The development plan supplies current ordering. These earlier blocks preserve re
 11. **Backup/import and verification:** versioned formats, bounded decode, validate-all-before-write, migration/repair semantics, safe spreadsheet export and evidence/arithmetic verification.
 12. **Household foundations and later extensions:** household/multi-device synchronization and initial statistics support the first release. Three-way shopping-list merge, consent/default design, notification payload policy, and currency-aware price-integrity analytics follow the features that use them.
 
-Separate real-world evidence gates remain open: the 25–40 receipt held-out corpus and an actual optical live-camera EAN/UPC scan. They should not block implementation of the next modules.
+Separate real-world evidence gates remain open: the 25–40 receipt held-out corpus and broader optical live-camera barcode robustness beyond the recorded controlled scan. They should not block implementation of the next modules.
 
 ## 7. Design lessons retained from comparator testing
 
@@ -462,7 +462,7 @@ Label processing preserves calories, protein, fat, carbohydrates, ingredients, n
 
 ### Offline command and change-feed contract
 
-Use a durable local operation record before sending any mutation. Preserve the operation identity, payload digest, original event time, entity identifiers/revisions, household scope, retry state, and known server outcome. A UI retry reuses the same operation. Cached data and pending local effects form a visible provisional view; synchronization replaces acknowledged effects without applying them twice.
+The target contract uses a durable local operation record before sending each supported mutation. Receipt and stock commands already use this pattern; cooking, recipe-to-shopping and prepared-dish actions currently retain unresolved operation identity in memory, so process-death reconciliation remains required for those commands. Preserve the operation identity, payload digest, original event time, entity identifiers/revisions, household scope, retry state, and known server outcome. A UI retry reuses the same operation. Cached data and pending local effects form a visible provisional view; synchronization replaces acknowledged effects without applying them twice.
 
 Server commands validate household access and current preconditions, atomically persist their effects/outcome, and expose committed changes for client refresh. Fetch/replay ordering and change-feed cursor design are implementation choices to prototype. A late cache hydrate cannot overwrite fresher committed or pending local state. Resolve overlapping lot deductions and receipt edits explicitly. Shopping-list merge may use three-way/tombstone semantics when that later feature ships; authoritative stock balances require ledger-aware validation.
 
