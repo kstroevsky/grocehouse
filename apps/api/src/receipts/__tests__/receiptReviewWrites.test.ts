@@ -195,6 +195,54 @@ test("guarded printed-total edits restore missing receipt evidence and replay on
   assert.equal(Number(persisted.rows[0]?.review_revision), draft.reviewRevision + 1);
 });
 
+test("matching metrics count committed amount and printed-total edits once across replay", async (context) => {
+  const { app } = await createTestServer({ databaseUrl: "pglite:" });
+  context.after(() => app.close());
+  const draft = await createDraft(app, "review-effort-metrics-0001");
+  const line = draft.lines.find((candidate) => candidate.rawText === "SPRITE ZERO 1,25L")!;
+  const amountPayload = {
+    operationId: "review-effort-amount-0001",
+    reviewRevision: draft.reviewRevision,
+    paidMinor: line.paidAmount.minor + 1,
+    eventAt: "2026-12-02T08:00:00.000Z",
+  };
+  const amountUrl = `/receipt-drafts/${encodeURIComponent(draft.id)}/lines/${encodeURIComponent(line.id)}`;
+  const amount = await app.inject({ method: "PATCH", url: amountUrl, payload: amountPayload });
+  const amountRetry = await app.inject({ method: "PATCH", url: amountUrl, payload: amountPayload });
+  assert.equal(amount.statusCode, 200, amount.body);
+  assert.deepEqual(amountRetry.json(), amount.json());
+  const afterAmount = amount.json<{ draft: ReviewedDraft }>().draft;
+
+  const totalPayload = {
+    operationId: "review-effort-total-0001",
+    reviewRevision: afterAmount.reviewRevision,
+    printedTotalMinor: draft.printedTotal!.minor + 1,
+    eventAt: "2026-12-02T08:01:00.000Z",
+  };
+  const totalUrl = `/receipt-drafts/${encodeURIComponent(draft.id)}/printed-total`;
+  const total = await app.inject({ method: "PATCH", url: totalUrl, payload: totalPayload });
+  const totalRetry = await app.inject({ method: "PATCH", url: totalUrl, payload: totalPayload });
+  assert.equal(total.statusCode, 200, total.body);
+  assert.deepEqual(totalRetry.json(), total.json());
+
+  const metrics = await app.inject({ method: "GET", url: "/matching-metrics" });
+  assert.equal(metrics.statusCode, 200, metrics.body);
+  const body = metrics.json<{
+    lineAmountEdits: number;
+    printedTotalEdits: number;
+    retailerCohorts: {
+      first: { lineAmountEdits: number; printedTotalEdits: number };
+      repeat: { lineAmountEdits: number; printedTotalEdits: number };
+    };
+  }>();
+  assert.equal(body.lineAmountEdits, 1);
+  assert.equal(body.printedTotalEdits, 1);
+  assert.equal(body.retailerCohorts.first.lineAmountEdits, 1);
+  assert.equal(body.retailerCohorts.first.printedTotalEdits, 1);
+  assert.equal(body.retailerCohorts.repeat.lineAmountEdits, 0);
+  assert.equal(body.retailerCohorts.repeat.printedTotalEdits, 0);
+});
+
 test("guarded product decisions preserve both receipt revisions across replay", async (context) => {
   const { app, db } = await createTestServer({ databaseUrl: "pglite:" });
   context.after(() => app.close());

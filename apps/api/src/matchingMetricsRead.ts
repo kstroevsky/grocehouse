@@ -9,6 +9,8 @@ interface MatchingMetricsRow extends Record<string, unknown> {
   automatic_preselections: number | string;
   wrong_preselections: number | string;
   corrections: number | string;
+  line_amount_edits: number | string;
+  printed_total_edits: number | string;
   barcode_scans: number | string;
   external_searches: number | string;
   manual_query_chars: number | string;
@@ -30,6 +32,8 @@ function summarizeMatchingMetrics(row: MatchingMetricsRow | undefined) {
     wrongPreselections,
     falsePreselectionRate: automaticPreselections > 0 ? wrongPreselections / automaticPreselections : null,
     corrections: Number(row?.corrections ?? 0),
+    lineAmountEdits: Number(row?.line_amount_edits ?? 0),
+    printedTotalEdits: Number(row?.printed_total_edits ?? 0),
     barcodeScans: Number(row?.barcode_scans ?? 0),
     externalSearches: Number(row?.external_searches ?? 0),
     manualQueryCharacters: Number(row?.manual_query_chars ?? 0),
@@ -42,14 +46,27 @@ function summarizeMatchingMetrics(row: MatchingMetricsRow | undefined) {
 
 export async function matchingMetricsSummary(db: DatabaseSession, householdId: string) {
   const result = await db.query<MatchingMetricsRow>(
-    `WITH ranked AS (
+    `WITH review_edits AS (
+       SELECT result_json->'draft'->>'id' AS receipt_draft_id,
+              count(*) FILTER (WHERE kind='receipt_line_amount')::int AS line_amount_edits,
+              count(*) FILTER (WHERE kind='receipt_printed_total')::int AS printed_total_edits
+         FROM operation_intents
+        WHERE household_id=$1
+          AND state='committed'
+          AND kind IN ('receipt_line_amount','receipt_printed_total')
+          AND result_json->'draft'->>'id' IS NOT NULL
+        GROUP BY result_json->'draft'->>'id'
+     ), ranked AS (
        SELECT metrics.*,
+              coalesce(review_edits.line_amount_edits,0)::int AS line_amount_edits,
+              coalesce(review_edits.printed_total_edits,0)::int AS printed_total_edits,
               row_number() OVER (
                 PARTITION BY retailer_scope
-                ORDER BY created_at, receipt_draft_id
+                ORDER BY metrics.created_at, metrics.receipt_draft_id
               ) AS retailer_visit_index
          FROM matching_session_metrics metrics
-        WHERE household_id=$1
+         LEFT JOIN review_edits ON review_edits.receipt_draft_id=metrics.receipt_draft_id
+        WHERE metrics.household_id=$1
      ), cohort_rows AS (
        SELECT 'all'::text AS cohort, ranked.* FROM ranked
        UNION ALL
@@ -63,6 +80,8 @@ export async function matchingMetricsSummary(db: DatabaseSession, householdId: s
             coalesce(sum(automatic_preselection_count),0)::int AS automatic_preselections,
             coalesce(sum(wrong_preselection_count),0)::int AS wrong_preselections,
             coalesce(sum(correction_count),0)::int AS corrections,
+            coalesce(sum(line_amount_edits),0)::int AS line_amount_edits,
+            coalesce(sum(printed_total_edits),0)::int AS printed_total_edits,
             coalesce(sum(barcode_scan_count),0)::int AS barcode_scans,
             coalesce(sum(external_search_count),0)::int AS external_searches,
             coalesce(sum(manual_query_chars),0)::int AS manual_query_chars,

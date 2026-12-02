@@ -382,6 +382,8 @@ export interface MatchingMetricsCohort {
   wrongPreselections: number;
   falsePreselectionRate: number | null;
   corrections: number;
+  lineAmountEdits?: number;
+  printedTotalEdits?: number;
   barcodeScans: number;
   externalSearches: number;
   manualQueryCharacters: number;

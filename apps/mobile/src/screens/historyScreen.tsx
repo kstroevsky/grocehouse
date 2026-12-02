@@ -26,6 +26,18 @@ function matchingCorrectionsPerSession(metrics: MatchingMetricsCohort): string {
   return `${(metrics.corrections / metrics.sessions).toFixed(1)} (${metrics.corrections}/${metrics.sessions})`;
 }
 
+function trackedReceiptEdits(metrics: MatchingMetricsCohort): number | null {
+  if (metrics.lineAmountEdits === undefined || metrics.printedTotalEdits === undefined) return null;
+  return metrics.corrections + metrics.lineAmountEdits + metrics.printedTotalEdits;
+}
+
+function trackedReceiptEditsPerSession(metrics: MatchingMetricsCohort): string | null {
+  const edits = trackedReceiptEdits(metrics);
+  if (edits === null) return null;
+  if (metrics.sessions === 0) return "Not measured";
+  return `${(edits / metrics.sessions).toFixed(1)} (${edits}/${metrics.sessions})`;
+}
+
 function statisticQuantity(items: HouseholdStatisticsQuantity[]): string {
   if (items.length === 0) return "None recorded";
   const movementCount = items.reduce((total, item) => total + item.movementCount, 0);
@@ -297,6 +309,12 @@ export function HistoryScreen(props: {
                   <Text style={styles.note}>Corrections · barcode scans · online searches</Text>
                   <Text style={styles.strong}>{props.matchingMetrics.corrections} · {props.matchingMetrics.barcodeScans} · {props.matchingMetrics.externalSearches}</Text>
                 </View>
+                {props.matchingMetrics.lineAmountEdits !== undefined && props.matchingMetrics.printedTotalEdits !== undefined ? (
+                  <View style={styles.metricRow}>
+                    <Text style={styles.note}>Amount edits · printed-total edits</Text>
+                    <Text style={styles.strong}>{props.matchingMetrics.lineAmountEdits} · {props.matchingMetrics.printedTotalEdits}</Text>
+                  </View>
+                ) : null}
                 <View style={styles.metricRow}>
                   <Text style={styles.note}>Completed reviews · average review time</Text>
                   <Text style={styles.strong}>
@@ -313,9 +331,22 @@ export function HistoryScreen(props: {
                       <Text style={styles.note}>Repeat retailer visits · match corrections/session</Text>
                       <Text style={styles.strong}>{matchingCorrectionsPerSession(props.matchingMetrics.retailerCohorts.repeat)}</Text>
                     </View>
+                    {trackedReceiptEditsPerSession(props.matchingMetrics.retailerCohorts.first) !== null
+                      && trackedReceiptEditsPerSession(props.matchingMetrics.retailerCohorts.repeat) !== null ? (
+                        <>
+                          <View style={styles.metricRow}>
+                            <Text style={styles.note}>First visit per retailer · tracked receipt edits/session</Text>
+                            <Text style={styles.strong}>{trackedReceiptEditsPerSession(props.matchingMetrics.retailerCohorts.first)}</Text>
+                          </View>
+                          <View style={styles.metricRow}>
+                            <Text style={styles.note}>Repeat retailer visits · tracked receipt edits/session</Text>
+                            <Text style={styles.strong}>{trackedReceiptEditsPerSession(props.matchingMetrics.retailerCohorts.repeat)}</Text>
+                          </View>
+                        </>
+                      ) : null}
                   </>
                 ) : null}
-                <Text style={styles.note}>False preselection counts only rejected automatic retailer/history matches. Retailer cohorts use the earliest matching session in each normalized retailer scope as the first visit. Match corrections cover product identity and recovery changes, not amount or printed-total edits. A zero-denominator result is not a passed gate.</Text>
+                <Text style={styles.note}>False preselection counts only rejected automatic retailer/history matches. Retailer cohorts use the earliest matching session in each normalized retailer scope as the first visit. Match corrections cover product identity and recovery changes. Tracked receipt edits add durable amount and printed-total edits, but still exclude taps, waits, confirmations, abandoned imports and other uninstrumented effort. A zero-denominator result is not a passed gate.</Text>
               </View>
             ) : null}
           </>
