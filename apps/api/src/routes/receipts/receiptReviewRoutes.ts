@@ -211,6 +211,7 @@ export function registerReceiptReviewRoutes(
             draftId: request.params.draftId,
             lineId: request.params.lineId,
             paidMinor: body.paidMinor,
+            ...(body.textEntryCharacters !== undefined ? { textEntryCharacters: body.textEntryCharacters } : {}),
             reviewRevision: body.reviewRevision,
             eventAt: body.eventAt ?? null,
           })
@@ -255,7 +256,10 @@ export function registerReceiptReviewRoutes(
         `UPDATE receipt_drafts SET review_revision=review_revision+1 WHERE id=$1 AND household_id=$2`,
         [request.params.draftId, access.householdId],
       );
-      const result = { draft: await loadDraft(tx, request.params.draftId, access.householdId) };
+      const result = {
+        draft: await loadDraft(tx, request.params.draftId, access.householdId),
+        ...(guarded ? { textEntryCharacters: body.textEntryCharacters ?? 0 } : {}),
+      };
       if (guarded) {
         await tx.query(
           `UPDATE operation_intents
@@ -286,6 +290,7 @@ export function registerReceiptReviewRoutes(
             kind: "receipt-printed-total",
             draftId: request.params.draftId,
             printedTotalMinor: body.printedTotalMinor,
+            ...(body.textEntryCharacters !== undefined ? { textEntryCharacters: body.textEntryCharacters } : {}),
             reviewRevision: body.reviewRevision,
             eventAt: body.eventAt ?? null,
           })
@@ -318,7 +323,10 @@ export function registerReceiptReviewRoutes(
           WHERE receipt_draft_id=$2 AND household_id=$3`,
         [body.printedTotalMinor, request.params.draftId, access.householdId],
       );
-      const result = { draft: await loadDraft(tx, request.params.draftId, access.householdId) };
+      const result = {
+        draft: await loadDraft(tx, request.params.draftId, access.householdId),
+        ...(guarded ? { textEntryCharacters: body.textEntryCharacters ?? 0 } : {}),
+      };
       if (guarded) {
         await tx.query(
           `UPDATE operation_intents

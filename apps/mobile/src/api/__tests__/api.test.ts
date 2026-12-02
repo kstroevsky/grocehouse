@@ -840,12 +840,13 @@ test("receipt confirmation preserves revision guards and an optional line subset
 test("printed receipt total edits preserve revision and replay identity", async () => {
   const draft = { id: "draft /one", reviewRevision: 7 };
   await withFetch(() => jsonResponse({ draft: { ...draft, printedTotal: { currency: "EUR", minor: 500 } } }), async (requests) => {
-    await updateDraftPrintedTotal(draft, 500, "printed-total-op-1", "2026-11-22T00:00:00.000Z");
+    await updateDraftPrintedTotal(draft, 500, "printed-total-op-1", "2026-11-22T00:00:00.000Z", 4);
 
     assert.equal(requestUrl(requests[0]).pathname.endsWith("/receipt-drafts/draft%20%2Fone/printed-total"), true);
     assert.equal(requests[0].init?.method, "PATCH");
     assert.deepEqual(requestBody(requests[0]), {
       printedTotalMinor: 500,
+      textEntryCharacters: 4,
       operationId: "printed-total-op-1",
       reviewRevision: 7,
       eventAt: "2026-11-22T00:00:00.000Z",

@@ -151,12 +151,14 @@ export interface ReceiptLineAmountPayload {
   draftId: string;
   lineId: string;
   paidMinor: number;
+  textEntryCharacters?: number;
   reviewRevision: number;
 }
 
 export interface ReceiptPrintedTotalPayload {
   draftId: string;
   printedTotalMinor: number;
+  textEntryCharacters?: number;
   reviewRevision: number;
 }
 
@@ -388,6 +390,15 @@ function requiredNumber(payload: Record<string, unknown>, key: string, operation
   return value;
 }
 
+function optionalTextEntryCharacters(payload: Record<string, unknown>, operationId: string): number | undefined {
+  const value = payload.textEntryCharacters;
+  if (value === undefined) return undefined;
+  if (!Number.isInteger(value) || typeof value !== "number" || value < 0 || value > 64) {
+    throw new InvalidOutboxOperationError(`Outbox operation ${operationId} has invalid textEntryCharacters`);
+  }
+  return value;
+}
+
 export function recoveryPhotoUploadPayload(
   row: Pick<OutboxRecord, "operation_id" | "kind" | "payload_json" | "payload_hash">,
 ): ReceiptRecoveryPhotoUploadPayload {
@@ -519,10 +530,12 @@ export async function dispatchOutboxOperation(
     if (!Number.isInteger(paidMinor)) {
       throw new InvalidOutboxOperationError(`Outbox operation ${row.operation_id} has invalid paidMinor`);
     }
+    const textEntryCharacters = optionalTextEntryCharacters(payload, row.operation_id);
     const command: ReceiptLineAmountPayload = {
       draftId: requiredString(payload, "draftId", row.operation_id),
       lineId: requiredString(payload, "lineId", row.operation_id),
       paidMinor,
+      ...(textEntryCharacters !== undefined ? { textEntryCharacters } : {}),
       reviewRevision: requiredNumber(payload, "reviewRevision", row.operation_id),
     };
     const result = await transport.updateDraftLineAmount({ ...command, operationId: row.operation_id, eventAt: row.event_at });
@@ -534,9 +547,11 @@ export async function dispatchOutboxOperation(
     if (!Number.isInteger(printedTotalMinor) || printedTotalMinor < 0) {
       throw new InvalidOutboxOperationError(`Outbox operation ${row.operation_id} has invalid printedTotalMinor`);
     }
+    const textEntryCharacters = optionalTextEntryCharacters(payload, row.operation_id);
     const command: ReceiptPrintedTotalPayload = {
       draftId: requiredString(payload, "draftId", row.operation_id),
       printedTotalMinor,
+      ...(textEntryCharacters !== undefined ? { textEntryCharacters } : {}),
       reviewRevision: requiredNumber(payload, "reviewRevision", row.operation_id),
     };
     const result = await transport.updateDraftPrintedTotal({

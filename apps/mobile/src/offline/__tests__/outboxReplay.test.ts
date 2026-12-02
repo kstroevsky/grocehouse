@@ -168,6 +168,7 @@ test("mobile replay maps printed-total edits to the guarded receipt API", async 
     const result = await createMobileReplayTransport().updateDraftPrintedTotal({
       draftId: "draft /one",
       printedTotalMinor: 500,
+      textEntryCharacters: 4,
       reviewRevision: 4,
       operationId: "printed-total-operation-1",
       eventAt: "2026-11-24T10:00:00.000Z",
@@ -182,6 +183,7 @@ test("mobile replay maps printed-total edits to the guarded receipt API", async 
     assert.equal(requests[0]?.init?.method, "PATCH");
     assert.deepEqual(JSON.parse(String(requests[0]?.init?.body)), {
       printedTotalMinor: 500,
+      textEntryCharacters: 4,
       operationId: "printed-total-operation-1",
       reviewRevision: 4,
       eventAt: "2026-11-24T10:00:00.000Z",

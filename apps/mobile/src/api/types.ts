@@ -394,6 +394,7 @@ export interface MatchingMetricsCohort {
   medianTrackedInterventionsPerReceipt?: number | null;
   reviewControlPresses?: number;
   medianReviewControlPressesPerReceipt?: number | null;
+  reviewTextEntryCharacters?: number;
   manualQueryCharacters: number;
   completedReviews: number;
   averageReviewDurationMs: number | null;

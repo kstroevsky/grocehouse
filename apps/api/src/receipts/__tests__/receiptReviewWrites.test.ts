@@ -345,6 +345,7 @@ test("matching metrics count committed amount and printed-total edits once acros
     operationId: "review-effort-amount-0001",
     reviewRevision: draft.reviewRevision,
     paidMinor: line.paidAmount.minor + 1,
+    textEntryCharacters: 4,
     eventAt: "2026-12-02T08:00:00.000Z",
   };
   const amountUrl = `/receipt-drafts/${encodeURIComponent(draft.id)}/lines/${encodeURIComponent(line.id)}`;
@@ -358,6 +359,7 @@ test("matching metrics count committed amount and printed-total edits once acros
     operationId: "review-effort-total-0001",
     reviewRevision: afterAmount.reviewRevision,
     printedTotalMinor: draft.printedTotal!.minor + 1,
+    textEntryCharacters: 5,
     eventAt: "2026-12-02T08:01:00.000Z",
   };
   const totalUrl = `/receipt-drafts/${encodeURIComponent(draft.id)}/printed-total`;
@@ -371,17 +373,21 @@ test("matching metrics count committed amount and printed-total edits once acros
   const body = metrics.json<{
     lineAmountEdits: number;
     printedTotalEdits: number;
+    reviewTextEntryCharacters: number;
     retailerCohorts: {
-      first: { lineAmountEdits: number; printedTotalEdits: number };
-      repeat: { lineAmountEdits: number; printedTotalEdits: number };
+      first: { lineAmountEdits: number; printedTotalEdits: number; reviewTextEntryCharacters: number };
+      repeat: { lineAmountEdits: number; printedTotalEdits: number; reviewTextEntryCharacters: number };
     };
   }>();
   assert.equal(body.lineAmountEdits, 1);
   assert.equal(body.printedTotalEdits, 1);
+  assert.equal(body.reviewTextEntryCharacters, 9);
   assert.equal(body.retailerCohorts.first.lineAmountEdits, 1);
   assert.equal(body.retailerCohorts.first.printedTotalEdits, 1);
+  assert.equal(body.retailerCohorts.first.reviewTextEntryCharacters, 9);
   assert.equal(body.retailerCohorts.repeat.lineAmountEdits, 0);
   assert.equal(body.retailerCohorts.repeat.printedTotalEdits, 0);
+  assert.equal(body.retailerCohorts.repeat.reviewTextEntryCharacters, 0);
 });
 
 test("guarded product decisions preserve both receipt revisions across replay", async (context) => {

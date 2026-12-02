@@ -18,8 +18,8 @@ interface ReceiptReviewActionWorkflow {
     productId: string;
   }): Promise<boolean>;
   rejectRecoveryEvidence(photo: RecoveryPhoto, candidate: RecoveryCandidate): Promise<boolean>;
-  savePrintedTotal(printedTotalMinor: number): Promise<void>;
-  saveReviewedAmount(line: ReceiptLineCandidate, paidMinor: number): Promise<void>;
+  savePrintedTotal(printedTotalMinor: number, textEntryCharacters: number): Promise<void>;
+  saveReviewedAmount(line: ReceiptLineCandidate, paidMinor: number, textEntryCharacters: number): Promise<void>;
   rememberProductIdentity(line: ReceiptLineCandidate, action: "create" | "create_generic"): Promise<void>;
   matchProductIdentity(line: ReceiptLineCandidate, product: ProductOption): Promise<void>;
   lookupProductBarcode(line: ReceiptLineCandidate, barcode: string, barcodeType?: "upc_e"): Promise<void>;
@@ -86,14 +86,18 @@ export function createReceiptReviewActions(runtime: ReceiptReviewActionsRuntime)
     return completed && rejected;
   }
 
-  async function savePrintedTotal(printedTotalMinor: number): Promise<void> {
+  async function savePrintedTotal(printedTotalMinor: number, textEntryCharacters: number): Promise<void> {
     await recordControlPress("save_printed_total");
-    await runtime.runBusy(() => runtime.review.savePrintedTotal(printedTotalMinor));
+    await runtime.runBusy(() => runtime.review.savePrintedTotal(printedTotalMinor, textEntryCharacters));
   }
 
-  async function saveReviewedAmount(line: ReceiptLineCandidate, paidMinor: number): Promise<void> {
+  async function saveReviewedAmount(
+    line: ReceiptLineCandidate,
+    paidMinor: number,
+    textEntryCharacters: number,
+  ): Promise<void> {
     await recordControlPress("save_reviewed_amount");
-    await runtime.runBusy(() => runtime.review.saveReviewedAmount(line, paidMinor));
+    await runtime.runBusy(() => runtime.review.saveReviewedAmount(line, paidMinor, textEntryCharacters));
   }
 
   async function rememberProductIdentity(line: ReceiptLineCandidate): Promise<void> {

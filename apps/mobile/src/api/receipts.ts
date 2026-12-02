@@ -245,6 +245,7 @@ export async function updateDraftLineAmount(
   paidMinor: number,
   operationId?: string,
   eventAt?: string,
+  textEntryCharacters?: number,
 ): Promise<ReviewDraft> {
   const result = await requestJson<{ draft: ReviewDraft }>(
     `/receipt-drafts/${encodeURIComponent(draft.id)}/lines/${encodeURIComponent(lineId)}`,
@@ -252,6 +253,7 @@ export async function updateDraftLineAmount(
       method: "PATCH",
       body: JSON.stringify({
         paidMinor,
+        ...(textEntryCharacters !== undefined ? { textEntryCharacters } : {}),
         ...(operationId ? { operationId, reviewRevision: draft.reviewRevision, ...(eventAt ? { eventAt } : {}) } : {}),
       }),
     },
@@ -264,6 +266,7 @@ export async function updateDraftPrintedTotal(
   printedTotalMinor: number,
   operationId?: string,
   eventAt?: string,
+  textEntryCharacters?: number,
 ): Promise<ReviewDraft> {
   const result = await requestJson<{ draft: ReviewDraft }>(
     `/receipt-drafts/${encodeURIComponent(draft.id)}/printed-total`,
@@ -271,6 +274,7 @@ export async function updateDraftPrintedTotal(
       method: "PATCH",
       body: JSON.stringify({
         printedTotalMinor,
+        ...(textEntryCharacters !== undefined ? { textEntryCharacters } : {}),
         ...(operationId ? { operationId, reviewRevision: draft.reviewRevision, ...(eventAt ? { eventAt } : {}) } : {}),
       }),
     },

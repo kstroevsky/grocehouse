@@ -43,6 +43,12 @@ function manualProductSearchCharactersPerSession(metrics: MatchingMetricsCohort)
   return `${(metrics.manualQueryCharacters / metrics.sessions).toFixed(1)} (${metrics.manualQueryCharacters}/${metrics.sessions})`;
 }
 
+function reviewTextEntryCharactersPerSession(metrics: MatchingMetricsCohort): string | null {
+  if (metrics.reviewTextEntryCharacters === undefined) return null;
+  if (metrics.sessions === 0) return "Not measured";
+  return `${(metrics.reviewTextEntryCharacters / metrics.sessions).toFixed(1)} (${metrics.reviewTextEntryCharacters}/${metrics.sessions})`;
+}
+
 function averageReviewDuration(metrics: MatchingMetricsCohort): string {
   if (metrics.averageReviewDurationMs === null) return "Not measured";
   return `${Math.round(metrics.averageReviewDurationMs / 1000)} s`;
@@ -396,6 +402,12 @@ export function HistoryScreen(props: {
                   <Text style={styles.note}>Manual product-search characters</Text>
                   <Text style={styles.strong}>{props.matchingMetrics.manualQueryCharacters}</Text>
                 </View>
+                {props.matchingMetrics.reviewTextEntryCharacters !== undefined ? (
+                  <View style={styles.metricRow}>
+                    <Text style={styles.note}>Committed receipt-review text characters</Text>
+                    <Text style={styles.strong}>{props.matchingMetrics.reviewTextEntryCharacters}</Text>
+                  </View>
+                ) : null}
                 {averageIntakeToReviewReady(props.matchingMetrics) !== null ? (
                   <View style={styles.metricRow}>
                     <Text style={styles.note}>Average intake-to-review-ready wait</Text>
@@ -449,6 +461,19 @@ export function HistoryScreen(props: {
                       <Text style={styles.note}>Repeat retailer visits · product-search characters/session</Text>
                       <Text style={styles.strong}>{manualProductSearchCharactersPerSession(props.matchingMetrics.retailerCohorts.repeat)}</Text>
                     </View>
+                    {reviewTextEntryCharactersPerSession(props.matchingMetrics.retailerCohorts.first) !== null
+                      && reviewTextEntryCharactersPerSession(props.matchingMetrics.retailerCohorts.repeat) !== null ? (
+                        <>
+                          <View style={styles.metricRow}>
+                            <Text style={styles.note}>First visit per retailer · committed review text characters/session</Text>
+                            <Text style={styles.strong}>{reviewTextEntryCharactersPerSession(props.matchingMetrics.retailerCohorts.first)}</Text>
+                          </View>
+                          <View style={styles.metricRow}>
+                            <Text style={styles.note}>Repeat retailer visits · committed review text characters/session</Text>
+                            <Text style={styles.strong}>{reviewTextEntryCharactersPerSession(props.matchingMetrics.retailerCohorts.repeat)}</Text>
+                          </View>
+                        </>
+                      ) : null}
                     {medianTrackedInterventions(props.matchingMetrics.retailerCohorts.first) !== null
                       && medianTrackedInterventions(props.matchingMetrics.retailerCohorts.repeat) !== null ? (
                         <>
@@ -511,7 +536,7 @@ export function HistoryScreen(props: {
                       ) : null}
                   </>
                 ) : null}
-                <Text style={styles.note}>False preselection counts only rejected automatic retailer/history matches. Retailer cohorts use the earliest matching session in each normalized retailer scope as the first visit. Match corrections cover product identity and recovery changes. Tracked receipt edits add durable amount and printed-total edits. Tracked interventions count durable semantic actions for product decisions, duplicate decisions, edits, barcode scans, online searches, recovery evidence, confirmations and per-receipt package-detection retries. Initial capture/import and queued-change retry counts are reported separately. Literal tap count remains open. Product-search typing counts only recorded manual matching query characters. Review duration starts when matching metrics are initialized for the draft and ends when confirmation is recorded. Intake-to-review-ready wait starts when durable receipt intake is accepted and ends when the review draft is persisted, so queued and retry time is included when that intake later completes. Intake-to-confirmation time spans durable receipt intake acceptance through recorded confirmation. Confirmation type counts separate partial saves from actions that finish a receipt. Retry actions count explicit queued-change presses when receipt work is present and package-detection retry presses. Abandoned imports and other uninstrumented effort remain outside these counters. A zero-denominator result is not a passed gate.</Text>
+                <Text style={styles.note}>False preselection counts only rejected automatic retailer/history matches. Retailer cohorts use the earliest matching session in each normalized retailer scope as the first visit. Match corrections cover product identity and recovery changes. Tracked receipt edits add durable amount and printed-total edits. Committed review text characters count changed amount and printed-total text saved through those durable edits. Tracked interventions count durable semantic actions for product decisions, duplicate decisions, edits, barcode scans, online searches, recovery evidence, confirmations and per-receipt package-detection retries. Initial capture/import and queued-change retry counts are reported separately. Literal tap count remains open. Product-search typing counts only recorded manual matching query characters. Other typing remains open. Review duration starts when matching metrics are initialized for the draft and ends when confirmation is recorded. Intake-to-review-ready wait starts when durable receipt intake is accepted and ends when the review draft is persisted, so queued and retry time is included when that intake later completes. Intake-to-confirmation time spans durable receipt intake acceptance through recorded confirmation. Confirmation type counts separate partial saves from actions that finish a receipt. Retry actions count explicit queued-change presses when receipt work is present and package-detection retry presses. Abandoned imports and other uninstrumented effort remain outside these counters. A zero-denominator result is not a passed gate.</Text>
               </View>
             ) : null}
           </>

@@ -609,6 +609,7 @@ test("receipt review replay preserves operation identity, event time, and revisi
   const printedTotal = serializeOutboxPayload({
     draftId: "draft-1",
     printedTotalMinor: 500,
+    textEntryCharacters: 4,
     reviewRevision: 4,
   });
   await dispatchOutboxOperation(row({
@@ -622,6 +623,7 @@ test("receipt review replay preserves operation identity, event time, and revisi
     draftId: "draft-1",
     lineId: "line-1",
     paidMinor: 199,
+    textEntryCharacters: 5,
     reviewRevision: 5,
   });
   await dispatchOutboxOperation(row({
@@ -657,6 +659,7 @@ test("receipt review replay preserves operation identity, event time, and revisi
     {
       draftId: "draft-1",
       printedTotalMinor: 500,
+      textEntryCharacters: 4,
       reviewRevision: 4,
       operationId: "printed-total-operation-1",
       eventAt: "2026-11-20T12:34:56.000Z",
@@ -665,6 +668,7 @@ test("receipt review replay preserves operation identity, event time, and revisi
       draftId: "draft-1",
       lineId: "line-1",
       paidMinor: 199,
+      textEntryCharacters: 5,
       reviewRevision: 5,
       operationId: "line-amount-operation-1",
       eventAt: "2026-11-20T12:34:56.000Z",
@@ -701,6 +705,34 @@ test("printed receipt total replay rejects negative and fractional amounts befor
         payload_hash: payload.payloadHash,
       }), transport),
       /invalid printedTotalMinor/,
+    );
+  }
+});
+
+test("receipt review replay rejects invalid text-entry character counts before transport", async () => {
+  const transport: ReplayTransport = {
+    confirmPurchase: async () => { throw new Error("unexpected confirmation"); },
+    stockAction: async () => { throw new Error("unexpected stock action"); },
+    correctStock: async () => { throw new Error("unexpected stock correction"); },
+    undoMovement: async () => { throw new Error("unexpected undo"); },
+    ...unexpectedFreshnessTransport,
+  };
+
+  for (const textEntryCharacters of [-1, 1.5, 65]) {
+    const payload = serializeOutboxPayload({
+      draftId: "draft-1",
+      printedTotalMinor: 500,
+      textEntryCharacters,
+      reviewRevision: 4,
+    });
+    await assert.rejects(
+      () => dispatchOutboxOperation(row({
+        operation_id: `printed-total-invalid-text-entry-${textEntryCharacters}`,
+        kind: "receipt_printed_total",
+        payload_json: payload.payloadJson,
+        payload_hash: payload.payloadHash,
+      }), transport),
+      /invalid textEntryCharacters/,
     );
   }
 });

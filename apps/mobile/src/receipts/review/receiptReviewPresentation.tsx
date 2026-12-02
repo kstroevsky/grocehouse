@@ -19,7 +19,7 @@ import { recoveryCropLayout } from "../intake/recoveryCrop";
 export function ReviewSection(props: {
   title: string;
   lines: ReceiptLineCandidate[];
-  onSaveAmount?: (line: ReceiptLineCandidate, paidMinor: number) => Promise<void>;
+  onSaveAmount?: (line: ReceiptLineCandidate, paidMinor: number, textEntryCharacters: number) => Promise<void>;
   disabled?: boolean;
 }) {
   if (props.lines.length === 0) return null;
@@ -613,7 +613,7 @@ export function ProductIdentitySection(props: {
 
 function EditableReviewLine(props: {
   line: ReceiptLineCandidate;
-  onSave: (line: ReceiptLineCandidate, paidMinor: number) => Promise<void>;
+  onSave: (line: ReceiptLineCandidate, paidMinor: number, textEntryCharacters: number) => Promise<void>;
   disabled?: boolean;
 }) {
   const [value, setValue] = useState((props.line.paidAmount.minor / 100).toFixed(2).replace(".", ","));
@@ -630,12 +630,19 @@ function EditableReviewLine(props: {
             value={value}
             onChangeText={setValue}
             inputMode="decimal"
+            maxLength={64}
             style={styles.amountInput}
           />
           <Text>€</Text>
           <Button
             label={`Save ${props.line.rawText} amount`}
-            onPress={() => paidMinor === undefined ? Promise.resolve() : props.onSave(props.line, paidMinor)}
+            onPress={() => paidMinor === undefined
+              ? Promise.resolve()
+              : props.onSave(
+                  props.line,
+                  paidMinor,
+                  paidMinor === props.line.paidAmount.minor ? 0 : value.trim().length,
+                )}
             disabled={props.disabled || paidMinor === undefined}
           />
         </View>

@@ -134,6 +134,7 @@ export type ResolveDuplicateReviewRequest = z.infer<typeof resolveDuplicateRevie
 
 export const updateDraftLineRequestSchema = z.object({
   paidMinor: z.number().int(),
+  textEntryCharacters: z.number().int().nonnegative().max(64).optional(),
   ...receiptReviewMutationGuardShape,
 }).refine(
   ({ operationId, reviewRevision }) => (operationId === undefined) === (reviewRevision === undefined),
@@ -144,6 +145,7 @@ export type UpdateDraftLineRequest = z.infer<typeof updateDraftLineRequestSchema
 
 export const updateDraftPrintedTotalRequestSchema = z.object({
   printedTotalMinor: z.number().int().nonnegative(),
+  textEntryCharacters: z.number().int().nonnegative().max(64).optional(),
   ...receiptReviewMutationGuardShape,
 }).refine(
   ({ operationId, reviewRevision }) => (operationId === undefined) === (reviewRevision === undefined),

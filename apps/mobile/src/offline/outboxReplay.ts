@@ -129,10 +129,23 @@ export function createMobileReplayTransport(
     },
     resolveDuplicateReview: ({ draftId, action, reviewRevision, operationId, eventAt }) =>
       resolveDuplicateReview({ id: draftId, reviewRevision }, action, operationId, eventAt),
-    updateDraftLineAmount: ({ draftId, lineId, paidMinor, reviewRevision, operationId, eventAt }) =>
-      updateDraftLineAmount({ id: draftId, reviewRevision }, lineId, paidMinor, operationId, eventAt),
-    updateDraftPrintedTotal: ({ draftId, printedTotalMinor, reviewRevision, operationId, eventAt }) =>
-      updateDraftPrintedTotal({ id: draftId, reviewRevision }, printedTotalMinor, operationId, eventAt),
+    updateDraftLineAmount: ({ draftId, lineId, paidMinor, textEntryCharacters, reviewRevision, operationId, eventAt }) =>
+      updateDraftLineAmount(
+        { id: draftId, reviewRevision },
+        lineId,
+        paidMinor,
+        operationId,
+        eventAt,
+        textEntryCharacters,
+      ),
+    updateDraftPrintedTotal: ({ draftId, printedTotalMinor, textEntryCharacters, reviewRevision, operationId, eventAt }) =>
+      updateDraftPrintedTotal(
+        { id: draftId, reviewRevision },
+        printedTotalMinor,
+        operationId,
+        eventAt,
+        textEntryCharacters,
+      ),
     resolveDraftLineProduct: ({
       draftId,
       lineId,
