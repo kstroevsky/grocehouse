@@ -1,5 +1,5 @@
 import { render, screen } from "@testing-library/react-native";
-import type { HouseholdStatistics } from "../../api";
+import type { HouseholdStatistics, PantryItem } from "../../api";
 import { StatisticsOverview } from "../statisticsOverview";
 
 const currentMemberId = "member-statistics";
@@ -72,6 +72,7 @@ test("statistics overview keeps exact values and incomplete evidence visible", (
   render(
     <StatisticsOverview
       statistics={statisticsFixture()}
+      pantry={[]}
       currentMemberId={currentMemberId}
     />,
   );
@@ -105,6 +106,7 @@ test("statistics overview requests missing information without replacing partial
   render(
     <StatisticsOverview
       statistics={statistics}
+      pantry={[]}
       currentMemberId={currentMemberId}
     />,
   );
@@ -136,6 +138,7 @@ test("statistics overview has explicit zero states without invented completeness
   render(
     <StatisticsOverview
       statistics={statistics}
+      pantry={[]}
       currentMemberId={currentMemberId}
     />,
   );
@@ -157,10 +160,58 @@ test("statistics overview keeps personal no-meal evidence explicit", () => {
   render(
     <StatisticsOverview
       statistics={statistics}
+      pantry={[]}
       currentMemberId={currentMemberId}
     />,
   );
 
   expect(screen.getByLabelText("Your meal cost evidence. No meals recorded")).toBeTruthy();
   expect(screen.getByLabelText("Your nutrition evidence. No meals recorded")).toBeTruthy();
+});
+
+test("statistics overview keeps pantry freshness coverage and attention evidence explicit", () => {
+  const pantry: PantryItem[] = [
+    {
+      lotId: "lot-expired",
+      productId: "product-expired",
+      displayName: "Expired example",
+      remaining: 1,
+      acquired: 1,
+      unit: "piece",
+      effectiveExpiry: { date: "2000-01-01", basis: ["printed_expiry"] },
+    },
+    {
+      lotId: "lot-use-soon",
+      productId: "product-use-soon",
+      displayName: "Use soon example",
+      remaining: 1,
+      acquired: 1,
+      unit: "piece",
+      freshnessAssessment: {
+        assessment: "use_soon",
+        assessedAt: "2026-12-01T10:00:00.000Z",
+      },
+    },
+    {
+      lotId: "lot-unknown",
+      productId: "product-unknown",
+      displayName: "Unknown example",
+      remaining: 1,
+      acquired: 1,
+      unit: "piece",
+    },
+  ];
+
+  render(
+    <StatisticsOverview
+      statistics={statisticsFixture()}
+      pantry={pantry}
+      currentMemberId={currentMemberId}
+    />,
+  );
+
+  expect(screen.getByText("Pantry freshness")).toBeTruthy();
+  expect(screen.getByLabelText("Freshness or expiry evidence. 2/3 lots covered")).toBeTruthy();
+  expect(screen.getByLabelText("Needs attention. 2/3 lots")).toBeTruthy();
+  expect(screen.getByLabelText("Pantry freshness evidence missing for 1 lot.")).toBeTruthy();
 });

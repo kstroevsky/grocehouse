@@ -265,6 +265,7 @@ test("statistics exposes the dedicated household statistics destination", () => 
       statisticsLoading={false}
       statisticsError={null}
       currentMemberId={currentMemberId}
+      pantry={[]}
       matchingMetrics={null}
       onBack={onBack}
     />,
@@ -273,6 +274,8 @@ test("statistics exposes the dedicated household statistics destination", () => 
   expect(screen.getByRole("header", { name: "Statistics" })).toBeTruthy();
   expect(screen.getByText("Recorded statistics")).toBeTruthy();
   expect(screen.getByText("Spending at a glance")).toBeTruthy();
+  expect(screen.getByText("Pantry freshness")).toBeTruthy();
+  expect(screen.getByLabelText("Pantry freshness. No pantry stock available.")).toBeTruthy();
   expect(screen.getByLabelText(/^Receipt spend\. 7,50/)).toBeTruthy();
   expect(screen.getByLabelText(/^Confirmed line total\. 7,50/)).toBeTruthy();
   expect(screen.queryByText("Purchases")).toBeNull();
