@@ -71,6 +71,7 @@ import {
 import {
   createDeterministicFixtureDraft,
   createManualReceiptDraft,
+  recoverFailedReceiptIntake,
   loadDraft,
   persistExtractedImageDraft,
   scopeProvisionalProductId,
@@ -195,6 +196,7 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
     accessFor,
     apiError,
     createManualDraft: (access, body) => createManualReceiptDraft(db, access, body),
+    recoverFailedIntake: (access, intakeId, body) => recoverFailedReceiptIntake(db, access, intakeId, body),
   });
 
   const fixtureReceipts = dependencies.fixtureReceipts;

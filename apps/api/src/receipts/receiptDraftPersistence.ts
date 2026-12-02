@@ -287,10 +287,10 @@ export async function persistExtractedImageDraft(
   sourceId: string,
   sourceSha256: string,
   extracted: ReceiptDraft,
-  sourceKind: "image" | "manual-entry" = "image",
+  sourceKind: "image" | "manual-entry" | "manual-recovery" = "image",
 ): Promise<void> {
-  const manual = sourceKind === "manual-entry";
-  const draftId = householdScopedId(manual ? "manual-draft" : "draft", access.householdId, intakeId);
+  const independentManual = sourceKind === "manual-entry";
+  const draftId = householdScopedId(independentManual ? "manual-draft" : "draft", access.householdId, intakeId);
   if (extracted.id !== draftId) throw new Error("Receipt extractor returned an unexpected draft identity");
 
   const alreadyCreated = await tx.query<{ id: string } & Record<string, unknown>>(
@@ -337,7 +337,7 @@ export async function persistExtractedImageDraft(
          explicit_count, product_id, price_basis_json, confidence, source_region, product_resolution)
        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14::jsonb,$15,$16::jsonb,$17)`,
       [
-        manual
+        independentManual
           ? householdScopedId("manual-candidate", access.householdId, `${intakeId}:${line.id}`)
           : candidateStorageId(access.householdId, intakeId, line.id),
         draftId,
@@ -359,7 +359,7 @@ export async function persistExtractedImageDraft(
       ],
     );
   }
-  if (!manual) {
+  if (sourceKind === "image") {
     await initializeMatchingMetrics(
       tx,
       access.householdId,
@@ -370,6 +370,40 @@ export async function persistExtractedImageDraft(
       aliasResolution.hitCount,
     );
   }
+}
+
+function buildManualDraft(
+  draftId: string,
+  evidence: Omit<CreateManualReceiptDraftRequest, "operationId">,
+): ReceiptDraft {
+  return {
+    id: draftId,
+    storeName: evidence.storeName,
+    purchasedAt: new Date(evidence.purchasedAt).toISOString(),
+    currency: "EUR",
+    printedTotal: evidence.printedTotalMinor === null
+      ? null
+      : { minor: evidence.printedTotalMinor, currency: "EUR" },
+    parser: { provider: "manual-entry", version: "1" },
+    lines: evidence.lines.map((line, index) => {
+      const paid = { minor: line.paidMinor, currency: "EUR" as const };
+      const quantity = line.quantity;
+      const priceBasis: PriceBasis = quantity.unit === "piece"
+        ? { kind: "piece", paid, pieces: quantity.value }
+        : { kind: quantity.unit === "g" || quantity.unit === "kg" ? "mass" : "volume", paid, quantity };
+      return {
+        id: String(index),
+        sequence: index,
+        rawText: line.label,
+        role: "stock",
+        paidAmount: paid,
+        acquisitionQuantity: quantity,
+        priceBasis,
+        productId: provisionalProductId(evidence.storeName, line.label),
+        confidence: 1,
+      };
+    }),
+  };
 }
 
 export async function createManualReceiptDraft(
@@ -392,34 +426,7 @@ export async function createManualReceiptDraft(
 
     const sourceSha256 = payloadHash(normalizedEvidence);
     await lockOperationKey(tx, `manual-receipt:${access.householdId}:${sourceSha256}`);
-    const draft: ReceiptDraft = {
-      id: draftId,
-      storeName: evidence.storeName,
-      purchasedAt,
-      currency: "EUR",
-      printedTotal: evidence.printedTotalMinor === null
-        ? null
-        : { minor: evidence.printedTotalMinor, currency: "EUR" },
-      parser: { provider: "manual-entry", version: "1" },
-      lines: evidence.lines.map((line, index) => {
-        const paid = { minor: line.paidMinor, currency: "EUR" as const };
-        const quantity = line.quantity;
-        const priceBasis: PriceBasis = quantity.unit === "piece"
-          ? { kind: "piece", paid, pieces: quantity.value }
-          : { kind: quantity.unit === "g" || quantity.unit === "kg" ? "mass" : "volume", paid, quantity };
-        return {
-          id: String(index),
-          sequence: index,
-          rawText: line.label,
-          role: "stock",
-          paidAmount: paid,
-          acquisitionQuantity: quantity,
-          priceBasis,
-          productId: provisionalProductId(evidence.storeName, line.label),
-          confidence: 1,
-        };
-      }),
-    };
+    const draft = buildManualDraft(draftId, normalizedEvidence);
     await tx.query(
       `INSERT INTO receipt_sources(id, household_id, kind, original_name, sha256, created_at)
        VALUES($1,$2,'manual-entry','Manual purchase',$3,now())`,
@@ -431,6 +438,66 @@ export async function createManualReceiptDraft(
       `INSERT INTO operation_intents
         (id, household_id, client_operation_id, kind, payload_hash, state, original_event_at, result_json)
        VALUES($1,$2,$3,'receipt_manual_draft_create',$4,'committed',now(),$5::jsonb)`,
+      [storageId, access.householdId, operationId, hash, JSON.stringify(result)],
+    );
+    return result;
+  });
+}
+
+export async function recoverFailedReceiptIntake(
+  db: Database,
+  access: AccessContext,
+  intakeId: string,
+  body: CreateManualReceiptDraftRequest,
+): Promise<Record<string, unknown>> {
+  const { operationId, ...evidence } = body;
+  const normalizedEvidence = { ...evidence, purchasedAt: new Date(evidence.purchasedAt).toISOString() };
+  const hash = payloadHash({ kind: "receipt_manual_intake_recover", intakeId, evidence: normalizedEvidence });
+  const storageId = operationStorageId(access.householdId, operationId);
+
+  return db.transaction(async (tx) => {
+    await lockOperationKey(tx, storageId);
+    const prior = await readExistingOperation(tx, access.householdId, operationId, hash);
+    if (prior) return prior;
+
+    const locked = await tx.query<{
+      id: string;
+      draft_id: string;
+      source_id: string;
+      state: string;
+      sha256: string;
+      media_storage_key: string | null;
+    } & Record<string, unknown>>(
+      `SELECT i.id, i.draft_id, i.source_id, i.state, s.sha256, s.media_storage_key
+         FROM receipt_intakes i
+         JOIN receipt_sources s ON s.id=i.source_id AND s.household_id=i.household_id
+        WHERE i.household_id=$1 AND i.client_intake_id=$2
+        FOR UPDATE OF i`,
+      [access.householdId, intakeId],
+    );
+    const intake = locked.rows[0];
+    if (!intake) throw apiError(404, "Receipt intake was not found");
+    if (intake.state !== "failed") throw apiError(409, "Only a failed receipt intake can be recovered manually");
+    if (!intake.media_storage_key) throw apiError(409, "Receipt intake has no retained source media");
+
+    const existing = await tx.query(`SELECT id FROM receipt_drafts WHERE id=$1 AND household_id=$2`,
+      [intake.draft_id, access.householdId]);
+    if (existing.rows.length > 0) throw apiError(409, "Receipt intake already has a review draft");
+
+    const draft = buildManualDraft(intake.draft_id, normalizedEvidence);
+    await persistExtractedImageDraft(tx, access, intakeId, intake.source_id, intake.sha256, draft, "manual-recovery");
+    await tx.query(
+      `UPDATE receipt_intakes
+          SET state='completed', last_error=NULL, processing_owner=NULL,
+              processing_started_at=NULL, updated_at=now(), completed_at=now()
+        WHERE id=$1 AND household_id=$2`,
+      [intake.id, access.householdId],
+    );
+    const result = { draft: await loadDraft(tx, intake.draft_id, access.householdId) };
+    await tx.query(
+      `INSERT INTO operation_intents
+        (id, household_id, client_operation_id, kind, payload_hash, state, original_event_at, result_json)
+       VALUES($1,$2,$3,'receipt_manual_intake_recover',$4,'committed',now(),$5::jsonb)`,
       [storageId, access.householdId, operationId, hash, JSON.stringify(result)],
     );
     return result;

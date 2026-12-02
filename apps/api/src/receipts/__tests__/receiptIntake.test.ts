@@ -1008,3 +1008,73 @@ test("a pre-intake image draft upgrades on resubmission without rerunning extrac
     await rm(mediaRoot, { recursive: true, force: true });
   }
 });
+
+test("failed image intake manual recovery preserves the source and failed extraction and commits only on review", async () => {
+  const db = await createTestDatabase();
+  const mediaRoot = await mkdtemp(join(tmpdir(), "groceries-manual-recovery-test-"));
+  let calls = 0;
+  const app = await createApp(db, mediaRoot, async (_image, draftId) => {
+    calls++;
+    if (calls === 1) throw new Error("unreadable receipt");
+    return testDraft(draftId);
+  });
+  try {
+    const intakeId = "manual-recovery-intake-001";
+    const bytes = pngUploadBytes("manual recovery source");
+    const payload = {
+      operationId: "manual-recovery-operation-001",
+      storeName: "Manual recovery market",
+      purchasedAt: "2026-12-01T10:00:00.000Z",
+      printedTotalMinor: 299,
+      lines: [{ label: "Apples", quantity: { value: 0.75, unit: "kg" }, paidMinor: 299 }],
+    };
+    const recover = (body = payload, id = intakeId) => app.inject({
+      method: "POST", url: `/receipt-intakes/${id}/manual-recovery`, payload: body,
+    });
+    assert.equal((await recover()).statusCode, 404);
+    const failed = await uploadImage(app, intakeId, bytes);
+    assert.equal(failed.statusCode, 422, failed.body);
+    const before = await db.query<{ id: string; sha256: string; media_storage_key: string }>(
+      `SELECT id, sha256, media_storage_key FROM receipt_sources`,
+    );
+    const attemptsBefore = await db.query(`SELECT * FROM receipt_extraction_attempts`);
+    assert.equal(attemptsBefore.rows[0]?.state, "failed");
+    const [first, repeated] = await Promise.all([recover(), recover()]);
+    assert.equal(first.statusCode, 200, first.body);
+    assert.equal(repeated.statusCode, 200, repeated.body);
+    assert.deepEqual(repeated.json(), first.json());
+    const draft = first.json<{ draft: ReceiptDraft }>().draft;
+    assert.equal(draft.id, `draft:${intakeId}`);
+    assert.equal(draft.parser.provider, "manual-entry");
+    assert.deepEqual(draft.lines[0]?.acquisitionQuantity, payload.lines[0]?.quantity);
+    assert.equal((await recover({ ...payload, storeName: "Changed" })).statusCode, 409);
+    assert.equal((await recover({ ...payload, operationId: "manual-recovery-operation-002" })).statusCode, 409);
+    const retry = await app.inject({ method: "POST", url: `/receipt-intakes/${intakeId}/retry` });
+    assert.equal(retry.statusCode, 200, retry.body);
+    assert.equal(retry.json<{ draft: ReceiptDraft }>().draft.id, draft.id);
+    assert.equal(calls, 1);
+    assert.deepEqual((await db.query(`SELECT * FROM receipt_extraction_attempts`)).rows, attemptsBefore.rows);
+    assert.deepEqual((await db.query(`SELECT id, sha256, media_storage_key FROM receipt_sources`)).rows, before.rows);
+    const source = before.rows[0]!;
+    assert.deepEqual(await createLocalReceiptMediaStore(mediaRoot).read(source.media_storage_key, source.sha256), bytes);
+    for (const table of ["purchases", "stock_lots", "stock_movements", "price_observations", "matching_session_metrics"]) {
+      assert.equal((await db.query<{ count: number }>(`SELECT count(*)::int AS count FROM ${table}`)).rows[0]?.count, 0, table);
+    }
+    const confirmation = { operationId: "confirm-manual-recovery-001", reviewRevision: draft.reviewRevision, productMatchRevision: draft.productMatchRevision };
+    const confirm = () => app.inject({ method: "POST", url: `/receipt-drafts/${encodeURIComponent(draft.id)}/confirm`, payload: confirmation });
+    const saved = await confirm();
+    assert.equal(saved.statusCode, 200, saved.body);
+    assert.deepEqual((await confirm()).json(), saved.json());
+    for (const table of ["purchases", "stock_lots", "stock_movements", "price_observations"]) {
+      assert.equal((await db.query<{ count: number }>(`SELECT count(*)::int AS count FROM ${table}`)).rows[0]?.count, 1, table);
+    }
+    const ocrId = "manual-recovery-ocr-completed";
+    const ocr = await uploadImage(app, ocrId, pngUploadBytes("successful OCR source"));
+    assert.equal(ocr.statusCode, 200, ocr.body);
+    assert.equal((await recover({ ...payload, operationId: "manual-recovery-operation-003" }, ocrId)).statusCode, 409);
+  } finally {
+    await app.close();
+    await db.close();
+    await rm(mediaRoot, { recursive: true, force: true });
+  }
+});
