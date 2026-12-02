@@ -135,11 +135,11 @@ test("review control presses are attributed only to the active receipt draft", a
 test("reviewed amount keeps the captured revision guard and updates the active draft", async () => {
   const h = harness();
 
-  await createReceiptReviewWorkflow(h.runtime).saveReviewedAmount(line(), 250);
+  await createReceiptReviewWorkflow(h.runtime).saveReviewedAmount(line(), 250, 4);
 
   assert.deepEqual(h.reviewCalls, [{
     kind: "receipt_line_amount",
-    payload: { draftId: "draft-a", lineId: "line-a", paidMinor: 250, reviewRevision: 2 },
+    payload: { draftId: "draft-a", lineId: "line-a", paidMinor: 250, textEntryCharacters: 4, reviewRevision: 2 },
   }]);
   assert.equal(h.updatedDrafts.length, 1);
   assert.deepEqual(h.messages, ["Reviewed MILK"]);
@@ -148,11 +148,11 @@ test("reviewed amount keeps the captured revision guard and updates the active d
 test("printed total keeps the captured revision guard and updates the active draft", async () => {
   const h = harness();
 
-  await createReceiptReviewWorkflow(h.runtime).savePrintedTotal(500);
+  await createReceiptReviewWorkflow(h.runtime).savePrintedTotal(500, 4);
 
   assert.deepEqual(h.reviewCalls, [{
     kind: "receipt_printed_total",
-    payload: { draftId: "draft-a", printedTotalMinor: 500, reviewRevision: 2 },
+    payload: { draftId: "draft-a", printedTotalMinor: 500, textEntryCharacters: 4, reviewRevision: 2 },
   }]);
   assert.equal(h.updatedDrafts.length, 1);
   assert.deepEqual(h.messages, ["Updated printed receipt total"]);
@@ -507,7 +507,7 @@ test("receipt review actions do not enqueue when the active session is not bound
     currentSession: () => ({ id: "session-a", server_draft_id: null }),
   });
 
-  await createReceiptReviewWorkflow(h.runtime).saveReviewedAmount(line(), 250);
+  await createReceiptReviewWorkflow(h.runtime).saveReviewedAmount(line(), 250, 4);
 
   assert.deepEqual(h.reviewCalls, []);
   assert.deepEqual(h.messages, []);

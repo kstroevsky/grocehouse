@@ -60,8 +60,8 @@ export function ReceiptReviewScreen(props: {
     productId: string;
   }) => Promise<boolean>;
   onRejectRecoveryEvidence: (photo: RecoveryPhoto, candidate: RecoveryCandidate) => Promise<boolean>;
-  onSaveReviewedAmount: (line: ReceiptLineCandidate, paidMinor: number) => Promise<void>;
-  onSavePrintedTotal: (printedTotalMinor: number) => Promise<void>;
+  onSaveReviewedAmount: (line: ReceiptLineCandidate, paidMinor: number, textEntryCharacters: number) => Promise<void>;
+  onSavePrintedTotal: (printedTotalMinor: number, textEntryCharacters: number) => Promise<void>;
   onDecideDuplicate: (action: "same_purchase" | "distinct_purchase") => void;
   onRecoverConfirmation: () => void;
   onConfirmPurchase: () => void;
@@ -240,7 +240,7 @@ export function ReceiptReviewScreen(props: {
 function EditablePrintedTotal(props: {
   printedTotalMinor: number | null;
   disabled: boolean;
-  onSave: (printedTotalMinor: number) => Promise<void>;
+  onSave: (printedTotalMinor: number, textEntryCharacters: number) => Promise<void>;
 }) {
   const [value, setValue] = useState(
     props.printedTotalMinor === null ? "" : (props.printedTotalMinor / 100).toFixed(2).replace(".", ","),
@@ -265,12 +265,18 @@ function EditablePrintedTotal(props: {
           onChangeText={setValue}
           placeholder="0,00"
           inputMode="decimal"
+          maxLength={64}
           style={styles.amountInput}
         />
         <Text>€</Text>
         <Button
           label="Save printed total"
-          onPress={() => validMinor === undefined ? Promise.resolve() : props.onSave(validMinor)}
+          onPress={() => validMinor === undefined
+            ? Promise.resolve()
+            : props.onSave(
+                validMinor,
+                validMinor === props.printedTotalMinor ? 0 : value.trim().length,
+              )}
           disabled={props.disabled || validMinor === undefined}
         />
       </View>

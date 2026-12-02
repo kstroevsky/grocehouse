@@ -21,6 +21,7 @@ interface MatchingMetricsRow extends Record<string, unknown> {
   median_tracked_interventions_per_receipt: number | string | null;
   review_control_presses: number | string;
   median_review_control_presses_per_receipt: number | string | null;
+  review_text_entry_chars: number | string;
   manual_query_chars: number | string;
   completed_reviews: number | string;
   average_review_duration_ms: number | string | null;
@@ -68,6 +69,7 @@ function summarizeMatchingMetrics(row: MatchingMetricsRow | undefined) {
       || row?.median_review_control_presses_per_receipt === undefined
         ? null
         : Number(row.median_review_control_presses_per_receipt),
+    reviewTextEntryCharacters: Number(row?.review_text_entry_chars ?? 0),
     manualQueryCharacters: Number(row?.manual_query_chars ?? 0),
     completedReviews: Number(row?.completed_reviews ?? 0),
     averageReviewDurationMs: row?.average_review_duration_ms === null || row?.average_review_duration_ms === undefined
@@ -120,6 +122,13 @@ export async function matchingMetricsSummary(db: DatabaseSession, householdId: s
                 WHERE kind='confirm_purchase' AND result_json->>'fullyConfirmed' IS DISTINCT FROM 'false'
               )::int AS final_confirmation_actions,
               count(*) FILTER (WHERE kind='receipt_review_control_press')::int AS review_control_presses,
+              coalesce(sum(
+                CASE
+                  WHEN kind IN ('receipt_line_amount','receipt_printed_total')
+                    THEN coalesce((result_json->>'textEntryCharacters')::int,0)
+                  ELSE 0
+                END
+              ),0)::int AS review_text_entry_chars,
               count(*) FILTER (
                 WHERE kind IN (
                   'receipt_duplicate_review',
@@ -149,6 +158,7 @@ export async function matchingMetricsSummary(db: DatabaseSession, householdId: s
               coalesce(action_counts.partial_confirmation_actions,0)::int AS partial_confirmation_actions,
               coalesce(action_counts.final_confirmation_actions,0)::int AS final_confirmation_actions,
               coalesce(action_counts.review_control_presses,0)::int AS review_control_presses,
+              coalesce(action_counts.review_text_entry_chars,0)::int AS review_text_entry_chars,
               coalesce(recovery_photos.recovery_photos,0)::int AS recovery_photos,
               (
                 coalesce(action_counts.operation_interventions,0)
@@ -201,6 +211,7 @@ export async function matchingMetricsSummary(db: DatabaseSession, householdId: s
             percentile_cont(0.5) WITHIN GROUP (ORDER BY tracked_interventions) AS median_tracked_interventions_per_receipt,
             coalesce(sum(review_control_presses),0)::int AS review_control_presses,
             percentile_cont(0.5) WITHIN GROUP (ORDER BY review_control_presses) AS median_review_control_presses_per_receipt,
+            coalesce(sum(review_text_entry_chars),0)::int AS review_text_entry_chars,
             coalesce(sum(manual_query_chars),0)::int AS manual_query_chars,
             count(review_completed_at)::int AS completed_reviews,
             avg(review_duration_ms) FILTER (WHERE review_duration_ms IS NOT NULL) AS average_review_duration_ms,

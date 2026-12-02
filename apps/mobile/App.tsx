@@ -1054,11 +1054,11 @@ function HouseholdApp(props: {
       onRejectRecoveryEvidence={(photo, candidate) => receiptReviewActions
         ? receiptReviewActions.rejectRecoveryEvidence(photo, candidate)
         : Promise.resolve(false)}
-      onSaveReviewedAmount={(line, paidMinor) => receiptReviewActions
-        ? receiptReviewActions.saveReviewedAmount(line, paidMinor)
+      onSaveReviewedAmount={(line, paidMinor, textEntryCharacters) => receiptReviewActions
+        ? receiptReviewActions.saveReviewedAmount(line, paidMinor, textEntryCharacters)
         : Promise.resolve()}
-      onSavePrintedTotal={(printedTotalMinor) => receiptReviewActions
-        ? receiptReviewActions.savePrintedTotal(printedTotalMinor)
+      onSavePrintedTotal={(printedTotalMinor, textEntryCharacters) => receiptReviewActions
+        ? receiptReviewActions.savePrintedTotal(printedTotalMinor, textEntryCharacters)
         : Promise.resolve()}
       onDecideDuplicate={(action) => receiptReviewActions?.decideDuplicate(action)}
       onRecoverConfirmation={() => receiptReviewActions?.recoverConfirmation()}

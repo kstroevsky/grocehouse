@@ -1783,6 +1783,7 @@ test("history preserves matching metrics and each history row type", () => {
         medianTrackedInterventionsPerReceipt: 4.5,
         reviewControlPresses: 14,
         medianReviewControlPressesPerReceipt: 3.5,
+        reviewTextEntryCharacters: 19,
         manualQueryCharacters: 12,
         completedReviews: 2,
         averageReviewDurationMs: 2500,
@@ -1811,6 +1812,7 @@ test("history preserves matching metrics and each history row type", () => {
             medianTrackedInterventionsPerReceipt: 6,
             reviewControlPresses: 5,
             medianReviewControlPressesPerReceipt: 5,
+            reviewTextEntryCharacters: 7,
             manualQueryCharacters: 8,
             completedReviews: 1,
             averageReviewDurationMs: 3000,
@@ -1839,6 +1841,7 @@ test("history preserves matching metrics and each history row type", () => {
             medianTrackedInterventionsPerReceipt: 3,
             reviewControlPresses: 9,
             medianReviewControlPressesPerReceipt: 3,
+            reviewTextEntryCharacters: 12,
             manualQueryCharacters: 4,
             completedReviews: 1,
             averageReviewDurationMs: 2000,
@@ -1894,6 +1897,8 @@ test("history preserves matching metrics and each history row type", () => {
   expect(screen.getByText("17 · 4.5")).toBeTruthy();
   expect(screen.getByText("Tracked actionable review-control presses · median per receipt")).toBeTruthy();
   expect(screen.getByText("14 · 3.5")).toBeTruthy();
+  expect(screen.getByText("Committed receipt-review text characters")).toBeTruthy();
+  expect(screen.getByText("19")).toBeTruthy();
   expect(screen.getAllByText("2 · 1")).toHaveLength(2);
   expect(screen.getByText("First visit per retailer · tracked receipt edits/session")).toBeTruthy();
   expect(screen.getByText("3.0 (3/1)")).toBeTruthy();
@@ -1908,6 +1913,10 @@ test("history preserves matching metrics and each history row type", () => {
   expect(screen.getByText("8.0 (8/1)")).toBeTruthy();
   expect(screen.getByText("Repeat retailer visits · product-search characters/session")).toBeTruthy();
   expect(screen.getByText("1.3 (4/3)")).toBeTruthy();
+  expect(screen.getByText("First visit per retailer · committed review text characters/session")).toBeTruthy();
+  expect(screen.getByText("7.0 (7/1)")).toBeTruthy();
+  expect(screen.getByText("Repeat retailer visits · committed review text characters/session")).toBeTruthy();
+  expect(screen.getByText("4.0 (12/3)")).toBeTruthy();
   expect(screen.getByText("First visit per retailer · median tracked interventions/receipt")).toBeTruthy();
   expect(screen.getByText("Repeat retailer visits · median tracked interventions/receipt")).toBeTruthy();
   expect(screen.getByText("First visit per retailer · median actionable review-control presses/receipt")).toBeTruthy();
@@ -1928,6 +1937,7 @@ test("history preserves matching metrics and each history row type", () => {
   expect(screen.getByText(/Tracked interventions count durable semantic actions/)).toBeTruthy();
   expect(screen.getByText(/Literal tap count remains open/)).toBeTruthy();
   expect(screen.getByText(/Product-search typing counts only recorded manual matching query characters/)).toBeTruthy();
+  expect(screen.getByText(/Committed review text characters count changed amount and printed-total text/)).toBeTruthy();
   expect(screen.getByText(/Intake-to-review-ready wait starts when durable receipt intake is accepted/)).toBeTruthy();
   expect(screen.getByText(/Intake-to-confirmation time spans durable receipt intake acceptance/)).toBeTruthy();
   expect(screen.getByText("Recorded statistics")).toBeTruthy();
@@ -2429,6 +2439,7 @@ test("failed receipt manual entry follows preflight and stays bound to its retai
 
 test("receipt review exposes confirmation, error feedback and navigation for a ready draft", () => {
   const onConfirmPurchase = jest.fn();
+  const onSavePrintedTotal = jest.fn(async () => {});
   const onBack = jest.fn();
   render(
     <ReceiptReviewScreen
@@ -2464,7 +2475,7 @@ test("receipt review exposes confirmation, error feedback and navigation for a r
       onRetryRecoveryDetection={jest.fn(async () => true)}
       onAssignRecoveryEvidence={jest.fn(async () => true)}
       onRejectRecoveryEvidence={jest.fn(async () => true)}
-      onSavePrintedTotal={jest.fn(async () => {})}
+      onSavePrintedTotal={onSavePrintedTotal}
       onSaveReviewedAmount={jest.fn(async () => {})}
       onDecideDuplicate={jest.fn()}
       onRecoverConfirmation={jest.fn()}
@@ -2476,6 +2487,8 @@ test("receipt review exposes confirmation, error feedback and navigation for a r
 
   expect(screen.getByRole("header", { name: "Review receipt" })).toBeTruthy();
   expect(screen.getByRole("alert")).toHaveTextContent("Recovery evidence is temporarily unavailable");
+  fireEvent.press(screen.getByRole("button", { name: "Save printed total" }));
+  expect(onSavePrintedTotal).toHaveBeenCalledWith(199, 0);
   fireEvent.press(screen.getByRole("button", { name: "Confirm 1 ready line" }));
   fireEvent.press(screen.getByRole("button", { name: "Back to Kitchen" }));
   expect(onConfirmPurchase).toHaveBeenCalledTimes(1);
@@ -2541,7 +2554,7 @@ test("receipt review renders and saves a missing printed total before final comp
 
   fireEvent.changeText(screen.getByLabelText("Printed receipt total"), "5,00");
   fireEvent.press(screen.getByRole("button", { name: "Save printed total" }));
-  expect(onSavePrintedTotal).toHaveBeenCalledWith(500);
+  expect(onSavePrintedTotal).toHaveBeenCalledWith(500, 4);
 });
 
 test("receipt review offers source recovery instead of rendering a broken retained image", () => {

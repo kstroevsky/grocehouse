@@ -86,12 +86,13 @@ export function createReceiptReviewWorkflow(runtime: ReceiptReviewWorkflowRuntim
     await runtime.queue.recordReviewControlPress({ draftId: context.draftId, action });
   }
 
-  async function savePrintedTotal(printedTotalMinor: number): Promise<void> {
+  async function savePrintedTotal(printedTotalMinor: number, textEntryCharacters: number): Promise<void> {
     const context = activeContext(runtime);
     if (!context) return;
     const updated = await runtime.queue.queueReviewEdit("receipt_printed_total", {
       draftId: context.draftId,
       printedTotalMinor,
+      textEntryCharacters,
       reviewRevision: context.draft.reviewRevision,
     });
     if (!updated || !runtime.isCurrentDraft(context.sessionId, context.draftId)) return;
@@ -99,13 +100,18 @@ export function createReceiptReviewWorkflow(runtime: ReceiptReviewWorkflowRuntim
     runtime.setMessage("Updated printed receipt total");
   }
 
-  async function saveReviewedAmount(line: ReceiptLineCandidate, paidMinor: number): Promise<void> {
+  async function saveReviewedAmount(
+    line: ReceiptLineCandidate,
+    paidMinor: number,
+    textEntryCharacters: number,
+  ): Promise<void> {
     const context = activeContext(runtime);
     if (!context) return;
     const updated = await runtime.queue.queueReviewEdit("receipt_line_amount", {
       draftId: context.draftId,
       lineId: line.id,
       paidMinor,
+      textEntryCharacters,
       reviewRevision: context.draft.reviewRevision,
     });
     if (!updated || !runtime.isCurrentDraft(context.sessionId, context.draftId)) return;
