@@ -69,6 +69,48 @@ function mealEvidenceLabel(
   return `${completeMealCount}/${mealCount} meals complete${estimated}${incomplete}`;
 }
 
+function missingInformationPrompts(statistics: HouseholdStatistics): string[] {
+  const prompts: string[] = [];
+  const spendingDifference = statistics.spending.receiptLineDifferenceMinor;
+  if (spendingDifference !== 0) {
+    prompts.push(
+      `Review receipt lines or receipt-level adjustments to explain the ${euro(Math.abs(spendingDifference))} difference.`,
+    );
+  }
+
+  const availableNutrition = statistics.availableNutrition;
+  const missingNutritionLots = availableNutrition?.status === "incomplete"
+    ? Math.max(0, availableNutrition.lotCount - availableNutrition.completeLotCount)
+    : 0;
+  if (missingNutritionLots > 0) {
+    prompts.push(
+      `Add nutrition information for ${missingNutritionLots} pantry lot${missingNutritionLots === 1 ? "" : "s"} to improve available-food nutrition.`,
+    );
+  }
+
+  const mealCost = statistics.mealCost?.household;
+  const missingMealCosts = mealCost?.status === "incomplete"
+    ? Math.max(0, mealCost.mealCount - mealCost.completeMealCount)
+    : 0;
+  if (missingMealCosts > 0) {
+    prompts.push(
+      `Add cost evidence for ${missingMealCosts} recorded meal${missingMealCosts === 1 ? "" : "s"} to complete household meal costs.`,
+    );
+  }
+
+  const nutrition = statistics.nutrition?.household;
+  const missingMealNutrition = nutrition?.status === "incomplete"
+    ? Math.max(0, nutrition.mealCount - nutrition.completeMealCount)
+    : 0;
+  if (missingMealNutrition > 0) {
+    prompts.push(
+      `Add nutrition evidence for ${missingMealNutrition} recorded meal${missingMealNutrition === 1 ? "" : "s"} to complete household meal nutrition.`,
+    );
+  }
+
+  return prompts;
+}
+
 export function StatisticsOverview(props: {
   statistics: HouseholdStatistics;
   currentMemberId?: string;
@@ -88,6 +130,7 @@ export function StatisticsOverview(props: {
   const personalNutrition = props.statistics.nutrition?.members
     .find((member) => member.memberId === props.currentMemberId);
   const hasMealEvidence = Boolean(props.statistics.mealCost || props.statistics.nutrition);
+  const informationPrompts = missingInformationPrompts(props.statistics);
   const differenceLabel = spendingDifference === 0
     ? "Receipt and confirmed-line totals agree."
     : `Receipt evidence differs by ${euro(Math.abs(spendingDifference))}. Pending lines or receipt-level adjustments may contribute.`;
@@ -215,6 +258,15 @@ export function StatisticsOverview(props: {
           />
         ) : null}
       </View>
+
+      {informationPrompts.length > 0 ? (
+        <View style={styles.statisticsSummaryCard}>
+          <Text style={styles.strong}>Missing information</Text>
+          {informationPrompts.map((prompt) => (
+            <Text key={prompt} style={styles.note}>• {prompt}</Text>
+          ))}
+        </View>
+      ) : null}
     </View>
   );
 }

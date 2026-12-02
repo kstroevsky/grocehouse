@@ -92,6 +92,31 @@ test("statistics overview keeps exact values and incomplete evidence visible", (
   expect(screen.queryByLabelText(/Food outcomes total/i)).toBeNull();
 });
 
+test("statistics overview requests missing information without replacing partial results", () => {
+  const statistics = statisticsFixture();
+  statistics.availableNutrition = {
+    lotCount: 3,
+    completeLotCount: 2,
+    estimatedLotCount: 1,
+    status: "incomplete",
+    nutrients: [],
+  };
+
+  render(
+    <StatisticsOverview
+      statistics={statistics}
+      currentMemberId={currentMemberId}
+    />,
+  );
+
+  expect(screen.getByText("Missing information")).toBeTruthy();
+  expect(screen.getByText(/Review receipt lines or receipt-level adjustments to explain the 2,50/)).toBeTruthy();
+  expect(screen.getByText("• Add nutrition information for 1 pantry lot to improve available-food nutrition.")).toBeTruthy();
+  expect(screen.getByText("• Add cost evidence for 1 recorded meal to complete household meal costs.")).toBeTruthy();
+  expect(screen.getByText("• Add nutrition evidence for 2 recorded meals to complete household meal nutrition.")).toBeTruthy();
+  expect(screen.getByLabelText("Household meal cost evidence. 2/3 meals complete · incomplete")).toBeTruthy();
+});
+
 test("statistics overview has explicit zero states without invented completeness", () => {
   const statistics = statisticsFixture();
   statistics.spending = {
@@ -121,6 +146,7 @@ test("statistics overview has explicit zero states without invented completeness
   expect(screen.getByLabelText("Food outcomes. No use or discard movements recorded.")).toBeTruthy();
   expect(screen.getByLabelText("Meal evidence. No meal cost or nutrition evidence recorded.")).toBeTruthy();
   expect(screen.queryByText(/0\/0 meals complete/)).toBeNull();
+  expect(screen.queryByText("Missing information")).toBeNull();
 });
 
 test("statistics overview keeps personal no-meal evidence explicit", () => {
