@@ -372,7 +372,7 @@ export interface UsdaFoodCandidate {
   score?: number;
 }
 
-export interface MatchingMetrics {
+export interface MatchingMetricsCohort {
   sessions: number;
   eligibleStockLines: number;
   repeatAliasEligible: number;
@@ -387,6 +387,13 @@ export interface MatchingMetrics {
   manualQueryCharacters: number;
   completedReviews: number;
   averageReviewDurationMs: number | null;
+}
+
+export interface MatchingMetrics extends MatchingMetricsCohort {
+  retailerCohorts?: {
+    first: MatchingMetricsCohort;
+    repeat: MatchingMetricsCohort;
+  };
 }
 
 export type ReviewDraft = ReceiptDraft & {

@@ -1776,6 +1776,40 @@ test("history preserves matching metrics and each history row type", () => {
         manualQueryCharacters: 12,
         completedReviews: 2,
         averageReviewDurationMs: 2500,
+        retailerCohorts: {
+          first: {
+            sessions: 1,
+            eligibleStockLines: 2,
+            repeatAliasEligible: 0,
+            repeatAliasHits: 0,
+            repeatAliasHitRate: null,
+            automaticPreselections: 0,
+            wrongPreselections: 0,
+            falsePreselectionRate: null,
+            corrections: 1,
+            barcodeScans: 1,
+            externalSearches: 2,
+            manualQueryCharacters: 8,
+            completedReviews: 1,
+            averageReviewDurationMs: 3000,
+          },
+          repeat: {
+            sessions: 3,
+            eligibleStockLines: 3,
+            repeatAliasEligible: 3,
+            repeatAliasHits: 2,
+            repeatAliasHitRate: 2 / 3,
+            automaticPreselections: 2,
+            wrongPreselections: 1,
+            falsePreselectionRate: 0.5,
+            corrections: 0,
+            barcodeScans: 1,
+            externalSearches: 1,
+            manualQueryCharacters: 4,
+            completedReviews: 1,
+            averageReviewDurationMs: 2000,
+          },
+        },
       }}
       purchases={[{
         id: "purchase-rendered",
@@ -1813,6 +1847,11 @@ test("history preserves matching metrics and each history row type", () => {
   );
 
   expect(screen.getByText("Matching quality")).toBeTruthy();
+  expect(screen.getByText("First visit per retailer · match corrections/session")).toBeTruthy();
+  expect(screen.getByText("1.0 (1/1)")).toBeTruthy();
+  expect(screen.getByText("Repeat retailer visits · match corrections/session")).toBeTruthy();
+  expect(screen.getByText("0.0 (0/3)")).toBeTruthy();
+  expect(screen.getByText(/Match corrections cover product identity and recovery changes/)).toBeTruthy();
   expect(screen.getByText("Recorded statistics")).toBeTruthy();
   expect(screen.getByText("42,00 €")).toBeTruthy();
   expect(screen.getByText("39,00 €")).toBeTruthy();
