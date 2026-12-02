@@ -1771,6 +1771,8 @@ test("history preserves matching metrics and each history row type", () => {
         wrongPreselections: 1,
         falsePreselectionRate: 0.5,
         corrections: 1,
+        lineAmountEdits: 2,
+        printedTotalEdits: 1,
         barcodeScans: 2,
         externalSearches: 3,
         manualQueryCharacters: 12,
@@ -1787,6 +1789,8 @@ test("history preserves matching metrics and each history row type", () => {
             wrongPreselections: 0,
             falsePreselectionRate: null,
             corrections: 1,
+            lineAmountEdits: 1,
+            printedTotalEdits: 1,
             barcodeScans: 1,
             externalSearches: 2,
             manualQueryCharacters: 8,
@@ -1803,6 +1807,8 @@ test("history preserves matching metrics and each history row type", () => {
             wrongPreselections: 1,
             falsePreselectionRate: 0.5,
             corrections: 0,
+            lineAmountEdits: 1,
+            printedTotalEdits: 0,
             barcodeScans: 1,
             externalSearches: 1,
             manualQueryCharacters: 4,
@@ -1851,7 +1857,13 @@ test("history preserves matching metrics and each history row type", () => {
   expect(screen.getByText("1.0 (1/1)")).toBeTruthy();
   expect(screen.getByText("Repeat retailer visits · match corrections/session")).toBeTruthy();
   expect(screen.getByText("0.0 (0/3)")).toBeTruthy();
-  expect(screen.getByText(/Match corrections cover product identity and recovery changes/)).toBeTruthy();
+  expect(screen.getByText("Amount edits · printed-total edits")).toBeTruthy();
+  expect(screen.getByText("2 · 1")).toBeTruthy();
+  expect(screen.getByText("First visit per retailer · tracked receipt edits/session")).toBeTruthy();
+  expect(screen.getByText("3.0 (3/1)")).toBeTruthy();
+  expect(screen.getByText("Repeat retailer visits · tracked receipt edits/session")).toBeTruthy();
+  expect(screen.getByText("0.3 (1/3)")).toBeTruthy();
+  expect(screen.getByText(/Tracked receipt edits add durable amount and printed-total edits/)).toBeTruthy();
   expect(screen.getByText("Recorded statistics")).toBeTruthy();
   expect(screen.getByText("42,00 €")).toBeTruthy();
   expect(screen.getByText("39,00 €")).toBeTruthy();

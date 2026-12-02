@@ -974,7 +974,7 @@ test("matching metrics read model matches public reads and stays household scope
   const firstDraft = await createDraft(app, accessA, "metrics-household-0001");
   const secondDraft = await createDraft(app, accessA, "metrics-household-0002");
   await createDraft(app, accessA, "metrics-household-0003", "kaufland");
-  await createDraft(app, accessC, "metrics-household-0003");
+  const otherHouseholdDraft = await createDraft(app, accessC, "metrics-household-0003");
 
   await db.query(
     `UPDATE matching_session_metrics
@@ -1026,6 +1026,23 @@ test("matching metrics read model matches public reads and stays household scope
       WHERE receipt_draft_id=$1 AND household_id=$2`,
     [secondDraft.id, householdOne],
   );
+  await db.query(
+    `INSERT INTO operation_intents
+      (id, kind, payload_hash, state, result_json, original_event_at, household_id, client_operation_id)
+     VALUES
+      ('metrics-edit-first-amount-1','receipt_line_amount','hash:first:amount:1','committed',$1::jsonb,now(),$4,'metrics-edit-first-amount-1'),
+      ('metrics-edit-first-amount-2','receipt_line_amount','hash:first:amount:2','committed',$1::jsonb,now(),$4,'metrics-edit-first-amount-2'),
+      ('metrics-edit-first-total-1','receipt_printed_total','hash:first:total:1','committed',$1::jsonb,now(),$4,'metrics-edit-first-total-1'),
+      ('metrics-edit-repeat-amount-1','receipt_line_amount','hash:repeat:amount:1','committed',$2::jsonb,now(),$4,'metrics-edit-repeat-amount-1'),
+      ('metrics-edit-other-total-1','receipt_printed_total','hash:other:total:1','committed',$3::jsonb,now(),$5,'metrics-edit-other-total-1')`,
+    [
+      JSON.stringify({ draft: { id: firstDraft.id } }),
+      JSON.stringify({ draft: { id: secondDraft.id } }),
+      JSON.stringify({ draft: { id: otherHouseholdDraft.id } }),
+      householdOne,
+      householdTwo,
+    ],
+  );
 
   const first = await app.inject({ method: "GET", url: "/matching-metrics", headers: headers(accessB) });
   const second = await app.inject({ method: "GET", url: "/matching-metrics", headers: headers(accessC) });
@@ -1045,6 +1062,8 @@ test("matching metrics read model matches public reads and stays household scope
     wrongPreselections: 1,
     falsePreselectionRate: 0.25,
     corrections: 7,
+    lineAmountEdits: 3,
+    printedTotalEdits: 1,
     barcodeScans: 8,
     externalSearches: 8,
     manualQueryCharacters: 9,
@@ -1061,6 +1080,8 @@ test("matching metrics read model matches public reads and stays household scope
         wrongPreselections: 1,
         falsePreselectionRate: 0.5,
         corrections: 6,
+        lineAmountEdits: 2,
+        printedTotalEdits: 1,
         barcodeScans: 7,
         externalSearches: 8,
         manualQueryCharacters: 9,
@@ -1077,6 +1098,8 @@ test("matching metrics read model matches public reads and stays household scope
         wrongPreselections: 0,
         falsePreselectionRate: 0,
         corrections: 1,
+        lineAmountEdits: 1,
+        printedTotalEdits: 0,
         barcodeScans: 1,
         externalSearches: 0,
         manualQueryCharacters: 0,
@@ -1086,10 +1109,16 @@ test("matching metrics read model matches public reads and stays household scope
     },
   });
   assert.equal(secondDirect.sessions, 1);
+  assert.equal(secondDirect.lineAmountEdits, 0);
+  assert.equal(secondDirect.printedTotalEdits, 1);
   assert.equal(secondDirect.retailerCohorts.first.sessions, 1);
+  assert.equal(secondDirect.retailerCohorts.first.lineAmountEdits, 0);
+  assert.equal(secondDirect.retailerCohorts.first.printedTotalEdits, 1);
   assert.equal(secondDirect.retailerCohorts.repeat.sessions, 0);
   const emptyDirect = await matchingMetricsSummary(db, "household:metrics-empty");
   assert.equal(emptyDirect.sessions, 0);
+  assert.equal(emptyDirect.lineAmountEdits, 0);
+  assert.equal(emptyDirect.printedTotalEdits, 0);
   assert.equal(emptyDirect.repeatAliasHitRate, null);
   assert.equal(emptyDirect.falsePreselectionRate, null);
   assert.equal(emptyDirect.retailerCohorts.first.sessions, 0);
