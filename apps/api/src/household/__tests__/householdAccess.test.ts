@@ -973,7 +973,7 @@ test("matching metrics read model matches public reads and stays household scope
 
   const firstDraft = await createDraft(app, accessA, "metrics-household-0001");
   const secondDraft = await createDraft(app, accessA, "metrics-household-0002");
-  await createDraft(app, accessA, "metrics-household-0003", "kaufland");
+  const thirdDraft = await createDraft(app, accessA, "metrics-household-0003", "kaufland");
   const otherHouseholdDraft = await createDraft(app, accessC, "metrics-household-0003");
 
   await db.query(
@@ -1025,6 +1025,29 @@ test("matching metrics read model matches public reads and stays household scope
             created_at='2026-11-02T10:00:00Z'
       WHERE receipt_draft_id=$1 AND household_id=$2`,
     [secondDraft.id, householdOne],
+  );
+  await db.query(
+    `INSERT INTO receipt_intakes
+      (id, household_id, client_intake_id, source_id, draft_id, created_by_member_id, state, created_at, updated_at, completed_at)
+     SELECT timing.intake_id, $4, timing.client_intake_id, draft.source_id, draft.id, $5, 'completed',
+            timing.created_at, timing.completed_at, timing.completed_at
+       FROM (VALUES
+         ('metrics-intake-first','metrics-intake-first',$1::text,'2026-11-01T09:59:56Z'::timestamptz,'2026-11-01T10:00:00Z'::timestamptz),
+         ('metrics-intake-repeat','metrics-intake-repeat',$2::text,'2026-11-02T09:59:58.5Z'::timestamptz,'2026-11-02T10:00:00Z'::timestamptz),
+         ('metrics-intake-third','metrics-intake-third',$3::text,'2026-11-03T09:59:58Z'::timestamptz,'2026-11-03T10:00:00Z'::timestamptz)
+       ) AS timing(intake_id, client_intake_id, draft_id, created_at, completed_at)
+       JOIN receipt_drafts draft
+         ON draft.id=timing.draft_id AND draft.household_id=$4`,
+    [firstDraft.id, secondDraft.id, thirdDraft.id, householdOne, memberA],
+  );
+  await db.query(
+    `INSERT INTO receipt_intakes
+      (id, household_id, client_intake_id, source_id, draft_id, created_by_member_id, state, created_at, updated_at, completed_at)
+     SELECT 'metrics-intake-other',$1,'metrics-intake-other',source_id,id,$3,'completed',
+            '2026-11-01T09:59:55Z'::timestamptz,'2026-11-01T10:00:00Z'::timestamptz,'2026-11-01T10:00:00Z'::timestamptz
+       FROM receipt_drafts
+      WHERE household_id=$1 AND id=$2`,
+    [householdTwo, otherHouseholdDraft.id, memberC],
   );
   await db.query(
     `INSERT INTO operation_intents
@@ -1106,6 +1129,7 @@ test("matching metrics read model matches public reads and stays household scope
     manualQueryCharacters: 9,
     completedReviews: 2,
     averageReviewDurationMs: 1500,
+    averageIntakeToReviewReadyMs: 2500,
     retailerCohorts: {
       first: {
         sessions: 2,
@@ -1126,6 +1150,7 @@ test("matching metrics read model matches public reads and stays household scope
         manualQueryCharacters: 9,
         completedReviews: 1,
         averageReviewDurationMs: 2000,
+        averageIntakeToReviewReadyMs: 3000,
       },
       repeat: {
         sessions: 1,
@@ -1146,6 +1171,7 @@ test("matching metrics read model matches public reads and stays household scope
         manualQueryCharacters: 0,
         completedReviews: 1,
         averageReviewDurationMs: 1000,
+        averageIntakeToReviewReadyMs: 1500,
       },
     },
   });
@@ -1157,6 +1183,7 @@ test("matching metrics read model matches public reads and stays household scope
   assert.equal(secondDirect.retryActions, 1);
   assert.equal(secondDirect.queuedReceiptRetryActions, 1);
   assert.equal(secondDirect.recoveryPhotoDetectionRetryActions, 0);
+  assert.equal(secondDirect.averageIntakeToReviewReadyMs, 5000);
   assert.equal(secondDirect.retailerCohorts.first.sessions, 1);
   assert.equal(secondDirect.retailerCohorts.first.lineAmountEdits, 0);
   assert.equal(secondDirect.retailerCohorts.first.printedTotalEdits, 1);
@@ -1172,6 +1199,7 @@ test("matching metrics read model matches public reads and stays household scope
   assert.equal(emptyDirect.recoveryPhotoDetectionRetryActions, 0);
   assert.equal(emptyDirect.repeatAliasHitRate, null);
   assert.equal(emptyDirect.falsePreselectionRate, null);
+  assert.equal(emptyDirect.averageIntakeToReviewReadyMs, null);
   assert.equal(emptyDirect.retailerCohorts.first.sessions, 0);
   assert.equal(emptyDirect.retailerCohorts.repeat.sessions, 0);
 

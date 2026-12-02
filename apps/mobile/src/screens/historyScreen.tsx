@@ -48,6 +48,12 @@ function averageReviewDuration(metrics: MatchingMetricsCohort): string {
   return `${Math.round(metrics.averageReviewDurationMs / 1000)} s`;
 }
 
+function averageIntakeToReviewReady(metrics: MatchingMetricsCohort): string | null {
+  if (metrics.averageIntakeToReviewReadyMs === undefined) return null;
+  if (metrics.averageIntakeToReviewReadyMs === null) return "Not measured";
+  return `${Math.round(metrics.averageIntakeToReviewReadyMs / 1000)} s`;
+}
+
 function statisticQuantity(items: HouseholdStatisticsQuantity[]): string {
   if (items.length === 0) return "None recorded";
   const movementCount = items.reduce((total, item) => total + item.movementCount, 0);
@@ -390,9 +396,22 @@ export function HistoryScreen(props: {
                       <Text style={styles.note}>Repeat retailer visits · average review duration</Text>
                       <Text style={styles.strong}>{averageReviewDuration(props.matchingMetrics.retailerCohorts.repeat)}</Text>
                     </View>
+                    {averageIntakeToReviewReady(props.matchingMetrics.retailerCohorts.first) !== null
+                      && averageIntakeToReviewReady(props.matchingMetrics.retailerCohorts.repeat) !== null ? (
+                        <>
+                          <View style={styles.metricRow}>
+                            <Text style={styles.note}>First visit per retailer · average intake-to-review-ready wait</Text>
+                            <Text style={styles.strong}>{averageIntakeToReviewReady(props.matchingMetrics.retailerCohorts.first)}</Text>
+                          </View>
+                          <View style={styles.metricRow}>
+                            <Text style={styles.note}>Repeat retailer visits · average intake-to-review-ready wait</Text>
+                            <Text style={styles.strong}>{averageIntakeToReviewReady(props.matchingMetrics.retailerCohorts.repeat)}</Text>
+                          </View>
+                        </>
+                      ) : null}
                   </>
                 ) : null}
-                <Text style={styles.note}>False preselection counts only rejected automatic retailer/history matches. Retailer cohorts use the earliest matching session in each normalized retailer scope as the first visit. Match corrections cover product identity and recovery changes. Tracked receipt edits add durable amount and printed-total edits. Product-search typing counts only recorded manual matching query characters. Review duration starts when matching metrics are initialized for the draft and ends when confirmation is recorded. Confirmation actions and recovery photos are counted separately. Retry actions count explicit queued-change presses when receipt work is present and package-detection retry presses. Taps, waits, abandoned imports and other uninstrumented effort remain outside these counters. A zero-denominator result is not a passed gate.</Text>
+                <Text style={styles.note}>False preselection counts only rejected automatic retailer/history matches. Retailer cohorts use the earliest matching session in each normalized retailer scope as the first visit. Match corrections cover product identity and recovery changes. Tracked receipt edits add durable amount and printed-total edits. Product-search typing counts only recorded manual matching query characters. Review duration starts when matching metrics are initialized for the draft and ends when confirmation is recorded. Intake-to-review-ready wait starts when durable receipt intake is accepted and ends when the review draft is persisted, so queued and retry time is included when that intake later completes. Confirmation actions and recovery photos are counted separately. Retry actions count explicit queued-change presses when receipt work is present and package-detection retry presses. Taps, abandoned imports and other uninstrumented effort remain outside these counters. A zero-denominator result is not a passed gate.</Text>
               </View>
             ) : null}
           </>

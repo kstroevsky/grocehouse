@@ -18,6 +18,7 @@ interface MatchingMetricsRow extends Record<string, unknown> {
   manual_query_chars: number | string;
   completed_reviews: number | string;
   average_review_duration_ms: number | string | null;
+  average_intake_to_review_ready_ms: number | string | null;
 }
 
 interface ReceiptRetryMetricsRow extends Record<string, unknown> {
@@ -51,6 +52,10 @@ function summarizeMatchingMetrics(row: MatchingMetricsRow | undefined) {
     averageReviewDurationMs: row?.average_review_duration_ms === null || row?.average_review_duration_ms === undefined
       ? null
       : Number(row.average_review_duration_ms),
+    averageIntakeToReviewReadyMs:
+      row?.average_intake_to_review_ready_ms === null || row?.average_intake_to_review_ready_ms === undefined
+        ? null
+        : Number(row.average_intake_to_review_ready_ms),
   };
 }
 
@@ -86,6 +91,10 @@ export async function matchingMetricsSummary(db: DatabaseSession, householdId: s
               coalesce(review_edits.printed_total_edits,0)::int AS printed_total_edits,
               coalesce(confirmations.confirmation_actions,0)::int AS confirmation_actions,
               coalesce(recovery_photos.recovery_photos,0)::int AS recovery_photos,
+              CASE
+                WHEN intake.completed_at IS NULL THEN NULL
+                ELSE extract(epoch FROM (intake.completed_at - intake.created_at)) * 1000
+              END AS intake_to_review_ready_ms,
               row_number() OVER (
                 PARTITION BY retailer_scope
                 ORDER BY metrics.created_at, metrics.receipt_draft_id
@@ -94,6 +103,10 @@ export async function matchingMetricsSummary(db: DatabaseSession, householdId: s
          LEFT JOIN review_edits ON review_edits.receipt_draft_id=metrics.receipt_draft_id
          LEFT JOIN confirmations ON confirmations.receipt_draft_id=metrics.receipt_draft_id
          LEFT JOIN recovery_photos ON recovery_photos.receipt_draft_id=metrics.receipt_draft_id
+         LEFT JOIN receipt_intakes intake
+           ON intake.household_id=metrics.household_id
+          AND intake.draft_id=metrics.receipt_draft_id
+          AND intake.state='completed'
         WHERE metrics.household_id=$1
      ), cohort_rows AS (
        SELECT 'all'::text AS cohort, ranked.* FROM ranked
@@ -116,7 +129,8 @@ export async function matchingMetricsSummary(db: DatabaseSession, householdId: s
             coalesce(sum(external_search_count),0)::int AS external_searches,
             coalesce(sum(manual_query_chars),0)::int AS manual_query_chars,
             count(review_completed_at)::int AS completed_reviews,
-            avg(review_duration_ms) FILTER (WHERE review_duration_ms IS NOT NULL) AS average_review_duration_ms
+            avg(review_duration_ms) FILTER (WHERE review_duration_ms IS NOT NULL) AS average_review_duration_ms,
+            avg(intake_to_review_ready_ms) FILTER (WHERE intake_to_review_ready_ms IS NOT NULL) AS average_intake_to_review_ready_ms
        FROM cohort_rows
       GROUP BY cohort`,
     [householdId],

@@ -391,6 +391,7 @@ export interface MatchingMetricsCohort {
   manualQueryCharacters: number;
   completedReviews: number;
   averageReviewDurationMs: number | null;
+  averageIntakeToReviewReadyMs?: number | null;
 }
 
 export interface MatchingMetrics extends MatchingMetricsCohort {

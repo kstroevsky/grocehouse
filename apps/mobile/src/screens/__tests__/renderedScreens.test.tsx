@@ -1780,6 +1780,7 @@ test("history preserves matching metrics and each history row type", () => {
         manualQueryCharacters: 12,
         completedReviews: 2,
         averageReviewDurationMs: 2500,
+        averageIntakeToReviewReadyMs: 6500,
         retailerCohorts: {
           first: {
             sessions: 1,
@@ -1800,6 +1801,7 @@ test("history preserves matching metrics and each history row type", () => {
             manualQueryCharacters: 8,
             completedReviews: 1,
             averageReviewDurationMs: 3000,
+            averageIntakeToReviewReadyMs: 8000,
           },
           repeat: {
             sessions: 3,
@@ -1820,6 +1822,7 @@ test("history preserves matching metrics and each history row type", () => {
             manualQueryCharacters: 4,
             completedReviews: 1,
             averageReviewDurationMs: 2000,
+            averageIntakeToReviewReadyMs: 5000,
           },
         },
       }}
@@ -1880,8 +1883,13 @@ test("history preserves matching metrics and each history row type", () => {
   expect(screen.getByText("3 s")).toBeTruthy();
   expect(screen.getByText("Repeat retailer visits · average review duration")).toBeTruthy();
   expect(screen.getByText("2 s")).toBeTruthy();
+  expect(screen.getByText("First visit per retailer · average intake-to-review-ready wait")).toBeTruthy();
+  expect(screen.getByText("8 s")).toBeTruthy();
+  expect(screen.getByText("Repeat retailer visits · average intake-to-review-ready wait")).toBeTruthy();
+  expect(screen.getByText("5 s")).toBeTruthy();
   expect(screen.getByText(/Tracked receipt edits add durable amount and printed-total edits/)).toBeTruthy();
   expect(screen.getByText(/Product-search typing counts only recorded manual matching query characters/)).toBeTruthy();
+  expect(screen.getByText(/Intake-to-review-ready wait starts when durable receipt intake is accepted/)).toBeTruthy();
   expect(screen.getByText("Recorded statistics")).toBeTruthy();
   expect(screen.getByText("42,00 €")).toBeTruthy();
   expect(screen.getByText("39,00 €")).toBeTruthy();
