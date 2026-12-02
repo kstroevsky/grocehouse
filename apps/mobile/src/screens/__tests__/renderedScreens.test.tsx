@@ -1781,6 +1781,7 @@ test("history preserves matching metrics and each history row type", () => {
         completedReviews: 2,
         averageReviewDurationMs: 2500,
         averageIntakeToReviewReadyMs: 6500,
+        averageIntakeToConfirmationMs: 9000,
         retailerCohorts: {
           first: {
             sessions: 1,
@@ -1802,6 +1803,7 @@ test("history preserves matching metrics and each history row type", () => {
             completedReviews: 1,
             averageReviewDurationMs: 3000,
             averageIntakeToReviewReadyMs: 8000,
+            averageIntakeToConfirmationMs: 11000,
           },
           repeat: {
             sessions: 3,
@@ -1823,6 +1825,7 @@ test("history preserves matching metrics and each history row type", () => {
             completedReviews: 1,
             averageReviewDurationMs: 2000,
             averageIntakeToReviewReadyMs: 5000,
+            averageIntakeToConfirmationMs: 7000,
           },
         },
       }}
@@ -1875,6 +1878,9 @@ test("history preserves matching metrics and each history row type", () => {
   expect(screen.getByText("0.3 (1/3)")).toBeTruthy();
   expect(screen.getByText("Manual product-search characters")).toBeTruthy();
   expect(screen.getByText("12")).toBeTruthy();
+  expect(screen.getByText("Average intake-to-review-ready wait")).toBeTruthy();
+  expect(screen.getByText("Average intake-to-confirmation time")).toBeTruthy();
+  expect(screen.getByText("9 s")).toBeTruthy();
   expect(screen.getByText("First visit per retailer · product-search characters/session")).toBeTruthy();
   expect(screen.getByText("8.0 (8/1)")).toBeTruthy();
   expect(screen.getByText("Repeat retailer visits · product-search characters/session")).toBeTruthy();
@@ -1887,9 +1893,14 @@ test("history preserves matching metrics and each history row type", () => {
   expect(screen.getByText("8 s")).toBeTruthy();
   expect(screen.getByText("Repeat retailer visits · average intake-to-review-ready wait")).toBeTruthy();
   expect(screen.getByText("5 s")).toBeTruthy();
+  expect(screen.getByText("First visit per retailer · average intake-to-confirmation time")).toBeTruthy();
+  expect(screen.getByText("11 s")).toBeTruthy();
+  expect(screen.getByText("Repeat retailer visits · average intake-to-confirmation time")).toBeTruthy();
+  expect(screen.getAllByText("7 s")).toHaveLength(2);
   expect(screen.getByText(/Tracked receipt edits add durable amount and printed-total edits/)).toBeTruthy();
   expect(screen.getByText(/Product-search typing counts only recorded manual matching query characters/)).toBeTruthy();
   expect(screen.getByText(/Intake-to-review-ready wait starts when durable receipt intake is accepted/)).toBeTruthy();
+  expect(screen.getByText(/Intake-to-confirmation time spans durable receipt intake acceptance/)).toBeTruthy();
   expect(screen.getByText("Recorded statistics")).toBeTruthy();
   expect(screen.getByText("42,00 €")).toBeTruthy();
   expect(screen.getByText("39,00 €")).toBeTruthy();

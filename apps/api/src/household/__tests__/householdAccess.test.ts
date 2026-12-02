@@ -1003,7 +1003,7 @@ test("matching metrics read model matches public reads and stays household scope
             barcode_scan_count=7,
             external_search_count=8,
             manual_query_chars=9,
-            review_completed_at=now(),
+            review_completed_at='2026-11-01T10:00:02Z',
             review_duration_ms=2000,
             created_at='2026-11-01T10:00:00Z'
       WHERE receipt_draft_id=$1 AND household_id=$2`,
@@ -1020,7 +1020,7 @@ test("matching metrics read model matches public reads and stays household scope
             barcode_scan_count=1,
             external_search_count=0,
             manual_query_chars=0,
-            review_completed_at=now(),
+            review_completed_at='2026-11-02T10:00:01Z',
             review_duration_ms=1000,
             created_at='2026-11-02T10:00:00Z'
       WHERE receipt_draft_id=$1 AND household_id=$2`,
@@ -1130,6 +1130,7 @@ test("matching metrics read model matches public reads and stays household scope
     completedReviews: 2,
     averageReviewDurationMs: 1500,
     averageIntakeToReviewReadyMs: 2500,
+    averageIntakeToConfirmationMs: 4250,
     retailerCohorts: {
       first: {
         sessions: 2,
@@ -1151,6 +1152,7 @@ test("matching metrics read model matches public reads and stays household scope
         completedReviews: 1,
         averageReviewDurationMs: 2000,
         averageIntakeToReviewReadyMs: 3000,
+        averageIntakeToConfirmationMs: 6000,
       },
       repeat: {
         sessions: 1,
@@ -1172,6 +1174,7 @@ test("matching metrics read model matches public reads and stays household scope
         completedReviews: 1,
         averageReviewDurationMs: 1000,
         averageIntakeToReviewReadyMs: 1500,
+        averageIntakeToConfirmationMs: 2500,
       },
     },
   });
@@ -1200,6 +1203,7 @@ test("matching metrics read model matches public reads and stays household scope
   assert.equal(emptyDirect.repeatAliasHitRate, null);
   assert.equal(emptyDirect.falsePreselectionRate, null);
   assert.equal(emptyDirect.averageIntakeToReviewReadyMs, null);
+  assert.equal(emptyDirect.averageIntakeToConfirmationMs, null);
   assert.equal(emptyDirect.retailerCohorts.first.sessions, 0);
   assert.equal(emptyDirect.retailerCohorts.repeat.sessions, 0);
 
