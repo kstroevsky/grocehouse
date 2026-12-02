@@ -2,6 +2,7 @@ import { Text, View } from "react-native";
 import type {
   HouseholdStatistics,
   HouseholdStatisticsQuantity,
+  PantryItem,
 } from "../api";
 import { styles } from "../ui/appStyles";
 import { euro, quantity } from "../ui/displayFormatting";
@@ -69,6 +70,35 @@ function mealEvidenceLabel(
   return `${completeMealCount}/${mealCount} meals complete${estimated}${incomplete}`;
 }
 
+function localCalendarDate(now = new Date()): string {
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, "0");
+  const day = String(now.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+function pantryFreshnessSummary(pantry: readonly PantryItem[]) {
+  const today = localCalendarDate();
+  let evidenceCount = 0;
+  let attentionCount = 0;
+
+  for (const item of pantry) {
+    const hasEvidence = Boolean(item.effectiveExpiry || item.freshnessAssessment);
+    if (hasEvidence) evidenceCount += 1;
+
+    const assessment = item.freshnessAssessment?.assessment;
+    const expired = Boolean(item.effectiveExpiry?.date && item.effectiveExpiry.date < today);
+    if (expired || assessment === "use_soon" || assessment === "spoiled") attentionCount += 1;
+  }
+
+  return {
+    totalCount: pantry.length,
+    evidenceCount,
+    attentionCount,
+    unknownCount: pantry.length - evidenceCount,
+  };
+}
+
 function missingInformationPrompts(statistics: HouseholdStatistics): string[] {
   const prompts: string[] = [];
   const spendingDifference = statistics.spending.receiptLineDifferenceMinor;
@@ -113,6 +143,7 @@ function missingInformationPrompts(statistics: HouseholdStatistics): string[] {
 
 export function StatisticsOverview(props: {
   statistics: HouseholdStatistics;
+  pantry: readonly PantryItem[];
   currentMemberId?: string;
 }) {
   const spendingMaximum = Math.max(
@@ -131,6 +162,7 @@ export function StatisticsOverview(props: {
     .find((member) => member.memberId === props.currentMemberId);
   const hasMealEvidence = Boolean(props.statistics.mealCost || props.statistics.nutrition);
   const informationPrompts = missingInformationPrompts(props.statistics);
+  const pantryFreshness = pantryFreshnessSummary(props.pantry);
   const differenceLabel = spendingDifference === 0
     ? "Receipt and confirmed-line totals agree."
     : `Receipt evidence differs by ${euro(Math.abs(spendingDifference))}. Pending lines or receipt-level adjustments may contribute.`;
@@ -192,6 +224,43 @@ export function StatisticsOverview(props: {
             </View>
           );
         })}
+      </View>
+
+      <View style={styles.statisticsSummaryCard}>
+        <Text style={styles.strong}>Pantry freshness</Text>
+        {pantryFreshness.totalCount === 0 ? (
+          <Text accessibilityLabel="Pantry freshness. No pantry stock available." style={styles.note}>
+            No pantry stock available.
+          </Text>
+        ) : (
+          <>
+            <StatisticBar
+              label="Freshness or expiry evidence"
+              displayValue={`${pantryFreshness.evidenceCount}/${pantryFreshness.totalCount} lots covered`}
+              value={pantryFreshness.evidenceCount}
+              maximum={pantryFreshness.totalCount}
+            />
+            <StatisticBar
+              label="Needs attention"
+              displayValue={`${pantryFreshness.attentionCount}/${pantryFreshness.totalCount} lots`}
+              value={pantryFreshness.attentionCount}
+              maximum={pantryFreshness.totalCount}
+              muted
+            />
+            {pantryFreshness.unknownCount > 0 ? (
+              <Text
+                accessibilityLabel={`Pantry freshness evidence missing for ${pantryFreshness.unknownCount} lot${pantryFreshness.unknownCount === 1 ? "" : "s"}.`}
+                style={styles.note}
+              >
+                {pantryFreshness.unknownCount} lot{pantryFreshness.unknownCount === 1 ? " has" : "s have"} no freshness or expiry evidence.
+              </Text>
+            ) : (
+              <Text accessibilityLabel="Pantry freshness evidence covers every current lot." style={styles.note}>
+                Freshness or expiry evidence covers every current lot.
+              </Text>
+            )}
+          </>
+        )}
       </View>
 
       <View style={styles.statisticsSummaryCard}>

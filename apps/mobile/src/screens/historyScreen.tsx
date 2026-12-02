@@ -9,6 +9,7 @@ import type {
   HouseholdStatisticsQuantity,
   MatchingMetrics,
   MovementItem,
+  PantryItem,
   PriceHistoryItem,
   PurchaseItem,
 } from "../api";
@@ -145,6 +146,7 @@ export function HistoryScreen(props: {
   statisticsLoading?: boolean;
   statisticsError?: string | null;
   currentMemberId?: string;
+  pantry?: readonly PantryItem[];
   matchingMetrics: MatchingMetrics | null;
   purchases: PurchaseItem[];
   prices: PriceHistoryItem[];
@@ -185,6 +187,7 @@ export function HistoryScreen(props: {
                     {props.statisticsOnly ? (
                       <StatisticsOverview
                         statistics={props.statistics}
+                        pantry={props.pantry ?? []}
                         currentMemberId={props.currentMemberId}
                       />
                     ) : null}
@@ -314,6 +317,7 @@ export function StatisticsScreen(props: {
   statisticsLoading: boolean;
   statisticsError: string | null;
   currentMemberId: string;
+  pantry: readonly PantryItem[];
   matchingMetrics: MatchingMetrics | null;
   onBack: () => void;
 }) {
@@ -323,6 +327,7 @@ export function StatisticsScreen(props: {
       statisticsLoading={props.statisticsLoading}
       statisticsError={props.statisticsError}
       currentMemberId={props.currentMemberId}
+      pantry={props.pantry}
       matchingMetrics={props.matchingMetrics}
       purchases={[]}
       prices={[]}

@@ -1102,6 +1102,7 @@ function HouseholdApp(props: {
       statisticsLoading={householdStatisticsLoading}
       statisticsError={householdStatisticsError}
       currentMemberId={access.memberId}
+      pantry={householdState.pantry}
       matchingMetrics={householdState.matchingMetrics}
       onBack={() => setScreen("kitchen")}
     />;
