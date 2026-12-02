@@ -19,6 +19,7 @@ interface MatchingMetricsRow extends Record<string, unknown> {
   completed_reviews: number | string;
   average_review_duration_ms: number | string | null;
   average_intake_to_review_ready_ms: number | string | null;
+  average_intake_to_confirmation_ms: number | string | null;
 }
 
 interface ReceiptRetryMetricsRow extends Record<string, unknown> {
@@ -56,6 +57,10 @@ function summarizeMatchingMetrics(row: MatchingMetricsRow | undefined) {
       row?.average_intake_to_review_ready_ms === null || row?.average_intake_to_review_ready_ms === undefined
         ? null
         : Number(row.average_intake_to_review_ready_ms),
+    averageIntakeToConfirmationMs:
+      row?.average_intake_to_confirmation_ms === null || row?.average_intake_to_confirmation_ms === undefined
+        ? null
+        : Number(row.average_intake_to_confirmation_ms),
   };
 }
 
@@ -95,6 +100,10 @@ export async function matchingMetricsSummary(db: DatabaseSession, householdId: s
                 WHEN intake.completed_at IS NULL THEN NULL
                 ELSE extract(epoch FROM (intake.completed_at - intake.created_at)) * 1000
               END AS intake_to_review_ready_ms,
+              CASE
+                WHEN intake.created_at IS NULL OR metrics.review_completed_at IS NULL THEN NULL
+                ELSE extract(epoch FROM (metrics.review_completed_at - intake.created_at)) * 1000
+              END AS intake_to_confirmation_ms,
               row_number() OVER (
                 PARTITION BY retailer_scope
                 ORDER BY metrics.created_at, metrics.receipt_draft_id
@@ -130,7 +139,8 @@ export async function matchingMetricsSummary(db: DatabaseSession, householdId: s
             coalesce(sum(manual_query_chars),0)::int AS manual_query_chars,
             count(review_completed_at)::int AS completed_reviews,
             avg(review_duration_ms) FILTER (WHERE review_duration_ms IS NOT NULL) AS average_review_duration_ms,
-            avg(intake_to_review_ready_ms) FILTER (WHERE intake_to_review_ready_ms IS NOT NULL) AS average_intake_to_review_ready_ms
+            avg(intake_to_review_ready_ms) FILTER (WHERE intake_to_review_ready_ms IS NOT NULL) AS average_intake_to_review_ready_ms,
+            avg(intake_to_confirmation_ms) FILTER (WHERE intake_to_confirmation_ms IS NOT NULL) AS average_intake_to_confirmation_ms
        FROM cohort_rows
       GROUP BY cohort`,
     [householdId],

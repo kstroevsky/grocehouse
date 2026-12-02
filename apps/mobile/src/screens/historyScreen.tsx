@@ -54,6 +54,12 @@ function averageIntakeToReviewReady(metrics: MatchingMetricsCohort): string | nu
   return `${Math.round(metrics.averageIntakeToReviewReadyMs / 1000)} s`;
 }
 
+function averageIntakeToConfirmation(metrics: MatchingMetricsCohort): string | null {
+  if (metrics.averageIntakeToConfirmationMs === undefined) return null;
+  if (metrics.averageIntakeToConfirmationMs === null) return "Not measured";
+  return `${Math.round(metrics.averageIntakeToConfirmationMs / 1000)} s`;
+}
+
 function statisticQuantity(items: HouseholdStatisticsQuantity[]): string {
   if (items.length === 0) return "None recorded";
   const movementCount = items.reduce((total, item) => total + item.movementCount, 0);
@@ -347,6 +353,18 @@ export function HistoryScreen(props: {
                   <Text style={styles.note}>Manual product-search characters</Text>
                   <Text style={styles.strong}>{props.matchingMetrics.manualQueryCharacters}</Text>
                 </View>
+                {averageIntakeToReviewReady(props.matchingMetrics) !== null ? (
+                  <View style={styles.metricRow}>
+                    <Text style={styles.note}>Average intake-to-review-ready wait</Text>
+                    <Text style={styles.strong}>{averageIntakeToReviewReady(props.matchingMetrics)}</Text>
+                  </View>
+                ) : null}
+                {averageIntakeToConfirmation(props.matchingMetrics) !== null ? (
+                  <View style={styles.metricRow}>
+                    <Text style={styles.note}>Average intake-to-confirmation time</Text>
+                    <Text style={styles.strong}>{averageIntakeToConfirmation(props.matchingMetrics)}</Text>
+                  </View>
+                ) : null}
                 {props.matchingMetrics.retryActions !== undefined
                   && props.matchingMetrics.queuedReceiptRetryActions !== undefined
                   && props.matchingMetrics.recoveryPhotoDetectionRetryActions !== undefined ? (
@@ -409,9 +427,22 @@ export function HistoryScreen(props: {
                           </View>
                         </>
                       ) : null}
+                    {averageIntakeToConfirmation(props.matchingMetrics.retailerCohorts.first) !== null
+                      && averageIntakeToConfirmation(props.matchingMetrics.retailerCohorts.repeat) !== null ? (
+                        <>
+                          <View style={styles.metricRow}>
+                            <Text style={styles.note}>First visit per retailer · average intake-to-confirmation time</Text>
+                            <Text style={styles.strong}>{averageIntakeToConfirmation(props.matchingMetrics.retailerCohorts.first)}</Text>
+                          </View>
+                          <View style={styles.metricRow}>
+                            <Text style={styles.note}>Repeat retailer visits · average intake-to-confirmation time</Text>
+                            <Text style={styles.strong}>{averageIntakeToConfirmation(props.matchingMetrics.retailerCohorts.repeat)}</Text>
+                          </View>
+                        </>
+                      ) : null}
                   </>
                 ) : null}
-                <Text style={styles.note}>False preselection counts only rejected automatic retailer/history matches. Retailer cohorts use the earliest matching session in each normalized retailer scope as the first visit. Match corrections cover product identity and recovery changes. Tracked receipt edits add durable amount and printed-total edits. Product-search typing counts only recorded manual matching query characters. Review duration starts when matching metrics are initialized for the draft and ends when confirmation is recorded. Intake-to-review-ready wait starts when durable receipt intake is accepted and ends when the review draft is persisted, so queued and retry time is included when that intake later completes. Confirmation actions and recovery photos are counted separately. Retry actions count explicit queued-change presses when receipt work is present and package-detection retry presses. Taps, abandoned imports and other uninstrumented effort remain outside these counters. A zero-denominator result is not a passed gate.</Text>
+                <Text style={styles.note}>False preselection counts only rejected automatic retailer/history matches. Retailer cohorts use the earliest matching session in each normalized retailer scope as the first visit. Match corrections cover product identity and recovery changes. Tracked receipt edits add durable amount and printed-total edits. Product-search typing counts only recorded manual matching query characters. Review duration starts when matching metrics are initialized for the draft and ends when confirmation is recorded. Intake-to-review-ready wait starts when durable receipt intake is accepted and ends when the review draft is persisted, so queued and retry time is included when that intake later completes. Intake-to-confirmation time spans durable receipt intake acceptance through recorded confirmation. Confirmation actions and recovery photos are counted separately. Retry actions count explicit queued-change presses when receipt work is present and package-detection retry presses. Taps, abandoned imports and other uninstrumented effort remain outside these counters. A zero-denominator result is not a passed gate.</Text>
               </View>
             ) : null}
           </>
