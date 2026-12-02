@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   dispatchOutboxOperation,
   InvalidOutboxOperationError,
+  replayFailureState,
   serializeOutboxPayload,
   type OutboxRecord,
   type ReplayDispatchResult,
@@ -785,4 +786,33 @@ test("failed claim stops replay without changing row failure state", async () =>
     "pendingRows",
     "claim:claimed-elsewhere",
   ]);
+});
+
+
+test("manual purchase replay reloads authoritative review and retains identity if loading fails", async () => {
+  const calls: string[] = [];
+  const initial = { id: "draft-manual", status: "review", reviewRevision: 1 } as Awaited<ReturnType<typeof import("../../api").fetchDraft>>;
+  const latest = { ...initial, status: "confirmed", reviewRevision: 4 };
+  let failRead = true;
+  const transport = createMobileReplayTransport({
+    createManualReceiptDraft: async (request) => { calls.push(request.operationId); return initial; },
+    fetchDraft: async (id) => {
+      calls.push(id);
+      if (failRead) throw Object.assign(new Error("expired session"), { status: 401 });
+      return latest;
+    },
+    prepareReceiptUpload: async () => { throw new Error("manual entry must not upload media"); },
+  });
+  const operationId = "receipt-manual:session-1";
+  const evidence = { storeName: "Market", purchasedAt: "2026-12-02T10:00:00.000Z", printedTotalMinor: 199,
+    lines: [{ label: "Apple", quantity: { value: 1, unit: "piece" as const }, paidMinor: 199 }] };
+  const queued = { ...row(operationId), kind: "receipt_manual_draft_create", ...(() => {
+    const serialized = serializeOutboxPayload({ sessionId: "session-1", evidence });
+    return { payload_json: serialized.payloadJson, payload_hash: serialized.payloadHash };
+  })() };
+  await assert.rejects(dispatchOutboxOperation(queued, transport), (error) => replayFailureState(error) === "pending");
+  failRead = false;
+  const dispatched = await dispatchOutboxOperation({ ...queued, attempts: 1 }, transport);
+  assert.deepEqual(dispatched.result, latest);
+  assert.deepEqual(calls, [operationId, initial.id, operationId, initial.id]);
 });

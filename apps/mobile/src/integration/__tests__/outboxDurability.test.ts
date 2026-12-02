@@ -287,6 +287,7 @@ function createForegroundReceiptHarness(
     activateSession: (session) => state.setActiveSession(session),
     setActiveSession: (session) => state.setActiveSession(session),
     setActiveDraft: (draft) => state.setActiveDraft(draft),
+    createManualSession: async () => { throw new Error("Unexpected manual session"); },
     createSession: async () => {
       throw new Error("Unexpected receipt-session creation during replay regression test");
     },

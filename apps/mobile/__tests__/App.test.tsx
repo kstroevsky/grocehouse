@@ -544,6 +544,8 @@ beforeEach(() => {
   jest.mocked(createMobileReceiptRuntime).mockImplementation((_db, _access, _household, bindings, _media) => ({
     mediaActions: {
       analyzeReceipt: jest.fn(),
+      submitManualPurchase: jest.fn(),
+      retryManualPurchase: jest.fn(),
       chooseReceipt: jest.fn(),
       takeReceipt: jest.fn(),
       chooseReceiptReplacement: jest.fn(),

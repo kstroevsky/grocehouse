@@ -564,3 +564,18 @@ test("transfer decoder rejects corrupted embedded bytes before restore", async (
 
   assert.throws(() => decodeHouseholdTransferBackup(corrupted, householdId), /does not match embedded bytes/);
 });
+
+
+test("pending manual purchase transfer validates identity, evidence and single active creation", () => {
+  const payloadJson = JSON.stringify({ evidence: { lines: [{ label: "Apple", paidMinor: 199, quantity: { unit: "piece", value: 1 } }],
+    printedTotalMinor: 199, purchasedAt: "2026-12-02T10:00:00.000Z", storeName: "Market" }, sessionId: "intake-manual" });
+  const operation = { operationId: "receipt-manual:intake-manual", kind: "receipt_manual_draft_create", payloadJson,
+    payloadHash: pendingPayloadDigest(payloadJson), eventAt: "2026-12-02T10:00:00.000Z", createdAt: "2026-12-02T10:00:00.000Z",
+    state: "pending", attempts: 0, lastError: null };
+  assert.deepEqual(createHouseholdTransferPendingState(memberId, [operation]).operations, [operation]);
+  assert.throws(() => createHouseholdTransferPendingState(memberId, [{ ...operation, operationId: "wrong-operation" }]), /invalid manual purchase/);
+  const badPayload = payloadJson.replace('"value":1', '"value":0');
+  assert.throws(() => createHouseholdTransferPendingState(memberId, [{ ...operation, payloadJson: badPayload, payloadHash: pendingPayloadDigest(badPayload) }]), /invalid manual purchase/);
+  const secondPayload = payloadJson.replace('intake-manual', 'intake-other');
+  assert.throws(() => createHouseholdTransferPendingState(memberId, [operation, { ...operation, operationId: "receipt-manual:intake-other", payloadJson: secondPayload, payloadHash: pendingPayloadDigest(secondPayload) }]), /multiple active receipt sessions/);
+});

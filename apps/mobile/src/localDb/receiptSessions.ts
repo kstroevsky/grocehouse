@@ -1,6 +1,9 @@
 import type { SQLiteDatabase } from "expo-sqlite";
 import type { AccessContext } from "../household/accessContext";
 import { activeReceiptSessionKey } from "./keys";
+import { enqueueOperation } from "./outboxStore";
+import { manualReceiptDraftPayload, type ManualReceiptEvidence } from "../offline/outbox";
+import { MANUAL_RECEIPT_SOURCE_URI, MANUAL_RECEIPT_SOURCE_NAME, isManualReceiptSource, manualReceiptOperationId } from "./receiptSessionSource";
 
 export type ReceiptSessionStatus = "selected" | "review" | "confirmed";
 
@@ -27,6 +30,10 @@ export async function createReceiptSession(
   const id = localId("intake");
   const now = new Date().toISOString();
   await db.withExclusiveTransactionAsync(async (transaction) => {
+    const active = await activeReceiptSession(transaction, access);
+    if (active && isManualReceiptSource(active.source_uri)) {
+      throw new Error("Finish the active manual purchase before selecting a receipt image.");
+    }
     await transaction.runAsync(
       `INSERT INTO receipt_sessions(household_id,member_id,id,source_uri,source_name,status,updated_at)
        VALUES(?,?,?,?,?,'selected',?)`,
@@ -55,12 +62,49 @@ export async function createReceiptSession(
   };
 }
 
+export async function createManualReceiptSession(
+  db: SQLiteDatabase,
+  access: AccessContext,
+  evidence: ManualReceiptEvidence,
+): Promise<ReceiptSessionRow> {
+  const id = localId("intake");
+  const now = new Date().toISOString();
+  const operationId = manualReceiptOperationId(id);
+  const payload = manualReceiptDraftPayload({ sessionId: id, evidence }, operationId);
+  await db.withExclusiveTransactionAsync(async (transaction) => {
+    if (await activeReceiptSession(transaction, access)) {
+      throw new Error("Finish the active receipt before starting a manual purchase.");
+    }
+    const unresolvedIntake = await transaction.getFirstAsync<{ operation_id: string }>(
+      `SELECT operation_id FROM outbox_items WHERE household_id=? AND member_id=?
+        AND kind IN ('receipt_draft_create','receipt_manual_draft_create') LIMIT 1`,
+      access.householdId, access.memberId,
+    );
+    if (unresolvedIntake) throw new Error("Resolve the queued receipt before starting a manual purchase.");
+    await transaction.runAsync(
+      `INSERT INTO receipt_sessions(household_id,member_id,id,source_uri,source_name,status,updated_at)
+       VALUES(?,?,?,?,?,'selected',?)`,
+      access.householdId, access.memberId, id, MANUAL_RECEIPT_SOURCE_URI, MANUAL_RECEIPT_SOURCE_NAME, now,
+    );
+    await enqueueOperation(transaction, access, { operationId, kind: "receipt_manual_draft_create", payload, eventAt: now });
+    await transaction.runAsync(
+      `INSERT OR REPLACE INTO local_meta(key,value) VALUES(?,?)`, activeReceiptSessionKey(access), id,
+    );
+  });
+  return {
+    id, source_uri: MANUAL_RECEIPT_SOURCE_URI, source_name: MANUAL_RECEIPT_SOURCE_NAME,
+    fixture_id: null, server_draft_id: null, status: "selected", confirm_operation_id: null, updated_at: now,
+  };
+}
+
 export async function replaceReceiptSessionSource(
   db: SQLiteDatabase,
   access: AccessContext,
   sessionId: string,
   source: { uri: string; name: string },
 ): Promise<ReceiptSessionRow> {
+  const current = await receiptSession(db, access, sessionId);
+  if (current && isManualReceiptSource(current.source_uri)) throw new Error("Manual purchase sessions have no receipt image.");
   const updatedAt = new Date().toISOString();
   const updated = await db.runAsync(
     `UPDATE receipt_sessions
@@ -87,18 +131,26 @@ export async function markReceiptForReview(
   args: { sessionId: string; fixtureId?: "edeka" | "kaufland" | null; serverDraftId: string },
 ): Promise<void> {
   const operationId = `confirm:${args.serverDraftId}`;
-  await db.runAsync(
-    `UPDATE receipt_sessions
-        SET fixture_id=?, server_draft_id=?, status='review', confirm_operation_id=?, updated_at=?
-      WHERE household_id=? AND member_id=? AND id=?`,
-    args.fixtureId ?? null,
-    args.serverDraftId,
-    operationId,
-    new Date().toISOString(),
-    access.householdId,
-    access.memberId,
-    args.sessionId,
-  );
+  await db.withExclusiveTransactionAsync(async (transaction) => {
+    const current = await receiptSession(transaction, access, args.sessionId);
+    if (!current) throw new Error(`Receipt session ${args.sessionId} is unavailable`);
+    if (current.server_draft_id && current.server_draft_id !== args.serverDraftId) {
+      throw new Error(`Receipt session ${args.sessionId} is already bound to another server draft`);
+    }
+    if (current.status !== "selected") return;
+    await transaction.runAsync(
+      `UPDATE receipt_sessions
+          SET fixture_id=?, server_draft_id=?, status='review', confirm_operation_id=?, updated_at=?
+        WHERE household_id=? AND member_id=? AND id=? AND status='selected'`,
+      args.fixtureId ?? null,
+      args.serverDraftId,
+      operationId,
+      new Date().toISOString(),
+      access.householdId,
+      access.memberId,
+      args.sessionId,
+    );
+  });
 }
 
 export async function reconcileReceiptDraftSession(

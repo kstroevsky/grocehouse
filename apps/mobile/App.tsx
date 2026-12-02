@@ -1,3 +1,4 @@
+import { isManualReceiptSource } from "./src/localDb/receiptSessionSource";
 import * as ImagePicker from "expo-image-picker";
 import { useEffect, useRef, useState } from "react";
 import { AppState, BackHandler } from "react-native";
@@ -477,7 +478,7 @@ function HouseholdApp(props: {
   const receiptMediaActions = receiptRuntime.mediaActions;
   const receiptReviewActions = receiptRuntime.reviewActions;
   const receiptSourceAvailable = receiptState.session
-    ? retainedReceiptSourceAvailable(receiptState.session.source_uri)
+    ? !isManualReceiptSource(receiptState.session.source_uri) && retainedReceiptSourceAvailable(receiptState.session.source_uri)
     : true;
 
   useEffect(() => {
@@ -1069,6 +1070,8 @@ function HouseholdApp(props: {
       message={actionFeedback.message}
       error={actionFeedback.error}
       onAnalyze={() => receiptMediaActions?.analyzeReceipt()}
+      onSubmitManual={(evidence) => receiptMediaActions?.submitManualPurchase(evidence)}
+      onRetryManual={() => receiptState.session?.server_draft_id ? receiptReviewActions?.resumeReview() : receiptMediaActions?.retryManualPurchase()}
       onTakePhoto={() => receiptMediaActions?.takeReceipt()}
       onChooseImage={() => receiptMediaActions?.chooseReceipt()}
       onRestoreSource={() => receiptMediaActions?.chooseReceiptReplacement()}

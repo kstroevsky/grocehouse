@@ -78,11 +78,13 @@ export function ReceiptReviewScreen(props: {
     <View style={styles.screen}>
       <StatusBar style="dark" />
       <ScrollView contentContainerStyle={styles.content}>
-        <Text accessibilityRole="header" style={styles.title}>Review receipt</Text>
+        <Text accessibilityRole="header" style={styles.title}>{props.draft.parser.provider === "manual-entry" ? "Review manual purchase" : "Review receipt"}</Text>
         <Text style={styles.subtitle}>
           {props.draft.storeName} · {props.draft.printedTotal === null ? "total unknown" : euro(props.draft.printedTotal.minor)}
         </Text>
-        {props.sourceAvailable ? (
+        {props.draft.parser.provider === "manual-entry" ? (
+          <Text style={styles.note}>Manually entered purchase evidence.</Text>
+        ) : props.sourceAvailable ? (
           <Image source={{ uri: props.sourceUri }} style={styles.receiptImage} resizeMode="contain" />
         ) : (
           <>

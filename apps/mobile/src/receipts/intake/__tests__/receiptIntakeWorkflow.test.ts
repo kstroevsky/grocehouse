@@ -112,6 +112,7 @@ function harness() {
       currentDraft = next;
       activeDraftId = next.id;
     },
+    createManualSession: async () => { throw new Error("Unexpected manual session"); },
     createSession: async (source) => receiptSession("session-new", source.uri, source.name),
     replaceSessionSource: async (sessionId, source) => {
       calls.replacedSessionSources.push({ sessionId, source });
