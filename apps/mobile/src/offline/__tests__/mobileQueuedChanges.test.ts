@@ -55,6 +55,7 @@ function state(events: string[]): MobileQueuedChangesState {
       events.push("synchronize");
       return { succeeded: 1, failed: 0 };
     },
+    nextOperationId: (prefix) => `${prefix}:test`,
     setMessage: (message) => events.push(`message:${message}`),
   };
 }
@@ -66,6 +67,7 @@ test("mobile queued changes retry preserves replay and refresh ordering through 
       events.push("unresolved");
       return [];
     },
+    enqueueOperation: async (operation) => row(operation.operationId, { kind: operation.kind }),
     discardFailedOperation: async () => undefined,
     receiptSourceOwned: async () => false,
   };
@@ -74,6 +76,7 @@ test("mobile queued changes retry preserves replay and refresh ordering through 
 
   assert.deepEqual(events, [
     "busy",
+    "unresolved",
     "replay",
     "refresh-local",
     "unresolved",
@@ -87,6 +90,7 @@ test("mobile queued changes discard refreshes authoritative pantry before removi
   const failed = row("consume-1", { state: "failed", last_error: "conflict" });
   const data: MobileQueuedChangesData = {
     unresolvedRows: async () => [],
+    enqueueOperation: async (operation) => row(operation.operationId, { kind: operation.kind }),
     discardFailedOperation: async (operationId) => {
       events.push(`discard:${operationId}`);
     },
@@ -117,6 +121,7 @@ test("discard preserves receipt media while an active session still owns it", as
   });
   const data: MobileQueuedChangesData = {
     unresolvedRows: async () => [],
+    enqueueOperation: async (operation) => row(operation.operationId, { kind: operation.kind }),
     discardFailedOperation: async (operationId) => {
       events.push(`discard:${operationId}`);
     },
@@ -153,6 +158,7 @@ test("discard releases unowned receipt and recovery media only after the failed 
     });
     const data: MobileQueuedChangesData = {
       unresolvedRows: async () => [],
+      enqueueOperation: async (operation) => row(operation.operationId, { kind: operation.kind }),
       discardFailedOperation: async (operationId) => {
         events.push(`discard:${operationId}`);
       },
@@ -193,6 +199,7 @@ test("mobile queued changes manual sync reports unresolved state after the share
       events.push("unresolved");
       return [row("pending-1"), row("failed-1", { state: "failed", last_error: "conflict" })];
     },
+    enqueueOperation: async (operation) => row(operation.operationId, { kind: operation.kind }),
     discardFailedOperation: async () => undefined,
     receiptSourceOwned: async () => false,
   };
@@ -205,4 +212,77 @@ test("mobile queued changes manual sync reports unresolved state after the share
     "unresolved",
     "message:Household refreshed · 1 failed change still need review",
   ]);
+});
+
+test("manual queued-change retry records one receipt retry action per user press", async () => {
+  const cases = [
+    {
+      name: "several receipt rows",
+      rows: [
+        row("receipt-1", { kind: "receipt_line_amount" }),
+        row("receipt-2", { kind: "receipt_product_resolution" }),
+      ],
+      expected: 1,
+    },
+    {
+      name: "non-receipt rows only",
+      rows: [row("consume-1"), row("stocktake-1", { kind: "stocktake_create" })],
+      expected: 0,
+    },
+    {
+      name: "mixed queue",
+      rows: [row("consume-1"), row("receipt-1", { kind: "receipt_draft_create" })],
+      expected: 1,
+    },
+    {
+      name: "telemetry row only",
+      rows: [row("receipt-retry-1", { kind: "receipt_retry_action" })],
+      expected: 0,
+    },
+  ];
+
+  for (const scenario of cases) {
+    let unresolvedReads = 0;
+    const recorded: Array<{ kind: string; payload: unknown }> = [];
+    const data: MobileQueuedChangesData = {
+      unresolvedRows: async () => {
+        unresolvedReads += 1;
+        return unresolvedReads === 1 ? scenario.rows : [];
+      },
+      enqueueOperation: async (operation) => {
+        recorded.push({ kind: operation.kind, payload: operation.payload });
+        return row(operation.operationId, { kind: operation.kind });
+      },
+      discardFailedOperation: async () => undefined,
+      receiptSourceOwned: async () => false,
+    };
+
+    await createMobileQueuedChangesActionsFromBindings(data, state([])).retryQueuedChanges();
+
+    assert.equal(recorded.length, scenario.expected, scenario.name);
+    if (scenario.expected === 1) {
+      assert.deepEqual(recorded[0], { kind: "receipt_retry_action", payload: { action: "queued_changes" } }, scenario.name);
+    }
+  }
+});
+
+test("queued-change telemetry failure does not block the user's retry", async () => {
+  const events: string[] = [];
+  let unresolvedReads = 0;
+  const data: MobileQueuedChangesData = {
+    unresolvedRows: async () => {
+      unresolvedReads += 1;
+      return unresolvedReads === 1 ? [row("receipt-1", { kind: "receipt_line_amount" })] : [];
+    },
+    enqueueOperation: async () => {
+      throw new Error("telemetry storage unavailable");
+    },
+    discardFailedOperation: async () => undefined,
+    receiptSourceOwned: async () => false,
+  };
+
+  await createMobileQueuedChangesActionsFromBindings(data, state(events)).retryQueuedChanges();
+
+  assert.ok(events.includes("replay"));
+  assert.ok(events.includes("message:Recovered 1 queued change"));
 });

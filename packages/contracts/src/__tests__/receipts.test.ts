@@ -14,6 +14,7 @@ import {
   receiptLineRoleSchema,
   receiptRecoveryAssignmentRequestSchema,
   receiptRecoveryCandidateRequestSchema,
+  receiptRetryActionRequestSchema,
   resolveDraftLineProductRequestSchema,
   resolveDuplicateReviewRequestSchema,
   updateDraftLineRequestSchema,
@@ -118,6 +119,23 @@ test("receipt review mutations preserve legacy shapes and require complete guard
   assert.deepEqual(resolveDraftLineProductRequestSchema.parse(legacyDecision), legacyDecision);
   assert.deepEqual(resolveDraftLineProductRequestSchema.parse(guardedDecision), guardedDecision);
   assert.equal(resolveDraftLineProductRequestSchema.safeParse({ ...legacyDecision, operationId }).success, false);
+});
+
+test("receipt retry actions distinguish global queue recovery from package-detection retry", () => {
+  const queued = { action: "queued_changes", operationId, eventAt } as const;
+  const detection = {
+    action: "recovery_photo_detection",
+    draftId: "draft-001",
+    photoId: "photo-001",
+    operationId,
+    eventAt,
+  } as const;
+
+  assert.deepEqual(receiptRetryActionRequestSchema.parse(queued), queued);
+  assert.deepEqual(receiptRetryActionRequestSchema.parse(detection), detection);
+  assert.equal(receiptRetryActionRequestSchema.safeParse({ ...queued, operationId: "short" }).success, false);
+  assert.equal(receiptRetryActionRequestSchema.safeParse({ ...detection, photoId: "" }).success, false);
+  assert.equal(receiptRetryActionRequestSchema.safeParse({ ...queued, draftId: "draft-001" }).success, true);
 });
 
 test("barcode lookup accepts legacy and guarded requests but rejects partial preconditions", () => {

@@ -1060,6 +1060,21 @@ test("matching metrics read model matches public reads and stays household scope
       ('metrics-photo-other-1',$4,$6,'photo-other-1','media:other:1','other.jpg','image/jpeg',1,'sha:other:1',$7)`,
     [householdOne, firstDraft.id, secondDraft.id, householdTwo, memberA, otherHouseholdDraft.id, accessC.memberId],
   );
+  await db.query(
+    `INSERT INTO operation_intents
+      (id, kind, payload_hash, state, result_json, original_event_at, household_id, client_operation_id)
+     VALUES
+      ('metrics-retry-first-queued','receipt_retry_action','hash:first:retry:queued','committed',$1::jsonb,now(),$4,'metrics-retry-first-queued'),
+      ('metrics-retry-first-detection','receipt_retry_action','hash:first:retry:detection','committed',$2::jsonb,now(),$4,'metrics-retry-first-detection'),
+      ('metrics-retry-other-queued','receipt_retry_action','hash:other:retry:queued','committed',$3::jsonb,now(),$5,'metrics-retry-other-queued')`,
+    [
+      JSON.stringify({ action: "queued_changes" }),
+      JSON.stringify({ action: "recovery_photo_detection", receiptDraftId: firstDraft.id, photoId: "photo-first-1" }),
+      JSON.stringify({ action: "queued_changes" }),
+      householdOne,
+      householdTwo,
+    ],
+  );
 
   const first = await app.inject({ method: "GET", url: "/matching-metrics", headers: headers(accessB) });
   const second = await app.inject({ method: "GET", url: "/matching-metrics", headers: headers(accessC) });
@@ -1083,6 +1098,9 @@ test("matching metrics read model matches public reads and stays household scope
     printedTotalEdits: 1,
     confirmationActions: 3,
     recoveryPhotos: 2,
+    retryActions: 2,
+    queuedReceiptRetryActions: 1,
+    recoveryPhotoDetectionRetryActions: 1,
     barcodeScans: 8,
     externalSearches: 8,
     manualQueryCharacters: 9,
@@ -1136,6 +1154,9 @@ test("matching metrics read model matches public reads and stays household scope
   assert.equal(secondDirect.printedTotalEdits, 1);
   assert.equal(secondDirect.confirmationActions, 1);
   assert.equal(secondDirect.recoveryPhotos, 1);
+  assert.equal(secondDirect.retryActions, 1);
+  assert.equal(secondDirect.queuedReceiptRetryActions, 1);
+  assert.equal(secondDirect.recoveryPhotoDetectionRetryActions, 0);
   assert.equal(secondDirect.retailerCohorts.first.sessions, 1);
   assert.equal(secondDirect.retailerCohorts.first.lineAmountEdits, 0);
   assert.equal(secondDirect.retailerCohorts.first.printedTotalEdits, 1);
@@ -1146,6 +1167,9 @@ test("matching metrics read model matches public reads and stays household scope
   assert.equal(emptyDirect.printedTotalEdits, 0);
   assert.equal(emptyDirect.confirmationActions, 0);
   assert.equal(emptyDirect.recoveryPhotos, 0);
+  assert.equal(emptyDirect.retryActions, 0);
+  assert.equal(emptyDirect.queuedReceiptRetryActions, 0);
+  assert.equal(emptyDirect.recoveryPhotoDetectionRetryActions, 0);
   assert.equal(emptyDirect.repeatAliasHitRate, null);
   assert.equal(emptyDirect.falsePreselectionRate, null);
   assert.equal(emptyDirect.retailerCohorts.first.sessions, 0);

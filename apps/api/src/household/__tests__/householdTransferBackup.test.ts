@@ -137,7 +137,19 @@ test("full transfer backup restores retained receipt bytes into a separate insta
     lastError: "offline",
     createdAt: "2026-11-26T01:50:00.000Z",
   };
-  const pendingState = createHouseholdTransferPendingState(memberId, [pendingOperation]);
+  const retryPayloadJson = JSON.stringify({ action: "queued_changes" });
+  const retryOperation = {
+    operationId: "receipt-retry:transfer",
+    kind: "receipt_retry_action",
+    payloadJson: retryPayloadJson,
+    payloadHash: pendingPayloadDigest(retryPayloadJson),
+    eventAt: "2026-11-26T01:51:00.000Z",
+    state: "pending" as const,
+    attempts: 0,
+    lastError: null,
+    createdAt: "2026-11-26T01:51:00.000Z",
+  };
+  const pendingState = createHouseholdTransferPendingState(memberId, [pendingOperation, retryOperation]);
   const pendingMedia = [{
     operationId: pendingOperation.operationId,
     kind: "receipt_draft_create" as const,

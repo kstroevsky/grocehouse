@@ -394,6 +394,9 @@ export interface MatchingMetricsCohort {
 }
 
 export interface MatchingMetrics extends MatchingMetricsCohort {
+  retryActions?: number;
+  queuedReceiptRetryActions?: number;
+  recoveryPhotoDetectionRetryActions?: number;
   retailerCohorts?: {
     first: MatchingMetricsCohort;
     repeat: MatchingMetricsCohort;

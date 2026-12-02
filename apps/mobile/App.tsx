@@ -548,6 +548,7 @@ function HouseholdApp(props: {
     releaseReceiptSource,
     releaseRecoveryPhotoSource,
     synchronizeHouseholdState: household.synchronizeHouseholdState,
+    nextOperationId: operationId,
     setMessage: actionFeedback.setMessage,
   }) : null;
 

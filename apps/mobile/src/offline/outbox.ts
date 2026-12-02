@@ -210,6 +210,10 @@ export interface ReceiptRecoveryRejectionPayload {
   productMatchRevision: number;
 }
 
+export type ReceiptRetryActionPayload =
+  | { action: "queued_changes" }
+  | { action: "recovery_photo_detection"; draftId: string; photoId: string };
+
 const RECEIPT_WORK_OUTBOX_KINDS = new Set([
   "receipt_draft_create",
   "receipt_manual_draft_create",
@@ -244,6 +248,7 @@ export type ReplayDispatchResult =
   | { kind: "receipt_recovery_photo_upload"; result: unknown; payload: ReceiptRecoveryPhotoUploadPayload }
   | { kind: "receipt_recovery_assignment"; result: unknown; payload: ReceiptRecoveryAssignmentPayload }
   | { kind: "receipt_recovery_rejection"; result: unknown; payload: ReceiptRecoveryRejectionPayload }
+  | { kind: "receipt_retry_action"; result: unknown; payload: ReceiptRetryActionPayload }
   | { kind: "stocktake_create"; result: unknown; payload: StocktakeCreatePayload }
   | { kind: "stocktake_apply"; result: unknown; payload: StocktakeApplyPayload }
   | { kind: "stocktake_cancel"; result: unknown; payload: StocktakeCancelPayload }
@@ -271,6 +276,7 @@ export interface ReplayTransport {
   uploadRecoveryPhoto(args: ReceiptRecoveryPhotoUploadPayload & { operationId: string; eventAt: string }): Promise<unknown>;
   assignRecoveryCandidate(args: ReceiptRecoveryAssignmentPayload & { operationId: string; eventAt: string }): Promise<unknown>;
   rejectRecoveryCandidate(args: ReceiptRecoveryRejectionPayload & { operationId: string; eventAt: string }): Promise<unknown>;
+  recordReceiptRetryAction(args: ReceiptRetryActionPayload & { operationId: string; eventAt: string }): Promise<unknown>;
   createStocktake(args: StocktakeCreatePayload & { operationId: string; eventAt: string }): Promise<unknown>;
   applyStocktake(args: StocktakeApplyPayload & { operationId: string; eventAt: string }): Promise<unknown>;
   cancelStocktake(args: StocktakeCancelPayload & { operationId: string; eventAt: string }): Promise<unknown>;
@@ -624,6 +630,28 @@ export async function dispatchOutboxOperation(
       eventAt: row.event_at,
     });
     return { kind: "receipt_recovery_rejection", result, payload: command };
+  }
+
+  if (row.kind === "receipt_retry_action") {
+    const action = requiredString(payload, "action", row.operation_id);
+    let command: ReceiptRetryActionPayload;
+    if (action === "queued_changes") {
+      command = { action };
+    } else if (action === "recovery_photo_detection") {
+      command = {
+        action,
+        draftId: requiredString(payload, "draftId", row.operation_id),
+        photoId: requiredString(payload, "photoId", row.operation_id),
+      };
+    } else {
+      throw new InvalidOutboxOperationError(`Outbox operation ${row.operation_id} has invalid receipt retry action`);
+    }
+    const result = await transport.recordReceiptRetryAction({
+      ...command,
+      operationId: row.operation_id,
+      eventAt: row.event_at,
+    });
+    return { kind: "receipt_retry_action", result, payload: command };
   }
 
   if (row.kind === "stocktake_create") {

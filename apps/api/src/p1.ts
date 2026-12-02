@@ -237,7 +237,13 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
     requireUnresolvedProductLine,
   });
 
-  registerReceiptReviewRoutes(app, { db, accessFor, apiError, loadDraft });
+  registerReceiptReviewRoutes(app, {
+    db,
+    accessFor,
+    apiError,
+    loadDraft,
+    requireRecoveryPhoto: receiptRecovery.requireRecoveryPhoto,
+  });
 
   registerReceiptProductDecisionRoutes(app, {
     db,

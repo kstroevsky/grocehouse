@@ -11,6 +11,7 @@ interface QueuedChangesActionWorkflow<Row extends OutboxRecord> {
 
 export interface QueuedChangesActionsRuntime<Row extends OutboxRecord = OutboxRecord> {
   runBusy(work: () => Promise<void>): Promise<boolean>;
+  beforeRetryQueuedChanges?(): Promise<void>;
   workflow: QueuedChangesActionWorkflow<Row>;
   setMessage(message: string): void;
 }
@@ -18,6 +19,7 @@ export interface QueuedChangesActionsRuntime<Row extends OutboxRecord = OutboxRe
 export function createQueuedChangesActions<Row extends OutboxRecord>(runtime: QueuedChangesActionsRuntime<Row>) {
   async function retryQueuedChanges(): Promise<void> {
     await runtime.runBusy(async () => {
+      await runtime.beforeRetryQueuedChanges?.();
       const { recovered, failed } = await runtime.workflow.retryQueuedChanges();
       runtime.setMessage(
         failed === 0

@@ -924,6 +924,40 @@ test("household transfer snapshots both media-backed pending receipt operations"
   }
 });
 
+test("household transfer round-trips receipt retry telemetry as non-media pending work", async () => {
+  const source = await openMigratedDatabase();
+  const destinationPath = temporaryDatabasePath();
+  let destination: TestDatabase | null = null;
+  try {
+    await enqueueOperation(source.database, householdA, {
+      operationId: "transfer-receipt-retry-1",
+      kind: "receipt_retry_action",
+      payload: { action: "queued_changes" },
+      eventAt: "2026-12-02T09:00:00.000Z",
+    });
+
+    const operations = await snapshotHouseholdTransferPendingOutbox(source.database, householdA);
+    assert.deepEqual(operations.map((operation) => [operation.operationId, operation.kind]), [
+      ["transfer-receipt-retry-1", "receipt_retry_action"],
+    ]);
+    const pendingState = { content: "mobile_outbox_v1" as const, memberId: householdA.memberId, operations };
+
+    destination = await openMigratedDatabase(destinationPath.filename);
+    assert.deepEqual(
+      await restoreHouseholdTransferPendingOutbox(destination.database, householdA, pendingState),
+      { inserted: 1, existing: 0 },
+    );
+    const restored = await outboxOperation(destination.database, householdA, "transfer-receipt-retry-1");
+    assert.equal(restored?.kind, "receipt_retry_action");
+    assert.deepEqual(JSON.parse(restored!.payload_json), { action: "queued_changes" });
+    assert.equal(restored?.event_at, "2026-12-02T09:00:00.000Z");
+  } finally {
+    source.close();
+    destination?.close();
+    destinationPath.cleanup();
+  }
+});
+
 test("household transfer restore is restart-durable, idempotent, scoped, and rejects identity conflicts", async () => {
   const source = await openMigratedDatabase();
   const destinationPath = temporaryDatabasePath();
