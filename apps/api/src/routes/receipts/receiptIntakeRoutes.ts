@@ -22,6 +22,7 @@ export function registerManualReceiptDraftRoute(
     accessFor(request: FastifyRequest): AccessContext;
     apiError: ApiError;
     createManualDraft(access: AccessContext, body: CreateManualReceiptDraftRequest): Promise<Record<string, unknown>>;
+    recoverFailedIntake(access: AccessContext, intakeId: string, body: CreateManualReceiptDraftRequest): Promise<Record<string, unknown>>;
   },
 ): void {
   app.post("/receipt-drafts/manual", async (request) => {
@@ -31,6 +32,18 @@ export function registerManualReceiptDraftRoute(
       throw dependencies.apiError(400, parsed.error.issues[0]?.message ?? "Invalid manual purchase");
     }
     return dependencies.createManualDraft(access, parsed.data);
+  });
+  app.post<{ Params: { intakeId: string } }>("/receipt-intakes/:intakeId/manual-recovery", async (request) => {
+    const access = dependencies.accessFor(request);
+    const intakeId = request.params.intakeId.trim();
+    if (intakeId.length < 8 || intakeId.length > 200) {
+      throw dependencies.apiError(400, "A stable intakeId is required");
+    }
+    const parsed = createManualReceiptDraftRequestSchema.safeParse(request.body);
+    if (!parsed.success) {
+      throw dependencies.apiError(400, parsed.error.issues[0]?.message ?? "Invalid manual purchase");
+    }
+    return dependencies.recoverFailedIntake(access, intakeId, parsed.data);
   });
 }
 
