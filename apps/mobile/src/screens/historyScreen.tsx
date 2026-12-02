@@ -38,6 +38,16 @@ function trackedReceiptEditsPerSession(metrics: MatchingMetricsCohort): string |
   return `${(edits / metrics.sessions).toFixed(1)} (${edits}/${metrics.sessions})`;
 }
 
+function manualProductSearchCharactersPerSession(metrics: MatchingMetricsCohort): string {
+  if (metrics.sessions === 0) return "Not measured";
+  return `${(metrics.manualQueryCharacters / metrics.sessions).toFixed(1)} (${metrics.manualQueryCharacters}/${metrics.sessions})`;
+}
+
+function averageReviewDuration(metrics: MatchingMetricsCohort): string {
+  if (metrics.averageReviewDurationMs === null) return "Not measured";
+  return `${Math.round(metrics.averageReviewDurationMs / 1000)} s`;
+}
+
 function statisticQuantity(items: HouseholdStatisticsQuantity[]): string {
   if (items.length === 0) return "None recorded";
   const movementCount = items.reduce((total, item) => total + item.movementCount, 0);
@@ -327,6 +337,10 @@ export function HistoryScreen(props: {
                     {props.matchingMetrics.completedReviews} · {props.matchingMetrics.averageReviewDurationMs === null ? "—" : `${Math.round(props.matchingMetrics.averageReviewDurationMs / 1000)} s`}
                   </Text>
                 </View>
+                <View style={styles.metricRow}>
+                  <Text style={styles.note}>Manual product-search characters</Text>
+                  <Text style={styles.strong}>{props.matchingMetrics.manualQueryCharacters}</Text>
+                </View>
                 {props.matchingMetrics.retailerCohorts ? (
                   <>
                     <View style={styles.metricRow}>
@@ -350,9 +364,25 @@ export function HistoryScreen(props: {
                           </View>
                         </>
                       ) : null}
+                    <View style={styles.metricRow}>
+                      <Text style={styles.note}>First visit per retailer · product-search characters/session</Text>
+                      <Text style={styles.strong}>{manualProductSearchCharactersPerSession(props.matchingMetrics.retailerCohorts.first)}</Text>
+                    </View>
+                    <View style={styles.metricRow}>
+                      <Text style={styles.note}>Repeat retailer visits · product-search characters/session</Text>
+                      <Text style={styles.strong}>{manualProductSearchCharactersPerSession(props.matchingMetrics.retailerCohorts.repeat)}</Text>
+                    </View>
+                    <View style={styles.metricRow}>
+                      <Text style={styles.note}>First visit per retailer · average review duration</Text>
+                      <Text style={styles.strong}>{averageReviewDuration(props.matchingMetrics.retailerCohorts.first)}</Text>
+                    </View>
+                    <View style={styles.metricRow}>
+                      <Text style={styles.note}>Repeat retailer visits · average review duration</Text>
+                      <Text style={styles.strong}>{averageReviewDuration(props.matchingMetrics.retailerCohorts.repeat)}</Text>
+                    </View>
                   </>
                 ) : null}
-                <Text style={styles.note}>False preselection counts only rejected automatic retailer/history matches. Retailer cohorts use the earliest matching session in each normalized retailer scope as the first visit. Match corrections cover product identity and recovery changes. Tracked receipt edits add durable amount and printed-total edits. Confirmation actions and recovery photos are counted separately. Taps, waits, abandoned imports and other uninstrumented effort remain outside these counters. A zero-denominator result is not a passed gate.</Text>
+                <Text style={styles.note}>False preselection counts only rejected automatic retailer/history matches. Retailer cohorts use the earliest matching session in each normalized retailer scope as the first visit. Match corrections cover product identity and recovery changes. Tracked receipt edits add durable amount and printed-total edits. Product-search typing counts only recorded manual matching query characters. Review duration starts when matching metrics are initialized for the draft and ends when confirmation is recorded. Confirmation actions and recovery photos are counted separately. Taps, waits, abandoned imports and other uninstrumented effort remain outside these counters. A zero-denominator result is not a passed gate.</Text>
               </View>
             ) : null}
           </>

@@ -1870,7 +1870,18 @@ test("history preserves matching metrics and each history row type", () => {
   expect(screen.getByText("3.0 (3/1)")).toBeTruthy();
   expect(screen.getByText("Repeat retailer visits · tracked receipt edits/session")).toBeTruthy();
   expect(screen.getByText("0.3 (1/3)")).toBeTruthy();
+  expect(screen.getByText("Manual product-search characters")).toBeTruthy();
+  expect(screen.getByText("12")).toBeTruthy();
+  expect(screen.getByText("First visit per retailer · product-search characters/session")).toBeTruthy();
+  expect(screen.getByText("8.0 (8/1)")).toBeTruthy();
+  expect(screen.getByText("Repeat retailer visits · product-search characters/session")).toBeTruthy();
+  expect(screen.getByText("1.3 (4/3)")).toBeTruthy();
+  expect(screen.getByText("First visit per retailer · average review duration")).toBeTruthy();
+  expect(screen.getByText("3 s")).toBeTruthy();
+  expect(screen.getByText("Repeat retailer visits · average review duration")).toBeTruthy();
+  expect(screen.getByText("2 s")).toBeTruthy();
   expect(screen.getByText(/Tracked receipt edits add durable amount and printed-total edits/)).toBeTruthy();
+  expect(screen.getByText(/Product-search typing counts only recorded manual matching query characters/)).toBeTruthy();
   expect(screen.getByText("Recorded statistics")).toBeTruthy();
   expect(screen.getByText("42,00 €")).toBeTruthy();
   expect(screen.getByText("39,00 €")).toBeTruthy();
