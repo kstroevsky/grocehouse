@@ -15,6 +15,7 @@ import type {
 import { Button } from "../ui/appControls";
 import { styles } from "../ui/appStyles";
 import { euro, priceBasisLabel, quantity } from "../ui/displayFormatting";
+import { StatisticsOverview } from "../statistics/statisticsOverview";
 
 type HistoryItem = PurchaseItem | PriceHistoryItem | MovementItem;
 
@@ -181,6 +182,12 @@ export function HistoryScreen(props: {
                 <Text style={styles.sectionTitle}>Recorded statistics</Text>
                 {props.statistics ? (
                   <>
+                    {props.statisticsOnly ? (
+                      <StatisticsOverview
+                        statistics={props.statistics}
+                        currentMemberId={props.currentMemberId}
+                      />
+                    ) : null}
                     <View style={styles.metricRow}>
                       <Text style={styles.note}>Receipt spend</Text>
                       <Text style={styles.strong}>{euro(props.statistics.spending.receiptTotalMinor)}</Text>

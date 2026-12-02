@@ -272,7 +272,9 @@ test("statistics exposes the dedicated household statistics destination", () => 
 
   expect(screen.getByRole("header", { name: "Statistics" })).toBeTruthy();
   expect(screen.getByText("Recorded statistics")).toBeTruthy();
-  expect(screen.getAllByText("7,50 €")).toHaveLength(2);
+  expect(screen.getByText("Spending at a glance")).toBeTruthy();
+  expect(screen.getByLabelText(/^Receipt spend\. 7,50/)).toBeTruthy();
+  expect(screen.getByLabelText(/^Confirmed line total\. 7,50/)).toBeTruthy();
   expect(screen.queryByText("Purchases")).toBeNull();
   fireEvent.press(screen.getByRole("button", { name: "Back to Kitchen" }));
   expect(onBack).toHaveBeenCalledTimes(1);
