@@ -54,11 +54,12 @@ export interface ReceiptQueueRuntime<Row extends OutboxRecord = OutboxRecord> {
 export function createReceiptQueue<Row extends OutboxRecord>(runtime: ReceiptQueueRuntime<Row>) {
   async function recordReviewControlPress(payload: ReceiptReviewControlPressPayload): Promise<void> {
     try {
-      await runtime.enqueue({
+      const queued = await runtime.enqueue({
         operationId: runtime.nextOperationId("receipt-review-control"),
         kind: "receipt_review_control_press",
         payload: { ...payload },
       });
+      void runtime.replayThrough(queued.operation_id).catch(() => undefined);
     } catch {
       // Telemetry must not prevent the user's receipt-review action.
     }
