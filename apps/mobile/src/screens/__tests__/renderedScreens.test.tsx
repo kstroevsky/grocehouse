@@ -158,6 +158,7 @@ function failedStockOperation(): OutboxRow {
     state: "failed",
     attempts: 1,
     last_error: null,
+    next_retry_at: null,
   };
 }
 

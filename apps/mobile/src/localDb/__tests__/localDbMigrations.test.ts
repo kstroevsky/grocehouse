@@ -306,11 +306,12 @@ function assertCommittedMigrationState(database: DatabaseSync, version: string):
   const readCache = database.prepare(
     "SELECT name FROM sqlite_master WHERE type='table' AND name='household_read_cache'",
   ).get();
-  assert.equal(Boolean(readCache), version === "6");
+  assert.equal(Boolean(readCache), version === "6" || version === "7");
+  assert.equal(outboxColumns.some((column) => column.name === "next_retry_at"), version === "7");
 }
 
-function assertVersionSixState(database: DatabaseSync): void {
-  assert.equal(schemaVersion(database), "6");
+function assertCurrentSchemaState(database: DatabaseSync): void {
+  assert.equal(schemaVersion(database), "7");
 
   const receipt = database.prepare(
     "SELECT household_id,member_id,source_uri,server_draft_id,status,confirm_operation_id FROM receipt_sessions WHERE id=?",
@@ -343,7 +344,7 @@ function assertVersionSixState(database: DatabaseSync): void {
 
   const outboxRows = database.prepare(
     `SELECT household_id,member_id,operation_id,kind,payload_json,payload_hash,
-            event_at,state,attempts,last_error,created_at
+            event_at,state,attempts,last_error,next_retry_at,created_at
        FROM outbox_items
       ORDER BY created_at`,
   ).all() as {
@@ -357,6 +358,7 @@ function assertVersionSixState(database: DatabaseSync): void {
     state: string;
     attempts: number;
     last_error: string | null;
+    next_retry_at: string | null;
     created_at: string;
   }[];
   assert.deepEqual(outboxRows.map((row) => ({ ...row })), [
@@ -371,6 +373,7 @@ function assertVersionSixState(database: DatabaseSync): void {
       state: "pending",
       attempts: 3,
       last_error: null,
+      next_retry_at: null,
       created_at: "2026-11-20T10:00:00.000Z",
     },
     {
@@ -384,6 +387,7 @@ function assertVersionSixState(database: DatabaseSync): void {
       state: "pending",
       attempts: 1,
       last_error: null,
+      next_retry_at: null,
       created_at: "2026-11-20T11:00:00.000Z",
     },
     {
@@ -397,6 +401,7 @@ function assertVersionSixState(database: DatabaseSync): void {
       state: "failed",
       attempts: 4,
       last_error: null,
+      next_retry_at: null,
       created_at: "2026-11-20T12:00:00.000Z",
     },
   ]);
@@ -413,10 +418,10 @@ test("version 2 migration preserves durable records and invalidates the legacy p
   const database = createLegacyDatabase();
   try {
     await migrateLocalDatabase(createMigrationAdapter(database));
-    assertVersionSixState(database);
+    assertCurrentSchemaState(database);
 
     await migrateLocalDatabase(createMigrationAdapter(database));
-    assertVersionSixState(database);
+    assertCurrentSchemaState(database);
   } finally {
     database.close();
   }
@@ -430,10 +435,10 @@ test("legacy migration stranded after pantry replacement recovers durable state"
       assert.equal(schemaVersion(database), "2");
 
       await migrateLocalDatabase(createMigrationAdapter(database));
-      assertVersionSixState(database);
+      assertCurrentSchemaState(database);
 
       await migrateLocalDatabase(createMigrationAdapter(database));
-      assertVersionSixState(database);
+      assertCurrentSchemaState(database);
     } finally {
       database.close();
     }
@@ -448,10 +453,10 @@ test("legacy migration stranded after pantry replacement without a schema marker
     assert.equal(schemaVersion(database), null);
 
     await migrateLocalDatabase(createMigrationAdapter(database));
-    assertVersionSixState(database);
+    assertCurrentSchemaState(database);
 
     await migrateLocalDatabase(createMigrationAdapter(database));
-    assertVersionSixState(database);
+    assertCurrentSchemaState(database);
   } finally {
     database.close();
   }
@@ -506,7 +511,7 @@ test("a fresh database initializes directly to the current schema", async () => 
   try {
     await migrateLocalDatabase(createMigrationAdapter(database));
 
-    assert.equal(schemaVersion(database), "6");
+    assert.equal(schemaVersion(database), "7");
     assert.ok(database.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='receipt_sessions'").get());
     assert.ok(database.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='outbox_items'").get());
     assert.ok(database.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='household_read_cache'").get());
@@ -517,7 +522,7 @@ test("a fresh database initializes directly to the current schema", async () => 
 });
 
 test("invalid and future schema versions are rejected without rewriting the version", async () => {
-  for (const version of ["invalid", "1", "7"]) {
+  for (const version of ["invalid", "1", "8"]) {
     const database = createLegacyDatabase();
     try {
       database.prepare("UPDATE local_meta SET value=? WHERE key='schema_version'").run(version);
@@ -536,7 +541,7 @@ test("invalid and future schema versions are rejected without rewriting the vers
 });
 
 test("each failed migration transaction rolls back and resumes on retry", async () => {
-  for (const [transaction, committedVersion] of [[1, "2"], [2, "3"], [3, "4"], [4, "5"]] as const) {
+  for (const [transaction, committedVersion] of [[1, "2"], [2, "3"], [3, "4"], [4, "5"], [5, "6"]] as const) {
     const temporary = temporaryDatabasePath();
     try {
       const interrupted = createLegacyDatabase(temporary.filename);
@@ -554,7 +559,7 @@ test("each failed migration transaction rolls back and resumes on retry", async 
       try {
         assertCommittedMigrationState(reopened, committedVersion);
         await migrateLocalDatabase(createMigrationAdapter(reopened));
-        assertVersionSixState(reopened);
+        assertCurrentSchemaState(reopened);
       } finally {
         reopened.close();
       }
@@ -565,7 +570,7 @@ test("each failed migration transaction rolls back and resumes on retry", async 
 });
 
 test("interrupted migrations resume from each committed schema version", async () => {
-  for (const [transaction, committedVersion] of [[1, "3"], [2, "4"], [3, "5"], [4, "6"]] as const) {
+  for (const [transaction, committedVersion] of [[1, "3"], [2, "4"], [3, "5"], [4, "6"], [5, "7"]] as const) {
     const temporary = temporaryDatabasePath();
     try {
       const interrupted = createLegacyDatabase(temporary.filename);
@@ -583,7 +588,7 @@ test("interrupted migrations resume from each committed schema version", async (
       try {
         assertCommittedMigrationState(reopened, committedVersion);
         await migrateLocalDatabase(createMigrationAdapter(reopened));
-        assertVersionSixState(reopened);
+        assertCurrentSchemaState(reopened);
       } finally {
         reopened.close();
       }
