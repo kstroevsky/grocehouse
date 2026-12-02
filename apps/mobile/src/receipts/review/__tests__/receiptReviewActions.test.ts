@@ -19,6 +19,7 @@ function runtime(overrides: Partial<ReceiptReviewActionsRuntime> = {}) {
       return true;
     },
     review: {
+      recordControlPress: async () => undefined,
       refreshRecoveryEvidence: async () => {
         calls.push("refresh-recovery");
         return true;
@@ -171,5 +172,31 @@ test("confirmation actions use the same busy contract", async () => {
     "busy", "resume",
     "busy", "confirm",
     "busy", "recover-confirmation",
+  ]);
+});
+
+test("bounded review controls record presses while scanner lookup and Kitchen resume stay outside the metric", async () => {
+  const state = runtime();
+  const presses: string[] = [];
+  state.runtime.review = {
+    ...state.runtime.review,
+    recordControlPress: async (action) => {
+      presses.push(action);
+    },
+  };
+  const actions = createReceiptReviewActions(state.runtime);
+
+  await actions.savePrintedTotal(500);
+  await actions.retryRecoveryPhotoDetection(photo);
+  await actions.lookupProductBarcode(line, "01234565", "upc_e");
+  await actions.decideDuplicate("same_purchase");
+  await actions.resumeReview();
+  await actions.confirmPurchase();
+
+  assert.deepEqual(presses, [
+    "save_printed_total",
+    "retry_recovery_photo_detection",
+    "decide_duplicate",
+    "confirm_purchase",
   ]);
 });

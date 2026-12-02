@@ -54,6 +54,33 @@ function runtime(overrides: Partial<ReceiptQueueRuntime<OutboxRecord>> = {}) {
   return { base, messages, updatedDrafts, replacedPhotos };
 }
 
+test("review control telemetry is queued durably without starting a competing replay", async () => {
+  const enqueued: Array<{ operationId: string; kind: string; payload: Record<string, unknown> }> = [];
+  const replayed: string[] = [];
+  const harness = runtime({
+    enqueue: async (operation) => {
+      enqueued.push(operation);
+      return row(operation.operationId);
+    },
+    replayThrough: async (operationId) => {
+      replayed.push(operationId);
+      return null;
+    },
+  });
+
+  await createReceiptQueue(harness.base).recordReviewControlPress({
+    draftId: "draft-a",
+    action: "save_reviewed_amount",
+  });
+
+  assert.deepEqual(enqueued, [{
+    operationId: "receipt-review-control:operation",
+    kind: "receipt_review_control_press",
+    payload: { draftId: "draft-a", action: "save_reviewed_amount" },
+  }]);
+  assert.deepEqual(replayed, []);
+});
+
 test("receipt retry telemetry is queued once and replayed through its durable operation id", async () => {
   const enqueued: Array<{ operationId: string; kind: string; payload: Record<string, unknown> }> = [];
   const replayed: string[] = [];

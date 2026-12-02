@@ -1,5 +1,10 @@
 import type { ProductDetail, RecoveryPhoto, ReviewDraft } from "../../api";
-import type { OutboxRecord, ReceiptRetryActionPayload, ReplayDispatchResult } from "../../offline/outbox";
+import type {
+  OutboxRecord,
+  ReceiptReviewControlPressPayload,
+  ReceiptRetryActionPayload,
+  ReplayDispatchResult,
+} from "../../offline/outbox";
 
 export type ReceiptReviewOperationKind =
   | "receipt_duplicate_review"
@@ -23,7 +28,12 @@ export interface ReceiptProductLookupResult {
 
 interface EnqueueReceiptOperation {
   operationId: string;
-  kind: ReceiptReviewOperationKind | ReceiptProductLookupOperationKind | ReceiptRecoveryOperationKind | "receipt_retry_action";
+  kind:
+    | ReceiptReviewOperationKind
+    | ReceiptProductLookupOperationKind
+    | ReceiptRecoveryOperationKind
+    | "receipt_retry_action"
+    | "receipt_review_control_press";
   payload: Record<string, unknown>;
 }
 
@@ -42,6 +52,18 @@ export interface ReceiptQueueRuntime<Row extends OutboxRecord = OutboxRecord> {
 }
 
 export function createReceiptQueue<Row extends OutboxRecord>(runtime: ReceiptQueueRuntime<Row>) {
+  async function recordReviewControlPress(payload: ReceiptReviewControlPressPayload): Promise<void> {
+    try {
+      await runtime.enqueue({
+        operationId: runtime.nextOperationId("receipt-review-control"),
+        kind: "receipt_review_control_press",
+        payload: { ...payload },
+      });
+    } catch {
+      // Telemetry must not prevent the user's receipt-review action.
+    }
+  }
+
   async function recordRetryAction(payload: ReceiptRetryActionPayload): Promise<void> {
     try {
       const queued = await runtime.enqueue({
@@ -150,5 +172,11 @@ export function createReceiptQueue<Row extends OutboxRecord>(runtime: ReceiptQue
     return false;
   }
 
-  return { recordRetryAction, queueReviewEdit, queueProductLookup, queueRecoveryEvidenceMutation };
+  return {
+    recordReviewControlPress,
+    recordRetryAction,
+    queueReviewEdit,
+    queueProductLookup,
+    queueRecoveryEvidenceMutation,
+  };
 }

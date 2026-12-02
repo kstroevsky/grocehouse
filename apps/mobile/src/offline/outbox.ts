@@ -1,6 +1,8 @@
 import {
   createManualReceiptDraftRequestSchema,
+  receiptReviewControlPressActionSchema,
   type CreateManualReceiptDraftRequest,
+  type ReceiptReviewControlPressAction,
 } from "@groceries/contracts";
 import { manualReceiptOperationId, manualReceiptRecoveryOperationId, isManualReceiptSource } from "../localDb/receiptSessionSource";
 import type { StocktakeSession } from "@groceries/domain";
@@ -214,6 +216,11 @@ export type ReceiptRetryActionPayload =
   | { action: "queued_changes" }
   | { action: "recovery_photo_detection"; draftId: string; photoId: string };
 
+export interface ReceiptReviewControlPressPayload {
+  draftId: string;
+  action: ReceiptReviewControlPressAction;
+}
+
 const RECEIPT_WORK_OUTBOX_KINDS = new Set([
   "receipt_draft_create",
   "receipt_manual_draft_create",
@@ -228,6 +235,7 @@ const RECEIPT_WORK_OUTBOX_KINDS = new Set([
   "receipt_recovery_photo_upload",
   "receipt_recovery_assignment",
   "receipt_recovery_rejection",
+  "receipt_review_control_press",
 ]);
 
 export function isReceiptWorkOutboxKind(kind: string): boolean {
@@ -249,6 +257,7 @@ export type ReplayDispatchResult =
   | { kind: "receipt_recovery_assignment"; result: unknown; payload: ReceiptRecoveryAssignmentPayload }
   | { kind: "receipt_recovery_rejection"; result: unknown; payload: ReceiptRecoveryRejectionPayload }
   | { kind: "receipt_retry_action"; result: unknown; payload: ReceiptRetryActionPayload }
+  | { kind: "receipt_review_control_press"; result: unknown; payload: ReceiptReviewControlPressPayload }
   | { kind: "stocktake_create"; result: unknown; payload: StocktakeCreatePayload }
   | { kind: "stocktake_apply"; result: unknown; payload: StocktakeApplyPayload }
   | { kind: "stocktake_cancel"; result: unknown; payload: StocktakeCancelPayload }
@@ -277,6 +286,7 @@ export interface ReplayTransport {
   assignRecoveryCandidate(args: ReceiptRecoveryAssignmentPayload & { operationId: string; eventAt: string }): Promise<unknown>;
   rejectRecoveryCandidate(args: ReceiptRecoveryRejectionPayload & { operationId: string; eventAt: string }): Promise<unknown>;
   recordReceiptRetryAction(args: ReceiptRetryActionPayload & { operationId: string; eventAt: string }): Promise<unknown>;
+  recordReceiptReviewControlPress(args: ReceiptReviewControlPressPayload & { operationId: string; eventAt: string }): Promise<unknown>;
   createStocktake(args: StocktakeCreatePayload & { operationId: string; eventAt: string }): Promise<unknown>;
   applyStocktake(args: StocktakeApplyPayload & { operationId: string; eventAt: string }): Promise<unknown>;
   cancelStocktake(args: StocktakeCancelPayload & { operationId: string; eventAt: string }): Promise<unknown>;
@@ -652,6 +662,24 @@ export async function dispatchOutboxOperation(
       eventAt: row.event_at,
     });
     return { kind: "receipt_retry_action", result, payload: command };
+  }
+
+  if (row.kind === "receipt_review_control_press") {
+    const action = requiredString(payload, "action", row.operation_id);
+    const parsedAction = receiptReviewControlPressActionSchema.safeParse(action);
+    if (!parsedAction.success) {
+      throw new InvalidOutboxOperationError(`Outbox operation ${row.operation_id} has invalid receipt review control press action`);
+    }
+    const command: ReceiptReviewControlPressPayload = {
+      draftId: requiredString(payload, "draftId", row.operation_id),
+      action: parsedAction.data,
+    };
+    const result = await transport.recordReceiptReviewControlPress({
+      ...command,
+      operationId: row.operation_id,
+      eventAt: row.event_at,
+    });
+    return { kind: "receipt_review_control_press", result, payload: command };
   }
 
   if (row.kind === "stocktake_create") {

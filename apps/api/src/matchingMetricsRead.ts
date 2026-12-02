@@ -19,6 +19,8 @@ interface MatchingMetricsRow extends Record<string, unknown> {
   external_searches: number | string;
   tracked_interventions: number | string;
   median_tracked_interventions_per_receipt: number | string | null;
+  review_control_presses: number | string;
+  median_review_control_presses_per_receipt: number | string | null;
   manual_query_chars: number | string;
   completed_reviews: number | string;
   average_review_duration_ms: number | string | null;
@@ -60,6 +62,12 @@ function summarizeMatchingMetrics(row: MatchingMetricsRow | undefined) {
       || row?.median_tracked_interventions_per_receipt === undefined
         ? null
         : Number(row.median_tracked_interventions_per_receipt),
+    reviewControlPresses: Number(row?.review_control_presses ?? 0),
+    medianReviewControlPressesPerReceipt:
+      row?.median_review_control_presses_per_receipt === null
+      || row?.median_review_control_presses_per_receipt === undefined
+        ? null
+        : Number(row.median_review_control_presses_per_receipt),
     manualQueryCharacters: Number(row?.manual_query_chars ?? 0),
     completedReviews: Number(row?.completed_reviews ?? 0),
     averageReviewDurationMs: row?.average_review_duration_ms === null || row?.average_review_duration_ms === undefined
@@ -80,7 +88,7 @@ export async function matchingMetricsSummary(db: DatabaseSession, householdId: s
   const result = await db.query<MatchingMetricsRow>(
     `WITH receipt_actions AS (
        SELECT CASE
-                WHEN kind IN ('confirm_purchase','receipt_retry_action') THEN result_json->>'receiptDraftId'
+                WHEN kind IN ('confirm_purchase','receipt_retry_action','receipt_review_control_press') THEN result_json->>'receiptDraftId'
                 ELSE result_json->'draft'->>'id'
               END AS receipt_draft_id,
               kind,
@@ -97,7 +105,8 @@ export async function matchingMetricsSummary(db: DatabaseSession, householdId: s
             'receipt_recovery_assignment',
             'receipt_recovery_rejection',
             'confirm_purchase',
-            'receipt_retry_action'
+            'receipt_retry_action',
+            'receipt_review_control_press'
           )
      ), action_counts AS (
        SELECT receipt_draft_id,
@@ -110,6 +119,7 @@ export async function matchingMetricsSummary(db: DatabaseSession, householdId: s
               count(*) FILTER (
                 WHERE kind='confirm_purchase' AND result_json->>'fullyConfirmed' IS DISTINCT FROM 'false'
               )::int AS final_confirmation_actions,
+              count(*) FILTER (WHERE kind='receipt_review_control_press')::int AS review_control_presses,
               count(*) FILTER (
                 WHERE kind IN (
                   'receipt_duplicate_review',
@@ -138,6 +148,7 @@ export async function matchingMetricsSummary(db: DatabaseSession, householdId: s
               coalesce(action_counts.confirmation_actions,0)::int AS confirmation_actions,
               coalesce(action_counts.partial_confirmation_actions,0)::int AS partial_confirmation_actions,
               coalesce(action_counts.final_confirmation_actions,0)::int AS final_confirmation_actions,
+              coalesce(action_counts.review_control_presses,0)::int AS review_control_presses,
               coalesce(recovery_photos.recovery_photos,0)::int AS recovery_photos,
               (
                 coalesce(action_counts.operation_interventions,0)
@@ -188,6 +199,8 @@ export async function matchingMetricsSummary(db: DatabaseSession, householdId: s
             coalesce(sum(external_search_count),0)::int AS external_searches,
             coalesce(sum(tracked_interventions),0)::int AS tracked_interventions,
             percentile_cont(0.5) WITHIN GROUP (ORDER BY tracked_interventions) AS median_tracked_interventions_per_receipt,
+            coalesce(sum(review_control_presses),0)::int AS review_control_presses,
+            percentile_cont(0.5) WITHIN GROUP (ORDER BY review_control_presses) AS median_review_control_presses_per_receipt,
             coalesce(sum(manual_query_chars),0)::int AS manual_query_chars,
             count(review_completed_at)::int AS completed_reviews,
             avg(review_duration_ms) FILTER (WHERE review_duration_ms IS NOT NULL) AS average_review_duration_ms,

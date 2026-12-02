@@ -1781,6 +1781,8 @@ test("history preserves matching metrics and each history row type", () => {
         externalSearches: 3,
         trackedInterventions: 17,
         medianTrackedInterventionsPerReceipt: 4.5,
+        reviewControlPresses: 14,
+        medianReviewControlPressesPerReceipt: 3.5,
         manualQueryCharacters: 12,
         completedReviews: 2,
         averageReviewDurationMs: 2500,
@@ -1807,6 +1809,8 @@ test("history preserves matching metrics and each history row type", () => {
             externalSearches: 2,
             trackedInterventions: 8,
             medianTrackedInterventionsPerReceipt: 6,
+            reviewControlPresses: 5,
+            medianReviewControlPressesPerReceipt: 5,
             manualQueryCharacters: 8,
             completedReviews: 1,
             averageReviewDurationMs: 3000,
@@ -1833,6 +1837,8 @@ test("history preserves matching metrics and each history row type", () => {
             externalSearches: 1,
             trackedInterventions: 9,
             medianTrackedInterventionsPerReceipt: 3,
+            reviewControlPresses: 9,
+            medianReviewControlPressesPerReceipt: 3,
             manualQueryCharacters: 4,
             completedReviews: 1,
             averageReviewDurationMs: 2000,
@@ -1886,6 +1892,8 @@ test("history preserves matching metrics and each history row type", () => {
   expect(screen.getByText("Partial confirmations · final confirmations")).toBeTruthy();
   expect(screen.getByText("Tracked receipt interventions · median per receipt")).toBeTruthy();
   expect(screen.getByText("17 · 4.5")).toBeTruthy();
+  expect(screen.getByText("Tracked actionable review-control presses · median per receipt")).toBeTruthy();
+  expect(screen.getByText("14 · 3.5")).toBeTruthy();
   expect(screen.getAllByText("2 · 1")).toHaveLength(2);
   expect(screen.getByText("First visit per retailer · tracked receipt edits/session")).toBeTruthy();
   expect(screen.getByText("3.0 (3/1)")).toBeTruthy();
@@ -1902,6 +1910,8 @@ test("history preserves matching metrics and each history row type", () => {
   expect(screen.getByText("1.3 (4/3)")).toBeTruthy();
   expect(screen.getByText("First visit per retailer · median tracked interventions/receipt")).toBeTruthy();
   expect(screen.getByText("Repeat retailer visits · median tracked interventions/receipt")).toBeTruthy();
+  expect(screen.getByText("First visit per retailer · median actionable review-control presses/receipt")).toBeTruthy();
+  expect(screen.getByText("Repeat retailer visits · median actionable review-control presses/receipt")).toBeTruthy();
   expect(screen.getByText("First visit per retailer · average review duration")).toBeTruthy();
   expect(screen.getByText("3 s")).toBeTruthy();
   expect(screen.getByText("Repeat retailer visits · average review duration")).toBeTruthy();

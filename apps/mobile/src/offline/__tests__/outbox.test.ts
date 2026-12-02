@@ -53,6 +53,7 @@ const unexpectedFreshnessTransport = {
   assignRecoveryCandidate: async () => { throw new Error("unexpected recovery assignment"); },
   rejectRecoveryCandidate: async () => { throw new Error("unexpected recovery rejection"); },
   recordReceiptRetryAction: async () => { throw new Error("unexpected receipt retry telemetry"); },
+  recordReceiptReviewControlPress: async () => { throw new Error("unexpected receipt review control telemetry"); },
   createStocktake: async () => { throw new Error("unexpected stocktake create"); },
   applyStocktake: async () => { throw new Error("unexpected stocktake apply"); },
   cancelStocktake: async () => { throw new Error("unexpected stocktake cancel"); },
@@ -64,7 +65,7 @@ const unexpectedFreshnessTransport = {
   "createReceiptDraft" | "createManualReceiptDraft" | "recoverFailedReceiptIntake" | "resolveDuplicateReview" | "updateDraftPrintedTotal" | "updateDraftLineAmount"
   | "resolveDraftLineProduct"
   | "lookupDraftLineBarcode" | "chooseDraftLineSearchProduct" | "uploadRecoveryPhoto"
-  | "assignRecoveryCandidate" | "rejectRecoveryCandidate" | "recordReceiptRetryAction"
+  | "assignRecoveryCandidate" | "rejectRecoveryCandidate" | "recordReceiptRetryAction" | "recordReceiptReviewControlPress"
   | "createStocktake" | "applyStocktake" | "cancelStocktake" | "updateStocktakeItem"
   | "openLot" | "recordPrintedExpiry" | "recordFreshnessAssessment"
 >;
@@ -104,6 +105,42 @@ test("receipt retry telemetry replay preserves one durable user-action identity"
     photoId: "photo-a",
     operationId: "receipt-retry:operation-a",
     eventAt: "2026-12-02T09:00:00.000Z",
+  }]);
+});
+
+test("receipt review control telemetry replay preserves one durable press identity", async () => {
+  const payload = serializeOutboxPayload({
+    draftId: "draft-a",
+    action: "save_printed_total",
+  });
+  const persisted = row({
+    operation_id: "receipt-review-control:operation-a",
+    kind: "receipt_review_control_press",
+    payload_json: payload.payloadJson,
+    payload_hash: payload.payloadHash,
+    event_at: "2026-12-02T09:05:00.000Z",
+  });
+  const calls: unknown[] = [];
+  const transport: ReplayTransport = {
+    ...unexpectedFreshnessTransport,
+    recordReceiptReviewControlPress: async (args) => {
+      calls.push(args);
+      return { recorded: true };
+    },
+    confirmPurchase: async () => { throw new Error("unexpected confirmation"); },
+    stockAction: async () => { throw new Error("unexpected stock action"); },
+    correctStock: async () => { throw new Error("unexpected stock correction"); },
+    undoMovement: async () => { throw new Error("unexpected undo"); },
+  };
+
+  const dispatched = await dispatchOutboxOperation(persisted, transport);
+
+  assert.equal(dispatched.kind, "receipt_review_control_press");
+  assert.deepEqual(calls, [{
+    draftId: "draft-a",
+    action: "save_printed_total",
+    operationId: "receipt-review-control:operation-a",
+    eventAt: "2026-12-02T09:05:00.000Z",
   }]);
 });
 

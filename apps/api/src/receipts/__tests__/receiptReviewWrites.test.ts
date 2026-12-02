@@ -182,6 +182,69 @@ test("receipt retry actions persist one idempotent user action and validate reco
   assert.equal(intents.rows[0]?.count, 2);
 });
 
+test("receipt review control presses persist idempotently and stay separate from tracked interventions", async (context) => {
+  const { app, db } = await createTestServer({ databaseUrl: "pglite:" });
+  context.after(() => app.close());
+  const draft = await createDraft(app, "receipt-review-control-press-0001");
+  const payload = {
+    draftId: draft.id,
+    action: "save_printed_total",
+    operationId: "receipt-review-control-0001",
+    eventAt: "2026-12-02T09:10:00.000Z",
+  };
+
+  const first = await app.inject({ method: "POST", url: "/receipt-effort/review-control-presses", payload });
+  const replay = await app.inject({ method: "POST", url: "/receipt-effort/review-control-presses", payload });
+  assert.equal(first.statusCode, 200, first.body);
+  assert.equal(replay.statusCode, 200, replay.body);
+  assert.deepEqual(replay.json(), first.json());
+
+  const reused = await app.inject({
+    method: "POST",
+    url: "/receipt-effort/review-control-presses",
+    payload: { ...payload, action: "confirm_purchase" },
+  });
+  assert.equal(reused.statusCode, 409, reused.body);
+
+  const missingDraft = await app.inject({
+    method: "POST",
+    url: "/receipt-effort/review-control-presses",
+    payload: {
+      ...payload,
+      draftId: "missing-draft",
+      operationId: "receipt-review-control-missing-0001",
+    },
+  });
+  assert.equal(missingDraft.statusCode, 404, missingDraft.body);
+
+  const invalidAction = await app.inject({
+    method: "POST",
+    url: "/receipt-effort/review-control-presses",
+    payload: {
+      ...payload,
+      action: "scanner_completion",
+      operationId: "receipt-review-control-invalid-0001",
+    },
+  });
+  assert.equal(invalidAction.statusCode, 400, invalidAction.body);
+
+  const metrics = await app.inject({ method: "GET", url: "/matching-metrics" });
+  assert.equal(metrics.statusCode, 200, metrics.body);
+  const parsedMetrics = metrics.json<{
+    reviewControlPresses: number;
+    medianReviewControlPressesPerReceipt: number | null;
+    trackedInterventions: number;
+  }>();
+  assert.equal(parsedMetrics.reviewControlPresses, 1);
+  assert.equal(parsedMetrics.medianReviewControlPressesPerReceipt, 1);
+  assert.equal(parsedMetrics.trackedInterventions, 0);
+
+  const intents = await db.query<{ count: number } & Record<string, unknown>>(
+    "SELECT count(*)::int AS count FROM operation_intents WHERE kind='receipt_review_control_press' AND household_id='household:legacy'",
+  );
+  assert.equal(intents.rows[0]?.count, 1);
+});
+
 test("guarded amount edits replay one committed result and reject stale writes", async (context) => {
   const { app, db } = await createTestServer({ databaseUrl: "pglite:" });
   context.after(() => app.close());
