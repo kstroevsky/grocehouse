@@ -384,6 +384,8 @@ export interface MatchingMetricsCohort {
   corrections: number;
   lineAmountEdits?: number;
   printedTotalEdits?: number;
+  confirmationActions?: number;
+  recoveryPhotos?: number;
   barcodeScans: number;
   externalSearches: number;
   manualQueryCharacters: number;

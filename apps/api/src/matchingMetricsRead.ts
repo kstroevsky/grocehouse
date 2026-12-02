@@ -11,6 +11,8 @@ interface MatchingMetricsRow extends Record<string, unknown> {
   corrections: number | string;
   line_amount_edits: number | string;
   printed_total_edits: number | string;
+  confirmation_actions: number | string;
+  recovery_photos: number | string;
   barcode_scans: number | string;
   external_searches: number | string;
   manual_query_chars: number | string;
@@ -34,6 +36,8 @@ function summarizeMatchingMetrics(row: MatchingMetricsRow | undefined) {
     corrections: Number(row?.corrections ?? 0),
     lineAmountEdits: Number(row?.line_amount_edits ?? 0),
     printedTotalEdits: Number(row?.printed_total_edits ?? 0),
+    confirmationActions: Number(row?.confirmation_actions ?? 0),
+    recoveryPhotos: Number(row?.recovery_photos ?? 0),
     barcodeScans: Number(row?.barcode_scans ?? 0),
     externalSearches: Number(row?.external_searches ?? 0),
     manualQueryCharacters: Number(row?.manual_query_chars ?? 0),
@@ -56,16 +60,34 @@ export async function matchingMetricsSummary(db: DatabaseSession, householdId: s
           AND kind IN ('receipt_line_amount','receipt_printed_total')
           AND result_json->'draft'->>'id' IS NOT NULL
         GROUP BY result_json->'draft'->>'id'
+     ), confirmations AS (
+       SELECT result_json->>'receiptDraftId' AS receipt_draft_id,
+              count(*)::int AS confirmation_actions
+         FROM operation_intents
+        WHERE household_id=$1
+          AND state='committed'
+          AND kind='confirm_purchase'
+          AND result_json->>'receiptDraftId' IS NOT NULL
+        GROUP BY result_json->>'receiptDraftId'
+     ), recovery_photos AS (
+       SELECT receipt_draft_id, count(*)::int AS recovery_photos
+         FROM receipt_recovery_photos
+        WHERE household_id=$1
+        GROUP BY receipt_draft_id
      ), ranked AS (
        SELECT metrics.*,
               coalesce(review_edits.line_amount_edits,0)::int AS line_amount_edits,
               coalesce(review_edits.printed_total_edits,0)::int AS printed_total_edits,
+              coalesce(confirmations.confirmation_actions,0)::int AS confirmation_actions,
+              coalesce(recovery_photos.recovery_photos,0)::int AS recovery_photos,
               row_number() OVER (
                 PARTITION BY retailer_scope
                 ORDER BY metrics.created_at, metrics.receipt_draft_id
               ) AS retailer_visit_index
          FROM matching_session_metrics metrics
          LEFT JOIN review_edits ON review_edits.receipt_draft_id=metrics.receipt_draft_id
+         LEFT JOIN confirmations ON confirmations.receipt_draft_id=metrics.receipt_draft_id
+         LEFT JOIN recovery_photos ON recovery_photos.receipt_draft_id=metrics.receipt_draft_id
         WHERE metrics.household_id=$1
      ), cohort_rows AS (
        SELECT 'all'::text AS cohort, ranked.* FROM ranked
@@ -82,6 +104,8 @@ export async function matchingMetricsSummary(db: DatabaseSession, householdId: s
             coalesce(sum(correction_count),0)::int AS corrections,
             coalesce(sum(line_amount_edits),0)::int AS line_amount_edits,
             coalesce(sum(printed_total_edits),0)::int AS printed_total_edits,
+            coalesce(sum(confirmation_actions),0)::int AS confirmation_actions,
+            coalesce(sum(recovery_photos),0)::int AS recovery_photos,
             coalesce(sum(barcode_scan_count),0)::int AS barcode_scans,
             coalesce(sum(external_search_count),0)::int AS external_searches,
             coalesce(sum(manual_query_chars),0)::int AS manual_query_chars,

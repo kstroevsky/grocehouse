@@ -315,6 +315,12 @@ export function HistoryScreen(props: {
                     <Text style={styles.strong}>{props.matchingMetrics.lineAmountEdits} · {props.matchingMetrics.printedTotalEdits}</Text>
                   </View>
                 ) : null}
+                {props.matchingMetrics.confirmationActions !== undefined && props.matchingMetrics.recoveryPhotos !== undefined ? (
+                  <View style={styles.metricRow}>
+                    <Text style={styles.note}>Confirmation actions · recovery photos</Text>
+                    <Text style={styles.strong}>{props.matchingMetrics.confirmationActions} · {props.matchingMetrics.recoveryPhotos}</Text>
+                  </View>
+                ) : null}
                 <View style={styles.metricRow}>
                   <Text style={styles.note}>Completed reviews · average review time</Text>
                   <Text style={styles.strong}>
@@ -346,7 +352,7 @@ export function HistoryScreen(props: {
                       ) : null}
                   </>
                 ) : null}
-                <Text style={styles.note}>False preselection counts only rejected automatic retailer/history matches. Retailer cohorts use the earliest matching session in each normalized retailer scope as the first visit. Match corrections cover product identity and recovery changes. Tracked receipt edits add durable amount and printed-total edits, but still exclude taps, waits, confirmations, abandoned imports and other uninstrumented effort. A zero-denominator result is not a passed gate.</Text>
+                <Text style={styles.note}>False preselection counts only rejected automatic retailer/history matches. Retailer cohorts use the earliest matching session in each normalized retailer scope as the first visit. Match corrections cover product identity and recovery changes. Tracked receipt edits add durable amount and printed-total edits. Confirmation actions and recovery photos are counted separately. Taps, waits, abandoned imports and other uninstrumented effort remain outside these counters. A zero-denominator result is not a passed gate.</Text>
               </View>
             ) : null}
           </>
