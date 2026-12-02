@@ -733,7 +733,13 @@ test("failed recovery detection keeps the photo durable and can be retried", asy
     const bytes = jpegUploadBytes("retryable recovery photo");
 
     const failed = await uploadPhoto(app, accessA, draft.id, "photo-detector-retry-001", bytes);
-    assert.equal(failed.statusCode, 500, failed.body);
+    assert.equal(failed.statusCode, 200, failed.body);
+    const failedPhoto = failed.json<{ recoveryPhoto: RecoveryPhoto }>().recoveryPhoto;
+    assert.equal(failedPhoto.candidates.length, 0);
+    assert.deepEqual(failedPhoto.detection, {
+      state: "failed",
+      error: "temporary detector failure",
+    });
     const retained = await readRecovery(app, accessA, draft.id);
     assert.equal(retained.length, 1);
     assert.equal(retained[0]?.candidates.length, 0);
