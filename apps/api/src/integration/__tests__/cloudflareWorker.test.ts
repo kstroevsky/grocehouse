@@ -179,22 +179,65 @@ test("Cloudflare Worker composes Hyperdrive-shaped database access and R2 receip
     { method: "POST", headers: { authorization: `Bearer ${session.token}` } },
   ), env);
   assert.equal(retried.status, 200);
-  assert.equal((await retried.json() as { draft: ReceiptDraft }).draft.parser.provider, "worker-test");
+  const retriedBody = await retried.json() as { draft: ReceiptDraft };
+  assert.equal(retriedBody.draft.parser.provider, "worker-test");
   assert.equal(queuedMessages.length, 1);
+
+  const confirmationBody = {
+    operationId: "cloudflare-confirm-001",
+    reviewRevision: retriedBody.draft.reviewRevision,
+    productMatchRevision: retriedBody.draft.productMatchRevision,
+  };
+  const confirm = () => worker.fetch(new Request(
+    `https://worker.example/receipt-drafts/${encodeURIComponent(retriedBody.draft.id)}/confirm`,
+    {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${session.token}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify(confirmationBody),
+    },
+  ), env);
+  const confirmed = await confirm();
+  assert.equal(confirmed.status, 200);
+  const confirmedBody = await confirmed.json();
+  const replayed = await confirm();
+  assert.equal(replayed.status, 200);
+  assert.deepEqual(await replayed.json(), confirmedBody);
 
   const completedCounts = await db.query<{
     drafts: number | string;
     attempts: number | string;
+    purchases: number | string;
+    purchaseLines: number | string;
+    stockLots: number | string;
+    stockMovements: number | string;
+    prices: number | string;
   } & Record<string, unknown>>(
     `SELECT
        (SELECT count(*) FROM receipt_drafts WHERE household_id=$1) AS drafts,
        (SELECT count(*) FROM receipt_extraction_attempts
-          WHERE intake_id=(SELECT id FROM receipt_intakes WHERE household_id=$1 AND client_intake_id=$2)) AS attempts`,
+          WHERE intake_id=(SELECT id FROM receipt_intakes WHERE household_id=$1 AND client_intake_id=$2)) AS attempts,
+       (SELECT count(*) FROM purchases WHERE household_id=$1) AS purchases,
+       (SELECT count(*) FROM purchase_lines
+          WHERE purchase_id IN (SELECT id FROM purchases WHERE household_id=$1)) AS "purchaseLines",
+       (SELECT count(*) FROM stock_lots WHERE household_id=$1) AS "stockLots",
+       (SELECT count(*) FROM stock_movements WHERE household_id=$1) AS "stockMovements",
+       (SELECT count(*) FROM price_observations WHERE household_id=$1) AS prices`,
     [access.householdId, "cloudflare-intake-001"],
   );
   assert.deepEqual(
     Object.fromEntries(Object.entries(completedCounts.rows[0] ?? {}).map(([key, value]) => [key, Number(value)])),
-    { drafts: 1, attempts: 1 },
+    {
+      drafts: 1,
+      attempts: 1,
+      purchases: 1,
+      purchaseLines: edekaReceipt.lines.length,
+      stockLots: edekaReceipt.lines.filter((line) => line.role === "stock").length,
+      stockMovements: edekaReceipt.lines.filter((line) => line.role === "stock").length,
+      prices: edekaReceipt.lines.filter((line) => line.role === "stock").length,
+    },
   );
 });
 
@@ -417,10 +460,24 @@ test("Cloudflare Worker scopes recovery photo inference and retries without inve
   const retryBytes = pngUploadBytes("cloudflare recovery retry");
   const retryUrl = `https://worker.example/receipt-drafts/${encodeURIComponent(draftId)}/recovery-photos?photoId=cloudflare-photo-retry-001`;
   const failed = await worker.fetch(receiptRequest(retryUrl, authorization, retryBytes), configuredEnv);
-  assert.equal(failed.status, 500);
+  assert.equal(failed.status, 200);
   assert.equal(inferenceCalls, 1);
+  const failedBody = await failed.json() as {
+    recoveryPhoto: {
+      candidates: unknown[];
+      detection: { state: string; error?: string };
+    };
+  };
+  assert.deepEqual(failedBody.recoveryPhoto.candidates, []);
+  assert.deepEqual(failedBody.recoveryPhoto.detection, {
+    state: "failed",
+    error: "vLLM recovery photo detection failed with HTTP 503",
+  });
 
-  const retried = await worker.fetch(receiptRequest(retryUrl, authorization, retryBytes), configuredEnv);
+  const retried = await worker.fetch(new Request(
+    `https://worker.example/receipt-drafts/${encodeURIComponent(draftId)}/recovery-photos/cloudflare-photo-retry-001/detection`,
+    { method: "POST", headers: { authorization } },
+  ), configuredEnv);
   assert.equal(retried.status, 200);
   assert.equal(inferenceCalls, 2);
   const retriedBody = await retried.json() as {
