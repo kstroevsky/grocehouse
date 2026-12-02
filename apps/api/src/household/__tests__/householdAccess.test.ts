@@ -972,7 +972,8 @@ test("matching metrics read model matches public reads and stays household scope
   context.after(() => app.close());
 
   const firstDraft = await createDraft(app, accessA, "metrics-household-0001");
-  await createDraft(app, accessA, "metrics-household-0002", "kaufland");
+  const secondDraft = await createDraft(app, accessA, "metrics-household-0002");
+  await createDraft(app, accessA, "metrics-household-0003", "kaufland");
   await createDraft(app, accessC, "metrics-household-0003");
 
   await db.query(
@@ -1003,9 +1004,27 @@ test("matching metrics read model matches public reads and stays household scope
             external_search_count=8,
             manual_query_chars=9,
             review_completed_at=now(),
-            review_duration_ms=2000
+            review_duration_ms=2000,
+            created_at='2026-11-01T10:00:00Z'
       WHERE receipt_draft_id=$1 AND household_id=$2`,
     [firstDraft.id, householdOne],
+  );
+  await db.query(
+    `UPDATE matching_session_metrics
+        SET eligible_stock_line_count=2,
+            repeat_alias_eligible_count=2,
+            repeat_alias_hit_count=2,
+            automatic_preselection_count=2,
+            wrong_preselection_count=0,
+            correction_count=1,
+            barcode_scan_count=1,
+            external_search_count=0,
+            manual_query_chars=0,
+            review_completed_at=now(),
+            review_duration_ms=1000,
+            created_at='2026-11-02T10:00:00Z'
+      WHERE receipt_draft_id=$1 AND household_id=$2`,
+    [secondDraft.id, householdOne],
   );
 
   const first = await app.inject({ method: "GET", url: "/matching-metrics", headers: headers(accessB) });
@@ -1017,22 +1036,64 @@ test("matching metrics read model matches public reads and stays household scope
   assert.deepEqual(first.json(), firstDirect);
   assert.deepEqual(second.json(), secondDirect);
   assert.deepEqual(firstDirect, {
-    sessions: 2,
-    eligibleStockLines: 5,
-    repeatAliasEligible: 4,
-    repeatAliasHits: 3,
-    repeatAliasHitRate: 0.75,
-    automaticPreselections: 2,
+    sessions: 3,
+    eligibleStockLines: 7,
+    repeatAliasEligible: 6,
+    repeatAliasHits: 5,
+    repeatAliasHitRate: 5 / 6,
+    automaticPreselections: 4,
     wrongPreselections: 1,
-    falsePreselectionRate: 0.5,
-    corrections: 6,
-    barcodeScans: 7,
+    falsePreselectionRate: 0.25,
+    corrections: 7,
+    barcodeScans: 8,
     externalSearches: 8,
     manualQueryCharacters: 9,
-    completedReviews: 1,
-    averageReviewDurationMs: 2000,
+    completedReviews: 2,
+    averageReviewDurationMs: 1500,
+    retailerCohorts: {
+      first: {
+        sessions: 2,
+        eligibleStockLines: 5,
+        repeatAliasEligible: 4,
+        repeatAliasHits: 3,
+        repeatAliasHitRate: 0.75,
+        automaticPreselections: 2,
+        wrongPreselections: 1,
+        falsePreselectionRate: 0.5,
+        corrections: 6,
+        barcodeScans: 7,
+        externalSearches: 8,
+        manualQueryCharacters: 9,
+        completedReviews: 1,
+        averageReviewDurationMs: 2000,
+      },
+      repeat: {
+        sessions: 1,
+        eligibleStockLines: 2,
+        repeatAliasEligible: 2,
+        repeatAliasHits: 2,
+        repeatAliasHitRate: 1,
+        automaticPreselections: 2,
+        wrongPreselections: 0,
+        falsePreselectionRate: 0,
+        corrections: 1,
+        barcodeScans: 1,
+        externalSearches: 0,
+        manualQueryCharacters: 0,
+        completedReviews: 1,
+        averageReviewDurationMs: 1000,
+      },
+    },
   });
   assert.equal(secondDirect.sessions, 1);
+  assert.equal(secondDirect.retailerCohorts.first.sessions, 1);
+  assert.equal(secondDirect.retailerCohorts.repeat.sessions, 0);
+  const emptyDirect = await matchingMetricsSummary(db, "household:metrics-empty");
+  assert.equal(emptyDirect.sessions, 0);
+  assert.equal(emptyDirect.repeatAliasHitRate, null);
+  assert.equal(emptyDirect.falsePreselectionRate, null);
+  assert.equal(emptyDirect.retailerCohorts.first.sessions, 0);
+  assert.equal(emptyDirect.retailerCohorts.repeat.sessions, 0);
 
   const snapshot = await app.inject({ method: "GET", url: "/household/snapshot", headers: headers(accessB) });
   assert.equal(snapshot.statusCode, 200, snapshot.body);

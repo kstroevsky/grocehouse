@@ -8,6 +8,7 @@ import type {
   HouseholdStatisticsNutrition,
   HouseholdStatisticsQuantity,
   MatchingMetrics,
+  MatchingMetricsCohort,
   MovementItem,
   PantryItem,
   PriceHistoryItem,
@@ -19,6 +20,11 @@ import { euro, priceBasisLabel, quantity } from "../ui/displayFormatting";
 import { StatisticsOverview } from "../statistics/statisticsOverview";
 
 type HistoryItem = PurchaseItem | PriceHistoryItem | MovementItem;
+
+function matchingCorrectionsPerSession(metrics: MatchingMetricsCohort): string {
+  if (metrics.sessions === 0) return "Not measured";
+  return `${(metrics.corrections / metrics.sessions).toFixed(1)} (${metrics.corrections}/${metrics.sessions})`;
+}
 
 function statisticQuantity(items: HouseholdStatisticsQuantity[]): string {
   if (items.length === 0) return "None recorded";
@@ -297,7 +303,19 @@ export function HistoryScreen(props: {
                     {props.matchingMetrics.completedReviews} · {props.matchingMetrics.averageReviewDurationMs === null ? "—" : `${Math.round(props.matchingMetrics.averageReviewDurationMs / 1000)} s`}
                   </Text>
                 </View>
-                <Text style={styles.note}>False preselection counts only rejected automatic retailer/history matches. A zero-denominator result is not a passed gate.</Text>
+                {props.matchingMetrics.retailerCohorts ? (
+                  <>
+                    <View style={styles.metricRow}>
+                      <Text style={styles.note}>First visit per retailer · match corrections/session</Text>
+                      <Text style={styles.strong}>{matchingCorrectionsPerSession(props.matchingMetrics.retailerCohorts.first)}</Text>
+                    </View>
+                    <View style={styles.metricRow}>
+                      <Text style={styles.note}>Repeat retailer visits · match corrections/session</Text>
+                      <Text style={styles.strong}>{matchingCorrectionsPerSession(props.matchingMetrics.retailerCohorts.repeat)}</Text>
+                    </View>
+                  </>
+                ) : null}
+                <Text style={styles.note}>False preselection counts only rejected automatic retailer/history matches. Retailer cohorts use the earliest matching session in each normalized retailer scope as the first visit. Match corrections cover product identity and recovery changes, not amount or printed-total edits. A zero-denominator result is not a passed gate.</Text>
               </View>
             ) : null}
           </>
