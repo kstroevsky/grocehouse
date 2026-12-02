@@ -1774,9 +1774,13 @@ test("history preserves matching metrics and each history row type", () => {
         lineAmountEdits: 2,
         printedTotalEdits: 1,
         confirmationActions: 2,
+        partialConfirmationActions: 1,
+        finalConfirmationActions: 1,
         recoveryPhotos: 1,
         barcodeScans: 2,
         externalSearches: 3,
+        trackedInterventions: 17,
+        medianTrackedInterventionsPerReceipt: 4.5,
         manualQueryCharacters: 12,
         completedReviews: 2,
         averageReviewDurationMs: 2500,
@@ -1796,9 +1800,13 @@ test("history preserves matching metrics and each history row type", () => {
             lineAmountEdits: 1,
             printedTotalEdits: 1,
             confirmationActions: 1,
+            partialConfirmationActions: 1,
+            finalConfirmationActions: 0,
             recoveryPhotos: 1,
             barcodeScans: 1,
             externalSearches: 2,
+            trackedInterventions: 8,
+            medianTrackedInterventionsPerReceipt: 6,
             manualQueryCharacters: 8,
             completedReviews: 1,
             averageReviewDurationMs: 3000,
@@ -1818,9 +1826,13 @@ test("history preserves matching metrics and each history row type", () => {
             lineAmountEdits: 1,
             printedTotalEdits: 0,
             confirmationActions: 1,
+            partialConfirmationActions: 0,
+            finalConfirmationActions: 1,
             recoveryPhotos: 0,
             barcodeScans: 1,
             externalSearches: 1,
+            trackedInterventions: 9,
+            medianTrackedInterventionsPerReceipt: 3,
             manualQueryCharacters: 4,
             completedReviews: 1,
             averageReviewDurationMs: 2000,
@@ -1871,6 +1883,9 @@ test("history preserves matching metrics and each history row type", () => {
   expect(screen.getByText("0.0 (0/3)")).toBeTruthy();
   expect(screen.getByText("Amount edits · printed-total edits")).toBeTruthy();
   expect(screen.getByText("Confirmation actions · recovery photos")).toBeTruthy();
+  expect(screen.getByText("Partial confirmations · final confirmations")).toBeTruthy();
+  expect(screen.getByText("Tracked receipt interventions · median per receipt")).toBeTruthy();
+  expect(screen.getByText("17 · 4.5")).toBeTruthy();
   expect(screen.getAllByText("2 · 1")).toHaveLength(2);
   expect(screen.getByText("First visit per retailer · tracked receipt edits/session")).toBeTruthy();
   expect(screen.getByText("3.0 (3/1)")).toBeTruthy();
@@ -1885,6 +1900,8 @@ test("history preserves matching metrics and each history row type", () => {
   expect(screen.getByText("8.0 (8/1)")).toBeTruthy();
   expect(screen.getByText("Repeat retailer visits · product-search characters/session")).toBeTruthy();
   expect(screen.getByText("1.3 (4/3)")).toBeTruthy();
+  expect(screen.getByText("First visit per retailer · median tracked interventions/receipt")).toBeTruthy();
+  expect(screen.getByText("Repeat retailer visits · median tracked interventions/receipt")).toBeTruthy();
   expect(screen.getByText("First visit per retailer · average review duration")).toBeTruthy();
   expect(screen.getByText("3 s")).toBeTruthy();
   expect(screen.getByText("Repeat retailer visits · average review duration")).toBeTruthy();
@@ -1898,6 +1915,8 @@ test("history preserves matching metrics and each history row type", () => {
   expect(screen.getByText("Repeat retailer visits · average intake-to-confirmation time")).toBeTruthy();
   expect(screen.getAllByText("7 s")).toHaveLength(2);
   expect(screen.getByText(/Tracked receipt edits add durable amount and printed-total edits/)).toBeTruthy();
+  expect(screen.getByText(/Tracked interventions count durable semantic actions/)).toBeTruthy();
+  expect(screen.getByText(/Literal tap count remains open/)).toBeTruthy();
   expect(screen.getByText(/Product-search typing counts only recorded manual matching query characters/)).toBeTruthy();
   expect(screen.getByText(/Intake-to-review-ready wait starts when durable receipt intake is accepted/)).toBeTruthy();
   expect(screen.getByText(/Intake-to-confirmation time spans durable receipt intake acceptance/)).toBeTruthy();

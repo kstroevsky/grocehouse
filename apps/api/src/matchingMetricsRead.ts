@@ -12,9 +12,13 @@ interface MatchingMetricsRow extends Record<string, unknown> {
   line_amount_edits: number | string;
   printed_total_edits: number | string;
   confirmation_actions: number | string;
+  partial_confirmation_actions: number | string;
+  final_confirmation_actions: number | string;
   recovery_photos: number | string;
   barcode_scans: number | string;
   external_searches: number | string;
+  tracked_interventions: number | string;
+  median_tracked_interventions_per_receipt: number | string | null;
   manual_query_chars: number | string;
   completed_reviews: number | string;
   average_review_duration_ms: number | string | null;
@@ -45,9 +49,17 @@ function summarizeMatchingMetrics(row: MatchingMetricsRow | undefined) {
     lineAmountEdits: Number(row?.line_amount_edits ?? 0),
     printedTotalEdits: Number(row?.printed_total_edits ?? 0),
     confirmationActions: Number(row?.confirmation_actions ?? 0),
+    partialConfirmationActions: Number(row?.partial_confirmation_actions ?? 0),
+    finalConfirmationActions: Number(row?.final_confirmation_actions ?? 0),
     recoveryPhotos: Number(row?.recovery_photos ?? 0),
     barcodeScans: Number(row?.barcode_scans ?? 0),
     externalSearches: Number(row?.external_searches ?? 0),
+    trackedInterventions: Number(row?.tracked_interventions ?? 0),
+    medianTrackedInterventionsPerReceipt:
+      row?.median_tracked_interventions_per_receipt === null
+      || row?.median_tracked_interventions_per_receipt === undefined
+        ? null
+        : Number(row.median_tracked_interventions_per_receipt),
     manualQueryCharacters: Number(row?.manual_query_chars ?? 0),
     completedReviews: Number(row?.completed_reviews ?? 0),
     averageReviewDurationMs: row?.average_review_duration_ms === null || row?.average_review_duration_ms === undefined
@@ -66,25 +78,54 @@ function summarizeMatchingMetrics(row: MatchingMetricsRow | undefined) {
 
 export async function matchingMetricsSummary(db: DatabaseSession, householdId: string) {
   const result = await db.query<MatchingMetricsRow>(
-    `WITH review_edits AS (
-       SELECT result_json->'draft'->>'id' AS receipt_draft_id,
+    `WITH receipt_actions AS (
+       SELECT CASE
+                WHEN kind IN ('confirm_purchase','receipt_retry_action') THEN result_json->>'receiptDraftId'
+                ELSE result_json->'draft'->>'id'
+              END AS receipt_draft_id,
+              kind,
+              result_json
+         FROM operation_intents
+        WHERE household_id=$1
+          AND state='committed'
+          AND kind IN (
+            'receipt_duplicate_review',
+            'receipt_line_amount',
+            'receipt_printed_total',
+            'receipt_product_resolution',
+            'receipt_external_product_choose',
+            'receipt_recovery_assignment',
+            'receipt_recovery_rejection',
+            'confirm_purchase',
+            'receipt_retry_action'
+          )
+     ), action_counts AS (
+       SELECT receipt_draft_id,
               count(*) FILTER (WHERE kind='receipt_line_amount')::int AS line_amount_edits,
-              count(*) FILTER (WHERE kind='receipt_printed_total')::int AS printed_total_edits
-         FROM operation_intents
-        WHERE household_id=$1
-          AND state='committed'
-          AND kind IN ('receipt_line_amount','receipt_printed_total')
-          AND result_json->'draft'->>'id' IS NOT NULL
-        GROUP BY result_json->'draft'->>'id'
-     ), confirmations AS (
-       SELECT result_json->>'receiptDraftId' AS receipt_draft_id,
-              count(*)::int AS confirmation_actions
-         FROM operation_intents
-        WHERE household_id=$1
-          AND state='committed'
-          AND kind='confirm_purchase'
-          AND result_json->>'receiptDraftId' IS NOT NULL
-        GROUP BY result_json->>'receiptDraftId'
+              count(*) FILTER (WHERE kind='receipt_printed_total')::int AS printed_total_edits,
+              count(*) FILTER (WHERE kind='confirm_purchase')::int AS confirmation_actions,
+              count(*) FILTER (
+                WHERE kind='confirm_purchase' AND result_json->>'fullyConfirmed'='false'
+              )::int AS partial_confirmation_actions,
+              count(*) FILTER (
+                WHERE kind='confirm_purchase' AND result_json->>'fullyConfirmed' IS DISTINCT FROM 'false'
+              )::int AS final_confirmation_actions,
+              count(*) FILTER (
+                WHERE kind IN (
+                  'receipt_duplicate_review',
+                  'receipt_line_amount',
+                  'receipt_printed_total',
+                  'receipt_product_resolution',
+                  'receipt_external_product_choose',
+                  'receipt_recovery_assignment',
+                  'receipt_recovery_rejection',
+                  'confirm_purchase'
+                )
+                OR (kind='receipt_retry_action' AND result_json->>'action'='recovery_photo_detection')
+              )::int AS operation_interventions
+         FROM receipt_actions
+        WHERE receipt_draft_id IS NOT NULL
+        GROUP BY receipt_draft_id
      ), recovery_photos AS (
        SELECT receipt_draft_id, count(*)::int AS recovery_photos
          FROM receipt_recovery_photos
@@ -92,10 +133,18 @@ export async function matchingMetricsSummary(db: DatabaseSession, householdId: s
         GROUP BY receipt_draft_id
      ), ranked AS (
        SELECT metrics.*,
-              coalesce(review_edits.line_amount_edits,0)::int AS line_amount_edits,
-              coalesce(review_edits.printed_total_edits,0)::int AS printed_total_edits,
-              coalesce(confirmations.confirmation_actions,0)::int AS confirmation_actions,
+              coalesce(action_counts.line_amount_edits,0)::int AS line_amount_edits,
+              coalesce(action_counts.printed_total_edits,0)::int AS printed_total_edits,
+              coalesce(action_counts.confirmation_actions,0)::int AS confirmation_actions,
+              coalesce(action_counts.partial_confirmation_actions,0)::int AS partial_confirmation_actions,
+              coalesce(action_counts.final_confirmation_actions,0)::int AS final_confirmation_actions,
               coalesce(recovery_photos.recovery_photos,0)::int AS recovery_photos,
+              (
+                coalesce(action_counts.operation_interventions,0)
+                + coalesce(recovery_photos.recovery_photos,0)
+                + metrics.barcode_scan_count
+                + metrics.external_search_count
+              )::int AS tracked_interventions,
               CASE
                 WHEN intake.completed_at IS NULL THEN NULL
                 ELSE extract(epoch FROM (intake.completed_at - intake.created_at)) * 1000
@@ -109,8 +158,7 @@ export async function matchingMetricsSummary(db: DatabaseSession, householdId: s
                 ORDER BY metrics.created_at, metrics.receipt_draft_id
               ) AS retailer_visit_index
          FROM matching_session_metrics metrics
-         LEFT JOIN review_edits ON review_edits.receipt_draft_id=metrics.receipt_draft_id
-         LEFT JOIN confirmations ON confirmations.receipt_draft_id=metrics.receipt_draft_id
+         LEFT JOIN action_counts ON action_counts.receipt_draft_id=metrics.receipt_draft_id
          LEFT JOIN recovery_photos ON recovery_photos.receipt_draft_id=metrics.receipt_draft_id
          LEFT JOIN receipt_intakes intake
            ON intake.household_id=metrics.household_id
@@ -133,9 +181,13 @@ export async function matchingMetricsSummary(db: DatabaseSession, householdId: s
             coalesce(sum(line_amount_edits),0)::int AS line_amount_edits,
             coalesce(sum(printed_total_edits),0)::int AS printed_total_edits,
             coalesce(sum(confirmation_actions),0)::int AS confirmation_actions,
+            coalesce(sum(partial_confirmation_actions),0)::int AS partial_confirmation_actions,
+            coalesce(sum(final_confirmation_actions),0)::int AS final_confirmation_actions,
             coalesce(sum(recovery_photos),0)::int AS recovery_photos,
             coalesce(sum(barcode_scan_count),0)::int AS barcode_scans,
             coalesce(sum(external_search_count),0)::int AS external_searches,
+            coalesce(sum(tracked_interventions),0)::int AS tracked_interventions,
+            percentile_cont(0.5) WITHIN GROUP (ORDER BY tracked_interventions) AS median_tracked_interventions_per_receipt,
             coalesce(sum(manual_query_chars),0)::int AS manual_query_chars,
             count(review_completed_at)::int AS completed_reviews,
             avg(review_duration_ms) FILTER (WHERE review_duration_ms IS NOT NULL) AS average_review_duration_ms,
