@@ -213,7 +213,7 @@ export function createMobileReplayTransport(
 export const mobileReplayTransport: ReplayTransport = createMobileReplayTransport();
 
 export interface OutboxReplayRuntime<Row extends OutboxRecord = OutboxRecord> {
-  pendingRows(): Promise<Row[]>;
+  pendingRows(options?: { includeScheduled: boolean }): Promise<Row[]>;
   claim(operationId: string): Promise<boolean>;
   dispatch(row: Row): Promise<ReplayDispatchResult>;
   serializeLocalMutation?<T>(work: () => Promise<T>): Promise<T>;
@@ -313,7 +313,9 @@ export function createOutboxReplayCoordinator<Row extends OutboxRecord>(
       try {
         while (true) {
           const requestVersion = coordination.requestVersion;
-          const pendingRows = await runtime.pendingRows();
+          const pendingRows = await runtime.pendingRows({
+            includeScheduled: coordination.targetOperationIds.size > 0,
+          });
           const rows = coordination.bulkRequested
             ? pendingRows
             : pendingRows.slice(0, pendingRows.reduce((lastTargetIndex, row, index) => (

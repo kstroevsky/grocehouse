@@ -167,7 +167,7 @@ async function openMigratedDatabase(filename = ":memory:"): Promise<TestDatabase
 test("database facade reports the persisted schema version", async () => {
   const testDatabase = await openMigratedDatabase();
   try {
-    assert.equal(await schemaVersion(testDatabase.database), "6");
+    assert.equal(await schemaVersion(testDatabase.database), "7");
   } finally {
     testDatabase.close();
   }
@@ -749,13 +749,40 @@ test("outbox persistence preserves scoped identity, retry transitions, and faile
 
     assert.equal(await markOperationSending(testDatabase.database, householdA, "stock-action-first"), true);
     assert.equal(await markOperationSending(testDatabase.database, householdA, "stock-action-first"), false);
-    await markOperationPending(testDatabase.database, householdA, "stock-action-first", "Temporary network error");
-    await markOperationPending(testDatabase.database, householdA, "stock-action-first", "Must not replace current error");
+    await markOperationPending(
+      testDatabase.database,
+      householdA,
+      "stock-action-first",
+      "Temporary network error",
+      new Date("2026-11-21T09:10:00.000Z"),
+    );
+    await markOperationPending(
+      testDatabase.database,
+      householdA,
+      "stock-action-first",
+      "Must not replace current error",
+      new Date("2026-11-21T09:20:00.000Z"),
+    );
 
     const retried = await outboxOperation(testDatabase.database, householdA, "stock-action-first");
     assert.equal(retried?.state, "pending");
     assert.equal(retried?.attempts, 1);
     assert.equal(retried?.last_error, "Temporary network error");
+    assert.equal(retried?.next_retry_at, "2026-11-21T09:10:05.000Z");
+    assert.deepEqual(
+      await pendingOutbox(testDatabase.database, householdA, {
+        includeScheduled: false,
+        now: new Date("2026-11-21T09:10:04.999Z"),
+      }),
+      [],
+    );
+    assert.deepEqual(
+      (await pendingOutbox(testDatabase.database, householdA, {
+        includeScheduled: false,
+        now: new Date("2026-11-21T09:10:05.000Z"),
+      })).map((row) => row.operation_id),
+      ["stock-action-first", "stock-action-second", "stock-action-third"],
+    );
 
     assert.equal(await markOperationSending(testDatabase.database, householdA, "stock-action-second"), true);
     await markOperationFailed(testDatabase.database, householdA, "stock-action-second", "Revision conflict");
@@ -765,10 +792,10 @@ test("outbox persistence preserves scoped identity, retry transitions, and faile
     await recoverInterruptedOperations(testDatabase.database, householdA);
 
     const unresolved = await unresolvedOutbox(testDatabase.database, householdA);
-    assert.deepEqual(unresolved.map((row) => [row.operation_id, row.state, row.attempts, row.last_error]), [
-      ["stock-action-first", "pending", 1, "Temporary network error"],
-      ["stock-action-second", "failed", 1, "Revision conflict"],
-      ["stock-action-third", "pending", 1, "Interrupted while sending"],
+    assert.deepEqual(unresolved.map((row) => [row.operation_id, row.state, row.attempts, row.last_error, row.next_retry_at]), [
+      ["stock-action-first", "pending", 1, "Temporary network error", "2026-11-21T09:10:05.000Z"],
+      ["stock-action-second", "failed", 1, "Revision conflict", null],
+      ["stock-action-third", "pending", 1, "Interrupted while sending", null],
     ]);
     assert.deepEqual((await pendingOutbox(testDatabase.database, householdA)).map((row) => row.operation_id), [
       "stock-action-first",
@@ -910,6 +937,14 @@ test("household transfer restore is restart-durable, idempotent, scoped, and rej
       payload: { lotId: "lot-banana", quantity: 1, unit: "piece" },
       eventAt: "2026-11-29T11:01:00.000Z",
     });
+    assert.equal(await markOperationSending(source.database, householdA, "restore-consume-1"), true);
+    await markOperationPending(
+      source.database,
+      householdA,
+      "restore-consume-1",
+      "Temporary network error",
+      new Date("2026-11-29T11:02:00.000Z"),
+    );
     assert.equal(await markOperationSending(source.database, householdA, "restore-discard-1"), true);
     await markOperationFailed(source.database, householdA, "restore-discard-1", "Needs review");
     const operations = await snapshotHouseholdTransferPendingOutbox(source.database, householdA);
@@ -933,10 +968,16 @@ test("household transfer restore is restart-durable, idempotent, scoped, and rej
     destination = null;
     reopened = await openMigratedDatabase(destinationPath.filename);
     assert.deepEqual(
-      (await unresolvedOutbox(reopened.database, householdA)).map((row) => [row.operation_id, row.state, row.last_error]),
+      (await unresolvedOutbox(reopened.database, householdA)).map((row) => [
+        row.operation_id,
+        row.state,
+        row.attempts,
+        row.last_error,
+        row.next_retry_at,
+      ]),
       [
-        ["restore-consume-1", "pending", null],
-        ["restore-discard-1", "failed", "Needs review"],
+        ["restore-consume-1", "pending", 1, "Temporary network error", null],
+        ["restore-discard-1", "failed", 1, "Needs review", null],
       ],
     );
 

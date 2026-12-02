@@ -18,6 +18,7 @@ function row(operationId: string, overrides: Partial<OutboxRow> = {}): OutboxRow
     state: "pending",
     attempts: 0,
     last_error: null,
+    next_retry_at: null,
     ...overrides,
   };
 }

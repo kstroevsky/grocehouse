@@ -10,7 +10,9 @@ import {
 } from "../offline/outbox";
 import { activeReceiptSessionKey } from "./keys";
 
-export interface OutboxRow extends OutboxRecord {}
+export interface OutboxRow extends OutboxRecord {
+  next_retry_at: string | null;
+}
 
 export const HOUSEHOLD_TRANSFER_PENDING_STATE_CONTENT = "mobile_outbox_v1" as const;
 
@@ -57,8 +59,17 @@ const TRANSFERABLE_OUTBOX_KINDS = new Set([
   "freshness_assessment",
 ]);
 
-interface TransferOutboxRow extends OutboxRow {
+interface TransferOutboxRow extends OutboxRecord {
   created_at: string;
+}
+
+const OUTBOX_RETRY_BASE_DELAY_MS = 5_000;
+const OUTBOX_RETRY_MAX_DELAY_MS = 5 * 60_000;
+
+function outboxNextRetryAt(attempts: number, failedAt: Date): string {
+  const exponent = Math.max(0, Math.min(attempts - 1, 16));
+  const delayMs = Math.min(OUTBOX_RETRY_MAX_DELAY_MS, OUTBOX_RETRY_BASE_DELAY_MS * (2 ** exponent));
+  return new Date(failedAt.getTime() + delayMs).toISOString();
 }
 
 function validateTransferOperation(operation: HouseholdTransferPendingOperation): void {
@@ -120,6 +131,7 @@ export async function snapshotHouseholdTransferPendingOutbox(
   db: SQLiteDatabase,
   access: AccessContext,
 ): Promise<HouseholdTransferPendingOperation[]> {
+  // Retry deadlines are local scheduling state. A transfer starts a new replay opportunity on the destination.
   const rows = await db.getAllAsync<TransferOutboxRow>(
     `SELECT operation_id,kind,payload_json,payload_hash,event_at,state,attempts,last_error,created_at
        FROM outbox_items
@@ -256,8 +268,8 @@ export async function restoreHouseholdTransferPendingOutbox(
       }
       await transaction.runAsync(
         `INSERT INTO outbox_items(
-          household_id,member_id,operation_id,kind,payload_json,payload_hash,event_at,state,attempts,last_error,created_at
-        ) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+          household_id,member_id,operation_id,kind,payload_json,payload_hash,event_at,state,attempts,last_error,next_retry_at,created_at
+        ) VALUES(?,?,?,?,?,?,?,?,?,?,NULL,?)`,
         access.householdId,
         access.memberId,
         operation.operationId,
@@ -312,7 +324,7 @@ export async function outboxOperation(
   operationId: string,
 ): Promise<OutboxRow | null> {
   return db.getFirstAsync<OutboxRow>(
-    `SELECT operation_id,kind,payload_json,payload_hash,event_at,state,attempts,last_error
+    `SELECT operation_id,kind,payload_json,payload_hash,event_at,state,attempts,last_error,next_retry_at
        FROM outbox_items
       WHERE household_id=? AND member_id=? AND operation_id=?`,
     access.householdId,
@@ -350,7 +362,7 @@ export async function replaceReceiptDraftCreatePayload(
   });
   const updated = await db.runAsync(
     `UPDATE outbox_items
-        SET payload_json=?, payload_hash=?, state='pending', last_error=NULL
+        SET payload_json=?, payload_hash=?, state='pending', last_error=NULL, next_retry_at=NULL
       WHERE household_id=? AND member_id=? AND operation_id=?
         AND kind='receipt_draft_create' AND state IN ('pending','failed')`,
     serialized.payloadJson,
@@ -374,7 +386,7 @@ export async function markOperationSending(
 ): Promise<boolean> {
   const result = await db.runAsync(
     `UPDATE outbox_items
-        SET state='sending', attempts=attempts+1, last_error=NULL
+        SET state='sending', attempts=attempts+1, last_error=NULL, next_retry_at=NULL
       WHERE household_id=? AND member_id=? AND operation_id=? AND state='pending'`,
     access.householdId,
     access.memberId,
@@ -388,11 +400,22 @@ export async function markOperationPending(
   access: AccessContext,
   operationId: string,
   error: string,
+  failedAt = new Date(),
 ): Promise<void> {
+  const sending = await db.getFirstAsync<{ attempts: number }>(
+    `SELECT attempts FROM outbox_items
+      WHERE household_id=? AND member_id=? AND operation_id=? AND state='sending'`,
+    access.householdId,
+    access.memberId,
+    operationId,
+  );
+  if (!sending) return;
+  const nextRetryAt = outboxNextRetryAt(sending.attempts, failedAt);
   await db.runAsync(
-    `UPDATE outbox_items SET state='pending', last_error=?
+    `UPDATE outbox_items SET state='pending', last_error=?, next_retry_at=?
       WHERE household_id=? AND member_id=? AND operation_id=? AND state='sending'`,
     error,
+    nextRetryAt,
     access.householdId,
     access.memberId,
     operationId,
@@ -406,7 +429,7 @@ export async function markOperationFailed(
   error: string,
 ): Promise<void> {
   await db.runAsync(
-    `UPDATE outbox_items SET state='failed', last_error=?
+    `UPDATE outbox_items SET state='failed', last_error=?, next_retry_at=NULL
       WHERE household_id=? AND member_id=? AND operation_id=? AND state='sending'`,
     error,
     access.householdId,
@@ -421,7 +444,7 @@ export async function recoverInterruptedOperations(
 ): Promise<void> {
   await db.runAsync(
     `UPDATE outbox_items
-        SET state='pending', last_error=COALESCE(last_error, 'Interrupted while sending')
+        SET state='pending', last_error=COALESCE(last_error, 'Interrupted while sending'), next_retry_at=NULL
       WHERE household_id=? AND member_id=? AND state='sending'`,
     access.householdId,
     access.memberId,
@@ -479,8 +502,13 @@ export async function enqueueSampleOperation(db: SQLiteDatabase, access: AccessC
 export async function pendingOutbox(
   db: SQLiteDatabase,
   access: AccessContext,
+  options: { includeScheduled?: boolean; now?: Date } = {},
 ): Promise<OutboxRow[]> {
-  return replayablePendingPrefix(await unresolvedOutbox(db, access));
+  const pending = replayablePendingPrefix(await unresolvedOutbox(db, access));
+  if (options.includeScheduled !== false) return pending;
+  const now = (options.now ?? new Date()).toISOString();
+  const scheduledIndex = pending.findIndex((row) => row.next_retry_at !== null && row.next_retry_at > now);
+  return scheduledIndex < 0 ? pending : pending.slice(0, scheduledIndex);
 }
 
 export async function unresolvedOutbox(
@@ -488,7 +516,7 @@ export async function unresolvedOutbox(
   access: AccessContext,
 ): Promise<OutboxRow[]> {
   return db.getAllAsync<OutboxRow>(
-    `SELECT operation_id,kind,payload_json,payload_hash,event_at,state,attempts,last_error
+    `SELECT operation_id,kind,payload_json,payload_hash,event_at,state,attempts,last_error,next_retry_at
        FROM outbox_items
       WHERE household_id=? AND member_id=?
       ORDER BY created_at, rowid`,

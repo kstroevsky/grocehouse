@@ -735,6 +735,24 @@ test("replay through target preserves queue order and stops at the target", asyn
   ]);
 });
 
+test("bulk replay requests scheduled gating while targeted replay can bypass it", async () => {
+  const queued = row("scheduled");
+  const includeScheduledRequests: boolean[] = [];
+  const { runtime } = makeRuntime([queued]);
+  runtime.pendingRows = async (options) => {
+    includeScheduledRequests.push(options?.includeScheduled ?? true);
+    return options?.includeScheduled ? [queued] : [];
+  };
+
+  const coordinator = createOutboxReplayCoordinator(runtime);
+  assert.deepEqual(await coordinator.replayQueuedOperations(), { succeeded: 0, failed: 0 });
+  assert.deepEqual(includeScheduledRequests, [false]);
+
+  const targeted = await coordinator.replayThroughOperation(queued.operation_id);
+  assert.equal(targeted?.kind, "receipt_draft_create");
+  assert.deepEqual(includeScheduledRequests, [false, true]);
+});
+
 test("replay through target returns null when an earlier row fails", async () => {
   const { events, runtime } = makeRuntime([row("blocker"), row("target")]);
   runtime.dispatch = async (queued) => {

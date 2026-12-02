@@ -59,6 +59,7 @@ function row(): OutboxRow {
     state: "pending",
     attempts: 0,
     last_error: null,
+    next_retry_at: null,
   };
 }
 

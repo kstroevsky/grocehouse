@@ -138,7 +138,7 @@ export function createMobileOutboxReplayCoordinator(
       setScreen: state.setScreen,
     },
     replay: {
-      pendingRows: () => pendingOutbox(database, access),
+      pendingRows: (options) => pendingOutbox(database, access, options),
       claim: (operationId) => markOperationSending(database, access, operationId),
       serializeLocalMutation,
       dispatch: (row) => {

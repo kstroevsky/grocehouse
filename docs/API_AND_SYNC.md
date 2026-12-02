@@ -39,7 +39,7 @@ Idempotency protects *effects under a defined scope*, not an exactly-once networ
 
 ### Current durable mobile mutation policies
 
-The current mobile durable replay transport applies a 20-second client request deadline through `requestResponseJson`. The deadline covers both the `fetch` call and response-body consumption for JSON mutations, receipt intake uploads and recovery-photo uploads. A timeout raises `ApiRequestTimeoutError`, which replay keeps pending as a retryable transport failure. The queue persists claim attempts and unresolved rows, but it does not persist a retry schedule or backoff timestamp.
+The current mobile durable replay transport applies a 20-second client request deadline through `requestResponseJson`. The deadline covers both the `fetch` call and response-body consumption for JSON mutations, receipt intake uploads and recovery-photo uploads. A timeout raises `ApiRequestTimeoutError`, which replay keeps pending as a retryable transport failure. Retryable failures persist a deterministic bounded-exponential `next_retry_at` deadline with a 5-second base and a 5-minute cap. Automatic replay opportunities stop at a future-scheduled head so later queued work cannot leapfrog it. Explicit `replayThroughOperation(...)` retries the requested operation immediately using the same stable identity. Household transfer preserves attempts and last-error state while clearing the destination-local retry deadline so the imported queue gets a fresh replay opportunity. Replay still depends on the existing startup, foreground/sync, and explicit replay triggers. There is no timer or background scheduler.
 
 | Durable mutation | Client deadline | Server replay identity | Conflict policy |
 | --- | --- | --- | --- |

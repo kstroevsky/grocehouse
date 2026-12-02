@@ -1772,6 +1772,8 @@ test("retryable failure survives restart and later rows replay in durable order"
   const firstOperationId = "r07-retry-first";
   const secondOperationId = "r07-retry-second";
   const replayOrder: string[] = [];
+  const retryFailedAt = new Date("2026-11-23T13:20:00.000Z");
+  let automaticReplayNow = new Date("2026-11-23T13:20:04.999Z");
 
   function dispatchedStockAction(row: Awaited<ReturnType<typeof pendingOutbox>>[number]): ReplayDispatchResult {
     return {
@@ -1790,7 +1792,10 @@ test("retryable failure survives restart and later rows replay in durable order"
     return createMobileOutboxReplayCoordinatorFromBindings({
       application: replayApplication(database),
       replay: {
-        pendingRows: () => pendingOutbox(database, access),
+        pendingRows: (options) => pendingOutbox(database, access, {
+          includeScheduled: options?.includeScheduled ?? true,
+          now: automaticReplayNow,
+        }),
         claim: (id) => markOperationSending(database, access, id),
         dispatch: async (row) => {
           replayOrder.push(row.operation_id);
@@ -1799,7 +1804,7 @@ test("retryable failure survives restart and later rows replay in durable order"
         },
         clear: (id) => clearOperation(database, access, id),
         markFailed: (id, error) => markOperationFailed(database, access, id, error),
-        markPending: (id, error) => markOperationPending(database, access, id, error),
+        markPending: (id, error) => markOperationPending(database, access, id, error, retryFailedAt),
         releaseRecoveryPhotoSource: () => undefined,
       },
     });
@@ -1824,6 +1829,10 @@ test("retryable failure survives restart and later rows replay in durable order"
       failed: 1,
     });
     assert.equal((await outboxOperation(testDatabase.database, access, firstOperationId))?.attempts, 1);
+    assert.equal(
+      (await outboxOperation(testDatabase.database, access, firstOperationId))?.next_retry_at,
+      "2026-11-23T13:20:05.000Z",
+    );
     assert.equal((await outboxOperation(testDatabase.database, access, secondOperationId))?.attempts, 0);
     assert.deepEqual(replayOrder, [firstOperationId]);
   } finally {
@@ -1833,6 +1842,14 @@ test("retryable failure survives restart and later rows replay in durable order"
   try {
     testDatabase = await openMigratedDatabase(temporary.filename);
     await recoverInterruptedOperations(testDatabase.database, access);
+    assert.deepEqual(await coordinator(testDatabase.database, false).replayQueuedOperations(), {
+      succeeded: 0,
+      failed: 0,
+    });
+    assert.deepEqual(replayOrder, [firstOperationId]);
+    assert.equal((await outboxOperation(testDatabase.database, access, secondOperationId))?.attempts, 0);
+
+    automaticReplayNow = new Date("2026-11-23T13:20:05.000Z");
     assert.deepEqual(await coordinator(testDatabase.database, false).replayQueuedOperations(), {
       succeeded: 2,
       failed: 0,
@@ -2270,7 +2287,13 @@ test("foreground receipt review completes while a later shared-drain write remai
       eventAt: "2026-11-24T14:30:00.000Z",
     });
     assert.equal(await markOperationSending(testDatabase.database, access, receiptOperationId), true);
-    await markOperationPending(testDatabase.database, access, receiptOperationId, "response lost after server acceptance");
+    await markOperationPending(
+      testDatabase.database,
+      access,
+      receiptOperationId,
+      "response lost after server acceptance",
+      new Date("2026-11-24T14:29:00.000Z"),
+    );
     await enqueueOperation(testDatabase.database, access, {
       operationId: laterOperationId,
       kind: "consume",
@@ -2384,7 +2407,13 @@ test("later shared-drain failure does not surface as a foreground receipt error"
       eventAt: "2026-11-24T14:32:00.000Z",
     });
     assert.equal(await markOperationSending(testDatabase.database, access, receiptOperationId), true);
-    await markOperationPending(testDatabase.database, access, receiptOperationId, "response lost after server acceptance");
+    await markOperationPending(
+      testDatabase.database,
+      access,
+      receiptOperationId,
+      "response lost after server acceptance",
+      new Date("2026-11-24T14:31:00.000Z"),
+    );
     await enqueueOperation(testDatabase.database, access, {
       operationId: laterOperationId,
       kind: "consume",
