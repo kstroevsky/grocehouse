@@ -372,7 +372,12 @@ export async function createDepletionShoppingIntent(
   });
 }
 
-function recipeOrigin(requirement: DerivedShoppingRequirement): JsonObject {
+function recipeOrigin(requirement: DerivedShoppingRequirement): JsonObject & {
+  kind: "recipe";
+  preferredShoppingUnit: Unit | null;
+  targetUnit: Unit;
+  contributions: JsonObject[];
+} {
   return {
     kind: "recipe",
     preferredShoppingUnit: requirement.preferredShoppingUnit,
@@ -389,6 +394,15 @@ function recipeOrigin(requirement: DerivedShoppingRequirement): JsonObject {
       shoppingConversion: contribution.shoppingConversion,
     })),
   };
+}
+
+function combinedQuantityStatus(
+  current: ShoppingQuantityStatus,
+  incoming: ShoppingQuantityStatus,
+): ShoppingQuantityStatus {
+  if (current === "incomplete" || incoming === "incomplete") return "incomplete";
+  if (current === "estimated" || incoming === "estimated") return "estimated";
+  return "exact";
 }
 
 export async function createRecipeShoppingIntents(
@@ -411,14 +425,76 @@ export async function createRecipeShoppingIntents(
     const prior = await readExistingOperation(tx, access.householdId, body.operationId, hash);
     if (prior) return prior as ShoppingIntentCreateResult;
 
+    await lockOperationKey(tx, householdScopedId("shopping-recipe-list", access.householdId, "active"));
+
     const preview = await previewRecipe(tx, access.householdId, recipe, body.servings, body.overrides);
     const eventAt = body.eventAt ?? new Date().toISOString();
     await insertOperation(tx, storageOperationId, access, body.operationId, "shopping_intent_create_recipe", hash, eventAt);
 
-    const intentIds: string[] = [];
+    const intentIds = new Set<string>();
     for (const [index, requirement] of preview.shopping.requirements.entries()) {
+      const unit = requirement.quantity?.unit ?? requirement.targetUnit;
+      const incomingOrigin = recipeOrigin(requirement);
+      const existing = requirement.quantity === null ? null : await tx.query<{
+        id: string;
+        origin_json: JsonObject | string;
+        quantity: number | string;
+        quantity_status: ShoppingQuantityStatus;
+      } & Record<string, unknown>>(
+        `SELECT id, origin_json, quantity, quantity_status
+           FROM shopping_intents
+          WHERE household_id=$1
+            AND product_id=$2
+            AND origin_kind='recipe'
+            AND state='active'
+            AND unit=$3
+            AND quantity IS NOT NULL
+            AND origin_json->>'kind'='recipe'
+            AND origin_json->>'preferredShoppingUnit' IS NOT DISTINCT FROM $4
+            AND origin_json->>'targetUnit'=$5
+            AND jsonb_typeof(origin_json->'contributions')='array'
+          ORDER BY created_at, id
+          LIMIT 1
+          FOR UPDATE`,
+        [
+          access.householdId,
+          requirement.productId,
+          unit,
+          requirement.preferredShoppingUnit,
+          requirement.targetUnit,
+        ],
+      );
+      const current = existing?.rows[0];
+      const currentOrigin = current ? jsonObject(current.origin_json) : null;
+      if (
+        current
+        && currentOrigin?.kind === "recipe"
+        && Array.isArray(currentOrigin.contributions)
+        && requirement.quantity
+      ) {
+        const origin = {
+          ...currentOrigin,
+          contributions: [...currentOrigin.contributions, ...incomingOrigin.contributions],
+        };
+        await tx.query(
+          `UPDATE shopping_intents
+              SET origin_json=$3::jsonb, quantity=$4, quantity_status=$5, updated_at=$6
+            WHERE id=$1 AND household_id=$2`,
+          [
+            current.id,
+            access.householdId,
+            JSON.stringify(origin),
+            Number(current.quantity) + requirement.quantity.value,
+            combinedQuantityStatus(current.quantity_status, requirement.status),
+            eventAt,
+          ],
+        );
+        intentIds.add(current.id);
+        continue;
+      }
+
       const intentId = householdScopedId("shopping", access.householdId, `${body.operationId}:${index}`);
-      intentIds.push(intentId);
+      intentIds.add(intentId);
       await tx.query(
         `INSERT INTO shopping_intents
           (id, household_id, create_operation_id, product_id, origin_kind, origin_json,
@@ -429,9 +505,9 @@ export async function createRecipeShoppingIntents(
           access.householdId,
           storageOperationId,
           requirement.productId,
-          JSON.stringify(recipeOrigin(requirement)),
+          JSON.stringify(incomingOrigin),
           requirement.quantity?.value ?? null,
-          requirement.quantity?.unit ?? requirement.targetUnit,
+          unit,
           requirement.status,
           access.memberId,
           eventAt,
@@ -439,7 +515,7 @@ export async function createRecipeShoppingIntents(
       );
     }
 
-    const intents = await queryShoppingIntents(tx, access.householdId, { includeResolved: true, ids: intentIds });
+    const intents = await queryShoppingIntents(tx, access.householdId, { includeResolved: true, ids: [...intentIds] });
     const result: ShoppingIntentCreateResult = { intents };
     await commitOperation(tx, storageOperationId, access.householdId, result);
     return result;
