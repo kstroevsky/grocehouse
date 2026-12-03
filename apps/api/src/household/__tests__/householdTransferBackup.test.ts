@@ -244,7 +244,42 @@ test("full transfer backup restores retained receipt bytes into a separate insta
 
   const decoded = decodeHouseholdTransferBackup(JSON.parse(JSON.stringify(exported)), householdId);
   assert.deepEqual(householdTransferPendingMedia(decoded, memberId), pendingMedia);
-  const imported = await importHouseholdTransferBackup(target.db, targetMediaStore, decoded);
+  let persistedCount = 0;
+  const observedStore: ReceiptMediaStore = {
+    async persist(buffer, sha256) {
+      const persisted = await targetMediaStore.persist(buffer, sha256);
+      persistedCount += 1;
+      return persisted;
+    },
+    read: targetMediaStore.read,
+  };
+  let transactionCount = 0;
+  const observedDb: Database = {
+    kind: target.db.kind,
+    query: target.db.query.bind(target.db),
+    exec: target.db.exec.bind(target.db),
+    close: target.db.close.bind(target.db),
+    async transaction(work) {
+      assert.equal(persistedCount, decoded.media.objects.length);
+      transactionCount += 1;
+      return target.db.transaction(work);
+    },
+  };
+  const invalidMedia = structuredClone(decoded);
+  const sortedMedia = [...invalidMedia.media.objects].sort((a, b) => a.storageKey.localeCompare(b.storageKey));
+  assert.equal(sortedMedia.length, 2);
+  sortedMedia[1]!.bytesBase64 = Buffer.from("corrupted later media").toString("base64");
+  await assert.rejects(importHouseholdTransferBackup(observedDb, observedStore, invalidMedia), /does not match embedded bytes/);
+  assert.equal(persistedCount, 0);
+  assert.equal(transactionCount, 0);
+  const invalidStorageKey = structuredClone(decoded);
+  const sourceRow = invalidStorageKey.tables.receipt_sources.find((row) => row.id === sourceId)!;
+  sourceRow.media_storage_key = "not-a-canonical-key";
+  await assert.rejects(importHouseholdTransferBackup(observedDb, observedStore, invalidStorageKey), /media_storage_key does not match its SHA-256 digest/);
+  assert.equal(persistedCount, 0);
+  assert.equal(transactionCount, 0);
+  const imported = await importHouseholdTransferBackup(observedDb, observedStore, decoded);
+  assert.equal(transactionCount, 1);
   assert.equal(imported.insertedRecords > 0, true);
 
   const restoredSource = await target.db.query<{

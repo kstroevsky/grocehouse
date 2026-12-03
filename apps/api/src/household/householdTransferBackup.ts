@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { Database, DatabaseSession } from "../db/client.js";
 import type { ReceiptMediaStore } from "../receipts/receiptMediaStore.js";
+import { receiptMediaStorageKey } from "../receipts/receiptMediaIntegrity.js";
 import {
   decodeHouseholdBackup,
   exportHouseholdBackupSnapshot,
@@ -213,6 +214,9 @@ function mediaReferences(backup: HouseholdTransferBackup): MediaReference[] {
     if (!/^[a-f0-9]{64}$/.test(reference.sha256)) {
       throw transferError(`${reference.label}.sha256 must be a lowercase SHA-256 digest`);
     }
+    if (reference.storageKey !== receiptMediaStorageKey(reference.sha256)) {
+      throw transferError(`${reference.label}.media_storage_key does not match its SHA-256 digest`);
+    }
     const existing = byStorageKey.get(reference.storageKey);
     if (existing && (existing.sha256 !== reference.sha256 || existing.sizeBytes !== reference.sizeBytes)) {
       throw transferError(`${reference.label}.media_storage_key conflicts with another media reference`);
@@ -250,11 +254,13 @@ export function householdTransferLogicalBackup(backup: HouseholdTransferBackup):
   };
 }
 
-export function householdTransferMediaBytes(backup: HouseholdTransferBackup): HouseholdTransferMediaBytes[] {
+export function* iterateHouseholdTransferMediaBytes(backup: HouseholdTransferBackup): Generator<HouseholdTransferMediaBytes> {
   const references = mediaReferences(backup);
   const referenceByStorageKey = new Map(references.map((reference) => [reference.storageKey, reference]));
   const seen = new Set<string>();
-  const decoded = backup.media.objects.map((object, index) => {
+  const orderedObjects = backup.media.objects.map((object, index) => ({ object, index }))
+    .sort((left, right) => left.object.storageKey.localeCompare(right.object.storageKey));
+  for (const { object, index } of orderedObjects) {
     const label = `media.objects[${index}]`;
     if (seen.has(object.storageKey)) throw transferError(`${label}.storageKey is duplicated`);
     seen.add(object.storageKey);
@@ -269,10 +275,15 @@ export function householdTransferMediaBytes(backup: HouseholdTransferBackup): Ho
     const buffer = decodeBase64(bytesBase64, label);
     if (buffer.length !== object.sizeBytes) throw transferError(`${label}.sizeBytes does not match embedded bytes`);
     if (sha256(buffer) !== object.sha256) throw transferError(`${label}.sha256 does not match embedded bytes`);
-    return { storageKey: object.storageKey, sha256: object.sha256, sizeBytes: object.sizeBytes, buffer };
-  });
+    yield { storageKey: object.storageKey, sha256: object.sha256, sizeBytes: object.sizeBytes, buffer };
+  }
   if (seen.size !== references.length) throw transferError("media objects do not cover every retained household media reference");
-  return decoded.sort((left, right) => left.storageKey.localeCompare(right.storageKey));
+}
+
+export function validateHouseholdTransferMedia(backup: HouseholdTransferBackup): void {
+  for (const _object of iterateHouseholdTransferMediaBytes(backup)) {
+    // Validate each object without retaining its decoded bytes.
+  }
 }
 
 function assertExactKeys(value: Record<string, unknown>, expected: readonly string[], label: string): void {
@@ -630,7 +641,7 @@ export function decodeHouseholdTransferBackup(input: unknown, expectedHouseholdI
       recordCounts: logical.recordCounts,
       tables: logical.tables,
     };
-    householdTransferMediaBytes(backup);
+    validateHouseholdTransferMedia(backup);
     return backup;
   }
 
@@ -663,7 +674,7 @@ export function decodeHouseholdTransferBackup(input: unknown, expectedHouseholdI
       ...common,
       formatVersion: HOUSEHOLD_TRANSFER_V3_FORMAT_VERSION,
     };
-    householdTransferMediaBytes(backup);
+    validateHouseholdTransferMedia(backup);
     return backup;
   }
   let pendingState: HouseholdTransferPendingState;
@@ -681,7 +692,7 @@ export function decodeHouseholdTransferBackup(input: unknown, expectedHouseholdI
       formatVersion: HOUSEHOLD_TRANSFER_V4_FORMAT_VERSION,
       pendingState,
     };
-    householdTransferMediaBytes(backup);
+    validateHouseholdTransferMedia(backup);
     return backup;
   }
   const pendingMedia = asObject(root.pendingMedia, "pendingMedia");
@@ -697,7 +708,7 @@ export function decodeHouseholdTransferBackup(input: unknown, expectedHouseholdI
       objects: decodeHouseholdTransferPendingMediaObjects(pendingMedia.objects, pendingState),
     },
   };
-  householdTransferMediaBytes(backup);
+  validateHouseholdTransferMedia(backup);
   return backup;
 }
 
