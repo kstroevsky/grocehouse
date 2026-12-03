@@ -119,3 +119,13 @@ test("repeated replay of the same recovery photo is idempotent", () => {
 
   assert.deepEqual(secondReplay, [uploaded]);
 });
+
+test("older same-draft revisions cannot overwrite quantity edits or confirmed state", () => {
+  const current = { id: "draft-a", reviewRevision: 4, productMatchRevision: 5, status: "review" };
+  assert.strictEqual(replaceDraftForActiveDraft(current.id, current, { ...current, reviewRevision: 3 }), current);
+  assert.strictEqual(replaceDraftForActiveDraft(current.id, current, { ...current, productMatchRevision: 4 }), current);
+  const confirmed = { ...current, status: "confirmed" };
+  assert.strictEqual(replaceDraftForActiveDraft(current.id, confirmed, current), confirmed);
+  const latest = { ...current, reviewRevision: 5, productMatchRevision: 6 };
+  assert.strictEqual(replaceDraftForActiveDraft(current.id, current, latest), latest);
+});

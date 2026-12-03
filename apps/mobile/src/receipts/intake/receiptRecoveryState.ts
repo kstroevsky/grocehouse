@@ -19,14 +19,16 @@ export function isActiveReceiptDraft(
     && activeDraftId === resultDraftId;
 }
 
-export function replaceDraftForActiveDraft<T extends { id: string }>(
+export function replaceDraftForActiveDraft<T extends { id: string; reviewRevision?: number; productMatchRevision?: number; status?: string }>(
   activeDraftId: string | null,
   currentDraft: T | null,
   resultDraft: T,
 ): T | null {
-  return activeDraftId === resultDraft.id && currentDraft?.id === resultDraft.id
-    ? resultDraft
-    : currentDraft;
+  if (activeDraftId !== resultDraft.id || currentDraft?.id !== resultDraft.id) return currentDraft;
+  if ((currentDraft.reviewRevision ?? 0) > (resultDraft.reviewRevision ?? 0)
+    || (currentDraft.productMatchRevision ?? 0) > (resultDraft.productMatchRevision ?? 0)
+    || (currentDraft.status === "confirmed" && resultDraft.status !== "confirmed")) return currentDraft;
+  return resultDraft;
 }
 
 export function replaceRecoveryPhotosForDraft<T>(

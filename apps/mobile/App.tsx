@@ -1057,6 +1057,9 @@ function HouseholdApp(props: {
       onSaveReviewedAmount={(line, paidMinor, textEntryCharacters) => receiptReviewActions
         ? receiptReviewActions.saveReviewedAmount(line, paidMinor, textEntryCharacters)
         : Promise.resolve()}
+      onSaveReviewedQuantity={(line, correction, reviewRevision) => receiptReviewActions
+        ? receiptReviewActions.saveReviewedQuantity(line, correction, reviewRevision)
+        : Promise.resolve(false)}
       onSavePrintedTotal={(printedTotalMinor, textEntryCharacters) => receiptReviewActions
         ? receiptReviewActions.savePrintedTotal(printedTotalMinor, textEntryCharacters)
         : Promise.resolve()}

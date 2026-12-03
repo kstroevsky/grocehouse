@@ -1,5 +1,5 @@
 import type { ReceiptLineCandidate } from "@groceries/domain";
-import type { ReceiptReviewControlPressAction } from "@groceries/contracts";
+import type { ReceiptLineQuantityCorrection, ReceiptReviewControlPressAction } from "@groceries/contracts";
 import type {
   ExternalProductCandidate,
   ProductDetail,
@@ -117,6 +117,22 @@ export function createReceiptReviewWorkflow(runtime: ReceiptReviewWorkflowRuntim
     if (!updated || !runtime.isCurrentDraft(context.sessionId, context.draftId)) return;
     runtime.updateActiveDraft(updated);
     runtime.setMessage(`Reviewed ${line.rawText}`);
+  }
+
+  async function saveReviewedQuantity(line: ReceiptLineCandidate, correction: ReceiptLineQuantityCorrection, reviewRevision: number): Promise<void> {
+    const context = activeContext(runtime);
+    if (!context || context.draft.reviewRevision !== reviewRevision) {
+      throw new Error("Receipt changed while editing. Cancel and reopen the quantity editor.");
+    }
+    const updated = await runtime.queue.queueReviewEdit("receipt_line_quantity", {
+      draftId: context.draftId,
+      lineId: line.id,
+      ...correction,
+      reviewRevision,
+    });
+    if (!updated || !runtime.isCurrentDraft(context.sessionId, context.draftId)) return;
+    runtime.updateActiveDraft(updated);
+    runtime.setMessage(`Corrected quantity for ${line.rawText}`);
   }
 
   async function rememberProductIdentity(
@@ -344,6 +360,7 @@ export function createReceiptReviewWorkflow(runtime: ReceiptReviewWorkflowRuntim
     recordControlPress,
     savePrintedTotal,
     saveReviewedAmount,
+    saveReviewedQuantity,
     rememberProductIdentity,
     matchProductIdentity,
     lookupProductBarcode,

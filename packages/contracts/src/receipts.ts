@@ -143,6 +143,36 @@ export const updateDraftLineRequestSchema = z.object({
 
 export type UpdateDraftLineRequest = z.infer<typeof updateDraftLineRequestSchema>;
 
+const correctedReceiptQuantitySchema = quantitySchema.refine(({ value, unit }) =>
+  value <= 1_000_000 && (unit !== "piece" || Number.isInteger(value)),
+  "Quantity must be bounded and pieces must be whole numbers");
+
+const receiptLineQuantityCorrectionObject = z.object({
+  acquisitionQuantity: correctedReceiptQuantitySchema,
+  packageQuantity: correctedReceiptQuantitySchema.nullable(),
+}).strict();
+
+const validPackageQuantity = ({ acquisitionQuantity, packageQuantity }: z.infer<typeof receiptLineQuantityCorrectionObject>) =>
+  acquisitionQuantity.unit === "piece" || packageQuantity === null;
+const packageQuantityIssue = { message: "A measured total cannot also specify a package size", path: ["packageQuantity"] };
+
+export const receiptLineQuantityCorrectionSchema = receiptLineQuantityCorrectionObject.refine(validPackageQuantity, packageQuantityIssue);
+export type ReceiptLineQuantityCorrection = z.infer<typeof receiptLineQuantityCorrectionSchema>;
+
+export const receiptLineQuantityCommandSchema = receiptLineQuantityCorrectionObject.extend({
+  draftId: z.string().min(1),
+  lineId: z.string().min(1),
+  reviewRevision: z.number().int().nonnegative(),
+}).refine(validPackageQuantity, packageQuantityIssue);
+
+export type ReceiptLineQuantityCommand = z.infer<typeof receiptLineQuantityCommandSchema>;
+
+export const updateDraftLineQuantityRequestSchema = receiptLineQuantityCorrectionObject.extend({
+  operationId: z.string().min(8),
+  reviewRevision: z.number().int().nonnegative(),
+  eventAt: z.string().datetime().optional(),
+}).refine(validPackageQuantity, packageQuantityIssue);
+
 export const updateDraftPrintedTotalRequestSchema = z.object({
   printedTotalMinor: z.number().int().nonnegative(),
   textEntryCharacters: z.number().int().nonnegative().max(64).optional(),
@@ -181,6 +211,7 @@ export const receiptReviewControlPressActionSchema = z.enum([
   "reject_recovery_evidence",
   "save_printed_total",
   "save_reviewed_amount",
+  "save_reviewed_quantity",
   "create_product",
   "create_generic_product",
   "match_product",

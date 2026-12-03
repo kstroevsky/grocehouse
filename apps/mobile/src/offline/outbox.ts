@@ -1,8 +1,10 @@
 import {
   createManualReceiptDraftRequestSchema,
   receiptReviewControlPressActionSchema,
+  receiptLineQuantityCommandSchema,
   type CreateManualReceiptDraftRequest,
   type ReceiptReviewControlPressAction,
+  type ReceiptLineQuantityCommand,
 } from "@groceries/contracts";
 import { manualReceiptOperationId, manualReceiptRecoveryOperationId, isManualReceiptSource } from "../localDb/receiptSessionSource";
 import type { StocktakeSession } from "@groceries/domain";
@@ -230,6 +232,7 @@ const RECEIPT_WORK_OUTBOX_KINDS = new Set([
   "confirm_purchase",
   "receipt_duplicate_review",
   "receipt_line_amount",
+  "receipt_line_quantity",
   "receipt_printed_total",
   "receipt_product_resolution",
   "receipt_barcode_lookup",
@@ -251,6 +254,7 @@ export type ReplayDispatchResult =
   | { kind: "receipt_manual_intake_recover"; result: unknown; payload: ManualReceiptRecoveryPayload }
   | { kind: "receipt_duplicate_review"; result: unknown; payload: ReceiptDuplicateReviewPayload }
   | { kind: "receipt_line_amount"; result: unknown; payload: ReceiptLineAmountPayload }
+  | { kind: "receipt_line_quantity"; result: unknown; payload: ReceiptLineQuantityCommand }
   | { kind: "receipt_printed_total"; result: unknown; payload: ReceiptPrintedTotalPayload }
   | { kind: "receipt_product_resolution"; result: unknown; payload: ReceiptProductResolutionPayload }
   | { kind: "receipt_barcode_lookup"; result: unknown; payload: ReceiptBarcodeLookupPayload }
@@ -280,6 +284,7 @@ export interface ReplayTransport {
   recoverFailedReceiptIntake(intakeId: string, args: CreateManualReceiptDraftRequest): Promise<unknown>;
   resolveDuplicateReview(args: ReceiptDuplicateReviewPayload & { operationId: string; eventAt: string }): Promise<unknown>;
   updateDraftLineAmount(args: ReceiptLineAmountPayload & { operationId: string; eventAt: string }): Promise<unknown>;
+  updateDraftLineQuantity(args: ReceiptLineQuantityCommand & { operationId: string; eventAt: string }): Promise<unknown>;
   updateDraftPrintedTotal(args: ReceiptPrintedTotalPayload & { operationId: string; eventAt: string }): Promise<unknown>;
   resolveDraftLineProduct(args: ReceiptProductResolutionPayload & { operationId: string; eventAt: string }): Promise<unknown>;
   lookupDraftLineBarcode(args: ReceiptBarcodeLookupPayload & { operationId: string; eventAt: string }): Promise<unknown>;
@@ -540,6 +545,13 @@ export async function dispatchOutboxOperation(
     };
     const result = await transport.updateDraftLineAmount({ ...command, operationId: row.operation_id, eventAt: row.event_at });
     return { kind: "receipt_line_amount", result, payload: command };
+  }
+
+  if (row.kind === "receipt_line_quantity") {
+    const parsed = receiptLineQuantityCommandSchema.safeParse(payload);
+    if (!parsed.success) throw new InvalidOutboxOperationError(`Outbox operation ${row.operation_id} has invalid quantity correction`);
+    const result = await transport.updateDraftLineQuantity({ ...parsed.data, operationId: row.operation_id, eventAt: row.event_at });
+    return { kind: "receipt_line_quantity", result, payload: parsed.data };
   }
 
   if (row.kind === "receipt_printed_total") {

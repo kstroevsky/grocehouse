@@ -18,6 +18,9 @@ import {
   resolveDraftLineProductRequestSchema,
   resolveDuplicateReviewRequestSchema,
   updateDraftLineRequestSchema,
+  receiptLineQuantityCorrectionSchema,
+  receiptLineQuantityCommandSchema,
+  updateDraftLineQuantityRequestSchema,
 } from "@groceries/contracts";
 
 const operationId = "operation-0001";
@@ -167,4 +170,37 @@ test("recovery assignment accepts legacy and guarded decisions and validates can
     sourceRegion: { page: 0, x: 0.1, y: 0.2, width: 0.3, height: 0.2 },
   };
   assert.deepEqual(receiptRecoveryCandidateRequestSchema.parse(candidate), candidate);
+});
+
+test("quantity corrections distinguish counted packages and measured totals at every boundary", () => {
+  const valid = [
+    { acquisitionQuantity: { value: 2, unit: "piece" }, packageQuantity: { value: 500, unit: "g" } },
+    { acquisitionQuantity: { value: 3, unit: "piece" }, packageQuantity: null },
+    { acquisitionQuantity: { value: 0.75, unit: "kg" }, packageQuantity: null },
+    { acquisitionQuantity: { value: 1.5, unit: "l" }, packageQuantity: null },
+  ];
+  for (const correction of valid) {
+    assert.deepEqual(receiptLineQuantityCorrectionSchema.parse(correction), correction);
+    assert.ok(receiptLineQuantityCommandSchema.safeParse({ ...correction, draftId: "draft", lineId: "line", reviewRevision: 0 }).success);
+    assert.ok(updateDraftLineQuantityRequestSchema.safeParse({ ...correction, operationId, reviewRevision: 0, eventAt }).success);
+  }
+  for (const acquisitionQuantity of [
+    { value: 0, unit: "piece" }, { value: -1, unit: "g" }, { value: 1.5, unit: "piece" },
+    { value: Infinity, unit: "g" }, { value: 1_000_001, unit: "ml" }, { value: 1, unit: "oz" },
+  ]) assert.equal(receiptLineQuantityCorrectionSchema.safeParse({ acquisitionQuantity, packageQuantity: null }).success, false);
+  const invalid = [
+    { acquisitionQuantity: valid[2]!.acquisitionQuantity, packageQuantity: valid[0]!.packageQuantity },
+    { acquisitionQuantity: valid[0]!.acquisitionQuantity },
+    { ...valid[0], unexpected: true },
+    { ...valid[0], packageQuantity: { value: 1.5, unit: "piece" } },
+  ];
+  for (const correction of invalid) {
+    assert.equal(receiptLineQuantityCorrectionSchema.safeParse(correction).success, false);
+    assert.equal(receiptLineQuantityCommandSchema.safeParse({ ...correction, draftId: "draft", lineId: "line", reviewRevision: 0 }).success, false);
+    assert.equal(updateDraftLineQuantityRequestSchema.safeParse({ ...correction, operationId, reviewRevision: 0 }).success, false);
+  }
+  assert.equal(updateDraftLineQuantityRequestSchema.safeParse({ ...valid[0], operationId }).success, false);
+  assert.equal(updateDraftLineQuantityRequestSchema.safeParse({ ...valid[0], reviewRevision: 0 }).success, false);
+  assert.equal(updateDraftLineQuantityRequestSchema.safeParse({ ...valid[0], operationId, reviewRevision: -1 }).success, false);
+  assert.ok(updateDraftLineRequestSchema.safeParse({ paidMinor: 129 }).success);
 });

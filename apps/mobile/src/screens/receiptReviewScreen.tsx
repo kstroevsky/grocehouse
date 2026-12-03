@@ -2,6 +2,7 @@ import { StatusBar } from "expo-status-bar";
 import { useState } from "react";
 import { Image, ScrollView, Text, TextInput, View } from "react-native";
 import type { ReceiptLineCandidate } from "@groceries/domain";
+import type { ReceiptLineQuantityCorrection } from "@groceries/contracts";
 import type {
   ExternalProductCandidate,
   ProductDetail,
@@ -61,6 +62,7 @@ export function ReceiptReviewScreen(props: {
   }) => Promise<boolean>;
   onRejectRecoveryEvidence: (photo: RecoveryPhoto, candidate: RecoveryCandidate) => Promise<boolean>;
   onSaveReviewedAmount: (line: ReceiptLineCandidate, paidMinor: number, textEntryCharacters: number) => Promise<void>;
+  onSaveReviewedQuantity: (line: ReceiptLineCandidate, correction: ReceiptLineQuantityCorrection, reviewRevision: number) => Promise<boolean>;
   onSavePrintedTotal: (printedTotalMinor: number, textEntryCharacters: number) => Promise<void>;
   onDecideDuplicate: (action: "same_purchase" | "distinct_purchase") => void;
   onRecoverConfirmation: () => void;
@@ -208,10 +210,11 @@ export function ReceiptReviewScreen(props: {
           title="Needs review"
           lines={model.needsReview}
           onSaveAmount={props.onSaveReviewedAmount}
+          reviewRevision={props.draft.reviewRevision} onSaveQuantity={props.onSaveReviewedQuantity}
           disabled={props.busy}
         />
-        <ReviewSection title="Ready to approve" lines={model.readyForConfirmation} />
-        <ReviewSection title="Pending · unresolved evidence" lines={model.unresolvedEvidence} />
+        <ReviewSection title="Ready to approve" lines={model.readyForConfirmation} reviewRevision={props.draft.reviewRevision} onSaveQuantity={props.onSaveReviewedQuantity} disabled={props.busy} />
+        <ReviewSection title="Pending · unresolved evidence" lines={model.unresolvedEvidence} reviewRevision={props.draft.reviewRevision} onSaveQuantity={props.onSaveReviewedQuantity} disabled={props.busy} />
         <ReviewSection title="Confirmed" lines={model.confirmedLines} />
 
         {props.confirmationNeedsRecovery ? (

@@ -101,6 +101,7 @@ export async function matchingMetricsSummary(db: DatabaseSession, householdId: s
           AND kind IN (
             'receipt_duplicate_review',
             'receipt_line_amount',
+            'receipt_line_quantity',
             'receipt_printed_total',
             'receipt_product_resolution',
             'receipt_external_product_choose',
@@ -133,6 +134,7 @@ export async function matchingMetricsSummary(db: DatabaseSession, householdId: s
                 WHERE kind IN (
                   'receipt_duplicate_review',
                   'receipt_line_amount',
+                  'receipt_line_quantity',
                   'receipt_printed_total',
                   'receipt_product_resolution',
                   'receipt_external_product_choose',

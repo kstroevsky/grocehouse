@@ -1,3 +1,4 @@
+import { receiptLineQuantityCommandSchema } from "@groceries/contracts";
 import type { SQLiteDatabase } from "expo-sqlite";
 import type { AccessContext } from "../household/accessContext";
 import {
@@ -44,6 +45,7 @@ const TRANSFERABLE_OUTBOX_KINDS = new Set([
   "confirm_purchase",
   "receipt_duplicate_review",
   "receipt_line_amount",
+  "receipt_line_quantity",
   "receipt_printed_total",
   "receipt_product_resolution",
   "receipt_barcode_lookup",
@@ -87,6 +89,9 @@ function validateTransferOperation(operation: HouseholdTransferPendingOperation)
     parsed = JSON.parse(operation.payloadJson);
   } catch {
     throw new Error(`Pending operation ${operation.operationId} has invalid payload JSON`);
+  }
+  if (operation.kind === "receipt_line_quantity" && !receiptLineQuantityCommandSchema.safeParse(parsed).success) {
+    throw new Error(`Pending operation ${operation.operationId} has invalid quantity correction`);
   }
   const serialized = serializeOutboxPayload(parsed);
   if (serialized.payloadJson !== operation.payloadJson || serialized.payloadHash !== operation.payloadHash) {
@@ -318,14 +323,26 @@ export async function enqueueOperation(
     return existing;
   }
   const now = args.eventAt ?? new Date().toISOString();
+  // Keep the check in the insert so an unresolved review edit cannot race a new confirmation.
+  const confirmationGuard = args.kind === "confirm_purchase" ? `
+    AND NOT EXISTS (
+      SELECT 1 FROM outbox_items
+       WHERE household_id=? AND member_id=?
+         AND kind IN ('receipt_duplicate_review', 'receipt_line_amount', 'receipt_line_quantity',
+           'receipt_printed_total', 'receipt_product_resolution', 'receipt_barcode_lookup',
+           'receipt_external_product_choose', 'receipt_recovery_assignment', 'receipt_recovery_rejection',
+           'receipt_recovery_photo_upload')
+         AND json_extract(CASE WHEN json_valid(payload_json) THEN payload_json ELSE '{}' END, '$.draftId')
+             = json_extract(?, '$.draftId')
+    )` : "";
   await db.runAsync(
     `INSERT INTO outbox_items(
       household_id,member_id,operation_id,kind,payload_json,payload_hash,event_at,state,attempts,last_error,created_at
     ) SELECT ?,?,?,?,?,?,?,'pending',0,NULL,?
-       WHERE ? <> 'receipt_draft_create' OR (
+       WHERE (? <> 'receipt_draft_create' OR (
          NOT EXISTS (SELECT 1 FROM outbox_items WHERE household_id=? AND member_id=? AND operation_id='receipt-manual-recovery:' || substr(?, 15))
          AND NOT EXISTS (SELECT 1 FROM receipt_sessions WHERE household_id=? AND member_id=? AND id=substr(?, 15) AND server_draft_id IS NOT NULL)
-       )`,
+       ))${confirmationGuard}`,
     access.householdId,
     access.memberId,
     args.operationId,
@@ -336,8 +353,12 @@ export async function enqueueOperation(
     now,
     args.kind, access.householdId, access.memberId, args.operationId,
     access.householdId, access.memberId, args.operationId,
+    ...(args.kind === "confirm_purchase" ? [access.householdId, access.memberId, serialized.payloadJson] : []),
   );
   const inserted = await outboxOperation(db, access, args.operationId);
+  if (!inserted && args.kind === "confirm_purchase") {
+    throw new Error("Resolve queued receipt review changes before confirming. Review the current lines and confirm again.");
+  }
   if (!inserted) throw new Error(`Operation ${args.operationId} could not be queued`);
   return inserted;
 }
