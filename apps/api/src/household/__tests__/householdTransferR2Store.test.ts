@@ -101,8 +101,20 @@ test("R2 import survives independent stores, paginated listing, concurrent repla
   assert.deepEqual((await source.importStatus(householdId, session.sessionId)).missingChunkIndexes, [1]);
   await source.writeImportChunk(householdId, session.sessionId, 1, second);
   assert.deepEqual((await reopened.importStatus(householdId, session.sessionId)).receivedChunkIndexes, [0, 1, 2]);
+  await assert.rejects(reopened.openImport(otherHousehold, session.sessionId), HouseholdTransferSessionNotFoundError);
+  const reader = await reopened.openImport(householdId, session.sessionId);
+  assert.equal(reader.sizeBytes, expected.length);
+  const chunks: Buffer[] = [];
+  for await (const chunk of reader.chunks) chunks.push(chunk);
+  assert.deepEqual(chunks, [first, second, third]);
   assert.deepEqual(await reopened.readCompleteImport(householdId, session.sessionId), expected);
   objects.set(`${session.sessionId}/chunks/1.part`, Uint8Array.from(first));
+  const corrupt = await reopened.openImport(householdId, session.sessionId);
+  let received = 0;
+  await assert.rejects(async () => {
+    for await (const chunk of corrupt.chunks) received += chunk.length;
+  }, /SHA-256/);
+  assert.equal(received, expected.length);
   await assert.rejects(reopened.readCompleteImport(householdId, session.sessionId), /SHA-256/);
 });
 

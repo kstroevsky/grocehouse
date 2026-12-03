@@ -4,7 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
-  createTransferMetadata, describeImport, descriptor, expectedChunkSize,
+  collectImport, createImportReader, createTransferMetadata, describeImport, descriptor, expectedChunkSize,
   HOUSEHOLD_TRANSFER_MAX_ARCHIVE_BYTES, HOUSEHOLD_TRANSFER_SESSION_TTL_MS,
   HouseholdTransferArchiveTooLargeError, HouseholdTransferSessionConflictError,
   HouseholdTransferSessionNotFoundError, HouseholdTransferSessionValidationError,
@@ -128,6 +128,12 @@ export function createLocalHouseholdTransferStore(
     return describeImport(metadata, await receivedChunkIndexes(metadata));
   }
 
+  async function openImport(householdId: string, sessionId: string) {
+    const metadata = await loadSession(householdId, sessionId, "import");
+    const status = await importStatusFor(metadata);
+    return createImportReader(metadata, status, (index) => readFile(importChunkPath(sessionId, index)));
+  }
+
   return {
     async createExport(householdId, archive) {
       const metadata = await createSession("export", householdId, async (path) => {
@@ -231,31 +237,9 @@ export function createLocalHouseholdTransferStore(
       return { index, sizeBytes: buffer.length, sha256: sha256(buffer) };
     },
 
+    openImport,
     async readCompleteImport(householdId, sessionId) {
-      const metadata = await loadSession(householdId, sessionId, "import");
-      const status = await importStatusFor(metadata);
-      if (!status.complete) {
-        throw new HouseholdTransferSessionConflictError(
-          `Transfer archive is incomplete; missing chunks: ${status.missingChunkIndexes.join(",")}`,
-        );
-      }
-      const archive = Buffer.allocUnsafe(metadata.sizeBytes);
-      const hash = createHash("sha256");
-      let offset = 0;
-      for (let index = 0; index < metadata.chunkCount; index += 1) {
-        const chunk = await readFile(importChunkPath(sessionId, index));
-        const requiredSize = expectedChunkSize(metadata, index);
-        if (chunk.length !== requiredSize) {
-          throw new HouseholdTransferSessionValidationError(`Transfer chunk ${index} has an invalid staged size`);
-        }
-        chunk.copy(archive, offset);
-        hash.update(chunk);
-        offset += chunk.length;
-      }
-      if (offset !== metadata.sizeBytes || hash.digest("hex") !== metadata.sha256) {
-        throw new HouseholdTransferSessionValidationError("Transfer archive SHA-256 does not match the staged chunks");
-      }
-      return archive;
+      return collectImport(await openImport(householdId, sessionId));
     },
   };
 }

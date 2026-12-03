@@ -1,5 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
+  collectImport,
+  createImportReader,
   createTransferMetadata,
   describeImport,
   descriptor,
@@ -105,6 +107,12 @@ export function createR2HouseholdTransferStore(
     return describeImport(metadata, [...received].sort((a, b) => a - b));
   }
 
+  async function openImport(householdId: string, sessionId: string) {
+    const metadata = await loadSession(householdId, sessionId, "import");
+    const status = await importStatusFor(metadata);
+    return createImportReader(metadata, status, (index) => readChunk(metadata, index));
+  }
+
   return {
     async createExport(householdId, archive) {
       const sessionId = randomUUID();
@@ -185,25 +193,9 @@ export function createR2HouseholdTransferStore(
       }
       return { index, sizeBytes: buffer.length, sha256: sha256(buffer) };
     },
+    openImport,
     async readCompleteImport(householdId, sessionId) {
-      const metadata = await loadSession(householdId, sessionId, "import");
-      const status = await importStatusFor(metadata);
-      if (!status.complete) {
-        throw new HouseholdTransferSessionConflictError(`Transfer archive is incomplete; missing chunks: ${status.missingChunkIndexes.join(",")}`);
-      }
-      const archive = Buffer.allocUnsafe(metadata.sizeBytes);
-      const hash = createHash("sha256");
-      let offset = 0;
-      for (let index = 0; index < metadata.chunkCount; index += 1) {
-        const chunk = await readChunk(metadata, index);
-        chunk.copy(archive, offset);
-        hash.update(chunk);
-        offset += chunk.length;
-      }
-      if (offset !== metadata.sizeBytes || hash.digest("hex") !== metadata.sha256) {
-        throw new HouseholdTransferSessionValidationError("Transfer archive SHA-256 does not match the staged chunks");
-      }
-      return archive;
+      return collectImport(await openImport(householdId, sessionId));
     },
   };
 }

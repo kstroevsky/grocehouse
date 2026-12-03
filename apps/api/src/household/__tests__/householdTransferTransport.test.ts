@@ -788,6 +788,36 @@ test("streamed exports publish complete bytes and clean up failed producers", as
   assert.deepEqual(await readdir(root), [session.sessionId]);
 });
 
+test("local import reader streams staged chunks and verifies the whole archive", async (context) => {
+  const root = await mkdtemp(join(tmpdir(), "groceries-transport-import-stream-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const store = createLocalHouseholdTransferStore(root);
+  const first = Buffer.alloc(HOUSEHOLD_TRANSFER_CHUNK_SIZE_BYTES, 0x41);
+  const second = Buffer.from("ä 🧀");
+  const expected = Buffer.concat([first, second]);
+  const session = await store.createImport(householdId, { sizeBytes: expected.length, sha256: sha256(expected) });
+  await store.writeImportChunk(householdId, session.sessionId, 1, second);
+  await assert.rejects(store.openImport(householdId, session.sessionId), /incomplete/);
+  await store.writeImportChunk(householdId, session.sessionId, 0, first);
+  const reopened = createLocalHouseholdTransferStore(root);
+  const reader = await reopened.openImport(householdId, session.sessionId);
+  assert.equal(reader.sizeBytes, expected.length);
+  const chunks: Buffer[] = [];
+  for await (const chunk of reader.chunks) chunks.push(chunk);
+  assert.deepEqual(chunks, [first, second]);
+  assert.deepEqual(await reopened.readCompleteImport(householdId, session.sessionId), expected);
+
+  const corrupt = await store.createImport(householdId, { sizeBytes: expected.length, sha256: sha256(expected) });
+  await store.writeImportChunk(householdId, corrupt.sessionId, 0, Buffer.alloc(first.length, 0x42));
+  await store.writeImportChunk(householdId, corrupt.sessionId, 1, second);
+  const corruptReader = await reopened.openImport(householdId, corrupt.sessionId);
+  let received = 0;
+  await assert.rejects(async () => {
+    for await (const chunk of corruptReader.chunks) received += chunk.length;
+  }, /SHA-256/);
+  assert.equal(received, expected.length);
+});
+
 test("expired staged transfer sessions are removed and cannot be resumed", async (context) => {
   const transferRoot = await mkdtemp(join(tmpdir(), "groceries-transport-expiry-"));
   context.after(() => rm(transferRoot, { recursive: true, force: true }));
