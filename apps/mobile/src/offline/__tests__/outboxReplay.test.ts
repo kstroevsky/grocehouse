@@ -916,3 +916,76 @@ test("quantity replay keeps identity until both authoritative reads succeed", as
   assert.deepEqual(result.result, { draft: latest, recoveryPhotos: [] });
   assert.deepEqual(requests, Array(4).fill({ ...command, operationId: queued.operation_id, eventAt: queued.event_at }));
 });
+
+function preparationRow(attempts = 0): OutboxRecord {
+  const operationId = "preparation-replay-close";
+  const eventAt = "2026-11-22T12:00:00.000Z";
+  const payload = serializeOutboxPayload({ action: "close", preparationId: "preparation:test", request: { operationId, eventAt, expectedRemaining: 1 } });
+  return { ...row(operationId), kind: "preparation_command", attempts, event_at: eventAt, payload_json: payload.payloadJson, payload_hash: payload.payloadHash };
+}
+
+test("preparation dispatch rejects malformed durable envelopes before transport", async () => {
+  const valid = preparationRow();
+  let calls = 0;
+  const transport = createMobileReplayTransport();
+  transport.preparationCommand = async () => { calls += 1; return { pantry: [], preparedDishes: [] }; };
+  const payload = JSON.parse(valid.payload_json);
+  const withPayload = (value: unknown) => {
+    const serialized = serializeOutboxPayload(value);
+    return { ...valid, payload_json: serialized.payloadJson, payload_hash: serialized.payloadHash };
+  };
+  for (const invalid of [
+    { ...valid, payload_hash: "invalid" },
+    { ...valid, event_at: "invalid" },
+    withPayload({ ...payload, request: { ...payload.request, operationId: "different-operation" } }),
+    withPayload({ ...payload, request: { ...payload.request, unexpected: 1 } }),
+    withPayload({ action: "cook", recipeId: "recipe:test", recipeVersion: 1, request: {
+      operationId: valid.operation_id, eventAt: valid.event_at, servings: 1,
+      inputs: [{ ingredientPath: ["flour"], lotId: "lot:test", linkedMovementId: "movement:test", expectedRemaining: 1, quantity: 1, unit: "piece" }],
+      output: { displayName: "Dish", quantity: 1, unit: "piece" },
+    } }),
+  ]) {
+    await assert.rejects(dispatchOutboxOperation(invalid, transport), InvalidOutboxOperationError);
+  }
+  assert.equal(calls, 0);
+  assert.equal((await dispatchOutboxOperation(valid, transport)).kind, "preparation_command");
+  assert.equal(calls, 1);
+});
+
+test("preparation reconciliation holds the mutation boundary until durable clearance and acknowledgement", async () => {
+  for (const failClear of [false, true]) {
+    const queued = preparationRow();
+    const { events, runtime } = makeRuntime([queued]);
+    runtime.serializeLocalMutation = async work => {
+      events.push("mutation-start");
+      try { return await work(); } finally { events.push("mutation-end"); }
+    };
+    runtime.dispatch = async () => {
+      events.push("write-and-read");
+      return { kind: "preparation_command", payload: JSON.parse(queued.payload_json), result: { pantry: [], preparedDishes: [] } };
+    };
+    runtime.apply = async () => {
+      events.push("apply");
+      return () => { events.push("acknowledge"); };
+    };
+    runtime.clear = async () => {
+      events.push("clear");
+      if (failClear) throw new Error("clear failed");
+    };
+    const result = await createOutboxReplayCoordinator(runtime).replayQueuedOperations();
+    assert.deepEqual(result, { succeeded: failClear ? 0 : 1, failed: failClear ? 1 : 0 });
+    assert.deepEqual(events, ["pendingRows", `claim:${queued.operation_id}`, "mutation-start", "write-and-read", "apply", "clear", ...(failClear
+      ? ["mutation-end", "mutation-start", `pending:${queued.operation_id}:clear failed`, "mutation-end"]
+      : ["acknowledge", "mutation-end"])]);
+  }
+});
+
+test("preparation access loss after an ambiguous attempt retains the original command", async () => {
+  for (const [attempts, status, expected] of [[0, 403, "failed"], [1, 401, "pending"], [1, 403, "pending"], [1, 409, "failed"]] as const) {
+    const queued = preparationRow(attempts);
+    const { events, runtime } = makeRuntime([queued]);
+    runtime.dispatch = async () => { throw new ApiRequestError("access or state changed", status); };
+    assert.deepEqual(await createOutboxReplayCoordinator(runtime).replayQueuedOperations(), { succeeded: 0, failed: 1 });
+    assert.equal(events.at(-1), `${expected}:${queued.operation_id}:access or state changed`);
+  }
+});

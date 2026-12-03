@@ -3,16 +3,12 @@ import * as ImagePicker from "expo-image-picker";
 import { useEffect, useRef, useState } from "react";
 import { AppState, BackHandler } from "react-native";
 import type * as SQLite from "expo-sqlite";
-import type { AddRecipeShoppingRequest, StocktakePhotoAnalysis } from "@groceries/contracts";
+import type { AddRecipeShoppingRequest, PreparationCommand, StocktakePhotoAnalysis } from "@groceries/contracts";
 import type { RecipeBatchIngredientOverride, RecipeDefinition, StocktakeSession } from "@groceries/domain";
 import {
   analyzeStocktakePhotos,
-  closePreparedDish,
-  cookRecipeVersion,
   createRecipeShoppingIntents,
   createShoppingIntent,
-  eatPreparedDish,
-  freezePreparedDish,
   fetchHouseholdMembers,
   fetchHouseholdStatistics,
   fetchPreparedDishes,
@@ -31,16 +27,12 @@ import {
   saveMinimumStockRule,
   ApiRequestError,
   uploadStocktakeObservation,
-  type RecipeCookRequest,
   type RecipePreview,
   type RecipeCookInput,
   type RecipeSummary,
   type HouseholdMember,
   type HouseholdStatistics,
   type MinimumStockRule,
-  type PreparedDishCloseRequest,
-  type PreparedDishEatRequest,
-  type PreparedDishFreezeRequest,
   type PreparedDishSummary,
   type RecurringShoppingSuggestion,
   type ShoppingIntent,
@@ -48,11 +40,14 @@ import {
 } from "./src/api";
 import {
   clearHouseholdTransferImportAttempt,
+  enqueueOperation,
+  outboxOperation,
   readHouseholdTransferImportAttempt,
   recoverInterruptedOperations,
   restoreHouseholdTransferPendingOutbox,
   saveHouseholdTransferImportAttempt,
   snapshotHouseholdTransferPendingOutbox,
+  unresolvedOutbox,
 } from "./src/localDb";
 import { openLocalDatabase } from "./src/localDb/database";
 import { createMobileHouseholdLifecycle } from "./src/household/mobileHouseholdLifecycle";
@@ -235,6 +230,10 @@ function HouseholdApp(props: {
   const [recipes, setRecipes] = useState<RecipeSummary[]>([]);
   const [recipeSuggestions, setRecipeSuggestions] = useState<RecipePreview[]>([]);
   const [preparedDishes, setPreparedDishes] = useState<PreparedDishSummary[]>([]);
+  const [preparationRecoveryNeeded, setPreparationRecoveryNeeded] = useState(false);
+  const preparationAppliedRef = useRef<string | null>(null);
+  const preparationReadGeneration = useRef(0);
+  const cookScreenLoadId = useRef(0);
   const [householdMembers, setHouseholdMembers] = useState<HouseholdMember[]>([]);
   const [householdStatistics, setHouseholdStatistics] = useState<HouseholdStatistics | null>(null);
   const [householdStatisticsLoading, setHouseholdStatisticsLoading] = useState(false);
@@ -242,22 +241,11 @@ function HouseholdApp(props: {
   const [recipePreview, setRecipePreview] = useState<RecipePreview | null>(null);
   const [recipeDefinition, setRecipeDefinition] = useState<RecipeDefinition | null>(null);
   const [nestedRecipeDefinitions, setNestedRecipeDefinitions] = useState<RecipeDefinition[]>([]);
-  const cookOperationRef = useRef<{
-    recipeId: string;
-    recipeVersion: number;
-    request: RecipeCookRequest;
-  } | null>(null);
   const recipeShoppingOperationRef = useRef<{
     recipeId: string;
     recipeVersion: number;
     request: AddRecipeShoppingRequest;
   } | null>(null);
-  const preparedDishOperationRef = useRef<
-    | { kind: "eat"; preparationId: string; request: PreparedDishEatRequest }
-    | { kind: "close"; preparationId: string; request: PreparedDishCloseRequest }
-    | { kind: "freeze"; preparationId: string; request: PreparedDishFreezeRequest }
-    | null
-  >(null);
   const [transferImportAttempt, setTransferImportAttempt] = useState<HouseholdTransferImportAttempt | null>(null);
   const transferImportAttemptRevisionRef = useRef(0);
   const actionFeedback = useMobileActionFeedback();
@@ -332,6 +320,14 @@ function HouseholdApp(props: {
       setPrices: householdState.setPrices,
       setProducts: householdState.setProducts,
       setMatchingMetrics: householdState.setMatchingMetrics,
+      reconcilePreparedDishes: (dishes, id) => {
+        preparationAppliedRef.current = id;
+        preparationReadGeneration.current += 1;
+        setPreparedDishes(dishes);
+        setRecipePreview(null);
+        setRecipeSuggestions([]);
+        setPreparationRecoveryNeeded(false);
+      },
       setActiveSession: receiptState.setActiveSession,
       setRecoveryUpload: receiptState.setRecoveryUpload,
       setConfirmationNeedsRecovery: receiptState.setConfirmationNeedsRecovery,
@@ -591,19 +587,39 @@ function HouseholdApp(props: {
   }
 
   function openCookScreen(): void {
+    const loadId = ++cookScreenLoadId.current;
+    preparationReadGeneration.current += 1;
     setScreen("cook");
+    setRecipePreview(null);
     setRecipeSuggestions([]);
+    setRecipes([]);
+    setPreparedDishes([]);
     void actionFeedback.runBusy(async () => {
-      const [nextRecipes, nextPreparedDishes, nextHouseholdMembers] = await Promise.all([
-        fetchRecipes(),
-        fetchPreparedDishes(),
-        fetchHouseholdMembers(),
-      ]);
-      setRecipes(nextRecipes);
-      setPreparedDishes(nextPreparedDishes);
-      setHouseholdMembers(nextHouseholdMembers);
-      preparedDishOperationRef.current = null;
-      setRecipeSuggestions(await previewSavedRecipes(nextRecipes));
+      if (!db) throw new Error("Kitchen data is still loading.");
+      while (loadId === cookScreenLoadId.current) {
+        const generation = preparationReadGeneration.current;
+        const queued = await unresolvedOutbox(db, access);
+        if (loadId !== cookScreenLoadId.current) return;
+        if (generation !== preparationReadGeneration.current) continue;
+        const needsRecovery = queued.some((row) => row.kind === "preparation_command");
+        setPreparationRecoveryNeeded(needsRecovery);
+        if (needsRecovery) return;
+        const [nextRecipes, nextPreparedDishes, nextHouseholdMembers] = await Promise.all([
+          fetchRecipes(),
+          fetchPreparedDishes(),
+          fetchHouseholdMembers(),
+        ]);
+        if (loadId !== cookScreenLoadId.current) return;
+        if (generation !== preparationReadGeneration.current) continue;
+        setRecipes(nextRecipes);
+        setPreparedDishes(nextPreparedDishes);
+        setHouseholdMembers(nextHouseholdMembers);
+        const suggestions = await previewSavedRecipes(nextRecipes);
+        if (loadId !== cookScreenLoadId.current) return;
+        if (generation !== preparationReadGeneration.current) continue;
+        setRecipeSuggestions(suggestions);
+        return;
+      }
     });
   }
 
@@ -665,15 +681,16 @@ function HouseholdApp(props: {
   }
 
   function previewSavedRecipe(recipe: RecipeSummary, overrides?: RecipeBatchIngredientOverride[]): void {
-    cookOperationRef.current = null;
     recipeShoppingOperationRef.current = null;
     void actionFeedback.runBusy(async () => {
+      const generation = preparationReadGeneration.current;
       const [definitions, preview] = await Promise.all([
         fetchRecipeVersionGraph(recipe.id, recipe.version),
         overrides
           ? previewRecipeVersion(recipe.id, recipe.version, recipe.servings, overrides)
           : previewRecipeVersion(recipe.id, recipe.version, recipe.servings),
       ]);
+      if (generation !== preparationReadGeneration.current) return;
       setRecipeDefinition(definitions[0] ?? null);
       setNestedRecipeDefinitions(definitions.slice(1));
       setRecipePreview(preview);
@@ -688,9 +705,9 @@ function HouseholdApp(props: {
   }
 
   function savePantryRecipe(draft: CookRecipeDraft): void {
-    cookOperationRef.current = null;
     recipeShoppingOperationRef.current = null;
     void actionFeedback.runBusy(async () => {
+      const generation = preparationReadGeneration.current;
       const recipeId = mobileRecipeId(draft.name);
       const currentVersion = recipes.find((recipe) => recipe.id === recipeId)?.version ?? 0;
       const recipe: RecipeDefinition = {
@@ -721,16 +738,21 @@ function HouseholdApp(props: {
         fetchRecipes(),
         previewRecipeVersion(saved.recipe.id, saved.recipe.version, saved.recipe.servings),
       ]);
+      if (generation !== preparationReadGeneration.current) {
+        actionFeedback.setMessage(`Saved ${saved.recipe.name}. Reopen Cook to refresh recipes.`);
+        return;
+      }
       setRecipes(nextRecipes);
       setRecipeDefinition(saved.recipe);
       setNestedRecipeDefinitions([]);
-      cookOperationRef.current = null;
       setRecipePreview(preview);
       let suggestionsRefreshed = true;
       try {
-        setRecipeSuggestions(await previewSavedRecipes(nextRecipes));
+        const suggestions = await previewSavedRecipes(nextRecipes);
+        if (generation === preparationReadGeneration.current) setRecipeSuggestions(suggestions);
+        else suggestionsRefreshed = false;
       } catch {
-        setRecipeSuggestions([]);
+        if (generation === preparationReadGeneration.current) setRecipeSuggestions([]);
         suggestionsRefreshed = false;
       }
       actionFeedback.setMessage(
@@ -739,60 +761,91 @@ function HouseholdApp(props: {
     });
   }
 
+  async function submitPreparationCommand(command: PreparationCommand): Promise<boolean> {
+    if (!db || !household) throw new Error("Kitchen data is still loading.");
+    const { operationId: id, eventAt } = command.request;
+    await enqueueOperation(db, access, { operationId: id, kind: "preparation_command", payload: command, eventAt });
+    preparationReadGeneration.current += 1;
+    setPreparationRecoveryNeeded(true);
+    await household.refreshLocal();
+    const dispatched = await household.replayThroughOperation(id);
+    await household.refreshLocal();
+    if (!dispatched) {
+      const remaining = await outboxOperation(db, access, id);
+      if (!remaining) {
+        // A foreground replay can clear the row before this targeted replay starts.
+        setPreparationRecoveryNeeded(false);
+        if (preparationAppliedRef.current === id) return true;
+        setRecipePreview(null);
+        setRecipeSuggestions([]);
+        setPreparedDishes([]);
+        actionFeedback.setMessage("Queued change is no longer present. Reopen Cook to check current server state.");
+        return false;
+      }
+      actionFeedback.setMessage(remaining?.state === "failed"
+        ? "Cooking or prepared-dish change needs review. Open queued changes in Kitchen."
+        : "Cooking or prepared-dish change is queued. Open Kitchen to retry or check its status.");
+      return false;
+    }
+    if (dispatched.kind !== "preparation_command") throw new Error("Unexpected preparation replay result");
+    setPreparationRecoveryNeeded(false);
+    return true;
+  }
+
+  async function refreshPreparationSuggestions(): Promise<boolean> {
+    const generation = preparationReadGeneration.current;
+    try {
+      const suggestions = await previewSavedRecipes(recipes);
+      if (generation !== preparationReadGeneration.current) return false;
+      setRecipeSuggestions(suggestions);
+      return true;
+    } catch {
+      if (generation === preparationReadGeneration.current) setRecipeSuggestions([]);
+      return false;
+    }
+  }
+
   function cookPreviewedRecipe(
     preview: RecipePreview,
     inputs: RecipeCookInput[],
     overrides?: RecipeBatchIngredientOverride[],
   ): void {
     void actionFeedback.runBusy(async () => {
-      if (!household) throw new Error("Kitchen data is still loading.");
-      const output = {
-        displayName: preview.recipe.name,
-        quantity: preview.servings,
-        unit: "piece" as const,
-      };
-      const attempt = cookOperationRef.current ?? {
+      const command: PreparationCommand = {
+        action: "cook",
         recipeId: preview.recipe.id,
         recipeVersion: preview.recipe.version,
         request: {
           operationId: operationId("recipe-cook"),
+          eventAt: new Date().toISOString(),
           servings: preview.servings,
           ...(overrides ? { overrides } : {}),
           inputs,
-          output,
+          output: {
+            displayName: preview.recipe.name,
+            quantity: preview.servings,
+            unit: "piece",
+          },
         },
       };
-      cookOperationRef.current = attempt;
-
-      try {
-        await cookRecipeVersion(attempt.recipeId, attempt.recipeVersion, attempt.request);
-      } catch (error) {
-        if (isPermanentOperationRequestFailure(error)) cookOperationRef.current = null;
-        throw error;
-      }
-      await household.refreshRemote();
-      const [nextPreview, nextPreparedDishes] = await Promise.all([
-        previewRecipeVersion(
-          attempt.recipeId,
-          attempt.recipeVersion,
-          attempt.request.servings,
-        ),
-        fetchPreparedDishes(),
-      ]);
+      if (!await submitPreparationCommand(command)) return;
       recipeShoppingOperationRef.current = null;
-      setRecipePreview(nextPreview);
-      setPreparedDishes(nextPreparedDishes);
-      cookOperationRef.current = null;
-      preparedDishOperationRef.current = null;
-      let suggestionsRefreshed = true;
+      // Invalidate the consumed preview before optional reads, so a failed read
+      // cannot cause a second cook based on the old selection.
+      setRecipePreview(null);
+      let previewRefreshed = true;
+      const generation = preparationReadGeneration.current;
       try {
-        setRecipeSuggestions(await previewSavedRecipes(recipes));
+        await household?.refreshRemote();
+        const refreshed = await previewRecipeVersion(command.recipeId, command.recipeVersion, command.request.servings);
+        if (generation === preparationReadGeneration.current) setRecipePreview(refreshed);
+        else previewRefreshed = false;
       } catch {
-        setRecipeSuggestions([]);
-        suggestionsRefreshed = false;
+        previewRefreshed = false;
       }
+      const suggestionsRefreshed = await refreshPreparationSuggestions();
       actionFeedback.setMessage(
-        `Cooked ${preview.recipe.name}.${suggestionsRefreshed ? "" : " Recipe suggestions need refresh."}`,
+        `Cooked ${preview.recipe.name}.${previewRefreshed && suggestionsRefreshed ? "" : " Recipe previews need refresh."}`,
       );
     });
   }
@@ -831,37 +884,20 @@ function HouseholdApp(props: {
     meal: PreparedDishMealDraft,
   ): void {
     void actionFeedback.runBusy(async () => {
-      if (!household) throw new Error("Kitchen data is still loading.");
-      const retained = preparedDishOperationRef.current;
-      const request = retained?.kind === "eat"
-        && retained.preparationId === dish.preparationId
-        && retained.request.expectedRemaining === dish.remaining
-        && retained.request.quantity === quantity
-        && retained.request.unit === dish.unit
-        && retained.request.memberId === meal.memberId
-        && retained.request.eventAt === meal.eventAt
-        ? retained.request
-        : {
+      if (!await submitPreparationCommand({
+        action: "eat",
+        preparationId: dish.preparationId,
+        request: {
           operationId: operationId("prepared-dish-eat"),
           expectedRemaining: dish.remaining,
           quantity,
           unit: dish.unit,
           ...(meal.memberId ? { memberId: meal.memberId } : {}),
-          ...(meal.eventAt ? { eventAt: meal.eventAt } : {}),
-        };
-      preparedDishOperationRef.current = { kind: "eat", preparationId: dish.preparationId, request };
-
-      await eatPreparedDish(dish.preparationId, request);
-      await household.refreshRemote();
-      setPreparedDishes(await fetchPreparedDishes());
-      preparedDishOperationRef.current = null;
-      let suggestionsRefreshed = true;
-      try {
-        setRecipeSuggestions(await previewSavedRecipes(recipes));
-      } catch {
-        setRecipeSuggestions([]);
-        suggestionsRefreshed = false;
-      }
+          eventAt: meal.eventAt ?? new Date().toISOString(),
+        },
+      })) return;
+      await household?.refreshRemote().catch(() => undefined);
+      const suggestionsRefreshed = await refreshPreparationSuggestions();
       actionFeedback.setMessage(
         `Recorded ${quantity} ${dish.unit} eaten from ${dish.outputProductName}.${suggestionsRefreshed ? "" : " Recipe suggestions need refresh."}`,
       );
@@ -870,29 +906,17 @@ function HouseholdApp(props: {
 
   function closeActivePreparedDish(dish: PreparedDishSummary): void {
     void actionFeedback.runBusy(async () => {
-      if (!household) throw new Error("Kitchen data is still loading.");
-      const retained = preparedDishOperationRef.current;
-      const request = retained?.kind === "close"
-        && retained.preparationId === dish.preparationId
-        && retained.request.expectedRemaining === dish.remaining
-        ? retained.request
-        : {
+      if (!await submitPreparationCommand({
+        action: "close",
+        preparationId: dish.preparationId,
+        request: {
           operationId: operationId("prepared-dish-close"),
           expectedRemaining: dish.remaining,
-        };
-      preparedDishOperationRef.current = { kind: "close", preparationId: dish.preparationId, request };
-
-      await closePreparedDish(dish.preparationId, request);
-      await household.refreshRemote();
-      setPreparedDishes(await fetchPreparedDishes());
-      preparedDishOperationRef.current = null;
-      let suggestionsRefreshed = true;
-      try {
-        setRecipeSuggestions(await previewSavedRecipes(recipes));
-      } catch {
-        setRecipeSuggestions([]);
-        suggestionsRefreshed = false;
-      }
+          eventAt: new Date().toISOString(),
+        },
+      })) return;
+      await household?.refreshRemote().catch(() => undefined);
+      const suggestionsRefreshed = await refreshPreparationSuggestions();
       actionFeedback.setMessage(
         `Closed ${dish.outputProductName} and discarded the remainder.${suggestionsRefreshed ? "" : " Recipe suggestions need refresh."}`,
       );
@@ -901,22 +925,16 @@ function HouseholdApp(props: {
 
   function freezeActivePreparedDish(dish: PreparedDishSummary): void {
     void actionFeedback.runBusy(async () => {
-      if (!household) throw new Error("Kitchen data is still loading.");
-      const retained = preparedDishOperationRef.current;
-      const request = retained?.kind === "freeze"
-        && retained.preparationId === dish.preparationId
-        && retained.request.expectedRemaining === dish.remaining
-        ? retained.request
-        : {
+      if (!await submitPreparationCommand({
+        action: "freeze",
+        preparationId: dish.preparationId,
+        request: {
           operationId: operationId("prepared-dish-freeze"),
           expectedRemaining: dish.remaining,
-        };
-      preparedDishOperationRef.current = { kind: "freeze", preparationId: dish.preparationId, request };
-
-      await freezePreparedDish(dish.preparationId, request);
-      await household.refreshRemote();
-      setPreparedDishes(await fetchPreparedDishes());
-      preparedDishOperationRef.current = null;
+          eventAt: new Date().toISOString(),
+        },
+      })) return;
+      await household?.refreshRemote().catch(() => undefined);
       actionFeedback.setMessage(`Moved ${dish.outputProductName} to the freezer.`);
     });
   }
@@ -928,6 +946,7 @@ function HouseholdApp(props: {
       recipes={recipes}
       recipeSuggestions={recipeSuggestions}
       preparedDishes={preparedDishes}
+      preparationRecoveryNeeded={preparationRecoveryNeeded}
       householdMembers={householdMembers}
       currentMemberId={access.memberId}
       preview={recipePreview}
@@ -942,7 +961,6 @@ function HouseholdApp(props: {
       onAddMissingToShopping={addPreviewedRecipeToShopping}
       onCookRecipe={cookPreviewedRecipe}
       onReviewedIngredientAmountsChange={() => {
-        cookOperationRef.current = null;
         recipeShoppingOperationRef.current = null;
       }}
       onEatPreparedDish={recordPreparedDishMeal}
