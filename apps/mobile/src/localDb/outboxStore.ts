@@ -1,4 +1,4 @@
-import { parsePreparationCommand, receiptLineQuantityCommandSchema } from "@groceries/contracts";
+import { parseShoppingCommand, parsePreparationCommand, receiptLineQuantityCommandSchema } from "@groceries/contracts";
 import type { SQLiteDatabase } from "expo-sqlite";
 import type { AccessContext } from "../household/accessContext";
 import {
@@ -40,6 +40,7 @@ export interface HouseholdTransferPendingState {
 
 const TRANSFERABLE_OUTBOX_KINDS = new Set([
   "preparation_command",
+  "shopping_command",
   "receipt_draft_create",
   "receipt_manual_draft_create",
   "receipt_manual_intake_recover",
@@ -96,6 +97,9 @@ function validateTransferOperation(operation: HouseholdTransferPendingOperation)
   }
   if (operation.kind === "preparation_command" && !parsePreparationCommand(parsed, operation.operationId, operation.eventAt)) {
     throw new Error(`Pending operation ${operation.operationId} has invalid preparation command`);
+  }
+  if (operation.kind === "shopping_command" && !parseShoppingCommand(parsed, operation.operationId, operation.eventAt)) {
+    throw new Error(`Pending operation ${operation.operationId} has invalid shopping command`);
   }
   const serialized = serializeOutboxPayload(parsed);
   if (serialized.payloadJson !== operation.payloadJson || serialized.payloadHash !== operation.payloadHash) {
@@ -166,6 +170,9 @@ export async function snapshotHouseholdTransferPendingOutbox(
     access.householdId,
     access.memberId,
   );
+  if (rows.filter(row => row.kind === "shopping_command").length > 1) {
+    throw new Error("Pending transfer state contains multiple shopping commands");
+  }
   return rows.map((row) => {
     const operation: HouseholdTransferPendingOperation = {
       operationId: row.operation_id,
@@ -196,6 +203,9 @@ export async function restoreHouseholdTransferPendingOutbox(
     validateTransferOperation(operation);
     if (seen.has(operation.operationId)) throw new Error(`Pending operation ${operation.operationId} is duplicated`);
     seen.add(operation.operationId);
+  }
+  if (pendingState.operations.filter(operation => operation.kind === "shopping_command").length > 1) {
+    throw new Error("Pending transfer state contains multiple shopping commands");
   }
   const transferredReceiptSessions = pendingState.operations
     .map(transferredReceiptSession)
@@ -293,13 +303,13 @@ export async function restoreHouseholdTransferPendingOutbox(
         existing += 1;
         continue;
       }
-      if (operation.kind === "preparation_command") {
+      if (operation.kind === "preparation_command" || operation.kind === "shopping_command") {
         const unresolved = await transaction.getFirstAsync<{ operation_id: string }>(
           `SELECT operation_id FROM outbox_items
-            WHERE household_id=? AND member_id=? AND kind='preparation_command'`,
-          access.householdId, access.memberId,
+            WHERE household_id=? AND member_id=? AND kind=?`,
+          access.householdId, access.memberId, operation.kind,
         );
-        if (unresolved) throw new Error("Pending preparation command conflicts with existing local work");
+        if (unresolved) throw new Error(`Pending ${operation.kind === "shopping_command" ? "shopping" : "preparation"} command conflicts with existing local work`);
       }
       await transaction.runAsync(
         `INSERT INTO outbox_items(
@@ -334,13 +344,17 @@ export async function enqueueOperation(
   if (args.kind === "preparation_command" && !parsePreparationCommand(args.payload, args.operationId, now)) {
     throw new Error("Invalid preparation command");
   }
+  if (args.kind === "shopping_command" && !parseShoppingCommand(args.payload, args.operationId, now)) {
+    throw new Error("Invalid shopping command");
+  }
   const existing = await outboxOperation(db, access, args.operationId);
   if (existing) {
     assertOperationPayloadCompatible(existing, args.kind, serialized.payloadJson);
     return existing;
   }
-  const preparationGuard = args.kind === "preparation_command" ? `
-    AND NOT EXISTS (SELECT 1 FROM outbox_items WHERE household_id=? AND member_id=? AND kind='preparation_command')` : "";
+  const guardedCommand = args.kind === "preparation_command" || args.kind === "shopping_command";
+  const commandGuard = guardedCommand ? `
+    AND NOT EXISTS (SELECT 1 FROM outbox_items WHERE household_id=? AND member_id=? AND kind=?)` : "";
   // Keep the check in the insert so an unresolved review edit cannot race a new confirmation.
   const confirmationGuard = args.kind === "confirm_purchase" ? `
     AND NOT EXISTS (
@@ -360,7 +374,7 @@ export async function enqueueOperation(
        WHERE (? <> 'receipt_draft_create' OR (
          NOT EXISTS (SELECT 1 FROM outbox_items WHERE household_id=? AND member_id=? AND operation_id='receipt-manual-recovery:' || substr(?, 15))
          AND NOT EXISTS (SELECT 1 FROM receipt_sessions WHERE household_id=? AND member_id=? AND id=substr(?, 15) AND server_draft_id IS NOT NULL)
-       ))${confirmationGuard}${preparationGuard}`,
+       ))${confirmationGuard}${commandGuard}`,
     access.householdId,
     access.memberId,
     args.operationId,
@@ -368,15 +382,18 @@ export async function enqueueOperation(
     serialized.payloadJson,
     serialized.payloadHash,
     now,
-    args.kind === "preparation_command" ? createdAt : now,
+    guardedCommand ? createdAt : now,
     args.kind, access.householdId, access.memberId, args.operationId,
     access.householdId, access.memberId, args.operationId,
     ...(args.kind === "confirm_purchase" ? [access.householdId, access.memberId, serialized.payloadJson] : []),
-    ...(args.kind === "preparation_command" ? [access.householdId, access.memberId] : []),
+    ...(guardedCommand ? [access.householdId, access.memberId, args.kind] : []),
   );
   const inserted = await outboxOperation(db, access, args.operationId);
   if (!inserted && args.kind === "preparation_command") {
     throw new Error("Resolve the queued cooking or prepared-dish change in Kitchen before submitting another.");
+  }
+  if (!inserted && args.kind === "shopping_command") {
+    throw new Error("Resolve the queued shopping change in Kitchen before submitting another.");
   }
   if (!inserted && args.kind === "confirm_purchase") {
     throw new Error("Resolve queued receipt review changes before confirming. Review the current lines and confirm again.");

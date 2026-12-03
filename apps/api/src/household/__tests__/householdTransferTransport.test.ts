@@ -833,3 +833,70 @@ test("preparation archive preserves a committed command and rejects conflicting 
   assert.equal(counts.rows[0]?.intents, 1);
   assert.equal(Number(counts.rows[0]?.remaining), 0);
 });
+
+test("shopping archive preserves partial compound commands for independent replay", async (context) => {
+  const sourceRoot = await mkdtemp(join(tmpdir(), "groceries-shopping-source-"));
+  const targetRoot = await mkdtemp(join(tmpdir(), "groceries-shopping-target-"));
+  const source = await createTestServer({ routeDependencies: { householdTransferStore: createLocalHouseholdTransferStore(sourceRoot) } });
+  const target = await createTestServer({ routeDependencies: { householdTransferStore: createLocalHouseholdTransferStore(targetRoot) } });
+  context.after(async () => {
+    await source.app.close(); await target.app.close();
+    await rm(sourceRoot, { recursive: true, force: true }); await rm(targetRoot, { recursive: true, force: true });
+  });
+  await seedAccess(source.db); await seedAccess(target.db);
+  const productId = "product:transfer-shopping-milk";
+  await source.db.query("INSERT INTO products(id,kind,display_name,owner_household_id) VALUES($1,'generic','Milk',NULL)", [productId]);
+  const request = { operationId: "transfer-shopping-rule", eventAt: "2026-11-26T01:05:00.000Z", minimum: { value: 2, unit: "piece" }, target: { value: 5, unit: "piece" } };
+  const payload = { action: "save_rule", productId, request };
+  const ruleUrl = `/products/${encodeURIComponent(productId)}/minimum-stock`;
+  const save = (server: typeof source) => server.app.inject({ method: "PUT", url: ruleUrl, headers: headers(), payload: request });
+  const refresh = (server: typeof source) => server.app.inject({ method: "POST", url: "/shopping/minimum-stock/refresh", headers: headers(), payload: { operationId: `${request.operationId}:refresh`, eventAt: request.eventAt } });
+  const committed = await save(source);
+  assert.equal(committed.statusCode, 200, committed.body);
+  const operation = (operationId: string, value: unknown) => {
+    const payloadJson = canonicalJson(value);
+    return { operationId, kind: "shopping_command", payloadJson, payloadHash: pendingPayloadDigest(payloadJson), eventAt: request.eventAt, state: "pending", attempts: 1, lastError: "refresh unavailable", createdAt: seededAt };
+  };
+  const pending = operation(request.operationId, payload);
+  const exportOperations = (pendingOperations: unknown[]) => source.app.inject({ method: "POST", url: "/household/transfer/exports", headers: headers(), payload: { pendingOperations } });
+  const secondId = "transfer-shopping-second";
+  for (const invalid of [
+    [pending, operation(secondId, { ...payload, request: { ...request, operationId: secondId } })],
+    [operation(secondId, payload)],
+    [{ ...pending, eventAt: seededAt }],
+    [{ ...pending, payloadHash: "fnv1a32:00000000" }],
+    [operation(request.operationId, { ...payload, request: { ...request, unexpected: true } })],
+    [operation(request.operationId, { ...payload, request: { ...request, target: { value: 1, unit: "piece" } } })],
+  ]) {
+    const result = await exportOperations(invalid);
+    assert.equal(result.statusCode, 400, result.body);
+  }
+  const exported = await exportOperations([pending]);
+  assert.equal(exported.statusCode, 200, exported.body);
+  const archive = await readExportArchive(source.app, exported.json<{ transfer: HouseholdTransferSessionDescriptor }>().transfer);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const staged = await stageImportArchive(target.app, archive);
+    const finalized = await target.app.inject({ method: "POST", url: `/household/transfer/imports/${staged.sessionId}/finalize`, headers: headers() });
+    assert.equal(finalized.statusCode, 200, finalized.body);
+    assert.deepEqual(finalized.json().result.pendingState, { content: "mobile_outbox_v1", memberId, operations: [pending] });
+  }
+  const replay = await save(target);
+  assert.equal(replay.statusCode, 200, replay.body);
+  assert.deepEqual(replay.json().result, committed.json().result);
+  const derived = await refresh(target);
+  assert.equal(derived.statusCode, 200, derived.body);
+  const repeated = await refresh(target);
+  assert.equal(repeated.statusCode, 200, repeated.body);
+  assert.deepEqual(repeated.json().result, derived.json().result);
+  const rows = await target.db.query<{ client_operation_id: string; event_at: string }>("SELECT client_operation_id, original_event_at::text AS event_at FROM operation_intents WHERE household_id=$1 ORDER BY client_operation_id", [householdId]);
+  assert.deepEqual(rows.rows.map(row => row.client_operation_id), [request.operationId, `${request.operationId}:refresh`]);
+  assert.ok(rows.rows.every(row => new Date(row.event_at).toISOString() === request.eventAt));
+  const list = await target.app.inject({ method: "GET", url: "/shopping/intents", headers: headers() });
+  assert.equal(list.statusCode, 200, list.body);
+  assert.equal(list.json().intents.length, 1);
+  assert.deepEqual(list.json().intents[0].quantity, { value: 5, unit: "piece" });
+  assert.equal(list.json().intents[0].origin.kind, "minimum_stock");
+  for (const table of ["stock_lots", "stock_movements", "purchases", "price_observations"]) {
+    assert.deepEqual((await target.db.query(`SELECT * FROM ${table}`)).rows, []);
+  }
+});

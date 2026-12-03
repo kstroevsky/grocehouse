@@ -18,7 +18,10 @@ import {
   fetchRecipeVersionGraph,
   fetchRecipes,
   fetchShoppingIntents,
+  fetchMinimumStockRules,
   previewRecipeVersion,
+  refreshMinimumStockSuggestions,
+  saveMinimumStockRule,
   saveRecipeVersion,
   ApiRequestError,
   type MovementItem,
@@ -59,6 +62,7 @@ import {
 } from "../src/localDb";
 import type { OutboxRow } from "../src/localDb/outboxStore";
 import { dispatchOutboxOperation, replayFailureState, serializeOutboxPayload } from "../src/offline/outbox";
+import type { ReconciledShoppingState } from "../src/offline/outboxReplayApplication";
 import { createMobileReplayTransport } from "../src/offline/outboxReplay";
 import type { ReceiptSessionRow } from "../src/localDb/receiptSessions";
 import { createMobileQueuedChangesActions } from "../src/offline/mobileQueuedChanges";
@@ -86,6 +90,7 @@ jest.mock("../src/api/recipes", () => ({
 }));
 jest.mock("../src/api/shopping", () => ({
   createRecipeShoppingIntents: jest.fn(),
+  createDepletionShoppingIntent: jest.fn(),
   createShoppingIntent: jest.fn(),
   fetchMinimumStockRules: jest.fn(async () => []),
   fetchRecurringShoppingSuggestions: jest.fn(async () => []),
@@ -263,7 +268,7 @@ beforeEach(() => {
   const preparationQueue = new Map<string, OutboxRow>();
   jest.mocked(fetchPantry).mockResolvedValue([pantryItem]);
   jest.mocked(enqueueOperation).mockImplementation(async (_db, _access, args) => {
-    if (preparationQueue.size) throw new Error("Resolve queued cooking change");
+    if ([...preparationQueue.values()].some(row => row.kind === args.kind)) throw new Error("Resolve queued change");
     const serialized = serializeOutboxPayload(args.payload);
     const row: OutboxRow = {
       operation_id: args.operationId, kind: args.kind,
@@ -538,15 +543,20 @@ beforeEach(() => {
     householdState.failedQueued = householdState.failedOperations.length;
   };
   let reconcilePreparation: ((dishes: PreparedDishSummary[], operationId: string) => void) | undefined;
+  let reconcileShopping: ((state: ReconciledShoppingState, operationId: string) => void) | undefined;
   const replayPreparation = async (id: string) => {
     const row = preparationQueue.get(id);
     if (!row || row.state !== "pending") return null;
     try {
       const dispatched = await dispatchOutboxOperation(row, createMobileReplayTransport());
-      if (dispatched.kind !== "preparation_command") throw new Error("Unexpected operation in preparation test");
-      const result = dispatched.result as { pantry: PantryItem[]; preparedDishes: PreparedDishSummary[] };
+      if (dispatched.kind !== "preparation_command" && dispatched.kind !== "shopping_command") throw new Error("Unexpected operation");
       preparationQueue.delete(id);
-      reconcilePreparation?.(result.preparedDishes, id);
+      if (dispatched.kind === "preparation_command") {
+        const result = dispatched.result as { pantry: PantryItem[]; preparedDishes: PreparedDishSummary[] };
+        reconcilePreparation?.(result.preparedDishes, id);
+      } else {
+        reconcileShopping?.(dispatched.result as ReconciledShoppingState, id);
+      }
       refreshQueueState();
       return dispatched;
     } catch (reason) {
@@ -558,6 +568,7 @@ beforeEach(() => {
   };
   jest.mocked(createMobileHouseholdRuntime).mockImplementation((_db, _access, state) => {
     reconcilePreparation = state.reconcilePreparedDishes;
+    reconcileShopping = state.reconcileShopping;
     return {
     replayQueuedOperations: jest.fn(async () => ({ succeeded: 0, failed: 0 })),
     replayThroughOperation: jest.fn(replayPreparation),
@@ -895,14 +906,25 @@ test("recipe shopping retry reuses one operation through reconciliation failure"
   await waitFor(() => expect(createRecipeShoppingIntents).toHaveBeenCalledTimes(1));
   await waitFor(() => expect(fetchShoppingIntents).toHaveBeenCalledTimes(1));
   expect(setActionMessage).not.toHaveBeenCalledWith("Added missing ingredients from Pantry bowl to Shopping.");
+  await waitFor(() => expect(screen.getByRole("button", { name: "Add missing to Shopping" })).toBeDisabled());
 
-  fireEvent.press(screen.getByRole("button", { name: "Add missing to Shopping" }));
+  fireEvent.changeText(screen.getByLabelText("Servings to cook"), "3");
+  expect(screen.getByRole("button", { name: "Add missing to Shopping" })).toBeDisabled();
+
+  fireEvent.press(screen.getByRole("button", { name: "Back to Kitchen" }));
+  fireEvent.press(screen.getByRole("button", { name: "Shopping" }));
+  await screen.findByText("Resolve the queued shopping change in Kitchen before submitting another.");
+  expect(createRecipeShoppingIntents).toHaveBeenCalledTimes(1);
+  expect(refreshMinimumStockSuggestions).not.toHaveBeenCalled();
+  fireEvent.press(screen.getByRole("button", { name: "Back to Kitchen" }));
+  fireEvent.press(screen.getByRole("button", { name: "Retry queued changes · 1" }));
   await waitFor(() => expect(createRecipeShoppingIntents).toHaveBeenCalledTimes(2));
   await waitFor(() => expect(fetchShoppingIntents).toHaveBeenCalledTimes(2));
   const firstRequest = jest.mocked(createRecipeShoppingIntents).mock.calls[0]?.[2];
   const secondRequest = jest.mocked(createRecipeShoppingIntents).mock.calls[1]?.[2];
   expect(firstRequest).toEqual({
     operationId: expect.stringMatching(/^recipe-shopping-/),
+    eventAt: expect.any(String),
     servings: 2,
     overrides: [{
       ingredientPath: ["ingredient-1"],
@@ -910,12 +932,133 @@ test("recipe shopping retry reuses one operation through reconciliation failure"
     }],
   });
   expect(secondRequest).toEqual(firstRequest);
-  expect(setActionMessage).toHaveBeenCalledWith("Added missing ingredients from Pantry bowl to Shopping.");
+  expect(setActionMessage).not.toHaveBeenCalledWith("Added missing ingredients from Pantry bowl to Shopping.");
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Retry queued changes · 1" })).toBeNull());
 
-  fireEvent.press(screen.getByRole("button", { name: "Back to Kitchen" }));
   fireEvent.press(screen.getByRole("button", { name: "Shopping" }));
   await waitFor(() => expect(screen.getByRole("header", { name: "Shopping" })).toBeTruthy());
   await waitFor(() => expect(screen.getAllByText(pantryItem.displayName).length).toBeGreaterThan(0));
+});
+
+test("Shopping stays unavailable when initial refresh cannot be queued and recovers on retry", async () => {
+  jest.mocked(enqueueOperation).mockRejectedValueOnce(new Error("Local write unavailable"));
+  const feedback = jest.mocked(useMobileActionFeedback)();
+  jest.mocked(useMobileActionFeedback).mockReturnValue({
+    ...feedback,
+    runBusy: async (work) => {
+      try {
+        await work();
+        return true;
+      } catch {
+        return false;
+      }
+    },
+  });
+
+  render(<App />);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Shopping" })).toBeEnabled());
+  fireEvent.press(screen.getByRole("button", { name: "Shopping" }));
+  await waitFor(() => expect(enqueueOperation).toHaveBeenCalledTimes(1));
+  await screen.findByText("Current shopping list is unavailable.");
+  expect(screen.queryByText("The household shopping list is empty.")).toBeNull();
+  expect(refreshMinimumStockSuggestions).not.toHaveBeenCalled();
+  expect(fetchShoppingIntents).not.toHaveBeenCalled();
+
+  fireEvent.press(screen.getByRole("button", { name: "Refresh shopping list" }));
+  await screen.findByText("The household shopping list is empty.");
+  expect(refreshMinimumStockSuggestions).toHaveBeenCalledTimes(1);
+  expect(fetchShoppingIntents).toHaveBeenCalledTimes(1);
+  expect(screen.queryByText("Current shopping list is unavailable.")).toBeNull();
+  fireEvent.press(screen.getByRole("button", { name: "Back to Kitchen" }));
+  expect(screen.queryByRole("button", { name: "Retry queued changes · 1" })).toBeNull();
+});
+
+test("Shopping exposes a committed rule refresh conflict and reopens from authoritative state after discard", async () => {
+  const rule = {
+    productId: pantryItem.productId,
+    productName: pantryItem.displayName,
+    minimum: { value: 4, unit: "piece" as const },
+    target: null,
+    createdByMemberId: "member:legacy",
+    updatedByMemberId: "member:legacy",
+    createdAt: "2026-12-03T12:00:00.000Z",
+    updatedAt: "2026-12-03T12:00:00.000Z",
+  };
+  jest.mocked(saveMinimumStockRule).mockResolvedValueOnce(rule);
+  jest.mocked(fetchMinimumStockRules).mockResolvedValueOnce([]).mockResolvedValueOnce([rule]);
+  jest.mocked(refreshMinimumStockSuggestions)
+    .mockResolvedValueOnce({ intents: [], resolvedIntentIds: [] })
+    .mockRejectedValueOnce(new ApiRequestError("Conflicting refresh identity", 409));
+
+  render(<App />);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Shopping" })).toBeEnabled());
+  fireEvent.press(screen.getByRole("button", { name: "Shopping" }));
+  const minimum = await screen.findByLabelText(`Minimum stock for ${pantryItem.displayName}`);
+  fireEvent.changeText(minimum, "4");
+  fireEvent.press(screen.getByRole("button", { name: "Save minimum" }));
+  await screen.findByText("Resolve the queued shopping change in Kitchen before submitting another.");
+  expect(saveMinimumStockRule).toHaveBeenCalledTimes(1);
+  const request = jest.mocked(saveMinimumStockRule).mock.calls[0]![1];
+  expect(refreshMinimumStockSuggestions).toHaveBeenCalledTimes(2);
+  expect(refreshMinimumStockSuggestions).toHaveBeenLastCalledWith({
+    operationId: `${request.operationId}:refresh`, eventAt: request.eventAt,
+  });
+  expect(fetchMinimumStockRules).toHaveBeenCalledTimes(1);
+
+  fireEvent.press(screen.getByRole("button", { name: "Back to Kitchen" }));
+  await screen.findByText(/Rule change saved on server; derived refresh conflicted/);
+  fireEvent.press(screen.getByRole("button", { name: "Discard failed change and continue" }));
+  fireEvent.press(screen.getByRole("button", { name: "Shopping" }));
+  await screen.findByRole("button", { name: "Update minimum" });
+  expect(screen.getByLabelText(`Minimum stock for ${pantryItem.displayName}`).props.value).toBe("4");
+  expect(saveMinimumStockRule).toHaveBeenCalledTimes(1);
+  expect(refreshMinimumStockSuggestions).toHaveBeenCalledTimes(3);
+  expect(jest.mocked(refreshMinimumStockSuggestions).mock.calls[2]![0].operationId).not.toBe(`${request.operationId}:refresh`);
+  expect(fetchMinimumStockRules).toHaveBeenCalledTimes(2);
+});
+
+test("Shopping accepts a concurrent replay completion only for the submitted command", async () => {
+  const createRuntime = jest.mocked(createMobileHouseholdRuntime).getMockImplementation()!;
+  jest.mocked(createMobileHouseholdRuntime).mockImplementation((...args) => {
+    const runtime = createRuntime(...args);
+    const replay = runtime.replayThroughOperation;
+    return {
+      ...runtime,
+      replayThroughOperation: async (id) => {
+        // Another replay owns the completed operation before the caller observes its result.
+        await replay(id);
+        return null;
+      },
+    };
+  });
+  render(<App />);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Shopping" })).toBeEnabled());
+  fireEvent.press(screen.getByRole("button", { name: "Shopping" }));
+  await screen.findByText("The household shopping list is empty.");
+  fireEvent.press(screen.getByRole("button", { name: "Refresh shopping" }));
+  await waitFor(() => expect(setActionMessage).toHaveBeenCalledWith("Shopping list refreshed"));
+  expect(refreshMinimumStockSuggestions).toHaveBeenCalledTimes(2);
+  expect(fetchShoppingIntents).toHaveBeenCalledTimes(2);
+  expect(screen.queryByText("Current shopping list is unavailable.")).toBeNull();
+  expect(setActionMessage).not.toHaveBeenCalledWith(expect.stringContaining("no longer present"));
+});
+
+test("Shopping does not treat an unexplained missing command as a successful refresh", async () => {
+  const createRuntime = jest.mocked(createMobileHouseholdRuntime).getMockImplementation()!;
+  jest.mocked(createMobileHouseholdRuntime).mockImplementation((...args) => {
+    const runtime = createRuntime(...args);
+    return { ...runtime, replayThroughOperation: async () => null };
+  });
+  jest.mocked(outboxOperation).mockResolvedValueOnce(null);
+  // Model an operation that disappeared without the matching reconciliation callback.
+  jest.mocked(unresolvedOutbox).mockResolvedValue([]);
+  render(<App />);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Shopping" })).toBeEnabled());
+  fireEvent.press(screen.getByRole("button", { name: "Shopping" }));
+  await waitFor(() => expect(setActionMessage).toHaveBeenCalledWith(expect.stringContaining("no longer present")));
+  expect(screen.getByText("Current shopping list is unavailable.")).toBeTruthy();
+  expect(screen.queryByText("The household shopping list is empty.")).toBeNull();
+  expect(refreshMinimumStockSuggestions).not.toHaveBeenCalled();
 });
 
 test("authenticated session bootstrap drains the old household lifecycle before logout completes", async () => {

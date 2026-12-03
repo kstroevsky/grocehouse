@@ -7,3 +7,5 @@ export * from "./recipes.js";
 export * from "./preparations.js";
 export * from "./shopping.js";
 export * from "./preparationCommands.js";
+
+export * from "./shoppingCommands.js";

@@ -1,6 +1,8 @@
 import {
   createManualReceiptDraftRequestSchema,
   parsePreparationCommand,
+  parseShoppingCommand,
+  type ShoppingCommand,
   type PreparationCommand,
   receiptReviewControlPressActionSchema,
   receiptLineQuantityCommandSchema,
@@ -250,6 +252,7 @@ export function isReceiptWorkOutboxKind(kind: string): boolean {
 }
 
 export type ReplayDispatchResult =
+  | { kind: "shopping_command"; result: unknown; payload: ShoppingCommand }
   | { kind: "preparation_command"; result: unknown; payload: PreparationCommand }
   | { kind: "confirm_purchase"; result: unknown; payload: ConfirmPurchasePayload }
   | { kind: "receipt_draft_create"; result: unknown; payload: ReceiptDraftCreatePayload }
@@ -279,6 +282,7 @@ export type ReplayDispatchResult =
   | { kind: "freshness_assessment"; result: unknown; payload: FreshnessAssessmentPayload };
 
 export interface ReplayTransport {
+  shoppingCommand(command: ShoppingCommand): Promise<unknown>;
   preparationCommand(command: PreparationCommand): Promise<unknown>;
   confirmPurchase(args: ConfirmPurchasePayload & { operationId: string; eventAt: string }): Promise<unknown>;
   createReceiptDraft(
@@ -473,6 +477,11 @@ export async function dispatchOutboxOperation(
     throw new InvalidOutboxOperationError(`Outbox operation ${row.operation_id} payload digest does not match`);
   }
   const payload = recordPayload(row);
+  if (row.kind === "shopping_command") {
+    const command = parseShoppingCommand(payload, row.operation_id, row.event_at);
+    if (!command) throw new InvalidOutboxOperationError(`Outbox operation ${row.operation_id} has invalid shopping command data`);
+    return { kind: "shopping_command", payload: command, result: await transport.shoppingCommand(command) };
+  }
   if (row.kind === "preparation_command") {
     const command = parsePreparationCommand(payload, row.operation_id, row.event_at);
     if (!command) throw new InvalidOutboxOperationError(`Outbox operation ${row.operation_id} has invalid preparation command data`);

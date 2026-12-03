@@ -1,7 +1,13 @@
 import type { StocktakeSession } from "@groceries/domain";
-import type { ConfirmDraftResult, PantryItem, PreparedDishSummary, RecoveryPhoto, ReviewDraft } from "../api";
+import type { MinimumStockRule, ShoppingIntent, RecurringShoppingSuggestion, ConfirmDraftResult, PantryItem, PreparedDishSummary, RecoveryPhoto, ReviewDraft } from "../api";
 import { confirmationSessionTransition, type ReplayDispatchResult } from "./outbox";
 import { appendRecoveryPhotoForDraft, replaceRecoveryPhotosForDraft } from "../receipts/intake/receiptRecoveryState";
+
+export interface ReconciledShoppingState {
+  rules: MinimumStockRule[];
+  intents: ShoppingIntent[];
+  recurringSuggestions: RecurringShoppingSuggestion[];
+}
 
 export interface ReplayApplicationSession {
   id: string;
@@ -21,6 +27,7 @@ export interface OutboxReplayApplicationRuntime<
   activeReceiptSession(): Promise<Session | null>;
   isActiveReceiptSession(sessionId: string): boolean;
   replacePantryCache(pantry: PantryItem[]): Promise<void>;
+  reconcileShopping?(state: ReconciledShoppingState, operationId: string): void;
   reconcilePreparedDishes?(dishes: PreparedDishSummary[], operationId: string): void;
   renewReceiptConfirmationOperation(sessionId: string, expectedOperationId: string): Promise<unknown>;
   completeReceiptSession(sessionId: string): Promise<string | null>;
@@ -45,6 +52,10 @@ export function createOutboxReplayApplication<
     dispatched: ReplayDispatchResult,
     row: { operation_id: string },
   ): Promise<void | (() => void)> {
+    if (dispatched.kind === "shopping_command") {
+      const result = dispatched.result as ReconciledShoppingState;
+      return () => runtime.reconcileShopping?.(result, row.operation_id);
+    }
     if (dispatched.kind === "preparation_command") {
       const result = dispatched.result as { pantry: PantryItem[]; preparedDishes: PreparedDishSummary[] };
       await runtime.replacePantryCache(result.pantry);

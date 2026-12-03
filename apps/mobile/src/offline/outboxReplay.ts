@@ -1,5 +1,16 @@
 import {
   ApiRequestError,
+  createShoppingIntent,
+  createRecipeShoppingIntents,
+  createDepletionShoppingIntent,
+  resolveShoppingIntent,
+  saveMinimumStockRule,
+  removeMinimumStockRule,
+  refreshMinimumStockSuggestions,
+  fetchMinimumStockRules,
+  fetchShoppingIntents,
+  fetchRecurringShoppingSuggestions,
+
   cookRecipeVersion,
   eatPreparedDish,
   closePreparedDish,
@@ -49,6 +60,17 @@ import {
 import type { PreparedReceiptImageUpload } from "../receipts/intake/receiptSource";
 
 interface MobileReplayTransportDependencies {
+  createShoppingIntent: typeof createShoppingIntent;
+  createRecipeShoppingIntents: typeof createRecipeShoppingIntents;
+  createDepletionShoppingIntent: typeof createDepletionShoppingIntent;
+  resolveShoppingIntent: typeof resolveShoppingIntent;
+  saveMinimumStockRule: typeof saveMinimumStockRule;
+  removeMinimumStockRule: typeof removeMinimumStockRule;
+  refreshMinimumStockSuggestions: typeof refreshMinimumStockSuggestions;
+  fetchMinimumStockRules: typeof fetchMinimumStockRules;
+  fetchShoppingIntents: typeof fetchShoppingIntents;
+  fetchRecurringShoppingSuggestions: typeof fetchRecurringShoppingSuggestions;
+
   cookRecipeVersion: typeof cookRecipeVersion;
   eatPreparedDish: typeof eatPreparedDish;
   closePreparedDish: typeof closePreparedDish;
@@ -95,6 +117,41 @@ export function createMobileReplayTransport(
   const uploadReceiptRecoveryPhoto = overrides.uploadRecoveryPhoto ?? uploadRecoveryPhoto;
 
   return {
+    shoppingCommand: async (command) => {
+      switch (command.action) {
+        case "create": await (overrides.createShoppingIntent ?? createShoppingIntent)(command.request); break;
+        case "recipe": await (overrides.createRecipeShoppingIntents ?? createRecipeShoppingIntents)(command.recipeId, command.recipeVersion, command.request); break;
+        case "depletion": await (overrides.createDepletionShoppingIntent ?? createDepletionShoppingIntent)(command.movementId, command.request); break;
+        case "resolve": await (overrides.resolveShoppingIntent ?? resolveShoppingIntent)(command.intentId, command.request); break;
+        case "save_rule": await (overrides.saveMinimumStockRule ?? saveMinimumStockRule)(command.productId, command.request); break;
+        case "remove_rule": await (overrides.removeMinimumStockRule ?? removeMinimumStockRule)(command.productId, command.request); break;
+        case "refresh": await (overrides.refreshMinimumStockSuggestions ?? refreshMinimumStockSuggestions)(command.request); break;
+      }
+      // Rule changes also refresh derived intents with a stable server operation ID.
+      if (command.action === "save_rule" || command.action === "remove_rule") {
+        try {
+          await (overrides.refreshMinimumStockSuggestions ?? refreshMinimumStockSuggestions)({
+            operationId: `${command.request.operationId}:refresh`,
+            eventAt: command.request.eventAt,
+          });
+        } catch (reason) {
+          if (reason instanceof ApiRequestError && reason.status === 409) {
+            throw new ApiRequestError("Rule change saved on server; derived refresh conflicted. Discard the failed queued change and reopen Shopping to refresh current rules.", 409);
+          }
+          throw new Error("Shopping change saved on server; refresh or current shopping state could not be completed", { cause: reason });
+        }
+      }
+      try {
+        const [rules, intents, recurringSuggestions] = await Promise.all([
+          (overrides.fetchMinimumStockRules ?? fetchMinimumStockRules)(),
+          (overrides.fetchShoppingIntents ?? fetchShoppingIntents)(),
+          (overrides.fetchRecurringShoppingSuggestions ?? fetchRecurringShoppingSuggestions)(),
+        ]);
+        return { rules, intents, recurringSuggestions };
+      } catch (reason) {
+        throw new Error("Shopping change saved on server; refresh or current shopping state could not be completed", { cause: reason });
+      }
+    },
     preparationCommand: async (command) => {
       switch (command.action) {
         case "cook": await (overrides.cookRecipeVersion ?? cookRecipeVersion)(command.recipeId, command.recipeVersion, command.request); break;
@@ -390,7 +447,7 @@ export function createOutboxReplayCoordinator<Row extends OutboxRecord>(
       // Keep preparation reconciliation in the same mutation generation as its
       // write, so an overlapping household refresh cannot apply a newer snapshot
       // before this command applies an older one.
-      const dispatched = row.kind === "preparation_command"
+      const dispatched = row.kind === "preparation_command" || row.kind === "shopping_command"
         ? await serializeLocalMutation(async () => applyAndClear(await runtime.dispatch(row)))
         : await runtime.dispatch(row).then(result => serializeLocalMutation(() => applyAndClear(result)));
       if (dispatched.kind === "receipt_recovery_photo_upload") {
@@ -404,9 +461,9 @@ export function createOutboxReplayCoordinator<Row extends OutboxRecord>(
           && !(reason instanceof InvalidOutboxOperationError)
           && !(row.attempts === 0 && reason instanceof ApiRequestError && [400, 422].includes(reason.status));
         const ambiguousRecovery = row.kind === "receipt_manual_intake_recover" && !(reason instanceof InvalidOutboxOperationError);
-        const preparationAccessFailure = row.kind === "preparation_command" && row.attempts > 0
+        const durableCommandAccessFailure = (row.kind === "preparation_command" || row.kind === "shopping_command") && row.attempts > 0
           && reason instanceof ApiRequestError && [401, 403].includes(reason.status);
-        if (!manualRejection && !ambiguousRecovery && !preparationAccessFailure && replayFailureState(reason) === "failed") {
+        if (!manualRejection && !ambiguousRecovery && !durableCommandAccessFailure && replayFailureState(reason) === "failed") {
           await runtime.markFailed(row.operation_id, message);
         } else {
           await runtime.markPending(row.operation_id, message);

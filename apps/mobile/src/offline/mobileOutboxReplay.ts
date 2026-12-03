@@ -29,11 +29,13 @@ import { InvalidOutboxOperationError } from "./outbox";
 import {
   createOutboxReplayApplication,
   type OutboxReplayApplicationRuntime,
+  type ReconciledShoppingState,
 } from "./outboxReplayApplication";
 import { isActiveReceiptDraft, isActiveReceiptSession } from "../receipts/intake/receiptRecoveryState";
 import type { PendingRecoveryUpload } from "../receipts/intake/receiptIntakeWorkflow";
 
 export interface MobileOutboxReplayState {
+  reconcileShopping?(state: ReconciledShoppingState, operationId: string): void;
   reconcilePreparedDishes?(dishes: PreparedDishSummary[], operationId: string): void;
   activeSessionId(): string | null;
   activeDraftId(): string | null;
@@ -130,6 +132,7 @@ export function createMobileOutboxReplayCoordinator(
       ),
       replaceCachedStocktake: (stocktake) => replaceCachedStocktake(database, access, stocktake),
       activeDraftId: state.activeDraftId,
+      reconcileShopping: state.reconcileShopping,
       reconcilePreparedDishes: state.reconcilePreparedDishes,
       setActiveDraft: state.setActiveDraft,
       setActiveSession: state.setActiveSession,

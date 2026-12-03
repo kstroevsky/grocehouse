@@ -58,6 +58,7 @@ test("package root preserves every runtime schema export", () => {
     "moneySchema",
     "openLotRequestSchema",
     "parsePreparationCommand",
+    "parseShoppingCommand",
     "preparationCommandSchema",
     "preparedDishCloseRequestSchema",
     "preparedDishEatRequestSchema",
@@ -92,6 +93,7 @@ test("package root preserves every runtime schema export", () => {
     "resolveDuplicateReviewRequestSchema",
     "resolveShoppingIntentRequestSchema",
     "resolveStocktakePhotoBarcodeRequestSchema",
+    "shoppingCommandSchema",
     "stockActionRequestSchema",
     "stocktakeObservationViewTypeSchema",
     "stocktakePhotoAnalysisSchema",
@@ -109,8 +111,9 @@ test("package root preserves every runtime schema export", () => {
     "usdaMapRequestSchema",
     "usdaSearchRequestSchema",
   ]);
-  const { parsePreparationCommand, ...schemas } = contracts;
+  const { parsePreparationCommand, parseShoppingCommand, ...schemas } = contracts;
   assert.equal(typeof parsePreparationCommand, "function");
+  assert.equal(typeof parseShoppingCommand, "function");
   for (const schema of Object.values(schemas)) {
     assert.equal(typeof schema.parse, "function");
   }
