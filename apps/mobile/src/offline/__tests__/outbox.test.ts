@@ -86,6 +86,7 @@ test("receipt retry telemetry replay preserves one durable user-action identity"
   });
   const calls: unknown[] = [];
   const transport: ReplayTransport = {
+    shoppingCommand: async () => { throw new Error("unexpected shopping command"); },
     preparationCommand: async () => { throw new Error("unexpected preparation command"); },
     ...unexpectedFreshnessTransport,
     recordReceiptRetryAction: async (args) => {
@@ -124,6 +125,7 @@ test("receipt review control telemetry replay preserves one durable press identi
   });
   const calls: unknown[] = [];
   const transport: ReplayTransport = {
+    shoppingCommand: async () => { throw new Error("unexpected shopping command"); },
     preparationCommand: async () => { throw new Error("unexpected preparation command"); },
     ...unexpectedFreshnessTransport,
     recordReceiptReviewControlPress: async (args) => {
@@ -169,6 +171,7 @@ test("replayable pending rows stop at the first unresolved queue barrier", () =>
 test("confirmation replay preserves operation id, event time, revisions and subset", async () => {
   let observed: unknown;
   const transport: ReplayTransport = {
+    shoppingCommand: async () => { throw new Error("unexpected shopping command"); },
     preparationCommand: async () => { throw new Error("unexpected preparation command"); },
     confirmPurchase: async (args) => {
       observed = args;
@@ -203,6 +206,7 @@ test("historical confirmation payload without current review context becomes exp
     attempts: 3,
   });
   const transport: ReplayTransport = {
+    shoppingCommand: async () => { throw new Error("unexpected shopping command"); },
     preparationCommand: async () => { throw new Error("unexpected preparation command"); },
     confirmPurchase: async () => { throw new Error("transport should not be called"); },
     stockAction: async () => { throw new Error("transport should not be called"); },
@@ -227,6 +231,7 @@ test("lost confirmation response can be replayed after restart with the same ope
   const calls: Array<{ operationId: string; eventAt: string; lineIds: string[] }> = [];
   let committed: unknown;
   const transport: ReplayTransport = {
+    shoppingCommand: async () => { throw new Error("unexpected shopping command"); },
     preparationCommand: async () => { throw new Error("unexpected preparation command"); },
     confirmPurchase: async (args) => {
       calls.push({ operationId: args.operationId, eventAt: args.eventAt, lineIds: args.lineIds });
@@ -270,6 +275,7 @@ test("receipt draft creation survives restart metadata and lost-response replay"
   const observed: unknown[] = [];
   let committed: unknown;
   const transport: ReplayTransport = {
+    shoppingCommand: async () => { throw new Error("unexpected shopping command"); },
     preparationCommand: async () => { throw new Error("unexpected preparation command"); },
     ...unexpectedFreshnessTransport,
     confirmPurchase: async () => { throw new Error("unexpected confirmation"); },
@@ -343,6 +349,7 @@ test("receipt barcode and catalogue selection replay preserve revision guards an
   const observedBarcode: unknown[] = [];
   const observedCatalogue: unknown[] = [];
   const transport: ReplayTransport = {
+    shoppingCommand: async () => { throw new Error("unexpected shopping command"); },
     preparationCommand: async () => { throw new Error("unexpected preparation command"); },
     ...unexpectedFreshnessTransport,
     confirmPurchase: async () => { throw new Error("unexpected confirmation"); },
@@ -425,6 +432,7 @@ test("recovery photo upload survives restart metadata and lost-response replay",
   const observed: unknown[] = [];
   let committed: unknown;
   const transport: ReplayTransport = {
+    shoppingCommand: async () => { throw new Error("unexpected shopping command"); },
     preparationCommand: async () => { throw new Error("unexpected preparation command"); },
     ...unexpectedFreshnessTransport,
     confirmPurchase: async () => { throw new Error("unexpected confirmation"); },
@@ -502,6 +510,7 @@ test("recovery photo operation identity rejects changed durable media metadata",
 test("recovery evidence decisions replay stable identities, event time, and revision guards", async () => {
   const observed: unknown[] = [];
   const transport: ReplayTransport = {
+    shoppingCommand: async () => { throw new Error("unexpected shopping command"); },
     preparationCommand: async () => { throw new Error("unexpected preparation command"); },
     ...unexpectedFreshnessTransport,
     confirmPurchase: async () => { throw new Error("unexpected confirmation"); },
@@ -593,6 +602,7 @@ test("recovery evidence decisions replay stable identities, event time, and revi
 test("receipt review replay preserves operation identity, event time, and revision guards", async () => {
   const observed: unknown[] = [];
   const transport: ReplayTransport = {
+    shoppingCommand: async () => { throw new Error("unexpected shopping command"); },
     preparationCommand: async () => { throw new Error("unexpected preparation command"); },
     ...unexpectedFreshnessTransport,
     confirmPurchase: async () => { throw new Error("unexpected confirmation"); },
@@ -699,6 +709,7 @@ test("receipt review replay preserves operation identity, event time, and revisi
 
 test("printed receipt total replay rejects negative and fractional amounts before transport", async () => {
   const transport: ReplayTransport = {
+    shoppingCommand: async () => { throw new Error("unexpected shopping command"); },
     preparationCommand: async () => { throw new Error("unexpected preparation command"); },
     confirmPurchase: async () => { throw new Error("unexpected confirmation"); },
     stockAction: async () => { throw new Error("unexpected stock action"); },
@@ -723,6 +734,7 @@ test("printed receipt total replay rejects negative and fractional amounts befor
 
 test("receipt review replay rejects invalid text-entry character counts before transport", async () => {
   const transport: ReplayTransport = {
+    shoppingCommand: async () => { throw new Error("unexpected shopping command"); },
     preparationCommand: async () => { throw new Error("unexpected preparation command"); },
     confirmPurchase: async () => { throw new Error("unexpected confirmation"); },
     stockAction: async () => { throw new Error("unexpected stock action"); },
@@ -753,6 +765,7 @@ test("receipt review replay rejects invalid text-entry character counts before t
 test("stocktake creation replay preserves the requested session and scope", async () => {
   let observed: unknown;
   const transport: ReplayTransport = {
+    shoppingCommand: async () => { throw new Error("unexpected shopping command"); },
     preparationCommand: async () => { throw new Error("unexpected preparation command"); },
     confirmPurchase: async () => { throw new Error("unexpected confirmation"); },
     stockAction: async () => { throw new Error("unexpected stock action"); },
@@ -784,6 +797,7 @@ test("stocktake creation replay preserves the requested session and scope", asyn
 test("stocktake apply replay preserves the durable operation identity", async () => {
   let observed: unknown;
   const transport: ReplayTransport = {
+    shoppingCommand: async () => { throw new Error("unexpected shopping command"); },
     preparationCommand: async () => { throw new Error("unexpected preparation command"); },
     ...unexpectedFreshnessTransport,
     confirmPurchase: async () => { throw new Error("unexpected confirmation"); },
@@ -823,6 +837,7 @@ test("stocktake apply replay preserves the durable operation identity", async ()
 test("stocktake cancellation replay preserves the durable queue identity", async () => {
   let observed: unknown;
   const transport: ReplayTransport = {
+    shoppingCommand: async () => { throw new Error("unexpected shopping command"); },
     preparationCommand: async () => { throw new Error("unexpected preparation command"); },
     ...unexpectedFreshnessTransport,
     confirmPurchase: async () => { throw new Error("unexpected confirmation"); },
@@ -859,6 +874,7 @@ test("stocktake cancellation replay preserves the durable queue identity", async
 test("stocktake item replay preserves preconditions, operation identity, and event time", async () => {
   let observed: unknown;
   const transport: ReplayTransport = {
+    shoppingCommand: async () => { throw new Error("unexpected shopping command"); },
     preparationCommand: async () => { throw new Error("unexpected preparation command"); },
     ...unexpectedFreshnessTransport,
     confirmPurchase: async () => { throw new Error("unexpected confirmation"); },
@@ -985,6 +1001,7 @@ test("startup recovery makes interrupted sends retryable without changing perman
 test("stock action preconditions, correction, and undo replay preserve original eventAt", async () => {
   const events: string[] = [];
   const transport: ReplayTransport = {
+    shoppingCommand: async () => { throw new Error("unexpected shopping command"); },
     preparationCommand: async () => { throw new Error("unexpected preparation command"); },
     confirmPurchase: async () => { throw new Error("unexpected confirmation"); },
     stockAction: async (args) => {
@@ -1057,6 +1074,7 @@ test("stock action preconditions, correction, and undo replay preserve original 
 test("freshness replay preserves operation identity, event time, and evidence payload", async () => {
   const observed: unknown[] = [];
   const transport: ReplayTransport = {
+    shoppingCommand: async () => { throw new Error("unexpected shopping command"); },
     preparationCommand: async () => { throw new Error("unexpected preparation command"); },
     ...unexpectedFreshnessTransport,
     confirmPurchase: async () => { throw new Error("unexpected confirmation"); },
@@ -1148,6 +1166,7 @@ test("permanent replay failures exclude network-like retry statuses", () => {
 
 test("corrupted persisted payload is rejected locally and becomes explicit failed recovery state", async () => {
   const transport: ReplayTransport = {
+    shoppingCommand: async () => { throw new Error("unexpected shopping command"); },
     preparationCommand: async () => { throw new Error("unexpected preparation command"); },
     confirmPurchase: async () => { throw new Error("transport should not be called"); },
     stockAction: async () => { throw new Error("transport should not be called"); },
@@ -1176,6 +1195,7 @@ test("confirmation results rotate only after partial success and complete only a
 test("quantity correction replay preserves the durable identity and refuses invalid evidence", async () => {
   const observed: unknown[] = [];
   const transport: ReplayTransport = {
+    shoppingCommand: async () => { throw new Error("unexpected shopping command"); },
     preparationCommand: async () => { throw new Error("unexpected preparation command"); },
     ...unexpectedFreshnessTransport,
     confirmPurchase: async () => { throw new Error("unexpected confirmation"); },

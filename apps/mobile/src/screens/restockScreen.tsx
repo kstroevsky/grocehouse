@@ -144,6 +144,8 @@ export function RestockScreen(props: {
   rules: readonly MinimumStockRule[];
   intents: readonly ShoppingIntent[];
   recurringSuggestions: readonly RecurringShoppingSuggestion[];
+  recoveryNeeded?: boolean;
+  ready?: boolean;
   busy: boolean;
   message: string | null;
   error: string | null;
@@ -164,6 +166,23 @@ export function RestockScreen(props: {
         .sort((left, right) => left.displayName.localeCompare(right.displayName) || left.id.localeCompare(right.id))
         .slice(0, 8)
     : [];
+
+  if (props.recoveryNeeded || props.ready === false) {
+    return (
+      <View style={styles.screen}>
+        <ScrollView contentContainerStyle={styles.content}>
+          <Text accessibilityRole="header" style={styles.title}>Shopping</Text>
+          <Text style={styles.note}>{props.recoveryNeeded
+            ? "Resolve the queued shopping change in Kitchen before submitting another."
+            : props.busy ? "Loading current shopping list…" : "Current shopping list is unavailable."}</Text>
+          {!props.recoveryNeeded && !props.busy ? <Button label="Refresh shopping list" onPress={props.onRefresh} /> : null}
+          {props.message ? <Text style={styles.success}>{props.message}</Text> : null}
+          {props.error ? <Text accessibilityRole="alert" style={styles.error}>{props.error}</Text> : null}
+          <Button label="Back to Kitchen" secondary onPress={props.onBack} />
+        </ScrollView>
+      </View>
+    );
+  }
 
   return (
     <View style={styles.screen}>

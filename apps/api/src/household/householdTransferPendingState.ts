@@ -1,4 +1,4 @@
-import { parsePreparationCommand, createManualReceiptDraftRequestSchema, receiptLineQuantityCommandSchema } from "@groceries/contracts";
+import { parseShoppingCommand, parsePreparationCommand, createManualReceiptDraftRequestSchema, receiptLineQuantityCommandSchema } from "@groceries/contracts";
 import { canonicalJson } from "../canonicalJson.js";
 
 export const HOUSEHOLD_TRANSFER_PENDING_STATE_CONTENT = "mobile_outbox_v1";
@@ -23,6 +23,7 @@ export interface HouseholdTransferPendingState {
 
 const SUPPORTED_PENDING_KINDS = new Set([
   "preparation_command",
+  "shopping_command",
   "receipt_draft_create",
   "receipt_manual_draft_create",
   "receipt_manual_intake_recover",
@@ -116,6 +117,9 @@ function decodePendingOperation(value: unknown, index: number): HouseholdTransfe
   if (kind === "preparation_command" && !parsePreparationCommand(parsedPayload, operationId, eventAt)) {
     throw new Error(`${label} has invalid preparation command data`);
   }
+  if (kind === "shopping_command" && !parseShoppingCommand(parsedPayload, operationId, eventAt)) {
+    throw new Error(`${label} has invalid shopping command data`);
+  }
   const createdAt = requiredString(row.createdAt, `${label}.createdAt`);
   if (row.state !== "pending" && row.state !== "failed") throw new Error(`${label}.state is unsupported`);
   if (typeof row.attempts !== "number" || !Number.isSafeInteger(row.attempts) || row.attempts < 0) {
@@ -142,12 +146,15 @@ export function decodeHouseholdTransferPendingOperations(input: unknown): Househ
   const seen = new Set<string>();
   let receiptCreationCount = 0;
   let preparationCount = 0;
+  let shoppingCount = 0;
   for (const operation of operations) {
     if (seen.has(operation.operationId)) throw new Error(`pending operation ${operation.operationId} is duplicated`);
     seen.add(operation.operationId);
     if (operation.kind === "preparation_command") preparationCount += 1;
+    if (operation.kind === "shopping_command") shoppingCount += 1;
     if (operation.kind === "receipt_draft_create" || operation.kind === "receipt_manual_draft_create" || operation.kind === "receipt_manual_intake_recover") receiptCreationCount += 1;
   }
+  if (shoppingCount > 1) throw new Error("Pending transfer state contains multiple shopping commands");
   if (preparationCount > 1) throw new Error("Pending transfer state contains multiple preparation commands");
   if (receiptCreationCount > 1) throw new Error("Pending transfer state contains multiple active receipt sessions");
   return operations;

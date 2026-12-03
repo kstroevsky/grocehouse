@@ -4,6 +4,7 @@ export function queuedChangeLabel(kind: string): string {
   if (kind === "receipt_draft_create") return "receipt analysis";
   if (kind === "receipt_manual_intake_recover") return "manual receipt recovery";
   if (kind === "receipt_manual_draft_create") return "manual purchase entry";
+  if (kind === "shopping_command") return "shopping change";
   if (kind === "preparation_command") return "cooking or prepared-dish change";
   if (kind === "confirm_purchase") return "receipt confirmation";
   if (kind === "receipt_duplicate_review") return "duplicate decision";

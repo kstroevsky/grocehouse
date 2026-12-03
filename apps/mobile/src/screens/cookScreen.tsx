@@ -47,6 +47,7 @@ interface CookScreenProps {
   recipeSuggestions?: RecipePreview[];
   preparedDishes: PreparedDishSummary[];
   preparationRecoveryNeeded?: boolean;
+  shoppingRecoveryNeeded?: boolean;
   householdMembers?: HouseholdMember[];
   currentMemberId?: string;
   preview: RecipePreview | null;
@@ -932,11 +933,14 @@ export function CookScreen(props: CookScreenProps) {
             {!reviewedAmountsValid ? (
               <Text style={styles.warningText}>Actual ingredient amounts must be positive numbers.</Text>
             ) : null}
+            {props.shoppingRecoveryNeeded ? (
+              <Text style={styles.warningText}>Resolve the queued shopping change in Kitchen before adding ingredients.</Text>
+            ) : null}
             {hasShoppingRequirements ? (
               <Button
                 label="Add missing to Shopping"
                 secondary
-                disabled={props.busy || reviewedPreviewDirty || reviewedServingsDirty || !reviewedAmountsValid}
+                disabled={props.shoppingRecoveryNeeded || props.busy || reviewedPreviewDirty || reviewedServingsDirty || !reviewedAmountsValid}
                 onPress={() => reviewedOverrides
                   ? props.onAddMissingToShopping(props.preview!, reviewedOverrides)
                   : props.onAddMissingToShopping(props.preview!)}

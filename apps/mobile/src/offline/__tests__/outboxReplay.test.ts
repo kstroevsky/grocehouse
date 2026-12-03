@@ -989,3 +989,100 @@ test("preparation access loss after an ambiguous attempt retains the original co
     assert.equal(events.at(-1), `${expected}:${queued.operation_id}:access or state changed`);
   }
 });
+
+function shoppingRow(attempts = 0): OutboxRecord {
+  const operationId = "shopping-replay-rule";
+  const eventAt = "2026-12-03T11:00:00.000Z";
+  const payload = serializeOutboxPayload({ action: "save_rule", productId: "milk", request: {
+    operationId, eventAt, minimum: { value: 2, unit: "piece" },
+  } });
+  return { ...row(operationId), kind: "shopping_command", attempts, event_at: eventAt, payload_json: payload.payloadJson, payload_hash: payload.payloadHash };
+}
+
+test("shopping dispatch rejects altered evidence before transport", async () => {
+  const valid = shoppingRow();
+  let calls = 0;
+  const transport = createMobileReplayTransport();
+  transport.shoppingCommand = async () => { calls += 1; return { rules: [], intents: [], recurringSuggestions: [] }; };
+  const payload = JSON.parse(valid.payload_json);
+  const withPayload = (value: unknown) => {
+    const serialized = serializeOutboxPayload(value);
+    return { ...valid, payload_json: serialized.payloadJson, payload_hash: serialized.payloadHash };
+  };
+  for (const invalid of [
+    { ...valid, payload_hash: "invalid" },
+    { ...valid, event_at: "2026-12-03T12:00:00.000Z" },
+    withPayload({ ...payload, request: { ...payload.request, operationId: "different-operation" } }),
+    withPayload({ ...payload, request: { ...payload.request, unexpected: 1 } }),
+  ]) {
+    await assert.rejects(dispatchOutboxOperation(invalid, transport), InvalidOutboxOperationError);
+  }
+  assert.equal(calls, 0);
+  assert.equal((await dispatchOutboxOperation(valid, transport)).kind, "shopping_command");
+  assert.equal(calls, 1);
+});
+
+test("shopping acknowledgement follows durable clearance and failed clearance retains the command", async () => {
+  for (const failClear of [false, true]) {
+    const queued = shoppingRow();
+    const { events, runtime } = makeRuntime([queued]);
+    runtime.serializeLocalMutation = async work => {
+      events.push("mutation-start");
+      try { return await work(); } finally { events.push("mutation-end"); }
+    };
+    runtime.dispatch = async () => {
+      events.push("write-and-read");
+      return { kind: "shopping_command", payload: JSON.parse(queued.payload_json), result: { rules: [], intents: [], recurringSuggestions: [] } };
+    };
+    runtime.apply = async () => {
+      events.push("apply");
+      return () => { events.push("acknowledge"); };
+    };
+    runtime.clear = async () => {
+      events.push("clear");
+      if (failClear) throw new Error("clear failed");
+    };
+    assert.deepEqual(await createOutboxReplayCoordinator(runtime).replayQueuedOperations(), { succeeded: failClear ? 0 : 1, failed: failClear ? 1 : 0 });
+    assert.deepEqual(events, ["pendingRows", `claim:${queued.operation_id}`, "mutation-start", "write-and-read", "apply", "clear", ...(failClear
+      ? ["mutation-end", "mutation-start", `pending:${queued.operation_id}:clear failed`, "mutation-end"]
+      : ["acknowledge", "mutation-end"])]);
+  }
+});
+
+test("shopping access failures retain previously attempted commands", async () => {
+  for (const [attempts, status, expected] of [[0, 403, "failed"], [1, 401, "pending"], [1, 403, "pending"], [1, 409, "failed"]] as const) {
+    const queued = shoppingRow(attempts);
+    const { events, runtime } = makeRuntime([queued]);
+    runtime.dispatch = async () => { throw new ApiRequestError("access or state changed", status); };
+    assert.deepEqual(await createOutboxReplayCoordinator(runtime).replayQueuedOperations(), { succeeded: 0, failed: 1 });
+    assert.equal(events.at(-1), `${expected}:${queued.operation_id}:access or state changed`);
+  }
+});
+
+test("shopping partial rule refresh distinguishes permanent conflict from ambiguous access and reads", async () => {
+  for (const [stage, status, expected] of [["refresh", 409, "failed"], ["refresh", 403, "pending"], ["refresh", 503, "pending"], ["read", 409, "pending"]] as const) {
+    const queued = shoppingRow(1);
+    const command = JSON.parse(queued.payload_json);
+    const { events, runtime } = makeRuntime([queued]);
+    const calls: unknown[] = [];
+    const transport = createMobileReplayTransport({
+      saveMinimumStockRule: async (productId, request) => {
+        calls.push([productId, request]);
+        return { productId, minimum: request.minimum } as Awaited<ReturnType<typeof import("../../api/shopping").saveMinimumStockRule>>;
+      },
+      refreshMinimumStockSuggestions: async request => {
+        calls.push(request);
+        if (stage === "refresh") throw new ApiRequestError("refresh failed", status);
+        return {} as Awaited<ReturnType<typeof import("../../api/shopping").refreshMinimumStockSuggestions>>;
+      },
+      fetchMinimumStockRules: async () => { throw new ApiRequestError("read failed", status); },
+      fetchShoppingIntents: async () => [],
+      fetchRecurringShoppingSuggestions: async () => [],
+    });
+    runtime.dispatch = current => dispatchOutboxOperation(current, transport);
+    assert.deepEqual(await createOutboxReplayCoordinator(runtime).replayQueuedOperations(), { succeeded: 0, failed: 1 });
+    assert.deepEqual(calls, [[command.productId, command.request], { operationId: `${queued.operation_id}:refresh`, eventAt: queued.event_at }]);
+    assert.match(events.at(-1) ?? "", new RegExp(`^${expected}:${queued.operation_id}:.*saved on server`));
+    assert.equal(events.some(event => event.startsWith("clear:")), false);
+  }
+});
