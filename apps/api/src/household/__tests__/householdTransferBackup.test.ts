@@ -11,6 +11,7 @@ import { importHouseholdTransferBackup } from "../householdBackupImport.js";
 import {
   decodeHouseholdTransferBackup,
   exportHouseholdTransferBackup,
+  streamHouseholdTransferBackup,
   householdTransferPendingMedia,
   householdTransferPendingState,
   householdTransferStocktakeObservations,
@@ -72,12 +73,9 @@ test("full transfer backup restores retained receipt bytes into a separate insta
 
   const sourceMediaStore = createLocalReceiptMediaStore(sourceMediaRoot);
   const targetMediaStore = createLocalReceiptMediaStore(targetMediaRoot);
-  const receiptBytes = Buffer.from("retained receipt transfer bytes", "utf8");
+  const receiptBytes = Buffer.alloc(384 * 1024 + 1, 0xab);
   const { digest, persisted } = await seedRetainedSource(source.db, sourceMediaStore, receiptBytes);
-  const observationBytes = Buffer.from(
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
-    "base64",
-  );
+  const observationBytes = Buffer.alloc(384 * 1024 + 2, 0xcd);
   const observationDigest = sha256(observationBytes);
   const observationPersisted = await sourceMediaStore.persist(observationBytes, observationDigest);
   await source.db.query(
@@ -91,7 +89,7 @@ test("full transfer backup restores retained receipt bytes into a separate insta
     `INSERT INTO receipt_drafts(
        id, household_id, source_id, store_name, purchased_at, currency, printed_total_minor,
        parser_provider, parser_version, status
-     ) VALUES('draft:fixture-transfer',$1,'source:fixture-transfer','Fixture store','2026-11-26T01:30:00Z','EUR',111,'test','1','needs_review')`,
+     ) VALUES('draft:fixture-transfer',$1,'source:fixture-transfer','Käse 🧀','2026-11-26T01:30:00Z','EUR',111,'test','1','needs_review')`,
     [householdId],
   );
   await source.db.query(
@@ -181,6 +179,14 @@ test("full transfer backup restores retained receipt bytes into a separate insta
     new Date("2026-11-26T02:00:00Z"),
     pendingMedia,
   );
+  const streamedParts: Buffer[] = [];
+  for await (const part of streamHouseholdTransferBackup(
+    source.db, sourceMediaStore, householdId, pendingState,
+    new Date("2026-11-26T02:00:00Z"), pendingMedia,
+  )) streamedParts.push(part);
+  const streamed = Buffer.concat(streamedParts);
+  assert.deepEqual(streamed, Buffer.from(JSON.stringify(exported), "utf8"));
+  assert.deepEqual(decodeHouseholdTransferBackup(JSON.parse(streamed.toString("utf8")), householdId), exported);
   assert.equal(exported.formatVersion, 5);
   assert.deepEqual(exported.pendingState, pendingState);
   assert.deepEqual(exported.pendingMedia.objects, pendingMedia);

@@ -479,9 +479,8 @@ async function queryStocktakeObservations(db: DatabaseSession, householdId: stri
   return result.rows.map((row) => row.data);
 }
 
-export async function exportHouseholdTransferBackup(
+async function createHouseholdTransferSnapshot(
   db: Database,
-  mediaStore: ReceiptMediaStore,
   householdId: string,
   pendingState: HouseholdTransferPendingState,
   exportedAt = new Date(),
@@ -502,7 +501,7 @@ export async function exportHouseholdTransferBackup(
     ...logical.recordCounts,
     stocktake_observations: stocktakeObservations.length,
   } as Record<HouseholdTransferTable, number>;
-  const backup: HouseholdBackupV5 = {
+  return {
     kind: logical.kind,
     formatVersion: HOUSEHOLD_TRANSFER_FORMAT_VERSION,
     exportedAt: logical.exportedAt,
@@ -516,19 +515,89 @@ export async function exportHouseholdTransferBackup(
     recordCounts,
     tables,
   };
-  const objects: HouseholdTransferMediaObject[] = [];
+}
+
+async function* readTransferMedia(backup: HouseholdBackupV5, mediaStore: ReceiptMediaStore) {
   for (const reference of mediaReferences(backup)) {
     const buffer = await mediaStore.read(reference.storageKey, reference.sha256);
     if (buffer.length !== reference.sizeBytes) throw transferError(`${reference.label} size does not match retained media`);
-    objects.push({
+    yield { reference, buffer };
+  }
+}
+
+export async function exportHouseholdTransferBackup(
+  db: Database,
+  mediaStore: ReceiptMediaStore,
+  householdId: string,
+  pendingState: HouseholdTransferPendingState,
+  exportedAt = new Date(),
+  pendingMedia: unknown = [],
+): Promise<HouseholdBackupV5> {
+  const backup = await createHouseholdTransferSnapshot(db, householdId, pendingState, exportedAt, pendingMedia);
+  for await (const { reference, buffer } of readTransferMedia(backup, mediaStore)) {
+    backup.media.objects.push({
       storageKey: reference.storageKey,
       sha256: reference.sha256,
       sizeBytes: reference.sizeBytes,
       bytesBase64: buffer.toString("base64"),
     });
   }
-  backup.media.objects = objects;
   return backup;
+}
+
+function jsonBytes(value: unknown): Buffer {
+  return Buffer.from(JSON.stringify(value), "utf8");
+}
+
+function* jsonArrayBytes(values: readonly unknown[]): Generator<Buffer> {
+  yield Buffer.from("[");
+  for (const [index, value] of values.entries()) {
+    if (index > 0) yield Buffer.from(",");
+    yield jsonBytes(value);
+  }
+  yield Buffer.from("]");
+}
+
+// Keep the V5 wire format byte-for-byte compatible with JSON.stringify(backup),
+// while retaining only one server media object and one encoded slice at a time.
+export async function* streamHouseholdTransferBackup(
+  db: Database,
+  mediaStore: ReceiptMediaStore,
+  householdId: string,
+  pendingState: HouseholdTransferPendingState,
+  exportedAt = new Date(),
+  pendingMedia: unknown = [],
+): AsyncGenerator<Buffer> {
+  const backup = await createHouseholdTransferSnapshot(db, householdId, pendingState, exportedAt, pendingMedia);
+  const { kind, formatVersion, householdId: owner, media, pendingState: pending, recordCounts, tables } = backup;
+  yield Buffer.from(JSON.stringify({ kind, formatVersion, exportedAt: backup.exportedAt, householdId: owner }).slice(0, -1));
+  yield Buffer.from(`,"media":{"content":${JSON.stringify(media.content)},"objects":[`);
+  let first = true;
+  for await (const { reference, buffer } of readTransferMedia(backup, mediaStore)) {
+    if (!first) yield Buffer.from(",");
+    first = false;
+    const { storageKey, sha256, sizeBytes } = reference;
+    yield Buffer.from(JSON.stringify({ storageKey, sha256, sizeBytes }).slice(0, -1) + ',"bytesBase64":"');
+    // A multiple of three keeps the base64 encoding canonical across slices.
+    const sliceBytes = 384 * 1024;
+    for (let offset = 0; offset < buffer.length; offset += sliceBytes) {
+      yield Buffer.from(buffer.subarray(offset, offset + sliceBytes).toString("base64"));
+    }
+    yield Buffer.from('"}');
+  }
+  yield Buffer.from(']},"pendingState":');
+  yield jsonBytes(pending);
+  yield Buffer.from(`,"pendingMedia":{"content":${JSON.stringify(backup.pendingMedia.content)},"objects":`);
+  yield* jsonArrayBytes(backup.pendingMedia.objects);
+  yield Buffer.from('},"recordCounts":');
+  yield jsonBytes(recordCounts);
+  yield Buffer.from(',"tables":{');
+  for (const [index, [table, rows]] of Object.entries(tables).entries()) {
+    if (index > 0) yield Buffer.from(",");
+    yield Buffer.from(`${JSON.stringify(table)}:`);
+    yield* jsonArrayBytes(rows);
+  }
+  yield Buffer.from("}}");
 }
 
 export function decodeHouseholdTransferBackup(input: unknown, expectedHouseholdId?: string): HouseholdTransferBackup {
