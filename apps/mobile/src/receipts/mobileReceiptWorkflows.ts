@@ -3,6 +3,7 @@ import type { AccessContext } from "../household/accessContext";
 import {
   ApiRequestError,
   fetchDraft,
+  fetchReceiptIntakeStatus,
   fetchProductDetail,
   fetchRecoveryPhotos,
   importOpenFoodFactsProduct,
@@ -18,6 +19,7 @@ import {
   activeReceiptSession,
   createReceiptSession,
   createManualReceiptSession,
+  queueManualReceiptRecovery,
   enqueueOperation,
   outboxOperation,
   reconcileReceiptDraftSession,
@@ -48,6 +50,8 @@ interface CurrentRef<T> {
 }
 
 export interface MobileReceiptWorkflowData {
+  fetchIntakeStatus: typeof fetchReceiptIntakeStatus;
+  queueManualRecovery(sessionId: string, evidence: Parameters<typeof queueManualReceiptRecovery>[3], expectedSource: Parameters<typeof queueManualReceiptRecovery>[4]): Promise<ReceiptSessionRow>;
   createManualSession(evidence: Parameters<typeof createManualReceiptSession>[2]): Promise<ReceiptSessionRow>;
   createSession(source: Parameters<typeof createReceiptSession>[2]): Promise<ReceiptSessionRow>;
   replaceSessionSource(
@@ -63,6 +67,7 @@ export interface MobileReceiptWorkflowData {
     sessionId: string,
     operationId: string,
     draft: ReviewDraft,
+    expected: Parameters<typeof reconcileReceiptDraftSession>[2]["expected"],
   ): Promise<ReceiptSessionRow>;
   enqueueOperation(operation: Parameters<typeof enqueueOperation>[2]): Promise<OutboxRow>;
   getOperation(operationId: string): Promise<OutboxRow | null>;
@@ -96,7 +101,8 @@ export interface MobileReceiptWorkflowState {
   setProductSearch(query: string): void;
   setPantry(pantry: PantryItem[]): void;
   setMessage(message: string): void;
-  setScreen(screen: "intake" | "review"): void;
+  setScreen(screen: "intake" | "review" | "kitchen"): void;
+  matchesAcceptedReceiptSource: import("./intake/receiptIntakeWorkflow").ReceiptIntakeWorkflowRuntime["matchesAcceptedReceiptSource"];
   normalizeReceiptImage(source: { uri: string; originalName: string }): Promise<{ uri: string; originalName: string }>;
   releaseNormalizedReceiptImage(uri: string): void;
   retainReceiptSource(source: { uri: string; name: string }): { uri: string; name: string };
@@ -164,6 +170,19 @@ export function createMobileReceiptWorkflowsFromBindings(
     setActiveDraft: state.setActiveDraft,
     createSession: data.createSession,
     createManualSession: data.createManualSession,
+    fetchIntakeStatus: data.fetchIntakeStatus,
+    fetchDraft: data.fetchDraft,
+    clearConfirmedReceipt: () => {
+      state.setActiveSession(null);
+      state.setActiveDraft(null);
+      state.updateRecoveryPhotos(() => []);
+      state.setRecoveryUpload(null);
+      state.setMessage("Purchase already saved to Kitchen");
+      state.setScreen("kitchen");
+    },
+    refreshRemote: state.refreshRemote,
+    matchesAcceptedReceiptSource: state.matchesAcceptedReceiptSource,
+    queueManualRecovery: data.queueManualRecovery,
     replaceSessionSource: data.replaceSessionSource,
     normalizeReceiptImage: state.normalizeReceiptImage,
     releaseNormalizedReceiptImage: state.releaseNormalizedReceiptImage,
@@ -262,6 +281,8 @@ export function createMobileReceiptWorkflows(
   const data: MobileReceiptWorkflowData = {
     createSession: (source) => createReceiptSession(database, access, source),
     createManualSession: (evidence) => createManualReceiptSession(database, access, evidence),
+    fetchIntakeStatus: fetchReceiptIntakeStatus,
+    queueManualRecovery: (sessionId, evidence, expectedSource) => queueManualReceiptRecovery(database, access, sessionId, evidence, expectedSource),
     replaceSessionSource: (sessionId, source) => replaceReceiptSessionSource(database, access, sessionId, source),
     replaceQueuedReceiptDraftSource: (operationId, payload) => replaceReceiptDraftCreatePayload(
       database,
@@ -276,10 +297,10 @@ export function createMobileReceiptWorkflows(
         throw reason;
       }
     },
-    reconcileReceiptDraft: (sessionId, operationId, draft) => reconcileReceiptDraftSession(
+    reconcileReceiptDraft: (sessionId, operationId, draft, expected) => reconcileReceiptDraftSession(
       database,
       access,
-      { sessionId, operationId, serverDraftId: draft.id },
+      { sessionId, operationId, serverDraftId: draft.id, confirmed: draft.status === "confirmed", expected },
     ),
     enqueueOperation: (operation) => enqueueOperation(database, access, operation),
     getOperation: (operationId) => outboxOperation(database, access, operationId),

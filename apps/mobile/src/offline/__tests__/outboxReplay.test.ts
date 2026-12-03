@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { ApiRequestError } from "../../api/request";
 import {
   dispatchOutboxOperation,
   InvalidOutboxOperationError,
@@ -815,4 +816,68 @@ test("manual purchase replay reloads authoritative review and retains identity i
   const dispatched = await dispatchOutboxOperation({ ...queued, attempts: 1 }, transport);
   assert.deepEqual(dispatched.result, latest);
   assert.deepEqual(calls, [operationId, initial.id, operationId, initial.id]);
+});
+
+
+test("manual receipt recovery keeps the command through lost responses and reconciles the authoritative completed review", async () => {
+  const sessionId = "recovery-session-1";
+  const operationId = `receipt-manual-recovery:${sessionId}`;
+  const initial = { id: "draft-recovered", status: "review", reviewRevision: 1 } as Awaited<ReturnType<typeof import("../../api").fetchDraft>>;
+  const latest = { ...initial, status: "confirmed", reviewRevision: 4 };
+  const evidence = { storeName: "Market", purchasedAt: "2026-12-02T10:00:00.000Z", printedTotalMinor: 199,
+    lines: [{ label: "Apple", quantity: { value: 1, unit: "piece" as const }, paidMinor: 199 }] };
+  const serialized = serializeOutboxPayload({ sessionId, uri: "file:///receipt-sources/recovery.jpg", originalName: "receipt.jpg", evidence });
+  const queued = { ...row(operationId), kind: "receipt_manual_intake_recover", payload_json: serialized.payloadJson, payload_hash: serialized.payloadHash };
+  const requests: unknown[] = [];
+  let response: "lost" | "created" | "conflict" = "lost";
+  let intakeIdentity = sessionId;
+  let draftIdentity = initial.id;
+  let failRead = true;
+  const transport = createMobileReplayTransport({
+    recoverFailedReceiptIntake: async (id, request) => {
+      requests.push({ id, request });
+      if (response === "lost") throw new Error("lost recovery response");
+      if (response === "conflict") throw new ApiRequestError("completed elsewhere", 409);
+      return initial;
+    },
+    fetchReceiptIntakeStatus: async () => ({ intakeId: intakeIdentity, state: "completed", draftId: initial.id }),
+    fetchDraft: async () => {
+      if (failRead) throw new Error("lost review response");
+      return { ...latest, id: draftIdentity };
+    },
+    prepareReceiptUpload: async () => { throw new Error("recovery must not upload the image"); },
+  });
+  const { runtime, events } = makeRuntime([queued]);
+  runtime.dispatch = (operation) => dispatchOutboxOperation(operation, transport);
+  const replay = createOutboxReplayCoordinator(runtime);
+  await replay.replayQueuedOperations();
+  response = "created";
+  await replay.replayQueuedOperations();
+  response = "conflict";
+  failRead = false;
+  intakeIdentity = "unrelated-intake";
+  await replay.replayQueuedOperations();
+  intakeIdentity = sessionId;
+  draftIdentity = "unrelated-draft";
+  await replay.replayQueuedOperations();
+  assert.equal(events.filter((event) => event.startsWith("pending:")).length, 4);
+  assert.equal(events.some((event) => event.startsWith("clear:")), false);
+  assert.equal(events.some((event) => event.startsWith("failed:")), false);
+  draftIdentity = initial.id;
+  runtime.apply = async (result) => { assert.deepEqual(result.result, latest); };
+  assert.deepEqual(await replay.replayQueuedOperations(), { succeeded: 1, failed: 0 });
+  assert.equal(events.at(-1), `clear:${operationId}`);
+  assert.deepEqual(requests, Array.from({ length: 5 }, () => ({ id: sessionId, request: { operationId, ...evidence } })));
+});
+
+test("receipt source cleanup runs only after successful durable outbox clearing", async () => {
+  const { events, runtime } = makeRuntime([row("receipt")]);
+  runtime.apply = async () => () => { events.push("release-source"); };
+  const clear = runtime.clear;
+  runtime.clear = async () => { throw new Error("local clear failed"); };
+  assert.deepEqual(await createOutboxReplayCoordinator(runtime).replayQueuedOperations(), { succeeded: 0, failed: 1 });
+  assert.equal(events.includes("release-source"), false);
+  runtime.clear = clear;
+  assert.deepEqual(await createOutboxReplayCoordinator(runtime).replayQueuedOperations(), { succeeded: 1, failed: 0 });
+  assert.deepEqual(events.slice(-2), ["clear:receipt", "release-source"]);
 });

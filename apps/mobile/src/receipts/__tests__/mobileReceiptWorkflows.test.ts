@@ -33,6 +33,8 @@ function bindings(createSession: MobileReceiptWorkflowData["createSession"]) {
 
   const data: MobileReceiptWorkflowData = {
     createManualSession: async () => { throw new Error("Unexpected manual session"); },
+    fetchIntakeStatus: async () => { throw new Error("Unexpected intake status lookup"); },
+    queueManualRecovery: async () => { throw new Error("Unexpected manual recovery"); },
     createSession,
     replaceSessionSource: async (sessionId, source) => {
       events.push(`replace-source:${sessionId}:${source.uri}`);
@@ -98,6 +100,7 @@ function bindings(createSession: MobileReceiptWorkflowData["createSession"]) {
     setPantry: () => undefined,
     setMessage: () => undefined,
     setScreen: (screen) => events.push(`screen:${screen}`),
+    matchesAcceptedReceiptSource: () => false,
     normalizeReceiptImage: async (source) => source,
     releaseNormalizedReceiptImage: () => undefined,
     retainReceiptSource: (source) => source,

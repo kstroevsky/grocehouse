@@ -28,6 +28,7 @@ export {
   completeReceiptSession,
   createReceiptSession,
   createManualReceiptSession,
+  queueManualReceiptRecovery,
   markReceiptForReview,
   reconcileReceiptDraftSession,
   receiptSourceOwned,

@@ -22,9 +22,17 @@ export function registerManualReceiptDraftRoute(
     accessFor(request: FastifyRequest): AccessContext;
     apiError: ApiError;
     createManualDraft(access: AccessContext, body: CreateManualReceiptDraftRequest): Promise<Record<string, unknown>>;
+    readIntake: ReceiptIntakeService["readIntake"];
     recoverFailedIntake(access: AccessContext, intakeId: string, body: CreateManualReceiptDraftRequest): Promise<Record<string, unknown>>;
   },
 ): void {
+  app.get<{ Params: { intakeId: string } }>("/receipt-intakes/:intakeId", async (request) => {
+    const access = dependencies.accessFor(request);
+    const intakeId = request.params.intakeId.trim();
+    if (!intakeId) throw dependencies.apiError(400, "Receipt intake ID is required");
+    return { intake: await dependencies.readIntake(access.householdId, intakeId) };
+  });
+
   app.post("/receipt-drafts/manual", async (request) => {
     const access = dependencies.accessFor(request);
     const parsed = createManualReceiptDraftRequestSchema.safeParse(request.body);
@@ -120,12 +128,6 @@ export function registerReceiptIntakeRoutes(
     return receiptIntakeResponse(reply, access, intakeId, receiptExtraction, dispatchReceiptExtraction);
   });
 
-  app.get<{ Params: { intakeId: string } }>("/receipt-intakes/:intakeId", async (request) => {
-    const access = accessFor(request);
-    const intakeId = request.params.intakeId.trim();
-    if (!intakeId) throw apiError(400, "Receipt intake ID is required");
-    return { intake: await receiptExtraction.readIntake(access.householdId, intakeId) };
-  });
 
   app.post<{ Params: { intakeId: string } }>("/receipt-intakes/:intakeId/retry", async (request, reply) => {
     const access = accessFor(request);

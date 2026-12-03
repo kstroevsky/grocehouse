@@ -7,6 +7,7 @@ import type { AccessContext } from "../../../household/accessContext.js";
 import type { ReceiptIntakeStatus } from "../../../receipts/receiptExtraction.js";
 import { jpegUploadBytes, pngUploadBytes } from "../../../testing/receiptImageFixtures.js";
 import {
+  registerManualReceiptDraftRoute,
   registerReceiptIntakeRoutes,
   type ReceiptIntakeRoutesService,
 } from "../receiptIntakeRoutes.js";
@@ -92,6 +93,13 @@ test("receipt intake routes preserve upload validation and extraction orchestrat
   };
   const app = Fastify();
   await app.register(multipart, { limits: { files: 1, fileSize: 1024 * 1024 } });
+  registerManualReceiptDraftRoute(app, {
+    accessFor: () => access,
+    apiError,
+    readIntake: receiptExtraction.readIntake,
+    async createManualDraft() { throw new Error("Unexpected manual creation"); },
+    async recoverFailedIntake() { throw new Error("Unexpected manual recovery"); },
+  });
   registerReceiptIntakeRoutes(app, {
     accessFor: () => access,
     apiError,

@@ -31,10 +31,13 @@ export function createQueuedChangesActions<Row extends OutboxRecord>(runtime: Qu
     await runtime.runBusy(async () => {
       const result = await runtime.workflow.discardFailedQueuedChange(row);
       if (result.status === "protected") return;
+      const message = row.kind === "receipt_manual_intake_recover"
+        ? "Discarded failed manual receipt recovery · restored receipt analysis"
+        : `Discarded failed ${queuedChangeLabel(row.kind)}`;
       runtime.setMessage(
         result.recovered > 0
-          ? `Discarded failed ${queuedChangeLabel(row.kind)} · recovered ${result.recovered} queued change${result.recovered === 1 ? "" : "s"}`
-          : `Discarded failed ${queuedChangeLabel(row.kind)}`,
+          ? `${message} · recovered ${result.recovered} queued change${result.recovered === 1 ? "" : "s"}`
+          : message,
       );
     });
   }

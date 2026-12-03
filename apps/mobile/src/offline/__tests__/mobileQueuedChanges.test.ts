@@ -168,6 +168,25 @@ test("discard releases unowned receipt and recovery media only after the failed 
   }
 });
 
+test("discarding manual recovery preserves the retained image for restored receipt analysis", async () => {
+  const events: string[] = [];
+  const failed = row("receipt-manual-recovery:session-1", {
+    kind: "receipt_manual_intake_recover",
+    state: "failed",
+    payload_json: JSON.stringify({ uri: "file:///receipt-sources/receipt-a.jpg" }),
+  });
+  const data: MobileQueuedChangesData = {
+    unresolvedRows: async () => [],
+    enqueueOperation: async (operation) => row(operation.operationId, { kind: operation.kind }),
+    discardFailedOperation: async (operationId) => { events.push(`discard:${operationId}`); },
+    receiptSourceOwned: async () => false,
+  };
+  await createMobileQueuedChangesActionsFromBindings(data, state(events)).discardFailedQueuedChange(failed);
+  assert.ok(events.includes(`discard:${failed.operation_id}`));
+  assert.ok(events.includes("replay"));
+  assert.equal(events.some((event) => event.startsWith("release-")), false);
+});
+
 test("mobile queued changes manual sync reports unresolved state after the shared household synchronizer", async () => {
   const events: string[] = [];
   const data: MobileQueuedChangesData = {

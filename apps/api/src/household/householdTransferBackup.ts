@@ -51,7 +51,7 @@ export interface HouseholdTransferMediaObject {
   bytesBase64: string;
 }
 
-export type HouseholdTransferPendingMediaKind = "receipt_draft_create" | "receipt_recovery_photo_upload";
+export type HouseholdTransferPendingMediaKind = "receipt_draft_create" | "receipt_manual_intake_recover" | "receipt_recovery_photo_upload";
 
 export interface HouseholdTransferPendingMediaObject {
   operationId: string;
@@ -410,7 +410,7 @@ function decodeMediaObjects(media: Record<string, unknown>): HouseholdTransferMe
 }
 
 function pendingMediaKind(value: string): value is HouseholdTransferPendingMediaKind {
-  return value === "receipt_draft_create" || value === "receipt_recovery_photo_upload";
+  return value === "receipt_draft_create" || value === "receipt_manual_intake_recover" || value === "receipt_recovery_photo_upload";
 }
 
 export function decodeHouseholdTransferPendingMediaObjects(

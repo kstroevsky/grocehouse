@@ -2,7 +2,7 @@ import {
   createManualReceiptDraftRequestSchema,
   type CreateManualReceiptDraftRequest,
 } from "@groceries/contracts";
-import { manualReceiptOperationId } from "../localDb/receiptSessionSource";
+import { manualReceiptOperationId, manualReceiptRecoveryOperationId, isManualReceiptSource } from "../localDb/receiptSessionSource";
 import type { StocktakeSession } from "@groceries/domain";
 
 export type OutboxState = "pending" | "sending" | "failed";
@@ -59,6 +59,27 @@ export function manualReceiptDraftPayload(payload: unknown, operationId: string)
     throw new InvalidOutboxOperationError(`Outbox operation ${operationId} has invalid manual purchase data`);
   }
   return { sessionId, evidence: parsed.data };
+}
+
+export interface ManualReceiptRecoveryPayload extends ReceiptDraftCreatePayload {
+  evidence: ManualReceiptEvidence;
+}
+
+export function manualReceiptRecoveryPayload(payload: unknown, operationId: string): ManualReceiptRecoveryPayload {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    throw new InvalidOutboxOperationError(`Outbox operation ${operationId} has invalid manual recovery data`);
+  }
+  const record = payload as Record<string, unknown>;
+  const sessionId = requiredString(record, "sessionId", operationId);
+  const uri = requiredString(record, "uri", operationId);
+  const originalName = requiredString(record, "originalName", operationId);
+  const parsed = createManualReceiptDraftRequestSchema.omit({ operationId: true }).safeParse(record.evidence);
+  if (operationId !== manualReceiptRecoveryOperationId(sessionId) || operationId.length > 200
+    || isManualReceiptSource(uri) || !parsed.success
+    || Object.keys(record).some(key => !["sessionId", "uri", "originalName", "evidence"].includes(key))) {
+    throw new InvalidOutboxOperationError(`Outbox operation ${operationId} has invalid manual recovery data`);
+  }
+  return { sessionId, uri, originalName, evidence: parsed.data };
 }
 
 export interface StockActionPayload {
@@ -189,10 +210,31 @@ export interface ReceiptRecoveryRejectionPayload {
   productMatchRevision: number;
 }
 
+const RECEIPT_WORK_OUTBOX_KINDS = new Set([
+  "receipt_draft_create",
+  "receipt_manual_draft_create",
+  "receipt_manual_intake_recover",
+  "confirm_purchase",
+  "receipt_duplicate_review",
+  "receipt_line_amount",
+  "receipt_printed_total",
+  "receipt_product_resolution",
+  "receipt_barcode_lookup",
+  "receipt_external_product_choose",
+  "receipt_recovery_photo_upload",
+  "receipt_recovery_assignment",
+  "receipt_recovery_rejection",
+]);
+
+export function isReceiptWorkOutboxKind(kind: string): boolean {
+  return RECEIPT_WORK_OUTBOX_KINDS.has(kind);
+}
+
 export type ReplayDispatchResult =
   | { kind: "confirm_purchase"; result: unknown; payload: ConfirmPurchasePayload }
   | { kind: "receipt_draft_create"; result: unknown; payload: ReceiptDraftCreatePayload }
   | { kind: "receipt_manual_draft_create"; result: unknown; payload: ManualReceiptDraftCreatePayload }
+  | { kind: "receipt_manual_intake_recover"; result: unknown; payload: ManualReceiptRecoveryPayload }
   | { kind: "receipt_duplicate_review"; result: unknown; payload: ReceiptDuplicateReviewPayload }
   | { kind: "receipt_line_amount"; result: unknown; payload: ReceiptLineAmountPayload }
   | { kind: "receipt_printed_total"; result: unknown; payload: ReceiptPrintedTotalPayload }
@@ -219,6 +261,7 @@ export interface ReplayTransport {
     args: ReceiptDraftCreatePayload & { operationId: string; eventAt: string; attempts: number },
   ): Promise<unknown>;
   createManualReceiptDraft(args: CreateManualReceiptDraftRequest): Promise<unknown>;
+  recoverFailedReceiptIntake(intakeId: string, args: CreateManualReceiptDraftRequest): Promise<unknown>;
   resolveDuplicateReview(args: ReceiptDuplicateReviewPayload & { operationId: string; eventAt: string }): Promise<unknown>;
   updateDraftLineAmount(args: ReceiptLineAmountPayload & { operationId: string; eventAt: string }): Promise<unknown>;
   updateDraftPrintedTotal(args: ReceiptPrintedTotalPayload & { operationId: string; eventAt: string }): Promise<unknown>;
@@ -400,6 +443,11 @@ export async function dispatchOutboxOperation(
     if (!request.success) throw new InvalidOutboxOperationError(`Outbox operation ${row.operation_id} has invalid manual purchase identity`);
     const result = await transport.createManualReceiptDraft(request.data);
     return { kind: "receipt_manual_draft_create", result, payload: command };
+  }
+  if (row.kind === "receipt_manual_intake_recover") {
+    const command = manualReceiptRecoveryPayload(payload, row.operation_id);
+    const result = await transport.recoverFailedReceiptIntake(command.sessionId, { ...command.evidence, operationId: row.operation_id });
+    return { kind: "receipt_manual_intake_recover", result, payload: command };
   }
   if (row.kind === "receipt_draft_create") {
     const command: ReceiptDraftCreatePayload = {

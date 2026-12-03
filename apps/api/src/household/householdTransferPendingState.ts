@@ -24,6 +24,7 @@ export interface HouseholdTransferPendingState {
 const SUPPORTED_PENDING_KINDS = new Set([
   "receipt_draft_create",
   "receipt_manual_draft_create",
+  "receipt_manual_intake_recover",
   "confirm_purchase",
   "receipt_duplicate_review",
   "receipt_line_amount",
@@ -91,6 +92,17 @@ function decodePendingOperation(value: unknown, index: number): HouseholdTransfe
       throw new Error(`${label} has invalid manual purchase data`);
     }
   }
+  if (kind === "receipt_manual_intake_recover") {
+    const payload = objectValue(parsedPayload, `${label}.payloadJson`);
+    const sessionId = requiredString(payload.sessionId, `${label}.sessionId`);
+    const uri = requiredString(payload.uri, `${label}.uri`);
+    requiredString(payload.originalName, `${label}.originalName`);
+    if (operationId !== `receipt-manual-recovery:${sessionId}` || operationId.length > 200 || uri === "manual:purchase"
+      || Object.keys(payload).some(key => !["sessionId", "uri", "originalName", "evidence"].includes(key))
+      || !createManualReceiptDraftRequestSchema.omit({ operationId: true }).safeParse(payload.evidence).success) {
+      throw new Error(`${label} has invalid manual receipt recovery data`);
+    }
+  }
   const payloadHash = requiredString(row.payloadHash, `${label}.payloadHash`);
   if (payloadHash !== pendingPayloadDigest(payloadJson)) throw new Error(`${label}.payloadHash does not match payloadJson`);
   const eventAt = requiredString(row.eventAt, `${label}.eventAt`);
@@ -122,7 +134,7 @@ export function decodeHouseholdTransferPendingOperations(input: unknown): Househ
   for (const operation of operations) {
     if (seen.has(operation.operationId)) throw new Error(`pending operation ${operation.operationId} is duplicated`);
     seen.add(operation.operationId);
-    if (operation.kind === "receipt_draft_create" || operation.kind === "receipt_manual_draft_create") receiptCreationCount += 1;
+    if (operation.kind === "receipt_draft_create" || operation.kind === "receipt_manual_draft_create" || operation.kind === "receipt_manual_intake_recover") receiptCreationCount += 1;
   }
   if (receiptCreationCount > 1) throw new Error("Pending transfer state contains multiple active receipt sessions");
   return operations;

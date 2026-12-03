@@ -7,6 +7,7 @@ import {
   type ReceiptLineCandidate,
 } from "@groceries/domain";
 import type { Database, DatabaseSession } from "../db/client.js";
+import type { ReceiptMediaStore } from "./receiptMediaStore.js";
 import {
   normalizeProductAliasLabel,
   provisionalProductId,
@@ -446,6 +447,7 @@ export async function createManualReceiptDraft(
 
 export async function recoverFailedReceiptIntake(
   db: Database,
+  mediaStore: ReceiptMediaStore,
   access: AccessContext,
   intakeId: string,
   body: CreateManualReceiptDraftRequest,
@@ -467,8 +469,9 @@ export async function recoverFailedReceiptIntake(
       state: string;
       sha256: string;
       media_storage_key: string | null;
+      media_size_bytes: number | string | null;
     } & Record<string, unknown>>(
-      `SELECT i.id, i.draft_id, i.source_id, i.state, s.sha256, s.media_storage_key
+      `SELECT i.id, i.draft_id, i.source_id, i.state, s.sha256, s.media_storage_key, s.media_size_bytes
          FROM receipt_intakes i
          JOIN receipt_sources s ON s.id=i.source_id AND s.household_id=i.household_id
         WHERE i.household_id=$1 AND i.client_intake_id=$2
@@ -479,6 +482,14 @@ export async function recoverFailedReceiptIntake(
     if (!intake) throw apiError(404, "Receipt intake was not found");
     if (intake.state !== "failed") throw apiError(409, "Only a failed receipt intake can be recovered manually");
     if (!intake.media_storage_key) throw apiError(409, "Receipt intake has no retained source media");
+
+    // A media descriptor alone is not evidence that the accepted image still exists.
+    try {
+      const bytes = await mediaStore.read(intake.media_storage_key, intake.sha256);
+      if (bytes.length !== Number(intake.media_size_bytes)) throw new Error("Receipt media size mismatch");
+    } catch {
+      throw apiError(503, "Retained receipt media is unavailable or failed integrity verification");
+    }
 
     const existing = await tx.query(`SELECT id FROM receipt_drafts WHERE id=$1 AND household_id=$2`,
       [intake.draft_id, access.householdId]);

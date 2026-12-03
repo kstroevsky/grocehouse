@@ -104,6 +104,7 @@ import { ReceiptIntakeScreen } from "./src/screens/receiptIntakeScreen";
 import { ReceiptReviewScreen } from "./src/screens/receiptReviewScreen";
 import { useReceiptReviewUiState } from "./src/receipts/review/receiptReviewUiState";
 import {
+  matchesAcceptedReceiptSource,
   normalizeReceiptImageSource,
   releaseNormalizedReceiptImageSource,
   releaseReceiptSource,
@@ -461,6 +462,7 @@ function HouseholdApp(props: {
     setPantry: householdState.setPantry,
     setMessage: actionFeedback.setMessage,
     setScreen: (next) => setScreen(next),
+    matchesAcceptedReceiptSource,
     normalizeReceiptImage: normalizeReceiptImageSource,
     releaseNormalizedReceiptImage: releaseNormalizedReceiptImageSource,
     retainReceiptSource,
@@ -1071,6 +1073,7 @@ function HouseholdApp(props: {
       error={actionFeedback.error}
       onAnalyze={() => receiptMediaActions?.analyzeReceipt()}
       onSubmitManual={(evidence) => receiptMediaActions?.submitManualPurchase(evidence)}
+      onCheckManualRecovery={() => receiptMediaActions?.checkManualRecovery() ?? Promise.resolve(false)}
       onRetryManual={() => receiptState.session?.server_draft_id ? receiptReviewActions?.resumeReview() : receiptMediaActions?.retryManualPurchase()}
       onTakePhoto={() => receiptMediaActions?.takeReceipt()}
       onChooseImage={() => receiptMediaActions?.chooseReceipt()}

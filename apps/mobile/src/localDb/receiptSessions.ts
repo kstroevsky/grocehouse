@@ -1,9 +1,9 @@
 import type { SQLiteDatabase } from "expo-sqlite";
 import type { AccessContext } from "../household/accessContext";
 import { activeReceiptSessionKey } from "./keys";
-import { enqueueOperation } from "./outboxStore";
-import { manualReceiptDraftPayload, type ManualReceiptEvidence } from "../offline/outbox";
-import { MANUAL_RECEIPT_SOURCE_URI, MANUAL_RECEIPT_SOURCE_NAME, isManualReceiptSource, manualReceiptOperationId } from "./receiptSessionSource";
+import { enqueueOperation, outboxOperation } from "./outboxStore";
+import { manualReceiptDraftPayload, manualReceiptRecoveryPayload, serializeOutboxPayload, type ManualReceiptEvidence } from "../offline/outbox";
+import { MANUAL_RECEIPT_SOURCE_URI, MANUAL_RECEIPT_SOURCE_NAME, isManualReceiptSource, manualReceiptOperationId, manualReceiptRecoveryOperationId } from "./receiptSessionSource";
 
 export type ReceiptSessionStatus = "selected" | "review" | "confirmed";
 
@@ -16,6 +16,7 @@ export interface ReceiptSessionRow {
   status: ReceiptSessionStatus;
   confirm_operation_id: string | null;
   updated_at: string;
+  pending_manual_recovery?: number;
 }
 
 function localId(prefix: string): string {
@@ -31,8 +32,8 @@ export async function createReceiptSession(
   const now = new Date().toISOString();
   await db.withExclusiveTransactionAsync(async (transaction) => {
     const active = await activeReceiptSession(transaction, access);
-    if (active && isManualReceiptSource(active.source_uri)) {
-      throw new Error("Finish the active manual purchase before selecting a receipt image.");
+    if (active && (isManualReceiptSource(active.source_uri) || active.pending_manual_recovery)) {
+      throw new Error("Finish the active manual purchase or receipt recovery before selecting a receipt image.");
     }
     await transaction.runAsync(
       `INSERT INTO receipt_sessions(household_id,member_id,id,source_uri,source_name,status,updated_at)
@@ -77,7 +78,7 @@ export async function createManualReceiptSession(
     }
     const unresolvedIntake = await transaction.getFirstAsync<{ operation_id: string }>(
       `SELECT operation_id FROM outbox_items WHERE household_id=? AND member_id=?
-        AND kind IN ('receipt_draft_create','receipt_manual_draft_create') LIMIT 1`,
+        AND kind IN ('receipt_draft_create','receipt_manual_draft_create','receipt_manual_intake_recover') LIMIT 1`,
       access.householdId, access.memberId,
     );
     if (unresolvedIntake) throw new Error("Resolve the queued receipt before starting a manual purchase.");
@@ -97,6 +98,54 @@ export async function createManualReceiptSession(
   };
 }
 
+export async function queueManualReceiptRecovery(
+  db: SQLiteDatabase,
+  access: AccessContext,
+  sessionId: string,
+  evidence: ManualReceiptEvidence,
+  expectedSource: { uri: string; name: string },
+): Promise<ReceiptSessionRow> {
+  const operationId = manualReceiptRecoveryOperationId(sessionId);
+  await db.withExclusiveTransactionAsync(async (transaction) => {
+    const session = await activeReceiptSession(transaction, access);
+    if (!session || session.id !== sessionId || session.status !== "selected" || session.server_draft_id || isManualReceiptSource(session.source_uri)) {
+      throw new Error("The selected receipt is no longer available for manual recovery.");
+    }
+    if (session.source_uri !== expectedSource.uri || session.source_name !== expectedSource.name) {
+      throw new Error("The selected receipt changed during manual recovery.");
+    }
+    const payload = manualReceiptRecoveryPayload({ sessionId, uri: session.source_uri, originalName: session.source_name, evidence }, operationId);
+    const existing = await outboxOperation(transaction, access, operationId);
+    const serialized = serializeOutboxPayload(payload);
+    if (existing) {
+      if (existing.kind !== "receipt_manual_intake_recover" || existing.payload_json !== serialized.payloadJson || existing.payload_hash !== serialized.payloadHash) {
+        throw new Error("The queued manual recovery already has different purchase evidence.");
+      }
+      return;
+    }
+    const imageId = `receipt-draft:${sessionId}`;
+    const image = await outboxOperation(transaction, access, imageId);
+    if (!image || image.kind !== "receipt_draft_create" || image.state === "sending") {
+      throw new Error("Receipt analysis must finish before manual recovery can be queued.");
+    }
+    const original = serializeOutboxPayload({ sessionId, uri: session.source_uri, originalName: session.source_name });
+    if (image.payload_json !== original.payloadJson || image.payload_hash !== original.payloadHash) {
+      throw new Error("The selected receipt image differs from the original analysis source. Retry the original analysis before manual recovery.");
+    }
+    // Replace the command in place so later queued work cannot overtake the recovery.
+    const updated = await transaction.runAsync(
+      `UPDATE outbox_items SET operation_id=?, kind='receipt_manual_intake_recover', payload_json=?, payload_hash=?,
+        event_at=?, state='pending', attempts=0, last_error=NULL, next_retry_at=NULL
+        WHERE household_id=? AND member_id=? AND operation_id=? AND kind='receipt_draft_create' AND state IN ('pending','failed')`,
+      operationId, serialized.payloadJson, serialized.payloadHash, new Date().toISOString(), access.householdId, access.memberId, imageId,
+    );
+    if (updated.changes !== 1) throw new Error("Receipt analysis changed during manual recovery.");
+  });
+  const session = await receiptSession(db, access, sessionId);
+  if (!session) throw new Error("The recovered receipt session could not be loaded.");
+  return session;
+}
+
 export async function replaceReceiptSessionSource(
   db: SQLiteDatabase,
   access: AccessContext,
@@ -105,11 +154,14 @@ export async function replaceReceiptSessionSource(
 ): Promise<ReceiptSessionRow> {
   const current = await receiptSession(db, access, sessionId);
   if (current && isManualReceiptSource(current.source_uri)) throw new Error("Manual purchase sessions have no receipt image.");
+  if (current?.pending_manual_recovery) throw new Error("Finish the queued manual recovery before replacing its source.");
   const updatedAt = new Date().toISOString();
   const updated = await db.runAsync(
     `UPDATE receipt_sessions
         SET source_uri=?, source_name=?, updated_at=?
-      WHERE household_id=? AND member_id=? AND id=? AND status IN ('selected','review')`,
+      WHERE household_id=? AND member_id=? AND id=? AND status IN ('selected','review')
+        AND NOT EXISTS (SELECT 1 FROM outbox_items o WHERE o.household_id=receipt_sessions.household_id
+          AND o.member_id=receipt_sessions.member_id AND o.operation_id='receipt-manual-recovery:' || receipt_sessions.id)`,
     source.uri,
     source.name,
     updatedAt,
@@ -156,20 +208,22 @@ export async function markReceiptForReview(
 export async function reconcileReceiptDraftSession(
   db: SQLiteDatabase,
   access: AccessContext,
-  args: { sessionId: string; operationId: string; serverDraftId: string },
+  args: {
+    sessionId: string;
+    operationId: string;
+    serverDraftId: string;
+    confirmed?: boolean;
+    expected: { source_uri: string; source_name: string; payload_json: string; payload_hash: string };
+  },
 ): Promise<ReceiptSessionRow> {
   let reconciled: ReceiptSessionRow | null = null;
   await db.withExclusiveTransactionAsync(async (transaction) => {
-    const current = await transaction.getFirstAsync<Pick<ReceiptSessionRow, "status" | "server_draft_id">>(
-      `SELECT status, server_draft_id
-         FROM receipt_sessions
-        WHERE household_id=? AND member_id=? AND id=?`,
-      access.householdId,
-      access.memberId,
-      args.sessionId,
-    );
-    if (!current || current.status !== "selected") {
+    const current = await activeReceiptSession(transaction, access);
+    if (!current || current.id !== args.sessionId || current.status !== "selected") {
       throw new Error(`Receipt session ${args.sessionId} is not available for intake reconciliation`);
+    }
+    if (current.source_uri !== args.expected.source_uri || current.source_name !== args.expected.source_name) {
+      throw new Error(`Receipt session ${args.sessionId} source changed during intake reconciliation`);
     }
     if (current.server_draft_id && current.server_draft_id !== args.serverDraftId) {
       throw new Error(`Receipt session ${args.sessionId} is already bound to another server draft`);
@@ -178,10 +232,13 @@ export async function reconcileReceiptDraftSession(
     const cleared = await transaction.runAsync(
       `DELETE FROM outbox_items
         WHERE household_id=? AND member_id=? AND operation_id=?
-          AND kind='receipt_draft_create' AND state IN ('pending','failed')`,
+          AND kind='receipt_draft_create' AND state IN ('pending','failed')
+          AND payload_json=? AND payload_hash=?`,
       access.householdId,
       access.memberId,
       args.operationId,
+      args.expected.payload_json,
+      args.expected.payload_hash,
     );
     if (cleared.changes !== 1) {
       throw new Error(`Receipt draft operation ${args.operationId} changed during intake reconciliation`);
@@ -189,9 +246,10 @@ export async function reconcileReceiptDraftSession(
 
     const updated = await transaction.runAsync(
       `UPDATE receipt_sessions
-          SET server_draft_id=?, status='review', confirm_operation_id=?, updated_at=?
+          SET server_draft_id=?, status=?, confirm_operation_id=?, updated_at=?
         WHERE household_id=? AND member_id=? AND id=? AND status='selected'`,
       args.serverDraftId,
+      args.confirmed ? "confirmed" : "review",
       `confirm:${args.serverDraftId}`,
       new Date().toISOString(),
       access.householdId,
@@ -200,6 +258,12 @@ export async function reconcileReceiptDraftSession(
     );
     if (updated.changes !== 1) {
       throw new Error(`Receipt session ${args.sessionId} changed during intake reconciliation`);
+    }
+    if (args.confirmed) {
+      await transaction.runAsync(
+        `DELETE FROM local_meta WHERE key=? AND value=?`,
+        activeReceiptSessionKey(access), args.sessionId,
+      );
     }
     reconciled = await transaction.getFirstAsync<ReceiptSessionRow>(
       `SELECT * FROM receipt_sessions WHERE household_id=? AND member_id=? AND id=?`,
@@ -217,7 +281,8 @@ export async function activeReceiptSession(
   access: AccessContext,
 ): Promise<ReceiptSessionRow | null> {
   return db.getFirstAsync<ReceiptSessionRow>(
-    `SELECT s.*
+    `SELECT s.*, EXISTS (SELECT 1 FROM outbox_items o WHERE o.household_id=s.household_id
+        AND o.member_id=s.member_id AND o.operation_id='receipt-manual-recovery:' || s.id) AS pending_manual_recovery
        FROM receipt_sessions s
        JOIN local_meta m ON m.key=? AND m.value=s.id
       WHERE s.household_id=? AND s.member_id=?
@@ -234,7 +299,9 @@ export async function receiptSession(
   id: string,
 ): Promise<ReceiptSessionRow | null> {
   return db.getFirstAsync<ReceiptSessionRow>(
-    `SELECT * FROM receipt_sessions WHERE household_id=? AND member_id=? AND id=?`,
+    `SELECT s.*, EXISTS (SELECT 1 FROM outbox_items o WHERE o.household_id=s.household_id
+        AND o.member_id=s.member_id AND o.operation_id='receipt-manual-recovery:' || s.id) AS pending_manual_recovery
+      FROM receipt_sessions s WHERE s.household_id=? AND s.member_id=? AND s.id=?`,
     access.householdId,
     access.memberId,
     id,

@@ -15,6 +15,7 @@ import { loadOpenStocktake, loadStocktake } from "./inventory/stocktakeRead.js";
 import type { StocktakePhotoAnalyzer } from "./inventory/stocktakePhotoAnalysis.js";
 import {
   createReceiptExtractionService,
+  readReceiptIntakeStatus,
   type ReceiptExtractionStrategy,
   type ReceiptExtractor,
   type ReceiptExtractorIdentity,
@@ -196,7 +197,8 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
     accessFor,
     apiError,
     createManualDraft: (access, body) => createManualReceiptDraft(db, access, body),
-    recoverFailedIntake: (access, intakeId, body) => recoverFailedReceiptIntake(db, access, intakeId, body),
+    readIntake: (householdId, intakeId) => readReceiptIntakeStatus(db, householdId, intakeId),
+    recoverFailedIntake: (access, intakeId, body) => recoverFailedReceiptIntake(db, receiptMediaStore, access, intakeId, body),
   });
 
   const fixtureReceipts = dependencies.fixtureReceipts;

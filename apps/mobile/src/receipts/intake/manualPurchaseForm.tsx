@@ -41,6 +41,7 @@ function parseQuantity(input: string): number | undefined {
 
 export function ManualPurchaseForm(props: {
   disabled: boolean;
+  cancelDisabled?: boolean;
   onSubmit(evidence: ManualReceiptEvidence): void;
   onCancel(): void;
 }) {
@@ -107,7 +108,7 @@ export function ManualPurchaseForm(props: {
       <Button label="Add item" secondary disabled={props.disabled || lines.length >= 100} onPress={() => { setLines((current) => [...current, emptyLine(nextId)]); setNextId((id) => id + 1); }} />
       {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
       <Button label="Review manual purchase" disabled={props.disabled} onPress={submit} />
-      <Button label="Cancel manual entry" secondary disabled={props.disabled} onPress={props.onCancel} />
+      <Button label="Cancel manual entry" secondary disabled={props.cancelDisabled ?? props.disabled} onPress={props.onCancel} />
     </View>
   );
 }

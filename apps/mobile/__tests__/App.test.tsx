@@ -119,6 +119,7 @@ jest.mock("../src/inventory/mobileInventoryUiState", () => ({ useMobileInventory
 jest.mock("../src/offline/mobileQueuedChanges", () => ({ createMobileQueuedChangesActions: jest.fn() }));
 jest.mock("../src/products/productWorkflow", () => ({ useProductWorkflow: jest.fn() }));
 jest.mock("../src/receipts/intake/receiptSource", () => ({
+  matchesAcceptedReceiptSource: jest.fn(() => true),
   normalizeReceiptImageSource: jest.fn(async (source: { uri: string; originalName: string }) => source),
   releaseNormalizedReceiptImageSource: jest.fn(),
   releaseReceiptSource: jest.fn(),
@@ -546,6 +547,7 @@ beforeEach(() => {
       analyzeReceipt: jest.fn(),
       submitManualPurchase: jest.fn(),
       retryManualPurchase: jest.fn(),
+      checkManualRecovery: jest.fn(),
       chooseReceipt: jest.fn(),
       takeReceipt: jest.fn(),
       chooseReceiptReplacement: jest.fn(),
