@@ -42,6 +42,12 @@ export interface HouseholdTransferChunkDescriptor {
   sha256: string;
 }
 
+export interface HouseholdTransferImportReader {
+  sizeBytes: number;
+  // Chunks are untrusted until iteration finishes successfully and verifies the archive digest.
+  chunks: AsyncIterable<Buffer>;
+}
+
 export class HouseholdTransferSessionNotFoundError extends Error {}
 export class HouseholdTransferSessionValidationError extends Error {}
 export class HouseholdTransferSessionConflictError extends Error {}
@@ -63,6 +69,7 @@ export interface HouseholdTransferStore {
     index: number,
     buffer: Buffer,
   ): Promise<HouseholdTransferChunkDescriptor>;
+  openImport(householdId: string, sessionId: string): Promise<HouseholdTransferImportReader>;
   readCompleteImport(householdId: string, sessionId: string): Promise<Buffer>;
 }
 
@@ -119,6 +126,51 @@ export function expectedChunkSize(metadata: HouseholdTransferSessionMetadata, in
   validateChunkIndex(metadata, index);
   if (index < metadata.chunkCount - 1) return metadata.chunkSizeBytes;
   return metadata.sizeBytes - metadata.chunkSizeBytes * (metadata.chunkCount - 1);
+}
+
+export function createImportReader(
+  metadata: HouseholdTransferSessionMetadata,
+  status: HouseholdTransferImportStatus,
+  readChunk: (index: number) => Promise<Buffer>,
+): HouseholdTransferImportReader {
+  if (!status.complete) {
+    throw new HouseholdTransferSessionConflictError(
+      `Transfer archive is incomplete; missing chunks: ${status.missingChunkIndexes.join(",")}`,
+    );
+  }
+  async function* chunks(): AsyncGenerator<Buffer> {
+    const hash = createHash("sha256");
+    let sizeBytes = 0;
+    for (let index = 0; index < metadata.chunkCount; index += 1) {
+      const chunk = await readChunk(index);
+      if (chunk.length !== expectedChunkSize(metadata, index)) {
+        throw new HouseholdTransferSessionValidationError(`Transfer chunk ${index} has an invalid staged size`);
+      }
+      hash.update(chunk);
+      sizeBytes += chunk.length;
+      yield chunk;
+    }
+    if (sizeBytes !== metadata.sizeBytes || hash.digest("hex") !== metadata.sha256) {
+      throw new HouseholdTransferSessionValidationError("Transfer archive SHA-256 does not match the staged chunks");
+    }
+  }
+  return { sizeBytes: metadata.sizeBytes, chunks: chunks() };
+}
+
+export async function collectImport(reader: HouseholdTransferImportReader): Promise<Buffer> {
+  const archive = Buffer.allocUnsafe(reader.sizeBytes);
+  let offset = 0;
+  for await (const chunk of reader.chunks) {
+    if (chunk.length > archive.length - offset) {
+      throw new HouseholdTransferSessionValidationError("Transfer archive exceeds its declared size");
+    }
+    chunk.copy(archive, offset);
+    offset += chunk.length;
+  }
+  if (offset !== archive.length) {
+    throw new HouseholdTransferSessionValidationError("Transfer archive does not match its declared size");
+  }
+  return archive;
 }
 
 export function parseMetadata(input: string): HouseholdTransferSessionMetadata {
