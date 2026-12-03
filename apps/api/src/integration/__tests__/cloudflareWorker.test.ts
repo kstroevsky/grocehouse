@@ -6,6 +6,7 @@ import type { Database } from "../../db/database.js";
 import { createTestDatabase } from "../../db/testDatabase.js";
 import type { AccessContext } from "../../household/accessContext.js";
 import { issueHouseholdSession } from "../../household/sessionAccess.js";
+import { HOUSEHOLD_TRANSFER_MAX_ARCHIVE_BYTES } from "../../household/householdTransferStoreShared.js";
 import { pngUploadBytes } from "../../testing/receiptImageFixtures.js";
 import {
   createCloudflareWorker,
@@ -17,6 +18,53 @@ const access: AccessContext = {
   householdId: "household:cloudflare-worker",
   memberId: "member:cloudflare-worker",
 };
+
+function testHouseholdTransferBucket(): CloudflareWorkerEnv["HOUSEHOLD_TRANSFER"] {
+  const objects = new Map<string, Uint8Array>();
+  return {
+    async put(key, value, options) {
+      assert.equal(options.onlyIf.get("If-None-Match"), "*");
+      if (objects.has(key)) return null;
+      objects.set(key, Uint8Array.from(value));
+      return {};
+    },
+    async get(key) {
+      const bytes = objects.get(key);
+      if (!bytes) return null;
+      return {
+        size: bytes.byteLength,
+        async arrayBuffer() {
+          return bytes.slice().buffer as ArrayBuffer;
+        },
+      };
+    },
+    async list({ prefix, cursor }) {
+      const keys = [...objects.keys()].filter((key) => key.startsWith(prefix)).sort();
+      const offset = Number(cursor ?? 0);
+      const pageSize = 2;
+      const page = keys.slice(offset, offset + pageSize);
+      const nextOffset = offset + page.length;
+      return {
+        objects: page.map((key) => ({ key })),
+        truncated: nextOffset < keys.length,
+        ...(nextOffset < keys.length ? { cursor: String(nextOffset) } : {}),
+      };
+    },
+    async delete(keys) {
+      for (const key of keys) objects.delete(key);
+    },
+  };
+}
+
+function workerJsonRequest(path: string, token: string, method = "GET", body?: unknown): Request {
+  const headers = new Headers({ authorization: `Bearer ${token}` });
+  const init: RequestInit = { method, headers };
+  if (body !== undefined) {
+    headers.set("content-type", "application/json");
+    init.body = JSON.stringify(body);
+  }
+  return new Request(`https://worker.example${path}`, init);
+}
 
 function receiptRequest(url: string, authorization: string, bytes: Buffer) {
   const form = new FormData();
@@ -80,6 +128,7 @@ test("Cloudflare Worker composes Hyperdrive-shaped database access and R2 receip
   const queuedMessages: ReceiptExtractionQueueMessage[] = [];
   const env: CloudflareWorkerEnv = {
     HYPERDRIVE: { connectionString: "postgres://hyperdrive.example.invalid/grocehouse" },
+    HOUSEHOLD_TRANSFER: testHouseholdTransferBucket(),
     RECEIPT_MEDIA: {
       async put(storageKey, bytes) {
         retainedObjects.set(storageKey, Uint8Array.from(bytes));
@@ -262,6 +311,7 @@ test("Cloudflare Worker builds remote receipt extraction from environment bindin
   const queuedMessages: ReceiptExtractionQueueMessage[] = [];
   const env: CloudflareWorkerEnv = {
     HYPERDRIVE: { connectionString: "postgres://hyperdrive.example.invalid/grocehouse" },
+    HOUSEHOLD_TRANSFER: testHouseholdTransferBucket(),
     RECEIPT_MEDIA: {
       async put(storageKey, bytes) {
         retainedObjects.set(storageKey, Uint8Array.from(bytes));
@@ -380,6 +430,7 @@ test("Cloudflare Worker scopes recovery photo inference and retries without inve
   const retainedObjects = new Map<string, Uint8Array>();
   const baseEnv: CloudflareWorkerEnv = {
     HYPERDRIVE: { connectionString: "postgres://hyperdrive.example.invalid/grocehouse" },
+    HOUSEHOLD_TRANSFER: testHouseholdTransferBucket(),
     RECEIPT_MEDIA: {
       async put(storageKey, bytes) {
         retainedObjects.set(storageKey, Uint8Array.from(bytes));
@@ -556,6 +607,7 @@ test("Cloudflare Worker runs stocktake multi-view analysis through scoped vLLM s
   const retainedObjects = new Map<string, Uint8Array>();
   const baseEnv: CloudflareWorkerEnv = {
     HYPERDRIVE: { connectionString: "postgres://hyperdrive.example.invalid/grocehouse" },
+    HOUSEHOLD_TRANSFER: testHouseholdTransferBucket(),
     RECEIPT_MEDIA: {
       async put(storageKey, bytes) {
         retainedObjects.set(storageKey, Uint8Array.from(bytes));
@@ -689,6 +741,7 @@ test("Cloudflare Worker rejects partial recovery photo inference configuration",
   });
   const env: CloudflareWorkerEnv = {
     HYPERDRIVE: { connectionString: "postgres://hyperdrive.example.invalid/grocehouse" },
+    HOUSEHOLD_TRANSFER: testHouseholdTransferBucket(),
     RECEIPT_MEDIA: {
       async put() {},
       async get() {
@@ -721,6 +774,7 @@ test("Cloudflare Worker rejects partial remote inference configuration", async (
   });
   const env: CloudflareWorkerEnv = {
     HYPERDRIVE: { connectionString: "postgres://hyperdrive.example.invalid/grocehouse" },
+    HOUSEHOLD_TRANSFER: testHouseholdTransferBucket(),
     RECEIPT_MEDIA: {
       async put() {},
       async get() {
@@ -753,6 +807,7 @@ test("Cloudflare Worker rejects an invalid remote inference timeout", async (con
   });
   const env: CloudflareWorkerEnv = {
     HYPERDRIVE: { connectionString: "postgres://hyperdrive.example.invalid/grocehouse" },
+    HOUSEHOLD_TRANSFER: testHouseholdTransferBucket(),
     RECEIPT_MEDIA: {
       async put() {},
       async get() {
@@ -801,6 +856,7 @@ test("Cloudflare Worker leaves receipt routes disabled until a Worker-safe extra
   });
   const env: CloudflareWorkerEnv = {
     HYPERDRIVE: { connectionString: "postgres://hyperdrive.example.invalid/grocehouse" },
+    HOUSEHOLD_TRANSFER: testHouseholdTransferBucket(),
     RECEIPT_MEDIA: {
       async put() {},
       async get() {
@@ -817,4 +873,183 @@ test("Cloudflare Worker leaves receipt routes disabled until a Worker-safe extra
   );
   assert.equal(response.status, 404);
   assert.equal(closeCalls, 1);
+});
+
+test("Cloudflare Worker serves household transfers from R2 across requests and isolates households", async (context) => {
+  const db = await createTestDatabase();
+  context.after(() => db.close());
+  const otherAccess: AccessContext = {
+    householdId: "household:cloudflare-worker-other",
+    memberId: "member:cloudflare-worker-other",
+  };
+  for (const [householdId, memberId, displayName] of [
+    [access.householdId, access.memberId, "Cloudflare Worker household"],
+    [otherAccess.householdId, otherAccess.memberId, "Other Cloudflare household"],
+  ]) {
+    await db.query("INSERT INTO households(id, display_name) VALUES($1,$2)", [householdId, displayName]);
+    await db.query("INSERT INTO members(id, display_name) VALUES($1,$2)", [memberId, displayName]);
+    await db.query("INSERT INTO household_memberships(household_id, member_id) VALUES($1,$2)", [householdId, memberId]);
+  }
+  const session = await issueHouseholdSession(db, access, new Date(Date.now() + 60_000));
+  const otherSession = await issueHouseholdSession(db, otherAccess, new Date(Date.now() + 60_000));
+  const env: CloudflareWorkerEnv = {
+    HYPERDRIVE: { connectionString: "postgres://hyperdrive.example.invalid/grocehouse" },
+    HOUSEHOLD_TRANSFER: testHouseholdTransferBucket(),
+    RECEIPT_MEDIA: {
+      async put() {},
+      async get() {
+        return null;
+      },
+    },
+  };
+  let closeCalls = 0;
+  let fetchCalls = 0;
+  const makeWorker = () => createCloudflareWorker({
+    async openDatabase(connectionString) {
+      assert.equal(connectionString, env.HYPERDRIVE.connectionString);
+      return {
+        ...db,
+        async close() {
+          closeCalls += 1;
+        },
+      };
+    },
+    createProcessingOwner: () => "cloudflare-worker:transfer-test-owner",
+  });
+  const worker = makeWorker();
+  const restartedWorker = makeWorker();
+  const fetch = async (
+    target: ReturnType<typeof createCloudflareWorker>,
+    path: string,
+    method = "GET",
+    body?: unknown,
+    token = session.token,
+  ) => {
+    fetchCalls += 1;
+    return target.fetch(workerJsonRequest(path, token, method, body), env);
+  };
+
+  const exportResponse = await fetch(worker, "/household/transfer/exports", "POST", { pendingOperations: [] });
+  assert.equal(exportResponse.status, 200, await exportResponse.clone().text());
+  const { transfer: exported } = await exportResponse.json() as {
+    transfer: { sessionId: string; sizeBytes: number; sha256: string; chunkCount: number };
+  };
+  assert.ok(exported.chunkCount > 0);
+
+  const statusResponse = await fetch(restartedWorker, `/household/transfer/exports/${exported.sessionId}`);
+  assert.equal(statusResponse.status, 200, await statusResponse.clone().text());
+  assert.equal((await statusResponse.json() as { transfer: { sessionId: string } }).transfer.sessionId, exported.sessionId);
+
+  const otherHouseholdResponse = await fetch(
+    restartedWorker,
+    `/household/transfer/exports/${exported.sessionId}`,
+    "GET",
+    undefined,
+    otherSession.token,
+  );
+  assert.equal(otherHouseholdResponse.status, 404, await otherHouseholdResponse.clone().text());
+
+  const missingSessionResponse = await fetch(
+    worker,
+    "/household/transfer/exports/00000000-0000-4000-8000-000000000000",
+  );
+  assert.equal(missingSessionResponse.status, 404, await missingSessionResponse.clone().text());
+
+  const invalidImportResponse = await fetch(worker, "/household/transfer/imports", "POST", {
+    sizeBytes: 0,
+    sha256: "invalid",
+  });
+  assert.equal(invalidImportResponse.status, 400, await invalidImportResponse.clone().text());
+
+  const oversizedImportResponse = await fetch(worker, "/household/transfer/imports", "POST", {
+    sizeBytes: HOUSEHOLD_TRANSFER_MAX_ARCHIVE_BYTES + 1,
+    sha256: "a".repeat(64),
+  });
+  assert.equal(oversizedImportResponse.status, 413, await oversizedImportResponse.clone().text());
+
+  const importResponse = await fetch(restartedWorker, "/household/transfer/imports", "POST", {
+    sizeBytes: exported.sizeBytes,
+    sha256: exported.sha256,
+  });
+  assert.equal(importResponse.status, 200, await importResponse.clone().text());
+  const { transfer: imported } = await importResponse.json() as { transfer: { sessionId: string } };
+
+  let firstChunkBytesBase64 = "";
+  for (let index = 0; index < exported.chunkCount; index += 1) {
+    const chunkResponse = await fetch(restartedWorker, `/household/transfer/exports/${exported.sessionId}/chunks/${index}`);
+    assert.equal(chunkResponse.status, 200, await chunkResponse.clone().text());
+    const { chunk } = await chunkResponse.json() as { chunk: { bytesBase64: string } };
+    if (index === 0) firstChunkBytesBase64 = chunk.bytesBase64;
+
+    const uploadPath = `/household/transfer/imports/${imported.sessionId}/chunks/${index}`;
+    const uploadResponse = await fetch(restartedWorker, uploadPath, "PUT", { bytesBase64: chunk.bytesBase64 });
+    assert.equal(uploadResponse.status, 200, await uploadResponse.clone().text());
+
+    if (index === 0) {
+      const replayResponse = await fetch(worker, uploadPath, "PUT", { bytesBase64: chunk.bytesBase64 });
+      assert.equal(replayResponse.status, 200, await replayResponse.clone().text());
+
+      const conflictingBytes = Buffer.from(chunk.bytesBase64, "base64");
+      conflictingBytes[0] = (conflictingBytes[0] ?? 0) ^ 0xff;
+      const conflictResponse = await fetch(worker, uploadPath, "PUT", {
+        bytesBase64: conflictingBytes.toString("base64"),
+      });
+      assert.equal(conflictResponse.status, 409, await conflictResponse.clone().text());
+    }
+  }
+  assert.ok(firstChunkBytesBase64.length > 0);
+
+  const importStatusResponse = await fetch(worker, `/household/transfer/imports/${imported.sessionId}`);
+  assert.equal(importStatusResponse.status, 200, await importStatusResponse.clone().text());
+  const importStatus = (await importStatusResponse.json() as {
+    transfer: { complete: boolean; missingChunkIndexes: number[] };
+  }).transfer;
+  assert.equal(importStatus.complete, true);
+  assert.deepEqual(importStatus.missingChunkIndexes, []);
+
+  const finalizeResponse = await fetch(
+    restartedWorker,
+    `/household/transfer/imports/${imported.sessionId}/finalize`,
+    "POST",
+  );
+  assert.equal(finalizeResponse.status, 200, await finalizeResponse.clone().text());
+  assert.ok((await finalizeResponse.json() as { result: unknown }).result);
+  assert.equal(closeCalls, fetchCalls);
+});
+
+test("Cloudflare Worker rejects missing and invalid household transfer R2 bindings before opening Hyperdrive", async () => {
+  let openDatabaseCalls = 0;
+  const worker = createCloudflareWorker({
+    async openDatabase() {
+      openDatabaseCalls += 1;
+      throw new Error("Hyperdrive should not be opened for invalid Worker bindings");
+    },
+  });
+  const baseEnv = {
+    HYPERDRIVE: { connectionString: "postgres://hyperdrive.example.invalid/grocehouse" },
+    RECEIPT_MEDIA: {
+      async put() {},
+      async get() {
+        return null;
+      },
+    },
+  };
+  const missingBindingEnv = {
+    ...baseEnv,
+    HOUSEHOLD_TRANSFER: undefined,
+  } as unknown as CloudflareWorkerEnv;
+  await assert.rejects(
+    worker.fetch(new Request("https://worker.example/health"), missingBindingEnv),
+    /Cloudflare HOUSEHOLD_TRANSFER binding must be an R2 bucket/,
+  );
+
+  const invalidBindingEnv = {
+    ...baseEnv,
+    HOUSEHOLD_TRANSFER: {},
+  } as unknown as CloudflareWorkerEnv;
+  await assert.rejects(
+    worker.fetch(new Request("https://worker.example/health"), invalidBindingEnv),
+    /Cloudflare HOUSEHOLD_TRANSFER binding must be an R2 bucket/,
+  );
+  assert.equal(openDatabaseCalls, 0);
 });

@@ -12,6 +12,10 @@ import {
   type VllmStocktakePhotoAnalysisFetcher,
 } from "./inference/vllmStocktakePhotoAnalysis.js";
 import type { P1RouteDependencies } from "./p1.js";
+import {
+  createR2HouseholdTransferStore,
+  type R2HouseholdTransferBucket,
+} from "./household/householdTransferR2Store.js";
 import type { ReceiptExtractionStrategy } from "./receipts/receiptExtraction.js";
 import type {
   ReceiptMediaObjectBody,
@@ -51,6 +55,7 @@ export interface ReceiptExtractionQueueBatch {
 export interface CloudflareWorkerEnv {
   HYPERDRIVE: HyperdriveBinding;
   RECEIPT_MEDIA: R2ReceiptMediaBucket;
+  HOUSEHOLD_TRANSFER: R2HouseholdTransferBucket;
   RECEIPT_EXTRACTION_QUEUE?: ReceiptExtractionQueue;
   RECEIPT_INFERENCE_ENDPOINT?: string;
   RECEIPT_INFERENCE_TOKEN?: string;
@@ -66,6 +71,20 @@ export interface CloudflareWorkerEnv {
   STOCKTAKE_VLLM_MODEL?: string;
   STOCKTAKE_VLLM_API_KEY?: string;
   STOCKTAKE_VLLM_REQUEST_TIMEOUT_MS?: string;
+}
+
+function householdTransferBucketFromEnv(env: CloudflareWorkerEnv): R2HouseholdTransferBucket {
+  const bucket = env.HOUSEHOLD_TRANSFER;
+  if (
+    !bucket
+    || typeof bucket.put !== "function"
+    || typeof bucket.get !== "function"
+    || typeof bucket.list !== "function"
+    || typeof bucket.delete !== "function"
+  ) {
+    throw new Error("Cloudflare HOUSEHOLD_TRANSFER binding must be an R2 bucket");
+  }
+  return bucket;
 }
 
 function receiptExtractionQueueMessage(body: unknown): ReceiptExtractionQueueMessage {
@@ -215,6 +234,7 @@ export function createCloudflareWorker(dependencies: CloudflareWorkerDependencie
 
   return {
     async fetch(request: Request, env: CloudflareWorkerEnv): Promise<Response> {
+      const householdTransferBucket = householdTransferBucketFromEnv(env);
       const db = await openDatabase(env.HYPERDRIVE.connectionString);
       try {
         const receiptStrategies = dependencies.receiptStrategies
@@ -235,6 +255,7 @@ export function createCloudflareWorker(dependencies: CloudflareWorkerDependencie
           allowLegacyAccess: false,
           requireAuthenticatedSession: true,
           receiptMediaStore: createObjectReceiptMediaStore(createR2ReceiptMediaObjectStore(env.RECEIPT_MEDIA)),
+          householdTransferStore: createR2HouseholdTransferStore(householdTransferBucket),
           processingOwner: createProcessingOwner(),
           ...recoveryPhotoDetection,
           ...stocktakePhotoAnalysis,
