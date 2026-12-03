@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Image, Pressable, Text, TextInput, View } from "react-native";
 import type { ReceiptLineCandidate } from "@groceries/domain";
+import type { ReceiptLineQuantityCorrection } from "@groceries/contracts";
 import {
   recoveryPhotoMediaSource,
   type ExternalProductCandidate,
@@ -15,11 +16,14 @@ import { BarcodeScanner } from "../../ui/barcodeScanner";
 import { euro, formatProductValue, isUnresolvedProductId, quantity } from "../../ui/displayFormatting";
 import type { PendingRecoveryUpload } from "../intake/receiptIntakeWorkflow";
 import { recoveryCropLayout } from "../intake/recoveryCrop";
+import { ReceiptQuantityEditor } from "./receiptQuantityEditor";
 
 export function ReviewSection(props: {
   title: string;
   lines: ReceiptLineCandidate[];
   onSaveAmount?: (line: ReceiptLineCandidate, paidMinor: number, textEntryCharacters: number) => Promise<void>;
+  reviewRevision?: number;
+  onSaveQuantity?: (line: ReceiptLineCandidate, correction: ReceiptLineQuantityCorrection, reviewRevision: number) => Promise<boolean>;
   disabled?: boolean;
 }) {
   if (props.lines.length === 0) return null;
@@ -27,17 +31,20 @@ export function ReviewSection(props: {
     <View>
       <Text style={styles.sectionTitle}>{props.title}</Text>
       {props.lines.map((line) => (
-        props.onSaveAmount
-          ? <EditableReviewLine key={line.id} line={line} onSave={props.onSaveAmount} disabled={props.disabled} />
+        <View key={line.id}>
+          {props.onSaveAmount
+          ? <EditableReviewLine line={line} onSave={props.onSaveAmount} disabled={props.disabled} />
           : (
-            <View style={styles.reviewLine} key={line.id}>
+            <View style={styles.reviewLine}>
               <View style={styles.itemText}>
                 <Text style={styles.strong}>{line.rawText}</Text>
                 <Text style={styles.note}>{line.role}{line.productId?.includes("unknown") ? " · generic" : ""}</Text>
               </View>
               <Text>{euro(line.paidAmount.minor)}</Text>
             </View>
-          )
+          )}
+          <ReceiptQuantityEditor line={line} reviewRevision={props.reviewRevision} onSave={props.onSaveQuantity} disabled={props.disabled} />
+        </View>
       ))}
     </View>
   );

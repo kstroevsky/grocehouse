@@ -9,6 +9,7 @@ import type {
 export type ReceiptReviewOperationKind =
   | "receipt_duplicate_review"
   | "receipt_line_amount"
+  | "receipt_line_quantity"
   | "receipt_printed_total"
   | "receipt_product_resolution";
 
@@ -89,7 +90,9 @@ export function createReceiptQueue<Row extends OutboxRecord>(runtime: ReceiptQue
       payload,
     });
     const dispatched = await runtime.replayThrough(queued.operation_id);
-    if (dispatched) return dispatched.result as ReviewDraft;
+    if (dispatched) return dispatched.kind === "receipt_line_quantity"
+      ? (dispatched.result as { draft: ReviewDraft }).draft
+      : dispatched.result as ReviewDraft;
 
     const remaining = await runtime.getOperation(queued.operation_id);
     if (runtime.activeDraftId() !== draftId) return null;

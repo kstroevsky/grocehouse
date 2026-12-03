@@ -46,6 +46,7 @@ const unexpectedFreshnessTransport = {
   resolveDuplicateReview: async () => { throw new Error("unexpected duplicate review"); },
   updateDraftPrintedTotal: async () => { throw new Error("unexpected printed total edit"); },
   updateDraftLineAmount: async () => { throw new Error("unexpected receipt amount edit"); },
+  updateDraftLineQuantity: async () => { throw new Error("unexpected receipt quantity edit"); },
   resolveDraftLineProduct: async () => { throw new Error("unexpected product resolution"); },
   lookupDraftLineBarcode: async () => { throw new Error("unexpected barcode lookup"); },
   chooseDraftLineSearchProduct: async () => { throw new Error("unexpected catalogue selection"); },
@@ -62,7 +63,7 @@ const unexpectedFreshnessTransport = {
   recordPrintedExpiry: async () => { throw new Error("unexpected printed expiry"); },
   recordFreshnessAssessment: async () => { throw new Error("unexpected freshness assessment"); },
 } satisfies Pick<ReplayTransport,
-  "createReceiptDraft" | "createManualReceiptDraft" | "recoverFailedReceiptIntake" | "resolveDuplicateReview" | "updateDraftPrintedTotal" | "updateDraftLineAmount"
+  "createReceiptDraft" | "createManualReceiptDraft" | "recoverFailedReceiptIntake" | "resolveDuplicateReview" | "updateDraftPrintedTotal" | "updateDraftLineAmount" | "updateDraftLineQuantity"
   | "resolveDraftLineProduct"
   | "lookupDraftLineBarcode" | "chooseDraftLineSearchProduct" | "uploadRecoveryPhoto"
   | "assignRecoveryCandidate" | "rejectRecoveryCandidate" | "recordReceiptRetryAction" | "recordReceiptReviewControlPress"
@@ -1151,4 +1152,31 @@ test("confirmation results rotate only after partial success and complete only a
   assert.equal(confirmationSessionTransition({ confirmation: { fullyConfirmed: false } }), "renew");
   assert.equal(confirmationSessionTransition({ confirmation: { fullyConfirmed: true } }), "complete");
   assert.throws(() => confirmationSessionTransition({ confirmation: {} }), /invalid confirmation result/);
+});
+
+test("quantity correction replay preserves the durable identity and refuses invalid evidence", async () => {
+  const observed: unknown[] = [];
+  const transport: ReplayTransport = {
+    ...unexpectedFreshnessTransport,
+    confirmPurchase: async () => { throw new Error("unexpected confirmation"); },
+    stockAction: async () => { throw new Error("unexpected stock action"); },
+    correctStock: async () => { throw new Error("unexpected stock correction"); },
+    undoMovement: async () => { throw new Error("unexpected undo"); },
+    updateDraftLineQuantity: async (args) => { observed.push(args); return { draft: { id: args.draftId }, recoveryPhotos: [] }; },
+  };
+  const command = {
+    draftId: "draft-1", lineId: "line-1", reviewRevision: 5,
+    acquisitionQuantity: { value: 2, unit: "piece" }, packageQuantity: { value: 500, unit: "g" },
+  };
+  function persisted(payload: object) {
+    const serialized = serializeOutboxPayload(payload);
+    return row({ operation_id: "quantity-operation-1", kind: "receipt_line_quantity", payload_json: serialized.payloadJson, payload_hash: serialized.payloadHash });
+  }
+  const pending = persisted(command);
+  const first = await dispatchOutboxOperation(pending, transport);
+  const second = await dispatchOutboxOperation({ ...pending, attempts: 2 }, transport);
+  assert.deepEqual(first, second);
+  assert.deepEqual(observed, Array(2).fill({ ...command, operationId: pending.operation_id, eventAt: pending.event_at }));
+  await assert.rejects(dispatchOutboxOperation(persisted({ ...command, acquisitionQuantity: { value: 2, unit: "kg" } }), transport), /invalid quantity correction/);
+  assert.equal(observed.length, 2);
 });

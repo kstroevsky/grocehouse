@@ -883,3 +883,36 @@ test("receipt source cleanup runs only after successful durable outbox clearing"
   assert.deepEqual(await createOutboxReplayCoordinator(runtime).replayQueuedOperations(), { succeeded: 1, failed: 0 });
   assert.deepEqual(events.slice(-2), ["clear:receipt", "release-source"]);
 });
+
+test("quantity replay keeps identity until both authoritative reads succeed", async () => {
+  const initial = { id: "draft-quantity", status: "review", reviewRevision: 2 } as Awaited<ReturnType<typeof import("../../api").fetchDraft>>;
+  const latest = { ...initial, status: "confirmed", reviewRevision: 4 };
+  const requests: unknown[] = [];
+  const command = { draftId: initial.id, lineId: "line-a", reviewRevision: 1, acquisitionQuantity: { value: 2, unit: "piece" as const }, packageQuantity: { value: 500, unit: "g" as const } };
+  const serialized = serializeOutboxPayload(command);
+  const queued = { ...row("quantity-replay-1"), kind: "receipt_line_quantity", payload_json: serialized.payloadJson, payload_hash: serialized.payloadHash };
+  let failure: "mutation" | "draft" | "photos" | null = "mutation";
+  const transport = createMobileReplayTransport({
+    updateDraftLineQuantity: async (request) => {
+      requests.push(request);
+      if (failure === "mutation") throw new Error("lost mutation response");
+      return initial;
+    },
+    fetchDraft: async () => {
+      if (failure === "draft") throw new ApiRequestError("review unavailable", 404);
+      return latest;
+    },
+    fetchRecoveryPhotos: async () => {
+      if (failure === "photos") throw new ApiRequestError("photos unavailable", 401);
+      return [];
+    },
+  });
+  for (const stage of ["mutation", "draft", "photos"] as const) {
+    failure = stage;
+    await assert.rejects(dispatchOutboxOperation(queued, transport), error => replayFailureState(error) === "pending");
+  }
+  failure = null;
+  const result = await dispatchOutboxOperation({ ...queued, attempts: 3 }, transport);
+  assert.deepEqual(result.result, { draft: latest, recoveryPhotos: [] });
+  assert.deepEqual(requests, Array(4).fill({ ...command, operationId: queued.operation_id, eventAt: queued.event_at }));
+});

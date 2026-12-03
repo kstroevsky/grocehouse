@@ -9,6 +9,7 @@ import {
   createImageDraft,
   createManualReceiptDraft,
   fetchDraft,
+  fetchRecoveryPhotos,
   fetchReceiptIntakeStatus,
   recoverFailedReceiptIntake,
   createStocktake,
@@ -25,6 +26,7 @@ import {
   stockAction,
   undoMovement,
   updateDraftLineAmount,
+  updateDraftLineQuantity,
   updateDraftPrintedTotal,
   updateStocktakeItem,
   uploadRecoveryPhoto,
@@ -47,6 +49,8 @@ interface MobileReplayTransportDependencies {
   createImageDraft(args: Parameters<typeof createImageDraft>[0]): Promise<unknown>;
   createManualReceiptDraft: typeof createManualReceiptDraft;
   fetchDraft: typeof fetchDraft;
+  fetchRecoveryPhotos: typeof fetchRecoveryPhotos;
+  updateDraftLineQuantity: typeof updateDraftLineQuantity;
   fetchReceiptIntakeStatus: typeof fetchReceiptIntakeStatus;
   recoverFailedReceiptIntake: typeof recoverFailedReceiptIntake;
   uploadRecoveryPhoto(args: Parameters<typeof uploadRecoveryPhoto>[0]): Promise<unknown>;
@@ -138,6 +142,20 @@ export function createMobileReplayTransport(
         eventAt,
         textEntryCharacters,
       ),
+    updateDraftLineQuantity: async (args) => {
+      await (overrides.updateDraftLineQuantity ?? updateDraftLineQuantity)(args);
+      try {
+        const [draft, recoveryPhotos] = await Promise.all([
+          (overrides.fetchDraft ?? fetchDraft)(args.draftId),
+          (overrides.fetchRecoveryPhotos ?? fetchRecoveryPhotos)(args.draftId),
+        ]);
+        if (draft.id !== args.draftId) throw new Error("Receipt review identity changed");
+        return { draft, recoveryPhotos };
+      } catch (reason) {
+        // The mutation committed. Retry with the same identity until reconciliation succeeds.
+        throw new Error("Receipt quantity saved on server; review could not be loaded", { cause: reason });
+      }
+    },
     updateDraftPrintedTotal: ({ draftId, printedTotalMinor, textEntryCharacters, reviewRevision, operationId, eventAt }) =>
       updateDraftPrintedTotal(
         { id: draftId, reviewRevision },

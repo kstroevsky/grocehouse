@@ -243,6 +243,7 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
     apiError,
     loadDraft,
     requireRecoveryPhoto: receiptRecovery.requireRecoveryPhoto,
+    supersedeRecoveryAssignmentsForLine: receiptRecovery.supersedeRecoveryAssignmentsForLine,
   });
 
   registerReceiptProductDecisionRoutes(app, {

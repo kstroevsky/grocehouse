@@ -42,6 +42,9 @@ function runtime(overrides: Partial<ReceiptReviewActionsRuntime> = {}) {
       saveReviewedAmount: async (_, paidMinor, textEntryCharacters) => {
         calls.push(`amount:${paidMinor}:${textEntryCharacters}`);
       },
+      saveReviewedQuantity: async (_, correction, revision) => {
+        calls.push(`quantity:${correction.acquisitionQuantity.value}:${revision}`);
+      },
       rememberProductIdentity: async (_, action) => {
         calls.push(`remember:${action}`);
       },
@@ -90,6 +93,7 @@ test("review edit actions preserve the shared busy wrapper and identity modes", 
 
   await actions.savePrintedTotal(500, 4);
   await actions.saveReviewedAmount(line, 249, 4);
+  assert.equal(await actions.saveReviewedQuantity(line, { acquisitionQuantity: { value: 2, unit: "piece" }, packageQuantity: null }, 3), true);
   await actions.rememberProductIdentity(line);
   await actions.rememberGenericProductIdentity(line);
   await actions.matchProductIdentity(line, product);
@@ -101,6 +105,7 @@ test("review edit actions preserve the shared busy wrapper and identity modes", 
   assert.deepEqual(state.calls, [
     "busy", "printed-total:500:4",
     "busy", "amount:249:4",
+    "busy", "quantity:2:3",
     "busy", "remember:create",
     "busy", "remember:create_generic",
     "busy", "match:product-1",

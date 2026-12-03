@@ -1,5 +1,5 @@
 import type { ReceiptLineCandidate } from "@groceries/domain";
-import type { ReceiptReviewControlPressAction } from "@groceries/contracts";
+import type { ReceiptLineQuantityCorrection, ReceiptReviewControlPressAction } from "@groceries/contracts";
 import type {
   ExternalProductCandidate,
   ProductOption,
@@ -20,6 +20,7 @@ interface ReceiptReviewActionWorkflow {
   rejectRecoveryEvidence(photo: RecoveryPhoto, candidate: RecoveryCandidate): Promise<boolean>;
   savePrintedTotal(printedTotalMinor: number, textEntryCharacters: number): Promise<void>;
   saveReviewedAmount(line: ReceiptLineCandidate, paidMinor: number, textEntryCharacters: number): Promise<void>;
+  saveReviewedQuantity(line: ReceiptLineCandidate, correction: ReceiptLineQuantityCorrection, reviewRevision: number): Promise<void>;
   rememberProductIdentity(line: ReceiptLineCandidate, action: "create" | "create_generic"): Promise<void>;
   matchProductIdentity(line: ReceiptLineCandidate, product: ProductOption): Promise<void>;
   lookupProductBarcode(line: ReceiptLineCandidate, barcode: string, barcodeType?: "upc_e"): Promise<void>;
@@ -98,6 +99,11 @@ export function createReceiptReviewActions(runtime: ReceiptReviewActionsRuntime)
   ): Promise<void> {
     await recordControlPress("save_reviewed_amount");
     await runtime.runBusy(() => runtime.review.saveReviewedAmount(line, paidMinor, textEntryCharacters));
+  }
+
+  async function saveReviewedQuantity(line: ReceiptLineCandidate, correction: ReceiptLineQuantityCorrection, reviewRevision: number): Promise<boolean> {
+    await recordControlPress("save_reviewed_quantity");
+    return runtime.runBusy(() => runtime.review.saveReviewedQuantity(line, correction, reviewRevision));
   }
 
   async function rememberProductIdentity(line: ReceiptLineCandidate): Promise<void> {
@@ -180,6 +186,7 @@ export function createReceiptReviewActions(runtime: ReceiptReviewActionsRuntime)
     rejectRecoveryEvidence,
     savePrintedTotal,
     saveReviewedAmount,
+    saveReviewedQuantity,
     rememberProductIdentity,
     rememberGenericProductIdentity,
     matchProductIdentity,

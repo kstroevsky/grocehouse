@@ -155,7 +155,8 @@ export function createOutboxReplayApplication<
     }
 
     if (
-      dispatched.kind === "receipt_recovery_assignment"
+      dispatched.kind === "receipt_line_quantity"
+      || dispatched.kind === "receipt_recovery_assignment"
       || dispatched.kind === "receipt_recovery_rejection"
     ) {
       const result = dispatched.result as { draft: ReviewDraft; recoveryPhotos: RecoveryPhoto[] };

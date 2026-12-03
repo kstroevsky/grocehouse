@@ -562,6 +562,7 @@ beforeEach(() => {
       rejectRecoveryEvidence: jest.fn(async () => false),
       savePrintedTotal: jest.fn(),
       saveReviewedAmount: jest.fn(),
+      saveReviewedQuantity: jest.fn(async () => true),
       rememberProductIdentity: jest.fn(),
       rememberGenericProductIdentity: jest.fn(),
       matchProductIdentity: jest.fn(),

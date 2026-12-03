@@ -529,3 +529,18 @@ test("duplicate decisions preserve the review revision and update the active dra
   assert.equal(h.updatedDrafts.length, 1);
   assert.deepEqual(h.messages, ["Marked as the same purchase"]);
 });
+
+test("quantity correction rejects a stale editor revision before queueing", async () => {
+  const h = harness();
+  const workflow = createReceiptReviewWorkflow(h.runtime);
+  const correction = { acquisitionQuantity: { value: 2, unit: "piece" as const }, packageQuantity: { value: 500, unit: "g" as const } };
+  await assert.rejects(workflow.saveReviewedQuantity(line(), correction, 1), /Receipt changed while editing/);
+  assert.equal(h.reviewCalls.length, 0);
+  await workflow.saveReviewedQuantity(line(), correction, 2);
+  assert.deepEqual(h.reviewCalls, [{
+    kind: "receipt_line_quantity",
+    payload: { draftId: "draft-a", lineId: "line-a", ...correction, reviewRevision: 2 },
+  }]);
+  assert.equal(h.updatedDrafts.length, 1);
+  assert.deepEqual(h.messages, ["Corrected quantity for MILK"]);
+});

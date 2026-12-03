@@ -1,4 +1,4 @@
-import { createManualReceiptDraftRequestSchema } from "@groceries/contracts";
+import { createManualReceiptDraftRequestSchema, receiptLineQuantityCommandSchema } from "@groceries/contracts";
 import { canonicalJson } from "../canonicalJson.js";
 
 export const HOUSEHOLD_TRANSFER_PENDING_STATE_CONTENT = "mobile_outbox_v1";
@@ -28,6 +28,7 @@ const SUPPORTED_PENDING_KINDS = new Set([
   "confirm_purchase",
   "receipt_duplicate_review",
   "receipt_line_amount",
+  "receipt_line_quantity",
   "receipt_printed_total",
   "receipt_product_resolution",
   "receipt_barcode_lookup",
@@ -85,6 +86,9 @@ function decodePendingOperation(value: unknown, index: number): HouseholdTransfe
     throw new Error(`${label}.payloadJson must contain valid JSON`);
   }
   if (canonicalJson(parsedPayload) !== payloadJson) throw new Error(`${label}.payloadJson must use canonical JSON`);
+  if (kind === "receipt_line_quantity" && !receiptLineQuantityCommandSchema.safeParse(parsedPayload).success) {
+    throw new Error(`${label} has invalid receipt quantity correction data`);
+  }
   if (kind === "receipt_manual_draft_create") {
     const payload = objectValue(parsedPayload, `${label}.payloadJson`);
     const sessionId = requiredString(payload.sessionId, `${label}.sessionId`);

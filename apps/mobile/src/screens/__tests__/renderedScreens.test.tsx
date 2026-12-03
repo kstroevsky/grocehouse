@@ -12,6 +12,7 @@ import { KitchenScreen } from "../kitchenScreen";
 import { ProductDetailScreen } from "../productDetailScreen";
 import { ReceiptIntakeScreen } from "../receiptIntakeScreen";
 import { ReceiptReviewScreen } from "../receiptReviewScreen";
+import { ReceiptQuantityEditor } from "../../receipts/review/receiptQuantityEditor";
 import { StocktakeScreen } from "../stocktakeScreen";
 import { CookScreen, deriveCookInputs, rankRecipeSuggestions } from "../cookScreen";
 import { HouseholdTransferScreen } from "../householdTransferScreen";
@@ -2477,6 +2478,7 @@ test("receipt review exposes confirmation, error feedback and navigation for a r
       onRejectRecoveryEvidence={jest.fn(async () => true)}
       onSavePrintedTotal={onSavePrintedTotal}
       onSaveReviewedAmount={jest.fn(async () => {})}
+      onSaveReviewedQuantity={jest.fn(async () => true)}
       onDecideDuplicate={jest.fn()}
       onRecoverConfirmation={jest.fn()}
       onConfirmPurchase={onConfirmPurchase}
@@ -2486,6 +2488,7 @@ test("receipt review exposes confirmation, error feedback and navigation for a r
   );
 
   expect(screen.getByRole("header", { name: "Review receipt" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Correct quantity for Whole milk" })).toBeTruthy();
   expect(screen.getByRole("alert")).toHaveTextContent("Recovery evidence is temporarily unavailable");
   fireEvent.press(screen.getByRole("button", { name: "Save printed total" }));
   expect(onSavePrintedTotal).toHaveBeenCalledWith(199, 0);
@@ -2536,6 +2539,7 @@ test("receipt review renders and saves a missing printed total before final comp
       onRejectRecoveryEvidence={jest.fn(async () => true)}
       onSavePrintedTotal={onSavePrintedTotal}
       onSaveReviewedAmount={jest.fn(async () => {})}
+      onSaveReviewedQuantity={jest.fn(async () => true)}
       onDecideDuplicate={jest.fn()}
       onRecoverConfirmation={jest.fn()}
       onConfirmPurchase={jest.fn()}
@@ -2595,6 +2599,7 @@ test("receipt review offers source recovery instead of rendering a broken retain
       onRejectRecoveryEvidence={jest.fn(async () => true)}
       onSavePrintedTotal={jest.fn(async () => {})}
       onSaveReviewedAmount={jest.fn(async () => {})}
+      onSaveReviewedQuantity={jest.fn(async () => true)}
       onDecideDuplicate={jest.fn()}
       onRecoverConfirmation={jest.fn()}
       onConfirmPurchase={jest.fn()}
@@ -2965,4 +2970,32 @@ test("manual intake validates editable evidence and submits decimal-comma quanti
   expect(onRetryManual).toHaveBeenCalledTimes(1);
   view.rerender(<ReceiptIntakeScreen {...props} session={{ ...receiptSessionForRender(), source_uri: "manual:purchase", source_name: "Manual purchase", server_draft_id: "draft-manual" }} />);
   expect(screen.getByRole("button", { name: "Continue manual purchase review" })).toBeTruthy();
+});
+
+test("quantity editor preserves its revision and input through unsuccessful saves", async () => {
+  const line = readyReceiptDraft().lines[0]!;
+  const save = jest.fn(async () => false);
+  const props = { line, reviewRevision: 1, onSave: save };
+  const { rerender } = render(<ReceiptQuantityEditor {...props} />);
+  fireEvent.press(screen.getByLabelText("Correct quantity for Whole milk"));
+  fireEvent.changeText(screen.getByLabelText("Acquired quantity for Whole milk"), "1,5");
+  expect(screen.getByLabelText("Save quantity for Whole milk")).toBeDisabled();
+  fireEvent.press(screen.getByLabelText("Acquired quantity for Whole milk unit kg"));
+  rerender(<ReceiptQuantityEditor {...props} reviewRevision={2} />);
+  await act(async () => fireEvent.press(screen.getByLabelText("Save quantity for Whole milk")));
+  expect(save).toHaveBeenCalledWith(line, { acquisitionQuantity: { value: 1.5, unit: "kg" }, packageQuantity: null }, 1);
+  expect(screen.getByLabelText("Acquired quantity for Whole milk")).toHaveProp("value", "1,5");
+  fireEvent.press(screen.getByLabelText("Cancel quantity correction"));
+  fireEvent.press(screen.getByLabelText("Correct quantity for Whole milk"));
+  fireEvent.changeText(screen.getByLabelText("Acquired quantity for Whole milk"), "2");
+  fireEvent.press(screen.getByLabelText("Specify package size"));
+  fireEvent.changeText(screen.getByLabelText("Size of one package for Whole milk"), "500");
+  save.mockResolvedValueOnce(true);
+  await act(async () => fireEvent.press(screen.getByLabelText("Save quantity for Whole milk")));
+  expect(save).toHaveBeenLastCalledWith(line, { acquisitionQuantity: { value: 2, unit: "piece" }, packageQuantity: { value: 500, unit: "g" } }, 2);
+  expect(screen.queryByLabelText("Acquired quantity for Whole milk")).toBeNull();
+  rerender(<ReceiptQuantityEditor {...props} line={{ ...line, confirmationState: "confirmed" }} />);
+  expect(screen.queryByLabelText("Correct quantity for Whole milk")).toBeNull();
+  rerender(<ReceiptQuantityEditor {...props} line={{ ...line, role: "deposit" }} />);
+  expect(screen.queryByLabelText("Correct quantity for Whole milk")).toBeNull();
 });
