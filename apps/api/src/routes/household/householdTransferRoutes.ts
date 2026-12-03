@@ -22,7 +22,7 @@ import {
   HouseholdTransferSessionNotFoundError,
   HouseholdTransferSessionValidationError,
   type HouseholdTransferStore,
-} from "../../household/householdTransferStore.js";
+} from "../../household/householdTransferStoreShared.js";
 import type { ReceiptMediaStore } from "../../receipts/receiptMediaStore.js";
 
 type ApiError = (statusCode: number, message: string) => Error & { statusCode: number };

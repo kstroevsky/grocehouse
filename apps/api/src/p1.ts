@@ -27,7 +27,7 @@ import {
   type RecoveryPhotoDetectorIdentity,
 } from "./receipts/receiptRecovery.js";
 import type { ReceiptMediaStore } from "./receipts/receiptMediaStore.js";
-import type { HouseholdTransferStore } from "./household/householdTransferStore.js";
+import type { HouseholdTransferStore } from "./household/householdTransferStoreShared.js";
 import {
   loadProducts,
   lookupExactOpenFoodFactsProduct,
