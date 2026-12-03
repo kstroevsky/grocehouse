@@ -12,7 +12,8 @@ import {
   HOUSEHOLD_TRANSFER_STOCKTAKE_OBSERVATION_TABLE,
   HOUSEHOLD_TRANSFER_V3_STOCKTAKE_OBSERVATION_COLUMNS,
   householdTransferLogicalBackup,
-  householdTransferMediaBytes,
+  iterateHouseholdTransferMediaBytes,
+  validateHouseholdTransferMedia,
   householdTransferStocktakeObservations,
   type HouseholdTransferBackup,
 } from "./householdTransferBackup.js";
@@ -504,20 +505,22 @@ export async function importHouseholdTransferBackup(
   backup: HouseholdTransferBackup,
 ): Promise<HouseholdTransferImportResult> {
   const logical = householdTransferLogicalBackup(backup);
-  const media = householdTransferMediaBytes(backup);
   const stocktakeObservations = householdTransferStocktakeObservations(backup);
+  // Validate all objects before external writes. Content-addressed media may be
+  // safely reused on retry if a later persistence or database operation fails.
+  validateHouseholdTransferMedia(backup);
+  for (const object of iterateHouseholdTransferMediaBytes(backup)) {
+    const persisted = await mediaStore.persist(object.buffer, object.sha256);
+    if (persisted.storageKey !== object.storageKey || persisted.sizeBytes !== object.sizeBytes) {
+      throw new HouseholdBackupSchemaError("Transfer media store did not preserve the archive media identity");
+    }
+  }
   return db.transaction(async (tx) => {
     await tx.exec("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE");
     await tx.query("SELECT id FROM households WHERE id=$1 FOR UPDATE", [logical.householdId]);
     let observationCounts = { inserted: 0, existing: 0 };
     const baseResult = await importHouseholdBackupTransaction(tx, logical, async () => {
       observationCounts = await importStocktakeObservations(tx, stocktakeObservations);
-      for (const object of media) {
-        const persisted = await mediaStore.persist(object.buffer, object.sha256);
-        if (persisted.storageKey !== object.storageKey || persisted.sizeBytes !== object.sizeBytes) {
-          throw new HouseholdBackupSchemaError("Transfer media store did not preserve the archive media identity");
-        }
-      }
     });
     return {
       insertedRecords: baseResult.insertedRecords + observationCounts.inserted,
