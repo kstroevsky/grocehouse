@@ -9,7 +9,7 @@ import {
 import {
   decodeHouseholdTransferPendingMediaObjects,
   decodeHouseholdTransferBackup,
-  exportHouseholdTransferBackup,
+  streamHouseholdTransferBackup,
   householdTransferBackupSummary,
   householdTransferPendingMedia,
   householdTransferPendingState,
@@ -112,7 +112,7 @@ export function registerHouseholdTransferRoutes(
             error instanceof Error ? error.message : "Pending state is invalid",
           );
         }
-        const backup = await exportHouseholdTransferBackup(
+        const archive = streamHouseholdTransferBackup(
           db,
           receiptMediaStore,
           access.householdId,
@@ -120,7 +120,6 @@ export function registerHouseholdTransferRoutes(
           undefined,
           pendingMedia,
         );
-        const archive = Buffer.from(JSON.stringify(backup), "utf8");
         return { transfer: await transferStore.createExport(access.householdId, archive) };
       } catch (error) {
         transferError(apiError, error);

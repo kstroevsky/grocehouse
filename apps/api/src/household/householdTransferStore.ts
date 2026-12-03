@@ -54,7 +54,7 @@ export class HouseholdTransferSessionConflictError extends Error {}
 export class HouseholdTransferArchiveTooLargeError extends Error {}
 
 export interface HouseholdTransferStore {
-  createExport(householdId: string, archive: Buffer): Promise<HouseholdTransferSessionDescriptor>;
+  createExport(householdId: string, archive: Buffer | AsyncIterable<Buffer>): Promise<HouseholdTransferSessionDescriptor>;
   createImport(householdId: string, input: { sizeBytes: number; sha256: string }): Promise<HouseholdTransferImportStatus>;
   exportStatus(householdId: string, sessionId: string): Promise<HouseholdTransferSessionDescriptor>;
   importStatus(householdId: string, sessionId: string): Promise<HouseholdTransferImportStatus>;
@@ -217,36 +217,34 @@ export function createLocalHouseholdTransferStore(
   async function createSession(
     direction: HouseholdTransferDirection,
     householdId: string,
-    sizeBytes: number,
-    digest: string,
-    writeContents?: (path: string) => Promise<void>,
+    writeContents: (path: string) => Promise<{ sizeBytes: number; sha256: string }>,
   ): Promise<HouseholdTransferSessionMetadata> {
-    validateArchiveIdentity(sizeBytes, digest);
     await cleanupExpiredSessions();
     const sessionId = randomUUID();
-    const createdAt = now();
-    const metadata: HouseholdTransferSessionMetadata = {
-      sessionId,
-      direction,
-      householdId,
-      sizeBytes,
-      sha256: digest,
-      chunkSizeBytes: HOUSEHOLD_TRANSFER_CHUNK_SIZE_BYTES,
-      chunkCount: chunkCount(sizeBytes),
-      createdAt: createdAt.toISOString(),
-      expiresAt: new Date(createdAt.getTime() + ttlMs).toISOString(),
-    };
     const temporaryPath = join(root, `.creating-${sessionId}-${randomUUID()}`);
     await mkdir(temporaryPath, { recursive: false, mode: 0o700 });
     try {
-      await writeContents?.(temporaryPath);
+      const { sizeBytes, sha256: digest } = await writeContents(temporaryPath);
+      validateArchiveIdentity(sizeBytes, digest);
+      const createdAt = now();
+      const metadata: HouseholdTransferSessionMetadata = {
+        sessionId,
+        direction,
+        householdId,
+        sizeBytes,
+        sha256: digest,
+        chunkSizeBytes: HOUSEHOLD_TRANSFER_CHUNK_SIZE_BYTES,
+        chunkCount: chunkCount(sizeBytes),
+        createdAt: createdAt.toISOString(),
+        expiresAt: new Date(createdAt.getTime() + ttlMs).toISOString(),
+      };
       await writeFile(join(temporaryPath, "session.json"), JSON.stringify(metadata), { flag: "wx", mode: 0o600 });
       await rename(temporaryPath, sessionPath(sessionId));
+      return metadata;
     } catch (error) {
       await rm(temporaryPath, { recursive: true, force: true });
       throw error;
     }
-    return metadata;
   }
 
   async function receivedChunkIndexes(metadata: HouseholdTransferSessionMetadata): Promise<number[]> {
@@ -277,16 +275,35 @@ export function createLocalHouseholdTransferStore(
 
   return {
     async createExport(householdId, archive) {
-      const digest = sha256(archive);
-      const metadata = await createSession("export", householdId, archive.length, digest, async (path) => {
-        await writeFile(join(path, "archive.json"), archive, { flag: "wx", mode: 0o600 });
+      const metadata = await createSession("export", householdId, async (path) => {
+        const file = await open(join(path, "archive.json"), "wx", 0o600);
+        const hash = createHash("sha256");
+        let sizeBytes = 0;
+        try {
+          for await (const buffer of Buffer.isBuffer(archive) ? [archive] : archive) {
+            sizeBytes += buffer.length;
+            if (sizeBytes > HOUSEHOLD_TRANSFER_MAX_ARCHIVE_BYTES) {
+              throw new HouseholdTransferArchiveTooLargeError(
+                `Transfer archive exceeds the ${HOUSEHOLD_TRANSFER_MAX_ARCHIVE_BYTES} byte staging limit`,
+              );
+            }
+            await file.writeFile(buffer);
+            hash.update(buffer);
+          }
+          await file.sync();
+        } finally {
+          await file.close();
+        }
+        return { sizeBytes, sha256: hash.digest("hex") };
       });
       return descriptor(metadata);
     },
 
     async createImport(householdId, input) {
-      const metadata = await createSession("import", householdId, input.sizeBytes, input.sha256, async (path) => {
+      validateArchiveIdentity(input.sizeBytes, input.sha256);
+      const metadata = await createSession("import", householdId, async (path) => {
         await mkdir(join(path, "chunks"), { mode: 0o700 });
+        return input;
       });
       return importStatusFor(metadata);
     },

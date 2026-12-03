@@ -11,6 +11,9 @@ import { createTestServer } from "../../testing/testServer.js";
 import {
   createLocalHouseholdTransferStore,
   HOUSEHOLD_TRANSFER_CHUNK_SIZE_BYTES,
+  HOUSEHOLD_TRANSFER_MAX_ARCHIVE_BYTES,
+  HouseholdTransferArchiveTooLargeError,
+  HouseholdTransferSessionValidationError,
   HouseholdTransferSessionNotFoundError,
   type HouseholdTransferSessionDescriptor,
 } from "../householdTransferStore.js";
@@ -748,6 +751,41 @@ test("incomplete or hash-corrupt staged imports do not publish household rows", 
     householdId,
   ]);
   assert.equal(Number(sources.rows[0]?.count), 0);
+});
+
+test("streamed exports publish complete bytes and clean up failed producers", async (context) => {
+  const root = await mkdtemp(join(tmpdir(), "groceries-transport-stream-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  let time = Date.now();
+  const store = createLocalHouseholdTransferStore(root, { now: () => new Date(time) });
+  const first = Buffer.alloc(HOUSEHOLD_TRANSFER_CHUNK_SIZE_BYTES - 1, 0xa5);
+  const second = Buffer.from("ä 🧀");
+  const expected = Buffer.concat([first, second]);
+  const session = await store.createExport(householdId, (async function* () {
+    yield first;
+    yield Buffer.alloc(0);
+    time += 1000;
+    yield second;
+  })());
+  assert.equal(session.sizeBytes, expected.length);
+  assert.equal(session.sha256, sha256(expected));
+  assert.equal(session.chunkCount, 2);
+  const reopened = createLocalHouseholdTransferStore(root, { now: () => new Date(time) });
+  assert.deepEqual(await reopened.exportStatus(householdId, session.sessionId), session);
+  const chunks = await Promise.all([0, 1].map((index) => reopened.readExportChunk(householdId, session.sessionId, index)));
+  assert.deepEqual(Buffer.concat(chunks.map((chunk) => chunk.buffer)), expected);
+  for (const chunk of chunks) assert.equal(chunk.descriptor.sha256, sha256(chunk.buffer));
+  await assert.rejects(reopened.exportStatus(otherHouseholdId, session.sessionId), HouseholdTransferSessionNotFoundError);
+  await assert.rejects(store.createExport(householdId, (async function* () {
+    yield first;
+    throw new Error("producer failed");
+  })()), /producer failed/);
+  await assert.rejects(store.createExport(householdId, (async function* () {})()), HouseholdTransferSessionValidationError);
+  await assert.rejects(store.createExport(householdId, (async function* () {
+    yield Buffer.from("a");
+    yield Buffer.allocUnsafe(HOUSEHOLD_TRANSFER_MAX_ARCHIVE_BYTES);
+  })()), HouseholdTransferArchiveTooLargeError);
+  assert.deepEqual(await readdir(root), [session.sessionId]);
 });
 
 test("expired staged transfer sessions are removed and cannot be resumed", async (context) => {
