@@ -113,6 +113,12 @@ function harness() {
       activeDraftId = next.id;
     },
     createManualSession: async () => { throw new Error("Unexpected manual session"); },
+    fetchIntakeStatus: async () => { throw new Error("Unexpected intake status lookup"); },
+    matchesAcceptedReceiptSource: () => false,
+    fetchDraft: async () => { throw new Error("Unexpected receipt review lookup"); },
+    clearConfirmedReceipt: () => { throw new Error("Unexpected confirmed receipt"); },
+    refreshRemote: async () => undefined,
+    queueManualRecovery: async () => { throw new Error("Unexpected manual recovery"); },
     createSession: async (source) => receiptSession("session-new", source.uri, source.name),
     replaceSessionSource: async (sessionId, source) => {
       calls.replacedSessionSources.push({ sessionId, source });
@@ -153,7 +159,7 @@ function harness() {
       const next = {
         ...currentSession,
         server_draft_id: draft.id,
-        status: "review" as const,
+        status: draft.status === "confirmed" ? "confirmed" as const : "review" as const,
         confirm_operation_id: `confirm:${draft.id}`,
       };
       currentSession = next;
@@ -165,7 +171,7 @@ function harness() {
     },
     outboxOperation: async (operationId) => {
       calls.lookedUp.push(operationId);
-      return operation;
+      return operation?.operation_id === operationId ? operation : null;
     },
     refreshLocal: async () => {
       calls.refreshed += 1;
@@ -588,7 +594,7 @@ test("queued receipt analysis distinguishes retryable and failed durable operati
           ? "Receipt analysis needs review before it can be tried again."
           : "Receipt image retained locally and analysis queued for retry.",
       ]);
-      assert.deepEqual(h.calls.lookedUp, ["receipt-draft:session-a", "receipt-draft:session-a"]);
+      assert.deepEqual(h.calls.lookedUp, ["receipt-manual-recovery:session-a", "receipt-draft:session-a", "receipt-draft:session-a"]);
       assert.deepEqual(h.calls.screens, []);
       assert.equal(h.calls.refreshed, 2);
     });
@@ -641,4 +647,123 @@ test("receipt analysis completion keeps durable state but does not reopen review
   assert.equal(h.runtime.activeDraftId(), nextDraft.id);
   assert.deepEqual(h.calls.replayed, ["receipt-draft:session-a"]);
   assert.deepEqual(h.calls.screens, []);
+});
+
+
+test("manual recovery requires authoritative failure and keeps the selected intake identity", async () => {
+  const h = harness();
+  const workflow = createReceiptIntakeWorkflow(h.runtime);
+  for (const state of ["pending", "processing", "completed"] as const) {
+    h.runtime.fetchIntakeStatus = async () => ({ intakeId: "session-a", state });
+    await assert.rejects(workflow.checkManualRecovery(), /only after/);
+  }
+  h.runtime.fetchIntakeStatus = async () => ({ intakeId: "another-session", state: "failed" });
+  await assert.rejects(workflow.checkManualRecovery(), /only after/);
+  const source = { originalName: "receipt.jpg", sha256: "a".repeat(64), sizeBytes: 123 };
+  h.runtime.fetchIntakeStatus = async () => ({ intakeId: "session-a", state: "failed", source });
+  await assert.rejects(workflow.checkManualRecovery(), /analysis must finish/);
+  h.setOperation(outboxRow("receipt-draft:session-a", "receipt_draft_create", "failed", canonicalPayloadJson({ sessionId: "session-a", uri: "file://receipt.jpg", originalName: "receipt.jpg" })));
+  await assert.rejects(workflow.checkManualRecovery(), /could not be verified/);
+  h.runtime.matchesAcceptedReceiptSource = (uri, accepted) => uri === "file://receipt.jpg" && accepted === source;
+  assert.equal(await workflow.checkManualRecovery(), true);
+  const evidence = { storeName: "Market", purchasedAt: "2026-12-02T10:00:00.000Z", printedTotalMinor: 199,
+    lines: [{ label: "Apple", quantity: { value: 1, unit: "piece" as const }, paidMinor: 199 }] };
+  h.runtime.queueManualRecovery = async (sessionId, submitted, expectedSource) => {
+    assert.deepEqual(expectedSource, { uri: "file://receipt.jpg", name: "receipt.jpg" });
+    assert.equal(sessionId, "session-a");
+    assert.deepEqual(submitted, evidence);
+    h.setOperation(outboxRow("receipt-manual-recovery:session-a", "receipt_manual_intake_recover"));
+    return { ...receiptSession(), pending_manual_recovery: 1 };
+  };
+  await workflow.submitManualPurchase(evidence);
+  assert.deepEqual(h.calls.replayed, ["receipt-manual-recovery:session-a"]);
+  assert.equal(h.runtime.currentSession()?.pending_manual_recovery, 1);
+  assert.deepEqual(h.calls.enqueued, []);
+  await assert.rejects(workflow.checkManualRecovery(), /already has a queued/);
+  await workflow.analyzeReceipt();
+  assert.deepEqual(h.calls.replayed, ["receipt-manual-recovery:session-a", "receipt-manual-recovery:session-a"]);
+});
+
+
+test("manual recovery reconciles completed OCR without replacing the image command", async () => {
+  const h = harness();
+  const workflow = createReceiptIntakeWorkflow(h.runtime);
+  h.setOperation(outboxRow("receipt-draft:session-a", "receipt_draft_create", "failed"));
+  const draft = reviewDraft("authoritative");
+  h.runtime.fetchIntakeStatus = async () => ({ intakeId: "session-a", state: "completed", draftId: draft.id });
+  h.runtime.fetchDraft = async (id) => { assert.equal(id, draft.id); return draft; };
+  assert.equal(await workflow.checkManualRecovery(), false);
+  assert.deepEqual(h.calls.reconciledDrafts, [{ sessionId: "session-a", operationId: "receipt-draft:session-a", draftId: draft.id }]);
+  assert.equal(h.runtime.currentDraft(), draft);
+  assert.deepEqual(h.calls.screens, ["review"]);
+  assert.deepEqual(h.calls.enqueued, []);
+});
+
+test("manual recovery submission reconciles an already confirmed intake and releases its source afterward", async () => {
+  const h = harness();
+  const workflow = createReceiptIntakeWorkflow(h.runtime);
+  const payload = canonicalPayloadJson({ sessionId: "session-a", uri: "file://receipt.jpg", originalName: "receipt.jpg" });
+  h.setOperation(outboxRow("receipt-draft:session-a", "receipt_draft_create", "failed", payload));
+  h.runtime.fetchIntakeStatus = async () => ({ intakeId: "session-a", state: "failed" });
+  h.runtime.matchesAcceptedReceiptSource = () => true;
+  assert.equal(await workflow.checkManualRecovery(), true);
+  h.runtime.fetchIntakeStatus = async () => ({ intakeId: "session-a", state: "completed", draftId: "confirmed" });
+  h.runtime.fetchDraft = async () => ({ ...reviewDraft("confirmed"), status: "confirmed" });
+  let cleared = 0;
+  let refreshed = 0;
+  h.runtime.clearConfirmedReceipt = () => { cleared += 1; };
+  h.runtime.refreshRemote = async () => { refreshed += 1; };
+  const release = h.runtime.releaseReceiptSource;
+  h.runtime.releaseReceiptSource = (uri) => { assert.equal(h.calls.reconciledDrafts.length, 1); release(uri); };
+  await workflow.submitManualPurchase({ storeName: "Market", purchasedAt: "2026-12-02T10:00:00.000Z", printedTotalMinor: 199,
+    lines: [{ label: "Apple", quantity: { value: 1, unit: "piece" }, paidMinor: 199 }] });
+  assert.equal(h.runtime.currentSession()?.status, "confirmed");
+  assert.deepEqual(h.calls.releasedReceiptSources, ["file://receipt.jpg"]);
+  assert.equal(cleared, 1);
+  assert.equal(refreshed, 1);
+  assert.deepEqual(h.calls.screens, []);
+  assert.deepEqual(h.calls.enqueued, []);
+});
+
+test("manual recovery rejects a mismatched authoritative draft identity", async () => {
+  const h = harness();
+  h.setOperation(outboxRow("receipt-draft:session-a", "receipt_draft_create", "failed"));
+  h.runtime.fetchIntakeStatus = async () => ({ intakeId: "session-a", state: "completed", draftId: "expected" });
+  h.runtime.fetchDraft = async () => reviewDraft("wrong");
+  await assert.rejects(createReceiptIntakeWorkflow(h.runtime).checkManualRecovery(), /identity changed/);
+  assert.deepEqual(h.calls.reconciledDrafts, []);
+  assert.deepEqual(h.calls.releasedReceiptSources, []);
+});
+
+test("manual recovery rejects a changed source or active session during authoritative lookups", async () => {
+  for (const stage of ["status", "draft"] as const) {
+    const h = harness();
+    h.setOperation(outboxRow("receipt-draft:session-a", "receipt_draft_create", "failed"));
+    const replaceSource = () => h.setCurrentSession({ ...receiptSession(), source_uri: "file://replacement.jpg" });
+    h.runtime.fetchIntakeStatus = async () => {
+      if (stage === "status") replaceSource();
+      return { intakeId: "session-a", state: "completed", draftId: "expected" };
+    };
+    h.runtime.fetchDraft = async () => {
+      if (stage === "draft") h.setActiveSessionId("session-b");
+      return reviewDraft("expected");
+    };
+    await assert.rejects(createReceiptIntakeWorkflow(h.runtime).checkManualRecovery(), /selected receipt changed/);
+    assert.deepEqual(h.calls.reconciledDrafts, []);
+    assert.deepEqual(h.calls.releasedReceiptSources, []);
+  }
+});
+
+test("manual recovery cannot replace a sending or missing image command after checking server status", async () => {
+  for (const state of ["sending", null] as const) {
+    const h = harness();
+    h.setOperation(outboxRow("receipt-draft:session-a", "receipt_draft_create", "failed"));
+    h.runtime.fetchIntakeStatus = async () => {
+      h.setOperation(state === null ? null : outboxRow("receipt-draft:session-a", "receipt_draft_create", state));
+      return { intakeId: "session-a", state: "failed" };
+    };
+    await assert.rejects(createReceiptIntakeWorkflow(h.runtime).checkManualRecovery(), /analysis must finish/);
+    assert.deepEqual(h.calls.reconciledDrafts, []);
+    assert.deepEqual(h.calls.enqueued, []);
+  }
 });

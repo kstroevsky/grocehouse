@@ -44,6 +44,7 @@ function actionBindings() {
         submitRecoveryUpload: async () => undefined,
         submitManualPurchase: async () => { throw new Error("Unexpected manual purchase"); },
         retryManualPurchase: async () => { throw new Error("Unexpected manual retry"); },
+        checkManualRecovery: async () => { throw new Error("Unexpected recovery status lookup"); },
         analyzeReceipt: async () => undefined,
       },
       review: {

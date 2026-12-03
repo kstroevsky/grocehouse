@@ -32,6 +32,7 @@ function runtime(overrides: Partial<ReceiptMediaActionsRuntime> = {}) {
       },
       submitManualPurchase: async () => { throw new Error("Unexpected manual purchase"); },
       retryManualPurchase: async () => { throw new Error("Unexpected manual retry"); },
+      checkManualRecovery: async () => { throw new Error("Unexpected recovery status lookup"); },
       analyzeReceipt: async () => {
         calls.push("analyze");
       },

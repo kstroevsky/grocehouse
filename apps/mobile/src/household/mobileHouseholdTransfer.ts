@@ -150,7 +150,7 @@ function validateImportIdentity(
 }
 
 function pendingMediaKind(value: string): value is HouseholdTransferPendingMediaKind {
-  return value === "receipt_draft_create" || value === "receipt_recovery_photo_upload";
+  return value === "receipt_draft_create" || value === "receipt_manual_intake_recover" || value === "receipt_recovery_photo_upload";
 }
 
 function pendingMediaPayload(operation: HouseholdTransferPendingOperation): {
@@ -237,7 +237,7 @@ function materializePendingMedia(
         throw new Error(`Transferred pending media for ${operation.operationId} failed integrity validation`);
       }
       const { payload, originalName } = pendingMediaPayload(operation);
-      const materialized = operation.kind === "receipt_draft_create"
+      const materialized = operation.kind !== "receipt_recovery_photo_upload"
         ? materializeTransferredReceiptSource({
           operationId: operation.operationId,
           sha256: object.sha256,
@@ -251,7 +251,7 @@ function materializePendingMedia(
           bytes,
         });
       cleanup.push(() => {
-        if (operation.kind === "receipt_draft_create") releaseReceiptSource(materialized.uri);
+        if (operation.kind !== "receipt_recovery_photo_upload") releaseReceiptSource(materialized.uri);
         else releaseRecoveryPhotoSource(materialized.uri);
       });
       used.add(operation.operationId);

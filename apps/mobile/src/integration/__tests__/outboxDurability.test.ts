@@ -21,6 +21,7 @@ import {
   markReceiptForReview,
   outboxOperation,
   pendingOutbox,
+  queueManualReceiptRecovery,
   readHouseholdReadCache,
   readPantryCache,
   receiptSession,
@@ -288,6 +289,12 @@ function createForegroundReceiptHarness(
     setActiveSession: (session) => state.setActiveSession(session),
     setActiveDraft: (draft) => state.setActiveDraft(draft),
     createManualSession: async () => { throw new Error("Unexpected manual session"); },
+    fetchIntakeStatus: async () => { throw new Error("Unexpected intake status lookup"); },
+    matchesAcceptedReceiptSource: () => false,
+    fetchDraft: async () => { throw new Error("Unexpected receipt review lookup"); },
+    clearConfirmedReceipt: () => { throw new Error("Unexpected confirmed receipt"); },
+    refreshRemote: async () => undefined,
+    queueManualRecovery: async () => { throw new Error("Unexpected manual recovery"); },
     createSession: async () => {
       throw new Error("Unexpected receipt-session creation during replay regression test");
     },
@@ -574,6 +581,64 @@ test("partial confirmation replay keeps one successor operation after queue clea
       successorOperationId,
     );
     assert.equal(await outboxOperation(testDatabase.database, access, operationId), null);
+  } finally {
+    testDatabase.close();
+    temporary.cleanup();
+  }
+});
+
+test("confirmed manual receipt recovery retains its source until the command clears across restart", async () => {
+  const temporary = temporaryDatabasePath();
+  let testDatabase = await openMigratedDatabase(temporary.filename);
+  const source = { uri: "file:///receipt-sources/recovery.jpg", name: "recovery.jpg" };
+  const evidence = {
+    storeName: "Market",
+    purchasedAt: "2026-12-03T06:00:00.000Z",
+    printedTotalMinor: 199,
+    lines: [{ label: "Apple", paidMinor: 199, quantity: { value: 1, unit: "piece" as const } }],
+  };
+  let sessionId = "";
+  let operationId = "";
+  let dispatched: ReplayDispatchResult;
+  const released: string[] = [];
+
+  try {
+    const session = await createReceiptSession(testDatabase.database, access, source);
+    sessionId = session.id;
+    operationId = `receipt-manual-recovery:${sessionId}`;
+    await enqueueOperation(testDatabase.database, access, {
+      operationId: `receipt-draft:${sessionId}`,
+      kind: "receipt_draft_create",
+      payload: { sessionId, uri: source.uri, originalName: source.name },
+      eventAt: evidence.purchasedAt,
+    });
+    await queueManualReceiptRecovery(testDatabase.database, access, sessionId, evidence, source);
+    dispatched = {
+      kind: "receipt_manual_intake_recover",
+      payload: { sessionId, uri: source.uri, originalName: source.name, evidence },
+      result: { id: "draft-recovered", status: "confirmed" },
+    };
+    const bindings = replayBindings(testDatabase.database, sessionId, dispatched, { failClearOnce: true });
+    bindings.application.releaseReceiptSource = (uri) => { released.push(uri); };
+    assert.equal(await createMobileOutboxReplayCoordinatorFromBindings(bindings).replayThroughOperation(operationId), null);
+    assert.equal((await receiptSession(testDatabase.database, access, sessionId))?.status, "confirmed");
+    assert.equal(await activeReceiptSession(testDatabase.database, access), null);
+    assert.equal((await outboxOperation(testDatabase.database, access, operationId))?.state, "pending");
+    assert.equal(released.length, 0);
+  } finally {
+    testDatabase.close();
+  }
+
+  try {
+    testDatabase = await openMigratedDatabase(temporary.filename);
+    await recoverInterruptedOperations(testDatabase.database, access);
+    const bindings = replayBindings(testDatabase.database, sessionId, dispatched!);
+    bindings.application.releaseReceiptSource = (uri) => { released.push(uri); };
+    assert.equal((await createMobileOutboxReplayCoordinatorFromBindings(bindings).replayThroughOperation(operationId))?.kind, "receipt_manual_intake_recover");
+    assert.equal(await outboxOperation(testDatabase.database, access, operationId), null);
+    assert.equal((await receiptSession(testDatabase.database, access, sessionId))?.status, "confirmed");
+    assert.equal(await activeReceiptSession(testDatabase.database, access), null);
+    assert.deepEqual(released, [source.uri]);
   } finally {
     testDatabase.close();
     temporary.cleanup();

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react-native";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react-native";
 import { eur, type ReceiptLineCandidate, type StocktakeSession } from "@groceries/domain";
 import { SectionList } from "react-native";
 import type { PantryItem, ProductDetail, RecipePreview, ReviewDraft } from "../../api";
@@ -2222,6 +2222,48 @@ test("receipt intake offers source recovery and blocks analysis when retained me
   fireEvent.press(screen.getByRole("button", { name: "Restore receipt image" }));
   expect(onRestoreSource).toHaveBeenCalledTimes(1);
   expect(onAnalyze).not.toHaveBeenCalled();
+});
+
+test("failed receipt manual entry follows preflight and stays bound to its retained source", async () => {
+  const session = receiptSessionForRender();
+  const check = jest.fn(async () => false);
+  const props = {
+    onSubmitManual: jest.fn(), onRetryManual: jest.fn(), session,
+    sourceAvailable: true, busy: false, databaseReady: true, message: null, error: null,
+    onAnalyze: jest.fn(), onTakePhoto: jest.fn(), onChooseImage: jest.fn(),
+    onRestoreSource: jest.fn(), onBack: jest.fn(), onCheckManualRecovery: check,
+  };
+  const view = render(<ReceiptIntakeScreen {...props} />);
+  await act(async () => {
+    fireEvent.press(screen.getByRole("button", { name: "Enter failed receipt manually" }));
+  });
+  expect(check).toHaveBeenCalledTimes(1);
+  expect(screen.queryByLabelText("Store name")).toBeNull();
+  check.mockResolvedValueOnce(true);
+  await act(async () => {
+    fireEvent.press(screen.getByRole("button", { name: "Enter failed receipt manually" }));
+  });
+  expect(screen.getByLabelText("Store name")).toBeTruthy();
+  expect(screen.getByLabelText("Selected receipt image").props.source).toEqual({ uri: session.source_uri });
+  expect(screen.queryByRole("button", { name: "Choose another receipt image" })).toBeNull();
+
+  view.rerender(<ReceiptIntakeScreen {...props} sourceAvailable={false} />);
+  expect(screen.getByRole("button", { name: "Review manual purchase" })).toBeDisabled();
+  expect(screen.getByText("Receipt image is no longer available on this device.")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Cancel manual entry" }));
+  expect(screen.queryByLabelText("Store name")).toBeNull();
+  expect(screen.getByRole("button", { name: "Restore receipt image" })).toBeEnabled();
+
+  view.rerender(<ReceiptIntakeScreen {...props} />);
+  check.mockResolvedValueOnce(true);
+  await act(async () => {
+    fireEvent.press(screen.getByRole("button", { name: "Enter failed receipt manually" }));
+  });
+  expect(screen.getByLabelText("Store name")).toBeTruthy();
+  view.rerender(<ReceiptIntakeScreen {...props} session={{ ...session, source_uri: "file:///replacement.jpg", source_name: "replacement.jpg" }} />);
+  expect(screen.queryByLabelText("Store name")).toBeNull();
+  expect(screen.getByText("replacement.jpg")).toBeTruthy();
+  expect(props.onSubmitManual).not.toHaveBeenCalled();
 });
 
 test("receipt review exposes confirmation, error feedback and navigation for a ready draft", () => {

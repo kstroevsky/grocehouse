@@ -360,3 +360,17 @@ test("receipt review replay keeps draft and recovery evidence updates scoped thr
   assert.deepEqual(h.draftWrites, [nextDraft, nextDraft]);
   assert.deepEqual(h.recoveryPhotos(), [photo]);
 });
+
+
+test("confirmed receipt recovery defers retained source cleanup and protects a newer active session", async () => {
+  const h = harness();
+  h.setActiveSessionGuard(false);
+  const result = { ...draft(), status: "confirmed" as const };
+  const payload = { sessionId: "session-a", uri: "file:///receipt.jpg", originalName: "receipt.jpg", evidence: { storeName: "Market", purchasedAt: "2026-12-02T10:00:00.000Z", printedTotalMinor: 199, lines: [{ label: "Apples", quantity: { value: 1, unit: "piece" as const }, paidMinor: 199 }] } };
+  const cleanup = await createOutboxReplayApplication(h.runtime).apply({ kind: "receipt_manual_intake_recover", payload, result }, { operation_id: "receipt-manual-recovery:session-a" });
+  assert.deepEqual(h.events, ["mark-review:session-a:draft-a", "complete:session-a"]);
+  assert.deepEqual(h.screens, []);
+  assert.equal(typeof cleanup, "function");
+  cleanup?.();
+  assert.equal(h.events.at(-1), "release:file:///receipt.jpg");
+});

@@ -9,6 +9,8 @@ import {
   createImageDraft,
   createManualReceiptDraft,
   fetchDraft,
+  fetchReceiptIntakeStatus,
+  recoverFailedReceiptIntake,
   createStocktake,
   lookupDraftLineBarcode,
   openLot,
@@ -43,6 +45,8 @@ interface MobileReplayTransportDependencies {
   createImageDraft(args: Parameters<typeof createImageDraft>[0]): Promise<unknown>;
   createManualReceiptDraft: typeof createManualReceiptDraft;
   fetchDraft: typeof fetchDraft;
+  fetchReceiptIntakeStatus: typeof fetchReceiptIntakeStatus;
+  recoverFailedReceiptIntake: typeof recoverFailedReceiptIntake;
   uploadRecoveryPhoto(args: Parameters<typeof uploadRecoveryPhoto>[0]): Promise<unknown>;
 }
 
@@ -83,6 +87,21 @@ export function createMobileReplayTransport(
         // Creation succeeded. Keep the same durable identity until review can be loaded.
         throw new Error("Manual purchase saved on server; review could not be loaded", { cause: reason });
       }
+    },
+    recoverFailedReceiptIntake: async (intakeId, args) => {
+      let draftId: string;
+      try {
+        draftId = (await (overrides.recoverFailedReceiptIntake ?? recoverFailedReceiptIntake)(intakeId, args)).id;
+      } catch (reason) {
+        if (!(reason instanceof ApiRequestError) || reason.status !== 409) throw reason;
+        // Another extraction or recovery may have won the intake row lock.
+        const intake = await (overrides.fetchReceiptIntakeStatus ?? fetchReceiptIntakeStatus)(intakeId);
+        if (intake.intakeId !== intakeId || intake.state !== "completed" || !intake.draftId) throw reason;
+        draftId = intake.draftId;
+      }
+      const draft = await (overrides.fetchDraft ?? fetchDraft)(draftId);
+      if (draft.id !== draftId) throw new Error("Recovered receipt review identity changed");
+      return draft;
     },
     confirmPurchase: ({ draftId, reviewRevision, productMatchRevision, lineIds, operationId, eventAt }) =>
       confirmDraft({ id: draftId, reviewRevision, productMatchRevision }, operationId, lineIds, eventAt),
@@ -232,7 +251,7 @@ export interface OutboxReplayRuntime<Row extends OutboxRecord = OutboxRecord> {
   claim(operationId: string): Promise<boolean>;
   dispatch(row: Row): Promise<ReplayDispatchResult>;
   serializeLocalMutation?<T>(work: () => Promise<T>): Promise<T>;
-  apply(dispatched: ReplayDispatchResult, row: Row): Promise<void>;
+  apply(dispatched: ReplayDispatchResult, row: Row): Promise<void | (() => void)>;
   clear(operationId: string): Promise<void>;
   markFailed(operationId: string, error: string): Promise<void>;
   markPending(operationId: string, error: string): Promise<void>;
@@ -299,8 +318,9 @@ export function createOutboxReplayCoordinator<Row extends OutboxRecord>(
     try {
       const dispatched = await runtime.dispatch(row);
       await serializeLocalMutation(async () => {
-        await runtime.apply(dispatched, row);
+        const cleanup = await runtime.apply(dispatched, row);
         await runtime.clear(row.operation_id);
+        cleanup?.();
       });
       if (dispatched.kind === "receipt_recovery_photo_upload") {
         runtime.releaseRecoveryPhotoSource(dispatched.payload.uri);
@@ -312,7 +332,8 @@ export function createOutboxReplayCoordinator<Row extends OutboxRecord>(
         const manualRejection = row.kind === "receipt_manual_draft_create"
           && !(reason instanceof InvalidOutboxOperationError)
           && !(row.attempts === 0 && reason instanceof ApiRequestError && [400, 422].includes(reason.status));
-        if (!manualRejection && replayFailureState(reason) === "failed") {
+        const ambiguousRecovery = row.kind === "receipt_manual_intake_recover" && !(reason instanceof InvalidOutboxOperationError);
+        if (!manualRejection && !ambiguousRecovery && replayFailureState(reason) === "failed") {
           await runtime.markFailed(row.operation_id, message);
         } else {
           await runtime.markPending(row.operation_id, message);

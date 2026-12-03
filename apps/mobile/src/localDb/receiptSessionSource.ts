@@ -9,3 +9,7 @@ export function isManualReceiptSource(uri: string): boolean {
 export function manualReceiptOperationId(sessionId: string): string {
   return `receipt-manual:${sessionId}`;
 }
+
+export function manualReceiptRecoveryOperationId(sessionId: string): string {
+  return `receipt-manual-recovery:${sessionId}`;
+}

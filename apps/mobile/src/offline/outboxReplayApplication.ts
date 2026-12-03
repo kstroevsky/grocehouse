@@ -43,20 +43,26 @@ export function createOutboxReplayApplication<
   async function apply(
     dispatched: ReplayDispatchResult,
     row: { operation_id: string },
-  ): Promise<void> {
-    if (dispatched.kind === "receipt_draft_create" || dispatched.kind === "receipt_manual_draft_create") {
+  ): Promise<void | (() => void)> {
+    if (dispatched.kind === "receipt_draft_create" || dispatched.kind === "receipt_manual_draft_create" || dispatched.kind === "receipt_manual_intake_recover") {
       const nextDraft = dispatched.result as ReviewDraft;
       const prior = await runtime.receiptSession(dispatched.payload.sessionId);
       await runtime.markReceiptForReview({
         sessionId: dispatched.payload.sessionId,
         serverDraftId: nextDraft.id,
       });
-      if (dispatched.kind === "receipt_manual_draft_create" && nextDraft.status === "confirmed") {
-        await runtime.completeReceiptSession(dispatched.payload.sessionId);
+      if (nextDraft.status === "confirmed") {
+        const source = await runtime.completeReceiptSession(dispatched.payload.sessionId);
         if (runtime.isActiveReceiptSession(dispatched.payload.sessionId)) {
           runtime.setActiveSession(null);
           runtime.setActiveDraft(null);
+          runtime.updateRecoveryPhotos(() => []);
+          runtime.updateRecoveryUpload(() => null);
+          runtime.setMessage("Purchase already saved to Kitchen");
           runtime.setScreen("kitchen");
+        }
+        if (source && dispatched.kind !== "receipt_manual_draft_create") {
+          return () => runtime.releaseReceiptSource(source);
         }
         return;
       }
@@ -73,6 +79,9 @@ export function createOutboxReplayApplication<
           runtime.setActiveDraft(nextDraft);
         }
         runtime.setActiveSession(nextSession);
+        if (dispatched.kind === "receipt_manual_intake_recover") {
+          runtime.setMessage("Receipt review loaded from the server. Its lines may differ from your manual entries. Check them before confirming.");
+        }
       }
       return;
     }

@@ -15,6 +15,7 @@ interface ReceiptMediaIntake {
   analyzeReceipt(): Promise<void>;
   submitManualPurchase(evidence: ManualReceiptEvidence): Promise<void>;
   retryManualPurchase(): Promise<void>;
+  checkManualRecovery(): Promise<boolean>;
 }
 
 export interface ReceiptMediaActionsRuntime {
@@ -91,5 +92,10 @@ export function createReceiptMediaActions(runtime: ReceiptMediaActionsRuntime) {
     analyzeReceipt,
     submitManualPurchase: (evidence: ManualReceiptEvidence) => runtime.runBusy(() => runtime.intake.submitManualPurchase(evidence)),
     retryManualPurchase: () => runtime.runBusy(() => runtime.intake.retryManualPurchase()),
+    checkManualRecovery: async () => {
+      let available = false;
+      const completed = await runtime.runBusy(async () => { available = await runtime.intake.checkManualRecovery(); });
+      return completed && available;
+    },
   };
 }

@@ -15,6 +15,7 @@ import {
   householdTransferPendingState,
   householdTransferStocktakeObservations,
 } from "../householdTransferBackup.js";
+import { householdScopedId } from "../accessContext.js";
 import { createHouseholdTransferPendingState } from "../householdTransferPendingState.js";
 
 const householdId = "household:transfer";
@@ -578,4 +579,70 @@ test("pending manual purchase transfer validates identity, evidence and single a
   assert.throws(() => createHouseholdTransferPendingState(memberId, [{ ...operation, payloadJson: badPayload, payloadHash: pendingPayloadDigest(badPayload) }]), /invalid manual purchase/);
   const secondPayload = payloadJson.replace('intake-manual', 'intake-other');
   assert.throws(() => createHouseholdTransferPendingState(memberId, [operation, { ...operation, operationId: "receipt-manual:intake-other", payloadJson: secondPayload, payloadHash: pendingPayloadDigest(secondPayload) }]), /multiple active receipt sessions/);
+});
+
+
+test("transfer preserves a failed intake with a reserved draft and pending manual recovery media", async (context) => {
+  const root = await mkdtemp(join(tmpdir(), "groceries-recovery-transfer-"));
+  const sourceStore = createLocalReceiptMediaStore(join(root, "source"));
+  const targetStore = createLocalReceiptMediaStore(join(root, "target"));
+  const replayStore = createLocalReceiptMediaStore(join(root, "replay"));
+  const source = await createTestServer();
+  const target = await createTestServer({ routeDependencies: { receiptMediaStore: targetStore } });
+  const replay = await createTestServer({ routeDependencies: { receiptMediaStore: replayStore } });
+  context.after(async () => {
+    await Promise.all([source.app.close(), target.app.close(), replay.app.close()]);
+    await rm(root, { recursive: true, force: true });
+  });
+  const bytes = Buffer.from("failed receipt source");
+  const { digest, persisted } = await seedRetainedSource(source.db, sourceStore, bytes);
+  const sessionId = "failed-transfer-session";
+  const draftId = householdScopedId("draft", householdId, sessionId);
+  await source.db.query(`INSERT INTO receipt_intakes(id,household_id,client_intake_id,source_id,draft_id,created_by_member_id,state,attempt_count,last_error)
+    VALUES($1,$2,$3,$4,$5,$6,'failed',1,'unreadable')`, [householdScopedId("intake", householdId, sessionId), householdId, sessionId, sourceId, draftId, memberId]);
+  const operationId = `receipt-manual-recovery:${sessionId}`;
+  const payloadJson = JSON.stringify({ evidence: { lines: [{ label: "Apple", paidMinor: 199, quantity: { unit: "piece", value: 1 } }], printedTotalMinor: 199, purchasedAt: "2026-12-02T10:00:00.000Z", storeName: "Market" }, originalName: "receipt.jpg", sessionId, uri: "file:///receipt.jpg" });
+  const pending = createHouseholdTransferPendingState(memberId, [{ operationId, kind: "receipt_manual_intake_recover", payloadJson, payloadHash: pendingPayloadDigest(payloadJson), eventAt: "2026-12-02T10:00:00.000Z", createdAt: "2026-12-02T10:00:00.000Z", state: "pending", attempts: 0, lastError: null }]);
+  const media = [{ operationId, kind: "receipt_manual_intake_recover", sha256: digest, sizeBytes: bytes.length, bytesBase64: bytes.toString("base64") }];
+  const archive = await exportHouseholdTransferBackup(source.db, sourceStore, householdId, pending, new Date(), media);
+  const decoded = decodeHouseholdTransferBackup(archive, householdId);
+  assert.deepEqual(householdTransferPendingMedia(decoded), media);
+  assert.equal(archive.tables.receipt_drafts.length, 0);
+  assert.equal(archive.tables.receipt_intakes[0]?.draft_id, draftId);
+  const broken = structuredClone(archive);
+  broken.tables.receipt_intakes[0]!.draft_id = "wrong-draft";
+  assert.throws(() => decodeHouseholdTransferBackup(broken, householdId), /invalid reserved draft identity/);
+  await importHouseholdTransferBackup(target.db, targetStore, decoded);
+  await importHouseholdTransferBackup(target.db, targetStore, decoded);
+  assert.deepEqual(await targetStore.read(persisted.storageKey, digest), bytes);
+  const restored = await target.db.query(`SELECT state,draft_id FROM receipt_intakes WHERE household_id=$1`, [householdId]);
+  assert.deepEqual(restored.rows, [{ state: "failed", draft_id: draftId }]);
+
+  const headers = { "x-groceries-household-id": householdId, "x-groceries-member-id": memberId };
+  const request = {
+    method: "POST" as const,
+    url: `/receipt-intakes/${sessionId}/manual-recovery`,
+    headers,
+    payload: { operationId, ...JSON.parse(payloadJson).evidence },
+  };
+  const recovered = await target.app.inject(request);
+  assert.equal(recovered.statusCode, 200, recovered.body);
+  assert.equal(recovered.json().draft.id, draftId);
+  assert.deepEqual((await target.app.inject(request)).json(), recovered.json());
+
+  // A response lost after commit can leave the recovery command in the mobile outbox.
+  const committedArchive = await exportHouseholdTransferBackup(target.db, targetStore, householdId, pending, new Date(), media);
+  const committed = decodeHouseholdTransferBackup(committedArchive, householdId);
+  await importHouseholdTransferBackup(replay.db, replayStore, committed);
+  await importHouseholdTransferBackup(replay.db, replayStore, committed);
+  await rm(join(root, "replay", persisted.storageKey));
+  const repeated = await replay.app.inject(request);
+  assert.equal(repeated.statusCode, 200, repeated.body);
+  assert.deepEqual(repeated.json(), recovered.json());
+  const intents = await replay.db.query(`SELECT kind,state FROM operation_intents WHERE household_id=$1 AND client_operation_id=$2`, [householdId, operationId]);
+  assert.deepEqual(intents.rows, [{ kind: "receipt_manual_intake_recover", state: "committed" }]);
+  assert.equal((await replay.db.query(`SELECT id FROM receipt_drafts WHERE household_id=$1`, [householdId])).rows.length, 1);
+  for (const table of ["purchases", "stock_lots", "stock_movements", "price_observations"]) {
+    assert.equal((await replay.db.query(`SELECT id FROM ${table} WHERE household_id=$1`, [householdId])).rows.length, 0, table);
+  }
 });

@@ -7,6 +7,7 @@ export interface ReceiptIntakeStatus {
   intakeId: string;
   state: "pending" | "processing" | "failed" | "completed";
   draftId?: string;
+  source?: { originalName: string; sha256: string; sizeBytes?: number; contentType?: string };
 }
 
 export class ReceiptIntakePendingError extends Error {
@@ -55,6 +56,19 @@ export async function createImageDraft(args: {
 
 export async function createManualReceiptDraft(args: CreateManualReceiptDraftRequest): Promise<ReviewDraft> {
   const result = await requestJson<ReceiptDraftResponse>("/receipt-drafts/manual", {
+    method: "POST",
+    body: JSON.stringify(args),
+  });
+  return reviewDraftFromResponse(result);
+}
+
+export async function fetchReceiptIntakeStatus(intakeId: string): Promise<ReceiptIntakeStatus> {
+  const result = await requestJson<{ intake: ReceiptIntakeStatus }>(`/receipt-intakes/${encodeURIComponent(intakeId)}`);
+  return result.intake;
+}
+
+export async function recoverFailedReceiptIntake(intakeId: string, args: CreateManualReceiptDraftRequest): Promise<ReviewDraft> {
+  const result = await requestJson<ReceiptDraftResponse>(`/receipt-intakes/${encodeURIComponent(intakeId)}/manual-recovery`, {
     method: "POST",
     body: JSON.stringify(args),
   });

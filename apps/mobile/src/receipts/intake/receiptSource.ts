@@ -1,4 +1,7 @@
 import { Directory, File, Paths } from "expo-file-system";
+import { sha256 } from "@noble/hashes/sha2.js";
+import { bytesToHex } from "@noble/hashes/utils.js";
+import type { ReceiptIntakeStatus } from "../../api";
 import { normalizeImageSourceToJpeg, releaseNormalizedImageSource } from "../../media/imageSource";
 import {
   jpegReceiptFileName,
@@ -110,6 +113,30 @@ export function releaseReceiptSource(uri: string): void {
     if (retained.exists) retained.delete();
   } catch {
     // The session was never persisted. A leftover local copy can be cleaned up later.
+  }
+}
+
+export function matchesAcceptedReceiptSource(uri: string, source: ReceiptIntakeStatus["source"]): boolean {
+  if (!source || !/^[a-f0-9]{64}$/.test(source.sha256) || !Number.isSafeInteger(source.sizeBytes) || !source.sizeBytes || source.sizeBytes < 0) return false;
+  try {
+    const file = new File(uri);
+    if (!file.exists || file.size !== source.sizeBytes) return false;
+    const digest = sha256.create();
+    const handle = file.open();
+    try {
+      let remaining = source.sizeBytes;
+      while (remaining > 0) {
+        const bytes = handle.readBytes(Math.min(512 * 1024, remaining));
+        if (!bytes.length || bytes.length > remaining) return false;
+        digest.update(bytes);
+        remaining -= bytes.length;
+      }
+      return file.size === source.sizeBytes && bytesToHex(digest.digest()) === source.sha256;
+    } finally {
+      handle.close();
+    }
+  } catch {
+    return false;
   }
 }
 
