@@ -1,5 +1,11 @@
 import {
   ApiRequestError,
+  cookRecipeVersion,
+  eatPreparedDish,
+  closePreparedDish,
+  freezePreparedDish,
+  fetchPantry,
+  fetchPreparedDishes,
   applyStocktake,
   assignRecoveryCandidate,
   cancelStocktake,
@@ -43,6 +49,12 @@ import {
 import type { PreparedReceiptImageUpload } from "../receipts/intake/receiptSource";
 
 interface MobileReplayTransportDependencies {
+  cookRecipeVersion: typeof cookRecipeVersion;
+  eatPreparedDish: typeof eatPreparedDish;
+  closePreparedDish: typeof closePreparedDish;
+  freezePreparedDish: typeof freezePreparedDish;
+  fetchPantry: typeof fetchPantry;
+  fetchPreparedDishes: typeof fetchPreparedDishes;
   prepareReceiptUpload(source: { uri: string; originalName: string }): Promise<PreparedReceiptImageUpload>;
   receiptSourceAvailable(uri: string): boolean;
   retryAcceptedReceiptIntake(sessionId: string): Promise<unknown | null>;
@@ -83,6 +95,24 @@ export function createMobileReplayTransport(
   const uploadReceiptRecoveryPhoto = overrides.uploadRecoveryPhoto ?? uploadRecoveryPhoto;
 
   return {
+    preparationCommand: async (command) => {
+      switch (command.action) {
+        case "cook": await (overrides.cookRecipeVersion ?? cookRecipeVersion)(command.recipeId, command.recipeVersion, command.request); break;
+        case "eat": await (overrides.eatPreparedDish ?? eatPreparedDish)(command.preparationId, command.request); break;
+        case "close": await (overrides.closePreparedDish ?? closePreparedDish)(command.preparationId, command.request); break;
+        case "freeze": await (overrides.freezePreparedDish ?? freezePreparedDish)(command.preparationId, command.request); break;
+      }
+      // The write response may be an earlier idempotent replay snapshot.
+      try {
+        const [pantry, preparedDishes] = await Promise.all([
+          (overrides.fetchPantry ?? fetchPantry)(),
+          (overrides.fetchPreparedDishes ?? fetchPreparedDishes)(),
+        ]);
+        return { pantry, preparedDishes };
+      } catch (reason) {
+        throw new Error("Preparation saved on server; current Kitchen and prepared dishes could not be loaded", { cause: reason });
+      }
+    },
     createManualReceiptDraft: async (args) => {
       const created = await (overrides.createManualReceiptDraft ?? createManualReceiptDraft)(args);
       // Idempotent creation replay returns its original snapshot. Load the
@@ -351,12 +381,18 @@ export function createOutboxReplayCoordinator<Row extends OutboxRecord>(
     const claimed = await runtime.claim(row.operation_id);
     if (!claimed) throw new Error(`Queued operation ${row.operation_id} is no longer pending`);
     try {
-      const dispatched = await runtime.dispatch(row);
-      await serializeLocalMutation(async () => {
+      async function applyAndClear(dispatched: ReplayDispatchResult): Promise<ReplayDispatchResult> {
         const cleanup = await runtime.apply(dispatched, row);
         await runtime.clear(row.operation_id);
         cleanup?.();
-      });
+        return dispatched;
+      }
+      // Keep preparation reconciliation in the same mutation generation as its
+      // write, so an overlapping household refresh cannot apply a newer snapshot
+      // before this command applies an older one.
+      const dispatched = row.kind === "preparation_command"
+        ? await serializeLocalMutation(async () => applyAndClear(await runtime.dispatch(row)))
+        : await runtime.dispatch(row).then(result => serializeLocalMutation(() => applyAndClear(result)));
       if (dispatched.kind === "receipt_recovery_photo_upload") {
         runtime.releaseRecoveryPhotoSource(dispatched.payload.uri);
       }
@@ -368,7 +404,9 @@ export function createOutboxReplayCoordinator<Row extends OutboxRecord>(
           && !(reason instanceof InvalidOutboxOperationError)
           && !(row.attempts === 0 && reason instanceof ApiRequestError && [400, 422].includes(reason.status));
         const ambiguousRecovery = row.kind === "receipt_manual_intake_recover" && !(reason instanceof InvalidOutboxOperationError);
-        if (!manualRejection && !ambiguousRecovery && replayFailureState(reason) === "failed") {
+        const preparationAccessFailure = row.kind === "preparation_command" && row.attempts > 0
+          && reason instanceof ApiRequestError && [401, 403].includes(reason.status);
+        if (!manualRejection && !ambiguousRecovery && !preparationAccessFailure && replayFailureState(reason) === "failed") {
           await runtime.markFailed(row.operation_id, message);
         } else {
           await runtime.markPending(row.operation_id, message);

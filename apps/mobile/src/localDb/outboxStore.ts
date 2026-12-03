@@ -1,4 +1,4 @@
-import { receiptLineQuantityCommandSchema } from "@groceries/contracts";
+import { parsePreparationCommand, receiptLineQuantityCommandSchema } from "@groceries/contracts";
 import type { SQLiteDatabase } from "expo-sqlite";
 import type { AccessContext } from "../household/accessContext";
 import {
@@ -39,6 +39,7 @@ export interface HouseholdTransferPendingState {
 }
 
 const TRANSFERABLE_OUTBOX_KINDS = new Set([
+  "preparation_command",
   "receipt_draft_create",
   "receipt_manual_draft_create",
   "receipt_manual_intake_recover",
@@ -92,6 +93,9 @@ function validateTransferOperation(operation: HouseholdTransferPendingOperation)
   }
   if (operation.kind === "receipt_line_quantity" && !receiptLineQuantityCommandSchema.safeParse(parsed).success) {
     throw new Error(`Pending operation ${operation.operationId} has invalid quantity correction`);
+  }
+  if (operation.kind === "preparation_command" && !parsePreparationCommand(parsed, operation.operationId, operation.eventAt)) {
+    throw new Error(`Pending operation ${operation.operationId} has invalid preparation command`);
   }
   const serialized = serializeOutboxPayload(parsed);
   if (serialized.payloadJson !== operation.payloadJson || serialized.payloadHash !== operation.payloadHash) {
@@ -289,6 +293,14 @@ export async function restoreHouseholdTransferPendingOutbox(
         existing += 1;
         continue;
       }
+      if (operation.kind === "preparation_command") {
+        const unresolved = await transaction.getFirstAsync<{ operation_id: string }>(
+          `SELECT operation_id FROM outbox_items
+            WHERE household_id=? AND member_id=? AND kind='preparation_command'`,
+          access.householdId, access.memberId,
+        );
+        if (unresolved) throw new Error("Pending preparation command conflicts with existing local work");
+      }
       await transaction.runAsync(
         `INSERT INTO outbox_items(
           household_id,member_id,operation_id,kind,payload_json,payload_hash,event_at,state,attempts,last_error,next_retry_at,created_at
@@ -317,12 +329,18 @@ export async function enqueueOperation(
   args: { operationId: string; kind: string; payload: unknown; eventAt?: string },
 ): Promise<OutboxRow> {
   const serialized = serializeOutboxPayload(args.payload);
+  const createdAt = new Date().toISOString();
+  const now = args.eventAt ?? createdAt;
+  if (args.kind === "preparation_command" && !parsePreparationCommand(args.payload, args.operationId, now)) {
+    throw new Error("Invalid preparation command");
+  }
   const existing = await outboxOperation(db, access, args.operationId);
   if (existing) {
     assertOperationPayloadCompatible(existing, args.kind, serialized.payloadJson);
     return existing;
   }
-  const now = args.eventAt ?? new Date().toISOString();
+  const preparationGuard = args.kind === "preparation_command" ? `
+    AND NOT EXISTS (SELECT 1 FROM outbox_items WHERE household_id=? AND member_id=? AND kind='preparation_command')` : "";
   // Keep the check in the insert so an unresolved review edit cannot race a new confirmation.
   const confirmationGuard = args.kind === "confirm_purchase" ? `
     AND NOT EXISTS (
@@ -342,7 +360,7 @@ export async function enqueueOperation(
        WHERE (? <> 'receipt_draft_create' OR (
          NOT EXISTS (SELECT 1 FROM outbox_items WHERE household_id=? AND member_id=? AND operation_id='receipt-manual-recovery:' || substr(?, 15))
          AND NOT EXISTS (SELECT 1 FROM receipt_sessions WHERE household_id=? AND member_id=? AND id=substr(?, 15) AND server_draft_id IS NOT NULL)
-       ))${confirmationGuard}`,
+       ))${confirmationGuard}${preparationGuard}`,
     access.householdId,
     access.memberId,
     args.operationId,
@@ -350,16 +368,21 @@ export async function enqueueOperation(
     serialized.payloadJson,
     serialized.payloadHash,
     now,
-    now,
+    args.kind === "preparation_command" ? createdAt : now,
     args.kind, access.householdId, access.memberId, args.operationId,
     access.householdId, access.memberId, args.operationId,
     ...(args.kind === "confirm_purchase" ? [access.householdId, access.memberId, serialized.payloadJson] : []),
+    ...(args.kind === "preparation_command" ? [access.householdId, access.memberId] : []),
   );
   const inserted = await outboxOperation(db, access, args.operationId);
+  if (!inserted && args.kind === "preparation_command") {
+    throw new Error("Resolve the queued cooking or prepared-dish change in Kitchen before submitting another.");
+  }
   if (!inserted && args.kind === "confirm_purchase") {
     throw new Error("Resolve queued receipt review changes before confirming. Review the current lines and confirm again.");
   }
   if (!inserted) throw new Error(`Operation ${args.operationId} could not be queued`);
+  assertOperationPayloadCompatible(inserted, args.kind, serialized.payloadJson);
   return inserted;
 }
 

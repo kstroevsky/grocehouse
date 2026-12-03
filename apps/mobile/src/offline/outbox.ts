@@ -1,5 +1,7 @@
 import {
   createManualReceiptDraftRequestSchema,
+  parsePreparationCommand,
+  type PreparationCommand,
   receiptReviewControlPressActionSchema,
   receiptLineQuantityCommandSchema,
   type CreateManualReceiptDraftRequest,
@@ -248,6 +250,7 @@ export function isReceiptWorkOutboxKind(kind: string): boolean {
 }
 
 export type ReplayDispatchResult =
+  | { kind: "preparation_command"; result: unknown; payload: PreparationCommand }
   | { kind: "confirm_purchase"; result: unknown; payload: ConfirmPurchasePayload }
   | { kind: "receipt_draft_create"; result: unknown; payload: ReceiptDraftCreatePayload }
   | { kind: "receipt_manual_draft_create"; result: unknown; payload: ManualReceiptDraftCreatePayload }
@@ -276,6 +279,7 @@ export type ReplayDispatchResult =
   | { kind: "freshness_assessment"; result: unknown; payload: FreshnessAssessmentPayload };
 
 export interface ReplayTransport {
+  preparationCommand(command: PreparationCommand): Promise<unknown>;
   confirmPurchase(args: ConfirmPurchasePayload & { operationId: string; eventAt: string }): Promise<unknown>;
   createReceiptDraft(
     args: ReceiptDraftCreatePayload & { operationId: string; eventAt: string; attempts: number },
@@ -469,6 +473,11 @@ export async function dispatchOutboxOperation(
     throw new InvalidOutboxOperationError(`Outbox operation ${row.operation_id} payload digest does not match`);
   }
   const payload = recordPayload(row);
+  if (row.kind === "preparation_command") {
+    const command = parsePreparationCommand(payload, row.operation_id, row.event_at);
+    if (!command) throw new InvalidOutboxOperationError(`Outbox operation ${row.operation_id} has invalid preparation command data`);
+    return { kind: "preparation_command", payload: command, result: await transport.preparationCommand(command) };
+  }
   if (row.kind === "receipt_manual_draft_create") {
     const command = manualReceiptDraftPayload(payload, row.operation_id);
     const request = createManualReceiptDraftRequestSchema.safeParse({ ...command.evidence, operationId: row.operation_id });

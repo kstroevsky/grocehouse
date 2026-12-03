@@ -46,6 +46,7 @@ interface CookScreenProps {
   recipes: RecipeSummary[];
   recipeSuggestions?: RecipePreview[];
   preparedDishes: PreparedDishSummary[];
+  preparationRecoveryNeeded?: boolean;
   householdMembers?: HouseholdMember[];
   currentMemberId?: string;
   preview: RecipePreview | null;
@@ -403,6 +404,20 @@ export function CookScreen(props: CookScreenProps) {
   ) ?? false;
   const activePreparedDishes = props.preparedDishes.filter((dish) => dish.active);
 
+  if (props.preparationRecoveryNeeded) {
+    return (
+      <View style={styles.screen}>
+        <StatusBar style="dark" />
+        <ScrollView contentContainerStyle={styles.content}>
+          <Text accessibilityRole="header" style={styles.title}>Cook</Text>
+          <Text style={styles.subtitle}>Resolve the queued cooking or prepared-dish change in Kitchen before submitting another.</Text>
+          {props.error ? <Text accessibilityRole="alert" style={styles.error}>{props.error}</Text> : null}
+          <Button label="Back to Kitchen" secondary disabled={props.busy} onPress={props.onBack} />
+        </ScrollView>
+      </View>
+    );
+  }
+
   return (
     <View style={styles.screen}>
       <StatusBar style="dark" />
@@ -588,13 +603,13 @@ export function CookScreen(props: CookScreenProps) {
                     }
                   }}
                 />
-                <SmallButton
-                  label={`Close ${dish.outputProductName} and discard remainder`}
-                  text="Close remainder"
-                  disabled={props.busy}
-                  onPress={() => props.onClosePreparedDish(dish)}
-                />
               </View>
+              <SmallButton
+                label={`Close ${dish.outputProductName} and discard remainder`}
+                text="Close remainder"
+                disabled={props.busy}
+                onPress={() => props.onClosePreparedDish(dish)}
+              />
               <TextInput
                 accessibilityLabel={`Eating time for ${dish.outputProductName}`}
                 style={styles.productSearch}

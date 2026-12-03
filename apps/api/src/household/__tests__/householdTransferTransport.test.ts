@@ -4,6 +4,7 @@ import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { canonicalJson } from "../../canonicalJson.js";
 import type { Database } from "../../db/client.js";
 import { createLocalReceiptMediaStore, type ReceiptMediaStore } from "../../receipts/receiptMediaStore.js";
 import { createTestServer } from "../../testing/testServer.js";
@@ -767,4 +768,68 @@ test("expired staged transfer sessions are removed and cannot be resumed", async
     HouseholdTransferSessionNotFoundError,
   );
   assert.deepEqual(await readdir(transferRoot), []);
+});
+
+
+test("preparation archive preserves a committed command and rejects conflicting pending envelopes", async (context) => {
+  const sourceRoot = await mkdtemp(join(tmpdir(), "groceries-preparation-source-"));
+  const targetRoot = await mkdtemp(join(tmpdir(), "groceries-preparation-target-"));
+  const source = await createTestServer({ routeDependencies: { householdTransferStore: createLocalHouseholdTransferStore(sourceRoot) } });
+  const target = await createTestServer({ routeDependencies: { householdTransferStore: createLocalHouseholdTransferStore(targetRoot) } });
+  context.after(async () => {
+    await source.app.close();
+    await target.app.close();
+    await rm(sourceRoot, { recursive: true, force: true });
+    await rm(targetRoot, { recursive: true, force: true });
+  });
+  await seedAccess(source.db);
+  await seedAccess(target.db);
+  await source.db.query("INSERT INTO products(id,kind,display_name,owner_household_id) VALUES('product:transfer-flour','generic','Flour',NULL)");
+  await source.db.query("INSERT INTO stock_lots(id,household_id,product_id,purchase_line_id,acquired_quantity,remaining_quantity,normalized_unit) VALUES('lot:transfer-flour',$1,'product:transfer-flour',NULL,100,100,'g')", [householdId]);
+  const recipeId = "recipe:transfer-pancakes";
+  const recipeUrl = `/recipes/${encodeURIComponent(recipeId)}/versions/1`;
+  const recipe = await source.app.inject({ method: "PUT", url: recipeUrl, headers: headers(), payload: {
+    name: "Transfer pancakes", servings: 2, ingredients: [{ id: "flour", kind: "product", productId: "product:transfer-flour", quantity: { value: 100, unit: "g" } }],
+  } });
+  assert.equal(recipe.statusCode, 200, recipe.body);
+  const request = {
+    operationId: "transfer-preparation-cook", eventAt: "2026-11-26T01:05:00.000Z", servings: 2,
+    inputs: [{ ingredientPath: ["flour"], lotId: "lot:transfer-flour", expectedRemaining: 100, quantity: 100, unit: "g" }],
+    output: { displayName: "Two pancakes", quantity: 2, unit: "piece", location: "fridge" },
+  };
+  const cook = (server: typeof source) => server.app.inject({ method: "POST", url: `${recipeUrl}/cook`, headers: headers(), payload: request });
+  const committed = await cook(source);
+  assert.equal(committed.statusCode, 200, committed.body);
+  const payload = { action: "cook", recipeId, recipeVersion: 1, request };
+  const operation = (operationId: string, value: unknown) => {
+    const payloadJson = canonicalJson(value);
+    return { operationId, kind: "preparation_command", payloadJson, payloadHash: pendingPayloadDigest(payloadJson), eventAt: request.eventAt, state: "pending", attempts: 1, lastError: "lost response", createdAt: seededAt };
+  };
+  const pending = operation(request.operationId, payload);
+  const exportOperations = (pendingOperations: unknown[]) => source.app.inject({ method: "POST", url: "/household/transfer/exports", headers: headers(), payload: { pendingOperations } });
+  const secondId = "transfer-preparation-second";
+  for (const invalid of [
+    [pending, operation(secondId, { ...payload, request: { ...request, operationId: secondId } })],
+    [operation(secondId, payload)],
+    [{ ...pending, eventAt: seededAt }],
+    [{ ...pending, payloadHash: "fnv1a32:00000000" }],
+    [operation(request.operationId, { ...payload, request: { ...request, unexpected: true } })],
+  ]) {
+    const result = await exportOperations(invalid);
+    assert.equal(result.statusCode, 400, result.body);
+  }
+  const exported = await exportOperations([pending]);
+  assert.equal(exported.statusCode, 200, exported.body);
+  const archive = await readExportArchive(source.app, exported.json<{ transfer: HouseholdTransferSessionDescriptor }>().transfer);
+  const staged = await stageImportArchive(target.app, archive);
+  const finalized = await target.app.inject({ method: "POST", url: `/household/transfer/imports/${staged.sessionId}/finalize`, headers: headers() });
+  assert.equal(finalized.statusCode, 200, finalized.body);
+  assert.deepEqual(finalized.json().result.pendingState, { content: "mobile_outbox_v1", memberId, operations: [pending] });
+  const replay = await cook(target);
+  assert.equal(replay.statusCode, 200, replay.body);
+  assert.deepEqual(replay.json().result, committed.json().result);
+  const counts = await target.db.query<{ preparations: number; intents: number; remaining: string }>("SELECT (SELECT count(*)::int FROM recipe_preparations WHERE household_id=$1) AS preparations, (SELECT count(*)::int FROM operation_intents WHERE household_id=$1 AND client_operation_id=$2) AS intents, (SELECT remaining_quantity::text FROM stock_lots WHERE id='lot:transfer-flour') AS remaining", [householdId, request.operationId]);
+  assert.equal(counts.rows[0]?.preparations, 1);
+  assert.equal(counts.rows[0]?.intents, 1);
+  assert.equal(Number(counts.rows[0]?.remaining), 0);
 });
