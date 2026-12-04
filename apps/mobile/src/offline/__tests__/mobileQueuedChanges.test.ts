@@ -183,6 +183,7 @@ test("discarding manual recovery preserves the retained image for restored recei
   });
   const data: MobileQueuedChangesData = {
     unresolvedRows: async () => [],
+    enqueueOperation: async (operation) => row(operation.operationId, { kind: operation.kind }),
     discardFailedOperation: async (operationId) => { events.push(`discard:${operationId}`); },
     receiptSourceOwned: async () => false,
   };
