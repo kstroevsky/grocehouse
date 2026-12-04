@@ -232,6 +232,87 @@ test("recipe shopping materialization preserves shortage provenance and does not
   assert.deepEqual(recipeIntent.origin.contributions[0]?.ingredientPath, ["milk"]);
   assert.equal(recipeIntent.origin.contributions[0]?.shoppingConversion.path[0]?.edgeId, "metric:ml:l");
 
+  const nestedRecipeId = "recipe:shopping-sauce";
+  const nestedRecipe = await app.inject({
+    method: "PUT",
+    url: `/recipes/${encodeURIComponent(nestedRecipeId)}/versions/1`,
+    headers: headers(),
+    payload: {
+      name: "Milk sauce",
+      servings: 1,
+      ingredients: [{
+        id: "milk",
+        kind: "product",
+        productId: "product:shopping-milk",
+        quantity: { value: 300, unit: "ml" },
+      }],
+    },
+  });
+  assert.equal(nestedRecipe.statusCode, 200, nestedRecipe.body);
+  const secondRecipeId = "recipe:shopping-dinner";
+  const secondRecipe = await app.inject({
+    method: "PUT",
+    url: `/recipes/${encodeURIComponent(secondRecipeId)}/versions/1`,
+    headers: headers(),
+    payload: {
+      name: "Dinner with sauce",
+      servings: 2,
+      ingredients: [{
+        id: "sauce",
+        kind: "recipe",
+        recipeId: nestedRecipeId,
+        recipeVersion: 1,
+        servings: 1,
+      }],
+    },
+  });
+  assert.equal(secondRecipe.statusCode, 200, secondRecipe.body);
+
+  const secondMaterialization = await app.inject({
+    method: "POST",
+    url: `/recipes/${encodeURIComponent(secondRecipeId)}/versions/1/shopping-intents`,
+    headers: headers(),
+    payload: {
+      operationId: "shopping-recipe-0002",
+      servings: 2,
+      eventAt: "2026-11-21T14:05:00.000Z",
+    },
+  });
+  assert.equal(secondMaterialization.statusCode, 200, secondMaterialization.body);
+  const mergedRecipeIntent = secondMaterialization.json<{ result: { intents: Array<{
+    id: string;
+    quantity: { value: number; unit: string };
+    quantityStatus: string;
+    origin: { contributions: Array<{
+      recipe: { id: string; version: number };
+      ingredientPath: string[];
+    }> };
+  }> } }>().result.intents[0]!;
+  assert.equal(mergedRecipeIntent.id, materialized.json().result.intents[0].id);
+  assert.deepEqual(mergedRecipeIntent.quantity, { value: 0.2, unit: "l" });
+  assert.equal(mergedRecipeIntent.quantityStatus, "exact");
+  assert.deepEqual(
+    mergedRecipeIntent.origin.contributions.map((contribution) => contribution.recipe),
+    [{ id: recipeId, version: 1 }, { id: secondRecipeId, version: 1 }],
+  );
+  assert.deepEqual(
+    mergedRecipeIntent.origin.contributions.map((contribution) => contribution.ingredientPath),
+    [["milk"], ["sauce", "milk"]],
+  );
+
+  const secondReplay = await app.inject({
+    method: "POST",
+    url: `/recipes/${encodeURIComponent(secondRecipeId)}/versions/1/shopping-intents`,
+    headers: headers(),
+    payload: {
+      operationId: "shopping-recipe-0002",
+      servings: 2,
+      eventAt: "2026-11-21T14:05:00.000Z",
+    },
+  });
+  assert.equal(secondReplay.statusCode, 200, secondReplay.body);
+  assert.deepEqual(secondReplay.json().result, secondMaterialization.json().result);
+
   const replay = await app.inject({
     method: "POST",
     url: `/recipes/${encodeURIComponent(recipeId)}/versions/1/shopping-intents`,
@@ -259,7 +340,7 @@ test("recipe shopping materialization preserves shortage provenance and does not
     method: "POST",
     url: `/recipes/${encodeURIComponent(recipeId)}/versions/1/shopping-intents`,
     headers: headers(),
-    payload: { operationId: "shopping-recipe-0002", servings: 2 },
+    payload: { operationId: "shopping-recipe-0003", servings: 2 },
   });
   assert.equal(nowCovered.statusCode, 200, nowCovered.body);
   assert.deepEqual(nowCovered.json().result.intents, []);
@@ -313,6 +394,112 @@ test("recipe shopping persists an incomplete quantity with its known target unit
   assert.equal(intent.origin.contributions[0].shoppingConversion.status, "incomplete");
   assert.equal(intent.origin.contributions[0].availability.missing.value, 1);
   assert.equal(intent.origin.contributions[0].availability.missing.unit, "piece");
+
+  const knownRecipeId = "recipe:shopping-eggs-weight";
+  const knownRecipe = await app.inject({
+    method: "PUT",
+    url: `/recipes/${encodeURIComponent(knownRecipeId)}/versions/1`,
+    headers: headers(),
+    payload: {
+      name: "Egg mix by weight",
+      servings: 1,
+      ingredients: [{
+        id: "egg-weight",
+        kind: "product",
+        productId: "product:shopping-eggs",
+        quantity: { value: 100, unit: "g" },
+      }],
+    },
+  });
+  assert.equal(knownRecipe.statusCode, 200, knownRecipe.body);
+  const knownMaterialized = await app.inject({
+    method: "POST",
+    url: `/recipes/${encodeURIComponent(knownRecipeId)}/versions/1/shopping-intents`,
+    headers: headers(),
+    payload: { operationId: "shopping-recipe-incomplete-0002", servings: 1 },
+  });
+  assert.equal(knownMaterialized.statusCode, 200, knownMaterialized.body);
+  const knownIntent = knownMaterialized.json().result.intents[0];
+  assert.notEqual(knownIntent.id, intent.id);
+  assert.deepEqual(knownIntent.quantity, { value: 100, unit: "g" });
+  assert.equal(knownIntent.quantityStatus, "exact");
+
+  const active = await app.inject({ method: "GET", url: "/shopping/intents", headers: headers() });
+  assert.equal(active.statusCode, 200, active.body);
+  const recipeIntents = active.json().intents.filter((item: { origin: { kind: string } }) => item.origin.kind === "recipe");
+  assert.equal(recipeIntents.length, 2);
+  const storedIncomplete = recipeIntents.find((item: { id: string }) => item.id === intent.id);
+  const storedKnown = recipeIntents.find((item: { id: string }) => item.id === knownIntent.id);
+  assert.equal(storedIncomplete?.quantity, null);
+  assert.deepEqual(storedKnown?.quantity, { value: 100, unit: "g" });
+});
+
+test("concurrent compatible recipe shopping materialization converges on one active intent", async (context) => {
+  const { app, db } = await createTestServer();
+  context.after(() => app.close());
+  await seed(db);
+  await db.query(
+    `INSERT INTO product_unit_preferences(household_id, product_id, preferred_use_unit, preferred_shopping_unit)
+     VALUES($1,'product:shopping-milk',NULL,'l')`,
+    [householdOne],
+  );
+
+  const recipes = [
+    { id: "recipe:shopping-concurrent-a", quantity: 300 },
+    { id: "recipe:shopping-concurrent-b", quantity: 400 },
+  ];
+  for (const recipe of recipes) {
+    const saved = await app.inject({
+      method: "PUT",
+      url: `/recipes/${encodeURIComponent(recipe.id)}/versions/1`,
+      headers: headers(),
+      payload: {
+        name: recipe.id,
+        servings: 1,
+        ingredients: [{
+          id: "milk",
+          kind: "product",
+          productId: "product:shopping-milk",
+          quantity: { value: recipe.quantity, unit: "ml" },
+        }],
+      },
+    });
+    assert.equal(saved.statusCode, 200, saved.body);
+  }
+
+  const requests = recipes.map((recipe, index) => ({
+    method: "POST" as const,
+    url: `/recipes/${encodeURIComponent(recipe.id)}/versions/1/shopping-intents`,
+    headers: headers(),
+    payload: {
+      operationId: `shopping-recipe-concurrent-000${index + 1}`,
+      servings: 1,
+      eventAt: `2026-11-21T15:0${index}:00.000Z`,
+    },
+  }));
+  const materialized = await Promise.all(requests.map((request) => app.inject(request)));
+  assert.deepEqual(materialized.map((response) => response.statusCode), [200, 200]);
+  const resultIds = materialized.map((response) => response.json().result.intents[0].id as string);
+  assert.equal(new Set(resultIds).size, 1);
+
+  const active = await app.inject({ method: "GET", url: "/shopping/intents", headers: headers() });
+  assert.equal(active.statusCode, 200, active.body);
+  const intents = active.json().intents;
+  assert.equal(intents.length, 1);
+  assert.deepEqual(intents[0].quantity, { value: 0.7, unit: "l" });
+  assert.equal(intents[0].quantityStatus, "exact");
+  assert.deepEqual(
+    intents[0].origin.contributions
+      .map((contribution: { recipe: { id: string } }) => contribution.recipe.id)
+      .sort(),
+    recipes.map((recipe) => recipe.id).sort(),
+  );
+
+  const replay = await app.inject(requests[0]!);
+  assert.equal(replay.statusCode, 200, replay.body);
+  assert.deepEqual(replay.json().result, materialized[0]!.json().result);
+  const afterReplay = await app.inject({ method: "GET", url: "/shopping/intents", headers: headers() });
+  assert.deepEqual(afterReplay.json().intents[0].quantity, { value: 0.7, unit: "l" });
 });
 
 test("depletion movements can be explicitly materialized once with durable provenance", async (context) => {

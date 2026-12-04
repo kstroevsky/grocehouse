@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { preparedDishCloseRequestSchema, preparedDishEatRequestSchema } from "@groceries/contracts";
+import {
+  preparedDishCloseRequestSchema,
+  preparedDishEatRequestSchema,
+  preparedDishFreezeRequestSchema,
+} from "@groceries/contracts";
 
 const operationId = "operation-0001";
 
@@ -21,4 +25,10 @@ test("prepared dish closure requires a positive remaining quantity", () => {
   const payload = { operationId, expectedRemaining: 1 };
   assert.deepEqual(preparedDishCloseRequestSchema.parse(payload), payload);
   assert.equal(preparedDishCloseRequestSchema.safeParse({ ...payload, expectedRemaining: 0 }).success, false);
+});
+
+test("prepared dish freezing requires a positive remaining quantity", () => {
+  const payload = { operationId, expectedRemaining: 1 };
+  assert.deepEqual(preparedDishFreezeRequestSchema.parse(payload), payload);
+  assert.equal(preparedDishFreezeRequestSchema.safeParse({ ...payload, expectedRemaining: 0 }).success, false);
 });

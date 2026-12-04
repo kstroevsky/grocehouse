@@ -16,7 +16,10 @@ import {
   createImageDraft,
   deleteProductConversionEdge,
   eatPreparedDish,
+  freezePreparedDish,
   fetchPreparedDishes,
+  fetchRecipeVersion,
+  fetchRecipeVersionGraph,
   fetchRecipes,
   fetchHouseholdMembers,
   fetchHouseholdTransferExportChunk,
@@ -322,7 +325,7 @@ test("household transfer transport creates, resumes, chunks, and finalizes sessi
   });
 });
 
-test("recipe transport lists, saves, previews, and cooks encoded recipe versions", async () => {
+test("recipe transport lists, loads, saves, previews, and cooks encoded recipe versions", async () => {
   const savedRecipe = {
     id: "recipe/one",
     version: 2,
@@ -340,6 +343,9 @@ test("recipe transport lists, saves, previews, and cooks encoded recipe versions
     const url = new URL(String(input));
     if (url.pathname.endsWith("/recipes") && init?.method === undefined) {
       return jsonResponse({ recipes: [{ id: savedRecipe.id, version: 2, name: savedRecipe.name, servings: 2 }] });
+    }
+    if (url.pathname.endsWith("/recipes/recipe%2Fone/versions/2") && init?.method === undefined) {
+      return jsonResponse({ recipe: savedRecipe });
     }
     if (init?.method === "PUT") return jsonResponse({ recipe: savedRecipe, created: true });
     if (url.pathname.endsWith("/cook")) {
@@ -364,6 +370,7 @@ test("recipe transport lists, saves, previews, and cooks encoded recipe versions
     });
   }, async (requests) => {
     assert.deepEqual(await fetchRecipes(), [{ id: "recipe/one", version: 2, name: "Pantry pasta", servings: 2 }]);
+    assert.deepEqual(await fetchRecipeVersion(savedRecipe.id, 2), savedRecipe);
     assert.deepEqual(await saveRecipeVersion(savedRecipe), { recipe: savedRecipe, created: true });
     assert.deepEqual(await previewRecipeVersion(savedRecipe.id, 2, 2), {
       recipe: { id: savedRecipe.id, version: 2, name: savedRecipe.name },
@@ -393,21 +400,23 @@ test("recipe transport lists, saves, previews, and cooks encoded recipe versions
       pantry: [],
     });
 
-    assert.equal(requests.length, 4);
+    assert.equal(requests.length, 5);
     assert.ok(requestUrl(requests[0]).pathname.endsWith("/recipes"));
     assert.ok(requestUrl(requests[1]).pathname.endsWith("/recipes/recipe%2Fone/versions/2"));
-    assert.equal(requests[1].init?.method, "PUT");
-    assert.deepEqual(requestBody(requests[1]), {
+    assert.equal(requests[1].init?.method, undefined);
+    assert.ok(requestUrl(requests[2]).pathname.endsWith("/recipes/recipe%2Fone/versions/2"));
+    assert.equal(requests[2].init?.method, "PUT");
+    assert.deepEqual(requestBody(requests[2]), {
       name: "Pantry pasta",
       servings: 2,
       ingredients: savedRecipe.ingredients,
     });
-    assert.ok(requestUrl(requests[2]).pathname.endsWith("/recipes/recipe%2Fone/versions/2/preview"));
-    assert.equal(requests[2].init?.method, "POST");
-    assert.deepEqual(requestBody(requests[2]), { servings: 2 });
-    assert.ok(requestUrl(requests[3]).pathname.endsWith("/recipes/recipe%2Fone/versions/2/cook"));
+    assert.ok(requestUrl(requests[3]).pathname.endsWith("/recipes/recipe%2Fone/versions/2/preview"));
     assert.equal(requests[3].init?.method, "POST");
-    assert.deepEqual(requestBody(requests[3]), {
+    assert.deepEqual(requestBody(requests[3]), { servings: 2 });
+    assert.ok(requestUrl(requests[4]).pathname.endsWith("/recipes/recipe%2Fone/versions/2/cook"));
+    assert.equal(requests[4].init?.method, "POST");
+    assert.deepEqual(requestBody(requests[4]), {
       operationId: "recipe-cook-123",
       servings: 2,
       inputs: [{
@@ -419,6 +428,51 @@ test("recipe transport lists, saves, previews, and cooks encoded recipe versions
       }],
       output: { displayName: "Pantry pasta", quantity: 2, unit: "piece" },
     });
+  });
+});
+
+test("recipe graph transport loads nested recipe versions once across repeated references and cycles", async () => {
+  const nestedRecipe = {
+    id: "recipe-sauce",
+    version: 2,
+    name: "Sauce",
+    servings: 1,
+    ingredients: [{
+      id: "root-loop",
+      kind: "recipe" as const,
+      recipeId: "recipe-root",
+      recipeVersion: 1,
+      servings: 1,
+    }],
+  };
+  const rootRecipe = {
+    id: "recipe-root",
+    version: 1,
+    name: "Dinner",
+    servings: 1,
+    ingredients: [{
+      id: "sauce-a",
+      kind: "recipe" as const,
+      recipeId: nestedRecipe.id,
+      recipeVersion: nestedRecipe.version,
+      servings: 1,
+    }, {
+      id: "sauce-b",
+      kind: "recipe" as const,
+      recipeId: nestedRecipe.id,
+      recipeVersion: nestedRecipe.version,
+      servings: 1,
+    }],
+  };
+
+  await withFetch(({ input }) => {
+    const url = new URL(String(input));
+    if (url.pathname.endsWith("/recipes/recipe-root/versions/1")) return jsonResponse({ recipe: rootRecipe });
+    if (url.pathname.endsWith("/recipes/recipe-sauce/versions/2")) return jsonResponse({ recipe: nestedRecipe });
+    throw new Error(`Unexpected recipe graph request: ${url.pathname}`);
+  }, async (requests) => {
+    assert.deepEqual(await fetchRecipeVersionGraph(rootRecipe.id, rootRecipe.version), [rootRecipe, nestedRecipe]);
+    assert.equal(requests.length, 2);
   });
 });
 
@@ -452,7 +506,7 @@ test("preparation transport lists prepared dishes", async () => {
   });
 });
 
-test("preparation transport records meals and closes encoded prepared dishes", async () => {
+test("preparation transport records meals, freezes, and closes encoded prepared dishes", async () => {
   await withFetch(({ input }) => {
     const url = new URL(String(input));
     if (url.pathname.endsWith("/eat")) {
@@ -468,6 +522,20 @@ test("preparation transport records meals and closes encoded prepared dishes", a
           eatenAt: "2026-11-26T00:00:00.000Z",
           memberId: "member-1",
           recordedByMemberId: "member-1",
+        },
+        pantry: [],
+      });
+    }
+    if (url.pathname.endsWith("/freeze")) {
+      return jsonResponse({
+        result: {
+          preparationId: "preparation/1",
+          lotId: "prepared-lot",
+          remaining: 0.5,
+          unit: "piece",
+          location: "freezer",
+          frozenAt: "2026-11-26T00:03:00.000Z",
+          frozenByMemberId: "member-1",
         },
         pantry: [],
       });
@@ -493,12 +561,16 @@ test("preparation transport records meals and closes encoded prepared dishes", a
       quantity: 0.5,
       unit: "piece",
     });
+    await freezePreparedDish("preparation/1", {
+      operationId: "prepared-dish-freeze-1",
+      expectedRemaining: 0.5,
+    });
     await closePreparedDish("preparation/1", {
       operationId: "prepared-dish-close-1",
       expectedRemaining: 0.5,
     });
 
-    assert.equal(requests.length, 2);
+    assert.equal(requests.length, 3);
     assert.ok(requestUrl(requests[0]).pathname.endsWith("/preparations/preparation%2F1/eat"));
     assert.equal(requests[0].init?.method, "POST");
     assert.deepEqual(requestBody(requests[0]), {
@@ -507,9 +579,15 @@ test("preparation transport records meals and closes encoded prepared dishes", a
       quantity: 0.5,
       unit: "piece",
     });
-    assert.ok(requestUrl(requests[1]).pathname.endsWith("/preparations/preparation%2F1/close"));
+    assert.ok(requestUrl(requests[1]).pathname.endsWith("/preparations/preparation%2F1/freeze"));
     assert.equal(requests[1].init?.method, "POST");
     assert.deepEqual(requestBody(requests[1]), {
+      operationId: "prepared-dish-freeze-1",
+      expectedRemaining: 0.5,
+    });
+    assert.ok(requestUrl(requests[2]).pathname.endsWith("/preparations/preparation%2F1/close"));
+    assert.equal(requests[2].init?.method, "POST");
+    assert.deepEqual(requestBody(requests[2]), {
       operationId: "prepared-dish-close-1",
       expectedRemaining: 0.5,
     });

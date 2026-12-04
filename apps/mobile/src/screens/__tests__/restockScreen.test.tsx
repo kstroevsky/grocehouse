@@ -1,0 +1,148 @@
+import { fireEvent, render, screen } from "@testing-library/react-native";
+import type {
+  MinimumStockRule,
+  PantryItem,
+  ProductOption,
+  RecurringShoppingSuggestion,
+  ShoppingIntent,
+} from "../../api";
+import { RestockScreen, restockEditors } from "../restockScreen";
+
+const pantry: PantryItem[] = [{
+  lotId: "lot-milk",
+  productId: "product-milk",
+  displayName: "Whole milk",
+  remaining: 1,
+  acquired: 1,
+  unit: "piece",
+}];
+
+const products: ProductOption[] = [
+  { id: "product-milk", kind: "packaged", displayName: "Whole milk" },
+  { id: "product-yogurt", kind: "packaged", displayName: "Yogurt" },
+];
+
+const rule: MinimumStockRule = {
+  productId: "product-milk",
+  productName: "Whole milk",
+  minimum: { value: 2, unit: "piece" },
+  target: { value: 4, unit: "piece" },
+  createdByMemberId: "member-1",
+  updatedByMemberId: "member-1",
+  createdAt: "2026-11-29T00:00:00.000Z",
+  updatedAt: "2026-11-29T00:00:00.000Z",
+};
+
+const intent: ShoppingIntent = {
+  id: "intent-milk",
+  productId: "product-milk",
+  productName: "Whole milk",
+  sourceMovementId: null,
+  origin: { kind: "minimum_stock" },
+  quantity: { value: 3, unit: "piece" },
+  unit: "piece",
+  quantityStatus: "exact",
+  state: "active",
+  resolution: null,
+  createdByMemberId: "member-1",
+  resolvedByMemberId: null,
+  createdAt: "2026-11-29T00:00:00.000Z",
+  updatedAt: "2026-11-29T00:00:00.000Z",
+  resolvedAt: null,
+};
+
+const recurringSuggestion: RecurringShoppingSuggestion = {
+  productId: "product-yogurt",
+  productName: "Yogurt",
+  activeShoppingIntentIds: [],
+  evidence: {
+    method: "confirmed_purchase_history_v1",
+    purchaseLineCount: 3,
+    shoppingSessionCount: 3,
+    totalShoppingSessionCount: 4,
+    support: 0.75,
+    purchases: [],
+    intervalDays: [7, 8],
+    typicalIntervalDays: 7.5,
+    lastPurchasedAt: "2026-11-22T12:00:00.000Z",
+    nextExpectedAt: "2026-11-30T00:00:00.000Z",
+    asOf: "2026-11-29T12:00:00.000Z",
+    daysSinceLastPurchase: 7,
+    elapsedToTypicalIntervalRatio: 0.933333,
+    timingStatus: "upcoming",
+    coPurchases: [],
+  },
+};
+
+function baseProps() {
+  return {
+    pantry,
+    products,
+    rules: [rule],
+    intents: [intent],
+    recurringSuggestions: [recurringSuggestion],
+    busy: false,
+    message: null,
+    error: null,
+    onAddProduct: jest.fn(),
+    onResolve: jest.fn(),
+    onSave: jest.fn(),
+    onRemove: jest.fn(),
+    onRefresh: jest.fn(),
+    onBack: jest.fn(),
+  };
+}
+
+test("restock editors preserve persisted rules even after stock reaches zero", () => {
+  expect(restockEditors([], [rule])).toEqual([
+    expect.objectContaining({ productId: "product-milk", unit: "piece", rule }),
+  ]);
+});
+
+test("shopping screen exposes provenance, explicit additions, resolutions, recurring evidence, and minimums", () => {
+  const props = baseProps();
+  render(<RestockScreen {...props} />);
+
+  expect(screen.getByRole("header", { name: "Shopping" })).toBeTruthy();
+  expect(screen.getByText("Need 3×")).toBeTruthy();
+  expect(screen.getByText("Source · Minimum stock")).toBeTruthy();
+
+  fireEvent.press(screen.getByRole("button", { name: "Mark Whole milk bought" }));
+  fireEvent.press(screen.getByRole("button", { name: "Remove Whole milk as no longer needed" }));
+  fireEvent.press(screen.getByRole("button", { name: "Dismiss Whole milk" }));
+  expect(props.onResolve).toHaveBeenNthCalledWith(1, "intent-milk", "completed");
+  expect(props.onResolve).toHaveBeenNthCalledWith(2, "intent-milk", "no_longer_needed");
+  expect(props.onResolve).toHaveBeenNthCalledWith(3, "intent-milk", "dismissed");
+
+  fireEvent.changeText(screen.getByLabelText("Shopping product search"), "yog");
+  fireEvent.press(screen.getByRole("button", { name: "Add Yogurt" }));
+  expect(props.onAddProduct).toHaveBeenNthCalledWith(1, "product-yogurt");
+
+  expect(screen.getByText("Upcoming based on purchase history")).toBeTruthy();
+  expect(screen.getByText("Evidence · 3 confirmed shopping sessions")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Add Yogurt from recurring suggestion" }));
+  expect(props.onAddProduct).toHaveBeenNthCalledWith(2, "product-yogurt");
+
+  fireEvent.changeText(screen.getByLabelText("Minimum stock for Whole milk"), "3");
+  fireEvent.changeText(screen.getByLabelText("Restock target for Whole milk"), "5");
+  fireEvent.press(screen.getByRole("button", { name: "Update minimum" }));
+  expect(props.onSave).toHaveBeenCalledWith("product-milk", "piece", 3, 5);
+
+  fireEvent.press(screen.getByRole("button", { name: "Remove minimum" }));
+  expect(props.onRemove).toHaveBeenCalledWith("product-milk");
+});
+
+test("restock editor clears the removed persisted minimum", () => {
+  const props = {
+    ...baseProps(),
+    rules: [rule],
+    intents: [] as ShoppingIntent[],
+    recurringSuggestions: [] as RecurringShoppingSuggestion[],
+  };
+  const view = render(<RestockScreen {...props} />);
+
+  fireEvent.changeText(screen.getByLabelText("Minimum stock for Whole milk"), "3");
+  view.rerender(<RestockScreen {...props} rules={[]} />);
+
+  expect(screen.getByLabelText("Minimum stock for Whole milk").props.value).toBe("");
+});

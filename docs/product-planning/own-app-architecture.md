@@ -226,11 +226,11 @@ flowchart LR
     REM --> EAT
     OUT --> CLOSE[Close dish and discard remaining food]
     CLOSE --> M
-    OUT --> FREEZE[Later freezing extension]
+    OUT --> FREEZE[Move remaining dish to freezer]
     M --> UNDO[Logical reversal / explicit conflict]
 ```
 
-The cooking transaction deducts actual ingredient lots and creates the preparation, recipe reference, nutrition/cost evidence snapshot, and active prepared-food lot **atomically**. A failed output rolls back the cooking effects. Recording optional eating creates a dated meal and consumes the prepared lot once. Closing records remaining food as discard. Freezing, substitutions, recursive recipes, and advanced scaling retain their later delivery scope.
+The cooking transaction deducts actual ingredient lots and creates the preparation, recipe reference, nutrition/cost evidence snapshot, and active prepared-food lot **atomically**. A failed output rolls back the cooking effects. Recording optional eating creates a dated meal and consumes the prepared lot once. Closing records remaining food as discard. The current cooking flow also supports reviewed substitutions, serving scaling, and moving an active prepared remainder from fridge storage to the freezer. Recursive recipes, thaw/shelf-life handling, and advanced yield accounting retain later delivery scope.
 
 The server already persists versioned recipes, previews ingredient availability, cooks into a prepared lot and records eating and closure. The current eating request accepts a positive quantity in a supported unit, expected remaining quantity, an optional timestamp and an optional member ID per meal. Omitted member ID assigns the recorded meal to the acting member. Prototype the explicit percentage reference and assignment UI before changing the wire contract. Household and personal statistics must derive from the recorded meal and never count its preparation movements as eating. [Preparation requests](../../packages/contracts/src/preparations.ts) · [Preparation routes](../../apps/api/src/routes/preparations/preparationRoutes.ts)
 
@@ -242,7 +242,7 @@ Extend the durable, location-scoped stocktake with fridge photos. Package photos
 
 ### Derived recipe, shopping, and nutrition layer
 
-Stock-aware suggestions, recipe saving, actual ingredient use, and assigned meal statistics belong to the first cooking release. The graph below also retains later scaling, substitution, sub-recipe, and shopping capabilities, whose delivery follows the development plan. Their presence here defines reusable interfaces and preserved requirements.
+Stock-aware suggestions, recipe saving, actual ingredient use, assigned meal statistics, serving scaling, and reviewed substitutions belong to the current cooking release. The graph below also retains later sub-recipe and shopping capabilities, whose delivery follows the development plan. Their presence here defines reusable interfaces and preserved requirements.
 
 ```mermaid
 flowchart LR
@@ -446,7 +446,7 @@ Each lot records its origin and evidence. Purchased lots reference the actual pu
 
 A cooking command consumes actual input lots once and produces one active dish/batch with the used price/nutrition versions and completeness. Previously recorded ingredient use linked to the dish is reconciled once. Optional eating records timestamp, quantity or fraction, reference amount, and member assignment. The interface must make the percentage basis explicit before applying it. Meal assignments allocate the recorded amount and do not add a second consumption. The treatment of unassigned amounts and split-assignment UX remains design work.
 
-The current cook request identifies lot inputs for fresh deductions. Use it for the first mobile slice. Support linking eligible previously booked ingredient-use movements by stable identity for the cook flow that offers that action. The user identifies which prior use belongs to the dish. Similar ingredients or nearby timestamps are insufficient evidence to reuse a movement. Validate household, lot, amount, prior reversal and allocation state inside the cook transaction. Persist the link with the prepared output and its evidence. Test a mix of prior and fresh use, failure before output, changed intent and lost-response replay. Verify prior use produces no additional deduction, new use posts once and cost/nutrition includes each linked amount once. [Current cook request](../../packages/contracts/src/recipes.ts)
+The current cook request supports both fresh lot deductions and explicitly selected eligible prior ingredient-use movements by stable identity. The user identifies which prior use belongs to the dish. Similar ingredients or nearby timestamps are insufficient evidence to reuse a movement. The cook transaction validates household ownership, lot compatibility, amount, prior reversal, prior allocation, and chronology, then persists the link with the prepared output and its evidence. Mixed prior and fresh use is accepted on the Mi A3: prior use produces no additional deduction, new use posts once, both inputs are retained on the preparation, restart restores the prepared dish, and exact-operation replay produces no duplicate stock, preparation, linkage, or output effect. Keep failure-before-output, changed-intent, and lost-response cases covered as this path evolves. [Current cook request](../../packages/contracts/src/recipes.ts)
 
 Closing a dish discards its remaining stock. Replaying a meal or closure cannot repeat the effect. A stale offline close cannot discard an amount already eaten by another member. Validate the expected quantity/revision and recover through an explicit conflict. Household totals count each meal once. Personal totals use member assignments. Unrecorded eating remains unknown, and inferred consumption belongs to a separately marked estimated projection. Discard contributes to waste statistics, and ingredient deductions at preparation time do not count again as eaten calories.
 
@@ -516,4 +516,4 @@ The 19 November cross-check reproduced stale review and overlapping PGlite rollb
 - Export/restore the household with original media and history to a separate installation. Test interruption and replay of archived pending commands against preserved committed outcomes.
 - Measure effort and corrections on repeat shops, source/quantity drift, extra photos, provider failures, and actual costs. Keep the 25–40 real redacted receipt corpus across 3–4 retailer scopes and optical camera barcode check visible as outstanding evidence. Preserve purchase-lineage split isolation and never tune on held-out receipts.
 
-Delivery starts from the merged baseline. Finish authenticated shared-deployment and receipt/pantry quality work alongside early statistics, then deliver photos/enrichment and cooking/assigned meals, and complete offline household acceptance and transfer. Shopping lists follow cooking help. Earlier GS1, preferred-unit, sub-recipe, substitution, freezing, advanced accounting and price-analysis requirements retain their backlog and comparator scope.
+Delivery starts from the merged baseline. Finish authenticated shared-deployment and receipt/pantry quality work alongside early statistics, then deliver photos/enrichment and cooking/assigned meals, and complete offline household acceptance and transfer. Shopping lists follow cooking help. Earlier GS1, preferred-unit, sub-recipe, thaw/shelf-life, advanced accounting and price-analysis requirements retain their backlog and comparator scope.

@@ -1,0 +1,284 @@
+import { useState } from "react";
+import type { Unit } from "@groceries/domain";
+import { Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import type {
+  MinimumStockRule,
+  PantryItem,
+  ProductOption,
+  RecurringShoppingSuggestion,
+  ShoppingIntent,
+} from "../api";
+import type { ShoppingResolution } from "../shopping/shoppingActions";
+import { Button, SmallButton } from "../ui/appControls";
+import { styles } from "../ui/appStyles";
+import { quantity } from "../ui/displayFormatting";
+
+interface RestockEditor {
+  key: string;
+  productId: string;
+  productName: string;
+  unit: Unit;
+  rule: MinimumStockRule | null;
+}
+
+export function restockEditors(
+  pantry: readonly PantryItem[],
+  rules: readonly MinimumStockRule[],
+): RestockEditor[] {
+  const rulesByProduct = new Map(rules.map((rule) => [rule.productId, rule]));
+  const editors: RestockEditor[] = rules.map((rule) => ({
+    key: `${rule.productId}:${rule.minimum.unit}`,
+    productId: rule.productId,
+    productName: rule.productName,
+    unit: rule.minimum.unit,
+    rule,
+  }));
+  const seen = new Set(editors.map((editor) => editor.key));
+
+  for (const item of pantry) {
+    if (rulesByProduct.has(item.productId)) continue;
+    const key = `${item.productId}:${item.unit}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    editors.push({
+      key,
+      productId: item.productId,
+      productName: item.displayName,
+      unit: item.unit,
+      rule: null,
+    });
+  }
+  return editors.sort((left, right) => left.productName.localeCompare(right.productName) || left.key.localeCompare(right.key));
+}
+
+function positiveNumber(value: string): number | null {
+  const parsed = Number(value.trim().replace(",", "."));
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+}
+
+function shoppingOriginLabel(kind: ShoppingIntent["origin"]["kind"]): string {
+  if (kind === "explicit_user") return "Household addition";
+  if (kind === "recipe") return "Recipe plan";
+  if (kind === "minimum_stock") return "Minimum stock";
+  return "Stock depletion";
+}
+
+function recurringTimingLabel(status: RecurringShoppingSuggestion["evidence"]["timingStatus"]): string {
+  if (status === "due") return "Due based on purchase history";
+  if (status === "upcoming") return "Upcoming based on purchase history";
+  return "Needs more interval history";
+}
+
+function RuleEditor(props: {
+  editor: RestockEditor;
+  busy: boolean;
+  onSave(productId: string, unit: Unit, minimum: number, target?: number): void;
+  onRemove(productId: string): void;
+}) {
+  const [minimumInput, setMinimumInput] = useState(props.editor.rule ? String(props.editor.rule.minimum.value) : "");
+  const [targetInput, setTargetInput] = useState(props.editor.rule?.target ? String(props.editor.rule.target.value) : "");
+  const minimum = positiveNumber(minimumInput);
+  const target = targetInput.trim() ? positiveNumber(targetInput) : undefined;
+  const valid = minimum !== null && target !== null && (target === undefined || target >= minimum);
+
+  return (
+    <View style={styles.card}>
+      <Text style={styles.itemName}>{props.editor.productName}</Text>
+      <Text style={styles.note}>Stock unit · {props.editor.unit}</Text>
+      {props.editor.rule ? (
+        <Text style={styles.note}>
+          Current · minimum {quantity(props.editor.rule.minimum.value, props.editor.rule.minimum.unit)}
+          {props.editor.rule.target ? ` · refill to ${quantity(props.editor.rule.target.value, props.editor.rule.target.unit)}` : ""}
+        </Text>
+      ) : null}
+      <View style={styles.correctionRow}>
+        <Text style={styles.note}>Minimum</Text>
+        <TextInput
+          accessibilityLabel={`Minimum stock for ${props.editor.productName}`}
+          keyboardType="decimal-pad"
+          value={minimumInput}
+          onChangeText={setMinimumInput}
+          editable={!props.busy}
+          style={styles.correctionInput}
+        />
+        <Text style={styles.note}>{props.editor.unit}</Text>
+      </View>
+      <View style={styles.correctionRow}>
+        <Text style={styles.note}>Refill to</Text>
+        <TextInput
+          accessibilityLabel={`Restock target for ${props.editor.productName}`}
+          keyboardType="decimal-pad"
+          placeholder="Optional"
+          value={targetInput}
+          onChangeText={setTargetInput}
+          editable={!props.busy}
+          style={styles.correctionInput}
+        />
+        <Text style={styles.note}>{props.editor.unit}</Text>
+      </View>
+      <Button
+        label={props.editor.rule ? "Update minimum" : "Save minimum"}
+        disabled={props.busy || !valid}
+        onPress={() => minimum !== null && props.onSave(
+          props.editor.productId,
+          props.editor.unit,
+          minimum,
+          target === null ? undefined : target,
+        )}
+      />
+      {props.editor.rule ? (
+        <Button
+          label="Remove minimum"
+          secondary
+          disabled={props.busy}
+          onPress={() => props.onRemove(props.editor.productId)}
+        />
+      ) : null}
+    </View>
+  );
+}
+
+export function RestockScreen(props: {
+  pantry: readonly PantryItem[];
+  products: readonly ProductOption[];
+  rules: readonly MinimumStockRule[];
+  intents: readonly ShoppingIntent[];
+  recurringSuggestions: readonly RecurringShoppingSuggestion[];
+  busy: boolean;
+  message: string | null;
+  error: string | null;
+  onAddProduct(productId: string): void;
+  onResolve(intentId: string, resolution: ShoppingResolution): void;
+  onSave(productId: string, unit: Unit, minimum: number, target?: number): void;
+  onRemove(productId: string): void;
+  onRefresh(): void;
+  onBack(): void;
+}) {
+  const editors = restockEditors(props.pantry, props.rules);
+  const [productSearch, setProductSearch] = useState("");
+  const normalizedSearch = productSearch.trim().toLocaleLowerCase();
+  const activeProductIds = new Set(props.intents.map((intent) => intent.productId));
+  const matchingProducts = normalizedSearch
+    ? [...props.products]
+        .filter((product) => product.displayName.toLocaleLowerCase().includes(normalizedSearch))
+        .sort((left, right) => left.displayName.localeCompare(right.displayName) || left.id.localeCompare(right.id))
+        .slice(0, 8)
+    : [];
+
+  return (
+    <View style={styles.screen}>
+      <ScrollView contentContainerStyle={styles.content}>
+        <View style={styles.headerRow}>
+          <View>
+            <Text accessibilityRole="header" style={styles.title}>Shopping</Text>
+            <Text style={styles.note}>Household list and restock planning</Text>
+          </View>
+          <Pressable accessibilityRole="button" accessibilityLabel="Back to Kitchen" style={styles.linkButton} onPress={props.onBack}>
+            <Text style={styles.link}>Kitchen</Text>
+          </Pressable>
+        </View>
+
+        {props.message ? <Text style={styles.success}>{props.message}</Text> : null}
+        {props.error ? <Text accessibilityRole="alert" style={styles.error}>{props.error}</Text> : null}
+
+        <Text style={styles.sectionTitle}>Shopping list</Text>
+        {props.intents.length === 0 ? <Text style={styles.empty}>The household shopping list is empty.</Text> : null}
+        {props.intents.map((intent) => (
+          <View style={styles.card} key={intent.id}>
+            <Text style={styles.itemName}>{intent.productName}</Text>
+            <Text style={styles.strong}>
+              {intent.quantity ? `Need ${quantity(intent.quantity.value, intent.quantity.unit)}` : "Quantity not set"}
+            </Text>
+            <Text style={styles.note}>Source · {shoppingOriginLabel(intent.origin.kind)}</Text>
+            {intent.quantityStatus !== "exact" ? <Text style={styles.note}>Quantity status · {intent.quantityStatus}</Text> : null}
+            {typeof intent.origin.note === "string" ? <Text style={styles.note}>{intent.origin.note}</Text> : null}
+            <View style={styles.correctionRow}>
+              <SmallButton
+                label={`Mark ${intent.productName} bought`}
+                text="Bought"
+                disabled={props.busy}
+                onPress={() => props.onResolve(intent.id, "completed")}
+              />
+              <SmallButton
+                label={`Remove ${intent.productName} as no longer needed`}
+                text="Not needed"
+                disabled={props.busy}
+                onPress={() => props.onResolve(intent.id, "no_longer_needed")}
+              />
+              <SmallButton
+                label={`Dismiss ${intent.productName}`}
+                text="Dismiss"
+                disabled={props.busy}
+                onPress={() => props.onResolve(intent.id, "dismissed")}
+              />
+            </View>
+          </View>
+        ))}
+        <Button label="Refresh shopping" secondary disabled={props.busy} onPress={props.onRefresh} />
+
+        <Text style={styles.sectionTitle}>Add item</Text>
+        <TextInput
+          accessibilityLabel="Shopping product search"
+          placeholder="Find a known household product"
+          value={productSearch}
+          onChangeText={setProductSearch}
+          editable={!props.busy}
+          style={styles.productSearch}
+        />
+        {!normalizedSearch ? <Text style={styles.empty}>Search known household products to add one.</Text> : null}
+        {normalizedSearch && matchingProducts.length === 0 ? <Text style={styles.empty}>No matching household product.</Text> : null}
+        {matchingProducts.map((product) => {
+          const active = activeProductIds.has(product.id);
+          return (
+            <View style={styles.card} key={product.id}>
+              <Text style={styles.itemName}>{product.displayName}</Text>
+              <Button
+                label={active ? `${product.displayName} already on shopping list` : `Add ${product.displayName}`}
+                secondary
+                disabled={props.busy || active}
+                onPress={() => props.onAddProduct(product.id)}
+              />
+            </View>
+          );
+        })}
+
+        <Text style={styles.sectionTitle}>Recurring suggestions</Text>
+        {props.recurringSuggestions.length === 0 ? <Text style={styles.empty}>No recurring purchase suggestions yet.</Text> : null}
+        {props.recurringSuggestions.map((suggestion) => {
+          const active = activeProductIds.has(suggestion.productId) || suggestion.activeShoppingIntentIds.length > 0;
+          return (
+            <View style={styles.card} key={suggestion.productId}>
+              <Text style={styles.itemName}>{suggestion.productName}</Text>
+              <Text style={styles.strong}>{recurringTimingLabel(suggestion.evidence.timingStatus)}</Text>
+              <Text style={styles.note}>
+                Evidence · {suggestion.evidence.shoppingSessionCount} confirmed shopping sessions
+              </Text>
+              <Text style={styles.note}>Last purchase · {suggestion.evidence.lastPurchasedAt.slice(0, 10)}</Text>
+              {suggestion.evidence.typicalIntervalDays === null ? null : (
+                <Text style={styles.note}>Typical interval · {suggestion.evidence.typicalIntervalDays} days</Text>
+              )}
+              <Button
+                label={active ? `${suggestion.productName} already on shopping list` : `Add ${suggestion.productName} from recurring suggestion`}
+                secondary
+                disabled={props.busy || active}
+                onPress={() => props.onAddProduct(suggestion.productId)}
+              />
+            </View>
+          );
+        })}
+
+        <Text style={styles.sectionTitle}>Minimums</Text>
+        {editors.length === 0 ? <Text style={styles.empty}>Add pantry stock before setting a restock minimum.</Text> : null}
+        {editors.map((editor) => (
+          <RuleEditor
+            key={`${editor.key}:${editor.rule ? "persisted" : "draft"}`}
+            editor={editor}
+            busy={props.busy}
+            onSave={props.onSave}
+            onRemove={props.onRemove}
+          />
+        ))}
+      </ScrollView>
+    </View>
+  );
+}
