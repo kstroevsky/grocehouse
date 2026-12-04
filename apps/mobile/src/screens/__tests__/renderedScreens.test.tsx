@@ -2980,6 +2980,7 @@ test("quantity editor preserves its revision and input through unsuccessful save
   const props = { line, reviewRevision: 1, onSave: save };
   const { rerender } = render(<ReceiptQuantityEditor {...props} />);
   fireEvent.press(screen.getByLabelText("Correct quantity for Whole milk"));
+  expect(screen.getByLabelText("Save quantity for Whole milk")).toBeDisabled();
   fireEvent.changeText(screen.getByLabelText("Acquired quantity for Whole milk"), "1,5");
   expect(screen.getByLabelText("Save quantity for Whole milk")).toBeDisabled();
   fireEvent.press(screen.getByLabelText("Acquired quantity for Whole milk unit kg"));

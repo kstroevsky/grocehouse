@@ -71,6 +71,22 @@ test("quantity correction guards replays and confirmation and preserves acquisit
   const [yoghurt, apples, juice] = original.lines;
   assert.ok(yoghurt && apples && juice);
   assert.equal(yoghurt.confidence, 1);
+  const unchangedInitialCorrection = { acquisitionQuantity: { value: 1, unit: "piece" }, packageQuantity: null };
+  const unchangedInitial = await patchQuantity(app, original, yoghurt.id, "quantity-unchanged-initial-001", unchangedInitialCorrection);
+  assert.equal(unchangedInitial.statusCode, 200, unchangedInitial.body);
+  const unchangedInitialResult = unchangedInitial.json<CorrectionResult>();
+  assert.deepEqual(unchangedInitialResult.draft, original);
+  assert.deepEqual(unchangedInitialResult.previousQuantityEvidence.acquisitionQuantity, yoghurt.acquisitionQuantity);
+  assert.deepEqual(unchangedInitialResult.previousQuantityEvidence.packageQuantity, yoghurt.packageQuantity ?? null);
+  assert.equal(unchangedInitialResult.previousQuantityEvidence.explicitCount, null);
+  assert.deepEqual(unchangedInitialResult.previousQuantityEvidence.priceBasis, yoghurt.priceBasis);
+  const unchangedInitialReplay = await patchQuantity(app, original, yoghurt.id, "quantity-unchanged-initial-001", unchangedInitialCorrection);
+  assert.deepEqual(unchangedInitialReplay.json(), unchangedInitialResult);
+  const changedInitialReplay = await patchQuantity(app, original, yoghurt.id, "quantity-unchanged-initial-001", {
+    acquisitionQuantity: { value: 2, unit: "piece" },
+    packageQuantity: null,
+  });
+  assert.equal(changedInitialReplay.statusCode, 409, changedInitialReplay.body);
   const packageCorrection = { acquisitionQuantity: { value: 2, unit: "piece" }, packageQuantity: { value: 500, unit: "g" } };
   const invalid = await patchQuantity(app, original, yoghurt.id, "quantity-invalid-001", { ...packageCorrection, acquisitionQuantity: { value: 2.5, unit: "piece" } });
   assert.equal(invalid.statusCode, 400, invalid.body);
@@ -94,6 +110,20 @@ test("quantity correction guards replays and confirmation and preserves acquisit
   assert.deepEqual(replay.json(), result);
   const changedReplay = await patchQuantity(app, original, yoghurt.id, "quantity-package-001", { ...packageCorrection, acquisitionQuantity: { value: 3, unit: "piece" } });
   assert.equal(changedReplay.statusCode, 409, changedReplay.body);
+  const unchanged = await patchQuantity(app, result.draft, yoghurt.id, "quantity-unchanged-001", packageCorrection);
+  assert.equal(unchanged.statusCode, 200, unchanged.body);
+  const unchangedResult = unchanged.json<CorrectionResult>();
+  assert.deepEqual(unchangedResult.draft, result.draft);
+  assert.deepEqual(unchangedResult.previousQuantityEvidence.acquisitionQuantity, corrected.acquisitionQuantity);
+  assert.deepEqual(unchangedResult.previousQuantityEvidence.packageQuantity, corrected.packageQuantity);
+  assert.deepEqual(unchangedResult.previousQuantityEvidence.priceBasis, corrected.priceBasis);
+  const unchangedReplay = await patchQuantity(app, result.draft, yoghurt.id, "quantity-unchanged-001", packageCorrection);
+  assert.deepEqual(unchangedReplay.json(), unchangedResult);
+  const changedUnchangedReplay = await patchQuantity(app, result.draft, yoghurt.id, "quantity-unchanged-001", {
+    ...packageCorrection,
+    acquisitionQuantity: { value: 3, unit: "piece" },
+  });
+  assert.equal(changedUnchangedReplay.statusCode, 409, changedUnchangedReplay.body);
   const massCorrection = { acquisitionQuantity: { value: 0.75, unit: "kg" }, packageQuantity: null };
   const stale = await patchQuantity(app, original, apples.id, "quantity-stale-001", massCorrection);
   assert.equal(stale.statusCode, 409, stale.body);

@@ -312,36 +312,42 @@ export function registerReceiptReviewRoutes(
           ? { kind: "package", paid, packages: acquisitionQuantity.value }
           : { kind: "piece", paid, pieces: acquisitionQuantity.value }
         : { kind: dimension, paid, quantity: acquisitionQuantity };
+      const quantityUnchanged = line.acquisitionQuantity?.value === acquisitionQuantity.value
+        && line.acquisitionQuantity?.unit === acquisitionQuantity.unit
+        && line.packageQuantity?.value === packageQuantity?.value
+        && line.packageQuantity?.unit === packageQuantity?.unit;
       const changedMatchingEvidence = productPackageSignature(line.packageQuantity) !== productPackageSignature(packageQuantity)
         || (line.acquisitionQuantity ? quantityDimension(line.acquisitionQuantity.unit) : null) !== dimension;
       const invalidateMatch = changedMatchingEvidence && (
         line.productResolution === "retailer_alias" || line.productResolution === "receipt_history"
         || line.productResolution === "recovery_photo"
       );
-      if (invalidateMatch) await supersedeRecoveryAssignmentsForLine(tx, lineId, "proposed");
       await tx.query(
         `INSERT INTO operation_intents
           (id, household_id, client_operation_id, kind, payload_hash, state, original_event_at)
          VALUES($1,$2,$3,'receipt_line_quantity',$4,'started',$5)`,
         [storageOperationId, access.householdId, operationId, hash, eventAt ?? new Date().toISOString()],
       );
-      await tx.query(
-        `UPDATE receipt_line_candidates
-            SET acquisition_quantity=$1, acquisition_unit=$2,
-                package_quantity=$3, package_unit=$4, explicit_count=$5,
-                price_basis_json=$6::jsonb,
-                product_id=CASE WHEN $7 THEN NULL ELSE product_id END,
-                product_resolution=CASE WHEN $7 THEN NULL ELSE product_resolution END
-          WHERE id=$8 AND draft_id=$9`,
-        [acquisitionQuantity.value, acquisitionQuantity.unit, packageQuantity?.value ?? null,
-          packageQuantity?.unit ?? null, dimension === "count" ? acquisitionQuantity.value : null,
-          JSON.stringify(priceBasis), Boolean(invalidateMatch), lineId, draftId],
-      );
-      await tx.query(
-        `UPDATE receipt_drafts SET review_revision=review_revision+1, product_match_revision=product_match_revision+1
-          WHERE id=$1 AND household_id=$2`,
-        [draftId, access.householdId],
-      );
+      if (!quantityUnchanged) {
+        if (invalidateMatch) await supersedeRecoveryAssignmentsForLine(tx, lineId, "proposed");
+        await tx.query(
+          `UPDATE receipt_line_candidates
+              SET acquisition_quantity=$1, acquisition_unit=$2,
+                  package_quantity=$3, package_unit=$4, explicit_count=$5,
+                  price_basis_json=$6::jsonb,
+                  product_id=CASE WHEN $7 THEN NULL ELSE product_id END,
+                  product_resolution=CASE WHEN $7 THEN NULL ELSE product_resolution END
+            WHERE id=$8 AND draft_id=$9`,
+          [acquisitionQuantity.value, acquisitionQuantity.unit, packageQuantity?.value ?? null,
+            packageQuantity?.unit ?? null, dimension === "count" ? acquisitionQuantity.value : null,
+            JSON.stringify(priceBasis), Boolean(invalidateMatch), lineId, draftId],
+        );
+        await tx.query(
+          `UPDATE receipt_drafts SET review_revision=review_revision+1, product_match_revision=product_match_revision+1
+            WHERE id=$1 AND household_id=$2`,
+          [draftId, access.householdId],
+        );
+      }
       const result = {
         draft: await loadDraft(tx, draftId, access.householdId),
         previousQuantityEvidence: {
