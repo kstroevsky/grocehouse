@@ -1849,6 +1849,7 @@ test("history retains a renderable final record and exposes its back footer", ()
 
 test("product detail keeps barcode-dependent refresh disabled and exposes error and back states", () => {
   const onRefreshPrices = jest.fn();
+  const onRefreshWebFacts = jest.fn();
   const onBack = jest.fn();
   const commonProps = {
     busy: false,
@@ -1856,6 +1857,8 @@ test("product detail keeps barcode-dependent refresh disabled and exposes error 
     usdaCandidates: [],
     message: null,
     onRefreshPrices,
+    onRefreshWebFacts,
+    onSaveManualField: jest.fn(),
     onUsdaQueryChange: jest.fn(),
     onSearchGenericFood: jest.fn(),
     onSelectGenericFood: jest.fn(),
@@ -1870,6 +1873,13 @@ test("product detail keeps barcode-dependent refresh disabled and exposes error 
   );
 
   expect(screen.getByRole("button", { name: "Refresh public prices" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Refresh web product facts" })).toBeDisabled();
+  expect(screen.getByText("Package quantity · Unknown")).toBeTruthy();
+  expect(screen.getByText("Pack count · Unknown")).toBeTruthy();
+  expect(screen.getByText("Ingredients · Unknown")).toBeTruthy();
+  expect(screen.getByText("Allergens · Unknown")).toBeTruthy();
+  expect(screen.getByText("Nutrition per 100 g · Unknown")).toBeTruthy();
+  expect(screen.getByText("No saved product facts yet.")).toBeTruthy();
   expect(screen.getByText("No public price observations saved.")).toBeTruthy();
   expect(screen.getByText("No external product fields have been saved yet.")).toBeTruthy();
 
@@ -1892,12 +1902,248 @@ test("product detail keeps barcode-dependent refresh disabled and exposes error 
     />,
   );
   expect(screen.getByRole("alert")).toHaveTextContent("Price provider unavailable");
-  expect(screen.getByText("Package Dairy")).toBeTruthy();
-  expect(screen.getByText(/stocktake_label .* confidence 93%/)).toBeTruthy();
+  expect(screen.getByText("Saved product facts")).toBeTruthy();
+  expect(screen.getByText("Brand")).toBeTruthy();
+  expect(screen.getAllByText("Package Dairy").length).toBeGreaterThan(0);
+  expect(screen.getAllByText(/stocktake_label .* confidence 93%/).length).toBeGreaterThan(0);
   fireEvent.press(screen.getByRole("button", { name: "Refresh public prices" }));
+  fireEvent.press(screen.getByRole("button", { name: "Refresh web product facts" }));
   fireEvent.press(screen.getByRole("button", { name: "Back" }));
   expect(onRefreshPrices).toHaveBeenCalledTimes(1);
+  expect(onRefreshWebFacts).toHaveBeenCalledTimes(1);
   expect(onBack).toHaveBeenCalledTimes(1);
+});
+
+test("product detail surfaces saved package and nutrition facts with their source", () => {
+  render(
+    <ProductDetailScreen
+      detail={{
+        ...packagedProductDetail("4006381333931"),
+        fields: [
+          {
+            fieldName: "quantity_text",
+            value: "500 ml",
+            provider: "keenable",
+            providerRecordId: "https://example.test/product",
+            fetchedAt: "2026-11-30T12:00:00.000Z",
+            userOverride: false,
+          },
+          {
+            fieldName: "pack_count",
+            value: 2,
+            provider: "stocktake_label",
+            providerRecordId: "stocktake-1:label-1:proposal-1",
+            fetchedAt: "2026-11-30T13:00:00.000Z",
+            confidence: 0.88,
+            userOverride: false,
+          },
+          {
+            fieldName: "nutriments",
+            value: { "energy-kcal_100g": 64, proteins_100g: 3.4 },
+            provider: "stocktake_label",
+            providerRecordId: "stocktake-1:label-1:proposal-1",
+            fetchedAt: "2026-11-30T13:00:00.000Z",
+            confidence: 0.9,
+            userOverride: false,
+          },
+        ],
+      }}
+      busy={false}
+      usdaQuery=""
+      usdaCandidates={[]}
+      message={null}
+      error={null}
+      onRefreshPrices={jest.fn()}
+      onRefreshWebFacts={jest.fn()}
+      onSaveManualField={jest.fn()}
+      onUsdaQueryChange={jest.fn()}
+      onSearchGenericFood={jest.fn()}
+      onSelectGenericFood={jest.fn()}
+      onBack={jest.fn()}
+    />,
+  );
+
+  expect(screen.getByText("Package quantity")).toBeTruthy();
+  expect(screen.getAllByText("500 ml").length).toBeGreaterThan(0);
+  expect(screen.getByText("Pack count")).toBeTruthy();
+  expect(screen.getAllByText("2").length).toBeGreaterThan(0);
+  expect(screen.getByText("Nutrition")).toBeTruthy();
+  expect(screen.getByText("Package quantity · Known")).toBeTruthy();
+  expect(screen.getByText("Pack count · Known")).toBeTruthy();
+  expect(screen.getByText("Ingredients · Unknown")).toBeTruthy();
+  expect(screen.getByText("Allergens · Unknown")).toBeTruthy();
+  expect(screen.getByText("Nutrition per 100 g · Partial · 2/4 core fields")).toBeTruthy();
+  expect(screen.getAllByText(/energy-kcal_100g/).length).toBeGreaterThan(0);
+  expect(screen.getAllByText(/keenable/).length).toBeGreaterThan(0);
+  expect(screen.getAllByText(/stocktake_label .* confidence 88%/).length).toBeGreaterThan(0);
+});
+
+test("product fact coverage suppresses conflicting provider values and honors manual overrides", () => {
+  const detail = packagedProductDetail("4006381333931");
+  render(
+    <ProductDetailScreen
+      detail={{
+        ...detail,
+        fields: [
+          {
+            fieldName: "quantity_text",
+            value: "500 ml",
+            provider: "openfoodfacts",
+            providerRecordId: "4006381333931",
+            fetchedAt: "2026-11-30T12:00:00.000Z",
+            userOverride: false,
+          },
+          {
+            fieldName: "quantity_text",
+            value: "1 l",
+            provider: "keenable",
+            providerRecordId: "https://example.test/product",
+            fetchedAt: "2026-11-30T13:00:00.000Z",
+            userOverride: false,
+          },
+          {
+            fieldName: "pack_count",
+            value: 2,
+            provider: "openfoodfacts",
+            providerRecordId: "4006381333931",
+            fetchedAt: "2026-11-30T12:00:00.000Z",
+            userOverride: false,
+          },
+          {
+            fieldName: "pack_count",
+            value: 2,
+            provider: "stocktake_label",
+            providerRecordId: "stocktake-1:label-1:proposal-1",
+            fetchedAt: "2026-11-30T13:00:00.000Z",
+            userOverride: false,
+          },
+          {
+            fieldName: "ingredients",
+            value: "Milk",
+            provider: "openfoodfacts",
+            providerRecordId: "4006381333931",
+            fetchedAt: "2026-11-30T12:00:00.000Z",
+            userOverride: false,
+          },
+          {
+            fieldName: "ingredients",
+            value: "Oats",
+            provider: "manual",
+            providerRecordId: "household:legacy",
+            fetchedAt: "2026-11-30T14:00:00.000Z",
+            userOverride: true,
+          },
+          {
+            fieldName: "allergens",
+            value: "Milk",
+            provider: "openfoodfacts",
+            providerRecordId: "4006381333931",
+            fetchedAt: "2026-11-30T12:00:00.000Z",
+            userOverride: false,
+          },
+          {
+            fieldName: "allergens",
+            value: "Soy",
+            provider: "keenable",
+            providerRecordId: "https://example.test/product",
+            fetchedAt: "2026-11-30T13:00:00.000Z",
+            userOverride: false,
+          },
+          {
+            fieldName: "nutriments",
+            value: { "energy-kcal_100g": 64, proteins_100g: 3.4, fat_100g: 1.5, carbohydrates_100g: 8.2 },
+            provider: "openfoodfacts",
+            providerRecordId: "4006381333931",
+            fetchedAt: "2026-11-30T12:00:00.000Z",
+            userOverride: false,
+          },
+          {
+            fieldName: "nutriments",
+            value: { "energy-kcal_100g": 70, proteins_100g: 3.4, fat_100g: 1.5, carbohydrates_100g: 8.2 },
+            provider: "stocktake_label",
+            providerRecordId: "stocktake-1:label-1:proposal-1",
+            fetchedAt: "2026-11-30T13:00:00.000Z",
+            userOverride: false,
+          },
+        ],
+      }}
+      busy={false}
+      usdaQuery=""
+      usdaCandidates={[]}
+      message={null}
+      error={null}
+      onRefreshPrices={jest.fn()}
+      onRefreshWebFacts={jest.fn()}
+      onSaveManualField={jest.fn()}
+      onUsdaQueryChange={jest.fn()}
+      onSearchGenericFood={jest.fn()}
+      onSelectGenericFood={jest.fn()}
+      onBack={jest.fn()}
+    />,
+  );
+
+  expect(screen.getByText("Package quantity · Unknown")).toBeTruthy();
+  expect(screen.getByText("Pack count · Known")).toBeTruthy();
+  expect(screen.getByText("Ingredients · Known")).toBeTruthy();
+  expect(screen.getByText("Allergens · Unknown")).toBeTruthy();
+  expect(screen.getByText("Nutrition per 100 g · Unknown")).toBeTruthy();
+  expect(screen.getByText("Unknown means no usable saved evidence is available for that fact.")).toBeTruthy();
+});
+
+test("product detail saves manual ingredients, allergens, and partial per-100g nutrition", () => {
+  const onSaveManualField = jest.fn();
+  render(
+    <ProductDetailScreen
+      detail={{
+        ...packagedProductDetail("4006381333931"),
+        fields: [{
+          fieldName: "ingredients",
+          value: "Oats",
+          provider: "manual",
+          providerRecordId: "household:legacy",
+          fetchedAt: "2026-11-29T04:00:00.000Z",
+          userOverride: true,
+        }],
+      }}
+      busy={false}
+      usdaQuery=""
+      usdaCandidates={[]}
+      message={null}
+      error={null}
+      onRefreshPrices={jest.fn()}
+      onRefreshWebFacts={jest.fn()}
+      onSaveManualField={onSaveManualField}
+      onUsdaQueryChange={jest.fn()}
+      onSearchGenericFood={jest.fn()}
+      onSelectGenericFood={jest.fn()}
+      onBack={jest.fn()}
+    />,
+  );
+
+  const ingredientsInput = screen.getByLabelText("Ingredients");
+  expect(ingredientsInput.props.value).toBe("Oats");
+  fireEvent.changeText(ingredientsInput, "Oats, water");
+  fireEvent.press(screen.getByRole("button", { name: "Save ingredients" }));
+  expect(onSaveManualField).toHaveBeenNthCalledWith(1, { fieldName: "ingredients", value: "Oats, water" });
+
+  expect(screen.getByRole("button", { name: "Save allergens" })).toBeDisabled();
+  fireEvent.changeText(screen.getByLabelText("Allergens"), "Milk");
+  fireEvent.press(screen.getByRole("button", { name: "Save allergens" }));
+  expect(onSaveManualField).toHaveBeenNthCalledWith(2, { fieldName: "allergens", value: "Milk" });
+
+  expect(screen.getByRole("button", { name: "Save nutrition" })).toBeDisabled();
+  fireEvent.changeText(screen.getByLabelText("Energy kcal per 100 g"), "42,5");
+  fireEvent.changeText(screen.getByLabelText("Protein per 100 g"), "3.2");
+  fireEvent.press(screen.getByRole("button", { name: "Save nutrition" }));
+  expect(onSaveManualField).toHaveBeenNthCalledWith(3, {
+    fieldName: "nutriments",
+    value: {
+      "energy-kcal_100g": 42.5,
+      proteins_100g: 3.2,
+      fat_100g: null,
+      carbohydrates_100g: null,
+    },
+  });
 });
 
 test("receipt intake exposes the real image actions and disables them until the database is ready", () => {
@@ -1999,11 +2245,13 @@ test("receipt review exposes confirmation, error feedback and navigation for a r
       onBarcodeLookup={jest.fn(async () => {})}
       onSearchExternal={jest.fn(async () => [])}
       onChooseExternal={jest.fn()}
+      onImportExternalForRecovery={jest.fn(async () => null)}
       onOpenProductDetail={jest.fn()}
       onChooseRecoveryPhoto={jest.fn()}
       onTakeRecoveryPhoto={jest.fn()}
       onRetryRecoveryUpload={jest.fn(async () => true)}
       onRefreshRecoveryEvidence={jest.fn(async () => true)}
+      onRetryRecoveryDetection={jest.fn(async () => true)}
       onAssignRecoveryEvidence={jest.fn(async () => true)}
       onRejectRecoveryEvidence={jest.fn(async () => true)}
       onSavePrintedTotal={jest.fn(async () => {})}
@@ -2054,11 +2302,13 @@ test("receipt review renders and saves a missing printed total before final comp
       onBarcodeLookup={jest.fn(async () => {})}
       onSearchExternal={jest.fn(async () => [])}
       onChooseExternal={jest.fn()}
+      onImportExternalForRecovery={jest.fn(async () => null)}
       onOpenProductDetail={jest.fn()}
       onChooseRecoveryPhoto={jest.fn()}
       onTakeRecoveryPhoto={jest.fn()}
       onRetryRecoveryUpload={jest.fn(async () => true)}
       onRefreshRecoveryEvidence={jest.fn(async () => true)}
+      onRetryRecoveryDetection={jest.fn(async () => true)}
       onAssignRecoveryEvidence={jest.fn(async () => true)}
       onRejectRecoveryEvidence={jest.fn(async () => true)}
       onSavePrintedTotal={onSavePrintedTotal}
@@ -2111,11 +2361,13 @@ test("receipt review offers source recovery instead of rendering a broken retain
       onBarcodeLookup={jest.fn(async () => {})}
       onSearchExternal={jest.fn(async () => [])}
       onChooseExternal={jest.fn()}
+      onImportExternalForRecovery={jest.fn(async () => null)}
       onOpenProductDetail={jest.fn()}
       onChooseRecoveryPhoto={jest.fn()}
       onTakeRecoveryPhoto={jest.fn()}
       onRetryRecoveryUpload={jest.fn(async () => true)}
       onRefreshRecoveryEvidence={jest.fn(async () => true)}
+      onRetryRecoveryDetection={jest.fn(async () => true)}
       onAssignRecoveryEvidence={jest.fn(async () => true)}
       onRejectRecoveryEvidence={jest.fn(async () => true)}
       onSavePrintedTotal={jest.fn(async () => {})}
@@ -2165,6 +2417,8 @@ test("stocktake validates the rendered count input before dispatching review act
 
   const quantityInput = screen.getByLabelText("Actual remaining quantity for Whole milk");
   expect(screen.getByRole("button", { name: "Save count" })).toBeDisabled();
+  fireEvent.press(screen.getByRole("button", { name: "Confirm expected" }));
+  expect(onReviewItem).toHaveBeenCalledWith(stocktake.items[0], "count", 3);
   fireEvent.changeText(quantityInput, "2");
   expect(onInputChange).toHaveBeenCalledWith("2");
 

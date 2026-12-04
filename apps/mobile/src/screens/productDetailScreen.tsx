@@ -1,9 +1,136 @@
 import { StatusBar } from "expo-status-bar";
+import { useState } from "react";
 import { ScrollView, Text, TextInput, View } from "react-native";
-import type { ProductDetail, UsdaFoodCandidate } from "../api";
+import type { ManualProductFieldRequest, ProductDetail, UsdaFoodCandidate } from "../api";
 import { Button } from "../ui/appControls";
 import { styles } from "../ui/appStyles";
 import { formatProductValue } from "../ui/displayFormatting";
+
+type ManualNutriments = Extract<ManualProductFieldRequest, { fieldName: "nutriments" }>['value'];
+
+const PRODUCT_FACT_LABELS: Record<string, string> = {
+  product_name: "Product name",
+  brand: "Brand",
+  quantity_text: "Package quantity",
+  package_quantity: "Parsed package quantity",
+  pack_count: "Pack count",
+  ingredients: "Ingredients",
+  allergens: "Allergens",
+  nutriments: "Nutrition",
+};
+
+const CORE_NUTRIMENT_FIELDS = [
+  "energy-kcal_100g",
+  "proteins_100g",
+  "fat_100g",
+  "carbohydrates_100g",
+] as const;
+
+function canonicalFactValue(value: unknown): string {
+  if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "undefined";
+  if (Array.isArray(value)) return `[${value.map(canonicalFactValue).join(",")}]`;
+  const record = value as Record<string, unknown>;
+  return `{${Object.keys(record).sort().map((key) => `${JSON.stringify(key)}:${canonicalFactValue(record[key])}`).join(",")}}`;
+}
+
+function usableFactValue(detail: ProductDetail, fieldName: string): unknown {
+  const fields = detail.fields.filter((field) => field.fieldName === fieldName);
+  const override = fields.find((field) => field.userOverride);
+  if (override) return override.value;
+
+  const values = fields
+    .map((field) => field.value)
+    .filter((value) => value !== null && value !== undefined);
+  if (values.length === 0) return undefined;
+  const firstValue = canonicalFactValue(values[0]);
+  return values.every((value) => canonicalFactValue(value) === firstValue) ? values[0] : undefined;
+}
+
+function hasUsableFact(detail: ProductDetail, fieldNames: readonly string[]): boolean {
+  return fieldNames.some((fieldName) => usableFactValue(detail, fieldName) !== undefined);
+}
+
+function nutritionCoverageLabel(detail: ProductDetail): string {
+  const value = usableFactValue(detail, "nutriments");
+  if (!value || typeof value !== "object") return "Unknown";
+  const values = value as Record<string, unknown>;
+  const knownCount = CORE_NUTRIMENT_FIELDS.filter((nutrient) => {
+    const candidate = values[nutrient];
+    return typeof candidate === "number" && Number.isFinite(candidate) && candidate >= 0;
+  }).length;
+  if (knownCount === 0) return "Unknown";
+  if (knownCount < CORE_NUTRIMENT_FIELDS.length) {
+    return `Partial · ${knownCount}/${CORE_NUTRIMENT_FIELDS.length} core fields`;
+  }
+  return "Known";
+}
+
+function productFactCoverage(detail: ProductDetail): Array<{ label: string; status: string }> {
+  const coverage = [
+    { label: "Ingredients", status: hasUsableFact(detail, ["ingredients"]) ? "Known" : "Unknown" },
+    { label: "Allergens", status: hasUsableFact(detail, ["allergens"]) ? "Known" : "Unknown" },
+    { label: "Nutrition per 100 g", status: nutritionCoverageLabel(detail) },
+  ];
+  if (detail.product.kind === "packaged") {
+    coverage.unshift(
+      { label: "Package quantity", status: hasUsableFact(detail, ["quantity_text", "package_quantity"]) ? "Known" : "Unknown" },
+      { label: "Pack count", status: hasUsableFact(detail, ["pack_count"]) ? "Known" : "Unknown" },
+    );
+  }
+  return coverage;
+}
+
+function manualOverrideValue(detail: ProductDetail, fieldName: string): unknown {
+  return detail.fields.find((field) => field.fieldName === fieldName && field.provider === "manual" && field.userOverride)?.value
+    ?? detail.fields.find((field) => field.fieldName === fieldName && field.userOverride)?.value;
+}
+
+function manualTextValue(detail: ProductDetail, fieldName: "ingredients" | "allergens"): string {
+  const value = manualOverrideValue(detail, fieldName);
+  return typeof value === "string" ? value : "";
+}
+
+function manualNutrimentsValue(detail: ProductDetail): ManualNutriments {
+  const value = manualOverrideValue(detail, "nutriments");
+  const record = value && typeof value === "object" ? value as Record<string, unknown> : {};
+  const nutrient = (key: keyof ManualNutriments) => {
+    const candidate = record[key];
+    return typeof candidate === "number" && Number.isFinite(candidate) && candidate >= 0 ? candidate : null;
+  };
+  return {
+    "energy-kcal_100g": nutrient("energy-kcal_100g"),
+    proteins_100g: nutrient("proteins_100g"),
+    fat_100g: nutrient("fat_100g"),
+    carbohydrates_100g: nutrient("carbohydrates_100g"),
+  };
+}
+
+function parseOptionalNonnegativeNumber(value: string): number | null | undefined {
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  const parsed = Number(trimmed.replace(",", "."));
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : undefined;
+}
+
+function manualNutrimentsFromInputs(inputs: {
+  energy: string;
+  proteins: string;
+  fat: string;
+  carbohydrates: string;
+}): ManualNutriments | undefined {
+  const energy = parseOptionalNonnegativeNumber(inputs.energy);
+  const proteins = parseOptionalNonnegativeNumber(inputs.proteins);
+  const fat = parseOptionalNonnegativeNumber(inputs.fat);
+  const carbohydrates = parseOptionalNonnegativeNumber(inputs.carbohydrates);
+  if (energy === undefined || proteins === undefined || fat === undefined || carbohydrates === undefined) return undefined;
+  if (energy === null && proteins === null && fat === null && carbohydrates === null) return undefined;
+  return {
+    "energy-kcal_100g": energy,
+    proteins_100g: proteins,
+    fat_100g: fat,
+    carbohydrates_100g: carbohydrates,
+  };
+}
 
 export function ProductDetailScreen(props: {
   detail: ProductDetail;
@@ -13,12 +140,24 @@ export function ProductDetailScreen(props: {
   message: string | null;
   error: string | null;
   onRefreshPrices: () => void;
+  onRefreshWebFacts: () => void;
+  onSaveManualField: (field: ManualProductFieldRequest) => void;
   onUsdaQueryChange: (value: string) => void;
   onSearchGenericFood: () => void;
   onSelectGenericFood: (candidate: UsdaFoodCandidate) => void;
   onBack: () => void;
 }) {
   const product = props.detail.product;
+  const savedProductFacts = props.detail.fields.filter((field) => PRODUCT_FACT_LABELS[field.fieldName]);
+  const factCoverage = productFactCoverage(props.detail);
+  const initialNutriments = manualNutrimentsValue(props.detail);
+  const [ingredients, setIngredients] = useState(() => manualTextValue(props.detail, "ingredients"));
+  const [allergens, setAllergens] = useState(() => manualTextValue(props.detail, "allergens"));
+  const [energy, setEnergy] = useState(() => initialNutriments["energy-kcal_100g"]?.toString() ?? "");
+  const [proteins, setProteins] = useState(() => initialNutriments.proteins_100g?.toString() ?? "");
+  const [fat, setFat] = useState(() => initialNutriments.fat_100g?.toString() ?? "");
+  const [carbohydrates, setCarbohydrates] = useState(() => initialNutriments.carbohydrates_100g?.toString() ?? "");
+  const nutriments = manualNutrimentsFromInputs({ energy, proteins, fat, carbohydrates });
 
   return (
     <View style={styles.screen}>
@@ -30,12 +169,20 @@ export function ProductDetailScreen(props: {
           <Text style={styles.note}>{product.kind === "generic" ? "Generic food" : "Packaged product"}</Text>
           <Text style={styles.note}>GTIN · {product.barcode ?? "No verified barcode"}</Text>
           {product.kind === "packaged" ? (
-            <Button
-              label={props.busy ? "Refreshing prices…" : "Refresh public prices"}
-              secondary
-              disabled={props.busy || !product.barcode}
-              onPress={props.onRefreshPrices}
-            />
+            <>
+              <Button
+                label={props.busy ? "Refreshing web facts…" : "Refresh web product facts"}
+                secondary
+                disabled={props.busy || !product.barcode}
+                onPress={props.onRefreshWebFacts}
+              />
+              <Button
+                label={props.busy ? "Refreshing prices…" : "Refresh public prices"}
+                secondary
+                disabled={props.busy || !product.barcode}
+                onPress={props.onRefreshPrices}
+              />
+            </>
           ) : (
             <View style={styles.productPicker}>
               <Text style={styles.sectionTitle}>USDA FoodData Central</Text>
@@ -60,6 +207,105 @@ export function ProductDetailScreen(props: {
               ))}
             </View>
           )}
+        </View>
+
+        <Text style={styles.sectionTitle}>Product fact coverage</Text>
+        <View style={styles.card}>
+          {factCoverage.map((fact) => (
+            <Text key={fact.label} style={styles.note}>{fact.label} · {fact.status}</Text>
+          ))}
+          <Text style={styles.note}>Unknown means no usable saved evidence is available for that fact.</Text>
+        </View>
+
+        <Text style={styles.sectionTitle}>Saved product facts</Text>
+        {savedProductFacts.map((field) => (
+          <View style={styles.card} key={`${field.fieldName}:${field.provider}:${field.providerRecordId ?? ""}`}>
+            <Text style={styles.strong}>{PRODUCT_FACT_LABELS[field.fieldName]}</Text>
+            <Text selectable style={styles.fieldValue}>{formatProductValue(field.value)}</Text>
+            <Text style={styles.note}>
+              {field.provider} · {new Date(field.fetchedAt).toLocaleDateString("de-DE")}
+              {field.confidence !== undefined ? ` · confidence ${Math.round(field.confidence * 100)}%` : ""}
+              {field.userOverride ? " · user override" : ""}
+            </Text>
+          </View>
+        ))}
+        {savedProductFacts.length === 0 ? <Text style={styles.empty}>No saved product facts yet.</Text> : null}
+
+        <Text style={styles.sectionTitle}>Manual corrections</Text>
+        <View style={styles.card}>
+          <Text style={styles.strong}>Ingredients</Text>
+          <TextInput
+            accessibilityLabel="Ingredients"
+            multiline
+            placeholder="Enter ingredients from the package"
+            value={ingredients}
+            onChangeText={setIngredients}
+            style={styles.productSearch}
+          />
+          <Button
+            label="Save ingredients"
+            disabled={props.busy || !ingredients.trim()}
+            onPress={() => props.onSaveManualField({ fieldName: "ingredients", value: ingredients.trim() })}
+          />
+        </View>
+        <View style={styles.card}>
+          <Text style={styles.strong}>Allergens</Text>
+          <TextInput
+            accessibilityLabel="Allergens"
+            multiline
+            placeholder="Enter declared allergens"
+            value={allergens}
+            onChangeText={setAllergens}
+            style={styles.productSearch}
+          />
+          <Button
+            label="Save allergens"
+            disabled={props.busy || !allergens.trim()}
+            onPress={() => props.onSaveManualField({ fieldName: "allergens", value: allergens.trim() })}
+          />
+        </View>
+        <View style={styles.card}>
+          <Text style={styles.strong}>Nutrition per 100 g</Text>
+          <TextInput
+            accessibilityLabel="Energy kcal per 100 g"
+            keyboardType="decimal-pad"
+            placeholder="Energy kcal"
+            value={energy}
+            onChangeText={setEnergy}
+            style={styles.productSearch}
+          />
+          <TextInput
+            accessibilityLabel="Protein per 100 g"
+            keyboardType="decimal-pad"
+            placeholder="Protein g"
+            value={proteins}
+            onChangeText={setProteins}
+            style={styles.productSearch}
+          />
+          <TextInput
+            accessibilityLabel="Fat per 100 g"
+            keyboardType="decimal-pad"
+            placeholder="Fat g"
+            value={fat}
+            onChangeText={setFat}
+            style={styles.productSearch}
+          />
+          <TextInput
+            accessibilityLabel="Carbohydrates per 100 g"
+            keyboardType="decimal-pad"
+            placeholder="Carbohydrates g"
+            value={carbohydrates}
+            onChangeText={setCarbohydrates}
+            style={styles.productSearch}
+          />
+          <Text style={styles.note}>Leave unknown values blank. At least one non-negative value is required.</Text>
+          <Button
+            label="Save nutrition"
+            disabled={props.busy || !nutriments}
+            onPress={() => {
+              if (nutriments) props.onSaveManualField({ fieldName: "nutriments", value: nutriments });
+            }}
+          />
         </View>
 
         <Text style={styles.sectionTitle}>Public price observations</Text>

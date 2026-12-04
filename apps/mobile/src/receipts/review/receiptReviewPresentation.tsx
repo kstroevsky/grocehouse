@@ -151,6 +151,9 @@ export function RecoveryEvidenceSection(props: {
   onTakePhoto: () => void;
   onRetryUpload: () => Promise<boolean>;
   onRefresh: () => Promise<boolean>;
+  onRetryDetection: (photo: RecoveryPhoto) => Promise<boolean>;
+  onSearchExternal: (line: ReceiptLineCandidate, query: string) => Promise<ExternalProductCandidate[]>;
+  onImportExternalProduct: (product: ExternalProductCandidate) => Promise<ProductOption | null>;
   onAssign: (args: {
     photo: RecoveryPhoto;
     candidate: RecoveryCandidate;
@@ -164,9 +167,17 @@ export function RecoveryEvidenceSection(props: {
   const [selectedLineId, setSelectedLineId] = useState("");
   const [selectedProductId, setSelectedProductId] = useState("");
   const [productSearch, setProductSearch] = useState("");
+  const [externalResults, setExternalResults] = useState<ExternalProductCandidate[]>([]);
+  const [importedProduct, setImportedProduct] = useState<ProductOption | null>(null);
 
-  const productMap = useMemo(() => new Map(props.products.map((product) => [product.id, product])), [props.products]);
-  const filteredProducts = props.products
+  const availableProducts = useMemo(
+    () => importedProduct && !props.products.some((product) => product.id === importedProduct.id)
+      ? [...props.products, importedProduct]
+      : props.products,
+    [importedProduct, props.products],
+  );
+  const productMap = useMemo(() => new Map(availableProducts.map((product) => [product.id, product])), [availableProducts]);
+  const filteredProducts = availableProducts
     .filter((product) => product.displayName.toLowerCase().includes(productSearch.trim().toLowerCase()))
     .slice(0, 8);
 
@@ -179,6 +190,23 @@ export function RecoveryEvidenceSection(props: {
     );
     setSelectedProductId(candidate.productId ?? "");
     setProductSearch("");
+    setExternalResults([]);
+    setImportedProduct(null);
+  }
+
+  async function searchExternalProducts() {
+    const line = props.unresolvedLines.find((item) => item.id === selectedLineId);
+    const query = productSearch.trim();
+    if (!line || query.length < 2) return;
+    setExternalResults(await props.onSearchExternal(line, query));
+  }
+
+  async function importExternalProduct(product: ExternalProductCandidate) {
+    const imported = await props.onImportExternalProduct(product);
+    if (!imported) return;
+    setImportedProduct(imported);
+    setSelectedProductId(imported.id);
+    setExternalResults([]);
   }
 
   async function submitAssignment(photo: RecoveryPhoto, candidate: RecoveryCandidate) {
@@ -190,6 +218,8 @@ export function RecoveryEvidenceSection(props: {
       setSelectedLineId("");
       setSelectedProductId("");
       setProductSearch("");
+      setExternalResults([]);
+      setImportedProduct(null);
     }
   }
 
@@ -216,7 +246,21 @@ export function RecoveryEvidenceSection(props: {
         <View style={styles.recoveryPhotoCard} key={photo.id}>
           <Image source={recoveryPhotoMediaSource(props.draftId, photo.clientPhotoId)} style={styles.recoveryImage} resizeMode="contain" />
           <Text style={styles.note}>{photo.originalName} · {Math.max(1, Math.round(photo.sizeBytes / 1024))} KB</Text>
-          {photo.candidates.length === 0 ? (
+          {photo.detection?.state === "failed" ? (
+            <View style={styles.identityCard}>
+              <Text style={styles.empty}>Package detection failed{photo.detection.error ? ` · ${photo.detection.error}` : "."}</Text>
+              <Button label="Retry detection" disabled={props.disabled} onPress={() => void props.onRetryDetection(photo)} />
+            </View>
+          ) : photo.detection?.state === "in_progress" ? (
+            <Text style={styles.note}>Package detection is in progress.</Text>
+          ) : photo.detection?.state === "not_started" ? (
+            <View style={styles.identityCard}>
+              <Text style={styles.note}>Package detection has not started.</Text>
+              <Button label="Retry detection" disabled={props.disabled} onPress={() => void props.onRetryDetection(photo)} />
+            </View>
+          ) : !photo.detection || photo.detection.state === "unavailable" ? (
+            <Text style={styles.note}>Package detection is unavailable. The photo is retained for manual reconciliation.</Text>
+          ) : photo.candidates.length === 0 ? (
             <Text style={styles.empty}>No package detections were proposed. The photo is retained for retry or manual reconciliation.</Text>
           ) : photo.candidates.map((candidate) => {
             const accepted = candidate.assignments.find((assignment) => assignment.state === "accepted");
@@ -284,6 +328,7 @@ export function RecoveryEvidenceSection(props: {
                             style={[styles.choiceButton, selectedLineId === line.id && styles.choiceButtonSelected]}
                             onPress={() => {
                               setSelectedLineId(line.id);
+                              setExternalResults([]);
                             }}
                           >
                             <Text style={styles.smallButtonText}>
@@ -309,7 +354,10 @@ export function RecoveryEvidenceSection(props: {
                         <TextInput
                           accessibilityLabel="Search products for recovery assignment"
                           value={productSearch}
-                          onChangeText={setProductSearch}
+                          onChangeText={(value) => {
+                            setProductSearch(value);
+                            setExternalResults([]);
+                          }}
                           style={styles.productSearch}
                           placeholder="Search existing products"
                           editable={!props.disabled}
@@ -327,6 +375,27 @@ export function RecoveryEvidenceSection(props: {
                             }}
                           >
                             <Text style={styles.smallButtonText}>{product.displayName}</Text>
+                          </Pressable>
+                        ))}
+                        <Button
+                          label="Search Open Food Facts"
+                          secondary
+                          disabled={props.disabled || !selectedLineId || productSearch.trim().length < 2}
+                          onPress={() => void searchExternalProducts()}
+                        />
+                        {externalResults.map((product) => (
+                          <Pressable
+                            key={product.barcode}
+                            accessibilityRole="button"
+                            accessibilityLabel={`Import product ${product.displayName} ${product.barcode}`}
+                            accessibilityState={{ disabled: props.disabled }}
+                            disabled={props.disabled}
+                            style={styles.choiceButton}
+                            onPress={() => void importExternalProduct(product)}
+                          >
+                            <Text style={styles.smallButtonText}>
+                              {product.displayName} · {product.barcode}{product.quantityText ? ` · ${product.quantityText}` : ""}
+                            </Text>
                           </Pressable>
                         ))}
                         <Button

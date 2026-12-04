@@ -51,7 +51,13 @@ export interface ReceiptReviewWorkflowRuntime {
     products: ExternalProductCandidate[];
     cacheHit: boolean;
   }>;
+  importExternalProduct(barcode: string): Promise<{
+    barcode: string;
+    product: ProductOption | null;
+    cacheHit: boolean;
+  }>;
   fetchRecoveryPhotos(draftId: string): Promise<RecoveryPhoto[]>;
+  retryRecoveryPhotoDetection(draftId: string, photoId: string): Promise<RecoveryPhoto>;
   hasRecoveryPhotos(): boolean;
   updateActiveDraft(draft: ReviewDraft): void;
   replaceRecoveryPhotos(draftId: string, photos: RecoveryPhoto[]): void;
@@ -200,6 +206,17 @@ export function createReceiptReviewWorkflow(runtime: ReceiptReviewWorkflowRuntim
       : `The catalogue record for ${product.barcode} could not be verified. The line remains unresolved.`);
   }
 
+  async function importExternalProductForRecovery(product: ExternalProductCandidate): Promise<ProductOption | null> {
+    const context = activeContext(runtime);
+    if (!context) return null;
+    const result = await runtime.importExternalProduct(product.barcode);
+    if (!runtime.isCurrentDraft(context.sessionId, context.draftId)) return null;
+    runtime.setMessage(result.product
+      ? `Verified catalogue product · ${result.product.displayName}${result.cacheHit ? " · cached" : ""}`
+      : `The catalogue record for ${product.barcode} could not be verified.`);
+    return result.product;
+  }
+
   async function rejectProductIdentity(line: ReceiptLineCandidate): Promise<void> {
     const context = activeContext(runtime);
     if (!context) return;
@@ -230,6 +247,18 @@ export function createReceiptReviewWorkflow(runtime: ReceiptReviewWorkflowRuntim
     if (runtime.isCurrentDraft(context.sessionId, context.draftId)) {
       runtime.replaceRecoveryPhotos(context.draftId, photos);
       runtime.setMessage("Recovery evidence refreshed");
+    }
+    return true;
+  }
+
+  async function retryRecoveryPhotoDetection(photo: RecoveryPhoto): Promise<boolean> {
+    const context = activeContext(runtime);
+    if (!context) return false;
+    await runtime.retryRecoveryPhotoDetection(context.draftId, photo.clientPhotoId);
+    const photos = await runtime.fetchRecoveryPhotos(context.draftId);
+    if (runtime.isCurrentDraft(context.sessionId, context.draftId)) {
+      runtime.replaceRecoveryPhotos(context.draftId, photos);
+      runtime.setMessage("Package detection retried");
     }
     return true;
   }
@@ -298,8 +327,10 @@ export function createReceiptReviewWorkflow(runtime: ReceiptReviewWorkflowRuntim
     lookupProductBarcode,
     searchExternalProducts,
     chooseExternalProduct,
+    importExternalProductForRecovery,
     rejectProductIdentity,
     refreshRecoveryEvidence,
+    retryRecoveryPhotoDetection,
     assignRecoveryEvidence,
     rejectRecoveryEvidence,
     decideDuplicate,

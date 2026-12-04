@@ -289,6 +289,10 @@ export interface RecoveryPhoto {
   sha256: string;
   createdByMemberId: string;
   createdAt: string;
+  detection?: {
+    state: "unavailable" | "not_started" | "in_progress" | "completed" | "failed";
+    error?: string;
+  };
   candidates: RecoveryCandidate[];
 }
 

@@ -29,6 +29,7 @@ import type { ReceiptMediaStore } from "./receipts/receiptMediaStore.js";
 import type { HouseholdTransferStore } from "./household/householdTransferStore.js";
 import {
   loadProducts,
+  lookupExactOpenFoodFactsProduct,
   requireAccessibleProduct,
 } from "./products/productCatalog.js";
 import {
@@ -86,6 +87,7 @@ export interface P1RouteDependencies {
   recoveryPhotoDetector?: RecoveryPhotoDetector;
   recoveryPhotoDetectorIdentity?: RecoveryPhotoDetectorIdentity;
   stocktakePhotoAnalyzer?: StocktakePhotoAnalyzer;
+  lookupExactOpenFoodFactsProduct?: typeof lookupExactOpenFoodFactsProduct;
   processingOwner: string;
   fixtureReceipts?: Readonly<Record<"edeka" | "kaufland", ReceiptDraft>>;
 }
@@ -214,6 +216,7 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
     apiError,
     receiptMediaStore,
     detectRecoveryPhoto: receiptRecovery.detectRecoveryPhoto,
+    startRecoveryPhotoDetectionRetry: receiptRecovery.startRecoveryPhotoDetectionRetry,
     loadRecoveryPhotos: receiptRecovery.loadRecoveryPhotos,
     requireEditableRecoveryDraft: receiptRecovery.requireEditableRecoveryDraft,
     requireRecoveryPhoto: receiptRecovery.requireRecoveryPhoto,
@@ -242,6 +245,7 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
     loadPantry,
     reviewedDraftContent,
     isHouseholdOwnedProductId,
+    lookupExactOpenFoodFactsProduct: dependencies.lookupExactOpenFoodFactsProduct ?? lookupExactOpenFoodFactsProduct,
   });
 
   registerReceiptProductLookupRoutes(app, {
@@ -302,7 +306,14 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
     photoAnalyzer: dependencies.stocktakePhotoAnalyzer,
   });
 
-  registerProductCatalogRoutes(app, { db, accessFor, loadProducts, matchingMetricsSummary });
+  registerProductCatalogRoutes(app, {
+    db,
+    accessFor,
+    loadProducts,
+    matchingMetricsSummary,
+    lookupExactOpenFoodFactsProduct: dependencies.lookupExactOpenFoodFactsProduct ?? lookupExactOpenFoodFactsProduct,
+    apiError,
+  });
   registerHistoryRoutes(app, {
     db,
     accessFor,

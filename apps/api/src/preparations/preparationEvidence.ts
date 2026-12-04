@@ -177,7 +177,7 @@ export async function buildPreparationEvidenceSnapshot(
 ): Promise<PreparationEvidenceSnapshot> {
   const lots = await loadEvidenceLots(db, householdId, inputs.map((input) => input.lotId));
   const productIds = [...new Set(inputs.map((input) => lots.get(input.lotId)?.product_id).filter((id): id is string => Boolean(id)))];
-  const nutrimentFields = await loadEffectiveEnrichmentFields(db, productIds, "nutriments");
+  const nutrimentFields = await loadEffectiveEnrichmentFields(db, householdId, productIds, "nutriments");
 
   const costInputs: Array<Record<string, unknown>> = [];
   const nutritionInputs: Array<Record<string, unknown>> = [];

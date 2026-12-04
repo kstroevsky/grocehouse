@@ -39,7 +39,7 @@ export function StocktakeScreen(props: {
   message: string | null;
   error: string | null;
   onInputChange: (value: string) => void;
-  onReviewItem: (item: StocktakeItem, action: "count" | "skip") => void;
+  onReviewItem: (item: StocktakeItem, action: "count" | "skip", countedRemaining?: number) => void;
   onMarkOpened: (item: StocktakeItem) => void;
   onOpenProductDetail: (productId: string) => void;
   onAnalyzePhotos: () => void;
@@ -265,6 +265,12 @@ export function StocktakeScreen(props: {
               <Text style={styles.itemName}>{currentItem.displayName}</Text>
               <Text style={styles.note}>Expected · {quantity(currentItem.expectedRemaining, currentItem.unit)}</Text>
               {currentItem.location ? <Text style={styles.note}>Location · {currentItem.location}</Text> : null}
+              <Button
+                label="Confirm expected"
+                secondary
+                disabled={props.busy}
+                onPress={() => props.onReviewItem(currentItem, "count", currentItem.expectedRemaining)}
+              />
               <View style={styles.correctionRow}>
                 <Text style={styles.note}>Actual</Text>
                 <TextInput

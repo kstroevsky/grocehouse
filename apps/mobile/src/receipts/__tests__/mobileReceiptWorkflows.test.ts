@@ -56,8 +56,10 @@ function bindings(createSession: MobileReceiptWorkflowData["createSession"]) {
     recoverFailedConfirmation: async () => "confirm-1",
     fetchDraft: async () => currentDraft as ReviewDraft,
     fetchRecoveryPhotos: async () => recoveryPhotos,
+    retryRecoveryPhotoDetection: async () => recoveryPhotos[0]!,
     fetchProductDetail: async () => ({}) as ProductDetail,
     searchExternalProducts: async () => ({ products: [], cacheHit: false }),
+    importExternalProduct: async (barcode) => ({ barcode, product: null, cacheHit: false }),
   };
 
   const state: MobileReceiptWorkflowState = {

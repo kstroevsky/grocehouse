@@ -1,8 +1,22 @@
+import type { ManualProductFieldRequest } from "@groceries/contracts";
 import { requestJson } from "./request";
 import type { MatchingMetrics, ProductConversionEdge, ProductConversionSettings, ProductDetail, ProductOption, UsdaFoodCandidate } from "./types";
 
+export type { ManualProductFieldRequest } from "@groceries/contracts";
+
 export async function fetchProductDetail(productId: string): Promise<ProductDetail> {
   const result = await requestJson<{ detail: ProductDetail }>(`/products/${encodeURIComponent(productId)}`);
+  return result.detail;
+}
+
+export async function saveManualProductField(
+  productId: string,
+  field: ManualProductFieldRequest,
+): Promise<ProductDetail> {
+  const result = await requestJson<{ detail: ProductDetail }>(
+    `/products/${encodeURIComponent(productId)}/manual-field`,
+    { method: "PUT", body: JSON.stringify(field) },
+  );
   return result.detail;
 }
 
@@ -54,6 +68,17 @@ export async function refreshOpenPrices(productId: string): Promise<ProductDetai
   return result.detail;
 }
 
+export async function refreshWebProductFacts(productId: string): Promise<{
+  detail: ProductDetail;
+  matchedSources: number;
+  fieldsPersisted: number;
+}> {
+  return requestJson(
+    `/products/${encodeURIComponent(productId)}/web-facts/refresh`,
+    { method: "POST" },
+  );
+}
+
 export async function searchUsdaFoods(productId: string, query: string): Promise<UsdaFoodCandidate[]> {
   const result = await requestJson<{ candidates: UsdaFoodCandidate[] }>(
     `/products/${encodeURIComponent(productId)}/usda/search`,
@@ -76,4 +101,15 @@ export async function fetchMatchingMetrics(): Promise<MatchingMetrics> {
 
 export async function fetchProducts(): Promise<ProductOption[]> {
   return (await requestJson<{ products: ProductOption[] }>("/products")).products;
+}
+
+export async function importOpenFoodFactsProduct(barcode: string): Promise<{
+  barcode: string;
+  product: ProductOption | null;
+  cacheHit: boolean;
+}> {
+  return requestJson("/products/open-food-facts/import", {
+    method: "POST",
+    body: JSON.stringify({ barcode }),
+  });
 }

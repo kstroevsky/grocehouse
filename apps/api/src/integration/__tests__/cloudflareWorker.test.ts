@@ -549,10 +549,13 @@ test("Cloudflare Worker runs stocktake multi-view analysis through scoped vLLM s
             content: JSON.stringify({
               proposals: [{
                 displayName: "Greek yogurt",
-                packageState: "opened",
-                quantity: { status: "unknown" },
+                stocktakeItemId: null,
+                quantityStatus: "unknown",
+                quantityValue: null,
+                quantityUnit: null,
                 confidence: 0.84,
                 evidenceObservationIds: ["cloudflare-stocktake-view-001"],
+                overlapGroupId: null,
               }],
               followUps: [{
                 viewType: "label",

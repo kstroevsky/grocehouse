@@ -108,6 +108,7 @@ export async function loadPantry(db: DatabaseSession, householdId: string) {
   );
   const shelfLifeFields = await loadEffectiveEnrichmentFields(
     db,
+    householdId,
     result.rows.map((row) => row.product_id),
     "opened_shelf_life_days",
   );

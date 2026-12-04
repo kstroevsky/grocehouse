@@ -2,6 +2,7 @@ import type { Database, DatabaseSession } from "../db/client.js";
 import {
   lookupOpenFoodFactsProduct,
   normalizeGtin,
+  type ExactWebProductSource,
   type OpenFoodFactsProduct,
   type OpenPriceObservation,
 } from "./productData.js";
@@ -249,6 +250,72 @@ export async function persistProductEnrichmentField(
   );
 }
 
+export async function persistExactWebProductSources(
+  tx: DatabaseSession,
+  productId: string,
+  sources: ExactWebProductSource[],
+  fetchedAt = new Date().toISOString(),
+): Promise<number> {
+  let fieldsPersisted = 0;
+  for (const source of sources) {
+    const fields: ProductEnrichmentFieldInput[] = [
+      ...source.facts.map((fact) => ({
+        fieldName: fact.fieldName,
+        value: fact.value,
+        provider: "keenable",
+        providerRecordId: source.url,
+        fetchedAt,
+      })),
+      {
+        fieldName: "source_url",
+        value: source.url,
+        provider: "keenable",
+        providerRecordId: source.url,
+        fetchedAt,
+      },
+      ...(source.sourceDate ? [{
+        fieldName: "source_date",
+        value: source.sourceDate,
+        provider: "keenable",
+        providerRecordId: source.url,
+        fetchedAt,
+      }] : []),
+    ];
+    for (const field of fields) {
+      await persistProductEnrichmentField(tx, productId, field);
+      fieldsPersisted += 1;
+    }
+  }
+  return fieldsPersisted;
+}
+
+export async function persistHouseholdProductOverride(
+  db: DatabaseSession,
+  householdId: string,
+  productId: string,
+  fieldName: string,
+  value: unknown,
+): Promise<void> {
+  await db.query(
+    `INSERT INTO enrichment_fields
+      (id, product_id, field_name, value_json, provider, provider_record_id, fetched_at, confidence, user_override, household_id)
+     VALUES($1,$2,$3,$4::jsonb,'manual',$5,now(),NULL,true,$5)
+     ON CONFLICT(product_id, field_name, provider, provider_record_id)
+     DO UPDATE SET value_json=EXCLUDED.value_json,
+                   fetched_at=EXCLUDED.fetched_at,
+                   confidence=NULL,
+                   user_override=true,
+                   household_id=EXCLUDED.household_id`,
+    [
+      `enrichment:manual:${householdId}:${productId}:${fieldName}`,
+      productId,
+      fieldName,
+      JSON.stringify(value),
+      householdId,
+    ],
+  );
+}
+
 export async function lookupExactOpenFoodFactsProduct(
   db: Database,
   rawBarcode: string,
@@ -409,7 +476,7 @@ export async function persistUsdaFoodMapping(
   });
 }
 
-export async function loadProductDetail(db: DatabaseSession, productId: string) {
+export async function loadProductDetail(db: DatabaseSession, householdId: string, productId: string) {
   const productResult = await db.query<ProductRow>(
     `SELECT id, kind, display_name, barcode FROM products WHERE id=$1 LIMIT 1`,
     [productId],
@@ -427,8 +494,16 @@ export async function loadProductDetail(db: DatabaseSession, productId: string) 
     user_override: boolean;
   } & Record<string, unknown>>(
     `SELECT field_name, value_json, provider, provider_record_id, fetched_at, confidence, user_override
-       FROM enrichment_fields WHERE product_id=$1 ORDER BY field_name, provider`,
-    [productId],
+       FROM enrichment_fields
+      WHERE product_id=$1
+        AND (household_id IS NULL OR household_id=$2)
+      ORDER BY field_name,
+               user_override DESC,
+               CASE WHEN household_id=$2 THEN 1 ELSE 0 END DESC,
+               provider,
+               fetched_at DESC,
+               id DESC`,
+    [productId, householdId],
   );
   const pricesResult = await db.query<{
     id: string;

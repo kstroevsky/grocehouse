@@ -66,14 +66,21 @@ test("vLLM recovery detector sends one structured image request and keeps visibl
   assert.equal(responseFormat?.json_schema?.name, "grocehouse_receipt_recovery_photo_detection");
   assert.equal(responseFormat?.json_schema?.strict, true);
   assert.ok(responseFormat?.json_schema?.schema);
+  const candidateSchema = (responseFormat?.json_schema?.schema as {
+    properties?: { candidates?: { items?: { anyOf?: Array<{ required?: string[] }> } } };
+  }).properties?.candidates?.items;
+  assert.deepEqual(
+    candidateSchema?.anyOf?.map((branch) => branch.required?.filter((field) => field === "label" || field === "barcode")),
+    [["label"], ["barcode"]],
+  );
 });
 
-test("vLLM recovery detector drops unsupported guesses and invalid regions without inventing product ids", async () => {
+test("vLLM recovery detector drops invalid regions without inventing product ids", async () => {
   const detector = createVllmRecoveryPhotoDetector({
     endpoint: "http://127.0.0.1:8000/v1/chat/completions",
     model: "vision-model",
     fetcher: async () => completion({
-      candidates: [{ brand: "Brand only", confidence: 0.4 }, {
+      candidates: [{
         barcode: "4008400404322",
         productId: "model-must-not-assign-this",
         sourceRegion: { page: 0, x: 0.9, y: 0.2, width: 0.2, height: 0.2 },
@@ -87,6 +94,24 @@ test("vLLM recovery detector drops unsupported guesses and invalid regions witho
     barcode: "4008400404322",
     confidence: 0.88,
   }]);
+});
+
+test("vLLM recovery detector rejects candidates without identifying evidence", async () => {
+  const detector = createVllmRecoveryPhotoDetector({
+    endpoint: "http://127.0.0.1:8000/v1/chat/completions",
+    model: "vision-model",
+    fetcher: async () => completion({
+      candidates: [{
+        sourceRegion: { page: 0, x: 0.2, y: 0.2, width: 0.2, height: 0.2 },
+        confidence: 0.92,
+      }],
+    }),
+  });
+
+  await assert.rejects(
+    detector(Buffer.from([1, 2, 3]), context),
+    /did not match the recovery detection schema/,
+  );
 });
 
 test("vLLM recovery detector accepts an explicit no-match and rejects unsupported image types", async () => {

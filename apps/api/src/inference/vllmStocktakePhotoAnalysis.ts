@@ -41,6 +41,72 @@ const modelAnalysisSchema = z.object({
   followUps: z.array(modelFollowUpSchema).max(20),
 });
 const modelAnalysisJsonSchema = z.toJSONSchema(modelAnalysisSchema);
+const compactModelProposalSchema = z.object({
+  displayName: z.string().trim().min(1).max(200),
+  stocktakeItemId: z.string().trim().min(1).max(200).nullable(),
+  quantityStatus: z.enum(["unknown", "observed", "estimated"]),
+  quantityValue: z.number().nonnegative().nullable(),
+  quantityUnit: z.enum(["piece", "g", "ml"]).nullable(),
+  confidence: z.number().min(0).max(1),
+  evidenceObservationIds: z.array(z.string().trim().min(1).max(200)).min(1).max(20),
+  overlapGroupId: z.string().trim().min(1).max(100).nullable(),
+});
+const compactModelAnalysisSchema = z.object({
+  proposals: z.array(compactModelProposalSchema).max(100),
+  followUps: z.array(modelFollowUpSchema).max(20),
+});
+
+function compactModelAnalysisJsonSchema(input: StocktakePhotoAnalysisInput): Record<string, unknown> {
+  const stocktakeItemIds = input.items.map((item) => item.id);
+  const observationIds = input.observations.map((observation) => observation.id);
+  return {
+    type: "object",
+    additionalProperties: false,
+    properties: {
+      proposals: {
+        type: "array",
+        maxItems: 100,
+        items: {
+          type: "object",
+          additionalProperties: false,
+          properties: {
+            displayName: { type: "string", minLength: 1, maxLength: 200 },
+            stocktakeItemId: stocktakeItemIds.length > 0
+              ? { anyOf: [{ type: "string", enum: stocktakeItemIds }, { type: "null" }] }
+              : { type: "null" },
+            quantityStatus: { type: "string", enum: ["unknown", "observed", "estimated"] },
+            quantityValue: { anyOf: [{ type: "number", minimum: 0 }, { type: "null" }] },
+            quantityUnit: {
+              anyOf: [{ type: "string", enum: ["piece", "g", "ml"] }, { type: "null" }],
+            },
+            confidence: { type: "number", minimum: 0, maximum: 1 },
+            evidenceObservationIds: {
+              type: "array",
+              minItems: 1,
+              maxItems: 20,
+              items: { type: "string", enum: observationIds },
+            },
+            overlapGroupId: {
+              anyOf: [{ type: "string", minLength: 1, maxLength: 100 }, { type: "null" }],
+            },
+          },
+          required: [
+            "displayName",
+            "stocktakeItemId",
+            "quantityStatus",
+            "quantityValue",
+            "quantityUnit",
+            "confidence",
+            "evidenceObservationIds",
+            "overlapGroupId",
+          ],
+        },
+      },
+      followUps: z.toJSONSchema(z.array(modelFollowUpSchema).max(20)),
+    },
+    required: ["proposals", "followUps"],
+  };
+}
 
 function positiveInteger(value: number, name: string): number {
   if (!Number.isInteger(value) || value <= 0) {
@@ -206,12 +272,31 @@ async function normalizeModelAnalysis(
     return proposalWithTrustedEvidence;
   });
   const proposalKeys = normalizedModelProposals.map((proposal) => JSON.stringify(proposalMergeIdentity(proposal)));
+  const observedQuantityValuesByKey = new Map<string, Set<number>>();
+  for (const [index, proposal] of normalizedModelProposals.entries()) {
+    if (!proposal.overlapGroupId || proposal.quantity.status !== "observed") continue;
+    const key = proposalKeys[index]!;
+    const values = observedQuantityValuesByKey.get(key) ?? new Set<number>();
+    values.add(proposal.quantity.value);
+    observedQuantityValuesByKey.set(key, values);
+  }
+  const conflictingObservedQuantityKeys = new Set(
+    [...observedQuantityValuesByKey.entries()]
+      .filter(([, values]) => values.size > 1)
+      .map(([key]) => key),
+  );
   const proposalsByKey = new Map<string, z.infer<typeof modelProposalSchema>>();
   for (const [index, proposal] of normalizedModelProposals.entries()) {
     const key = proposalKeys[index]!;
     const existing = proposalsByKey.get(key);
     if (!existing) {
-      proposalsByKey.set(key, { ...proposal, evidenceObservationIds: [...proposal.evidenceObservationIds] });
+      proposalsByKey.set(key, {
+        ...proposal,
+        quantity: conflictingObservedQuantityKeys.has(key)
+          ? { status: "unknown" }
+          : proposal.quantity,
+        evidenceObservationIds: [...proposal.evidenceObservationIds],
+      });
       continue;
     }
     let quantity = existing.quantity;
@@ -277,6 +362,24 @@ async function normalizeModelAnalysis(
     });
   }
 
+  for (const key of conflictingObservedQuantityKeys) {
+    const proposalId = proposalIdByKey.get(key);
+    const proposal = proposals.find((candidate) => candidate.proposalId === proposalId);
+    if (!proposalId || !proposal) continue;
+    const requestId = await stableId("follow-up", {
+      viewType: "perspective",
+      relatedProposalIds: [proposalId],
+    });
+    if (followUpsById.has(requestId)) continue;
+    const stocktakeItem = input.items.find((item) => item.id === proposal.stocktakeItemId);
+    followUpsById.set(requestId, {
+      requestId,
+      viewType: "perspective",
+      prompt: `Capture one perspective showing all visible ${stocktakeItem?.displayName ?? proposal.displayName} packages together because the current views disagree on their quantity.`,
+      relatedProposalIds: [proposalId],
+    });
+  }
+
   const numericProposalsByItemAndUnit = new Map<string, typeof proposals>();
   for (const proposal of proposals) {
     if (!proposal.stocktakeItemId || proposal.quantity.status === "unknown") continue;
@@ -309,6 +412,74 @@ async function normalizeModelAnalysis(
   return validateStocktakePhotoAnalysis(input, { proposals, followUps });
 }
 
+function compactModelAnalysisToModelAnalysis(payload: unknown): z.infer<typeof modelAnalysisSchema> {
+  const parsed = compactModelAnalysisSchema.safeParse(payload);
+  if (!parsed.success) {
+    throw new Error("vLLM compact stocktake content did not match the stocktake analysis schema");
+  }
+  return {
+    proposals: parsed.data.proposals.map((proposal) => {
+      let quantity: z.infer<typeof modelProposalSchema>["quantity"];
+      if (proposal.quantityStatus === "unknown") {
+        if (proposal.quantityValue !== null || proposal.quantityUnit !== null) {
+          throw new Error("vLLM compact unknown quantity included a value or unit");
+        }
+        quantity = { status: "unknown" };
+      } else {
+        if (proposal.quantityValue === null || proposal.quantityUnit === null) {
+          throw new Error("vLLM compact numeric quantity omitted its value or unit");
+        }
+        quantity = {
+          status: proposal.quantityStatus,
+          value: proposal.quantityValue,
+          unit: proposal.quantityUnit,
+        };
+      }
+      return {
+        displayName: proposal.displayName,
+        ...(proposal.stocktakeItemId ? { stocktakeItemId: proposal.stocktakeItemId } : {}),
+        packageState: "unknown" as const,
+        quantity,
+        confidence: proposal.confidence,
+        evidenceObservationIds: proposal.evidenceObservationIds,
+        ...(proposal.overlapGroupId ? { overlapGroupId: proposal.overlapGroupId } : {}),
+      };
+    }),
+    followUps: parsed.data.followUps,
+  };
+}
+
+function compactInferencePrompt(input: StocktakePhotoAnalysisInput): string {
+  const stocktakeItems = input.items.map((item) =>
+    `Current item ${JSON.stringify(item.id)} is ${JSON.stringify(item.displayName)} with unit ${item.unit}. It is an identity reference only and its expected quantity is not evidence.`
+  );
+  const pieceCountingRules = input.items
+    .filter((item) => item.unit === "piece")
+    .map((item) =>
+      `If N separate ${JSON.stringify(item.displayName)} packages are directly visible in one view, use stocktakeItemId ${JSON.stringify(item.id)}, quantityStatus observed, quantityValue N, and quantityUnit piece.`
+    );
+  const observations = input.observations.map((observation) =>
+    `Observation ${JSON.stringify(observation.id)} has viewType ${observation.viewType}.`
+  );
+  return [
+    "Reconcile all supplied images as one location-scoped grocery stocktake.",
+    ...stocktakeItems,
+    ...observations,
+    "Identify only visible grocery inventory products or packages.",
+    "Count each visibly intact retail package of a piece-based item as one piece. Do not infer hidden packages.",
+    "Ignore detached or visibly empty lids, sleeves, rings, trays, wrappers, and other empty packaging when counting product units.",
+    ...pieceCountingRules,
+    "Do not mark a directly countable package total estimated solely because it comes from an image. Use estimated only when a visible amount can be bounded but not counted exactly. Use unknown with null quantityValue and quantityUnit only when the visible amount cannot be bounded.",
+    "Use only stocktakeItemId values allowed by the response schema, or null when identity does not match a current item. Use only supplied observation IDs as evidence.",
+    "The same physical package group may appear in multiple overlapping views. Never sum repeated sightings across views.",
+    "Evaluate each view's visible bounded quantity before overlap reconciliation. If overlapping views disagree, emit one proposal per view and reuse one overlapGroupId. If they agree, one proposal may cite all supporting observations.",
+    "Use null overlapGroupId when overlap is uncertain or the views cover distinct stock.",
+    "When identity, quantity, or overlap remains ambiguous, request a targeted perspective or package follow-up.",
+    "relatedProposalIndexes are zero-based indexes into the proposals array.",
+    `Location scope: ${input.locationScope ?? "all locations"}.`,
+  ].join(" ");
+}
+
 function inferencePrompt(input: StocktakePhotoAnalysisInput): string {
   const stocktakeItems = input.items.map((item) => ({
     id: item.id,
@@ -333,9 +504,13 @@ function inferencePrompt(input: StocktakePhotoAnalysisInput): string {
     "Create a proposal only for a product or package supported by visible image evidence. Never copy a current item's expected inventory quantity into a visual quantity.",
     "Set stocktakeItemId only when visible evidence identifies the product as that current item.",
     "Omit barcode unless its digits are directly readable in an observation. Never invent or infer a barcode from a product name, package appearance, or current item.",
-    "Use labelFacts only for product_name, brand, variant, quantity_text, or package_quantity text and values that are directly readable in a package or label observation. Each label fact must cite exactly one evidenceObservationId from that package or label view.",
-    "Preserve directly printed product names, brands, variants, and quantity text without filling missing words or units from recognition, current stock, or web knowledge. Use package_quantity only when both its numeric amount and unit are directly readable.",
+    "Use labelFacts only for product_name, brand, variant, quantity_text, package_quantity, pack_count, ingredients, allergens, or nutriments values that are directly readable in a package or label observation. Each label fact must cite exactly one evidenceObservationId from that package or label view.",
+    "Preserve directly printed product names, brands, variants, quantity text, ingredients, and allergen statements without filling missing words or units from recognition, current stock, or web knowledge. Never infer allergens from ingredient names. Use package_quantity only when both its numeric amount and unit are directly readable. Use pack_count only when a positive whole-number package or unit count is directly printed. Never derive pack_count by dividing quantities or from package appearance.",
+    "For nutriments whose basis is directly printed as per 100 g, keep the existing per-100g fields. For another directly printed basis, use the structured basis form: per_quantity for a printed numeric g or ml basis, serving for a printed serving or portion basis, or package for a printed whole-package basis. Preserve the basis wording in printedText. Record only directly readable kcal, protein, fat, and carbohydrate values at that same printed basis, use null for an unreadable one of those four, and omit the nutriments fact when none are readable. Never convert between nutrition bases or units, including kJ to kcal.",
     "Do not assert package state or numeric quantity from the current item list. Use quantity status unknown when presence is visible but amount is not directly visible or visually bounded.",
+    "Count each visibly intact retail package as one unit when the package itself is the stocktake unit, even when its contents are hidden by the packaging. Use quantity status observed when a bounded group contains discrete intact packages that can each be visually separated.",
+    "Quantity measures visible stocktake units, not the remaining contents inside each package. For unit=piece, if N separate product packages are directly visible, use observed quantity N even when packageState is opened or unknown; packageState must not suppress a directly visible package count.",
+    "Mark package state opened only when the package itself is visibly open, breached, or partly consumed. Ignore detached lids, empty sleeves, rings, trays, wrappers, and other visibly empty packaging when counting product units.",
     "The same physical package group may appear in multiple overlapping views. Never sum repeated sightings across views.",
     "When overlapping views show the same physical product group with different bounded numeric quantities, emit one proposal per view and reuse one overlapGroupId for that group. Omit overlapGroupId when overlap is uncertain or the views cover distinct stock.",
     "When an overlapping group has a consistent quantity across views, one proposal may cite all supporting observations instead.",
@@ -351,10 +526,13 @@ function inferencePrompt(input: StocktakePhotoAnalysisInput): string {
   ].join(" ");
 }
 
-function multimodalContent(input: StocktakePhotoAnalysisInput): Array<Record<string, unknown>> {
+function multimodalContent(
+  input: StocktakePhotoAnalysisInput,
+  prompt: string,
+): Array<Record<string, unknown>> {
   const content: Array<Record<string, unknown>> = [{
     type: "text",
-    text: inferencePrompt(input),
+    text: prompt,
   }];
   input.observations.forEach((observation, index) => {
     content.push({
@@ -386,6 +564,13 @@ export function createVllmStocktakePhotoAnalyzer(
     if (input.observations.length === 0) {
       throw new Error("Stocktake photo analysis requires at least one observation");
     }
+    const compactAnalysis = input.observations.every(
+      (observation) => observation.viewType === "overview" || observation.viewType === "perspective",
+    );
+    const prompt = compactAnalysis ? compactInferencePrompt(input) : inferencePrompt(input);
+    const responseSchema = compactAnalysis
+      ? compactModelAnalysisJsonSchema(input)
+      : modelAnalysisJsonSchema;
     return withRequestTimeout(timeoutMs, async (signal) => {
       const headers = new Headers({
         Accept: "application/json",
@@ -405,14 +590,14 @@ export function createVllmStocktakePhotoAnalyzer(
             max_tokens: maxTokens,
             messages: [{
               role: "user",
-              content: multimodalContent(input),
+              content: multimodalContent(input, prompt),
             }],
             response_format: {
               type: "json_schema",
               json_schema: {
                 name: "grocehouse_stocktake_photo_analysis",
                 strict: true,
-                schema: modelAnalysisJsonSchema,
+                schema: responseSchema,
               },
             },
           }),
@@ -438,6 +623,9 @@ export function createVllmStocktakePhotoAnalyzer(
           );
         }
         throw error;
+      }
+      if (compactAnalysis) {
+        modelAnalysis = compactModelAnalysisToModelAnalysis(modelAnalysis);
       }
       return await normalizeModelAnalysis(input, modelAnalysis);
     });

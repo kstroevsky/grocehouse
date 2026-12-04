@@ -5,6 +5,8 @@ import {
   fetchDraft,
   fetchProductDetail,
   fetchRecoveryPhotos,
+  importOpenFoodFactsProduct,
+  retryRecoveryPhotoDetection,
   retryReceiptIntake,
   searchDraftLineProducts,
   type PantryItem,
@@ -67,8 +69,10 @@ export interface MobileReceiptWorkflowData {
   recoverFailedConfirmation(sessionId: string): Promise<string>;
   fetchDraft(draftId: string): Promise<ReviewDraft>;
   fetchRecoveryPhotos(draftId: string): Promise<RecoveryPhoto[]>;
+  retryRecoveryPhotoDetection(draftId: string, photoId: string): Promise<RecoveryPhoto>;
   fetchProductDetail(productId: string): Promise<ProductDetail>;
   searchExternalProducts: typeof searchDraftLineProducts;
+  importExternalProduct: typeof importOpenFoodFactsProduct;
 }
 
 export interface MobileReceiptWorkflowState {
@@ -204,7 +208,9 @@ export function createMobileReceiptWorkflowsFromBindings(
     queue,
     fetchProductDetail: data.fetchProductDetail,
     searchExternalProducts: data.searchExternalProducts,
+    importExternalProduct: data.importExternalProduct,
     fetchRecoveryPhotos: data.fetchRecoveryPhotos,
+    retryRecoveryPhotoDetection: data.retryRecoveryPhotoDetection,
     hasRecoveryPhotos: () => state.recoveryPhotoCount() > 0,
     updateActiveDraft: state.updateActiveDraft,
     replaceRecoveryPhotos: (draftId, photos) => state.updateRecoveryPhotos((current) => replaceRecoveryPhotosForDraft(
@@ -278,8 +284,10 @@ export function createMobileReceiptWorkflows(
     recoverFailedConfirmation: (sessionId) => recoverFailedReceiptConfirmation(database, access, sessionId),
     fetchDraft,
     fetchRecoveryPhotos,
+    retryRecoveryPhotoDetection,
     fetchProductDetail,
     searchExternalProducts: searchDraftLineProducts,
+    importExternalProduct: importOpenFoodFactsProduct,
   };
   return createMobileReceiptWorkflowsFromBindings(data, state);
 }

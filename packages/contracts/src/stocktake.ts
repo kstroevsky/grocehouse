@@ -44,6 +44,45 @@ const stocktakePhotoLabelFactEvidence = {
   evidenceObservationId: z.string().trim().min(1).max(200),
 };
 
+const stocktakePhotoPer100gNutrimentsSchema = z.object({
+  "energy-kcal_100g": z.number().nonnegative().nullable(),
+  proteins_100g: z.number().nonnegative().nullable(),
+  fat_100g: z.number().nonnegative().nullable(),
+  carbohydrates_100g: z.number().nonnegative().nullable(),
+}).refine(
+  (value) => Object.values(value).some((nutrient) => nutrient !== null),
+  "At least one per-100g nutrient must be readable",
+);
+
+const stocktakePhotoPrintedNutritionBasisSchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("per_quantity"),
+    value: z.number().positive(),
+    unit: z.enum(["g", "ml"]),
+    printedText: z.string().trim().min(1).max(100),
+  }).strict(),
+  z.object({
+    kind: z.literal("serving"),
+    printedText: z.string().trim().min(1).max(100),
+  }).strict(),
+  z.object({
+    kind: z.literal("package"),
+    printedText: z.string().trim().min(1).max(100),
+  }).strict(),
+]);
+
+const stocktakePhotoPrintedNutrimentsSchema = z.object({
+  basis: stocktakePhotoPrintedNutritionBasisSchema,
+  "energy-kcal": z.number().nonnegative().nullable(),
+  proteins_g: z.number().nonnegative().nullable(),
+  fat_g: z.number().nonnegative().nullable(),
+  carbohydrates_g: z.number().nonnegative().nullable(),
+}).strict().refine(
+  (value) => [value["energy-kcal"], value.proteins_g, value.fat_g, value.carbohydrates_g]
+    .some((nutrient) => nutrient !== null),
+  "At least one nutrient must be readable for the printed basis",
+);
+
 export const stocktakePhotoLabelFactSchema = z.discriminatedUnion("fieldName", [
   z.object({
     fieldName: z.literal("product_name"),
@@ -71,6 +110,29 @@ export const stocktakePhotoLabelFactSchema = z.discriminatedUnion("fieldName", [
       value: z.number().positive(),
       unit: z.enum(["piece", "g", "kg", "ml", "l"]),
     }),
+    ...stocktakePhotoLabelFactEvidence,
+  }),
+  z.object({
+    fieldName: z.literal("pack_count"),
+    value: z.number().int().positive(),
+    ...stocktakePhotoLabelFactEvidence,
+  }),
+  z.object({
+    fieldName: z.literal("ingredients"),
+    value: z.string().trim().min(1).max(8000),
+    ...stocktakePhotoLabelFactEvidence,
+  }),
+  z.object({
+    fieldName: z.literal("allergens"),
+    value: z.string().trim().min(1).max(2000),
+    ...stocktakePhotoLabelFactEvidence,
+  }),
+  z.object({
+    fieldName: z.literal("nutriments"),
+    value: z.union([
+      stocktakePhotoPer100gNutrimentsSchema,
+      stocktakePhotoPrintedNutrimentsSchema,
+    ]),
     ...stocktakePhotoLabelFactEvidence,
   }),
 ]);

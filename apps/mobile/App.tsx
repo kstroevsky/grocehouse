@@ -269,6 +269,8 @@ function HouseholdApp(props: {
     invalidateProductRequests,
     openProductDetail,
     refreshProductPrices,
+    refreshProductWebFacts,
+    saveManualProductFact,
     searchGenericFood,
     selectGenericFood,
   } = useProductWorkflow<Screen>({
@@ -945,7 +947,7 @@ function HouseholdApp(props: {
       message={actionFeedback.message}
       error={actionFeedback.error}
       onInputChange={setStocktakeInput}
-      onReviewItem={(item, action) => void stocktakeActions?.reviewItem(item, action)}
+      onReviewItem={(item, action, countedRemaining) => void stocktakeActions?.reviewItem(item, action, countedRemaining)}
       onMarkOpened={(item) => {
         const pantryItem = householdState.pantry.find((candidate) => candidate.lotId === item.lotId);
         if (pantryItem) void inventoryActions?.markLotOpened(pantryItem);
@@ -963,6 +965,7 @@ function HouseholdApp(props: {
 
   if (screen === "product" && productDetail) {
     return <ProductDetailScreen
+      key={productDetail.product.id}
       detail={productDetail}
       busy={actionFeedback.busy}
       usdaQuery={usdaQuery}
@@ -970,6 +973,8 @@ function HouseholdApp(props: {
       message={actionFeedback.message}
       error={actionFeedback.error}
       onRefreshPrices={refreshProductPrices}
+      onRefreshWebFacts={refreshProductWebFacts}
+      onSaveManualField={(field) => void saveManualProductFact(field)}
       onUsdaQueryChange={setUsdaQuery}
       onSearchGenericFood={searchGenericFood}
       onSelectGenericFood={selectGenericFood}
@@ -1009,6 +1014,9 @@ function HouseholdApp(props: {
         ? receiptReviewActions.searchExternalProducts(line, query)
         : Promise.resolve([])}
       onChooseExternal={(line, product) => receiptReviewActions?.chooseExternalProduct(line, product)}
+      onImportExternalForRecovery={(product) => receiptReviewActions
+        ? receiptReviewActions.importExternalProductForRecovery(product)
+        : Promise.resolve(null)}
       onOpenProductDetail={(productId) => openProductDetail(productId, "review")}
       onChooseRecoveryPhoto={() => receiptMediaActions?.chooseRecoveryPhoto()}
       onTakeRecoveryPhoto={() => receiptMediaActions?.takeRecoveryPhoto()}
@@ -1017,6 +1025,9 @@ function HouseholdApp(props: {
         : Promise.resolve(false)}
       onRefreshRecoveryEvidence={() => receiptReviewActions
         ? receiptReviewActions.refreshRecoveryEvidence()
+        : Promise.resolve(false)}
+      onRetryRecoveryDetection={(photo) => receiptReviewActions
+        ? receiptReviewActions.retryRecoveryPhotoDetection(photo)
         : Promise.resolve(false)}
       onAssignRecoveryEvidence={(args) => receiptReviewActions
         ? receiptReviewActions.assignRecoveryEvidence(args)
