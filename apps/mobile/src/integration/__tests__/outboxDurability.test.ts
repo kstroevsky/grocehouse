@@ -13,6 +13,7 @@ import {
   clearOperation,
   completeReceiptSession,
   createReceiptSession,
+  createManualReceiptSession,
   discardFailedOperation,
   enqueueOperation,
   markOperationFailed,
@@ -46,7 +47,8 @@ import {
   createOutboxReplayCoordinator,
   dispatchMobileOutboxOperation,
 } from "../../offline/outboxReplay";
-import { dispatchOutboxOperation, serializeOutboxPayload, type ReplayDispatchResult } from "../../offline/outbox";
+import { dispatchOutboxOperation, serializeOutboxPayload, type ManualReceiptEvidence, type ReplayDispatchResult } from "../../offline/outbox";
+import { manualReceiptOperationId } from "../../localDb/receiptSessionSource";
 import { createReceiptIntakeWorkflow, type PendingRecoveryUpload } from "../../receipts/intake/receiptIntakeWorkflow";
 import { createReceiptMediaActions } from "../../receipts/intake/receiptMediaActions";
 import { createReceiptConfirmationWorkflow } from "../../receipts/review/receiptConfirmationWorkflow";
@@ -639,6 +641,188 @@ test("confirmed manual receipt recovery retains its source until the command cle
     assert.equal((await receiptSession(testDatabase.database, access, sessionId))?.status, "confirmed");
     assert.equal(await activeReceiptSession(testDatabase.database, access), null);
     assert.deepEqual(released, [source.uri]);
+  } finally {
+    testDatabase.close();
+    temporary.cleanup();
+  }
+});
+
+test("manual purchase creation survives committed response loss and restart without duplicate effects", async (context) => {
+  const server = await createApiTestServer();
+  context.after(() => server.app.close());
+  const temporary = temporaryDatabasePath();
+  let testDatabase = await openMigratedDatabase(temporary.filename);
+  const evidence: ManualReceiptEvidence = {
+    storeName: "R07 manual restart market",
+    purchasedAt: "2026-12-03T08:30:00.000Z",
+    printedTotalMinor: 299,
+    lines: [{ label: "Apples", quantity: { value: 0.75, unit: "kg" }, paidMinor: 299 }],
+  };
+  let dispatchCount = 0;
+  let loseCommittedResponse = true;
+  let committedDraft: ReviewDraft | null = null;
+
+  const session = await createManualReceiptSession(testDatabase.database, access, evidence);
+  const operationId = manualReceiptOperationId(session.id);
+  const originalOperation = await outboxOperation(testDatabase.database, access, operationId);
+  assert.ok(originalOperation);
+  assert.equal(originalOperation.kind, "receipt_manual_draft_create");
+  assert.equal(originalOperation.state, "pending");
+  assert.deepEqual(JSON.parse(originalOperation.payload_json), { sessionId: session.id, evidence });
+
+  async function fetchDraft(draftId: string): Promise<ReviewDraft> {
+    const response = await server.app.inject({
+      method: "GET",
+      url: `/receipt-drafts/${encodeURIComponent(draftId)}`,
+      headers: accessHeaders,
+    });
+    assert.equal(response.statusCode, 200, response.body);
+    return response.json<{ draft: ReviewDraft }>().draft;
+  }
+
+  async function readServerCounts() {
+    const result = await server.db.query<{
+      receiptSources: number;
+      receiptDrafts: number;
+      operationIntents: number;
+      purchases: number;
+      stockLots: number;
+      stockMovements: number;
+      priceObservations: number;
+      matchingSessionMetrics: number;
+    }>(
+      `SELECT
+         (SELECT count(*)::int FROM receipt_sources WHERE household_id=$1) AS "receiptSources",
+         (SELECT count(*)::int FROM receipt_drafts WHERE household_id=$1) AS "receiptDrafts",
+         (SELECT count(*)::int FROM operation_intents WHERE household_id=$1 AND client_operation_id=$2) AS "operationIntents",
+         (SELECT count(*)::int FROM purchases) AS purchases,
+         (SELECT count(*)::int FROM stock_lots) AS "stockLots",
+         (SELECT count(*)::int FROM stock_movements) AS "stockMovements",
+         (SELECT count(*)::int FROM price_observations) AS "priceObservations",
+         (SELECT count(*)::int FROM matching_session_metrics) AS "matchingSessionMetrics"`,
+      [access.householdId, operationId],
+    );
+    return result.rows[0];
+  }
+
+  function coordinator(database: SQLiteDatabase) {
+    const transport = createMobileReplayTransport({
+      createManualReceiptDraft: async (args) => {
+        const row = await outboxOperation(database, access, operationId);
+        assert.ok(row);
+        assert.equal(row.state, "sending");
+        assert.equal(row.operation_id, operationId);
+        assert.deepEqual(JSON.parse(row.payload_json), { sessionId: session.id, evidence });
+        assert.deepEqual(args, { ...evidence, operationId });
+        dispatchCount += 1;
+        const response = await server.app.inject({
+          method: "POST",
+          url: "/receipt-drafts/manual",
+          headers: accessHeaders,
+          payload: args,
+        });
+        assert.equal(response.statusCode, 200, response.body);
+        if (loseCommittedResponse) {
+          loseCommittedResponse = false;
+          throw new Error("Injected lost manual draft response after server commit");
+        }
+        const result = response.json<{ draft: ReviewDraft }>().draft;
+        assert.ok(committedDraft);
+        assert.deepEqual(result, committedDraft);
+        return result;
+      },
+      fetchDraft,
+    });
+    return createMobileOutboxReplayCoordinatorFromBindings({
+      application: replayApplication(database),
+      replay: {
+        pendingRows: () => pendingOutbox(database, access),
+        claim: (id) => markOperationSending(database, access, id),
+        dispatch: (row) => dispatchMobileOutboxOperation(row, transport),
+        clear: (id) => clearOperation(database, access, id),
+        markFailed: (id, error) => markOperationFailed(database, access, id, error),
+        markPending: (id, error) => markOperationPending(database, access, id, error),
+        releaseRecoveryPhotoSource: () => undefined,
+      },
+    });
+  }
+
+  try {
+    assert.equal(await coordinator(testDatabase.database).replayThroughOperation(operationId), null);
+    assert.equal(dispatchCount, 1);
+    const pending = await outboxOperation(testDatabase.database, access, operationId);
+    assert.equal(pending?.state, "pending");
+    assert.equal(pending?.payload_json, originalOperation.payload_json);
+    assert.equal((await receiptSession(testDatabase.database, access, session.id))?.status, "selected");
+    assert.deepEqual(await readServerCounts(), {
+      receiptSources: 1,
+      receiptDrafts: 1,
+      operationIntents: 1,
+      purchases: 0,
+      stockLots: 0,
+      stockMovements: 0,
+      priceObservations: 0,
+      matchingSessionMetrics: 0,
+    });
+
+    const draftRows = await server.db.query<{ id: string }>(
+      "SELECT id FROM receipt_drafts WHERE household_id=$1",
+      [access.householdId],
+    );
+    assert.equal(draftRows.rows.length, 1);
+    const draftId = draftRows.rows[0]?.id;
+    assert.ok(draftId);
+    committedDraft = await fetchDraft(draftId);
+    assert.equal(committedDraft.parser.provider, "manual-entry");
+    assert.equal(committedDraft.lines.length, 1);
+    assert.deepEqual(committedDraft.lines[0]?.acquisitionQuantity, evidence.lines[0]?.quantity);
+
+    testDatabase.close();
+    testDatabase = await openMigratedDatabase(temporary.filename);
+    await recoverInterruptedOperations(testDatabase.database, access);
+
+    const reopenedOperation = await outboxOperation(testDatabase.database, access, operationId);
+    assert.equal(reopenedOperation?.operation_id, operationId);
+    assert.equal(reopenedOperation?.state, "pending");
+    assert.equal(reopenedOperation?.payload_json, originalOperation.payload_json);
+    assert.deepEqual(JSON.parse(reopenedOperation?.payload_json ?? "{}"), { sessionId: session.id, evidence });
+    const reopenedSession = await receiptSession(testDatabase.database, access, session.id);
+    assert.ok(reopenedSession);
+    assert.equal(reopenedSession.status, "selected");
+    assert.equal(reopenedSession.server_draft_id, null);
+    assert.equal(manualReceiptOperationId(reopenedSession.id), operationId);
+    assert.equal((await activeReceiptSession(testDatabase.database, access))?.id, session.id);
+
+    const replayed = await coordinator(testDatabase.database).replayThroughOperation(operationId);
+    assert.equal(replayed?.kind, "receipt_manual_draft_create", (await outboxOperation(testDatabase.database, access, operationId))?.last_error ?? "Missing replay result");
+    assert.deepEqual(replayed?.result, committedDraft);
+    assert.equal(dispatchCount, 2);
+    assert.equal(await outboxOperation(testDatabase.database, access, operationId), null);
+    assert.deepEqual(await pendingOutbox(testDatabase.database, access), []);
+    const reconciledSession = await receiptSession(testDatabase.database, access, session.id);
+    assert.equal(reconciledSession?.status, "review");
+    assert.equal(reconciledSession?.server_draft_id, committedDraft.id);
+    assert.equal((await activeReceiptSession(testDatabase.database, access))?.id, session.id);
+
+    assert.equal(await coordinator(testDatabase.database).replayThroughOperation(operationId), null);
+    assert.equal(dispatchCount, 2);
+    const conflict = await server.app.inject({
+      method: "POST",
+      url: "/receipt-drafts/manual",
+      headers: accessHeaders,
+      payload: { ...evidence, storeName: "Changed manual market", operationId },
+    });
+    assert.equal(conflict.statusCode, 409, conflict.body);
+    assert.deepEqual(await readServerCounts(), {
+      receiptSources: 1,
+      receiptDrafts: 1,
+      operationIntents: 1,
+      purchases: 0,
+      stockLots: 0,
+      stockMovements: 0,
+      priceObservations: 0,
+      matchingSessionMetrics: 0,
+    });
   } finally {
     testDatabase.close();
     temporary.cleanup();
