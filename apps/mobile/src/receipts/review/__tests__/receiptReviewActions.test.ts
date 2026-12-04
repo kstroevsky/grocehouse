@@ -19,6 +19,7 @@ function runtime(overrides: Partial<ReceiptReviewActionsRuntime> = {}) {
       return true;
     },
     review: {
+      recordControlPress: async () => undefined,
       refreshRecoveryEvidence: async () => {
         calls.push("refresh-recovery");
         return true;
@@ -35,11 +36,14 @@ function runtime(overrides: Partial<ReceiptReviewActionsRuntime> = {}) {
         calls.push("reject-recovery");
         return true;
       },
-      savePrintedTotal: async (printedTotalMinor) => {
-        calls.push(`printed-total:${printedTotalMinor}`);
+      savePrintedTotal: async (printedTotalMinor, textEntryCharacters) => {
+        calls.push(`printed-total:${printedTotalMinor}:${textEntryCharacters}`);
       },
-      saveReviewedAmount: async (_, paidMinor) => {
-        calls.push(`amount:${paidMinor}`);
+      saveReviewedAmount: async (_, paidMinor, textEntryCharacters) => {
+        calls.push(`amount:${paidMinor}:${textEntryCharacters}`);
+      },
+      saveReviewedQuantity: async (_, correction, revision) => {
+        calls.push(`quantity:${correction.acquisitionQuantity.value}:${revision}`);
       },
       rememberProductIdentity: async (_, action) => {
         calls.push(`remember:${action}`);
@@ -87,8 +91,9 @@ test("review edit actions preserve the shared busy wrapper and identity modes", 
   const state = runtime();
   const actions = createReceiptReviewActions(state.runtime);
 
-  await actions.savePrintedTotal(500);
-  await actions.saveReviewedAmount(line, 249);
+  await actions.savePrintedTotal(500, 4);
+  await actions.saveReviewedAmount(line, 249, 4);
+  assert.equal(await actions.saveReviewedQuantity(line, { acquisitionQuantity: { value: 2, unit: "piece" }, packageQuantity: null }, 3), true);
   await actions.rememberProductIdentity(line);
   await actions.rememberGenericProductIdentity(line);
   await actions.matchProductIdentity(line, product);
@@ -98,8 +103,9 @@ test("review edit actions preserve the shared busy wrapper and identity modes", 
   await actions.decideDuplicate("distinct_purchase");
 
   assert.deepEqual(state.calls, [
-    "busy", "printed-total:500",
-    "busy", "amount:249",
+    "busy", "printed-total:500:4",
+    "busy", "amount:249:4",
+    "busy", "quantity:2:3",
     "busy", "remember:create",
     "busy", "remember:create_generic",
     "busy", "match:product-1",
@@ -171,5 +177,31 @@ test("confirmation actions use the same busy contract", async () => {
     "busy", "resume",
     "busy", "confirm",
     "busy", "recover-confirmation",
+  ]);
+});
+
+test("bounded review controls record presses while scanner lookup and Kitchen resume stay outside the metric", async () => {
+  const state = runtime();
+  const presses: string[] = [];
+  state.runtime.review = {
+    ...state.runtime.review,
+    recordControlPress: async (action) => {
+      presses.push(action);
+    },
+  };
+  const actions = createReceiptReviewActions(state.runtime);
+
+  await actions.savePrintedTotal(500, 4);
+  await actions.retryRecoveryPhotoDetection(photo);
+  await actions.lookupProductBarcode(line, "01234565", "upc_e");
+  await actions.decideDuplicate("same_purchase");
+  await actions.resumeReview();
+  await actions.confirmPurchase();
+
+  assert.deepEqual(presses, [
+    "save_printed_total",
+    "retry_recovery_photo_detection",
+    "decide_duplicate",
+    "confirm_purchase",
   ]);
 });

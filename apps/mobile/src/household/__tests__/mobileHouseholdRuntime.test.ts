@@ -17,6 +17,7 @@ function failedRow(): OutboxRow {
     state: "failed",
     attempts: 1,
     last_error: "conflict",
+    next_retry_at: null,
   };
 }
 

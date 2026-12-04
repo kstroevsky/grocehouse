@@ -11,7 +11,13 @@ import { importHouseholdTransferBackup } from "../householdBackupImport.js";
 import {
   decodeHouseholdTransferBackup,
   exportHouseholdTransferBackup,
+  streamHouseholdTransferBackup,
+  householdTransferPendingMedia,
+  householdTransferPendingState,
+  householdTransferStocktakeObservations,
 } from "../householdTransferBackup.js";
+import { householdScopedId } from "../accessContext.js";
+import { createHouseholdTransferPendingState } from "../householdTransferPendingState.js";
 
 const householdId = "household:transfer";
 const memberId = "member:transfer";
@@ -19,8 +25,21 @@ const sourceId = "source:transfer";
 const legacyHouseholdId = "household:legacy";
 const legacyMemberId = "member:legacy";
 
+function emptyPendingState(targetMemberId = memberId) {
+  return createHouseholdTransferPendingState(targetMemberId, []);
+}
+
 function sha256(buffer: Buffer): string {
   return createHash("sha256").update(buffer).digest("hex");
+}
+
+function pendingPayloadDigest(payloadJson: string): string {
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < payloadJson.length; index += 1) {
+    hash ^= payloadJson.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return `fnv1a32:${(hash >>> 0).toString(16).padStart(8, "0")}`;
 }
 
 async function seedRetainedSource(db: Database, mediaStore: ReceiptMediaStore, bytes: Buffer) {
@@ -54,8 +73,11 @@ test("full transfer backup restores retained receipt bytes into a separate insta
 
   const sourceMediaStore = createLocalReceiptMediaStore(sourceMediaRoot);
   const targetMediaStore = createLocalReceiptMediaStore(targetMediaRoot);
-  const receiptBytes = Buffer.from("retained receipt transfer bytes", "utf8");
+  const receiptBytes = Buffer.alloc(384 * 1024 + 1, 0xab);
   const { digest, persisted } = await seedRetainedSource(source.db, sourceMediaStore, receiptBytes);
+  const observationBytes = Buffer.alloc(384 * 1024 + 2, 0xcd);
+  const observationDigest = sha256(observationBytes);
+  const observationPersisted = await sourceMediaStore.persist(observationBytes, observationDigest);
   await source.db.query(
     `INSERT INTO receipt_sources(id, household_id, kind, original_name, sha256, retention_state, created_at)
      VALUES
@@ -67,7 +89,7 @@ test("full transfer backup restores retained receipt bytes into a separate insta
     `INSERT INTO receipt_drafts(
        id, household_id, source_id, store_name, purchased_at, currency, printed_total_minor,
        parser_provider, parser_version, status
-     ) VALUES('draft:fixture-transfer',$1,'source:fixture-transfer','Fixture store','2026-11-26T01:30:00Z','EUR',111,'test','1','needs_review')`,
+     ) VALUES('draft:fixture-transfer',$1,'source:fixture-transfer','Käse 🧀','2026-11-26T01:30:00Z','EUR',111,'test','1','needs_review')`,
     [householdId],
   );
   await source.db.query(
@@ -76,22 +98,188 @@ test("full transfer backup restores retained receipt bytes into a separate insta
        acquisition_quantity, acquisition_unit, product_id
      ) VALUES('candidate:fixture-transfer','draft:fixture-transfer',0,'Fixture pending','stock',111,'EUR',1,'piece','fixture:pending')`,
   );
+  await source.db.query(
+    `INSERT INTO stocktake_sessions(
+       id, household_id, client_session_id, location_scope, state, created_by_member_id, created_at, updated_at
+     ) VALUES(
+       'stocktake:transfer',$1,'client-stocktake:transfer','pantry','open',$2,
+       '2026-11-26T01:40:00Z','2026-11-26T01:41:00Z'
+     )`,
+    [householdId, memberId],
+  );
+  await source.db.query(
+    `INSERT INTO stocktake_observations(
+       id, household_id, session_id, client_observation_id, view_type, media_storage_key,
+       original_name, content_type, size_bytes, sha256, captured_at, created_by_member_id, created_at
+     ) VALUES(
+       'stocktake-observation:transfer',$1,'stocktake:transfer','client-observation:transfer','overview',$2,
+       'pantry-overview.png','image/png',$3,$4,'2026-11-26T01:39:00Z',$5,'2026-11-26T01:42:00Z'
+     )`,
+    [householdId, observationPersisted.storageKey, observationPersisted.sizeBytes, observationDigest, memberId],
+  );
 
+  const pendingBytes = Buffer.from("pending receipt transfer bytes", "utf8");
+  const pendingPayloadJson = JSON.stringify({
+    originalName: "pending-receipt.jpg",
+    sessionId: "pending-session:transfer",
+    uri: "file:///source-installation/receipt-sources/pending-receipt.jpg",
+  });
+  const pendingOperation = {
+    operationId: "pending-receipt:transfer",
+    kind: "receipt_draft_create",
+    payloadJson: pendingPayloadJson,
+    payloadHash: pendingPayloadDigest(pendingPayloadJson),
+    eventAt: "2026-11-26T01:50:00.000Z",
+    state: "pending" as const,
+    attempts: 1,
+    lastError: "offline",
+    createdAt: "2026-11-26T01:50:00.000Z",
+  };
+  const retryPayloadJson = JSON.stringify({ action: "queued_changes" });
+  const retryOperation = {
+    operationId: "receipt-retry:transfer",
+    kind: "receipt_retry_action",
+    payloadJson: retryPayloadJson,
+    payloadHash: pendingPayloadDigest(retryPayloadJson),
+    eventAt: "2026-11-26T01:51:00.000Z",
+    state: "pending" as const,
+    attempts: 0,
+    lastError: null,
+    createdAt: "2026-11-26T01:51:00.000Z",
+  };
+  const controlPressPayloadJson = JSON.stringify({ action: "save_reviewed_amount", draftId: "draft-transfer" });
+  const controlPressOperation = {
+    operationId: "receipt-review-control:transfer",
+    kind: "receipt_review_control_press",
+    payloadJson: controlPressPayloadJson,
+    payloadHash: pendingPayloadDigest(controlPressPayloadJson),
+    eventAt: "2026-11-26T01:52:00.000Z",
+    state: "pending" as const,
+    attempts: 0,
+    lastError: null,
+    createdAt: "2026-11-26T01:52:00.000Z",
+  };
+  const pendingState = createHouseholdTransferPendingState(memberId, [
+    pendingOperation,
+    retryOperation,
+    controlPressOperation,
+  ]);
+  const pendingMedia = [{
+    operationId: pendingOperation.operationId,
+    kind: "receipt_draft_create" as const,
+    sha256: sha256(pendingBytes),
+    sizeBytes: pendingBytes.length,
+    bytesBase64: pendingBytes.toString("base64"),
+  }];
   const exported = await exportHouseholdTransferBackup(
     source.db,
     sourceMediaStore,
     householdId,
+    pendingState,
     new Date("2026-11-26T02:00:00Z"),
+    pendingMedia,
   );
-  assert.equal(exported.formatVersion, 2);
+  const streamedParts: Buffer[] = [];
+  for await (const part of streamHouseholdTransferBackup(
+    source.db, sourceMediaStore, householdId, pendingState,
+    new Date("2026-11-26T02:00:00Z"), pendingMedia,
+  )) streamedParts.push(part);
+  const streamed = Buffer.concat(streamedParts);
+  assert.deepEqual(streamed, Buffer.from(JSON.stringify(exported), "utf8"));
+  assert.deepEqual(decodeHouseholdTransferBackup(JSON.parse(streamed.toString("utf8")), householdId), exported);
+  assert.equal(exported.formatVersion, 5);
+  assert.deepEqual(exported.pendingState, pendingState);
+  assert.deepEqual(exported.pendingMedia.objects, pendingMedia);
   assert.equal(exported.media.content, "embedded_base64");
-  assert.equal(exported.media.objects.length, 1);
-  assert.equal(exported.media.objects[0]?.storageKey, persisted.storageKey);
-  assert.equal(exported.media.objects[0]?.bytesBase64, receiptBytes.toString("base64"));
+  assert.equal(exported.media.objects.length, 2);
+  assert.equal(
+    exported.media.objects.find((object) => object.storageKey === persisted.storageKey)?.bytesBase64,
+    receiptBytes.toString("base64"),
+  );
+  assert.equal(
+    exported.media.objects.find((object) => object.storageKey === observationPersisted.storageKey)?.bytesBase64,
+    observationBytes.toString("base64"),
+  );
   assert.equal(exported.tables.receipt_sources.length, 3);
+  assert.equal(exported.tables.stocktake_observations.length, 1);
+  assert.equal(exported.recordCounts.stocktake_observations, 1);
+
+  const legacyV3WithObservation = JSON.parse(JSON.stringify(exported)) as {
+    formatVersion: number;
+    pendingState?: unknown;
+    pendingMedia?: unknown;
+  };
+  legacyV3WithObservation.formatVersion = 3;
+  delete legacyV3WithObservation.pendingState;
+  delete legacyV3WithObservation.pendingMedia;
+  const decodedLegacyV3WithObservation = decodeHouseholdTransferBackup(legacyV3WithObservation, householdId);
+  assert.equal(householdTransferStocktakeObservations(decodedLegacyV3WithObservation).length, 1);
+
+  const legacyV4 = JSON.parse(JSON.stringify(exported)) as {
+    formatVersion: number;
+    pendingState: unknown;
+    pendingMedia?: unknown;
+  };
+  legacyV4.formatVersion = 4;
+  delete legacyV4.pendingMedia;
+  assert.throws(
+    () => decodeHouseholdTransferBackup(legacyV4, householdId),
+    /format 4 cannot restore media-backed pending operations/,
+  );
+  legacyV4.pendingState = emptyPendingState();
+  const decodedLegacyV4 = decodeHouseholdTransferBackup(legacyV4, householdId);
+  assert.deepEqual(householdTransferPendingState(decodedLegacyV4), emptyPendingState());
+  assert.deepEqual(householdTransferPendingMedia(decodedLegacyV4), []);
+
+  const missingObservationMedia = JSON.parse(JSON.stringify(exported)) as {
+    media: { objects: Array<{ storageKey: string }> };
+  };
+  missingObservationMedia.media.objects = missingObservationMedia.media.objects.filter(
+    (object) => object.storageKey !== observationPersisted.storageKey,
+  );
+  assert.throws(
+    () => decodeHouseholdTransferBackup(missingObservationMedia, householdId),
+    /media objects do not cover every retained household media reference/,
+  );
 
   const decoded = decodeHouseholdTransferBackup(JSON.parse(JSON.stringify(exported)), householdId);
-  const imported = await importHouseholdTransferBackup(target.db, targetMediaStore, decoded);
+  assert.deepEqual(householdTransferPendingMedia(decoded, memberId), pendingMedia);
+  let persistedCount = 0;
+  const observedStore: ReceiptMediaStore = {
+    async persist(buffer, sha256) {
+      const persisted = await targetMediaStore.persist(buffer, sha256);
+      persistedCount += 1;
+      return persisted;
+    },
+    read: targetMediaStore.read,
+  };
+  let transactionCount = 0;
+  const observedDb: Database = {
+    kind: target.db.kind,
+    query: target.db.query.bind(target.db),
+    exec: target.db.exec.bind(target.db),
+    close: target.db.close.bind(target.db),
+    async transaction(work) {
+      assert.equal(persistedCount, decoded.media.objects.length);
+      transactionCount += 1;
+      return target.db.transaction(work);
+    },
+  };
+  const invalidMedia = structuredClone(decoded);
+  const sortedMedia = [...invalidMedia.media.objects].sort((a, b) => a.storageKey.localeCompare(b.storageKey));
+  assert.equal(sortedMedia.length, 2);
+  sortedMedia[1]!.bytesBase64 = Buffer.from("corrupted later media").toString("base64");
+  await assert.rejects(importHouseholdTransferBackup(observedDb, observedStore, invalidMedia), /does not match embedded bytes/);
+  assert.equal(persistedCount, 0);
+  assert.equal(transactionCount, 0);
+  const invalidStorageKey = structuredClone(decoded);
+  const sourceRow = invalidStorageKey.tables.receipt_sources.find((row) => row.id === sourceId)!;
+  sourceRow.media_storage_key = "not-a-canonical-key";
+  await assert.rejects(importHouseholdTransferBackup(observedDb, observedStore, invalidStorageKey), /media_storage_key does not match its SHA-256 digest/);
+  assert.equal(persistedCount, 0);
+  assert.equal(transactionCount, 0);
+  const imported = await importHouseholdTransferBackup(observedDb, observedStore, decoded);
+  assert.equal(transactionCount, 1);
   assert.equal(imported.insertedRecords > 0, true);
 
   const restoredSource = await target.db.query<{
@@ -104,7 +292,44 @@ test("full transfer backup restores retained receipt bytes into a separate insta
     media_size_bytes: receiptBytes.length,
     sha256: digest,
   });
-    assert.deepEqual(await targetMediaStore.read(persisted.storageKey, digest), receiptBytes);
+  assert.deepEqual(await targetMediaStore.read(persisted.storageKey, digest), receiptBytes);
+  const restoredObservation = await target.db.query<{
+    household_id: string;
+    session_id: string;
+    client_observation_id: string;
+    view_type: string;
+    media_storage_key: string;
+    original_name: string;
+    content_type: string;
+    size_bytes: number | string;
+    sha256: string;
+    created_by_member_id: string;
+  }>(
+    `SELECT household_id,session_id,client_observation_id,view_type,media_storage_key,
+            original_name,content_type,size_bytes,sha256,created_by_member_id
+       FROM stocktake_observations
+      WHERE id='stocktake-observation:transfer'`,
+  );
+  assert.deepEqual(restoredObservation.rows[0], {
+    household_id: householdId,
+    session_id: "stocktake:transfer",
+    client_observation_id: "client-observation:transfer",
+    view_type: "overview",
+    media_storage_key: observationPersisted.storageKey,
+    original_name: "pantry-overview.png",
+    content_type: "image/png",
+    size_bytes: observationBytes.length,
+    sha256: observationDigest,
+    created_by_member_id: memberId,
+  });
+  assert.deepEqual(
+    await targetMediaStore.read(observationPersisted.storageKey, observationDigest),
+    observationBytes,
+  );
+  const restoredStocktake = await target.db.query<{ state: string; location_scope: string | null }>(
+    "SELECT state,location_scope FROM stocktake_sessions WHERE id='stocktake:transfer'",
+  );
+  assert.deepEqual(restoredStocktake.rows[0], { state: "open", location_scope: "pantry" });
   const restoredDescriptors = await target.db.query<{ id: string; kind: string; media_storage_key: string | null }>(
     `SELECT id,kind,media_storage_key FROM receipt_sources
      WHERE id IN ('source:fixture-transfer','source:fixture-reference-transfer') ORDER BY id`,
@@ -122,7 +347,97 @@ test("full transfer backup restores retained receipt bytes into a separate insta
 
   const replay = await importHouseholdTransferBackup(target.db, targetMediaStore, decoded);
   assert.equal(replay.insertedRecords, 0);
+  assert.equal(replay.existingByTable.stocktake_observations, 1);
   assert.equal(replay.existingRecords, Object.values(decoded.recordCounts).reduce((total, count) => total + count, 0));
+});
+
+test("full transfer backup keeps format-v2 archives importable", async (context) => {
+  const source = await createTestServer();
+  const target = await createTestServer();
+  const sourceMediaRoot = await mkdtemp(join(tmpdir(), "groceries-transfer-v2-source-"));
+  const targetMediaRoot = await mkdtemp(join(tmpdir(), "groceries-transfer-v2-target-"));
+  context.after(async () => {
+    await Promise.all([source.app.close(), target.app.close()]);
+    await Promise.all([
+      rm(sourceMediaRoot, { recursive: true, force: true }),
+      rm(targetMediaRoot, { recursive: true, force: true }),
+    ]);
+  });
+
+  const sourceMediaStore = createLocalReceiptMediaStore(sourceMediaRoot);
+  const targetMediaStore = createLocalReceiptMediaStore(targetMediaRoot);
+  await seedRetainedSource(source.db, sourceMediaStore, Buffer.from("legacy transfer v2 receipt bytes", "utf8"));
+  const current = await exportHouseholdTransferBackup(
+    source.db,
+    sourceMediaStore,
+    householdId,
+    emptyPendingState(),
+    new Date("2026-11-26T03:00:00Z"),
+  );
+  const legacyV2 = JSON.parse(JSON.stringify(current)) as {
+    formatVersion: number;
+    pendingState?: unknown;
+    pendingMedia?: unknown;
+    tables: Record<string, unknown>;
+    recordCounts: Record<string, unknown>;
+  };
+  legacyV2.formatVersion = 2;
+  delete legacyV2.pendingState;
+  delete legacyV2.pendingMedia;
+  delete legacyV2.tables.stocktake_observations;
+  delete legacyV2.recordCounts.stocktake_observations;
+
+  const decoded = decodeHouseholdTransferBackup(legacyV2, householdId);
+  assert.equal(decoded.formatVersion, 2);
+  const imported = await importHouseholdTransferBackup(target.db, targetMediaStore, decoded);
+  assert.equal(imported.insertedRecords > 0, true);
+  assert.equal(imported.insertedByTable.stocktake_observations, 0);
+
+  const replay = await importHouseholdTransferBackup(target.db, targetMediaStore, decoded);
+  assert.equal(replay.insertedRecords, 0);
+  assert.equal(replay.existingByTable.stocktake_observations, 0);
+});
+
+test("full transfer backup keeps format-v3 archives importable without pending mobile state", async (context) => {
+  const source = await createTestServer();
+  const target = await createTestServer();
+  const sourceMediaRoot = await mkdtemp(join(tmpdir(), "groceries-transfer-v3-source-"));
+  const targetMediaRoot = await mkdtemp(join(tmpdir(), "groceries-transfer-v3-target-"));
+  context.after(async () => {
+    await Promise.all([source.app.close(), target.app.close()]);
+    await Promise.all([
+      rm(sourceMediaRoot, { recursive: true, force: true }),
+      rm(targetMediaRoot, { recursive: true, force: true }),
+    ]);
+  });
+
+  const sourceMediaStore = createLocalReceiptMediaStore(sourceMediaRoot);
+  const targetMediaStore = createLocalReceiptMediaStore(targetMediaRoot);
+  await seedRetainedSource(source.db, sourceMediaStore, Buffer.from("legacy transfer v3 receipt bytes", "utf8"));
+  const current = await exportHouseholdTransferBackup(
+    source.db,
+    sourceMediaStore,
+    householdId,
+    emptyPendingState(),
+    new Date("2026-11-26T03:30:00Z"),
+  );
+  const legacyV3 = JSON.parse(JSON.stringify(current)) as {
+    formatVersion: number;
+    pendingState?: unknown;
+    pendingMedia?: unknown;
+  };
+  legacyV3.formatVersion = 3;
+  delete legacyV3.pendingState;
+  delete legacyV3.pendingMedia;
+
+  const decoded = decodeHouseholdTransferBackup(legacyV3, householdId);
+  assert.equal(decoded.formatVersion, 3);
+  assert.equal(householdTransferPendingState(decoded), null);
+  const imported = await importHouseholdTransferBackup(target.db, targetMediaStore, decoded);
+  assert.equal(imported.insertedRecords > 0, true);
+
+  const replay = await importHouseholdTransferBackup(target.db, targetMediaStore, decoded);
+  assert.equal(replay.insertedRecords, 0);
 });
 
 test("full transfer backup replaces pristine legacy seed identity in a separate installation", async (context) => {
@@ -159,7 +474,7 @@ test("full transfer backup replaces pristine legacy seed identity in a separate 
   const sourceMediaStore = createLocalReceiptMediaStore(sourceMediaRoot);
   const targetMediaStore = createLocalReceiptMediaStore(targetMediaRoot);
   const decoded = decodeHouseholdTransferBackup(
-    await exportHouseholdTransferBackup(source.db, sourceMediaStore, legacyHouseholdId),
+    await exportHouseholdTransferBackup(source.db, sourceMediaStore, legacyHouseholdId, emptyPendingState(legacyMemberId)),
     legacyHouseholdId,
   );
   const imported = await importHouseholdTransferBackup(target.db, targetMediaStore, decoded);
@@ -227,6 +542,7 @@ test("full transfer backup keeps legacy seed conflicts when the destination is n
       source.db,
       createLocalReceiptMediaStore(sourceMediaRoot),
       legacyHouseholdId,
+      emptyPendingState(legacyMemberId),
     ),
     legacyHouseholdId,
   );
@@ -254,7 +570,7 @@ test("full transfer backup rejects missing retained source media instead of sile
   );
 
   await assert.rejects(
-    exportHouseholdTransferBackup(source.db, createLocalReceiptMediaStore(sourceMediaRoot), householdId),
+    exportHouseholdTransferBackup(source.db, createLocalReceiptMediaStore(sourceMediaRoot), householdId, emptyPendingState()),
     /media_storage_key must be a non-empty string/,
   );
 });
@@ -276,7 +592,7 @@ test("failed transfer media persistence rolls back destination database rows", a
   const targetMediaStore = createLocalReceiptMediaStore(targetMediaRoot);
   await seedRetainedSource(source.db, sourceMediaStore, Buffer.from("rollback receipt bytes", "utf8"));
   const decoded = decodeHouseholdTransferBackup(
-    await exportHouseholdTransferBackup(source.db, sourceMediaStore, householdId),
+    await exportHouseholdTransferBackup(source.db, sourceMediaStore, householdId, emptyPendingState()),
     householdId,
   );
   const failingMediaStore: ReceiptMediaStore = {
@@ -312,9 +628,90 @@ test("transfer decoder rejects corrupted embedded bytes before restore", async (
 
   const sourceMediaStore = createLocalReceiptMediaStore(sourceMediaRoot);
   await seedRetainedSource(source.db, sourceMediaStore, Buffer.from("uncorrupted receipt bytes", "utf8"));
-  const exported = await exportHouseholdTransferBackup(source.db, sourceMediaStore, householdId);
+  const exported = await exportHouseholdTransferBackup(source.db, sourceMediaStore, householdId, emptyPendingState());
   const corrupted = structuredClone(exported);
   corrupted.media.objects[0]!.bytesBase64 = Buffer.from("corrupted receipt bytes", "utf8").toString("base64");
 
   assert.throws(() => decodeHouseholdTransferBackup(corrupted, householdId), /does not match embedded bytes/);
+});
+
+
+test("pending manual purchase transfer validates identity, evidence and single active creation", () => {
+  const payloadJson = JSON.stringify({ evidence: { lines: [{ label: "Apple", paidMinor: 199, quantity: { unit: "piece", value: 1 } }],
+    printedTotalMinor: 199, purchasedAt: "2026-12-02T10:00:00.000Z", storeName: "Market" }, sessionId: "intake-manual" });
+  const operation = { operationId: "receipt-manual:intake-manual", kind: "receipt_manual_draft_create", payloadJson,
+    payloadHash: pendingPayloadDigest(payloadJson), eventAt: "2026-12-02T10:00:00.000Z", createdAt: "2026-12-02T10:00:00.000Z",
+    state: "pending", attempts: 0, lastError: null };
+  assert.deepEqual(createHouseholdTransferPendingState(memberId, [operation]).operations, [operation]);
+  assert.throws(() => createHouseholdTransferPendingState(memberId, [{ ...operation, operationId: "wrong-operation" }]), /invalid manual purchase/);
+  const badPayload = payloadJson.replace('"value":1', '"value":0');
+  assert.throws(() => createHouseholdTransferPendingState(memberId, [{ ...operation, payloadJson: badPayload, payloadHash: pendingPayloadDigest(badPayload) }]), /invalid manual purchase/);
+  const secondPayload = payloadJson.replace('intake-manual', 'intake-other');
+  assert.throws(() => createHouseholdTransferPendingState(memberId, [operation, { ...operation, operationId: "receipt-manual:intake-other", payloadJson: secondPayload, payloadHash: pendingPayloadDigest(secondPayload) }]), /multiple active receipt sessions/);
+});
+
+
+test("transfer preserves a failed intake with a reserved draft and pending manual recovery media", async (context) => {
+  const root = await mkdtemp(join(tmpdir(), "groceries-recovery-transfer-"));
+  const sourceStore = createLocalReceiptMediaStore(join(root, "source"));
+  const targetStore = createLocalReceiptMediaStore(join(root, "target"));
+  const replayStore = createLocalReceiptMediaStore(join(root, "replay"));
+  const source = await createTestServer();
+  const target = await createTestServer({ routeDependencies: { receiptMediaStore: targetStore } });
+  const replay = await createTestServer({ routeDependencies: { receiptMediaStore: replayStore } });
+  context.after(async () => {
+    await Promise.all([source.app.close(), target.app.close(), replay.app.close()]);
+    await rm(root, { recursive: true, force: true });
+  });
+  const bytes = Buffer.from("failed receipt source");
+  const { digest, persisted } = await seedRetainedSource(source.db, sourceStore, bytes);
+  const sessionId = "failed-transfer-session";
+  const draftId = householdScopedId("draft", householdId, sessionId);
+  await source.db.query(`INSERT INTO receipt_intakes(id,household_id,client_intake_id,source_id,draft_id,created_by_member_id,state,attempt_count,last_error)
+    VALUES($1,$2,$3,$4,$5,$6,'failed',1,'unreadable')`, [householdScopedId("intake", householdId, sessionId), householdId, sessionId, sourceId, draftId, memberId]);
+  const operationId = `receipt-manual-recovery:${sessionId}`;
+  const payloadJson = JSON.stringify({ evidence: { lines: [{ label: "Apple", paidMinor: 199, quantity: { unit: "piece", value: 1 } }], printedTotalMinor: 199, purchasedAt: "2026-12-02T10:00:00.000Z", storeName: "Market" }, originalName: "receipt.jpg", sessionId, uri: "file:///receipt.jpg" });
+  const pending = createHouseholdTransferPendingState(memberId, [{ operationId, kind: "receipt_manual_intake_recover", payloadJson, payloadHash: pendingPayloadDigest(payloadJson), eventAt: "2026-12-02T10:00:00.000Z", createdAt: "2026-12-02T10:00:00.000Z", state: "pending", attempts: 0, lastError: null }]);
+  const media = [{ operationId, kind: "receipt_manual_intake_recover", sha256: digest, sizeBytes: bytes.length, bytesBase64: bytes.toString("base64") }];
+  const archive = await exportHouseholdTransferBackup(source.db, sourceStore, householdId, pending, new Date(), media);
+  const decoded = decodeHouseholdTransferBackup(archive, householdId);
+  assert.deepEqual(householdTransferPendingMedia(decoded), media);
+  assert.equal(archive.tables.receipt_drafts.length, 0);
+  assert.equal(archive.tables.receipt_intakes[0]?.draft_id, draftId);
+  const broken = structuredClone(archive);
+  broken.tables.receipt_intakes[0]!.draft_id = "wrong-draft";
+  assert.throws(() => decodeHouseholdTransferBackup(broken, householdId), /invalid reserved draft identity/);
+  await importHouseholdTransferBackup(target.db, targetStore, decoded);
+  await importHouseholdTransferBackup(target.db, targetStore, decoded);
+  assert.deepEqual(await targetStore.read(persisted.storageKey, digest), bytes);
+  const restored = await target.db.query(`SELECT state,draft_id FROM receipt_intakes WHERE household_id=$1`, [householdId]);
+  assert.deepEqual(restored.rows, [{ state: "failed", draft_id: draftId }]);
+
+  const headers = { "x-groceries-household-id": householdId, "x-groceries-member-id": memberId };
+  const request = {
+    method: "POST" as const,
+    url: `/receipt-intakes/${sessionId}/manual-recovery`,
+    headers,
+    payload: { operationId, ...JSON.parse(payloadJson).evidence },
+  };
+  const recovered = await target.app.inject(request);
+  assert.equal(recovered.statusCode, 200, recovered.body);
+  assert.equal(recovered.json().draft.id, draftId);
+  assert.deepEqual((await target.app.inject(request)).json(), recovered.json());
+
+  // A response lost after commit can leave the recovery command in the mobile outbox.
+  const committedArchive = await exportHouseholdTransferBackup(target.db, targetStore, householdId, pending, new Date(), media);
+  const committed = decodeHouseholdTransferBackup(committedArchive, householdId);
+  await importHouseholdTransferBackup(replay.db, replayStore, committed);
+  await importHouseholdTransferBackup(replay.db, replayStore, committed);
+  await rm(join(root, "replay", persisted.storageKey));
+  const repeated = await replay.app.inject(request);
+  assert.equal(repeated.statusCode, 200, repeated.body);
+  assert.deepEqual(repeated.json(), recovered.json());
+  const intents = await replay.db.query(`SELECT kind,state FROM operation_intents WHERE household_id=$1 AND client_operation_id=$2`, [householdId, operationId]);
+  assert.deepEqual(intents.rows, [{ kind: "receipt_manual_intake_recover", state: "committed" }]);
+  assert.equal((await replay.db.query(`SELECT id FROM receipt_drafts WHERE household_id=$1`, [householdId])).rows.length, 1);
+  for (const table of ["purchases", "stock_lots", "stock_movements", "price_observations"]) {
+    assert.equal((await replay.db.query(`SELECT id FROM ${table} WHERE household_id=$1`, [householdId])).rows.length, 0, table);
+  }
 });

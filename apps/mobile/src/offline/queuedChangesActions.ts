@@ -11,6 +11,7 @@ interface QueuedChangesActionWorkflow<Row extends OutboxRecord> {
 
 export interface QueuedChangesActionsRuntime<Row extends OutboxRecord = OutboxRecord> {
   runBusy(work: () => Promise<void>): Promise<boolean>;
+  beforeRetryQueuedChanges?(): Promise<void>;
   workflow: QueuedChangesActionWorkflow<Row>;
   setMessage(message: string): void;
 }
@@ -18,6 +19,7 @@ export interface QueuedChangesActionsRuntime<Row extends OutboxRecord = OutboxRe
 export function createQueuedChangesActions<Row extends OutboxRecord>(runtime: QueuedChangesActionsRuntime<Row>) {
   async function retryQueuedChanges(): Promise<void> {
     await runtime.runBusy(async () => {
+      await runtime.beforeRetryQueuedChanges?.();
       const { recovered, failed } = await runtime.workflow.retryQueuedChanges();
       runtime.setMessage(
         failed === 0
@@ -31,10 +33,13 @@ export function createQueuedChangesActions<Row extends OutboxRecord>(runtime: Qu
     await runtime.runBusy(async () => {
       const result = await runtime.workflow.discardFailedQueuedChange(row);
       if (result.status === "protected") return;
+      const message = row.kind === "receipt_manual_intake_recover"
+        ? "Discarded failed manual receipt recovery · restored receipt analysis"
+        : `Discarded failed ${queuedChangeLabel(row.kind)}`;
       runtime.setMessage(
         result.recovered > 0
-          ? `Discarded failed ${queuedChangeLabel(row.kind)} · recovered ${result.recovered} queued change${result.recovered === 1 ? "" : "s"}`
-          : `Discarded failed ${queuedChangeLabel(row.kind)}`,
+          ? `${message} · recovered ${result.recovered} queued change${result.recovered === 1 ? "" : "s"}`
+          : message,
       );
     });
   }

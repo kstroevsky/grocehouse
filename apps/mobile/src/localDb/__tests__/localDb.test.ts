@@ -14,6 +14,8 @@ import {
   clearOperation,
   completeReceiptSession,
   createReceiptSession,
+  createManualReceiptSession,
+  queueManualReceiptRecovery,
   discardFailedOperation,
   enqueueOperation,
   householdSnapshotRevision,
@@ -35,12 +37,15 @@ import {
   renewReceiptConfirmationOperation,
   replaceCachedStocktake,
   replaceReceiptDraftCreatePayload,
+  replaceReceiptSessionSource,
   replaceHouseholdReadCache,
   replaceHouseholdSnapshotFromSync,
   replacePantryCache,
   replacePantryCacheFromSync,
   saveHouseholdTransferImportAttempt,
   schemaVersion,
+  snapshotHouseholdTransferPendingOutbox,
+  restoreHouseholdTransferPendingOutbox,
   unresolvedOutbox,
   type HouseholdReadSnapshot,
 } from "../../localDb";
@@ -165,7 +170,7 @@ async function openMigratedDatabase(filename = ":memory:"): Promise<TestDatabase
 test("database facade reports the persisted schema version", async () => {
   const testDatabase = await openMigratedDatabase();
   try {
-    assert.equal(await schemaVersion(testDatabase.database), "6");
+    assert.equal(await schemaVersion(testDatabase.database), "7");
   } finally {
     testDatabase.close();
   }
@@ -523,6 +528,7 @@ test("server intake reconciliation atomically removes the stale local draft oper
       sessionId: session.id,
       operationId,
       serverDraftId: "draft-reconciled",
+      expected: { ...session, ...(await outboxOperation(testDatabase.database, householdA, operationId))! },
     });
 
     assert.equal(await outboxOperation(testDatabase.database, householdA, operationId), null);
@@ -560,6 +566,7 @@ test("server intake reconciliation refuses to consume an operation that is activ
         sessionId: session.id,
         operationId,
         serverDraftId: "draft-should-not-bind",
+        expected: { ...session, ...(await outboxOperation(testDatabase.database, householdA, operationId))! },
       }),
       /changed during intake reconciliation/,
     );
@@ -747,13 +754,40 @@ test("outbox persistence preserves scoped identity, retry transitions, and faile
 
     assert.equal(await markOperationSending(testDatabase.database, householdA, "stock-action-first"), true);
     assert.equal(await markOperationSending(testDatabase.database, householdA, "stock-action-first"), false);
-    await markOperationPending(testDatabase.database, householdA, "stock-action-first", "Temporary network error");
-    await markOperationPending(testDatabase.database, householdA, "stock-action-first", "Must not replace current error");
+    await markOperationPending(
+      testDatabase.database,
+      householdA,
+      "stock-action-first",
+      "Temporary network error",
+      new Date("2026-11-21T09:10:00.000Z"),
+    );
+    await markOperationPending(
+      testDatabase.database,
+      householdA,
+      "stock-action-first",
+      "Must not replace current error",
+      new Date("2026-11-21T09:20:00.000Z"),
+    );
 
     const retried = await outboxOperation(testDatabase.database, householdA, "stock-action-first");
     assert.equal(retried?.state, "pending");
     assert.equal(retried?.attempts, 1);
     assert.equal(retried?.last_error, "Temporary network error");
+    assert.equal(retried?.next_retry_at, "2026-11-21T09:10:05.000Z");
+    assert.deepEqual(
+      await pendingOutbox(testDatabase.database, householdA, {
+        includeScheduled: false,
+        now: new Date("2026-11-21T09:10:04.999Z"),
+      }),
+      [],
+    );
+    assert.deepEqual(
+      (await pendingOutbox(testDatabase.database, householdA, {
+        includeScheduled: false,
+        now: new Date("2026-11-21T09:10:05.000Z"),
+      })).map((row) => row.operation_id),
+      ["stock-action-first", "stock-action-second", "stock-action-third"],
+    );
 
     assert.equal(await markOperationSending(testDatabase.database, householdA, "stock-action-second"), true);
     await markOperationFailed(testDatabase.database, householdA, "stock-action-second", "Revision conflict");
@@ -763,10 +797,10 @@ test("outbox persistence preserves scoped identity, retry transitions, and faile
     await recoverInterruptedOperations(testDatabase.database, householdA);
 
     const unresolved = await unresolvedOutbox(testDatabase.database, householdA);
-    assert.deepEqual(unresolved.map((row) => [row.operation_id, row.state, row.attempts, row.last_error]), [
-      ["stock-action-first", "pending", 1, "Temporary network error"],
-      ["stock-action-second", "failed", 1, "Revision conflict"],
-      ["stock-action-third", "pending", 1, "Interrupted while sending"],
+    assert.deepEqual(unresolved.map((row) => [row.operation_id, row.state, row.attempts, row.last_error, row.next_retry_at]), [
+      ["stock-action-first", "pending", 1, "Temporary network error", "2026-11-21T09:10:05.000Z"],
+      ["stock-action-second", "failed", 1, "Revision conflict", null],
+      ["stock-action-third", "pending", 1, "Interrupted while sending", null],
     ]);
     assert.deepEqual((await pendingOutbox(testDatabase.database, householdA)).map((row) => row.operation_id), [
       "stock-action-first",
@@ -790,6 +824,329 @@ test("outbox persistence preserves scoped identity, retry transitions, and faile
     assert.equal(await outboxOperation(testDatabase.database, householdA, "stock-action-third"), null);
   } finally {
     testDatabase.close();
+  }
+});
+
+test("review control telemetry never blocks later state-changing outbox work", async () => {
+  const testDatabase = await openMigratedDatabase();
+  try {
+    await enqueueOperation(testDatabase.database, householdA, {
+      operationId: "review-control-first",
+      kind: "receipt_review_control_press",
+      payload: { draftId: "draft-a", action: "save_reviewed_amount" },
+      eventAt: "2026-11-21T09:30:00.000Z",
+    });
+    await enqueueOperation(testDatabase.database, householdA, {
+      operationId: "stock-action-after-control",
+      kind: "stock_action",
+      payload: { lotId: "lot-apple", quantity: 1, unit: "piece" },
+      eventAt: "2026-11-21T09:31:00.000Z",
+    });
+
+    assert.deepEqual((await pendingOutbox(testDatabase.database, householdA)).map((row) => row.operation_id), [
+      "stock-action-after-control",
+      "review-control-first",
+    ]);
+
+    assert.equal(await markOperationSending(testDatabase.database, householdA, "review-control-first"), true);
+    await markOperationFailed(testDatabase.database, householdA, "review-control-first", "Telemetry rejected");
+
+    assert.deepEqual((await pendingOutbox(testDatabase.database, householdA)).map((row) => row.operation_id), [
+      "stock-action-after-control",
+    ]);
+  } finally {
+    testDatabase.close();
+  }
+});
+
+test("household transfer snapshots unresolved outbox work in replay order without leaking other scopes", async () => {
+  const testDatabase = await openMigratedDatabase();
+  try {
+    await enqueueOperation(testDatabase.database, householdA, {
+      operationId: "transfer-consume-1",
+      kind: "consume",
+      payload: { lotId: "lot-apple", quantity: 1, unit: "piece" },
+      eventAt: "2026-11-29T10:00:00.000Z",
+    });
+    await enqueueOperation(testDatabase.database, householdA, {
+      operationId: "transfer-discard-1",
+      kind: "discard",
+      payload: { lotId: "lot-banana", quantity: 1, unit: "piece" },
+      eventAt: "2026-11-29T10:01:00.000Z",
+    });
+    await enqueueOperation(testDatabase.database, householdA, {
+      operationId: "transfer-correction-1",
+      kind: "correction",
+      payload: { lotId: "lot-orange", correctedRemaining: 3, unit: "piece" },
+      eventAt: "2026-11-29T10:02:00.000Z",
+    });
+    await enqueueOperation(testDatabase.database, householdAOtherMember, {
+      operationId: "other-member-transfer-work",
+      kind: "consume",
+      payload: { lotId: "lot-pear", quantity: 1, unit: "piece" },
+      eventAt: "2026-11-29T09:59:00.000Z",
+    });
+    await enqueueOperation(testDatabase.database, householdB, {
+      operationId: "other-household-transfer-work",
+      kind: "consume",
+      payload: { lotId: "lot-grape", quantity: 1, unit: "piece" },
+      eventAt: "2026-11-29T09:58:00.000Z",
+    });
+
+    assert.equal(await markOperationSending(testDatabase.database, householdA, "transfer-consume-1"), true);
+    assert.equal(await markOperationSending(testDatabase.database, householdA, "transfer-discard-1"), true);
+    await markOperationFailed(testDatabase.database, householdA, "transfer-discard-1", "Revision conflict");
+
+    const snapshot = await snapshotHouseholdTransferPendingOutbox(testDatabase.database, householdA);
+    assert.deepEqual(
+      snapshot.map((operation) => [
+        operation.operationId,
+        operation.kind,
+        operation.state,
+        operation.attempts,
+        operation.lastError,
+        operation.createdAt,
+      ]),
+      [
+        ["transfer-consume-1", "consume", "pending", 1, "Interrupted while sending", "2026-11-29T10:00:00.000Z"],
+        ["transfer-discard-1", "discard", "failed", 1, "Revision conflict", "2026-11-29T10:01:00.000Z"],
+        ["transfer-correction-1", "correction", "pending", 0, null, "2026-11-29T10:02:00.000Z"],
+      ],
+    );
+  } finally {
+    testDatabase.close();
+  }
+});
+
+test("household transfer snapshots both media-backed pending receipt operations", async () => {
+  const testDatabase = await openMigratedDatabase();
+  try {
+    await enqueueOperation(testDatabase.database, householdA, {
+      operationId: "transfer-receipt-media-1",
+      kind: "receipt_draft_create",
+      payload: {
+        sessionId: "session-transfer-media-1",
+        uri: "file:///receipts/transfer-media-1.jpg",
+        originalName: "transfer-media-1.jpg",
+      },
+      eventAt: "2026-11-29T10:03:00.000Z",
+    });
+    await enqueueOperation(testDatabase.database, householdA, {
+      operationId: "transfer-recovery-media-1",
+      kind: "receipt_recovery_photo_upload",
+      payload: {
+        draftId: "draft-transfer-media-1",
+        photoId: "photo-transfer-media-1",
+        uri: "file:///receipts/recovery-transfer-media-1.jpg",
+        originalName: "recovery-transfer-media-1.jpg",
+      },
+      eventAt: "2026-11-29T10:04:00.000Z",
+    });
+
+    const snapshot = await snapshotHouseholdTransferPendingOutbox(testDatabase.database, householdA);
+    assert.equal(snapshot.length, 2);
+    assert.deepEqual(snapshot.map((operation) => [operation.operationId, operation.kind]), [
+      ["transfer-receipt-media-1", "receipt_draft_create"],
+      ["transfer-recovery-media-1", "receipt_recovery_photo_upload"],
+    ]);
+    assert.equal(JSON.parse(snapshot[0]!.payloadJson).uri, "file:///receipts/transfer-media-1.jpg");
+    assert.equal(JSON.parse(snapshot[1]!.payloadJson).uri, "file:///receipts/recovery-transfer-media-1.jpg");
+  } finally {
+    testDatabase.close();
+  }
+});
+
+test("household transfer round-trips receipt telemetry as non-media pending work", async () => {
+  const source = await openMigratedDatabase();
+  const destinationPath = temporaryDatabasePath();
+  let destination: TestDatabase | null = null;
+  try {
+    await enqueueOperation(source.database, householdA, {
+      operationId: "transfer-receipt-retry-1",
+      kind: "receipt_retry_action",
+      payload: { action: "queued_changes" },
+      eventAt: "2026-12-02T09:00:00.000Z",
+    });
+    await enqueueOperation(source.database, householdA, {
+      operationId: "transfer-receipt-review-control-1",
+      kind: "receipt_review_control_press",
+      payload: { draftId: "draft-transfer-review-control-1", action: "save_printed_total" },
+      eventAt: "2026-12-02T09:01:00.000Z",
+    });
+
+    const operations = await snapshotHouseholdTransferPendingOutbox(source.database, householdA);
+    assert.deepEqual(operations.map((operation) => [operation.operationId, operation.kind]), [
+      ["transfer-receipt-retry-1", "receipt_retry_action"],
+      ["transfer-receipt-review-control-1", "receipt_review_control_press"],
+    ]);
+    const pendingState = { content: "mobile_outbox_v1" as const, memberId: householdA.memberId, operations };
+
+    destination = await openMigratedDatabase(destinationPath.filename);
+    assert.deepEqual(
+      await restoreHouseholdTransferPendingOutbox(destination.database, householdA, pendingState),
+      { inserted: 2, existing: 0 },
+    );
+    const restored = await outboxOperation(destination.database, householdA, "transfer-receipt-retry-1");
+    assert.equal(restored?.kind, "receipt_retry_action");
+    assert.deepEqual(JSON.parse(restored!.payload_json), { action: "queued_changes" });
+    assert.equal(restored?.event_at, "2026-12-02T09:00:00.000Z");
+    const restoredControl = await outboxOperation(destination.database, householdA, "transfer-receipt-review-control-1");
+    assert.equal(restoredControl?.kind, "receipt_review_control_press");
+    assert.deepEqual(JSON.parse(restoredControl!.payload_json), {
+      action: "save_printed_total",
+      draftId: "draft-transfer-review-control-1",
+    });
+    assert.equal(restoredControl?.event_at, "2026-12-02T09:01:00.000Z");
+  } finally {
+    source.close();
+    destination?.close();
+    destinationPath.cleanup();
+  }
+});
+
+test("household transfer restore is restart-durable, idempotent, scoped, and rejects identity conflicts", async () => {
+  const source = await openMigratedDatabase();
+  const destinationPath = temporaryDatabasePath();
+  let destination: TestDatabase | null = null;
+  let reopened: TestDatabase | null = null;
+  try {
+    await enqueueOperation(source.database, householdA, {
+      operationId: "restore-consume-1",
+      kind: "consume",
+      payload: { lotId: "lot-apple", quantity: 1, unit: "piece" },
+      eventAt: "2026-11-29T11:00:00.000Z",
+    });
+    await enqueueOperation(source.database, householdA, {
+      operationId: "restore-discard-1",
+      kind: "discard",
+      payload: { lotId: "lot-banana", quantity: 1, unit: "piece" },
+      eventAt: "2026-11-29T11:01:00.000Z",
+    });
+    assert.equal(await markOperationSending(source.database, householdA, "restore-consume-1"), true);
+    await markOperationPending(
+      source.database,
+      householdA,
+      "restore-consume-1",
+      "Temporary network error",
+      new Date("2026-11-29T11:02:00.000Z"),
+    );
+    assert.equal(await markOperationSending(source.database, householdA, "restore-discard-1"), true);
+    await markOperationFailed(source.database, householdA, "restore-discard-1", "Needs review");
+    const operations = await snapshotHouseholdTransferPendingOutbox(source.database, householdA);
+    const pendingState = { content: "mobile_outbox_v1" as const, memberId: householdA.memberId, operations };
+
+    destination = await openMigratedDatabase(destinationPath.filename);
+    assert.deepEqual(
+      await restoreHouseholdTransferPendingOutbox(destination.database, householdA, pendingState),
+      { inserted: 2, existing: 0 },
+    );
+    assert.deepEqual(
+      await restoreHouseholdTransferPendingOutbox(destination.database, householdA, pendingState),
+      { inserted: 0, existing: 2 },
+    );
+    await assert.rejects(
+      restoreHouseholdTransferPendingOutbox(destination.database, householdAOtherMember, pendingState),
+      /belongs to another member/,
+    );
+
+    destination.close();
+    destination = null;
+    reopened = await openMigratedDatabase(destinationPath.filename);
+    assert.deepEqual(
+      (await unresolvedOutbox(reopened.database, householdA)).map((row) => [
+        row.operation_id,
+        row.state,
+        row.attempts,
+        row.last_error,
+        row.next_retry_at,
+      ]),
+      [
+        ["restore-consume-1", "pending", 1, "Temporary network error", null],
+        ["restore-discard-1", "failed", 1, "Needs review", null],
+      ],
+    );
+
+    await reopened.database.runAsync(
+      "UPDATE outbox_items SET payload_json='{}' WHERE household_id=? AND member_id=? AND operation_id=?",
+      householdA.householdId,
+      householdA.memberId,
+      "restore-consume-1",
+    );
+    await assert.rejects(
+      restoreHouseholdTransferPendingOutbox(reopened.database, householdA, pendingState),
+      /conflicts with existing local work/,
+    );
+  } finally {
+    source.close();
+    destination?.close();
+    reopened?.close();
+    destinationPath.cleanup();
+  }
+});
+
+test("household transfer restore reconstructs the active pending receipt session", async () => {
+  const source = await openMigratedDatabase();
+  const destinationPath = temporaryDatabasePath();
+  let destination: TestDatabase | null = null;
+  let reopened: TestDatabase | null = null;
+  try {
+    const sourceSession = await createReceiptSession(source.database, householdA, {
+      uri: "file:///receipts/transferred-incomplete.jpg",
+      name: "transferred-incomplete.jpg",
+    });
+    const operationId = `receipt-draft:${sourceSession.id}`;
+    await enqueueOperation(source.database, householdA, {
+      operationId,
+      kind: "receipt_draft_create",
+      payload: {
+        sessionId: sourceSession.id,
+        uri: sourceSession.source_uri,
+        originalName: sourceSession.source_name,
+      },
+      eventAt: "2026-11-30T23:00:00.000Z",
+    });
+    const pendingState = {
+      content: "mobile_outbox_v1" as const,
+      memberId: householdA.memberId,
+      operations: await snapshotHouseholdTransferPendingOutbox(source.database, householdA),
+    };
+
+    destination = await openMigratedDatabase(destinationPath.filename);
+    assert.deepEqual(
+      await restoreHouseholdTransferPendingOutbox(destination.database, householdA, pendingState),
+      { inserted: 1, existing: 0 },
+    );
+    const restoredSession = await activeReceiptSession(destination.database, householdA);
+    assert.equal(restoredSession?.id, sourceSession.id);
+    assert.equal(restoredSession?.source_uri, sourceSession.source_uri);
+    assert.equal(restoredSession?.source_name, sourceSession.source_name);
+    assert.equal(restoredSession?.status, "selected");
+    assert.equal(restoredSession?.server_draft_id, null);
+    assert.equal(restoredSession?.updated_at, pendingState.operations[0]!.createdAt);
+    assert.deepEqual(
+      await restoreHouseholdTransferPendingOutbox(destination.database, householdA, pendingState),
+      { inserted: 0, existing: 1 },
+    );
+
+    destination.close();
+    destination = null;
+    reopened = await openMigratedDatabase(destinationPath.filename);
+    assert.equal((await activeReceiptSession(reopened.database, householdA))?.id, sourceSession.id);
+
+    await clearOperation(reopened.database, householdA, operationId);
+    await completeReceiptSession(reopened.database, householdA, sourceSession.id);
+    assert.equal(await activeReceiptSession(reopened.database, householdA), null);
+    assert.deepEqual(
+      await restoreHouseholdTransferPendingOutbox(reopened.database, householdA, pendingState),
+      { inserted: 0, existing: 1 },
+    );
+    assert.equal(await outboxOperation(reopened.database, householdA, operationId), null);
+    assert.equal(await activeReceiptSession(reopened.database, householdA), null);
+  } finally {
+    source.close();
+    destination?.close();
+    reopened?.close();
+    destinationPath.cleanup();
   }
 });
 
@@ -859,4 +1216,186 @@ test("completing receipt sessions preserves history and does not clear a newer a
   } finally {
     testDatabase.close();
   }
+});
+
+const manualEvidence = {
+  storeName: "Local market", purchasedAt: "2026-12-02T10:00:00.000Z", printedTotalMinor: 399,
+  lines: [{ label: "Apples", quantity: { value: 0.75, unit: "kg" as const }, paidMinor: 399 }],
+};
+
+test("manual purchase creation is atomic, scoped, and transferable across restarts", async () => {
+  const source = await openMigratedDatabase();
+  const destinationPath = temporaryDatabasePath();
+  let destination = await openMigratedDatabase(destinationPath.filename);
+  try {
+    source.failNextRunContaining("INSERT OR REPLACE INTO local_meta");
+    await assert.rejects(createManualReceiptSession(source.database, householdA, manualEvidence));
+    assert.equal(await activeReceiptSession(source.database, householdA), null);
+    assert.equal((await unresolvedOutbox(source.database, householdA)).length, 0);
+    const session = await createManualReceiptSession(source.database, householdA, manualEvidence);
+    const operationId = `receipt-manual:${session.id}`;
+    await assert.rejects(createManualReceiptSession(source.database, householdA, manualEvidence));
+    await assert.rejects(createReceiptSession(source.database, householdA, { uri: "file:///image.jpg", name: "image.jpg" }));
+    assert.equal(await activeReceiptSession(source.database, householdAOtherMember), null);
+    const operations = await snapshotHouseholdTransferPendingOutbox(source.database, householdA);
+    assert.equal(operations.length, 1);
+    assert.equal(operations[0]?.operationId, operationId);
+    assert.deepEqual(JSON.parse(operations[0]!.payloadJson), { sessionId: session.id, evidence: manualEvidence });
+    const pending = { content: "mobile_outbox_v1" as const, memberId: householdA.memberId, operations };
+    assert.deepEqual(await restoreHouseholdTransferPendingOutbox(destination.database, householdA, pending), { inserted: 1, existing: 0 });
+    destination.close();
+    destination = await openMigratedDatabase(destinationPath.filename);
+    assert.equal((await activeReceiptSession(destination.database, householdA))?.source_uri, "manual:purchase");
+    assert.deepEqual(await restoreHouseholdTransferPendingOutbox(destination.database, householdA, pending), { inserted: 0, existing: 1 });
+    await markReceiptForReview(destination.database, householdA, { sessionId: session.id, serverDraftId: "draft-manual" });
+    await assert.rejects(markReceiptForReview(destination.database, householdA, { sessionId: session.id, serverDraftId: "different-draft" }));
+    await completeReceiptSession(destination.database, householdA, session.id);
+    await clearOperation(destination.database, householdA, operationId);
+    assert.deepEqual(await restoreHouseholdTransferPendingOutbox(destination.database, householdA, pending), { inserted: 0, existing: 1 });
+    assert.equal(await activeReceiptSession(destination.database, householdA), null);
+    assert.equal((await unresolvedOutbox(destination.database, householdA)).length, 0);
+  } finally {
+    source.close();
+    destination.close();
+    destinationPath.cleanup();
+  }
+});
+
+
+test("discarding a rejected manual purchase is atomic and protects bound sessions", async () => {
+  const db = await openMigratedDatabase();
+  try {
+    const session = await createManualReceiptSession(db.database, householdA, manualEvidence);
+    const id = `receipt-manual:${session.id}`;
+    assert.equal(await markOperationSending(db.database, householdA, id), true);
+    await markOperationFailed(db.database, householdA, id, "Invalid evidence");
+    await assert.rejects(discardFailedOperation(db.database, householdAOtherMember, id));
+    db.failNextRunContaining("DELETE FROM outbox_items");
+    await assert.rejects(discardFailedOperation(db.database, householdA, id));
+    assert.equal((await activeReceiptSession(db.database, householdA))?.id, session.id);
+    assert.equal((await outboxOperation(db.database, householdA, id))?.state, "failed");
+    await discardFailedOperation(db.database, householdA, id);
+    assert.equal(await activeReceiptSession(db.database, householdA), null);
+    assert.equal((await unresolvedOutbox(db.database, householdA)).length, 0);
+    const bound = await createManualReceiptSession(db.database, householdA, manualEvidence);
+    const boundId = `receipt-manual:${bound.id}`;
+    await markReceiptForReview(db.database, householdA, { sessionId: bound.id, serverDraftId: "bound-draft" });
+    assert.equal(await markOperationSending(db.database, householdA, boundId), true);
+    await markOperationFailed(db.database, householdA, boundId, "Rejected");
+    await assert.rejects(discardFailedOperation(db.database, householdA, boundId));
+    assert.equal((await activeReceiptSession(db.database, householdA))?.server_draft_id, "bound-draft");
+  } finally { db.close(); }
+});
+
+
+test("failed image recovery atomically replaces its command and survives restart and transfer", async () => {
+  const dbPath = temporaryDatabasePath();
+  let source = await openMigratedDatabase(dbPath.filename);
+  const target = await openMigratedDatabase();
+  try {
+    const session = await createReceiptSession(source.database, householdA, { uri: "file:///receipt.jpg", name: "receipt.jpg" });
+    const imageId = `receipt-draft:${session.id}`;
+    const recoveryId = `receipt-manual-recovery:${session.id}`;
+    const expectedSource = { uri: session.source_uri, name: session.source_name };
+    const image = { operationId: imageId, kind: "receipt_draft_create", payload: { sessionId: session.id, uri: session.source_uri, originalName: session.source_name }, eventAt: "2026-12-02T10:00:00.000Z" };
+    await enqueueOperation(source.database, householdA, image);
+    await enqueueOperation(source.database, householdA, { operationId: "later", kind: "consume", payload: {}, eventAt: "2026-12-02T10:01:00.000Z" });
+    await assert.rejects(queueManualReceiptRecovery(source.database, householdAOtherMember, session.id, manualEvidence, expectedSource));
+    await markOperationSending(source.database, householdA, imageId);
+    await assert.rejects(queueManualReceiptRecovery(source.database, householdA, session.id, manualEvidence, expectedSource), /analysis must finish/);
+    await markOperationFailed(source.database, householdA, imageId, "OCR failed");
+    await replaceReceiptDraftCreatePayload(source.database, householdA, { operationId: imageId, sessionId: session.id, uri: "file:///wrong.jpg", originalName: "wrong.jpg" });
+    await assert.rejects(queueManualReceiptRecovery(source.database, householdA, session.id, manualEvidence, expectedSource), /differs from the original/);
+    await replaceReceiptDraftCreatePayload(source.database, householdA, { operationId: imageId, sessionId: session.id, uri: session.source_uri, originalName: session.source_name });
+    await markOperationSending(source.database, householdA, imageId);
+    await markOperationFailed(source.database, householdA, imageId, "OCR failed");
+    const before = await outboxOperation(source.database, householdA, imageId);
+    await assert.rejects(queueManualReceiptRecovery(source.database, householdA, session.id, manualEvidence, { ...expectedSource, uri: "file:///stale.jpg" }), /source|changed/i);
+    assert.deepEqual(await outboxOperation(source.database, householdA, imageId), before);
+    assert.equal((await activeReceiptSession(source.database, householdA))?.id, session.id);
+    assert.equal(await outboxOperation(source.database, householdA, recoveryId), null);
+    source.failNextRunContaining("UPDATE outbox_items SET operation_id");
+    await assert.rejects(queueManualReceiptRecovery(source.database, householdA, session.id, manualEvidence, expectedSource));
+    assert.equal((await outboxOperation(source.database, householdA, imageId))?.state, "failed");
+    assert.equal(await outboxOperation(source.database, householdA, recoveryId), null);
+    const recovery = await queueManualReceiptRecovery(source.database, householdA, session.id, manualEvidence, expectedSource);
+    assert.equal(recovery.pending_manual_recovery, 1);
+    await queueManualReceiptRecovery(source.database, householdA, session.id, manualEvidence, expectedSource);
+    await assert.rejects(queueManualReceiptRecovery(source.database, householdA, session.id, { ...manualEvidence, storeName: "Changed" }, expectedSource), /different purchase evidence/);
+    await assert.rejects(enqueueOperation(source.database, householdA, image));
+    await assert.rejects(createReceiptSession(source.database, householdA, { uri: "file:///other.jpg", name: "other.jpg" }));
+    source.close();
+    source = await openMigratedDatabase(dbPath.filename);
+    assert.equal((await activeReceiptSession(source.database, householdA))?.pending_manual_recovery, 1);
+    const operations = await snapshotHouseholdTransferPendingOutbox(source.database, householdA);
+    assert.deepEqual(operations.map((operation) => operation.operationId), [recoveryId, "later"]);
+    assert.equal(operations[0]?.createdAt, image.eventAt);
+    const pending = { content: "mobile_outbox_v1" as const, memberId: householdA.memberId, operations };
+    assert.deepEqual(await restoreHouseholdTransferPendingOutbox(target.database, householdA, pending), { inserted: 2, existing: 0 });
+    assert.equal((await activeReceiptSession(target.database, householdA))?.pending_manual_recovery, 1);
+    assert.deepEqual(await restoreHouseholdTransferPendingOutbox(target.database, householdA, pending), { inserted: 0, existing: 2 });
+    await markOperationSending(target.database, householdA, recoveryId);
+    await markOperationFailed(target.database, householdA, recoveryId, "Invalid recovery payload");
+    await discardFailedOperation(target.database, householdA, recoveryId);
+    assert.equal(await outboxOperation(target.database, householdA, recoveryId), null);
+    const restored = await outboxOperation(target.database, householdA, imageId);
+    assert.equal(restored?.state, "pending");
+    assert.equal(restored?.attempts, 1);
+    assert.deepEqual(JSON.parse(restored!.payload_json), image.payload);
+    assert.deepEqual((await snapshotHouseholdTransferPendingOutbox(target.database, householdA)).map((operation) => operation.operationId), [imageId, "later"]);
+    await clearOperation(target.database, householdA, imageId);
+    await markReceiptForReview(target.database, householdA, { sessionId: session.id, serverDraftId: "draft:canonical" });
+    await assert.rejects(enqueueOperation(target.database, householdA, image));
+  } finally { source.close(); target.close(); dbPath.cleanup(); }
+});
+
+
+test("confirmed intake reconciliation rolls back queue and active session together before retry", async () => {
+  const h = await openMigratedDatabase();
+  try {
+    const session = await createReceiptSession(h.database, householdA, { uri: "file:///confirmed.jpg", name: "confirmed.jpg" });
+    const operationId = `receipt-draft:${session.id}`;
+    await enqueueOperation(h.database, householdA, { operationId, kind: "receipt_draft_create", payload: { sessionId: session.id, uri: session.source_uri, originalName: session.source_name } });
+    const args = { sessionId: session.id, operationId, serverDraftId: "draft-confirmed", confirmed: true, expected: { ...session, ...(await outboxOperation(h.database, householdA, operationId))! } };
+    h.failNextRunContaining("DELETE FROM local_meta");
+    await assert.rejects(reconcileReceiptDraftSession(h.database, householdA, args));
+    assert.equal((await activeReceiptSession(h.database, householdA))?.status, "selected");
+    assert.equal((await outboxOperation(h.database, householdA, operationId))?.state, "pending");
+    const reconciled = await reconcileReceiptDraftSession(h.database, householdA, args);
+    assert.equal(reconciled.status, "confirmed");
+    assert.equal(reconciled.server_draft_id, "draft-confirmed");
+    assert.equal(await outboxOperation(h.database, householdA, operationId), null);
+    assert.equal(await activeReceiptSession(h.database, householdA), null);
+  } finally { h.close(); }
+});
+
+
+test("intake reconciliation preserves a changed source or changed queued payload", async () => {
+  const h = await openMigratedDatabase();
+  try {
+    const session = await createReceiptSession(h.database, householdA, { uri: "file:///original.jpg", name: "original.jpg" });
+    const operationId = `receipt-draft:${session.id}`;
+    const image = await enqueueOperation(h.database, householdA, {
+      operationId, kind: "receipt_draft_create",
+      payload: { sessionId: session.id, uri: session.source_uri, originalName: session.source_name },
+    });
+    const args = { sessionId: session.id, operationId, serverDraftId: "draft-canonical", expected: { ...session, ...image } };
+    const replacement = { uri: "file:///replacement.jpg", name: "replacement.jpg" };
+    const changed = await replaceReceiptSessionSource(h.database, householdA, session.id, replacement);
+    await assert.rejects(reconcileReceiptDraftSession(h.database, householdA, args), /source changed/);
+    assert.equal((await outboxOperation(h.database, householdA, operationId))?.payload_json, image.payload_json);
+    const updated = await replaceReceiptDraftCreatePayload(h.database, householdA, {
+      operationId, sessionId: session.id, uri: replacement.uri, originalName: replacement.name,
+    });
+    await assert.rejects(reconcileReceiptDraftSession(h.database, householdA, {
+      ...args, expected: { ...changed, ...image },
+    }), /operation .* changed during intake reconciliation/);
+    assert.equal((await outboxOperation(h.database, householdA, operationId))?.payload_json, updated.payload_json);
+    assert.equal((await activeReceiptSession(h.database, householdA))?.status, "selected");
+    const reconciled = await reconcileReceiptDraftSession(h.database, householdA, {
+      ...args, expected: { ...changed, ...updated },
+    });
+    assert.equal(reconciled.status, "review");
+    assert.equal(await outboxOperation(h.database, householdA, operationId), null);
+  } finally { h.close(); }
 });

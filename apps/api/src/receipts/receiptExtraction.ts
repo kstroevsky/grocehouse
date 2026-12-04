@@ -133,7 +133,7 @@ async function loadReceiptIntake(
             i.updated_at, i.completed_at, s.original_name, s.sha256,
             s.media_storage_key, s.media_content_type, s.media_size_bytes
        FROM receipt_intakes i
-       JOIN receipt_sources s ON s.id=i.source_id
+       JOIN receipt_sources s ON s.id=i.source_id AND s.household_id=i.household_id
       WHERE i.household_id=$1 AND i.client_intake_id=$2`,
     [householdId, clientIntakeId],
   );
@@ -148,6 +148,10 @@ async function requireReceiptIntake(
   const row = await loadReceiptIntake(db, householdId, clientIntakeId);
   if (!row) throw apiError(404, "Receipt intake was not found");
   return row;
+}
+
+export async function readReceiptIntakeStatus(db: DatabaseSession, householdId: string, intakeId: string): Promise<ReceiptIntakeStatus> {
+  return receiptIntakeResponse(await requireReceiptIntake(db, householdId, intakeId));
 }
 
 async function acceptReceiptImageIntake(
@@ -230,7 +234,7 @@ async function claimReceiptExtraction(
               i.updated_at, i.completed_at, s.original_name, s.sha256,
               s.media_storage_key, s.media_content_type, s.media_size_bytes
          FROM receipt_intakes i
-         JOIN receipt_sources s ON s.id=i.source_id
+         JOIN receipt_sources s ON s.id=i.source_id AND s.household_id=i.household_id
         WHERE i.household_id=$1 AND i.client_intake_id=$2
         FOR UPDATE OF i`,
       [access.householdId, clientIntakeId],
@@ -629,7 +633,7 @@ export function createReceiptExtractionService({
   }
 
   async function readIntake(householdId: string, intakeId: string) {
-    return receiptIntakeResponse(await requireReceiptIntake(db, householdId, intakeId));
+    return readReceiptIntakeStatus(db, householdId, intakeId);
   }
 
   async function ensureIntake(householdId: string, intakeId: string): Promise<void> {

@@ -1,45 +1,28 @@
+import { isManualReceiptSource } from "./src/localDb/receiptSessionSource";
 import * as ImagePicker from "expo-image-picker";
 import { useEffect, useRef, useState } from "react";
 import { AppState, BackHandler } from "react-native";
 import type * as SQLite from "expo-sqlite";
-import type { AddRecipeShoppingRequest, StocktakePhotoAnalysis } from "@groceries/contracts";
+import type { ShoppingCommand, PreparationCommand, StocktakePhotoAnalysis } from "@groceries/contracts";
 import type { RecipeBatchIngredientOverride, RecipeDefinition, StocktakeSession } from "@groceries/domain";
 import {
   analyzeStocktakePhotos,
-  closePreparedDish,
-  cookRecipeVersion,
-  createRecipeShoppingIntents,
-  createShoppingIntent,
-  eatPreparedDish,
-  freezePreparedDish,
   fetchHouseholdMembers,
   fetchHouseholdStatistics,
   fetchPreparedDishes,
-  fetchRecurringShoppingSuggestions,
   fetchRecipeVersionGraph,
   fetchRecipes,
-  fetchMinimumStockRules,
-  fetchShoppingIntents,
   lookupDraftLineBarcode,
   previewRecipeVersion,
-  refreshMinimumStockSuggestions,
-  removeMinimumStockRule,
-  resolveShoppingIntent,
   resolveStocktakePhotoBarcode,
   saveRecipeVersion,
-  saveMinimumStockRule,
-  ApiRequestError,
   uploadStocktakeObservation,
-  type RecipeCookRequest,
   type RecipePreview,
   type RecipeCookInput,
   type RecipeSummary,
   type HouseholdMember,
   type HouseholdStatistics,
   type MinimumStockRule,
-  type PreparedDishCloseRequest,
-  type PreparedDishEatRequest,
-  type PreparedDishFreezeRequest,
   type PreparedDishSummary,
   type RecurringShoppingSuggestion,
   type ShoppingIntent,
@@ -47,9 +30,14 @@ import {
 } from "./src/api";
 import {
   clearHouseholdTransferImportAttempt,
+  enqueueOperation,
+  outboxOperation,
   readHouseholdTransferImportAttempt,
   recoverInterruptedOperations,
+  restoreHouseholdTransferPendingOutbox,
   saveHouseholdTransferImportAttempt,
+  snapshotHouseholdTransferPendingOutbox,
+  unresolvedOutbox,
 } from "./src/localDb";
 import { openLocalDatabase } from "./src/localDb/database";
 import { createMobileHouseholdLifecycle } from "./src/household/mobileHouseholdLifecycle";
@@ -85,7 +73,7 @@ import { useMobileReceiptState } from "./src/receipts/mobileReceiptState";
 import { createMobileStocktakeActions } from "./src/stocktake/mobileStocktake";
 import { createStocktakeObservationActions } from "./src/stocktake/stocktakeActions";
 import { prepareStocktakeObservationImage } from "./src/stocktake/stocktakeObservationSource";
-import { HistoryScreen } from "./src/screens/historyScreen";
+import { HistoryScreen, StatisticsScreen } from "./src/screens/historyScreen";
 import { HouseholdTransferScreen } from "./src/screens/householdTransferScreen";
 import { CookScreen, type CookRecipeDraft, type PreparedDishMealDraft } from "./src/screens/cookScreen";
 import { KitchenScreen } from "./src/screens/kitchenScreen";
@@ -101,6 +89,7 @@ import { ReceiptIntakeScreen } from "./src/screens/receiptIntakeScreen";
 import { ReceiptReviewScreen } from "./src/screens/receiptReviewScreen";
 import { useReceiptReviewUiState } from "./src/receipts/review/receiptReviewUiState";
 import {
+  matchesAcceptedReceiptSource,
   normalizeReceiptImageSource,
   releaseNormalizedReceiptImageSource,
   releaseReceiptSource,
@@ -111,7 +100,7 @@ import { StocktakeScreen } from "./src/screens/stocktakeScreen";
 import { RestockScreen } from "./src/screens/restockScreen";
 import { createShoppingActions } from "./src/shopping/shoppingActions";
 
-type Screen = "kitchen" | "cook" | "intake" | "review" | "history" | "transfer" | "product" | "stocktake" | "restock";
+type Screen = "kitchen" | "cook" | "intake" | "review" | "history" | "statistics" | "transfer" | "product" | "stocktake" | "restock";
 
 function operationId(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -119,14 +108,6 @@ function operationId(prefix: string): string {
 
 function mobileRecipeId(name: string): string {
   return `mobile:${name.trim().slice(0, 193)}`;
-}
-
-function isPermanentOperationRequestFailure(error: unknown): boolean {
-  return error instanceof ApiRequestError &&
-    error.status >= 400 &&
-    error.status < 500 &&
-    error.status !== 408 &&
-    error.status !== 429;
 }
 
 function previewSavedRecipes(recipes: readonly RecipeSummary[]): Promise<RecipePreview[]> {
@@ -231,6 +212,10 @@ function HouseholdApp(props: {
   const [recipes, setRecipes] = useState<RecipeSummary[]>([]);
   const [recipeSuggestions, setRecipeSuggestions] = useState<RecipePreview[]>([]);
   const [preparedDishes, setPreparedDishes] = useState<PreparedDishSummary[]>([]);
+  const [preparationRecoveryNeeded, setPreparationRecoveryNeeded] = useState(false);
+  const preparationAppliedRef = useRef<string | null>(null);
+  const preparationReadGeneration = useRef(0);
+  const cookScreenLoadId = useRef(0);
   const [householdMembers, setHouseholdMembers] = useState<HouseholdMember[]>([]);
   const [householdStatistics, setHouseholdStatistics] = useState<HouseholdStatistics | null>(null);
   const [householdStatisticsLoading, setHouseholdStatisticsLoading] = useState(false);
@@ -238,22 +223,10 @@ function HouseholdApp(props: {
   const [recipePreview, setRecipePreview] = useState<RecipePreview | null>(null);
   const [recipeDefinition, setRecipeDefinition] = useState<RecipeDefinition | null>(null);
   const [nestedRecipeDefinitions, setNestedRecipeDefinitions] = useState<RecipeDefinition[]>([]);
-  const cookOperationRef = useRef<{
-    recipeId: string;
-    recipeVersion: number;
-    request: RecipeCookRequest;
-  } | null>(null);
-  const recipeShoppingOperationRef = useRef<{
-    recipeId: string;
-    recipeVersion: number;
-    request: AddRecipeShoppingRequest;
-  } | null>(null);
-  const preparedDishOperationRef = useRef<
-    | { kind: "eat"; preparationId: string; request: PreparedDishEatRequest }
-    | { kind: "close"; preparationId: string; request: PreparedDishCloseRequest }
-    | { kind: "freeze"; preparationId: string; request: PreparedDishFreezeRequest }
-    | null
-  >(null);
+  const [shoppingRecoveryNeeded, setShoppingRecoveryNeeded] = useState(false);
+  const [shoppingReady, setShoppingReady] = useState(false);
+  const shoppingAppliedRef = useRef<string | null>(null);
+  const shoppingGeneration = useRef(0);
   const [transferImportAttempt, setTransferImportAttempt] = useState<HouseholdTransferImportAttempt | null>(null);
   const transferImportAttemptRevisionRef = useRef(0);
   const actionFeedback = useMobileActionFeedback();
@@ -289,21 +262,15 @@ function HouseholdApp(props: {
   const shoppingActions = createShoppingActions({
     runBusy: actionFeedback.runBusy,
     operationId,
-    fetchRules: fetchMinimumStockRules,
-    fetchIntents: fetchShoppingIntents,
-    fetchRecurringSuggestions: fetchRecurringShoppingSuggestions,
-    createIntent: (productId, request) => createShoppingIntent({ productId, ...request }),
-    resolveIntent: resolveShoppingIntent,
-    saveRule: saveMinimumStockRule,
-    removeRule: removeMinimumStockRule,
-    refreshMinimumStock: refreshMinimumStockSuggestions,
-    setRules: setMinimumStockRules,
-    setIntents: setShoppingIntents,
-    setRecurringSuggestions: setRecurringShoppingSuggestions,
+    submit: submitShoppingCommand,
+    checkRecovery: checkShoppingRecovery,
     setMessage: actionFeedback.setMessage,
   });
   const appState = useRef(AppState.currentState);
-  const householdLifecycleRef = useRef<{ shutdown(): Promise<void> } | null>(null);
+  const householdLifecycleRef = useRef<{
+    subscribeForeground(database: SQLite.SQLiteDatabase): () => void;
+    shutdown(): Promise<void>;
+  } | null>(null);
   const sessionTransitioningRef = useRef(false);
   const [sessionTransitioning, setSessionTransitioning] = useState(false);
 
@@ -325,6 +292,23 @@ function HouseholdApp(props: {
       setPrices: householdState.setPrices,
       setProducts: householdState.setProducts,
       setMatchingMetrics: householdState.setMatchingMetrics,
+      reconcileShopping: (state, id) => {
+        shoppingAppliedRef.current = id;
+        shoppingGeneration.current += 1;
+        setMinimumStockRules(state.rules);
+        setShoppingIntents(state.intents);
+        setRecurringShoppingSuggestions(state.recurringSuggestions);
+        setShoppingReady(true);
+        setShoppingRecoveryNeeded(false);
+      },
+      reconcilePreparedDishes: (dishes, id) => {
+        preparationAppliedRef.current = id;
+        preparationReadGeneration.current += 1;
+        setPreparedDishes(dishes);
+        setRecipePreview(null);
+        setRecipeSuggestions([]);
+        setPreparationRecoveryNeeded(false);
+      },
       setActiveSession: receiptState.setActiveSession,
       setRecoveryUpload: receiptState.setRecoveryUpload,
       setConfirmationNeedsRecovery: receiptState.setConfirmationNeedsRecovery,
@@ -412,7 +396,7 @@ function HouseholdApp(props: {
 
   useEffect(() => {
     if (!db) return;
-    return householdLifecycle.subscribeForeground(db);
+    return householdLifecycleRef.current?.subscribeForeground(db);
   }, [db]);
 
   useEffect(() => {
@@ -455,6 +439,7 @@ function HouseholdApp(props: {
     setPantry: householdState.setPantry,
     setMessage: actionFeedback.setMessage,
     setScreen: (next) => setScreen(next),
+    matchesAcceptedReceiptSource,
     normalizeReceiptImage: normalizeReceiptImageSource,
     releaseNormalizedReceiptImage: releaseNormalizedReceiptImageSource,
     retainReceiptSource,
@@ -472,7 +457,7 @@ function HouseholdApp(props: {
   const receiptMediaActions = receiptRuntime.mediaActions;
   const receiptReviewActions = receiptRuntime.reviewActions;
   const receiptSourceAvailable = receiptState.session
-    ? retainedReceiptSourceAvailable(receiptState.session.source_uri)
+    ? !isManualReceiptSource(receiptState.session.source_uri) && retainedReceiptSourceAvailable(receiptState.session.source_uri)
     : true;
 
   useEffect(() => {
@@ -540,6 +525,7 @@ function HouseholdApp(props: {
     releaseReceiptSource,
     releaseRecoveryPhotoSource,
     synchronizeHouseholdState: household.synchronizeHouseholdState,
+    nextOperationId: operationId,
     setMessage: actionFeedback.setMessage,
   }) : null;
 
@@ -582,24 +568,51 @@ function HouseholdApp(props: {
   }
 
   function openCookScreen(): void {
+    const loadId = ++cookScreenLoadId.current;
+    preparationReadGeneration.current += 1;
     setScreen("cook");
+    setRecipePreview(null);
     setRecipeSuggestions([]);
+    setRecipes([]);
+    setPreparedDishes([]);
     void actionFeedback.runBusy(async () => {
-      const [nextRecipes, nextPreparedDishes, nextHouseholdMembers] = await Promise.all([
-        fetchRecipes(),
-        fetchPreparedDishes(),
-        fetchHouseholdMembers(),
-      ]);
-      setRecipes(nextRecipes);
-      setPreparedDishes(nextPreparedDishes);
-      setHouseholdMembers(nextHouseholdMembers);
-      preparedDishOperationRef.current = null;
-      setRecipeSuggestions(await previewSavedRecipes(nextRecipes));
+      if (!db) throw new Error("Kitchen data is still loading.");
+      while (loadId === cookScreenLoadId.current) {
+        const generation = preparationReadGeneration.current;
+        const queued = await unresolvedOutbox(db, access);
+        if (loadId !== cookScreenLoadId.current) return;
+        if (generation !== preparationReadGeneration.current) continue;
+        const needsRecovery = queued.some((row) => row.kind === "preparation_command");
+        setPreparationRecoveryNeeded(needsRecovery);
+        await checkShoppingRecovery();
+        if (loadId !== cookScreenLoadId.current) return;
+        if (generation !== preparationReadGeneration.current) continue;
+        if (needsRecovery) return;
+        const [nextRecipes, nextPreparedDishes, nextHouseholdMembers] = await Promise.all([
+          fetchRecipes(),
+          fetchPreparedDishes(),
+          fetchHouseholdMembers(),
+        ]);
+        if (loadId !== cookScreenLoadId.current) return;
+        if (generation !== preparationReadGeneration.current) continue;
+        setRecipes(nextRecipes);
+        setPreparedDishes(nextPreparedDishes);
+        setHouseholdMembers(nextHouseholdMembers);
+        const suggestions = await previewSavedRecipes(nextRecipes);
+        if (loadId !== cookScreenLoadId.current) return;
+        if (generation !== preparationReadGeneration.current) continue;
+        setRecipeSuggestions(suggestions);
+        return;
+      }
     });
   }
 
   function openHistoryScreen(): void {
     setScreen("history");
+  }
+
+  function openStatisticsScreen(): void {
+    setScreen("statistics");
     setHouseholdStatisticsLoading(true);
     setHouseholdStatisticsError(null);
     void fetchHouseholdStatistics()
@@ -612,7 +625,9 @@ function HouseholdApp(props: {
 
   function exportHouseholdArchive(): void {
     void actionFeedback.runBusy(async () => {
-      const result = await exportHouseholdTransferArchive();
+      if (!db) throw new Error("Local database is still starting");
+      const pendingOperations = await snapshotHouseholdTransferPendingOutbox(db, access);
+      const result = await exportHouseholdTransferArchive(pendingOperations);
       if (!result) return;
       actionFeedback.setMessage(`Saved ${result.fileName} · ${result.sizeBytes} bytes.`);
     });
@@ -629,6 +644,9 @@ function HouseholdApp(props: {
           else await clearHouseholdTransferImportAttempt(db, access);
           setTransferImportAttempt(attempt);
         },
+        async (pendingState) => {
+          await restoreHouseholdTransferPendingOutbox(db, access, pendingState);
+        },
       );
       if (!result) return;
       const success = `Imported ${result.insertedRecords} new records · ${result.existingRecords} already present.`;
@@ -637,6 +655,7 @@ function HouseholdApp(props: {
         return;
       }
       try {
+        await household.refreshLocal();
         await household.refreshRemote();
         actionFeedback.setMessage(success);
       } catch {
@@ -646,15 +665,15 @@ function HouseholdApp(props: {
   }
 
   function previewSavedRecipe(recipe: RecipeSummary, overrides?: RecipeBatchIngredientOverride[]): void {
-    cookOperationRef.current = null;
-    recipeShoppingOperationRef.current = null;
     void actionFeedback.runBusy(async () => {
+      const generation = preparationReadGeneration.current;
       const [definitions, preview] = await Promise.all([
         fetchRecipeVersionGraph(recipe.id, recipe.version),
         overrides
           ? previewRecipeVersion(recipe.id, recipe.version, recipe.servings, overrides)
           : previewRecipeVersion(recipe.id, recipe.version, recipe.servings),
       ]);
+      if (generation !== preparationReadGeneration.current) return;
       setRecipeDefinition(definitions[0] ?? null);
       setNestedRecipeDefinitions(definitions.slice(1));
       setRecipePreview(preview);
@@ -669,9 +688,8 @@ function HouseholdApp(props: {
   }
 
   function savePantryRecipe(draft: CookRecipeDraft): void {
-    cookOperationRef.current = null;
-    recipeShoppingOperationRef.current = null;
     void actionFeedback.runBusy(async () => {
+      const generation = preparationReadGeneration.current;
       const recipeId = mobileRecipeId(draft.name);
       const currentVersion = recipes.find((recipe) => recipe.id === recipeId)?.version ?? 0;
       const recipe: RecipeDefinition = {
@@ -702,16 +720,21 @@ function HouseholdApp(props: {
         fetchRecipes(),
         previewRecipeVersion(saved.recipe.id, saved.recipe.version, saved.recipe.servings),
       ]);
+      if (generation !== preparationReadGeneration.current) {
+        actionFeedback.setMessage(`Saved ${saved.recipe.name}. Reopen Cook to refresh recipes.`);
+        return;
+      }
       setRecipes(nextRecipes);
       setRecipeDefinition(saved.recipe);
       setNestedRecipeDefinitions([]);
-      cookOperationRef.current = null;
       setRecipePreview(preview);
       let suggestionsRefreshed = true;
       try {
-        setRecipeSuggestions(await previewSavedRecipes(nextRecipes));
+        const suggestions = await previewSavedRecipes(nextRecipes);
+        if (generation === preparationReadGeneration.current) setRecipeSuggestions(suggestions);
+        else suggestionsRefreshed = false;
       } catch {
-        setRecipeSuggestions([]);
+        if (generation === preparationReadGeneration.current) setRecipeSuggestions([]);
         suggestionsRefreshed = false;
       }
       actionFeedback.setMessage(
@@ -720,62 +743,132 @@ function HouseholdApp(props: {
     });
   }
 
+  async function submitPreparationCommand(command: PreparationCommand): Promise<boolean> {
+    if (!db || !household) throw new Error("Kitchen data is still loading.");
+    const { operationId: id, eventAt } = command.request;
+    await enqueueOperation(db, access, { operationId: id, kind: "preparation_command", payload: command, eventAt });
+    preparationReadGeneration.current += 1;
+    setPreparationRecoveryNeeded(true);
+    await household.refreshLocal();
+    const dispatched = await household.replayThroughOperation(id);
+    await household.refreshLocal();
+    if (!dispatched) {
+      const remaining = await outboxOperation(db, access, id);
+      if (!remaining) {
+        // A foreground replay can clear the row before this targeted replay starts.
+        setPreparationRecoveryNeeded(false);
+        if (preparationAppliedRef.current === id) return true;
+        setRecipePreview(null);
+        setRecipeSuggestions([]);
+        setPreparedDishes([]);
+        actionFeedback.setMessage("Queued change is no longer present. Reopen Cook to check current server state.");
+        return false;
+      }
+      actionFeedback.setMessage(remaining?.state === "failed"
+        ? "Cooking or prepared-dish change needs review. Open queued changes in Kitchen."
+        : "Cooking or prepared-dish change is queued. Open Kitchen to retry or check its status.");
+      return false;
+    }
+    if (dispatched.kind !== "preparation_command") throw new Error("Unexpected preparation replay result");
+    setPreparationRecoveryNeeded(false);
+    return true;
+  }
+
+  async function refreshPreparationSuggestions(): Promise<boolean> {
+    const generation = preparationReadGeneration.current;
+    try {
+      const suggestions = await previewSavedRecipes(recipes);
+      if (generation !== preparationReadGeneration.current) return false;
+      setRecipeSuggestions(suggestions);
+      return true;
+    } catch {
+      if (generation === preparationReadGeneration.current) setRecipeSuggestions([]);
+      return false;
+    }
+  }
+
   function cookPreviewedRecipe(
     preview: RecipePreview,
     inputs: RecipeCookInput[],
     overrides?: RecipeBatchIngredientOverride[],
   ): void {
     void actionFeedback.runBusy(async () => {
-      if (!household) throw new Error("Kitchen data is still loading.");
-      const output = {
-        displayName: preview.recipe.name,
-        quantity: preview.servings,
-        unit: "piece" as const,
-      };
-      const attempt = cookOperationRef.current ?? {
+      const command: PreparationCommand = {
+        action: "cook",
         recipeId: preview.recipe.id,
         recipeVersion: preview.recipe.version,
         request: {
           operationId: operationId("recipe-cook"),
+          eventAt: new Date().toISOString(),
           servings: preview.servings,
           ...(overrides ? { overrides } : {}),
           inputs,
-          output,
+          output: {
+            displayName: preview.recipe.name,
+            quantity: preview.servings,
+            unit: "piece",
+          },
         },
       };
-      cookOperationRef.current = attempt;
-
+      if (!await submitPreparationCommand(command)) return;
+      // Invalidate the consumed preview before optional reads, so a failed read
+      // cannot cause a second cook based on the old selection.
+      setRecipePreview(null);
+      let previewRefreshed = true;
+      const generation = preparationReadGeneration.current;
       try {
-        await cookRecipeVersion(attempt.recipeId, attempt.recipeVersion, attempt.request);
-      } catch (error) {
-        if (isPermanentOperationRequestFailure(error)) cookOperationRef.current = null;
-        throw error;
-      }
-      await household.refreshRemote();
-      const [nextPreview, nextPreparedDishes] = await Promise.all([
-        previewRecipeVersion(
-          attempt.recipeId,
-          attempt.recipeVersion,
-          attempt.request.servings,
-        ),
-        fetchPreparedDishes(),
-      ]);
-      recipeShoppingOperationRef.current = null;
-      setRecipePreview(nextPreview);
-      setPreparedDishes(nextPreparedDishes);
-      cookOperationRef.current = null;
-      preparedDishOperationRef.current = null;
-      let suggestionsRefreshed = true;
-      try {
-        setRecipeSuggestions(await previewSavedRecipes(recipes));
+        await household?.refreshRemote();
+        const refreshed = await previewRecipeVersion(command.recipeId, command.recipeVersion, command.request.servings);
+        if (generation === preparationReadGeneration.current) setRecipePreview(refreshed);
+        else previewRefreshed = false;
       } catch {
-        setRecipeSuggestions([]);
-        suggestionsRefreshed = false;
+        previewRefreshed = false;
       }
+      const suggestionsRefreshed = await refreshPreparationSuggestions();
       actionFeedback.setMessage(
-        `Cooked ${preview.recipe.name}.${suggestionsRefreshed ? "" : " Recipe suggestions need refresh."}`,
+        `Cooked ${preview.recipe.name}.${previewRefreshed && suggestionsRefreshed ? "" : " Recipe previews need refresh."}`,
       );
     });
+  }
+
+  async function checkShoppingRecovery(): Promise<boolean> {
+    if (!db) throw new Error("Kitchen data is still loading.");
+    while (true) {
+      const generation = shoppingGeneration.current;
+      const queued = await unresolvedOutbox(db, access);
+      if (generation !== shoppingGeneration.current) continue;
+      const needsRecovery = queued.some(row => row.kind === "shopping_command");
+      setShoppingRecoveryNeeded(needsRecovery);
+      return needsRecovery;
+    }
+  }
+
+  async function submitShoppingCommand(command: ShoppingCommand): Promise<boolean> {
+    if (!db || !household) throw new Error("Kitchen data is still loading.");
+    const { operationId: id, eventAt } = command.request;
+    await enqueueOperation(db, access, { operationId: id, kind: "shopping_command", payload: command, eventAt });
+    shoppingGeneration.current += 1;
+    await checkShoppingRecovery();
+    await household.refreshLocal();
+    const dispatched = await household.replayThroughOperation(id);
+    await household.refreshLocal();
+    if (!dispatched) {
+      const remaining = await outboxOperation(db, access, id);
+      if (!remaining) {
+        await checkShoppingRecovery();
+        if (shoppingAppliedRef.current === id) return true;
+        setShoppingReady(false);
+        actionFeedback.setMessage("Queued change is no longer present. Reopen Shopping to check current server state.");
+        return false;
+      }
+      actionFeedback.setMessage(remaining.state === "failed"
+        ? "Shopping change needs review. Open queued changes in Kitchen."
+        : "Shopping change is queued. Open Kitchen to retry or check its status.");
+      return false;
+    }
+    if (dispatched.kind !== "shopping_command") throw new Error("Unexpected shopping replay result");
+    await checkShoppingRecovery();
+    return true;
   }
 
   function addPreviewedRecipeToShopping(
@@ -783,25 +876,17 @@ function HouseholdApp(props: {
     overrides?: RecipeBatchIngredientOverride[],
   ): void {
     void actionFeedback.runBusy(async () => {
-      const attempt = recipeShoppingOperationRef.current ?? {
+      if (!await submitShoppingCommand({
+        action: "recipe",
         recipeId: preview.recipe.id,
         recipeVersion: preview.recipe.version,
         request: {
           operationId: operationId("recipe-shopping"),
+          eventAt: new Date().toISOString(),
           servings: preview.servings,
           ...(overrides ? { overrides } : {}),
         },
-      };
-      recipeShoppingOperationRef.current = attempt;
-
-      try {
-        await createRecipeShoppingIntents(attempt.recipeId, attempt.recipeVersion, attempt.request);
-      } catch (error) {
-        if (isPermanentOperationRequestFailure(error)) recipeShoppingOperationRef.current = null;
-        throw error;
-      }
-      setShoppingIntents(await fetchShoppingIntents());
-      recipeShoppingOperationRef.current = null;
+      })) return;
       actionFeedback.setMessage(`Added missing ingredients from ${preview.recipe.name} to Shopping.`);
     });
   }
@@ -812,37 +897,20 @@ function HouseholdApp(props: {
     meal: PreparedDishMealDraft,
   ): void {
     void actionFeedback.runBusy(async () => {
-      if (!household) throw new Error("Kitchen data is still loading.");
-      const retained = preparedDishOperationRef.current;
-      const request = retained?.kind === "eat"
-        && retained.preparationId === dish.preparationId
-        && retained.request.expectedRemaining === dish.remaining
-        && retained.request.quantity === quantity
-        && retained.request.unit === dish.unit
-        && retained.request.memberId === meal.memberId
-        && retained.request.eventAt === meal.eventAt
-        ? retained.request
-        : {
+      if (!await submitPreparationCommand({
+        action: "eat",
+        preparationId: dish.preparationId,
+        request: {
           operationId: operationId("prepared-dish-eat"),
           expectedRemaining: dish.remaining,
           quantity,
           unit: dish.unit,
           ...(meal.memberId ? { memberId: meal.memberId } : {}),
-          ...(meal.eventAt ? { eventAt: meal.eventAt } : {}),
-        };
-      preparedDishOperationRef.current = { kind: "eat", preparationId: dish.preparationId, request };
-
-      await eatPreparedDish(dish.preparationId, request);
-      await household.refreshRemote();
-      setPreparedDishes(await fetchPreparedDishes());
-      preparedDishOperationRef.current = null;
-      let suggestionsRefreshed = true;
-      try {
-        setRecipeSuggestions(await previewSavedRecipes(recipes));
-      } catch {
-        setRecipeSuggestions([]);
-        suggestionsRefreshed = false;
-      }
+          eventAt: meal.eventAt ?? new Date().toISOString(),
+        },
+      })) return;
+      await household?.refreshRemote().catch(() => undefined);
+      const suggestionsRefreshed = await refreshPreparationSuggestions();
       actionFeedback.setMessage(
         `Recorded ${quantity} ${dish.unit} eaten from ${dish.outputProductName}.${suggestionsRefreshed ? "" : " Recipe suggestions need refresh."}`,
       );
@@ -851,29 +919,17 @@ function HouseholdApp(props: {
 
   function closeActivePreparedDish(dish: PreparedDishSummary): void {
     void actionFeedback.runBusy(async () => {
-      if (!household) throw new Error("Kitchen data is still loading.");
-      const retained = preparedDishOperationRef.current;
-      const request = retained?.kind === "close"
-        && retained.preparationId === dish.preparationId
-        && retained.request.expectedRemaining === dish.remaining
-        ? retained.request
-        : {
+      if (!await submitPreparationCommand({
+        action: "close",
+        preparationId: dish.preparationId,
+        request: {
           operationId: operationId("prepared-dish-close"),
           expectedRemaining: dish.remaining,
-        };
-      preparedDishOperationRef.current = { kind: "close", preparationId: dish.preparationId, request };
-
-      await closePreparedDish(dish.preparationId, request);
-      await household.refreshRemote();
-      setPreparedDishes(await fetchPreparedDishes());
-      preparedDishOperationRef.current = null;
-      let suggestionsRefreshed = true;
-      try {
-        setRecipeSuggestions(await previewSavedRecipes(recipes));
-      } catch {
-        setRecipeSuggestions([]);
-        suggestionsRefreshed = false;
-      }
+          eventAt: new Date().toISOString(),
+        },
+      })) return;
+      await household?.refreshRemote().catch(() => undefined);
+      const suggestionsRefreshed = await refreshPreparationSuggestions();
       actionFeedback.setMessage(
         `Closed ${dish.outputProductName} and discarded the remainder.${suggestionsRefreshed ? "" : " Recipe suggestions need refresh."}`,
       );
@@ -882,22 +938,16 @@ function HouseholdApp(props: {
 
   function freezeActivePreparedDish(dish: PreparedDishSummary): void {
     void actionFeedback.runBusy(async () => {
-      if (!household) throw new Error("Kitchen data is still loading.");
-      const retained = preparedDishOperationRef.current;
-      const request = retained?.kind === "freeze"
-        && retained.preparationId === dish.preparationId
-        && retained.request.expectedRemaining === dish.remaining
-        ? retained.request
-        : {
+      if (!await submitPreparationCommand({
+        action: "freeze",
+        preparationId: dish.preparationId,
+        request: {
           operationId: operationId("prepared-dish-freeze"),
           expectedRemaining: dish.remaining,
-        };
-      preparedDishOperationRef.current = { kind: "freeze", preparationId: dish.preparationId, request };
-
-      await freezePreparedDish(dish.preparationId, request);
-      await household.refreshRemote();
-      setPreparedDishes(await fetchPreparedDishes());
-      preparedDishOperationRef.current = null;
+          eventAt: new Date().toISOString(),
+        },
+      })) return;
+      await household?.refreshRemote().catch(() => undefined);
       actionFeedback.setMessage(`Moved ${dish.outputProductName} to the freezer.`);
     });
   }
@@ -909,6 +959,8 @@ function HouseholdApp(props: {
       recipes={recipes}
       recipeSuggestions={recipeSuggestions}
       preparedDishes={preparedDishes}
+      preparationRecoveryNeeded={preparationRecoveryNeeded}
+      shoppingRecoveryNeeded={shoppingRecoveryNeeded}
       householdMembers={householdMembers}
       currentMemberId={access.memberId}
       preview={recipePreview}
@@ -922,10 +974,6 @@ function HouseholdApp(props: {
       onPreviewRecipe={previewSavedRecipe}
       onAddMissingToShopping={addPreviewedRecipeToShopping}
       onCookRecipe={cookPreviewedRecipe}
-      onReviewedIngredientAmountsChange={() => {
-        cookOperationRef.current = null;
-        recipeShoppingOperationRef.current = null;
-      }}
       onEatPreparedDish={recordPreparedDishMeal}
       onClosePreparedDish={closeActivePreparedDish}
       onFreezePreparedDish={freezeActivePreparedDish}
@@ -1035,11 +1083,14 @@ function HouseholdApp(props: {
       onRejectRecoveryEvidence={(photo, candidate) => receiptReviewActions
         ? receiptReviewActions.rejectRecoveryEvidence(photo, candidate)
         : Promise.resolve(false)}
-      onSaveReviewedAmount={(line, paidMinor) => receiptReviewActions
-        ? receiptReviewActions.saveReviewedAmount(line, paidMinor)
+      onSaveReviewedAmount={(line, paidMinor, textEntryCharacters) => receiptReviewActions
+        ? receiptReviewActions.saveReviewedAmount(line, paidMinor, textEntryCharacters)
         : Promise.resolve()}
-      onSavePrintedTotal={(printedTotalMinor) => receiptReviewActions
-        ? receiptReviewActions.savePrintedTotal(printedTotalMinor)
+      onSaveReviewedQuantity={(line, correction, reviewRevision) => receiptReviewActions
+        ? receiptReviewActions.saveReviewedQuantity(line, correction, reviewRevision)
+        : Promise.resolve(false)}
+      onSavePrintedTotal={(printedTotalMinor, textEntryCharacters) => receiptReviewActions
+        ? receiptReviewActions.savePrintedTotal(printedTotalMinor, textEntryCharacters)
         : Promise.resolve()}
       onDecideDuplicate={(action) => receiptReviewActions?.decideDuplicate(action)}
       onRecoverConfirmation={() => receiptReviewActions?.recoverConfirmation()}
@@ -1058,6 +1109,9 @@ function HouseholdApp(props: {
       message={actionFeedback.message}
       error={actionFeedback.error}
       onAnalyze={() => receiptMediaActions?.analyzeReceipt()}
+      onSubmitManual={(evidence) => receiptMediaActions?.submitManualPurchase(evidence)}
+      onCheckManualRecovery={() => receiptMediaActions?.checkManualRecovery() ?? Promise.resolve(false)}
+      onRetryManual={() => receiptState.session?.server_draft_id ? receiptReviewActions?.resumeReview() : receiptMediaActions?.retryManualPurchase()}
       onTakePhoto={() => receiptMediaActions?.takeReceipt()}
       onChooseImage={() => receiptMediaActions?.chooseReceipt()}
       onRestoreSource={() => receiptMediaActions?.chooseReceiptReplacement()}
@@ -1067,14 +1121,22 @@ function HouseholdApp(props: {
 
   if (screen === "history") {
     return <HistoryScreen
+      matchingMetrics={null}
+      purchases={householdState.purchases}
+      prices={householdState.prices}
+      movements={householdState.movements}
+      onBack={() => setScreen("kitchen")}
+    />;
+  }
+
+  if (screen === "statistics") {
+    return <StatisticsScreen
       statistics={householdStatistics}
       statisticsLoading={householdStatisticsLoading}
       statisticsError={householdStatisticsError}
       currentMemberId={access.memberId}
+      pantry={householdState.pantry}
       matchingMetrics={householdState.matchingMetrics}
-      purchases={householdState.purchases}
-      prices={householdState.prices}
-      movements={householdState.movements}
       onBack={() => setScreen("kitchen")}
     />;
   }
@@ -1098,6 +1160,8 @@ function HouseholdApp(props: {
       rules={minimumStockRules}
       intents={shoppingIntents}
       recurringSuggestions={recurringShoppingSuggestions}
+      recoveryNeeded={shoppingRecoveryNeeded}
+      ready={shoppingReady}
       busy={actionFeedback.busy}
       message={actionFeedback.message}
       error={actionFeedback.error}
@@ -1126,10 +1190,12 @@ function HouseholdApp(props: {
     failedQueued={householdState.failedQueued}
     schema={householdState.schema}
     onShowHistory={openHistoryScreen}
+    onShowStatistics={openStatisticsScreen}
     onShowTransfer={() => setScreen("transfer")}
     onLogOut={props.identity.kind === "session" ? () => void logOut() : undefined}
     onShowCook={openCookScreen}
     onShowRestock={() => {
+      setShoppingReady(false);
       setScreen("restock");
       void shoppingActions.load();
     }}

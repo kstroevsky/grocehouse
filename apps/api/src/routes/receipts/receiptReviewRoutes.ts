@@ -1,13 +1,17 @@
 import {
+  receiptReviewControlPressRequestSchema,
+  receiptRetryActionRequestSchema,
   resolveDuplicateReviewRequestSchema,
   updateDraftLineRequestSchema,
+  updateDraftLineQuantityRequestSchema,
   updateDraftPrintedTotalRequestSchema,
 } from "@groceries/contracts";
-import type { ReceiptDraft } from "@groceries/domain";
+import { quantityDimension, type PriceBasis, type ReceiptDraft } from "@groceries/domain";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { operationStorageId, type AccessContext } from "../../household/accessContext.js";
 import type { Database, DatabaseSession } from "../../db/client.js";
 import { lockOperationKey, payloadHash, readExistingOperation } from "../../operationIntents.js";
+import { productPackageSignature } from "../../products/productAliases.js";
 
 type ApiError = (statusCode: number, message: string) => Error & { statusCode: number };
 type DraftReader = (
@@ -15,20 +19,109 @@ type DraftReader = (
   draftId: string,
   householdId: string,
 ) => Promise<ReceiptDraft & { status: string }>;
+type RecoveryPhotoReader = (
+  db: DatabaseSession,
+  householdId: string,
+  draftId: string,
+  photoId: string,
+) => Promise<unknown>;
 interface ReceiptReviewRouteDependencies {
   db: Database;
   accessFor(request: FastifyRequest): AccessContext;
   apiError: ApiError;
   loadDraft: DraftReader;
+  requireRecoveryPhoto: RecoveryPhotoReader;
+  supersedeRecoveryAssignmentsForLine(tx: DatabaseSession, lineId: string, candidateState: "proposed" | "rejected"): Promise<void>;
 }
 
 export function registerReceiptReviewRoutes(
   app: FastifyInstance,
-  { db, accessFor, apiError, loadDraft }: ReceiptReviewRouteDependencies,
+  { db, accessFor, apiError, loadDraft, requireRecoveryPhoto, supersedeRecoveryAssignmentsForLine }: ReceiptReviewRouteDependencies,
 ): void {
   app.get<{ Params: { draftId: string } }>("/receipt-drafts/:draftId", async (request) => {
     const access = accessFor(request);
     return { draft: await loadDraft(db, request.params.draftId, access.householdId) };
+  });
+
+  app.post("/receipt-effort/retry-actions", async (request) => {
+    const access = accessFor(request);
+    const parsed = receiptRetryActionRequestSchema.safeParse(request.body);
+    if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "Invalid receipt retry action");
+    const body = parsed.data;
+    return db.transaction(async (tx) => {
+      const storageOperationId = operationStorageId(access.householdId, body.operationId);
+      const hash = payloadHash({
+        kind: "receipt-retry-action",
+        action: body.action,
+        receiptDraftId: body.action === "recovery_photo_detection" ? body.draftId : null,
+        photoId: body.action === "recovery_photo_detection" ? body.photoId : null,
+        eventAt: body.eventAt ?? null,
+      });
+      await lockOperationKey(tx, storageOperationId);
+      const prior = await readExistingOperation(tx, access.householdId, body.operationId, hash);
+      if (prior) return prior;
+      if (body.action === "recovery_photo_detection") {
+        await requireRecoveryPhoto(tx, access.householdId, body.draftId, body.photoId);
+      }
+      await tx.query(
+        `INSERT INTO operation_intents
+          (id, household_id, client_operation_id, kind, payload_hash, state, original_event_at)
+         VALUES($1,$2,$3,'receipt_retry_action',$4,'started',$5)`,
+        [storageOperationId, access.householdId, body.operationId, hash, body.eventAt ?? new Date().toISOString()],
+      );
+      const result = {
+        recorded: true,
+        action: body.action,
+        ...(body.action === "recovery_photo_detection"
+          ? { receiptDraftId: body.draftId, photoId: body.photoId }
+          : {}),
+      };
+      await tx.query(
+        `UPDATE operation_intents
+            SET state='committed', result_json=$3::jsonb, updated_at=now()
+          WHERE id=$1 AND household_id=$2`,
+        [storageOperationId, access.householdId, JSON.stringify(result)],
+      );
+      return result;
+    });
+  });
+
+  app.post("/receipt-effort/review-control-presses", async (request) => {
+    const access = accessFor(request);
+    const parsed = receiptReviewControlPressRequestSchema.safeParse(request.body);
+    if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "Invalid receipt review control press");
+    const body = parsed.data;
+    return db.transaction(async (tx) => {
+      const storageOperationId = operationStorageId(access.householdId, body.operationId);
+      const hash = payloadHash({
+        kind: "receipt-review-control-press",
+        receiptDraftId: body.draftId,
+        action: body.action,
+        eventAt: body.eventAt ?? null,
+      });
+      await lockOperationKey(tx, storageOperationId);
+      const prior = await readExistingOperation(tx, access.householdId, body.operationId, hash);
+      if (prior) return prior;
+      await loadDraft(tx, body.draftId, access.householdId);
+      await tx.query(
+        `INSERT INTO operation_intents
+          (id, household_id, client_operation_id, kind, payload_hash, state, original_event_at)
+         VALUES($1,$2,$3,'receipt_review_control_press',$4,'started',$5)`,
+        [storageOperationId, access.householdId, body.operationId, hash, body.eventAt ?? new Date().toISOString()],
+      );
+      const result = {
+        recorded: true,
+        action: body.action,
+        receiptDraftId: body.draftId,
+      };
+      await tx.query(
+        `UPDATE operation_intents
+            SET state='committed', result_json=$3::jsonb, updated_at=now()
+          WHERE id=$1 AND household_id=$2`,
+        [storageOperationId, access.householdId, JSON.stringify(result)],
+      );
+      return result;
+    });
   });
 
   app.patch<{ Params: { draftId: string } }>("/receipt-drafts/:draftId/duplicate-review", async (request) => {
@@ -121,6 +214,7 @@ export function registerReceiptReviewRoutes(
             draftId: request.params.draftId,
             lineId: request.params.lineId,
             paidMinor: body.paidMinor,
+            ...(body.textEntryCharacters !== undefined ? { textEntryCharacters: body.textEntryCharacters } : {}),
             reviewRevision: body.reviewRevision,
             eventAt: body.eventAt ?? null,
           })
@@ -165,7 +259,10 @@ export function registerReceiptReviewRoutes(
         `UPDATE receipt_drafts SET review_revision=review_revision+1 WHERE id=$1 AND household_id=$2`,
         [request.params.draftId, access.householdId],
       );
-      const result = { draft: await loadDraft(tx, request.params.draftId, access.householdId) };
+      const result = {
+        draft: await loadDraft(tx, request.params.draftId, access.householdId),
+        ...(guarded ? { textEntryCharacters: body.textEntryCharacters ?? 0 } : {}),
+      };
       if (guarded) {
         await tx.query(
           `UPDATE operation_intents
@@ -174,6 +271,90 @@ export function registerReceiptReviewRoutes(
           [storageOperationId, access.householdId, JSON.stringify(result)],
         );
       }
+      return result;
+    });
+  });
+
+  app.patch<{ Params: { draftId: string; lineId: string } }>("/receipt-drafts/:draftId/lines/:lineId/quantity", async (request) => {
+    const access = accessFor(request);
+    const parsed = updateDraftLineQuantityRequestSchema.safeParse(request.body);
+    if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "Invalid receipt quantity correction");
+    const { draftId, lineId } = request.params;
+    const { acquisitionQuantity, packageQuantity, operationId, reviewRevision, eventAt } = parsed.data;
+    return db.transaction(async (tx) => {
+      const locked = await tx.query<{ status: string; review_revision: number | string } & Record<string, unknown>>(
+        `SELECT status, review_revision FROM receipt_drafts WHERE id=$1 AND household_id=$2 FOR UPDATE`,
+        [draftId, access.householdId],
+      );
+      if (!locked.rows[0]) throw apiError(404, `Receipt draft ${draftId} was not found`);
+      const storageOperationId = operationStorageId(access.householdId, operationId);
+      const hash = payloadHash({
+        kind: "receipt-line-quantity", draftId, lineId, acquisitionQuantity, packageQuantity,
+        reviewRevision, eventAt: eventAt ?? null,
+      });
+      await lockOperationKey(tx, storageOperationId);
+      const prior = await readExistingOperation(tx, access.householdId, operationId, hash);
+      if (prior) return prior;
+      if (Number(locked.rows[0].review_revision) !== reviewRevision) {
+        throw apiError(409, "Receipt draft changed after this quantity correction was made. Review the updated receipt before retrying.");
+      }
+      if (locked.rows[0].status === "confirmed") throw apiError(409, "Confirmed receipt lines cannot be edited");
+      const draft = await loadDraft(tx, draftId, access.householdId);
+      const line = draft.lines.find((candidate) => candidate.id === lineId);
+      if (!line) throw apiError(404, `Receipt line ${lineId} was not found`);
+      if (line.confirmationState === "confirmed") throw apiError(409, "Confirmed receipt lines cannot be edited");
+      if (line.role !== "stock") throw apiError(400, "Only stock lines can have acquisition quantities corrected");
+
+      const dimension = quantityDimension(acquisitionQuantity.unit);
+      const paid = line.paidAmount;
+      const priceBasis: PriceBasis = dimension === "count"
+        ? packageQuantity
+          ? { kind: "package", paid, packages: acquisitionQuantity.value }
+          : { kind: "piece", paid, pieces: acquisitionQuantity.value }
+        : { kind: dimension, paid, quantity: acquisitionQuantity };
+      const changedMatchingEvidence = productPackageSignature(line.packageQuantity) !== productPackageSignature(packageQuantity)
+        || (line.acquisitionQuantity ? quantityDimension(line.acquisitionQuantity.unit) : null) !== dimension;
+      const invalidateMatch = changedMatchingEvidence && (
+        line.productResolution === "retailer_alias" || line.productResolution === "receipt_history"
+        || line.productResolution === "recovery_photo"
+      );
+      if (invalidateMatch) await supersedeRecoveryAssignmentsForLine(tx, lineId, "proposed");
+      await tx.query(
+        `INSERT INTO operation_intents
+          (id, household_id, client_operation_id, kind, payload_hash, state, original_event_at)
+         VALUES($1,$2,$3,'receipt_line_quantity',$4,'started',$5)`,
+        [storageOperationId, access.householdId, operationId, hash, eventAt ?? new Date().toISOString()],
+      );
+      await tx.query(
+        `UPDATE receipt_line_candidates
+            SET acquisition_quantity=$1, acquisition_unit=$2,
+                package_quantity=$3, package_unit=$4, explicit_count=$5,
+                price_basis_json=$6::jsonb,
+                product_id=CASE WHEN $7 THEN NULL ELSE product_id END,
+                product_resolution=CASE WHEN $7 THEN NULL ELSE product_resolution END
+          WHERE id=$8 AND draft_id=$9`,
+        [acquisitionQuantity.value, acquisitionQuantity.unit, packageQuantity?.value ?? null,
+          packageQuantity?.unit ?? null, dimension === "count" ? acquisitionQuantity.value : null,
+          JSON.stringify(priceBasis), Boolean(invalidateMatch), lineId, draftId],
+      );
+      await tx.query(
+        `UPDATE receipt_drafts SET review_revision=review_revision+1, product_match_revision=product_match_revision+1
+          WHERE id=$1 AND household_id=$2`,
+        [draftId, access.householdId],
+      );
+      const result = {
+        draft: await loadDraft(tx, draftId, access.householdId),
+        previousQuantityEvidence: {
+          lineId, acquisitionQuantity: line.acquisitionQuantity ?? null, packageQuantity: line.packageQuantity ?? null,
+          explicitCount: line.explicitCount ?? null, priceBasis: line.priceBasis ?? null,
+          productId: line.productId ?? null, productResolution: line.productResolution ?? null,
+        },
+      };
+      await tx.query(
+        `UPDATE operation_intents SET state='committed', result_json=$3::jsonb, updated_at=now()
+          WHERE id=$1 AND household_id=$2`,
+        [storageOperationId, access.householdId, JSON.stringify(result)],
+      );
       return result;
     });
   });
@@ -196,6 +377,7 @@ export function registerReceiptReviewRoutes(
             kind: "receipt-printed-total",
             draftId: request.params.draftId,
             printedTotalMinor: body.printedTotalMinor,
+            ...(body.textEntryCharacters !== undefined ? { textEntryCharacters: body.textEntryCharacters } : {}),
             reviewRevision: body.reviewRevision,
             eventAt: body.eventAt ?? null,
           })
@@ -228,7 +410,10 @@ export function registerReceiptReviewRoutes(
           WHERE receipt_draft_id=$2 AND household_id=$3`,
         [body.printedTotalMinor, request.params.draftId, access.householdId],
       );
-      const result = { draft: await loadDraft(tx, request.params.draftId, access.householdId) };
+      const result = {
+        draft: await loadDraft(tx, request.params.draftId, access.householdId),
+        ...(guarded ? { textEntryCharacters: body.textEntryCharacters ?? 0 } : {}),
+      };
       if (guarded) {
         await tx.query(
           `UPDATE operation_intents

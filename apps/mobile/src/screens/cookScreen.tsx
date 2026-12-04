@@ -46,6 +46,8 @@ interface CookScreenProps {
   recipes: RecipeSummary[];
   recipeSuggestions?: RecipePreview[];
   preparedDishes: PreparedDishSummary[];
+  preparationRecoveryNeeded?: boolean;
+  shoppingRecoveryNeeded?: boolean;
   householdMembers?: HouseholdMember[];
   currentMemberId?: string;
   preview: RecipePreview | null;
@@ -403,6 +405,20 @@ export function CookScreen(props: CookScreenProps) {
   ) ?? false;
   const activePreparedDishes = props.preparedDishes.filter((dish) => dish.active);
 
+  if (props.preparationRecoveryNeeded) {
+    return (
+      <View style={styles.screen}>
+        <StatusBar style="dark" />
+        <ScrollView contentContainerStyle={styles.content}>
+          <Text accessibilityRole="header" style={styles.title}>Cook</Text>
+          <Text style={styles.subtitle}>Resolve the queued cooking or prepared-dish change in Kitchen before submitting another.</Text>
+          {props.error ? <Text accessibilityRole="alert" style={styles.error}>{props.error}</Text> : null}
+          <Button label="Back to Kitchen" secondary disabled={props.busy} onPress={props.onBack} />
+        </ScrollView>
+      </View>
+    );
+  }
+
   return (
     <View style={styles.screen}>
       <StatusBar style="dark" />
@@ -588,13 +604,13 @@ export function CookScreen(props: CookScreenProps) {
                     }
                   }}
                 />
-                <SmallButton
-                  label={`Close ${dish.outputProductName} and discard remainder`}
-                  text="Close remainder"
-                  disabled={props.busy}
-                  onPress={() => props.onClosePreparedDish(dish)}
-                />
               </View>
+              <SmallButton
+                label={`Close ${dish.outputProductName} and discard remainder`}
+                text="Close remainder"
+                disabled={props.busy}
+                onPress={() => props.onClosePreparedDish(dish)}
+              />
               <TextInput
                 accessibilityLabel={`Eating time for ${dish.outputProductName}`}
                 style={styles.productSearch}
@@ -917,11 +933,14 @@ export function CookScreen(props: CookScreenProps) {
             {!reviewedAmountsValid ? (
               <Text style={styles.warningText}>Actual ingredient amounts must be positive numbers.</Text>
             ) : null}
+            {props.shoppingRecoveryNeeded ? (
+              <Text style={styles.warningText}>Resolve the queued shopping change in Kitchen before adding ingredients.</Text>
+            ) : null}
             {hasShoppingRequirements ? (
               <Button
                 label="Add missing to Shopping"
                 secondary
-                disabled={props.busy || reviewedPreviewDirty || reviewedServingsDirty || !reviewedAmountsValid}
+                disabled={props.shoppingRecoveryNeeded || props.busy || reviewedPreviewDirty || reviewedServingsDirty || !reviewedAmountsValid}
                 onPress={() => reviewedOverrides
                   ? props.onAddMissingToShopping(props.preview!, reviewedOverrides)
                   : props.onAddMissingToShopping(props.preview!)}

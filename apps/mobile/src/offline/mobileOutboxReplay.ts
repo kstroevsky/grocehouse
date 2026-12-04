@@ -1,5 +1,5 @@
 import type { SQLiteDatabase } from "expo-sqlite";
-import type { RecoveryPhoto, ReviewDraft } from "../api";
+import type { PreparedDishSummary, RecoveryPhoto, ReviewDraft } from "../api";
 import type { AccessContext } from "../household/accessContext";
 import {
   activeReceiptSession,
@@ -29,11 +29,14 @@ import { InvalidOutboxOperationError } from "./outbox";
 import {
   createOutboxReplayApplication,
   type OutboxReplayApplicationRuntime,
+  type ReconciledShoppingState,
 } from "./outboxReplayApplication";
 import { isActiveReceiptDraft, isActiveReceiptSession } from "../receipts/intake/receiptRecoveryState";
 import type { PendingRecoveryUpload } from "../receipts/intake/receiptIntakeWorkflow";
 
 export interface MobileOutboxReplayState {
+  reconcileShopping?(state: ReconciledShoppingState, operationId: string): void;
+  reconcilePreparedDishes?(dishes: PreparedDishSummary[], operationId: string): void;
   activeSessionId(): string | null;
   activeDraftId(): string | null;
   setActiveDraft(draft: ReviewDraft | null): void;
@@ -129,6 +132,8 @@ export function createMobileOutboxReplayCoordinator(
       ),
       replaceCachedStocktake: (stocktake) => replaceCachedStocktake(database, access, stocktake),
       activeDraftId: state.activeDraftId,
+      reconcileShopping: state.reconcileShopping,
+      reconcilePreparedDishes: state.reconcilePreparedDishes,
       setActiveDraft: state.setActiveDraft,
       setActiveSession: state.setActiveSession,
       updateActiveDraft: state.updateActiveDraft,
@@ -138,7 +143,7 @@ export function createMobileOutboxReplayCoordinator(
       setScreen: state.setScreen,
     },
     replay: {
-      pendingRows: () => pendingOutbox(database, access),
+      pendingRows: (options) => pendingOutbox(database, access, options),
       claim: (operationId) => markOperationSending(database, access, operationId),
       serializeLocalMutation,
       dispatch: (row) => {

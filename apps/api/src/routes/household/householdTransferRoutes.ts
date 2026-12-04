@@ -7,17 +7,22 @@ import {
   importHouseholdTransferBackup,
 } from "../../household/householdBackupImport.js";
 import {
+  decodeHouseholdTransferPendingMediaObjects,
   decodeHouseholdTransferBackup,
-  exportHouseholdTransferBackup,
+  streamHouseholdTransferBackup,
   householdTransferBackupSummary,
+  householdTransferPendingMedia,
+  householdTransferPendingState,
 } from "../../household/householdTransferBackup.js";
+import { createHouseholdTransferPendingState } from "../../household/householdTransferPendingState.js";
 import {
+  HOUSEHOLD_TRANSFER_MAX_ARCHIVE_BYTES,
   HouseholdTransferArchiveTooLargeError,
   HouseholdTransferSessionConflictError,
   HouseholdTransferSessionNotFoundError,
   HouseholdTransferSessionValidationError,
   type HouseholdTransferStore,
-} from "../../household/householdTransferStore.js";
+} from "../../household/householdTransferStoreShared.js";
 import type { ReceiptMediaStore } from "../../receipts/receiptMediaStore.js";
 
 type ApiError = (statusCode: number, message: string) => Error & { statusCode: number };
@@ -46,6 +51,16 @@ function importSessionRequest(input: unknown): { sizeBytes: number; sha256: stri
     throw new HouseholdTransferSessionValidationError("Transfer archive SHA-256 must be a lowercase digest");
   }
   return { sizeBytes: body.sizeBytes, sha256: body.sha256 };
+}
+
+function exportPendingOperations(input: unknown): unknown {
+  if (input === undefined || input === null) return undefined;
+  return objectBody(input).pendingOperations;
+}
+
+function exportPendingMedia(input: unknown): unknown {
+  if (input === undefined || input === null) return undefined;
+  return objectBody(input).pendingMedia;
 }
 
 function chunkBytes(input: unknown): Buffer {
@@ -81,16 +96,36 @@ export function registerHouseholdTransferRoutes(
   app: FastifyInstance,
   { db, accessFor, apiError, receiptMediaStore, transferStore }: HouseholdTransferRouteDependencies,
 ): void {
-  app.post("/household/transfer/exports", async (request) => {
-    const access = accessFor(request);
-    try {
-      const backup = await exportHouseholdTransferBackup(db, receiptMediaStore, access.householdId);
-      const archive = Buffer.from(JSON.stringify(backup), "utf8");
-      return { transfer: await transferStore.createExport(access.householdId, archive) };
-    } catch (error) {
-      transferError(apiError, error);
-    }
-  });
+  app.post(
+    "/household/transfer/exports",
+    { bodyLimit: HOUSEHOLD_TRANSFER_MAX_ARCHIVE_BYTES },
+    async (request) => {
+      const access = accessFor(request);
+      try {
+        let pendingState;
+        let pendingMedia;
+        try {
+          pendingState = createHouseholdTransferPendingState(access.memberId, exportPendingOperations(request.body));
+          pendingMedia = decodeHouseholdTransferPendingMediaObjects(exportPendingMedia(request.body) ?? [], pendingState);
+        } catch (error) {
+          throw new HouseholdTransferSessionValidationError(
+            error instanceof Error ? error.message : "Pending state is invalid",
+          );
+        }
+        const archive = streamHouseholdTransferBackup(
+          db,
+          receiptMediaStore,
+          access.householdId,
+          pendingState,
+          undefined,
+          pendingMedia,
+        );
+        return { transfer: await transferStore.createExport(access.householdId, archive) };
+      } catch (error) {
+        transferError(apiError, error);
+      }
+    },
+  );
 
   app.get<{ Params: { sessionId: string } }>("/household/transfer/exports/:sessionId", async (request) => {
     const access = accessFor(request);
@@ -172,8 +207,18 @@ export function registerHouseholdTransferRoutes(
           if (error instanceof Error) throw apiError(400, error.message);
           throw error;
         }
+        let pendingState;
+        let pendingMedia;
+        try {
+          pendingState = householdTransferPendingState(backup, access.memberId);
+          pendingMedia = householdTransferPendingMedia(backup, access.memberId);
+        } catch (error) {
+          if (error instanceof Error) throw apiError(400, error.message);
+          throw error;
+        }
+        const result = await importHouseholdTransferBackup(db, receiptMediaStore, backup);
         return {
-          result: await importHouseholdTransferBackup(db, receiptMediaStore, backup),
+          result: { ...result, pendingState, pendingMedia },
           summary: householdTransferBackupSummary(backup),
         };
       } catch (error) {

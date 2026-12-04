@@ -104,6 +104,147 @@ test("malformed review writes return 400 without changing receipt state", async 
   assert.equal(intents.rows[0]?.count, 0);
 });
 
+test("receipt retry actions persist one idempotent user action and validate recovery-photo identity", async (context) => {
+  const { app, db } = await createTestServer({ databaseUrl: "pglite:" });
+  context.after(() => app.close());
+  const draft = await createDraft(app, "receipt-retry-actions-0001");
+  await db.query(
+    `INSERT INTO receipt_recovery_photos
+      (id, household_id, receipt_draft_id, client_photo_id, media_storage_key, original_name,
+       content_type, size_bytes, sha256, created_by_member_id)
+     VALUES($1,'household:legacy',$2,$3,$4,'retry.jpg','image/jpeg',1,'sha:retry','member:legacy')`,
+    ["receipt-retry-photo-row-1", draft.id, "photo-retry-1", "media:receipt-retry-photo-1"],
+  );
+
+  const queuedPayload = {
+    action: "queued_changes",
+    operationId: "receipt-retry-queued-0001",
+    eventAt: "2026-12-02T09:00:00.000Z",
+  };
+  const first = await app.inject({ method: "POST", url: "/receipt-effort/retry-actions", payload: queuedPayload });
+  const replay = await app.inject({ method: "POST", url: "/receipt-effort/retry-actions", payload: queuedPayload });
+  assert.equal(first.statusCode, 200, first.body);
+  assert.equal(replay.statusCode, 200, replay.body);
+  assert.deepEqual(replay.json(), first.json());
+
+  const reused = await app.inject({
+    method: "POST",
+    url: "/receipt-effort/retry-actions",
+    payload: {
+      action: "recovery_photo_detection",
+      draftId: draft.id,
+      photoId: "photo-retry-1",
+      operationId: queuedPayload.operationId,
+      eventAt: queuedPayload.eventAt,
+    },
+  });
+  assert.equal(reused.statusCode, 409, reused.body);
+
+  const detection = await app.inject({
+    method: "POST",
+    url: "/receipt-effort/retry-actions",
+    payload: {
+      action: "recovery_photo_detection",
+      draftId: draft.id,
+      photoId: "photo-retry-1",
+      operationId: "receipt-retry-detection-0001",
+      eventAt: "2026-12-02T09:01:00.000Z",
+    },
+  });
+  assert.equal(detection.statusCode, 200, detection.body);
+
+  const missingPhoto = await app.inject({
+    method: "POST",
+    url: "/receipt-effort/retry-actions",
+    payload: {
+      action: "recovery_photo_detection",
+      draftId: draft.id,
+      photoId: "missing-photo",
+      operationId: "receipt-retry-missing-photo-0001",
+    },
+  });
+  assert.equal(missingPhoto.statusCode, 404, missingPhoto.body);
+
+  const metrics = await app.inject({ method: "GET", url: "/matching-metrics" });
+  assert.equal(metrics.statusCode, 200, metrics.body);
+  const parsedMetrics = metrics.json<{
+    retryActions: number;
+    queuedReceiptRetryActions: number;
+    recoveryPhotoDetectionRetryActions: number;
+  }>();
+  assert.equal(parsedMetrics.retryActions, 2);
+  assert.equal(parsedMetrics.queuedReceiptRetryActions, 1);
+  assert.equal(parsedMetrics.recoveryPhotoDetectionRetryActions, 1);
+
+  const intents = await db.query<{ count: number } & Record<string, unknown>>(
+    "SELECT count(*)::int AS count FROM operation_intents WHERE kind='receipt_retry_action' AND household_id='household:legacy'",
+  );
+  assert.equal(intents.rows[0]?.count, 2);
+});
+
+test("receipt review control presses persist idempotently and stay separate from tracked interventions", async (context) => {
+  const { app, db } = await createTestServer({ databaseUrl: "pglite:" });
+  context.after(() => app.close());
+  const draft = await createDraft(app, "receipt-review-control-press-0001");
+  const payload = {
+    draftId: draft.id,
+    action: "save_printed_total",
+    operationId: "receipt-review-control-0001",
+    eventAt: "2026-12-02T09:10:00.000Z",
+  };
+
+  const first = await app.inject({ method: "POST", url: "/receipt-effort/review-control-presses", payload });
+  const replay = await app.inject({ method: "POST", url: "/receipt-effort/review-control-presses", payload });
+  assert.equal(first.statusCode, 200, first.body);
+  assert.equal(replay.statusCode, 200, replay.body);
+  assert.deepEqual(replay.json(), first.json());
+
+  const reused = await app.inject({
+    method: "POST",
+    url: "/receipt-effort/review-control-presses",
+    payload: { ...payload, action: "confirm_purchase" },
+  });
+  assert.equal(reused.statusCode, 409, reused.body);
+
+  const missingDraft = await app.inject({
+    method: "POST",
+    url: "/receipt-effort/review-control-presses",
+    payload: {
+      ...payload,
+      draftId: "missing-draft",
+      operationId: "receipt-review-control-missing-0001",
+    },
+  });
+  assert.equal(missingDraft.statusCode, 404, missingDraft.body);
+
+  const invalidAction = await app.inject({
+    method: "POST",
+    url: "/receipt-effort/review-control-presses",
+    payload: {
+      ...payload,
+      action: "scanner_completion",
+      operationId: "receipt-review-control-invalid-0001",
+    },
+  });
+  assert.equal(invalidAction.statusCode, 400, invalidAction.body);
+
+  const metrics = await app.inject({ method: "GET", url: "/matching-metrics" });
+  assert.equal(metrics.statusCode, 200, metrics.body);
+  const parsedMetrics = metrics.json<{
+    reviewControlPresses: number;
+    medianReviewControlPressesPerReceipt: number | null;
+    trackedInterventions: number;
+  }>();
+  assert.equal(parsedMetrics.reviewControlPresses, 1);
+  assert.equal(parsedMetrics.medianReviewControlPressesPerReceipt, 1);
+  assert.equal(parsedMetrics.trackedInterventions, 0);
+
+  const intents = await db.query<{ count: number } & Record<string, unknown>>(
+    "SELECT count(*)::int AS count FROM operation_intents WHERE kind='receipt_review_control_press' AND household_id='household:legacy'",
+  );
+  assert.equal(intents.rows[0]?.count, 1);
+});
+
 test("guarded amount edits replay one committed result and reject stale writes", async (context) => {
   const { app, db } = await createTestServer({ databaseUrl: "pglite:" });
   context.after(() => app.close());
@@ -193,6 +334,60 @@ test("guarded printed-total edits restore missing receipt evidence and replay on
   );
   assert.equal(Number(persisted.rows[0]?.printed_total_minor), printedTotalMinor);
   assert.equal(Number(persisted.rows[0]?.review_revision), draft.reviewRevision + 1);
+});
+
+test("matching metrics count committed amount and printed-total edits once across replay", async (context) => {
+  const { app } = await createTestServer({ databaseUrl: "pglite:" });
+  context.after(() => app.close());
+  const draft = await createDraft(app, "review-effort-metrics-0001");
+  const line = draft.lines.find((candidate) => candidate.rawText === "SPRITE ZERO 1,25L")!;
+  const amountPayload = {
+    operationId: "review-effort-amount-0001",
+    reviewRevision: draft.reviewRevision,
+    paidMinor: line.paidAmount.minor + 1,
+    textEntryCharacters: 4,
+    eventAt: "2026-12-02T08:00:00.000Z",
+  };
+  const amountUrl = `/receipt-drafts/${encodeURIComponent(draft.id)}/lines/${encodeURIComponent(line.id)}`;
+  const amount = await app.inject({ method: "PATCH", url: amountUrl, payload: amountPayload });
+  const amountRetry = await app.inject({ method: "PATCH", url: amountUrl, payload: amountPayload });
+  assert.equal(amount.statusCode, 200, amount.body);
+  assert.deepEqual(amountRetry.json(), amount.json());
+  const afterAmount = amount.json<{ draft: ReviewedDraft }>().draft;
+
+  const totalPayload = {
+    operationId: "review-effort-total-0001",
+    reviewRevision: afterAmount.reviewRevision,
+    printedTotalMinor: draft.printedTotal!.minor + 1,
+    textEntryCharacters: 5,
+    eventAt: "2026-12-02T08:01:00.000Z",
+  };
+  const totalUrl = `/receipt-drafts/${encodeURIComponent(draft.id)}/printed-total`;
+  const total = await app.inject({ method: "PATCH", url: totalUrl, payload: totalPayload });
+  const totalRetry = await app.inject({ method: "PATCH", url: totalUrl, payload: totalPayload });
+  assert.equal(total.statusCode, 200, total.body);
+  assert.deepEqual(totalRetry.json(), total.json());
+
+  const metrics = await app.inject({ method: "GET", url: "/matching-metrics" });
+  assert.equal(metrics.statusCode, 200, metrics.body);
+  const body = metrics.json<{
+    lineAmountEdits: number;
+    printedTotalEdits: number;
+    reviewTextEntryCharacters: number;
+    retailerCohorts: {
+      first: { lineAmountEdits: number; printedTotalEdits: number; reviewTextEntryCharacters: number };
+      repeat: { lineAmountEdits: number; printedTotalEdits: number; reviewTextEntryCharacters: number };
+    };
+  }>();
+  assert.equal(body.lineAmountEdits, 1);
+  assert.equal(body.printedTotalEdits, 1);
+  assert.equal(body.reviewTextEntryCharacters, 9);
+  assert.equal(body.retailerCohorts.first.lineAmountEdits, 1);
+  assert.equal(body.retailerCohorts.first.printedTotalEdits, 1);
+  assert.equal(body.retailerCohorts.first.reviewTextEntryCharacters, 9);
+  assert.equal(body.retailerCohorts.repeat.lineAmountEdits, 0);
+  assert.equal(body.retailerCohorts.repeat.printedTotalEdits, 0);
+  assert.equal(body.retailerCohorts.repeat.reviewTextEntryCharacters, 0);
 });
 
 test("guarded product decisions preserve both receipt revisions across replay", async (context) => {

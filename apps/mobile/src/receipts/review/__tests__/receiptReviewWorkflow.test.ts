@@ -9,6 +9,7 @@ import type {
   RecoveryPhoto,
   ReviewDraft,
 } from "../../../api";
+import type { ReceiptReviewControlPressPayload } from "../../../offline/outbox";
 import { createReceiptReviewWorkflow, type ReceiptReviewWorkflowRuntime } from "../receiptReviewWorkflow";
 
 function reviewDraft(id = "draft-a", reviewRevision = 2, productMatchRevision = 3): ReviewDraft {
@@ -58,11 +59,19 @@ function harness(overrides: Partial<ReceiptReviewWorkflowRuntime> = {}) {
   const reviewCalls: Array<{ kind: string; payload: Record<string, unknown> }> = [];
   const lookupCalls: Array<{ kind: string; payload: Record<string, unknown> }> = [];
   const recoveryCalls: Array<{ kind: string; payload: Record<string, unknown> }> = [];
+  const retryActions: Array<Record<string, unknown>> = [];
+  const controlPresses: ReceiptReviewControlPressPayload[] = [];
   const runtime: ReceiptReviewWorkflowRuntime = {
     currentSession: () => ({ id: "session-a", server_draft_id: currentDraft.id }),
     currentDraft: () => currentDraft,
     isCurrentDraft: () => active,
     queue: {
+      recordReviewControlPress: async (payload) => {
+        controlPresses.push(payload);
+      },
+      recordRetryAction: async (payload) => {
+        retryActions.push(payload);
+      },
       queueReviewEdit: async (kind, payload) => {
         reviewCalls.push({ kind, payload });
         return reviewDraft(currentDraft.id, currentDraft.reviewRevision + 1, currentDraft.productMatchRevision);
@@ -106,17 +115,31 @@ function harness(overrides: Partial<ReceiptReviewWorkflowRuntime> = {}) {
     reviewCalls,
     lookupCalls,
     recoveryCalls,
+    retryActions,
+    controlPresses,
   };
 }
+
+test("review control presses are attributed only to the active receipt draft", async () => {
+  const active = harness();
+  await createReceiptReviewWorkflow(active.runtime).recordControlPress("save_reviewed_amount");
+  assert.deepEqual(active.controlPresses, [{ draftId: "draft-a", action: "save_reviewed_amount" }]);
+
+  const stale = harness({
+    currentSession: () => ({ id: "session-a", server_draft_id: "draft-other" }),
+  });
+  await createReceiptReviewWorkflow(stale.runtime).recordControlPress("save_reviewed_amount");
+  assert.deepEqual(stale.controlPresses, []);
+});
 
 test("reviewed amount keeps the captured revision guard and updates the active draft", async () => {
   const h = harness();
 
-  await createReceiptReviewWorkflow(h.runtime).saveReviewedAmount(line(), 250);
+  await createReceiptReviewWorkflow(h.runtime).saveReviewedAmount(line(), 250, 4);
 
   assert.deepEqual(h.reviewCalls, [{
     kind: "receipt_line_amount",
-    payload: { draftId: "draft-a", lineId: "line-a", paidMinor: 250, reviewRevision: 2 },
+    payload: { draftId: "draft-a", lineId: "line-a", paidMinor: 250, textEntryCharacters: 4, reviewRevision: 2 },
   }]);
   assert.equal(h.updatedDrafts.length, 1);
   assert.deepEqual(h.messages, ["Reviewed MILK"]);
@@ -125,11 +148,11 @@ test("reviewed amount keeps the captured revision guard and updates the active d
 test("printed total keeps the captured revision guard and updates the active draft", async () => {
   const h = harness();
 
-  await createReceiptReviewWorkflow(h.runtime).savePrintedTotal(500);
+  await createReceiptReviewWorkflow(h.runtime).savePrintedTotal(500, 4);
 
   assert.deepEqual(h.reviewCalls, [{
     kind: "receipt_printed_total",
-    payload: { draftId: "draft-a", printedTotalMinor: 500, reviewRevision: 2 },
+    payload: { draftId: "draft-a", printedTotalMinor: 500, textEntryCharacters: 4, reviewRevision: 2 },
   }]);
   assert.equal(h.updatedDrafts.length, 1);
   assert.deepEqual(h.messages, ["Updated printed receipt total"]);
@@ -427,6 +450,7 @@ test("recovery detection retry refreshes retained evidence without changing rece
   const retried = await createReceiptReviewWorkflow(h.runtime).retryRecoveryPhotoDetection({ clientPhotoId: "photo-a" } as RecoveryPhoto);
 
   assert.equal(retried, true);
+  assert.deepEqual(h.retryActions, [{ action: "recovery_photo_detection", draftId: "draft-a", photoId: "photo-a" }]);
   assert.deepEqual(retryCalls, [{ draftId: "draft-a", photoId: "photo-a" }]);
   assert.deepEqual(h.replacedPhotos, [{ draftId: "draft-a", photos }]);
   assert.deepEqual(h.recoveryCalls, []);
@@ -483,7 +507,7 @@ test("receipt review actions do not enqueue when the active session is not bound
     currentSession: () => ({ id: "session-a", server_draft_id: null }),
   });
 
-  await createReceiptReviewWorkflow(h.runtime).saveReviewedAmount(line(), 250);
+  await createReceiptReviewWorkflow(h.runtime).saveReviewedAmount(line(), 250, 4);
 
   assert.deepEqual(h.reviewCalls, []);
   assert.deepEqual(h.messages, []);
@@ -504,4 +528,19 @@ test("duplicate decisions preserve the review revision and update the active dra
   }]);
   assert.equal(h.updatedDrafts.length, 1);
   assert.deepEqual(h.messages, ["Marked as the same purchase"]);
+});
+
+test("quantity correction rejects a stale editor revision before queueing", async () => {
+  const h = harness();
+  const workflow = createReceiptReviewWorkflow(h.runtime);
+  const correction = { acquisitionQuantity: { value: 2, unit: "piece" as const }, packageQuantity: { value: 500, unit: "g" as const } };
+  await assert.rejects(workflow.saveReviewedQuantity(line(), correction, 1), /Receipt changed while editing/);
+  assert.equal(h.reviewCalls.length, 0);
+  await workflow.saveReviewedQuantity(line(), correction, 2);
+  assert.deepEqual(h.reviewCalls, [{
+    kind: "receipt_line_quantity",
+    payload: { draftId: "draft-a", lineId: "line-a", ...correction, reviewRevision: 2 },
+  }]);
+  assert.equal(h.updatedDrafts.length, 1);
+  assert.deepEqual(h.messages, ["Corrected quantity for MILK"]);
 });

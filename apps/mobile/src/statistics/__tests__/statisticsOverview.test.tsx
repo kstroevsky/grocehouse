@@ -1,0 +1,217 @@
+import { render, screen } from "@testing-library/react-native";
+import type { HouseholdStatistics, PantryItem } from "../../api";
+import { StatisticsOverview } from "../statisticsOverview";
+
+const currentMemberId = "member-statistics";
+
+function statisticsFixture(): HouseholdStatistics {
+  return {
+    spending: {
+      currency: "EUR",
+      purchaseCount: 2,
+      confirmedLineCount: 3,
+      receiptTotalMinor: 1000,
+      confirmedLineTotalMinor: 750,
+      receiptLineDifferenceMinor: 250,
+    },
+    foodUse: [
+      { unit: "piece", quantity: 2, movementCount: 1 },
+      { unit: "g", quantity: 500, movementCount: 2 },
+    ],
+    waste: [
+      { unit: "piece", quantity: 1, movementCount: 1 },
+      { unit: "ml", quantity: 250, movementCount: 1 },
+    ],
+    meals: {
+      household: [{ unit: "piece", quantity: 3, mealCount: 3 }],
+      members: [{
+        memberId: currentMemberId,
+        quantities: [{ unit: "piece", quantity: 1, mealCount: 1 }],
+      }],
+    },
+    mealCost: {
+      household: {
+        currency: "EUR",
+        mealCount: 3,
+        completeMealCount: 2,
+        status: "incomplete",
+        knownMinor: 500,
+        totalMinor: null,
+      },
+      members: [{
+        memberId: currentMemberId,
+        currency: "EUR",
+        mealCount: 1,
+        completeMealCount: 1,
+        status: "exact",
+        knownMinor: 200,
+        totalMinor: 200,
+      }],
+    },
+    nutrition: {
+      household: {
+        mealCount: 3,
+        completeMealCount: 1,
+        estimatedMealCount: 1,
+        status: "incomplete",
+        nutrients: [],
+      },
+      members: [{
+        memberId: currentMemberId,
+        mealCount: 1,
+        completeMealCount: 0,
+        estimatedMealCount: 1,
+        status: "estimated",
+        nutrients: [],
+      }],
+    },
+  };
+}
+
+test("statistics overview keeps exact values and incomplete evidence visible", () => {
+  render(
+    <StatisticsOverview
+      statistics={statisticsFixture()}
+      pantry={[]}
+      currentMemberId={currentMemberId}
+    />,
+  );
+
+  expect(screen.getByLabelText(/^Receipt spend\. 10,00/)).toBeTruthy();
+  expect(screen.getByLabelText(/^Confirmed line total\. 7,50/)).toBeTruthy();
+  expect(screen.getByLabelText(/Receipt evidence differs by 2,50/)).toBeTruthy();
+  expect(screen.getByLabelText("Food used · Pieces. 2 pieces · 1 movement")).toBeTruthy();
+  expect(screen.getByLabelText("Food discarded · Pieces. 1 piece · 1 movement")).toBeTruthy();
+  expect(screen.getByLabelText("Food used · Grams. 500 g · 2 movements")).toBeTruthy();
+  expect(screen.getByLabelText("Food discarded · Grams. 0 g · 0 movements")).toBeTruthy();
+  expect(screen.getByLabelText("Food used · Millilitres. 0 ml · 0 movements")).toBeTruthy();
+  expect(screen.getByLabelText("Food discarded · Millilitres. 250 ml · 1 movement")).toBeTruthy();
+  expect(screen.getByLabelText("Household meal cost evidence. 2/3 meals complete · incomplete")).toBeTruthy();
+  expect(screen.getByLabelText("Your meal cost evidence. 1/1 meals complete")).toBeTruthy();
+  expect(screen.getByLabelText("Household nutrition evidence. 1/3 meals complete · 1 estimated · incomplete")).toBeTruthy();
+  expect(screen.getByLabelText("Your nutrition evidence. 0/1 meals complete · 1 estimated")).toBeTruthy();
+  expect(screen.queryByLabelText(/Food outcomes total/i)).toBeNull();
+});
+
+test("statistics overview requests missing information without replacing partial results", () => {
+  const statistics = statisticsFixture();
+  statistics.availableNutrition = {
+    lotCount: 3,
+    completeLotCount: 2,
+    estimatedLotCount: 1,
+    status: "incomplete",
+    nutrients: [],
+  };
+
+  render(
+    <StatisticsOverview
+      statistics={statistics}
+      pantry={[]}
+      currentMemberId={currentMemberId}
+    />,
+  );
+
+  expect(screen.getByText("Missing information")).toBeTruthy();
+  expect(screen.getByText(/Review receipt lines or receipt-level adjustments to explain the 2,50/)).toBeTruthy();
+  expect(screen.getByText("• Add nutrition information for 1 pantry lot to improve available-food nutrition.")).toBeTruthy();
+  expect(screen.getByText("• Add cost evidence for 1 recorded meal to complete household meal costs.")).toBeTruthy();
+  expect(screen.getByText("• Add nutrition evidence for 2 recorded meals to complete household meal nutrition.")).toBeTruthy();
+  expect(screen.getByLabelText("Household meal cost evidence. 2/3 meals complete · incomplete")).toBeTruthy();
+});
+
+test("statistics overview has explicit zero states without invented completeness", () => {
+  const statistics = statisticsFixture();
+  statistics.spending = {
+    currency: "EUR",
+    purchaseCount: 0,
+    confirmedLineCount: 0,
+    receiptTotalMinor: 0,
+    confirmedLineTotalMinor: 0,
+    receiptLineDifferenceMinor: 0,
+  };
+  statistics.foodUse = [];
+  statistics.waste = [];
+  statistics.meals = { household: [], members: [] };
+  delete statistics.mealCost;
+  delete statistics.nutrition;
+
+  render(
+    <StatisticsOverview
+      statistics={statistics}
+      pantry={[]}
+      currentMemberId={currentMemberId}
+    />,
+  );
+
+  expect(screen.getByLabelText(/^Receipt spend\. 0,00/)).toBeTruthy();
+  expect(screen.getByLabelText(/^Confirmed line total\. 0,00/)).toBeTruthy();
+  expect(screen.getByLabelText("Receipt and confirmed-line totals agree.")).toBeTruthy();
+  expect(screen.getByLabelText("Food outcomes. No use or discard movements recorded.")).toBeTruthy();
+  expect(screen.getByLabelText("Meal evidence. No meal cost or nutrition evidence recorded.")).toBeTruthy();
+  expect(screen.queryByText(/0\/0 meals complete/)).toBeNull();
+  expect(screen.queryByText("Missing information")).toBeNull();
+});
+
+test("statistics overview keeps personal no-meal evidence explicit", () => {
+  const statistics = statisticsFixture();
+  if (statistics.mealCost) statistics.mealCost.members = [];
+  if (statistics.nutrition) statistics.nutrition.members = [];
+
+  render(
+    <StatisticsOverview
+      statistics={statistics}
+      pantry={[]}
+      currentMemberId={currentMemberId}
+    />,
+  );
+
+  expect(screen.getByLabelText("Your meal cost evidence. No meals recorded")).toBeTruthy();
+  expect(screen.getByLabelText("Your nutrition evidence. No meals recorded")).toBeTruthy();
+});
+
+test("statistics overview keeps pantry freshness coverage and attention evidence explicit", () => {
+  const pantry: PantryItem[] = [
+    {
+      lotId: "lot-expired",
+      productId: "product-expired",
+      displayName: "Expired example",
+      remaining: 1,
+      acquired: 1,
+      unit: "piece",
+      effectiveExpiry: { date: "2000-01-01", basis: ["printed_expiry"] },
+    },
+    {
+      lotId: "lot-use-soon",
+      productId: "product-use-soon",
+      displayName: "Use soon example",
+      remaining: 1,
+      acquired: 1,
+      unit: "piece",
+      freshnessAssessment: {
+        assessment: "use_soon",
+        assessedAt: "2026-12-01T10:00:00.000Z",
+      },
+    },
+    {
+      lotId: "lot-unknown",
+      productId: "product-unknown",
+      displayName: "Unknown example",
+      remaining: 1,
+      acquired: 1,
+      unit: "piece",
+    },
+  ];
+
+  render(
+    <StatisticsOverview
+      statistics={statisticsFixture()}
+      pantry={pantry}
+      currentMemberId={currentMemberId}
+    />,
+  );
+
+  expect(screen.getByText("Pantry freshness")).toBeTruthy();
+  expect(screen.getByLabelText("Freshness or expiry evidence. 2/3 lots covered")).toBeTruthy();
+  expect(screen.getByLabelText("Needs attention. 2/3 lots")).toBeTruthy();
+  expect(screen.getByLabelText("Pantry freshness evidence missing for 1 lot.")).toBeTruthy();
+});

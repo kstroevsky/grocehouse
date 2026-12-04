@@ -2,15 +2,18 @@ import type { SQLiteDatabase } from "expo-sqlite";
 import type { AccessContext } from "../household/accessContext";
 import {
   discardFailedOperation,
+  enqueueOperation,
   receiptSourceOwned,
   unresolvedOutbox,
   type OutboxRow,
 } from "../localDb";
 import { createQueuedChangesActions } from "./queuedChangesActions";
+import { isReceiptWorkOutboxKind } from "./outbox";
 import { createQueuedChangesWorkflow } from "./queuedChangesWorkflow";
 
 export interface MobileQueuedChangesData {
   unresolvedRows(): Promise<OutboxRow[]>;
+  enqueueOperation(operation: Parameters<typeof enqueueOperation>[2]): Promise<OutboxRow>;
   discardFailedOperation(operationId: string): Promise<void>;
   receiptSourceOwned(uri: string): Promise<boolean>;
 }
@@ -24,6 +27,7 @@ export interface MobileQueuedChangesState {
   releaseReceiptSource(uri: string): void;
   releaseRecoveryPhotoSource(uri: string): void;
   synchronizeHouseholdState(): Promise<{ succeeded: number; failed: number }>;
+  nextOperationId(prefix: string): string;
   setMessage(message: string): void;
 }
 
@@ -62,6 +66,19 @@ export function createMobileQueuedChangesActionsFromBindings(
 
   return createQueuedChangesActions<OutboxRow>({
     runBusy: state.runBusy,
+    beforeRetryQueuedChanges: async () => {
+      try {
+        const unresolved = await data.unresolvedRows();
+        if (!unresolved.some((row) => isReceiptWorkOutboxKind(row.kind))) return;
+        await data.enqueueOperation({
+          operationId: state.nextOperationId("receipt-retry"),
+          kind: "receipt_retry_action",
+          payload: { action: "queued_changes" },
+        });
+      } catch {
+        // Telemetry must not prevent the user's queued-change recovery action.
+      }
+    },
     workflow,
     setMessage: state.setMessage,
   });
@@ -74,6 +91,7 @@ export function createMobileQueuedChangesActions(
 ) {
   return createMobileQueuedChangesActionsFromBindings({
     unresolvedRows: () => unresolvedOutbox(database, access),
+    enqueueOperation: (operation) => enqueueOperation(database, access, operation),
     discardFailedOperation: (operationId) => discardFailedOperation(database, access, operationId),
     receiptSourceOwned: (uri) => receiptSourceOwned(database, access, uri),
   }, state);

@@ -54,6 +54,75 @@ function runtime(overrides: Partial<ReceiptQueueRuntime<OutboxRecord>> = {}) {
   return { base, messages, updatedDrafts, replacedPhotos };
 }
 
+test("review control telemetry is queued durably and starts replay without blocking the user action", async () => {
+  const enqueued: Array<{ operationId: string; kind: string; payload: Record<string, unknown> }> = [];
+  const replayed: string[] = [];
+  const harness = runtime({
+    enqueue: async (operation) => {
+      enqueued.push(operation);
+      return row(operation.operationId);
+    },
+    replayThrough: async (operationId) => {
+      replayed.push(operationId);
+      return new Promise<ReplayDispatchResult | null>(() => {});
+    },
+  });
+
+  await createReceiptQueue(harness.base).recordReviewControlPress({
+    draftId: "draft-a",
+    action: "save_reviewed_amount",
+  });
+
+  assert.deepEqual(enqueued, [{
+    operationId: "receipt-review-control:operation",
+    kind: "receipt_review_control_press",
+    payload: { draftId: "draft-a", action: "save_reviewed_amount" },
+  }]);
+  assert.deepEqual(replayed, ["receipt-review-control:operation"]);
+});
+
+test("receipt retry telemetry is queued once and replayed through its durable operation id", async () => {
+  const enqueued: Array<{ operationId: string; kind: string; payload: Record<string, unknown> }> = [];
+  const replayed: string[] = [];
+  const harness = runtime({
+    enqueue: async (operation) => {
+      enqueued.push(operation);
+      return row(operation.operationId);
+    },
+    replayThrough: async (operationId) => {
+      replayed.push(operationId);
+      return null;
+    },
+  });
+
+  await createReceiptQueue(harness.base).recordRetryAction({
+    action: "recovery_photo_detection",
+    draftId: "draft-a",
+    photoId: "photo-a",
+  });
+
+  assert.deepEqual(enqueued, [{
+    operationId: "receipt-retry:operation",
+    kind: "receipt_retry_action",
+    payload: { action: "recovery_photo_detection", draftId: "draft-a", photoId: "photo-a" },
+  }]);
+  assert.deepEqual(replayed, ["receipt-retry:operation"]);
+});
+
+test("receipt retry telemetry failure does not block the user action", async () => {
+  const harness = runtime({
+    enqueue: async () => {
+      throw new Error("telemetry storage unavailable");
+    },
+  });
+
+  await createReceiptQueue(harness.base).recordRetryAction({
+    action: "recovery_photo_detection",
+    draftId: "draft-a",
+    photoId: "photo-a",
+  });
+});
+
 test("review edits return the replayed draft without recovery side effects", async () => {
   const nextDraft = draft("draft-a", 3);
   const harness = runtime({

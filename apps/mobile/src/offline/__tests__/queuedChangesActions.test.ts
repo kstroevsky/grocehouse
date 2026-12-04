@@ -73,6 +73,10 @@ test("discard preserves protected failures and recovery wording", async () => {
   await createQueuedChangesActions(discarded.runtime).discardFailedQueuedChange(row("consume"));
   assert.deepEqual(discarded.calls, ["busy", "discard", "message:Discarded failed stock use"]);
 
+  const manualRecovery = runtime();
+  await createQueuedChangesActions(manualRecovery.runtime).discardFailedQueuedChange(row("receipt_manual_intake_recover"));
+  assert.deepEqual(manualRecovery.calls, ["busy", "discard", "message:Discarded failed manual receipt recovery · restored receipt analysis"]);
+
   const recovered = runtime();
   recovered.runtime.workflow = {
     ...recovered.runtime.workflow,

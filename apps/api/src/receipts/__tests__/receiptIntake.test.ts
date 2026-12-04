@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -357,10 +357,11 @@ test("image intake survives extraction failure and retries with stable source id
       state: string;
       attempt_count: number;
       last_error: string | null;
+      completed_at: string | Date | null;
       source_count: number;
       draft_count: number;
     } & Record<string, unknown>>(
-      `SELECT i.state, i.attempt_count, i.last_error,
+      `SELECT i.state, i.attempt_count, i.last_error, i.completed_at,
               (SELECT count(*)::int FROM receipt_sources) AS source_count,
               (SELECT count(*)::int FROM receipt_drafts) AS draft_count
          FROM receipt_intakes i
@@ -370,6 +371,7 @@ test("image intake survives extraction failure and retries with stable source id
     assert.equal(failedState.rows[0]?.state, "failed");
     assert.equal(Number(failedState.rows[0]?.attempt_count), 1);
     assert.match(failedState.rows[0]?.last_error ?? "", /simulated provider failure/);
+    assert.equal(failedState.rows[0]?.completed_at, null);
     assert.equal(Number(failedState.rows[0]?.source_count), 1);
     assert.equal(Number(failedState.rows[0]?.draft_count), 0);
 
@@ -390,6 +392,16 @@ test("image intake survives extraction failure and retries with stable source id
     const draftId = retried.json<{ draft: { id: string } }>().draft.id;
     assert.equal(draftId, "draft:durable-intake-001");
     assert.equal(extractorCalls, 2);
+
+    const completedState = await db.query<{
+      state: string;
+      completed_at: string | Date | null;
+    } & Record<string, unknown>>(
+      `SELECT state, completed_at FROM receipt_intakes WHERE client_intake_id=$1`,
+      ["durable-intake-001"],
+    );
+    assert.equal(completedState.rows[0]?.state, "completed");
+    assert.notEqual(completedState.rows[0]?.completed_at, null);
 
     const attempts = await db.query<{
       attempt_number: number;
@@ -940,6 +952,15 @@ test("receipt intakes are isolated by household while equal members share access
       headers: headersC,
     });
     assert.equal(foreignRetry.statusCode, 404, foreignRetry.body);
+    const foreignRecovery = await app.inject({
+      method: "POST",
+      url: "/receipt-intakes/household-intake-001/manual-recovery",
+      headers: headersC,
+      payload: { operationId: "foreign-recovery-001", storeName: "Market", purchasedAt: "2026-12-01T10:00:00.000Z",
+        printedTotalMinor: 100, lines: [{ label: "Apple", quantity: { value: 1, unit: "piece" }, paidMinor: 100 }] },
+    });
+    assert.equal(foreignRecovery.statusCode, 404, foreignRecovery.body);
+
   } finally {
     await app.close();
     await db.close();
@@ -1004,6 +1025,153 @@ test("a pre-intake image draft upgrades on resubmission without rerunning extrac
     assert.ok(upgraded.rows[0]?.media_storage_key);
   } finally {
     await app.close();
+    await db.close();
+    await rm(mediaRoot, { recursive: true, force: true });
+  }
+});
+
+test("failed image intake manual recovery preserves the source and failed extraction and commits only on review", async () => {
+  const db = await createTestDatabase();
+  const mediaRoot = await mkdtemp(join(tmpdir(), "groceries-manual-recovery-test-"));
+  let calls = 0;
+  const app = await createApp(db, mediaRoot, async (_image, draftId) => {
+    calls++;
+    if (calls === 1) throw new Error("unreadable receipt");
+    return testDraft(draftId);
+  });
+  try {
+    const intakeId = "manual-recovery-intake-001";
+    const bytes = pngUploadBytes("manual recovery source");
+    const payload = {
+      operationId: "manual-recovery-operation-001",
+      storeName: "Manual recovery market",
+      purchasedAt: "2026-12-01T10:00:00.000Z",
+      printedTotalMinor: 299,
+      lines: [{ label: "Apples", quantity: { value: 0.75, unit: "kg" }, paidMinor: 299 }],
+    };
+    const recover = (body = payload, id = intakeId) => app.inject({
+      method: "POST", url: `/receipt-intakes/${id}/manual-recovery`, payload: body,
+    });
+    assert.equal((await recover()).statusCode, 404);
+    const failed = await uploadImage(app, intakeId, bytes);
+    assert.equal(failed.statusCode, 422, failed.body);
+    const before = await db.query<{ id: string; sha256: string; media_storage_key: string }>(
+      `SELECT id, sha256, media_storage_key FROM receipt_sources`,
+    );
+    const attemptsBefore = await db.query(`SELECT * FROM receipt_extraction_attempts`);
+    assert.equal(attemptsBefore.rows[0]?.state, "failed");
+    const retainedPath = join(mediaRoot, before.rows[0]!.media_storage_key);
+    await writeFile(retainedPath, Buffer.from("corrupted image"));
+    const corrupted = await recover();
+    assert.equal(corrupted.statusCode, 503, corrupted.body);
+    await rm(retainedPath);
+    const missing = await recover();
+    assert.equal(missing.statusCode, 503, missing.body);
+    await createLocalReceiptMediaStore(mediaRoot).persist(bytes, before.rows[0]!.sha256);
+    assert.deepEqual((await db.query(`SELECT * FROM receipt_extraction_attempts`)).rows, attemptsBefore.rows);
+    const withoutOcr = Fastify({ logger: false });
+    registerP1Routes(withoutOcr, db, { receiptMediaStore: createLocalReceiptMediaStore(mediaRoot), processingOwner: "no-ocr-test" });
+    try {
+      const status = await withoutOcr.inject({ method: "GET", url: `/receipt-intakes/${intakeId}` });
+      assert.equal(status.statusCode, 200, status.body);
+      assert.equal(status.json().intake.state, "failed");
+      const [recovered, competing] = await Promise.all([
+        withoutOcr.inject({ method: "POST", url: `/receipt-intakes/${intakeId}/manual-recovery`, payload }),
+        recover(),
+      ]);
+      assert.equal(recovered.statusCode, 200, recovered.body);
+      assert.equal(competing.statusCode, 200, competing.body);
+      assert.deepEqual(competing.json(), recovered.json());
+    } finally { await withoutOcr.close(); }
+
+    const [first, repeated] = await Promise.all([recover(), recover()]);
+    assert.equal(first.statusCode, 200, first.body);
+    assert.equal(repeated.statusCode, 200, repeated.body);
+    assert.deepEqual(repeated.json(), first.json());
+    const draft = first.json<{ draft: ReceiptDraft }>().draft;
+    assert.equal(draft.id, `draft:${intakeId}`);
+    assert.equal(draft.parser.provider, "manual-entry");
+    assert.deepEqual(draft.lines[0]?.acquisitionQuantity, payload.lines[0]?.quantity);
+    assert.equal((await recover({ ...payload, storeName: "Changed" })).statusCode, 409);
+    assert.equal((await recover({ ...payload, operationId: "manual-recovery-operation-002" })).statusCode, 409);
+    const retry = await app.inject({ method: "POST", url: `/receipt-intakes/${intakeId}/retry` });
+    assert.equal(retry.statusCode, 200, retry.body);
+    assert.equal(retry.json<{ draft: ReceiptDraft }>().draft.id, draft.id);
+    assert.equal(calls, 1);
+    assert.deepEqual((await db.query(`SELECT * FROM receipt_extraction_attempts`)).rows, attemptsBefore.rows);
+    assert.deepEqual((await db.query(`SELECT id, sha256, media_storage_key FROM receipt_sources`)).rows, before.rows);
+    const source = before.rows[0]!;
+    assert.deepEqual(await createLocalReceiptMediaStore(mediaRoot).read(source.media_storage_key, source.sha256), bytes);
+    for (const table of ["purchases", "stock_lots", "stock_movements", "price_observations", "matching_session_metrics"]) {
+      assert.equal((await db.query<{ count: number }>(`SELECT count(*)::int AS count FROM ${table}`)).rows[0]?.count, 0, table);
+    }
+    const confirmation = { operationId: "confirm-manual-recovery-001", reviewRevision: draft.reviewRevision, productMatchRevision: draft.productMatchRevision };
+    const confirm = () => app.inject({ method: "POST", url: `/receipt-drafts/${encodeURIComponent(draft.id)}/confirm`, payload: confirmation });
+    const saved = await confirm();
+    assert.equal(saved.statusCode, 200, saved.body);
+    assert.deepEqual((await confirm()).json(), saved.json());
+    for (const table of ["purchases", "stock_lots", "stock_movements", "price_observations"]) {
+      assert.equal((await db.query<{ count: number }>(`SELECT count(*)::int AS count FROM ${table}`)).rows[0]?.count, 1, table);
+    }
+    const ocrId = "manual-recovery-ocr-completed";
+    const ocr = await uploadImage(app, ocrId, pngUploadBytes("successful OCR source"));
+    assert.equal(ocr.statusCode, 200, ocr.body);
+    assert.equal((await recover({ ...payload, operationId: "manual-recovery-operation-003" }, ocrId)).statusCode, 409);
+  } finally {
+    await app.close();
+    await db.close();
+    await rm(mediaRoot, { recursive: true, force: true });
+  }
+});
+
+
+test("manual recovery cannot replace a failed intake while another API instance retries extraction", async () => {
+  const db = await createTestDatabase();
+  const mediaRoot = await mkdtemp(join(tmpdir(), "groceries-recovery-retry-race-"));
+  let calls = 0;
+  let entered!: () => void;
+  let release!: () => void;
+  const enteredPromise = new Promise<void>((resolve) => { entered = resolve; });
+  const releasePromise = new Promise<void>((resolve) => { release = resolve; });
+  const extractor: ReceiptExtractor = async (_bytes, draftId) => {
+    calls++;
+    if (calls === 1) throw new Error("unreadable receipt");
+    entered();
+    await releasePromise;
+    return testDraft(draftId);
+  };
+  const retryApp = await createApp(db, mediaRoot, extractor, "retry-owner");
+  const recoveryApp = await createApp(db, mediaRoot, extractor, "recovery-owner");
+  const intakeId = "manual-recovery-retry-race";
+  const payload = {
+    operationId: "manual-recovery-race-operation", storeName: "Market",
+    purchasedAt: "2026-12-01T10:00:00.000Z", printedTotalMinor: 199,
+    lines: [{ label: "Apple", quantity: { value: 1, unit: "piece" }, paidMinor: 199 }],
+  };
+  const recover = () => recoveryApp.inject({ method: "POST", url: `/receipt-intakes/${intakeId}/manual-recovery`, payload });
+  const startRetry = () => retryApp.inject({ method: "POST", url: `/receipt-intakes/${intakeId}/retry` });
+  let retry: ReturnType<typeof startRetry> | undefined;
+  try {
+    const failed = await uploadImage(retryApp, intakeId, pngUploadBytes("retry race source"));
+    assert.equal(failed.statusCode, 422, failed.body);
+    retry = startRetry();
+    await enteredPromise;
+    const rejected = await recover();
+    assert.equal(rejected.statusCode, 409, rejected.body);
+    assert.equal((await db.query<{ count: number }>(`SELECT count(*)::int AS count FROM receipt_drafts`)).rows[0]?.count, 0);
+    assert.equal((await db.query<{ count: number }>(`SELECT count(*)::int AS count FROM operation_intents WHERE kind='receipt_manual_intake_recover'`)).rows[0]?.count, 0);
+    release();
+    const completed = await retry;
+    assert.equal(completed.statusCode, 200, completed.body);
+    assert.equal(completed.json<{ draft: ReceiptDraft }>().draft.parser.provider, "test-ocr");
+    assert.equal((await recover()).statusCode, 409);
+    assert.equal(calls, 2);
+    assert.equal((await db.query<{ count: number }>(`SELECT count(*)::int AS count FROM receipt_drafts`)).rows[0]?.count, 1);
+  } finally {
+    release();
+    await retry?.catch(() => undefined);
+    await retryApp.close();
+    await recoveryApp.close();
     await db.close();
     await rm(mediaRoot, { recursive: true, force: true });
   }

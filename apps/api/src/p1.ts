@@ -15,6 +15,7 @@ import { loadOpenStocktake, loadStocktake } from "./inventory/stocktakeRead.js";
 import type { StocktakePhotoAnalyzer } from "./inventory/stocktakePhotoAnalysis.js";
 import {
   createReceiptExtractionService,
+  readReceiptIntakeStatus,
   type ReceiptExtractionStrategy,
   type ReceiptExtractor,
   type ReceiptExtractorIdentity,
@@ -26,7 +27,7 @@ import {
   type RecoveryPhotoDetectorIdentity,
 } from "./receipts/receiptRecovery.js";
 import type { ReceiptMediaStore } from "./receipts/receiptMediaStore.js";
-import type { HouseholdTransferStore } from "./household/householdTransferStore.js";
+import type { HouseholdTransferStore } from "./household/householdTransferStoreShared.js";
 import {
   loadProducts,
   lookupExactOpenFoodFactsProduct,
@@ -59,7 +60,7 @@ import { registerStocktakeRoutes } from "./routes/inventory/stocktakeRoutes.js";
 import { registerReceiptReviewRoutes } from "./routes/receipts/receiptReviewRoutes.js";
 import { registerReceiptRecoveryRoutes } from "./routes/receipts/receiptRecoveryRoutes.js";
 import { registerReceiptConfirmationRoutes } from "./routes/receipts/receiptConfirmationRoutes.js";
-import { registerReceiptIntakeRoutes } from "./routes/receipts/receiptIntakeRoutes.js";
+import { registerManualReceiptDraftRoute, registerReceiptIntakeRoutes } from "./routes/receipts/receiptIntakeRoutes.js";
 import {
   registerReceiptProductDecisionRoutes,
   registerReceiptProductLookupRoutes,
@@ -70,6 +71,8 @@ import {
 } from "./household/accessContext.js";
 import {
   createDeterministicFixtureDraft,
+  createManualReceiptDraft,
+  recoverFailedReceiptIntake,
   loadDraft,
   persistExtractedImageDraft,
   scopeProvisionalProductId,
@@ -190,6 +193,14 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
     return access;
   };
 
+  registerManualReceiptDraftRoute(app, {
+    accessFor,
+    apiError,
+    createManualDraft: (access, body) => createManualReceiptDraft(db, access, body),
+    readIntake: (householdId, intakeId) => readReceiptIntakeStatus(db, householdId, intakeId),
+    recoverFailedIntake: (access, intakeId, body) => recoverFailedReceiptIntake(db, receiptMediaStore, access, intakeId, body),
+  });
+
   const fixtureReceipts = dependencies.fixtureReceipts;
   if (receiptExtraction) {
     registerReceiptIntakeRoutes(app, {
@@ -226,7 +237,14 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
     requireUnresolvedProductLine,
   });
 
-  registerReceiptReviewRoutes(app, { db, accessFor, apiError, loadDraft });
+  registerReceiptReviewRoutes(app, {
+    db,
+    accessFor,
+    apiError,
+    loadDraft,
+    requireRecoveryPhoto: receiptRecovery.requireRecoveryPhoto,
+    supersedeRecoveryAssignmentsForLine: receiptRecovery.supersedeRecoveryAssignmentsForLine,
+  });
 
   registerReceiptProductDecisionRoutes(app, {
     db,
