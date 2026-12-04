@@ -52,6 +52,37 @@ test("stocktake photo analysis keeps unknown quantities and targeted follow-ups 
         value: { value: 500, unit: "g" },
         confidence: 0.98,
         evidenceObservationId: "fridge-view-0002",
+      }, {
+        fieldName: "pack_count",
+        value: 4,
+        confidence: 0.97,
+        evidenceObservationId: "fridge-view-0002",
+      }, {
+        fieldName: "ingredients",
+        value: "Milk, yogurt cultures",
+        confidence: 0.96,
+        evidenceObservationId: "fridge-view-0002",
+      }, {
+        fieldName: "allergens",
+        value: "Contains milk",
+        confidence: 0.99,
+        evidenceObservationId: "fridge-view-0002",
+      }, {
+        fieldName: "nutriments",
+        value: {
+          basis: {
+            kind: "per_quantity",
+            value: 100,
+            unit: "ml",
+            printedText: "per 100 ml",
+          },
+          "energy-kcal": 61,
+          proteins_g: 3.2,
+          fat_g: 3.5,
+          carbohydrates_g: 4.7,
+        },
+        confidence: 0.94,
+        evidenceObservationId: "fridge-view-0002",
       }],
     }],
     followUps: [{
@@ -63,6 +94,23 @@ test("stocktake photo analysis keeps unknown quantities and targeted follow-ups 
   };
 
   assert.deepEqual(stocktakePhotoAnalysisSchema.parse(analysis), analysis);
+  assert.equal(stocktakePhotoAnalysisSchema.safeParse({
+    ...analysis,
+    proposals: [{
+      ...analysis.proposals[0],
+      labelFacts: [{
+        fieldName: "nutriments",
+        value: {
+          "energy-kcal_100g": 97,
+          proteins_100g: 9,
+          fat_100g: 5,
+          carbohydrates_100g: null,
+        },
+        confidence: 0.94,
+        evidenceObservationId: "fridge-view-0002",
+      }],
+    }],
+  }).success, true);
   assert.equal(stocktakePhotoAnalysisSchema.safeParse({
     ...analysis,
     proposals: [{ ...analysis.proposals[0], confidence: 1.1 }],
@@ -78,6 +126,56 @@ test("stocktake photo analysis keeps unknown quantities and targeted follow-ups 
       labelFacts: [{
         fieldName: "package_quantity",
         value: { value: 500, unit: "oz" },
+        confidence: 0.98,
+        evidenceObservationId: "fridge-view-0002",
+      }],
+    }],
+  }).success, false);
+  assert.equal(stocktakePhotoAnalysisSchema.safeParse({
+    ...analysis,
+    proposals: [{
+      ...analysis.proposals[0],
+      labelFacts: [{
+        fieldName: "pack_count",
+        value: 2.5,
+        confidence: 0.98,
+        evidenceObservationId: "fridge-view-0002",
+      }],
+    }],
+  }).success, false);
+  assert.equal(stocktakePhotoAnalysisSchema.safeParse({
+    ...analysis,
+    proposals: [{
+      ...analysis.proposals[0],
+      labelFacts: [{
+        fieldName: "nutriments",
+        value: {
+          basis: {
+            kind: "serving",
+            printedText: "per serving",
+          },
+          "energy-kcal": null,
+          proteins_g: null,
+          fat_g: null,
+          carbohydrates_g: null,
+        },
+        confidence: 0.98,
+        evidenceObservationId: "fridge-view-0002",
+      }],
+    }],
+  }).success, false);
+  assert.equal(stocktakePhotoAnalysisSchema.safeParse({
+    ...analysis,
+    proposals: [{
+      ...analysis.proposals[0],
+      labelFacts: [{
+        fieldName: "nutriments",
+        value: {
+          "energy-kcal_100g": null,
+          proteins_100g: null,
+          fat_100g: null,
+          carbohydrates_100g: null,
+        },
         confidence: 0.98,
         evidenceObservationId: "fridge-view-0002",
       }],

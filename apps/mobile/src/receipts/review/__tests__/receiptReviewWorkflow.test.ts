@@ -78,7 +78,9 @@ function harness(overrides: Partial<ReceiptReviewWorkflowRuntime> = {}) {
     },
     fetchProductDetail: async (productId) => productDetail(productId),
     searchExternalProducts: async () => ({ products: [], cacheHit: false }),
+    importExternalProduct: async (barcode) => ({ barcode, product: null, cacheHit: false }),
     fetchRecoveryPhotos: async () => [],
+    retryRecoveryPhotoDetection: async (draftId, photoId) => ({ id: photoId, clientPhotoId: photoId, detection: { state: "completed" } } as RecoveryPhoto),
     hasRecoveryPhotos: () => false,
     updateActiveDraft: (draft) => {
       currentDraft = draft;
@@ -182,6 +184,54 @@ test("external search discards candidates that arrive after a receipt switch", a
 
   assert.deepEqual(result, []);
   assert.deepEqual(h.messages, []);
+});
+
+test("recovery catalogue import returns a persisted product without changing the receipt line", async () => {
+  const candidate = { barcode: "7622300318178", displayName: "Philadelphia So leicht" } as ExternalProductCandidate;
+  const imported: ProductOption = {
+    id: "gtin:7622300318178",
+    kind: "packaged",
+    displayName: "Philadelphia So leicht",
+    barcode: candidate.barcode,
+  };
+  const importCalls: string[] = [];
+  const h = harness({
+    importExternalProduct: async (barcode) => {
+      importCalls.push(barcode);
+      return { barcode, product: imported, cacheHit: false };
+    },
+  });
+
+  const result = await createReceiptReviewWorkflow(h.runtime).importExternalProductForRecovery(candidate);
+
+  assert.deepEqual(result, imported);
+  assert.deepEqual(importCalls, [candidate.barcode]);
+  assert.deepEqual(h.reviewCalls, []);
+  assert.deepEqual(h.lookupCalls, []);
+  assert.deepEqual(h.recoveryCalls, []);
+  assert.deepEqual(h.updatedDrafts, []);
+  assert.deepEqual(h.messages, ["Verified catalogue product · Philadelphia So leicht"]);
+});
+
+test("recovery catalogue import discards a result after the active receipt changes", async () => {
+  const candidate = { barcode: "3153126826003", displayName: "Le Rustique" } as ExternalProductCandidate;
+  let h: ReturnType<typeof harness>;
+  h = harness({
+    importExternalProduct: async (barcode) => {
+      h.setActive(false);
+      return {
+        barcode,
+        product: { id: `gtin:${barcode}`, kind: "packaged", displayName: "Le Rustique", barcode },
+        cacheHit: true,
+      };
+    },
+  });
+
+  const result = await createReceiptReviewWorkflow(h.runtime).importExternalProductForRecovery(candidate);
+
+  assert.equal(result, null);
+  assert.deepEqual(h.messages, []);
+  assert.deepEqual(h.updatedDrafts, []);
 });
 
 test("rejecting a product refreshes recovery evidence before opening matching for the line", async () => {
@@ -350,6 +400,37 @@ test("recovery refresh reports a completed fetch but discards evidence after a r
   assert.equal(refreshed, true);
   assert.deepEqual(h.replacedPhotos, []);
   assert.deepEqual(h.messages, []);
+});
+
+test("recovery detection retry refreshes retained evidence without changing receipt lines", async () => {
+  const photos: RecoveryPhoto[] = [{
+    id: "photo-a",
+    clientPhotoId: "photo-a",
+    originalName: "photo-a.jpg",
+    contentType: "image/jpeg",
+    sizeBytes: 100,
+    sha256: "sha-photo-a",
+    createdByMemberId: "member-a",
+    createdAt: "2026-11-28T12:00:00.000Z",
+    detection: { state: "completed" },
+    candidates: [],
+  }];
+  const retryCalls: Array<{ draftId: string; photoId: string }> = [];
+  const h = harness({
+    retryRecoveryPhotoDetection: async (draftId, photoId) => {
+      retryCalls.push({ draftId, photoId });
+      return photos[0]!;
+    },
+    fetchRecoveryPhotos: async () => photos,
+  });
+
+  const retried = await createReceiptReviewWorkflow(h.runtime).retryRecoveryPhotoDetection({ clientPhotoId: "photo-a" } as RecoveryPhoto);
+
+  assert.equal(retried, true);
+  assert.deepEqual(retryCalls, [{ draftId: "draft-a", photoId: "photo-a" }]);
+  assert.deepEqual(h.replacedPhotos, [{ draftId: "draft-a", photos }]);
+  assert.deepEqual(h.recoveryCalls, []);
+  assert.deepEqual(h.messages, ["Package detection retried"]);
 });
 
 test("recovery rejection preserves both revision guards and reports the active result", async () => {

@@ -61,6 +61,12 @@ interface RecoveryAssignmentRow extends Record<string, unknown> {
   superseded_at: string | Date | null;
 }
 
+interface RecoveryPhotoDetectionOperationRow extends Record<string, unknown> {
+  id: string;
+  state: "started" | "committed" | "failed";
+  result_json: JsonObject | string | null;
+}
+
 export type RecoveryPhotoDetectionCandidate = Omit<
   ReceiptRecoveryCandidateRequest,
   "candidateId" | "provider" | "providerVersion"
@@ -164,6 +170,27 @@ function recoveryPhotoDetectionClientOperationId(
     .digest("hex")
     .slice(0, 32);
   return `recovery-detect:${digest}`;
+}
+
+function recoveryPhotoDetectionStatus(
+  householdId: string,
+  photo: RecoveryPhotoRow,
+  identity: RecoveryPhotoDetectorIdentity | undefined,
+  operationsById: ReadonlyMap<string, RecoveryPhotoDetectionOperationRow>,
+) {
+  if (!identity) return { state: "unavailable" as const };
+  const operationId = operationStorageId(
+    householdId,
+    recoveryPhotoDetectionClientOperationId(photo, identity),
+  );
+  const operation = operationsById.get(operationId);
+  if (!operation) return { state: "not_started" as const };
+  if (operation.state === "started") return { state: "in_progress" as const };
+  if (operation.state === "committed") return { state: "completed" as const };
+  const result = jsonValue<{ error?: unknown }>(operation.result_json);
+  return typeof result?.error === "string"
+    ? { state: "failed" as const, error: result.error }
+    : { state: "failed" as const };
 }
 
 function normalizeDetectedRecoveryCandidates(
@@ -422,26 +449,25 @@ async function failRecoveryPhotoDetection(
   });
 }
 
-async function runRecoveryPhotoDetection(
+async function continueRecoveryPhotoDetection(
   db: Database,
   mediaStore: ReceiptMediaStore,
   detector: RecoveryPhotoDetector,
   identity: RecoveryPhotoDetectorIdentity,
   access: AccessContext,
-  draftId: string,
-  clientPhotoId: string,
+  photo: RecoveryPhotoRow,
+  claim: {
+    storageOperationId: string;
+    operationHash: string;
+    runToken: string;
+  },
   requireAccessibleProduct: RequireAccessibleProduct,
 ): Promise<void> {
-  const photo = await requireRecoveryPhoto(db, access.householdId, draftId, clientPhotoId);
-  const claim = await claimRecoveryPhotoDetection(db, access, photo, identity);
-  if (claim.alreadyCompleted) return;
-  if (!claim.runToken) throw new Error("Recovery photo detection claim did not allocate an attempt token");
-
   try {
     const image = await mediaStore.read(photo.media_storage_key, photo.sha256);
     const detected = await detector(image, {
-      draftId,
-      photoId: clientPhotoId,
+      draftId: photo.receipt_draft_id,
+      photoId: photo.client_photo_id,
       sha256: photo.sha256,
       originalName: photo.original_name,
       contentType: photo.content_type,
@@ -473,11 +499,45 @@ async function runRecoveryPhotoDetection(
   }
 }
 
+async function startRecoveryPhotoDetection(
+  db: Database,
+  mediaStore: ReceiptMediaStore,
+  detector: RecoveryPhotoDetector,
+  identity: RecoveryPhotoDetectorIdentity,
+  access: AccessContext,
+  draftId: string,
+  clientPhotoId: string,
+  requireAccessibleProduct: RequireAccessibleProduct,
+): Promise<{ completion?: Promise<void> }> {
+  const photo = await requireRecoveryPhoto(db, access.householdId, draftId, clientPhotoId);
+  const claim = await claimRecoveryPhotoDetection(db, access, photo, identity);
+  if (claim.alreadyCompleted) return {};
+  if (!claim.runToken) throw new Error("Recovery photo detection claim did not allocate an attempt token");
+
+  return {
+    completion: continueRecoveryPhotoDetection(
+      db,
+      mediaStore,
+      detector,
+      identity,
+      access,
+      photo,
+      {
+        storageOperationId: claim.storageOperationId,
+        operationHash: claim.operationHash,
+        runToken: claim.runToken,
+      },
+      requireAccessibleProduct,
+    ),
+  };
+}
+
 async function loadRecoveryPhotos(
   db: DatabaseSession,
   householdId: string,
   draftId: string,
   isProvisionalProductId: IsProvisionalProductId,
+  detectorIdentity?: RecoveryPhotoDetectorIdentity,
 ) {
   const draft = await db.query<{ id: string } & Record<string, unknown>>(
     `SELECT id FROM receipt_drafts WHERE id=$1 AND household_id=$2`,
@@ -517,6 +577,26 @@ async function loadRecoveryPhotos(
     [householdId, draftId],
   );
   if (photos.rows.length === 0) return [];
+
+  const detectionOperationIds = detectorIdentity
+    ? photos.rows.map((photo) => operationStorageId(
+        householdId,
+        recoveryPhotoDetectionClientOperationId(photo, detectorIdentity),
+      ))
+    : [];
+  const detectionOperations = detectionOperationIds.length === 0
+    ? []
+    : (await db.query<RecoveryPhotoDetectionOperationRow>(
+        `SELECT id, state, result_json
+           FROM operation_intents
+          WHERE household_id=$1
+            AND kind='receipt-recovery-photo-detection'
+            AND id = ANY($2::text[])`,
+        [householdId, detectionOperationIds],
+      )).rows;
+  const detectionOperationsById = new Map(
+    detectionOperations.map((operation) => [operation.id, operation]),
+  );
 
   const candidates = await db.query<RecoveryCandidateRow>(
     `SELECT c.id, c.recovery_photo_id, c.client_candidate_id, c.provider, c.provider_version,
@@ -563,6 +643,12 @@ async function loadRecoveryPhotos(
     sha256: photo.sha256,
     createdByMemberId: photo.created_by_member_id,
     createdAt: iso(photo.created_at),
+    detection: recoveryPhotoDetectionStatus(
+      householdId,
+      photo,
+      detectorIdentity,
+      detectionOperationsById,
+    ),
     candidates: candidates.rows
       .filter((candidate) => candidate.recovery_photo_id === photo.id)
       .map((candidate) => {
@@ -632,18 +718,22 @@ export function createReceiptRecoveryService({
   requireAccessibleProduct,
   isProvisionalProductId,
 }: ReceiptRecoveryServiceDependencies) {
-  const activeRecoveryPhotoDetections = new Map<string, Promise<void>>();
+  const activeRecoveryPhotoDetections = new Map<string, {
+    started: Promise<void>;
+    completion: Promise<void>;
+  }>();
 
-  function detectRecoveryPhoto(
+  function trackedRecoveryPhotoDetection(
     access: AccessContext,
     draftId: string,
     clientPhotoId: string,
-  ): Promise<void> | undefined {
+  ) {
     if (!detector || !detectorIdentity) return undefined;
     const key = `${access.householdId}\0${draftId}\0${clientPhotoId}\0${detectorIdentity.provider}\0${detectorIdentity.providerVersion ?? ""}`;
     const active = activeRecoveryPhotoDetections.get(key);
     if (active) return active;
-    const running = runRecoveryPhotoDetection(
+
+    const starting = startRecoveryPhotoDetection(
       db,
       mediaStore,
       detector,
@@ -653,22 +743,46 @@ export function createReceiptRecoveryService({
       clientPhotoId,
       requireAccessibleProduct,
     );
-    activeRecoveryPhotoDetections.set(key, running);
-    running.then(
+    const tracked = {
+      started: starting.then(() => undefined),
+      completion: starting.then(async ({ completion }) => {
+        if (completion) await completion;
+      }),
+    };
+    void tracked.started.catch(() => undefined);
+    activeRecoveryPhotoDetections.set(key, tracked);
+    tracked.completion.then(
       () => {
-        if (activeRecoveryPhotoDetections.get(key) === running) activeRecoveryPhotoDetections.delete(key);
+        if (activeRecoveryPhotoDetections.get(key) === tracked) activeRecoveryPhotoDetections.delete(key);
       },
       () => {
-        if (activeRecoveryPhotoDetections.get(key) === running) activeRecoveryPhotoDetections.delete(key);
+        if (activeRecoveryPhotoDetections.get(key) === tracked) activeRecoveryPhotoDetections.delete(key);
       },
     );
-    return running;
+    return tracked;
+  }
+
+  function detectRecoveryPhoto(
+    access: AccessContext,
+    draftId: string,
+    clientPhotoId: string,
+  ): Promise<void> | undefined {
+    return trackedRecoveryPhotoDetection(access, draftId, clientPhotoId)?.completion;
+  }
+
+  function startRecoveryPhotoDetectionRetry(
+    access: AccessContext,
+    draftId: string,
+    clientPhotoId: string,
+  ): Promise<void> | undefined {
+    return trackedRecoveryPhotoDetection(access, draftId, clientPhotoId)?.started;
   }
 
   return {
     detectRecoveryPhoto,
+    startRecoveryPhotoDetectionRetry,
     loadRecoveryPhotos: (session: DatabaseSession, householdId: string, draftId: string) =>
-      loadRecoveryPhotos(session, householdId, draftId, isProvisionalProductId),
+      loadRecoveryPhotos(session, householdId, draftId, isProvisionalProductId, detectorIdentity),
     requireEditableRecoveryDraft,
     requireRecoveryPhoto,
     persistRecoveryCandidate: (

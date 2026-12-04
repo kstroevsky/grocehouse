@@ -8,6 +8,7 @@ import type {
 
 interface ReceiptReviewActionWorkflow {
   refreshRecoveryEvidence(): Promise<boolean>;
+  retryRecoveryPhotoDetection(photo: RecoveryPhoto): Promise<boolean>;
   assignRecoveryEvidence(args: {
     photo: RecoveryPhoto;
     candidate: RecoveryCandidate;
@@ -22,6 +23,7 @@ interface ReceiptReviewActionWorkflow {
   lookupProductBarcode(line: ReceiptLineCandidate, barcode: string, barcodeType?: "upc_e"): Promise<void>;
   searchExternalProducts(line: ReceiptLineCandidate, query: string): Promise<ExternalProductCandidate[]>;
   chooseExternalProduct(line: ReceiptLineCandidate, product: ExternalProductCandidate): Promise<void>;
+  importExternalProductForRecovery(product: ExternalProductCandidate): Promise<ProductOption | null>;
   rejectProductIdentity(line: ReceiptLineCandidate): Promise<void>;
   decideDuplicate(action: "same_purchase" | "distinct_purchase"): Promise<void>;
 }
@@ -43,6 +45,14 @@ export function createReceiptReviewActions(runtime: ReceiptReviewActionsRuntime)
     return runtime.runBusy(async () => {
       await runtime.review.refreshRecoveryEvidence();
     });
+  }
+
+  async function retryRecoveryPhotoDetection(photo: RecoveryPhoto): Promise<boolean> {
+    let retried = false;
+    const completed = await runtime.runBusy(async () => {
+      retried = await runtime.review.retryRecoveryPhotoDetection(photo);
+    });
+    return completed && retried;
   }
 
   async function assignRecoveryEvidence(args: {
@@ -109,6 +119,14 @@ export function createReceiptReviewActions(runtime: ReceiptReviewActionsRuntime)
     await runtime.runBusy(() => runtime.review.chooseExternalProduct(line, product));
   }
 
+  async function importExternalProductForRecovery(product: ExternalProductCandidate): Promise<ProductOption | null> {
+    let imported: ProductOption | null = null;
+    await runtime.runBusy(async () => {
+      imported = await runtime.review.importExternalProductForRecovery(product);
+    });
+    return imported;
+  }
+
   async function rejectProductIdentity(line: ReceiptLineCandidate): Promise<void> {
     await runtime.runBusy(() => runtime.review.rejectProductIdentity(line));
   }
@@ -131,6 +149,7 @@ export function createReceiptReviewActions(runtime: ReceiptReviewActionsRuntime)
 
   return {
     refreshRecoveryEvidence,
+    retryRecoveryPhotoDetection,
     assignRecoveryEvidence,
     rejectRecoveryEvidence,
     savePrintedTotal,
@@ -141,6 +160,7 @@ export function createReceiptReviewActions(runtime: ReceiptReviewActionsRuntime)
     lookupProductBarcode,
     searchExternalProducts,
     chooseExternalProduct,
+    importExternalProductForRecovery,
     rejectProductIdentity,
     decideDuplicate,
     resumeReview,

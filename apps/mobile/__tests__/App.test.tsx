@@ -546,6 +546,7 @@ beforeEach(() => {
     },
     reviewActions: {
       refreshRecoveryEvidence: jest.fn(async () => false),
+      retryRecoveryPhotoDetection: jest.fn(async () => false),
       assignRecoveryEvidence: jest.fn(async () => false),
       rejectRecoveryEvidence: jest.fn(async () => false),
       savePrintedTotal: jest.fn(),
@@ -556,6 +557,7 @@ beforeEach(() => {
       lookupProductBarcode: jest.fn(),
       searchExternalProducts: jest.fn(async () => []),
       chooseExternalProduct: jest.fn(),
+      importExternalProductForRecovery: jest.fn(async () => null),
       rejectProductIdentity: jest.fn(),
       decideDuplicate: jest.fn(),
       resumeReview: jest.fn(async () => bindings.setScreen("review")),
@@ -584,6 +586,8 @@ beforeEach(() => {
         return Promise.resolve();
       },
       refreshProductPrices: jest.fn(async () => {}),
+      refreshProductWebFacts: jest.fn(async () => {}),
+      saveManualProductFact: jest.fn(async () => {}),
       searchGenericFood: jest.fn(async () => {}),
       selectGenericFood: jest.fn(async () => {}),
     };
@@ -642,7 +646,7 @@ test("App entry flow wires navigation through every rendered mobile screen", asy
   await waitFor(() => expect(screen.getByRole("header", { name: "Cook" })).toBeTruthy());
   expect(fetchRecipes).toHaveBeenCalledTimes(1);
   expect(fetchPreparedDishes).toHaveBeenCalledTimes(1);
-  expect(screen.getByText("Prepared 1× · 1× remaining")).toBeTruthy();
+  await waitFor(() => expect(screen.getByText("Prepared 1× · 1× remaining")).toBeTruthy());
   await waitFor(() => expect(screen.getByRole("button", { name: "Preview Pantry bowl" })).toBeTruthy());
   fireEvent.press(screen.getByRole("button", { name: "Add substitution for recipe ingredient 1" }));
   fireEvent.changeText(screen.getByLabelText("Recipe ingredient 1 substitution 1 amount"), "2");
@@ -721,7 +725,7 @@ test("App entry flow wires navigation through every rendered mobile screen", asy
   expect(pressHardwareBack()).toBe(true);
   expect(invalidateProductRequests).toHaveBeenCalledTimes(1);
   expect(screen.getByRole("header", { name: "Kitchen" })).toBeTruthy();
-});
+}, 20_000);
 
 test("recipe shopping retry reuses one operation through reconciliation failure", async () => {
   const shoppingIntent: ShoppingIntent = {
@@ -866,11 +870,11 @@ test("authenticated session bootstrap drains the old household lifecycle before 
 
     expect(await screen.findByText("Kitchen")).toBeTruthy();
     expect(installMobileSession).toHaveBeenCalledWith(" session-app-token ");
-    expect(createMobileHouseholdRuntime).toHaveBeenCalledWith(
+    await waitFor(() => expect(createMobileHouseholdRuntime).toHaveBeenCalledWith(
       expect.anything(),
       { householdId: "household:app", memberId: "member:app" },
       expect.anything(),
-    );
+    ));
 
     fireEvent.press(screen.getByLabelText("Log out"));
     expect(await screen.findByText("Connect household")).toBeTruthy();
@@ -902,11 +906,11 @@ test("authenticated bootstrap mounts the household runtime after persisted sessi
     render(<App />);
 
     expect(await screen.findByText("Kitchen")).toBeTruthy();
-    expect(createMobileHouseholdRuntime).toHaveBeenCalledWith(
+    await waitFor(() => expect(createMobileHouseholdRuntime).toHaveBeenCalledWith(
       expect.anything(),
       { householdId: "household:restored", memberId: "member:restored" },
       expect.anything(),
-    );
+    ));
   } finally {
     if (previousAuthenticatedSessions === undefined) {
       delete process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS;

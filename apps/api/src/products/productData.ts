@@ -6,7 +6,13 @@ const OPEN_FOOD_FACTS_BASE = "https://world.openfoodfacts.org";
 const OPEN_FOOD_FACTS_SEARCH_BASE = "https://search.openfoodfacts.org";
 const OPEN_PRICES_BASE = "https://prices.openfoodfacts.org/api/v1";
 const USDA_BASE = "https://api.nal.usda.gov/fdc/v1";
+const KEENABLE_SEARCH_URL = "https://api.keenable.ai/v1/search/public";
+const KEENABLE_FETCH_URL = "https://api.keenable.ai/v1/fetch/public";
 const REQUEST_TIMEOUT_MS = 8_000;
+const WEB_SOURCE_LIMIT = 3;
+const WEB_CONTENT_MAX_CHARS = 12_000;
+const WEB_SOURCE_URL_MAX_CHARS = 2_048;
+const WEB_SOURCE_METADATA_MAX_CHARS = 500;
 
 interface OpenFoodFactsResponse {
   code?: string;
@@ -59,6 +65,18 @@ export interface UsdaFoodCandidate {
   score?: number;
 }
 
+export interface ExactWebProductFact {
+  fieldName: string;
+  value: unknown;
+}
+
+export interface ExactWebProductSource {
+  url: string;
+  title?: string;
+  sourceDate?: string;
+  facts: ExactWebProductFact[];
+}
+
 export type BarcodeType = "upc_e";
 
 function userAgent(): string {
@@ -71,6 +89,18 @@ function userAgent(): string {
 function requestOptions(): RequestInit {
   return {
     headers: { "User-Agent": userAgent(), Accept: "application/json" },
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  };
+}
+
+function keenableRequestOptions(): RequestInit {
+  return {
+    headers: {
+      "User-Agent": userAgent(),
+      Accept: "application/json",
+      "content-type": "application/json",
+      "X-Keenable-Title": "Grocehouse exact product enrichment",
+    },
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   };
 }
@@ -95,8 +125,165 @@ function stringArray(value: unknown): string[] | undefined {
   return strings.length > 0 ? strings : undefined;
 }
 
+function recordArray(value: unknown): Record<string, unknown>[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((item) => {
+    const record = objectValue(item);
+    return record ? [record] : [];
+  });
+}
+
+function boundedStringValue(value: unknown, maxChars: number): string | undefined {
+  const text = stringValue(value);
+  return text && text.length <= maxChars ? text : undefined;
+}
+
 function textValue(value: unknown): string | undefined {
   return stringValue(value) ?? stringArray(value)?.join(", ");
+}
+
+function httpUrl(value: unknown): string | undefined {
+  const raw = stringValue(value);
+  if (!raw || raw.length > WEB_SOURCE_URL_MAX_CHARS) return undefined;
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return undefined;
+    url.hash = "";
+    return url.toString();
+  } catch {
+    return undefined;
+  }
+}
+
+function cleanWebFactText(value: string): string | undefined {
+  const cleaned = value
+    .replace(/\*\*/g, "")
+    .replace(/`/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return cleaned && cleaned.length <= 500 ? cleaned : undefined;
+}
+
+function labeledWebFact(content: string, labels: string[]): string | undefined {
+  const normalizedLabels = new Set(labels.map((label) => label.toLocaleLowerCase("en-US")));
+  for (const rawLine of content.split(/\r?\n/)) {
+    const line = rawLine.replace(/^\s*(?:[-*#]+\s*)/, "").replace(/\*\*/g, "").trim();
+    if (!line) continue;
+
+    const cells = line.split("|").map((cell) => cell.trim()).filter(Boolean);
+    if (cells.length >= 2 && normalizedLabels.has(cells[0]!.toLocaleLowerCase("en-US"))) {
+      const value = cleanWebFactText(cells[1]!);
+      if (value) return value;
+    }
+
+    const separator = line.indexOf(":");
+    if (separator <= 0) continue;
+    const label = line.slice(0, separator).trim().toLocaleLowerCase("en-US");
+    if (!normalizedLabels.has(label)) continue;
+    const value = cleanWebFactText(line.slice(separator + 1));
+    if (value) return value;
+  }
+  return undefined;
+}
+
+function packageQuantityFromText(value: string | undefined): Quantity | undefined {
+  if (!value) return undefined;
+  const match = value.match(/^\s*(\d+(?:[.,]\d+)?)\s*(kg|g|ml|l)\s*$/i);
+  if (!match) return undefined;
+  const amount = Number(match[1]!.replace(",", "."));
+  if (!Number.isFinite(amount) || amount <= 0) return undefined;
+  return { value: amount, unit: match[2]!.toLocaleLowerCase("en-US") as Quantity["unit"] };
+}
+
+function packCountFromText(value: string | undefined): number | undefined {
+  if (!value) return undefined;
+  const match = value.match(/^(\d{1,3})(?:\s*(?:pack|packs|pieces|pcs|stück|stueck))?$/i);
+  if (!match) return undefined;
+  const count = Number(match[1]);
+  return Number.isInteger(count) && count > 0 && count <= 100 ? count : undefined;
+}
+
+function nutrientValue(raw: string, unit: "g" | "kcal"): number | undefined {
+  const unitPattern = unit === "kcal" ? "kcal" : "g";
+  const match = raw.match(new RegExp(`(\\d+(?:[.,]\\d+)?)\\s*${unitPattern}\\b`, "i"));
+  if (!match) return undefined;
+  const value = Number(match[1]!.replace(",", "."));
+  return Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
+function nutrimentField(label: string): { fieldName: string; unit: "g" | "kcal" } | undefined {
+  const normalized = label.toLocaleLowerCase("en-US");
+  if (/\b(?:energy|calories|energie|brennwert)\b/.test(normalized)) return { fieldName: "energy-kcal_100g", unit: "kcal" };
+  if (/\b(?:protein|proteins|eiweiß|eiweiss)\b/.test(normalized)) return { fieldName: "proteins_100g", unit: "g" };
+  if (/\b(?:fat|fett)\b/.test(normalized)) return { fieldName: "fat_100g", unit: "g" };
+  if (/\b(?:carbohydrate|carbohydrates|carbs|kohlenhydrate)\b/.test(normalized)) return { fieldName: "carbohydrates_100g", unit: "g" };
+  return undefined;
+}
+
+function extractPer100gNutriments(content: string): Record<string, number> | undefined {
+  const nutriments: Record<string, number> = {};
+  const lines = content.split(/\r?\n/);
+
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index]!;
+    if (!/100\s*g\b/i.test(line)) continue;
+
+    const headerCells = line.split("|").map((cell) => cell.trim()).filter(Boolean);
+    const per100Index = headerCells.findIndex((cell) => /100\s*g\b/i.test(cell));
+    if (headerCells.length >= 2 && per100Index > 0) {
+      for (const row of lines.slice(index + 1, index + 12)) {
+        if (!row.includes("|")) break;
+        const cells = row.split("|").map((cell) => cell.trim()).filter(Boolean);
+        if (cells.some((cell) => /^:?-{3,}:?$/.test(cell))) continue;
+        const nutrient = nutrimentField(cells[0] ?? "");
+        const rawValue = cells[per100Index];
+        if (!nutrient || !rawValue) continue;
+        const value = nutrientValue(rawValue, nutrient.unit);
+        if (value !== undefined) nutriments[nutrient.fieldName] = value;
+      }
+    }
+
+    const nutrient = nutrimentField(line);
+    if (nutrient) {
+      const value = nutrientValue(line, nutrient.unit);
+      if (value !== undefined) nutriments[nutrient.fieldName] = value;
+    }
+  }
+
+  return Object.keys(nutriments).length > 0 ? nutriments : undefined;
+}
+
+function contentContainsExactGtin(content: string, expectedBarcode: string): boolean {
+  for (const candidate of content.match(/\d(?:[\s-]?\d){7,17}/g) ?? []) {
+    try {
+      if (normalizeGtin(candidate) === expectedBarcode) return true;
+    } catch {
+      // Ignore numeric text that is not a valid GTIN.
+    }
+  }
+  return false;
+}
+
+function extractExactWebFacts(content: string): ExactWebProductFact[] {
+  const productName = labeledWebFact(content, ["product name", "produktname"]);
+  const brand = labeledWebFact(content, ["brand", "marke"]);
+  const quantityText = labeledWebFact(content, ["net quantity", "net weight", "quantity", "nettofüllmenge", "nettofuellmenge", "menge"]);
+  const packCountText = labeledWebFact(content, ["pack count", "package count", "stückzahl", "stueckzahl"]);
+  const packageQuantity = packageQuantityFromText(quantityText);
+  const packCount = packCountFromText(packCountText);
+  const ingredients = labeledWebFact(content, ["ingredients", "zutaten"]);
+  const allergens = labeledWebFact(content, ["allergens", "allergene"]);
+  const nutriments = extractPer100gNutriments(content);
+  const facts: ExactWebProductFact[] = [];
+  if (productName) facts.push({ fieldName: "product_name", value: productName });
+  if (brand) facts.push({ fieldName: "brand", value: brand });
+  if (quantityText) facts.push({ fieldName: "quantity_text", value: quantityText });
+  if (packageQuantity) facts.push({ fieldName: "package_quantity", value: packageQuantity });
+  if (packCount !== undefined) facts.push({ fieldName: "pack_count", value: packCount });
+  if (ingredients) facts.push({ fieldName: "ingredients", value: ingredients });
+  if (allergens) facts.push({ fieldName: "allergens", value: allergens });
+  if (nutriments) facts.push({ fieldName: "nutriments", value: nutriments });
+  return facts;
 }
 
 function normalizedSearchTokens(value: string): string[] {
@@ -399,4 +586,67 @@ export async function fetchUsdaFoodDetails(
   });
   if (!response.ok) throw new Error(`USDA FoodData Central returned HTTP ${response.status}`);
   return await response.json() as Record<string, unknown>;
+}
+
+export async function fetchExactWebProductSources(
+  rawBarcode: string,
+  fetcher: Fetcher = fetch,
+): Promise<ExactWebProductSource[]> {
+  const barcode = normalizeGtin(rawBarcode);
+  const searchResponse = await fetcher(KEENABLE_SEARCH_URL, {
+    ...keenableRequestOptions(),
+    method: "POST",
+    body: JSON.stringify({ query: barcode, max_results: 5, snippet_max_length: 500 }),
+  });
+  if (!searchResponse.ok) throw new Error(`Keenable search returned HTTP ${searchResponse.status}`);
+  const searchBody = objectValue(await searchResponse.json());
+  if (!searchBody || !Array.isArray(searchBody.results)) {
+    throw new Error("Keenable search returned an invalid response");
+  }
+  const candidates = recordArray(searchBody.results).flatMap((result) => {
+    const url = httpUrl(result.url);
+    if (!url) return [];
+    return [{
+      url,
+      title: boundedStringValue(result.title, WEB_SOURCE_METADATA_MAX_CHARS),
+      sourceDate: boundedStringValue(result.published_at, WEB_SOURCE_METADATA_MAX_CHARS),
+    }];
+  }).filter((candidate, index, all) => all.findIndex((other) => other.url === candidate.url) === index)
+    .slice(0, WEB_SOURCE_LIMIT);
+  if (candidates.length === 0) return [];
+
+  const fetchResponse = await fetcher(KEENABLE_FETCH_URL, {
+    ...keenableRequestOptions(),
+    method: "POST",
+    body: JSON.stringify({
+      urls: candidates.map((candidate) => candidate.url),
+      content: { max_chars: WEB_CONTENT_MAX_CHARS },
+      retrieval: { max_age_hours: 0 },
+    }),
+  });
+  if (!fetchResponse.ok) throw new Error(`Keenable fetch returned HTTP ${fetchResponse.status}`);
+  const fetchBody = objectValue(await fetchResponse.json());
+  if (!fetchBody || !Array.isArray(fetchBody.results)) {
+    throw new Error("Keenable fetch returned an invalid response");
+  }
+  const sources: ExactWebProductSource[] = [];
+  const acceptedUrls = new Set<string>();
+  for (const page of recordArray(fetchBody.results)) {
+    if (page.error) continue;
+    const url = httpUrl(page.url);
+    const content = boundedStringValue(page.content, WEB_CONTENT_MAX_CHARS);
+    if (!url || !content || !contentContainsExactGtin(content, barcode)) continue;
+    const candidate = candidates.find((item) => item.url === url);
+    if (!candidate || acceptedUrls.has(url)) continue;
+    const facts = extractExactWebFacts(content);
+    if (facts.length === 0) continue;
+    acceptedUrls.add(url);
+    sources.push({
+      url,
+      title: boundedStringValue(page.title, WEB_SOURCE_METADATA_MAX_CHARS) ?? candidate.title,
+      sourceDate: candidate.sourceDate,
+      facts,
+    });
+  }
+  return sources;
 }

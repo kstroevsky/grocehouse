@@ -6,6 +6,35 @@ import { unitSchema } from "./common.js";
 
 export const externalProductSearchRequestSchema = z.object({ query: z.string().trim().min(2).max(100) });
 
+export const externalProductImportRequestSchema = z.object({ barcode: z.string().trim().min(1).max(32) });
+
+const manualNutrimentsSchema = z.object({
+  "energy-kcal_100g": z.number().finite().nonnegative().nullable(),
+  proteins_100g: z.number().finite().nonnegative().nullable(),
+  fat_100g: z.number().finite().nonnegative().nullable(),
+  carbohydrates_100g: z.number().finite().nonnegative().nullable(),
+}).strict().refine(
+  (value) => Object.values(value).some((nutrient) => nutrient !== null),
+  "At least one per-100g nutrient must be supplied",
+);
+
+export const manualProductFieldRequestSchema = z.discriminatedUnion("fieldName", [
+  z.object({
+    fieldName: z.literal("ingredients"),
+    value: z.string().trim().min(1).max(8000),
+  }).strict(),
+  z.object({
+    fieldName: z.literal("allergens"),
+    value: z.string().trim().min(1).max(2000),
+  }).strict(),
+  z.object({
+    fieldName: z.literal("nutriments"),
+    value: manualNutrimentsSchema,
+  }).strict(),
+]);
+
+export type ManualProductFieldRequest = z.infer<typeof manualProductFieldRequestSchema>;
+
 export const usdaSearchRequestSchema = z.object({ query: z.string().trim().min(2).max(100) });
 
 export const usdaMapRequestSchema = z.object({ fdcId: z.number().int().positive() });

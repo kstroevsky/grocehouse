@@ -1,16 +1,26 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
-import { usdaMapRequestSchema, usdaSearchRequestSchema } from "@groceries/contracts";
+import {
+  externalProductImportRequestSchema,
+  manualProductFieldRequestSchema,
+  usdaMapRequestSchema,
+  usdaSearchRequestSchema,
+} from "@groceries/contracts";
 import type { AccessContext } from "../../household/accessContext.js";
 import type { Database, DatabaseSession } from "../../db/client.js";
 import {
+  fetchExactWebProductSources,
   fetchOpenPrices,
   fetchUsdaFoodDetails,
+  normalizeGtin,
   searchUsdaFoods,
   type OpenPriceObservation,
   type UsdaFoodCandidate,
 } from "../../products/productData.js";
 import {
   loadProductDetail,
+  lookupExactOpenFoodFactsProduct,
+  persistExactWebProductSources,
+  persistHouseholdProductOverride,
   persistOpenPrices,
   persistUsdaFoodMapping,
   readLookupCache,
@@ -27,6 +37,7 @@ interface ProductRouteDependencies {
   requireAccessibleProduct(db: DatabaseSession, householdId: string, productId: string): Promise<void>;
   loadProducts(db: DatabaseSession, householdId: string): Promise<unknown[]>;
   matchingMetricsSummary(db: DatabaseSession, householdId: string): Promise<unknown>;
+  lookupExactOpenFoodFactsProduct: typeof lookupExactOpenFoodFactsProduct;
   apiError(statusCode: number, message: string): Error & { statusCode: number };
 }
 
@@ -42,7 +53,7 @@ type ExternalProductDataRouteDependencies = Pick<
 
 type ProductCatalogRouteDependencies = Pick<
   ProductRouteDependencies,
-  "db" | "accessFor" | "loadProducts" | "matchingMetricsSummary"
+  "db" | "accessFor" | "loadProducts" | "matchingMetricsSummary" | "lookupExactOpenFoodFactsProduct" | "apiError"
 >;
 
 export function registerProductDetailRoutes(
@@ -52,7 +63,27 @@ export function registerProductDetailRoutes(
   app.get<{ Params: { productId: string } }>("/products/:productId", async (request) => {
     const access = accessFor(request);
     await requireAccessibleProduct(db, access.householdId, request.params.productId);
-    const detail = await loadProductDetail(db, request.params.productId);
+    const detail = await loadProductDetail(db, access.householdId, request.params.productId);
+    if (!detail) throw apiError(404, `Product ${request.params.productId} was not found`);
+    return { detail };
+  });
+
+  app.put<{ Params: { productId: string } }>("/products/:productId/manual-field", async (request) => {
+    const access = accessFor(request);
+    const parsed = manualProductFieldRequestSchema.safeParse(request.body);
+    if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "Invalid manual product field");
+
+    const detail = await db.transaction(async (tx) => {
+      await requireAccessibleProduct(tx, access.householdId, request.params.productId);
+      await persistHouseholdProductOverride(
+        tx,
+        access.householdId,
+        request.params.productId,
+        parsed.data.fieldName,
+        parsed.data.value,
+      );
+      return loadProductDetail(tx, access.householdId, request.params.productId);
+    });
     if (!detail) throw apiError(404, `Product ${request.params.productId} was not found`);
     return { detail };
   });
@@ -62,6 +93,41 @@ export function registerExternalProductDataRoutes(
   app: FastifyInstance,
   { db, accessFor, apiError }: ExternalProductDataRouteDependencies,
 ): void {
+  app.post<{ Params: { productId: string } }>("/products/:productId/web-facts/refresh", async (request) => {
+    const access = accessFor(request);
+    const productResult = await db.query<{
+      id: string;
+      kind: "packaged" | "generic";
+      barcode: string | null;
+    } & Record<string, unknown>>(
+      `SELECT id, kind, barcode
+         FROM products
+        WHERE id=$1
+          AND (owner_household_id IS NULL OR owner_household_id=$2)
+        LIMIT 1`,
+      [request.params.productId, access.householdId],
+    );
+    const product = productResult.rows[0];
+    if (!product) throw apiError(404, `Product ${request.params.productId} was not found`);
+    if (product.kind !== "packaged" || !product.barcode) {
+      throw apiError(409, "Web product facts require a packaged product with a verified barcode");
+    }
+
+    let sources;
+    try {
+      sources = await fetchExactWebProductSources(product.barcode);
+    } catch (error) {
+      throw apiError(502, error instanceof Error ? error.message : "Web product lookup failed");
+    }
+    const fetchedAt = new Date().toISOString();
+    const fieldsPersisted = await db.transaction((tx) => persistExactWebProductSources(tx, product.id, sources, fetchedAt));
+    return {
+      detail: await loadProductDetail(db, access.householdId, product.id),
+      matchedSources: sources.length,
+      fieldsPersisted,
+    };
+  });
+
   app.post<{ Params: { productId: string } }>("/products/:productId/open-prices/refresh", async (request) => {
     const access = accessFor(request);
     const productResult = await db.query<{
@@ -97,7 +163,7 @@ export function registerExternalProductDataRoutes(
       );
     }
     await db.transaction((tx) => persistOpenPrices(tx, product.id, product.barcode!, observations));
-    return { detail: await loadProductDetail(db, product.id), cacheHit: Boolean(cached) };
+    return { detail: await loadProductDetail(db, access.householdId, product.id), cacheHit: Boolean(cached) };
   });
 
   app.post<{ Params: { productId: string } }>("/products/:productId/usda/search", async (request) => {
@@ -175,17 +241,54 @@ export function registerExternalProductDataRoutes(
       await writeLookupCache(db, "usda_fooddata_central_detail", lookupKey, "found", food, USDA_FOUND_LOOKUP_TTL_MS);
     }
     await persistUsdaFoodMapping(db, product.id, parsed.data.fdcId, food);
-    return { detail: await loadProductDetail(db, product.id), cacheHit: Boolean(cached) };
+    return { detail: await loadProductDetail(db, access.householdId, product.id), cacheHit: Boolean(cached) };
   });
 }
 
 export function registerProductCatalogRoutes(
   app: FastifyInstance,
-  { db, accessFor, loadProducts, matchingMetricsSummary }: ProductCatalogRouteDependencies,
+  {
+    db,
+    accessFor,
+    loadProducts,
+    matchingMetricsSummary,
+    lookupExactOpenFoodFactsProduct: lookupExactProduct,
+    apiError,
+  }: ProductCatalogRouteDependencies,
 ): void {
   app.get("/products", async (request) => {
     const access = accessFor(request);
     return { products: await loadProducts(db, access.householdId) };
+  });
+  app.post("/products/open-food-facts/import", async (request) => {
+    accessFor(request);
+    const parsed = externalProductImportRequestSchema.safeParse(request.body);
+    if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "A product barcode is required");
+
+    let barcode: string;
+    try {
+      barcode = normalizeGtin(parsed.data.barcode);
+    } catch (error) {
+      throw apiError(400, error instanceof Error ? error.message : "Invalid barcode");
+    }
+
+    let lookup: Awaited<ReturnType<typeof lookupExactOpenFoodFactsProduct>>;
+    try {
+      lookup = await lookupExactProduct(db, barcode);
+    } catch (error) {
+      throw apiError(502, error instanceof Error ? error.message : "Open Food Facts lookup failed");
+    }
+    const product = lookup.persistedProduct;
+    return {
+      barcode: lookup.barcode,
+      product: product ? {
+        id: product.id,
+        kind: product.kind,
+        displayName: product.displayName,
+        ...(product.barcode ? { barcode: product.barcode } : {}),
+      } : null,
+      cacheHit: lookup.cacheHit,
+    };
   });
   app.get("/matching-metrics", async (request) => {
     const access = accessFor(request);

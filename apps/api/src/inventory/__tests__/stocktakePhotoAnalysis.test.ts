@@ -187,6 +187,32 @@ test("stocktake label facts require direct package evidence and retain source ti
         value: { value: 500, unit: "g" },
         confidence: 0.96,
         evidenceObservationId: "fridge-label-1",
+      }, {
+        fieldName: "pack_count",
+        value: 4,
+        confidence: 0.95,
+        evidenceObservationId: "fridge-label-1",
+      }, {
+        fieldName: "ingredients",
+        value: "Milk, yogurt cultures",
+        confidence: 0.93,
+        evidenceObservationId: "fridge-label-1",
+      }, {
+        fieldName: "nutriments",
+        value: {
+          basis: {
+            kind: "per_quantity",
+            value: 100,
+            unit: "ml",
+            printedText: "per 100 ml",
+          },
+          "energy-kcal": 61,
+          proteins_g: 3.2,
+          fat_g: 3.5,
+          carbohydrates_g: 4.7,
+        },
+        confidence: 0.91,
+        evidenceObservationId: "fridge-label-1",
       }],
     }],
     followUps: [],
@@ -209,6 +235,38 @@ test("stocktake label facts require direct package evidence and retain source ti
       providerRecordId: "stocktake-session-1:fridge-label-1:proposal-1",
       fetchedAt: "2026-11-27T20:15:00.000Z",
       confidence: 0.96,
+    }, {
+      productId: "product-1",
+      fieldName: "pack_count",
+      value: 4,
+      providerRecordId: "stocktake-session-1:fridge-label-1:proposal-1",
+      fetchedAt: "2026-11-27T20:15:00.000Z",
+      confidence: 0.95,
+    }, {
+      productId: "product-1",
+      fieldName: "ingredients",
+      value: "Milk, yogurt cultures",
+      providerRecordId: "stocktake-session-1:fridge-label-1:proposal-1",
+      fetchedAt: "2026-11-27T20:15:00.000Z",
+      confidence: 0.93,
+    }, {
+      productId: "product-1",
+      fieldName: "nutriments",
+      value: {
+        basis: {
+          kind: "per_quantity",
+          value: 100,
+          unit: "ml",
+          printedText: "per 100 ml",
+        },
+        "energy-kcal": 61,
+        proteins_g: 3.2,
+        fat_g: 3.5,
+        carbohydrates_g: 4.7,
+      },
+      providerRecordId: "stocktake-session-1:fridge-label-1:proposal-1",
+      fetchedAt: "2026-11-27T20:15:00.000Z",
+      confidence: 0.91,
     }],
   );
 

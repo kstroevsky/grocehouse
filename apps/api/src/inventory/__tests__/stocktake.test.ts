@@ -624,12 +624,47 @@ test("stocktake photo analysis enriches an unmatched barcode with exact product 
           quantity: { status: "unknown" },
           confidence: 0.91,
           evidenceObservationIds: input.observations.map((observation) => observation.id),
-          labelFacts: [{
-            fieldName: "brand",
-            value: "Package Dairy",
-            confidence: 0.94,
-            evidenceObservationId: "stocktake-photo-product-label-0001",
-          }],
+          labelFacts: [
+            {
+              fieldName: "brand",
+              value: "Package Dairy",
+              confidence: 0.94,
+              evidenceObservationId: "stocktake-photo-product-label-0001",
+            },
+            {
+              fieldName: "ingredients",
+              value: "Milk, vitamin D",
+              confidence: 0.92,
+              evidenceObservationId: "stocktake-photo-product-label-0001",
+            },
+            {
+              fieldName: "pack_count",
+              value: 6,
+              confidence: 0.93,
+              evidenceObservationId: "stocktake-photo-product-label-0001",
+            },
+            {
+              fieldName: "allergens",
+              value: "Milk",
+              confidence: 0.99,
+              evidenceObservationId: "stocktake-photo-product-label-0001",
+            },
+            {
+              fieldName: "nutriments",
+              value: {
+                basis: {
+                  kind: "serving",
+                  printedText: "per glass (200 ml)",
+                },
+                "energy-kcal": 130,
+                proteins_g: 6.8,
+                fat_g: 7.2,
+                carbohydrates_g: null,
+              },
+              confidence: 0.9,
+              evidenceObservationId: "stocktake-photo-product-label-0001",
+            },
+          ],
         }],
         followUps: [],
       }),
@@ -696,6 +731,41 @@ test("stocktake photo analysis enriches an unmatched barcode with exact product 
   );
   assert.equal(labelBrand?.fetchedAt, "2026-11-26T14:15:00.000Z");
   assert.equal(labelBrand?.confidence, 0.94);
+  const labelIngredients = detail.fields.find(
+    (field) => field.fieldName === "ingredients" && field.provider === "stocktake_label",
+  );
+  assert.equal(labelIngredients?.value, "Milk, vitamin D");
+  assert.equal(labelIngredients?.fetchedAt, "2026-11-26T14:15:00.000Z");
+  assert.equal(labelIngredients?.confidence, 0.92);
+  assert.equal(
+    detail.fields.find((field) => field.fieldName === "allergens" && field.provider === "stocktake_label")?.value,
+    "Milk",
+  );
+  const labelPackCount = detail.fields.find(
+    (field) => field.fieldName === "pack_count" && field.provider === "stocktake_label",
+  );
+  assert.equal(labelPackCount?.value, 6);
+  assert.equal(labelPackCount?.fetchedAt, "2026-11-26T14:15:00.000Z");
+  assert.equal(labelPackCount?.confidence, 0.93);
+  const labelNutriments = detail.fields.find(
+    (field) => field.fieldName === "nutriments" && field.provider === "stocktake_label",
+  );
+  assert.deepEqual(labelNutriments?.value, {
+    basis: {
+      kind: "serving",
+      printedText: "per glass (200 ml)",
+    },
+    "energy-kcal": 130,
+    proteins_g: 6.8,
+    fat_g: 7.2,
+    carbohydrates_g: null,
+  });
+  assert.equal(
+    labelNutriments?.providerRecordId,
+    `${stocktake.id}:stocktake-photo-product-label-0001:proposal-photo-milk`,
+  );
+  assert.equal(labelNutriments?.fetchedAt, "2026-11-26T14:15:00.000Z");
+  assert.equal(labelNutriments?.confidence, 0.9);
 });
 
 test("stocktake scanner barcode resolves a targeted follow-up without changing household stock history", async (context) => {

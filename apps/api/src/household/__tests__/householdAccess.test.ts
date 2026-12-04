@@ -87,6 +87,13 @@ async function createHarness() {
   const harness = await createTestServer({
     databaseUrl: postgresDatabaseUrl ?? "pglite:",
     resetDatabase: postgresDatabaseUrl !== undefined,
+    routeDependencies: {
+      lookupExactOpenFoodFactsProduct: async (_db, barcode) => ({
+        barcode,
+        product: null,
+        cacheHit: false,
+      }),
+    },
   });
   await seedHouseholds(harness.db);
   return harness;

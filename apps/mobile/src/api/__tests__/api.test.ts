@@ -29,11 +29,13 @@ import {
   fetchHouseholdSnapshot,
   fetchPantry,
   fetchProductDetail,
+  refreshWebProductFacts,
   previewRecipeVersion,
   recoveryPhotoMediaSource,
   ReceiptIntakePendingError,
   retryReceiptIntake,
   saveRecipeVersion,
+  saveManualProductField,
   saveProductConversionEdge,
   saveProductUnitPreferences,
   stockAction,
@@ -1052,7 +1054,7 @@ test("DELETE requests omit JSON body and content type", async () => {
   });
 });
 
-test("product detail and conversion writes preserve encoded IDs and request bodies", async () => {
+test("product detail and product writes preserve encoded IDs and request bodies", async () => {
   const edge = {
     id: "edge-1",
     fromUnit: "piece" as const,
@@ -1065,17 +1067,24 @@ test("product detail and conversion writes preserve encoded IDs and request bodi
 
   await withFetch(() => jsonResponse({ detail: {}, settings: { edges: [edge], preferences } }), async (requests) => {
     await fetchProductDetail("product/one");
+    await refreshWebProductFacts("product/one");
+    await saveManualProductField("product/one", { fieldName: "ingredients", value: "Oats, water" });
     await saveProductConversionEdge("product/one", edge);
     await saveProductUnitPreferences("product/one", preferences);
 
     assert.ok(requestUrl(requests[0]).pathname.endsWith("/products/product%2Fone"));
     assert.equal(requests[0].init?.method, undefined);
-    assert.ok(requestUrl(requests[1]).pathname.endsWith("/products/product%2Fone/conversions"));
-    assert.equal(requests[1].init?.method, "PUT");
-    assert.deepEqual(requestBody(requests[1]), edge);
-    assert.ok(requestUrl(requests[2]).pathname.endsWith("/products/product%2Fone/unit-preferences"));
+    assert.ok(requestUrl(requests[1]).pathname.endsWith("/products/product%2Fone/web-facts/refresh"));
+    assert.equal(requests[1].init?.method, "POST");
+    assert.ok(requestUrl(requests[2]).pathname.endsWith("/products/product%2Fone/manual-field"));
     assert.equal(requests[2].init?.method, "PUT");
-    assert.deepEqual(requestBody(requests[2]), preferences);
+    assert.deepEqual(requestBody(requests[2]), { fieldName: "ingredients", value: "Oats, water" });
+    assert.ok(requestUrl(requests[3]).pathname.endsWith("/products/product%2Fone/conversions"));
+    assert.equal(requests[3].init?.method, "PUT");
+    assert.deepEqual(requestBody(requests[3]), edge);
+    assert.ok(requestUrl(requests[4]).pathname.endsWith("/products/product%2Fone/unit-preferences"));
+    assert.equal(requests[4].init?.method, "PUT");
+    assert.deepEqual(requestBody(requests[4]), preferences);
   });
 });
 

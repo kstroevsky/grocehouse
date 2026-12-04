@@ -25,12 +25,20 @@ export interface VllmRecoveryPhotoDetectionOptions {
 const DEFAULT_TIMEOUT_MS = 120_000;
 const DEFAULT_MAX_TOKENS = 1024;
 const DEFAULT_MAX_RESPONSE_BYTES = 1024 * 1024;
-const modelCandidateSchema = receiptRecoveryCandidateRequestSchema.omit({
+const modelCandidateBaseSchema = receiptRecoveryCandidateRequestSchema.omit({
   candidateId: true,
   provider: true,
   providerVersion: true,
   productId: true,
 });
+const modelCandidateSchema = z.union([
+  modelCandidateBaseSchema.extend({
+    label: modelCandidateBaseSchema.shape.label.unwrap(),
+  }),
+  modelCandidateBaseSchema.extend({
+    barcode: modelCandidateBaseSchema.shape.barcode.unwrap(),
+  }),
+]);
 const modelDetectionSchema = z.object({
   candidates: z.array(modelCandidateSchema).max(50),
 });

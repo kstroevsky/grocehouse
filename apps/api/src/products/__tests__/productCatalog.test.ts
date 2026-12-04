@@ -101,6 +101,117 @@ test("product catalog reads match public routes and stay household-scoped", asyn
   assert.equal(inaccessiblePublic.json<{ message: string }>().message, "Product product:catalog-other was not found");
 });
 
+test("verified Open Food Facts import persists a catalogue product without mutating a receipt draft", async (context) => {
+  const lookupCalls: string[] = [];
+  const { app } = await createTestServer({
+    routeDependencies: {
+      lookupExactOpenFoodFactsProduct: async (database, requestedBarcode) => {
+        lookupCalls.push(requestedBarcode);
+        const product = openFoodFactsProduct({
+          barcode: requestedBarcode,
+          displayName: "Sprite Zero",
+          brand: "Sprite",
+          quantityText: "1 l",
+          packageQuantity: { value: 1, unit: "l" },
+        });
+        const persistedProduct = await database.transaction((tx) => persistOpenFoodFactsProduct(tx, product));
+        return {
+          barcode: requestedBarcode,
+          product,
+          persistedProduct,
+          cacheHit: false,
+        };
+      },
+    },
+  });
+  context.after(() => app.close());
+
+  const created = await app.inject({
+    method: "POST",
+    url: "/receipt-drafts/from-fixture",
+    payload: {
+      intakeId: "catalog-import-no-draft-mutation-001",
+      fixtureId: "edeka",
+      originalName: "catalog-import-no-draft-mutation-001.png",
+    },
+  });
+  assert.equal(created.statusCode, 200, created.body);
+  const draftId = created.json<{ draft: { id: string } }>().draft.id;
+  const before = await app.inject({ method: "GET", url: `/receipt-drafts/${encodeURIComponent(draftId)}` });
+  assert.equal(before.statusCode, 200, before.body);
+
+  const response = await app.inject({
+    method: "POST",
+    url: "/products/open-food-facts/import",
+    payload: { barcode: "5449000121172" },
+  });
+  assert.equal(response.statusCode, 200, response.body);
+  assert.deepEqual(response.json(), {
+    barcode: "5449000121172",
+    product: {
+      id: "gtin:5449000121172",
+      kind: "packaged",
+      displayName: "Sprite Zero",
+      barcode: "5449000121172",
+    },
+    cacheHit: false,
+  });
+  assert.deepEqual(lookupCalls, ["5449000121172"]);
+
+  const catalogue = await app.inject({ method: "GET", url: "/products" });
+  assert.equal(catalogue.statusCode, 200, catalogue.body);
+  assert.ok(catalogue.json<{ products: Array<{ id: string }> }>().products.some((product) => product.id === "gtin:5449000121172"));
+
+  const after = await app.inject({ method: "GET", url: `/receipt-drafts/${encodeURIComponent(draftId)}` });
+  assert.equal(after.statusCode, 200, after.body);
+  assert.deepEqual(after.json(), before.json());
+});
+
+test("Open Food Facts import validates GTINs and reports missing and failed lookups", async (context) => {
+  const lookupCalls: string[] = [];
+  const { app } = await createTestServer({
+    routeDependencies: {
+      lookupExactOpenFoodFactsProduct: async (_database, requestedBarcode) => {
+        lookupCalls.push(requestedBarcode);
+        if (requestedBarcode === "7622300318178") {
+          return { barcode: requestedBarcode, product: null, cacheHit: false };
+        }
+        throw new Error("Open Food Facts provider unavailable");
+      },
+    },
+  });
+  context.after(() => app.close());
+
+  const invalid = await app.inject({
+    method: "POST",
+    url: "/products/open-food-facts/import",
+    payload: { barcode: "1234" },
+  });
+  assert.equal(invalid.statusCode, 400, invalid.body);
+  assert.deepEqual(lookupCalls, []);
+
+  const missing = await app.inject({
+    method: "POST",
+    url: "/products/open-food-facts/import",
+    payload: { barcode: "7622300318178" },
+  });
+  assert.equal(missing.statusCode, 200, missing.body);
+  assert.deepEqual(missing.json(), {
+    barcode: "7622300318178",
+    product: null,
+    cacheHit: false,
+  });
+
+  const failed = await app.inject({
+    method: "POST",
+    url: "/products/open-food-facts/import",
+    payload: { barcode: "3153126826003" },
+  });
+  assert.equal(failed.statusCode, 502, failed.body);
+  assert.equal(failed.json<{ message: string }>().message, "Open Food Facts provider unavailable");
+  assert.deepEqual(lookupCalls, ["7622300318178", "3153126826003"]);
+});
+
 test("lookup cache reuses positive and negative results and expires them", async () => {
   const db = await createTestDatabase();
   try {
@@ -142,7 +253,7 @@ test("barcode product enrichment persists field provenance without replacing use
     );
     await db.transaction((tx) => persistOpenFoodFactsProduct(tx, openFoodFactsProduct({ brand: "Provider brand" })));
 
-    const detail = await loadProductDetail(db, persisted.id);
+    const detail = await loadProductDetail(db, LEGACY_HOUSEHOLD_ID, persisted.id);
     assert.ok(detail);
     assert.equal(detail.product.barcode, barcode);
     assert.equal(detail.fields.find((field) => field.fieldName === "barcode")?.value, barcode);
@@ -178,7 +289,7 @@ test("public price observations remain separate and reject a mismatched product 
       },
     ]));
 
-    const detail = await loadProductDetail(db, product.id);
+    const detail = await loadProductDetail(db, LEGACY_HOUSEHOLD_ID, product.id);
     assert.equal(detail?.publicPrices.length, 1);
     assert.equal(detail?.publicPrices[0]?.id, "open-price:price-good");
     assert.equal(detail?.publicPrices[0]?.price, 1.79);
