@@ -2,6 +2,7 @@ import { StatusBar } from "expo-status-bar";
 import { useState } from "react";
 import { Image, ScrollView, Text, TextInput, View } from "react-native";
 import type { ReceiptLineCandidate } from "@groceries/domain";
+import type { ReceiptLineQuantityCorrection } from "@groceries/contracts";
 import type {
   ExternalProductCandidate,
   ProductDetail,
@@ -60,8 +61,9 @@ export function ReceiptReviewScreen(props: {
     productId: string;
   }) => Promise<boolean>;
   onRejectRecoveryEvidence: (photo: RecoveryPhoto, candidate: RecoveryCandidate) => Promise<boolean>;
-  onSaveReviewedAmount: (line: ReceiptLineCandidate, paidMinor: number) => Promise<void>;
-  onSavePrintedTotal: (printedTotalMinor: number) => Promise<void>;
+  onSaveReviewedAmount: (line: ReceiptLineCandidate, paidMinor: number, textEntryCharacters: number) => Promise<void>;
+  onSaveReviewedQuantity: (line: ReceiptLineCandidate, correction: ReceiptLineQuantityCorrection, reviewRevision: number) => Promise<boolean>;
+  onSavePrintedTotal: (printedTotalMinor: number, textEntryCharacters: number) => Promise<void>;
   onDecideDuplicate: (action: "same_purchase" | "distinct_purchase") => void;
   onRecoverConfirmation: () => void;
   onConfirmPurchase: () => void;
@@ -78,11 +80,13 @@ export function ReceiptReviewScreen(props: {
     <View style={styles.screen}>
       <StatusBar style="dark" />
       <ScrollView contentContainerStyle={styles.content}>
-        <Text accessibilityRole="header" style={styles.title}>Review receipt</Text>
+        <Text accessibilityRole="header" style={styles.title}>{props.draft.parser.provider === "manual-entry" ? "Review manual purchase" : "Review receipt"}</Text>
         <Text style={styles.subtitle}>
           {props.draft.storeName} · {props.draft.printedTotal === null ? "total unknown" : euro(props.draft.printedTotal.minor)}
         </Text>
-        {props.sourceAvailable ? (
+        {props.draft.parser.provider === "manual-entry" ? (
+          <Text style={styles.note}>Manually entered purchase evidence.</Text>
+        ) : props.sourceAvailable ? (
           <Image source={{ uri: props.sourceUri }} style={styles.receiptImage} resizeMode="contain" />
         ) : (
           <>
@@ -206,10 +210,11 @@ export function ReceiptReviewScreen(props: {
           title="Needs review"
           lines={model.needsReview}
           onSaveAmount={props.onSaveReviewedAmount}
+          reviewRevision={props.draft.reviewRevision} onSaveQuantity={props.onSaveReviewedQuantity}
           disabled={props.busy}
         />
-        <ReviewSection title="Ready to approve" lines={model.readyForConfirmation} />
-        <ReviewSection title="Pending · unresolved evidence" lines={model.unresolvedEvidence} />
+        <ReviewSection title="Ready to approve" lines={model.readyForConfirmation} reviewRevision={props.draft.reviewRevision} onSaveQuantity={props.onSaveReviewedQuantity} disabled={props.busy} />
+        <ReviewSection title="Pending · unresolved evidence" lines={model.unresolvedEvidence} reviewRevision={props.draft.reviewRevision} onSaveQuantity={props.onSaveReviewedQuantity} disabled={props.busy} />
         <ReviewSection title="Confirmed" lines={model.confirmedLines} />
 
         {props.confirmationNeedsRecovery ? (
@@ -238,7 +243,7 @@ export function ReceiptReviewScreen(props: {
 function EditablePrintedTotal(props: {
   printedTotalMinor: number | null;
   disabled: boolean;
-  onSave: (printedTotalMinor: number) => Promise<void>;
+  onSave: (printedTotalMinor: number, textEntryCharacters: number) => Promise<void>;
 }) {
   const [value, setValue] = useState(
     props.printedTotalMinor === null ? "" : (props.printedTotalMinor / 100).toFixed(2).replace(".", ","),
@@ -263,12 +268,18 @@ function EditablePrintedTotal(props: {
           onChangeText={setValue}
           placeholder="0,00"
           inputMode="decimal"
+          maxLength={64}
           style={styles.amountInput}
         />
         <Text>€</Text>
         <Button
           label="Save printed total"
-          onPress={() => validMinor === undefined ? Promise.resolve() : props.onSave(validMinor)}
+          onPress={() => validMinor === undefined
+            ? Promise.resolve()
+            : props.onSave(
+                validMinor,
+                validMinor === props.printedTotalMinor ? 0 : value.trim().length,
+              )}
           disabled={props.disabled || validMinor === undefined}
         />
       </View>

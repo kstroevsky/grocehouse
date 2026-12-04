@@ -1,5 +1,22 @@
 import {
   ApiRequestError,
+  createShoppingIntent,
+  createRecipeShoppingIntents,
+  createDepletionShoppingIntent,
+  resolveShoppingIntent,
+  saveMinimumStockRule,
+  removeMinimumStockRule,
+  refreshMinimumStockSuggestions,
+  fetchMinimumStockRules,
+  fetchShoppingIntents,
+  fetchRecurringShoppingSuggestions,
+
+  cookRecipeVersion,
+  eatPreparedDish,
+  closePreparedDish,
+  freezePreparedDish,
+  fetchPantry,
+  fetchPreparedDishes,
   applyStocktake,
   assignRecoveryCandidate,
   cancelStocktake,
@@ -7,11 +24,18 @@ import {
   chooseDraftLineSearchProduct,
   correctStock,
   createImageDraft,
+  createManualReceiptDraft,
+  fetchDraft,
+  fetchRecoveryPhotos,
+  fetchReceiptIntakeStatus,
+  recoverFailedReceiptIntake,
   createStocktake,
   lookupDraftLineBarcode,
   openLot,
   recordFreshnessAssessment,
   recordPrintedExpiry,
+  recordReceiptReviewControlPress,
+  recordReceiptRetryAction,
   rejectRecoveryCandidate,
   retryReceiptIntake,
   resolveDraftLineProduct,
@@ -19,6 +43,7 @@ import {
   stockAction,
   undoMovement,
   updateDraftLineAmount,
+  updateDraftLineQuantity,
   updateDraftPrintedTotal,
   updateStocktakeItem,
   uploadRecoveryPhoto,
@@ -35,10 +60,33 @@ import {
 import type { PreparedReceiptImageUpload } from "../receipts/intake/receiptSource";
 
 interface MobileReplayTransportDependencies {
+  createShoppingIntent: typeof createShoppingIntent;
+  createRecipeShoppingIntents: typeof createRecipeShoppingIntents;
+  createDepletionShoppingIntent: typeof createDepletionShoppingIntent;
+  resolveShoppingIntent: typeof resolveShoppingIntent;
+  saveMinimumStockRule: typeof saveMinimumStockRule;
+  removeMinimumStockRule: typeof removeMinimumStockRule;
+  refreshMinimumStockSuggestions: typeof refreshMinimumStockSuggestions;
+  fetchMinimumStockRules: typeof fetchMinimumStockRules;
+  fetchShoppingIntents: typeof fetchShoppingIntents;
+  fetchRecurringShoppingSuggestions: typeof fetchRecurringShoppingSuggestions;
+
+  cookRecipeVersion: typeof cookRecipeVersion;
+  eatPreparedDish: typeof eatPreparedDish;
+  closePreparedDish: typeof closePreparedDish;
+  freezePreparedDish: typeof freezePreparedDish;
+  fetchPantry: typeof fetchPantry;
+  fetchPreparedDishes: typeof fetchPreparedDishes;
   prepareReceiptUpload(source: { uri: string; originalName: string }): Promise<PreparedReceiptImageUpload>;
   receiptSourceAvailable(uri: string): boolean;
   retryAcceptedReceiptIntake(sessionId: string): Promise<unknown | null>;
   createImageDraft(args: Parameters<typeof createImageDraft>[0]): Promise<unknown>;
+  createManualReceiptDraft: typeof createManualReceiptDraft;
+  fetchDraft: typeof fetchDraft;
+  fetchRecoveryPhotos: typeof fetchRecoveryPhotos;
+  updateDraftLineQuantity: typeof updateDraftLineQuantity;
+  fetchReceiptIntakeStatus: typeof fetchReceiptIntakeStatus;
+  recoverFailedReceiptIntake: typeof recoverFailedReceiptIntake;
   uploadRecoveryPhoto(args: Parameters<typeof uploadRecoveryPhoto>[0]): Promise<unknown>;
 }
 
@@ -69,6 +117,85 @@ export function createMobileReplayTransport(
   const uploadReceiptRecoveryPhoto = overrides.uploadRecoveryPhoto ?? uploadRecoveryPhoto;
 
   return {
+    shoppingCommand: async (command) => {
+      switch (command.action) {
+        case "create": await (overrides.createShoppingIntent ?? createShoppingIntent)(command.request); break;
+        case "recipe": await (overrides.createRecipeShoppingIntents ?? createRecipeShoppingIntents)(command.recipeId, command.recipeVersion, command.request); break;
+        case "depletion": await (overrides.createDepletionShoppingIntent ?? createDepletionShoppingIntent)(command.movementId, command.request); break;
+        case "resolve": await (overrides.resolveShoppingIntent ?? resolveShoppingIntent)(command.intentId, command.request); break;
+        case "save_rule": await (overrides.saveMinimumStockRule ?? saveMinimumStockRule)(command.productId, command.request); break;
+        case "remove_rule": await (overrides.removeMinimumStockRule ?? removeMinimumStockRule)(command.productId, command.request); break;
+        case "refresh": await (overrides.refreshMinimumStockSuggestions ?? refreshMinimumStockSuggestions)(command.request); break;
+      }
+      // Rule changes also refresh derived intents with a stable server operation ID.
+      if (command.action === "save_rule" || command.action === "remove_rule") {
+        try {
+          await (overrides.refreshMinimumStockSuggestions ?? refreshMinimumStockSuggestions)({
+            operationId: `${command.request.operationId}:refresh`,
+            eventAt: command.request.eventAt,
+          });
+        } catch (reason) {
+          if (reason instanceof ApiRequestError && reason.status === 409) {
+            throw new ApiRequestError("Rule change saved on server; derived refresh conflicted. Discard the failed queued change and reopen Shopping to refresh current rules.", 409);
+          }
+          throw new Error("Shopping change saved on server; refresh or current shopping state could not be completed", { cause: reason });
+        }
+      }
+      try {
+        const [rules, intents, recurringSuggestions] = await Promise.all([
+          (overrides.fetchMinimumStockRules ?? fetchMinimumStockRules)(),
+          (overrides.fetchShoppingIntents ?? fetchShoppingIntents)(),
+          (overrides.fetchRecurringShoppingSuggestions ?? fetchRecurringShoppingSuggestions)(),
+        ]);
+        return { rules, intents, recurringSuggestions };
+      } catch (reason) {
+        throw new Error("Shopping change saved on server; refresh or current shopping state could not be completed", { cause: reason });
+      }
+    },
+    preparationCommand: async (command) => {
+      switch (command.action) {
+        case "cook": await (overrides.cookRecipeVersion ?? cookRecipeVersion)(command.recipeId, command.recipeVersion, command.request); break;
+        case "eat": await (overrides.eatPreparedDish ?? eatPreparedDish)(command.preparationId, command.request); break;
+        case "close": await (overrides.closePreparedDish ?? closePreparedDish)(command.preparationId, command.request); break;
+        case "freeze": await (overrides.freezePreparedDish ?? freezePreparedDish)(command.preparationId, command.request); break;
+      }
+      // The write response may be an earlier idempotent replay snapshot.
+      try {
+        const [pantry, preparedDishes] = await Promise.all([
+          (overrides.fetchPantry ?? fetchPantry)(),
+          (overrides.fetchPreparedDishes ?? fetchPreparedDishes)(),
+        ]);
+        return { pantry, preparedDishes };
+      } catch (reason) {
+        throw new Error("Preparation saved on server; current Kitchen and prepared dishes could not be loaded", { cause: reason });
+      }
+    },
+    createManualReceiptDraft: async (args) => {
+      const created = await (overrides.createManualReceiptDraft ?? createManualReceiptDraft)(args);
+      // Idempotent creation replay returns its original snapshot. Load the
+      // latest server revision before making the draft actionable.
+      try {
+        return await (overrides.fetchDraft ?? fetchDraft)(created.id);
+      } catch (reason) {
+        // Creation succeeded. Keep the same durable identity until review can be loaded.
+        throw new Error("Manual purchase saved on server; review could not be loaded", { cause: reason });
+      }
+    },
+    recoverFailedReceiptIntake: async (intakeId, args) => {
+      let draftId: string;
+      try {
+        draftId = (await (overrides.recoverFailedReceiptIntake ?? recoverFailedReceiptIntake)(intakeId, args)).id;
+      } catch (reason) {
+        if (!(reason instanceof ApiRequestError) || reason.status !== 409) throw reason;
+        // Another extraction or recovery may have won the intake row lock.
+        const intake = await (overrides.fetchReceiptIntakeStatus ?? fetchReceiptIntakeStatus)(intakeId);
+        if (intake.intakeId !== intakeId || intake.state !== "completed" || !intake.draftId) throw reason;
+        draftId = intake.draftId;
+      }
+      const draft = await (overrides.fetchDraft ?? fetchDraft)(draftId);
+      if (draft.id !== draftId) throw new Error("Recovered receipt review identity changed");
+      return draft;
+    },
     confirmPurchase: ({ draftId, reviewRevision, productMatchRevision, lineIds, operationId, eventAt }) =>
       confirmDraft({ id: draftId, reviewRevision, productMatchRevision }, operationId, lineIds, eventAt),
     createReceiptDraft: async ({ sessionId, uri, originalName, operationId, attempts }) => {
@@ -93,10 +220,37 @@ export function createMobileReplayTransport(
     },
     resolveDuplicateReview: ({ draftId, action, reviewRevision, operationId, eventAt }) =>
       resolveDuplicateReview({ id: draftId, reviewRevision }, action, operationId, eventAt),
-    updateDraftLineAmount: ({ draftId, lineId, paidMinor, reviewRevision, operationId, eventAt }) =>
-      updateDraftLineAmount({ id: draftId, reviewRevision }, lineId, paidMinor, operationId, eventAt),
-    updateDraftPrintedTotal: ({ draftId, printedTotalMinor, reviewRevision, operationId, eventAt }) =>
-      updateDraftPrintedTotal({ id: draftId, reviewRevision }, printedTotalMinor, operationId, eventAt),
+    updateDraftLineAmount: ({ draftId, lineId, paidMinor, textEntryCharacters, reviewRevision, operationId, eventAt }) =>
+      updateDraftLineAmount(
+        { id: draftId, reviewRevision },
+        lineId,
+        paidMinor,
+        operationId,
+        eventAt,
+        textEntryCharacters,
+      ),
+    updateDraftLineQuantity: async (args) => {
+      await (overrides.updateDraftLineQuantity ?? updateDraftLineQuantity)(args);
+      try {
+        const [draft, recoveryPhotos] = await Promise.all([
+          (overrides.fetchDraft ?? fetchDraft)(args.draftId),
+          (overrides.fetchRecoveryPhotos ?? fetchRecoveryPhotos)(args.draftId),
+        ]);
+        if (draft.id !== args.draftId) throw new Error("Receipt review identity changed");
+        return { draft, recoveryPhotos };
+      } catch (reason) {
+        // The mutation committed. Retry with the same identity until reconciliation succeeds.
+        throw new Error("Receipt quantity saved on server; review could not be loaded", { cause: reason });
+      }
+    },
+    updateDraftPrintedTotal: ({ draftId, printedTotalMinor, textEntryCharacters, reviewRevision, operationId, eventAt }) =>
+      updateDraftPrintedTotal(
+        { id: draftId, reviewRevision },
+        printedTotalMinor,
+        operationId,
+        eventAt,
+        textEntryCharacters,
+      ),
     resolveDraftLineProduct: ({
       draftId,
       lineId,
@@ -197,6 +351,8 @@ export function createMobileReplayTransport(
     operationId,
     eventAt,
     }),
+    recordReceiptRetryAction: (args) => recordReceiptRetryAction(args),
+    recordReceiptReviewControlPress: (args) => recordReceiptReviewControlPress(args),
     createStocktake: ({ sessionId, locationScope }) => createStocktake({ sessionId, locationScope }),
     applyStocktake: (args) => applyStocktake(args),
     cancelStocktake: ({ sessionId }) => cancelStocktake(sessionId),
@@ -213,11 +369,11 @@ export function createMobileReplayTransport(
 export const mobileReplayTransport: ReplayTransport = createMobileReplayTransport();
 
 export interface OutboxReplayRuntime<Row extends OutboxRecord = OutboxRecord> {
-  pendingRows(): Promise<Row[]>;
+  pendingRows(options?: { includeScheduled: boolean }): Promise<Row[]>;
   claim(operationId: string): Promise<boolean>;
   dispatch(row: Row): Promise<ReplayDispatchResult>;
   serializeLocalMutation?<T>(work: () => Promise<T>): Promise<T>;
-  apply(dispatched: ReplayDispatchResult, row: Row): Promise<void>;
+  apply(dispatched: ReplayDispatchResult, row: Row): Promise<void | (() => void)>;
   clear(operationId: string): Promise<void>;
   markFailed(operationId: string, error: string): Promise<void>;
   markPending(operationId: string, error: string): Promise<void>;
@@ -282,11 +438,18 @@ export function createOutboxReplayCoordinator<Row extends OutboxRecord>(
     const claimed = await runtime.claim(row.operation_id);
     if (!claimed) throw new Error(`Queued operation ${row.operation_id} is no longer pending`);
     try {
-      const dispatched = await runtime.dispatch(row);
-      await serializeLocalMutation(async () => {
-        await runtime.apply(dispatched, row);
+      async function applyAndClear(dispatched: ReplayDispatchResult): Promise<ReplayDispatchResult> {
+        const cleanup = await runtime.apply(dispatched, row);
         await runtime.clear(row.operation_id);
-      });
+        cleanup?.();
+        return dispatched;
+      }
+      // Keep preparation reconciliation in the same mutation generation as its
+      // write, so an overlapping household refresh cannot apply a newer snapshot
+      // before this command applies an older one.
+      const dispatched = row.kind === "preparation_command" || row.kind === "shopping_command"
+        ? await serializeLocalMutation(async () => applyAndClear(await runtime.dispatch(row)))
+        : await runtime.dispatch(row).then(result => serializeLocalMutation(() => applyAndClear(result)));
       if (dispatched.kind === "receipt_recovery_photo_upload") {
         runtime.releaseRecoveryPhotoSource(dispatched.payload.uri);
       }
@@ -294,7 +457,13 @@ export function createOutboxReplayCoordinator<Row extends OutboxRecord>(
     } catch (reason) {
       const message = reason instanceof Error ? reason.message : String(reason);
       await serializeLocalMutation(async () => {
-        if (replayFailureState(reason) === "failed") {
+        const manualRejection = row.kind === "receipt_manual_draft_create"
+          && !(reason instanceof InvalidOutboxOperationError)
+          && !(row.attempts === 0 && reason instanceof ApiRequestError && [400, 422].includes(reason.status));
+        const ambiguousRecovery = row.kind === "receipt_manual_intake_recover" && !(reason instanceof InvalidOutboxOperationError);
+        const durableCommandAccessFailure = (row.kind === "preparation_command" || row.kind === "shopping_command") && row.attempts > 0
+          && reason instanceof ApiRequestError && [401, 403].includes(reason.status);
+        if (!manualRejection && !ambiguousRecovery && !durableCommandAccessFailure && replayFailureState(reason) === "failed") {
           await runtime.markFailed(row.operation_id, message);
         } else {
           await runtime.markPending(row.operation_id, message);
@@ -313,7 +482,9 @@ export function createOutboxReplayCoordinator<Row extends OutboxRecord>(
       try {
         while (true) {
           const requestVersion = coordination.requestVersion;
-          const pendingRows = await runtime.pendingRows();
+          const pendingRows = await runtime.pendingRows({
+            includeScheduled: coordination.targetOperationIds.size > 0,
+          });
           const rows = coordination.bulkRequested
             ? pendingRows
             : pendingRows.slice(0, pendingRows.reduce((lastTargetIndex, row, index) => (

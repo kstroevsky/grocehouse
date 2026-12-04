@@ -1,9 +1,15 @@
 import type { ProductDetail, RecoveryPhoto, ReviewDraft } from "../../api";
-import type { OutboxRecord, ReplayDispatchResult } from "../../offline/outbox";
+import type {
+  OutboxRecord,
+  ReceiptReviewControlPressPayload,
+  ReceiptRetryActionPayload,
+  ReplayDispatchResult,
+} from "../../offline/outbox";
 
 export type ReceiptReviewOperationKind =
   | "receipt_duplicate_review"
   | "receipt_line_amount"
+  | "receipt_line_quantity"
   | "receipt_printed_total"
   | "receipt_product_resolution";
 
@@ -23,7 +29,12 @@ export interface ReceiptProductLookupResult {
 
 interface EnqueueReceiptOperation {
   operationId: string;
-  kind: ReceiptReviewOperationKind | ReceiptProductLookupOperationKind | ReceiptRecoveryOperationKind;
+  kind:
+    | ReceiptReviewOperationKind
+    | ReceiptProductLookupOperationKind
+    | ReceiptRecoveryOperationKind
+    | "receipt_retry_action"
+    | "receipt_review_control_press";
   payload: Record<string, unknown>;
 }
 
@@ -42,6 +53,32 @@ export interface ReceiptQueueRuntime<Row extends OutboxRecord = OutboxRecord> {
 }
 
 export function createReceiptQueue<Row extends OutboxRecord>(runtime: ReceiptQueueRuntime<Row>) {
+  async function recordReviewControlPress(payload: ReceiptReviewControlPressPayload): Promise<void> {
+    try {
+      const queued = await runtime.enqueue({
+        operationId: runtime.nextOperationId("receipt-review-control"),
+        kind: "receipt_review_control_press",
+        payload: { ...payload },
+      });
+      void runtime.replayThrough(queued.operation_id).catch(() => undefined);
+    } catch {
+      // Telemetry must not prevent the user's receipt-review action.
+    }
+  }
+
+  async function recordRetryAction(payload: ReceiptRetryActionPayload): Promise<void> {
+    try {
+      const queued = await runtime.enqueue({
+        operationId: runtime.nextOperationId("receipt-retry"),
+        kind: "receipt_retry_action",
+        payload,
+      });
+      await runtime.replayThrough(queued.operation_id);
+    } catch {
+      // Telemetry must not prevent the user's package-detection retry.
+    }
+  }
+
   async function queueReviewEdit(
     kind: ReceiptReviewOperationKind,
     payload: { draftId: string } & Record<string, unknown>,
@@ -53,7 +90,9 @@ export function createReceiptQueue<Row extends OutboxRecord>(runtime: ReceiptQue
       payload,
     });
     const dispatched = await runtime.replayThrough(queued.operation_id);
-    if (dispatched) return dispatched.result as ReviewDraft;
+    if (dispatched) return dispatched.kind === "receipt_line_quantity"
+      ? (dispatched.result as { draft: ReviewDraft }).draft
+      : dispatched.result as ReviewDraft;
 
     const remaining = await runtime.getOperation(queued.operation_id);
     if (runtime.activeDraftId() !== draftId) return null;
@@ -137,5 +176,11 @@ export function createReceiptQueue<Row extends OutboxRecord>(runtime: ReceiptQue
     return false;
   }
 
-  return { queueReviewEdit, queueProductLookup, queueRecoveryEvidenceMutation };
+  return {
+    recordReviewControlPress,
+    recordRetryAction,
+    queueReviewEdit,
+    queueProductLookup,
+    queueRecoveryEvidenceMutation,
+  };
 }

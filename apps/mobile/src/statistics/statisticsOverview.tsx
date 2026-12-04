@@ -1,0 +1,341 @@
+import { Text, View } from "react-native";
+import type {
+  HouseholdStatistics,
+  HouseholdStatisticsQuantity,
+  PantryItem,
+} from "../api";
+import { styles } from "../ui/appStyles";
+import { euro, quantity } from "../ui/displayFormatting";
+
+type StatisticUnit = HouseholdStatisticsQuantity["unit"];
+
+const statisticUnits: StatisticUnit[] = ["piece", "g", "ml"];
+
+function statisticUnitTitle(unit: StatisticUnit): string {
+  if (unit === "piece") return "Pieces";
+  if (unit === "g") return "Grams";
+  return "Millilitres";
+}
+
+function statisticOutcomeQuantity(value: number, unit: StatisticUnit): string {
+  const formatted = quantity(value, unit);
+  if (unit !== "piece") return formatted;
+  return `${formatted.slice(0, -1)} piece${value === 1 ? "" : "s"}`;
+}
+
+function statisticBarWidth(value: number, maximum: number): `${number}%` {
+  if (value <= 0 || maximum <= 0) return "0%";
+  return `${Math.min(100, (value / maximum) * 100)}%`;
+}
+
+function StatisticBar(props: {
+  label: string;
+  displayValue: string;
+  value: number;
+  maximum: number;
+  muted?: boolean;
+}) {
+  return (
+    <View
+      accessible
+      accessibilityLabel={`${props.label}. ${props.displayValue}`}
+      style={styles.statisticBar}
+    >
+      <View style={styles.statisticBarHeader}>
+        <Text style={[styles.note, styles.statisticBarLabel]}>{props.label}</Text>
+        <Text style={[styles.strong, styles.statisticBarValue]}>{props.displayValue}</Text>
+      </View>
+      <View style={styles.statisticBarTrack}>
+        <View
+          style={[
+            styles.statisticBarFill,
+            props.muted ? styles.statisticBarFillMuted : null,
+            { width: statisticBarWidth(props.value, props.maximum) },
+          ]}
+        />
+      </View>
+    </View>
+  );
+}
+
+function mealEvidenceLabel(
+  completeMealCount: number,
+  mealCount: number,
+  status: "exact" | "estimated" | "incomplete",
+  estimatedMealCount = 0,
+): string {
+  if (mealCount === 0) return "No meals recorded";
+  const estimated = estimatedMealCount > 0 ? ` · ${estimatedMealCount} estimated` : "";
+  const incomplete = status === "incomplete" ? " · incomplete" : "";
+  return `${completeMealCount}/${mealCount} meals complete${estimated}${incomplete}`;
+}
+
+function localCalendarDate(now = new Date()): string {
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, "0");
+  const day = String(now.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+function pantryFreshnessSummary(pantry: readonly PantryItem[]) {
+  const today = localCalendarDate();
+  let evidenceCount = 0;
+  let attentionCount = 0;
+
+  for (const item of pantry) {
+    const hasEvidence = Boolean(item.effectiveExpiry || item.freshnessAssessment);
+    if (hasEvidence) evidenceCount += 1;
+
+    const assessment = item.freshnessAssessment?.assessment;
+    const expired = Boolean(item.effectiveExpiry?.date && item.effectiveExpiry.date < today);
+    if (expired || assessment === "use_soon" || assessment === "spoiled") attentionCount += 1;
+  }
+
+  return {
+    totalCount: pantry.length,
+    evidenceCount,
+    attentionCount,
+    unknownCount: pantry.length - evidenceCount,
+  };
+}
+
+function missingInformationPrompts(statistics: HouseholdStatistics): string[] {
+  const prompts: string[] = [];
+  const spendingDifference = statistics.spending.receiptLineDifferenceMinor;
+  if (spendingDifference !== 0) {
+    prompts.push(
+      `Review receipt lines or receipt-level adjustments to explain the ${euro(Math.abs(spendingDifference))} difference.`,
+    );
+  }
+
+  const availableNutrition = statistics.availableNutrition;
+  const missingNutritionLots = availableNutrition?.status === "incomplete"
+    ? Math.max(0, availableNutrition.lotCount - availableNutrition.completeLotCount)
+    : 0;
+  if (missingNutritionLots > 0) {
+    prompts.push(
+      `Add nutrition information for ${missingNutritionLots} pantry lot${missingNutritionLots === 1 ? "" : "s"} to improve available-food nutrition.`,
+    );
+  }
+
+  const mealCost = statistics.mealCost?.household;
+  const missingMealCosts = mealCost?.status === "incomplete"
+    ? Math.max(0, mealCost.mealCount - mealCost.completeMealCount)
+    : 0;
+  if (missingMealCosts > 0) {
+    prompts.push(
+      `Add cost evidence for ${missingMealCosts} recorded meal${missingMealCosts === 1 ? "" : "s"} to complete household meal costs.`,
+    );
+  }
+
+  const nutrition = statistics.nutrition?.household;
+  const missingMealNutrition = nutrition?.status === "incomplete"
+    ? Math.max(0, nutrition.mealCount - nutrition.completeMealCount)
+    : 0;
+  if (missingMealNutrition > 0) {
+    prompts.push(
+      `Add nutrition evidence for ${missingMealNutrition} recorded meal${missingMealNutrition === 1 ? "" : "s"} to complete household meal nutrition.`,
+    );
+  }
+
+  return prompts;
+}
+
+export function StatisticsOverview(props: {
+  statistics: HouseholdStatistics;
+  pantry: readonly PantryItem[];
+  currentMemberId?: string;
+}) {
+  const spendingMaximum = Math.max(
+    props.statistics.spending.receiptTotalMinor,
+    props.statistics.spending.confirmedLineTotalMinor,
+    0,
+  );
+  const spendingDifference = props.statistics.spending.receiptLineDifferenceMinor;
+  const outcomeUnits = statisticUnits.filter((unit) => (
+    props.statistics.foodUse.some((item) => item.unit === unit)
+    || props.statistics.waste.some((item) => item.unit === unit)
+  ));
+  const personalMealCost = props.statistics.mealCost?.members
+    .find((member) => member.memberId === props.currentMemberId);
+  const personalNutrition = props.statistics.nutrition?.members
+    .find((member) => member.memberId === props.currentMemberId);
+  const hasMealEvidence = Boolean(props.statistics.mealCost || props.statistics.nutrition);
+  const informationPrompts = missingInformationPrompts(props.statistics);
+  const pantryFreshness = pantryFreshnessSummary(props.pantry);
+  const differenceLabel = spendingDifference === 0
+    ? "Receipt and confirmed-line totals agree."
+    : `Receipt evidence differs by ${euro(Math.abs(spendingDifference))}. Pending lines or receipt-level adjustments may contribute.`;
+
+  return (
+    <View style={styles.statisticsOverview}>
+      <View style={styles.statisticsSummaryCard}>
+        <Text style={styles.strong}>Spending at a glance</Text>
+        <StatisticBar
+          label="Receipt spend"
+          displayValue={euro(props.statistics.spending.receiptTotalMinor)}
+          value={props.statistics.spending.receiptTotalMinor}
+          maximum={spendingMaximum}
+        />
+        <StatisticBar
+          label="Confirmed line total"
+          displayValue={euro(props.statistics.spending.confirmedLineTotalMinor)}
+          value={props.statistics.spending.confirmedLineTotalMinor}
+          maximum={spendingMaximum}
+          muted
+        />
+        <Text
+          accessibilityLabel={differenceLabel}
+          style={spendingDifference === 0 ? styles.note : styles.warningText}
+        >
+          {differenceLabel}
+        </Text>
+      </View>
+
+      <View style={styles.statisticsSummaryCard}>
+        <Text style={styles.strong}>Food outcomes</Text>
+        {outcomeUnits.length === 0 ? (
+          <Text accessibilityLabel="Food outcomes. No use or discard movements recorded." style={styles.note}>
+            No use or discard movements recorded.
+          </Text>
+        ) : outcomeUnits.map((unit) => {
+          const used = props.statistics.foodUse.find((item) => item.unit === unit);
+          const discarded = props.statistics.waste.find((item) => item.unit === unit);
+          const usedQuantity = used?.quantity ?? 0;
+          const discardedQuantity = discarded?.quantity ?? 0;
+          const maximum = Math.max(usedQuantity, discardedQuantity, 0);
+          const title = statisticUnitTitle(unit);
+          return (
+            <View key={unit} style={styles.statisticOutcomeGroup}>
+              <Text style={styles.note}>{title}</Text>
+              <StatisticBar
+                label={`Food used · ${title}`}
+                displayValue={`${statisticOutcomeQuantity(usedQuantity, unit)} · ${used?.movementCount ?? 0} movement${(used?.movementCount ?? 0) === 1 ? "" : "s"}`}
+                value={usedQuantity}
+                maximum={maximum}
+              />
+              <StatisticBar
+                label={`Food discarded · ${title}`}
+                displayValue={`${statisticOutcomeQuantity(discardedQuantity, unit)} · ${discarded?.movementCount ?? 0} movement${(discarded?.movementCount ?? 0) === 1 ? "" : "s"}`}
+                value={discardedQuantity}
+                maximum={maximum}
+                muted
+              />
+            </View>
+          );
+        })}
+      </View>
+
+      <View style={styles.statisticsSummaryCard}>
+        <Text style={styles.strong}>Pantry freshness</Text>
+        {pantryFreshness.totalCount === 0 ? (
+          <Text accessibilityLabel="Pantry freshness. No pantry stock available." style={styles.note}>
+            No pantry stock available.
+          </Text>
+        ) : (
+          <>
+            <StatisticBar
+              label="Freshness or expiry evidence"
+              displayValue={`${pantryFreshness.evidenceCount}/${pantryFreshness.totalCount} lots covered`}
+              value={pantryFreshness.evidenceCount}
+              maximum={pantryFreshness.totalCount}
+            />
+            <StatisticBar
+              label="Needs attention"
+              displayValue={`${pantryFreshness.attentionCount}/${pantryFreshness.totalCount} lots`}
+              value={pantryFreshness.attentionCount}
+              maximum={pantryFreshness.totalCount}
+              muted
+            />
+            {pantryFreshness.unknownCount > 0 ? (
+              <Text
+                accessibilityLabel={`Pantry freshness evidence missing for ${pantryFreshness.unknownCount} lot${pantryFreshness.unknownCount === 1 ? "" : "s"}.`}
+                style={styles.note}
+              >
+                {pantryFreshness.unknownCount} lot{pantryFreshness.unknownCount === 1 ? " has" : "s have"} no freshness or expiry evidence.
+              </Text>
+            ) : (
+              <Text accessibilityLabel="Pantry freshness evidence covers every current lot." style={styles.note}>
+                Freshness or expiry evidence covers every current lot.
+              </Text>
+            )}
+          </>
+        )}
+      </View>
+
+      <View style={styles.statisticsSummaryCard}>
+        <Text style={styles.strong}>Meal evidence</Text>
+        {!hasMealEvidence ? (
+          <Text accessibilityLabel="Meal evidence. No meal cost or nutrition evidence recorded." style={styles.note}>
+            No meal cost or nutrition evidence recorded.
+          </Text>
+        ) : null}
+        {props.statistics.mealCost ? (
+          <StatisticBar
+            label="Household meal cost evidence"
+            displayValue={mealEvidenceLabel(
+              props.statistics.mealCost.household.completeMealCount,
+              props.statistics.mealCost.household.mealCount,
+              props.statistics.mealCost.household.status,
+            )}
+            value={props.statistics.mealCost.household.completeMealCount}
+            maximum={props.statistics.mealCost.household.mealCount}
+          />
+        ) : null}
+        {props.statistics.mealCost && props.currentMemberId ? (
+          <StatisticBar
+            label="Your meal cost evidence"
+            displayValue={personalMealCost
+              ? mealEvidenceLabel(
+                personalMealCost.completeMealCount,
+                personalMealCost.mealCount,
+                personalMealCost.status,
+              )
+              : "No meals recorded"}
+            value={personalMealCost?.completeMealCount ?? 0}
+            maximum={personalMealCost?.mealCount ?? 0}
+            muted
+          />
+        ) : null}
+        {props.statistics.nutrition ? (
+          <StatisticBar
+            label="Household nutrition evidence"
+            displayValue={mealEvidenceLabel(
+              props.statistics.nutrition.household.completeMealCount,
+              props.statistics.nutrition.household.mealCount,
+              props.statistics.nutrition.household.status,
+              props.statistics.nutrition.household.estimatedMealCount,
+            )}
+            value={props.statistics.nutrition.household.completeMealCount}
+            maximum={props.statistics.nutrition.household.mealCount}
+          />
+        ) : null}
+        {props.statistics.nutrition && props.currentMemberId ? (
+          <StatisticBar
+            label="Your nutrition evidence"
+            displayValue={personalNutrition
+              ? mealEvidenceLabel(
+                personalNutrition.completeMealCount,
+                personalNutrition.mealCount,
+                personalNutrition.status,
+                personalNutrition.estimatedMealCount,
+              )
+              : "No meals recorded"}
+            value={personalNutrition?.completeMealCount ?? 0}
+            maximum={personalNutrition?.mealCount ?? 0}
+            muted
+          />
+        ) : null}
+      </View>
+
+      {informationPrompts.length > 0 ? (
+        <View style={styles.statisticsSummaryCard}>
+          <Text style={styles.strong}>Missing information</Text>
+          {informationPrompts.map((prompt) => (
+            <Text key={prompt} style={styles.note}>• {prompt}</Text>
+          ))}
+        </View>
+      ) : null}
+    </View>
+  );
+}

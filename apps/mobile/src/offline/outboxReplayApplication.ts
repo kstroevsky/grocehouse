@@ -1,7 +1,13 @@
 import type { StocktakeSession } from "@groceries/domain";
-import type { ConfirmDraftResult, PantryItem, RecoveryPhoto, ReviewDraft } from "../api";
+import type { MinimumStockRule, ShoppingIntent, RecurringShoppingSuggestion, ConfirmDraftResult, PantryItem, PreparedDishSummary, RecoveryPhoto, ReviewDraft } from "../api";
 import { confirmationSessionTransition, type ReplayDispatchResult } from "./outbox";
 import { appendRecoveryPhotoForDraft, replaceRecoveryPhotosForDraft } from "../receipts/intake/receiptRecoveryState";
+
+export interface ReconciledShoppingState {
+  rules: MinimumStockRule[];
+  intents: ShoppingIntent[];
+  recurringSuggestions: RecurringShoppingSuggestion[];
+}
 
 export interface ReplayApplicationSession {
   id: string;
@@ -21,6 +27,8 @@ export interface OutboxReplayApplicationRuntime<
   activeReceiptSession(): Promise<Session | null>;
   isActiveReceiptSession(sessionId: string): boolean;
   replacePantryCache(pantry: PantryItem[]): Promise<void>;
+  reconcileShopping?(state: ReconciledShoppingState, operationId: string): void;
+  reconcilePreparedDishes?(dishes: PreparedDishSummary[], operationId: string): void;
   renewReceiptConfirmationOperation(sessionId: string, expectedOperationId: string): Promise<unknown>;
   completeReceiptSession(sessionId: string): Promise<string | null>;
   releaseReceiptSource(uri: string): void;
@@ -43,13 +51,39 @@ export function createOutboxReplayApplication<
   async function apply(
     dispatched: ReplayDispatchResult,
     row: { operation_id: string },
-  ): Promise<void> {
-    if (dispatched.kind === "receipt_draft_create") {
+  ): Promise<void | (() => void)> {
+    if (dispatched.kind === "shopping_command") {
+      const result = dispatched.result as ReconciledShoppingState;
+      return () => runtime.reconcileShopping?.(result, row.operation_id);
+    }
+    if (dispatched.kind === "preparation_command") {
+      const result = dispatched.result as { pantry: PantryItem[]; preparedDishes: PreparedDishSummary[] };
+      await runtime.replacePantryCache(result.pantry);
+      return () => runtime.reconcilePreparedDishes?.(result.preparedDishes, row.operation_id);
+    }
+
+    if (dispatched.kind === "receipt_draft_create" || dispatched.kind === "receipt_manual_draft_create" || dispatched.kind === "receipt_manual_intake_recover") {
       const nextDraft = dispatched.result as ReviewDraft;
+      const prior = await runtime.receiptSession(dispatched.payload.sessionId);
       await runtime.markReceiptForReview({
         sessionId: dispatched.payload.sessionId,
         serverDraftId: nextDraft.id,
       });
+      if (nextDraft.status === "confirmed") {
+        const source = await runtime.completeReceiptSession(dispatched.payload.sessionId);
+        if (runtime.isActiveReceiptSession(dispatched.payload.sessionId)) {
+          runtime.setActiveSession(null);
+          runtime.setActiveDraft(null);
+          runtime.updateRecoveryPhotos(() => []);
+          runtime.updateRecoveryUpload(() => null);
+          runtime.setMessage("Purchase already saved to Kitchen");
+          runtime.setScreen("kitchen");
+        }
+        if (source && dispatched.kind !== "receipt_manual_draft_create") {
+          return () => runtime.releaseReceiptSource(source);
+        }
+        return;
+      }
       const [nextSession, currentSession] = await Promise.all([
         runtime.receiptSession(dispatched.payload.sessionId),
         runtime.activeReceiptSession(),
@@ -59,8 +93,13 @@ export function createOutboxReplayApplication<
         && currentSession?.id === dispatched.payload.sessionId
         && nextSession?.server_draft_id === nextDraft.id
       ) {
-        runtime.setActiveDraft(nextDraft);
+        if (dispatched.kind === "receipt_draft_create" || !prior?.server_draft_id || runtime.activeDraftId() !== nextDraft.id) {
+          runtime.setActiveDraft(nextDraft);
+        }
         runtime.setActiveSession(nextSession);
+        if (dispatched.kind === "receipt_manual_intake_recover") {
+          runtime.setMessage("Receipt review loaded from the server. Its lines may differ from your manual entries. Check them before confirming.");
+        }
       }
       return;
     }
@@ -134,7 +173,8 @@ export function createOutboxReplayApplication<
     }
 
     if (
-      dispatched.kind === "receipt_recovery_assignment"
+      dispatched.kind === "receipt_line_quantity"
+      || dispatched.kind === "receipt_recovery_assignment"
       || dispatched.kind === "receipt_recovery_rejection"
     ) {
       const result = dispatched.result as { draft: ReviewDraft; recoveryPhotos: RecoveryPhoto[] };
@@ -159,6 +199,8 @@ export function createOutboxReplayApplication<
       runtime.updateRecoveryUpload((current) => current?.operationId === row.operation_id ? null : current);
       return;
     }
+
+    if (dispatched.kind === "receipt_retry_action" || dispatched.kind === "receipt_review_control_press") return;
 
     await runtime.replacePantryCache(dispatched.result as PantryItem[]);
   }

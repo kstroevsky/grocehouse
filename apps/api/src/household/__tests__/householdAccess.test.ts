@@ -972,8 +972,9 @@ test("matching metrics read model matches public reads and stays household scope
   context.after(() => app.close());
 
   const firstDraft = await createDraft(app, accessA, "metrics-household-0001");
-  await createDraft(app, accessA, "metrics-household-0002", "kaufland");
-  await createDraft(app, accessC, "metrics-household-0003");
+  const secondDraft = await createDraft(app, accessA, "metrics-household-0002");
+  const thirdDraft = await createDraft(app, accessA, "metrics-household-0003", "kaufland");
+  const otherHouseholdDraft = await createDraft(app, accessC, "metrics-household-0003");
 
   await db.query(
     `UPDATE matching_session_metrics
@@ -1002,10 +1003,121 @@ test("matching metrics read model matches public reads and stays household scope
             barcode_scan_count=7,
             external_search_count=8,
             manual_query_chars=9,
-            review_completed_at=now(),
-            review_duration_ms=2000
+            review_completed_at='2026-11-01T10:00:02Z',
+            review_duration_ms=2000,
+            created_at='2026-11-01T10:00:00Z'
       WHERE receipt_draft_id=$1 AND household_id=$2`,
     [firstDraft.id, householdOne],
+  );
+  await db.query(
+    `UPDATE matching_session_metrics
+        SET eligible_stock_line_count=2,
+            repeat_alias_eligible_count=2,
+            repeat_alias_hit_count=2,
+            automatic_preselection_count=2,
+            wrong_preselection_count=0,
+            correction_count=1,
+            barcode_scan_count=1,
+            external_search_count=0,
+            manual_query_chars=0,
+            review_completed_at='2026-11-02T10:00:01Z',
+            review_duration_ms=1000,
+            created_at='2026-11-02T10:00:00Z'
+      WHERE receipt_draft_id=$1 AND household_id=$2`,
+    [secondDraft.id, householdOne],
+  );
+  await db.query(
+    `INSERT INTO receipt_intakes
+      (id, household_id, client_intake_id, source_id, draft_id, created_by_member_id, state, created_at, updated_at, completed_at)
+     SELECT timing.intake_id, $4, timing.client_intake_id, draft.source_id, draft.id, $5, 'completed',
+            timing.created_at, timing.completed_at, timing.completed_at
+       FROM (VALUES
+         ('metrics-intake-first','metrics-intake-first',$1::text,'2026-11-01T09:59:56Z'::timestamptz,'2026-11-01T10:00:00Z'::timestamptz),
+         ('metrics-intake-repeat','metrics-intake-repeat',$2::text,'2026-11-02T09:59:58.5Z'::timestamptz,'2026-11-02T10:00:00Z'::timestamptz),
+         ('metrics-intake-third','metrics-intake-third',$3::text,'2026-11-03T09:59:58Z'::timestamptz,'2026-11-03T10:00:00Z'::timestamptz)
+       ) AS timing(intake_id, client_intake_id, draft_id, created_at, completed_at)
+       JOIN receipt_drafts draft
+         ON draft.id=timing.draft_id AND draft.household_id=$4`,
+    [firstDraft.id, secondDraft.id, thirdDraft.id, householdOne, memberA],
+  );
+  await db.query(
+    `INSERT INTO receipt_intakes
+      (id, household_id, client_intake_id, source_id, draft_id, created_by_member_id, state, created_at, updated_at, completed_at)
+     SELECT 'metrics-intake-other',$1,'metrics-intake-other',source_id,id,$3,'completed',
+            '2026-11-01T09:59:55Z'::timestamptz,'2026-11-01T10:00:00Z'::timestamptz,'2026-11-01T10:00:00Z'::timestamptz
+       FROM receipt_drafts
+      WHERE household_id=$1 AND id=$2`,
+    [householdTwo, otherHouseholdDraft.id, memberC],
+  );
+  await db.query(
+    `INSERT INTO operation_intents
+      (id, kind, payload_hash, state, result_json, original_event_at, household_id, client_operation_id)
+     VALUES
+      ('metrics-edit-first-amount-1','receipt_line_amount','hash:first:amount:1','committed',$1::jsonb,now(),$4,'metrics-edit-first-amount-1'),
+      ('metrics-edit-first-amount-2','receipt_line_amount','hash:first:amount:2','committed',$1::jsonb,now(),$4,'metrics-edit-first-amount-2'),
+      ('metrics-edit-first-total-1','receipt_printed_total','hash:first:total:1','committed',$1::jsonb,now(),$4,'metrics-edit-first-total-1'),
+      ('metrics-edit-repeat-amount-1','receipt_line_amount','hash:repeat:amount:1','committed',$2::jsonb,now(),$4,'metrics-edit-repeat-amount-1'),
+      ('metrics-edit-other-total-1','receipt_printed_total','hash:other:total:1','committed',$3::jsonb,now(),$5,'metrics-edit-other-total-1'),
+      ('metrics-confirm-first-1','confirm_purchase','hash:first:confirm:1','committed',$6::jsonb,now(),$4,'metrics-confirm-first-1'),
+      ('metrics-confirm-first-2','confirm_purchase','hash:first:confirm:2','committed',$6::jsonb,now(),$4,'metrics-confirm-first-2'),
+      ('metrics-confirm-repeat-1','confirm_purchase','hash:repeat:confirm:1','committed',$7::jsonb,now(),$4,'metrics-confirm-repeat-1'),
+      ('metrics-confirm-other-1','confirm_purchase','hash:other:confirm:1','committed',$8::jsonb,now(),$5,'metrics-confirm-other-1')`,
+    [
+      JSON.stringify({ draft: { id: firstDraft.id } }),
+      JSON.stringify({ draft: { id: secondDraft.id } }),
+      JSON.stringify({ draft: { id: otherHouseholdDraft.id } }),
+      householdOne,
+      householdTwo,
+      JSON.stringify({ receiptDraftId: firstDraft.id }),
+      JSON.stringify({ receiptDraftId: secondDraft.id }),
+      JSON.stringify({ receiptDraftId: otherHouseholdDraft.id }),
+    ],
+  );
+  await db.query(
+    `UPDATE operation_intents
+        SET result_json=result_json || '{"fullyConfirmed":false}'::jsonb
+      WHERE id='metrics-confirm-first-1' AND household_id=$1`,
+    [householdOne],
+  );
+  // metrics-confirm-first-2 deliberately omits fullyConfirmed to cover legacy full-confirmation results.
+  await db.query(
+    `INSERT INTO operation_intents
+      (id, kind, payload_hash, state, result_json, original_event_at, household_id, client_operation_id)
+     VALUES
+      ('metrics-action-first-product','receipt_product_resolution','hash:first:product','committed',$1::jsonb,now(),$3,'metrics-action-first-product'),
+      ('metrics-action-first-duplicate','receipt_duplicate_review','hash:first:duplicate','committed',$1::jsonb,now(),$3,'metrics-action-first-duplicate'),
+      ('metrics-action-repeat-external','receipt_external_product_choose','hash:repeat:external','committed',$2::jsonb,now(),$3,'metrics-action-repeat-external'),
+      ('metrics-action-repeat-recovery','receipt_recovery_assignment','hash:repeat:recovery','committed',$2::jsonb,now(),$3,'metrics-action-repeat-recovery')`,
+    [
+      JSON.stringify({ draft: { id: firstDraft.id } }),
+      JSON.stringify({ draft: { id: secondDraft.id } }),
+      householdOne,
+    ],
+  );
+  await db.query(
+    `INSERT INTO receipt_recovery_photos
+      (id, household_id, receipt_draft_id, client_photo_id, media_storage_key, original_name,
+       content_type, size_bytes, sha256, created_by_member_id)
+     VALUES
+      ('metrics-photo-first-1',$1,$2,'photo-first-1','media:first:1','first.jpg','image/jpeg',1,'sha:first:1',$5),
+      ('metrics-photo-repeat-1',$1,$3,'photo-repeat-1','media:repeat:1','repeat.jpg','image/jpeg',1,'sha:repeat:1',$5),
+      ('metrics-photo-other-1',$4,$6,'photo-other-1','media:other:1','other.jpg','image/jpeg',1,'sha:other:1',$7)`,
+    [householdOne, firstDraft.id, secondDraft.id, householdTwo, memberA, otherHouseholdDraft.id, accessC.memberId],
+  );
+  await db.query(
+    `INSERT INTO operation_intents
+      (id, kind, payload_hash, state, result_json, original_event_at, household_id, client_operation_id)
+     VALUES
+      ('metrics-retry-first-queued','receipt_retry_action','hash:first:retry:queued','committed',$1::jsonb,now(),$4,'metrics-retry-first-queued'),
+      ('metrics-retry-first-detection','receipt_retry_action','hash:first:retry:detection','committed',$2::jsonb,now(),$4,'metrics-retry-first-detection'),
+      ('metrics-retry-other-queued','receipt_retry_action','hash:other:retry:queued','committed',$3::jsonb,now(),$5,'metrics-retry-other-queued')`,
+    [
+      JSON.stringify({ action: "queued_changes" }),
+      JSON.stringify({ action: "recovery_photo_detection", receiptDraftId: firstDraft.id, photoId: "photo-first-1" }),
+      JSON.stringify({ action: "queued_changes" }),
+      householdOne,
+      householdTwo,
+    ],
   );
 
   const first = await app.inject({ method: "GET", url: "/matching-metrics", headers: headers(accessB) });
@@ -1017,22 +1129,139 @@ test("matching metrics read model matches public reads and stays household scope
   assert.deepEqual(first.json(), firstDirect);
   assert.deepEqual(second.json(), secondDirect);
   assert.deepEqual(firstDirect, {
-    sessions: 2,
-    eligibleStockLines: 5,
-    repeatAliasEligible: 4,
-    repeatAliasHits: 3,
-    repeatAliasHitRate: 0.75,
-    automaticPreselections: 2,
+    sessions: 3,
+    eligibleStockLines: 7,
+    repeatAliasEligible: 6,
+    repeatAliasHits: 5,
+    repeatAliasHitRate: 5 / 6,
+    automaticPreselections: 4,
     wrongPreselections: 1,
-    falsePreselectionRate: 0.5,
-    corrections: 6,
-    barcodeScans: 7,
+    falsePreselectionRate: 0.25,
+    corrections: 7,
+    lineAmountEdits: 3,
+    printedTotalEdits: 1,
+    confirmationActions: 3,
+    partialConfirmationActions: 1,
+    finalConfirmationActions: 2,
+    recoveryPhotos: 2,
+    retryActions: 2,
+    queuedReceiptRetryActions: 1,
+    recoveryPhotoDetectionRetryActions: 1,
+    barcodeScans: 8,
     externalSearches: 8,
+    trackedInterventions: 30,
+    medianTrackedInterventionsPerReceipt: 6,
+    reviewControlPresses: 0,
+    medianReviewControlPressesPerReceipt: 0,
+    reviewTextEntryCharacters: 0,
     manualQueryCharacters: 9,
-    completedReviews: 1,
-    averageReviewDurationMs: 2000,
+    completedReviews: 2,
+    averageReviewDurationMs: 1500,
+    averageIntakeToReviewReadyMs: 2500,
+    averageIntakeToConfirmationMs: 4250,
+    retailerCohorts: {
+      first: {
+        sessions: 2,
+        eligibleStockLines: 5,
+        repeatAliasEligible: 4,
+        repeatAliasHits: 3,
+        repeatAliasHitRate: 0.75,
+        automaticPreselections: 2,
+        wrongPreselections: 1,
+        falsePreselectionRate: 0.5,
+        corrections: 6,
+        lineAmountEdits: 2,
+        printedTotalEdits: 1,
+        confirmationActions: 2,
+        partialConfirmationActions: 1,
+        finalConfirmationActions: 1,
+        recoveryPhotos: 1,
+        barcodeScans: 7,
+        externalSearches: 8,
+        trackedInterventions: 24,
+        medianTrackedInterventionsPerReceipt: 12,
+        reviewControlPresses: 0,
+        medianReviewControlPressesPerReceipt: 0,
+        reviewTextEntryCharacters: 0,
+        manualQueryCharacters: 9,
+        completedReviews: 1,
+        averageReviewDurationMs: 2000,
+        averageIntakeToReviewReadyMs: 3000,
+        averageIntakeToConfirmationMs: 6000,
+      },
+      repeat: {
+        sessions: 1,
+        eligibleStockLines: 2,
+        repeatAliasEligible: 2,
+        repeatAliasHits: 2,
+        repeatAliasHitRate: 1,
+        automaticPreselections: 2,
+        wrongPreselections: 0,
+        falsePreselectionRate: 0,
+        corrections: 1,
+        lineAmountEdits: 1,
+        printedTotalEdits: 0,
+        confirmationActions: 1,
+        partialConfirmationActions: 0,
+        finalConfirmationActions: 1,
+        recoveryPhotos: 1,
+        barcodeScans: 1,
+        externalSearches: 0,
+        trackedInterventions: 6,
+        medianTrackedInterventionsPerReceipt: 6,
+        reviewControlPresses: 0,
+        medianReviewControlPressesPerReceipt: 0,
+        reviewTextEntryCharacters: 0,
+        manualQueryCharacters: 0,
+        completedReviews: 1,
+        averageReviewDurationMs: 1000,
+        averageIntakeToReviewReadyMs: 1500,
+        averageIntakeToConfirmationMs: 2500,
+      },
+    },
   });
   assert.equal(secondDirect.sessions, 1);
+  assert.equal(secondDirect.lineAmountEdits, 0);
+  assert.equal(secondDirect.printedTotalEdits, 1);
+  assert.equal(secondDirect.confirmationActions, 1);
+  assert.equal(secondDirect.partialConfirmationActions, 0);
+  assert.equal(secondDirect.finalConfirmationActions, 1);
+  assert.equal(secondDirect.recoveryPhotos, 1);
+  assert.equal(secondDirect.trackedInterventions, 3);
+  assert.equal(secondDirect.medianTrackedInterventionsPerReceipt, 3);
+  assert.equal(secondDirect.reviewControlPresses, 0);
+  assert.equal(secondDirect.medianReviewControlPressesPerReceipt, 0);
+  assert.equal(secondDirect.reviewTextEntryCharacters, 0);
+  assert.equal(secondDirect.retryActions, 1);
+  assert.equal(secondDirect.queuedReceiptRetryActions, 1);
+  assert.equal(secondDirect.recoveryPhotoDetectionRetryActions, 0);
+  assert.equal(secondDirect.averageIntakeToReviewReadyMs, 5000);
+  assert.equal(secondDirect.retailerCohorts.first.sessions, 1);
+  assert.equal(secondDirect.retailerCohorts.first.lineAmountEdits, 0);
+  assert.equal(secondDirect.retailerCohorts.first.printedTotalEdits, 1);
+  assert.equal(secondDirect.retailerCohorts.repeat.sessions, 0);
+  const emptyDirect = await matchingMetricsSummary(db, "household:metrics-empty");
+  assert.equal(emptyDirect.sessions, 0);
+  assert.equal(emptyDirect.lineAmountEdits, 0);
+  assert.equal(emptyDirect.printedTotalEdits, 0);
+  assert.equal(emptyDirect.confirmationActions, 0);
+  assert.equal(emptyDirect.partialConfirmationActions, 0);
+  assert.equal(emptyDirect.finalConfirmationActions, 0);
+  assert.equal(emptyDirect.recoveryPhotos, 0);
+  assert.equal(emptyDirect.trackedInterventions, 0);
+  assert.equal(emptyDirect.medianTrackedInterventionsPerReceipt, null);
+  assert.equal(emptyDirect.reviewControlPresses, 0);
+  assert.equal(emptyDirect.medianReviewControlPressesPerReceipt, null);
+  assert.equal(emptyDirect.reviewTextEntryCharacters, 0);
+  assert.equal(emptyDirect.retryActions, 0);
+  assert.equal(emptyDirect.queuedReceiptRetryActions, 0);
+  assert.equal(emptyDirect.recoveryPhotoDetectionRetryActions, 0);
+  assert.equal(emptyDirect.repeatAliasHitRate, null);
+  assert.equal(emptyDirect.falsePreselectionRate, null);
+  assert.equal(emptyDirect.averageIntakeToReviewReadyMs, null);
+  assert.equal(emptyDirect.averageIntakeToConfirmationMs, null);
+  assert.equal(emptyDirect.retailerCohorts.first.sessions, 0);
+  assert.equal(emptyDirect.retailerCohorts.repeat.sessions, 0);
 
   const snapshot = await app.inject({ method: "GET", url: "/household/snapshot", headers: headers(accessB) });
   assert.equal(snapshot.statusCode, 200, snapshot.body);

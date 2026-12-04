@@ -1,4 +1,5 @@
 import type { ReceiptLineCandidate } from "@groceries/domain";
+import type { ReceiptLineQuantityCorrection, ReceiptReviewControlPressAction } from "@groceries/contracts";
 import type {
   ExternalProductCandidate,
   ProductDetail,
@@ -7,6 +8,7 @@ import type {
   RecoveryPhoto,
   ReviewDraft,
 } from "../../api";
+import type { ReceiptReviewControlPressPayload, ReceiptRetryActionPayload } from "../../offline/outbox";
 import type {
   ReceiptProductLookupOperationKind,
   ReceiptProductLookupResult,
@@ -20,6 +22,8 @@ interface ReceiptSessionIdentity {
 }
 
 interface ReceiptReviewQueue {
+  recordReviewControlPress(payload: ReceiptReviewControlPressPayload): Promise<void>;
+  recordRetryAction(payload: ReceiptRetryActionPayload): Promise<void>;
   queueReviewEdit(
     kind: ReceiptReviewOperationKind,
     payload: { draftId: string } & Record<string, unknown>,
@@ -76,12 +80,19 @@ function activeContext(runtime: ReceiptReviewWorkflowRuntime) {
 }
 
 export function createReceiptReviewWorkflow(runtime: ReceiptReviewWorkflowRuntime) {
-  async function savePrintedTotal(printedTotalMinor: number): Promise<void> {
+  async function recordControlPress(action: ReceiptReviewControlPressAction): Promise<void> {
+    const context = activeContext(runtime);
+    if (!context) return;
+    await runtime.queue.recordReviewControlPress({ draftId: context.draftId, action });
+  }
+
+  async function savePrintedTotal(printedTotalMinor: number, textEntryCharacters: number): Promise<void> {
     const context = activeContext(runtime);
     if (!context) return;
     const updated = await runtime.queue.queueReviewEdit("receipt_printed_total", {
       draftId: context.draftId,
       printedTotalMinor,
+      textEntryCharacters,
       reviewRevision: context.draft.reviewRevision,
     });
     if (!updated || !runtime.isCurrentDraft(context.sessionId, context.draftId)) return;
@@ -89,18 +100,39 @@ export function createReceiptReviewWorkflow(runtime: ReceiptReviewWorkflowRuntim
     runtime.setMessage("Updated printed receipt total");
   }
 
-  async function saveReviewedAmount(line: ReceiptLineCandidate, paidMinor: number): Promise<void> {
+  async function saveReviewedAmount(
+    line: ReceiptLineCandidate,
+    paidMinor: number,
+    textEntryCharacters: number,
+  ): Promise<void> {
     const context = activeContext(runtime);
     if (!context) return;
     const updated = await runtime.queue.queueReviewEdit("receipt_line_amount", {
       draftId: context.draftId,
       lineId: line.id,
       paidMinor,
+      textEntryCharacters,
       reviewRevision: context.draft.reviewRevision,
     });
     if (!updated || !runtime.isCurrentDraft(context.sessionId, context.draftId)) return;
     runtime.updateActiveDraft(updated);
     runtime.setMessage(`Reviewed ${line.rawText}`);
+  }
+
+  async function saveReviewedQuantity(line: ReceiptLineCandidate, correction: ReceiptLineQuantityCorrection, reviewRevision: number): Promise<void> {
+    const context = activeContext(runtime);
+    if (!context || context.draft.reviewRevision !== reviewRevision) {
+      throw new Error("Receipt changed while editing. Cancel and reopen the quantity editor.");
+    }
+    const updated = await runtime.queue.queueReviewEdit("receipt_line_quantity", {
+      draftId: context.draftId,
+      lineId: line.id,
+      ...correction,
+      reviewRevision,
+    });
+    if (!updated || !runtime.isCurrentDraft(context.sessionId, context.draftId)) return;
+    runtime.updateActiveDraft(updated);
+    runtime.setMessage(`Corrected quantity for ${line.rawText}`);
   }
 
   async function rememberProductIdentity(
@@ -254,6 +286,11 @@ export function createReceiptReviewWorkflow(runtime: ReceiptReviewWorkflowRuntim
   async function retryRecoveryPhotoDetection(photo: RecoveryPhoto): Promise<boolean> {
     const context = activeContext(runtime);
     if (!context) return false;
+    await runtime.queue.recordRetryAction({
+      action: "recovery_photo_detection",
+      draftId: context.draftId,
+      photoId: photo.clientPhotoId,
+    });
     await runtime.retryRecoveryPhotoDetection(context.draftId, photo.clientPhotoId);
     const photos = await runtime.fetchRecoveryPhotos(context.draftId);
     if (runtime.isCurrentDraft(context.sessionId, context.draftId)) {
@@ -320,8 +357,10 @@ export function createReceiptReviewWorkflow(runtime: ReceiptReviewWorkflowRuntim
   }
 
   return {
+    recordControlPress,
     savePrintedTotal,
     saveReviewedAmount,
+    saveReviewedQuantity,
     rememberProductIdentity,
     matchProductIdentity,
     lookupProductBarcode,

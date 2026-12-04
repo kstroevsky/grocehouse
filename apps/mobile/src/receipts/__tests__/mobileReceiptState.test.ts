@@ -105,5 +105,9 @@ test("active receipt draft ownership rejects stale draft updates after the activ
   assert.equal(draftState.current, currentSecondDraft);
 
   actions.updateActiveDraft(secondDraft);
-  assert.equal(draftState.current, secondDraft);
+  assert.equal(draftState.current, currentSecondDraft);
+
+  const newerSecondDraft = { ...currentSecondDraft, reviewRevision: 4 };
+  actions.updateActiveDraft(newerSecondDraft);
+  assert.equal(draftState.current, newerSecondDraft);
 });

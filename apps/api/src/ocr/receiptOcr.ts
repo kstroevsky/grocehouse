@@ -207,9 +207,9 @@ function extractPrintedTotal(observations: VisionObservation[]): { minor: number
   const sum = totalLabel.observation;
   const sumY = middleY(sum);
   const nearby = observations.filter((observation) => (
-    observation.x > 0.5
+    observation.x > sum.x + sum.width
     && middleY(observation) < sumY + 0.03
-    && middleY(observation) > sumY - 0.05
+    && middleY(observation) > sumY - 0.07
     && /\d/.test(observation.text)
   ));
   const prominent = nearby.filter((observation) => observation.height >= sum.height);
@@ -290,6 +290,16 @@ function parseReceiptLines(observations: VisionObservation[], printedTotalMinor:
   if (!totalLabel) throw new Error("OCR could not locate the receipt total label");
   const sum = totalLabel.observation;
   const sumY = middleY(sum);
+  const sumRight = sum.x + sum.width;
+  const totalAmount = observations
+    .filter((observation) => (
+      observation.x > sumRight
+      && middleY(observation) < sumY + 0.03
+      && middleY(observation) > sumY - 0.07
+      && /\d/.test(observation.text)
+    ))
+    .sort((a, b) => Math.abs(middleY(a) - sumY) - Math.abs(middleY(b) - sumY))[0];
+  const columnSplitX = totalAmount ? (sumRight + totalAmount.x) / 2 : 0.52;
   const headers = observations.filter((observation) => (
     middleY(observation) > sumY
     && (/^EUR$/i.test(observation.text.trim()) || /Preis\s+EUR/i.test(observation.text))
@@ -299,7 +309,7 @@ function parseReceiptLines(observations: VisionObservation[], printedTotalMinor:
 
   const labels = body
     .filter((observation) => (
-      observation.x < 0.52
+      observation.x < columnSplitX
       && /[A-Za-zÄÖÜäöü]/.test(observation.text)
       && !/^(Sie sparen|Preis\s+EUR|EUR$|Posten|\d+\s*[*xX])/i.test(observation.text.trim())
     ))
@@ -317,7 +327,7 @@ function parseReceiptLines(observations: VisionObservation[], printedTotalMinor:
   }
 
   const right = body
-    .filter((observation) => observation.x >= 0.52 && /\d/.test(observation.text))
+    .filter((observation) => observation.x >= columnSplitX && /\d/.test(observation.text))
     .sort((a, b) => middleY(b) - middleY(a));
   const chargeGroups: VisionObservation[][] = [];
   for (const observation of right) {

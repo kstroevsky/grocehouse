@@ -1,3 +1,4 @@
+import { householdScopedId } from "./accessContext.js";
 import type { Database, DatabaseSession } from "../db/client.js";
 import {
   HOUSEHOLD_BACKUP_TABLES,
@@ -194,7 +195,7 @@ function referencedProductIds(tables: Record<HouseholdBackupTable, HouseholdBack
   return [...ids].sort();
 }
 
-async function exportHouseholdBackupSnapshot(
+export async function exportHouseholdBackupSnapshot(
   db: DatabaseSession,
   householdId: string,
   exportedAt: Date,
@@ -468,7 +469,14 @@ function validateReferences(backup: HouseholdBackupV1): void {
   );
   tables.receipt_intakes.forEach((row, index) => {
     assertReference(row, "source_id", sourceIds, `receipt_intakes[${index}]`);
-    assertReference(row, "draft_id", draftIds, `receipt_intakes[${index}]`);
+    // An intake reserves its canonical draft identity before extraction creates the draft.
+    if (row.state === "completed") {
+      assertReference(row, "draft_id", draftIds, `receipt_intakes[${index}]`);
+    } else if (typeof row.client_intake_id !== "string"
+      || row.draft_id !== householdScopedId("draft", householdId, row.client_intake_id)
+      || draftIds.has(row.draft_id as string)) {
+      throw backupError(`receipt_intakes[${index}] has invalid reserved draft identity`);
+    }
     assertMemberReference(row, "created_by_member_id", memberIds, `receipt_intakes[${index}]`);
   });
   tables.receipt_extraction_attempts.forEach((row, index) => {

@@ -284,6 +284,29 @@ test("household transfer transport creates, resumes, chunks, and finalizes sessi
     missingChunkIndexes: [0],
     complete: false,
   };
+  const pendingOperation = {
+    operationId: "transfer-pending-0001",
+    kind: "consume",
+    payloadJson: '{"kind":"consume","lotId":"lot:one","quantity":1,"unit":"piece"}',
+    payloadHash: "fnv1a32:12345678",
+    eventAt: "2026-11-26T01:05:00.000Z",
+    state: "pending" as const,
+    attempts: 1,
+    lastError: "offline",
+    createdAt: "2026-11-26T01:05:00.000Z",
+  };
+  const pendingState = {
+    content: "mobile_outbox_v1" as const,
+    memberId: "member-transfer",
+    operations: [pendingOperation],
+  };
+  const pendingMedia = [{
+    operationId: "transfer-media-0001",
+    kind: "receipt_draft_create" as const,
+    sha256: "d".repeat(64),
+    sizeBytes: 3,
+    bytesBase64: "YWJj",
+  }];
 
   await withFetch(({ input, init }) => {
     const path = new URL(String(input)).pathname;
@@ -302,9 +325,9 @@ test("household transfer transport creates, resumes, chunks, and finalizes sessi
     if (path.endsWith("/household/transfer/imports/import-12345678/chunks/0")) {
       return jsonResponse({ chunk: { index: 0, sizeBytes: 3, sha256: "b".repeat(64) } });
     }
-    return jsonResponse({ result: { insertedRecords: 2, existingRecords: 5 } });
+    return jsonResponse({ result: { insertedRecords: 2, existingRecords: 5, pendingState, pendingMedia } });
   }, async (requests) => {
-    assert.deepEqual(await createHouseholdTransferExport(), exportSession);
+    assert.deepEqual(await createHouseholdTransferExport({ pendingOperations: [pendingOperation], pendingMedia }), exportSession);
     assert.equal((await fetchHouseholdTransferExportChunk(exportSession.sessionId, 0)).bytesBase64, "YWJj");
     assert.deepEqual(
       await createHouseholdTransferImport({ sizeBytes: 3, sha256: "c".repeat(64) }),
@@ -318,13 +341,28 @@ test("household transfer transport creates, resumes, chunks, and finalizes sessi
     assert.deepEqual(await finalizeHouseholdTransferImport(importSession.sessionId), {
       insertedRecords: 2,
       existingRecords: 5,
+      pendingState,
+      pendingMedia,
     });
 
     assert.equal(requests.length, 6);
+    assert.deepEqual(requestBody(requests[0]), { pendingOperations: [pendingOperation], pendingMedia });
     assert.deepEqual(requestBody(requests[2]), { sizeBytes: 3, sha256: "c".repeat(64) });
     assert.deepEqual(requestBody(requests[4]), { bytesBase64: "YWJj" });
     assert.equal(requests[5].init?.method, "POST");
   });
+});
+
+test("household transfer finalize accepts legacy results without pending state", async () => {
+  await withFetch(
+    () => jsonResponse({ result: { insertedRecords: 1, existingRecords: 4 } }),
+    async () => {
+      assert.deepEqual(await finalizeHouseholdTransferImport("import-legacy"), {
+        insertedRecords: 1,
+        existingRecords: 4,
+      });
+    },
+  );
 });
 
 test("recipe transport lists, loads, saves, previews, and cooks encoded recipe versions", async () => {
@@ -802,12 +840,13 @@ test("receipt confirmation preserves revision guards and an optional line subset
 test("printed receipt total edits preserve revision and replay identity", async () => {
   const draft = { id: "draft /one", reviewRevision: 7 };
   await withFetch(() => jsonResponse({ draft: { ...draft, printedTotal: { currency: "EUR", minor: 500 } } }), async (requests) => {
-    await updateDraftPrintedTotal(draft, 500, "printed-total-op-1", "2026-11-22T00:00:00.000Z");
+    await updateDraftPrintedTotal(draft, 500, "printed-total-op-1", "2026-11-22T00:00:00.000Z", 4);
 
     assert.equal(requestUrl(requests[0]).pathname.endsWith("/receipt-drafts/draft%20%2Fone/printed-total"), true);
     assert.equal(requests[0].init?.method, "PATCH");
     assert.deepEqual(requestBody(requests[0]), {
       printedTotalMinor: 500,
+      textEntryCharacters: 4,
       operationId: "printed-total-op-1",
       reviewRevision: 7,
       eventAt: "2026-11-22T00:00:00.000Z",

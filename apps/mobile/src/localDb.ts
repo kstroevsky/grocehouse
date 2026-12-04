@@ -27,6 +27,8 @@ export {
   activeReceiptSession,
   completeReceiptSession,
   createReceiptSession,
+  createManualReceiptSession,
+  queueManualReceiptRecovery,
   markReceiptForReview,
   reconcileReceiptDraftSession,
   receiptSourceOwned,
@@ -52,6 +54,12 @@ export {
   pendingOutbox,
   replaceReceiptDraftCreatePayload,
   recoverInterruptedOperations,
+  restoreHouseholdTransferPendingOutbox,
+  snapshotHouseholdTransferPendingOutbox,
   unresolvedOutbox,
 } from "./localDb/outboxStore";
-export type { OutboxRow } from "./localDb/outboxStore";
+export type {
+  HouseholdTransferPendingOperation,
+  HouseholdTransferPendingState,
+  OutboxRow,
+} from "./localDb/outboxStore";

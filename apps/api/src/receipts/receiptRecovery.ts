@@ -425,8 +425,8 @@ async function failRecoveryPhotoDetection(
   access: AccessContext,
   claim: { storageOperationId: string; runToken: string },
   error: unknown,
-): Promise<void> {
-  await db.transaction(async (tx) => {
+): Promise<boolean> {
+  return db.transaction(async (tx) => {
     await lockOperationKey(tx, claim.storageOperationId);
     const current = await tx.query<{
       state: string;
@@ -439,13 +439,14 @@ async function failRecoveryPhotoDetection(
     );
     const operation = current.rows[0];
     const started = operation ? jsonValue<{ runToken?: string }>(operation.result_json) : undefined;
-    if (!operation || operation.state !== "started" || started?.runToken !== claim.runToken) return;
+    if (!operation || operation.state !== "started" || started?.runToken !== claim.runToken) return false;
     await tx.query(
       `UPDATE operation_intents
           SET state='failed', result_json=$3::jsonb, updated_at=now()
         WHERE id=$1 AND household_id=$2`,
       [claim.storageOperationId, access.householdId, JSON.stringify({ error: errorText(error) })],
     );
+    return true;
   });
 }
 
@@ -489,13 +490,13 @@ async function continueRecoveryPhotoDetection(
       requireAccessibleProduct,
     );
   } catch (error) {
-    await failRecoveryPhotoDetection(
+    const failedCurrentAttempt = await failRecoveryPhotoDetection(
       db,
       access,
       { storageOperationId: claim.storageOperationId, runToken: claim.runToken },
       error,
     );
-    throw error;
+    if (!failedCurrentAttempt) throw error;
   }
 }
 

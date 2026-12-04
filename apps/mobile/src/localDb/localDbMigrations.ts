@@ -3,7 +3,7 @@ import { LEGACY_HOUSEHOLD_ID, LEGACY_MEMBER_ID } from "../household/accessContex
 import { activeReceiptSessionKey } from "./keys";
 import { recoveredOutboxState, serializeOutboxPayload, type OutboxState } from "../offline/outbox";
 
-const DB_VERSION = 6;
+const DB_VERSION = 7;
 
 export type LocalMigrationConnection = Pick<
   SQLiteDatabase,
@@ -305,6 +305,15 @@ export async function migrateLocalDatabase(db: LocalMigrationDatabase): Promise<
         );
       `);
       await writeSchemaVersion(transaction, 6);
+    });
+  }
+
+  if (currentVersion < 7) {
+    await db.withExclusiveTransactionAsync(async (transaction) => {
+      await transaction.execAsync(`
+        ALTER TABLE outbox_items ADD COLUMN next_retry_at TEXT;
+      `);
+      await writeSchemaVersion(transaction, 7);
     });
   }
 

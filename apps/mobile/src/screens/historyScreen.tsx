@@ -8,15 +8,79 @@ import type {
   HouseholdStatisticsNutrition,
   HouseholdStatisticsQuantity,
   MatchingMetrics,
+  MatchingMetricsCohort,
   MovementItem,
+  PantryItem,
   PriceHistoryItem,
   PurchaseItem,
 } from "../api";
 import { Button } from "../ui/appControls";
 import { styles } from "../ui/appStyles";
 import { euro, priceBasisLabel, quantity } from "../ui/displayFormatting";
+import { StatisticsOverview } from "../statistics/statisticsOverview";
 
 type HistoryItem = PurchaseItem | PriceHistoryItem | MovementItem;
+
+function matchingCorrectionsPerSession(metrics: MatchingMetricsCohort): string {
+  if (metrics.sessions === 0) return "Not measured";
+  return `${(metrics.corrections / metrics.sessions).toFixed(1)} (${metrics.corrections}/${metrics.sessions})`;
+}
+
+function trackedReceiptEdits(metrics: MatchingMetricsCohort): number | null {
+  if (metrics.lineAmountEdits === undefined || metrics.printedTotalEdits === undefined) return null;
+  return metrics.corrections + metrics.lineAmountEdits + metrics.printedTotalEdits;
+}
+
+function trackedReceiptEditsPerSession(metrics: MatchingMetricsCohort): string | null {
+  const edits = trackedReceiptEdits(metrics);
+  if (edits === null) return null;
+  if (metrics.sessions === 0) return "Not measured";
+  return `${(edits / metrics.sessions).toFixed(1)} (${edits}/${metrics.sessions})`;
+}
+
+function manualProductSearchCharactersPerSession(metrics: MatchingMetricsCohort): string {
+  if (metrics.sessions === 0) return "Not measured";
+  return `${(metrics.manualQueryCharacters / metrics.sessions).toFixed(1)} (${metrics.manualQueryCharacters}/${metrics.sessions})`;
+}
+
+function reviewTextEntryCharactersPerSession(metrics: MatchingMetricsCohort): string | null {
+  if (metrics.reviewTextEntryCharacters === undefined) return null;
+  if (metrics.sessions === 0) return "Not measured";
+  return `${(metrics.reviewTextEntryCharacters / metrics.sessions).toFixed(1)} (${metrics.reviewTextEntryCharacters}/${metrics.sessions})`;
+}
+
+function averageReviewDuration(metrics: MatchingMetricsCohort): string {
+  if (metrics.averageReviewDurationMs === null) return "Not measured";
+  return `${Math.round(metrics.averageReviewDurationMs / 1000)} s`;
+}
+
+function averageIntakeToReviewReady(metrics: MatchingMetricsCohort): string | null {
+  if (metrics.averageIntakeToReviewReadyMs === undefined) return null;
+  if (metrics.averageIntakeToReviewReadyMs === null) return "Not measured";
+  return `${Math.round(metrics.averageIntakeToReviewReadyMs / 1000)} s`;
+}
+
+function averageIntakeToConfirmation(metrics: MatchingMetricsCohort): string | null {
+  if (metrics.averageIntakeToConfirmationMs === undefined) return null;
+  if (metrics.averageIntakeToConfirmationMs === null) return "Not measured";
+  return `${Math.round(metrics.averageIntakeToConfirmationMs / 1000)} s`;
+}
+
+function medianTrackedInterventions(metrics: MatchingMetricsCohort): string | null {
+  if (metrics.medianTrackedInterventionsPerReceipt === undefined) return null;
+  if (metrics.medianTrackedInterventionsPerReceipt === null) return "Not measured";
+  return Number.isInteger(metrics.medianTrackedInterventionsPerReceipt)
+    ? String(metrics.medianTrackedInterventionsPerReceipt)
+    : metrics.medianTrackedInterventionsPerReceipt.toFixed(1);
+}
+
+function medianReviewControlPresses(metrics: MatchingMetricsCohort): string | null {
+  if (metrics.medianReviewControlPressesPerReceipt === undefined) return null;
+  if (metrics.medianReviewControlPressesPerReceipt === null) return "Not measured";
+  return Number.isInteger(metrics.medianReviewControlPressesPerReceipt)
+    ? String(metrics.medianReviewControlPressesPerReceipt)
+    : metrics.medianReviewControlPressesPerReceipt.toFixed(1);
+}
 
 function statisticQuantity(items: HouseholdStatisticsQuantity[]): string {
   if (items.length === 0) return "None recorded";
@@ -144,10 +208,12 @@ export function HistoryScreen(props: {
   statisticsLoading?: boolean;
   statisticsError?: string | null;
   currentMemberId?: string;
+  pantry?: readonly PantryItem[];
   matchingMetrics: MatchingMetrics | null;
   purchases: PurchaseItem[];
   prices: PriceHistoryItem[];
   movements: MovementItem[];
+  statisticsOnly?: boolean;
   onBack: () => void;
 }) {
   const personalMeals = props.statistics?.meals.members
@@ -156,7 +222,7 @@ export function HistoryScreen(props: {
     .find((member) => member.memberId === props.currentMemberId);
   const personalNutrition = props.statistics?.nutrition?.members
     .find((member) => member.memberId === props.currentMemberId);
-  const sections = [
+  const sections = props.statisticsOnly ? [] : [
     { title: "Purchases", data: props.purchases as HistoryItem[] },
     { title: "Paid prices", data: props.prices as HistoryItem[] },
     { title: "Movements", data: props.movements as HistoryItem[] },
@@ -174,76 +240,83 @@ export function HistoryScreen(props: {
         windowSize={7}
         ListHeaderComponent={(
           <>
-            <Text accessibilityRole="header" style={styles.title}>History</Text>
+            <Text accessibilityRole="header" style={styles.title}>{props.statisticsOnly ? "Statistics" : "History"}</Text>
             {props.statistics || props.statisticsLoading || props.statisticsError ? (
               <View style={styles.card}>
                 <Text style={styles.sectionTitle}>Recorded statistics</Text>
                 {props.statistics ? (
                   <>
+                    {props.statisticsOnly ? (
+                      <StatisticsOverview
+                        statistics={props.statistics}
+                        pantry={props.pantry ?? []}
+                        currentMemberId={props.currentMemberId}
+                      />
+                    ) : null}
                     <View style={styles.metricRow}>
-                      <Text style={styles.note}>Receipt spend</Text>
-                      <Text style={styles.strong}>{euro(props.statistics.spending.receiptTotalMinor)}</Text>
+                      <Text style={[styles.note, styles.metricLabel]}>Receipt spend</Text>
+                      <Text style={[styles.strong, styles.metricValue]}>{euro(props.statistics.spending.receiptTotalMinor)}</Text>
                     </View>
                     <View style={styles.metricRow}>
-                      <Text style={styles.note}>Confirmed line total</Text>
-                      <Text style={styles.strong}>{euro(props.statistics.spending.confirmedLineTotalMinor)}</Text>
+                      <Text style={[styles.note, styles.metricLabel]}>Confirmed line total</Text>
+                      <Text style={[styles.strong, styles.metricValue]}>{euro(props.statistics.spending.confirmedLineTotalMinor)}</Text>
                     </View>
                     <View style={styles.metricRow}>
-                      <Text style={styles.note}>Receipt-line difference</Text>
-                      <Text style={styles.strong}>{euro(props.statistics.spending.receiptLineDifferenceMinor)}</Text>
+                      <Text style={[styles.note, styles.metricLabel]}>Receipt-line difference</Text>
+                      <Text style={[styles.strong, styles.metricValue]}>{euro(props.statistics.spending.receiptLineDifferenceMinor)}</Text>
                     </View>
                     <View style={styles.metricRow}>
-                      <Text style={styles.note}>Recorded purchases · confirmed lines</Text>
-                      <Text style={styles.strong}>
+                      <Text style={[styles.note, styles.metricLabel]}>Recorded purchases · confirmed lines</Text>
+                      <Text style={[styles.strong, styles.metricValue]}>
                         {props.statistics.spending.purchaseCount} · {props.statistics.spending.confirmedLineCount}
                       </Text>
                     </View>
                     <View style={styles.metricRow}>
-                      <Text style={styles.note}>Food used</Text>
-                      <Text style={styles.strong}>{statisticQuantity(props.statistics.foodUse)}</Text>
+                      <Text style={[styles.note, styles.metricLabel]}>Food used</Text>
+                      <Text style={[styles.strong, styles.metricValue]}>{statisticQuantity(props.statistics.foodUse)}</Text>
                     </View>
                     <View style={styles.metricRow}>
-                      <Text style={styles.note}>Food discarded</Text>
-                      <Text style={styles.strong}>{statisticQuantity(props.statistics.waste)}</Text>
+                      <Text style={[styles.note, styles.metricLabel]}>Food discarded</Text>
+                      <Text style={[styles.strong, styles.metricValue]}>{statisticQuantity(props.statistics.waste)}</Text>
                     </View>
                     {props.statistics.availableNutrition ? (
                       <View style={styles.metricRow}>
-                        <Text style={styles.note}>Available pantry nutrition</Text>
-                        <Text style={styles.strong}>{statisticAvailableNutrition(props.statistics.availableNutrition)}</Text>
+                        <Text style={[styles.note, styles.metricLabel]}>Available pantry nutrition</Text>
+                        <Text style={[styles.strong, styles.metricValue]}>{statisticAvailableNutrition(props.statistics.availableNutrition)}</Text>
                       </View>
                     ) : null}
                     <View style={styles.metricRow}>
-                      <Text style={styles.note}>Household meals</Text>
-                      <Text style={styles.strong}>{statisticMeals(props.statistics.meals.household)}</Text>
+                      <Text style={[styles.note, styles.metricLabel]}>Household meals</Text>
+                      <Text style={[styles.strong, styles.metricValue]}>{statisticMeals(props.statistics.meals.household)}</Text>
                     </View>
                     {props.currentMemberId ? (
                       <View style={styles.metricRow}>
-                        <Text style={styles.note}>Your meals</Text>
-                        <Text style={styles.strong}>{statisticMeals(personalMeals)}</Text>
+                        <Text style={[styles.note, styles.metricLabel]}>Your meals</Text>
+                        <Text style={[styles.strong, styles.metricValue]}>{statisticMeals(personalMeals)}</Text>
                       </View>
                     ) : null}
                     {props.statistics.mealCost ? (
                       <View style={styles.metricRow}>
-                        <Text style={styles.note}>Household meal cost</Text>
-                        <Text style={styles.strong}>{statisticMealCost(props.statistics.mealCost.household)}</Text>
+                        <Text style={[styles.note, styles.metricLabel]}>Household meal cost</Text>
+                        <Text style={[styles.strong, styles.metricValue]}>{statisticMealCost(props.statistics.mealCost.household)}</Text>
                       </View>
                     ) : null}
                     {props.statistics.mealCost && props.currentMemberId ? (
                       <View style={styles.metricRow}>
-                        <Text style={styles.note}>Your meal cost</Text>
-                        <Text style={styles.strong}>{statisticMealCost(personalMealCost)}</Text>
+                        <Text style={[styles.note, styles.metricLabel]}>Your meal cost</Text>
+                        <Text style={[styles.strong, styles.metricValue]}>{statisticMealCost(personalMealCost)}</Text>
                       </View>
                     ) : null}
                     {props.statistics.nutrition ? (
                       <View style={styles.metricRow}>
-                        <Text style={styles.note}>Household nutrition</Text>
-                        <Text style={styles.strong}>{statisticNutrition(props.statistics.nutrition.household)}</Text>
+                        <Text style={[styles.note, styles.metricLabel]}>Household nutrition</Text>
+                        <Text style={[styles.strong, styles.metricValue]}>{statisticNutrition(props.statistics.nutrition.household)}</Text>
                       </View>
                     ) : null}
                     {props.statistics.nutrition && props.currentMemberId ? (
                       <View style={styles.metricRow}>
-                        <Text style={styles.note}>Your nutrition</Text>
-                        <Text style={styles.strong}>{statisticNutrition(personalNutrition)}</Text>
+                        <Text style={[styles.note, styles.metricLabel]}>Your nutrition</Text>
+                        <Text style={[styles.strong, styles.metricValue]}>{statisticNutrition(personalNutrition)}</Text>
                       </View>
                     ) : null}
                     <Text style={styles.note}>
@@ -259,34 +332,211 @@ export function HistoryScreen(props: {
               <View style={styles.card}>
                 <Text style={styles.sectionTitle}>Matching quality</Text>
                 <View style={styles.metricRow}>
-                  <Text style={styles.note}>History-eligible lines</Text>
-                  <Text style={styles.strong}>{props.matchingMetrics.repeatAliasEligible}</Text>
+                  <Text style={[styles.note, styles.metricLabel]}>History-eligible lines</Text>
+                  <Text style={[styles.strong, styles.metricValue]}>{props.matchingMetrics.repeatAliasEligible}</Text>
                 </View>
                 <View style={styles.metricRow}>
-                  <Text style={styles.note}>History preselection hit rate</Text>
-                  <Text style={styles.strong}>
+                  <Text style={[styles.note, styles.metricLabel]}>History preselection hit rate</Text>
+                  <Text style={[styles.strong, styles.metricValue]}>
                     {props.matchingMetrics.repeatAliasHitRate === null ? "Not measured" : `${Math.round(props.matchingMetrics.repeatAliasHitRate * 100)}% (${props.matchingMetrics.repeatAliasHits}/${props.matchingMetrics.repeatAliasEligible})`}
                   </Text>
                 </View>
                 <View style={styles.metricRow}>
-                  <Text style={styles.note}>False preselection</Text>
-                  <Text style={styles.strong}>
+                  <Text style={[styles.note, styles.metricLabel]}>False preselection</Text>
+                  <Text style={[styles.strong, styles.metricValue]}>
                     {props.matchingMetrics.falsePreselectionRate === null
                       ? `Not measured (${props.matchingMetrics.automaticPreselections} automatic matches)`
                       : `${Math.round(props.matchingMetrics.falsePreselectionRate * 100)}% (${props.matchingMetrics.wrongPreselections}/${props.matchingMetrics.automaticPreselections})`}
                   </Text>
                 </View>
                 <View style={styles.metricRow}>
-                  <Text style={styles.note}>Corrections · barcode scans · online searches</Text>
-                  <Text style={styles.strong}>{props.matchingMetrics.corrections} · {props.matchingMetrics.barcodeScans} · {props.matchingMetrics.externalSearches}</Text>
+                  <Text style={[styles.note, styles.metricLabel]}>Corrections · barcode scans · online searches</Text>
+                  <Text style={[styles.strong, styles.metricValue]}>{props.matchingMetrics.corrections} · {props.matchingMetrics.barcodeScans} · {props.matchingMetrics.externalSearches}</Text>
                 </View>
+                {props.matchingMetrics.lineAmountEdits !== undefined && props.matchingMetrics.printedTotalEdits !== undefined ? (
+                  <View style={styles.metricRow}>
+                    <Text style={[styles.note, styles.metricLabel]}>Amount edits · printed-total edits</Text>
+                    <Text style={[styles.strong, styles.metricValue]}>{props.matchingMetrics.lineAmountEdits} · {props.matchingMetrics.printedTotalEdits}</Text>
+                  </View>
+                ) : null}
+                {props.matchingMetrics.confirmationActions !== undefined && props.matchingMetrics.recoveryPhotos !== undefined ? (
+                  <View style={styles.metricRow}>
+                    <Text style={[styles.note, styles.metricLabel]}>Confirmation actions · recovery photos</Text>
+                    <Text style={[styles.strong, styles.metricValue]}>{props.matchingMetrics.confirmationActions} · {props.matchingMetrics.recoveryPhotos}</Text>
+                  </View>
+                ) : null}
+                {props.matchingMetrics.partialConfirmationActions !== undefined
+                  && props.matchingMetrics.finalConfirmationActions !== undefined ? (
+                    <View style={styles.metricRow}>
+                      <Text style={[styles.note, styles.metricLabel]}>Partial confirmations · final confirmations</Text>
+                      <Text style={[styles.strong, styles.metricValue]}>
+                        {props.matchingMetrics.partialConfirmationActions} · {props.matchingMetrics.finalConfirmationActions}
+                      </Text>
+                    </View>
+                  ) : null}
+                {props.matchingMetrics.trackedInterventions !== undefined
+                  && medianTrackedInterventions(props.matchingMetrics) !== null ? (
+                    <View style={styles.metricRow}>
+                      <Text style={[styles.note, styles.metricLabel]}>Tracked receipt interventions · median per receipt</Text>
+                      <Text style={[styles.strong, styles.metricValue]}>
+                        {props.matchingMetrics.trackedInterventions} · {medianTrackedInterventions(props.matchingMetrics)}
+                      </Text>
+                    </View>
+                  ) : null}
+                {props.matchingMetrics.reviewControlPresses !== undefined
+                  && medianReviewControlPresses(props.matchingMetrics) !== null ? (
+                    <View style={styles.metricRow}>
+                      <Text style={[styles.note, styles.metricLabel]}>Tracked actionable review-control presses · median per receipt</Text>
+                      <Text style={[styles.strong, styles.metricValue]}>
+                        {props.matchingMetrics.reviewControlPresses} · {medianReviewControlPresses(props.matchingMetrics)}
+                      </Text>
+                    </View>
+                  ) : null}
                 <View style={styles.metricRow}>
-                  <Text style={styles.note}>Completed reviews · average review time</Text>
-                  <Text style={styles.strong}>
+                  <Text style={[styles.note, styles.metricLabel]}>Completed reviews · average review time</Text>
+                  <Text style={[styles.strong, styles.metricValue]}>
                     {props.matchingMetrics.completedReviews} · {props.matchingMetrics.averageReviewDurationMs === null ? "—" : `${Math.round(props.matchingMetrics.averageReviewDurationMs / 1000)} s`}
                   </Text>
                 </View>
-                <Text style={styles.note}>False preselection counts only rejected automatic retailer/history matches. A zero-denominator result is not a passed gate.</Text>
+                <View style={styles.metricRow}>
+                  <Text style={[styles.note, styles.metricLabel]}>Manual product-search characters</Text>
+                  <Text style={[styles.strong, styles.metricValue]}>{props.matchingMetrics.manualQueryCharacters}</Text>
+                </View>
+                {props.matchingMetrics.reviewTextEntryCharacters !== undefined ? (
+                  <View style={styles.metricRow}>
+                    <Text style={[styles.note, styles.metricLabel]}>Committed receipt-review text characters</Text>
+                    <Text style={[styles.strong, styles.metricValue]}>{props.matchingMetrics.reviewTextEntryCharacters}</Text>
+                  </View>
+                ) : null}
+                {averageIntakeToReviewReady(props.matchingMetrics) !== null ? (
+                  <View style={styles.metricRow}>
+                    <Text style={[styles.note, styles.metricLabel]}>Average intake-to-review-ready wait</Text>
+                    <Text style={[styles.strong, styles.metricValue]}>{averageIntakeToReviewReady(props.matchingMetrics)}</Text>
+                  </View>
+                ) : null}
+                {averageIntakeToConfirmation(props.matchingMetrics) !== null ? (
+                  <View style={styles.metricRow}>
+                    <Text style={[styles.note, styles.metricLabel]}>Average intake-to-confirmation time</Text>
+                    <Text style={[styles.strong, styles.metricValue]}>{averageIntakeToConfirmation(props.matchingMetrics)}</Text>
+                  </View>
+                ) : null}
+                {props.matchingMetrics.retryActions !== undefined
+                  && props.matchingMetrics.queuedReceiptRetryActions !== undefined
+                  && props.matchingMetrics.recoveryPhotoDetectionRetryActions !== undefined ? (
+                    <View style={styles.metricRow}>
+                      <Text style={[styles.note, styles.metricLabel]}>User-triggered receipt retries · queued changes · package detection</Text>
+                      <Text style={[styles.strong, styles.metricValue]}>
+                        {props.matchingMetrics.retryActions} · {props.matchingMetrics.queuedReceiptRetryActions} · {props.matchingMetrics.recoveryPhotoDetectionRetryActions}
+                      </Text>
+                    </View>
+                  ) : null}
+                {props.matchingMetrics.retailerCohorts ? (
+                  <>
+                    <View style={styles.metricRow}>
+                      <Text style={[styles.note, styles.metricLabel]}>First visit per retailer · match corrections/session</Text>
+                      <Text style={[styles.strong, styles.metricValue]}>{matchingCorrectionsPerSession(props.matchingMetrics.retailerCohorts.first)}</Text>
+                    </View>
+                    <View style={styles.metricRow}>
+                      <Text style={[styles.note, styles.metricLabel]}>Repeat retailer visits · match corrections/session</Text>
+                      <Text style={[styles.strong, styles.metricValue]}>{matchingCorrectionsPerSession(props.matchingMetrics.retailerCohorts.repeat)}</Text>
+                    </View>
+                    {trackedReceiptEditsPerSession(props.matchingMetrics.retailerCohorts.first) !== null
+                      && trackedReceiptEditsPerSession(props.matchingMetrics.retailerCohorts.repeat) !== null ? (
+                        <>
+                          <View style={styles.metricRow}>
+                            <Text style={[styles.note, styles.metricLabel]}>First visit per retailer · tracked receipt edits/session</Text>
+                            <Text style={[styles.strong, styles.metricValue]}>{trackedReceiptEditsPerSession(props.matchingMetrics.retailerCohorts.first)}</Text>
+                          </View>
+                          <View style={styles.metricRow}>
+                            <Text style={[styles.note, styles.metricLabel]}>Repeat retailer visits · tracked receipt edits/session</Text>
+                            <Text style={[styles.strong, styles.metricValue]}>{trackedReceiptEditsPerSession(props.matchingMetrics.retailerCohorts.repeat)}</Text>
+                          </View>
+                        </>
+                      ) : null}
+                    <View style={styles.metricRow}>
+                      <Text style={[styles.note, styles.metricLabel]}>First visit per retailer · product-search characters/session</Text>
+                      <Text style={[styles.strong, styles.metricValue]}>{manualProductSearchCharactersPerSession(props.matchingMetrics.retailerCohorts.first)}</Text>
+                    </View>
+                    <View style={styles.metricRow}>
+                      <Text style={[styles.note, styles.metricLabel]}>Repeat retailer visits · product-search characters/session</Text>
+                      <Text style={[styles.strong, styles.metricValue]}>{manualProductSearchCharactersPerSession(props.matchingMetrics.retailerCohorts.repeat)}</Text>
+                    </View>
+                    {reviewTextEntryCharactersPerSession(props.matchingMetrics.retailerCohorts.first) !== null
+                      && reviewTextEntryCharactersPerSession(props.matchingMetrics.retailerCohorts.repeat) !== null ? (
+                        <>
+                          <View style={styles.metricRow}>
+                            <Text style={[styles.note, styles.metricLabel]}>First visit per retailer · committed review text characters/session</Text>
+                            <Text style={[styles.strong, styles.metricValue]}>{reviewTextEntryCharactersPerSession(props.matchingMetrics.retailerCohorts.first)}</Text>
+                          </View>
+                          <View style={styles.metricRow}>
+                            <Text style={[styles.note, styles.metricLabel]}>Repeat retailer visits · committed review text characters/session</Text>
+                            <Text style={[styles.strong, styles.metricValue]}>{reviewTextEntryCharactersPerSession(props.matchingMetrics.retailerCohorts.repeat)}</Text>
+                          </View>
+                        </>
+                      ) : null}
+                    {medianTrackedInterventions(props.matchingMetrics.retailerCohorts.first) !== null
+                      && medianTrackedInterventions(props.matchingMetrics.retailerCohorts.repeat) !== null ? (
+                        <>
+                          <View style={styles.metricRow}>
+                            <Text style={[styles.note, styles.metricLabel]}>First visit per retailer · median tracked interventions/receipt</Text>
+                            <Text style={[styles.strong, styles.metricValue]}>{medianTrackedInterventions(props.matchingMetrics.retailerCohorts.first)}</Text>
+                          </View>
+                          <View style={styles.metricRow}>
+                            <Text style={[styles.note, styles.metricLabel]}>Repeat retailer visits · median tracked interventions/receipt</Text>
+                            <Text style={[styles.strong, styles.metricValue]}>{medianTrackedInterventions(props.matchingMetrics.retailerCohorts.repeat)}</Text>
+                          </View>
+                        </>
+                      ) : null}
+                    {medianReviewControlPresses(props.matchingMetrics.retailerCohorts.first) !== null
+                      && medianReviewControlPresses(props.matchingMetrics.retailerCohorts.repeat) !== null ? (
+                        <>
+                          <View style={styles.metricRow}>
+                            <Text style={[styles.note, styles.metricLabel]}>First visit per retailer · median actionable review-control presses/receipt</Text>
+                            <Text style={[styles.strong, styles.metricValue]}>{medianReviewControlPresses(props.matchingMetrics.retailerCohorts.first)}</Text>
+                          </View>
+                          <View style={styles.metricRow}>
+                            <Text style={[styles.note, styles.metricLabel]}>Repeat retailer visits · median actionable review-control presses/receipt</Text>
+                            <Text style={[styles.strong, styles.metricValue]}>{medianReviewControlPresses(props.matchingMetrics.retailerCohorts.repeat)}</Text>
+                          </View>
+                        </>
+                      ) : null}
+                    <View style={styles.metricRow}>
+                      <Text style={[styles.note, styles.metricLabel]}>First visit per retailer · average review duration</Text>
+                      <Text style={[styles.strong, styles.metricValue]}>{averageReviewDuration(props.matchingMetrics.retailerCohorts.first)}</Text>
+                    </View>
+                    <View style={styles.metricRow}>
+                      <Text style={[styles.note, styles.metricLabel]}>Repeat retailer visits · average review duration</Text>
+                      <Text style={[styles.strong, styles.metricValue]}>{averageReviewDuration(props.matchingMetrics.retailerCohorts.repeat)}</Text>
+                    </View>
+                    {averageIntakeToReviewReady(props.matchingMetrics.retailerCohorts.first) !== null
+                      && averageIntakeToReviewReady(props.matchingMetrics.retailerCohorts.repeat) !== null ? (
+                        <>
+                          <View style={styles.metricRow}>
+                            <Text style={[styles.note, styles.metricLabel]}>First visit per retailer · average intake-to-review-ready wait</Text>
+                            <Text style={[styles.strong, styles.metricValue]}>{averageIntakeToReviewReady(props.matchingMetrics.retailerCohorts.first)}</Text>
+                          </View>
+                          <View style={styles.metricRow}>
+                            <Text style={[styles.note, styles.metricLabel]}>Repeat retailer visits · average intake-to-review-ready wait</Text>
+                            <Text style={[styles.strong, styles.metricValue]}>{averageIntakeToReviewReady(props.matchingMetrics.retailerCohorts.repeat)}</Text>
+                          </View>
+                        </>
+                      ) : null}
+                    {averageIntakeToConfirmation(props.matchingMetrics.retailerCohorts.first) !== null
+                      && averageIntakeToConfirmation(props.matchingMetrics.retailerCohorts.repeat) !== null ? (
+                        <>
+                          <View style={styles.metricRow}>
+                            <Text style={[styles.note, styles.metricLabel]}>First visit per retailer · average intake-to-confirmation time</Text>
+                            <Text style={[styles.strong, styles.metricValue]}>{averageIntakeToConfirmation(props.matchingMetrics.retailerCohorts.first)}</Text>
+                          </View>
+                          <View style={styles.metricRow}>
+                            <Text style={[styles.note, styles.metricLabel]}>Repeat retailer visits · average intake-to-confirmation time</Text>
+                            <Text style={[styles.strong, styles.metricValue]}>{averageIntakeToConfirmation(props.matchingMetrics.retailerCohorts.repeat)}</Text>
+                          </View>
+                        </>
+                      ) : null}
+                  </>
+                ) : null}
+                <Text style={styles.note}>False preselection counts only rejected automatic retailer/history matches. Retailer cohorts use the earliest matching session in each normalized retailer scope as the first visit. Match corrections cover product identity and recovery changes. Tracked receipt edits add durable amount and printed-total edits. Committed review text characters count changed amount and printed-total text saved through those durable edits. Tracked interventions count durable semantic actions for product decisions, duplicate decisions, edits, barcode scans, online searches, recovery evidence, confirmations and per-receipt package-detection retries. Initial capture/import and queued-change retry counts are reported separately. Literal tap count remains open. Product-search typing counts only recorded manual matching query characters. Other typing remains open. Review duration starts when matching metrics are initialized for the draft and ends when confirmation is recorded. Intake-to-review-ready wait starts when durable receipt intake is accepted and ends when the review draft is persisted, so queued and retry time is included when that intake later completes. Intake-to-confirmation time spans durable receipt intake acceptance through recorded confirmation. Confirmation type counts separate partial saves from actions that finish a receipt. Retry actions count explicit queued-change presses when receipt work is present and package-detection retry presses. Abandoned imports and other uninstrumented effort remain outside these counters. A zero-denominator result is not a passed gate.</Text>
               </View>
             ) : null}
           </>
@@ -298,5 +548,31 @@ export function HistoryScreen(props: {
         ListFooterComponent={<Button label="Back to Kitchen" secondary onPress={props.onBack} />}
       />
     </View>
+  );
+}
+
+export function StatisticsScreen(props: {
+  statistics: HouseholdStatistics | null;
+  statisticsLoading: boolean;
+  statisticsError: string | null;
+  currentMemberId: string;
+  pantry: readonly PantryItem[];
+  matchingMetrics: MatchingMetrics | null;
+  onBack: () => void;
+}) {
+  return (
+    <HistoryScreen
+      statistics={props.statistics}
+      statisticsLoading={props.statisticsLoading}
+      statisticsError={props.statisticsError}
+      currentMemberId={props.currentMemberId}
+      pantry={props.pantry}
+      matchingMetrics={props.matchingMetrics}
+      purchases={[]}
+      prices={[]}
+      movements={[]}
+      statisticsOnly
+      onBack={props.onBack}
+    />
   );
 }

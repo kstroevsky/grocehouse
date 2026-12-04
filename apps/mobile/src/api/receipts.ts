@@ -1,3 +1,4 @@
+import type { CreateManualReceiptDraftRequest, ReceiptLineQuantityCommand, ReceiptReviewControlPressAction } from "@groceries/contracts";
 import { mobileRequestHeaders } from "../household/requestIdentity";
 import { API_BASE, requestJson, requestMobileResponseJson } from "./request";
 import type { ConfirmDraftResult, ExternalProductCandidate, ProductDetail, RecoveryPhoto, ReviewDraft } from "./types";
@@ -6,6 +7,7 @@ export interface ReceiptIntakeStatus {
   intakeId: string;
   state: "pending" | "processing" | "failed" | "completed";
   draftId?: string;
+  source?: { originalName: string; sha256: string; sizeBytes?: number; contentType?: string };
 }
 
 export class ReceiptIntakePendingError extends Error {
@@ -52,6 +54,27 @@ export async function createImageDraft(args: {
   return reviewDraftFromResponse(result);
 }
 
+export async function createManualReceiptDraft(args: CreateManualReceiptDraftRequest): Promise<ReviewDraft> {
+  const result = await requestJson<ReceiptDraftResponse>("/receipt-drafts/manual", {
+    method: "POST",
+    body: JSON.stringify(args),
+  });
+  return reviewDraftFromResponse(result);
+}
+
+export async function fetchReceiptIntakeStatus(intakeId: string): Promise<ReceiptIntakeStatus> {
+  const result = await requestJson<{ intake: ReceiptIntakeStatus }>(`/receipt-intakes/${encodeURIComponent(intakeId)}`);
+  return result.intake;
+}
+
+export async function recoverFailedReceiptIntake(intakeId: string, args: CreateManualReceiptDraftRequest): Promise<ReviewDraft> {
+  const result = await requestJson<ReceiptDraftResponse>(`/receipt-intakes/${encodeURIComponent(intakeId)}/manual-recovery`, {
+    method: "POST",
+    body: JSON.stringify(args),
+  });
+  return reviewDraftFromResponse(result);
+}
+
 export async function retryReceiptIntake(intakeId: string): Promise<ReviewDraft> {
   const result = await requestJson<ReceiptDraftResponse>(
     `/receipt-intakes/${encodeURIComponent(intakeId)}/retry`,
@@ -92,6 +115,28 @@ export async function retryRecoveryPhotoDetection(draftId: string, photoId: stri
     { method: "POST" },
   );
   return result.recoveryPhoto;
+}
+
+export async function recordReceiptRetryAction(args:
+  | { action: "queued_changes"; operationId: string; eventAt?: string }
+  | { action: "recovery_photo_detection"; draftId: string; photoId: string; operationId: string; eventAt?: string }
+): Promise<{ recorded: true; action: "queued_changes" | "recovery_photo_detection" }> {
+  return requestJson("/receipt-effort/retry-actions", {
+    method: "POST",
+    body: JSON.stringify(args),
+  });
+}
+
+export async function recordReceiptReviewControlPress(args: {
+  draftId: string;
+  action: ReceiptReviewControlPressAction;
+  operationId: string;
+  eventAt?: string;
+}): Promise<{ recorded: true; action: ReceiptReviewControlPressAction; receiptDraftId: string }> {
+  return requestJson("/receipt-effort/review-control-presses", {
+    method: "POST",
+    body: JSON.stringify(args),
+  });
 }
 
 export function recoveryPhotoMediaSource(draftId: string, photoId: string): {
@@ -200,6 +245,7 @@ export async function updateDraftLineAmount(
   paidMinor: number,
   operationId?: string,
   eventAt?: string,
+  textEntryCharacters?: number,
 ): Promise<ReviewDraft> {
   const result = await requestJson<{ draft: ReviewDraft }>(
     `/receipt-drafts/${encodeURIComponent(draft.id)}/lines/${encodeURIComponent(lineId)}`,
@@ -207,9 +253,19 @@ export async function updateDraftLineAmount(
       method: "PATCH",
       body: JSON.stringify({
         paidMinor,
+        ...(textEntryCharacters !== undefined ? { textEntryCharacters } : {}),
         ...(operationId ? { operationId, reviewRevision: draft.reviewRevision, ...(eventAt ? { eventAt } : {}) } : {}),
       }),
     },
+  );
+  return result.draft;
+}
+
+export async function updateDraftLineQuantity(command: ReceiptLineQuantityCommand & { operationId: string; eventAt: string }): Promise<ReviewDraft> {
+  const { draftId, lineId, ...body } = command;
+  const result = await requestJson<{ draft: ReviewDraft }>(
+    `/receipt-drafts/${encodeURIComponent(draftId)}/lines/${encodeURIComponent(lineId)}/quantity`,
+    { method: "PATCH", body: JSON.stringify(body) },
   );
   return result.draft;
 }
@@ -219,6 +275,7 @@ export async function updateDraftPrintedTotal(
   printedTotalMinor: number,
   operationId?: string,
   eventAt?: string,
+  textEntryCharacters?: number,
 ): Promise<ReviewDraft> {
   const result = await requestJson<{ draft: ReviewDraft }>(
     `/receipt-drafts/${encodeURIComponent(draft.id)}/printed-total`,
@@ -226,6 +283,7 @@ export async function updateDraftPrintedTotal(
       method: "PATCH",
       body: JSON.stringify({
         printedTotalMinor,
+        ...(textEntryCharacters !== undefined ? { textEntryCharacters } : {}),
         ...(operationId ? { operationId, reviewRevision: draft.reviewRevision, ...(eventAt ? { eventAt } : {}) } : {}),
       }),
     },

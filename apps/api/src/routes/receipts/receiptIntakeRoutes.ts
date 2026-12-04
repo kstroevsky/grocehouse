@@ -1,5 +1,7 @@
 import {
   createFixtureDraftRequestSchema,
+  createManualReceiptDraftRequestSchema,
+  type CreateManualReceiptDraftRequest,
   type CreateFixtureDraftRequest,
 } from "@groceries/contracts";
 import type { ReceiptDraft } from "@groceries/domain";
@@ -13,6 +15,45 @@ type FixtureDraftCreator = (
   access: AccessContext,
   body: CreateFixtureDraftRequest,
 ) => Promise<ReceiptDraft>;
+
+export function registerManualReceiptDraftRoute(
+  app: FastifyInstance,
+  dependencies: {
+    accessFor(request: FastifyRequest): AccessContext;
+    apiError: ApiError;
+    createManualDraft(access: AccessContext, body: CreateManualReceiptDraftRequest): Promise<Record<string, unknown>>;
+    readIntake: ReceiptIntakeService["readIntake"];
+    recoverFailedIntake(access: AccessContext, intakeId: string, body: CreateManualReceiptDraftRequest): Promise<Record<string, unknown>>;
+  },
+): void {
+  app.get<{ Params: { intakeId: string } }>("/receipt-intakes/:intakeId", async (request) => {
+    const access = dependencies.accessFor(request);
+    const intakeId = request.params.intakeId.trim();
+    if (!intakeId) throw dependencies.apiError(400, "Receipt intake ID is required");
+    return { intake: await dependencies.readIntake(access.householdId, intakeId) };
+  });
+
+  app.post("/receipt-drafts/manual", async (request) => {
+    const access = dependencies.accessFor(request);
+    const parsed = createManualReceiptDraftRequestSchema.safeParse(request.body);
+    if (!parsed.success) {
+      throw dependencies.apiError(400, parsed.error.issues[0]?.message ?? "Invalid manual purchase");
+    }
+    return dependencies.createManualDraft(access, parsed.data);
+  });
+  app.post<{ Params: { intakeId: string } }>("/receipt-intakes/:intakeId/manual-recovery", async (request) => {
+    const access = dependencies.accessFor(request);
+    const intakeId = request.params.intakeId.trim();
+    if (intakeId.length < 8 || intakeId.length > 200) {
+      throw dependencies.apiError(400, "A stable intakeId is required");
+    }
+    const parsed = createManualReceiptDraftRequestSchema.safeParse(request.body);
+    if (!parsed.success) {
+      throw dependencies.apiError(400, parsed.error.issues[0]?.message ?? "Invalid manual purchase");
+    }
+    return dependencies.recoverFailedIntake(access, intakeId, parsed.data);
+  });
+}
 
 export type ReceiptIntakeRoutesService = ReceiptIntakeService;
 
@@ -87,12 +128,6 @@ export function registerReceiptIntakeRoutes(
     return receiptIntakeResponse(reply, access, intakeId, receiptExtraction, dispatchReceiptExtraction);
   });
 
-  app.get<{ Params: { intakeId: string } }>("/receipt-intakes/:intakeId", async (request) => {
-    const access = accessFor(request);
-    const intakeId = request.params.intakeId.trim();
-    if (!intakeId) throw apiError(400, "Receipt intake ID is required");
-    return { intake: await receiptExtraction.readIntake(access.householdId, intakeId) };
-  });
 
   app.post<{ Params: { intakeId: string } }>("/receipt-intakes/:intakeId/retry", async (request, reply) => {
     const access = accessFor(request);

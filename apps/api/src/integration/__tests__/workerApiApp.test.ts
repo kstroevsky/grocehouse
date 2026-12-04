@@ -184,6 +184,27 @@ test("Worker API keeps receipt intake unavailable until an extractor is configur
   assert.equal(response.status, 404);
 });
 
+test("Worker API allows authenticated manual purchase without an extractor", async (context) => {
+  const { db, authorization } = await authenticatedHarness();
+  context.after(() => db.close());
+  const app = createWorkerApiApp(db, { requiredMigrationNames, routeDependencies: routeDependencies() });
+  const request = (auth?: string) => new Request("https://worker.example/receipt-drafts/manual", {
+    method: "POST",
+    headers: { "content-type": "application/json", ...(auth ? { authorization: auth } : {}) },
+    body: JSON.stringify({
+      operationId: "worker-manual-purchase-001", storeName: "Manual market", purchasedAt: "2026-12-01T10:00:00.000Z",
+      printedTotalMinor: null, lines: [{ label: "Milk", quantity: { value: 1, unit: "l" }, paidMinor: 129 }],
+    }),
+  });
+  assert.equal((await app.fetch(request())).status, 401);
+  const response = await app.fetch(request(authorization));
+  assert.equal(response.status, 200);
+  const result = await response.json() as { draft: ReceiptDraft };
+  assert.equal(result.draft.parser.provider, "manual-entry");
+  assert.equal(result.draft.printedTotal, null);
+  assert.deepEqual(await (await app.fetch(request(authorization))).json(), result);
+});
+
 test("Worker API carries authenticated receipt intake into the normal review route", async (context) => {
   const { db, authorization } = await authenticatedHarness();
   context.after(() => db.close());

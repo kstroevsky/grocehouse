@@ -372,7 +372,7 @@ export interface UsdaFoodCandidate {
   score?: number;
 }
 
-export interface MatchingMetrics {
+export interface MatchingMetricsCohort {
   sessions: number;
   eligibleStockLines: number;
   repeatAliasEligible: number;
@@ -382,11 +382,34 @@ export interface MatchingMetrics {
   wrongPreselections: number;
   falsePreselectionRate: number | null;
   corrections: number;
+  lineAmountEdits?: number;
+  printedTotalEdits?: number;
+  confirmationActions?: number;
+  partialConfirmationActions?: number;
+  finalConfirmationActions?: number;
+  recoveryPhotos?: number;
   barcodeScans: number;
   externalSearches: number;
+  trackedInterventions?: number;
+  medianTrackedInterventionsPerReceipt?: number | null;
+  reviewControlPresses?: number;
+  medianReviewControlPressesPerReceipt?: number | null;
+  reviewTextEntryCharacters?: number;
   manualQueryCharacters: number;
   completedReviews: number;
   averageReviewDurationMs: number | null;
+  averageIntakeToReviewReadyMs?: number | null;
+  averageIntakeToConfirmationMs?: number | null;
+}
+
+export interface MatchingMetrics extends MatchingMetricsCohort {
+  retryActions?: number;
+  queuedReceiptRetryActions?: number;
+  recoveryPhotoDetectionRetryActions?: number;
+  retailerCohorts?: {
+    first: MatchingMetricsCohort;
+    repeat: MatchingMetricsCohort;
+  };
 }
 
 export type ReviewDraft = ReceiptDraft & {

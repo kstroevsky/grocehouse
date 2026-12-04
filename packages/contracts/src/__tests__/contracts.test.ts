@@ -20,6 +20,8 @@ import type {
   ProductUnitPreferencesRequest,
   ReceiptRecoveryAssignmentRequest,
   ReceiptRecoveryCandidateRequest,
+  ReceiptReviewControlPressRequest,
+  ReceiptRetryActionRequest,
   RefreshMinimumStockRequest,
   ResolveDraftLineProductRequest,
   ResolveDuplicateReviewRequest,
@@ -44,6 +46,7 @@ test("package root preserves every runtime schema export", () => {
     "correctStockRequestSchema",
     "createDepletionShoppingIntentRequestSchema",
     "createFixtureDraftRequestSchema",
+    "createManualReceiptDraftRequestSchema",
     "createShoppingIntentRequestSchema",
     "createStocktakeRequestSchema",
     "deleteMinimumStockRuleRequestSchema",
@@ -54,6 +57,9 @@ test("package root preserves every runtime schema export", () => {
     "minimumStockRuleRequestSchema",
     "moneySchema",
     "openLotRequestSchema",
+    "parsePreparationCommand",
+    "parseShoppingCommand",
+    "preparationCommandSchema",
     "preparedDishCloseRequestSchema",
     "preparedDishEatRequestSchema",
     "preparedDishFreezeRequestSchema",
@@ -64,9 +70,14 @@ test("package root preserves every runtime schema export", () => {
     "receiptDraftSchema",
     "receiptIntegrityCheckSchema",
     "receiptLineCandidateSchema",
+    "receiptLineQuantityCommandSchema",
+    "receiptLineQuantityCorrectionSchema",
     "receiptLineRoleSchema",
     "receiptRecoveryAssignmentRequestSchema",
     "receiptRecoveryCandidateRequestSchema",
+    "receiptRetryActionRequestSchema",
+    "receiptReviewControlPressActionSchema",
+    "receiptReviewControlPressRequestSchema",
     "recipeBatchIngredientOverrideRequestSchema",
     "recipeBatchSelectionRequestSchema",
     "recipeCookInputRequestSchema",
@@ -82,6 +93,7 @@ test("package root preserves every runtime schema export", () => {
     "resolveDuplicateReviewRequestSchema",
     "resolveShoppingIntentRequestSchema",
     "resolveStocktakePhotoBarcodeRequestSchema",
+    "shoppingCommandSchema",
     "stockActionRequestSchema",
     "stocktakeObservationViewTypeSchema",
     "stocktakePhotoAnalysisSchema",
@@ -91,6 +103,7 @@ test("package root preserves every runtime schema export", () => {
     "stocktakePhotoQuantitySchema",
     "undoMovementRequestSchema",
     "unitSchema",
+    "updateDraftLineQuantityRequestSchema",
     "updateDraftLineRequestSchema",
     "updateDraftPrintedTotalRequestSchema",
     "updateStocktakeItemRequestSchema",
@@ -98,7 +111,10 @@ test("package root preserves every runtime schema export", () => {
     "usdaMapRequestSchema",
     "usdaSearchRequestSchema",
   ]);
-  for (const schema of Object.values(contracts)) {
+  const { parsePreparationCommand, parseShoppingCommand, ...schemas } = contracts;
+  assert.equal(typeof parsePreparationCommand, "function");
+  assert.equal(typeof parseShoppingCommand, "function");
+  for (const schema of Object.values(schemas)) {
     assert.equal(typeof schema.parse, "function");
   }
 });
@@ -122,6 +138,8 @@ type PublicRequestTypes = [
   ProductUnitPreferencesRequest,
   ReceiptRecoveryAssignmentRequest,
   ReceiptRecoveryCandidateRequest,
+  ReceiptReviewControlPressRequest,
+  ReceiptRetryActionRequest,
   RefreshMinimumStockRequest,
   ResolveDraftLineProductRequest,
   ResolveDuplicateReviewRequest,
@@ -135,5 +153,5 @@ type PublicRequestTypes = [
   UpdateStocktakeItemRequest,
 ];
 
-const publicRequestTypeCount: PublicRequestTypes["length"] = 29;
+const publicRequestTypeCount: PublicRequestTypes["length"] = 31;
 void publicRequestTypeCount;
