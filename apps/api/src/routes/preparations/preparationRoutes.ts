@@ -2,12 +2,14 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import {
   preparedDishCloseRequestSchema,
   preparedDishEatRequestSchema,
+  preparedDishFreezeRequestSchema,
 } from "@groceries/contracts";
 import type { AccessContext } from "../../household/accessContext.js";
 import type { Database, DatabaseSession } from "../../db/client.js";
 import {
   closePreparedDish,
   eatPreparedDish,
+  freezePreparedDish,
   listPreparedDishes,
   loadPreparedDish,
 } from "../../preparations/preparedDishes.js";
@@ -54,6 +56,16 @@ export function registerPreparationRoutes(
     const parsed = preparedDishCloseRequestSchema.safeParse(request.body);
     if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "Invalid prepared dish close request");
     const result = await closePreparedDish(db, access, preparationId, parsed.data);
+    return { result, pantry: await loadPantry(db, access.householdId) };
+  });
+
+  app.post<{ Params: { preparationId: string } }>("/preparations/:preparationId/freeze", async (request) => {
+    const access = accessFor(request);
+    const preparationId = request.params.preparationId.trim();
+    if (!preparationId || preparationId.length > 500) throw apiError(400, "A preparation id is required");
+    const parsed = preparedDishFreezeRequestSchema.safeParse(request.body);
+    if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "Invalid prepared dish freeze request");
+    const result = await freezePreparedDish(db, access, preparationId, parsed.data);
     return { result, pantry: await loadPantry(db, access.householdId) };
   });
 }

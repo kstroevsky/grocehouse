@@ -1,4 +1,4 @@
-import type { PriceBasis, ReceiptDraft, StocktakeSession } from "@groceries/domain";
+import type { PriceBasis, ReceiptDraft, StocktakeSession, Unit } from "@groceries/domain";
 
 export interface PantryItem {
   lotId: string;
@@ -31,6 +31,80 @@ export interface PantryItem {
     note?: string;
     assessedAt: string;
   };
+}
+
+export interface MinimumStockRule {
+  productId: string;
+  productName: string;
+  minimum: { value: number; unit: Unit };
+  target: { value: number; unit: Unit } | null;
+  createdByMemberId: string;
+  updatedByMemberId: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ShoppingIntent {
+  id: string;
+  productId: string;
+  productName: string;
+  sourceMovementId: string | null;
+  origin: Record<string, unknown> & { kind: "explicit_user" | "recipe" | "minimum_stock" | "depletion_event" };
+  quantity: { value: number; unit: Unit } | null;
+  unit: Unit | null;
+  quantityStatus: "exact" | "estimated" | "incomplete";
+  state: "active" | "resolved";
+  resolution: "completed" | "no_longer_needed" | "dismissed" | null;
+  createdByMemberId: string;
+  resolvedByMemberId: string | null;
+  createdAt: string;
+  updatedAt: string;
+  resolvedAt: string | null;
+}
+
+export interface RecurringShoppingPurchaseEvidence {
+  purchaseId: string;
+  storeName: string;
+  purchasedAt: string;
+  lineCount: number;
+}
+
+export interface RecurringShoppingCoPurchaseEvidence {
+  productId: string;
+  productName: string;
+  pairSessionCount: number;
+  support: number;
+  confidence: number;
+  lift: number;
+  sourcePurchaseIds: string[];
+}
+
+export interface RecurringShoppingSuggestion {
+  productId: string;
+  productName: string;
+  activeShoppingIntentIds: string[];
+  evidence: {
+    method: "confirmed_purchase_history_v1";
+    purchaseLineCount: number;
+    shoppingSessionCount: number;
+    totalShoppingSessionCount: number;
+    support: number;
+    purchases: RecurringShoppingPurchaseEvidence[];
+    intervalDays: number[];
+    typicalIntervalDays: number | null;
+    lastPurchasedAt: string;
+    nextExpectedAt: string | null;
+    asOf: string;
+    daysSinceLastPurchase: number;
+    elapsedToTypicalIntervalRatio: number | null;
+    timingStatus: "due" | "upcoming" | "insufficient_interval";
+    coPurchases: RecurringShoppingCoPurchaseEvidence[];
+  };
+}
+
+export interface MinimumStockRefreshResult {
+  intents: ShoppingIntent[];
+  resolvedIntentIds: string[];
 }
 
 export interface HouseholdPantrySync {

@@ -37,6 +37,12 @@ export interface PreparedDishCloseRequest {
   eventAt?: string;
 }
 
+export interface PreparedDishFreezeRequest {
+  operationId: string;
+  expectedRemaining: number;
+  eventAt?: string;
+}
+
 export interface PreparedDishEatResult {
   mealId: string;
   preparationId: string;
@@ -62,6 +68,16 @@ export interface PreparedDishCloseResult {
   closedByMemberId: string;
 }
 
+export interface PreparedDishFreezeResult {
+  preparationId: string;
+  lotId: string;
+  remaining: number;
+  unit: PantryItem["unit"];
+  location: "freezer";
+  frozenAt: string;
+  frozenByMemberId: string;
+}
+
 export async function fetchPreparedDishes(): Promise<PreparedDishSummary[]> {
   const response = await requestJson<{ preparations: PreparedDishSummary[] }>("/preparations");
   return response.preparations;
@@ -82,6 +98,16 @@ export function closePreparedDish(
   request: PreparedDishCloseRequest,
 ): Promise<{ result: PreparedDishCloseResult; pantry: PantryItem[] }> {
   return requestJson(`/preparations/${encodeURIComponent(preparationId)}/close`, {
+    method: "POST",
+    body: JSON.stringify(request),
+  });
+}
+
+export function freezePreparedDish(
+  preparationId: string,
+  request: PreparedDishFreezeRequest,
+): Promise<{ result: PreparedDishFreezeResult; pantry: PantryItem[] }> {
+  return requestJson(`/preparations/${encodeURIComponent(preparationId)}/freeze`, {
     method: "POST",
     body: JSON.stringify(request),
   });

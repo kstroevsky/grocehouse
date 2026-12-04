@@ -73,6 +73,35 @@ export async function fetchRecipes(): Promise<RecipeSummary[]> {
   return response.recipes;
 }
 
+export async function fetchRecipeVersion(recipeId: string, version: number): Promise<RecipeDefinition> {
+  const response = await requestJson<{ recipe: RecipeDefinition }>(
+    `/recipes/${encodeURIComponent(recipeId)}/versions/${version}`,
+  );
+  return response.recipe;
+}
+
+export async function fetchRecipeVersionGraph(recipeId: string, version: number): Promise<RecipeDefinition[]> {
+  const definitions: RecipeDefinition[] = [];
+  const pending = [{ id: recipeId, version }];
+  const seen = new Set<string>();
+
+  while (pending.length > 0) {
+    const reference = pending.shift()!;
+    const key = `${reference.id}\0${reference.version}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+
+    const definition = await fetchRecipeVersion(reference.id, reference.version);
+    definitions.push(definition);
+    for (const ingredient of definition.ingredients) {
+      if (ingredient.kind !== "recipe") continue;
+      pending.push({ id: ingredient.recipeId, version: ingredient.recipeVersion });
+    }
+  }
+
+  return definitions;
+}
+
 export async function saveRecipeVersion(recipe: RecipeDefinition): Promise<{ recipe: RecipeDefinition; created: boolean }> {
   const response = await requestJson<{ recipe: RecipeDefinition; created: boolean }>(
     `/recipes/${encodeURIComponent(recipe.id)}/versions/${recipe.version}`,

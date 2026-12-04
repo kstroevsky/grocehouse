@@ -401,6 +401,185 @@ test("prepared dishes record assigned meals and closure on the stock ledger with
   });
 });
 
+test("prepared dish freezing moves the active remainder to the freezer without changing accounting", async (context) => {
+  const { app, db } = await createTestServer();
+  context.after(() => app.close());
+  await seed(db);
+  const cooked = await cookPreparedDish(app);
+
+  const initial = await app.inject({
+    method: "GET",
+    url: `/preparations/${encodeURIComponent(cooked.preparationId)}`,
+    headers: headers(),
+  });
+  assert.equal(initial.statusCode, 200, initial.body);
+  const initialDetail = initial.json<{
+    preparation: { location?: string; remaining: number; active: boolean };
+  }>().preparation;
+  assert.equal(initialDetail.location, "fridge");
+  assert.equal(initialDetail.remaining, 2);
+  assert.equal(initialDetail.active, true);
+
+  const accountingBefore = await db.query<{
+    movement_count: number;
+    meal_count: number;
+    closure_count: number;
+  } & Record<string, unknown>>(
+    `SELECT
+       (SELECT COUNT(*)::int FROM stock_movements WHERE household_id=$1) AS movement_count,
+       (SELECT COUNT(*)::int FROM recipe_meals WHERE household_id=$1) AS meal_count,
+       (SELECT COUNT(*)::int FROM recipe_preparation_closures WHERE household_id=$1) AS closure_count`,
+    [householdId],
+  );
+
+  const staleFreeze = await app.inject({
+    method: "POST",
+    url: `/preparations/${encodeURIComponent(cooked.preparationId)}/freeze`,
+    headers: headers(),
+    payload: {
+      operationId: "prepared-dish-freeze-stale",
+      expectedRemaining: 1,
+      eventAt: "2026-11-21T12:30:00.000Z",
+    },
+  });
+  assert.equal(staleFreeze.statusCode, 409, staleFreeze.body);
+  const stillFridge = await db.query<{ location: string | null } & Record<string, unknown>>(
+    "SELECT location FROM stock_lots WHERE id=$1 AND household_id=$2",
+    [cooked.outputLotId, householdId],
+  );
+  assert.equal(stillFridge.rows[0]?.location, "fridge");
+
+  const foreignHouseholdId = "household:prepared-dishes-foreign";
+  const foreignMemberId = "member:prepared-dishes-foreign";
+  await db.query("INSERT INTO households(id, display_name) VALUES($1,'Foreign household')", [foreignHouseholdId]);
+  await db.query("INSERT INTO members(id, display_name) VALUES($1,'Foreign member')", [foreignMemberId]);
+  await db.query(
+    "INSERT INTO household_memberships(household_id, member_id) VALUES($1,$2)",
+    [foreignHouseholdId, foreignMemberId],
+  );
+  const foreignFreeze = await app.inject({
+    method: "POST",
+    url: `/preparations/${encodeURIComponent(cooked.preparationId)}/freeze`,
+    headers: {
+      "x-groceries-household-id": foreignHouseholdId,
+      "x-groceries-member-id": foreignMemberId,
+    },
+    payload: {
+      operationId: "prepared-dish-freeze-foreign",
+      expectedRemaining: 2,
+    },
+  });
+  assert.equal(foreignFreeze.statusCode, 404, foreignFreeze.body);
+
+  const freezePayload = {
+    operationId: "prepared-dish-freeze-0001",
+    expectedRemaining: 2,
+    eventAt: "2026-11-21T12:35:00.000Z",
+  };
+  const frozen = await app.inject({
+    method: "POST",
+    url: `/preparations/${encodeURIComponent(cooked.preparationId)}/freeze`,
+    headers: headers(),
+    payload: freezePayload,
+  });
+  assert.equal(frozen.statusCode, 200, frozen.body);
+  assert.deepEqual(frozen.json().result, {
+    preparationId: cooked.preparationId,
+    lotId: cooked.outputLotId,
+    remaining: 2,
+    unit: "piece",
+    location: "freezer",
+    frozenAt: "2026-11-21T12:35:00.000Z",
+    frozenByMemberId: actorMemberId,
+  });
+
+  const replayed = await app.inject({
+    method: "POST",
+    url: `/preparations/${encodeURIComponent(cooked.preparationId)}/freeze`,
+    headers: headers(),
+    payload: freezePayload,
+  });
+  assert.equal(replayed.statusCode, 200, replayed.body);
+  assert.deepEqual(replayed.json().result, frozen.json().result);
+
+  const secondFreeze = await app.inject({
+    method: "POST",
+    url: `/preparations/${encodeURIComponent(cooked.preparationId)}/freeze`,
+    headers: headers(),
+    payload: {
+      ...freezePayload,
+      operationId: "prepared-dish-freeze-0002",
+    },
+  });
+  assert.equal(secondFreeze.statusCode, 409, secondFreeze.body);
+  assert.match(secondFreeze.body, /already frozen/i);
+
+  const frozenDetailResponse = await app.inject({
+    method: "GET",
+    url: `/preparations/${encodeURIComponent(cooked.preparationId)}`,
+    headers: headers(),
+  });
+  assert.equal(frozenDetailResponse.statusCode, 200, frozenDetailResponse.body);
+  const frozenDetail = frozenDetailResponse.json<{ preparation: {
+    location?: string;
+    remaining: number;
+    eaten: number;
+    active: boolean;
+    explicitlyClosed: boolean;
+    meals: unknown[];
+    closures: unknown[];
+  } }>().preparation;
+  assert.equal(frozenDetail.location, "freezer");
+  assert.equal(frozenDetail.remaining, 2);
+  assert.equal(frozenDetail.eaten, 0);
+  assert.equal(frozenDetail.active, true);
+  assert.equal(frozenDetail.explicitlyClosed, false);
+  assert.deepEqual(frozenDetail.meals, []);
+  assert.deepEqual(frozenDetail.closures, []);
+
+  const accountingAfter = await db.query<{
+    movement_count: number;
+    meal_count: number;
+    closure_count: number;
+  } & Record<string, unknown>>(
+    `SELECT
+       (SELECT COUNT(*)::int FROM stock_movements WHERE household_id=$1) AS movement_count,
+       (SELECT COUNT(*)::int FROM recipe_meals WHERE household_id=$1) AS meal_count,
+       (SELECT COUNT(*)::int FROM recipe_preparation_closures WHERE household_id=$1) AS closure_count`,
+    [householdId],
+  );
+  assert.deepEqual(accountingAfter.rows[0], accountingBefore.rows[0]);
+  const freezeOperations = await db.query<{ count: number } & Record<string, unknown>>(
+    "SELECT COUNT(*)::int AS count FROM operation_intents WHERE household_id=$1 AND kind='prepared_dish_freeze'",
+    [householdId],
+  );
+  assert.equal(freezeOperations.rows[0]?.count, 1);
+
+  const eaten = await app.inject({
+    method: "POST",
+    url: `/preparations/${encodeURIComponent(cooked.preparationId)}/eat`,
+    headers: headers(),
+    payload: {
+      operationId: "prepared-dish-eat-after-freeze",
+      expectedRemaining: 2,
+      quantity: 0.5,
+      unit: "piece",
+      eventAt: "2026-11-21T13:00:00.000Z",
+    },
+  });
+  assert.equal(eaten.statusCode, 200, eaten.body);
+  assert.equal(eaten.json<{ result: { remaining: number } }>().result.remaining, 1.5);
+  const afterEating = await app.inject({
+    method: "GET",
+    url: `/preparations/${encodeURIComponent(cooked.preparationId)}`,
+    headers: headers(),
+  });
+  const afterEatingDetail = afterEating.json<{ preparation: { location?: string; remaining: number; active: boolean } }>().preparation;
+  assert.equal(afterEatingDetail.location, "freezer");
+  assert.equal(afterEatingDetail.remaining, 1.5);
+  assert.equal(afterEatingDetail.active, true);
+});
+
 test("available pantry nutrition keeps exact, estimated, and missing ordinary-lot evidence visible", async (context) => {
   const { app, db } = await createTestServer();
   context.after(() => app.close());
