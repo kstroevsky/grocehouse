@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react-native";
 import { eur, type ReceiptLineCandidate, type StocktakeSession } from "@groceries/domain";
-import { SectionList } from "react-native";
+import { SectionList, View } from "react-native";
 import type { PantryItem, ProductDetail, RecipePreview, ReviewDraft } from "../../api";
 import type { OutboxRow, ReceiptSessionRow } from "../../localDb";
 import type { OutboxRecord } from "../../offline/outbox";
@@ -1683,7 +1683,8 @@ test("history renders its empty sections and navigates back", () => {
 
 test("history preserves matching metrics and each history row type", () => {
   render(
-    <HistoryScreen
+    <View style={{ width: 320 }}>
+      <HistoryScreen
       statistics={{
         spending: {
           currency: "EUR",
@@ -1882,8 +1883,9 @@ test("history preserves matching metrics and each history row type", () => {
         unit: "piece",
         occurredAt: "2026-11-23T13:00:00.000Z",
       }]}
-      onBack={() => undefined}
-    />,
+        onBack={() => undefined}
+      />
+    </View>,
   );
 
   expect(screen.getByText("Matching quality")).toBeTruthy();
@@ -1914,8 +1916,8 @@ test("history preserves matching metrics and each history row type", () => {
   expect(screen.getByText("8.0 (8/1)")).toBeTruthy();
   expect(screen.getByText("Repeat retailer visits · product-search characters/session")).toBeTruthy();
   expect(screen.getByText("1.3 (4/3)")).toBeTruthy();
-  expect(screen.getByText("First visit per retailer · committed review text characters/session")).toHaveStyle({ flex: 1 });
-  expect(screen.getByText("7.0 (7/1)")).toHaveStyle({ flexShrink: 1, maxWidth: "45%", textAlign: "right" });
+  expect(screen.getByText("First visit per retailer · committed review text characters/session")).toHaveStyle({ flex: 1, minWidth: 0 });
+  expect(screen.getByText("7.0 (7/1)")).toHaveStyle({ width: "45%", minWidth: 0, flexShrink: 1, textAlign: "right" });
   expect(screen.getByText("Repeat retailer visits · committed review text characters/session")).toBeTruthy();
   expect(screen.getByText("4.0 (12/3)")).toBeTruthy();
   expect(screen.getByText("First visit per retailer · median tracked interventions/receipt")).toBeTruthy();
