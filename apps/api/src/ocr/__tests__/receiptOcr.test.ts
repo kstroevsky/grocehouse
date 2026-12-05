@@ -22,7 +22,8 @@ function visionFixture(name: string) {
         width: Number(width),
         height: Number(height),
         confidence: Number(confidence),
-        alternatives: [],
+        alternatives: [] as string[],
+        totalRecovery: false,
         text: text.join("\t"),
       };
     });
@@ -34,6 +35,28 @@ function lineByText(draft: ReturnType<typeof buildReceiptDraftFromVisionResult>,
   assert.ok(line, `Missing OCR line ${rawText}`);
   return line;
 }
+
+const kauflandRoiTotal = {
+  text: "56,66",
+  confidence: 1,
+  alternatives: ["56,66"],
+  totalRecovery: true,
+  x: 0.6212701612234783,
+  y: 0.1381380816680907,
+  width: 0.05230067994360903,
+  height: 0.013867957827071066,
+};
+
+const kauflandSeptemberRoiTotal = {
+  text: "61,75",
+  confidence: 1,
+  alternatives: ["61,75"],
+  totalRecovery: true,
+  x: 0.611047018724711,
+  y: 0.32359136075635186,
+  width: 0.12436086724248935,
+  height: 0.03287205353917234,
+};
 
 test("real E-Center Vision fixture reconciles and keeps the inferred amount reviewable", () => {
   const draft = buildReceiptDraftFromVisionResult(visionFixture("vision-edeka.tsv"), "draft:edeka-vision");
@@ -130,6 +153,17 @@ test("real Kaufland Vision fixture preserves totals, money-only lines, and multi
   assert.equal(lineByText(draft, "KGold Grana Padano").explicitCount, 2);
   assert.equal(lineByText(draft, "Granataepfel St.").explicitCount, 3);
   assert.deepEqual(lineByText(draft, "Romatomaten 500g").packageQuantity, { value: 500, unit: "g" });
+  assert.equal(lineByText(draft, "Mungobohnen 200g").paidAmount.minor, 199);
+
+  for (const label of [
+    "Gönrgy Disco Cr.Ze",
+    "Gönrgy Lucky Ch.Ze",
+    "Gönrgy Blueberry",
+    "KGold.getr.Tomaten",
+    "Oetk .Mousse",
+  ]) {
+    assert.equal(lineByText(draft, label).confidence, 0.5);
+  }
 
   const discount = lineByText(draft, "K Card XTRA Rabatt");
   assert.equal(discount.role, "discount");
@@ -156,6 +190,46 @@ test("Kaufland cash tender and change recover an unreadable printed total", () =
   assert.equal(draft.lines.reduce((sum, line) => sum + line.paidAmount.minor, 0), 6175);
 });
 
+test("September Kaufland ROI recovery overrides fragmented and cash-tender OCR", () => {
+  const fixture = visionFixture("vision-kaufland-cash-tender.tsv");
+  const sumLabel = fixture.observations.find((observation) => observation.text === "Summe");
+  assert.equal(sumLabel?.confidence, 0.5);
+
+  const draft = buildReceiptDraftFromVisionResult(
+    { observations: [...fixture.observations, kauflandSeptemberRoiTotal] },
+    "draft:kaufland-september-roi-total",
+  );
+
+  assert.equal(draft.printedTotal!.minor, 6175);
+  assert.equal(draft.lines.length, 21);
+  assert.equal(draft.lines.reduce((sum, line) => sum + line.paidAmount.minor, 0), 6175);
+  assert.equal(draft.lines.some((line) => line.rawText === kauflandSeptemberRoiTotal.text), false);
+});
+
+test("real September Kaufland OCR preserves extended charges on multiplier rows", () => {
+  const fixture = visionFixture("vision-kaufland-september-20260929.tsv");
+  const draft = buildReceiptDraftFromVisionResult(
+    { observations: [...fixture.observations, kauflandSeptemberRoiTotal] },
+    "draft:kaufland-september-real-multiplier-rows",
+  );
+
+  assert.equal(draft.storeName, "Kaufland");
+  assert.equal(draft.printedTotal!.minor, 6175);
+  assert.equal(draft.lines.length, 21);
+  assert.equal(draft.lines.reduce((sum, line) => sum + line.paidAmount.minor, 0), 6175);
+  assert.deepEqual(
+    draft.lines.filter((line) => line.rawText === "Müllermilch").map((line) => line.paidAmount.minor),
+    [149, 358],
+  );
+  assert.deepEqual(
+    draft.lines.filter((line) => line.rawText === "Pfandartikel").map((line) => line.paidAmount.minor),
+    [25, 25, 50, 100],
+  );
+  assert.equal(lineByText(draft, "Kiwi gelb St.").paidAmount.minor, 395);
+  assert.equal(lineByText(draft, "Papiertasche").paidAmount.minor, 50);
+  assert.equal(draft.lines.some((line) => line.rawText === kauflandSeptemberRoiTotal.text), false);
+});
+
 test("picker-reencoded Kaufland total stays reviewable when the cents fragment is corrupt", () => {
   const fixture = visionFixture("vision-kaufland.tsv");
   const corruptTotal = fixture.observations.map((observation) => (
@@ -180,6 +254,121 @@ test("picker-reencoded Kaufland total stays reviewable when the cents fragment i
   assert.equal(draft.printedTotal, null);
   assert.equal(draft.lines.length, 37);
   assert.equal(draft.lines.reduce((sum, line) => sum + line.paidAmount.minor, 0), 5666);
+});
+
+test("Kaufland ROI total takes precedence over malformed full-page OCR and nearby tax amounts", () => {
+  const fixture = visionFixture("vision-kaufland.tsv");
+  const observations = fixture.observations.filter((observation) => observation.text !== "56");
+  observations.push(kauflandRoiTotal);
+
+  const draft = buildReceiptDraftFromVisionResult({ observations }, "draft:kaufland-roi-total");
+
+  assert.equal(draft.storeName, "Kaufland");
+  assert.equal(draft.printedTotal!.minor, 5666);
+  assert.equal(draft.lines.length, 37);
+  assert.equal(draft.lines.reduce((sum, line) => sum + line.paidAmount.minor, 0), 5666);
+  assert.equal(draft.lines.some((line) => line.rawText === kauflandRoiTotal.text), false);
+});
+
+test("incorrect full-page total candidate does not override a readable ROI amount", () => {
+  const fixture = visionFixture("vision-kaufland.tsv");
+  const observations = fixture.observations
+    .filter((observation) => observation.text !== "56")
+    .map((observation) => (
+      observation.text === ",6.,6"
+        ? { ...observation, text: "1, 5.6" }
+        : observation
+    ));
+  observations.push(kauflandRoiTotal);
+
+  const draft = buildReceiptDraftFromVisionResult({ observations }, "draft:kaufland-roi-overrides-misread");
+
+  assert.equal(draft.printedTotal!.minor, 5666);
+  assert.equal(draft.lines.length, 37);
+  assert.equal(draft.lines.reduce((sum, line) => sum + line.paidAmount.minor, 0), 5666);
+});
+
+test("ROI total takes precedence over a wrong full-page amount on the same row", () => {
+  const fixture = visionFixture("vision-kaufland.tsv");
+  const observations = fixture.observations.filter((observation) => (
+    observation.text !== "56" && observation.text !== ",6.,6"
+  ));
+  observations.push(
+    { ...kauflandRoiTotal, text: "15,66", totalRecovery: false },
+    kauflandRoiTotal,
+  );
+
+  const draft = buildReceiptDraftFromVisionResult({ observations }, "draft:kaufland-roi-same-row");
+
+  assert.equal(draft.printedTotal!.minor, 5666);
+  assert.equal(draft.lines.length, 37);
+  assert.equal(draft.lines.reduce((sum, line) => sum + line.paidAmount.minor, 0), 5666);
+});
+
+test("duplicate ROI total observations do not duplicate receipt lines", () => {
+  const fixture = visionFixture("vision-kaufland.tsv");
+  const observations = fixture.observations.filter((observation) => observation.text !== "56");
+  observations.push(kauflandRoiTotal, { ...kauflandRoiTotal });
+
+  const draft = buildReceiptDraftFromVisionResult({ observations }, "draft:kaufland-duplicate-roi-total");
+
+  assert.equal(draft.printedTotal!.minor, 5666);
+  assert.equal(draft.lines.length, 37);
+  assert.equal(draft.lines.reduce((sum, line) => sum + line.paidAmount.minor, 0), 5666);
+});
+
+test("recovered printed total rejects an inconsistent receipt line sum", () => {
+  const fixture = visionFixture("vision-kaufland.tsv");
+  const observations = fixture.observations.filter((observation) => observation.text !== "56");
+  observations.push({ ...kauflandRoiTotal, text: "56,67" });
+
+  assert.throws(
+    () => buildReceiptDraftFromVisionResult({ observations }, "draft:kaufland-roi-total-mismatch"),
+    /OCR lines total 5666 cents but printed total is 5667 cents/,
+  );
+});
+
+test("ROI recovery observations do not shift receipt line column grouping", () => {
+  const fixture = visionFixture("vision-kaufland.tsv");
+  const roiTotal = {
+    ...kauflandRoiTotal,
+    x: 0.46,
+    y: 0.127,
+    width: 0.08,
+    height: 0.014,
+  };
+
+  const draft = buildReceiptDraftFromVisionResult(
+    { observations: [...fixture.observations, roiTotal] },
+    "draft:kaufland-roi-line-isolation",
+  );
+
+  assert.equal(draft.printedTotal!.minor, 5666);
+  assert.equal(draft.lines.length, 37);
+  assert.equal(draft.lines.reduce((sum, line) => sum + line.paidAmount.minor, 0), 5666);
+});
+
+test("nearby VAT amounts do not become the printed total when the total OCR is missing", () => {
+  const fixture = visionFixture("vision-kaufland.tsv");
+  const observations = fixture.observations.filter((observation) => (
+    observation.text !== "56" && observation.text !== ",6.,6"
+  ));
+
+  const draft = buildReceiptDraftFromVisionResult({ observations }, "draft:kaufland-vat-is-not-total");
+
+  assert.equal(draft.printedTotal, null);
+  assert.equal(draft.lines.length, 37);
+  assert.equal(draft.lines.reduce((sum, line) => sum + line.paidAmount.minor, 0), 5666);
+});
+
+test("missing Summe label remains a controlled extraction failure", () => {
+  const fixture = visionFixture("vision-kaufland.tsv");
+  const observations = fixture.observations.filter((observation) => observation.text !== "Summe");
+
+  assert.throws(
+    () => buildReceiptDraftFromVisionResult({ observations }, "draft:kaufland-missing-total-label"),
+    /OCR could not locate the receipt total label/,
+  );
 });
 
 test("low-confidence Kaufland total-label OCR miss keeps readable lines reviewable", () => {

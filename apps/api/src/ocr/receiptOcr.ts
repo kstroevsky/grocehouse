@@ -13,13 +13,14 @@ const visionScript = resolve(here, "vision_ocr.swift");
 
 export const receiptOcrIdentity = {
   provider: "vision-macos",
-  parserVersion: "p1-ordered-columns-v2",
+  parserVersion: "p1-ordered-columns-v3",
 } as const;
 
 interface VisionObservation {
   text: string;
   confidence: number;
   alternatives: string[];
+  totalRecovery?: boolean;
   x: number;
   y: number;
   width: number;
@@ -212,20 +213,42 @@ function extractPrintedTotal(observations: VisionObservation[]): { minor: number
     && middleY(observation) > sumY - 0.07
     && /\d/.test(observation.text)
   ));
-  const prominent = nearby.filter((observation) => observation.height >= sum.height);
   const nearest = [...nearby]
     .sort((a, b) => Math.abs(middleY(a) - sumY) - Math.abs(middleY(b) - sumY))[0];
   const nearestY = nearest ? middleY(nearest) : null;
   const nearestRow = nearestY === null
     ? []
     : nearby.filter((observation) => Math.abs(middleY(observation) - nearestY) <= 0.01);
-  const totalCandidates = prominent.length > 0 ? prominent : nearestRow;
-  const direct = totalCandidates
+  const recoveredDirect = nearestRow
+    .filter((observation) => observation.totalRecovery)
     .map((observation) => ({ observation, parsed: parseSingleMoney(observation.text) }))
     .filter(({ parsed }) => parsed.minor !== undefined && parsed.minor > 0)
     .sort((a, b) => Math.abs(middleY(a.observation) - sumY) - Math.abs(middleY(b.observation) - sumY))[0];
-  if (direct?.parsed.minor !== undefined) {
-    return { minor: direct.parsed.minor, confidence: direct.parsed.confidence };
+  if (recoveredDirect?.parsed.minor !== undefined) {
+    return { minor: recoveredDirect.parsed.minor, confidence: recoveredDirect.parsed.confidence };
+  }
+  const nearestDirect = nearestRow
+    .map((observation) => ({ observation, parsed: parseSingleMoney(observation.text) }))
+    .filter(({ parsed }) => parsed.minor !== undefined && parsed.minor > 0)
+    .sort((a, b) => Math.abs(middleY(a.observation) - sumY) - Math.abs(middleY(b.observation) - sumY))[0];
+  const nearestDirectDistance = nearestDirect
+    ? Math.abs(middleY(nearestDirect.observation) - sumY)
+    : Number.POSITIVE_INFINITY;
+  if (
+    nearestDirect?.parsed.minor !== undefined
+    && (nearestDirectDistance <= Math.max(0.01, sum.height * 0.5) || nearestRow.length === 1)
+  ) {
+    return { minor: nearestDirect.parsed.minor, confidence: nearestDirect.parsed.confidence };
+  }
+
+  const prominent = nearby.filter((observation) => observation.height >= sum.height);
+  const totalCandidates = prominent.length > 0 ? prominent : nearestRow;
+  const prominentDirect = prominent
+    .map((observation) => ({ observation, parsed: parseSingleMoney(observation.text) }))
+    .filter(({ parsed }) => parsed.minor !== undefined && parsed.minor > 0)
+    .sort((a, b) => Math.abs(middleY(a.observation) - sumY) - Math.abs(middleY(b.observation) - sumY))[0];
+  if (prominentDirect?.parsed.minor !== undefined) {
+    return { minor: prominentDirect.parsed.minor, confidence: prominentDirect.parsed.confidence };
   }
 
   const digits = [...totalCandidates]
@@ -297,6 +320,7 @@ function parseReceiptLines(observations: VisionObservation[], printedTotalMinor:
       && middleY(observation) < sumY + 0.03
       && middleY(observation) > sumY - 0.07
       && /\d/.test(observation.text)
+      && !/^\s*\d+\s*[*xX]\s*/.test(observation.text)
     ))
     .sort((a, b) => Math.abs(middleY(a) - sumY) - Math.abs(middleY(b) - sumY))[0];
   const columnSplitX = totalAmount ? (sumRight + totalAmount.x) / 2 : 0.52;
@@ -373,7 +397,10 @@ function parseReceiptLines(observations: VisionObservation[], printedTotalMinor:
 
 export function buildReceiptDraftFromVisionResult(result: VisionResult, draftId: string): ReceiptDraft {
   const printedTotal = extractPrintedTotal(result.observations);
-  const parsedLines = parseReceiptLines(result.observations, printedTotal?.minor ?? null);
+  const parsedLines = parseReceiptLines(
+    result.observations.filter((observation) => !observation.totalRecovery),
+    printedTotal?.minor ?? null,
+  );
   const storeName = detectStore(result.observations);
 
   const lines: ReceiptLineCandidate[] = parsedLines.map((line, sequence) => {
