@@ -118,7 +118,7 @@ test("full transfer backup restores retained receipt bytes into a separate insta
     [householdId, observationPersisted.storageKey, observationPersisted.sizeBytes, observationDigest, memberId],
   );
 
-  const pendingBytes = Buffer.from("pending receipt transfer bytes", "utf8");
+  const pendingBytes = Buffer.alloc(64 * 1024 + 5, 0x7f);
   const pendingPayloadJson = JSON.stringify({
     originalName: "pending-receipt.jpg",
     sessionId: "pending-session:transfer",
@@ -179,9 +179,31 @@ test("full transfer backup restores retained receipt bytes into a separate insta
     new Date("2026-11-26T02:00:00Z"),
     pendingMedia,
   );
+  const chunkedMediaStore: ReceiptMediaStore = {
+    persist: sourceMediaStore.persist,
+    async read() {
+      throw new Error("streamed transfer must not use buffered media reads");
+    },
+    async *readStream(storageKey, expectedSha256, expectedSizeBytes) {
+      const chunkSizes = [1, 2, 4, 5, 3];
+      let chunkIndex = 0;
+      let sizeBytes = 0;
+      for await (const bytes of sourceMediaStore.readStream(storageKey, expectedSha256, expectedSizeBytes)) {
+        let offset = 0;
+        while (offset < bytes.length) {
+          const length = Math.min(chunkSizes[chunkIndex % chunkSizes.length]!, bytes.length - offset);
+          yield bytes.subarray(offset, offset + length);
+          offset += length;
+          sizeBytes += length;
+          chunkIndex += 1;
+        }
+      }
+      assert.equal(sizeBytes, expectedSizeBytes);
+    },
+  };
   const streamedParts: Buffer[] = [];
   for await (const part of streamHouseholdTransferBackup(
-    source.db, sourceMediaStore, householdId, pendingState,
+    source.db, chunkedMediaStore, householdId, pendingState,
     new Date("2026-11-26T02:00:00Z"), pendingMedia,
   )) streamedParts.push(part);
   const streamed = Buffer.concat(streamedParts);
@@ -252,6 +274,7 @@ test("full transfer backup restores retained receipt bytes into a separate insta
       return persisted;
     },
     read: targetMediaStore.read,
+    readStream: targetMediaStore.readStream,
   };
   let transactionCount = 0;
   const observedDb: Database = {
@@ -600,6 +623,7 @@ test("failed transfer media persistence rolls back destination database rows", a
       throw new Error("simulated transfer media failure");
     },
     read: targetMediaStore.read,
+    readStream: targetMediaStore.readStream,
   };
 
   await assert.rejects(

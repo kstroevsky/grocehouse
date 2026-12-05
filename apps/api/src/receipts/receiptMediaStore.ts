@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { createReadStream } from "node:fs";
 import { link, mkdir, open, readFile, unlink } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -7,6 +8,7 @@ import {
   receiptMediaStorageKey,
   requireReceiptMediaStorageKey,
   verifyReceiptMedia,
+  verifyReceiptMediaStream,
 } from "./receiptMediaIntegrity.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -20,6 +22,7 @@ export interface PersistedReceiptMedia {
 export interface ReceiptMediaStore {
   persist(buffer: Buffer, expectedSha256: string): Promise<PersistedReceiptMedia>;
   read(storageKey: string, expectedSha256: string): Promise<Buffer>;
+  readStream(storageKey: string, expectedSha256: string, expectedSizeBytes: number): AsyncIterable<Buffer>;
 }
 
 function storagePath(root: string, storageKey: string): string {
@@ -93,6 +96,11 @@ export function createLocalReceiptMediaStore(
       const buffer = await readFile(path);
       verifyReceiptMedia(buffer, expectedSha256);
       return buffer;
+    },
+
+    async *readStream(storageKey, expectedSha256, expectedSizeBytes) {
+      const path = storagePath(root, storageKey);
+      yield* verifyReceiptMediaStream(createReadStream(path), expectedSha256, expectedSizeBytes);
     },
   };
 }

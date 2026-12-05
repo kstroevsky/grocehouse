@@ -270,6 +270,7 @@ test("production API rejects repeated receipt upload query identities before dur
           return localStore.persist(buffer, expectedSha256);
         },
         read: localStore.read,
+        readStream: localStore.readStream,
       },
     },
   });

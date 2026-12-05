@@ -21,6 +21,17 @@ function memoryObjectStore(objects = new Map<string, Buffer>()): ReceiptMediaObj
       const bytes = objects.get(storageKey);
       if (!bytes) return null;
       return {
+        body: new ReadableStream({
+          start(controller) {
+            let offset = 0;
+            while (offset < bytes.length) {
+              const length = Math.min((offset % 5) + 1, bytes.length - offset);
+              controller.enqueue(bytes.subarray(offset, offset + length));
+              offset += length;
+            }
+            controller.close();
+          },
+        }),
         async arrayBuffer() {
           return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
         },
@@ -48,6 +59,23 @@ test("concurrent receipt media persistence publishes one complete content-addres
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("local receipt media streams verify the exact byte count and digest", async (context) => {
+  const root = await mkdtemp(join(tmpdir(), "groceries-receipt-media-stream-test-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const bytes = Buffer.from("receipt media split across arbitrary filesystem chunks");
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  const store = createLocalReceiptMediaStore(root);
+  const persisted = await store.persist(bytes, sha256);
+
+  const chunks: Buffer[] = [];
+  for await (const chunk of store.readStream(persisted.storageKey, sha256, bytes.length)) chunks.push(chunk);
+  assert.deepEqual(Buffer.concat(chunks), bytes);
+
+  await assert.rejects(async () => {
+    for await (const chunk of store.readStream(persisted.storageKey, sha256, bytes.length + 1)) void chunk;
+  }, /size did not match/i);
 });
 
 test("receipt media persistence repairs a corrupt object at its expected hash path", async () => {
@@ -84,6 +112,101 @@ test("object receipt media storage persists and reads verified content-addressed
   });
   assert.deepEqual(objects.get(persisted.storageKey), bytes);
   assert.deepEqual(await store.read(persisted.storageKey, sha256), bytes);
+});
+
+test("object receipt media streaming reads the R2 body without calling arrayBuffer", async () => {
+  const objects = new Map<string, Buffer>();
+  const bytes = Buffer.from("streamed object media crosses one and two byte boundaries");
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  const storageKey = `sha256/${sha256.slice(0, 2)}/${sha256}`;
+  objects.set(storageKey, bytes);
+  const store = createObjectReceiptMediaStore({
+    async put(key, value) {
+      objects.set(key, Buffer.from(value));
+    },
+    async get(key) {
+      const value = objects.get(key);
+      if (!value) return null;
+      return {
+        body: new ReadableStream({
+          start(controller) {
+            controller.enqueue(value.subarray(0, 1));
+            controller.enqueue(value.subarray(1, 3));
+            controller.enqueue(value.subarray(3));
+            controller.close();
+          },
+        }),
+        async arrayBuffer() {
+          throw new Error("streaming read must not materialize the R2 object");
+        },
+      };
+    },
+  });
+
+  const chunks: Buffer[] = [];
+  for await (const chunk of store.readStream(storageKey, sha256, bytes.length)) chunks.push(chunk);
+  assert.deepEqual(Buffer.concat(chunks), bytes);
+});
+
+test("object receipt media streaming bounds yielded chunks and verifies the final digest", async () => {
+  const bytes = Buffer.alloc(160 * 1024 + 7, 0x5a);
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  const storageKey = `sha256/${sha256.slice(0, 2)}/${sha256}`;
+  const store = createObjectReceiptMediaStore({
+    async put() {},
+    async get() {
+      return {
+        body: new ReadableStream({
+          start(controller) {
+            controller.enqueue(bytes);
+            controller.close();
+          },
+        }),
+        async arrayBuffer() {
+          throw new Error("streaming read must not materialize the R2 object");
+        },
+      };
+    },
+  });
+
+  const chunks: Buffer[] = [];
+  for await (const chunk of store.readStream(storageKey, sha256, bytes.length)) chunks.push(chunk);
+  assert.ok(chunks.every((chunk) => chunk.length <= 64 * 1024));
+  assert.deepEqual(Buffer.concat(chunks), bytes);
+
+  await assert.rejects(async () => {
+    for await (const chunk of store.readStream(storageKey, "0".repeat(64), bytes.length)) void chunk;
+  }, /failed hash verification/i);
+});
+
+test("object receipt media streaming cancels its R2 body when the consumer stops early", async () => {
+  const bytes = Buffer.from("a receipt image that is not fully consumed");
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  const storageKey = `sha256/${sha256.slice(0, 2)}/${sha256}`;
+  let cancelled = false;
+  const store = createObjectReceiptMediaStore({
+    async put() {},
+    async get() {
+      return {
+        body: new ReadableStream({
+          start(controller) {
+            controller.enqueue(bytes.subarray(0, 5));
+          },
+          cancel() {
+            cancelled = true;
+          },
+        }),
+        async arrayBuffer() {
+          throw new Error("streaming read must not materialize the R2 object");
+        },
+      };
+    },
+  });
+
+  const iterator = store.readStream(storageKey, sha256, bytes.length)[Symbol.asyncIterator]();
+  assert.equal((await iterator.next()).done, false);
+  await iterator.return?.();
+  assert.equal(cancelled, true);
 });
 
 test("object receipt media storage rejects missing and corrupted retained bytes", async () => {

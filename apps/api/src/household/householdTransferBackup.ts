@@ -230,11 +230,40 @@ function sha256(buffer: Buffer): string {
   return createHash("sha256").update(buffer).digest("hex");
 }
 
+const HOUSEHOLD_TRANSFER_SERIALIZATION_CHUNK_BYTES = 64 * 1024;
+const HOUSEHOLD_TRANSFER_BASE64_INPUT_CHUNK_BYTES = 48 * 1024;
+
 function decodeBase64(value: unknown, label: string): Buffer {
   if (typeof value !== "string" || !value) throw transferError(`${label}.bytesBase64 must be a non-empty string`);
   const buffer = Buffer.from(value, "base64");
   if (buffer.toString("base64") !== value) throw transferError(`${label}.bytesBase64 is not canonical base64`);
   return buffer;
+}
+
+function verifyBase64Payload(
+  value: unknown,
+  label: string,
+  expectedSha256: string,
+  expectedSizeBytes: number,
+): void {
+  if (typeof value !== "string" || !value) throw transferError(`${label}.bytesBase64 must be a non-empty string`);
+  if (value.length % 4 !== 0) throw transferError(`${label}.bytesBase64 is not canonical base64`);
+
+  const hash = createHash("sha256");
+  let sizeBytes = 0;
+  for (let offset = 0; offset < value.length; offset += HOUSEHOLD_TRANSFER_SERIALIZATION_CHUNK_BYTES) {
+    const end = Math.min(offset + HOUSEHOLD_TRANSFER_SERIALIZATION_CHUNK_BYTES, value.length);
+    const encoded = value.slice(offset, end);
+    const bytes = Buffer.from(encoded, "base64");
+    if (bytes.toString("base64") !== encoded || (end < value.length && encoded.includes("="))) {
+      throw transferError(`${label}.bytesBase64 is not canonical base64`);
+    }
+    sizeBytes += bytes.length;
+    hash.update(bytes);
+  }
+
+  if (sizeBytes !== expectedSizeBytes) throw transferError(`${label}.sizeBytes does not match embedded bytes`);
+  if (hash.digest("hex") !== expectedSha256) throw transferError(`${label}.sha256 does not match embedded bytes`);
 }
 
 function asObject(value: unknown, label: string): Record<string, unknown> {
@@ -458,9 +487,7 @@ export function decodeHouseholdTransferPendingMediaObjects(
       throw transferError(`${label}.bytesBase64 must be a string`);
     }
     const bytesBase64 = object.bytesBase64;
-    const buffer = decodeBase64(bytesBase64, label);
-    if (buffer.length !== object.sizeBytes) throw transferError(`${label}.sizeBytes does not match embedded bytes`);
-    if (sha256(buffer) !== object.sha256) throw transferError(`${label}.sha256 does not match embedded bytes`);
+    verifyBase64Payload(bytesBase64, label, object.sha256, object.sizeBytes);
     return {
       operationId: object.operationId,
       kind: object.kind,
@@ -536,6 +563,44 @@ async function* readTransferMedia(backup: HouseholdBackupV5, mediaStore: Receipt
   }
 }
 
+async function* streamTransferMedia(backup: HouseholdBackupV5, mediaStore: ReceiptMediaStore) {
+  for (const reference of mediaReferences(backup)) {
+    yield {
+      reference,
+      chunks: mediaStore.readStream(reference.storageKey, reference.sha256, reference.sizeBytes),
+    };
+  }
+}
+
+async function* encodeBase64Chunks(chunks: AsyncIterable<Buffer>): AsyncGenerator<Buffer> {
+  let remainder = Buffer.alloc(0);
+  for await (const chunk of chunks) {
+    let offset = 0;
+    if (remainder.length > 0) {
+      const needed = 3 - remainder.length;
+      if (chunk.length < needed) {
+        remainder = Buffer.concat([remainder, chunk]);
+        continue;
+      }
+      const firstGroup = Buffer.allocUnsafe(3);
+      remainder.copy(firstGroup);
+      chunk.copy(firstGroup, remainder.length, 0, needed);
+      yield Buffer.from(firstGroup.toString("base64"), "ascii");
+      remainder = Buffer.alloc(0);
+      offset = needed;
+    }
+
+    const completeLength = Math.floor((chunk.length - offset) / 3) * 3;
+    const end = offset + completeLength;
+    for (let sliceStart = offset; sliceStart < end; sliceStart += HOUSEHOLD_TRANSFER_BASE64_INPUT_CHUNK_BYTES) {
+      const sliceEnd = Math.min(sliceStart + HOUSEHOLD_TRANSFER_BASE64_INPUT_CHUNK_BYTES, end);
+      yield Buffer.from(chunk.subarray(sliceStart, sliceEnd).toString("base64"), "ascii");
+    }
+    if (end < chunk.length) remainder = Buffer.from(chunk.subarray(end));
+  }
+  if (remainder.length > 0) yield Buffer.from(remainder.toString("base64"), "ascii");
+}
+
 export async function exportHouseholdTransferBackup(
   db: Database,
   mediaStore: ReceiptMediaStore,
@@ -556,21 +621,63 @@ export async function exportHouseholdTransferBackup(
   return backup;
 }
 
-function jsonBytes(value: unknown): Buffer {
-  return Buffer.from(JSON.stringify(value), "utf8");
+function* jsonBytes(value: unknown): Generator<Buffer> {
+  const serialized = JSON.stringify(value);
+  if (serialized === undefined) throw transferError("Transfer archive contains a value that cannot be serialized");
+
+  for (let offset = 0; offset < serialized.length;) {
+    let end = Math.min(offset + HOUSEHOLD_TRANSFER_SERIALIZATION_CHUNK_BYTES, serialized.length);
+    if (end < serialized.length) {
+      const previous = serialized.charCodeAt(end - 1);
+      const next = serialized.charCodeAt(end);
+      if (previous >= 0xd800 && previous <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) end -= 1;
+    }
+    yield Buffer.from(serialized.slice(offset, end), "utf8");
+    offset = end;
+  }
 }
 
 function* jsonArrayBytes(values: readonly unknown[]): Generator<Buffer> {
   yield Buffer.from("[");
   for (const [index, value] of values.entries()) {
     if (index > 0) yield Buffer.from(",");
-    yield jsonBytes(value);
+    yield* jsonBytes(value);
+  }
+  yield Buffer.from("]");
+}
+
+function* pendingMediaObjectBytes(
+  object: HouseholdBackupV5["pendingMedia"]["objects"][number],
+): Generator<Buffer> {
+  const header = JSON.stringify({
+    operationId: object.operationId,
+    kind: object.kind,
+    sha256: object.sha256,
+    sizeBytes: object.sizeBytes,
+  });
+  yield Buffer.from(`${header.slice(0, -1)},"bytesBase64":"`, "utf8");
+  for (let offset = 0; offset < object.bytesBase64.length; offset += HOUSEHOLD_TRANSFER_SERIALIZATION_CHUNK_BYTES) {
+    yield Buffer.from(
+      object.bytesBase64.slice(offset, offset + HOUSEHOLD_TRANSFER_SERIALIZATION_CHUNK_BYTES),
+      "ascii",
+    );
+  }
+  yield Buffer.from('"}');
+}
+
+function* pendingMediaArrayBytes(
+  objects: readonly HouseholdBackupV5["pendingMedia"]["objects"][number][],
+): Generator<Buffer> {
+  yield Buffer.from("[");
+  for (const [index, object] of objects.entries()) {
+    if (index > 0) yield Buffer.from(",");
+    yield* pendingMediaObjectBytes(object);
   }
   yield Buffer.from("]");
 }
 
 // Keep the V5 wire format byte-for-byte compatible with JSON.stringify(backup),
-// while retaining only one server media object and one encoded slice at a time.
+// while retaining only the current media chunk and one encoded slice at a time.
 export async function* streamHouseholdTransferBackup(
   db: Database,
   mediaStore: ReceiptMediaStore,
@@ -584,24 +691,20 @@ export async function* streamHouseholdTransferBackup(
   yield Buffer.from(JSON.stringify({ kind, formatVersion, exportedAt: backup.exportedAt, householdId: owner }).slice(0, -1));
   yield Buffer.from(`,"media":{"content":${JSON.stringify(media.content)},"objects":[`);
   let first = true;
-  for await (const { reference, buffer } of readTransferMedia(backup, mediaStore)) {
+  for await (const { reference, chunks } of streamTransferMedia(backup, mediaStore)) {
     if (!first) yield Buffer.from(",");
     first = false;
     const { storageKey, sha256, sizeBytes } = reference;
     yield Buffer.from(JSON.stringify({ storageKey, sha256, sizeBytes }).slice(0, -1) + ',"bytesBase64":"');
-    // A multiple of three keeps the base64 encoding canonical across slices.
-    const sliceBytes = 384 * 1024;
-    for (let offset = 0; offset < buffer.length; offset += sliceBytes) {
-      yield Buffer.from(buffer.subarray(offset, offset + sliceBytes).toString("base64"));
-    }
+    for await (const encoded of encodeBase64Chunks(chunks)) yield encoded;
     yield Buffer.from('"}');
   }
   yield Buffer.from(']},"pendingState":');
-  yield jsonBytes(pending);
+  yield* jsonBytes(pending);
   yield Buffer.from(`,"pendingMedia":{"content":${JSON.stringify(backup.pendingMedia.content)},"objects":`);
-  yield* jsonArrayBytes(backup.pendingMedia.objects);
+  yield* pendingMediaArrayBytes(backup.pendingMedia.objects);
   yield Buffer.from('},"recordCounts":');
-  yield jsonBytes(recordCounts);
+  yield* jsonBytes(recordCounts);
   yield Buffer.from(',"tables":{');
   for (const [index, [table, rows]] of Object.entries(tables).entries()) {
     if (index > 0) yield Buffer.from(",");
