@@ -226,19 +226,8 @@ function mediaReferences(backup: HouseholdTransferBackup): MediaReference[] {
   return [...byStorageKey.values()].sort((left, right) => left.storageKey.localeCompare(right.storageKey));
 }
 
-function sha256(buffer: Buffer): string {
-  return createHash("sha256").update(buffer).digest("hex");
-}
-
 const HOUSEHOLD_TRANSFER_SERIALIZATION_CHUNK_BYTES = 64 * 1024;
 const HOUSEHOLD_TRANSFER_BASE64_INPUT_CHUNK_BYTES = 48 * 1024;
-
-function decodeBase64(value: unknown, label: string): Buffer {
-  if (typeof value !== "string" || !value) throw transferError(`${label}.bytesBase64 must be a non-empty string`);
-  const buffer = Buffer.from(value, "base64");
-  if (buffer.toString("base64") !== value) throw transferError(`${label}.bytesBase64 is not canonical base64`);
-  return buffer;
-}
 
 function verifyBase64Payload(
   value: unknown,
@@ -283,7 +272,7 @@ export function householdTransferLogicalBackup(backup: HouseholdTransferBackup):
   };
 }
 
-export function* iterateHouseholdTransferMediaBytes(backup: HouseholdTransferBackup): Generator<HouseholdTransferMediaBytes> {
+function* iterateVerifiedMediaObjects(backup: HouseholdTransferBackup): Generator<HouseholdTransferMediaObject> {
   const references = mediaReferences(backup);
   const referenceByStorageKey = new Map(references.map((reference) => [reference.storageKey, reference]));
   const seen = new Set<string>();
@@ -300,18 +289,26 @@ export function* iterateHouseholdTransferMediaBytes(backup: HouseholdTransferBac
     if (typeof object.bytesBase64 !== "string") {
       throw transferError(`${label}.bytesBase64 must be a string`);
     }
-    const bytesBase64 = object.bytesBase64;
-    const buffer = decodeBase64(bytesBase64, label);
-    if (buffer.length !== object.sizeBytes) throw transferError(`${label}.sizeBytes does not match embedded bytes`);
-    if (sha256(buffer) !== object.sha256) throw transferError(`${label}.sha256 does not match embedded bytes`);
-    yield { storageKey: object.storageKey, sha256: object.sha256, sizeBytes: object.sizeBytes, buffer };
+    verifyBase64Payload(object.bytesBase64, label, object.sha256, object.sizeBytes);
+    yield object;
   }
   if (seen.size !== references.length) throw transferError("media objects do not cover every retained household media reference");
 }
 
+export function* iterateHouseholdTransferMediaBytes(backup: HouseholdTransferBackup): Generator<HouseholdTransferMediaBytes> {
+  for (const object of iterateVerifiedMediaObjects(backup)) {
+    yield {
+      storageKey: object.storageKey,
+      sha256: object.sha256,
+      sizeBytes: object.sizeBytes,
+      buffer: Buffer.from(object.bytesBase64, "base64"),
+    };
+  }
+}
+
 export function validateHouseholdTransferMedia(backup: HouseholdTransferBackup): void {
-  for (const _object of iterateHouseholdTransferMediaBytes(backup)) {
-    // Validate each object without retaining its decoded bytes.
+  for (const _object of iterateVerifiedMediaObjects(backup)) {
+    // Validate each object in bounded slices before materializing any media for persistence.
   }
 }
 

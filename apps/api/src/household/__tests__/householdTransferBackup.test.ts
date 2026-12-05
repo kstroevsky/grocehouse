@@ -651,12 +651,20 @@ test("transfer decoder rejects corrupted embedded bytes before restore", async (
   });
 
   const sourceMediaStore = createLocalReceiptMediaStore(sourceMediaRoot);
-  await seedRetainedSource(source.db, sourceMediaStore, Buffer.from("uncorrupted receipt bytes", "utf8"));
+  const original = Buffer.alloc(96 * 1024 + 1, 0x61);
+  await seedRetainedSource(source.db, sourceMediaStore, original);
   const exported = await exportHouseholdTransferBackup(source.db, sourceMediaStore, householdId, emptyPendingState());
+  assert.deepEqual(decodeHouseholdTransferBackup(exported, householdId), exported);
   const corrupted = structuredClone(exported);
-  corrupted.media.objects[0]!.bytesBase64 = Buffer.from("corrupted receipt bytes", "utf8").toString("base64");
+  const changed = Buffer.from(original);
+  changed[changed.length - 1] = 0x62;
+  corrupted.media.objects[0]!.bytesBase64 = changed.toString("base64");
 
-  assert.throws(() => decodeHouseholdTransferBackup(corrupted, householdId), /does not match embedded bytes/);
+  assert.throws(() => decodeHouseholdTransferBackup(corrupted, householdId), /sha256 does not match embedded bytes/);
+  const nonCanonical = structuredClone(exported);
+  const encoded = nonCanonical.media.objects[0]!.bytesBase64;
+  nonCanonical.media.objects[0]!.bytesBase64 = `${encoded.slice(0, 65532)}YQ==${encoded.slice(65536)}`;
+  assert.throws(() => decodeHouseholdTransferBackup(nonCanonical, householdId), /not canonical base64/);
 });
 
 
