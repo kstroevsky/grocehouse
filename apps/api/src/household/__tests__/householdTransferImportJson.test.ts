@@ -127,7 +127,20 @@ test("staged media parsing rejects empty and truncated base64 payloads", async (
   );
 });
 
+test("import JSON parser preserves escaped Unicode in object keys and values", async () => {
+  const archive = Buffer.from('{"\\u006e\\u0061\\u006d\\u0065":"M\\u00fcnchen \\ud83e\\udd68"}');
+  const parsed = await readHouseholdTransferJson(createReader(archive, 3));
+
+  assert.deepEqual(parsed, { name: "München 🥨" });
+});
+
 test("import JSON parser bounds materialized metadata while allowing larger staged media", async () => {
+  const exactlyAtByteLimit = Buffer.from(JSON.stringify(
+    "x".repeat(HOUSEHOLD_TRANSFER_MAX_MATERIALIZED_JSON_BYTES / 2),
+  ));
+  const parsedAtByteLimit = await readHouseholdTransferJson(createReader(exactlyAtByteLimit, 512 * 1024));
+  assert.doesNotThrow(() => new HouseholdTransferJsonBudget().accountValue(parsedAtByteLimit));
+
   const oversizedMetadata = Buffer.from(JSON.stringify({
     value: "x".repeat(Math.floor(HOUSEHOLD_TRANSFER_MAX_MATERIALIZED_JSON_BYTES / 2) + 1),
   }));
@@ -135,6 +148,23 @@ test("import JSON parser bounds materialized metadata while allowing larger stag
     readHouseholdTransferJson(createReader(oversizedMetadata, 512 * 1024)),
     /materialized JSON data exceeds/,
   );
+
+  const exactKeyLength = (HOUSEHOLD_TRANSFER_MAX_MATERIALIZED_JSON_BYTES - "null".length) / 2;
+  const exactlyAtKeyLimit = Buffer.from(`{"${"k".repeat(exactKeyLength)}":null}`);
+  const parsedAtKeyLimit = await readHouseholdTransferJson(createReader(exactlyAtKeyLimit, 512 * 1024));
+  assert.doesNotThrow(() => new HouseholdTransferJsonBudget().accountValue(parsedAtKeyLimit));
+
+  const oversizedKey = Buffer.from(`{"${"k".repeat(exactKeyLength + 1)}":null}`);
+  await assert.rejects(
+    readHouseholdTransferJson(createReader(oversizedKey, 512 * 1024)),
+    /materialized JSON data exceeds/,
+  );
+
+  const exactlyAtNodeLimit = Buffer.from(JSON.stringify(
+    Array.from({ length: HOUSEHOLD_TRANSFER_MAX_JSON_NODES - 1 }, () => null),
+  ));
+  const parsedAtNodeLimit = await readHouseholdTransferJson(createReader(exactlyAtNodeLimit, 512 * 1024));
+  assert.doesNotThrow(() => new HouseholdTransferJsonBudget().accountValue(parsedAtNodeLimit));
 
   const excessiveNodes = Buffer.from(JSON.stringify(
     Array.from({ length: HOUSEHOLD_TRANSFER_MAX_JSON_NODES }, () => null),
