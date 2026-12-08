@@ -233,6 +233,7 @@ export function registerHouseholdTransferRoutes(
           pendingState = createHouseholdTransferPendingState(access.memberId, input.pendingOperations);
           pendingMedia = decodeHouseholdTransferPendingMediaObjects(objectBody(input.pendingMedia).objects, pendingState);
         } catch (error) {
+          if (error instanceof HouseholdTransferArchiveTooLargeError) throw error;
           if (error instanceof Error) throw new HouseholdTransferSessionValidationError(error.message);
           throw error;
         }
@@ -296,6 +297,7 @@ export function registerHouseholdTransferRoutes(
         try {
           backup = decodeHouseholdTransferBackup(await readHouseholdTransferJson(archive), access.householdId);
         } catch (error) {
+          if (error instanceof HouseholdTransferArchiveTooLargeError) throw error;
           if (error instanceof Error) throw apiError(400, error.message);
           throw error;
         }
@@ -336,6 +338,7 @@ export function registerHouseholdTransferRoutes(
         try {
           backup = decodeHouseholdTransferBackup(await readHouseholdTransferJson(archive), access.householdId);
         } catch (error) {
+          if (error instanceof HouseholdTransferArchiveTooLargeError) throw error;
           if (error instanceof Error) throw apiError(400, error.message);
           throw error;
         }

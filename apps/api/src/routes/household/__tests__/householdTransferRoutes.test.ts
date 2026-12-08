@@ -53,7 +53,7 @@ function createReader(archive: Buffer, chunkSize = 997): HouseholdTransferImport
   };
 }
 
-test("pending media download accepts the raw base64 range returned by import finalization", async () => {
+test("pending media download validates member ownership, descriptor range and staged media integrity", async () => {
   const media = Buffer.alloc(65_539, 0x7f);
   const sha256 = createHash("sha256").update(media).digest("hex");
   const encoded = media.toString("base64");
@@ -105,18 +105,31 @@ test("pending media download accepts the raw base64 range returned by import fin
   assert.equal(archive[start - 1], 0x22);
   assert.equal(archive[end], 0x22);
   assert.equal(archive.subarray(start, end).toString("ascii"), encoded);
+  let requestAccess = access;
+  let corruptMediaRange = false;
   const transferStore = {
     async openImport(householdId: string, sessionId: string) {
       assert.equal(householdId, access.householdId);
       assert.equal(sessionId, "import-session");
-      return createReader(archive);
+      const reader = createReader(archive);
+      if (!corruptMediaRange) return reader;
+      return {
+        ...reader,
+        readRange(rangeStart: number, rangeEnd: number) {
+          return (async function* () {
+            const corrupted = Buffer.from(archive.subarray(rangeStart, rangeEnd));
+            corrupted[1] = corrupted[1] === 0x41 ? 0x42 : 0x41;
+            yield corrupted;
+          })();
+        },
+      };
     },
   } as unknown as HouseholdTransferStore;
   const app = Fastify({ logger: false });
 
   registerHouseholdTransferRoutes(app, {
     db: {} as Database,
-    accessFor: () => access,
+    accessFor: () => requestAccess,
     apiError: (statusCode, message) => Object.assign(new Error(message), { statusCode }),
     receiptMediaStore: {} as ReceiptMediaStore,
     transferStore,
@@ -144,6 +157,89 @@ test("pending media download accepts the raw base64 range returned by import fin
       url: `/household/transfer/imports/import-session/pending-media/unknown-operation?start=${start}&end=${end}&sizeBytes=${media.length}&sha256=${sha256}`,
     });
     assert.equal(unknownOperation.statusCode, 404);
+
+    requestAccess = { ...access, memberId: "member:another-transfer-route-test" };
+    const wrongMember = await app.inject({
+      method: "GET",
+      url: `/household/transfer/imports/import-session/pending-media/${operationId}?start=${start}&end=${end}&sizeBytes=${media.length}&sha256=${sha256}`,
+    });
+    assert.equal(wrongMember.statusCode, 400);
+
+    requestAccess = access;
+    corruptMediaRange = true;
+    await assert.rejects(
+      () => app.inject({
+        method: "GET",
+        url: `/household/transfer/imports/import-session/pending-media/${operationId}?start=${start}&end=${end}&sizeBytes=${media.length}&sha256=${sha256}`,
+      }),
+      (error: unknown) => {
+        assert.equal((error as NodeJS.ErrnoException).code, "LIGHT_ECONNRESET");
+        return true;
+      },
+    );
+  } finally {
+    await app.close();
+  }
+});
+
+test("transfer routes return 413 for JSON budget overflow before creating exports or importing rows", async () => {
+  const archive = Buffer.from(JSON.stringify({
+    metadata: Array.from({ length: 150_001 }, () => null),
+  }));
+  const openedImports: Array<{ householdId: string; sessionId: string }> = [];
+  let createdExports = 0;
+  let databaseTransactions = 0;
+  const transferStore = {
+    async openImport(householdId: string, sessionId: string) {
+      openedImports.push({ householdId, sessionId });
+      return createReader(archive);
+    },
+    async createExport() {
+      createdExports += 1;
+      throw new Error("An oversized export must not be published");
+    },
+  } as unknown as HouseholdTransferStore;
+  const app = Fastify({ logger: false });
+
+  registerHouseholdTransferRoutes(app, {
+    db: {
+      async transaction() {
+        databaseTransactions += 1;
+        throw new Error("An oversized import must not reach the database");
+      },
+    } as unknown as Database,
+    accessFor: () => access,
+    apiError: (statusCode, message) => Object.assign(new Error(message), { statusCode }),
+    receiptMediaStore: {} as ReceiptMediaStore,
+    transferStore,
+  });
+
+  try {
+    const exportResponse = await app.inject({
+      method: "POST",
+      url: "/household/transfer/export-inputs/export-session/finalize",
+    });
+    assert.equal(exportResponse.statusCode, 413, exportResponse.body);
+
+    const importResponse = await app.inject({
+      method: "POST",
+      url: "/household/transfer/imports/import-session/finalize",
+    });
+    assert.equal(importResponse.statusCode, 413, importResponse.body);
+
+    const pendingMediaResponse = await app.inject({
+      method: "GET",
+      url: `/household/transfer/imports/import-session/pending-media/operation?start=0&end=1&sizeBytes=1&sha256=${"0".repeat(64)}`,
+    });
+    assert.equal(pendingMediaResponse.statusCode, 413, pendingMediaResponse.body);
+
+    assert.deepEqual(openedImports, [
+      { householdId: 'export-input:["household:transfer-route-test","member:transfer-route-test"]', sessionId: "export-session" },
+      { householdId: access.householdId, sessionId: "import-session" },
+      { householdId: access.householdId, sessionId: "import-session" },
+    ]);
+    assert.equal(createdExports, 0);
+    assert.equal(databaseTransactions, 0);
   } finally {
     await app.close();
   }
