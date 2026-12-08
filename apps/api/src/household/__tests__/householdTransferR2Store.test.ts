@@ -18,11 +18,18 @@ const sha256 = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex
 function testBucket() {
   const objects = new Map<string, Uint8Array>();
   let failPublication = false;
+  let loseChunkWriteResponseAt: number | undefined;
+  let chunkWriteCount = 0;
+  let failDelete = false;
   const bucket: R2HouseholdTransferBucket = {
     async put(key, value, options) {
       assert.equal(options.onlyIf.get("If-None-Match"), "*");
       if (objects.has(key)) return null;
       objects.set(key, Uint8Array.from(value));
+      if (key.endsWith(".part")) {
+        const writeIndex = chunkWriteCount++;
+        if (loseChunkWriteResponseAt === writeIndex) throw new Error("chunk write response lost");
+      }
       if (failPublication && key.endsWith("/session.json")) throw new Error("publication response lost");
       return {};
     },
@@ -41,10 +48,17 @@ function testBucket() {
       };
     },
     async delete(keys) {
+      if (failDelete) throw new Error("chunk cleanup failed");
       for (const key of keys) objects.delete(key);
     },
   };
-  return { bucket, objects, losePublicationResponse: () => { failPublication = true; } };
+  return {
+    bucket,
+    objects,
+    losePublicationResponse: () => { failPublication = true; },
+    loseChunkWriteResponse: (chunkIndex = 0) => { loseChunkWriteResponseAt = chunkIndex; },
+    failDelete: () => { failDelete = true; },
+  };
 }
 
 test("R2 staging streams exact chunks and publishes metadata last", async () => {
@@ -203,4 +217,38 @@ test("R2 sessions expire logically and failed exports are never partially publis
   assert.ok(newMetadata);
   const id = newMetadata.split("/")[0]!;
   assert.equal((await store.readExportChunk(householdId, id, 0)).buffer.toString(), "ambiguous");
+});
+
+test("R2 export removes all staged chunks when a later chunk write response is lost", async () => {
+  const { bucket, objects, loseChunkWriteResponse } = testBucket();
+  loseChunkWriteResponse(1);
+  const store = createR2HouseholdTransferStore(bucket);
+
+  await assert.rejects(
+    store.createExport(householdId, Buffer.alloc(chunkSize * 2)),
+    /chunk write response lost/,
+  );
+  assert.equal(objects.size, 0);
+});
+
+test("R2 export exposes cleanup failure while preserving the producer failure", async () => {
+  const { bucket, objects, failDelete } = testBucket();
+  failDelete();
+  const store = createR2HouseholdTransferStore(bucket);
+  const producerError = new Error("producer failed");
+
+  await assert.rejects(
+    store.createExport(householdId, (async function* () {
+      yield Buffer.alloc(chunkSize);
+      throw producerError;
+    })()),
+    (error: unknown) => {
+      assert.ok(error instanceof AggregateError);
+      assert.equal(error.errors[0], producerError);
+      assert.match(String(error.errors[1]), /chunk cleanup failed/);
+      return true;
+    },
+  );
+  assert.equal(objects.size, 1);
+  assert.ok([...objects.keys()].every((key) => key.endsWith(".part")));
 });

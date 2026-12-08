@@ -122,12 +122,23 @@ export function createR2HouseholdTransferStore(
       let chunk = Buffer.allocUnsafe(HOUSEHOLD_TRANSFER_CHUNK_SIZE_BYTES);
       let used = 0;
       let publicationAttempted = false;
+      let uncertainChunkKey: string | undefined;
       async function flush() {
         const key = chunkKey(sessionId, stagedKeys.length);
-        if (!await putNew(bucket, key, chunk.subarray(0, used))) {
+        let stored: boolean;
+        try {
+          stored = await putNew(bucket, key, chunk.subarray(0, used));
+        } catch (error) {
+          // A failed response may follow a successful remote write. Include
+          // this key in cleanup while the session metadata is unpublished.
+          uncertainChunkKey = key;
+          throw error;
+        }
+        if (!stored) {
           throw new HouseholdTransferSessionConflictError("Transfer export chunk already exists");
         }
         stagedKeys.push(key);
+        uncertainChunkKey = undefined;
         chunk = Buffer.allocUnsafe(HOUSEHOLD_TRANSFER_CHUNK_SIZE_BYTES);
         used = 0;
       }
@@ -156,8 +167,19 @@ export function createR2HouseholdTransferStore(
         await publish(metadata);
         return descriptor(metadata);
       } catch (error) {
-        if (!publicationAttempted && stagedKeys.length > 0) {
-          await bucket.delete(stagedKeys).catch(() => undefined);
+        const cleanupKeys = [
+          ...stagedKeys,
+          ...(uncertainChunkKey ? [uncertainChunkKey] : []),
+        ];
+        if (!publicationAttempted && cleanupKeys.length > 0) {
+          try {
+            await bucket.delete(cleanupKeys);
+          } catch (cleanupError) {
+            throw new AggregateError(
+              [error, cleanupError],
+              "Household transfer export failed and staged chunk cleanup also failed",
+            );
+          }
         }
         throw error;
       }
