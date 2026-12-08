@@ -178,6 +178,7 @@ class JsonBytes {
 
   async scalar(): Promise<unknown> {
     const parts: Buffer[] = [];
+    let encodedLength = 0;
     while (await this.available()) {
       const start = this.offset;
       let end = start;
@@ -187,14 +188,21 @@ class JsonBytes {
         end += 1;
       }
       if (end > start) {
-        this.accountMaterializedJsonBytes(end - start);
+        encodedLength += end - start;
+        if (encodedLength > HOUSEHOLD_TRANSFER_MAX_MATERIALIZED_JSON_BYTES) {
+          throw new HouseholdTransferArchiveTooLargeError("JSON scalar exceeds " + HOUSEHOLD_TRANSFER_MAX_MATERIALIZED_JSON_BYTES + " bytes");
+        }
         parts.push(this.chunk.subarray(start, end));
         this.advance(end - start);
       }
       if (end < this.chunk.length) break;
     }
-    const value: unknown = JSON.parse(Buffer.concat(parts).toString("utf8"));
+    const encoded = Buffer.concat(parts);
+    const value: unknown = JSON.parse(encoded.toString("utf8"));
     if (value !== null && typeof value !== "boolean" && typeof value !== "number") invalid("invalid JSON scalar");
+    const normalized = JSON.stringify(value ?? null);
+    if (normalized === undefined) invalid("invalid JSON scalar");
+    this.budget.accountBytes(normalized.length);
     return value;
   }
 

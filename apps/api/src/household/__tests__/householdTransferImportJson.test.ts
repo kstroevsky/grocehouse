@@ -127,6 +127,32 @@ test("staged media parsing rejects empty and truncated base64 payloads", async (
   );
 });
 
+test("staged media parsing rejects malformed and non-canonical base64 payloads", async () => {
+  for (const encoded of ["A!ID", "AQ==AAAA", "AQI_", "A==="]) {
+    await assert.rejects(
+      readHouseholdTransferJson(createReader(Buffer.from(
+        `{"media":{"objects":[{"bytesBase64":"${encoded}"}]}}`,
+      ), 3)),
+    );
+  }
+});
+
+test("import JSON parser rejects malformed syntax, duplicate keys and trailing data", async () => {
+  const invalidArchives = [
+    Buffer.from('{"name":'),
+    Buffer.from('{"name":1,}'),
+    Buffer.from('{"name":1,"name":2}'),
+    Buffer.from('{"name":1,"\\u006eame":2}'),
+    Buffer.from('"value" "trailing"'),
+    Buffer.from('{"name":"\\u12xz"}'),
+    Buffer.from([0x22, 0xc3, 0x28, 0x22]),
+  ];
+
+  for (const archive of invalidArchives) {
+    await assert.rejects(readHouseholdTransferJson(createReader(archive, 2)));
+  }
+});
+
 test("import JSON parser preserves escaped Unicode in object keys and values", async () => {
   const archive = Buffer.from('{"\\u006e\\u0061\\u006d\\u0065":"M\\u00fcnchen \\ud83e\\udd68"}');
   const parsed = await readHouseholdTransferJson(createReader(archive, 3));
@@ -192,6 +218,30 @@ test("import JSON parser bounds materialized metadata while allowing larger stag
   };
   assert.equal(parsed.pendingMedia.objects[0]!.bytesBase64.sizeBytes, media.length);
   assert.equal(parsed.pendingMedia.objects[0]!.bytesBase64.sha256, digest);
+});
+
+test("import JSON parser accounts for numbers after JSON serialization normalization", async () => {
+  const archive = Buffer.from(
+    `{"text":"${"x".repeat(3_600_000)}","numbers":[${Array(149_000).fill("1e20").join(",")}]}`,
+  );
+
+  await assert.rejects(
+    readHouseholdTransferJson(createReader(archive, 512 * 1024)),
+    /materialized JSON data exceeds/,
+  );
+});
+
+test("import JSON parser allows a shorter normalized number at the materialized JSON limit", async () => {
+  const text = "x".repeat(4_194_293);
+  const archive = Buffer.from(`{"text":"${text}","number":-0.0}`);
+
+  const parsed = await readHouseholdTransferJson(createReader(archive, 512 * 1024)) as {
+    text: string;
+    number: number;
+  };
+
+  assert.equal(parsed.text.length, text.length);
+  assert.ok(Object.is(parsed.number, -0));
 });
 
 test("import and shared transfer JSON budget accept depth 128 and reject depth 129", async () => {
