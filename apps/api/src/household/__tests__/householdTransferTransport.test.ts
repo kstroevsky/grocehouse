@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -13,6 +13,7 @@ import {
   HOUSEHOLD_TRANSFER_CHUNK_SIZE_BYTES,
   HOUSEHOLD_TRANSFER_MAX_ARCHIVE_BYTES,
   HouseholdTransferArchiveTooLargeError,
+  HouseholdTransferSessionConflictError,
   HouseholdTransferSessionValidationError,
   HouseholdTransferSessionNotFoundError,
   type HouseholdTransferSessionDescriptor,
@@ -247,12 +248,40 @@ test("staged transfer moves an archive above 4 MiB across restart and replays sa
     lastError: "Connection closed after request was sent",
     createdAt: eventAt,
   };
+  const pendingReceiptOperationId = "transport-receipt-pending-0001";
+  const pendingReceiptPayloadJson = JSON.stringify({
+    originalName: "pending-receipt.jpg",
+    sessionId: "pending-transfer-receipt-session",
+    uri: "file:///retained/pending-receipt.jpg",
+  });
+  const pendingReceiptOperation = {
+    operationId: pendingReceiptOperationId,
+    kind: "receipt_draft_create",
+    payloadJson: pendingReceiptPayloadJson,
+    payloadHash: pendingPayloadDigest(pendingReceiptPayloadJson),
+    eventAt,
+    state: "pending" as const,
+    attempts: 0,
+    lastError: null,
+    createdAt: eventAt,
+  };
+  const pendingReceiptBytes = Buffer.from("pending receipt media survives finalization", "utf8");
+  const pendingReceiptMedia = {
+    operationId: pendingReceiptOperationId,
+    kind: pendingReceiptOperation.kind,
+    sha256: sha256(pendingReceiptBytes),
+    sizeBytes: pendingReceiptBytes.length,
+    bytesBase64: pendingReceiptBytes.toString("base64"),
+  };
 
   const exportResponse = await source.app.inject({
     method: "POST",
     url: "/household/transfer/exports",
     headers: headers(),
-    payload: { pendingOperations: [pendingOperation] },
+    payload: {
+      pendingOperations: [pendingOperation, pendingReceiptOperation],
+      pendingMedia: [pendingReceiptMedia],
+    },
   });
   assert.equal(exportResponse.statusCode, 200, exportResponse.body);
   const exported = exportResponse.json<{ transfer: HouseholdTransferSessionDescriptor }>().transfer;
@@ -341,18 +370,36 @@ test("staged transfer moves an archive above 4 MiB across restart and replays sa
       pendingState: {
         content: string;
         memberId: string;
-        operations: typeof pendingOperation[];
+        operations: Array<typeof pendingOperation | typeof pendingReceiptOperation>;
       } | null;
-      pendingMedia: unknown[];
+      pendingMedia: Array<{
+        operationId: string;
+        kind: string;
+        sha256: string;
+        sizeBytes: number;
+        archiveRange: { start: number; end: number };
+      }>;
     };
   }>().result;
   assert.equal(finalizedResult.insertedRecords > 0, true);
   assert.deepEqual(finalizedResult.pendingState, {
     content: "mobile_outbox_v1",
     memberId,
-    operations: [pendingOperation],
+    operations: [pendingOperation, pendingReceiptOperation],
   });
-  assert.deepEqual(finalizedResult.pendingMedia, []);
+  assert.equal(finalizedResult.pendingMedia.length, 1);
+  const pendingMediaDescriptor = finalizedResult.pendingMedia[0]!;
+  assert.deepEqual({
+    operationId: pendingMediaDescriptor.operationId,
+    kind: pendingMediaDescriptor.kind,
+    sha256: pendingMediaDescriptor.sha256,
+    sizeBytes: pendingMediaDescriptor.sizeBytes,
+  }, {
+    operationId: pendingReceiptOperationId,
+    kind: pendingReceiptOperation.kind,
+    sha256: pendingReceiptMedia.sha256,
+    sizeBytes: pendingReceiptMedia.sizeBytes,
+  });
 
   const restoredSource = await target.db.query<{
     media_storage_key: string;
@@ -366,13 +413,44 @@ test("staged transfer moves an archive above 4 MiB across restart and replays sa
   });
   assert.deepEqual(await targetMediaStore.read(persisted.storageKey, digest), receiptBytes);
 
-  const replayedFinalize = await target.app.inject({
-    method: "POST",
-    url: `/household/transfer/imports/${imported.sessionId}/finalize`,
-    headers: headers(),
+  await target.app.close();
+  target = await createTestServer({
+    databaseUrl: targetDatabaseUrl,
+    applyMigrations: false,
+    routeDependencies: {
+      receiptMediaStore: targetMediaStore,
+      householdTransferStore: createLocalHouseholdTransferStore(targetTransferRoot),
+    },
   });
-  assert.equal(replayedFinalize.statusCode, 200, replayedFinalize.body);
-  assert.equal(replayedFinalize.json().result.insertedRecords, 0);
+
+  const finalizeUrl = `/household/transfer/imports/${imported.sessionId}/finalize`;
+  const replayedFinalizes = await Promise.all([
+    target.app.inject({ method: "POST", url: finalizeUrl, headers: headers() }),
+    target.app.inject({ method: "POST", url: finalizeUrl, headers: headers() }),
+  ]);
+  for (const replayedFinalize of replayedFinalizes) {
+    assert.equal(replayedFinalize.statusCode, 200, replayedFinalize.body);
+    assert.equal(replayedFinalize.json().result.insertedRecords, 0);
+  }
+
+  const pendingMediaUrl = `/household/transfer/imports/${imported.sessionId}/pending-media/${pendingReceiptOperationId}`
+    + `?start=${pendingMediaDescriptor.archiveRange.start}`
+    + `&end=${pendingMediaDescriptor.archiveRange.end}`
+    + `&sizeBytes=${pendingMediaDescriptor.sizeBytes}`
+    + `&sha256=${pendingMediaDescriptor.sha256}`;
+  const pendingMediaResponse = await target.app.inject({ method: "GET", url: pendingMediaUrl, headers: headers() });
+  assert.equal(pendingMediaResponse.statusCode, 200, pendingMediaResponse.body);
+  assert.equal(pendingMediaResponse.headers["content-type"], "application/octet-stream");
+  assert.equal(Number(pendingMediaResponse.headers["content-length"]), pendingReceiptMedia.sizeBytes);
+  assert.equal(pendingMediaResponse.rawPayload.length, pendingReceiptMedia.sizeBytes);
+  assert.equal(sha256(pendingMediaResponse.rawPayload), pendingReceiptMedia.sha256);
+  assert.deepEqual(pendingMediaResponse.rawPayload, pendingReceiptBytes);
+  const crossHouseholdPendingMedia = await target.app.inject({
+    method: "GET",
+    url: pendingMediaUrl,
+    headers: headers(otherHouseholdId, otherMemberId),
+  });
+  assert.equal(crossHouseholdPendingMedia.statusCode, 404, crossHouseholdPendingMedia.body);
   const sourceCount = await target.db.query<{ count: number | string }>(
     "SELECT count(*)::int AS count FROM receipt_sources WHERE id=$1",
     [sourceId],
@@ -574,6 +652,43 @@ test("transfer export validates media-backed pending operations and embedded byt
     },
   });
   assert.equal(cameraMedia.statusCode, 200, cameraMedia.body);
+
+  // The new client stages its input without putting the entire camera image
+  // into a single request. Keep the existing endpoint covered for old clients.
+  await db.query("INSERT INTO members(id, display_name, created_at) VALUES($1,'Other member',$2)", [otherMemberId, seededAt]);
+  await db.query("INSERT INTO household_memberships(household_id, member_id, joined_at) VALUES($1,$2,$3)",
+    [householdId, otherMemberId, seededAt]);
+  const stagedMedia = Buffer.alloc(HOUSEHOLD_TRANSFER_CHUNK_SIZE_BYTES + 2, 0x62);
+  const stagedObject = { ...localMediaObject, sizeBytes: stagedMedia.length, sha256: sha256(stagedMedia), bytesBase64: stagedMedia.toString("base64") };
+  const input = Buffer.from(JSON.stringify({ pendingOperations: [localMediaOperation], pendingMedia: { objects: [stagedObject] } }));
+  const createInput = await app.inject({
+    method: "POST", url: "/household/transfer/export-inputs", headers: headers(),
+    payload: { sizeBytes: input.length, sha256: sha256(input) },
+  });
+  assert.equal(createInput.statusCode, 200, createInput.body);
+  const staged = createInput.json<{ transfer: ImportStatus }>().transfer;
+  const base = `/household/transfer/export-inputs/${staged.sessionId}`;
+  const finalize = (requestHeaders = headers()) => app.inject({ method: "POST", url: `${base}/finalize`, headers: requestHeaders });
+  assert.equal((await finalize()).statusCode, 409);
+  assert.equal((await finalize(headers(householdId, otherMemberId))).statusCode, 404);
+  const upload = (index: number, requestHeaders = headers()) => app.inject({
+    method: "PUT", url: `${base}/chunks/${index}`, headers: requestHeaders,
+    payload: { bytesBase64: input.subarray(index * staged.chunkSizeBytes, (index + 1) * staged.chunkSizeBytes).toString("base64") },
+  });
+  assert.equal(staged.chunkCount, 2);
+  assert.equal((await upload(0, headers(householdId, otherMemberId))).statusCode, 404);
+  assert.equal((await upload(1)).statusCode, 200);
+  assert.equal((await upload(1)).statusCode, 200);
+  assert.equal((await finalize()).statusCode, 409);
+  assert.equal((await upload(0)).statusCode, 200);
+  const completed = await finalize();
+  assert.equal(completed.statusCode, 200, completed.body);
+  const exported = completed.json<{ transfer: HouseholdTransferSessionDescriptor }>().transfer;
+  const archive = await readExportArchive(app, exported);
+  assert.equal(sha256(archive), exported.sha256);
+  assert.deepEqual(JSON.parse(archive.toString("utf8")).pendingMedia.objects, [stagedObject]);
+  const ordinaryImport = await app.inject({ method: "POST", url: `/household/transfer/imports/${staged.sessionId}/finalize`, headers: headers() });
+  assert.equal(ordinaryImport.statusCode, 404);
 });
 
 test("transfer finalize rejects v4 pending state owned by another authenticated member", async (context) => {
@@ -818,12 +933,67 @@ test("local import reader streams staged chunks and verifies the whole archive",
   assert.equal(received, expected.length);
 });
 
+test("local import chunk writes are atomic across concurrent retries and recover after interruption", async (context) => {
+  const transferRoot = await mkdtemp(join(tmpdir(), "groceries-transport-import-race-"));
+  context.after(() => rm(transferRoot, { recursive: true, force: true }));
+  const store = createLocalHouseholdTransferStore(transferRoot);
+  const reopened = createLocalHouseholdTransferStore(transferRoot);
+  const chunkSize = HOUSEHOLD_TRANSFER_CHUNK_SIZE_BYTES;
+  const first = Buffer.alloc(chunkSize, 0x31);
+  const duplicate = await store.createImport(householdId, { sizeBytes: first.length, sha256: sha256(first) });
+
+  const identicalWrites = await Promise.all([
+    store.writeImportChunk(householdId, duplicate.sessionId, 0, first),
+    reopened.writeImportChunk(householdId, duplicate.sessionId, 0, first),
+  ]);
+  assert.deepEqual(identicalWrites[0], identicalWrites[1]);
+
+  const left = Buffer.alloc(chunkSize, 0x42);
+  const right = Buffer.alloc(chunkSize, 0x53);
+  const competing = await store.createImport(householdId, { sizeBytes: chunkSize, sha256: sha256(left) });
+  const competingWrites = await Promise.allSettled([
+    store.writeImportChunk(householdId, competing.sessionId, 0, left),
+    reopened.writeImportChunk(householdId, competing.sessionId, 0, right),
+  ]);
+  assert.equal(competingWrites.filter((result) => result.status === "fulfilled").length, 1);
+  const winnerIndex = competingWrites[0]?.status === "fulfilled" ? 0 : 1;
+  const winningBytes = winnerIndex === 0 ? left : right;
+  const losingBytes = winnerIndex === 0 ? right : left;
+  const rejected = competingWrites[1 - winnerIndex];
+  assert.equal(rejected?.status, "rejected");
+  if (rejected?.status === "rejected") {
+    assert.ok(rejected.reason instanceof HouseholdTransferSessionConflictError);
+  }
+  await reopened.writeImportChunk(householdId, competing.sessionId, 0, winningBytes);
+  await assert.rejects(
+    reopened.writeImportChunk(householdId, competing.sessionId, 0, losingBytes),
+    HouseholdTransferSessionConflictError,
+  );
+
+  const interrupted = await store.createImport(householdId, { sizeBytes: first.length, sha256: sha256(first) });
+  await writeFile(
+    join(transferRoot, interrupted.sessionId, "chunks", "0.part.interrupted.tmp"),
+    Buffer.from("partial chunk"),
+  );
+  assert.deepEqual((await store.importStatus(householdId, interrupted.sessionId)).receivedChunkIndexes, []);
+  await reopened.writeImportChunk(householdId, interrupted.sessionId, 0, first);
+  assert.deepEqual((await store.importStatus(householdId, interrupted.sessionId)).receivedChunkIndexes, [0]);
+});
+
 test("expired staged transfer sessions are removed and cannot be resumed", async (context) => {
   const transferRoot = await mkdtemp(join(tmpdir(), "groceries-transport-expiry-"));
   context.after(() => rm(transferRoot, { recursive: true, force: true }));
   let currentTime = new Date("2026-11-26T01:00:00Z").getTime();
+  let advanceAfterExpiryCheck = false;
   const store = createLocalHouseholdTransferStore(transferRoot, {
-    now: () => new Date(currentTime),
+    now: () => {
+      const observed = new Date(currentTime);
+      if (advanceAfterExpiryCheck) {
+        currentTime += 2;
+        advanceAfterExpiryCheck = false;
+      }
+      return observed;
+    },
     ttlMs: 1_000,
   });
   const archive = Buffer.from("{}", "utf8");
@@ -833,6 +1003,20 @@ test("expired staged transfer sessions are removed and cannot be resumed", async
   currentTime += 1_001;
   await assert.rejects(
     store.importStatus(householdId, session.sessionId),
+    HouseholdTransferSessionNotFoundError,
+  );
+  assert.deepEqual(await readdir(transferRoot), []);
+
+  const inFlightArchive = Buffer.from("{}", "utf8");
+  const inFlight = await store.createImport(householdId, {
+    sizeBytes: inFlightArchive.length,
+    sha256: sha256(inFlightArchive),
+  });
+  currentTime += 999;
+  advanceAfterExpiryCheck = true;
+  await store.writeImportChunk(householdId, inFlight.sessionId, 0, inFlightArchive);
+  await assert.rejects(
+    store.importStatus(householdId, inFlight.sessionId),
     HouseholdTransferSessionNotFoundError,
   );
   assert.deepEqual(await readdir(transferRoot), []);

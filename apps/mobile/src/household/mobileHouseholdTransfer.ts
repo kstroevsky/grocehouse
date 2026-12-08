@@ -3,13 +3,16 @@ import { NativeModules } from "react-native";
 import {
   ApiRequestError,
   createHouseholdTransferExport,
+  createHouseholdTransferExportInput,
   createHouseholdTransferImport,
   fetchHouseholdTransferExportChunk,
   fetchHouseholdTransferImport,
+  finalizeHouseholdTransferExportInput,
   finalizeHouseholdTransferImport,
+  uploadHouseholdTransferExportInputChunk,
   uploadHouseholdTransferImportChunk,
   type HouseholdTransferPendingMediaKind,
-  type HouseholdTransferPendingMediaObject,
+  type HouseholdTransferPendingMediaDescriptor,
   type HouseholdTransferPendingOperation,
   type HouseholdTransferPendingState,
   type HouseholdTransferImportStatus,
@@ -149,6 +152,44 @@ function validateImportIdentity(
   }
 }
 
+function validateImportStatus(
+  status: HouseholdTransferImportStatus,
+  attempt: Pick<HouseholdTransferImportAttempt, "sizeBytes" | "sha256">,
+): void {
+  validateImportIdentity(status, attempt);
+  if (status.direction !== "import"
+    || !Number.isSafeInteger(status.chunkSizeBytes)
+    || status.chunkSizeBytes <= 0
+    || status.chunkSizeBytes > PENDING_MEDIA_READ_CHUNK_BYTES
+    || !Number.isSafeInteger(status.chunkCount)
+    || status.chunkCount !== Math.ceil(attempt.sizeBytes / status.chunkSizeBytes)
+    || !Array.isArray(status.receivedChunkIndexes)
+    || !Array.isArray(status.missingChunkIndexes)
+    || typeof status.complete !== "boolean") {
+    throw new Error("Transfer import session has invalid chunk metadata");
+  }
+
+  const received = new Set<number>();
+  for (const index of status.receivedChunkIndexes) {
+    if (!Number.isSafeInteger(index) || index < 0 || index >= status.chunkCount || received.has(index)) {
+      throw new Error("Transfer import session has invalid chunk metadata");
+    }
+    received.add(index);
+  }
+
+  const missing = new Set<number>();
+  for (const index of status.missingChunkIndexes) {
+    if (!Number.isSafeInteger(index) || index < 0 || index >= status.chunkCount || missing.has(index) || received.has(index)) {
+      throw new Error("Transfer import session has invalid chunk metadata");
+    }
+    missing.add(index);
+  }
+
+  if (received.size + missing.size !== status.chunkCount || status.complete !== (missing.size === 0)) {
+    throw new Error("Transfer import session has invalid chunk metadata");
+  }
+}
+
 function pendingMediaKind(value: string): value is HouseholdTransferPendingMediaKind {
   return value === "receipt_draft_create" || value === "receipt_manual_intake_recover" || value === "receipt_recovery_photo_upload";
 }
@@ -177,36 +218,218 @@ function pendingMediaPayload(operation: HouseholdTransferPendingOperation): {
   return { payload, uri: payload.uri, originalName: payload.originalName };
 }
 
-function pendingMediaBytes(operation: HouseholdTransferPendingOperation): Uint8Array {
+const PENDING_MEDIA_READ_CHUNK_BYTES = 512 * 1024;
+const MAX_EXPORT_INPUT_BYTES = 128 * 1024 * 1024;
+
+function writePendingMediaObject(
+  operation: HouseholdTransferPendingOperation,
+  kind: HouseholdTransferPendingMediaKind,
+  write: (text: string) => void,
+): void {
   const { uri } = pendingMediaPayload(operation);
   const file = new File(uri);
-  if (!file.exists || !Number.isSafeInteger(file.size) || file.size <= 0) {
+  const expectedSizeBytes = file.size;
+  if (!file.exists || !Number.isSafeInteger(expectedSizeBytes) || expectedSizeBytes <= 0) {
     throw new Error(`Pending operation ${operation.operationId} retained media is unavailable`);
   }
-  return readExactChunk(file, 0, file.size, file.size);
+
+  const digest = createSha256Digest();
+  write(JSON.stringify({ operationId: operation.operationId, kind }).slice(0, -1) + ',"bytesBase64":"');
+  const handle = file.open();
+  let sizeBytes = 0;
+  let remainder = new Uint8Array(0);
+  try {
+    while (sizeBytes < expectedSizeBytes) {
+      const bytes = handle.readBytes(Math.min(PENDING_MEDIA_READ_CHUNK_BYTES, expectedSizeBytes - sizeBytes));
+      if (bytes.length === 0 || bytes.length > expectedSizeBytes - sizeBytes) {
+        throw new Error(`Pending operation ${operation.operationId} retained media could not be read completely`);
+      }
+      digest.update(bytes);
+      sizeBytes += bytes.length;
+
+      let input = bytes;
+      if (remainder.length > 0) {
+        input = new Uint8Array(remainder.length + bytes.length);
+        input.set(remainder);
+        input.set(bytes, remainder.length);
+      }
+      const completeLength = input.length - input.length % 3;
+      if (completeLength > 0) write(bytesToBase64(input.subarray(0, completeLength)));
+      remainder = input.slice(completeLength);
+    }
+    if (file.size !== expectedSizeBytes) {
+      throw new Error(`Pending operation ${operation.operationId} retained media changed while it was being read`);
+    }
+    if (remainder.length > 0) write(bytesToBase64(remainder));
+  } finally {
+    handle.close();
+  }
+
+  write(`",${JSON.stringify({ sha256: digest.hex(), sizeBytes }).slice(1)}`);
 }
 
-function collectPendingMedia(
+async function createExportWithPendingMedia(
   pendingOperations: HouseholdTransferPendingOperation[],
-): HouseholdTransferPendingMediaObject[] {
-  return pendingOperations.flatMap((operation) => {
-    if (!pendingMediaKind(operation.kind)) return [];
-    const bytes = pendingMediaBytes(operation);
-    return [{
-      operationId: operation.operationId,
-      kind: operation.kind,
-      sha256: sha256Hex(bytes),
-      sizeBytes: bytes.length,
-      bytesBase64: bytesToBase64(bytes),
-    }];
-  });
+) {
+  const directory = new Directory(Paths.cache, "household-transfer-exports");
+  directory.create({ idempotent: true, intermediates: true });
+  const file = new File(directory, `export-${Date.now()}-${Math.random().toString(36).slice(2, 10)}.json`);
+  file.create();
+  try {
+    const encoder = new TextEncoder();
+    const digest = createSha256Digest();
+    const handle = file.open();
+    let sizeBytes = 0;
+    const write = (text: string) => {
+      const bytes = encoder.encode(text);
+      sizeBytes += bytes.length;
+      if (sizeBytes > MAX_EXPORT_INPUT_BYTES) throw new Error("Pending export input exceeds the transfer size limit");
+      handle.writeBytes(bytes);
+      digest.update(bytes);
+    };
+    try {
+      write('{"pendingOperations":[');
+      for (const [index, operation] of pendingOperations.entries()) {
+        if (index > 0) write(",");
+        write(JSON.stringify(operation));
+      }
+      write('],"pendingMedia":{"objects":[');
+      let first = true;
+      for (const operation of pendingOperations) {
+        if (!pendingMediaKind(operation.kind)) continue;
+        if (!first) write(",");
+        first = false;
+        writePendingMediaObject(operation, operation.kind, write);
+      }
+      write("]}}");
+    } finally {
+      handle.close();
+    }
+    const sha256 = digest.hex();
+    if (file.size !== sizeBytes) throw new Error("Pending export input was not written completely");
+    const status = await createHouseholdTransferExportInput({ sizeBytes, sha256 });
+    validateImportIdentity(status, { sizeBytes, sha256 });
+    if (!Number.isSafeInteger(status.chunkSizeBytes) || status.chunkSizeBytes <= 0
+      || status.chunkSizeBytes > PENDING_MEDIA_READ_CHUNK_BYTES
+      || status.chunkCount !== Math.ceil(sizeBytes / status.chunkSizeBytes)) {
+      throw new Error("Pending export input session has invalid chunk metadata");
+    }
+    for (const index of status.missingChunkIndexes) {
+      const bytes = readExactChunk(file, index, status.chunkSizeBytes, sizeBytes);
+      const uploaded = await uploadHouseholdTransferExportInputChunk(status.sessionId, index, bytesToBase64(bytes));
+      if (uploaded.index !== index || uploaded.sizeBytes !== bytes.length || uploaded.sha256 !== sha256Hex(bytes)) {
+        throw new Error(`Pending export input chunk ${index} failed integrity validation`);
+      }
+    }
+    return await finalizeHouseholdTransferExportInput(status.sessionId);
+  } finally {
+    try {
+      if (file.exists) file.delete();
+    } catch {
+      // The private cache file can be evicted if immediate cleanup fails.
+    }
+  }
+}
+
+const PENDING_MEDIA_BASE64_CHUNK_CHARS = 16 * 1024;
+
+function pendingMediaTemporaryFile(operationId: string, sha256: string): File {
+  const directory = new Directory(Paths.cache, "household-transfer-media");
+  directory.create({ idempotent: true, intermediates: true });
+  const file = new File(directory, `transfer-${encodeURIComponent(operationId)}-${sha256}.tmp`);
+  file.create({ overwrite: true });
+  return file;
+}
+
+function extractPendingMediaToFile(
+  archive: File,
+  descriptor: HouseholdTransferPendingMediaDescriptor,
+): File {
+  const range = descriptor.archiveRange;
+  if (typeof range !== "object" || range === null) {
+    throw new Error(`Transferred pending media for ${descriptor.operationId} has an invalid archive range`);
+  }
+  const { start, end } = range;
+  const encodedSize = end - start;
+  if (
+    !Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end <= start ||
+    end > archive.size || encodedSize % 4 !== 0 || encodedSize !== Math.ceil(descriptor.sizeBytes / 3) * 4
+  ) {
+    throw new Error(`Transferred pending media for ${descriptor.operationId} has an invalid archive range`);
+  }
+
+  const temporary = pendingMediaTemporaryFile(descriptor.operationId, descriptor.sha256);
+  let sourceHandle: ReturnType<File["open"]> | null = null;
+  let destinationHandle: ReturnType<File["open"]> | null = null;
+  let complete = false;
+  try {
+    sourceHandle = archive.open();
+    destinationHandle = temporary.open();
+    sourceHandle.offset = start;
+    let remaining = encodedSize;
+    let sizeBytes = 0;
+    let padded = false;
+    while (remaining > 0) {
+      const readLength = Math.min(PENDING_MEDIA_BASE64_CHUNK_CHARS, remaining);
+      const encodedBytes = sourceHandle.readBytes(readLength);
+      if (encodedBytes.length !== readLength) {
+        throw new Error(`Transferred pending media for ${descriptor.operationId} is incomplete`);
+      }
+      const encoded = String.fromCharCode(...encodedBytes);
+      if (padded) throw new Error(`Transferred pending media for ${descriptor.operationId} is not canonical base64`);
+      let bytes: Uint8Array;
+      try {
+        bytes = base64ToBytes(encoded);
+      } catch {
+        throw new Error(`Transferred pending media for ${descriptor.operationId} is not canonical base64`);
+      }
+      if (encoded.includes("=")) {
+        if (remaining !== readLength) {
+          throw new Error(`Transferred pending media for ${descriptor.operationId} is not canonical base64`);
+        }
+        padded = true;
+      }
+      sizeBytes += bytes.length;
+      if (sizeBytes > descriptor.sizeBytes) {
+        throw new Error(`Transferred pending media for ${descriptor.operationId} has an invalid size`);
+      }
+      destinationHandle.writeBytes(bytes);
+      remaining -= readLength;
+    }
+    if (sizeBytes !== descriptor.sizeBytes || temporary.size !== descriptor.sizeBytes) {
+      throw new Error(`Transferred pending media for ${descriptor.operationId} has an invalid size`);
+    }
+    destinationHandle.close();
+    destinationHandle = null;
+    sourceHandle.close();
+    sourceHandle = null;
+    complete = true;
+    return temporary;
+  } finally {
+    try {
+      destinationHandle?.close();
+    } finally {
+      try {
+        sourceHandle?.close();
+      } finally {
+        if (!complete && temporary.exists) {
+          try {
+            temporary.delete();
+          } catch {
+            // A later import attempt overwrites the deterministic cache file.
+          }
+        }
+      }
+    }
+  }
 }
 
 function materializePendingMedia(
   pendingState: HouseholdTransferPendingState,
-  pendingMedia: HouseholdTransferPendingMediaObject[],
+  pendingMedia: HouseholdTransferPendingMediaDescriptor[],
+  archive: File,
 ): { pendingState: HouseholdTransferPendingState; cleanup(): void } {
-  const byOperationId = new Map<string, HouseholdTransferPendingMediaObject>();
+  const byOperationId = new Map<string, HouseholdTransferPendingMediaDescriptor>();
   for (const object of pendingMedia) {
     if (byOperationId.has(object.operationId)) {
       throw new Error(`Transferred pending media for ${object.operationId} is duplicated`);
@@ -226,34 +449,44 @@ function materializePendingMedia(
       if (!/^[a-f0-9]{64}$/.test(object.sha256)) {
         throw new Error(`Transferred pending media for ${operation.operationId} has an invalid SHA-256`);
       }
-      const bytes = base64ToBytes(object.bytesBase64);
-      if (bytesToBase64(bytes) !== object.bytesBase64) {
-        throw new Error(`Transferred pending media for ${operation.operationId} is not canonical base64`);
-      }
-      if (object.sizeBytes !== bytes.length || object.sizeBytes <= 0) {
+      if (!Number.isSafeInteger(object.sizeBytes) || object.sizeBytes <= 0) {
         throw new Error(`Transferred pending media for ${operation.operationId} has an invalid size`);
       }
-      if (sha256Hex(bytes) !== object.sha256) {
-        throw new Error(`Transferred pending media for ${operation.operationId} failed integrity validation`);
-      }
       const { payload, originalName } = pendingMediaPayload(operation);
-      const materialized = operation.kind !== "receipt_recovery_photo_upload"
-        ? materializeTransferredReceiptSource({
-          operationId: operation.operationId,
-          sha256: object.sha256,
-          originalName,
-          bytes,
-        })
-        : materializeTransferredRecoveryPhotoSource({
-          operationId: operation.operationId,
-          sha256: object.sha256,
-          originalName,
-          bytes,
+      const temporary = extractPendingMediaToFile(archive, object);
+      let materialized: ReturnType<typeof materializeTransferredReceiptSource> |
+        ReturnType<typeof materializeTransferredRecoveryPhotoSource>;
+      try {
+        materialized = operation.kind !== "receipt_recovery_photo_upload"
+          ? materializeTransferredReceiptSource({
+            operationId: operation.operationId,
+            sha256: object.sha256,
+            originalName,
+            sizeBytes: object.sizeBytes,
+            sourceUri: temporary.uri,
+          })
+          : materializeTransferredRecoveryPhotoSource({
+            operationId: operation.operationId,
+            sha256: object.sha256,
+            originalName,
+            sizeBytes: object.sizeBytes,
+            sourceUri: temporary.uri,
+          });
+      } finally {
+        if (temporary.exists) {
+          try {
+            temporary.delete();
+          } catch {
+            // Cache cleanup can be retried on the next import.
+          }
+        }
+      }
+      if (materialized.created) {
+        cleanup.push(() => {
+          if (operation.kind !== "receipt_recovery_photo_upload") releaseReceiptSource(materialized.uri);
+          else releaseRecoveryPhotoSource(materialized.uri);
         });
-      cleanup.push(() => {
-        if (operation.kind !== "receipt_recovery_photo_upload") releaseReceiptSource(materialized.uri);
-        else releaseRecoveryPhotoSource(materialized.uri);
-      });
+      }
       used.add(operation.operationId);
       const serialized = serializeOutboxPayload({ ...payload, uri: materialized.uri });
       return { ...operation, ...serialized };
@@ -280,8 +513,9 @@ export async function exportHouseholdTransferArchive(
     throw error;
   }
   const directory = new Directory(directoryUri);
-  const pendingMedia = collectPendingMedia(pendingOperations);
-  const transfer = await createHouseholdTransferExport({ pendingOperations, pendingMedia });
+  const transfer = pendingOperations.some((operation) => pendingMediaKind(operation.kind))
+    ? await createExportWithPendingMedia(pendingOperations)
+    : await createHouseholdTransferExport({ pendingOperations, pendingMedia: [] });
   const fileName = transferFileName();
   const file = directory.createFile(fileName, "application/json");
   const contentUriWriter = file.uri.startsWith("content://")
@@ -333,7 +567,7 @@ async function importStatusForAttempt(
 ): Promise<HouseholdTransferImportStatus> {
   try {
     const status = await fetchHouseholdTransferImport(attempt.sessionId);
-    validateImportIdentity(status, attempt);
+    validateImportStatus(status, attempt);
     return status;
   } catch (error) {
     if (!(error instanceof ApiRequestError) || error.status !== 404) throw error;
@@ -341,6 +575,7 @@ async function importStatusForAttempt(
       sizeBytes: attempt.sizeBytes,
       sha256: attempt.sha256,
     });
+    validateImportStatus(status, attempt);
     const nextAttempt = { ...attempt, sessionId: status.sessionId };
     await onAttemptChange(nextAttempt);
     return status;
@@ -364,6 +599,7 @@ async function newImportAttempt(
   try {
     const digest = await fileSha256(retained);
     const status = await createHouseholdTransferImport({ sizeBytes: retained.size, sha256: digest });
+    validateImportStatus(status, { sizeBytes: retained.size, sha256: digest });
     const attempt = {
       fileUri: retained.uri,
       sizeBytes: retained.size,
@@ -383,6 +619,7 @@ export async function importHouseholdTransferArchive(
   onAttemptChange: (attempt: HouseholdTransferImportAttempt | null) => Promise<void>,
   restorePendingState?: (pendingState: HouseholdTransferPendingState) => Promise<void>,
 ): Promise<HouseholdTransferImportOutcome | null> {
+  const resuming = previousAttempt !== null;
   const attempt = previousAttempt ?? await newImportAttempt(onAttemptChange);
   if (!attempt) return null;
 
@@ -392,8 +629,12 @@ export async function importHouseholdTransferArchive(
     releaseImportArchive(attempt.fileUri);
     throw new Error("The selected transfer archive is no longer available");
   }
+  if (resuming && await fileSha256(file) !== attempt.sha256) {
+    await onAttemptChange(null);
+    releaseImportArchive(attempt.fileUri);
+    throw new Error("The retained transfer archive failed integrity validation");
+  }
   const status = await importStatusForAttempt(attempt, onAttemptChange);
-  validateImportIdentity(status, attempt);
 
   for (const index of status.missingChunkIndexes) {
     const bytes = readExactChunk(file, index, status.chunkSizeBytes, status.sizeBytes);
@@ -406,7 +647,7 @@ export async function importHouseholdTransferArchive(
   const result = await finalizeHouseholdTransferImport(status.sessionId);
   if (result.pendingState) {
     if (!restorePendingState) throw new Error("Transfer archive contains pending work but no local restore target is available");
-    const materialized = materializePendingMedia(result.pendingState, result.pendingMedia ?? []);
+    const materialized = materializePendingMedia(result.pendingState, result.pendingMedia ?? [], file);
     try {
       await restorePendingState(materialized.pendingState);
     } catch (error) {

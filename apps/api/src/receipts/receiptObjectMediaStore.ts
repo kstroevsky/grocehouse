@@ -13,8 +13,26 @@ export interface ReceiptMediaObjectBody {
 }
 
 export interface ReceiptMediaObjectStore {
-  put(storageKey: string, bytes: Uint8Array): Promise<unknown>;
+  put(storageKey: string, bytes: Uint8Array | ReadableStream<Uint8Array>): Promise<unknown>;
   get(storageKey: string): Promise<ReceiptMediaObjectBody | null>;
+}
+
+function readableStreamFromAsyncIterable(chunks: AsyncIterable<Uint8Array>): ReadableStream<Uint8Array> {
+  const iterator = chunks[Symbol.asyncIterator]();
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const next = await iterator.next();
+        if (next.done) controller.close();
+        else controller.enqueue(next.value);
+      } catch (error) {
+        controller.error(error);
+      }
+    },
+    async cancel() {
+      await iterator.return?.();
+    },
+  });
 }
 
 async function* objectBodyChunks(body: ReadableStream<Uint8Array>): AsyncGenerator<Uint8Array> {
@@ -46,6 +64,36 @@ export function createObjectReceiptMediaStore(objectStore: ReceiptMediaObjectSto
       const storageKey = receiptMediaStorageKey(expectedSha256);
       await objectStore.put(storageKey, buffer);
       return { storageKey, sizeBytes: buffer.length };
+    },
+
+    async persistStream(chunks, expectedSha256, expectedSizeBytes) {
+      if (!Number.isSafeInteger(expectedSizeBytes) || expectedSizeBytes <= 0) {
+        throw new Error("Expected receipt media size is invalid");
+      }
+      const storageKey = receiptMediaStorageKey(expectedSha256);
+      const verified = verifyReceiptMediaStream(chunks, expectedSha256, expectedSizeBytes);
+      const source = readableStreamFromAsyncIterable(verified);
+      // workerd's R2 binding requires a stream with a known length. Ordinary
+      // Web Streams remain sufficient for Node-backed object store adapters.
+      const FixedLengthStream = (globalThis as typeof globalThis & {
+        FixedLengthStream?: new (length: number) => TransformStream<Uint8Array, Uint8Array>;
+      }).FixedLengthStream;
+      if (FixedLengthStream) {
+        const fixed = new FixedLengthStream(expectedSizeBytes);
+        const controller = new AbortController();
+        const copy = source.pipeTo(fixed.writable, { signal: controller.signal });
+        const persist = Promise.resolve().then(() => objectStore.put(storageKey, fixed.readable));
+        try {
+          await Promise.all([copy, persist]);
+        } catch (error) {
+          controller.abort(error);
+          await Promise.allSettled([copy, persist]);
+          throw error;
+        }
+      } else {
+        await objectStore.put(storageKey, source);
+      }
+      return { storageKey, sizeBytes: expectedSizeBytes };
     },
 
     async read(storageKey, expectedSha256) {

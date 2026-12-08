@@ -1,3 +1,4 @@
+import { Readable } from "node:stream";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { Database } from "../../db/client.js";
 import type { AccessContext } from "../../household/accessContext.js";
@@ -12,9 +13,15 @@ import {
   streamHouseholdTransferBackup,
   householdTransferBackupSummary,
   householdTransferPendingMedia,
+  householdTransferPendingMediaDescriptors,
   householdTransferPendingState,
 } from "../../household/householdTransferBackup.js";
 import { createHouseholdTransferPendingState } from "../../household/householdTransferPendingState.js";
+import {
+  StagedRetainedMediaPayload,
+  readHouseholdTransferJson,
+  streamStagedRetainedMedia,
+} from "../../household/householdTransferImportJson.js";
 import {
   HOUSEHOLD_TRANSFER_MAX_ARCHIVE_BYTES,
   HouseholdTransferArchiveTooLargeError,
@@ -63,6 +70,12 @@ function exportPendingMedia(input: unknown): unknown {
   return objectBody(input).pendingMedia;
 }
 
+// Reuse the chunk store while isolating pending export inputs from household
+// imports and from other members of the same household.
+function exportInputScope(access: AccessContext): string {
+  return `export-input:${JSON.stringify([access.householdId, access.memberId])}`;
+}
+
 function chunkBytes(input: unknown): Buffer {
   const body = objectBody(input);
   if (typeof body.bytesBase64 !== "string" || !body.bytesBase64) {
@@ -80,6 +93,36 @@ function chunkIndex(raw: string): number {
   const index = Number(raw);
   if (!Number.isSafeInteger(index)) throw new HouseholdTransferSessionValidationError("Transfer chunk index is invalid");
   return index;
+}
+
+interface PendingMediaArchiveRange {
+  start: number;
+  end: number;
+  sizeBytes: number;
+  sha256: string;
+}
+
+function pendingMediaRange(input: unknown): PendingMediaArchiveRange {
+  const query = objectBody(input);
+  const readInteger = (field: string, minimum: number): number => {
+    const raw = query[field];
+    if (typeof raw !== "string" || !/^\d+$/.test(raw)) {
+      throw new HouseholdTransferSessionValidationError(`Pending media ${field} is invalid`);
+    }
+    const value = Number(raw);
+    if (!Number.isSafeInteger(value) || value < minimum) {
+      throw new HouseholdTransferSessionValidationError(`Pending media ${field} is invalid`);
+    }
+    return value;
+  };
+  const start = readInteger("start", 0);
+  const end = readInteger("end", 1);
+  const sizeBytes = readInteger("sizeBytes", 1);
+  if (end <= start) throw new HouseholdTransferSessionValidationError("Pending media archive range is invalid");
+  if (typeof query.sha256 !== "string" || !/^[a-f0-9]{64}$/.test(query.sha256)) {
+    throw new HouseholdTransferSessionValidationError("Pending media SHA-256 is invalid");
+  }
+  return { start, end, sizeBytes, sha256: query.sha256 };
 }
 
 function transferError(apiError: ApiError, error: unknown): never {
@@ -153,6 +196,55 @@ export function registerHouseholdTransferRoutes(
     },
   );
 
+  app.post("/household/transfer/export-inputs", { bodyLimit: 16 * 1024 }, async (request) => {
+    const access = accessFor(request);
+    try {
+      return { transfer: await transferStore.createImport(exportInputScope(access), importSessionRequest(request.body)) };
+    } catch (error) {
+      transferError(apiError, error);
+    }
+  });
+
+  app.put<{ Params: { sessionId: string; index: string } }>(
+    "/household/transfer/export-inputs/:sessionId/chunks/:index",
+    { bodyLimit: 1024 * 1024 },
+    async (request) => {
+      const access = accessFor(request);
+      try {
+        return { chunk: await transferStore.writeImportChunk(
+          exportInputScope(access), request.params.sessionId, chunkIndex(request.params.index), chunkBytes(request.body),
+        ) };
+      } catch (error) {
+        transferError(apiError, error);
+      }
+    },
+  );
+
+  app.post<{ Params: { sessionId: string } }>(
+    "/household/transfer/export-inputs/:sessionId/finalize",
+    async (request) => {
+      const access = accessFor(request);
+      try {
+        const archive = await transferStore.openImport(exportInputScope(access), request.params.sessionId);
+        let pendingState;
+        let pendingMedia;
+        try {
+          const input = objectBody(await readHouseholdTransferJson(archive));
+          pendingState = createHouseholdTransferPendingState(access.memberId, input.pendingOperations);
+          pendingMedia = decodeHouseholdTransferPendingMediaObjects(objectBody(input.pendingMedia).objects, pendingState);
+        } catch (error) {
+          if (error instanceof Error) throw new HouseholdTransferSessionValidationError(error.message);
+          throw error;
+        }
+        return { transfer: await transferStore.createExport(access.householdId, streamHouseholdTransferBackup(
+          db, receiptMediaStore, access.householdId, pendingState, undefined, pendingMedia, archive,
+        )) };
+      } catch (error) {
+        transferError(apiError, error);
+      }
+    },
+  );
+
   app.post(
     "/household/transfer/imports",
     { bodyLimit: 16 * 1024 },
@@ -199,10 +291,10 @@ export function registerHouseholdTransferRoutes(
     async (request) => {
       const access = accessFor(request);
       try {
-        const archive = await transferStore.readCompleteImport(access.householdId, request.params.sessionId);
+        const archive = await transferStore.openImport(access.householdId, request.params.sessionId);
         let backup;
         try {
-          backup = decodeHouseholdTransferBackup(JSON.parse(archive.toString("utf8")), access.householdId);
+          backup = decodeHouseholdTransferBackup(await readHouseholdTransferJson(archive), access.householdId);
         } catch (error) {
           if (error instanceof Error) throw apiError(400, error.message);
           throw error;
@@ -211,16 +303,70 @@ export function registerHouseholdTransferRoutes(
         let pendingMedia;
         try {
           pendingState = householdTransferPendingState(backup, access.memberId);
-          pendingMedia = householdTransferPendingMedia(backup, access.memberId);
+          pendingMedia = householdTransferPendingMediaDescriptors(backup, access.memberId);
         } catch (error) {
           if (error instanceof Error) throw apiError(400, error.message);
           throw error;
         }
-        const result = await importHouseholdTransferBackup(db, receiptMediaStore, backup);
+        const result = await importHouseholdTransferBackup(db, receiptMediaStore, backup, archive);
         return {
           result: { ...result, pendingState, pendingMedia },
           summary: householdTransferBackupSummary(backup),
         };
+      } catch (error) {
+        transferError(apiError, error);
+      }
+    },
+  );
+
+  app.get<{
+    Params: { sessionId: string; operationId: string };
+    Querystring: { start: string; end: string; sizeBytes: string; sha256: string };
+  }>(
+    "/household/transfer/imports/:sessionId/pending-media/:operationId",
+    async (request, reply) => {
+      const access = accessFor(request);
+      try {
+        const archive = await transferStore.openImport(access.householdId, request.params.sessionId);
+        const payload = pendingMediaRange(request.query);
+        if (payload.end > archive.sizeBytes) {
+          throw new HouseholdTransferSessionValidationError("Pending media archive range exceeds the transfer size");
+        }
+        let backup;
+        try {
+          backup = decodeHouseholdTransferBackup(await readHouseholdTransferJson(archive), access.householdId);
+        } catch (error) {
+          if (error instanceof Error) throw apiError(400, error.message);
+          throw error;
+        }
+        let descriptors;
+        let objects;
+        try {
+          descriptors = householdTransferPendingMediaDescriptors(backup, access.memberId);
+          objects = householdTransferPendingMedia(backup, access.memberId);
+        } catch (error) {
+          if (error instanceof Error) throw apiError(400, error.message);
+          throw error;
+        }
+        const descriptor = descriptors.find((candidate) => candidate.operationId === request.params.operationId);
+        if (!descriptor) throw apiError(404, "Pending media not found");
+        if (
+          descriptor.archiveRange.start !== payload.start
+          || descriptor.archiveRange.end !== payload.end
+          || descriptor.sizeBytes !== payload.sizeBytes
+          || descriptor.sha256 !== payload.sha256
+        ) {
+          throw new HouseholdTransferSessionValidationError("Pending media descriptor does not match the staged archive");
+        }
+        const object = objects.find((candidate) => candidate.operationId === request.params.operationId);
+        if (!object || !(object.bytesBase64 instanceof StagedRetainedMediaPayload)) {
+          throw apiError(404, "Pending media not found");
+        }
+        return reply
+          .type("application/octet-stream")
+          .header("content-length", String(payload.sizeBytes))
+          .header("cache-control", "no-store")
+          .send(Readable.from(streamStagedRetainedMedia(archive, object.bytesBase64)));
       } catch (error) {
         transferError(apiError, error);
       }

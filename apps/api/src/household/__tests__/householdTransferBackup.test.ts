@@ -4,7 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import type { Database } from "../../db/client.js";
+import type { Database, DatabaseCursor, DatabaseCursorOptions, DatabaseSession } from "../../db/client.js";
 import { createLocalReceiptMediaStore, type ReceiptMediaStore } from "../../receipts/receiptMediaStore.js";
 import { createTestServer } from "../../testing/testServer.js";
 import { importHouseholdTransferBackup } from "../householdBackupImport.js";
@@ -18,6 +18,8 @@ import {
 } from "../householdTransferBackup.js";
 import { householdScopedId } from "../accessContext.js";
 import { createHouseholdTransferPendingState } from "../householdTransferPendingState.js";
+import { readHouseholdTransferJson } from "../householdTransferImportJson.js";
+import type { HouseholdTransferImportReader } from "../householdTransferStoreShared.js";
 
 const householdId = "household:transfer";
 const memberId = "member:transfer";
@@ -209,6 +211,39 @@ test("full transfer backup restores retained receipt bytes into a separate insta
   const streamed = Buffer.concat(streamedParts);
   assert.deepEqual(streamed, Buffer.from(JSON.stringify(exported), "utf8"));
   assert.deepEqual(decodeHouseholdTransferBackup(JSON.parse(streamed.toString("utf8")), householdId), exported);
+
+  const pendingArchiveBytes = Buffer.from(JSON.stringify({
+    pendingMedia: {
+      objects: [{
+        operationId: pendingOperation.operationId,
+        kind: "receipt_draft_create",
+        sha256: sha256(pendingBytes),
+        sizeBytes: pendingBytes.length,
+        bytesBase64: pendingBytes.toString("base64"),
+      }],
+    },
+  }));
+  const pendingArchive: HouseholdTransferImportReader = {
+    sizeBytes: pendingArchiveBytes.length,
+    chunks: (async function* () { yield pendingArchiveBytes; })(),
+    async *readRange(start, end) {
+      for (let offset = start; offset < end;) {
+        const next = Math.min(offset + 997, end);
+        yield pendingArchiveBytes.subarray(offset, next);
+        offset = next;
+      }
+    },
+  };
+  const stagedPendingBackup = await readHouseholdTransferJson(pendingArchive) as {
+    pendingMedia: { objects: unknown[] };
+  };
+  const stagedStreamParts: Buffer[] = [];
+  for await (const part of streamHouseholdTransferBackup(
+    source.db, chunkedMediaStore, householdId, pendingState,
+    new Date("2026-11-26T02:00:00Z"), stagedPendingBackup.pendingMedia.objects, pendingArchive,
+  )) stagedStreamParts.push(part);
+  assert.deepEqual(Buffer.concat(stagedStreamParts), Buffer.from(JSON.stringify(exported), "utf8"));
+
   assert.equal(exported.formatVersion, 5);
   assert.deepEqual(exported.pendingState, pendingState);
   assert.deepEqual(exported.pendingMedia.objects, pendingMedia);
@@ -372,6 +407,228 @@ test("full transfer backup restores retained receipt bytes into a separate insta
   assert.equal(replay.insertedRecords, 0);
   assert.equal(replay.existingByTable.stocktake_observations, 1);
   assert.equal(replay.existingRecords, Object.values(decoded.recordCounts).reduce((total, count) => total + count, 0));
+});
+
+test("streamed transfer releases the database snapshot on cancellation and producer failure", async (context) => {
+  const source = await createTestServer();
+  const root = await mkdtemp(join(tmpdir(), "groceries-transfer-cancel-"));
+  context.after(async () => {
+    await source.app.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  const localStore = createLocalReceiptMediaStore(root);
+  const bytes = Buffer.alloc(96 * 1024, 0xab);
+  await seedRetainedSource(source.db, localStore, bytes);
+  let mediaActive = false;
+  let mediaClosed = 0;
+  let failMedia = false;
+  const mediaStore: ReceiptMediaStore = {
+    ...localStore,
+    async *readStream() {
+      mediaActive = true;
+      try {
+        yield bytes.subarray(0, 48 * 1024);
+        if (failMedia) throw new Error("injected media read failure");
+        yield bytes.subarray(48 * 1024);
+      } finally {
+        mediaActive = false;
+        mediaClosed += 1;
+      }
+    },
+  };
+  const stream = () => streamHouseholdTransferBackup(source.db, mediaStore, householdId, emptyPendingState());
+  async function assertDatabaseReleased() {
+    const result = await source.db.query<{ count: number }>(
+      "SELECT COUNT(*)::integer AS count FROM pg_cursors WHERE name LIKE 'grocehouse_cursor_%'",
+    );
+    assert.equal(result.rows[0]?.count, 0);
+  }
+
+  const beforeMedia = stream();
+  assert.equal((await beforeMedia.next()).done, false);
+  await beforeMedia.return(undefined);
+  await beforeMedia.return(undefined);
+  assert.equal(mediaClosed, 0);
+  await assertDatabaseReleased();
+
+  const duringMedia = stream();
+  while (!mediaActive) assert.equal((await duringMedia.next()).done, false);
+  await duringMedia.return(undefined);
+  assert.equal(mediaActive, false);
+  assert.equal(mediaClosed, 1);
+  await assertDatabaseReleased();
+
+  failMedia = true;
+  await assert.rejects(async () => {
+    for await (const _part of stream()) { /* drain the stream */ }
+  }, /injected media read failure/);
+  assert.equal(mediaActive, false);
+  assert.equal(mediaClosed, 2);
+  await assertDatabaseReleased();
+});
+
+test("streamed transfer releases partially opened cursors when snapshot initialization fails", async (context) => {
+  const source = await createTestServer();
+  const root = await mkdtemp(join(tmpdir(), "groceries-transfer-snapshot-failure-"));
+  context.after(async () => {
+    await source.app.close();
+    await rm(root, { recursive: true, force: true });
+  });
+
+  const localStore = createLocalReceiptMediaStore(root);
+  await seedRetainedSource(source.db, localStore, Buffer.from("snapshot initialization fixture"));
+
+  let stocktakeCursorOpened = false;
+  let mediaCursorOpenAttempted = false;
+  let openedCursorCount = 0;
+  let cursorCloseAttempts = 0;
+  const cleanupError = new Error("injected snapshot cursor close failure");
+  const failingDb: Database = {
+    kind: source.db.kind,
+    query: source.db.query.bind(source.db),
+    exec: source.db.exec.bind(source.db),
+    async transaction<T>(work: (session: DatabaseSession) => Promise<T>): Promise<T> {
+      return source.db.transaction(async (session) => {
+        const instrumentedSession: DatabaseSession = {
+          kind: session.kind,
+          query: session.query.bind(session),
+          exec: session.exec.bind(session),
+          commit: session.commit?.bind(session),
+          async openCursor<Row extends Record<string, unknown>>(
+            sql: string,
+            params: unknown[] = [],
+            options: DatabaseCursorOptions = {},
+          ): Promise<DatabaseCursor<Row>> {
+            if (stocktakeCursorOpened) {
+              mediaCursorOpenAttempted = true;
+              throw new Error("injected media cursor setup failure");
+            }
+            if (!session.openCursor) throw new Error("Database session does not support streaming cursors");
+            const cursor = await session.openCursor<Row>(sql, params, options);
+            openedCursorCount += 1;
+            if (sql.includes("FROM stocktake_observations")) stocktakeCursorOpened = true;
+            return {
+              async close() {
+                cursorCloseAttempts += 1;
+                await cursor.close();
+                if (cursorCloseAttempts === 1) throw cleanupError;
+              },
+              async *[Symbol.asyncIterator]() {
+                for await (const row of cursor) yield row;
+              },
+            };
+          },
+        };
+        return work(instrumentedSession);
+      });
+    },
+    close: source.db.close.bind(source.db),
+  };
+
+  const stream = streamHouseholdTransferBackup(failingDb, localStore, householdId, emptyPendingState());
+  await assert.rejects(() => stream.next(), (error: unknown) => {
+    assert.ok(error instanceof AggregateError);
+    assert.match(String(error.errors[0]), /injected media cursor setup failure/);
+    assert.equal(error.errors[1], cleanupError);
+    return true;
+  });
+  assert.equal(stocktakeCursorOpened, true);
+  assert.equal(mediaCursorOpenAttempted, true);
+  assert.ok(openedCursorCount > 1);
+  assert.equal(cursorCloseAttempts, openedCursorCount);
+
+  const openCursors = await source.db.query<{ count: number }>(
+    "SELECT COUNT(*)::integer AS count FROM pg_cursors WHERE name LIKE 'grocehouse_cursor_%'",
+  );
+  assert.equal(openCursors.rows[0]?.count, 0);
+
+  const temporaryTables = await source.db.query<{ count: number }>(
+    "SELECT COUNT(*)::integer AS count FROM pg_class WHERE relname LIKE 'household_backup_product_ids_%'",
+  );
+  assert.equal(temporaryTables.rows[0]?.count, 0);
+});
+
+test("streamed transfer preserves producer errors and aggregates multiple snapshot cursor cleanup failures", async (context) => {
+  const source = await createTestServer();
+  const root = await mkdtemp(join(tmpdir(), "groceries-transfer-stream-cleanup-failure-"));
+  context.after(async () => {
+    await source.app.close();
+    await rm(root, { recursive: true, force: true });
+  });
+
+  const localStore = createLocalReceiptMediaStore(root);
+  const bytes = Buffer.from("stream cleanup failure fixture");
+  await seedRetainedSource(source.db, localStore, bytes);
+
+  const producerError = new Error("injected transfer media producer failure");
+  const cleanupErrors = [
+    new Error("injected first cursor close failure"),
+    new Error("injected second cursor close failure"),
+  ];
+  let openedCursorCount = 0;
+  let cursorCloseAttempts = 0;
+  const failingDb: Database = {
+    kind: source.db.kind,
+    query: source.db.query.bind(source.db),
+    exec: source.db.exec.bind(source.db),
+    async transaction<T>(work: (session: DatabaseSession) => Promise<T>): Promise<T> {
+      return source.db.transaction(async (session) => {
+        const instrumentedSession: DatabaseSession = {
+          kind: session.kind,
+          query: session.query.bind(session),
+          exec: session.exec.bind(session),
+          commit: session.commit?.bind(session),
+          async openCursor<Row extends Record<string, unknown>>(
+            sql: string,
+            params: unknown[] = [],
+            options: DatabaseCursorOptions = {},
+          ): Promise<DatabaseCursor<Row>> {
+            if (!session.openCursor) throw new Error("Database session does not support streaming cursors");
+            const cursor = await session.openCursor<Row>(sql, params, options);
+            openedCursorCount += 1;
+            return {
+              async close() {
+                const closeIndex = cursorCloseAttempts;
+                cursorCloseAttempts += 1;
+                await cursor.close();
+                if (closeIndex < cleanupErrors.length) throw cleanupErrors[closeIndex];
+              },
+              async *[Symbol.asyncIterator]() {
+                for await (const row of cursor) yield row;
+              },
+            };
+          },
+        };
+        return work(instrumentedSession);
+      });
+    },
+    close: source.db.close.bind(source.db),
+  };
+  const mediaStore: ReceiptMediaStore = {
+    ...localStore,
+    async *readStream() {
+      yield bytes;
+      throw producerError;
+    },
+  };
+
+  await assert.rejects(async () => {
+    for await (const _part of streamHouseholdTransferBackup(failingDb, mediaStore, householdId, emptyPendingState())) {
+      // Drain the stream to reach the injected producer failure.
+    }
+  }, (error: unknown) => {
+    assert.ok(error instanceof AggregateError);
+    assert.equal(error.errors[0], producerError);
+    assert.ok(error.errors[1] instanceof AggregateError);
+    assert.deepEqual(error.errors[1].errors, cleanupErrors);
+    return true;
+  });
+
+  assert.equal(cursorCloseAttempts, openedCursorCount);
+  const openCursors = await source.db.query<{ count: number }>(
+    "SELECT COUNT(*)::integer AS count FROM pg_cursors WHERE name LIKE 'grocehouse_cursor_%'",
+  );
+  assert.equal(openCursors.rows[0]?.count, 0);
 });
 
 test("full transfer backup keeps format-v2 archives importable", async (context) => {
@@ -663,6 +920,7 @@ test("transfer decoder rejects corrupted embedded bytes before restore", async (
   assert.throws(() => decodeHouseholdTransferBackup(corrupted, householdId), /sha256 does not match embedded bytes/);
   const nonCanonical = structuredClone(exported);
   const encoded = nonCanonical.media.objects[0]!.bytesBase64;
+  assert.ok(typeof encoded === "string");
   nonCanonical.media.objects[0]!.bytesBase64 = `${encoded.slice(0, 65532)}YQ==${encoded.slice(65536)}`;
   assert.throws(() => decodeHouseholdTransferBackup(nonCanonical, householdId), /not canonical base64/);
 });

@@ -19,6 +19,22 @@ const access: AccessContext = {
   memberId: "member:cloudflare-worker",
 };
 
+async function collectReceiptMediaBytes(input: Uint8Array | ReadableStream<Uint8Array>): Promise<Uint8Array> {
+  if (input instanceof Uint8Array) return Uint8Array.from(input);
+  const reader = input.getReader();
+  const chunks: Buffer[] = [];
+  try {
+    while (true) {
+      const result = await reader.read();
+      if (result.done) break;
+      chunks.push(Buffer.from(result.value));
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks);
+}
+
 function testHouseholdTransferBucket(): CloudflareWorkerEnv["HOUSEHOLD_TRANSFER"] {
   const objects = new Map<string, Uint8Array>();
   return {
@@ -131,7 +147,7 @@ test("Cloudflare Worker composes Hyperdrive-shaped database access and R2 receip
     HOUSEHOLD_TRANSFER: testHouseholdTransferBucket(),
     RECEIPT_MEDIA: {
       async put(storageKey, bytes) {
-        retainedObjects.set(storageKey, Uint8Array.from(bytes));
+        retainedObjects.set(storageKey, await collectReceiptMediaBytes(bytes));
       },
       async get(storageKey) {
         const bytes = retainedObjects.get(storageKey);
@@ -314,7 +330,7 @@ test("Cloudflare Worker builds remote receipt extraction from environment bindin
     HOUSEHOLD_TRANSFER: testHouseholdTransferBucket(),
     RECEIPT_MEDIA: {
       async put(storageKey, bytes) {
-        retainedObjects.set(storageKey, Uint8Array.from(bytes));
+        retainedObjects.set(storageKey, await collectReceiptMediaBytes(bytes));
       },
       async get(storageKey) {
         const bytes = retainedObjects.get(storageKey);
@@ -433,7 +449,7 @@ test("Cloudflare Worker scopes recovery photo inference and retries without inve
     HOUSEHOLD_TRANSFER: testHouseholdTransferBucket(),
     RECEIPT_MEDIA: {
       async put(storageKey, bytes) {
-        retainedObjects.set(storageKey, Uint8Array.from(bytes));
+        retainedObjects.set(storageKey, await collectReceiptMediaBytes(bytes));
       },
       async get(storageKey) {
         const bytes = retainedObjects.get(storageKey);
@@ -610,7 +626,7 @@ test("Cloudflare Worker runs stocktake multi-view analysis through scoped vLLM s
     HOUSEHOLD_TRANSFER: testHouseholdTransferBucket(),
     RECEIPT_MEDIA: {
       async put(storageKey, bytes) {
-        retainedObjects.set(storageKey, Uint8Array.from(bytes));
+        retainedObjects.set(storageKey, await collectReceiptMediaBytes(bytes));
       },
       async get(storageKey) {
         const bytes = retainedObjects.get(storageKey);

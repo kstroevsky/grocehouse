@@ -1,5 +1,5 @@
 import { householdScopedId } from "./accessContext.js";
-import type { Database, DatabaseSession } from "../db/client.js";
+import type { Database, DatabaseCursor, DatabaseSession } from "../db/client.js";
 import {
   HOUSEHOLD_BACKUP_TABLES,
   HOUSEHOLD_BACKUP_V1_TABLE_SCHEMAS,
@@ -155,7 +155,7 @@ function blankTables(): Record<HouseholdBackupTable, HouseholdBackupRow[]> {
   >;
 }
 
-function projectV1Row(table: HouseholdBackupTable, row: HouseholdBackupRow): HouseholdBackupRow {
+export function projectHouseholdBackupV1Row(table: HouseholdBackupTable, row: HouseholdBackupRow): HouseholdBackupRow {
   const projected: HouseholdBackupRow = {};
   for (const column of HOUSEHOLD_BACKUP_V1_TABLE_SCHEMAS[table].columns) {
     if (!Object.prototype.hasOwnProperty.call(row, column)) {
@@ -175,7 +175,7 @@ async function queryJsonRows(
   const result = await db.query<{ data: HouseholdBackupRow }>(`SELECT to_jsonb(row_data) AS data FROM (${sql}) row_data`, [
     householdId,
   ]);
-  return result.rows.map((row) => projectV1Row(table, row.data));
+  return result.rows.map((row) => projectHouseholdBackupV1Row(table, row.data));
 }
 
 function referencedProductIds(tables: Record<HouseholdBackupTable, HouseholdBackupRow[]>): string[] {
@@ -214,7 +214,7 @@ export async function exportHouseholdBackupSnapshot(
       ORDER BY p.id`,
     [householdId, productIds],
   );
-  tables.products = productResult.rows.map((row) => projectV1Row("products", row.data));
+  tables.products = productResult.rows.map((row) => projectHouseholdBackupV1Row("products", row.data));
 
   const includedProductIds = tables.products.map((row) => row.id).filter((id): id is string => typeof id === "string");
   const enrichmentResult = await db.query<{ data: HouseholdBackupRow }>(
@@ -224,7 +224,7 @@ export async function exportHouseholdBackupSnapshot(
       ORDER BY e.id`,
     [includedProductIds],
   );
-  tables.enrichment_fields = enrichmentResult.rows.map((row) => projectV1Row("enrichment_fields", row.data));
+  tables.enrichment_fields = enrichmentResult.rows.map((row) => projectHouseholdBackupV1Row("enrichment_fields", row.data));
 
   const recordCounts = Object.fromEntries(
     HOUSEHOLD_BACKUP_TABLES.map((table) => [table, tables[table].length]),
@@ -250,6 +250,168 @@ export async function exportHouseholdBackup(
     await tx.exec("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
     return exportHouseholdBackupSnapshot(tx, householdId, exportedAt);
   });
+}
+
+export interface HouseholdBackupStreamSnapshot {
+  recordCounts: Record<HouseholdBackupTable, number>;
+  tableCursors: Record<HouseholdBackupTable, DatabaseCursor<{ data: HouseholdBackupRow }>>;
+  close(): Promise<void>;
+}
+
+let nextProductReferenceTableId = 0;
+
+function streamingTableSql(table: HouseholdBackupTable, productReferenceTable: string): string {
+  if (table === "products") {
+    return `SELECT to_jsonb(p) AS data
+              FROM products p
+             WHERE p.owner_household_id=$1
+                OR EXISTS (
+                     SELECT 1 FROM ${productReferenceTable} refs WHERE refs.product_id=p.id
+                   )
+             ORDER BY p.id`;
+  }
+  if (table === "enrichment_fields") {
+    return `SELECT to_jsonb(e) AS data
+              FROM enrichment_fields e
+             WHERE EXISTS (
+                     SELECT 1
+                       FROM products p
+                      WHERE p.id=e.product_id
+                        AND (
+                          p.owner_household_id=$1
+                          OR EXISTS (
+                               SELECT 1 FROM ${productReferenceTable} refs WHERE refs.product_id=p.id
+                             )
+                        )
+                   )
+             ORDER BY e.id`;
+  }
+
+  const query = TABLE_QUERIES.find((candidate) => candidate.table === table);
+  if (!query) throw new Error(`Household backup table ${table} has no export query`);
+  return `SELECT to_jsonb(row_data) AS data FROM (${query.sql}) row_data`;
+}
+
+function productReferenceSql(): string {
+  return TABLE_QUERIES.map(({ sql }) => `
+    SELECT product_refs.product_id
+      FROM (
+        SELECT to_jsonb(row_data) AS data
+          FROM (${sql}) row_data
+      ) rows
+      CROSS JOIN LATERAL (
+        SELECT candidates.product_id
+          FROM (
+            VALUES
+              (CASE WHEN jsonb_typeof(rows.data->'product_id')='string' THEN rows.data->>'product_id' END),
+              (CASE WHEN jsonb_typeof(rows.data->'output_product_id')='string' THEN rows.data->>'output_product_id' END)
+          ) candidates(product_id)
+        UNION ALL
+        SELECT rejected.value #>> '{}'
+          FROM jsonb_array_elements(
+            CASE
+              WHEN jsonb_typeof(rows.data->'rejected_product_ids')='array'
+              THEN rows.data->'rejected_product_ids'
+              ELSE '[]'::jsonb
+            END
+          ) rejected(value)
+         WHERE jsonb_typeof(rejected.value)='string'
+      ) product_refs
+     WHERE product_refs.product_id IS NOT NULL AND product_refs.product_id <> ''
+  `).join("\nUNION ALL\n");
+}
+
+export async function openHouseholdBackupStreamSnapshot(
+  db: DatabaseSession,
+  householdId: string,
+): Promise<HouseholdBackupStreamSnapshot> {
+  if (!db.openCursor) throw new Error("Database session does not support streaming cursors");
+
+  const productReferenceTable = `household_backup_product_ids_${++nextProductReferenceTableId}`;
+  const cursors = {} as Record<HouseholdBackupTable, DatabaseCursor<{ data: HouseholdBackupRow }>>;
+  let temporaryTableCreated = false;
+  try {
+    await db.exec(`CREATE TEMP TABLE ${productReferenceTable} (product_id text PRIMARY KEY) ON COMMIT DROP`);
+    temporaryTableCreated = true;
+    await db.query(
+      `INSERT INTO ${productReferenceTable}(product_id)
+       SELECT DISTINCT product_id FROM (${productReferenceSql()}) referenced_products`,
+      [householdId],
+    );
+
+    const countSql = HOUSEHOLD_BACKUP_TABLES.map((table) => `
+      SELECT '${table}' AS table_name, COUNT(*)::text AS count
+        FROM (${streamingTableSql(table, productReferenceTable)}) row_data
+    `).join("\nUNION ALL\n");
+    const countResult = await db.query<{ table_name: HouseholdBackupTable; count: string | number }>(
+      countSql,
+      [householdId],
+    );
+    const recordCounts = Object.fromEntries(HOUSEHOLD_BACKUP_TABLES.map((table) => [table, 0])) as Record<
+      HouseholdBackupTable,
+      number
+    >;
+    for (const row of countResult.rows) {
+      const count = Number(row.count);
+      if (!Number.isSafeInteger(count) || count < 0) {
+        throw new Error(`Household backup table ${row.table_name} has an invalid record count`);
+      }
+      recordCounts[row.table_name] = count;
+    }
+    if (countResult.rows.length !== HOUSEHOLD_BACKUP_TABLES.length) {
+      throw new Error("Household backup record counts are incomplete");
+    }
+    if (recordCounts.households !== 1) throw new Error(`Household ${householdId} was not found`);
+
+    for (const table of HOUSEHOLD_BACKUP_TABLES) {
+      cursors[table] = await db.openCursor<{ data: HouseholdBackupRow }>(
+        streamingTableSql(table, productReferenceTable),
+        [householdId],
+        { batchSize: 64, hold: true },
+      );
+    }
+
+    let closePromise: Promise<void> | undefined;
+    return {
+      recordCounts,
+      tableCursors: cursors,
+      close() {
+        closePromise ??= (async () => {
+          const failures: unknown[] = [];
+          for (const cursor of Object.values(cursors)) {
+            try {
+              await cursor.close();
+            } catch (error) {
+              failures.push(error);
+            }
+          }
+          if (failures.length === 1) throw failures[0];
+          if (failures.length > 1) throw new AggregateError(failures, "Household backup cursors could not be closed");
+        })();
+        return closePromise;
+      },
+    };
+  } catch (error) {
+    const failures: unknown[] = [error];
+    for (const cursor of Object.values(cursors)) {
+      try {
+        await cursor.close();
+      } catch (closeError) {
+        failures.push(closeError);
+      }
+    }
+    if (temporaryTableCreated) {
+      try {
+        await db.exec(`DROP TABLE IF EXISTS pg_temp.${productReferenceTable}`);
+      } catch (dropError) {
+        failures.push(dropError);
+      }
+    }
+    if (failures.length > 1) {
+      throw new AggregateError(failures, "Household backup snapshot initialization and cleanup failed");
+    }
+    throw error;
+  }
 }
 
 function backupError(message: string): Error {

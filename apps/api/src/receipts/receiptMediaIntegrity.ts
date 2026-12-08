@@ -33,6 +33,7 @@ export async function* verifyReceiptMediaStream(
 
   const hash = createHash("sha256");
   let sizeBytes = 0;
+  let finalChunk: Buffer | undefined;
   for await (const chunk of chunks) {
     for (let offset = 0; offset < chunk.length; offset += RECEIPT_MEDIA_STREAM_CHUNK_BYTES) {
       const bytes = Buffer.from(chunk.subarray(offset, offset + RECEIPT_MEDIA_STREAM_CHUNK_BYTES));
@@ -41,7 +42,10 @@ export async function* verifyReceiptMediaStream(
         throw new Error("Persisted receipt media size did not match expected size");
       }
       hash.update(bytes);
-      yield bytes;
+      // A fixed-length object store may publish as soon as it receives its
+      // declared byte count. Hold the final slice until the source and hash pass.
+      if (sizeBytes === expectedSizeBytes) finalChunk = bytes;
+      else yield bytes;
     }
   }
 
@@ -51,4 +55,5 @@ export async function* verifyReceiptMediaStream(
   if (hash.digest("hex") !== expectedSha256) {
     throw new Error("Persisted receipt media failed hash verification");
   }
+  if (finalChunk) yield finalChunk;
 }

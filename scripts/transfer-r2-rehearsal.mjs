@@ -17,6 +17,9 @@ const { outputFiles } = await build({
     contents: `
       import { createR2HouseholdTransferStore } from './src/household/householdTransferR2Store.ts';
       import { HouseholdTransferSessionConflictError } from './src/household/householdTransferStoreShared.ts';
+      import { readHouseholdTransferJson, streamStagedRetainedMedia } from './src/household/householdTransferImportJson.ts';
+      import { createObjectReceiptMediaStore } from './src/receipts/receiptObjectMediaStore.ts';
+      import { receiptMediaStorageKey } from './src/receipts/receiptMediaIntegrity.ts';
       export default { async fetch(request, env) {
         const store = createR2HouseholdTransferStore(env.TRANSFER);
         const body = await request.json();
@@ -32,6 +35,18 @@ const { outputFiles } = await build({
             case 'write': return Response.json(await store.writeImportChunk(owner, body.id, body.index, Buffer.from(body.bytes, 'base64')));
             case 'status': return Response.json(await store.importStatus(owner, body.id));
             case 'finalize': return Response.json((await store.readCompleteImport(owner, body.id)).toString('base64'));
+            case 'persistMedia': {
+              const archive = await store.openImport(owner, body.id);
+              const backup = await readHouseholdTransferJson(archive);
+              const payload = backup.media.objects[0].bytesBase64;
+              const mediaStore = createObjectReceiptMediaStore(env.MEDIA);
+              return Response.json(await mediaStore.persistStream(
+                streamStagedRetainedMedia(archive, payload), body.sha256, body.sizeBytes));
+            }
+            case 'media': {
+              const media = await env.MEDIA.get(receiptMediaStorageKey(body.sha256));
+              return Response.json(media ? Buffer.from(await media.arrayBuffer()).toString('base64') : null);
+            }
           }
         } catch (error) {
           return Response.json({ error: error.message }, { status: error instanceof HouseholdTransferSessionConflictError ? 409 : 400 });
@@ -54,7 +69,7 @@ const createRuntime = () => new Miniflare(convertV4MiniflareOptions({
   // Installed workerd supports compatibility dates through 2026-11-17.
   compatibilityDate: "2026-11-17",
   compatibilityFlags: ["nodejs_compat"],
-  r2Buckets: { TRANSFER: "isolated-transfer-rehearsal" },
+  r2Buckets: { TRANSFER: "isolated-transfer-rehearsal", MEDIA: "isolated-media-rehearsal" },
   resourcePersistencePath: persist,
 }));
 let runtime = createRuntime();
@@ -106,6 +121,28 @@ try {
   await call({ action: "write", id: exact.sessionId, index: 0, bytes: base64(first) });
   await call({ action: "write", id: exact.sessionId, index: 1, bytes: base64(tail) });
   assert.equal(await call({ action: "finalize", id: exact.sessionId }), base64(archive));
+  const mediaBytes = Buffer.alloc(512 * 1024 + 17, 0x7d);
+  const mediaSha256 = createHash("sha256").update(mediaBytes).digest("hex");
+  const mediaArchive = Buffer.from(JSON.stringify({ media: { objects: [{ bytesBase64: base64(mediaBytes) }] } }));
+  const mediaImport = await call({ action: "import", identity: {
+    sizeBytes: mediaArchive.length,
+    sha256: createHash("sha256").update(mediaArchive).digest("hex"),
+  } });
+  for (let offset = 0, index = 0; offset < mediaArchive.length; offset += 512 * 1024, index++) {
+    await call({ action: "write", id: mediaImport.sessionId, index, bytes: base64(mediaArchive.subarray(offset, offset + 512 * 1024)) });
+  }
+  const persistMedia = { action: "persistMedia", id: mediaImport.sessionId, sha256: mediaSha256, sizeBytes: mediaBytes.length };
+  const wrongHash = "0".repeat(64);
+  await call({ ...persistMedia, sha256: wrongHash }, 400);
+  assert.equal(await call({ action: "media", sha256: wrongHash }), null);
+  await call({ ...persistMedia, sizeBytes: mediaBytes.length - 1 }, 400);
+  await call({ ...persistMedia, sizeBytes: mediaBytes.length + 1 }, 400);
+  assert.equal(await call({ action: "media", sha256: mediaSha256 }), null);
+  await call(persistMedia);
+  assert.equal(await call({ action: "media", sha256: mediaSha256 }), base64(mediaBytes));
+  await call(persistMedia);
+  assert.equal(await call({ action: "media", sha256: mediaSha256 }), base64(mediaBytes));
+  console.log("PASS workerd receipt media: verified staged streaming, wrong hash and size rejection, exact retry");
   console.log("PASS workerd R2: restart, exact archive bytes, tenant isolation, conditional first-writer wins, replay and digest validation");
 } finally {
   await runtime.dispose();

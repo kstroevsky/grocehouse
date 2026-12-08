@@ -34,7 +34,7 @@ export interface HyperdriveBinding {
 }
 
 export interface R2ReceiptMediaBucket {
-  put(storageKey: string, bytes: Uint8Array): Promise<unknown>;
+  put(storageKey: string, bytes: Uint8Array | ReadableStream<Uint8Array>): Promise<unknown>;
   get(storageKey: string): Promise<ReceiptMediaObjectBody | null>;
 }
 

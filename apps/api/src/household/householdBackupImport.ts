@@ -12,12 +12,13 @@ import {
   HOUSEHOLD_TRANSFER_STOCKTAKE_OBSERVATION_TABLE,
   HOUSEHOLD_TRANSFER_V3_STOCKTAKE_OBSERVATION_COLUMNS,
   householdTransferLogicalBackup,
-  iterateHouseholdTransferMediaBytes,
   validateHouseholdTransferMedia,
   householdTransferStocktakeObservations,
   type HouseholdTransferBackup,
 } from "./householdTransferBackup.js";
 import { HOUSEHOLD_BACKUP_V1_TABLE_SCHEMAS } from "./householdBackupV1Schema.js";
+import { StagedRetainedMediaPayload, streamStagedRetainedMedia } from "./householdTransferImportJson.js";
+import type { HouseholdTransferImportReader } from "./householdTransferStoreShared.js";
 
 interface LiveTableSchema {
   columns: Set<string>;
@@ -43,6 +44,22 @@ export interface HouseholdTransferImportResult extends HouseholdBackupImportResu
 
 export class HouseholdBackupImportConflictError extends Error {}
 export class HouseholdBackupSchemaError extends Error {}
+
+async function collectMediaStream(chunks: AsyncIterable<Buffer>, expectedSizeBytes: number): Promise<Buffer> {
+  const buffers: Buffer[] = [];
+  let sizeBytes = 0;
+  for await (const chunk of chunks) {
+    sizeBytes += chunk.length;
+    if (sizeBytes > expectedSizeBytes) {
+      throw new HouseholdBackupSchemaError("Transfer media stream exceeds its declared size");
+    }
+    buffers.push(Buffer.from(chunk));
+  }
+  if (sizeBytes !== expectedSizeBytes) {
+    throw new HouseholdBackupSchemaError("Transfer media stream does not match its declared size");
+  }
+  return Buffer.concat(buffers, sizeBytes);
+}
 
 function blankCounts(): Record<HouseholdBackupTable, number> {
   return Object.fromEntries(HOUSEHOLD_BACKUP_TABLES.map((table) => [table, 0])) as unknown as Record<
@@ -503,14 +520,26 @@ export async function importHouseholdTransferBackup(
   db: Database,
   mediaStore: ReceiptMediaStore,
   backup: HouseholdTransferBackup,
+  archive?: HouseholdTransferImportReader,
 ): Promise<HouseholdTransferImportResult> {
   const logical = householdTransferLogicalBackup(backup);
   const stocktakeObservations = householdTransferStocktakeObservations(backup);
   // Validate all objects before external writes. Content-addressed media may be
   // safely reused on retry if a later persistence or database operation fails.
   validateHouseholdTransferMedia(backup);
-  for (const object of iterateHouseholdTransferMediaBytes(backup)) {
-    const persisted = await mediaStore.persist(object.buffer, object.sha256);
+  for (const object of backup.media.objects) {
+    let persisted;
+    if (object.bytesBase64 instanceof StagedRetainedMediaPayload) {
+      if (!archive) {
+        throw new HouseholdBackupSchemaError("Staged transfer media requires its source archive reader");
+      }
+      const chunks = streamStagedRetainedMedia(archive, object.bytesBase64);
+      persisted = mediaStore.persistStream
+        ? await mediaStore.persistStream(chunks, object.sha256, object.sizeBytes)
+        : await mediaStore.persist(await collectMediaStream(chunks, object.sizeBytes), object.sha256);
+    } else {
+      persisted = await mediaStore.persist(Buffer.from(object.bytesBase64, "base64"), object.sha256);
+    }
     if (persisted.storageKey !== object.storageKey || persisted.sizeBytes !== object.sizeBytes) {
       throw new HouseholdBackupSchemaError("Transfer media store did not preserve the archive media identity");
     }
