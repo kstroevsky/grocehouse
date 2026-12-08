@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -18,8 +18,9 @@ import {
 } from "../householdTransferBackup.js";
 import { householdScopedId } from "../accessContext.js";
 import { createHouseholdTransferPendingState } from "../householdTransferPendingState.js";
-import { readHouseholdTransferJson } from "../householdTransferImportJson.js";
-import type { HouseholdTransferImportReader } from "../householdTransferStoreShared.js";
+import { HOUSEHOLD_TRANSFER_MAX_MATERIALIZED_JSON_BYTES, readHouseholdTransferJson } from "../householdTransferImportJson.js";
+import { createLocalHouseholdTransferStore } from "../householdTransferStore.js";
+import { HouseholdTransferArchiveTooLargeError, type HouseholdTransferImportReader } from "../householdTransferStoreShared.js";
 
 const householdId = "household:transfer";
 const memberId = "member:transfer";
@@ -407,6 +408,74 @@ test("full transfer backup restores retained receipt bytes into a separate insta
   assert.equal(replay.insertedRecords, 0);
   assert.equal(replay.existingByTable.stocktake_observations, 1);
   assert.equal(replay.existingRecords, Object.values(decoded.recordCounts).reduce((total, count) => total + count, 0));
+});
+
+test("streamed export rejects metadata exceeding the import budget before publishing", async (context) => {
+  const source = await createTestServer();
+  const root = await mkdtemp(join(tmpdir(), "groceries-transfer-metadata-limit-"));
+  context.after(async () => {
+    await source.app.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  const mediaStore = createLocalReceiptMediaStore(join(root, "media"));
+  const transferRoot = join(root, "transfer");
+  const store = createLocalHouseholdTransferStore(transferRoot);
+  await seedRetainedSource(source.db, mediaStore, Buffer.from("receipt"));
+  await source.db.query("UPDATE households SET display_name=$1 WHERE id=$2", [
+    "x".repeat(HOUSEHOLD_TRANSFER_MAX_MATERIALIZED_JSON_BYTES / 2 + 1), householdId,
+  ]);
+
+  await assert.rejects(store.createExport(householdId, streamHouseholdTransferBackup(
+    source.db, mediaStore, householdId, emptyPendingState(),
+  )), (error: unknown) => error instanceof HouseholdTransferArchiveTooLargeError
+    && /materialized JSON data exceeds/.test(error.message));
+  assert.deepEqual(await readdir(transferRoot), []);
+  const cursors = await source.db.query<{ count: number }>(
+    "SELECT COUNT(*)::integer AS count FROM pg_cursors WHERE name LIKE 'grocehouse_cursor_%'",
+  );
+  assert.equal(cursors.rows[0]?.count, 0);
+});
+
+test("streamed export rejects excessive JSON nodes and nesting before publishing", async (context) => {
+  const source = await createTestServer();
+  const root = await mkdtemp(join(tmpdir(), "groceries-transfer-json-limits-"));
+  context.after(async () => {
+    await source.app.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  const mediaStore = createLocalReceiptMediaStore(join(root, "media"));
+  const transferRoot = join(root, "transfer");
+  const store = createLocalHouseholdTransferStore(transferRoot);
+  await seedRetainedSource(source.db, mediaStore, Buffer.from("receipt"));
+
+  const excessiveNodes = {
+    ...emptyPendingState(),
+    operations: Array.from({ length: 40_000 }, (_, index) => ({
+      operationId: `node-budget-${index}`,
+      kind: "unrelated",
+    })),
+  } as unknown as ReturnType<typeof emptyPendingState>;
+  let deeplyNested: unknown = null;
+  for (let depth = 0; depth < 127; depth += 1) deeplyNested = [deeplyNested];
+  const excessiveDepth = {
+    ...emptyPendingState(),
+    extra: deeplyNested,
+  } as unknown as ReturnType<typeof emptyPendingState>;
+
+  for (const [pendingState, expectedMessage] of [
+    [excessiveNodes, /JSON value and key count exceeds/],
+    [excessiveDepth, /JSON nesting exceeds the supported depth/],
+  ] as const) {
+    await assert.rejects(store.createExport(householdId, streamHouseholdTransferBackup(
+      source.db, mediaStore, householdId, pendingState,
+    )), (error: unknown) => error instanceof HouseholdTransferArchiveTooLargeError
+      && expectedMessage.test(error.message));
+    assert.deepEqual(await readdir(transferRoot), []);
+    const cursors = await source.db.query<{ count: number }>(
+      "SELECT COUNT(*)::integer AS count FROM pg_cursors WHERE name LIKE 'grocehouse_cursor_%'",
+    );
+    assert.equal(cursors.rows[0]?.count, 0);
+  }
 });
 
 test("streamed transfer releases the database snapshot on cancellation and producer failure", async (context) => {

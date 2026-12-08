@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { HouseholdTransferImportReader } from "./householdTransferStoreShared.js";
+import { HouseholdTransferArchiveTooLargeError, type HouseholdTransferImportReader } from "./householdTransferStoreShared.js";
 
 const BASE64_SLICE_LENGTH = 64 * 1024;
 const MAX_JSON_DEPTH = 128;
@@ -8,6 +8,48 @@ export const HOUSEHOLD_TRANSFER_MAX_JSON_NODES = 150_000;
 
 function invalid(message: string): never {
   throw new Error(`Invalid household transfer backup: ${message}`);
+}
+
+// Account the materialized JSON representation on both sides of the transfer.
+// The exporter supplies empty strings for the separately streamed media values.
+export class HouseholdTransferJsonBudget {
+  private materializedBytes = 0;
+  private nodeCount = 0;
+
+  consumeNode(): void {
+    this.nodeCount += 1;
+    if (this.nodeCount > HOUSEHOLD_TRANSFER_MAX_JSON_NODES) {
+      throw new HouseholdTransferArchiveTooLargeError("JSON value and key count exceeds " + HOUSEHOLD_TRANSFER_MAX_JSON_NODES);
+    }
+  }
+
+  accountBytes(length: number): void {
+    this.materializedBytes += length;
+    if (this.materializedBytes > HOUSEHOLD_TRANSFER_MAX_MATERIALIZED_JSON_BYTES) {
+      throw new HouseholdTransferArchiveTooLargeError("materialized JSON data exceeds " + HOUSEHOLD_TRANSFER_MAX_MATERIALIZED_JSON_BYTES + " bytes");
+    }
+  }
+
+  accountValue(value: unknown, depth = 0): void {
+    if (depth > MAX_JSON_DEPTH) {
+      throw new HouseholdTransferArchiveTooLargeError("JSON nesting exceeds the supported depth");
+    }
+    this.consumeNode();
+    if (typeof value === "string") {
+      this.accountBytes(value.length * 2);
+    } else if (Array.isArray(value)) {
+      for (const element of value) this.accountValue(element ?? null, depth + 1);
+    } else if (value !== null && typeof value === "object") {
+      for (const [key, element] of Object.entries(value)) {
+        if (element === undefined) continue;
+        this.consumeNode();
+        this.accountBytes(key.length * 2);
+        this.accountValue(element, depth + 1);
+      }
+    } else {
+      this.accountBytes(JSON.stringify(value ?? null).length);
+    }
+  }
 }
 
 // Byte positions refer to the original archive, including JSON string escapes.
@@ -31,8 +73,7 @@ class JsonBytes {
   private chunk: Buffer<ArrayBufferLike> = Buffer.alloc(0);
   private offset = 0;
   private ended = false;
-  private materializedJsonBytes = 0;
-  private jsonNodeCount = 0;
+  private readonly budget = new HouseholdTransferJsonBudget();
   position = 0;
 
   constructor(chunks: AsyncIterable<Buffer>) {
@@ -83,17 +124,11 @@ class JsonBytes {
   }
 
   consumeNode(): void {
-    this.jsonNodeCount += 1;
-    if (this.jsonNodeCount > HOUSEHOLD_TRANSFER_MAX_JSON_NODES) {
-      invalid("JSON value and key count exceeds " + HOUSEHOLD_TRANSFER_MAX_JSON_NODES);
-    }
+    this.budget.consumeNode();
   }
 
   private accountMaterializedJsonBytes(length: number): void {
-    this.materializedJsonBytes += length;
-    if (this.materializedJsonBytes > HOUSEHOLD_TRANSFER_MAX_MATERIALIZED_JSON_BYTES) {
-      invalid("materialized JSON data exceeds " + HOUSEHOLD_TRANSFER_MAX_MATERIALIZED_JSON_BYTES + " bytes");
-    }
+    this.budget.accountBytes(length);
   }
 
   async *stringParts(): AsyncGenerator<string> {

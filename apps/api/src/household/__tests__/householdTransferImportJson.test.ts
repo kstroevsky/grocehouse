@@ -8,6 +8,7 @@ import {
 import {
   HOUSEHOLD_TRANSFER_MAX_JSON_NODES,
   HOUSEHOLD_TRANSFER_MAX_MATERIALIZED_JSON_BYTES,
+  HouseholdTransferJsonBudget,
   readHouseholdTransferJson,
   StagedRetainedMediaPayload,
   streamStagedRetainedMedia,
@@ -161,4 +162,22 @@ test("import JSON parser bounds materialized metadata while allowing larger stag
   };
   assert.equal(parsed.pendingMedia.objects[0]!.bytesBase64.sizeBytes, media.length);
   assert.equal(parsed.pendingMedia.objects[0]!.bytesBase64.sha256, digest);
+});
+
+test("import and shared transfer JSON budget accept depth 128 and reject depth 129", async () => {
+  let accepted: unknown = null;
+  for (let depth = 0; depth < 128; depth += 1) accepted = [accepted];
+  assert.doesNotThrow(() => new HouseholdTransferJsonBudget().accountValue(accepted));
+  await assert.doesNotReject(readHouseholdTransferJson(createReader(Buffer.from(JSON.stringify(accepted)))));
+
+  let rejected: unknown = null;
+  for (let depth = 0; depth < 129; depth += 1) rejected = [rejected];
+  assert.throws(
+    () => new HouseholdTransferJsonBudget().accountValue(rejected),
+    /JSON nesting exceeds the supported depth/,
+  );
+  await assert.rejects(
+    readHouseholdTransferJson(createReader(Buffer.from(JSON.stringify(rejected)))),
+    /JSON nesting exceeds the supported depth/,
+  );
 });

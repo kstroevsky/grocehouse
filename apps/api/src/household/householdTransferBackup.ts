@@ -18,6 +18,7 @@ import {
   type HouseholdTransferPendingState,
 } from "./householdTransferPendingState.js";
 import {
+  HouseholdTransferJsonBudget,
   StagedRetainedMediaPayload,
   streamStagedRetainedMedia,
 } from "./householdTransferImportJson.js";
@@ -898,6 +899,7 @@ async function* tableBytes(
   cursor: DatabaseCursor<{ data: HouseholdBackupRow }>,
   householdId: string,
   expectedCount: number,
+  budget: HouseholdTransferJsonBudget,
 ): AsyncGenerator<Buffer> {
   yield Buffer.from("[");
   let count = 0;
@@ -905,6 +907,7 @@ async function* tableBytes(
     const row = table === "stocktake_observations"
       ? validateStocktakeObservationRow(data, count, { householdId })
       : projectHouseholdBackupV1Row(table, data);
+    budget.accountValue(row, 3);
     if (count > 0) yield Buffer.from(",");
     yield* jsonBytes(row);
     count += 1;
@@ -948,10 +951,12 @@ async function* pendingMediaObjectBytes(
 
 async function* pendingMediaArrayBytes(
   objects: readonly HouseholdBackupV5["pendingMedia"]["objects"][number][],
+  budget: HouseholdTransferJsonBudget,
   sourceArchive?: HouseholdTransferImportReader,
 ): AsyncGenerator<Buffer> {
   yield Buffer.from("[");
   for (const [index, object] of objects.entries()) {
+    budget.accountValue({ ...object, bytesBase64: "" }, 3);
     if (index > 0) yield Buffer.from(",");
     yield* pendingMediaObjectBytes(object, sourceArchive);
   }
@@ -974,18 +979,31 @@ export async function* streamHouseholdTransferBackup(
   let streamFailed = false;
   let streamError: unknown;
   try {
-    yield Buffer.from(JSON.stringify({
+    const header = {
       kind: HOUSEHOLD_BACKUP_KIND,
       formatVersion: HOUSEHOLD_TRANSFER_FORMAT_VERSION,
       exportedAt: exportedAt.toISOString(),
       householdId,
-    }).slice(0, -1));
+    };
+    const budget = new HouseholdTransferJsonBudget();
+    // Include every envelope node up front; streamed array elements are
+    // accounted individually before they are emitted.
+    budget.accountValue({
+      ...header,
+      media: { content: HOUSEHOLD_TRANSFER_MEDIA_CONTENT, objects: [] },
+      pendingState,
+      pendingMedia: { content: HOUSEHOLD_TRANSFER_MEDIA_CONTENT, objects: [] },
+      recordCounts: snapshot.recordCounts,
+      tables: Object.fromEntries(HOUSEHOLD_TRANSFER_TABLES.map((table) => [table, []])),
+    });
+    yield Buffer.from(JSON.stringify(header).slice(0, -1));
     yield Buffer.from(`,"media":{"content":${JSON.stringify(HOUSEHOLD_TRANSFER_MEDIA_CONTENT)},"objects":[`);
     let first = true;
     for await (const { reference, chunks } of streamTransferMedia(snapshot.mediaCursor, mediaStore)) {
       if (!first) yield Buffer.from(",");
       first = false;
       const { storageKey, sha256, sizeBytes } = reference;
+      budget.accountValue({ storageKey, sha256, sizeBytes, bytesBase64: "" }, 3);
       yield Buffer.from(JSON.stringify({ storageKey, sha256, sizeBytes }).slice(0, -1) + ',"bytesBase64":"');
       for await (const encoded of encodeBase64Chunks(chunks)) yield encoded;
       yield Buffer.from('"}');
@@ -993,14 +1011,14 @@ export async function* streamHouseholdTransferBackup(
     yield Buffer.from(']},"pendingState":');
     yield* jsonBytes(pendingState);
     yield Buffer.from(`,"pendingMedia":{"content":${JSON.stringify(HOUSEHOLD_TRANSFER_MEDIA_CONTENT)},"objects":`);
-    yield* pendingMediaArrayBytes(pendingObjects, pendingMediaArchive);
+    yield* pendingMediaArrayBytes(pendingObjects, budget, pendingMediaArchive);
     yield Buffer.from('},"recordCounts":');
     yield* jsonBytes(snapshot.recordCounts);
     yield Buffer.from(',"tables":{');
     for (const [index, table] of HOUSEHOLD_TRANSFER_TABLES.entries()) {
       if (index > 0) yield Buffer.from(",");
       yield Buffer.from(`${JSON.stringify(table)}:`);
-      yield* tableBytes(table, snapshot.tableCursors[table], householdId, snapshot.recordCounts[table]);
+      yield* tableBytes(table, snapshot.tableCursors[table], householdId, snapshot.recordCounts[table], budget);
     }
     yield Buffer.from("}}");
   } catch (error) {
