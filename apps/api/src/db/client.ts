@@ -5,7 +5,7 @@ import type { Database } from "./database.js";
 import { openPGliteDatabase } from "./pgliteDatabase.js";
 import { openPostgresDatabase } from "./postgresDatabase.js";
 
-export type { Database, DatabaseSession } from "./database.js";
+export type { Database, DatabaseCursor, DatabaseCursorOptions, DatabaseSession } from "./database.js";
 
 const workspaceRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
 export const databaseUrl = process.env.DATABASE_URL ?? `pglite:${resolve(workspaceRoot, ".pglite/p0")}`;
