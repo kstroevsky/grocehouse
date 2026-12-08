@@ -647,11 +647,13 @@ test("confirmed manual receipt recovery retains its source until the command cle
   }
 });
 
-test("manual purchase creation survives committed response loss and restart without duplicate effects", async (context) => {
+test("manual purchase creation survives committed response loss, restart and pending transfer without duplicate effects", async (context) => {
   const server = await createApiTestServer();
   context.after(() => server.app.close());
   const temporary = temporaryDatabasePath();
   let testDatabase = await openMigratedDatabase(temporary.filename);
+  const transferPath = temporaryDatabasePath();
+  let destination = await openMigratedDatabase(transferPath.filename);
   const evidence: ManualReceiptEvidence = {
     storeName: "R07 manual restart market",
     purchasedAt: "2026-12-03T08:30:00.000Z",
@@ -793,6 +795,20 @@ test("manual purchase creation survives committed response loss and restart with
     assert.equal(manualReceiptOperationId(reopenedSession.id), operationId);
     assert.equal((await activeReceiptSession(testDatabase.database, access))?.id, session.id);
 
+    const operations = await snapshotHouseholdTransferPendingOutbox(testDatabase.database, access);
+    assert.equal(operations.length, 1);
+    assert.equal(operations[0]?.operationId, operationId);
+    assert.equal(operations[0]?.payloadJson, originalOperation.payload_json);
+    assert.equal(operations[0]?.payloadHash, originalOperation.payload_hash);
+    const transfer = { content: "mobile_outbox_v1" as const, memberId: access.memberId, operations };
+    assert.deepEqual(await restoreHouseholdTransferPendingOutbox(destination.database, access, transfer), { inserted: 1, existing: 0 });
+    assert.deepEqual(await restoreHouseholdTransferPendingOutbox(destination.database, access, transfer), { inserted: 0, existing: 1 });
+    destination.close();
+    destination = await openMigratedDatabase(transferPath.filename);
+    await recoverInterruptedOperations(destination.database, access);
+    assert.deepEqual(await snapshotHouseholdTransferPendingOutbox(destination.database, access), operations);
+    assert.equal((await activeReceiptSession(destination.database, access))?.source_uri, "manual:purchase");
+
     const replayed = await coordinator(testDatabase.database).replayThroughOperation(operationId);
     assert.equal(replayed?.kind, "receipt_manual_draft_create", (await outboxOperation(testDatabase.database, access, operationId))?.last_error ?? "Missing replay result");
     assert.deepEqual(replayed?.result, committedDraft);
@@ -806,6 +822,15 @@ test("manual purchase creation survives committed response loss and restart with
 
     assert.equal(await coordinator(testDatabase.database).replayThroughOperation(operationId), null);
     assert.equal(dispatchCount, 2);
+    const transferredReplay = await coordinator(destination.database).replayThroughOperation(operationId);
+    assert.equal(transferredReplay?.kind, "receipt_manual_draft_create");
+    assert.deepEqual(transferredReplay?.result, committedDraft);
+    assert.equal(dispatchCount, 3);
+    assert.equal(await outboxOperation(destination.database, access, operationId), null);
+    assert.equal((await activeReceiptSession(destination.database, access))?.server_draft_id, committedDraft.id);
+    assert.equal((await receiptSession(destination.database, access, session.id))?.status, "review");
+    assert.equal(await coordinator(destination.database).replayThroughOperation(operationId), null);
+    assert.equal(dispatchCount, 3);
     const conflict = await server.app.inject({
       method: "POST",
       url: "/receipt-drafts/manual",
@@ -826,6 +851,8 @@ test("manual purchase creation survives committed response loss and restart with
   } finally {
     testDatabase.close();
     temporary.cleanup();
+    destination.close();
+    transferPath.cleanup();
   }
 });
 

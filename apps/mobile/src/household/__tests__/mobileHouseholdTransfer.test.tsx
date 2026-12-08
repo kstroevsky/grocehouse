@@ -551,6 +551,53 @@ test("failed pending export upload cleans its temporary input and preserves orig
   expect([...fileSystem.__files.keys()].some((candidate) => candidate.includes("household-transfer-exports"))).toBe(false);
 });
 
+test("pending manual purchase transfers its exact evidence without requiring receipt media", async () => {
+  const sessionId = "manual-purchase-transfer";
+  const payloadJson = JSON.stringify({
+    evidence: {
+      lines: [{ label: "Apples", paidMinor: 299, quantity: { unit: "kg", value: 0.75 } }],
+      printedTotalMinor: 299,
+      purchasedAt: "2026-11-26T01:10:00.000Z",
+      storeName: "Market",
+    },
+    sessionId,
+  });
+  const pendingState = {
+    ...transferPendingState(),
+    operations: [{
+      ...transferPendingState().operations[0]!,
+      operationId: `receipt-manual:${sessionId}`,
+      kind: "receipt_manual_draft_create",
+      payloadJson,
+      payloadHash: pendingPayloadDigest(payloadJson),
+    }],
+  };
+  pickDirectory.mockResolvedValueOnce(new ExpoFileSystem.Directory("file:///exports"));
+  createExport.mockResolvedValueOnce({
+    sessionId: "export-manual-purchase",
+    direction: "export",
+    sizeBytes: 3,
+    sha256: digest,
+    chunkSizeBytes: 3,
+    chunkCount: 1,
+    expiresAt: "2026-11-27T00:00:00.000Z",
+  });
+  fetchExportChunk.mockResolvedValueOnce({ index: 0, sizeBytes: 3, sha256: digest, bytesBase64: "AQID" });
+  const archive = await exportHouseholdTransferArchive(pendingState.operations);
+  expect(createExport).toHaveBeenCalledWith({ pendingOperations: pendingState.operations, pendingMedia: [] });
+  expect(createExportInput).not.toHaveBeenCalled();
+  expect(archive?.sizeBytes).toBe(3);
+
+  const attempt = retainedAttempt("import-manual-purchase");
+  fileSystem.__files.set(attempt.fileUri, fileSystem.__files.get(archive!.fileUri)!);
+  fetchImport.mockResolvedValueOnce(importStatus(attempt.sessionId));
+  finalizeImport.mockResolvedValueOnce({ insertedRecords: 1, existingRecords: 0, pendingState, pendingMedia: [] });
+  const restore = jest.fn(async () => {});
+  await importHouseholdTransferArchive(attempt, jest.fn(async () => {}), restore);
+  expect(restore).toHaveBeenCalledWith(pendingState);
+  expect([...fileSystem.__files.keys()].some(uri => uri.includes("receipt-sources"))).toBe(false);
+});
+
 test("pending manual recovery transfers its evidence and retained source into the destination receipt directory", async () => {
   const stagedInput = prepareStagedExport();
   const sessionId = "receipt-session-transfer";
