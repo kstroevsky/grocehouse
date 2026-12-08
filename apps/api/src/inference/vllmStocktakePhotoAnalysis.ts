@@ -271,11 +271,11 @@ async function normalizeModelAnalysis(
     };
     return proposalWithTrustedEvidence;
   });
-  const proposalKeys = normalizedModelProposals.map((proposal) => JSON.stringify(proposalMergeIdentity(proposal)));
+  const proposalMergeKeys = normalizedModelProposals.map((proposal) => JSON.stringify(proposalMergeIdentity(proposal)));
   const observedQuantityValuesByKey = new Map<string, Set<number>>();
   for (const [index, proposal] of normalizedModelProposals.entries()) {
     if (!proposal.overlapGroupId || proposal.quantity.status !== "observed") continue;
-    const key = proposalKeys[index]!;
+    const key = proposalMergeKeys[index]!;
     const values = observedQuantityValuesByKey.get(key) ?? new Set<number>();
     values.add(proposal.quantity.value);
     observedQuantityValuesByKey.set(key, values);
@@ -285,18 +285,20 @@ async function normalizeModelAnalysis(
       .filter(([, values]) => values.size > 1)
       .map(([key]) => key),
   );
+  const proposalKeys = normalizedModelProposals.map((proposal, index) => {
+    const mergeKey = proposalMergeKeys[index]!;
+    if (!conflictingObservedQuantityKeys.has(mergeKey)) return mergeKey;
+    return JSON.stringify({
+      ...proposalIdentity(proposal),
+      overlapGroupId: proposal.overlapGroupId,
+    });
+  });
   const proposalsByKey = new Map<string, z.infer<typeof modelProposalSchema>>();
   for (const [index, proposal] of normalizedModelProposals.entries()) {
     const key = proposalKeys[index]!;
     const existing = proposalsByKey.get(key);
     if (!existing) {
-      proposalsByKey.set(key, {
-        ...proposal,
-        quantity: conflictingObservedQuantityKeys.has(key)
-          ? { status: "unknown" }
-          : proposal.quantity,
-        evidenceObservationIds: [...proposal.evidenceObservationIds],
-      });
+      proposalsByKey.set(key, { ...proposal, evidenceObservationIds: [...proposal.evidenceObservationIds] });
       continue;
     }
     let quantity = existing.quantity;
@@ -362,13 +364,25 @@ async function normalizeModelAnalysis(
     });
   }
 
+  const proposalIdsByMergeKey = new Map<string, Set<string>>();
+  for (const [index] of normalizedModelProposals.entries()) {
+    const mergeKey = proposalMergeKeys[index]!;
+    const proposalId = proposalIdByKey.get(proposalKeys[index]!);
+    if (!proposalId) continue;
+    const relatedProposalIds = proposalIdsByMergeKey.get(mergeKey) ?? new Set<string>();
+    relatedProposalIds.add(proposalId);
+    proposalIdsByMergeKey.set(mergeKey, relatedProposalIds);
+  }
+  const conflictingProposalIds = new Set<string>();
   for (const key of conflictingObservedQuantityKeys) {
-    const proposalId = proposalIdByKey.get(key);
-    const proposal = proposals.find((candidate) => candidate.proposalId === proposalId);
-    if (!proposalId || !proposal) continue;
+    const relatedProposalIds = [...(proposalIdsByMergeKey.get(key) ?? [])];
+    if (relatedProposalIds.length === 0) continue;
+    for (const proposalId of relatedProposalIds) conflictingProposalIds.add(proposalId);
+    const proposal = proposals.find((candidate) => candidate.proposalId === relatedProposalIds[0]);
+    if (!proposal) continue;
     const requestId = await stableId("follow-up", {
       viewType: "perspective",
-      relatedProposalIds: [proposalId],
+      relatedProposalIds: [...relatedProposalIds].sort(),
     });
     if (followUpsById.has(requestId)) continue;
     const stocktakeItem = input.items.find((item) => item.id === proposal.stocktakeItemId);
@@ -376,13 +390,17 @@ async function normalizeModelAnalysis(
       requestId,
       viewType: "perspective",
       prompt: `Capture one perspective showing all visible ${stocktakeItem?.displayName ?? proposal.displayName} packages together because the current views disagree on their quantity.`,
-      relatedProposalIds: [proposalId],
+      relatedProposalIds,
     });
   }
 
   const numericProposalsByItemAndUnit = new Map<string, typeof proposals>();
   for (const proposal of proposals) {
-    if (!proposal.stocktakeItemId || proposal.quantity.status === "unknown") continue;
+    if (
+      !proposal.stocktakeItemId
+      || proposal.quantity.status === "unknown"
+      || conflictingProposalIds.has(proposal.proposalId)
+    ) continue;
     const key = JSON.stringify({
       stocktakeItemId: proposal.stocktakeItemId,
       unit: proposal.quantity.unit,

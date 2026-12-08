@@ -485,7 +485,7 @@ test("vLLM stocktake analyzer keeps matching observed overlap quantities authori
   assert.equal(analysis.followUps.length, 0);
 });
 
-test("vLLM stocktake analyzer leaves conflicting observed overlap quantities unresolved", async () => {
+test("vLLM stocktake analyzer keeps conflicting observed overlap proposals separate for review", async () => {
   const analyzer = createVllmStocktakePhotoAnalyzer({
     endpoint: "http://127.0.0.1:8000/v1/chat/completions",
     model: "vision-test",
@@ -507,16 +507,20 @@ test("vLLM stocktake analyzer leaves conflicting observed overlap quantities unr
 
   const analysis = await analyzer(analysisInput());
 
-  assert.equal(analysis.proposals.length, 1);
-  assert.deepEqual(analysis.proposals[0]?.quantity, { status: "unknown" });
-  assert.deepEqual(analysis.proposals[0]?.evidenceObservationIds, [
-    "fridge-perspective-1",
-    "fridge-label-1",
+  assert.equal(analysis.proposals.length, 2);
+  assert.deepEqual(analysis.proposals.map((proposal) => proposal.quantity), [
+    { status: "observed", value: 2, unit: "piece" },
+    { status: "observed", value: 3, unit: "piece" },
   ]);
+  assert.deepEqual(analysis.proposals.map((proposal) => proposal.evidenceObservationIds), [
+    ["fridge-perspective-1"],
+    ["fridge-label-1"],
+  ]);
+  assert.notEqual(analysis.proposals[0]?.proposalId, analysis.proposals[1]?.proposalId);
   assert.equal(analysis.followUps.length, 1);
   assert.equal(analysis.followUps[0]?.viewType, "perspective");
-  assert.match(analysis.followUps[0]?.prompt ?? "", /views disagree on their quantity/i);
-  assert.deepEqual(analysis.followUps[0]?.relatedProposalIds, [analysis.proposals[0]?.proposalId]);
+  assert.match(analysis.followUps[0]?.prompt ?? "", /Greek yogurt/);
+  assert.deepEqual(analysis.followUps[0]?.relatedProposalIds, analysis.proposals.map((proposal) => proposal.proposalId));
 });
 
 test("vLLM stocktake analyzer only keeps barcodes backed by a barcode view", async () => {

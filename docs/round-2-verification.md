@@ -405,6 +405,12 @@ Explicit overlap groups now keep disagreeing direct quantity observations unreso
 
 Verification used Node 22.23.5 and pnpm 11.29.0. The vLLM stocktake analyzer suite passed 16 of 16, the stocktake analysis owner/config suites passed 9 of 9, the stocktake route suite passed 14 tests with four expected PostgreSQL-only skips, API typecheck passed, and `git diff --check` reported no errors. The connected-device refresh found only the guarded Mi A3 and confirmed the stocktake QA camera flow was still active, but its live scene remained the laptop/desk setup. The controlled three-box Le Rustique refrigerator acceptance therefore remains open and this engineering check does not claim that physical quantity-overlap gate.
 
+## Stocktake conflicting-overlap evidence retention — 8 December 2026
+
+The conflicting-overlap regression now preserves each directly observed numeric proposal separately. When observations in one explicit overlap group report different observed counts, each proposal retains its own quantity and supporting observation ID. A deterministic Perspective follow-up references all proposals in the conflict group. Compatible explicit overlaps continue to reconcile using the maximum per-view amount, matching observed counts remain authoritative, and repeated unknown-quantity sightings continue to merge with their supporting evidence.
+
+Verification on Node 22.23.5 and pnpm 11.29.0 passed the four focused stocktake suites with 40 passing tests and four expected PostgreSQL-only skips. API typecheck and `git diff --check` passed. The Mi A3 refrigerator capture remains open because this run did not have a controlled grocery-package scene for physical quantity-overlap acceptance.
+
 ## Stocktake compact reconciliation engineering verification — 1 December 2026
 
 Overview- and perspective-only stocktake analysis now uses a compact reconciliation schema focused on item identity, visible quantity, confidence, evidence observation IDs, overlap linkage, and targeted follow-ups. Package, label, and barcode observations continue through the richer product-evidence schema. The compact prompt states each current item and observation directly, treats the current inventory quantity only as non-evidentiary identity context, and tells the model to map an exactly visible package count for a piece-based item to an observed quantity.
