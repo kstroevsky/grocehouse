@@ -18,7 +18,9 @@ export type { HouseholdReadSnapshot } from "./localDb/householdCache";
 
 export {
   clearHouseholdTransferImportAttempt,
+  readHouseholdTransferExportAttempt,
   readHouseholdTransferImportAttempt,
+  saveHouseholdTransferExportAttempt,
   saveHouseholdTransferImportAttempt,
 } from "./localDb/householdTransferAttempts";
 export type { HouseholdTransferImportAttemptRecord } from "./localDb/householdTransferAttempts";

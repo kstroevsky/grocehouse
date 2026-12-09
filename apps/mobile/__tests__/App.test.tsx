@@ -55,6 +55,7 @@ import {
   enqueueOperation,
   outboxOperation,
   unresolvedOutbox,
+  readHouseholdTransferExportAttempt,
   readHouseholdTransferImportAttempt,
   restoreHouseholdTransferPendingOutbox,
   saveHouseholdTransferImportAttempt,
@@ -124,9 +125,11 @@ jest.mock("../src/localDb", () => ({
   outboxOperation: jest.fn(),
   unresolvedOutbox: jest.fn(),
   readHouseholdTransferImportAttempt: jest.fn(),
+  readHouseholdTransferExportAttempt: jest.fn(),
   recoverInterruptedOperations: jest.fn(),
   restoreHouseholdTransferPendingOutbox: jest.fn(),
   saveHouseholdTransferImportAttempt: jest.fn(),
+  saveHouseholdTransferExportAttempt: jest.fn(),
   snapshotHouseholdTransferPendingOutbox: jest.fn(),
 }));
 jest.mock("../src/household/mobileHouseholdState", () => ({ useMobileHouseholdState: jest.fn() }));
@@ -283,6 +286,7 @@ beforeEach(() => {
   jest.mocked(unresolvedOutbox).mockImplementation(async () => [...preparationQueue.values()]);
   hardwareBackHandlers = [];
   jest.mocked(readHouseholdTransferImportAttempt).mockResolvedValue(null);
+  jest.mocked(readHouseholdTransferExportAttempt).mockResolvedValue(null);
   jest.mocked(restoreHouseholdTransferPendingOutbox).mockResolvedValue({ inserted: 0, existing: 0 });
   jest.mocked(saveHouseholdTransferImportAttempt).mockResolvedValue(undefined);
   jest.mocked(clearHouseholdTransferImportAttempt).mockResolvedValue(undefined);

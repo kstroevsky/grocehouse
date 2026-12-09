@@ -27,6 +27,7 @@ import {
   outboxOperation,
   pendingOutbox,
   readHouseholdReadCache,
+  readHouseholdTransferExportAttempt,
   readHouseholdTransferImportAttempt,
   readPantryCache,
   receiptSourceOwned,
@@ -43,6 +44,7 @@ import {
   replacePantryCache,
   replacePantryCacheFromSync,
   saveHouseholdTransferImportAttempt,
+  saveHouseholdTransferExportAttempt,
   schemaVersion,
   snapshotHouseholdTransferPendingOutbox,
   restoreHouseholdTransferPendingOutbox,
@@ -193,10 +195,17 @@ test("household transfer import attempt survives restart and stays scoped to the
     assert.equal(await readHouseholdTransferImportAttempt(first.database, householdAOtherMember), null);
     assert.equal(await readHouseholdTransferImportAttempt(first.database, householdB), null);
     await saveHouseholdTransferImportAttempt(first.database, householdA, { ...attempt, sessionId: null });
+    const exportAttempt = { ...attempt, fileUri: "file:///documents/household-transfer-exports/export-1.json", sessionId: null };
+    await saveHouseholdTransferExportAttempt(first.database, householdA, exportAttempt);
+    assert.equal(await readHouseholdTransferExportAttempt(first.database, householdAOtherMember), null);
+    assert.equal(await readHouseholdTransferExportAttempt(first.database, householdB), null);
     first.close();
     first = null;
 
     reopened = await openMigratedDatabase(path.filename);
+    assert.deepEqual(await readHouseholdTransferExportAttempt(reopened.database, householdA), exportAttempt);
+    await saveHouseholdTransferExportAttempt(reopened.database, householdA, null);
+    assert.equal(await readHouseholdTransferExportAttempt(reopened.database, householdA), null);
     assert.deepEqual(await readHouseholdTransferImportAttempt(reopened.database, householdA), { ...attempt, sessionId: null });
     await saveHouseholdTransferImportAttempt(reopened.database, householdA, attempt);
     assert.deepEqual(await readHouseholdTransferImportAttempt(reopened.database, householdA), attempt);

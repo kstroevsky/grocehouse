@@ -99,6 +99,12 @@ export async function createHouseholdTransferExportInput(input: {
   })).transfer;
 }
 
+export async function fetchHouseholdTransferExportInput(sessionId: string): Promise<HouseholdTransferImportStatus> {
+  return (await requestJson<{ transfer: HouseholdTransferImportStatus }>(
+    `/household/transfer/export-inputs/${encodeURIComponent(sessionId)}`,
+  )).transfer;
+}
+
 export async function uploadHouseholdTransferExportInputChunk(
   sessionId: string,
   index: number,

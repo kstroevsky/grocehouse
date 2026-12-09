@@ -85,6 +85,8 @@ Both staging adapters expose an internal single-pass import reader. It reads chu
 
 Mobile import saves the privately retained archive URI, size and digest to member-scoped SQLite before requesting a server session. If session creation fails or its response is lost, the user can resume without selecting the archive again. The session ID is persisted before uploading chunks. A lost session-creation response can leave an unused server session that expires under the normal staging retention policy.
 
+For exports containing pending receipt media, mobile retains the staged input in private document storage and records its URI, size, digest and nullable session ID in member-scoped SQLite before requesting a server session. Selecting an export destination again resumes the original pending-work snapshot. The member-scoped `GET /household/transfer/export-inputs/:sessionId` reports received and missing chunks. A missing or expired session is recreated from the verified retained bytes. The local attempt is cleared after the downloaded archive passes size and digest checks. A lost finalization response can still regenerate the server snapshot; interrupted private-file cleanup and abandoned server sessions require retention cleanup.
+
 ## 4. Offline writes — only when the product supports them
 
 - State explicitly whether offline writes are supported. Online-only products should fail safely and visibly; do not create sync machinery based on this guide.

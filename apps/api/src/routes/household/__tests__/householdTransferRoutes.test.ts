@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import Fastify from "fastify";
 import type { Database } from "../../../db/client.js";
@@ -9,6 +12,7 @@ import type {
   HouseholdTransferStore,
 } from "../../../household/householdTransferStoreShared.js";
 import { HOUSEHOLD_BACKUP_KIND } from "../../../household/householdBackup.js";
+import { createLocalHouseholdTransferStore } from "../../../household/householdTransferStore.js";
 import {
   decodeHouseholdTransferBackup,
   householdTransferPendingMediaDescriptors,
@@ -52,6 +56,46 @@ function createReader(archive: Buffer, chunkSize = 997): HouseholdTransferImport
     readRange,
   };
 }
+
+test("export input status resumes uploaded chunks and isolates the input from other members and imports", async () => {
+  const root = await mkdtemp(join(tmpdir(), "export-input-status-"));
+  const app = Fastify({ logger: false });
+  let requestAccess = access;
+  registerHouseholdTransferRoutes(app, {
+    db: {} as Database,
+    accessFor: () => requestAccess,
+    apiError: (statusCode, message) => Object.assign(new Error(message), { statusCode }),
+    receiptMediaStore: {} as ReceiptMediaStore,
+    transferStore: createLocalHouseholdTransferStore(root),
+  });
+  try {
+    const bytes = Buffer.from("export input");
+    const created = await app.inject({ method: "POST", url: "/household/transfer/export-inputs", payload: {
+      sizeBytes: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex"),
+    } });
+    assert.equal(created.statusCode, 200, created.body);
+    const { sessionId } = created.json().transfer;
+    const url = `/household/transfer/export-inputs/${sessionId}`;
+    const initial = await app.inject({ method: "GET", url });
+    assert.equal(initial.statusCode, 200, initial.body);
+    assert.deepEqual(initial.json().transfer.missingChunkIndexes, [0]);
+    const uploaded = await app.inject({ method: "PUT", url: `${url}/chunks/0`, payload: { bytesBase64: bytes.toString("base64") } });
+    assert.equal(uploaded.statusCode, 200, uploaded.body);
+    const resumed = await app.inject({ method: "GET", url });
+    assert.equal(resumed.statusCode, 200, resumed.body);
+    assert.deepEqual(resumed.json().transfer.receivedChunkIndexes, [0]);
+    assert.deepEqual(resumed.json().transfer.missingChunkIndexes, []);
+    assert.equal(resumed.json().transfer.complete, true);
+    assert.equal((await app.inject({ method: "GET", url: `/household/transfer/imports/${sessionId}` })).statusCode, 404);
+    requestAccess = { ...access, memberId: "member:other" };
+    assert.equal((await app.inject({ method: "GET", url })).statusCode, 404);
+    requestAccess = { ...access, householdId: "household:other" };
+    assert.equal((await app.inject({ method: "GET", url })).statusCode, 404);
+  } finally {
+    await app.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
 
 test("pending media download validates member ownership, descriptor range and staged media integrity", async () => {
   const media = Buffer.alloc(65_539, 0x7f);

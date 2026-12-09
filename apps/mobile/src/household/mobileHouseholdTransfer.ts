@@ -6,6 +6,7 @@ import {
   createHouseholdTransferExportInput,
   createHouseholdTransferImport,
   fetchHouseholdTransferExportChunk,
+  fetchHouseholdTransferExportInput,
   fetchHouseholdTransferImport,
   finalizeHouseholdTransferExportInput,
   finalizeHouseholdTransferImport,
@@ -37,6 +38,11 @@ export interface HouseholdTransferExportResult {
 }
 
 export type HouseholdTransferImportAttempt = HouseholdTransferImportAttemptRecord;
+
+interface HouseholdTransferExportRecovery {
+  previousAttempt: HouseholdTransferImportAttemptRecord | null;
+  onAttemptChange(attempt: HouseholdTransferImportAttemptRecord | null): Promise<void>;
+}
 
 export interface HouseholdTransferImportOutcome {
   insertedRecords: number;
@@ -268,10 +274,24 @@ function writePendingMediaObject(
   write(`",${JSON.stringify({ sha256: digest.hex(), sizeBytes }).slice(1)}`);
 }
 
-async function createExportWithPendingMedia(
+function exportInputDirectory() {
+  return new Directory(Paths.document, "household-transfer-exports");
+}
+
+function releaseExportInput(uri: string): void {
+  if (!uri.startsWith(`${exportInputDirectory().uri.replace(/\/$/, "")}/`)) return;
+  try {
+    const file = new File(uri);
+    if (file.exists) file.delete();
+  } catch {
+    // The completed export remains valid if private-file cleanup is deferred.
+  }
+}
+
+async function stageExportWithPendingMedia(
   pendingOperations: HouseholdTransferPendingOperation[],
-) {
-  const directory = new Directory(Paths.cache, "household-transfer-exports");
+): Promise<HouseholdTransferImportAttemptRecord> {
+  const directory = exportInputDirectory();
   directory.create({ idempotent: true, intermediates: true });
   const file = new File(directory, `export-${Date.now()}-${Math.random().toString(36).slice(2, 10)}.json`);
   file.create();
@@ -307,27 +327,66 @@ async function createExportWithPendingMedia(
     }
     const sha256 = digest.hex();
     if (file.size !== sizeBytes) throw new Error("Pending export input was not written completely");
-    const status = await createHouseholdTransferExportInput({ sizeBytes, sha256 });
-    validateImportIdentity(status, { sizeBytes, sha256 });
-    if (!Number.isSafeInteger(status.chunkSizeBytes) || status.chunkSizeBytes <= 0
-      || status.chunkSizeBytes > PENDING_MEDIA_READ_CHUNK_BYTES
-      || status.chunkCount !== Math.ceil(sizeBytes / status.chunkSizeBytes)) {
-      throw new Error("Pending export input session has invalid chunk metadata");
+    return { fileUri: file.uri, sizeBytes, sha256, sessionId: null };
+  } catch (error) {
+    releaseExportInput(file.uri);
+    throw error;
+  }
+}
+
+async function exportInputStatusForAttempt(
+  attempt: HouseholdTransferImportAttemptRecord,
+  recovery?: HouseholdTransferExportRecovery,
+): Promise<HouseholdTransferImportStatus> {
+  if (attempt.sessionId !== null) {
+    try {
+      const status = await fetchHouseholdTransferExportInput(attempt.sessionId);
+      validateImportStatus(status, attempt);
+      if (status.sessionId !== attempt.sessionId) throw new Error("Pending export input session identity changed");
+      return status;
+    } catch (error) {
+      if (!(error instanceof ApiRequestError) || error.status !== 404) throw error;
     }
+  }
+  const status = await createHouseholdTransferExportInput({ sizeBytes: attempt.sizeBytes, sha256: attempt.sha256 });
+  validateImportStatus(status, attempt);
+  await recovery?.onAttemptChange({ ...attempt, sessionId: status.sessionId });
+  return status;
+}
+
+async function createExportWithPendingMedia(
+  pendingOperations: HouseholdTransferPendingOperation[],
+  recovery?: HouseholdTransferExportRecovery,
+) {
+  const previous = recovery?.previousAttempt;
+  const attempt = previous ?? await stageExportWithPendingMedia(pendingOperations);
+  const file = new File(attempt.fileUri);
+  if (previous) {
+    if (!file.exists || file.size !== attempt.sizeBytes || await fileSha256(file) !== attempt.sha256) {
+      await recovery?.onAttemptChange(null);
+      releaseExportInput(attempt.fileUri);
+      throw new Error("The retained export input is unavailable or failed integrity validation. Export again to create a fresh archive.");
+    }
+  } else {
+    try {
+      await recovery?.onAttemptChange(attempt);
+    } catch (error) {
+      releaseExportInput(attempt.fileUri);
+      throw error;
+    }
+  }
+  try {
+    const status = await exportInputStatusForAttempt(attempt, recovery);
     for (const index of status.missingChunkIndexes) {
-      const bytes = readExactChunk(file, index, status.chunkSizeBytes, sizeBytes);
+      const bytes = readExactChunk(file, index, status.chunkSizeBytes, attempt.sizeBytes);
       const uploaded = await uploadHouseholdTransferExportInputChunk(status.sessionId, index, bytesToBase64(bytes));
       if (uploaded.index !== index || uploaded.sizeBytes !== bytes.length || uploaded.sha256 !== sha256Hex(bytes)) {
         throw new Error(`Pending export input chunk ${index} failed integrity validation`);
       }
     }
-    return await finalizeHouseholdTransferExportInput(status.sessionId);
+    return { transfer: await finalizeHouseholdTransferExportInput(status.sessionId), fileUri: attempt.fileUri };
   } finally {
-    try {
-      if (file.exists) file.delete();
-    } catch {
-      // The private cache file can be evicted if immediate cleanup fails.
-    }
+    if (!recovery) releaseExportInput(attempt.fileUri);
   }
 }
 
@@ -504,6 +563,7 @@ function materializePendingMedia(
 
 export async function exportHouseholdTransferArchive(
   pendingOperations: HouseholdTransferPendingOperation[] = [],
+  recovery?: HouseholdTransferExportRecovery,
 ): Promise<HouseholdTransferExportResult | null> {
   const nativeFileWriter = NativeModules.HouseholdTransferFileWriter as HouseholdTransferFileWriterModule | undefined;
   let directoryUri: string;
@@ -514,9 +574,10 @@ export async function exportHouseholdTransferArchive(
     throw error;
   }
   const directory = new Directory(directoryUri);
-  const transfer = pendingOperations.some((operation) => pendingMediaKind(operation.kind))
-    ? await createExportWithPendingMedia(pendingOperations)
-    : await createHouseholdTransferExport({ pendingOperations, pendingMedia: [] });
+  const staged = recovery?.previousAttempt || pendingOperations.some((operation) => pendingMediaKind(operation.kind))
+    ? await createExportWithPendingMedia(pendingOperations, recovery)
+    : null;
+  const transfer = staged?.transfer ?? await createHouseholdTransferExport({ pendingOperations, pendingMedia: [] });
   const fileName = transferFileName();
   const file = directory.createFile(fileName, "application/json");
   const contentUriWriter = file.uri.startsWith("content://")
@@ -558,6 +619,10 @@ export async function exportHouseholdTransferArchive(
   if (file.size !== transfer.sizeBytes || digest.hex() !== transfer.sha256) {
     if (file.exists) file.delete();
     throw new Error("Transfer export failed archive integrity validation");
+  }
+  if (staged && recovery) {
+    await recovery.onAttemptChange(null);
+    releaseExportInput(staged.fileUri);
   }
   return { fileName, fileUri: file.uri, sizeBytes: transfer.sizeBytes, sha256: transfer.sha256 };
 }

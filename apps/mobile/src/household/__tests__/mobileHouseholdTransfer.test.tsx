@@ -9,6 +9,7 @@ import {
   createHouseholdTransferExportInput,
   createHouseholdTransferImport,
   fetchHouseholdTransferExportChunk,
+  fetchHouseholdTransferExportInput,
   fetchHouseholdTransferImport,
   finalizeHouseholdTransferImport,
   finalizeHouseholdTransferExportInput,
@@ -50,6 +51,7 @@ jest.mock("../../api", () => ({
   createHouseholdTransferExportInput: jest.fn(),
   createHouseholdTransferImport: jest.fn(),
   fetchHouseholdTransferExportChunk: jest.fn(),
+  fetchHouseholdTransferExportInput: jest.fn(),
   fetchHouseholdTransferImport: jest.fn(),
   finalizeHouseholdTransferImport: jest.fn(),
   finalizeHouseholdTransferExportInput: jest.fn(),
@@ -192,6 +194,7 @@ const finalizeImport = jest.mocked(finalizeHouseholdTransferImport);
 const uploadImportChunk = jest.mocked(uploadHouseholdTransferImportChunk);
 const createExport = jest.mocked(createHouseholdTransferExport);
 const createExportInput = jest.mocked(createHouseholdTransferExportInput);
+const fetchExportInput = jest.mocked(fetchHouseholdTransferExportInput);
 const uploadExportInputChunk = jest.mocked(uploadHouseholdTransferExportInputChunk);
 const finalizeExportInput = jest.mocked(finalizeHouseholdTransferExportInput);
 const fetchExportChunk = jest.mocked(fetchHouseholdTransferExportChunk);
@@ -562,6 +565,36 @@ test("failed pending export upload cleans its temporary input and preserves orig
   expect(finalizeExportInput).not.toHaveBeenCalled();
   expect(fileSystem.__files.get(uri)).toEqual(bytes);
   expect([...fileSystem.__files.keys()].some((candidate) => candidate.includes("household-transfer-exports"))).toBe(false);
+});
+
+test("interrupted media export resumes retained input and skips already uploaded chunks", async () => {
+  prepareStagedExport();
+  const operation = mediaTransferPendingState().operations[0]!;
+  const uri = JSON.parse(operation.payloadJson).uri as string;
+  fileSystem.__files.set(uri, Uint8Array.from([7, 8, 9]));
+  let saved: HouseholdTransferImportAttempt | null = null;
+  const onAttemptChange = async (attempt: HouseholdTransferImportAttempt | null) => { saved = attempt; };
+  pickDirectory.mockResolvedValue(new ExpoFileSystem.Directory("file:///exports"));
+  uploadExportInputChunk.mockRejectedValueOnce(new Error("upload response lost"));
+  await expect(exportHouseholdTransferArchive([operation], { previousAttempt: null, onAttemptChange }))
+    .rejects.toThrow("upload response lost");
+  const retained = saved as HouseholdTransferImportAttempt | null;
+  expect(retained?.sessionId).toBe("export-input");
+  expect(fileSystem.__files.has(retained!.fileUri)).toBe(true);
+  fetchExportInput.mockResolvedValueOnce(importStatus("export-input", [], retained!.sizeBytes));
+  finalizeExportInput.mockResolvedValueOnce({
+    sessionId: "export-media", direction: "export", sizeBytes: 1, sha256: digest,
+    chunkSizeBytes: 1, chunkCount: 1, expiresAt: "2026-11-27T00:00:00.000Z",
+  });
+  fetchExportChunk.mockResolvedValueOnce({ index: 0, sizeBytes: 1, sha256: digest, bytesBase64: "DA==" });
+  await expect(exportHouseholdTransferArchive([], { previousAttempt: retained, onAttemptChange }))
+    .resolves.toEqual(expect.objectContaining({ sizeBytes: 1 }));
+  expect(fetchExportInput).toHaveBeenCalledWith("export-input");
+  expect(createExportInput).toHaveBeenCalledTimes(1);
+  expect(uploadExportInputChunk).toHaveBeenCalledTimes(1);
+  expect(saved).toBeNull();
+  expect(fileSystem.__files.has(retained!.fileUri)).toBe(false);
+  expect(fileSystem.__files.has(uri)).toBe(true);
 });
 
 test("pending manual purchase transfers its exact evidence without requiring receipt media", async () => {

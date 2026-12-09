@@ -32,9 +32,11 @@ import {
   clearHouseholdTransferImportAttempt,
   enqueueOperation,
   outboxOperation,
+  readHouseholdTransferExportAttempt,
   readHouseholdTransferImportAttempt,
   recoverInterruptedOperations,
   restoreHouseholdTransferPendingOutbox,
+  saveHouseholdTransferExportAttempt,
   saveHouseholdTransferImportAttempt,
   snapshotHouseholdTransferPendingOutbox,
   unresolvedOutbox,
@@ -626,8 +628,12 @@ function HouseholdApp(props: {
   function exportHouseholdArchive(): void {
     void actionFeedback.runBusy(async () => {
       if (!db) throw new Error("Local database is still starting");
-      const pendingOperations = await snapshotHouseholdTransferPendingOutbox(db, access);
-      const result = await exportHouseholdTransferArchive(pendingOperations);
+      const previousAttempt = await readHouseholdTransferExportAttempt(db, access);
+      const pendingOperations = previousAttempt ? [] : await snapshotHouseholdTransferPendingOutbox(db, access);
+      const result = await exportHouseholdTransferArchive(pendingOperations, {
+        previousAttempt,
+        onAttemptChange: (attempt) => saveHouseholdTransferExportAttempt(db, access, attempt),
+      });
       if (!result) return;
       actionFeedback.setMessage(`Saved ${result.fileName} · ${result.sizeBytes} bytes.`);
     });

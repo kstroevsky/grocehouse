@@ -205,6 +205,15 @@ export function registerHouseholdTransferRoutes(
     }
   });
 
+  app.get<{ Params: { sessionId: string } }>("/household/transfer/export-inputs/:sessionId", async (request) => {
+    const access = accessFor(request);
+    try {
+      return { transfer: await transferStore.importStatus(exportInputScope(access), request.params.sessionId) };
+    } catch (error) {
+      transferError(apiError, error);
+    }
+  });
+
   app.put<{ Params: { sessionId: string; index: string } }>(
     "/household/transfer/export-inputs/:sessionId/chunks/:index",
     { bodyLimit: 1024 * 1024 },

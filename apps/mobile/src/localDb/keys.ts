@@ -8,6 +8,10 @@ export function householdTransferImportAttemptKey(access: AccessContext): string
   return `household_transfer_import_attempt:${access.householdId}:${access.memberId}`;
 }
 
+export function householdTransferExportAttemptKey(access: AccessContext): string {
+  return `household_transfer_export_attempt:${access.householdId}:${access.memberId}`;
+}
+
 export function householdSyncRevisionKey(access: AccessContext): string {
   return `household_sync_revision:${access.householdId}:${access.memberId}`;
 }
