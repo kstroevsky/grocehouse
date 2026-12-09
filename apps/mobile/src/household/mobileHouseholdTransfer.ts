@@ -17,6 +17,7 @@ import {
   type HouseholdTransferPendingOperation,
   type HouseholdTransferPendingState,
   type HouseholdTransferImportStatus,
+  type HouseholdTransferSession,
 } from "../api";
 import { serializeOutboxPayload } from "../offline/outbox";
 import {
@@ -164,6 +165,7 @@ function validateImportStatus(
 ): void {
   validateImportIdentity(status, attempt);
   if (status.direction !== "import"
+    || typeof status.sessionId !== "string" || status.sessionId.trim().length === 0
     || !Number.isSafeInteger(status.chunkSizeBytes)
     || status.chunkSizeBytes <= 0
     || status.chunkSizeBytes > PENDING_MEDIA_READ_CHUNK_BYTES
@@ -193,6 +195,19 @@ function validateImportStatus(
 
   if (received.size + missing.size !== status.chunkCount || status.complete !== (missing.size === 0)) {
     throw new Error("Transfer import session has invalid chunk metadata");
+  }
+}
+
+function validateExportSession(transfer: HouseholdTransferSession): void {
+  if (transfer.direction !== "export"
+    || typeof transfer.sessionId !== "string" || transfer.sessionId.trim().length === 0
+    || !Number.isSafeInteger(transfer.sizeBytes) || transfer.sizeBytes <= 0
+    || transfer.sizeBytes > 128 * 1024 * 1024
+    || typeof transfer.sha256 !== "string" || !/^[a-f0-9]{64}$/.test(transfer.sha256)
+    || !Number.isSafeInteger(transfer.chunkSizeBytes) || transfer.chunkSizeBytes <= 0
+    || transfer.chunkSizeBytes > PENDING_MEDIA_READ_CHUNK_BYTES
+    || transfer.chunkCount !== Math.ceil(transfer.sizeBytes / transfer.chunkSizeBytes)) {
+    throw new Error("Transfer export session has invalid chunk metadata");
   }
 }
 
@@ -578,6 +593,7 @@ export async function exportHouseholdTransferArchive(
     ? await createExportWithPendingMedia(pendingOperations, recovery)
     : null;
   const transfer = staged?.transfer ?? await createHouseholdTransferExport({ pendingOperations, pendingMedia: [] });
+  validateExportSession(transfer);
   const fileName = transferFileName();
   const file = directory.createFile(fileName, "application/json");
   const contentUriWriter = file.uri.startsWith("content://")

@@ -431,6 +431,27 @@ test("export reports a folder picker failure and allows a new selection", async 
   expect(createExportInput).not.toHaveBeenCalled();
 });
 
+test.each([
+  { direction: "import" as const },
+  { sessionId: "" },
+  { sizeBytes: 0 },
+  { sizeBytes: 128 * 1024 * 1024 + 1 },
+  { sha256: "invalid" },
+  { chunkSizeBytes: 0 },
+  { chunkSizeBytes: 512 * 1024 + 1 },
+  { chunkCount: 2 },
+])("export rejects invalid session metadata before creating an output file (%j)", async (overrides) => {
+  pickDirectory.mockResolvedValueOnce(new ExpoFileSystem.Directory("file:///exports"));
+  createExport.mockResolvedValueOnce({
+    sessionId: "export-invalid", direction: "export", sizeBytes: 3, sha256: digest,
+    chunkSizeBytes: 3, chunkCount: 1, expiresAt: "2026-11-27T00:00:00.000Z",
+    ...overrides,
+  });
+  await expect(exportHouseholdTransferArchive()).rejects.toThrow("Transfer export session has invalid chunk metadata");
+  expect(fetchExportChunk).not.toHaveBeenCalled();
+  expect(fileSystem.__files.size).toBe(0);
+});
+
 test("export writes Android SAF content URIs without opening them as files", async () => {
   const directoryUri = "content://com.android.externalstorage.documents/tree/primary%3AGrocehouseTransferQA";
   const writer = NativeModules.HouseholdTransferFileWriter as {
@@ -595,6 +616,87 @@ test("interrupted media export resumes retained input and skips already uploaded
   expect(saved).toBeNull();
   expect(fileSystem.__files.has(retained!.fileUri)).toBe(false);
   expect(fileSystem.__files.has(uri)).toBe(true);
+});
+
+test("staged export retains its input across session creation, finalization and download failures", async () => {
+  const operation = mediaTransferPendingState().operations[0]!;
+  const uri = JSON.parse(operation.payloadJson).uri as string;
+  fileSystem.__files.set(uri, Uint8Array.from([7, 8, 9]));
+  const onAttemptChange = jest.fn(async (_attempt: HouseholdTransferImportAttempt | null) => {});
+  pickDirectory.mockResolvedValue(new ExpoFileSystem.Directory("file:///exports"));
+  createExportInput.mockRejectedValueOnce(new Error("session response lost"));
+  await expect(exportHouseholdTransferArchive([operation], { previousAttempt: null, onAttemptChange }))
+    .rejects.toThrow("session response lost");
+  const attempt = onAttemptChange.mock.calls[0]![0]!;
+  expect(attempt.sessionId).toBeNull();
+  const original = fileSystem.__files.get(attempt.fileUri)!.slice();
+  const missing = importStatus("recreated-input", [0], attempt.sizeBytes);
+  createExportInput.mockResolvedValueOnce(missing);
+  uploadExportInputChunk.mockImplementationOnce(async (_sessionId, index, encoded) => ({
+    index, sizeBytes: Buffer.from(encoded, "base64").length, sha256: digest,
+  }));
+  finalizeExportInput.mockRejectedValueOnce(new Error("finalization response lost"));
+  await expect(exportHouseholdTransferArchive([], { previousAttempt: attempt, onAttemptChange }))
+    .rejects.toThrow("finalization response lost");
+  const resumed = onAttemptChange.mock.calls[1]![0]!;
+  expect(resumed).toEqual({ ...attempt, sessionId: "recreated-input" });
+  expect(uploadExportInputChunk).toHaveBeenCalledWith("recreated-input", 0, Buffer.from(original).toString("base64"));
+  const descriptor = {
+    sessionId: "stable-export", direction: "export" as const, sizeBytes: 1, sha256: digest,
+    chunkSizeBytes: 1, chunkCount: 1, expiresAt: "2026-11-27T00:00:00.000Z",
+  };
+  fetchExportInput.mockResolvedValue(importStatus("recreated-input", [], attempt.sizeBytes));
+  finalizeExportInput.mockResolvedValue(descriptor);
+  fetchExportChunk.mockRejectedValueOnce(new Error("download failed"));
+  await expect(exportHouseholdTransferArchive([], { previousAttempt: resumed, onAttemptChange }))
+    .rejects.toThrow("download failed");
+  expect(fileSystem.__files.get(attempt.fileUri)).toEqual(original);
+  expect([...fileSystem.__files.keys()].filter((key) => key.startsWith("file:///exports/"))).toEqual([]);
+  fetchExportChunk.mockResolvedValueOnce({ index: 0, sizeBytes: 1, sha256: digest, bytesBase64: "DA==" });
+  await expect(exportHouseholdTransferArchive([], { previousAttempt: resumed, onAttemptChange }))
+    .resolves.toEqual(expect.objectContaining({ sizeBytes: 1 }));
+  expect(finalizeExportInput.mock.calls).toEqual([["recreated-input"], ["recreated-input"], ["recreated-input"]]);
+  expect(onAttemptChange).toHaveBeenLastCalledWith(null);
+  expect(fileSystem.__files.has(attempt.fileUri)).toBe(false);
+  expect(fileSystem.__files.has(uri)).toBe(true);
+});
+
+test("expired staged export session is recreated from the same retained input", async () => {
+  const attempt = { ...retainedAttempt("expired-export"), fileUri: "file:///documents/household-transfer-exports/retained.json" };
+  fileSystem.__files.set(attempt.fileUri, Uint8Array.from([1, 2, 3]));
+  pickDirectory.mockResolvedValueOnce(new ExpoFileSystem.Directory("file:///exports"));
+  fetchExportInput.mockRejectedValueOnce(new ApiRequestError("missing", 404));
+  createExportInput.mockResolvedValueOnce(importStatus("replacement-export", [0]));
+  uploadExportInputChunk.mockResolvedValueOnce({ index: 0, sizeBytes: 3, sha256: digest });
+  finalizeExportInput.mockRejectedValueOnce(new Error("offline"));
+  const onAttemptChange = jest.fn(async (_attempt: HouseholdTransferImportAttempt | null) => {});
+  await expect(exportHouseholdTransferArchive([], { previousAttempt: attempt, onAttemptChange })).rejects.toThrow("offline");
+  expect(createExportInput).toHaveBeenCalledWith({ sizeBytes: 3, sha256: digest });
+  expect(onAttemptChange).toHaveBeenCalledWith({ ...attempt, sessionId: "replacement-export" });
+  expect(uploadExportInputChunk).toHaveBeenCalledWith("replacement-export", 0, "AQID");
+  expect(fileSystem.__files.get(attempt.fileUri)).toEqual(Uint8Array.from([1, 2, 3]));
+});
+
+test("export input persistence failure prevents server session creation and cleans the private file", async () => {
+  const operation = mediaTransferPendingState().operations[0]!;
+  const uri = JSON.parse(operation.payloadJson).uri as string;
+  fileSystem.__files.set(uri, Uint8Array.from([7, 8, 9]));
+  pickDirectory.mockResolvedValueOnce(new ExpoFileSystem.Directory("file:///exports"));
+  const onAttemptChange = jest.fn(async () => { throw new Error("SQLite unavailable"); });
+  await expect(exportHouseholdTransferArchive([operation], { previousAttempt: null, onAttemptChange })).rejects.toThrow("SQLite unavailable");
+  expect(createExportInput).not.toHaveBeenCalled();
+  expect([...fileSystem.__files.keys()]).toEqual([uri]);
+});
+
+test("missing retained export input clears its attempt before contacting the server", async () => {
+  const attempt = { ...retainedAttempt("missing-export"), fileUri: "file:///documents/household-transfer-exports/retained.json" };
+  pickDirectory.mockResolvedValueOnce(new ExpoFileSystem.Directory("file:///exports"));
+  const onAttemptChange = jest.fn(async () => {});
+  await expect(exportHouseholdTransferArchive([], { previousAttempt: attempt, onAttemptChange }))
+    .rejects.toThrow("retained export input is unavailable");
+  expect(onAttemptChange).toHaveBeenCalledWith(null);
+  expect(fetchExportInput).not.toHaveBeenCalled();
+  expect(createExportInput).not.toHaveBeenCalled();
 });
 
 test("pending manual purchase transfers its exact evidence without requiring receipt media", async () => {
