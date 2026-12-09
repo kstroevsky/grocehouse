@@ -18,6 +18,7 @@ const sha256 = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex
 function testBucket() {
   const objects = new Map<string, Uint8Array>();
   let failPublication = false;
+  let failResultPublication = false;
   let loseChunkWriteResponseAt: number | undefined;
   let chunkWriteCount = 0;
   let failDelete = false;
@@ -31,6 +32,7 @@ function testBucket() {
         if (loseChunkWriteResponseAt === writeIndex) throw new Error("chunk write response lost");
       }
       if (failPublication && key.endsWith("/session.json")) throw new Error("publication response lost");
+      if (failResultPublication && key.endsWith("/finalized-export")) throw new Error("result response lost");
       return {};
     },
     async get(key) {
@@ -56,10 +58,82 @@ function testBucket() {
     bucket,
     objects,
     losePublicationResponse: () => { failPublication = true; },
+    loseResultResponse: () => { failResultPublication = true; },
     loseChunkWriteResponse: (chunkIndex = 0) => { loseChunkWriteResponseAt = chunkIndex; },
     failDelete: () => { failDelete = true; },
   };
 }
+
+test("R2 finalization reuses the winning export after concurrent calls and a lost response", async () => {
+  const { bucket, objects, loseResultResponse } = testBucket();
+  let time = Date.now();
+  const options = { now: () => new Date(time), ttlMs: 1000 };
+  const source = createR2HouseholdTransferStore(bucket, options);
+  const reopened = createR2HouseholdTransferStore(bucket, options);
+  const scope = "export-input:member";
+  const input = Buffer.from("staged input");
+  const session = await source.createImport(scope, { sizeBytes: input.length, sha256: sha256(input) });
+  const id = session.sessionId;
+  const resultKey = `${id}/finalized-export`;
+  const failBuild = async () => { throw new Error("unexpected rebuild"); };
+  await assert.rejects(source.finalizeExportInput(scope, id, householdId, failBuild), /incomplete/);
+  await source.writeImportChunk(scope, id, 0, input);
+  await assert.rejects(source.finalizeExportInput(scope, id, householdId, failBuild), /unexpected rebuild/);
+  assert.equal(objects.has(resultKey), false);
+
+  let entered = 0;
+  let release!: () => void;
+  const bothEntered = new Promise<void>((resolve) => { release = resolve; });
+  const finalize = (store: typeof source, output: Buffer) => store.finalizeExportInput(scope, id, householdId, async (reader) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of reader.chunks) chunks.push(chunk);
+    assert.deepEqual(Buffer.concat(chunks), input);
+    if (++entered === 2) release();
+    await bothEntered;
+    return output;
+  });
+  const first = Buffer.from("first archive");
+  const second = Buffer.from("second archive");
+  loseResultResponse();
+  const results = await Promise.allSettled([finalize(source, first), finalize(reopened, second)]);
+  assert.equal(results.filter((result) => result.status === "fulfilled").length, 1);
+  const rejected = results.find((result) => result.status === "rejected");
+  assert.match(String(rejected?.status === "rejected" && rejected.reason), /result response lost/);
+  const winner = await reopened.finalizeExportInput(scope, id, householdId, failBuild);
+  for (const result of results) if (result.status === "fulfilled") assert.deepEqual(result.value, winner);
+  assert.equal(winner.sessionId, Buffer.from(objects.get(resultKey)!).toString());
+  const archive = (await reopened.readExportChunk(householdId, winner.sessionId, 0)).buffer;
+  assert.ok(archive.equals(first) || archive.equals(second));
+  assert.equal(winner.sha256, sha256(archive));
+  await assert.rejects(reopened.finalizeExportInput("other-member", id, householdId, failBuild), HouseholdTransferSessionNotFoundError);
+  await assert.rejects(reopened.finalizeExportInput(scope, id, otherHousehold, failBuild), HouseholdTransferSessionNotFoundError);
+  time += 1000;
+  await assert.rejects(reopened.finalizeExportInput(scope, id, householdId, failBuild), HouseholdTransferSessionNotFoundError);
+});
+
+test("R2 finalization rejects corrupted input and expiration during building", async () => {
+  const { bucket, objects } = testBucket();
+  let time = Date.now();
+  const store = createR2HouseholdTransferStore(bucket, { now: () => new Date(time), ttlMs: 1000 });
+  const input = Buffer.from("x");
+  const session = await store.createImport(householdId, { sizeBytes: 1, sha256: sha256(input) });
+  const id = session.sessionId;
+  await store.writeImportChunk(householdId, id, 0, input);
+  const build = async (reader: Awaited<ReturnType<typeof store.openImport>>) => {
+    for await (const chunk of reader.chunks) assert.equal(chunk.length, 1);
+    return Buffer.from("archive");
+  };
+  objects.set(`${id}/chunks/0.part`, Buffer.from("y"));
+  await assert.rejects(store.finalizeExportInput(householdId, id, householdId, build), /SHA-256/);
+  assert.equal(objects.has(`${id}/finalized-export`), false);
+  objects.set(`${id}/chunks/0.part`, input);
+  await assert.rejects(store.finalizeExportInput(householdId, id, householdId, async (reader) => {
+    const archive = await build(reader);
+    time += 1000;
+    return archive;
+  }), HouseholdTransferSessionNotFoundError);
+  assert.equal(objects.has(`${id}/finalized-export`), false);
+});
 
 test("R2 staging streams exact chunks and publishes metadata last", async () => {
   const { bucket, objects } = testBucket();

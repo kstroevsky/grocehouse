@@ -234,21 +234,25 @@ export function registerHouseholdTransferRoutes(
     async (request) => {
       const access = accessFor(request);
       try {
-        const archive = await transferStore.openImport(exportInputScope(access), request.params.sessionId);
-        let pendingState;
-        let pendingMedia;
-        try {
-          const input = objectBody(await readHouseholdTransferJson(archive));
-          pendingState = createHouseholdTransferPendingState(access.memberId, input.pendingOperations);
-          pendingMedia = decodeHouseholdTransferPendingMediaObjects(objectBody(input.pendingMedia).objects, pendingState);
-        } catch (error) {
-          if (error instanceof HouseholdTransferArchiveTooLargeError) throw error;
-          if (error instanceof Error) throw new HouseholdTransferSessionValidationError(error.message);
-          throw error;
-        }
-        return { transfer: await transferStore.createExport(access.householdId, streamHouseholdTransferBackup(
-          db, receiptMediaStore, access.householdId, pendingState, undefined, pendingMedia, archive,
-        )) };
+        return { transfer: await transferStore.finalizeExportInput(
+          exportInputScope(access), request.params.sessionId, access.householdId,
+          async (archive) => {
+            let pendingState;
+            let pendingMedia;
+            try {
+              const input = objectBody(await readHouseholdTransferJson(archive));
+              pendingState = createHouseholdTransferPendingState(access.memberId, input.pendingOperations);
+              pendingMedia = decodeHouseholdTransferPendingMediaObjects(objectBody(input.pendingMedia).objects, pendingState);
+            } catch (error) {
+              if (error instanceof HouseholdTransferArchiveTooLargeError) throw error;
+              if (error instanceof Error) throw new HouseholdTransferSessionValidationError(error.message);
+              throw error;
+            }
+            return streamHouseholdTransferBackup(
+              db, receiptMediaStore, access.householdId, pendingState, undefined, pendingMedia, archive,
+            );
+          },
+        ) };
       } catch (error) {
         transferError(apiError, error);
       }

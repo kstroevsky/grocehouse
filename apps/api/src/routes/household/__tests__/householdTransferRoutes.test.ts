@@ -234,13 +234,15 @@ test("transfer routes return 413 for JSON budget overflow before creating export
   let createdExports = 0;
   let databaseTransactions = 0;
   const transferStore = {
+    async finalizeExportInput(inputScope: string, sessionId: string, _householdId: string, buildArchive: (input: HouseholdTransferImportReader) => Promise<unknown>) {
+      openedImports.push({ householdId: inputScope, sessionId });
+      await buildArchive(createReader(archive));
+      createdExports += 1;
+      throw new Error("An oversized export must not be published");
+    },
     async openImport(householdId: string, sessionId: string) {
       openedImports.push({ householdId, sessionId });
       return createReader(archive);
-    },
-    async createExport() {
-      createdExports += 1;
-      throw new Error("An oversized export must not be published");
     },
   } as unknown as HouseholdTransferStore;
   const app = Fastify({ logger: false });

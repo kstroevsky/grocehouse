@@ -58,6 +58,12 @@ export class HouseholdTransferArchiveTooLargeError extends Error {}
 
 export interface HouseholdTransferStore {
   createExport(householdId: string, archive: Buffer | AsyncIterable<Buffer>): Promise<HouseholdTransferSessionDescriptor>;
+  finalizeExportInput(
+    inputScope: string,
+    sessionId: string,
+    householdId: string,
+    buildArchive: (input: HouseholdTransferImportReader) => Promise<Buffer | AsyncIterable<Buffer>>,
+  ): Promise<HouseholdTransferSessionDescriptor>;
   createImport(householdId: string, input: { sizeBytes: number; sha256: string }): Promise<HouseholdTransferImportStatus>;
   exportStatus(householdId: string, sessionId: string): Promise<HouseholdTransferSessionDescriptor>;
   importStatus(householdId: string, sessionId: string): Promise<HouseholdTransferImportStatus>;

@@ -14,6 +14,7 @@ import {
   HouseholdTransferSessionNotFoundError,
   HouseholdTransferSessionValidationError,
   parseMetadata,
+  SESSION_ID_PATTERN,
   sha256,
   validateArchiveIdentity,
   validateSessionId,
@@ -113,7 +114,7 @@ export function createR2HouseholdTransferStore(
     return createImportReader(metadata, status, (index) => readChunk(metadata, index));
   }
 
-  return {
+  const store: HouseholdTransferStore = {
     async createExport(householdId, archive) {
       const sessionId = randomUUID();
       const hash = createHash("sha256");
@@ -184,6 +185,26 @@ export function createR2HouseholdTransferStore(
         throw error;
       }
     },
+    async finalizeExportInput(inputScope, sessionId, householdId, buildArchive) {
+      await loadSession(inputScope, sessionId, "import");
+      const resultKey = `${sessionId}/finalized-export`;
+      async function existingResult() {
+        const object = await bucket.get(resultKey);
+        if (!object) return null;
+        if (object.size !== 36) throw new HouseholdTransferSessionValidationError("Transfer export result is invalid");
+        const exportId = Buffer.from(await object.arrayBuffer()).toString("utf8");
+        if (!SESSION_ID_PATTERN.test(exportId)) throw new HouseholdTransferSessionValidationError("Transfer export result is invalid");
+        return store.exportStatus(householdId, exportId);
+      }
+      const existing = await existingResult();
+      if (existing) return existing;
+      const exported = await store.createExport(householdId, await buildArchive(await openImport(inputScope, sessionId)));
+      await loadSession(inputScope, sessionId, "import");
+      if (await putNew(bucket, resultKey, Buffer.from(exported.sessionId))) return exported;
+      const winner = await existingResult();
+      if (!winner) throw new HouseholdTransferSessionConflictError("Transfer export result was not found");
+      return winner;
+    },
     async createImport(householdId, input) {
       validateArchiveIdentity(input.sizeBytes, input.sha256);
       const metadata = createTransferMetadata(randomUUID(), "import", householdId, input.sizeBytes, input.sha256, now(), ttlMs);
@@ -220,4 +241,5 @@ export function createR2HouseholdTransferStore(
       return collectImport(await openImport(householdId, sessionId));
     },
   };
+  return store;
 }

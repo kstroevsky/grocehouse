@@ -684,6 +684,10 @@ test("transfer export validates media-backed pending operations and embedded byt
   const completed = await finalize();
   assert.equal(completed.statusCode, 200, completed.body);
   const exported = completed.json<{ transfer: HouseholdTransferSessionDescriptor }>().transfer;
+  const repeated = await finalize();
+  assert.equal(repeated.statusCode, 200, repeated.body);
+  assert.deepEqual(repeated.json().transfer, exported);
+  assert.equal((await finalize(headers(householdId, otherMemberId))).statusCode, 404);
   const archive = await readExportArchive(app, exported);
   assert.equal(sha256(archive), exported.sha256);
   assert.deepEqual(JSON.parse(archive.toString("utf8")).pendingMedia.objects, [stagedObject]);
@@ -901,6 +905,47 @@ test("streamed exports publish complete bytes and clean up failed producers", as
     yield Buffer.allocUnsafe(HOUSEHOLD_TRANSFER_MAX_ARCHIVE_BYTES);
   })()), HouseholdTransferArchiveTooLargeError);
   assert.deepEqual(await readdir(root), [session.sessionId]);
+});
+
+test("local finalization persists one winning export across concurrent stores", async (context) => {
+  const root = await mkdtemp(join(tmpdir(), "groceries-transport-finalize-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  let time = Date.now();
+  const options = { now: () => new Date(time), ttlMs: 1000 };
+  const store = createLocalHouseholdTransferStore(root, options);
+  const reopened = createLocalHouseholdTransferStore(root, options);
+  const scope = "export-input:member";
+  const input = Buffer.from("staged input");
+  const { sessionId } = await store.createImport(scope, { sizeBytes: input.length, sha256: sha256(input) });
+  const failBuild = async () => { throw new Error("unexpected rebuild"); };
+  await assert.rejects(store.finalizeExportInput(scope, sessionId, householdId, failBuild), /incomplete/);
+  await store.writeImportChunk(scope, sessionId, 0, input);
+  await assert.rejects(store.finalizeExportInput(scope, sessionId, householdId, failBuild), /unexpected rebuild/);
+  let entered = 0;
+  let release!: () => void;
+  const bothEntered = new Promise<void>((resolve) => { release = resolve; });
+  const finalize = (adapter: typeof store, output: Buffer) => adapter.finalizeExportInput(scope, sessionId, householdId, async (reader) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of reader.chunks) chunks.push(chunk);
+    assert.deepEqual(Buffer.concat(chunks), input);
+    if (++entered === 2) release();
+    await bothEntered;
+    return output;
+  });
+  const first = Buffer.from("first archive");
+  const second = Buffer.from("second archive");
+  const [left, right] = await Promise.all([finalize(store, first), finalize(reopened, second)]);
+  assert.deepEqual(left, right);
+  assert.deepEqual(await reopened.finalizeExportInput(scope, sessionId, householdId, failBuild), left);
+  const archive = (await reopened.readExportChunk(householdId, left.sessionId, 0)).buffer;
+  assert.ok(archive.equals(first) || archive.equals(second));
+  assert.equal(left.sha256, sha256(archive));
+  await assert.rejects(reopened.finalizeExportInput("other-member", sessionId, householdId, failBuild), HouseholdTransferSessionNotFoundError);
+  await assert.rejects(reopened.finalizeExportInput(scope, sessionId, otherHouseholdId, failBuild), HouseholdTransferSessionNotFoundError);
+  await writeFile(join(root, sessionId, "finalized-export"), "x".repeat(37));
+  await assert.rejects(reopened.finalizeExportInput(scope, sessionId, householdId, failBuild), HouseholdTransferSessionValidationError);
+  time += 1000;
+  await assert.rejects(reopened.finalizeExportInput(scope, sessionId, householdId, failBuild), HouseholdTransferSessionNotFoundError);
 });
 
 test("local import reader streams staged chunks and verifies the whole archive", async (context) => {
