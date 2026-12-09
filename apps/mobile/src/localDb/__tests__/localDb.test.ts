@@ -192,10 +192,13 @@ test("household transfer import attempt survives restart and stays scoped to the
     assert.deepEqual(await readHouseholdTransferImportAttempt(first.database, householdA), attempt);
     assert.equal(await readHouseholdTransferImportAttempt(first.database, householdAOtherMember), null);
     assert.equal(await readHouseholdTransferImportAttempt(first.database, householdB), null);
+    await saveHouseholdTransferImportAttempt(first.database, householdA, { ...attempt, sessionId: null });
     first.close();
     first = null;
 
     reopened = await openMigratedDatabase(path.filename);
+    assert.deepEqual(await readHouseholdTransferImportAttempt(reopened.database, householdA), { ...attempt, sessionId: null });
+    await saveHouseholdTransferImportAttempt(reopened.database, householdA, attempt);
     assert.deepEqual(await readHouseholdTransferImportAttempt(reopened.database, householdA), attempt);
     await clearHouseholdTransferImportAttempt(reopened.database, householdA);
     assert.equal(await readHouseholdTransferImportAttempt(reopened.database, householdA), null);

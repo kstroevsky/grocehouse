@@ -505,6 +505,7 @@ function materializePendingMedia(
 export async function exportHouseholdTransferArchive(
   pendingOperations: HouseholdTransferPendingOperation[] = [],
 ): Promise<HouseholdTransferExportResult | null> {
+  const nativeFileWriter = NativeModules.HouseholdTransferFileWriter as HouseholdTransferFileWriterModule | undefined;
   let directoryUri: string;
   try {
     directoryUri = (await Directory.pickDirectoryAsync()).uri;
@@ -519,7 +520,7 @@ export async function exportHouseholdTransferArchive(
   const fileName = transferFileName();
   const file = directory.createFile(fileName, "application/json");
   const contentUriWriter = file.uri.startsWith("content://")
-    ? NativeModules.HouseholdTransferFileWriter as HouseholdTransferFileWriterModule | undefined
+    ? nativeFileWriter
     : undefined;
   if (file.uri.startsWith("content://") && !contentUriWriter) {
     if (file.exists) file.delete();
@@ -565,21 +566,22 @@ async function importStatusForAttempt(
   attempt: HouseholdTransferImportAttempt,
   onAttemptChange: (attempt: HouseholdTransferImportAttempt) => Promise<void>,
 ): Promise<HouseholdTransferImportStatus> {
-  try {
-    const status = await fetchHouseholdTransferImport(attempt.sessionId);
-    validateImportStatus(status, attempt);
-    return status;
-  } catch (error) {
-    if (!(error instanceof ApiRequestError) || error.status !== 404) throw error;
-    const status = await createHouseholdTransferImport({
-      sizeBytes: attempt.sizeBytes,
-      sha256: attempt.sha256,
-    });
-    validateImportStatus(status, attempt);
-    const nextAttempt = { ...attempt, sessionId: status.sessionId };
-    await onAttemptChange(nextAttempt);
-    return status;
+  if (attempt.sessionId !== null) {
+    try {
+      const status = await fetchHouseholdTransferImport(attempt.sessionId);
+      validateImportStatus(status, attempt);
+      return status;
+    } catch (error) {
+      if (!(error instanceof ApiRequestError) || error.status !== 404) throw error;
+    }
   }
+  const status = await createHouseholdTransferImport({
+    sizeBytes: attempt.sizeBytes,
+    sha256: attempt.sha256,
+  });
+  validateImportStatus(status, attempt);
+  await onAttemptChange({ ...attempt, sessionId: status.sessionId });
+  return status;
 }
 
 async function newImportAttempt(
@@ -598,13 +600,11 @@ async function newImportAttempt(
   const retained = await retainImportArchive(file);
   try {
     const digest = await fileSha256(retained);
-    const status = await createHouseholdTransferImport({ sizeBytes: retained.size, sha256: digest });
-    validateImportStatus(status, { sizeBytes: retained.size, sha256: digest });
     const attempt = {
       fileUri: retained.uri,
       sizeBytes: retained.size,
       sha256: digest,
-      sessionId: status.sessionId,
+      sessionId: null,
     };
     await onAttemptChange(attempt);
     return attempt;

@@ -33,7 +33,10 @@ export function HouseholdTransferScreen(props: {
 
         <View style={styles.card}>
           <Text style={styles.sectionTitle}>Export</Text>
-          <Text style={styles.note}>Choose a folder, then Grocehouse writes the archive in verified chunks.</Text>
+          <Text style={styles.note}>
+            Choose a folder, then Grocehouse writes the archive in verified chunks. On Android, the shared storage root
+            cannot be selected. Choose an existing subfolder or create one in the picker.
+          </Text>
           <Button label="Export household archive" onPress={props.onExport} disabled={props.busy} />
         </View>
 

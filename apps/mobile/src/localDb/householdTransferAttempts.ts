@@ -6,7 +6,7 @@ export interface HouseholdTransferImportAttemptRecord {
   fileUri: string;
   sizeBytes: number;
   sha256: string;
-  sessionId: string;
+  sessionId: string | null;
 }
 
 interface StoredHouseholdTransferImportAttempt extends HouseholdTransferImportAttemptRecord {
@@ -23,7 +23,7 @@ function parseAttempt(value: string): HouseholdTransferImportAttemptRecord | nul
     const sizeBytes = parsed.sizeBytes;
     if (typeof sizeBytes !== "number" || !Number.isSafeInteger(sizeBytes) || sizeBytes <= 0) return null;
     if (typeof parsed.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(parsed.sha256)) return null;
-    if (typeof parsed.sessionId !== "string" || parsed.sessionId.length === 0) return null;
+    if (parsed.sessionId !== null && (typeof parsed.sessionId !== "string" || parsed.sessionId.length === 0)) return null;
     return {
       fileUri: parsed.fileUri,
       sizeBytes,

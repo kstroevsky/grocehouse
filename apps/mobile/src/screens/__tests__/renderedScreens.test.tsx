@@ -303,6 +303,7 @@ test("household transfer presents export, import resume, and feedback actions", 
   fireEvent.press(screen.getByRole("button", { name: "Export household archive" }));
   fireEvent.press(screen.getByRole("button", { name: "Import household archive" }));
   fireEvent.press(screen.getByRole("button", { name: "Back to Kitchen" }));
+  expect(screen.getByText(/On Android, the shared storage root cannot be selected/)).toBeTruthy();
   expect(onExport).toHaveBeenCalledTimes(1);
   expect(onImport).toHaveBeenCalledTimes(1);
   expect(onBack).toHaveBeenCalledTimes(1);

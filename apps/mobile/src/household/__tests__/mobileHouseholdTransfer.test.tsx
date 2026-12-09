@@ -248,7 +248,7 @@ function importStatus(sessionId: string, missingChunkIndexes: number[] = [], siz
   };
 }
 
-function retainedAttempt(sessionId = "import-existing"): HouseholdTransferImportAttempt {
+function retainedAttempt(sessionId = "import-existing"): HouseholdTransferImportAttempt & { sessionId: string } {
   return {
     fileUri: `${retainedDirectoryUri}/import-existing.json`,
     sizeBytes: 3,
@@ -342,11 +342,11 @@ function mediaObject(
   };
 }
 
-function installPendingMediaArchive(
-  attempt: HouseholdTransferImportAttempt,
+function installPendingMediaArchive<T extends HouseholdTransferImportAttempt>(
+  attempt: T,
   mediaObjects: ReturnType<typeof mediaObject>[],
   encodedOverrides: string[] = [],
-): { attempt: HouseholdTransferImportAttempt; pendingMedia: HouseholdTransferPendingMediaDescriptor[] } {
+): { attempt: T; pendingMedia: HouseholdTransferPendingMediaDescriptor[] } {
   let archiveText = "{\"metadata\":{\"label\":\"München 🥨\"},\"pendingMedia\":{\"objects\":[";
   const pendingMedia = mediaObjects.map((media, index) => {
     if (index > 0) archiveText += ",";
@@ -416,8 +416,23 @@ test("export treats picker cancellation as a no-op", async () => {
   expect(createExport).not.toHaveBeenCalled();
 });
 
+test("export reports a folder picker failure and allows a new selection", async () => {
+  const failure = new Error("Storage provider unavailable");
+  pickDirectory.mockRejectedValueOnce(failure);
+  pickDirectory.mockRejectedValueOnce(new Error("The file picker was cancelled by the user"));
+
+  await expect(exportHouseholdTransferArchive()).rejects.toBe(failure);
+  await expect(exportHouseholdTransferArchive()).resolves.toBeNull();
+  expect(pickDirectory).toHaveBeenCalledTimes(2);
+  expect(createExport).not.toHaveBeenCalled();
+  expect(createExportInput).not.toHaveBeenCalled();
+});
+
 test("export writes Android SAF content URIs without opening them as files", async () => {
   const directoryUri = "content://com.android.externalstorage.documents/tree/primary%3AGrocehouseTransferQA";
+  const writer = NativeModules.HouseholdTransferFileWriter as {
+    writeChunk: jest.Mock;
+  };
   pickDirectory.mockResolvedValueOnce(new ExpoFileSystem.Directory(directoryUri));
   createExport.mockResolvedValueOnce({
     sessionId: "export-saf",
@@ -434,9 +449,7 @@ test("export writes Android SAF content URIs without opening them as files", asy
 
   const result = await exportHouseholdTransferArchive();
 
-  const writer = NativeModules.HouseholdTransferFileWriter as {
-    writeChunk: jest.Mock;
-  };
+  expect(pickDirectory).toHaveBeenCalledTimes(1);
   expect(writer.writeChunk.mock.calls).toEqual([
     [expect.stringMatching(/^content:\/\//), "AQI=", false],
     [expect.stringMatching(/^content:\/\//), "AwQ=", true],
@@ -656,27 +669,57 @@ test("pending manual recovery transfers its evidence and retained source into th
   expect(fileSystem.__files.has(uri)).toBe(false);
 });
 
-test("new import deletes its retained copy when session setup fails", async () => {
+test("new import retains its durable archive when session setup fails and resumes without picking again", async () => {
   const pickedUri = "file:///picker/household.json";
   fileSystem.__files.set(pickedUri, Uint8Array.from([1, 2, 3]));
   pickFile.mockResolvedValueOnce(new ExpoFileSystem.File(pickedUri));
   createImport.mockRejectedValueOnce(new Error("staging unavailable"));
 
-  await expect(importHouseholdTransferArchive(null, jest.fn(async () => {})))
+  const onAttemptChange = jest.fn(async (_attempt: HouseholdTransferImportAttempt | null) => {});
+  await expect(importHouseholdTransferArchive(null, onAttemptChange))
     .rejects.toThrow("staging unavailable");
 
   expect(pickFile).toHaveBeenCalledWith(undefined, "*/*");
   expect(fileSystem.__files.has(pickedUri)).toBe(true);
+  const attempt = onAttemptChange.mock.calls[0]?.[0];
+  if (!attempt) throw new Error("Import attempt was not persisted");
+  expect(attempt.sessionId).toBeNull();
+  expect(onAttemptChange.mock.invocationCallOrder[0]).toBeLessThan(createImport.mock.invocationCallOrder[0]!);
+  expect(fileSystem.__files.has(attempt.fileUri)).toBe(true);
+  expect(fileSystem.__deletedUris).toHaveLength(0);
+
+  createImport.mockResolvedValueOnce(importStatus("recovered", [0]));
+  uploadImportChunk.mockResolvedValueOnce({ index: 0, sizeBytes: 3, sha256: digest });
+  finalizeImport.mockResolvedValueOnce({ insertedRecords: 1, existingRecords: 0 });
+  await expect(importHouseholdTransferArchive(attempt, onAttemptChange)).resolves.toEqual({
+    insertedRecords: 1, existingRecords: 0,
+  });
+  expect(pickFile).toHaveBeenCalledTimes(1);
+  expect(fetchImport).not.toHaveBeenCalled();
+  expect(onAttemptChange.mock.calls).toEqual([[attempt], [{ ...attempt, sessionId: "recovered" }], [null]]);
+  expect(fileSystem.__files.has(attempt.fileUri)).toBe(false);
+});
+
+test("new import stops before contacting the server if attempt persistence fails", async () => {
+  const pickedUri = "file:///picker/household.json";
+  fileSystem.__files.set(pickedUri, Uint8Array.from([1, 2, 3]));
+  pickFile.mockResolvedValueOnce(new ExpoFileSystem.File(pickedUri));
+  const onAttemptChange = jest.fn(async (_attempt: HouseholdTransferImportAttempt | null) => {
+    throw new Error("database unavailable");
+  });
+
+  await expect(importHouseholdTransferArchive(null, onAttemptChange)).rejects.toThrow("database unavailable");
+  expect(createImport).not.toHaveBeenCalled();
+  expect(fileSystem.__files.has(pickedUri)).toBe(true);
   expect(fileSystem.__deletedUris).toHaveLength(1);
-  expect(fileSystem.__deletedUris[0]).toMatch(/^file:\/\/\/documents\/household-transfer-imports\/import-/);
 });
 
 test("content URI import is retained privately and can resume after interruption", async () => {
   const pickedUri = "content://downloads/household.json";
   fileSystem.__files.set(pickedUri, Uint8Array.from([1, 2, 3]));
   pickFile.mockResolvedValueOnce(new ExpoFileSystem.File(pickedUri));
-  createImport.mockResolvedValueOnce(importStatus("import-content"));
-  fetchImport.mockRejectedValueOnce(new Error("offline"));
+  createImport.mockResolvedValueOnce(importStatus("import-content", [0]));
+  uploadImportChunk.mockRejectedValueOnce(new Error("offline"));
   let persistedAttempt: HouseholdTransferImportAttempt | undefined;
   const onAttemptChange = jest.fn(async (attempt: HouseholdTransferImportAttempt | null) => {
     if (attempt) persistedAttempt = attempt;
@@ -686,6 +729,7 @@ test("content URI import is retained privately and can resume after interruption
 
   if (!persistedAttempt) throw new Error("Import attempt was not persisted");
   const attempt = persistedAttempt;
+  if (!attempt.sessionId) throw new Error("Import session was not persisted");
   const writer = NativeModules.HouseholdTransferFileWriter as {
     copyToFile: jest.Mock;
   };
