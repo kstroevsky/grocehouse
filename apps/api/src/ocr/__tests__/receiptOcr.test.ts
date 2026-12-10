@@ -58,6 +58,94 @@ const kauflandSeptemberRoiTotal = {
   height: 0.03287205353917234,
 };
 
+function dateObservation(text: string, x = 0.3) {
+  return {
+    text,
+    confidence: 1,
+    alternatives: [] as string[],
+    x,
+    y: 0.035,
+    width: 0.16,
+    height: 0.012,
+  };
+}
+
+test("receipt-printed German purchase time wins over image capture time", () => {
+  const fixture = visionFixture("vision-kaufland.tsv");
+  const draft = buildReceiptDraftFromVisionResult({
+    capturedAt: "2026:12:10 20:00:00",
+    observations: [...fixture.observations, dateObservation("Datum 27.11.2026 18:45")],
+  }, "draft:printed-purchase-date");
+
+  assert.equal(draft.purchasedAt, "2026-11-27T17:45:00.000Z");
+  assert.equal(draft.lines.length, 37);
+  assert.equal(draft.printedTotal?.minor, 5666);
+});
+
+test("receipt date and time split across one OCR row use Berlin summer offset", () => {
+  const fixture = visionFixture("vision-kaufland.tsv");
+  const draft = buildReceiptDraftFromVisionResult({
+    observations: [
+      ...fixture.observations,
+      dateObservation("10.07.2026"),
+      dateObservation("18:45", 0.48),
+    ],
+  }, "draft:split-printed-date");
+
+  assert.equal(draft.purchasedAt, "2026-07-10T16:45:00.000Z");
+});
+
+test("ISO-style printed purchase timestamp is interpreted as German local time", () => {
+  const fixture = visionFixture("vision-kaufland.tsv");
+  const draft = buildReceiptDraftFromVisionResult({
+    observations: [...fixture.observations, dateObservation("Datum 2026-11-27 18:45:12")],
+  }, "draft:iso-style-printed-date");
+
+  assert.equal(draft.purchasedAt, "2026-11-27T17:45:12.000Z");
+});
+
+test("undated OCR fixtures preserve the capture-metadata fallback", () => {
+  const fixture = visionFixture("vision-kaufland.tsv");
+  const draft = buildReceiptDraftFromVisionResult({
+    capturedAt: "2026:11:27 18:45:00",
+    observations: fixture.observations,
+  }, "draft:no-printed-date");
+
+  assert.equal(draft.purchasedAt, "2026-11-27T17:45:00.000Z");
+});
+
+test("coupon expiry is excluded from purchase-date extraction", () => {
+  const fixture = visionFixture("vision-kaufland.tsv");
+  const draft = buildReceiptDraftFromVisionResult({
+    capturedAt: "2026:12:10 20:00:00",
+    observations: [
+      ...fixture.observations,
+      dateObservation("Gültig bis 30.12.2026 19:45"),
+      { ...dateObservation("Kaufdatum 27.11.26 18:45"), y: 0.012 },
+    ],
+  }, "draft:exclude-expiry");
+
+  assert.equal(draft.purchasedAt, "2026-11-27T17:45:00.000Z");
+});
+
+test("invalid, conflicting and DST-ambiguous printed dates require manual review", () => {
+  const fixture = visionFixture("vision-kaufland.tsv");
+  for (const dates of [
+    ["31.02.2026 18:45"],
+    ["29.03.2026 02:30"],
+    ["25.10.2026 02:30"],
+    ["27.11.2026 18:45", "28.11.2026 18:45"],
+  ]) {
+    assert.throws(() => buildReceiptDraftFromVisionResult({
+      capturedAt: "2026:12:10 20:00:00",
+      observations: [
+        ...fixture.observations,
+        ...dates.map((date, index) => ({ ...dateObservation(date), y: 0.035 - index * 0.022 })),
+      ],
+    }, "draft:invalid-printed-date"), /OCR purchase date is invalid or conflicting/);
+  }
+});
+
 test("real E-Center Vision fixture reconciles and keeps the inferred amount reviewable", () => {
   const draft = buildReceiptDraftFromVisionResult(visionFixture("vision-edeka.tsv"), "draft:edeka-vision");
 
