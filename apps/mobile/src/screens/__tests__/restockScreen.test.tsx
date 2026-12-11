@@ -238,6 +238,46 @@ test("Shopping reveals external matches in batches while keeping household match
   expect(screen.queryByText("External milk 20")).toBeNull();
 });
 
+test("Shopping shows recorded quantities by exact product and unit with freshness cautions", () => {
+  const props = baseProps();
+  props.pantry = [
+    ...pantry,
+    { ...pantry[0]!, lotId: "milk-second", remaining: 2 },
+    { ...pantry[0]!, lotId: "milk-mass", remaining: 500, unit: "g",
+      freshnessAssessment: { assessment: "spoiled", assessedAt: "2026-11-29T12:00:00.000Z" },
+      effectiveExpiry: { date: "2000-01-01", basis: ["printed_expiry"] } },
+    { ...pantry[0]!, lotId: "milk-volume", remaining: 750, unit: "ml",
+      effectiveExpiry: { date: "2000-01-01", basis: ["printed_expiry"] } },
+    { ...pantry[0]!, lotId: "milk-empty", remaining: 0,
+      freshnessAssessment: { assessment: "spoiled", assessedAt: "2026-11-29T12:00:00.000Z" } },
+    { ...pantry[0]!, lotId: "milk-invalid", remaining: Number.POSITIVE_INFINITY },
+    { ...pantry[0]!, lotId: "other-stock", productId: "product-yogurt", remaining: 40 },
+  ];
+  render(<RestockScreen {...props} />);
+
+  expect(screen.getByText("Recorded in pantry · 3×, 500 g, 750 ml")).toBeTruthy();
+  expect(screen.getByText("Check freshness · 1 lot marked spoiled · 1 lot past effective expiry")).toBeTruthy();
+  expect(screen.getByText("Need 3×")).toBeTruthy();
+  expect(props.onAddProduct).not.toHaveBeenCalled();
+  expect(props.onEdit).not.toHaveBeenCalled();
+  expect(props.onResolve).not.toHaveBeenCalled();
+});
+
+test("Shopping pantry balances update from refreshed stock and never match by display name", () => {
+  const props = baseProps();
+  props.pantry = [{ ...pantry[0]!, lotId: "same-name-other", productId: "different-product", remaining: 99 }];
+  const view = render(<RestockScreen {...props} />);
+  expect(screen.queryByText(/Recorded in pantry/)).toBeNull();
+
+  view.rerender(<RestockScreen {...props} pantry={[{ ...pantry[0]!, remaining: 0.125, unit: "g" }]} />);
+  expect(screen.getByText("Recorded in pantry · 0.125 g")).toBeTruthy();
+  expect(screen.queryByText(/Check freshness/)).toBeNull();
+
+  view.rerender(<RestockScreen {...props} pantry={[]} />);
+  expect(screen.queryByText(/Recorded in pantry/)).toBeNull();
+  expect(props.onAddProduct).not.toHaveBeenCalled();
+});
+
 test("Shopping offers confirmed co-purchases of active items with a durable add action", () => {
   const props = baseProps();
   props.products = [...products, { id: "product-eggs", kind: "packaged", displayName: "Eggs" }];

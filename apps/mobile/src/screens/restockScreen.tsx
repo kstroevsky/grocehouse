@@ -25,6 +25,37 @@ interface RestockEditor {
   rule: MinimumStockRule | null;
 }
 
+interface PantryBalance {
+  totals: Record<PantryItem["unit"], number>;
+  spoiledLots: number;
+  pastExpiryLots: number;
+}
+
+function recordedPantryBalances(pantry: readonly PantryItem[]): Map<string, PantryBalance> {
+  const balances = new Map<string, PantryBalance>();
+  const now = new Date();
+  const localToday = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+
+  for (const item of pantry) {
+    if (!Number.isFinite(item.remaining) || item.remaining <= 0) continue;
+    const balance = balances.get(item.productId) ?? {
+      totals: { piece: 0, g: 0, ml: 0 },
+      spoiledLots: 0,
+      pastExpiryLots: 0,
+    };
+    const next = balance.totals[item.unit] + item.remaining;
+    if (!Number.isFinite(next) || !Number.isSafeInteger(Math.round(next * 100))) continue;
+    balance.totals[item.unit] = next;
+    if (item.freshnessAssessment?.assessment === "spoiled") {
+      balance.spoiledLots += 1;
+    } else if (item.effectiveExpiry?.date && item.effectiveExpiry.date < localToday) {
+      balance.pastExpiryLots += 1;
+    }
+    balances.set(item.productId, balance);
+  }
+  return balances;
+}
+
 export function restockEditors(
   pantry: readonly PantryItem[],
   rules: readonly MinimumStockRule[],
@@ -274,6 +305,7 @@ function RuleEditor(props: {
 function ShoppingIntentCard(props: {
   intent: ShoppingIntent;
   lastPaid?: PriceHistoryItem;
+  pantryBalance?: PantryBalance;
   currentMemberId: string;
   busy: boolean;
   onResolve(intentId: string, resolution: ShoppingResolution): void;
@@ -281,6 +313,15 @@ function ShoppingIntentCard(props: {
 }) {
   const { intent } = props;
   const lastPaidUnitPrice = props.lastPaid ? normalizedUnitPrice(props.lastPaid) : null;
+  const pantryQuantities = (["piece", "g", "ml"] as const)
+    .filter((unit) => (props.pantryBalance?.totals[unit] ?? 0) > 0)
+    .map((unit) => {
+      const value = props.pantryBalance!.totals[unit];
+      const rounded = Math.round(value * 100) / 100;
+      return Math.abs(value - rounded) < 1e-9
+        ? quantity(rounded, unit)
+        : unit === "piece" ? `${value}×` : `${value} ${unit}`;
+    });
   const [editing, setEditing] = useState(false);
   const [expectedUpdatedAt, setExpectedUpdatedAt] = useState(intent.updatedAt);
   const [quantityInput, setQuantityInput] = useState("");
@@ -311,6 +352,19 @@ function ShoppingIntentCard(props: {
       <Text style={styles.strong}>
         {intent.quantity ? `Need ${quantity(intent.quantity.value, intent.quantity.unit)}` : "Quantity not set"}
       </Text>
+      {pantryQuantities.length > 0 ? (
+        <Text style={styles.note}>Recorded in pantry · {pantryQuantities.join(", ")}</Text>
+      ) : null}
+      {props.pantryBalance && (props.pantryBalance.spoiledLots > 0 || props.pantryBalance.pastExpiryLots > 0) ? (
+        <Text style={styles.note}>
+          Check freshness · {[
+            props.pantryBalance.spoiledLots > 0
+              ? `${props.pantryBalance.spoiledLots} ${props.pantryBalance.spoiledLots === 1 ? "lot" : "lots"} marked spoiled` : null,
+            props.pantryBalance.pastExpiryLots > 0
+              ? `${props.pantryBalance.pastExpiryLots} ${props.pantryBalance.pastExpiryLots === 1 ? "lot" : "lots"} past effective expiry` : null,
+          ].filter(Boolean).join(" · ")}
+        </Text>
+      ) : null}
       <Text style={styles.note}>Source · {shoppingOriginLabel(intent.origin.kind)}</Text>
       {props.lastPaid ? (
         <Text style={styles.note}>
@@ -529,6 +583,7 @@ export function RestockScreen(props: {
     ? [...filteredIntents].sort((left, right) => left.productName.localeCompare(right.productName) || left.id.localeCompare(right.id))
     : filteredIntents;
   const activeProductIds = new Set(props.intents.map((intent) => intent.productId));
+  const pantryBalances = recordedPantryBalances(props.pantry);
   const productsById = new Map(props.products.map((product) => [product.id, product]));
   const companions = shoppingCompanions(
     activeProductIds,
@@ -730,6 +785,7 @@ export function RestockScreen(props: {
             key={intent.id}
             intent={intent}
             lastPaid={latestReceiptPaidByProduct.get(intent.productId)}
+            pantryBalance={pantryBalances.get(intent.productId)}
             currentMemberId={props.currentMemberId}
             busy={props.busy}
             onResolve={props.onResolve}
