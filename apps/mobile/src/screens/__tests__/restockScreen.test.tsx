@@ -479,6 +479,66 @@ test("Shopping compares the nearest older mass price in €/kg across g and kg q
   expect(screen.queryByText(/2026-11-20/)).toBeNull();
 });
 
+test("Shopping list shows the latest valid receipt-paid evidence for the exact active product", () => {
+  const props = baseProps();
+  props.prices = [
+    priceHistoryItem({
+      id: "older-milk",
+      purchaseLineId: "milk-line-old",
+      productId: "product-milk",
+      paidMinor: 600,
+      storeName: "Aldi",
+      observedAt: "2026-11-20T12:00:00.000Z",
+      basis: { kind: "mass", paid: { minor: 600, currency: "EUR" }, quantity: { value: 1.5, unit: "kg" } },
+    }),
+    priceHistoryItem({
+      id: "newest-milk",
+      purchaseLineId: "milk-line-new",
+      productId: "product-milk",
+      paidMinor: 360,
+      storeName: "Aldi",
+      observedAt: "2026-11-30T12:00:00.000Z",
+      basis: { kind: "mass", paid: { minor: 360, currency: "EUR" }, quantity: { value: 750, unit: "g" } },
+    }),
+    priceHistoryItem({ id: "yogurt", paidMinor: 249 }),
+  ];
+  const view = render(<RestockScreen {...props} />);
+
+  expect(screen.getByText(/Last receipt-paid · 3,60.*750 g.*Aldi.*2026-11-30.*4,80.*\/kg/)).toBeTruthy();
+  expect(screen.queryByText(/Last receipt-paid · 6,00/)).toBeNull();
+  expect(props.onResolve).not.toHaveBeenCalled();
+
+  view.rerender(<RestockScreen {...props} prices={[]} />);
+  expect(screen.queryByText(/Last receipt-paid/)).toBeNull();
+});
+
+test("Shopping list skips inconsistent latest price evidence and retains the older valid purchase", () => {
+  const props = baseProps();
+  props.prices = [
+    priceHistoryItem({
+      id: "bad-newer-milk",
+      productId: "product-milk",
+      paidMinor: 349,
+      observedAt: "2026-12-01T12:00:00.000Z",
+      basis: { kind: "package", paid: { minor: 399, currency: "EUR" }, packages: 1 },
+    }),
+    priceHistoryItem({
+      id: "valid-older-milk",
+      productId: "product-milk",
+      purchaseLineId: "valid-milk-line",
+      paidMinor: 299,
+      storeName: "REWE",
+      observedAt: "2026-11-30T12:00:00.000Z",
+      basis: { kind: "package", paid: { minor: 299, currency: "EUR" }, packages: 1 },
+    }),
+  ];
+  render(<RestockScreen {...props} />);
+
+  expect(screen.getByText(/Last receipt-paid · 2,99.*1 package.*REWE.*2026-11-30/)).toBeTruthy();
+  expect(screen.queryByText(/Last receipt-paid · 3,49/)).toBeNull();
+  expect(props.onAddProduct).not.toHaveBeenCalled();
+});
+
 test("Shopping compares volume prices in €/l, including price decreases and unchanged unit prices", () => {
   const props = baseProps();
   props.prices = [

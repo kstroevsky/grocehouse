@@ -101,6 +101,15 @@ function normalizedUnitPrice(item: PriceHistoryItem): UnitPrice | null {
   return { minorPerUnit, unit: isMass ? "kg" : "l" };
 }
 
+function hasReceiptPaidEvidence(item: PriceHistoryItem): boolean {
+  return Number.isSafeInteger(item.paidMinor) && item.paidMinor >= 0
+    && item.paidMinor === item.basis.paid.minor
+    && item.currency === item.basis.paid.currency
+    && item.purchaseLineId.trim().length > 0
+    && item.storeName.trim().length > 0
+    && Number.isFinite(Date.parse(item.observedAt));
+}
+
 function comparablePurchaseBasis(item: PriceHistoryItem): string | null {
   const basis = item.basis;
   if (item.currency !== basis.paid.currency || basis.kind === "line") return null;
@@ -243,12 +252,14 @@ function RuleEditor(props: {
 
 function ShoppingIntentCard(props: {
   intent: ShoppingIntent;
+  lastPaid?: PriceHistoryItem;
   currentMemberId: string;
   busy: boolean;
   onResolve(intentId: string, resolution: ShoppingResolution): void;
   onEdit(intentId: string, expectedUpdatedAt: string, quantity: { value: number; unit: Unit } | null, note: string | null): void;
 }) {
   const { intent } = props;
+  const lastPaidUnitPrice = props.lastPaid ? normalizedUnitPrice(props.lastPaid) : null;
   const [editing, setEditing] = useState(false);
   const [expectedUpdatedAt, setExpectedUpdatedAt] = useState(intent.updatedAt);
   const [quantityInput, setQuantityInput] = useState("");
@@ -280,6 +291,13 @@ function ShoppingIntentCard(props: {
         {intent.quantity ? `Need ${quantity(intent.quantity.value, intent.quantity.unit)}` : "Quantity not set"}
       </Text>
       <Text style={styles.note}>Source · {shoppingOriginLabel(intent.origin.kind)}</Text>
+      {props.lastPaid ? (
+        <Text style={styles.note}>
+          Last receipt-paid · {euro(props.lastPaid.paidMinor)} for {priceBasisLabel(props.lastPaid)}
+          {` at ${props.lastPaid.storeName} (${props.lastPaid.observedAt.slice(0, 10)})`}
+          {lastPaidUnitPrice ? ` · ${unitPriceLabel(lastPaidUnitPrice)}` : ""}
+        </Text>
+      ) : null}
       {intent.origin.kind === "explicit_user" ? (
         <Text style={styles.note}>{intent.createdByMemberId === props.currentMemberId
           ? "Added by you"
@@ -497,6 +515,7 @@ export function RestockScreen(props: {
     props.recurringSuggestions,
   );
   const recentPurchaseByProduct = new Map<string, RecentPurchase>();
+  const latestReceiptPaidByProduct = new Map<string, PriceHistoryItem>();
   const recentPurchases: RecentPurchase[] = [];
   const orderedPrices = [...props.prices].sort((left, right) => (
     Date.parse(right.observedAt) - Date.parse(left.observedAt)
@@ -505,6 +524,9 @@ export function RestockScreen(props: {
   for (const price of orderedPrices) {
     const product = productsById.get(price.productId);
     if (!product || isUnresolvedProductId(price.productId)) continue;
+    if (!latestReceiptPaidByProduct.has(price.productId) && hasReceiptPaidEvidence(price)) {
+      latestReceiptPaidByProduct.set(price.productId, price);
+    }
     const recent = recentPurchaseByProduct.get(price.productId);
     if (recent) {
       const basis = comparablePurchaseBasis(recent.price);
@@ -681,7 +703,15 @@ export function RestockScreen(props: {
           <Text style={styles.empty}>No shopping items match this filter.</Text>
         ) : null}
         {visibleIntents.map((intent) => (
-          <ShoppingIntentCard key={intent.id} intent={intent} currentMemberId={props.currentMemberId} busy={props.busy} onResolve={props.onResolve} onEdit={props.onEdit} />
+          <ShoppingIntentCard
+            key={intent.id}
+            intent={intent}
+            lastPaid={latestReceiptPaidByProduct.get(intent.productId)}
+            currentMemberId={props.currentMemberId}
+            busy={props.busy}
+            onResolve={props.onResolve}
+            onEdit={props.onEdit}
+          />
         ))}
         <Button label="Refresh shopping" secondary disabled={props.busy} onPress={props.onRefresh} />
 
