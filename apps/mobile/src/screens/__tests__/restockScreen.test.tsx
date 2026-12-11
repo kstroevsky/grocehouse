@@ -325,6 +325,7 @@ test("Shopping shows the latest available purchase per product and adds it witho
       purchaseLineId: "purchase-line-yogurt-old",
       observedAt: "2026-11-20T12:00:00.000Z",
       paidMinor: 199,
+      basis: { kind: "package", paid: { minor: 199, currency: "EUR" }, packages: 1 },
     }),
     priceHistoryItem(),
     priceHistoryItem({
@@ -369,7 +370,7 @@ test("Shopping shows the latest available purchase per product and adds it witho
   expect(recentPurchaseButtons[1]).toHaveTextContent("Add Eggs from recent purchase");
   expect(screen.getByText(/REWE · Bio Joghurt · 2026-11-30/)).toBeTruthy();
   expect(screen.getByText(/Paid · 2,49.*1 package/)).toBeTruthy();
-  expect(screen.queryByText(/1,99/)).toBeNull();
+  expect(screen.getByText(/Previous comparable at REWE · 1,99.*2026-11-20.*\+0,50/)).toBeTruthy();
   expect(screen.getByRole("button", { name: "Whole milk already on shopping list" })).toBeDisabled();
   expect(screen.queryByRole("button", { name: /Unresolved receipt item/ })).toBeNull();
   expect(screen.queryByRole("button", { name: /Missing product/ })).toBeNull();
@@ -379,6 +380,65 @@ test("Shopping shows the latest available purchase per product and adds it witho
 
   view.rerender(<RestockScreen {...props} busy />);
   expect(screen.getByRole("button", { name: "Add Yogurt from recent purchase" })).toBeDisabled();
+});
+
+test("Shopping compares only distinct older purchases with the same store, receipt text and exact price basis", () => {
+  const props = baseProps();
+  props.prices = [
+    priceHistoryItem(),
+    priceHistoryItem({
+      id: "same-line",
+      paidMinor: 209,
+      basis: { kind: "package", paid: { minor: 209, currency: "EUR" }, packages: 1 },
+      observedAt: "2026-11-29T12:00:00.000Z",
+    }),
+    priceHistoryItem({
+      id: "different-store",
+      purchaseLineId: "purchase-line-other-store",
+      storeName: "Edeka",
+      paidMinor: 199,
+      basis: { kind: "package", paid: { minor: 199, currency: "EUR" }, packages: 1 },
+      observedAt: "2026-11-28T12:00:00.000Z",
+    }),
+    priceHistoryItem({
+      id: "different-quantity",
+      purchaseLineId: "purchase-line-two-packages",
+      basis: { kind: "package", paid: { minor: 329, currency: "EUR" }, packages: 2 },
+      paidMinor: 329,
+      observedAt: "2026-11-27T12:00:00.000Z",
+    }),
+    priceHistoryItem({
+      id: "different-receipt-description",
+      purchaseLineId: "purchase-line-other-package",
+      rawText: "Bio Joghurt Großpackung",
+      paidMinor: 199,
+      basis: { kind: "package", paid: { minor: 199, currency: "EUR" }, packages: 1 },
+      observedAt: "2026-11-26T12:00:00.000Z",
+    }),
+  ];
+  render(<RestockScreen {...props} />);
+
+  expect(screen.getByText(/Paid · 2,49/)).toBeTruthy();
+  expect(screen.queryByText(/Previous comparable/)).toBeNull();
+});
+
+test("Shopping excludes receipt-line prices from comparisons without a verified quantity basis", () => {
+  const props = baseProps();
+  const basis = { kind: "line" as const, paid: { minor: 249, currency: "EUR" as const } };
+  props.prices = [
+    priceHistoryItem({ basis }),
+    priceHistoryItem({
+      id: "older-receipt-line",
+      purchaseLineId: "purchase-line-older",
+      observedAt: "2026-11-20T12:00:00.000Z",
+      paidMinor: 199,
+      basis: { kind: "line", paid: { minor: 199, currency: "EUR" } },
+    }),
+  ];
+  render(<RestockScreen {...props} />);
+
+  expect(screen.getByText(/Paid · 2,49.*receipt line/)).toBeTruthy();
+  expect(screen.queryByText(/Previous comparable/)).toBeNull();
 });
 
 test("Shopping handles empty recent purchase history while keeping recurring suggestions visible", () => {

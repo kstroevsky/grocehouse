@@ -81,6 +81,21 @@ function recurringTimingLabel(status: RecurringShoppingSuggestion["evidence"]["t
   return "Needs more interval history";
 }
 
+function comparablePurchaseBasis(item: PriceHistoryItem): string | null {
+  const basis = item.basis;
+  if (item.currency !== basis.paid.currency || basis.kind === "line") return null;
+  if (basis.kind === "package") return `package:${basis.packages}`;
+  if (basis.kind === "piece") return `piece:${basis.pieces}`;
+  return `${basis.kind}:${basis.quantity.value}:${basis.quantity.unit}`;
+}
+
+interface RecentPurchase {
+  price: PriceHistoryItem;
+  productName: string;
+  active: boolean;
+  previousComparablePrice?: PriceHistoryItem;
+}
+
 interface ShoppingCompanion {
   productId: string;
   productName: string;
@@ -446,21 +461,38 @@ export function RestockScreen(props: {
     new Set(productsById.keys()),
     props.recurringSuggestions,
   );
-  const recentPurchaseProductIds = new Set<string>();
-  const recentPurchases: Array<{ price: PriceHistoryItem; productName: string; active: boolean }> = [];
+  const recentPurchaseByProduct = new Map<string, RecentPurchase>();
+  const recentPurchases: RecentPurchase[] = [];
   const orderedPrices = [...props.prices].sort((left, right) => (
     Date.parse(right.observedAt) - Date.parse(left.observedAt)
     || right.id.localeCompare(left.id)
   ));
   for (const price of orderedPrices) {
     const product = productsById.get(price.productId);
-    if (!product || isUnresolvedProductId(price.productId) || recentPurchaseProductIds.has(price.productId)) continue;
-    recentPurchaseProductIds.add(price.productId);
-    recentPurchases.push({
+    if (!product || isUnresolvedProductId(price.productId)) continue;
+    const recent = recentPurchaseByProduct.get(price.productId);
+    if (recent) {
+      const basis = comparablePurchaseBasis(recent.price);
+      if (!recent.previousComparablePrice && basis !== null
+        && basis === comparablePurchaseBasis(price)
+        && recent.price.currency === price.currency
+        && recent.price.storeName.trim().length > 0
+        && recent.price.storeName.trim().toLocaleLowerCase() === price.storeName.trim().toLocaleLowerCase()
+        && recent.price.rawText.trim().length > 0
+        && recent.price.rawText.trim().toLocaleLowerCase() === price.rawText.trim().toLocaleLowerCase()
+        && recent.price.purchaseLineId !== price.purchaseLineId
+        && Date.parse(price.observedAt) < Date.parse(recent.price.observedAt)) {
+        recent.previousComparablePrice = price;
+      }
+      continue;
+    }
+    const purchase: RecentPurchase = {
       price,
       productName: product.displayName,
       active: activeProductIds.has(price.productId),
-    });
+    };
+    recentPurchaseByProduct.set(price.productId, purchase);
+    recentPurchases.push(purchase);
   }
   const matchingProducts = normalizedSearch
     ? [...props.products]
@@ -865,6 +897,15 @@ export function RestockScreen(props: {
               {purchase.price.storeName} · {purchase.price.rawText || purchase.price.displayName} · {purchase.price.observedAt.slice(0, 10)}
             </Text>
             <Text style={styles.note}>Paid · {euro(purchase.price.paidMinor)} · {priceBasisLabel(purchase.price)}</Text>
+            {purchase.previousComparablePrice ? (
+              <Text style={styles.note}>
+                Previous comparable at {purchase.price.storeName} · {euro(purchase.previousComparablePrice.paidMinor)}
+                {` (${purchase.previousComparablePrice.observedAt.slice(0, 10)}) · `}
+                {purchase.price.paidMinor === purchase.previousComparablePrice.paidMinor
+                  ? "same price"
+                  : `${purchase.price.paidMinor > purchase.previousComparablePrice.paidMinor ? "+" : "−"}${euro(Math.abs(purchase.price.paidMinor - purchase.previousComparablePrice.paidMinor))}`}
+              </Text>
+            ) : null}
             <Button
               label={purchase.active
                 ? `${purchase.productName} already on shopping list`
