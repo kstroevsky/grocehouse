@@ -198,6 +198,70 @@ test("date correction reopens resolved duplicate review even when the matched so
   assert.equal(changedDraft.duplicateReview?.reason, "source_hash");
 });
 
+test("date correction refreshes other drafts that matched the previous receipt date", async (context) => {
+  const { app } = await createTestServer();
+  context.after(() => app.close());
+
+  const makeDraft = async (operationId: string, label: string) => {
+    const response = await app.inject({
+      method: "POST", url: "/receipt-drafts/manual",
+      payload: {
+        operationId,
+        storeName: "Shared retailer and date",
+        purchasedAt: originalDate,
+        printedTotalMinor: 399,
+        lines: [{ label, quantity: { value: 1, unit: "piece" }, paidMinor: 399 }],
+      },
+    });
+    assert.equal(response.statusCode, 200, response.body);
+    return response.json<{ draft: ReceiptDraft }>().draft;
+  };
+
+  const first = await makeDraft("purchase-date-referenced-first-001", "Apples");
+  const second = await makeDraft("purchase-date-referenced-second-001", "Oranges");
+  assert.equal(second.duplicateReview?.matchedDraftId, first.id);
+  assert.equal(second.duplicateReview?.reason, "retailer_time_total");
+
+  const resolved = await app.inject({
+    method: "PATCH",
+    url: `/receipt-drafts/${encodeURIComponent(second.id)}/duplicate-review`,
+    payload: {
+      operationId: "purchase-date-referenced-resolve-001",
+      reviewRevision: second.reviewRevision,
+      action: "distinct_purchase",
+    },
+  });
+  assert.equal(resolved.statusCode, 200, resolved.body);
+  const resolvedRevision = resolved.json<{ draft: ReceiptDraft }>().draft.reviewRevision!;
+
+  const changed = await app.inject({
+    method: "PATCH",
+    url: `/receipt-drafts/${encodeURIComponent(first.id)}/purchased-at`,
+    payload: {
+      operationId: "purchase-date-referenced-change-001",
+      reviewRevision: first.reviewRevision,
+      purchasedAt: correctedDate,
+    },
+  });
+  assert.equal(changed.statusCode, 200, changed.body);
+
+  const refreshed = await app.inject({ method: "GET", url: `/receipt-drafts/${encodeURIComponent(second.id)}` });
+  assert.equal(refreshed.statusCode, 200, refreshed.body);
+  const secondAfterEdit = refreshed.json<{ draft: ReceiptDraft }>().draft;
+  assert.deepEqual(secondAfterEdit.duplicateReview, { state: "clear" });
+  assert.equal(secondAfterEdit.reviewRevision, resolvedRevision + 1);
+
+  const staleDecision = await app.inject({
+    method: "PATCH", url: `/receipt-drafts/${encodeURIComponent(second.id)}/duplicate-review`,
+    payload: {
+      operationId: "purchase-date-referenced-stale-001",
+      reviewRevision: resolvedRevision,
+      action: "distinct_purchase",
+    },
+  });
+  assert.equal(staleDecision.statusCode, 409, staleDecision.body);
+});
+
 test("pending purchase date edits retain their payload through household transfer validation", () => {
   const payloadJson = canonicalJson({ draftId: "draft-date-001", purchasedAt: correctedDate, reviewRevision: 3 });
   const digest = (value: string) => {

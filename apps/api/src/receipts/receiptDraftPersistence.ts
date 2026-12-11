@@ -297,6 +297,32 @@ export async function refreshReceiptImportIdentityAfterDateEdit(
      WHERE id=$4 AND household_id=$5`,
     [duplicate ? "needs_review" : "clear", duplicate?.draftId ?? null, duplicate?.reason ?? null, draftId, householdId],
   );
+
+  // Other unconfirmed drafts may have matched this receipt using its previous date.
+  const referencingDrafts = await db.query<{ id: string; source_sha256: string; fiscal_identity_key: string | null }>(
+    `SELECT d.id, i.source_sha256, i.fiscal_identity_key
+       FROM receipt_drafts d
+       JOIN receipt_import_identities i ON i.draft_id=d.id AND i.household_id=d.household_id
+      WHERE d.household_id=$1 AND d.duplicate_match_draft_id=$2 AND d.status <> 'confirmed'
+      ORDER BY d.id FOR UPDATE OF d`,
+    [householdId, draftId],
+  );
+  for (const referencing of referencingDrafts.rows) {
+    const referencedDraft = await loadDraft(db, referencing.id, householdId);
+    const referencedIdentity = {
+      ...buildReceiptImportIdentity(referencedDraft, referencing.source_sha256),
+      fiscalIdentityKey: referencing.fiscal_identity_key ?? undefined,
+    };
+    const candidate = await findDuplicateReceipt(db, householdId, referencedIdentity, referencing.id);
+    await db.query(
+      `UPDATE receipt_drafts
+          SET duplicate_review_state=$1, duplicate_match_draft_id=$2, duplicate_match_reason=$3,
+              review_revision=review_revision+1
+        WHERE id=$4 AND household_id=$5`,
+      [candidate ? "needs_review" : "clear", candidate?.draftId ?? null, candidate?.reason ?? null,
+        referencing.id, householdId],
+    );
+  }
 }
 
 async function initializeMatchingMetrics(
