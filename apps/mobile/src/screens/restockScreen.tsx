@@ -301,6 +301,8 @@ export function RestockScreen(props: {
   const editors = restockEditors(props.pantry, props.rules);
   const shoppingScrollRef = useRef<ScrollView>(null);
   const addItemTop = useRef(0);
+  const [listFilter, setListFilter] = useState("");
+  const [listFilterExpanded, setListFilterExpanded] = useState(false);
   const [productSearch, setProductSearch] = useState("");
   const [detailsExpanded, setDetailsExpanded] = useState(false);
   const [addQuantityInput, setAddQuantityInput] = useState("");
@@ -321,6 +323,11 @@ export function RestockScreen(props: {
     trimmedNote || undefined,
   );
   const normalizedSearch = productSearch.trim().toLocaleLowerCase();
+  const normalizedListFilter = listFilter.trim().toLocaleLowerCase();
+  const filteredIntents = normalizedListFilter
+    ? props.intents.filter((intent) => intent.productName.toLocaleLowerCase().includes(normalizedListFilter)
+      || (typeof intent.origin.note === "string" && intent.origin.note.toLocaleLowerCase().includes(normalizedListFilter)))
+    : props.intents;
   const activeProductIds = new Set(props.intents.map((intent) => intent.productId));
   const matchingProducts = normalizedSearch
     ? [...props.products]
@@ -387,7 +394,38 @@ export function RestockScreen(props: {
 
         <Text style={styles.sectionTitle}>Shopping list</Text>
         {props.intents.length === 0 ? <Text style={styles.empty}>The household shopping list is empty.</Text> : null}
-        {props.intents.map((intent) => (
+        {props.intents.length > 0 ? (
+          <Button
+            label={listFilterExpanded ? "Hide shopping list filter" : "Filter shopping list"}
+            secondary
+            disabled={props.busy}
+            onPress={() => {
+              if (listFilterExpanded) setListFilter("");
+              setListFilterExpanded(!listFilterExpanded);
+            }}
+          />
+        ) : null}
+        {props.intents.length > 0 && listFilterExpanded ? (
+          <TextInput
+            accessibilityLabel="Filter shopping list"
+            placeholder="Find an item or note in your list"
+            value={listFilter}
+            onChangeText={setListFilter}
+            autoCorrect={false}
+            editable={!props.busy}
+            style={styles.productSearch}
+          />
+        ) : null}
+        {normalizedListFilter ? (
+          <>
+            <Text style={styles.note}>Showing {filteredIntents.length} of {props.intents.length} shopping items</Text>
+            <Button label="Clear shopping list filter" secondary disabled={props.busy} onPress={() => setListFilter("")} />
+          </>
+        ) : null}
+        {normalizedListFilter && filteredIntents.length === 0 ? (
+          <Text style={styles.empty}>No shopping items match this filter.</Text>
+        ) : null}
+        {filteredIntents.map((intent) => (
           <ShoppingIntentCard key={intent.id} intent={intent} busy={props.busy} onResolve={props.onResolve} onEdit={props.onEdit} />
         ))}
         <Button label="Refresh shopping" secondary disabled={props.busy} onPress={props.onRefresh} />

@@ -255,6 +255,32 @@ test("Shopping jumps directly to product entry without submitting an item", () =
   }
 });
 
+test("Shopping list filters active items by product name or note and clears independently", () => {
+  const props = baseProps();
+  render(<RestockScreen {...props} intents={[
+    intent,
+    { ...intent, id: "intent-yogurt", productId: "product-yogurt", productName: "Yogurt", origin: { kind: "explicit_user", note: "Weekend" } },
+  ]} />);
+
+  expect(screen.queryByPlaceholderText("Find an item or note in your list")).toBeNull();
+  fireEvent.press(screen.getByRole("button", { name: "Filter shopping list" }));
+
+  fireEvent.changeText(screen.getByLabelText("Filter shopping list"), "weekend");
+  expect(screen.getByRole("button", { name: "Mark Yogurt bought" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Mark Whole milk bought" })).toBeNull();
+  expect(screen.getByText("Showing 1 of 2 shopping items")).toBeTruthy();
+
+  fireEvent.changeText(screen.getByLabelText("Filter shopping list"), "unlisted");
+  expect(screen.getByText("No shopping items match this filter.")).toBeTruthy();
+  expect(screen.getByText("Add item")).toBeTruthy();
+
+  fireEvent.press(screen.getByRole("button", { name: "Clear shopping list filter" }));
+  expect(screen.getByRole("button", { name: "Mark Whole milk bought" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Mark Yogurt bought" })).toBeTruthy();
+  expect(props.onResolve).not.toHaveBeenCalled();
+  expect(props.onAddProduct).not.toHaveBeenCalled();
+});
+
 test("Shopping edits existing manual item details and can clear them without resolving the item", () => {
   const props = baseProps();
   const manualIntent: ShoppingIntent = { ...intent, origin: { kind: "explicit_user", note: "Original" } };
