@@ -286,6 +286,7 @@ export function RestockScreen(props: {
   intents: readonly ShoppingIntent[];
   recurringSuggestions: readonly RecurringShoppingSuggestion[];
   recoveryNeeded?: boolean;
+  duplicateAddFailed?: boolean;
   ready?: boolean;
   pendingChanges?: number;
   busy: boolean;
@@ -302,6 +303,7 @@ export function RestockScreen(props: {
   onRemove(productId: string): void;
   onRefresh(): void;
   onRetryQueuedChanges?(): void;
+  onKeepExistingItem?(): void;
   onBack(): void;
 }) {
   const editors = restockEditors(props.pantry, props.rules);
@@ -365,12 +367,21 @@ export function RestockScreen(props: {
         <ScrollView contentContainerStyle={styles.content}>
           <Text accessibilityRole="header" style={styles.title}>Shopping</Text>
           <Text style={styles.note}>{props.recoveryNeeded
-            ? props.pendingChanges && props.onRetryQueuedChanges
-              ? "A shopping change is queued. Retry it here, or review its details in Kitchen."
-              : "Resolve the queued shopping change in Kitchen before submitting another."
+            ? props.duplicateAddFailed
+              ? "This product is already on the household Shopping list. Keep the existing item and dismiss the rejected addition to review the latest list."
+              : props.pendingChanges && props.onRetryQueuedChanges
+                ? "A shopping change is queued. Retry it here, or review its details in Kitchen."
+                : "Resolve the queued shopping change in Kitchen before submitting another."
             : props.busy ? "Loading current shopping list…" : "Current shopping list is unavailable."}</Text>
           {!props.recoveryNeeded && !props.busy ? <Button label="Refresh shopping list" onPress={props.onRefresh} /> : null}
-          {props.recoveryNeeded && Boolean(props.pendingChanges) && props.onRetryQueuedChanges ? (
+          {props.recoveryNeeded && props.duplicateAddFailed && props.onKeepExistingItem ? (
+            <Button
+              label="Keep existing item and continue"
+              disabled={props.busy}
+              onPress={props.onKeepExistingItem}
+            />
+          ) : null}
+          {props.recoveryNeeded && !props.duplicateAddFailed && Boolean(props.pendingChanges) && props.onRetryQueuedChanges ? (
             <Button
               label={`Retry queued changes · ${props.pendingChanges}`}
               disabled={props.busy}

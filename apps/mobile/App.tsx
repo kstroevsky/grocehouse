@@ -46,6 +46,7 @@ import {
   unresolvedOutbox,
 } from "./src/localDb";
 import { openLocalDatabase } from "./src/localDb/database";
+import type { OutboxRow } from "./src/localDb/outboxStore";
 import { createMobileHouseholdLifecycle } from "./src/household/mobileHouseholdLifecycle";
 import { createMobileHouseholdRuntime } from "./src/household/mobileHouseholdRuntime";
 import { useMobileHouseholdState } from "./src/household/mobileHouseholdState";
@@ -107,6 +108,18 @@ import { RestockScreen } from "./src/screens/restockScreen";
 import { createShoppingActions } from "./src/shopping/shoppingActions";
 
 type Screen = "kitchen" | "cook" | "intake" | "review" | "history" | "statistics" | "transfer" | "product" | "stocktake" | "restock";
+
+const DUPLICATE_SHOPPING_ADD_ERROR = "This product is already on the Shopping list. Refresh Shopping to review it.";
+
+function isDuplicateShoppingAddFailure(row: OutboxRow): boolean {
+  if (row.kind !== "shopping_command" || row.state !== "failed" ||
+    (row.last_error !== DUPLICATE_SHOPPING_ADD_ERROR && row.last_error !== `Error: ${DUPLICATE_SHOPPING_ADD_ERROR}`)) return false;
+  try {
+    return (JSON.parse(row.payload_json) as { action?: unknown }).action === "create";
+  } catch {
+    return false;
+  }
+}
 
 function operationId(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -230,6 +243,7 @@ function HouseholdApp(props: {
   const [recipeDefinition, setRecipeDefinition] = useState<RecipeDefinition | null>(null);
   const [nestedRecipeDefinitions, setNestedRecipeDefinitions] = useState<RecipeDefinition[]>([]);
   const [shoppingRecoveryNeeded, setShoppingRecoveryNeeded] = useState(false);
+  const [duplicateShoppingAdd, setDuplicateShoppingAdd] = useState<OutboxRow | null>(null);
   const [shoppingReady, setShoppingReady] = useState(false);
   const shoppingAppliedRef = useRef<string | null>(null);
   const shoppingGeneration = useRef(0);
@@ -340,6 +354,7 @@ function HouseholdApp(props: {
         setRecurringShoppingSuggestions(state.recurringSuggestions);
         setShoppingReady(true);
         setShoppingRecoveryNeeded(false);
+        setDuplicateShoppingAdd(null);
       },
       reconcilePreparedDishes: (dishes, id) => {
         preparationAppliedRef.current = id;
@@ -885,6 +900,7 @@ function HouseholdApp(props: {
       if (generation !== shoppingGeneration.current) continue;
       const needsRecovery = queued.some(row => row.kind === "shopping_command");
       setShoppingRecoveryNeeded(needsRecovery);
+      setDuplicateShoppingAdd(queued.find(isDuplicateShoppingAddFailure) ?? null);
       return needsRecovery;
     }
   }
@@ -907,9 +923,12 @@ function HouseholdApp(props: {
         actionFeedback.setMessage("Queued change is no longer present. Reopen Shopping to check current server state.");
         return false;
       }
-      actionFeedback.setMessage(remaining.state === "failed"
-        ? "Shopping change needs review. Open queued changes in Kitchen."
-        : "Shopping change is queued. Retry it in Shopping or open Kitchen to check its status.");
+      await checkShoppingRecovery();
+      actionFeedback.setMessage(isDuplicateShoppingAddFailure(remaining)
+        ? "This product is already on the household Shopping list. Keep the existing item to continue."
+        : remaining.state === "failed"
+          ? "Shopping change needs review. Open queued changes in Kitchen."
+          : "Shopping change is queued. Retry it in Shopping or open Kitchen to check its status.");
       return false;
     }
     if (dispatched.kind !== "shopping_command") throw new Error("Unexpected shopping replay result");
@@ -1212,6 +1231,7 @@ function HouseholdApp(props: {
       intents={shoppingIntents}
       recurringSuggestions={recurringShoppingSuggestions}
       recoveryNeeded={shoppingRecoveryNeeded}
+      duplicateAddFailed={Boolean(duplicateShoppingAdd)}
       ready={shoppingReady}
       pendingChanges={householdState.pending}
       busy={actionFeedback.busy}
@@ -1238,6 +1258,11 @@ function HouseholdApp(props: {
       onRemove={(productId) => void shoppingActions.remove(productId)}
       onRefresh={() => void shoppingActions.refresh()}
       onRetryQueuedChanges={() => void queuedChangesActions?.retryQueuedChanges()}
+      onKeepExistingItem={() => void actionFeedback.runBusy(async () => {
+        if (!duplicateShoppingAdd || !queuedChangesActions) return;
+        await queuedChangesActions.discardFailedQueuedChange(duplicateShoppingAdd);
+        if (!await checkShoppingRecovery()) await shoppingActions.load();
+      })}
       onBack={() => setScreen("kitchen")}
     />;
   }

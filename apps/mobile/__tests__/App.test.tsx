@@ -7,6 +7,7 @@ import App from "../App";
 import {
   closePreparedDish,
   cookRecipeVersion,
+  createShoppingIntent,
   createRecipeShoppingIntents,
   eatPreparedDish,
   freezePreparedDish,
@@ -568,7 +569,7 @@ beforeEach(() => {
       return dispatched;
     } catch (reason) {
       row.state = replayFailureState(reason);
-      row.last_error = String(reason);
+      row.last_error = reason instanceof Error ? reason.message : String(reason);
       refreshQueueState();
       return null;
     }
@@ -1020,6 +1021,59 @@ test("Shopping exposes a committed rule refresh conflict and reopens from author
   expect(refreshMinimumStockSuggestions).toHaveBeenCalledTimes(3);
   expect(jest.mocked(refreshMinimumStockSuggestions).mock.calls[2]![0].operationId).not.toBe(`${request.operationId}:refresh`);
   expect(fetchMinimumStockRules).toHaveBeenCalledTimes(2);
+});
+
+test("Shopping recovers a rejected duplicate addition without resending it or losing the existing item", async () => {
+  const duplicateMessage = "This product is already on the Shopping list. Refresh Shopping to review it.";
+  const existing: ShoppingIntent = {
+    id: "housemate-intent-milk",
+    productId: pantryItem.productId,
+    productName: pantryItem.displayName,
+    sourceMovementId: null,
+    origin: { kind: "explicit_user" },
+    quantity: { value: 3, unit: "piece" },
+    unit: "piece",
+    quantityStatus: "exact",
+    state: "active",
+    resolution: null,
+    createdByMemberId: "member:housemate",
+    resolvedByMemberId: null,
+    createdAt: "2026-12-11T12:00:00.000Z",
+    updatedAt: "2026-12-11T12:00:00.000Z",
+    resolvedAt: null,
+  };
+  jest.mocked(useMobileHouseholdState)().products = [
+    { id: pantryItem.productId, kind: "packaged", displayName: pantryItem.displayName },
+  ];
+  jest.mocked(createShoppingIntent).mockRejectedValueOnce(new ApiRequestError(duplicateMessage, 409));
+  jest.mocked(fetchShoppingIntents).mockResolvedValueOnce([]).mockResolvedValue([existing]);
+
+  const view = render(<App />);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Shopping" })).toBeEnabled());
+  fireEvent.press(screen.getByRole("button", { name: "Shopping" }));
+  await screen.findByText("The household shopping list is empty.");
+  fireEvent.changeText(screen.getByLabelText("Shopping product search"), pantryItem.displayName);
+  fireEvent.press(screen.getByRole("button", { name: `Add ${pantryItem.displayName}` }));
+
+  await screen.findByRole("button", { name: "Keep existing item and continue" });
+  expect(createShoppingIntent).toHaveBeenCalledTimes(1);
+  expect(setActionMessage).not.toHaveBeenCalledWith("Added to shopping list");
+  expect(setActionMessage).toHaveBeenCalledWith(expect.stringContaining("already on the household Shopping list"));
+
+  // Reopening reconstructs the conflict notice from the durable failed row.
+  view.unmount();
+  render(<App />);
+  fireEvent.press(await screen.findByRole("button", { name: "Shopping" }));
+  await screen.findByRole("button", { name: "Keep existing item and continue" });
+  expect(createShoppingIntent).toHaveBeenCalledTimes(1);
+
+  fireEvent.press(screen.getByRole("button", { name: "Keep existing item and continue" }));
+  await waitFor(() => expect(fetchShoppingIntents).toHaveBeenCalledTimes(2));
+  await screen.findByText("Source · Household addition");
+  fireEvent.changeText(screen.getByLabelText("Shopping product search"), pantryItem.displayName);
+  expect(screen.getByRole("button", { name: `${pantryItem.displayName} already on shopping list` })).toBeDisabled();
+  expect(createShoppingIntent).toHaveBeenCalledTimes(1);
+  expect(setActionMessage).not.toHaveBeenCalledWith("Added to shopping list");
 });
 
 test("Shopping accepts a concurrent replay completion only for the submitted command", async () => {

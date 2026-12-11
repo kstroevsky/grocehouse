@@ -629,6 +629,26 @@ test("Shopping retries pending changes in place and leaves failed changes for Ki
   expect(screen.getByText("Resolve the queued shopping change in Kitchen before submitting another.")).toBeTruthy();
 });
 
+test("Shopping offers explicit recovery for a confirmed duplicate addition", () => {
+  const onKeepExistingItem = jest.fn();
+  const props = {
+    ...baseProps(),
+    recoveryNeeded: true,
+    duplicateAddFailed: true,
+    pendingChanges: 0,
+    onKeepExistingItem,
+  };
+  const view = render(<RestockScreen {...props} />);
+
+  expect(screen.getByText(/already on the household Shopping list/)).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /Retry queued changes/ })).toBeNull();
+  fireEvent.press(screen.getByRole("button", { name: "Keep existing item and continue" }));
+  expect(onKeepExistingItem).toHaveBeenCalledTimes(1);
+
+  view.rerender(<RestockScreen {...props} busy />);
+  expect(screen.getByRole("button", { name: "Keep existing item and continue" })).toBeDisabled();
+});
+
 test("restock editor clears the removed persisted minimum", () => {
   const props = {
     ...baseProps(),
