@@ -137,6 +137,35 @@ test("Shopping explicitly searches Open Food Facts and imports a selected result
   expect(props.onFindBarcode).toHaveBeenCalledWith("8711327624511");
 }, 20000);
 
+test("Shopping adds known external matches directly from the household catalog", async () => {
+  const props = baseProps();
+  props.products = [
+    { ...products[0], barcode: "4006381333931" },
+    { ...products[1], barcode: "8711327624511" },
+  ];
+  props.onSearchExternalProducts.mockResolvedValue([
+    { barcode: "4006381333931", displayName: "Market milk" },
+    { barcode: "8711327624511", displayName: "Market yogurt" },
+  ]);
+  render(<RestockScreen {...props} />);
+
+  fireEvent.changeText(screen.getByLabelText("Shopping product search"), "Market");
+  fireEvent.press(screen.getByRole("button", { name: "Search Open Food Facts by name" }));
+  await screen.findByText("Market yogurt");
+
+  expect(screen.getByText("In household catalog · Yogurt")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Market milk already on shopping list" })).toBeDisabled();
+  expect(screen.queryByRole("button", { name: /Import Market yogurt/ })).toBeNull();
+  fireEvent.press(screen.getByRole("button", { name: "Set optional details" }));
+  fireEvent.changeText(screen.getByLabelText("Shopping item quantity"), "3");
+  fireEvent.changeText(screen.getByLabelText("Shopping item note"), "Natural please");
+  fireEvent.press(screen.getByRole("button", { name: "Add Yogurt from household catalog" }));
+
+  expect(props.onAddProduct).toHaveBeenCalledWith("product-yogurt", { value: 3, unit: "piece" }, "Natural please");
+  expect(props.onFindAndAddBarcode).not.toHaveBeenCalled();
+  expect(props.onFindBarcode).not.toHaveBeenCalled();
+}, 20000);
+
 test("Shopping discards stale external searches and surfaces empty and failed queries", async () => {
   const props = baseProps();
   let resolveFirst!: (products: Array<{ barcode: string; displayName: string }>) => void;

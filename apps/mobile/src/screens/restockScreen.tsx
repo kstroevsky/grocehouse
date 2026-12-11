@@ -754,17 +754,26 @@ export function RestockScreen(props: {
               <Text style={styles.itemName}>{candidate.displayName}</Text>
               <Text style={styles.note}>{[candidate.brand, candidate.quantityText].filter(Boolean).join(" · ")}</Text>
               <Text style={styles.note}>Barcode · {candidate.barcode}</Text>
+              {knownProduct ? <Text style={styles.note}>In household catalog · {knownProduct.displayName}</Text> : null}
               <Button
-                label={alreadyAdded ? `${candidate.displayName} already on shopping list` : `Import and add ${candidate.displayName} (${candidate.barcode})`}
+                label={alreadyAdded
+                  ? `${candidate.displayName} already on shopping list`
+                  : knownProduct
+                    ? `Add ${knownProduct.displayName} from household catalog`
+                    : `Import and add ${candidate.displayName} (${candidate.barcode})`}
                 disabled={!canAdd || alreadyAdded}
-                onPress={() => props.onFindAndAddBarcode(candidate.barcode, quantityToAdd, trimmedNote || undefined)}
+                onPress={() => knownProduct
+                  ? addProduct(knownProduct.id)
+                  : props.onFindAndAddBarcode(candidate.barcode, quantityToAdd, trimmedNote || undefined)}
               />
-              <Button
-                label={`Import ${candidate.displayName} (${candidate.barcode}) to household`}
-                secondary
-                disabled={props.busy}
-                onPress={() => props.onFindBarcode(candidate.barcode)}
-              />
+              {knownProduct ? null : (
+                <Button
+                  label={`Import ${candidate.displayName} (${candidate.barcode}) to household`}
+                  secondary
+                  disabled={props.busy}
+                  onPress={() => props.onFindBarcode(candidate.barcode)}
+                />
+              )}
             </View>
           );
         }) : null}
