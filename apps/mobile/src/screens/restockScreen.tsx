@@ -81,12 +81,47 @@ function recurringTimingLabel(status: RecurringShoppingSuggestion["evidence"]["t
   return "Needs more interval history";
 }
 
+interface UnitPrice {
+  minorPerUnit: number;
+  unit: "kg" | "l";
+}
+
+function normalizedUnitPrice(item: PriceHistoryItem): UnitPrice | null {
+  const basis = item.basis;
+  if (basis.kind !== "mass" && basis.kind !== "volume") return null;
+  if (!Number.isSafeInteger(item.paidMinor) || item.paidMinor < 0
+    || item.currency !== basis.paid.currency || item.paidMinor !== basis.paid.minor
+    || !Number.isFinite(basis.quantity.value) || basis.quantity.value <= 0) return null;
+  const { unit, value } = basis.quantity;
+  const isMass = basis.kind === "mass";
+  if (isMass ? (unit !== "g" && unit !== "kg") : (unit !== "ml" && unit !== "l")) return null;
+  const baseUnits = (unit === "g" || unit === "ml") ? value / 1000 : value;
+  const minorPerUnit = item.paidMinor / baseUnits;
+  if (!Number.isFinite(minorPerUnit) || !Number.isSafeInteger(Math.round(minorPerUnit))) return null;
+  return { minorPerUnit, unit: isMass ? "kg" : "l" };
+}
+
 function comparablePurchaseBasis(item: PriceHistoryItem): string | null {
   const basis = item.basis;
   if (item.currency !== basis.paid.currency || basis.kind === "line") return null;
   if (basis.kind === "package") return `package:${basis.packages}`;
   if (basis.kind === "piece") return `piece:${basis.pieces}`;
-  return `${basis.kind}:${basis.quantity.value}:${basis.quantity.unit}`;
+  return normalizedUnitPrice(item) ? basis.kind : null;
+}
+
+function unitPriceLabel(price: UnitPrice): string {
+  return `${euro(Math.round(price.minorPerUnit))}/${price.unit}`;
+}
+
+function paidPriceChangeLabel(currentMinor: number, previousMinor: number): string {
+  const change = Math.round(currentMinor) - Math.round(previousMinor);
+  if (change === 0) return "same price";
+  return `${change > 0 ? "+" : "−"}${euro(Math.abs(change))}`;
+}
+
+function unitPriceChangeLabel(current: UnitPrice, previous: UnitPrice): string {
+  const change = paidPriceChangeLabel(current.minorPerUnit, previous.minorPerUnit);
+  return change === "same price" ? "same unit price" : `${change}/${current.unit}`;
 }
 
 interface RecentPurchase {
@@ -890,32 +925,39 @@ export function RestockScreen(props: {
 
         <Text style={styles.sectionTitle}>Recent purchases</Text>
         {recentPurchases.length === 0 ? <Text style={styles.empty}>No recent purchase history to show.</Text> : null}
-        {recentPurchases.slice(0, visibleRecentPurchaseCount).map((purchase) => (
-          <View style={styles.card} key={purchase.price.id}>
-            <Text style={styles.itemName}>{purchase.productName}</Text>
-            <Text style={styles.note}>
-              {purchase.price.storeName} · {purchase.price.rawText || purchase.price.displayName} · {purchase.price.observedAt.slice(0, 10)}
-            </Text>
-            <Text style={styles.note}>Paid · {euro(purchase.price.paidMinor)} · {priceBasisLabel(purchase.price)}</Text>
-            {purchase.previousComparablePrice ? (
+        {recentPurchases.slice(0, visibleRecentPurchaseCount).map((purchase) => {
+          const unitPrice = normalizedUnitPrice(purchase.price);
+          const previousUnitPrice = purchase.previousComparablePrice
+            ? normalizedUnitPrice(purchase.previousComparablePrice) : null;
+          return (
+            <View style={styles.card} key={purchase.price.id}>
+              <Text style={styles.itemName}>{purchase.productName}</Text>
               <Text style={styles.note}>
-                Previous comparable at {purchase.price.storeName} · {euro(purchase.previousComparablePrice.paidMinor)}
-                {` (${purchase.previousComparablePrice.observedAt.slice(0, 10)}) · `}
-                {purchase.price.paidMinor === purchase.previousComparablePrice.paidMinor
-                  ? "same price"
-                  : `${purchase.price.paidMinor > purchase.previousComparablePrice.paidMinor ? "+" : "−"}${euro(Math.abs(purchase.price.paidMinor - purchase.previousComparablePrice.paidMinor))}`}
+                {purchase.price.storeName} · {purchase.price.rawText || purchase.price.displayName} · {purchase.price.observedAt.slice(0, 10)}
               </Text>
-            ) : null}
-            <Button
-              label={purchase.active
-                ? `${purchase.productName} already on shopping list`
-                : `Add ${purchase.productName} from recent purchase`}
-              secondary
-              disabled={!canAdd || purchase.active}
-              onPress={() => addProduct(purchase.price.productId)}
-            />
-          </View>
-        ))}
+              <Text style={styles.note}>Paid · {euro(purchase.price.paidMinor)} · {priceBasisLabel(purchase.price)}</Text>
+              {unitPrice ? <Text style={styles.note}>Unit price · {unitPriceLabel(unitPrice)}</Text> : null}
+              {purchase.previousComparablePrice ? (
+                <Text style={styles.note}>
+                  Previous comparable at {purchase.price.storeName} · {euro(purchase.previousComparablePrice.paidMinor)}
+                  {previousUnitPrice ? ` for ${priceBasisLabel(purchase.previousComparablePrice)}` : ""}
+                  {` (${purchase.previousComparablePrice.observedAt.slice(0, 10)}) · `}
+                  {unitPrice && previousUnitPrice
+                    ? `${unitPriceLabel(previousUnitPrice)} · ${unitPriceChangeLabel(unitPrice, previousUnitPrice)}`
+                    : paidPriceChangeLabel(purchase.price.paidMinor, purchase.previousComparablePrice.paidMinor)}
+                </Text>
+              ) : null}
+              <Button
+                label={purchase.active
+                  ? `${purchase.productName} already on shopping list`
+                  : `Add ${purchase.productName} from recent purchase`}
+                secondary
+                disabled={!canAdd || purchase.active}
+                onPress={() => addProduct(purchase.price.productId)}
+              />
+            </View>
+          );
+        })}
         {recentPurchases.length > visibleRecentPurchaseCount ? (
           <Button
             label="Show more recent purchases"

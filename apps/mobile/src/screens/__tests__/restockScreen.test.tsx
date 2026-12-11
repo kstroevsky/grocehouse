@@ -441,6 +441,143 @@ test("Shopping excludes receipt-line prices from comparisons without a verified 
   expect(screen.queryByText(/Previous comparable/)).toBeNull();
 });
 
+test("Shopping compares the nearest older mass price in €/kg across g and kg quantities", () => {
+  const props = baseProps();
+  props.prices = [
+    priceHistoryItem({
+      id: "latest-mass",
+      paidMinor: 360,
+      basis: { kind: "mass", paid: { minor: 360, currency: "EUR" }, quantity: { value: 750, unit: "g" } },
+    }),
+    priceHistoryItem({
+      id: "newer-piece",
+      purchaseLineId: "piece-line",
+      paidMinor: 210,
+      observedAt: "2026-11-29T12:00:00.000Z",
+      basis: { kind: "piece", paid: { minor: 210, currency: "EUR" }, pieces: 2 },
+    }),
+    priceHistoryItem({
+      id: "earlier-mass",
+      purchaseLineId: "mass-line-1",
+      paidMinor: 600,
+      observedAt: "2026-11-28T12:00:00.000Z",
+      basis: { kind: "mass", paid: { minor: 600, currency: "EUR" }, quantity: { value: 1.5, unit: "kg" } },
+    }),
+    priceHistoryItem({
+      id: "oldest-mass",
+      purchaseLineId: "mass-line-2",
+      paidMinor: 120,
+      observedAt: "2026-11-20T12:00:00.000Z",
+      basis: { kind: "mass", paid: { minor: 120, currency: "EUR" }, quantity: { value: 500, unit: "g" } },
+    }),
+  ];
+  render(<RestockScreen {...props} />);
+
+  expect(screen.getByText(/Paid · 3,60.*750 g/)).toBeTruthy();
+  expect(screen.getByText(/Unit price · 4,80.*\/kg/)).toBeTruthy();
+  expect(screen.getByText(/Previous comparable at REWE · 6,00.*for 1.5 kg.*2026-11-28.*4,00.*\/kg.*\+0,80.*\/kg/)).toBeTruthy();
+  expect(screen.queryByText(/2026-11-20/)).toBeNull();
+});
+
+test("Shopping compares volume prices in €/l, including price decreases and unchanged unit prices", () => {
+  const props = baseProps();
+  props.prices = [
+    priceHistoryItem({
+      id: "latest-volume",
+      paidMinor: 300,
+      basis: { kind: "volume", paid: { minor: 300, currency: "EUR" }, quantity: { value: 2, unit: "l" } },
+    }),
+    priceHistoryItem({
+      id: "previous-volume",
+      purchaseLineId: "volume-line-previous",
+      observedAt: "2026-11-20T12:00:00.000Z",
+      paidMinor: 100,
+      basis: { kind: "volume", paid: { minor: 100, currency: "EUR" }, quantity: { value: 500, unit: "ml" } },
+    }),
+  ];
+  const view = render(<RestockScreen {...props} />);
+  expect(screen.getByText(/Unit price · 1,50.*\/l/)).toBeTruthy();
+  expect(screen.getByText(/Previous comparable.*1,00.*for 500 ml.*2,00.*\/l.*−0,50.*\/l/)).toBeTruthy();
+
+  props.prices = [
+    props.prices[0]!,
+    priceHistoryItem({
+      id: "previous-same-rate",
+      purchaseLineId: "volume-line-same-rate",
+      observedAt: "2026-11-20T12:00:00.000Z",
+      paidMinor: 75,
+      basis: { kind: "volume", paid: { minor: 75, currency: "EUR" }, quantity: { value: 500, unit: "ml" } },
+    }),
+  ];
+  view.rerender(<RestockScreen {...props} />);
+  expect(screen.getByText(/Previous comparable.*same unit price/)).toBeTruthy();
+});
+
+test("Shopping reports the change between displayed rounded unit prices", () => {
+  const props = baseProps();
+  props.prices = [
+    priceHistoryItem({
+      id: "current-fractional-cent",
+      paidMinor: 250,
+      basis: { kind: "mass", paid: { minor: 250, currency: "EUR" }, quantity: { value: 4, unit: "kg" } },
+    }),
+    priceHistoryItem({
+      id: "previous-fractional-cent",
+      purchaseLineId: "previous-fractional-line",
+      observedAt: "2026-11-20T12:00:00.000Z",
+      paidMinor: 249,
+      basis: { kind: "mass", paid: { minor: 249, currency: "EUR" }, quantity: { value: 4, unit: "kg" } },
+    }),
+  ];
+  render(<RestockScreen {...props} />);
+
+  expect(screen.getByText(/Unit price · 0,63.*\/kg/)).toBeTruthy();
+  expect(screen.getByText(/Previous comparable.*0,62.*\/kg.*\+0,01.*\/kg/)).toBeTruthy();
+});
+
+test("Shopping omits unit comparisons for wrong dimensions and inconsistent paid evidence", () => {
+  const props = baseProps();
+  props.prices = [
+    priceHistoryItem({
+      id: "latest-mass",
+      paidMinor: 250,
+      basis: { kind: "mass", paid: { minor: 250, currency: "EUR" }, quantity: { value: 500, unit: "g" } },
+    }),
+    priceHistoryItem({
+      id: "older-volume",
+      purchaseLineId: "volume-line",
+      observedAt: "2026-11-28T12:00:00.000Z",
+      paidMinor: 400,
+      basis: { kind: "volume", paid: { minor: 400, currency: "EUR" }, quantity: { value: 1, unit: "l" } },
+    }),
+    priceHistoryItem({
+      id: "older-wrong-unit",
+      purchaseLineId: "wrong-unit-line",
+      observedAt: "2026-11-27T12:00:00.000Z",
+      paidMinor: 300,
+      basis: { kind: "mass", paid: { minor: 300, currency: "EUR" }, quantity: { value: 500, unit: "ml" } },
+    }),
+    priceHistoryItem({
+      id: "older-inconsistent-paid",
+      purchaseLineId: "inconsistent-line",
+      observedAt: "2026-11-26T12:00:00.000Z",
+      paidMinor: 200,
+      basis: { kind: "mass", paid: { minor: 199, currency: "EUR" }, quantity: { value: 500, unit: "g" } },
+    }),
+    priceHistoryItem({
+      id: "older-unsafe-unit-price",
+      purchaseLineId: "unsafe-unit-price-line",
+      observedAt: "2026-11-25T12:00:00.000Z",
+      paidMinor: 200,
+      basis: { kind: "mass", paid: { minor: 200, currency: "EUR" }, quantity: { value: 1e-20, unit: "kg" } },
+    }),
+  ];
+  render(<RestockScreen {...props} />);
+
+  expect(screen.getByText(/Unit price · 5,00.*\/kg/)).toBeTruthy();
+  expect(screen.queryByText(/Previous comparable/)).toBeNull();
+});
+
 test("Shopping handles empty recent purchase history while keeping recurring suggestions visible", () => {
   const props = baseProps();
   props.prices = [];
