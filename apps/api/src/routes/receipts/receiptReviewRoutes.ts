@@ -373,6 +373,9 @@ export function registerReceiptReviewRoutes(
     if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "Invalid purchase date update");
     const body = parsed.data;
     return db.transaction(async (tx) => {
+      // Date corrections can also lock drafts that reference this one as a duplicate.
+      // Serialize date corrections before locking their individual draft rows.
+      await lockOperationKey(tx, `receipt-purchase-date:${access.householdId}`);
       const draft = await tx.query<{ status: string; review_revision: number | string }>(
         `SELECT status, review_revision FROM receipt_drafts WHERE id=$1 AND household_id=$2 FOR UPDATE`,
         [request.params.draftId, access.householdId],

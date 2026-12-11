@@ -7,6 +7,7 @@ import { createTestServer } from "../../../testing/testServer.js";
 
 const originalDate = "2026-12-03T08:30:00.000Z";
 const correctedDate = "2026-07-14T20:45:00.000Z";
+const postgresDatabaseUrl = process.env.GROCERIES_TRANSACTION_POSTGRES_URL;
 
 test("purchase date edits preserve evidence, guard revisions and replay, and enforce household access", async (context) => {
   const { app, db } = await createTestServer();
@@ -344,4 +345,128 @@ test("pending purchase date edits retain their payload through household transfe
   assert.throws(() => createHouseholdTransferPendingState("member:legacy", [
     { ...operation, payloadJson: invalidJson, payloadHash: digest(invalidJson) },
   ]), /invalid receipt purchase date data/);
+});
+
+test("concurrent PostgreSQL date corrections of mutually related drafts serialize and preserve replay", {
+  skip: !postgresDatabaseUrl,
+  timeout: 20_000,
+}, async () => {
+  const { openDatabase } = await import("../../../db/client.js");
+  const first = await createTestServer({ databaseUrl: postgresDatabaseUrl!, resetDatabase: true });
+  const second = await createTestServer({ databaseUrl: postgresDatabaseUrl!, applyMigrations: false });
+  const blocker = await openDatabase(postgresDatabaseUrl!);
+
+  try {
+    const makeDraft = async (operationId: string) => {
+      const response = await first.app.inject({
+        method: "POST",
+        url: "/receipt-drafts/manual",
+        payload: {
+          operationId,
+          storeName: "Concurrent purchase date market",
+          purchasedAt: originalDate,
+          printedTotalMinor: 399,
+          lines: [{ label: "Apples", quantity: { value: 1, unit: "piece" }, paidMinor: 399 }],
+        },
+      });
+      assert.equal(response.statusCode, 200, response.body);
+      return response.json<{ draft: ReceiptDraft }>().draft;
+    };
+    const draftA = await makeDraft("concurrent-date-draft-a");
+    const draftB = await makeDraft("concurrent-date-draft-b");
+    assert.equal(draftB.duplicateReview?.matchedDraftId, draftA.id);
+
+    const urlA = `/receipt-drafts/${encodeURIComponent(draftA.id)}/purchased-at`;
+    const urlB = `/receipt-drafts/${encodeURIComponent(draftB.id)}/purchased-at`;
+    const initialEdit = await first.app.inject({
+      method: "PATCH",
+      url: urlA,
+      payload: { operationId: "concurrent-date-setup", purchasedAt: correctedDate, reviewRevision: draftA.reviewRevision },
+    });
+    assert.equal(initialEdit.statusCode, 200, initialEdit.body);
+    assert.equal(initialEdit.json<{ draft: ReceiptDraft }>().draft.duplicateReview?.matchedDraftId, draftB.id);
+
+    const currentB = await first.app.inject({ method: "GET", url: `/receipt-drafts/${encodeURIComponent(draftB.id)}` });
+    const revisionB = currentB.json<{ draft: ReceiptDraft }>().draft.reviewRevision!;
+    const editA = { operationId: "concurrent-date-update-a", purchasedAt: "2026-08-01T10:00:00.000Z",
+      reviewRevision: initialEdit.json<{ draft: ReceiptDraft }>().draft.reviewRevision };
+    const editB = { operationId: "concurrent-date-update-b", purchasedAt: "2026-08-02T10:00:00.000Z",
+      reviewRevision: revisionB };
+
+    let releaseBlocker = () => {};
+    let reportLocked = () => {};
+    const locked = new Promise<void>((resolve) => { reportLocked = resolve; });
+    const blocked = new Promise<void>((resolve) => { releaseBlocker = resolve; });
+    const heldIdentity = blocker.transaction(async (tx) => {
+      await tx.query("SELECT draft_id FROM receipt_import_identities WHERE draft_id=$1 FOR UPDATE", [draftA.id]);
+      reportLocked();
+      await blocked;
+    });
+    await locked;
+
+    const waitForBlockedTransactions = async (expected: number) => {
+      for (let attempt = 0; attempt < 100; attempt += 1) {
+        const result = await blocker.query<{ waiting: number }>(
+          `SELECT count(*)::int AS waiting FROM pg_stat_activity
+             WHERE datname=current_database() AND wait_event_type='Lock'
+               AND query ~ 'receipt_import_identities|pg_advisory_xact_lock|receipt_drafts'`,
+        );
+        if (result.rows[0]!.waiting >= expected) return;
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      throw new Error(`Expected ${expected} overlapping PostgreSQL lock waits`);
+    };
+
+    const firstRequest = first.app.inject({ method: "PATCH", url: urlA, payload: editA });
+    try {
+      await waitForBlockedTransactions(1);
+      const secondRequest = second.app.inject({ method: "PATCH", url: urlB, payload: editB });
+      try {
+        await waitForBlockedTransactions(2);
+      } finally {
+        releaseBlocker();
+        await heldIdentity;
+      }
+
+      const [responseA, responseB] = await Promise.all([firstRequest, secondRequest]);
+      assert.equal(responseA.statusCode, 200, responseA.body);
+      assert.equal(responseB.statusCode, 409, responseB.body);
+
+      const latestB = await first.app.inject({ method: "GET", url: `/receipt-drafts/${encodeURIComponent(draftB.id)}` });
+      const updatedRevisionB = latestB.json<{ draft: ReceiptDraft }>().draft.reviewRevision!;
+      assert.equal(updatedRevisionB, revisionB + 1);
+      const retryB = await second.app.inject({
+        method: "PATCH", url: urlB, payload: { ...editB, reviewRevision: updatedRevisionB },
+      });
+      assert.equal(retryB.statusCode, 200, retryB.body);
+      const committedA = await first.app.inject({ method: "GET", url: `/receipt-drafts/${encodeURIComponent(draftA.id)}` });
+      const committedB = await second.app.inject({ method: "GET", url: `/receipt-drafts/${encodeURIComponent(draftB.id)}` });
+      assert.equal(committedA.json<{ draft: ReceiptDraft }>().draft.purchasedAt, editA.purchasedAt);
+      assert.equal(committedB.json<{ draft: ReceiptDraft }>().draft.purchasedAt, editB.purchasedAt);
+
+      const committedIntents = await first.db.query<{ client_operation_id: string; state: string }>(
+        `SELECT client_operation_id, state FROM operation_intents
+           WHERE client_operation_id IN ($1, $2) ORDER BY client_operation_id`,
+        [editA.operationId, editB.operationId],
+      );
+      assert.deepEqual(committedIntents.rows, [
+        { client_operation_id: editA.operationId, state: "committed" },
+        { client_operation_id: editB.operationId, state: "committed" },
+      ]);
+
+      const replayA = await first.app.inject({ method: "PATCH", url: urlA, payload: editA });
+      assert.deepEqual(replayA.json(), responseA.json());
+      assert.equal(replayA.statusCode, 200);
+      const replayB = await second.app.inject({
+        method: "PATCH", url: urlB, payload: { ...editB, reviewRevision: updatedRevisionB },
+      });
+      assert.equal(replayB.statusCode, 200, replayB.body);
+      assert.deepEqual(replayB.json(), retryB.json());
+    } finally {
+      releaseBlocker();
+      await heldIdentity;
+    }
+  } finally {
+    await Promise.all([first.app.close(), second.app.close(), blocker.close()]);
+  }
 });
