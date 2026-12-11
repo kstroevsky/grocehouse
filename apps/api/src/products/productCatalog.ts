@@ -1,4 +1,6 @@
+import { createHash } from "node:crypto";
 import type { Database, DatabaseSession } from "../db/client.js";
+import { householdScopedId } from "../household/accessContext.js";
 import {
   lookupOpenFoodFactsProduct,
   normalizeGtin,
@@ -74,6 +76,39 @@ export async function loadProducts(db: DatabaseSession, householdId: string) {
     displayName: row.display_name,
     barcode: row.barcode ?? undefined,
   }));
+}
+
+export async function createManualHouseholdProduct(
+  db: DatabaseSession,
+  householdId: string,
+  rawName: string,
+): Promise<{ id: string; kind: "generic"; displayName: string }> {
+  const displayName = rawName.trim().replace(/\s+/g, " ");
+  const nameHash = createHash("sha256")
+    .update(displayName.toLocaleLowerCase("en-US"))
+    .digest("hex")
+    .slice(0, 32);
+  const id = householdScopedId("manual-product", householdId, nameHash);
+  await db.query(
+    `INSERT INTO products(id, kind, display_name, owner_household_id)
+     VALUES($1,'generic',$2,$3)
+     ON CONFLICT(id) DO NOTHING`,
+    [id, displayName, householdId],
+  );
+  const existing = await db.query<{
+    id: string;
+    kind: "generic" | "packaged";
+    display_name: string;
+  } & Record<string, unknown>>(
+    `SELECT id, kind, display_name FROM products
+      WHERE id=$1 AND owner_household_id=$2`,
+    [id, householdId],
+  );
+  const row = existing.rows[0];
+  if (!row || row.kind !== "generic" || row.display_name.toLocaleLowerCase("en-US") !== displayName.toLocaleLowerCase("en-US")) {
+    throw apiError(409, "Household product name conflicts with an existing product");
+  }
+  return { id: row.id, kind: "generic", displayName: row.display_name };
 }
 
 export async function requireAccessibleProduct(

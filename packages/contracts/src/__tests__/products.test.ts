@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  createManualProductRequestSchema,
   conversionProvenanceSchema,
   externalProductSearchRequestSchema,
   manualProductFieldRequestSchema,
@@ -10,6 +11,18 @@ import {
   usdaMapRequestSchema,
   usdaSearchRequestSchema,
 } from "@groceries/contracts";
+
+test("manual household product names are normalized and limited to 150 characters", () => {
+  assert.deepEqual(
+    createManualProductRequestSchema.parse({ displayName: "  Fresh   basil\n  leaves  " }),
+    { displayName: "Fresh basil leaves" },
+  );
+  assert.equal(createManualProductRequestSchema.parse({ displayName: "x".repeat(150) }).displayName.length, 150);
+  for (const displayName of ["", " \t ", "x".repeat(151), 42, null]) {
+    assert.equal(createManualProductRequestSchema.safeParse({ displayName }).success, false);
+  }
+  assert.equal(createManualProductRequestSchema.safeParse({ displayName: "Mint", extra: true }).success, false);
+});
 
 test("manual product facts accept verified text and per-100-g nutrition only", () => {
   assert.deepEqual(

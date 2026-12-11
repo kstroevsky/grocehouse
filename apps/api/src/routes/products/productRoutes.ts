@@ -1,5 +1,6 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import {
+  createManualProductRequestSchema,
   externalProductImportRequestSchema,
   manualProductFieldRequestSchema,
   usdaMapRequestSchema,
@@ -17,6 +18,7 @@ import {
   type UsdaFoodCandidate,
 } from "../../products/productData.js";
 import {
+  createManualHouseholdProduct,
   loadProductDetail,
   lookupExactOpenFoodFactsProduct,
   persistExactWebProductSources,
@@ -259,6 +261,17 @@ export function registerProductCatalogRoutes(
   app.get("/products", async (request) => {
     const access = accessFor(request);
     return { products: await loadProducts(db, access.householdId) };
+  });
+  app.post("/products/manual", async (request) => {
+    const access = accessFor(request);
+    const parsed = createManualProductRequestSchema.safeParse(request.body);
+    if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "A product name is required");
+    const product = await db.transaction((tx) => createManualHouseholdProduct(
+      tx,
+      access.householdId,
+      parsed.data.displayName,
+    ));
+    return { product };
   });
   app.post("/products/open-food-facts/import", async (request) => {
     accessFor(request);

@@ -8,6 +8,14 @@ export const externalProductSearchRequestSchema = z.object({ query: z.string().t
 
 export const externalProductImportRequestSchema = z.object({ barcode: z.string().trim().min(1).max(32) });
 
+export const createManualProductRequestSchema = z.object({
+  displayName: z.string()
+    .transform((value) => value.trim().replace(/\s+/g, " "))
+    .pipe(z.string().min(1).max(150)),
+}).strict();
+
+export type CreateManualProductRequest = z.infer<typeof createManualProductRequestSchema>;
+
 const manualNutrimentsSchema = z.object({
   "energy-kcal_100g": z.number().finite().nonnegative().nullable(),
   proteins_100g: z.number().finite().nonnegative().nullable(),

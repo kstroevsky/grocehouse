@@ -14,6 +14,7 @@ import {
   createHouseholdTransferImport,
   createStocktake,
   createImageDraft,
+  createManualProduct,
   deleteProductConversionEdge,
   eatPreparedDish,
   freezePreparedDish,
@@ -145,6 +146,20 @@ test("GET requests preserve configured household identity and omit body headers"
     restoreEnvironment("EXPO_PUBLIC_GROCERIES_HOUSEHOLD_ID", previousHousehold);
     restoreEnvironment("EXPO_PUBLIC_GROCERIES_MEMBER_ID", previousMember);
   }
+});
+
+test("manual household product creation sends a scoped JSON POST and returns the product", async () => {
+  const expected = { id: "manual-product:sample", kind: "generic", displayName: "Fresh basil" };
+  await withFetch(() => jsonResponse({ product: expected }), async (requests) => {
+    assert.deepEqual(await createManualProduct("Fresh basil"), expected);
+    assert.equal(requests.length, 1);
+    assert.ok(requestUrl(requests[0]).pathname.endsWith("/products/manual"));
+    assert.equal(requests[0].init?.method, "POST");
+    assert.deepEqual(requestBody(requests[0]), { displayName: "Fresh basil" });
+    assert.equal(requestHeaders(requests[0]).get("content-type"), "application/json");
+    assert.ok(requestHeaders(requests[0]).get("x-groceries-household-id"));
+    assert.ok(requestHeaders(requests[0]).get("x-groceries-member-id"));
+  });
 });
 
 test("authenticated mobile session uses bearer auth for JSON, multipart, and retained media requests", async () => {

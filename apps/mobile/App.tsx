@@ -7,6 +7,7 @@ import type { ShoppingCommand, PreparationCommand, StocktakePhotoAnalysis } from
 import type { RecipeBatchIngredientOverride, RecipeDefinition, StocktakeSession } from "@groceries/domain";
 import {
   analyzeStocktakePhotos,
+  createManualProduct,
   fetchHouseholdMembers,
   fetchHouseholdStatistics,
   fetchPreparedDishes,
@@ -1180,6 +1181,12 @@ function HouseholdApp(props: {
       message={actionFeedback.message}
       error={actionFeedback.error}
       onAddProduct={(productId, quantity, note) => void shoppingActions.add(productId, quantity, note)}
+      onCreateProduct={(displayName) => void actionFeedback.runBusy(async () => {
+        if (!household) throw new Error("Kitchen data is still loading.");
+        const product = await createManualProduct(displayName);
+        await household.refreshRemote();
+        actionFeedback.setMessage(`Created ${product.displayName}. Tap Add to place it on your shopping list.`);
+      })}
       onResolve={(intentId, resolution) => void shoppingActions.resolve(intentId, resolution)}
       onEdit={(intentId, expectedUpdatedAt, quantity, note) => void shoppingActions.edit(intentId, expectedUpdatedAt, quantity, note)}
       onSave={(productId, unit, minimum, target) => void shoppingActions.save(productId, unit, minimum, target)}

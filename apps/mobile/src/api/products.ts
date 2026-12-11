@@ -1,8 +1,16 @@
-import type { ManualProductFieldRequest } from "@groceries/contracts";
+import type { CreateManualProductRequest, ManualProductFieldRequest } from "@groceries/contracts";
 import { requestJson } from "./request";
 import type { MatchingMetrics, ProductConversionEdge, ProductConversionSettings, ProductDetail, ProductOption, UsdaFoodCandidate } from "./types";
 
 export type { ManualProductFieldRequest } from "@groceries/contracts";
+
+export async function createManualProduct(displayName: CreateManualProductRequest["displayName"]): Promise<ProductOption> {
+  const result = await requestJson<{ product: ProductOption }>("/products/manual", {
+    method: "POST",
+    body: JSON.stringify({ displayName }),
+  });
+  return result.product;
+}
 
 export async function fetchProductDetail(productId: string): Promise<ProductDetail> {
   const result = await requestJson<{ detail: ProductDetail }>(`/products/${encodeURIComponent(productId)}`);

@@ -86,6 +86,7 @@ function baseProps() {
     message: null,
     error: null,
     onAddProduct: jest.fn(),
+    onCreateProduct: jest.fn(),
     onResolve: jest.fn(),
     onEdit: jest.fn(),
     onSave: jest.fn(),
@@ -100,6 +101,45 @@ test("restock editors preserve persisted rules even after stock reaches zero", (
   expect(restockEditors([], [rule])).toEqual([
     expect.objectContaining({ productId: "product-milk", unit: "piece", rule }),
   ]);
+});
+
+test("unknown shopping products can be created beside partial matches, then added after refresh", () => {
+  const props = baseProps();
+  const view = render(<RestockScreen {...props} />);
+
+  fireEvent.changeText(screen.getByLabelText("Shopping product search"), "  Whole   milk  ");
+  expect(screen.queryByRole("button", { name: /Create household product/i })).toBeNull();
+
+  fireEvent.changeText(screen.getByLabelText("Shopping product search"), "  Fresh   basil  ");
+  fireEvent.press(screen.getByRole("button", { name: "Set optional details" }));
+  fireEvent.changeText(screen.getByLabelText("Shopping item quantity"), "2");
+  fireEvent.changeText(screen.getByLabelText("Shopping item note"), "  For pesto  ");
+  fireEvent.press(screen.getByRole("button", { name: "Create household product Fresh basil" }));
+  expect(props.onCreateProduct).toHaveBeenCalledWith("Fresh basil");
+  expect(props.onAddProduct).not.toHaveBeenCalled();
+
+  view.rerender(<RestockScreen {...props} products={[...products, {
+    id: "manual-product:basil", kind: "generic", displayName: "Fresh basil",
+  }]} />);
+  expect(screen.queryByRole("button", { name: "Create household product Fresh basil" })).toBeNull();
+  fireEvent.press(screen.getByRole("button", { name: "Add Fresh basil" }));
+  expect(props.onAddProduct).toHaveBeenCalledWith("manual-product:basil", { value: 2, unit: "piece" }, "For pesto");
+
+  fireEvent.changeText(screen.getByLabelText("Shopping product search"), "milk");
+  expect(screen.getByRole("button", { name: "Create household product milk" })).toBeEnabled();
+  expect(screen.getByRole("button", { name: "Whole milk already on shopping list" })).toBeDisabled();
+});
+
+test("manual Shopping product creation validates names and respects busy state", () => {
+  const props = baseProps();
+  const view = render(<RestockScreen {...props} />);
+  fireEvent.changeText(screen.getByLabelText("Shopping product search"), "x".repeat(151));
+  expect(screen.getByText("Product name must be 150 characters or fewer.")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /Create household product/i })).toBeNull();
+  fireEvent.changeText(screen.getByLabelText("Shopping product search"), "oregano");
+  view.rerender(<RestockScreen {...props} busy />);
+  expect(screen.getByRole("button", { name: "Create household product oregano" })).toBeDisabled();
+  expect(props.onCreateProduct).not.toHaveBeenCalled();
 });
 
 test("shopping screen exposes provenance, explicit additions, resolutions, recurring evidence, and minimums", () => {

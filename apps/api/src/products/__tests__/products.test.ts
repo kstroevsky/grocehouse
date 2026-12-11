@@ -25,6 +25,95 @@ async function createHarness() {
   return { app, db };
 }
 
+test("manual product creation is retry-safe, household-owned and has no Shopping or inventory effects", async () => {
+  const { app, db } = await createHarness();
+  const secondHouseholdId = "household:manual-product-create";
+  const secondMemberId = "member:manual-product-create";
+  const secondHeaders = {
+    "x-groceries-household-id": secondHouseholdId,
+    "x-groceries-member-id": secondMemberId,
+  };
+
+  try {
+    await db.query("INSERT INTO households(id, display_name) VALUES($1,$2)", [secondHouseholdId, "Second household"]);
+    await db.query("INSERT INTO members(id, display_name) VALUES($1,$2)", [secondMemberId, "Second member"]);
+    await db.query(
+      "INSERT INTO household_memberships(household_id, member_id) VALUES($1,$2)",
+      [secondHouseholdId, secondMemberId],
+    );
+
+    const create = (displayName: string, headers?: typeof secondHeaders) => app.inject({
+      method: "POST", url: "/products/manual", headers, payload: { displayName },
+    });
+    const first = await create("  Fresh   basil  ");
+    assert.equal(first.statusCode, 200, first.body);
+    const product = first.json<{ product: { id: string; kind: string; displayName: string } }>().product;
+    assert.equal(product.kind, "generic");
+    assert.equal(product.displayName, "Fresh basil");
+
+    for (const repeatedName of ["fresh basil", "FRESH BASIL", " Fresh basil "]) {
+      const repeated = await create(repeatedName);
+      assert.equal(repeated.statusCode, 200, repeated.body);
+      assert.deepEqual(repeated.json().product, product);
+    }
+    const persisted = await db.query<{
+      id: string; kind: string; display_name: string; owner_household_id: string;
+    } & Record<string, unknown>>(
+      "SELECT id, kind, display_name, owner_household_id FROM products WHERE id=$1",
+      [product.id],
+    );
+    assert.equal(persisted.rows.length, 1);
+    assert.equal(persisted.rows[0]?.owner_household_id, LEGACY_HOUSEHOLD_ID);
+
+    const second = await create("Fresh basil", secondHeaders);
+    assert.equal(second.statusCode, 200, second.body);
+    const otherId = second.json<{ product: { id: string } }>().product.id;
+    assert.notEqual(otherId, product.id);
+    for (const [headers, expectedId, hiddenId] of [
+      [undefined, product.id, otherId],
+      [secondHeaders, otherId, product.id],
+    ] as const) {
+      const list = await app.inject({ method: "GET", url: "/products", headers });
+      assert.equal(list.statusCode, 200, list.body);
+      const ids = list.json<{ products: Array<{ id: string }> }>().products.map((item) => item.id);
+      assert.ok(ids.includes(expectedId));
+      assert.ok(!ids.includes(hiddenId));
+      const inaccessible = await app.inject({
+        method: "GET", url: `/products/${encodeURIComponent(hiddenId)}`, headers,
+      });
+      assert.equal(inaccessible.statusCode, 404, inaccessible.body);
+    }
+
+    for (const table of ["shopping_intents", "purchases", "stock_lots", "stock_movements"]) {
+      const count = await db.query<{ total: string | number } & Record<string, unknown>>(`SELECT count(*) AS total FROM ${table}`);
+      assert.equal(Number(count.rows[0]?.total), 0, table);
+    }
+  } finally {
+    await app.close();
+    await db.close();
+  }
+});
+
+test("manual product creation rejects malformed names and unrecognized payload fields", async () => {
+  const { app, db } = await createHarness();
+  try {
+    for (const payload of [
+      {}, { displayName: "" }, { displayName: "   " }, { displayName: "x".repeat(151) },
+      { displayName: 7 }, { displayName: "Milk", owner_household_id: "household:other" },
+    ]) {
+      const result = await app.inject({ method: "POST", url: "/products/manual", payload });
+      assert.equal(result.statusCode, 400, JSON.stringify(payload));
+    }
+    const count = await db.query<{ total: string | number } & Record<string, unknown>>(
+      "SELECT count(*) AS total FROM products WHERE id LIKE 'manual-product:%'",
+    );
+    assert.equal(Number(count.rows[0]?.total), 0);
+  } finally {
+    await app.close();
+    await db.close();
+  }
+});
+
 async function createKauflandDraft(app: Fastify.FastifyInstance, intakeId: string) {
   const response = await app.inject({
     method: "POST",

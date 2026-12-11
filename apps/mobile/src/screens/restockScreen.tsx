@@ -290,6 +290,7 @@ export function RestockScreen(props: {
   message: string | null;
   error: string | null;
   onAddProduct(productId: string, quantity?: { value: number; unit: Unit }, note?: string): void;
+  onCreateProduct(displayName: string): void;
   onResolve(intentId: string, resolution: ShoppingResolution): void;
   onEdit(intentId: string, expectedUpdatedAt: string, quantity: { value: number; unit: Unit } | null, note: string | null): void;
   onSave(productId: string, unit: Unit, minimum: number, target?: number): void;
@@ -324,7 +325,8 @@ export function RestockScreen(props: {
     quantityToAdd,
     trimmedNote || undefined,
   );
-  const normalizedSearch = productSearch.trim().toLocaleLowerCase();
+  const newProductName = productSearch.trim().replace(/\s+/g, " ");
+  const normalizedSearch = newProductName.toLocaleLowerCase();
   const normalizedListFilter = listFilter.trim().toLocaleLowerCase();
   const filteredIntents = props.intents.filter((intent) => (
     (listSource === "all" || (intent.origin.kind === "explicit_user") === (listSource === "manual"))
@@ -342,6 +344,9 @@ export function RestockScreen(props: {
         .sort((left, right) => left.displayName.localeCompare(right.displayName) || left.id.localeCompare(right.id))
         .slice(0, 8)
     : [];
+  const exactProductExists = props.products.some(
+    (product) => product.displayName.trim().replace(/\s+/g, " ").toLocaleLowerCase() === normalizedSearch,
+  );
 
   if (props.recoveryNeeded || props.ready === false) {
     return (
@@ -556,6 +561,17 @@ export function RestockScreen(props: {
         ) : null}
         {!normalizedSearch ? <Text style={styles.empty}>Search known household products to add one.</Text> : null}
         {normalizedSearch && matchingProducts.length === 0 ? <Text style={styles.empty}>No matching household product.</Text> : null}
+        {normalizedSearch && !exactProductExists && newProductName.length > 150 ? (
+          <Text accessibilityRole="alert" style={styles.error}>Product name must be 150 characters or fewer.</Text>
+        ) : null}
+        {normalizedSearch && !exactProductExists && newProductName.length <= 150 ? (
+          <Button
+            label={`Create household product ${newProductName}`}
+            secondary
+            disabled={props.busy}
+            onPress={() => props.onCreateProduct(newProductName)}
+          />
+        ) : null}
         {matchingProducts.map((product) => {
           const active = activeProductIds.has(product.id);
           return (
