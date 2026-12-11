@@ -159,6 +159,28 @@ test("shopping additions accept optional decimal quantity, selected unit, and tr
   expect(props.onAddProduct).toHaveBeenLastCalledWith("product-yogurt", undefined, undefined);
 });
 
+test("Shopping clears carried-forward details and recovers from invalid entry", () => {
+  const props = baseProps();
+  render(<RestockScreen {...props} />);
+  fireEvent.changeText(screen.getByLabelText("Shopping product search"), "yog");
+  expect(screen.getByRole("button", { name: "Clear item details" })).toBeDisabled();
+
+  fireEvent.changeText(screen.getByLabelText("Shopping item quantity"), "0");
+  fireEvent.press(screen.getByRole("button", { name: "Shopping quantity unit kg" }));
+  fireEvent.changeText(screen.getByLabelText("Shopping item note"), "No longer needed");
+  expect(screen.getByRole("button", { name: "Add Yogurt" })).toBeDisabled();
+
+  fireEvent.press(screen.getByRole("button", { name: "Clear item details" }));
+  expect(screen.getByLabelText("Shopping item quantity").props.value).toBe("");
+  expect(screen.getByLabelText("Shopping item note").props.value).toBe("");
+  expect(screen.getByRole("button", { name: "Shopping quantity unit piece" }).props.accessibilityState.selected).toBe(true);
+  expect(screen.queryByText("Enter a positive quantity, such as 2 or 1,5.")).toBeNull();
+  expect(screen.getByRole("button", { name: "Clear item details" })).toBeDisabled();
+
+  fireEvent.press(screen.getByRole("button", { name: "Add Yogurt" }));
+  expect(props.onAddProduct).toHaveBeenCalledWith("product-yogurt", undefined, undefined);
+});
+
 test("invalid Shopping details block search and recurring additions without losing entered text", () => {
   const props = baseProps();
   render(<RestockScreen {...props} />);

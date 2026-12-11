@@ -176,6 +176,7 @@ export function RestockScreen(props: {
   const invalidQuantity = parsedQuantity === null;
   const trimmedNote = addNoteInput.trim();
   const invalidNote = trimmedNote.length > 1000;
+  const hasAddDetails = Boolean(enteredQuantity || addUnit !== "piece" || addNoteInput);
   const canAdd = !props.busy && !invalidQuantity && !invalidNote;
   const quantityToAdd = parsedQuantity ? { value: parsedQuantity, unit: addUnit } : undefined;
   const addProduct = (productId: string) => props.onAddProduct(
@@ -245,7 +246,7 @@ export function RestockScreen(props: {
             <Text style={styles.note}>Source · {shoppingOriginLabel(intent.origin.kind)}</Text>
             {intent.quantityStatus !== "exact" ? <Text style={styles.note}>Quantity status · {intent.quantityStatus}</Text> : null}
             {typeof intent.origin.note === "string" ? <Text style={styles.note}>{intent.origin.note}</Text> : null}
-            <View style={styles.correctionRow}>
+            <View style={[styles.correctionRow, { flexWrap: "wrap" }]}>
               <SmallButton
                 label={`Mark ${intent.productName} bought`}
                 text="Bought"
@@ -270,7 +271,7 @@ export function RestockScreen(props: {
         <Button label="Refresh shopping" secondary disabled={props.busy} onPress={props.onRefresh} />
 
         <Text style={styles.sectionTitle}>Add item</Text>
-        <Text style={styles.note}>Optional details apply to each Add button below, including recurring suggestions, until changed.</Text>
+        <Text style={styles.note}>Optional details apply to each Add button below, including recurring suggestions, until changed or cleared.</Text>
         <Text style={styles.strong}>Quantity (optional)</Text>
         <TextInput
           accessibilityLabel="Shopping item quantity"
@@ -309,6 +310,16 @@ export function RestockScreen(props: {
         />
         {invalidQuantity ? <Text accessibilityRole="alert" style={styles.error}>Enter a positive quantity, such as 2 or 1,5.</Text> : null}
         {invalidNote ? <Text accessibilityRole="alert" style={styles.error}>Note must be 1,000 characters or fewer.</Text> : null}
+        <Button
+          label="Clear item details"
+          secondary
+          disabled={props.busy || !hasAddDetails}
+          onPress={() => {
+            setAddQuantityInput("");
+            setAddUnit("piece");
+            setAddNoteInput("");
+          }}
+        />
         <TextInput
           accessibilityLabel="Shopping product search"
           placeholder="Find a known household product"
