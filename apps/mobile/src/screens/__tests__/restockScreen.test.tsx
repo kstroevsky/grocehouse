@@ -1199,6 +1199,60 @@ test("Shopping list filters active items by product name or note and clears inde
   expect(props.onAddProduct).not.toHaveBeenCalled();
 });
 
+test("Shopping filters to items without recorded pantry stock alongside existing list filters", () => {
+  const props = baseProps();
+  render(<RestockScreen {...props} intents={[
+    intent,
+    { ...intent, id: "intent-yogurt", productId: "product-yogurt", productName: "Yogurt", origin: { kind: "explicit_user", note: "Weekend" } },
+  ]} />);
+
+  fireEvent.press(screen.getByRole("button", { name: "Filter shopping list" }));
+  const stockFilter = screen.getByRole("button", { name: "Show only items without recorded pantry stock" });
+  expect(stockFilter.props.accessibilityState.selected).toBe(false);
+  fireEvent.press(stockFilter);
+  expect(stockFilter.props.accessibilityState.selected).toBe(true);
+  expect(screen.queryByRole("button", { name: "Mark Whole milk bought" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Mark Yogurt bought" })).toBeTruthy();
+  expect(screen.getByText("Showing 1 of 2 shopping items")).toBeTruthy();
+
+  fireEvent.changeText(screen.getByLabelText("Filter shopping list"), "milk");
+  expect(screen.getByText("No shopping items match this filter.")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Clear shopping list filter" }));
+  expect(stockFilter.props.accessibilityState.selected).toBe(false);
+  expect(screen.getByRole("button", { name: "Mark Whole milk bought" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Mark Yogurt bought" })).toBeTruthy();
+  expect(props.onResolve).not.toHaveBeenCalled();
+  expect(props.onEdit).not.toHaveBeenCalled();
+});
+
+test("Shopping re-evaluates the no-recorded-stock filter as pantry lots change", () => {
+  const props = baseProps();
+  const intents = [intent, { ...intent, id: "intent-yogurt", productId: "product-yogurt", productName: "Yogurt" }];
+  const view = render(<RestockScreen {...props} intents={intents} />);
+  fireEvent.press(screen.getByRole("button", { name: "Filter shopping list" }));
+  fireEvent.press(screen.getByRole("button", { name: "Show only items without recorded pantry stock" }));
+  expect(screen.getByRole("button", { name: "Mark Yogurt bought" })).toBeTruthy();
+
+  view.rerender(<RestockScreen {...props} intents={intents} pantry={[
+    ...pantry,
+    { ...pantry[0]!, lotId: "yogurt-stock", productId: "product-yogurt", remaining: 3 },
+  ]} />);
+  expect(screen.getByText("No shopping items match this filter.")).toBeTruthy();
+
+  view.rerender(<RestockScreen {...props} intents={intents} pantry={[
+    ...pantry,
+    { ...pantry[0]!, lotId: "empty-yogurt", productId: "product-yogurt", remaining: 0 },
+    { ...pantry[0]!, lotId: "invalid-yogurt", productId: "product-yogurt", remaining: Number.POSITIVE_INFINITY },
+  ]} />);
+  expect(screen.getByRole("button", { name: "Mark Yogurt bought" })).toBeTruthy();
+
+  fireEvent.press(screen.getByRole("button", { name: "Hide shopping list filter" }));
+  expect(screen.getByRole("button", { name: "Mark Whole milk bought" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Mark Yogurt bought" })).toBeTruthy();
+  expect(props.onResolve).not.toHaveBeenCalled();
+  expect(props.onAddProduct).not.toHaveBeenCalled();
+});
+
 test("Shopping organizes manual and automatic sources and orders names without changing intents", () => {
   const props = baseProps();
   const intents: ShoppingIntent[] = [

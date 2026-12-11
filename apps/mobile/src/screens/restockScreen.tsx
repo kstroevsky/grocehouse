@@ -507,6 +507,7 @@ export function RestockScreen(props: {
   const [listFilter, setListFilter] = useState("");
   const [listFilterExpanded, setListFilterExpanded] = useState(false);
   const [listSource, setListSource] = useState<"all" | "manual" | "automatic">("all");
+  const [withoutRecordedStock, setWithoutRecordedStock] = useState(false);
   const [sortAlphabetically, setSortAlphabetically] = useState(false);
   const [productSearch, setProductSearch] = useState("");
   const [visibleProductCount, setVisibleProductCount] = useState(8);
@@ -573,8 +574,10 @@ export function RestockScreen(props: {
   const normalizedSearch = newProductName.toLocaleLowerCase();
   const isFullBarcode = /^(?:\d{8}|\d{12,14})$/.test(newProductName);
   const normalizedListFilter = listFilter.trim().toLocaleLowerCase();
+  const pantryBalances = recordedPantryBalances(props.pantry);
   const filteredIntents = props.intents.filter((intent) => (
     (listSource === "all" || (intent.origin.kind === "explicit_user") === (listSource === "manual"))
+    && (!withoutRecordedStock || !pantryBalances.has(intent.productId))
     && (!normalizedListFilter
       || intent.productName.toLocaleLowerCase().includes(normalizedListFilter)
       || (typeof intent.origin.note === "string" && intent.origin.note.toLocaleLowerCase().includes(normalizedListFilter)))
@@ -583,7 +586,6 @@ export function RestockScreen(props: {
     ? [...filteredIntents].sort((left, right) => left.productName.localeCompare(right.productName) || left.id.localeCompare(right.id))
     : filteredIntents;
   const activeProductIds = new Set(props.intents.map((intent) => intent.productId));
-  const pantryBalances = recordedPantryBalances(props.pantry);
   const productsById = new Map(props.products.map((product) => [product.id, product]));
   const companions = shoppingCompanions(
     activeProductIds,
@@ -718,6 +720,7 @@ export function RestockScreen(props: {
               if (listFilterExpanded) {
                 setListFilter("");
                 setListSource("all");
+                setWithoutRecordedStock(false);
               }
               setListFilterExpanded(!listFilterExpanded);
             }}
@@ -753,6 +756,16 @@ export function RestockScreen(props: {
                 </Pressable>
               ))}
             </View>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Show only items without recorded pantry stock"
+              accessibilityState={{ selected: withoutRecordedStock, disabled: props.busy }}
+              disabled={props.busy}
+              onPress={() => setWithoutRecordedStock((enabled) => !enabled)}
+              style={[styles.choiceButton, withoutRecordedStock && styles.choiceButtonSelected]}
+            >
+              <Text style={styles.strong}>Without recorded pantry stock</Text>
+            </Pressable>
           </>
         ) : null}
         {props.intents.length > 1 ? (
@@ -763,7 +776,7 @@ export function RestockScreen(props: {
             onPress={() => setSortAlphabetically(!sortAlphabetically)}
           />
         ) : null}
-        {normalizedListFilter || listSource !== "all" ? (
+        {normalizedListFilter || listSource !== "all" || withoutRecordedStock ? (
           <>
             <Text style={styles.note}>Showing {filteredIntents.length} of {props.intents.length} shopping items</Text>
             <Button
@@ -773,11 +786,12 @@ export function RestockScreen(props: {
               onPress={() => {
                 setListFilter("");
                 setListSource("all");
+                setWithoutRecordedStock(false);
               }}
             />
           </>
         ) : null}
-        {(normalizedListFilter || listSource !== "all") && filteredIntents.length === 0 ? (
+        {(normalizedListFilter || listSource !== "all" || withoutRecordedStock) && filteredIntents.length === 0 ? (
           <Text style={styles.empty}>No shopping items match this filter.</Text>
         ) : null}
         {visibleIntents.map((intent) => (
