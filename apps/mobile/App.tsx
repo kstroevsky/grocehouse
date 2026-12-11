@@ -285,6 +285,10 @@ function HouseholdApp(props: {
     operationId,
     submit: submitShoppingCommand,
     checkRecovery: checkShoppingRecovery,
+    refreshHouseholdSnapshot: async () => {
+      if (!household) throw new Error("Kitchen data is still loading.");
+      await household.refreshRemote();
+    },
     setMessage: actionFeedback.setMessage,
   });
   function importShoppingBarcode(
@@ -1229,6 +1233,7 @@ function HouseholdApp(props: {
       currentMemberId={access.memberId}
       pantry={householdState.pantry}
       products={householdState.products}
+      prices={householdState.prices}
       rules={minimumStockRules}
       intents={shoppingIntents}
       recurringSuggestions={recurringShoppingSuggestions}

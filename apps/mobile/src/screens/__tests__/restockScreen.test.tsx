@@ -4,6 +4,7 @@ import type {
   ExternalProductCandidate,
   MinimumStockRule,
   PantryItem,
+  PriceHistoryItem,
   ProductOption,
   RecurringShoppingSuggestion,
   ShoppingIntent,
@@ -86,11 +87,28 @@ const recurringSuggestion: RecurringShoppingSuggestion = {
   },
 };
 
+function priceHistoryItem(overrides: Partial<PriceHistoryItem> = {}): PriceHistoryItem {
+  return {
+    id: "price-yogurt-new",
+    purchaseLineId: "purchase-line-yogurt-new",
+    productId: "product-yogurt",
+    displayName: "Yogurt",
+    rawText: "Bio Joghurt",
+    storeName: "REWE",
+    observedAt: "2026-11-30T12:00:00.000Z",
+    paidMinor: 249,
+    currency: "EUR",
+    basis: { kind: "package", paid: { minor: 249, currency: "EUR" }, packages: 1 },
+    ...overrides,
+  };
+}
+
 function baseProps() {
   return {
     pantry,
     currentMemberId: "member-1",
     products,
+    prices: [] as PriceHistoryItem[],
     rules: [rule],
     intents: [intent],
     recurringSuggestions: [recurringSuggestion],
@@ -292,6 +310,85 @@ test("Shopping deduplicates co-purchase suggestions across active items and reve
   fireEvent.press(screen.getByRole("button", { name: "Show more frequently bought together" }));
   expect(screen.getByRole("button", { name: "Add Extra 4 from purchase history" })).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Show more frequently bought together" })).toBeNull();
+});
+
+test("Shopping shows the latest available purchase per product and adds it without duplicating active intents", () => {
+  const props = baseProps();
+  props.products = [
+    ...products,
+    { id: "product-eggs", kind: "packaged", displayName: "Eggs" },
+    { id: "ocr:line-1", kind: "generic", displayName: "Unresolved receipt item" },
+  ];
+  props.prices = [
+    priceHistoryItem({
+      id: "price-yogurt-old",
+      purchaseLineId: "purchase-line-yogurt-old",
+      observedAt: "2026-11-20T12:00:00.000Z",
+      paidMinor: 199,
+    }),
+    priceHistoryItem(),
+    priceHistoryItem({
+      id: "price-eggs",
+      purchaseLineId: "purchase-line-eggs",
+      productId: "product-eggs",
+      displayName: "Eggs",
+      rawText: "Eier 10er",
+      storeName: "Edeka",
+      observedAt: "2026-11-28T12:00:00.000Z",
+      paidMinor: 179,
+      basis: { kind: "piece", paid: { minor: 179, currency: "EUR" }, pieces: 10 },
+    }),
+    priceHistoryItem({
+      id: "price-milk",
+      purchaseLineId: "purchase-line-milk",
+      productId: "product-milk",
+      displayName: "Whole milk",
+      rawText: "Vollmilch 3,5%",
+      storeName: "Aldi",
+      observedAt: "2026-11-18T12:00:00.000Z",
+      paidMinor: 129,
+    }),
+    priceHistoryItem({
+      id: "price-unresolved",
+      purchaseLineId: "purchase-line-unresolved",
+      productId: "ocr:line-1",
+      displayName: "Unresolved receipt item",
+    }),
+    priceHistoryItem({
+      id: "price-missing",
+      purchaseLineId: "purchase-line-missing",
+      productId: "product-missing",
+      displayName: "Missing product",
+    }),
+  ];
+  const view = render(<RestockScreen {...props} />);
+
+  const recentPurchaseButtons = screen.getAllByRole("button", { name: /from recent purchase/ });
+  expect(recentPurchaseButtons).toHaveLength(2);
+  expect(recentPurchaseButtons[0]).toHaveTextContent("Add Yogurt from recent purchase");
+  expect(recentPurchaseButtons[1]).toHaveTextContent("Add Eggs from recent purchase");
+  expect(screen.getByText(/REWE · Bio Joghurt · 2026-11-30/)).toBeTruthy();
+  expect(screen.getByText(/Paid · 2,49.*1 package/)).toBeTruthy();
+  expect(screen.queryByText(/1,99/)).toBeNull();
+  expect(screen.getByRole("button", { name: "Whole milk already on shopping list" })).toBeDisabled();
+  expect(screen.queryByRole("button", { name: /Unresolved receipt item/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: /Missing product/ })).toBeNull();
+
+  fireEvent.press(recentPurchaseButtons[1]!);
+  expect(props.onAddProduct).toHaveBeenCalledWith("product-eggs", undefined, undefined);
+
+  view.rerender(<RestockScreen {...props} busy />);
+  expect(screen.getByRole("button", { name: "Add Yogurt from recent purchase" })).toBeDisabled();
+});
+
+test("Shopping handles empty recent purchase history while keeping recurring suggestions visible", () => {
+  const props = baseProps();
+  props.prices = [];
+  render(<RestockScreen {...props} />);
+
+  expect(screen.getByText("No recent purchase history to show.")).toBeTruthy();
+  expect(screen.getByText("Recurring suggestions")).toBeTruthy();
+  expect(screen.getByText("Upcoming based on purchase history")).toBeTruthy();
 });
 
 test("restock editors preserve persisted rules even after stock reaches zero", () => {

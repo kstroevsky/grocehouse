@@ -6,6 +6,7 @@ import type {
   ExternalProductCandidate,
   MinimumStockRule,
   PantryItem,
+  PriceHistoryItem,
   ProductOption,
   RecurringShoppingSuggestion,
   ShoppingIntent,
@@ -14,7 +15,7 @@ import type { ShoppingResolution } from "../shopping/shoppingActions";
 import { Button, SmallButton } from "../ui/appControls";
 import { styles } from "../ui/appStyles";
 import { BarcodeScanner } from "../ui/barcodeScanner";
-import { quantity } from "../ui/displayFormatting";
+import { euro, isUnresolvedProductId, priceBasisLabel, quantity } from "../ui/displayFormatting";
 
 interface RestockEditor {
   key: string;
@@ -331,6 +332,7 @@ export function RestockScreen(props: {
   pantry: readonly PantryItem[];
   currentMemberId: string;
   products: readonly ProductOption[];
+  prices: readonly PriceHistoryItem[];
   rules: readonly MinimumStockRule[];
   intents: readonly ShoppingIntent[];
   recurringSuggestions: readonly RecurringShoppingSuggestion[];
@@ -368,6 +370,7 @@ export function RestockScreen(props: {
   const [externalSearch, setExternalSearch] = useState<{ query: string; products: ExternalProductCandidate[] } | null>(null);
   const [visibleExternalCount, setVisibleExternalCount] = useState(8);
   const [visibleCompanionCount, setVisibleCompanionCount] = useState(4);
+  const [visibleRecentPurchaseCount, setVisibleRecentPurchaseCount] = useState(6);
   const [externalSearching, setExternalSearching] = useState(false);
   const [externalSearchError, setExternalSearchError] = useState<string | null>(null);
   const externalSearchRequest = useRef(0);
@@ -437,11 +440,28 @@ export function RestockScreen(props: {
     ? [...filteredIntents].sort((left, right) => left.productName.localeCompare(right.productName) || left.id.localeCompare(right.id))
     : filteredIntents;
   const activeProductIds = new Set(props.intents.map((intent) => intent.productId));
+  const productsById = new Map(props.products.map((product) => [product.id, product]));
   const companions = shoppingCompanions(
     activeProductIds,
-    new Set(props.products.map((product) => product.id)),
+    new Set(productsById.keys()),
     props.recurringSuggestions,
   );
+  const recentPurchaseProductIds = new Set<string>();
+  const recentPurchases: Array<{ price: PriceHistoryItem; productName: string; active: boolean }> = [];
+  const orderedPrices = [...props.prices].sort((left, right) => (
+    Date.parse(right.observedAt) - Date.parse(left.observedAt)
+    || right.id.localeCompare(left.id)
+  ));
+  for (const price of orderedPrices) {
+    const product = productsById.get(price.productId);
+    if (!product || isUnresolvedProductId(price.productId) || recentPurchaseProductIds.has(price.productId)) continue;
+    recentPurchaseProductIds.add(price.productId);
+    recentPurchases.push({
+      price,
+      productName: product.displayName,
+      active: activeProductIds.has(price.productId),
+    });
+  }
   const matchingProducts = normalizedSearch
     ? [...props.products]
         .filter((product) => isFullBarcode
@@ -833,6 +853,34 @@ export function RestockScreen(props: {
             secondary
             disabled={props.busy}
             onPress={() => setVisibleExternalCount((count) => count + 8)}
+          />
+        ) : null}
+
+        <Text style={styles.sectionTitle}>Recent purchases</Text>
+        {recentPurchases.length === 0 ? <Text style={styles.empty}>No recent purchase history to show.</Text> : null}
+        {recentPurchases.slice(0, visibleRecentPurchaseCount).map((purchase) => (
+          <View style={styles.card} key={purchase.price.id}>
+            <Text style={styles.itemName}>{purchase.productName}</Text>
+            <Text style={styles.note}>
+              {purchase.price.storeName} · {purchase.price.rawText || purchase.price.displayName} · {purchase.price.observedAt.slice(0, 10)}
+            </Text>
+            <Text style={styles.note}>Paid · {euro(purchase.price.paidMinor)} · {priceBasisLabel(purchase.price)}</Text>
+            <Button
+              label={purchase.active
+                ? `${purchase.productName} already on shopping list`
+                : `Add ${purchase.productName} from recent purchase`}
+              secondary
+              disabled={!canAdd || purchase.active}
+              onPress={() => addProduct(purchase.price.productId)}
+            />
+          </View>
+        ))}
+        {recentPurchases.length > visibleRecentPurchaseCount ? (
+          <Button
+            label="Show more recent purchases"
+            secondary
+            disabled={props.busy}
+            onPress={() => setVisibleRecentPurchaseCount((count) => count + 6)}
           />
         ) : null}
 

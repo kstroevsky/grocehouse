@@ -9,6 +9,7 @@ export interface ShoppingActionsRuntime {
   operationId(prefix: string): string;
   submit(command: ShoppingCommand): Promise<boolean>;
   checkRecovery(): Promise<boolean>;
+  refreshHouseholdSnapshot(): Promise<void>;
   setMessage(message: string): void;
 }
 
@@ -24,8 +25,17 @@ export function createShoppingActions(runtime: ShoppingActionsRuntime) {
   async function load(): Promise<void> {
     await runtime.runBusy(async () => {
       if (await runtime.checkRecovery()) return;
-      await submit({ action: "refresh", request: requestIdentity("minimum-stock-refresh") });
+      await refreshShopping();
     });
+  }
+
+  async function refreshShopping(): Promise<boolean> {
+    const confirmed = await runtime.submit({
+      action: "refresh", request: requestIdentity("minimum-stock-refresh"),
+    });
+    if (!confirmed) return false;
+    await runtime.refreshHouseholdSnapshot();
+    return true;
   }
 
   async function submitAdd(productId: string, quantity?: { value: number; unit: Unit }, note?: string): Promise<boolean> {
@@ -91,9 +101,9 @@ export function createShoppingActions(runtime: ShoppingActionsRuntime) {
   }
 
   async function refresh(): Promise<void> {
-    await runtime.runBusy(() => submit({
-      action: "refresh", request: requestIdentity("minimum-stock-refresh"),
-    }, "Shopping list refreshed"));
+    await runtime.runBusy(async () => {
+      if (await refreshShopping()) runtime.setMessage("Shopping list refreshed");
+    });
   }
 
   return { load, add, submitAdd, resolve, edit, save, remove, refresh };

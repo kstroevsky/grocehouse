@@ -6,7 +6,7 @@ import { createShoppingActions, type ShoppingActionsRuntime } from "../shoppingA
 function setup(recovery = false, completed = true) {
   const commands: ShoppingCommand[] = [];
   const messages: string[] = [];
-  const activity = { busyRuns: 0 };
+  const activity = { busyRuns: 0, snapshotRefreshes: 0, events: [] as string[] };
   let sequence = 0;
   const runtime: ShoppingActionsRuntime = {
     async runBusy(work) {
@@ -22,9 +22,14 @@ function setup(recovery = false, completed = true) {
       assert.ok(command.request.eventAt);
       assert.deepEqual(parseShoppingCommand(command, command.request.operationId, command.request.eventAt), command);
       commands.push(command);
+      activity.events.push(`submit:${command.action}`);
       return completed;
     },
-    setMessage(message) { messages.push(message); },
+    async refreshHouseholdSnapshot() {
+      activity.snapshotRefreshes += 1;
+      activity.events.push("refreshHouseholdSnapshot");
+    },
+    setMessage(message) { messages.push(message); activity.events.push(`message:${message}`); },
   };
   return { actions: createShoppingActions(runtime), commands, messages, activity, runtime };
 }
@@ -35,10 +40,12 @@ test("shopping load submits a durable refresh only when no change needs recovery
   assert.equal(ready.commands.length, 1);
   assert.equal(ready.commands[0].action, "refresh");
   assert.deepEqual(ready.messages, []);
+  assert.equal(ready.activity.snapshotRefreshes, 1);
 
   const blocked = setup(true);
   await blocked.actions.load();
   assert.deepEqual(blocked.commands, []);
+  assert.equal(blocked.activity.snapshotRefreshes, 0);
 });
 
 test("explicit shopping writes submit complete commands and report only reconciled success", async () => {
@@ -64,11 +71,49 @@ test("explicit shopping writes submit complete commands and report only reconcil
     "Added to shopping list", "Shopping item updated", "Restock minimum saved",
     "Restock minimum removed", "Shopping list refreshed",
   ]);
+  assert.equal(state.activity.snapshotRefreshes, 1);
 
   const pending = setup(false, false);
   await pending.actions.save("product-milk", "piece", 2);
   assert.equal(pending.commands.length, 1);
   assert.deepEqual(pending.messages, []);
+  assert.equal(pending.activity.snapshotRefreshes, 0);
+});
+
+test("Shopping refresh reloads new household purchases after reconciliation and reports complete success", async () => {
+  const state = setup();
+  const visiblePurchases: string[] = [];
+  state.runtime.refreshHouseholdSnapshot = async () => {
+    state.activity.snapshotRefreshes += 1;
+    state.activity.events.push("refreshHouseholdSnapshot");
+    visiblePurchases.splice(0, visiblePurchases.length, "product-yogurt");
+  };
+
+  await state.actions.refresh();
+  assert.deepEqual(visiblePurchases, ["product-yogurt"]);
+  assert.deepEqual(state.activity.events, [
+    "submit:refresh", "refreshHouseholdSnapshot", "message:Shopping list refreshed",
+  ]);
+  await state.actions.refresh();
+  assert.deepEqual(visiblePurchases, ["product-yogurt"]);
+  assert.equal(state.activity.snapshotRefreshes, 2);
+  assert.equal(state.activity.busyRuns, 2);
+});
+
+test("Shopping refresh does not claim updated history when reconciliation is queued or snapshot sync fails", async () => {
+  const queued = setup(false, false);
+  await queued.actions.refresh();
+  assert.deepEqual(queued.commands.map((command) => command.action), ["refresh"]);
+  assert.equal(queued.activity.snapshotRefreshes, 0);
+  assert.deepEqual(queued.messages, []);
+
+  const failed = setup();
+  failed.runtime.refreshHouseholdSnapshot = async () => {
+    throw new Error("History sync failed");
+  };
+  await assert.rejects(failed.actions.refresh(), /History sync failed/);
+  assert.deepEqual(failed.messages, []);
+  assert.equal(failed.activity.busyRuns, 1);
 });
 
 test("explicit Shopping details remain exact in the durable command across units and pending submission", async () => {
