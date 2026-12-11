@@ -328,6 +328,7 @@ export function RestockScreen(props: {
   );
   const newProductName = productSearch.trim().replace(/\s+/g, " ");
   const normalizedSearch = newProductName.toLocaleLowerCase();
+  const isFullBarcode = /^(?:\d{8}|\d{12,14})$/.test(newProductName);
   const normalizedListFilter = listFilter.trim().toLocaleLowerCase();
   const filteredIntents = props.intents.filter((intent) => (
     (listSource === "all" || (intent.origin.kind === "explicit_user") === (listSource === "manual"))
@@ -341,7 +342,8 @@ export function RestockScreen(props: {
   const activeProductIds = new Set(props.intents.map((intent) => intent.productId));
   const matchingProducts = normalizedSearch
     ? [...props.products]
-        .filter((product) => product.displayName.toLocaleLowerCase().includes(normalizedSearch))
+        .filter((product) => product.displayName.toLocaleLowerCase().includes(normalizedSearch)
+          || product.barcode?.includes(newProductName))
         .sort((left, right) => left.displayName.localeCompare(right.displayName) || left.id.localeCompare(right.id))
         .slice(0, 8)
     : [];
@@ -489,7 +491,7 @@ export function RestockScreen(props: {
         >Add item</Text>
         <TextInput
           accessibilityLabel="Shopping product search"
-          placeholder="Find a known household product"
+          placeholder="Find by product name or barcode"
           value={productSearch}
           onChangeText={setProductSearch}
           autoCorrect={false}
@@ -561,11 +563,15 @@ export function RestockScreen(props: {
           </>
         ) : null}
         {!normalizedSearch ? <Text style={styles.empty}>Search known household products to add one.</Text> : null}
-        {normalizedSearch && matchingProducts.length === 0 ? <Text style={styles.empty}>No matching household product.</Text> : null}
-        {normalizedSearch && !exactProductExists && newProductName.length > 150 ? (
+        {normalizedSearch && matchingProducts.length === 0 ? (
+          <Text style={styles.empty}>{isFullBarcode
+            ? "No matching household barcode. Search by name to create a product."
+            : "No matching household product."}</Text>
+        ) : null}
+        {normalizedSearch && !isFullBarcode && !exactProductExists && newProductName.length > 150 ? (
           <Text accessibilityRole="alert" style={styles.error}>Product name must be 150 characters or fewer.</Text>
         ) : null}
-        {normalizedSearch && !exactProductExists && newProductName.length <= 150 ? (
+        {normalizedSearch && !isFullBarcode && !exactProductExists && newProductName.length <= 150 ? (
           <>
             <Button
               label={`Create and add ${newProductName}`}
@@ -585,6 +591,7 @@ export function RestockScreen(props: {
           return (
             <View style={styles.card} key={product.id}>
               <Text style={styles.itemName}>{product.displayName}</Text>
+              {product.barcode ? <Text style={styles.note}>Barcode · {product.barcode}</Text> : null}
               <Button
                 label={active ? `${product.displayName} already on shopping list` : `Add ${product.displayName}`}
                 secondary

@@ -168,6 +168,25 @@ test("Create and add blocks invalid Shopping details while catalog-only creation
   );
 });
 
+test("Shopping finds existing packaged products by barcode without creating numeric catalog entries", () => {
+  const props = baseProps();
+  render(<RestockScreen {...props} products={[
+    { id: "milk-gtin", kind: "packaged", displayName: "Whole milk", barcode: "4006381333931" },
+  ]} intents={[]} />);
+
+  fireEvent.changeText(screen.getByLabelText("Shopping product search"), "4006381333931");
+  expect(screen.getByText("Barcode · 4006381333931")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Add Whole milk" }));
+  expect(props.onAddProduct).toHaveBeenCalledWith("milk-gtin", undefined, undefined);
+  expect(screen.queryByRole("button", { name: /Create household product/i })).toBeNull();
+  expect(screen.queryByRole("button", { name: /Create and add/i })).toBeNull();
+
+  fireEvent.changeText(screen.getByLabelText("Shopping product search"), "4006381333932");
+  expect(screen.getByText("No matching household barcode. Search by name to create a product.")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /Create household product/i })).toBeNull();
+  expect(screen.queryByRole("button", { name: /Create and add/i })).toBeNull();
+});
+
 test("shopping screen exposes provenance, explicit additions, resolutions, recurring evidence, and minimums", () => {
   const props = baseProps();
   render(<RestockScreen {...props} />);
