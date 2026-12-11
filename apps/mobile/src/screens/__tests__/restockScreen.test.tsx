@@ -281,6 +281,43 @@ test("Shopping list filters active items by product name or note and clears inde
   expect(props.onAddProduct).not.toHaveBeenCalled();
 });
 
+test("Shopping organizes manual and automatic sources and orders names without changing intents", () => {
+  const props = baseProps();
+  const intents: ShoppingIntent[] = [
+    intent,
+    { ...intent, id: "intent-yogurt", productId: "product-yogurt", productName: "Yogurt", origin: { kind: "explicit_user" } },
+    { ...intent, id: "intent-apples", productId: "product-apples", productName: "Apples", origin: { kind: "recipe" } },
+  ];
+  render(<RestockScreen {...props} intents={intents} />);
+
+  const visibleNames = () => screen.getAllByRole("button", { name: /^Mark .* bought$/ })
+    .map((button) => button.props.accessibilityLabel);
+
+  expect(visibleNames()).toEqual(["Mark Whole milk bought", "Mark Yogurt bought", "Mark Apples bought"]);
+  fireEvent.press(screen.getByRole("button", { name: "Sort shopping A–Z" }));
+  expect(visibleNames()).toEqual(["Mark Apples bought", "Mark Whole milk bought", "Mark Yogurt bought"]);
+
+  fireEvent.press(screen.getByRole("button", { name: "Filter shopping list" }));
+  fireEvent.press(screen.getByRole("button", { name: "Show household additions" }));
+  expect(visibleNames()).toEqual(["Mark Yogurt bought"]);
+  expect(screen.getByText("Showing 1 of 3 shopping items")).toBeTruthy();
+
+  fireEvent.press(screen.getByRole("button", { name: "Show automatic items" }));
+  expect(visibleNames()).toEqual(["Mark Apples bought", "Mark Whole milk bought"]);
+
+  fireEvent.press(screen.getByRole("button", { name: "Clear shopping list filter" }));
+  expect(visibleNames()).toEqual(["Mark Apples bought", "Mark Whole milk bought", "Mark Yogurt bought"]);
+  fireEvent.press(screen.getByRole("button", { name: "Show automatic items" }));
+
+  fireEvent.press(screen.getByRole("button", { name: "Hide shopping list filter" }));
+  expect(visibleNames()).toEqual(["Mark Apples bought", "Mark Whole milk bought", "Mark Yogurt bought"]);
+  fireEvent.press(screen.getByRole("button", { name: "Use shopping list order" }));
+  expect(visibleNames()).toEqual(["Mark Whole milk bought", "Mark Yogurt bought", "Mark Apples bought"]);
+  expect(props.onResolve).not.toHaveBeenCalled();
+  expect(props.onEdit).not.toHaveBeenCalled();
+  expect(intents.map((item) => item.id)).toEqual(["intent-milk", "intent-yogurt", "intent-apples"]);
+});
+
 test("Shopping edits existing manual item details and can clear them without resolving the item", () => {
   const props = baseProps();
   const manualIntent: ShoppingIntent = { ...intent, origin: { kind: "explicit_user", note: "Original" } };

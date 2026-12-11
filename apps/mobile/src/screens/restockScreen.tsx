@@ -303,6 +303,8 @@ export function RestockScreen(props: {
   const addItemTop = useRef(0);
   const [listFilter, setListFilter] = useState("");
   const [listFilterExpanded, setListFilterExpanded] = useState(false);
+  const [listSource, setListSource] = useState<"all" | "manual" | "automatic">("all");
+  const [sortAlphabetically, setSortAlphabetically] = useState(false);
   const [productSearch, setProductSearch] = useState("");
   const [detailsExpanded, setDetailsExpanded] = useState(false);
   const [addQuantityInput, setAddQuantityInput] = useState("");
@@ -324,10 +326,15 @@ export function RestockScreen(props: {
   );
   const normalizedSearch = productSearch.trim().toLocaleLowerCase();
   const normalizedListFilter = listFilter.trim().toLocaleLowerCase();
-  const filteredIntents = normalizedListFilter
-    ? props.intents.filter((intent) => intent.productName.toLocaleLowerCase().includes(normalizedListFilter)
+  const filteredIntents = props.intents.filter((intent) => (
+    (listSource === "all" || (intent.origin.kind === "explicit_user") === (listSource === "manual"))
+    && (!normalizedListFilter
+      || intent.productName.toLocaleLowerCase().includes(normalizedListFilter)
       || (typeof intent.origin.note === "string" && intent.origin.note.toLocaleLowerCase().includes(normalizedListFilter)))
-    : props.intents;
+  ));
+  const visibleIntents = sortAlphabetically
+    ? [...filteredIntents].sort((left, right) => left.productName.localeCompare(right.productName) || left.id.localeCompare(right.id))
+    : filteredIntents;
   const activeProductIds = new Set(props.intents.map((intent) => intent.productId));
   const matchingProducts = normalizedSearch
     ? [...props.products]
@@ -400,32 +407,72 @@ export function RestockScreen(props: {
             secondary
             disabled={props.busy}
             onPress={() => {
-              if (listFilterExpanded) setListFilter("");
+              if (listFilterExpanded) {
+                setListFilter("");
+                setListSource("all");
+              }
               setListFilterExpanded(!listFilterExpanded);
             }}
           />
         ) : null}
         {props.intents.length > 0 && listFilterExpanded ? (
-          <TextInput
-            accessibilityLabel="Filter shopping list"
-            placeholder="Find an item or note in your list"
-            value={listFilter}
-            onChangeText={setListFilter}
-            autoCorrect={false}
-            editable={!props.busy}
-            style={styles.productSearch}
-          />
-        ) : null}
-        {normalizedListFilter ? (
           <>
-            <Text style={styles.note}>Showing {filteredIntents.length} of {props.intents.length} shopping items</Text>
-            <Button label="Clear shopping list filter" secondary disabled={props.busy} onPress={() => setListFilter("")} />
+            <TextInput
+              accessibilityLabel="Filter shopping list"
+              placeholder="Find an item or note in your list"
+              value={listFilter}
+              onChangeText={setListFilter}
+              autoCorrect={false}
+              editable={!props.busy}
+              style={styles.productSearch}
+            />
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+              {([
+                { value: "all", label: "All sources" },
+                { value: "manual", label: "Household additions" },
+                { value: "automatic", label: "Automatic items" },
+              ] as const).map((option) => (
+                <Pressable
+                  key={option.value}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Show ${option.label.toLowerCase()}`}
+                  accessibilityState={{ selected: listSource === option.value, disabled: props.busy }}
+                  disabled={props.busy}
+                  onPress={() => setListSource(option.value)}
+                  style={[styles.choiceButton, listSource === option.value && styles.choiceButtonSelected]}
+                >
+                  <Text style={styles.strong}>{option.label}</Text>
+                </Pressable>
+              ))}
+            </View>
           </>
         ) : null}
-        {normalizedListFilter && filteredIntents.length === 0 ? (
+        {props.intents.length > 1 ? (
+          <Button
+            label={sortAlphabetically ? "Use shopping list order" : "Sort shopping A–Z"}
+            secondary
+            disabled={props.busy}
+            onPress={() => setSortAlphabetically(!sortAlphabetically)}
+          />
+        ) : null}
+        {normalizedListFilter || listSource !== "all" ? (
+          <>
+            <Text style={styles.note}>Showing {filteredIntents.length} of {props.intents.length} shopping items</Text>
+            <Button
+              label="Clear shopping list filter"
+              secondary
+              disabled={props.busy}
+              onPress={() => {
+                setListFilter("");
+                setListSource("all");
+              }}
+            />
+          </>
+        ) : null}
+        {(normalizedListFilter || listSource !== "all") && filteredIntents.length === 0 ? (
           <Text style={styles.empty}>No shopping items match this filter.</Text>
         ) : null}
-        {filteredIntents.map((intent) => (
+        {visibleIntents.map((intent) => (
           <ShoppingIntentCard key={intent.id} intent={intent} busy={props.busy} onResolve={props.onResolve} onEdit={props.onEdit} />
         ))}
         <Button label="Refresh shopping" secondary disabled={props.busy} onPress={props.onRefresh} />
