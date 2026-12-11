@@ -262,6 +262,61 @@ test("date correction refreshes other drafts that matched the previous receipt d
   assert.equal(staleDecision.statusCode, 409, staleDecision.body);
 });
 
+test("date correction updates an existing partially confirmed purchase", async (context) => {
+  const { app, db } = await createTestServer();
+  context.after(() => app.close());
+  const created = await app.inject({
+    method: "POST", url: "/receipt-drafts/from-fixture",
+    payload: { intakeId: "purchase-date-partial-001", fixtureId: "edeka", originalName: "partial-date-test.png" },
+  });
+  assert.equal(created.statusCode, 200, created.body);
+  const draft = created.json<{ draft: ReceiptDraft }>().draft;
+  const firstLine = draft.lines.find((line) => line.role === "stock");
+  assert.ok(firstLine);
+  const url = `/receipt-drafts/${encodeURIComponent(draft.id)}`;
+
+  const partial = await app.inject({
+    method: "POST", url: `${url}/confirm`,
+    payload: {
+      operationId: "purchase-date-partial-confirm-001", reviewRevision: draft.reviewRevision,
+      productMatchRevision: draft.productMatchRevision, lineIds: [firstLine.id],
+    },
+  });
+  assert.equal(partial.statusCode, 200, partial.body);
+  const confirmation = partial.json<{ confirmation: { purchaseId: string; fullyConfirmed: boolean } }>().confirmation;
+  assert.equal(confirmation.fullyConfirmed, false);
+
+  const edit = await app.inject({
+    method: "PATCH", url: `${url}/purchased-at`,
+    payload: {
+      operationId: "purchase-date-partial-correct-001", reviewRevision: draft.reviewRevision,
+      purchasedAt: correctedDate,
+    },
+  });
+  assert.equal(edit.statusCode, 200, edit.body);
+  const corrected = edit.json<{ draft: ReceiptDraft }>().draft;
+  assert.equal(corrected.lines.find((line) => line.id === firstLine.id)?.confirmationState, "confirmed");
+  const purchase = await db.query<{ id: string; purchased_at: string | Date }>(
+    "SELECT id, purchased_at FROM purchases WHERE receipt_draft_id=$1", [draft.id],
+  );
+  assert.equal(purchase.rows[0]?.id, confirmation.purchaseId);
+  assert.equal(new Date(purchase.rows[0]!.purchased_at).toISOString(), correctedDate);
+
+  const final = await app.inject({
+    method: "POST", url: `${url}/confirm`,
+    payload: {
+      operationId: "purchase-date-partial-finish-001", reviewRevision: corrected.reviewRevision,
+      productMatchRevision: corrected.productMatchRevision,
+      lineIds: corrected.lines.filter((line) => line.confirmationState !== "confirmed").map((line) => line.id),
+    },
+  });
+  assert.equal(final.statusCode, 200, final.body);
+  const finished = await app.inject({ method: "GET", url });
+  const finishedDraft = finished.json<{ draft: ReceiptDraft & { status: string } }>().draft;
+  assert.equal(finishedDraft.status, "confirmed");
+  assert.equal(finishedDraft.purchasedAt, correctedDate);
+});
+
 test("pending purchase date edits retain their payload through household transfer validation", () => {
   const payloadJson = canonicalJson({ draftId: "draft-date-001", purchasedAt: correctedDate, reviewRevision: 3 });
   const digest = (value: string) => {
