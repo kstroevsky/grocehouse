@@ -228,8 +228,55 @@ test("Cloudflare Worker composes Hyperdrive-shaped database access and R2 receip
     { intakes: 1, sources: 1, drafts: 0 },
   );
 
-  await worker.queue({ messages: [{ body: queuedMessages[0] }] }, env);
-  await worker.queue({ messages: [{ body: queuedMessages[0] }] }, env);
+  const acknowledged: string[] = [];
+  const delayedRetries: number[] = [];
+  await db.query(
+    `UPDATE receipt_intakes
+        SET state='processing', processing_owner=$1, processing_started_at=$2
+      WHERE household_id=$3 AND client_intake_id=$4`,
+    ["interrupted-worker", new Date().toISOString(), access.householdId, "cloudflare-intake-001"],
+  );
+  await worker.queue({
+    messages: [{
+      body: queuedMessages[0],
+      ack: () => { acknowledged.push("processing"); },
+      retry: (options) => { delayedRetries.push(options?.delaySeconds ?? 0); },
+    }],
+  }, env);
+  assert.equal(acknowledged.length, 0);
+  assert.deepEqual(delayedRetries, [65]);
+  assert.equal(extractionCalls, 0);
+  await db.query(
+    `UPDATE receipt_intakes SET processing_started_at=$1
+      WHERE household_id=$2 AND client_intake_id=$3`,
+    [new Date(Date.now() - 66_000).toISOString(), access.householdId, "cloudflare-intake-001"],
+  );
+  await assert.rejects(
+    worker.queue({
+      messages: [
+        {
+          body: queuedMessages[0],
+          ack: () => { acknowledged.push("accepted"); },
+          retry: () => { assert.fail("Completed receipt must not retry"); },
+        },
+        {
+          body: { intakeId: "invalid-without-household" },
+          ack: () => { acknowledged.push("invalid"); },
+          retry: () => { assert.fail("Invalid queue message must reject"); },
+        },
+      ],
+    }, env),
+    /Receipt extraction queue message is invalid/,
+  );
+  assert.deepEqual(acknowledged, ["accepted"]);
+  await worker.queue({
+    messages: [{
+      body: queuedMessages[0],
+      ack: () => { acknowledged.push("replayed"); },
+      retry: () => { assert.fail("Committed replay must not retry"); },
+    }],
+  }, env);
+  assert.deepEqual(acknowledged, ["accepted", "replayed"]);
   assert.equal(extractionCalls, 1);
 
   const status = await worker.fetch(new Request(
@@ -396,7 +443,13 @@ test("Cloudflare Worker builds remote receipt extraction from environment bindin
   assert.equal(inferenceCalls, 0);
   assert.equal(queuedMessages.length, 1);
 
-  await worker.queue({ messages: [{ body: queuedMessages[0] }] }, env);
+  let acknowledged = false;
+  await worker.queue({ messages: [{
+    body: queuedMessages[0],
+    ack: () => { acknowledged = true; },
+    retry: () => { assert.fail("Successful remote extraction must not retry"); },
+  }] }, env);
+  assert.equal(acknowledged, true);
   assert.equal(inferenceCalls, 1);
 
   const completed = await worker.fetch(new Request(

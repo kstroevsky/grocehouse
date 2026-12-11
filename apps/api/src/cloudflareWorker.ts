@@ -16,7 +16,10 @@ import {
   createR2HouseholdTransferStore,
   type R2HouseholdTransferBucket,
 } from "./household/householdTransferR2Store.js";
-import type { ReceiptExtractionStrategy } from "./receipts/receiptExtraction.js";
+import {
+  RECEIPT_EXTRACTION_STALE_AFTER_MS,
+  type ReceiptExtractionStrategy,
+} from "./receipts/receiptExtraction.js";
 import type {
   ReceiptMediaObjectBody,
   ReceiptMediaObjectStore,
@@ -49,7 +52,11 @@ export interface ReceiptExtractionQueue {
 }
 
 export interface ReceiptExtractionQueueBatch {
-  messages: Array<{ body: unknown }>;
+  messages: Array<{
+    body: unknown;
+    ack(): void;
+    retry(options?: { delaySeconds?: number }): void;
+  }>;
 }
 
 export interface CloudflareWorkerEnv {
@@ -298,10 +305,19 @@ export function createCloudflareWorker(dependencies: CloudflareWorkerDependencie
         for (const message of batch.messages) {
           const queued = receiptExtractionQueueMessage(message.body);
           await receiptExtraction.ensureIntake(queued.householdId, queued.intakeId);
-          await receiptExtraction.extractAcceptedReceipt(
-            { householdId: queued.householdId, memberId: queued.memberId },
-            queued.intakeId,
-          );
+          try {
+            await receiptExtraction.extractAcceptedReceipt(
+              { householdId: queued.householdId, memberId: queued.memberId },
+              queued.intakeId,
+            );
+          } catch (error) {
+            if (error && typeof error === "object" && "statusCode" in error && error.statusCode === 503) {
+              message.retry({ delaySeconds: Math.ceil(RECEIPT_EXTRACTION_STALE_AFTER_MS / 1000) + 5 });
+              continue;
+            }
+            throw error;
+          }
+          message.ack();
         }
       } finally {
         await db.close();
