@@ -221,7 +221,7 @@ export function RestockScreen(props: {
 
   return (
     <View style={styles.screen}>
-      <ScrollView contentContainerStyle={styles.content}>
+      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
         <View style={styles.headerRow}>
           <View>
             <Text accessibilityRole="header" style={styles.title}>Shopping</Text>
@@ -271,6 +271,18 @@ export function RestockScreen(props: {
         <Button label="Refresh shopping" secondary disabled={props.busy} onPress={props.onRefresh} />
 
         <Text style={styles.sectionTitle}>Add item</Text>
+        <TextInput
+          accessibilityLabel="Shopping product search"
+          placeholder="Find a known household product"
+          value={productSearch}
+          onChangeText={setProductSearch}
+          autoCorrect={false}
+          editable={!props.busy}
+          style={styles.productSearch}
+        />
+        {productSearch ? (
+          <Button label="Clear product search" secondary disabled={props.busy} onPress={() => setProductSearch("")} />
+        ) : null}
         <Text style={styles.note}>Optional details apply to each Add button below, including recurring suggestions, until changed or cleared.</Text>
         <Text style={styles.strong}>Quantity (optional)</Text>
         <TextInput
@@ -319,14 +331,6 @@ export function RestockScreen(props: {
             setAddUnit("piece");
             setAddNoteInput("");
           }}
-        />
-        <TextInput
-          accessibilityLabel="Shopping product search"
-          placeholder="Find a known household product"
-          value={productSearch}
-          onChangeText={setProductSearch}
-          editable={!props.busy}
-          style={styles.productSearch}
         />
         {!normalizedSearch ? <Text style={styles.empty}>Search known household products to add one.</Text> : null}
         {normalizedSearch && matchingProducts.length === 0 ? <Text style={styles.empty}>No matching household product.</Text> : null}

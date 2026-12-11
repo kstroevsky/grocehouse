@@ -1,4 +1,5 @@
 import { fireEvent, render, screen } from "@testing-library/react-native";
+import { ScrollView, TextInput } from "react-native";
 import type {
   MinimumStockRule,
   PantryItem,
@@ -179,6 +180,35 @@ test("Shopping clears carried-forward details and recovers from invalid entry", 
 
   fireEvent.press(screen.getByRole("button", { name: "Add Yogurt" }));
   expect(props.onAddProduct).toHaveBeenCalledWith("product-yogurt", undefined, undefined);
+});
+
+test("Shopping search is first, clears independently, and accepts taps with the keyboard open", () => {
+  const props = baseProps();
+  render(<RestockScreen {...props} />);
+
+  const scrollView = screen.UNSAFE_getByType(ScrollView);
+  expect(scrollView.props.keyboardShouldPersistTaps).toBe("handled");
+  expect(scrollView.findAllByType(TextInput)[0]?.props.accessibilityLabel).toBe("Shopping product search");
+  expect(screen.queryByRole("button", { name: "Clear product search" })).toBeNull();
+
+  fireEvent.changeText(screen.getByLabelText("Shopping product search"), "yog");
+  fireEvent.changeText(screen.getByLabelText("Shopping item quantity"), "2");
+  fireEvent.press(screen.getByRole("button", { name: "Shopping quantity unit kg" }));
+  fireEvent.changeText(screen.getByLabelText("Shopping item note"), "Fresh");
+  expect(screen.getByRole("button", { name: "Add Yogurt" })).toBeEnabled();
+
+  fireEvent.press(screen.getByRole("button", { name: "Clear product search" }));
+  expect(screen.getByLabelText("Shopping product search").props.value).toBe("");
+  expect(screen.queryByRole("button", { name: "Clear product search" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Add Yogurt" })).toBeNull();
+  expect(screen.getByLabelText("Shopping item quantity").props.value).toBe("2");
+  expect(screen.getByLabelText("Shopping item note").props.value).toBe("Fresh");
+  expect(screen.getByRole("button", { name: "Shopping quantity unit kg" }).props.accessibilityState.selected).toBe(true);
+  expect(props.onAddProduct).not.toHaveBeenCalled();
+
+  fireEvent.changeText(screen.getByLabelText("Shopping product search"), "yog");
+  fireEvent.press(screen.getByRole("button", { name: "Add Yogurt" }));
+  expect(props.onAddProduct).toHaveBeenCalledWith("product-yogurt", { value: 2, unit: "kg" }, "Fresh");
 });
 
 test("invalid Shopping details block search and recurring additions without losing entered text", () => {
