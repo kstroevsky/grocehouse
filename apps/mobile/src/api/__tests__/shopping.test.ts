@@ -9,6 +9,7 @@ import {
   refreshMinimumStockSuggestions,
   removeMinimumStockRule,
   resolveShoppingIntent,
+  updateShoppingIntent,
   saveMinimumStockRule,
 } from "../../api";
 
@@ -159,6 +160,30 @@ test("shopping-list transport uses active-intent, explicit-create, resolve, and 
       resolution: "completed",
     });
     assert.equal(new URL(String(requests[3].input)).pathname.endsWith("/shopping/recurring-suggestions"), true);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("Shopping edit transport uses the versioned item PATCH route", async () => {
+  const originalFetch = globalThis.fetch;
+  const requests: CapturedRequest[] = [];
+  globalThis.fetch = (async (input, init) => {
+    requests.push({ input, init });
+    return response({ result: { intent: { id: "intent/milk", quantity: null } } });
+  }) as typeof fetch;
+
+  try {
+    const request = {
+      operationId: "shopping-edit-0001",
+      expectedUpdatedAt: "2026-12-11T12:00:00.000Z",
+      quantity: null,
+      note: null,
+    };
+    assert.deepEqual(await updateShoppingIntent("intent/milk", request), { id: "intent/milk", quantity: null });
+    assert.equal(requests[0]?.init?.method, "PATCH");
+    assert.equal(new URL(String(requests[0]?.input)).pathname.endsWith("/shopping/intents/intent%2Fmilk"), true);
+    assert.deepEqual(JSON.parse(String(requests[0]?.init?.body)), request);
   } finally {
     globalThis.fetch = originalFetch;
   }

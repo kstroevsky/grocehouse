@@ -6,6 +6,7 @@ import {
   minimumStockRuleRequestSchema,
   refreshMinimumStockRequestSchema,
   resolveShoppingIntentRequestSchema,
+  updateShoppingIntentRequestSchema,
 } from "@groceries/contracts";
 import type { AccessContext } from "../../household/accessContext.js";
 import type { Database } from "../../db/client.js";
@@ -20,6 +21,7 @@ import {
   createExplicitShoppingIntent,
   listShoppingIntents,
   resolveShoppingIntent,
+  updateShoppingIntent,
 } from "../../shopping/shoppingList.js";
 import { listRecurringShoppingSuggestions } from "../../shopping/recurringShopping.js";
 
@@ -69,6 +71,15 @@ export function registerShoppingRoutes(
     const parsed = resolveShoppingIntentRequestSchema.safeParse(request.body);
     if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "Invalid shopping intent resolution");
     return { result: await resolveShoppingIntent(db, access, intentId, parsed.data) };
+  });
+
+  app.patch<{ Params: { intentId: string } }>("/shopping/intents/:intentId", async (request) => {
+    const access = accessFor(request);
+    const intentId = request.params.intentId.trim();
+    if (!intentId || intentId.length > 500) throw apiError(400, "A shopping intent id is required");
+    const parsed = updateShoppingIntentRequestSchema.safeParse(request.body);
+    if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "Invalid shopping intent edit");
+    return { result: await updateShoppingIntent(db, access, intentId, parsed.data) };
   });
 
   app.get("/shopping/minimum-stock-rules", async (request) => {

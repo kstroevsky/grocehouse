@@ -51,6 +51,86 @@ test("explicit shopping intent keeps malformed request handling at 400 without s
   assert.equal(operations.rows[0]?.count, 0);
 });
 
+test("manually added shopping item edits are durable, replay-safe and concurrency-checked", async (context) => {
+  const { app, db } = await createTestServer();
+  context.after(() => app.close());
+  await seed(db);
+
+  const create = await app.inject({
+    method: "POST", url: "/shopping/intents", headers: headers(),
+    payload: {
+      operationId: "shopping-edit-creation-0001", productId: "product:shopping-milk",
+      quantity: { value: 2, unit: "piece" }, note: "Original",
+      eventAt: "2026-11-21T11:00:00.000Z",
+    },
+  });
+  assert.equal(create.statusCode, 200, create.body);
+  const original = create.json<{ result: { intents: Array<{ id: string; updatedAt: string }> } }>().result.intents[0]!;
+  const path = `/shopping/intents/${encodeURIComponent(original.id)}`;
+  const payload = {
+    operationId: "shopping-edit-update-0001",
+    expectedUpdatedAt: original.updatedAt,
+    quantity: { value: 1.5, unit: "kg" },
+    note: "Fresh",
+    eventAt: "2026-11-21T12:00:00.000Z",
+  };
+
+  const update = await app.inject({ method: "PATCH", url: path, headers: headers(), payload });
+  assert.equal(update.statusCode, 200, update.body);
+  const edited = update.json<{ result: { intent: { updatedAt: string; quantity: unknown; origin: { note: string }; state: string } } }>().result.intent;
+  assert.deepEqual(edited.quantity, { value: 1.5, unit: "kg" });
+  assert.equal(edited.origin.note, "Fresh");
+  assert.equal(edited.state, "active");
+  assert.notEqual(edited.updatedAt, original.updatedAt);
+
+  const replay = await app.inject({ method: "PATCH", url: path, headers: headers(), payload });
+  assert.equal(replay.statusCode, 200, replay.body);
+  assert.deepEqual(replay.json().result, update.json().result);
+
+  const changedReplay = await app.inject({
+    method: "PATCH", url: path, headers: headers(), payload: { ...payload, note: "Different" },
+  });
+  assert.equal(changedReplay.statusCode, 409, changedReplay.body);
+
+  const stale = await app.inject({
+    method: "PATCH", url: path, headers: headers(),
+    payload: { ...payload, operationId: "shopping-edit-stale-0001" },
+  });
+  assert.equal(stale.statusCode, 409, stale.body);
+
+  const foreign = await app.inject({
+    method: "PATCH", url: path, headers: headers(householdTwo, memberTwo),
+    payload: { ...payload, operationId: "shopping-edit-foreign-0001" },
+  });
+  assert.equal(foreign.statusCode, 404, foreign.body);
+
+  const invalid = await app.inject({
+    method: "PATCH", url: path, headers: headers(),
+    payload: { ...payload, operationId: "shopping-edit-invalid-0001", quantity: { value: -1, unit: "kg" } },
+  });
+  assert.equal(invalid.statusCode, 400, invalid.body);
+
+  const clear = await app.inject({
+    method: "PATCH", url: path, headers: headers(),
+    payload: {
+      operationId: "shopping-edit-clear-0001", expectedUpdatedAt: edited.updatedAt,
+      quantity: null, note: null, eventAt: "2026-11-21T13:00:00.000Z",
+    },
+  });
+  assert.equal(clear.statusCode, 200, clear.body);
+  const cleared = clear.json<{ result: { intent: { quantity: unknown; quantityStatus: string; origin: { note?: string } } } }>().result.intent;
+  assert.equal(cleared.quantity, null);
+  assert.equal(cleared.quantityStatus, "incomplete");
+  assert.equal(cleared.origin.note, undefined);
+
+  const list = await app.inject({ method: "GET", url: "/shopping/intents", headers: headers() });
+  assert.deepEqual(list.json<{ intents: Array<{ id: string }> }>().intents.map(item => item.id), [original.id]);
+  for (const table of ["purchases", "stock_movements", "price_observations", "stock_lots"]) {
+    const records = await db.query<{ count: number } & Record<string, unknown>>(`SELECT count(*)::int AS count FROM ${table}`);
+    assert.equal(records.rows[0]?.count, 0, table);
+  }
+});
+
 test("explicit shopping intent is household-scoped, replay-safe, and resolves without creating purchase evidence", async (context) => {
   const { app, db } = await createTestServer();
   context.after(() => app.close());

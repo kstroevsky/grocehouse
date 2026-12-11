@@ -47,6 +47,23 @@ export function createShoppingActions(runtime: ShoppingActionsRuntime) {
     }, "Shopping item updated"));
   }
 
+  async function edit(
+    intentId: string,
+    expectedUpdatedAt: string,
+    quantity: { value: number; unit: Unit } | null,
+    note: string | null,
+  ): Promise<void> {
+    await runtime.runBusy(() => submit({
+      action: "edit", intentId,
+      request: {
+        ...requestIdentity("shopping-intent-edit"),
+        expectedUpdatedAt,
+        quantity,
+        note: note?.trim() || null,
+      },
+    }, "Shopping item details saved"));
+  }
+
   async function save(productId: string, unit: Unit, minimum: number, target?: number): Promise<void> {
     await runtime.runBusy(() => submit({
       action: "save_rule", productId,
@@ -71,5 +88,5 @@ export function createShoppingActions(runtime: ShoppingActionsRuntime) {
     }, "Shopping list refreshed"));
   }
 
-  return { load, add, resolve, save, remove, refresh };
+  return { load, add, resolve, edit, save, remove, refresh };
 }

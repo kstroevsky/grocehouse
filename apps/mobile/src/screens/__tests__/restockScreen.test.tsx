@@ -87,6 +87,7 @@ function baseProps() {
     error: null,
     onAddProduct: jest.fn(),
     onResolve: jest.fn(),
+    onEdit: jest.fn(),
     onSave: jest.fn(),
     onRemove: jest.fn(),
     onRefresh: jest.fn(),
@@ -252,6 +253,40 @@ test("Shopping jumps directly to product entry without submitting an item", () =
   } finally {
     scrollTo.mockRestore();
   }
+});
+
+test("Shopping edits existing manual item details and can clear them without resolving the item", () => {
+  const props = baseProps();
+  const manualIntent: ShoppingIntent = { ...intent, origin: { kind: "explicit_user", note: "Original" } };
+  render(<RestockScreen {...props} intents={[manualIntent]} />);
+
+  fireEvent.press(screen.getByRole("button", { name: "Edit Whole milk shopping details" }));
+  fireEvent.changeText(screen.getByLabelText("Edit quantity for Whole milk"), "1,5");
+  fireEvent.press(screen.getByRole("button", { name: "Edit unit kg for Whole milk" }));
+  fireEvent.changeText(screen.getByLabelText("Edit note for Whole milk"), "  Fresh  ");
+  fireEvent.press(screen.getByRole("button", { name: "Save Whole milk shopping details" }));
+
+  expect(props.onEdit).toHaveBeenCalledWith("intent-milk", manualIntent.updatedAt, { value: 1.5, unit: "kg" }, "Fresh");
+  expect(props.onResolve).not.toHaveBeenCalled();
+
+  fireEvent.press(screen.getByRole("button", { name: "Edit Whole milk shopping details" }));
+  fireEvent.changeText(screen.getByLabelText("Edit quantity for Whole milk"), "");
+  fireEvent.changeText(screen.getByLabelText("Edit note for Whole milk"), "");
+  fireEvent.press(screen.getByRole("button", { name: "Save Whole milk shopping details" }));
+  expect(props.onEdit).toHaveBeenLastCalledWith("intent-milk", manualIntent.updatedAt, null, null);
+});
+
+test("Shopping prevents invalid detail edits and preserves generated intent provenance", () => {
+  const props = baseProps();
+  const manualIntent: ShoppingIntent = { ...intent, origin: { kind: "explicit_user" } };
+  render(<RestockScreen {...props} intents={[manualIntent, { ...intent, id: "generated", origin: { kind: "recipe" } }]} />);
+
+  expect(screen.queryByRole("button", { name: "Edit generated shopping details" })).toBeNull();
+  fireEvent.press(screen.getByRole("button", { name: "Edit Whole milk shopping details" }));
+  fireEvent.changeText(screen.getByLabelText("Edit quantity for Whole milk"), "-3");
+  expect(screen.getByRole("button", { name: "Save Whole milk shopping details" })).toBeDisabled();
+  fireEvent.press(screen.getByRole("button", { name: "Cancel editing Whole milk" }));
+  expect(props.onEdit).not.toHaveBeenCalled();
 });
 
 test("Shopping without active items shows product entry without a jump link", () => {

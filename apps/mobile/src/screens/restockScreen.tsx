@@ -146,6 +146,137 @@ function RuleEditor(props: {
   );
 }
 
+function ShoppingIntentCard(props: {
+  intent: ShoppingIntent;
+  busy: boolean;
+  onResolve(intentId: string, resolution: ShoppingResolution): void;
+  onEdit(intentId: string, expectedUpdatedAt: string, quantity: { value: number; unit: Unit } | null, note: string | null): void;
+}) {
+  const { intent } = props;
+  const [editing, setEditing] = useState(false);
+  const [expectedUpdatedAt, setExpectedUpdatedAt] = useState(intent.updatedAt);
+  const [quantityInput, setQuantityInput] = useState("");
+  const [unit, setUnit] = useState<Unit>("piece");
+  const [noteInput, setNoteInput] = useState("");
+  const enteredQuantity = quantityInput.trim();
+  const parsedQuantity = enteredQuantity ? shoppingQuantity(enteredQuantity) : undefined;
+  const trimmedNote = noteInput.trim();
+  const availableUnits = shoppingUnits.includes(unit) ? shoppingUnits : [unit, ...shoppingUnits];
+  const valid = parsedQuantity !== null && trimmedNote.length <= 1000;
+  const changed = (
+    (parsedQuantity ?? null) !== (intent.quantity?.value ?? null)
+    || (parsedQuantity !== undefined && unit !== intent.quantity?.unit)
+    || trimmedNote !== (typeof intent.origin.note === "string" ? intent.origin.note : "")
+  );
+
+  function openEditor() {
+    setExpectedUpdatedAt(intent.updatedAt);
+    setQuantityInput(intent.quantity ? String(intent.quantity.value) : "");
+    setUnit(intent.quantity?.unit ?? "piece");
+    setNoteInput(typeof intent.origin.note === "string" ? intent.origin.note : "");
+    setEditing(true);
+  }
+
+  return (
+    <View style={styles.card}>
+      <Text style={styles.itemName}>{intent.productName}</Text>
+      <Text style={styles.strong}>
+        {intent.quantity ? `Need ${quantity(intent.quantity.value, intent.quantity.unit)}` : "Quantity not set"}
+      </Text>
+      <Text style={styles.note}>Source · {shoppingOriginLabel(intent.origin.kind)}</Text>
+      {intent.quantityStatus !== "exact" ? <Text style={styles.note}>Quantity status · {intent.quantityStatus}</Text> : null}
+      {typeof intent.origin.note === "string" ? <Text style={styles.note}>{intent.origin.note}</Text> : null}
+      <View style={[styles.correctionRow, { flexWrap: "wrap" }]}>
+        <SmallButton
+          label={`Mark ${intent.productName} bought`}
+          text="Bought"
+          disabled={props.busy}
+          onPress={() => props.onResolve(intent.id, "completed")}
+        />
+        <SmallButton
+          label={`Remove ${intent.productName} as no longer needed`}
+          text="Not needed"
+          disabled={props.busy}
+          onPress={() => props.onResolve(intent.id, "no_longer_needed")}
+        />
+        <SmallButton
+          label={`Dismiss ${intent.productName}`}
+          text="Dismiss"
+          disabled={props.busy}
+          onPress={() => props.onResolve(intent.id, "dismissed")}
+        />
+        {intent.origin.kind === "explicit_user" ? (
+          <SmallButton
+            label={`Edit ${intent.productName} shopping details`}
+            text={editing ? "Editing" : "Edit"}
+            disabled={props.busy || editing}
+            onPress={openEditor}
+          />
+        ) : null}
+      </View>
+      {editing ? (
+        <View style={{ gap: 10 }}>
+          <Text style={styles.strong}>Quantity (optional)</Text>
+          <TextInput
+            accessibilityLabel={`Edit quantity for ${intent.productName}`}
+            keyboardType="decimal-pad"
+            placeholder="Leave empty to clear quantity"
+            value={quantityInput}
+            onChangeText={setQuantityInput}
+            editable={!props.busy}
+            style={styles.productSearch}
+          />
+          <Text style={styles.note}>Unit (used when quantity is entered)</Text>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+            {availableUnits.map((option) => (
+              <Pressable
+                key={option}
+                accessibilityRole="button"
+                accessibilityLabel={`Edit unit ${option} for ${intent.productName}`}
+                accessibilityState={{ selected: unit === option, disabled: props.busy }}
+                disabled={props.busy}
+                onPress={() => setUnit(option)}
+                style={[styles.choiceButton, unit === option && styles.choiceButtonSelected, { minWidth: 72, flexGrow: 1, alignItems: "center" }]}
+              >
+                <Text style={styles.strong}>{option}</Text>
+              </Pressable>
+            ))}
+          </View>
+          <Text style={styles.strong}>Note (optional)</Text>
+          <TextInput
+            accessibilityLabel={`Edit note for ${intent.productName}`}
+            placeholder="Leave empty to clear note"
+            multiline
+            value={noteInput}
+            onChangeText={setNoteInput}
+            editable={!props.busy}
+            style={[styles.productSearch, { minHeight: 72, textAlignVertical: "top" }]}
+          />
+          {parsedQuantity === null ? <Text accessibilityRole="alert" style={styles.error}>Enter a positive quantity.</Text> : null}
+          {trimmedNote.length > 1000 ? <Text accessibilityRole="alert" style={styles.error}>Note must be 1,000 characters or fewer.</Text> : null}
+          <View style={[styles.correctionRow, { flexWrap: "wrap" }]}>
+            <SmallButton
+              label={`Save ${intent.productName} shopping details`}
+              text="Save details"
+              disabled={props.busy || !valid || !changed}
+              onPress={() => {
+                props.onEdit(intent.id, expectedUpdatedAt, parsedQuantity ? { value: parsedQuantity, unit } : null, trimmedNote || null);
+                setEditing(false);
+              }}
+            />
+            <SmallButton
+              label={`Cancel editing ${intent.productName}`}
+              text="Cancel"
+              disabled={props.busy}
+              onPress={() => setEditing(false)}
+            />
+          </View>
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
 export function RestockScreen(props: {
   pantry: readonly PantryItem[];
   products: readonly ProductOption[];
@@ -160,6 +291,7 @@ export function RestockScreen(props: {
   error: string | null;
   onAddProduct(productId: string, quantity?: { value: number; unit: Unit }, note?: string): void;
   onResolve(intentId: string, resolution: ShoppingResolution): void;
+  onEdit(intentId: string, expectedUpdatedAt: string, quantity: { value: number; unit: Unit } | null, note: string | null): void;
   onSave(productId: string, unit: Unit, minimum: number, target?: number): void;
   onRemove(productId: string): void;
   onRefresh(): void;
@@ -256,35 +388,7 @@ export function RestockScreen(props: {
         <Text style={styles.sectionTitle}>Shopping list</Text>
         {props.intents.length === 0 ? <Text style={styles.empty}>The household shopping list is empty.</Text> : null}
         {props.intents.map((intent) => (
-          <View style={styles.card} key={intent.id}>
-            <Text style={styles.itemName}>{intent.productName}</Text>
-            <Text style={styles.strong}>
-              {intent.quantity ? `Need ${quantity(intent.quantity.value, intent.quantity.unit)}` : "Quantity not set"}
-            </Text>
-            <Text style={styles.note}>Source · {shoppingOriginLabel(intent.origin.kind)}</Text>
-            {intent.quantityStatus !== "exact" ? <Text style={styles.note}>Quantity status · {intent.quantityStatus}</Text> : null}
-            {typeof intent.origin.note === "string" ? <Text style={styles.note}>{intent.origin.note}</Text> : null}
-            <View style={[styles.correctionRow, { flexWrap: "wrap" }]}>
-              <SmallButton
-                label={`Mark ${intent.productName} bought`}
-                text="Bought"
-                disabled={props.busy}
-                onPress={() => props.onResolve(intent.id, "completed")}
-              />
-              <SmallButton
-                label={`Remove ${intent.productName} as no longer needed`}
-                text="Not needed"
-                disabled={props.busy}
-                onPress={() => props.onResolve(intent.id, "no_longer_needed")}
-              />
-              <SmallButton
-                label={`Dismiss ${intent.productName}`}
-                text="Dismiss"
-                disabled={props.busy}
-                onPress={() => props.onResolve(intent.id, "dismissed")}
-              />
-            </View>
-          </View>
+          <ShoppingIntentCard key={intent.id} intent={intent} busy={props.busy} onResolve={props.onResolve} onEdit={props.onEdit} />
         ))}
         <Button label="Refresh shopping" secondary disabled={props.busy} onPress={props.onRefresh} />
 

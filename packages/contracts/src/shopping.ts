@@ -55,6 +55,16 @@ export const resolveShoppingIntentRequestSchema = z.object({
 
 export type ResolveShoppingIntentRequest = z.infer<typeof resolveShoppingIntentRequestSchema>;
 
+export const updateShoppingIntentRequestSchema = z.object({
+  operationId: z.string().min(8),
+  expectedUpdatedAt: z.string().datetime(),
+  quantity: quantitySchema.nullable(),
+  note: z.string().trim().min(1).max(1000).nullable(),
+  eventAt: z.string().datetime().optional(),
+});
+
+export type UpdateShoppingIntentRequest = z.infer<typeof updateShoppingIntentRequestSchema>;
+
 export const minimumStockRuleRequestSchema = z.object({
   operationId: z.string().min(8),
   minimum: quantitySchema,

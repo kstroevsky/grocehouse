@@ -3,6 +3,7 @@ import type {
   CreateDepletionShoppingIntentRequest,
   CreateShoppingIntentRequest,
   ResolveShoppingIntentRequest,
+  UpdateShoppingIntentRequest,
 } from "@groceries/contracts";
 import type {
   DerivedShoppingRequirement,
@@ -63,6 +64,10 @@ export interface ShoppingIntentCreateResult extends JsonObject {
 }
 
 export interface ShoppingIntentResolveResult extends JsonObject {
+  intent: ShoppingIntent;
+}
+
+export interface ShoppingIntentUpdateResult extends JsonObject {
   intent: ShoppingIntent;
 }
 
@@ -517,6 +522,80 @@ export async function createRecipeShoppingIntents(
 
     const intents = await queryShoppingIntents(tx, access.householdId, { includeResolved: true, ids: [...intentIds] });
     const result: ShoppingIntentCreateResult = { intents };
+    await commitOperation(tx, storageOperationId, access.householdId, result);
+    return result;
+  });
+}
+
+export async function updateShoppingIntent(
+  db: Database,
+  access: AccessContext,
+  intentId: string,
+  body: UpdateShoppingIntentRequest,
+): Promise<ShoppingIntentUpdateResult> {
+  const storageOperationId = operationStorageId(access.householdId, body.operationId);
+  const hash = payloadHash({
+    kind: "shopping_intent_update_explicit",
+    intentId,
+    expectedUpdatedAt: body.expectedUpdatedAt,
+    quantity: body.quantity,
+    note: body.note,
+    eventAt: body.eventAt ?? null,
+  });
+
+  return db.transaction(async (tx) => {
+    await lockOperationKey(tx, storageOperationId);
+    const prior = await readExistingOperation(tx, access.householdId, body.operationId, hash);
+    if (prior) return prior as ShoppingIntentUpdateResult;
+
+    const existing = await tx.query<{
+      state: ShoppingIntentState;
+      origin_kind: ShoppingOriginKind;
+      origin_json: JsonObject | string;
+      updated_at: string | Date;
+    } & Record<string, unknown>>(
+      `SELECT state, origin_kind, origin_json, updated_at
+         FROM shopping_intents
+        WHERE id=$1 AND household_id=$2
+        FOR UPDATE`,
+      [intentId, access.householdId],
+    );
+    const row = existing.rows[0];
+    if (!row) throw apiError(404, `Shopping intent ${intentId} was not found`);
+    if (row.state !== "active") throw apiError(409, `Shopping intent ${intentId} is already resolved`);
+    if (row.origin_kind !== "explicit_user") {
+      throw apiError(409, "Only manually added shopping items can be edited");
+    }
+    if (iso(row.updated_at) !== body.expectedUpdatedAt) {
+      throw apiError(409, "Shopping item changed. Refresh Shopping before editing it again");
+    }
+
+    const origin = { ...jsonObject(row.origin_json) };
+    if (body.note) origin.note = body.note;
+    else delete origin.note;
+
+    const eventAt = body.eventAt ?? new Date().toISOString();
+    await insertOperation(tx, storageOperationId, access, body.operationId, "shopping_intent_update_explicit", hash, eventAt);
+    await tx.query(
+      `UPDATE shopping_intents
+          SET origin_json=$3::jsonb, quantity=$4, unit=$5,
+              quantity_status=$6,
+              updated_at=GREATEST($7::timestamptz, updated_at + interval '1 millisecond')
+        WHERE id=$1 AND household_id=$2`,
+      [
+        intentId,
+        access.householdId,
+        JSON.stringify(origin),
+        body.quantity?.value ?? null,
+        body.quantity?.unit ?? null,
+        body.quantity ? "exact" : "incomplete",
+        eventAt,
+      ],
+    );
+    const intent = (await queryShoppingIntents(tx, access.householdId, {
+      includeResolved: true, ids: [intentId],
+    }))[0]!;
+    const result: ShoppingIntentUpdateResult = { intent };
     await commitOperation(tx, storageOperationId, access.householdId, result);
     return result;
   });

@@ -8,6 +8,7 @@ import {
   minimumStockRuleRequestSchema,
   refreshMinimumStockRequestSchema,
   resolveShoppingIntentRequestSchema,
+  updateShoppingIntentRequestSchema,
 } from "@groceries/contracts";
 
 const operationId = "operation-0001";
@@ -20,6 +21,20 @@ test("shopping intents preserve optional quantity and note fields", () => {
     resolveShoppingIntentRequestSchema.parse({ operationId, resolution: "completed" }),
     { operationId, resolution: "completed" },
   );
+});
+
+test("shopping detail edit requires concurrency version and explicit quantity and note values", () => {
+  const request = {
+    operationId,
+    expectedUpdatedAt: "2026-12-11T12:00:00.000Z",
+    quantity: null,
+    note: null,
+  };
+  assert.deepEqual(updateShoppingIntentRequestSchema.parse(request), request);
+  assert.equal(updateShoppingIntentRequestSchema.safeParse({ ...request, quantity: undefined }).success, false);
+  assert.equal(updateShoppingIntentRequestSchema.safeParse({ ...request, expectedUpdatedAt: undefined }).success, false);
+  assert.equal(updateShoppingIntentRequestSchema.safeParse({ ...request, quantity: { value: 0, unit: "piece" } }).success, false);
+  assert.equal(updateShoppingIntentRequestSchema.safeParse({ ...request, note: "x".repeat(1001) }).success, false);
 });
 
 test("recipe shopping rejects duplicate override paths", () => {

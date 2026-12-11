@@ -92,3 +92,24 @@ test("explicit Shopping details remain exact in the durable command across units
   assert.deepEqual(pending.commands[0].action === "create" && pending.commands[0].request.note, "For Sunday");
   assert.deepEqual(pending.messages, []);
 });
+
+test("Shopping edit preserves a versioned item change through its durable command", async () => {
+  const state = setup();
+  await state.actions.edit("intent-milk", "2026-12-11T10:00:00.000Z", { value: 1.5, unit: "kg" }, "  Fresh  ");
+  assert.deepEqual(state.commands[0], {
+    action: "edit", intentId: "intent-milk",
+    request: {
+      operationId: "shopping-intent-edit-1",
+      eventAt: state.commands[0]?.request.eventAt,
+      expectedUpdatedAt: "2026-12-11T10:00:00.000Z",
+      quantity: { value: 1.5, unit: "kg" },
+      note: "Fresh",
+    },
+  });
+  assert.deepEqual(state.messages, ["Shopping item details saved"]);
+
+  const pending = setup(false, false);
+  await pending.actions.edit("intent-milk", "2026-12-11T10:00:00.000Z", null, null);
+  assert.equal(pending.commands[0]?.action, "edit");
+  assert.deepEqual(pending.messages, []);
+});

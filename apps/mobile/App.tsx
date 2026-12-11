@@ -1181,6 +1181,7 @@ function HouseholdApp(props: {
       error={actionFeedback.error}
       onAddProduct={(productId, quantity, note) => void shoppingActions.add(productId, quantity, note)}
       onResolve={(intentId, resolution) => void shoppingActions.resolve(intentId, resolution)}
+      onEdit={(intentId, expectedUpdatedAt, quantity, note) => void shoppingActions.edit(intentId, expectedUpdatedAt, quantity, note)}
       onSave={(productId, unit, minimum, target) => void shoppingActions.save(productId, unit, minimum, target)}
       onRemove={(productId) => void shoppingActions.remove(productId)}
       onRefresh={() => void shoppingActions.refresh()}
