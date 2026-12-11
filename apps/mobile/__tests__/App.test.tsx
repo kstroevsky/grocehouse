@@ -1070,6 +1070,7 @@ test("Shopping recovers a rejected duplicate addition without resending it or lo
   fireEvent.press(screen.getByRole("button", { name: "Keep existing item and continue" }));
   await waitFor(() => expect(fetchShoppingIntents).toHaveBeenCalledTimes(2));
   await screen.findByText("Source · Household addition");
+  expect(screen.getByText("Added by another household member")).toBeTruthy();
   fireEvent.changeText(screen.getByLabelText("Shopping product search"), pantryItem.displayName);
   expect(screen.getByRole("button", { name: `${pantryItem.displayName} already on shopping list` })).toBeDisabled();
   expect(createShoppingIntent).toHaveBeenCalledTimes(1);

@@ -88,6 +88,7 @@ const recurringSuggestion: RecurringShoppingSuggestion = {
 function baseProps() {
   return {
     pantry,
+    currentMemberId: "member-1",
     products,
     rules: [rule],
     intents: [intent],
@@ -170,6 +171,23 @@ test("Shopping reveals additional matching household products and resets the res
   expect(screen.getByText("Showing 8 of 11 matching household products")).toBeTruthy();
   view.rerender(<RestockScreen {...props} products={[...products, ...oatProducts]} busy />);
   expect(screen.getByRole("button", { name: "Show more matching products" })).toBeDisabled();
+});
+
+test("Shopping identifies who added a manual household item", () => {
+  const props = baseProps();
+  const manualIntent: ShoppingIntent = {
+    ...intent,
+    origin: { kind: "explicit_user" },
+  };
+  const view = render(<RestockScreen {...props} intents={[manualIntent]} />);
+  expect(screen.getByText("Added by you")).toBeTruthy();
+
+  view.rerender(<RestockScreen {...props} intents={[{ ...manualIntent, createdByMemberId: "member-2" }]} />);
+  expect(screen.getByText("Added by another household member")).toBeTruthy();
+  expect(screen.queryByText("Added by you")).toBeNull();
+
+  view.rerender(<RestockScreen {...props} intents={[intent]} />);
+  expect(screen.queryByText("Added by another household member")).toBeNull();
 });
 
 test("manual Shopping product creation validates names and respects busy state", () => {

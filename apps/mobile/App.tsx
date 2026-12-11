@@ -1225,6 +1225,7 @@ function HouseholdApp(props: {
 
   if (screen === "restock") {
     return <RestockScreen
+      currentMemberId={access.memberId}
       pantry={householdState.pantry}
       products={householdState.products}
       rules={minimumStockRules}

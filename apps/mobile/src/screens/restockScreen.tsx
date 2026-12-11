@@ -150,6 +150,7 @@ function RuleEditor(props: {
 
 function ShoppingIntentCard(props: {
   intent: ShoppingIntent;
+  currentMemberId: string;
   busy: boolean;
   onResolve(intentId: string, resolution: ShoppingResolution): void;
   onEdit(intentId: string, expectedUpdatedAt: string, quantity: { value: number; unit: Unit } | null, note: string | null): void;
@@ -186,6 +187,11 @@ function ShoppingIntentCard(props: {
         {intent.quantity ? `Need ${quantity(intent.quantity.value, intent.quantity.unit)}` : "Quantity not set"}
       </Text>
       <Text style={styles.note}>Source · {shoppingOriginLabel(intent.origin.kind)}</Text>
+      {intent.origin.kind === "explicit_user" ? (
+        <Text style={styles.note}>{intent.createdByMemberId === props.currentMemberId
+          ? "Added by you"
+          : "Added by another household member"}</Text>
+      ) : null}
       {intent.quantityStatus !== "exact" ? <Text style={styles.note}>Quantity status · {intent.quantityStatus}</Text> : null}
       {typeof intent.origin.note === "string" ? <Text style={styles.note}>{intent.origin.note}</Text> : null}
       <View style={[styles.correctionRow, { flexWrap: "wrap" }]}>
@@ -281,6 +287,7 @@ function ShoppingIntentCard(props: {
 
 export function RestockScreen(props: {
   pantry: readonly PantryItem[];
+  currentMemberId: string;
   products: readonly ProductOption[];
   rules: readonly MinimumStockRule[];
   intents: readonly ShoppingIntent[];
@@ -501,7 +508,7 @@ export function RestockScreen(props: {
           <Text style={styles.empty}>No shopping items match this filter.</Text>
         ) : null}
         {visibleIntents.map((intent) => (
-          <ShoppingIntentCard key={intent.id} intent={intent} busy={props.busy} onResolve={props.onResolve} onEdit={props.onEdit} />
+          <ShoppingIntentCard key={intent.id} intent={intent} currentMemberId={props.currentMemberId} busy={props.busy} onResolve={props.onResolve} onEdit={props.onEdit} />
         ))}
         <Button label="Refresh shopping" secondary disabled={props.busy} onPress={props.onRefresh} />
 
