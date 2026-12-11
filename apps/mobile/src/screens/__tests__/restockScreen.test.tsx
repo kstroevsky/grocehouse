@@ -147,6 +147,31 @@ test("unknown shopping products can be created beside partial matches, then adde
   expect(screen.getByRole("button", { name: "Whole milk already on shopping list" })).toBeDisabled();
 });
 
+test("Shopping reveals additional matching household products and resets the result window for new searches", () => {
+  const props = baseProps();
+  const oatProducts: ProductOption[] = Array.from({ length: 11 }, (_, index) => {
+    const number = String(index + 1).padStart(2, "0");
+    return { id: `oat-${number}`, kind: "generic", displayName: `Oat product ${number}` };
+  });
+  const view = render(<RestockScreen {...props} products={[...products, ...oatProducts]} />);
+
+  fireEvent.changeText(screen.getByLabelText("Shopping product search"), "oat");
+  expect(screen.getByText("Showing 8 of 11 matching household products")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Add Oat product 09" })).toBeNull();
+  fireEvent.press(screen.getByRole("button", { name: "Show more matching products" }));
+  fireEvent.press(screen.getByRole("button", { name: "Add Oat product 11" }));
+  expect(props.onAddProduct).toHaveBeenCalledWith("oat-11", undefined, undefined);
+  expect(screen.getByText("Showing 11 of 11 matching household products")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Show more matching products" })).toBeNull();
+
+  fireEvent.changeText(screen.getByLabelText("Shopping product search"), "oat product 11");
+  expect(screen.queryByText(/matching household products/)).toBeNull();
+  fireEvent.changeText(screen.getByLabelText("Shopping product search"), "oat");
+  expect(screen.getByText("Showing 8 of 11 matching household products")).toBeTruthy();
+  view.rerender(<RestockScreen {...props} products={[...products, ...oatProducts]} busy />);
+  expect(screen.getByRole("button", { name: "Show more matching products" })).toBeDisabled();
+});
+
 test("manual Shopping product creation validates names and respects busy state", () => {
   const props = baseProps();
   const view = render(<RestockScreen {...props} />);

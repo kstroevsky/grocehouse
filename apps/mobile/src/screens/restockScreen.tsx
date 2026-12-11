@@ -314,6 +314,7 @@ export function RestockScreen(props: {
   const [listSource, setListSource] = useState<"all" | "manual" | "automatic">("all");
   const [sortAlphabetically, setSortAlphabetically] = useState(false);
   const [productSearch, setProductSearch] = useState("");
+  const [visibleProductCount, setVisibleProductCount] = useState(8);
   const [scannerOpen, setScannerOpen] = useState(false);
   const [scanError, setScanError] = useState<string | null>(null);
   const [detailsExpanded, setDetailsExpanded] = useState(false);
@@ -355,8 +356,8 @@ export function RestockScreen(props: {
           : product.displayName.toLocaleLowerCase().includes(normalizedSearch)
             || product.barcode?.includes(newProductName))
         .sort((left, right) => left.displayName.localeCompare(right.displayName) || left.id.localeCompare(right.id))
-        .slice(0, 8)
     : [];
+  const visibleProducts = matchingProducts.slice(0, visibleProductCount);
   const exactProductExists = props.products.some(
     (product) => product.displayName.trim().replace(/\s+/g, " ").toLocaleLowerCase() === normalizedSearch,
   );
@@ -514,6 +515,7 @@ export function RestockScreen(props: {
           value={productSearch}
           onChangeText={(text) => {
             setProductSearch(text);
+            setVisibleProductCount(8);
             setScanError(null);
           }}
           autoCorrect={false}
@@ -536,6 +538,7 @@ export function RestockScreen(props: {
             onScanned={({ value, barcodeType }) => {
               try {
                 setProductSearch(normalizeGtin(value, barcodeType));
+                setVisibleProductCount(8);
                 setScanError(null);
               } catch (reason) {
                 setScanError(reason instanceof Error ? reason.message : "Unable to read scanned barcode.");
@@ -545,7 +548,10 @@ export function RestockScreen(props: {
         ) : null}
         {scanError ? <Text accessibilityRole="alert" style={styles.error}>{scanError}</Text> : null}
         {productSearch ? (
-          <Button label="Clear product search" secondary disabled={props.busy} onPress={() => setProductSearch("")} />
+          <Button label="Clear product search" secondary disabled={props.busy} onPress={() => {
+            setProductSearch("");
+            setVisibleProductCount(8);
+          }} />
         ) : null}
         {!hasAddDetails ? (
           <Button
@@ -647,7 +653,7 @@ export function RestockScreen(props: {
             />
           </>
         ) : null}
-        {matchingProducts.map((product) => {
+        {visibleProducts.map((product) => {
           const active = activeProductIds.has(product.id);
           return (
             <View style={styles.card} key={product.id}>
@@ -662,6 +668,17 @@ export function RestockScreen(props: {
             </View>
           );
         })}
+        {matchingProducts.length > 8 ? (
+          <Text style={styles.note}>Showing {visibleProducts.length} of {matchingProducts.length} matching household products</Text>
+        ) : null}
+        {matchingProducts.length > visibleProductCount ? (
+          <Button
+            label="Show more matching products"
+            secondary
+            disabled={props.busy}
+            onPress={() => setVisibleProductCount((count) => count + 8)}
+          />
+        ) : null}
 
         <Text style={styles.sectionTitle}>Recurring suggestions</Text>
         {props.recurringSuggestions.length === 0 ? <Text style={styles.empty}>No recurring purchase suggestions yet.</Text> : null}
