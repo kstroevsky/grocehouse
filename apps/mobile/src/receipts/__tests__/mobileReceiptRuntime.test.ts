@@ -79,6 +79,7 @@ function actionBindings() {
       await work();
       return true;
     },
+    isCachedReview: () => false,
     hasDraft: () => true,
     media: {
       requestCameraPermission: async () => ({ granted: true }),
@@ -114,6 +115,15 @@ test("mobile receipt runtime composes media and review actions from one workflow
   ]);
 });
 
+test("mobile receipt runtime blocks saved-offline review confirmation", async () => {
+  const state = actionBindings();
+  state.bindings.isCachedReview = () => true;
+  const runtime = createMobileReceiptRuntimeFromBindings(state.bindings);
+
+  await runtime.reviewActions?.confirmPurchase();
+  assert.deepEqual(state.events, []);
+});
+
 test("mobile receipt recovery evidence stays available without database-backed workflows", async () => {
   const fetch = deferred<RecoveryPhoto[]>();
   const replaced: Array<{ draftId: string; photos: RecoveryPhoto[] }> = [];
@@ -122,6 +132,7 @@ test("mobile receipt recovery evidence stays available without database-backed w
   const runtime = createMobileReceiptRuntimeFromBindings({
     workflows: null,
     runBusy: async () => false,
+    isCachedReview: () => false,
     hasDraft: () => false,
     media: {
       requestCameraPermission: async () => ({ granted: false }),
@@ -204,6 +215,7 @@ function runtimeBindingsWithoutActions(): MobileReceiptRuntimeBindings {
   return {
     workflows: null,
     runBusy: async () => false,
+    isCachedReview: () => false,
     hasDraft: () => false,
     media: {
       requestCameraPermission: async () => ({ granted: false }),

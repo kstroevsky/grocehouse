@@ -48,7 +48,7 @@ type MobileReceiptActionWorkflows = {
 export interface MobileReceiptRuntimeBindings {
   workflows: MobileReceiptActionWorkflows | null;
   runBusy(work: () => Promise<void>): Promise<boolean>;
-  isCachedReview?(): boolean;
+  isCachedReview(): boolean;
   hasDraft(): boolean;
   media: MobileReceiptMedia;
   fetchRecoveryPhotos: typeof fetchRecoveryPhotos;

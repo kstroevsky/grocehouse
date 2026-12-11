@@ -432,6 +432,8 @@ function HouseholdApp(props: {
     recoveryPhotoCount: () => receiptState.recoveryPhotos.length,
     setActiveSession: receiptState.setActiveSession,
     setActiveDraft: receiptState.setActiveDraft,
+    setCachedReview: receiptState.setCachedReview,
+    isCachedReview: receiptState.isCachedReview,
     updateActiveDraft: receiptState.updateActiveDraft,
     updateRecoveryPhotos: receiptState.updateRecoveryPhotos,
     setRecoveryUpload: receiptState.setRecoveryUpload,

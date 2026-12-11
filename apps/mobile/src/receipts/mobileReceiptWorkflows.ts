@@ -96,8 +96,8 @@ export interface MobileReceiptWorkflowState {
   recoveryPhotoCount(): number;
   setActiveSession(session: ReceiptSessionRow | null): void;
   setActiveDraft(draft: ReviewDraft | null): void;
-  setCachedReview?(cached: boolean): void;
-  isCachedReview?(): boolean;
+  setCachedReview(cached: boolean): void;
+  isCachedReview(): boolean;
   updateActiveDraft(draft: ReviewDraft): void;
   updateRecoveryPhotos(update: (current: RecoveryPhoto[]) => RecoveryPhoto[]): void;
   setRecoveryUpload(upload: PendingRecoveryUpload | null): void;
