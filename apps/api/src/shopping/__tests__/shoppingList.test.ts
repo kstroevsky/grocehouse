@@ -235,6 +235,72 @@ test("explicit shopping intent is household-scoped, replay-safe, and resolves wi
   assert.equal(purchases.rows[0]?.count, 0);
 });
 
+test("concurrent household manual additions keep one active intent and preserve retry identities", async (context) => {
+  const { app, db } = await createTestServer();
+  context.after(() => app.close());
+  await seed(db);
+  await db.query(
+    "INSERT INTO household_memberships(household_id,member_id) VALUES($1,$2)",
+    [householdOne, memberTwo],
+  );
+
+  const payloads = [
+    { operationId: "shopping-concurrent-manual-a", productId: "product:shopping-milk", quantity: { value: 1, unit: "l" }, note: "First request" },
+    { operationId: "shopping-concurrent-manual-b", productId: "product:shopping-milk", quantity: { value: 2, unit: "l" }, note: "Second request" },
+  ];
+  const responses = await Promise.all(payloads.map((payload, index) => app.inject({
+    method: "POST",
+    url: "/shopping/intents",
+    headers: headers(householdOne, index === 0 ? memberOne : memberTwo),
+    payload,
+  })));
+  assert.deepEqual(responses.map((response) => response.statusCode).sort(), [200, 409]);
+
+  const acceptedIndex = responses.findIndex((response) => response.statusCode === 200);
+  const rejectedIndex = 1 - acceptedIndex;
+  const accepted = responses[acceptedIndex]!;
+  assert.match(responses[rejectedIndex]!.body, /already on the Shopping list/);
+  const intent = accepted.json<{ result: { intents: Array<{ id: string; origin: { note: string }; quantity: { value: number } }> } }>()
+    .result.intents[0]!;
+  assert.equal(intent.origin.note, payloads[acceptedIndex]!.note);
+  assert.equal(intent.quantity.value, payloads[acceptedIndex]!.quantity.value);
+
+  const replay = await app.inject({
+    method: "POST", url: "/shopping/intents",
+    headers: headers(householdOne, acceptedIndex === 0 ? memberOne : memberTwo),
+    payload: payloads[acceptedIndex],
+  });
+  assert.equal(replay.statusCode, 200, replay.body);
+  assert.deepEqual(replay.json(), accepted.json());
+
+  const active = await app.inject({ method: "GET", url: "/shopping/intents", headers: headers() });
+  assert.deepEqual(active.json<{ intents: Array<{ id: string }> }>().intents.map((item) => item.id), [intent.id]);
+  const operations = await db.query<{ count: number }>(
+    "SELECT count(*)::int AS count FROM operation_intents WHERE household_id=$1",
+    [householdOne],
+  );
+  assert.equal(operations.rows[0]?.count, 1);
+
+  const otherHousehold = await app.inject({
+    method: "POST", url: "/shopping/intents", headers: headers(householdTwo, memberTwo),
+    payload: { operationId: "shopping-concurrent-manual-c", productId: "product:shopping-milk" },
+  });
+  assert.equal(otherHousehold.statusCode, 200, otherHousehold.body);
+
+  const resolved = await app.inject({
+    method: "POST", url: `/shopping/intents/${encodeURIComponent(intent.id)}/resolve`,
+    headers: headers(),
+    payload: { operationId: "shopping-concurrent-resolve", resolution: "completed" },
+  });
+  assert.equal(resolved.statusCode, 200, resolved.body);
+  const reattempt = await app.inject({
+    method: "POST", url: "/shopping/intents",
+    headers: headers(householdOne, rejectedIndex === 0 ? memberOne : memberTwo),
+    payload: payloads[rejectedIndex],
+  });
+  assert.equal(reattempt.statusCode, 200, reattempt.body);
+});
+
 test("recipe shopping materialization preserves shortage provenance and does not prune deliberate user intent", async (context) => {
   const { app, db } = await createTestServer();
   context.after(() => app.close());

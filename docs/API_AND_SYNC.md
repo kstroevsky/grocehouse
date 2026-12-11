@@ -32,6 +32,8 @@ The Shopping screen searches existing catalog items by product name or stored ba
 
 Creation is offered for product names without an exact catalog match. Creation requires a connection and refreshes the household product snapshot. **Create and add** then submits the existing durable Shopping create command with the entered quantity and note. **Create household product** makes the catalog item available in search for a separate **Add**. Catalog creation alone leaves Shopping, purchases and stock unchanged. Catalog creation is currently an online request, so it has no offline outbox entry. If refresh or Shopping submission fails after catalog creation, the catalog item remains available for a later explicit Add.
 
+`POST /shopping/intents` serializes manual additions for the same household and product. Once an active `explicit_user` intent exists, another operation key receives `409` with guidance to refresh Shopping. Exact replays of a previously committed key still return their stored result, and a rejected key can succeed after the prior intent is resolved. Recipe, stock-based, and other automatic shopping intents retain their independent provenance and aggregation rules.
+
 Mobile network failure after sending a write does **not** prove the server failed to commit. Separate `draft/queued`, `sending/unknown`, `confirmed`, `rejected`, `conflict`, and `needs-attention` states when a retryable write or offline UX needs them.
 
 For operations that can be resent (or have expensive/irreversible effects), design appropriate idempotency:

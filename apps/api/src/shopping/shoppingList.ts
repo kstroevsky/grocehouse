@@ -217,6 +217,17 @@ export async function createExplicitShoppingIntent(
     if (prior) return prior as ShoppingIntentCreateResult;
 
     await requireAccessibleProduct(tx, access.householdId, body.productId);
+    await lockOperationKey(tx, householdScopedId("shopping-explicit-product", access.householdId, body.productId));
+    const active = await tx.query<{ id: string } & Record<string, unknown>>(
+      `SELECT id FROM shopping_intents
+        WHERE household_id=$1 AND product_id=$2
+          AND origin_kind='explicit_user' AND state='active'
+        LIMIT 1`,
+      [access.householdId, body.productId],
+    );
+    if (active.rows[0]) {
+      throw apiError(409, "This product is already on the Shopping list. Refresh Shopping to review it.");
+    }
     const eventAt = body.eventAt ?? new Date().toISOString();
     const intentId = householdScopedId("shopping", access.householdId, body.operationId);
     await insertOperation(tx, storageOperationId, access, body.operationId, "shopping_intent_create_explicit", hash, eventAt);
