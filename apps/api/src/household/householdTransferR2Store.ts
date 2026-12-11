@@ -1,6 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
-  collectImport,
   createImportReader,
   createTransferMetadata,
   describeImport,
@@ -237,9 +236,6 @@ export function createR2HouseholdTransferStore(
       return { index, sizeBytes: buffer.length, sha256: sha256(buffer) };
     },
     openImport,
-    async readCompleteImport(householdId, sessionId) {
-      return collectImport(await openImport(householdId, sessionId));
-    },
   };
   return store;
 }

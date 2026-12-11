@@ -4,7 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
-  collectImport, createImportReader, createTransferMetadata, describeImport, descriptor, expectedChunkSize,
+  createImportReader, createTransferMetadata, describeImport, descriptor, expectedChunkSize,
   HOUSEHOLD_TRANSFER_MAX_ARCHIVE_BYTES, HOUSEHOLD_TRANSFER_SESSION_TTL_MS,
   HouseholdTransferArchiveTooLargeError, HouseholdTransferSessionConflictError,
   HouseholdTransferSessionNotFoundError, HouseholdTransferSessionValidationError,
@@ -284,9 +284,6 @@ export function createLocalHouseholdTransferStore(
     },
 
     openImport,
-    async readCompleteImport(householdId, sessionId) {
-      return collectImport(await openImport(householdId, sessionId));
-    },
   };
   return store;
 }

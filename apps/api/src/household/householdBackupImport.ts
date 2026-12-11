@@ -490,7 +490,11 @@ async function importHouseholdBackupTransaction(
       missing.set(table, missingRows);
     }
 
-    for (const table of HOUSEHOLD_BACKUP_TABLES) {
+    // Confirmed receipt candidates reference operation intents. Preserve the
+    // versioned backup table order for serialization, but insert their parent first.
+    const insertOrder: HouseholdBackupTable[] = HOUSEHOLD_BACKUP_TABLES.filter((table) => table !== "operation_intents");
+    insertOrder.splice(insertOrder.indexOf("receipt_line_candidates"), 0, "operation_intents");
+    for (const table of insertOrder) {
       const rows = rowsForInsert(table, missing.get(table) ?? []);
       for (const row of rows) {
         await insertRow(tx, table, row, liveSchemas[table]);

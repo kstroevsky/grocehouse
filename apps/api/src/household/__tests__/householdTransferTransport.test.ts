@@ -965,7 +965,6 @@ test("local import reader streams staged chunks and verifies the whole archive",
   const chunks: Buffer[] = [];
   for await (const chunk of reader.chunks) chunks.push(chunk);
   assert.deepEqual(chunks, [first, second]);
-  assert.deepEqual(await reopened.readCompleteImport(householdId, session.sessionId), expected);
 
   const corrupt = await store.createImport(householdId, { sizeBytes: expected.length, sha256: sha256(expected) });
   await store.writeImportChunk(householdId, corrupt.sessionId, 0, Buffer.alloc(first.length, 0x42));

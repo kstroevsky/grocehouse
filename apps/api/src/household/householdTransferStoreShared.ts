@@ -79,7 +79,6 @@ export interface HouseholdTransferStore {
     buffer: Buffer,
   ): Promise<HouseholdTransferChunkDescriptor>;
   openImport(householdId: string, sessionId: string): Promise<HouseholdTransferImportReader>;
-  readCompleteImport(householdId: string, sessionId: string): Promise<Buffer>;
 }
 
 export interface HouseholdTransferStoreOptions {
@@ -180,22 +179,6 @@ export function createImportReader(
     }
   }
   return { sizeBytes: metadata.sizeBytes, chunks: chunks(), readRange };
-}
-
-export async function collectImport(reader: HouseholdTransferImportReader): Promise<Buffer> {
-  const archive = Buffer.allocUnsafe(reader.sizeBytes);
-  let offset = 0;
-  for await (const chunk of reader.chunks) {
-    if (chunk.length > archive.length - offset) {
-      throw new HouseholdTransferSessionValidationError("Transfer archive exceeds its declared size");
-    }
-    chunk.copy(archive, offset);
-    offset += chunk.length;
-  }
-  if (offset !== archive.length) {
-    throw new HouseholdTransferSessionValidationError("Transfer archive does not match its declared size");
-  }
-  return archive;
 }
 
 export function parseMetadata(input: string): HouseholdTransferSessionMetadata {

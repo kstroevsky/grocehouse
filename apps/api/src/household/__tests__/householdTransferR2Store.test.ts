@@ -177,7 +177,7 @@ test("R2 import survives independent stores, paginated listing, concurrent repla
   assert.deepEqual(session.missingChunkIndexes, [0, 1, 2]);
   const reopened = createR2HouseholdTransferStore(bucket);
   await assert.rejects(reopened.writeImportChunk(otherHousehold, session.sessionId, 0, first), HouseholdTransferSessionNotFoundError);
-  await assert.rejects(reopened.readCompleteImport(householdId, session.sessionId), HouseholdTransferSessionConflictError);
+  await assert.rejects(reopened.openImport(householdId, session.sessionId), HouseholdTransferSessionConflictError);
   await assert.rejects(reopened.writeImportChunk(householdId, session.sessionId, 0, third), HouseholdTransferSessionValidationError);
   const writes = await Promise.all([
     source.writeImportChunk(householdId, session.sessionId, 0, first),
@@ -195,7 +195,6 @@ test("R2 import survives independent stores, paginated listing, concurrent repla
   const chunks: Buffer[] = [];
   for await (const chunk of reader.chunks) chunks.push(chunk);
   assert.deepEqual(chunks, [first, second, third]);
-  assert.deepEqual(await reopened.readCompleteImport(householdId, session.sessionId), expected);
 
   const competingSession = await source.createImport(householdId, {
     sizeBytes: first.length,
@@ -232,7 +231,6 @@ test("R2 import survives independent stores, paginated listing, concurrent repla
     for await (const chunk of corrupt.chunks) received += chunk.length;
   }, /SHA-256/);
   assert.equal(received, expected.length);
-  await assert.rejects(reopened.readCompleteImport(householdId, session.sessionId), /SHA-256/);
 });
 
 test("R2 sessions expire logically and failed exports are never partially published", async () => {

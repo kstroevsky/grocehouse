@@ -863,6 +863,107 @@ test("full transfer backup replaces pristine legacy seed identity in a separate 
   assert.equal(replay.existingRecords, Object.values(decoded.recordCounts).reduce((total, count) => total + count, 0));
 });
 
+test("full transfer backup restores confirmed receipt candidates after their operation intents", async (context) => {
+  const source = await createTestServer();
+  const target = await createTestServer();
+  const sourceMediaRoot = await mkdtemp(join(tmpdir(), "groceries-confirmed-source-"));
+  const targetMediaRoot = await mkdtemp(join(tmpdir(), "groceries-confirmed-target-"));
+  context.after(async () => {
+    await Promise.all([source.app.close(), target.app.close()]);
+    await Promise.all([
+      rm(sourceMediaRoot, { recursive: true, force: true }),
+      rm(targetMediaRoot, { recursive: true, force: true }),
+    ]);
+  });
+
+  await source.db.query(
+    `INSERT INTO receipt_sources(id, household_id, kind, original_name, sha256, retention_state, created_at)
+     VALUES('source:confirmed-transfer',$1,'fixture','confirmed.json','fixture:confirmed','active','2026-11-25T13:00:00Z')`,
+    [legacyHouseholdId],
+  );
+  await source.db.query(
+    `INSERT INTO receipt_drafts(
+       id, household_id, source_id, store_name, purchased_at, currency,
+       printed_total_minor, parser_provider, parser_version, status
+     ) VALUES(
+       'draft:confirmed-transfer',$1,'source:confirmed-transfer','QA Transfer',
+       '2026-11-25T13:00:00Z','EUR',199,'fixture','1','confirmed'
+     )`,
+    [legacyHouseholdId],
+  );
+  await source.db.query(
+    `INSERT INTO operation_intents(
+       id, household_id, client_operation_id, kind, payload_hash, state, original_event_at
+     ) VALUES(
+       'confirm:draft:confirmed-transfer',$1,'confirm-transfer-0001','confirm_purchase',
+       'fixture:confirmed','committed','2026-11-25T13:01:00Z'
+     )`,
+    [legacyHouseholdId],
+  );
+  await source.db.query(
+    `INSERT INTO receipt_line_candidates(
+       id, draft_id, sequence, raw_text, role, paid_minor, currency,
+       confirmation_state, confirmed_operation_id
+     ) VALUES(
+       'candidate:confirmed-transfer','draft:confirmed-transfer',0,'QA Transfer Apples',
+       'stock',199,'EUR','confirmed','confirm:draft:confirmed-transfer'
+     )`,
+  );
+  await source.db.query(
+    `INSERT INTO purchases(
+       id, household_id, operation_id, receipt_draft_id, store_name,
+       purchased_at, currency, printed_total_minor
+     ) VALUES(
+       'purchase:confirmed-transfer',$1,'confirm:draft:confirmed-transfer',
+       'draft:confirmed-transfer','QA Transfer','2026-11-25T13:00:00Z','EUR',199
+     )`,
+    [legacyHouseholdId],
+  );
+  await source.db.query(
+    `INSERT INTO purchase_lines(
+       id, purchase_id, source_candidate_id, sequence, raw_text, role, paid_minor, currency
+     ) VALUES(
+       'line:confirmed-transfer','purchase:confirmed-transfer','candidate:confirmed-transfer',
+       0,'QA Transfer Apples','stock',199,'EUR'
+     )`,
+  );
+
+  const decoded = decodeHouseholdTransferBackup(
+    await exportHouseholdTransferBackup(
+      source.db,
+      createLocalReceiptMediaStore(sourceMediaRoot),
+      legacyHouseholdId,
+      emptyPendingState(legacyMemberId),
+    ),
+    legacyHouseholdId,
+  );
+  const targetMediaStore = createLocalReceiptMediaStore(targetMediaRoot);
+  const imported = await importHouseholdTransferBackup(target.db, targetMediaStore, decoded);
+  assert.equal(imported.insertedByTable.operation_intents, 1);
+  assert.equal(imported.insertedByTable.receipt_line_candidates, 1);
+  assert.equal(imported.insertedByTable.purchases, 1);
+  assert.equal(imported.insertedByTable.purchase_lines, 1);
+
+  const restored = await target.db.query<{ candidate_id: string; operation_id: string; state: string }>(
+    `SELECT candidate.id AS candidate_id, intent.id AS operation_id, intent.state
+       FROM receipt_line_candidates candidate
+       JOIN operation_intents intent ON intent.id=candidate.confirmed_operation_id
+       JOIN purchase_lines line ON line.source_candidate_id=candidate.id
+       JOIN purchases purchase ON purchase.id=line.purchase_id AND purchase.operation_id=intent.id
+      WHERE candidate.id='candidate:confirmed-transfer'`,
+  );
+  assert.deepEqual(restored.rows, [{
+    candidate_id: "candidate:confirmed-transfer",
+    operation_id: "confirm:draft:confirmed-transfer",
+    state: "committed",
+  }]);
+
+  const replay = await importHouseholdTransferBackup(target.db, targetMediaStore, decoded);
+  assert.equal(replay.insertedRecords, 0);
+  assert.equal(replay.existingByTable.receipt_line_candidates, 1);
+  assert.equal(replay.existingByTable.operation_intents, 1);
+});
+
 test("full transfer backup keeps legacy seed conflicts when the destination is not pristine", async (context) => {
   const source = await createTestServer();
   const target = await createTestServer();
