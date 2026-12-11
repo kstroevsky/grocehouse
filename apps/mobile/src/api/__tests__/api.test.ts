@@ -183,6 +183,12 @@ test("exact Open Food Facts import uses household-scoped JSON transport and pres
       barcode: "4006381333932", product: null, cacheHit: true,
     });
   });
+  await withFetch(() => jsonResponse({ barcode: "042100005264", product: null, cacheHit: false }), async (requests) => {
+    assert.deepEqual(await importOpenFoodFactsProduct("04252614", "upc_e"), {
+      barcode: "042100005264", product: null, cacheHit: false,
+    });
+    assert.deepEqual(requestBody(requests[0]), { barcode: "04252614", barcodeType: "upc_e" });
+  });
   await withFetch(() => jsonResponse({ message: "Open Food Facts unavailable" }, 502), async () => {
     await assert.rejects(importOpenFoodFactsProduct("4006381333931"), (error: unknown) => (
       error instanceof ApiRequestError && error.status === 502

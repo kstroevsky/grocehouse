@@ -4,13 +4,27 @@ import {
   createManualProductRequestSchema,
   conversionProvenanceSchema,
   externalProductSearchRequestSchema,
+  externalProductImportRequestSchema,
   manualProductFieldRequestSchema,
+  normalizeGtin,
   productConversionEdgeRequestSchema,
   productUnitPreferencesRequestSchema,
   unitSchema,
   usdaMapRequestSchema,
   usdaSearchRequestSchema,
 } from "@groceries/contracts";
+
+test("scanned UPC-E codes use the same validated GTIN normalization as catalog imports", () => {
+  assert.equal(normalizeGtin("04252614", "upc_e"), "042100005264");
+  assert.equal(normalizeGtin(" 4006 3813-33931 "), "4006381333931");
+  assert.throws(() => normalizeGtin("04252615", "upc_e"), /check digit/);
+  assert.throws(() => normalizeGtin("24252614", "upc_e"), /number system/);
+  assert.deepEqual(
+    externalProductImportRequestSchema.parse({ barcode: "04252614", barcodeType: "upc_e" }),
+    { barcode: "04252614", barcodeType: "upc_e" },
+  );
+  assert.equal(externalProductImportRequestSchema.safeParse({ barcode: "04252614", barcodeType: "ean8" }).success, false);
+});
 
 test("manual household product names are normalized and limited to 150 characters", () => {
   assert.deepEqual(

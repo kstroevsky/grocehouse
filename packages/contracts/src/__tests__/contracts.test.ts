@@ -46,6 +46,7 @@ test("package root preserves every runtime schema export", () => {
     "correctStockRequestSchema",
     "createDepletionShoppingIntentRequestSchema",
     "createFixtureDraftRequestSchema",
+    "createManualProductRequestSchema",
     "createManualReceiptDraftRequestSchema",
     "createShoppingIntentRequestSchema",
     "createStocktakeRequestSchema",
@@ -56,6 +57,7 @@ test("package root preserves every runtime schema export", () => {
     "manualProductFieldRequestSchema",
     "minimumStockRuleRequestSchema",
     "moneySchema",
+    "normalizeGtin",
     "openLotRequestSchema",
     "parsePreparationCommand",
     "parseShoppingCommand",
@@ -73,6 +75,7 @@ test("package root preserves every runtime schema export", () => {
     "receiptLineQuantityCommandSchema",
     "receiptLineQuantityCorrectionSchema",
     "receiptLineRoleSchema",
+    "receiptPurchaseDateCommandSchema",
     "receiptRecoveryAssignmentRequestSchema",
     "receiptRecoveryCandidateRequestSchema",
     "receiptRetryActionRequestSchema",
@@ -106,12 +109,15 @@ test("package root preserves every runtime schema export", () => {
     "updateDraftLineQuantityRequestSchema",
     "updateDraftLineRequestSchema",
     "updateDraftPrintedTotalRequestSchema",
+    "updateDraftPurchaseDateRequestSchema",
+    "updateShoppingIntentRequestSchema",
     "updateStocktakeItemRequestSchema",
     "uploadStocktakeObservationQuerySchema",
     "usdaMapRequestSchema",
     "usdaSearchRequestSchema",
   ]);
-  const { parsePreparationCommand, parseShoppingCommand, ...schemas } = contracts;
+  const { normalizeGtin, parsePreparationCommand, parseShoppingCommand, ...schemas } = contracts;
+  assert.equal(typeof normalizeGtin, "function");
   assert.equal(typeof parsePreparationCommand, "function");
   assert.equal(typeof parseShoppingCommand, "function");
   for (const schema of Object.values(schemas)) {

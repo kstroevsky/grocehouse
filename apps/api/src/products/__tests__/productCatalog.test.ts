@@ -167,6 +167,36 @@ test("verified Open Food Facts import persists a catalogue product without mutat
   assert.deepEqual(after.json(), before.json());
 });
 
+test("Open Food Facts catalog import expands scanned UPC-E before exact lookup", async (context) => {
+  const barcodes: string[] = [];
+  const { app } = await createTestServer({
+    routeDependencies: {
+      lookupExactOpenFoodFactsProduct: async (_database, barcode) => {
+        barcodes.push(barcode);
+        return { barcode, product: null, cacheHit: false };
+      },
+    },
+  });
+  context.after(() => app.close());
+
+  const response = await app.inject({
+    method: "POST",
+    url: "/products/open-food-facts/import",
+    payload: { barcode: "04252614", barcodeType: "upc_e" },
+  });
+  assert.equal(response.statusCode, 200, response.body);
+  assert.deepEqual(response.json(), { barcode: "042100005264", product: null, cacheHit: false });
+  assert.deepEqual(barcodes, ["042100005264"]);
+
+  const unsupported = await app.inject({
+    method: "POST",
+    url: "/products/open-food-facts/import",
+    payload: { barcode: "04252614", barcodeType: "ean8" },
+  });
+  assert.equal(unsupported.statusCode, 400, unsupported.body);
+  assert.deepEqual(barcodes, ["042100005264"]);
+});
+
 test("Open Food Facts import validates GTINs and reports missing and failed lookups", async (context) => {
   const lookupCalls: string[] = [];
   const { app } = await createTestServer({

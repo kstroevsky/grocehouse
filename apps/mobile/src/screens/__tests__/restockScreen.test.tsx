@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react-native";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react-native";
 import { ScrollView, StyleSheet, TextInput } from "react-native";
 import type {
   MinimumStockRule,
@@ -8,6 +8,16 @@ import type {
   ShoppingIntent,
 } from "../../api";
 import { RestockScreen, restockEditors } from "../restockScreen";
+
+jest.mock("expo-camera", () => {
+  const React = require("react");
+  const { View } = require("react-native");
+  const permission = { granted: true, status: "granted", canAskAgain: true, expires: "never" };
+  return {
+    CameraView: (props: object) => React.createElement(View, { ...props, testID: "shopping-barcode-camera" }),
+    useCameraPermissions: () => [permission, jest.fn(async () => permission), jest.fn(async () => permission)],
+  };
+});
 
 const pantry: PantryItem[] = [{
   lotId: "lot-milk",
@@ -204,6 +214,52 @@ test("full barcodes require exact catalog barcodes even if a product name or lon
   expect(screen.getByRole("button", { name: "Find product by barcode 4006381333931" })).toBeEnabled();
   expect(screen.queryByRole("button", { name: "Add Long code" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Add 4006381333931" })).toBeNull();
+});
+
+test("Shopping camera scan fills exact barcode search and offers an existing product", async () => {
+  const props = baseProps();
+  render(<RestockScreen {...props} intents={[]} products={[
+    { id: "milk-gtin", kind: "packaged", displayName: "Milk", barcode: "4006381333931" },
+  ]} />);
+
+  fireEvent.press(screen.getByRole("button", { name: "Scan product barcode" }));
+  fireEvent(await screen.findByTestId("shopping-barcode-camera"), "barcodeScanned", {
+    data: " 4006381333931 ", type: "ean13",
+  });
+  await waitFor(() => expect(screen.getByLabelText("Shopping product search").props.value).toBe("4006381333931"));
+  expect(screen.queryByTestId("shopping-barcode-camera")).toBeNull();
+  expect(screen.getByRole("button", { name: "Add Milk" })).toBeEnabled();
+});
+
+test("Shopping camera scan expands UPC-E to UPC-A locally before exact lookup", async () => {
+  const props = baseProps();
+  render(<RestockScreen {...props} intents={[]} />);
+  fireEvent.press(screen.getByRole("button", { name: "Scan product barcode" }));
+  fireEvent(await screen.findByTestId("shopping-barcode-camera"), "barcodeScanned", {
+    data: " 04252614 ", type: "upc_e",
+  });
+
+  await waitFor(() => expect(screen.getByLabelText("Shopping product search").props.value).toBe("042100005264"));
+  expect(screen.queryByTestId("shopping-barcode-camera")).toBeNull();
+  expect(screen.getByRole("button", { name: "Find product by barcode 042100005264" })).toBeEnabled();
+});
+
+test("Invalid scans retain the existing search and show a recoverable error", async () => {
+  const props = baseProps();
+  render(<RestockScreen {...props} intents={[]} />);
+  fireEvent.changeText(screen.getByLabelText("Shopping product search"), "Oat milk");
+  fireEvent.press(screen.getByRole("button", { name: "Scan product barcode" }));
+  fireEvent(await screen.findByTestId("shopping-barcode-camera"), "barcodeScanned", {
+    data: "04252615", type: "upc_e",
+  });
+  expect(screen.getByLabelText("Shopping product search").props.value).toBe("Oat milk");
+  expect(screen.getByRole("alert").props.children).toContain("check digit");
+  fireEvent.press(screen.getByRole("button", { name: "Scan product barcode" }));
+  expect(screen.queryByRole("alert")).toBeNull();
+  fireEvent(await screen.findByTestId("shopping-barcode-camera"), "barcodeScanned", {
+    data: "04252614", type: "upc_e",
+  });
+  expect(screen.getByLabelText("Shopping product search").props.value).toBe("042100005264");
 });
 
 test("barcode lookup preserves Shopping details and respects busy state", () => {

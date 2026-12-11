@@ -1,4 +1,8 @@
+import { normalizeGtin } from "@groceries/contracts";
 import type { Quantity } from "@groceries/domain";
+
+export { normalizeGtin } from "@groceries/contracts";
+export type { BarcodeType } from "@groceries/contracts";
 
 type Fetcher = (input: string | URL, init?: RequestInit) => Promise<Response>;
 
@@ -76,8 +80,6 @@ export interface ExactWebProductSource {
   sourceDate?: string;
   facts: ExactWebProductFact[];
 }
-
-export type BarcodeType = "upc_e";
 
 function userAgent(): string {
   const contact = process.env.OPENFOODFACTS_CONTACT?.trim();
@@ -321,52 +323,6 @@ function matchesSearchTokens(product: OpenFoodFactsProduct, tokens: string[]): b
   return tokens.every((token) => [...candidateTokens].some((candidate) => (
     candidate === token || (token.length >= 4 && candidate.startsWith(token))
   )));
-}
-
-function isValidGtinCheckDigit(value: string): boolean {
-  const digits = [...value].map(Number);
-  const checkDigit = digits.pop();
-  if (checkDigit === undefined) return false;
-  const weightedSum = digits.reverse().reduce(
-    (sum, digit, index) => sum + digit * (index % 2 === 0 ? 3 : 1),
-    0,
-  );
-  return (10 - weightedSum % 10) % 10 === checkDigit;
-}
-
-export function normalizeGtin(rawValue: string, barcodeType?: BarcodeType): string {
-  const value = rawValue.trim().replace(/[\s-]/g, "");
-  if (barcodeType === "upc_e") {
-    if (!/^\d{8}$/.test(value)) throw new Error("Use a valid 8-digit UPC-E barcode.");
-    const numberSystem = value[0];
-    if (numberSystem !== "0" && numberSystem !== "1") {
-      throw new Error("UPC-E supports number system 0 or 1.");
-    }
-
-    const compressed = value.slice(1, 7);
-    const first = compressed[0]!;
-    const second = compressed[1]!;
-    const third = compressed[2]!;
-    const fourth = compressed[3]!;
-    const fifth = compressed[4]!;
-    const sixth = compressed[5]!;
-    const upcABody = sixth <= "2"
-      ? `${numberSystem}${first}${second}${sixth}0000${third}${fourth}${fifth}`
-      : sixth === "3"
-        ? `${numberSystem}${first}${second}${third}00000${fourth}${fifth}`
-        : sixth === "4"
-          ? `${numberSystem}${first}${second}${third}${fourth}00000${fifth}`
-          : `${numberSystem}${first}${second}${third}${fourth}${fifth}0000${sixth}`;
-    const expanded = `${upcABody}${value[7]}`;
-    if (!isValidGtinCheckDigit(expanded)) throw new Error("The barcode check digit is invalid.");
-    return expanded;
-  }
-
-  if (!/^\d+$/.test(value) || ![8, 12, 13, 14].includes(value.length)) {
-    throw new Error("Use a valid EAN-8, UPC-A, EAN-13, or ITF-14 barcode.");
-  }
-  if (!isValidGtinCheckDigit(value)) throw new Error("The barcode check digit is invalid.");
-  return value;
 }
 
 function parsePackageQuantity(product: Record<string, unknown>): Quantity | undefined {

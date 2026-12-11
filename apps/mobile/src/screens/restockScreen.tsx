@@ -1,4 +1,5 @@
 import { useRef, useState } from "react";
+import { normalizeGtin } from "@groceries/contracts";
 import type { Unit } from "@groceries/domain";
 import { Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import type {
@@ -11,6 +12,7 @@ import type {
 import type { ShoppingResolution } from "../shopping/shoppingActions";
 import { Button, SmallButton } from "../ui/appControls";
 import { styles } from "../ui/appStyles";
+import { BarcodeScanner } from "../ui/barcodeScanner";
 import { quantity } from "../ui/displayFormatting";
 
 interface RestockEditor {
@@ -310,6 +312,8 @@ export function RestockScreen(props: {
   const [listSource, setListSource] = useState<"all" | "manual" | "automatic">("all");
   const [sortAlphabetically, setSortAlphabetically] = useState(false);
   const [productSearch, setProductSearch] = useState("");
+  const [scannerOpen, setScannerOpen] = useState(false);
+  const [scanError, setScanError] = useState<string | null>(null);
   const [detailsExpanded, setDetailsExpanded] = useState(false);
   const [addQuantityInput, setAddQuantityInput] = useState("");
   const [addUnit, setAddUnit] = useState<Unit>("piece");
@@ -497,11 +501,38 @@ export function RestockScreen(props: {
           accessibilityLabel="Shopping product search"
           placeholder="Find by product name or barcode"
           value={productSearch}
-          onChangeText={setProductSearch}
+          onChangeText={(text) => {
+            setProductSearch(text);
+            setScanError(null);
+          }}
           autoCorrect={false}
           editable={!props.busy}
           style={styles.productSearch}
         />
+        <Button
+          label="Scan product barcode"
+          secondary
+          disabled={props.busy}
+          onPress={() => {
+            setScanError(null);
+            setScannerOpen(true);
+          }}
+        />
+        {scannerOpen ? (
+          <BarcodeScanner
+            active
+            onClose={() => setScannerOpen(false)}
+            onScanned={({ value, barcodeType }) => {
+              try {
+                setProductSearch(normalizeGtin(value, barcodeType));
+                setScanError(null);
+              } catch (reason) {
+                setScanError(reason instanceof Error ? reason.message : "Unable to read scanned barcode.");
+              }
+            }}
+          />
+        ) : null}
+        {scanError ? <Text accessibilityRole="alert" style={styles.error}>{scanError}</Text> : null}
         {productSearch ? (
           <Button label="Clear product search" secondary disabled={props.busy} onPress={() => setProductSearch("")} />
         ) : null}

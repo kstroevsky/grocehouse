@@ -111,13 +111,13 @@ export async function fetchProducts(): Promise<ProductOption[]> {
   return (await requestJson<{ products: ProductOption[] }>("/products")).products;
 }
 
-export async function importOpenFoodFactsProduct(barcode: string): Promise<{
+export async function importOpenFoodFactsProduct(barcode: string, barcodeType?: "upc_e"): Promise<{
   barcode: string;
   product: ProductOption | null;
   cacheHit: boolean;
 }> {
   return requestJson("/products/open-food-facts/import", {
     method: "POST",
-    body: JSON.stringify({ barcode }),
+    body: JSON.stringify({ barcode, ...(barcodeType ? { barcodeType } : {}) }),
   });
 }

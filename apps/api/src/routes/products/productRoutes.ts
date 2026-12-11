@@ -280,7 +280,7 @@ export function registerProductCatalogRoutes(
 
     let barcode: string;
     try {
-      barcode = normalizeGtin(parsed.data.barcode);
+      barcode = normalizeGtin(parsed.data.barcode, parsed.data.barcodeType);
     } catch (error) {
       throw apiError(400, error instanceof Error ? error.message : "Invalid barcode");
     }
