@@ -1,5 +1,5 @@
 import { fireEvent, render, screen } from "@testing-library/react-native";
-import { ScrollView, TextInput } from "react-native";
+import { ScrollView, StyleSheet, TextInput } from "react-native";
 import type {
   MinimumStockRule,
   PantryItem,
@@ -209,6 +209,20 @@ test("Shopping search is first, clears independently, and accepts taps with the 
   fireEvent.changeText(screen.getByLabelText("Shopping product search"), "yog");
   fireEvent.press(screen.getByRole("button", { name: "Add Yogurt" }));
   expect(props.onAddProduct).toHaveBeenCalledWith("product-yogurt", { value: 2, unit: "kg" }, "Fresh");
+});
+
+test("Shopping header reserves space for Kitchen navigation when text grows", () => {
+  const props = baseProps();
+  render(<RestockScreen {...props} />);
+
+  expect(StyleSheet.flatten(screen.getByRole("header", { name: "Shopping" }).parent?.parent?.props.style))
+    .toEqual(expect.objectContaining({ flex: 1, minWidth: 0 }));
+  const backButton = screen.getByRole("button", { name: "Back to Kitchen" });
+  expect(StyleSheet.flatten(backButton.props.style))
+    .toEqual(expect.objectContaining({ flexShrink: 0, marginLeft: 8 }));
+
+  fireEvent.press(backButton);
+  expect(props.onBack).toHaveBeenCalledTimes(1);
 });
 
 test("invalid Shopping details block search and recurring additions without losing entered text", () => {

@@ -223,11 +223,11 @@ export function RestockScreen(props: {
     <View style={styles.screen}>
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
         <View style={styles.headerRow}>
-          <View>
+          <View style={{ flex: 1, minWidth: 0 }}>
             <Text accessibilityRole="header" style={styles.title}>Shopping</Text>
             <Text style={styles.note}>Household list and restock planning</Text>
           </View>
-          <Pressable accessibilityRole="button" accessibilityLabel="Back to Kitchen" style={styles.linkButton} onPress={props.onBack}>
+          <Pressable accessibilityRole="button" accessibilityLabel="Back to Kitchen" style={[styles.linkButton, { flexShrink: 0, marginLeft: 8 }]} onPress={props.onBack}>
             <Text style={styles.link}>Kitchen</Text>
           </Pressable>
         </View>
