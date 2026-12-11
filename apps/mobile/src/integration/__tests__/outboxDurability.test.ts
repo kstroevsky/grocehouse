@@ -2994,6 +2994,139 @@ test("quantity correction survives lost response, transfer and destination resta
   }
 });
 
+test("purchase date edit replays idempotently after pending transfer and destination restart", async (context) => {
+  const server = await createApiTestServer();
+  context.after(() => server.app.close());
+  const created = await server.app.inject({
+    method: "POST", url: "/receipt-drafts/manual", headers: accessHeaders,
+    payload: { operationId: "purchase-date-transfer-manual", storeName: "Date transfer QA",
+      purchasedAt: "2026-12-03T08:30:00.000Z", printedTotalMinor: 200,
+      lines: [{ label: "Pears", quantity: { value: 1, unit: "piece" }, paidMinor: 200 }] },
+  });
+  assert.equal(created.statusCode, 200, created.body);
+  const original = created.json<{ draft: ReviewDraft }>().draft;
+  const operationId = "purchase-date-transfer-edit";
+  const eventAt = "2026-12-03T08:31:00.000Z";
+  const payload = {
+    draftId: original.id,
+    purchasedAt: "2026-11-18T06:25:00.000Z",
+    reviewRevision: original.reviewRevision,
+  };
+  const sourcePath = temporaryDatabasePath();
+  const destinationPath = temporaryDatabasePath();
+  const source = await openMigratedDatabase(sourcePath.filename);
+  let destination = await openMigratedDatabase(destinationPath.filename);
+  let dispatchCount = 0;
+  let loseCommittedResponse = true;
+
+  async function fetchDraft(draftId: string): Promise<ReviewDraft> {
+    const response = await server.app.inject({ method: "GET", url: `/receipt-drafts/${encodeURIComponent(draftId)}`, headers: accessHeaders });
+    assert.equal(response.statusCode, 200, response.body);
+    return response.json<{ draft: ReviewDraft }>().draft;
+  }
+
+  function coordinator(database: SQLiteDatabase) {
+    const baseTransport = createMobileReplayTransport({ fetchDraft });
+    const transport = {
+      ...baseTransport,
+      updateDraftPurchaseDate: async (command: Parameters<typeof baseTransport.updateDraftPurchaseDate>[0]) => {
+        assert.equal((await outboxOperation(database, access, operationId))?.state, "sending");
+        assert.deepEqual(command, { ...payload, operationId, eventAt });
+        dispatchCount += 1;
+        const response = await server.app.inject({
+          method: "PATCH", url: `/receipt-drafts/${encodeURIComponent(command.draftId)}/purchased-at`,
+          headers: accessHeaders,
+          payload: { reviewRevision: command.reviewRevision, purchasedAt: command.purchasedAt, operationId, eventAt },
+        });
+        assert.equal(response.statusCode, 200, response.body);
+        if (loseCommittedResponse) {
+          loseCommittedResponse = false;
+          throw new Error("Injected lost purchase-date response after server commit");
+        }
+        return response.json<{ draft: ReviewDraft }>().draft;
+      },
+    };
+    return createMobileOutboxReplayCoordinatorFromBindings({
+      application: replayApplication(database),
+      replay: {
+        pendingRows: () => pendingOutbox(database, access),
+        claim: id => markOperationSending(database, access, id),
+        dispatch: row => dispatchMobileOutboxOperation(row, transport),
+        clear: id => clearOperation(database, access, id),
+        markFailed: (id, error) => markOperationFailed(database, access, id, error),
+        markPending: (id, error) => markOperationPending(database, access, id, error),
+        releaseRecoveryPhotoSource: () => undefined,
+      },
+    });
+  }
+
+  try {
+    await enqueueOperation(source.database, access, { operationId, kind: "receipt_purchase_date", payload, eventAt });
+    const originalRow = await outboxOperation(source.database, access, operationId);
+    assert.ok(originalRow);
+    assert.equal(await coordinator(source.database).replayThroughOperation(operationId), null);
+    assert.equal((await outboxOperation(source.database, access, operationId))?.state, "pending");
+    const committed = await fetchDraft(original.id);
+    assert.equal(committed.reviewRevision, original.reviewRevision + 1);
+    assert.equal(committed.purchasedAt, payload.purchasedAt);
+
+    const operations = await snapshotHouseholdTransferPendingOutbox(source.database, access);
+    assert.equal(operations.length, 1);
+    assert.equal(operations[0]?.operationId, operationId);
+    assert.equal(operations[0]?.kind, "receipt_purchase_date");
+    assert.equal(operations[0]?.eventAt, eventAt);
+    assert.equal(operations[0]?.payloadJson, originalRow.payload_json);
+    assert.equal(operations[0]?.payloadHash, originalRow.payload_hash);
+    const invalidPayload = serializeOutboxPayload({ ...payload, purchasedAt: "invalid-date" });
+    await assert.rejects(
+      restoreHouseholdTransferPendingOutbox(destination.database, access, {
+        content: "mobile_outbox_v1", memberId: access.memberId,
+        operations: [{ ...operations[0]!, ...invalidPayload }],
+      }),
+      /invalid purchase date correction/,
+    );
+    assert.equal(await outboxOperation(destination.database, access, operationId), null);
+    assert.deepEqual(await restoreHouseholdTransferPendingOutbox(destination.database, access, {
+      content: "mobile_outbox_v1", memberId: access.memberId, operations,
+    }), { inserted: 1, existing: 0 });
+    assert.deepEqual(await restoreHouseholdTransferPendingOutbox(destination.database, access, {
+      content: "mobile_outbox_v1", memberId: access.memberId, operations,
+    }), { inserted: 0, existing: 1 });
+
+    destination.close();
+    destination = await openMigratedDatabase(destinationPath.filename);
+    await recoverInterruptedOperations(destination.database, access);
+    assert.deepEqual(await snapshotHouseholdTransferPendingOutbox(destination.database, access), operations);
+    assert.deepEqual(await snapshotHouseholdTransferPendingOutbox(destination.database, {
+      ...access, householdId: "unrelated-household",
+    }), []);
+    const transferredReplay = await coordinator(destination.database).replayThroughOperation(operationId);
+    assert.equal(transferredReplay?.kind, "receipt_purchase_date");
+    assert.deepEqual(transferredReplay?.result, committed);
+    assert.equal(await outboxOperation(destination.database, access, operationId), null);
+    assert.equal((await coordinator(source.database).replayThroughOperation(operationId))?.kind, "receipt_purchase_date");
+    assert.equal(await outboxOperation(source.database, access, operationId), null);
+    assert.equal(dispatchCount, 3);
+    assert.deepEqual(await fetchDraft(original.id), committed);
+
+    const counts = await server.db.query<{ intents: number; purchases: number; lots: number; movements: number; prices: number }>(
+      `SELECT
+         (SELECT count(*)::int FROM operation_intents WHERE household_id=$1 AND client_operation_id=$2) AS intents,
+         (SELECT count(*)::int FROM purchases) AS purchases,
+         (SELECT count(*)::int FROM stock_lots) AS lots,
+         (SELECT count(*)::int FROM stock_movements) AS movements,
+         (SELECT count(*)::int FROM price_observations) AS prices`,
+      [access.householdId, operationId],
+    );
+    assert.deepEqual(counts.rows[0], { intents: 1, purchases: 0, lots: 0, movements: 0, prices: 0 });
+  } finally {
+    source.close();
+    destination.close();
+    sourcePath.cleanup();
+    destinationPath.cleanup();
+  }
+});
+
 test("preparation queue guards preserve identity, scope, ordering and atomic transfer", async () => {
   const temporary = temporaryDatabasePath();
   const targetTemporary = temporaryDatabasePath();
