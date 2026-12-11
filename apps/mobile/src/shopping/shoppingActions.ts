@@ -28,16 +28,24 @@ export function createShoppingActions(runtime: ShoppingActionsRuntime) {
     });
   }
 
-  async function add(productId: string, quantity?: { value: number; unit: Unit }, note?: string): Promise<void> {
+  async function submitAdd(productId: string, quantity?: { value: number; unit: Unit }, note?: string): Promise<boolean> {
     const trimmedNote = note?.trim();
-    await runtime.runBusy(() => submit({
+    const confirmed = await runtime.submit({
       action: "create",
       request: {
         ...requestIdentity("shopping-intent-create"), productId,
         ...(quantity ? { quantity } : {}),
         ...(trimmedNote ? { note: trimmedNote } : {}),
       },
-    }, "Added to shopping list"));
+    });
+    if (confirmed) runtime.setMessage("Added to shopping list");
+    return confirmed;
+  }
+
+  async function add(productId: string, quantity?: { value: number; unit: Unit }, note?: string): Promise<void> {
+    await runtime.runBusy(async () => {
+      await submitAdd(productId, quantity, note);
+    });
   }
 
   async function resolve(intentId: string, resolution: ShoppingResolution): Promise<void> {
@@ -88,5 +96,5 @@ export function createShoppingActions(runtime: ShoppingActionsRuntime) {
     }, "Shopping list refreshed"));
   }
 
-  return { load, add, resolve, edit, save, remove, refresh };
+  return { load, add, submitAdd, resolve, edit, save, remove, refresh };
 }

@@ -292,6 +292,8 @@ export function RestockScreen(props: {
   onAddProduct(productId: string, quantity?: { value: number; unit: Unit }, note?: string): void;
   onCreateProduct(displayName: string): void;
   onCreateAndAddProduct(displayName: string, quantity?: { value: number; unit: Unit }, note?: string): void;
+  onFindBarcode(barcode: string): void;
+  onFindAndAddBarcode(barcode: string, quantity?: { value: number; unit: Unit }, note?: string): void;
   onResolve(intentId: string, resolution: ShoppingResolution): void;
   onEdit(intentId: string, expectedUpdatedAt: string, quantity: { value: number; unit: Unit } | null, note: string | null): void;
   onSave(productId: string, unit: Unit, minimum: number, target?: number): void;
@@ -343,7 +345,7 @@ export function RestockScreen(props: {
   const matchingProducts = normalizedSearch
     ? [...props.products]
         .filter((product) => product.displayName.toLocaleLowerCase().includes(normalizedSearch)
-          || product.barcode?.includes(newProductName))
+          || (isFullBarcode ? product.barcode === newProductName : product.barcode?.includes(newProductName)))
         .sort((left, right) => left.displayName.localeCompare(right.displayName) || left.id.localeCompare(right.id))
         .slice(0, 8)
     : [];
@@ -565,8 +567,23 @@ export function RestockScreen(props: {
         {!normalizedSearch ? <Text style={styles.empty}>Search known household products to add one.</Text> : null}
         {normalizedSearch && matchingProducts.length === 0 ? (
           <Text style={styles.empty}>{isFullBarcode
-            ? "No matching household barcode. Search by name to create a product."
+            ? "No matching household barcode. Search Open Food Facts or enter a product name."
             : "No matching household product."}</Text>
+        ) : null}
+        {isFullBarcode && matchingProducts.length === 0 ? (
+          <>
+            <Button
+              label={`Find and add barcode ${newProductName}`}
+              disabled={!canAdd}
+              onPress={() => props.onFindAndAddBarcode(newProductName, quantityToAdd, trimmedNote || undefined)}
+            />
+            <Button
+              label={`Find product by barcode ${newProductName}`}
+              secondary
+              disabled={props.busy}
+              onPress={() => props.onFindBarcode(newProductName)}
+            />
+          </>
         ) : null}
         {normalizedSearch && !isFullBarcode && !exactProductExists && newProductName.length > 150 ? (
           <Text accessibilityRole="alert" style={styles.error}>Product name must be 150 characters or fewer.</Text>

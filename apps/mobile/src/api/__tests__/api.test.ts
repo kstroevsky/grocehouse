@@ -15,6 +15,7 @@ import {
   createStocktake,
   createImageDraft,
   createManualProduct,
+  importOpenFoodFactsProduct,
   deleteProductConversionEdge,
   eatPreparedDish,
   freezePreparedDish,
@@ -159,6 +160,33 @@ test("manual household product creation sends a scoped JSON POST and returns the
     assert.equal(requestHeaders(requests[0]).get("content-type"), "application/json");
     assert.ok(requestHeaders(requests[0]).get("x-groceries-household-id"));
     assert.ok(requestHeaders(requests[0]).get("x-groceries-member-id"));
+  });
+});
+
+test("exact Open Food Facts import uses household-scoped JSON transport and preserves no-match results", async () => {
+  const found = { id: "gtin:4006381333931", kind: "packaged", displayName: "Milk", barcode: "4006381333931" };
+  await withFetch(() => jsonResponse({ barcode: found.barcode, product: found, cacheHit: false }), async (requests) => {
+    assert.deepEqual(await importOpenFoodFactsProduct(found.barcode), {
+      barcode: found.barcode, product: found, cacheHit: false,
+    });
+    assert.equal(requests.length, 1);
+    assert.ok(requestUrl(requests[0]).pathname.endsWith("/products/open-food-facts/import"));
+    assert.equal(requests[0].init?.method, "POST");
+    assert.deepEqual(requestBody(requests[0]), { barcode: found.barcode });
+    assert.equal(requestHeaders(requests[0]).get("content-type"), "application/json");
+    assert.ok(requestHeaders(requests[0]).get("x-groceries-household-id"));
+    assert.ok(requestHeaders(requests[0]).get("x-groceries-member-id"));
+  });
+
+  await withFetch(() => jsonResponse({ barcode: "4006381333932", product: null, cacheHit: true }), async () => {
+    assert.deepEqual(await importOpenFoodFactsProduct("4006381333932"), {
+      barcode: "4006381333932", product: null, cacheHit: true,
+    });
+  });
+  await withFetch(() => jsonResponse({ message: "Open Food Facts unavailable" }, 502), async () => {
+    await assert.rejects(importOpenFoodFactsProduct("4006381333931"), (error: unknown) => (
+      error instanceof ApiRequestError && error.status === 502
+    ));
   });
 });
 

@@ -4,10 +4,13 @@ import { useEffect, useRef, useState } from "react";
 import { AppState, BackHandler } from "react-native";
 import type * as SQLite from "expo-sqlite";
 import type { ShoppingCommand, PreparationCommand, StocktakePhotoAnalysis } from "@groceries/contracts";
-import type { RecipeBatchIngredientOverride, RecipeDefinition, StocktakeSession } from "@groceries/domain";
+import type { RecipeBatchIngredientOverride, RecipeDefinition, StocktakeSession, Unit } from "@groceries/domain";
 import {
   analyzeStocktakePhotos,
+  ApiRequestError,
+  ApiRequestTimeoutError,
   createManualProduct,
+  importOpenFoodFactsProduct,
   fetchHouseholdMembers,
   fetchHouseholdStatistics,
   fetchPreparedDishes,
@@ -269,6 +272,40 @@ function HouseholdApp(props: {
     checkRecovery: checkShoppingRecovery,
     setMessage: actionFeedback.setMessage,
   });
+  function importShoppingBarcode(
+    barcode: string,
+    addToShopping?: { quantity?: { value: number; unit: Unit }; note?: string },
+  ): void {
+    void actionFeedback.runBusy(async () => {
+      if (!household) throw new Error("Kitchen data is still loading.");
+      let result: Awaited<ReturnType<typeof importOpenFoodFactsProduct>>;
+      try {
+        result = await importOpenFoodFactsProduct(barcode);
+      } catch (reason) {
+        if (reason instanceof ApiRequestError && reason.status === 502) {
+          throw new Error("Open Food Facts lookup is unavailable. Try again.");
+        }
+        if (reason instanceof ApiRequestTimeoutError || reason instanceof TypeError) {
+          throw new Error("Barcode lookup could not connect. Check your connection and retry.");
+        }
+        throw reason;
+      }
+      if (!result.product) {
+        actionFeedback.setMessage(`No exact Open Food Facts product found for ${barcode}.`);
+        return;
+      }
+      await household.refreshRemote();
+      if (!addToShopping) {
+        actionFeedback.setMessage(`Found ${result.product.displayName}. Tap Add to place it on your shopping list.`);
+        return;
+      }
+      if (shoppingIntents.some((intent) => intent.productId === result.product?.id)) {
+        actionFeedback.setMessage(`${result.product.displayName} is already on your shopping list.`);
+        return;
+      }
+      await shoppingActions.submitAdd(result.product.id, addToShopping.quantity, addToShopping.note);
+    });
+  }
   const appState = useRef(AppState.currentState);
   const householdLifecycleRef = useRef<{
     subscribeForeground(database: SQLite.SQLiteDatabase): () => void;
@@ -1191,8 +1228,10 @@ function HouseholdApp(props: {
         if (!household) throw new Error("Kitchen data is still loading.");
         const product = await createManualProduct(displayName);
         await household.refreshRemote();
-        await shoppingActions.add(product.id, quantity, note);
+        await shoppingActions.submitAdd(product.id, quantity, note);
       })}
+      onFindBarcode={importShoppingBarcode}
+      onFindAndAddBarcode={(barcode, quantity, note) => importShoppingBarcode(barcode, { quantity, note })}
       onResolve={(intentId, resolution) => void shoppingActions.resolve(intentId, resolution)}
       onEdit={(intentId, expectedUpdatedAt, quantity, note) => void shoppingActions.edit(intentId, expectedUpdatedAt, quantity, note)}
       onSave={(productId, unit, minimum, target) => void shoppingActions.save(productId, unit, minimum, target)}

@@ -88,6 +88,8 @@ function baseProps() {
     onAddProduct: jest.fn(),
     onCreateProduct: jest.fn(),
     onCreateAndAddProduct: jest.fn(),
+    onFindBarcode: jest.fn(),
+    onFindAndAddBarcode: jest.fn(),
     onResolve: jest.fn(),
     onEdit: jest.fn(),
     onSave: jest.fn(),
@@ -182,9 +184,46 @@ test("Shopping finds existing packaged products by barcode without creating nume
   expect(screen.queryByRole("button", { name: /Create and add/i })).toBeNull();
 
   fireEvent.changeText(screen.getByLabelText("Shopping product search"), "4006381333932");
-  expect(screen.getByText("No matching household barcode. Search by name to create a product.")).toBeTruthy();
+  expect(screen.getByText("No matching household barcode. Search Open Food Facts or enter a product name.")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Find product by barcode 4006381333932" }));
+  expect(props.onFindBarcode).toHaveBeenCalledWith("4006381333932");
+  fireEvent.press(screen.getByRole("button", { name: "Find and add barcode 4006381333932" }));
+  expect(props.onFindAndAddBarcode).toHaveBeenCalledWith("4006381333932", undefined, undefined);
   expect(screen.queryByRole("button", { name: /Create household product/i })).toBeNull();
   expect(screen.queryByRole("button", { name: /Create and add/i })).toBeNull();
+});
+
+test("barcode lookup preserves Shopping details and respects busy state", () => {
+  const props = baseProps();
+  const view = render(<RestockScreen {...props} intents={[]} />);
+
+  fireEvent.changeText(screen.getByLabelText("Shopping product search"), "4006381333931");
+  fireEvent.press(screen.getByRole("button", { name: "Set optional details" }));
+  fireEvent.changeText(screen.getByLabelText("Shopping item quantity"), "3");
+  fireEvent.changeText(screen.getByLabelText("Shopping item note"), "  For dinner  ");
+  fireEvent.changeText(screen.getByLabelText("Shopping item quantity"), "0");
+  expect(screen.getByRole("button", { name: "Find and add barcode 4006381333931" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Find product by barcode 4006381333931" })).toBeEnabled();
+  fireEvent.changeText(screen.getByLabelText("Shopping item quantity"), "3");
+  fireEvent.press(screen.getByRole("button", { name: "Find product by barcode 4006381333931" }));
+  expect(props.onFindBarcode).toHaveBeenCalledWith("4006381333931");
+  fireEvent.press(screen.getByRole("button", { name: "Find and add barcode 4006381333931" }));
+  expect(props.onFindAndAddBarcode).toHaveBeenCalledWith(
+    "4006381333931", { value: 3, unit: "piece" }, "For dinner",
+  );
+
+  view.rerender(<RestockScreen {...props} intents={[]} products={[
+    ...products, { id: "imported", kind: "packaged", displayName: "Imported milk", barcode: "4006381333931" },
+  ]} />);
+  expect(screen.queryByRole("button", { name: /Find product by barcode/ })).toBeNull();
+  fireEvent.press(screen.getByRole("button", { name: "Add Imported milk" }));
+  expect(props.onAddProduct).toHaveBeenCalledWith("imported", { value: 3, unit: "piece" }, "For dinner");
+
+  view.rerender(<RestockScreen {...props} busy intents={[]} />);
+  expect(screen.getByRole("button", { name: "Find product by barcode 4006381333931" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Find and add barcode 4006381333931" })).toBeDisabled();
+  expect(screen.getByLabelText("Shopping item quantity").props.value).toBe("3");
+  expect(screen.getByLabelText("Shopping item note").props.value).toBe("  For dinner  ");
 });
 
 test("shopping screen exposes provenance, explicit additions, resolutions, recurring evidence, and minimums", () => {

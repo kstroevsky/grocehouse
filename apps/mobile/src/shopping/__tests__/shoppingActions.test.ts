@@ -6,9 +6,11 @@ import { createShoppingActions, type ShoppingActionsRuntime } from "../shoppingA
 function setup(recovery = false, completed = true) {
   const commands: ShoppingCommand[] = [];
   const messages: string[] = [];
+  const activity = { busyRuns: 0 };
   let sequence = 0;
   const runtime: ShoppingActionsRuntime = {
     async runBusy(work) {
+      activity.busyRuns += 1;
       await work();
       return true;
     },
@@ -24,7 +26,7 @@ function setup(recovery = false, completed = true) {
     },
     setMessage(message) { messages.push(message); },
   };
-  return { actions: createShoppingActions(runtime), commands, messages };
+  return { actions: createShoppingActions(runtime), commands, messages, activity, runtime };
 }
 
 test("shopping load submits a durable refresh only when no change needs recovery", async () => {
@@ -91,6 +93,27 @@ test("explicit Shopping details remain exact in the durable command across units
     { value: 1.5, unit: "l" });
   assert.deepEqual(pending.commands[0].action === "create" && pending.commands[0].request.note, "For Sunday");
   assert.deepEqual(pending.messages, []);
+});
+
+test("composed Shopping additions report confirmed and queued outcomes without starting a second busy action", async () => {
+  const confirmed = setup();
+  assert.equal(await confirmed.actions.submitAdd("product-flour", { value: 2, unit: "kg" }, "  Baking  "), true);
+  assert.equal(confirmed.commands.length, 1);
+  assert.equal(confirmed.commands[0].action, "create");
+  assert.equal(confirmed.commands[0].action === "create" && confirmed.commands[0].request.note, "Baking");
+  assert.deepEqual(confirmed.messages, ["Added to shopping list"]);
+  assert.equal(confirmed.activity.busyRuns, 0);
+
+  const queued = setup(false, false);
+  assert.equal(await queued.actions.submitAdd("product-flour", { value: 2, unit: "kg" }, "Baking"), false);
+  assert.equal(queued.commands.length, 1);
+  assert.deepEqual(queued.messages, []);
+  assert.equal(queued.activity.busyRuns, 0);
+
+  const failed = setup();
+  failed.runtime.submit = async () => { throw new Error("offline"); };
+  await assert.rejects(failed.actions.submitAdd("product-flour"), /offline/);
+  assert.deepEqual(failed.messages, []);
 });
 
 test("Shopping edit preserves a versioned item change through its durable command", async () => {
