@@ -220,6 +220,80 @@ test("Shopping reveals external matches in batches while keeping household match
   expect(screen.queryByText("External milk 20")).toBeNull();
 });
 
+test("Shopping offers confirmed co-purchases of active items with a durable add action", () => {
+  const props = baseProps();
+  props.products = [...products, { id: "product-eggs", kind: "packaged", displayName: "Eggs" }];
+  props.recurringSuggestions = [{
+    ...recurringSuggestion,
+    productId: "product-milk",
+    productName: "Whole milk",
+    evidence: {
+      ...recurringSuggestion.evidence,
+      shoppingSessionCount: 4,
+      coPurchases: [
+        { productId: "product-eggs", productName: "Eggs", pairSessionCount: 3, support: 0.6, confidence: 0.75, lift: 1.2, sourcePurchaseIds: ["p1", "p2", "p3"] },
+        { productId: "product-yogurt", productName: "Yogurt", pairSessionCount: 1, support: 0.2, confidence: 0.25, lift: 1, sourcePurchaseIds: ["p1"] },
+        { productId: "product-archived", productName: "Archived", pairSessionCount: 3, support: 0.6, confidence: 0.75, lift: 1.2, sourcePurchaseIds: ["p1", "p2", "p3"] },
+      ],
+    },
+  }];
+  const view = render(<RestockScreen {...props} />);
+
+  expect(screen.getByText("Frequently bought together")).toBeTruthy();
+  expect(screen.getByText("Bought with Whole milk in 3 of 4 confirmed shopping sessions")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Add Yogurt from purchase history" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Add Archived from purchase history" })).toBeNull();
+  fireEvent.press(screen.getByRole("button", { name: "Set optional details" }));
+  fireEvent.changeText(screen.getByLabelText("Shopping item quantity"), "2,5");
+  fireEvent.press(screen.getByRole("button", { name: "Shopping quantity unit kg" }));
+  fireEvent.changeText(screen.getByLabelText("Shopping item note"), "For the weekend");
+  fireEvent.press(screen.getByRole("button", { name: "Add Eggs from purchase history" }));
+  expect(props.onAddProduct).toHaveBeenCalledWith("product-eggs", { value: 2.5, unit: "kg" }, "For the weekend");
+
+  view.rerender(<RestockScreen {...props} busy />);
+  expect(screen.getByRole("button", { name: "Add Eggs from purchase history" })).toBeDisabled();
+  view.rerender(<RestockScreen {...props} intents={[]} />);
+  expect(screen.queryByText("Frequently bought together")).toBeNull();
+});
+
+test("Shopping deduplicates co-purchase suggestions across active items and reveals more progressively", () => {
+  const props = baseProps();
+  const extraProducts: ProductOption[] = Array.from({ length: 5 }, (_, index) => ({
+    id: `product-extra-${index}`,
+    kind: "packaged",
+    displayName: `Extra ${index}`,
+  }));
+  props.products = [...products, ...extraProducts];
+  props.intents = [{ ...intent }, { ...intent, id: "intent-yogurt", productId: "product-yogurt", productName: "Yogurt" }];
+  const pairs = extraProducts.map((product) => ({
+    productId: product.id,
+    productName: product.displayName,
+    pairSessionCount: 2,
+    support: 0.5,
+    confidence: 0.5,
+    lift: 1,
+    sourcePurchaseIds: ["p1", "p2"],
+  }));
+  props.recurringSuggestions = [
+    { ...recurringSuggestion, productId: "product-milk", productName: "Whole milk", evidence: { ...recurringSuggestion.evidence, shoppingSessionCount: 4, coPurchases: [
+      ...pairs,
+      { productId: "product-yogurt", productName: "Yogurt", pairSessionCount: 3, support: 0.6, confidence: 0.75, lift: 1, sourcePurchaseIds: ["p1", "p2", "p3"] },
+    ] } },
+    { ...recurringSuggestion, productId: "product-yogurt", productName: "Yogurt", evidence: { ...recurringSuggestion.evidence, shoppingSessionCount: 3, coPurchases: [
+      { ...pairs[0]!, pairSessionCount: 3, confidence: 1, sourcePurchaseIds: ["p1", "p2", "p3"] },
+    ] } },
+  ];
+  render(<RestockScreen {...props} />);
+
+  expect(screen.getAllByRole("button", { name: "Add Extra 0 from purchase history" })).toHaveLength(1);
+  expect(screen.getByText("Bought with Yogurt in 3 of 3 confirmed shopping sessions")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Add Yogurt from purchase history" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Add Extra 4 from purchase history" })).toBeNull();
+  fireEvent.press(screen.getByRole("button", { name: "Show more frequently bought together" }));
+  expect(screen.getByRole("button", { name: "Add Extra 4 from purchase history" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Show more frequently bought together" })).toBeNull();
+});
+
 test("restock editors preserve persisted rules even after stock reaches zero", () => {
   expect(restockEditors([], [rule])).toEqual([
     expect.objectContaining({ productId: "product-milk", unit: "piece", rule }),

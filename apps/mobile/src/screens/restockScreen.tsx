@@ -80,6 +80,47 @@ function recurringTimingLabel(status: RecurringShoppingSuggestion["evidence"]["t
   return "Needs more interval history";
 }
 
+interface ShoppingCompanion {
+  productId: string;
+  productName: string;
+  boughtWithName: string;
+  pairSessionCount: number;
+  sourceSessionCount: number;
+}
+
+function shoppingCompanions(
+  activeProductIds: ReadonlySet<string>,
+  catalogProductIds: ReadonlySet<string>,
+  recurringSuggestions: readonly RecurringShoppingSuggestion[],
+): ShoppingCompanion[] {
+  const companions = new Map<string, ShoppingCompanion>();
+  for (const suggestion of recurringSuggestions) {
+    if (!activeProductIds.has(suggestion.productId)) continue;
+    for (const pair of suggestion.evidence.coPurchases) {
+      if (pair.pairSessionCount < 2 || activeProductIds.has(pair.productId) || !catalogProductIds.has(pair.productId)) {
+        continue;
+      }
+      const existing = companions.get(pair.productId);
+      if (existing && (existing.pairSessionCount > pair.pairSessionCount
+        || (existing.pairSessionCount === pair.pairSessionCount
+          && existing.sourceSessionCount <= suggestion.evidence.shoppingSessionCount))) {
+        continue;
+      }
+      companions.set(pair.productId, {
+        productId: pair.productId,
+        productName: pair.productName,
+        boughtWithName: suggestion.productName,
+        pairSessionCount: pair.pairSessionCount,
+        sourceSessionCount: suggestion.evidence.shoppingSessionCount,
+      });
+    }
+  }
+  return [...companions.values()].sort((left, right) =>
+    right.pairSessionCount - left.pairSessionCount
+    || left.productName.localeCompare(right.productName)
+    || left.productId.localeCompare(right.productId));
+}
+
 function RuleEditor(props: {
   editor: RestockEditor;
   busy: boolean;
@@ -326,6 +367,7 @@ export function RestockScreen(props: {
   const [visibleProductCount, setVisibleProductCount] = useState(8);
   const [externalSearch, setExternalSearch] = useState<{ query: string; products: ExternalProductCandidate[] } | null>(null);
   const [visibleExternalCount, setVisibleExternalCount] = useState(8);
+  const [visibleCompanionCount, setVisibleCompanionCount] = useState(4);
   const [externalSearching, setExternalSearching] = useState(false);
   const [externalSearchError, setExternalSearchError] = useState<string | null>(null);
   const externalSearchRequest = useRef(0);
@@ -395,6 +437,11 @@ export function RestockScreen(props: {
     ? [...filteredIntents].sort((left, right) => left.productName.localeCompare(right.productName) || left.id.localeCompare(right.id))
     : filteredIntents;
   const activeProductIds = new Set(props.intents.map((intent) => intent.productId));
+  const companions = shoppingCompanions(
+    activeProductIds,
+    new Set(props.products.map((product) => product.id)),
+    props.recurringSuggestions,
+  );
   const matchingProducts = normalizedSearch
     ? [...props.products]
         .filter((product) => isFullBarcode
@@ -786,6 +833,32 @@ export function RestockScreen(props: {
             secondary
             disabled={props.busy}
             onPress={() => setVisibleExternalCount((count) => count + 8)}
+          />
+        ) : null}
+
+        {companions.length > 0 ? (
+          <Text style={styles.sectionTitle}>Frequently bought together</Text>
+        ) : null}
+        {companions.slice(0, visibleCompanionCount).map((companion) => (
+          <View style={styles.card} key={companion.productId}>
+            <Text style={styles.itemName}>{companion.productName}</Text>
+            <Text style={styles.note}>
+              Bought with {companion.boughtWithName} in {companion.pairSessionCount} of {companion.sourceSessionCount} confirmed shopping sessions
+            </Text>
+            <Button
+              label={`Add ${companion.productName} from purchase history`}
+              secondary
+              disabled={!canAdd}
+              onPress={() => addProduct(companion.productId)}
+            />
+          </View>
+        ))}
+        {companions.length > visibleCompanionCount ? (
+          <Button
+            label="Show more frequently bought together"
+            secondary
+            disabled={props.busy}
+            onPress={() => setVisibleCompanionCount((count) => count + 4)}
           />
         ) : null}
 
