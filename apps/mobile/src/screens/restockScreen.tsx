@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import type { Unit } from "@groceries/domain";
 import { Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import type {
@@ -167,6 +167,8 @@ export function RestockScreen(props: {
   onBack(): void;
 }) {
   const editors = restockEditors(props.pantry, props.rules);
+  const shoppingScrollRef = useRef<ScrollView>(null);
+  const addItemTop = useRef(0);
   const [productSearch, setProductSearch] = useState("");
   const [detailsExpanded, setDetailsExpanded] = useState(false);
   const [addQuantityInput, setAddQuantityInput] = useState("");
@@ -223,7 +225,7 @@ export function RestockScreen(props: {
 
   return (
     <View style={styles.screen}>
-      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+      <ScrollView ref={shoppingScrollRef} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
         <View style={styles.headerRow}>
           <View style={{ flex: 1, minWidth: 0 }}>
             <Text accessibilityRole="header" style={styles.title}>Shopping</Text>
@@ -236,6 +238,20 @@ export function RestockScreen(props: {
 
         {props.message ? <Text style={styles.success}>{props.message}</Text> : null}
         {props.error ? <Text accessibilityRole="alert" style={styles.error}>{props.error}</Text> : null}
+
+        {props.intents.length > 0 ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Jump to add shopping item"
+            style={styles.linkButton}
+            onPress={() => shoppingScrollRef.current?.scrollTo({
+              y: Math.max(0, addItemTop.current - styles.content.paddingTop),
+              animated: true,
+            })}
+          >
+            <Text style={styles.link}>Jump to add item ↓</Text>
+          </Pressable>
+        ) : null}
 
         <Text style={styles.sectionTitle}>Shopping list</Text>
         {props.intents.length === 0 ? <Text style={styles.empty}>The household shopping list is empty.</Text> : null}
@@ -272,7 +288,10 @@ export function RestockScreen(props: {
         ))}
         <Button label="Refresh shopping" secondary disabled={props.busy} onPress={props.onRefresh} />
 
-        <Text style={styles.sectionTitle}>Add item</Text>
+        <Text
+          style={styles.sectionTitle}
+          onLayout={(event) => { addItemTop.current = event.nativeEvent.layout.y; }}
+        >Add item</Text>
         <TextInput
           accessibilityLabel="Shopping product search"
           placeholder="Find a known household product"

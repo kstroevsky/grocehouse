@@ -237,6 +237,29 @@ test("Shopping exposes matching Add controls before optional details are opened"
   expect(props.onAddProduct).not.toHaveBeenCalled();
 });
 
+test("Shopping jumps directly to product entry without submitting an item", () => {
+  const scrollTo = jest.spyOn(ScrollView.prototype, "scrollTo").mockImplementation(() => undefined);
+  try {
+    const props = baseProps();
+    render(<RestockScreen {...props} />);
+
+    fireEvent(screen.getByText("Add item"), "layout", { nativeEvent: { layout: { y: 920 } } });
+    fireEvent.press(screen.getByRole("button", { name: "Jump to add shopping item" }));
+
+    expect(scrollTo).toHaveBeenCalledWith({ y: 866, animated: true });
+    expect(props.onAddProduct).not.toHaveBeenCalled();
+    expect(props.onResolve).not.toHaveBeenCalled();
+  } finally {
+    scrollTo.mockRestore();
+  }
+});
+
+test("Shopping without active items shows product entry without a jump link", () => {
+  render(<RestockScreen {...baseProps()} intents={[]} />);
+  expect(screen.queryByRole("button", { name: "Jump to add shopping item" })).toBeNull();
+  expect(screen.getByText("Add item")).toBeTruthy();
+});
+
 test("Shopping header reserves space for Kitchen navigation when text grows", () => {
   const props = baseProps();
   render(<RestockScreen {...props} />);
