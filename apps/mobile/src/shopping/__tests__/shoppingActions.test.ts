@@ -68,3 +68,27 @@ test("explicit shopping writes submit complete commands and report only reconcil
   assert.equal(pending.commands.length, 1);
   assert.deepEqual(pending.messages, []);
 });
+
+test("explicit Shopping details remain exact in the durable command across units and pending submission", async () => {
+  const state = setup();
+  await state.actions.add("product-flour", { value: 2, unit: "piece" }, "  Wholegrain  ");
+  await state.actions.add("product-sugar", { value: 0.75, unit: "kg" });
+  await state.actions.add("product-water", { value: 500, unit: "ml" }, "");
+  assert.deepEqual(state.commands.map((command) => command.action), ["create", "create", "create"]);
+  assert.deepEqual(state.commands.map((command) => command.action === "create" ? {
+    productId: command.request.productId,
+    quantity: command.request.quantity,
+    note: command.request.note,
+  } : null), [
+    { productId: "product-flour", quantity: { value: 2, unit: "piece" }, note: "Wholegrain" },
+    { productId: "product-sugar", quantity: { value: 0.75, unit: "kg" }, note: undefined },
+    { productId: "product-water", quantity: { value: 500, unit: "ml" }, note: undefined },
+  ]);
+
+  const pending = setup(false, false);
+  await pending.actions.add("product-juice", { value: 1.5, unit: "l" }, "  For Sunday  ");
+  assert.deepEqual(pending.commands[0].action === "create" && pending.commands[0].request.quantity,
+    { value: 1.5, unit: "l" });
+  assert.deepEqual(pending.commands[0].action === "create" && pending.commands[0].request.note, "For Sunday");
+  assert.deepEqual(pending.messages, []);
+});

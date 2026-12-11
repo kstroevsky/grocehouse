@@ -116,12 +116,12 @@ test("shopping screen exposes provenance, explicit additions, resolutions, recur
 
   fireEvent.changeText(screen.getByLabelText("Shopping product search"), "yog");
   fireEvent.press(screen.getByRole("button", { name: "Add Yogurt" }));
-  expect(props.onAddProduct).toHaveBeenNthCalledWith(1, "product-yogurt");
+  expect(props.onAddProduct).toHaveBeenNthCalledWith(1, "product-yogurt", undefined, undefined);
 
   expect(screen.getByText("Upcoming based on purchase history")).toBeTruthy();
   expect(screen.getByText("Evidence · 3 confirmed shopping sessions")).toBeTruthy();
   fireEvent.press(screen.getByRole("button", { name: "Add Yogurt from recurring suggestion" }));
-  expect(props.onAddProduct).toHaveBeenNthCalledWith(2, "product-yogurt");
+  expect(props.onAddProduct).toHaveBeenNthCalledWith(2, "product-yogurt", undefined, undefined);
 
   fireEvent.changeText(screen.getByLabelText("Minimum stock for Whole milk"), "3");
   fireEvent.changeText(screen.getByLabelText("Restock target for Whole milk"), "5");
@@ -130,6 +130,76 @@ test("shopping screen exposes provenance, explicit additions, resolutions, recur
 
   fireEvent.press(screen.getByRole("button", { name: "Remove minimum" }));
   expect(props.onRemove).toHaveBeenCalledWith("product-milk");
+});
+
+test("shopping additions accept optional decimal quantity, selected unit, and trimmed note", () => {
+  const props = baseProps();
+  render(<RestockScreen {...props} />);
+
+  fireEvent.changeText(screen.getByLabelText("Shopping product search"), "yog");
+  fireEvent.changeText(screen.getByLabelText("Shopping item quantity"), "1,5");
+  fireEvent.press(screen.getByRole("button", { name: "Shopping quantity unit kg" }));
+  fireEvent.changeText(screen.getByLabelText("Shopping item note"), "  Choose ripe tubs  ");
+  fireEvent.press(screen.getByRole("button", { name: "Add Yogurt" }));
+  expect(props.onAddProduct).toHaveBeenLastCalledWith(
+    "product-yogurt", { value: 1.5, unit: "kg" }, "Choose ripe tubs",
+  );
+
+  fireEvent.changeText(screen.getByLabelText("Shopping item quantity"), "0.25");
+  fireEvent.press(screen.getByRole("button", { name: "Shopping quantity unit l" }));
+  fireEvent.press(screen.getByRole("button", { name: "Add Yogurt from recurring suggestion" }));
+  expect(props.onAddProduct).toHaveBeenLastCalledWith(
+    "product-yogurt", { value: 0.25, unit: "l" }, "Choose ripe tubs",
+  );
+
+  fireEvent.changeText(screen.getByLabelText("Shopping item quantity"), "");
+  fireEvent.changeText(screen.getByLabelText("Shopping item note"), "   ");
+  fireEvent.press(screen.getByRole("button", { name: "Add Yogurt" }));
+  expect(props.onAddProduct).toHaveBeenLastCalledWith("product-yogurt", undefined, undefined);
+});
+
+test("invalid Shopping details block search and recurring additions without losing entered text", () => {
+  const props = baseProps();
+  render(<RestockScreen {...props} />);
+  fireEvent.changeText(screen.getByLabelText("Shopping product search"), "yog");
+
+  for (const invalid of ["0", "-2", "abc", "1e2", "2.3.4"]) {
+    fireEvent.changeText(screen.getByLabelText("Shopping item quantity"), invalid);
+    expect(screen.getByRole("button", { name: "Add Yogurt" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Add Yogurt from recurring suggestion" })).toBeDisabled();
+  }
+  expect(screen.getByText("Enter a positive quantity, such as 2 or 1,5.")).toBeTruthy();
+  fireEvent.changeText(screen.getByLabelText("Shopping item quantity"), "2");
+  fireEvent.changeText(screen.getByLabelText("Shopping item note"), "a".repeat(1001));
+  expect(screen.getByRole("button", { name: "Add Yogurt" })).toBeDisabled();
+  expect(screen.getByText("Note must be 1,000 characters or fewer.")).toBeTruthy();
+  expect(props.onAddProduct).not.toHaveBeenCalled();
+
+  fireEvent.changeText(screen.getByLabelText("Shopping item note"), "a".repeat(1000));
+  expect(screen.getByRole("button", { name: "Add Yogurt" })).toBeEnabled();
+});
+
+test("Shopping add controls respect busy state and already-active intents", () => {
+  const props = { ...baseProps(), busy: true };
+  const view = render(<RestockScreen {...props} />);
+  expect(screen.getByLabelText("Shopping item quantity").props.editable).toBe(false);
+  expect(screen.getByLabelText("Shopping item note").props.editable).toBe(false);
+  expect(screen.getByRole("button", { name: "Shopping quantity unit g" })).toBeDisabled();
+  view.rerender(<RestockScreen {...props} busy={false} />);
+  fireEvent.changeText(screen.getByLabelText("Shopping product search"), "milk");
+  expect(screen.getByRole("button", { name: "Whole milk already on shopping list" })).toBeDisabled();
+});
+
+test("Shopping list renders explicit quantity and note", () => {
+  render(<RestockScreen {...baseProps()} intents={[{
+    ...intent,
+    origin: { kind: "explicit_user", note: "Organic please" },
+    quantity: { value: 250, unit: "g" },
+    unit: "g",
+  }]} />);
+  expect(screen.getByText("Need 250 g")).toBeTruthy();
+  expect(screen.getByText("Organic please")).toBeTruthy();
+  expect(screen.getByText("Source · Household addition")).toBeTruthy();
 });
 
 test("restock editor clears the removed persisted minimum", () => {

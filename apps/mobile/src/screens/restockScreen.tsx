@@ -56,6 +56,14 @@ function positiveNumber(value: string): number | null {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
 }
 
+const shoppingUnits: readonly Unit[] = ["piece", "g", "kg", "ml", "l"];
+
+function shoppingQuantity(value: string): number | null {
+  const trimmed = value.trim();
+  if (!/^(?:\d+(?:[.,]\d*)?|[.,]\d+)$/.test(trimmed)) return null;
+  return positiveNumber(trimmed);
+}
+
 function shoppingOriginLabel(kind: ShoppingIntent["origin"]["kind"]): string {
   if (kind === "explicit_user") return "Household addition";
   if (kind === "recipe") return "Recipe plan";
@@ -149,7 +157,7 @@ export function RestockScreen(props: {
   busy: boolean;
   message: string | null;
   error: string | null;
-  onAddProduct(productId: string): void;
+  onAddProduct(productId: string, quantity?: { value: number; unit: Unit }, note?: string): void;
   onResolve(intentId: string, resolution: ShoppingResolution): void;
   onSave(productId: string, unit: Unit, minimum: number, target?: number): void;
   onRemove(productId: string): void;
@@ -158,6 +166,21 @@ export function RestockScreen(props: {
 }) {
   const editors = restockEditors(props.pantry, props.rules);
   const [productSearch, setProductSearch] = useState("");
+  const [addQuantityInput, setAddQuantityInput] = useState("");
+  const [addUnit, setAddUnit] = useState<Unit>("piece");
+  const [addNoteInput, setAddNoteInput] = useState("");
+  const enteredQuantity = addQuantityInput.trim();
+  const parsedQuantity = enteredQuantity ? shoppingQuantity(enteredQuantity) : undefined;
+  const invalidQuantity = parsedQuantity === null;
+  const trimmedNote = addNoteInput.trim();
+  const invalidNote = trimmedNote.length > 1000;
+  const canAdd = !props.busy && !invalidQuantity && !invalidNote;
+  const quantityToAdd = parsedQuantity ? { value: parsedQuantity, unit: addUnit } : undefined;
+  const addProduct = (productId: string) => props.onAddProduct(
+    productId,
+    quantityToAdd,
+    trimmedNote || undefined,
+  );
   const normalizedSearch = productSearch.trim().toLocaleLowerCase();
   const activeProductIds = new Set(props.intents.map((intent) => intent.productId));
   const matchingProducts = normalizedSearch
@@ -236,6 +259,45 @@ export function RestockScreen(props: {
         <Button label="Refresh shopping" secondary disabled={props.busy} onPress={props.onRefresh} />
 
         <Text style={styles.sectionTitle}>Add item</Text>
+        <Text style={styles.note}>Optional details apply to each Add button below, including recurring suggestions, until changed.</Text>
+        <Text style={styles.strong}>Quantity (optional)</Text>
+        <TextInput
+          accessibilityLabel="Shopping item quantity"
+          keyboardType="decimal-pad"
+          placeholder="For example 2 or 1,5"
+          value={addQuantityInput}
+          onChangeText={setAddQuantityInput}
+          editable={!props.busy}
+          style={styles.productSearch}
+        />
+        <Text style={styles.note}>Unit (used when quantity is entered)</Text>
+        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+          {shoppingUnits.map((unit) => (
+            <Pressable
+              key={unit}
+              accessibilityRole="button"
+              accessibilityLabel={`Shopping quantity unit ${unit}`}
+              accessibilityState={{ selected: addUnit === unit, disabled: props.busy }}
+              disabled={props.busy}
+              onPress={() => setAddUnit(unit)}
+              style={[styles.choiceButton, addUnit === unit && styles.choiceButtonSelected, { minWidth: 72, flexGrow: 1, alignItems: "center" }]}
+            >
+              <Text style={styles.strong}>{unit}</Text>
+            </Pressable>
+          ))}
+        </View>
+        <Text style={styles.strong}>Note (optional)</Text>
+        <TextInput
+          accessibilityLabel="Shopping item note"
+          placeholder="Details for this item"
+          multiline
+          value={addNoteInput}
+          onChangeText={setAddNoteInput}
+          editable={!props.busy}
+          style={[styles.productSearch, { minHeight: 72, textAlignVertical: "top" }]}
+        />
+        {invalidQuantity ? <Text accessibilityRole="alert" style={styles.error}>Enter a positive quantity, such as 2 or 1,5.</Text> : null}
+        {invalidNote ? <Text accessibilityRole="alert" style={styles.error}>Note must be 1,000 characters or fewer.</Text> : null}
         <TextInput
           accessibilityLabel="Shopping product search"
           placeholder="Find a known household product"
@@ -254,8 +316,8 @@ export function RestockScreen(props: {
               <Button
                 label={active ? `${product.displayName} already on shopping list` : `Add ${product.displayName}`}
                 secondary
-                disabled={props.busy || active}
-                onPress={() => props.onAddProduct(product.id)}
+                disabled={!canAdd || active}
+                onPress={() => addProduct(product.id)}
               />
             </View>
           );
@@ -279,8 +341,8 @@ export function RestockScreen(props: {
               <Button
                 label={active ? `${suggestion.productName} already on shopping list` : `Add ${suggestion.productName} from recurring suggestion`}
                 secondary
-                disabled={props.busy || active}
-                onPress={() => props.onAddProduct(suggestion.productId)}
+                disabled={!canAdd || active}
+                onPress={() => addProduct(suggestion.productId)}
               />
             </View>
           );

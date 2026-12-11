@@ -28,10 +28,15 @@ export function createShoppingActions(runtime: ShoppingActionsRuntime) {
     });
   }
 
-  async function add(productId: string): Promise<void> {
+  async function add(productId: string, quantity?: { value: number; unit: Unit }, note?: string): Promise<void> {
+    const trimmedNote = note?.trim();
     await runtime.runBusy(() => submit({
       action: "create",
-      request: { ...requestIdentity("shopping-intent-create"), productId },
+      request: {
+        ...requestIdentity("shopping-intent-create"), productId,
+        ...(quantity ? { quantity } : {}),
+        ...(trimmedNote ? { note: trimmedNote } : {}),
+      },
     }, "Added to shopping list"));
   }
 
