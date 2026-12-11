@@ -40,18 +40,27 @@ interface ReceiptConfirmationActionWorkflow {
 
 export interface ReceiptReviewActionsRuntime {
   runBusy(work: () => Promise<void>): Promise<boolean>;
+  isCachedReview?(): boolean;
   review: ReceiptReviewActionWorkflow;
   confirmation: ReceiptConfirmationActionWorkflow;
 }
 
 export function createReceiptReviewActions(runtime: ReceiptReviewActionsRuntime) {
+  async function runEditableReview(work: () => Promise<void>): Promise<boolean> {
+    if (runtime.isCachedReview?.()) return false;
+    return runtime.runBusy(async () => {
+      if (!runtime.isCachedReview?.()) await work();
+    });
+  }
+
   async function recordControlPress(action: ReceiptReviewControlPressAction): Promise<void> {
+    if (runtime.isCachedReview?.()) return;
     await runtime.review.recordControlPress(action);
   }
 
   async function refreshRecoveryEvidence(): Promise<boolean> {
     await recordControlPress("refresh_recovery_evidence");
-    return runtime.runBusy(async () => {
+    return runEditableReview(async () => {
       await runtime.review.refreshRecoveryEvidence();
     });
   }
@@ -59,7 +68,7 @@ export function createReceiptReviewActions(runtime: ReceiptReviewActionsRuntime)
   async function retryRecoveryPhotoDetection(photo: RecoveryPhoto): Promise<boolean> {
     await recordControlPress("retry_recovery_photo_detection");
     let retried = false;
-    const completed = await runtime.runBusy(async () => {
+    const completed = await runEditableReview(async () => {
       retried = await runtime.review.retryRecoveryPhotoDetection(photo);
     });
     return completed && retried;
@@ -73,7 +82,7 @@ export function createReceiptReviewActions(runtime: ReceiptReviewActionsRuntime)
   }): Promise<boolean> {
     await recordControlPress("assign_recovery_evidence");
     let assigned = false;
-    const completed = await runtime.runBusy(async () => {
+    const completed = await runEditableReview(async () => {
       assigned = await runtime.review.assignRecoveryEvidence(args);
     });
     return completed && assigned;
@@ -82,7 +91,7 @@ export function createReceiptReviewActions(runtime: ReceiptReviewActionsRuntime)
   async function rejectRecoveryEvidence(photo: RecoveryPhoto, candidate: RecoveryCandidate): Promise<boolean> {
     await recordControlPress("reject_recovery_evidence");
     let rejected = false;
-    const completed = await runtime.runBusy(async () => {
+    const completed = await runEditableReview(async () => {
       rejected = await runtime.review.rejectRecoveryEvidence(photo, candidate);
     });
     return completed && rejected;
@@ -90,12 +99,12 @@ export function createReceiptReviewActions(runtime: ReceiptReviewActionsRuntime)
 
   async function savePrintedTotal(printedTotalMinor: number, textEntryCharacters: number): Promise<void> {
     await recordControlPress("save_printed_total");
-    await runtime.runBusy(() => runtime.review.savePrintedTotal(printedTotalMinor, textEntryCharacters));
+    await runEditableReview(() => runtime.review.savePrintedTotal(printedTotalMinor, textEntryCharacters));
   }
 
   async function savePurchaseDate(purchasedAt: string): Promise<void> {
     await recordControlPress("save_purchase_date");
-    await runtime.runBusy(() => runtime.review.savePurchaseDate(purchasedAt));
+    await runEditableReview(() => runtime.review.savePurchaseDate(purchasedAt));
   }
 
   async function saveReviewedAmount(
@@ -104,27 +113,27 @@ export function createReceiptReviewActions(runtime: ReceiptReviewActionsRuntime)
     textEntryCharacters: number,
   ): Promise<void> {
     await recordControlPress("save_reviewed_amount");
-    await runtime.runBusy(() => runtime.review.saveReviewedAmount(line, paidMinor, textEntryCharacters));
+    await runEditableReview(() => runtime.review.saveReviewedAmount(line, paidMinor, textEntryCharacters));
   }
 
   async function saveReviewedQuantity(line: ReceiptLineCandidate, correction: ReceiptLineQuantityCorrection, reviewRevision: number): Promise<boolean> {
     await recordControlPress("save_reviewed_quantity");
-    return runtime.runBusy(() => runtime.review.saveReviewedQuantity(line, correction, reviewRevision));
+    return runEditableReview(() => runtime.review.saveReviewedQuantity(line, correction, reviewRevision));
   }
 
   async function rememberProductIdentity(line: ReceiptLineCandidate): Promise<void> {
     await recordControlPress("create_product");
-    await runtime.runBusy(() => runtime.review.rememberProductIdentity(line, "create"));
+    await runEditableReview(() => runtime.review.rememberProductIdentity(line, "create"));
   }
 
   async function rememberGenericProductIdentity(line: ReceiptLineCandidate): Promise<void> {
     await recordControlPress("create_generic_product");
-    await runtime.runBusy(() => runtime.review.rememberProductIdentity(line, "create_generic"));
+    await runEditableReview(() => runtime.review.rememberProductIdentity(line, "create_generic"));
   }
 
   async function matchProductIdentity(line: ReceiptLineCandidate, product: ProductOption): Promise<void> {
     await recordControlPress("match_product");
-    await runtime.runBusy(() => runtime.review.matchProductIdentity(line, product));
+    await runEditableReview(() => runtime.review.matchProductIdentity(line, product));
   }
 
   async function lookupProductBarcode(
@@ -132,7 +141,7 @@ export function createReceiptReviewActions(runtime: ReceiptReviewActionsRuntime)
     barcode: string,
     barcodeType?: "upc_e",
   ): Promise<void> {
-    await runtime.runBusy(() => runtime.review.lookupProductBarcode(line, barcode, barcodeType));
+    await runEditableReview(() => runtime.review.lookupProductBarcode(line, barcode, barcodeType));
   }
 
   async function searchExternalProducts(
@@ -141,7 +150,7 @@ export function createReceiptReviewActions(runtime: ReceiptReviewActionsRuntime)
   ): Promise<ExternalProductCandidate[]> {
     await recordControlPress("search_external_products");
     let found: ExternalProductCandidate[] = [];
-    await runtime.runBusy(async () => {
+    await runEditableReview(async () => {
       found = await runtime.review.searchExternalProducts(line, query);
     });
     return found;
@@ -149,13 +158,13 @@ export function createReceiptReviewActions(runtime: ReceiptReviewActionsRuntime)
 
   async function chooseExternalProduct(line: ReceiptLineCandidate, product: ExternalProductCandidate): Promise<void> {
     await recordControlPress("choose_external_product");
-    await runtime.runBusy(() => runtime.review.chooseExternalProduct(line, product));
+    await runEditableReview(() => runtime.review.chooseExternalProduct(line, product));
   }
 
   async function importExternalProductForRecovery(product: ExternalProductCandidate): Promise<ProductOption | null> {
     await recordControlPress("import_external_product_for_recovery");
     let imported: ProductOption | null = null;
-    await runtime.runBusy(async () => {
+    await runEditableReview(async () => {
       imported = await runtime.review.importExternalProductForRecovery(product);
     });
     return imported;
@@ -163,12 +172,12 @@ export function createReceiptReviewActions(runtime: ReceiptReviewActionsRuntime)
 
   async function rejectProductIdentity(line: ReceiptLineCandidate): Promise<void> {
     await recordControlPress("reject_product");
-    await runtime.runBusy(() => runtime.review.rejectProductIdentity(line));
+    await runEditableReview(() => runtime.review.rejectProductIdentity(line));
   }
 
   async function decideDuplicate(action: "same_purchase" | "distinct_purchase"): Promise<void> {
     await recordControlPress("decide_duplicate");
-    await runtime.runBusy(() => runtime.review.decideDuplicate(action));
+    await runEditableReview(() => runtime.review.decideDuplicate(action));
   }
 
   async function resumeReview(): Promise<void> {
@@ -177,12 +186,12 @@ export function createReceiptReviewActions(runtime: ReceiptReviewActionsRuntime)
 
   async function confirmPurchase(): Promise<void> {
     await recordControlPress("confirm_purchase");
-    await runtime.runBusy(() => runtime.confirmation.confirmPurchase());
+    await runEditableReview(() => runtime.confirmation.confirmPurchase());
   }
 
   async function recoverConfirmation(): Promise<void> {
     await recordControlPress("recover_confirmation");
-    await runtime.runBusy(() => runtime.confirmation.recoverConfirmation());
+    await runEditableReview(() => runtime.confirmation.recoverConfirmation());
   }
 
   return {

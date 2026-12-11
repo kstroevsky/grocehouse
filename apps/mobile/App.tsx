@@ -1045,6 +1045,7 @@ function HouseholdApp(props: {
       sourceUri={receiptState.session.source_uri}
       sourceAvailable={receiptSourceAvailable}
       busy={actionFeedback.busy}
+      savedOffline={receiptState.cachedReview}
       error={actionFeedback.error}
       productOptions={receiptReviewUiState.productOptions}
       showProductMatching={receiptReviewUiState.showProductMatching}
@@ -1104,6 +1105,7 @@ function HouseholdApp(props: {
       onDecideDuplicate={(action) => receiptReviewActions?.decideDuplicate(action)}
       onRecoverConfirmation={() => receiptReviewActions?.recoverConfirmation()}
       onConfirmPurchase={() => receiptReviewActions?.confirmPurchase()}
+      onRefreshReview={() => receiptReviewActions?.resumeReview()}
       onRestoreSource={() => receiptMediaActions?.chooseReceiptReplacement()}
       onBack={() => setScreen("kitchen")}
     />;

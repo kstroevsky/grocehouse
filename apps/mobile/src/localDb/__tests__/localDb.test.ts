@@ -6,6 +6,8 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import type { SQLiteDatabase } from "expo-sqlite";
 import type { StocktakeSession } from "@groceries/domain";
+import { eur } from "@groceries/domain";
+import type { ReviewDraft } from "../../api";
 import type { PantryItem } from "../../api";
 import type { AccessContext } from "../../household/accessContext";
 import {
@@ -30,6 +32,7 @@ import {
   readHouseholdTransferExportAttempt,
   readHouseholdTransferImportAttempt,
   readPantryCache,
+  readReceiptReviewSnapshot,
   receiptSourceOwned,
   receiptSession,
   reconcileReceiptDraftSession,
@@ -45,6 +48,7 @@ import {
   replacePantryCacheFromSync,
   saveHouseholdTransferImportAttempt,
   saveHouseholdTransferExportAttempt,
+  saveReceiptReviewSnapshot,
   schemaVersion,
   snapshotHouseholdTransferPendingOutbox,
   restoreHouseholdTransferPendingOutbox,
@@ -172,9 +176,56 @@ async function openMigratedDatabase(filename = ":memory:"): Promise<TestDatabase
 test("database facade reports the persisted schema version", async () => {
   const testDatabase = await openMigratedDatabase();
   try {
-    assert.equal(await schemaVersion(testDatabase.database), "7");
+    assert.equal(await schemaVersion(testDatabase.database), "8");
   } finally {
     testDatabase.close();
+  }
+});
+
+test("receipt review snapshot survives a cold start, enforces identity, and keeps newer revisions", async () => {
+  const path = temporaryDatabasePath();
+  const draft: ReviewDraft = {
+    id: "draft-review-cache",
+    storeName: "Cache Market",
+    purchasedAt: "2026-12-10T12:00:00.000Z",
+    currency: "EUR",
+    printedTotal: eur(310),
+    parser: { provider: "test", version: "1" },
+    lines: [{ id: "line-1", sequence: 1, rawText: "BANANAS", role: "stock", paidAmount: eur(310) }],
+    status: "review",
+    reviewRevision: 4,
+    productMatchRevision: 2,
+  };
+  let first: TestDatabase | null = null;
+  let reopened: TestDatabase | null = null;
+
+  try {
+    first = await openMigratedDatabase(path.filename);
+    await saveReceiptReviewSnapshot(first.database, householdA, draft);
+    await saveReceiptReviewSnapshot(first.database, householdA, { ...draft, reviewRevision: 3 });
+    await saveReceiptReviewSnapshot(first.database, householdA, { ...draft, reviewRevision: 5, productMatchRevision: 1 });
+    assert.deepEqual(await readReceiptReviewSnapshot(first.database, householdA, draft.id), draft);
+    assert.equal(await readReceiptReviewSnapshot(first.database, householdAOtherMember, draft.id), null);
+    assert.equal(await readReceiptReviewSnapshot(first.database, householdB, draft.id), null);
+    assert.equal(await readReceiptReviewSnapshot(first.database, householdA, "other-draft"), null);
+    first.close();
+    first = null;
+
+    reopened = await openMigratedDatabase(path.filename);
+    assert.deepEqual(await readReceiptReviewSnapshot(reopened.database, householdA, draft.id), draft);
+    await saveReceiptReviewSnapshot(reopened.database, householdA, { ...draft, reviewRevision: 5 });
+    assert.equal((await readReceiptReviewSnapshot(reopened.database, householdA, draft.id))?.reviewRevision, 5);
+    await reopened.database.runAsync(
+      `UPDATE receipt_review_cache SET payload_json=? WHERE household_id=? AND member_id=? AND draft_id=?`,
+      "{malformed", householdA.householdId, householdA.memberId, draft.id,
+    );
+    assert.equal(await readReceiptReviewSnapshot(reopened.database, householdA, draft.id), null);
+    await saveReceiptReviewSnapshot(reopened.database, householdA, { ...draft, status: "confirmed", reviewRevision: 6 });
+    assert.equal(await readReceiptReviewSnapshot(reopened.database, householdA, draft.id), null);
+  } finally {
+    first?.close();
+    reopened?.close();
+    path.cleanup();
   }
 });
 

@@ -50,7 +50,7 @@ export function ReviewSection(props: {
   );
 }
 
-export function ProductDetailPreview(props: { detail: ProductDetail; onOpen: () => void }) {
+export function ProductDetailPreview(props: { detail: ProductDetail; onOpen: () => void; disabled?: boolean }) {
   const previewFields = props.detail.fields.filter((field) =>
     ["brand", "quantity_text", "ingredients", "allergens"].includes(field.fieldName),
   ).slice(0, 3);
@@ -66,7 +66,7 @@ export function ProductDetailPreview(props: { detail: ProductDetail; onOpen: () 
           <Text style={styles.note}>{field.provider} · {new Date(field.fetchedAt).toLocaleDateString("de-DE")}</Text>
         </View>
       ))}
-      <Button label="View product details and sources" secondary onPress={props.onOpen} />
+      <Button label="View product details and sources" secondary disabled={props.disabled} onPress={props.onOpen} />
     </View>
   );
 }
@@ -529,6 +529,7 @@ export function ProductIdentitySection(props: {
                   value={props.search}
                   onChangeText={props.onSearch}
                   style={styles.productSearch}
+                  editable={!props.disabled}
                 />
                 {filteredProducts.length === 0 ? <Text style={styles.note}>No saved product matches this search.</Text> : null}
                 {filteredProducts.map((product) => (
@@ -551,6 +552,7 @@ export function ProductIdentitySection(props: {
                       keyboardType="number-pad"
                       maxLength={32}
                       style={styles.productSearch}
+                      editable={!props.disabled}
                     />
                     <View style={styles.actionRow}>
                       <SmallButton
@@ -584,6 +586,7 @@ export function ProductIdentitySection(props: {
                       value={externalQuery}
                       onChangeText={setExternalQuery}
                       style={styles.productSearch}
+                      editable={!props.disabled}
                     />
                     <Button
                       label="Search Open Food Facts"
@@ -639,6 +642,7 @@ function EditableReviewLine(props: {
             inputMode="decimal"
             maxLength={64}
             style={styles.amountInput}
+            editable={!props.disabled}
           />
           <Text>€</Text>
           <Button

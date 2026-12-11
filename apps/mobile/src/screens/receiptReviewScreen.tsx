@@ -29,6 +29,7 @@ export function ReceiptReviewScreen(props: {
   sourceUri: string;
   sourceAvailable: boolean;
   busy: boolean;
+  savedOffline: boolean;
   error: string | null;
   productOptions: ProductOption[];
   showProductMatching: boolean;
@@ -69,10 +70,12 @@ export function ReceiptReviewScreen(props: {
   onDecideDuplicate: (action: "same_purchase" | "distinct_purchase") => void;
   onRecoverConfirmation: () => void;
   onConfirmPurchase: () => void;
+  onRefreshReview: () => void;
   onRestoreSource: () => void;
   onBack: () => void;
 }) {
   const model = receiptReviewScreenModel(props.draft);
+  const readOnly = props.busy || props.savedOffline;
   const confirmation = receiptReviewConfirmationState(model, {
     busy: props.busy,
     confirmationNeedsRecovery: props.confirmationNeedsRecovery,
@@ -83,6 +86,14 @@ export function ReceiptReviewScreen(props: {
       <StatusBar style="dark" />
       <ScrollView contentContainerStyle={styles.content}>
         <Text accessibilityRole="header" style={styles.title}>{props.draft.parser.provider === "manual-entry" ? "Review manual purchase" : "Review receipt"}</Text>
+        {props.savedOffline ? (
+          <View style={styles.card}>
+            <Text accessibilityRole="alert" style={styles.warningText}>
+              Saved offline review. This receipt may have changed on the server. Refresh to edit or confirm.
+            </Text>
+            <Button label="Refresh receipt from server" secondary onPress={props.onRefreshReview} disabled={props.busy} />
+          </View>
+        ) : null}
         <Text style={styles.subtitle}>
           {props.draft.storeName} · {props.draft.printedTotal === null ? "total unknown" : euro(props.draft.printedTotal.minor)}
         </Text>
@@ -93,7 +104,7 @@ export function ReceiptReviewScreen(props: {
         ) : (
           <>
             <Text style={styles.warningText}>Receipt image is no longer available on this device.</Text>
-            <Button label="Restore receipt image" onPress={props.onRestoreSource} disabled={props.busy} />
+            <Button label="Restore receipt image" onPress={props.onRestoreSource} disabled={readOnly} />
           </>
         )}
 
@@ -102,7 +113,7 @@ export function ReceiptReviewScreen(props: {
           <EditablePurchaseDate
             key={`${props.draft.id}:${props.draft.purchasedAt}`}
             purchasedAt={props.draft.purchasedAt}
-            disabled={props.busy || props.draft.status === "confirmed"}
+            disabled={readOnly || props.draft.status === "confirmed"}
             onSave={props.onSavePurchaseDate}
           />
           <Text style={model.itemSumCheck?.state === "pass" ? styles.strong : styles.warningText}>
@@ -122,7 +133,7 @@ export function ReceiptReviewScreen(props: {
           <EditablePrintedTotal
             key={props.draft.printedTotal?.minor ?? "missing"}
             printedTotalMinor={props.draft.printedTotal?.minor ?? null}
-            disabled={props.busy}
+            disabled={readOnly}
             onSave={props.onSavePrintedTotal}
           />
         </View>
@@ -142,12 +153,12 @@ export function ReceiptReviewScreen(props: {
                 <Button
                   label="Same purchase"
                   secondary
-                  disabled={props.busy}
+                  disabled={readOnly}
                   onPress={() => props.onDecideDuplicate("same_purchase")}
                 />
                 <Button
                   label="Different purchase"
-                  disabled={props.busy}
+                  disabled={readOnly}
                   onPress={() => props.onDecideDuplicate("distinct_purchase")}
                 />
               </>
@@ -164,6 +175,7 @@ export function ReceiptReviewScreen(props: {
               : `Review product matches · ${model.unresolvedProductCount} new`}
             secondary
             onPress={props.onToggleProductMatching}
+            disabled={readOnly}
           />
           {props.showProductMatching ? (
             <ProductIdentitySection
@@ -171,7 +183,7 @@ export function ReceiptReviewScreen(props: {
               products={props.productOptions}
               matchingLineId={props.matchingLineId}
               search={props.productSearch}
-              disabled={props.busy}
+              disabled={readOnly}
               onSearch={props.onProductSearchChange}
               onToggleMatch={props.onToggleMatch}
               onCreate={props.onCreateProduct}
@@ -187,6 +199,7 @@ export function ReceiptReviewScreen(props: {
           {props.productDetail ? (
             <ProductDetailPreview
               detail={props.productDetail}
+              disabled={readOnly}
               onOpen={() => props.onOpenProductDetail(props.productDetail!.product.id)}
             />
           ) : null}
@@ -200,7 +213,7 @@ export function ReceiptReviewScreen(props: {
             lines={model.stockLines}
             unresolvedLines={model.unresolvedStockLines}
             products={props.productOptions}
-            disabled={props.busy}
+            disabled={readOnly}
             onChoosePhoto={props.onChooseRecoveryPhoto}
             onTakePhoto={props.onTakeRecoveryPhoto}
             onRetryUpload={props.onRetryRecoveryUpload}
@@ -219,10 +232,10 @@ export function ReceiptReviewScreen(props: {
           lines={model.needsReview}
           onSaveAmount={props.onSaveReviewedAmount}
           reviewRevision={props.draft.reviewRevision} onSaveQuantity={props.onSaveReviewedQuantity}
-          disabled={props.busy}
+          disabled={readOnly}
         />
-        <ReviewSection title="Ready to approve" lines={model.readyForConfirmation} reviewRevision={props.draft.reviewRevision} onSaveQuantity={props.onSaveReviewedQuantity} disabled={props.busy} />
-        <ReviewSection title="Pending · unresolved evidence" lines={model.unresolvedEvidence} reviewRevision={props.draft.reviewRevision} onSaveQuantity={props.onSaveReviewedQuantity} disabled={props.busy} />
+        <ReviewSection title="Ready to approve" lines={model.readyForConfirmation} reviewRevision={props.draft.reviewRevision} onSaveQuantity={props.onSaveReviewedQuantity} disabled={readOnly} />
+        <ReviewSection title="Pending · unresolved evidence" lines={model.unresolvedEvidence} reviewRevision={props.draft.reviewRevision} onSaveQuantity={props.onSaveReviewedQuantity} disabled={readOnly} />
         <ReviewSection title="Confirmed" lines={model.confirmedLines} />
 
         {props.confirmationNeedsRecovery ? (
@@ -232,14 +245,14 @@ export function ReceiptReviewScreen(props: {
               label="Refresh receipt for recovery"
               secondary
               onPress={props.onRecoverConfirmation}
-              disabled={props.busy}
+              disabled={readOnly}
             />
           </>
         ) : null}
         <Button
           label={confirmation.label}
           onPress={props.onConfirmPurchase}
-          disabled={confirmation.disabled}
+          disabled={confirmation.disabled || props.savedOffline}
         />
         <Button label="Back to Kitchen" secondary onPress={props.onBack} />
         {props.error ? <Text accessibilityRole="alert" style={styles.error}>{props.error}</Text> : null}
@@ -308,6 +321,7 @@ function EditablePrintedTotal(props: {
           inputMode="decimal"
           maxLength={64}
           style={styles.amountInput}
+          editable={!props.disabled}
         />
         <Text>€</Text>
         <Button

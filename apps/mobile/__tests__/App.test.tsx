@@ -482,6 +482,9 @@ beforeEach(() => {
   jest.mocked(useMobileReceiptState).mockReturnValue({
     session: receiptSession,
     draft: receiptDraft(),
+    cachedReview: false,
+    setCachedReview: jest.fn(),
+    isCachedReview: () => false,
     confirmationNeedsRecovery: false,
     recoveryPhotos: [],
     recoveryUpload: null,

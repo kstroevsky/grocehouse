@@ -27,6 +27,8 @@ import {
   replaceReceiptSessionSource,
   receiptSession,
   recoverFailedReceiptConfirmation,
+  readReceiptReviewSnapshot,
+  saveReceiptReviewSnapshot,
   type OutboxRow,
   type ReceiptSessionRow,
 } from "../localDb";
@@ -75,6 +77,7 @@ export interface MobileReceiptWorkflowData {
   receiptSession(sessionId: string): Promise<ReceiptSessionRow | null>;
   recoverFailedConfirmation(sessionId: string): Promise<string>;
   fetchDraft(draftId: string): Promise<ReviewDraft>;
+  readSavedDraft?(draftId: string): Promise<ReviewDraft | null>;
   fetchRecoveryPhotos(draftId: string): Promise<RecoveryPhoto[]>;
   retryRecoveryPhotoDetection(draftId: string, photoId: string): Promise<RecoveryPhoto>;
   fetchProductDetail(productId: string): Promise<ProductDetail>;
@@ -93,6 +96,8 @@ export interface MobileReceiptWorkflowState {
   recoveryPhotoCount(): number;
   setActiveSession(session: ReceiptSessionRow | null): void;
   setActiveDraft(draft: ReviewDraft | null): void;
+  setCachedReview?(cached: boolean): void;
+  isCachedReview?(): boolean;
   updateActiveDraft(draft: ReviewDraft): void;
   updateRecoveryPhotos(update: (current: RecoveryPhoto[]) => RecoveryPhoto[]): void;
   setRecoveryUpload(upload: PendingRecoveryUpload | null): void;
@@ -257,6 +262,9 @@ export function createMobileReceiptWorkflowsFromBindings(
     activeReceiptSession: data.activeReceiptSession,
     receiptSession: data.receiptSession,
     fetchDraft: data.fetchDraft,
+    readSavedDraft: data.readSavedDraft,
+    setCachedReview: state.setCachedReview,
+    isCachedReview: state.isCachedReview,
     enqueueOperation: data.enqueueOperation,
     replayThrough: state.replayThroughOperation,
     getOperation: data.getOperation,
@@ -292,7 +300,9 @@ export function createMobileReceiptWorkflows(
     ),
     retryAcceptedReceiptIntake: async (sessionId) => {
       try {
-        return await retryReceiptIntake(sessionId);
+        const draft = await retryReceiptIntake(sessionId);
+        if (draft) await saveReceiptReviewSnapshot(database, access, draft);
+        return draft;
       } catch (reason) {
         if (reason instanceof ApiRequestError && reason.status === 404) return null;
         throw reason;
@@ -308,7 +318,12 @@ export function createMobileReceiptWorkflows(
     activeReceiptSession: () => activeReceiptSession(database, access),
     receiptSession: (sessionId) => receiptSession(database, access, sessionId),
     recoverFailedConfirmation: (sessionId) => recoverFailedReceiptConfirmation(database, access, sessionId),
-    fetchDraft,
+    fetchDraft: async (draftId) => {
+      const draft = await fetchDraft(draftId);
+      await saveReceiptReviewSnapshot(database, access, draft);
+      return draft;
+    },
+    readSavedDraft: (draftId) => readReceiptReviewSnapshot(database, access, draftId),
     fetchRecoveryPhotos,
     retryRecoveryPhotoDetection,
     fetchProductDetail,

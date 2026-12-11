@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { eur, type ReceiptLineCandidate } from "@groceries/domain";
 import type { ConfirmDraftResult, PantryItem, ReviewDraft } from "../../../api";
+import { ApiRequestError, ApiRequestTimeoutError } from "../../../api/request";
 import type { OutboxRecord, ReplayDispatchResult } from "../../../offline/outbox";
 import {
   createReceiptConfirmationWorkflow,
@@ -127,6 +128,9 @@ function harness() {
   let replayResult: ReplayDispatchResult | null = null;
   let operationReads: Array<OutboxRecord | null> = [null, null];
   let draftFetch: (draftId: string) => Promise<ReviewDraft> = async () => currentDraft;
+  let savedDraft: ReviewDraft | null = null;
+  let savedDraftReads = 0;
+  let cachedReview = false;
 
   const enqueued: Array<{
     operationId: string;
@@ -151,6 +155,12 @@ function harness() {
     activeReceiptSession: async () => activeStoredSession,
     receiptSession: async () => storedSession,
     fetchDraft: async (draftId) => draftFetch(draftId),
+    readSavedDraft: async () => {
+      savedDraftReads += 1;
+      return savedDraft;
+    },
+    setCachedReview: (cached) => { cachedReview = cached; },
+    isCachedReview: () => cachedReview,
     enqueueOperation: async (operation) => {
       enqueued.push(operation);
       events.push(`enqueue:${operation.operationId}`);
@@ -210,6 +220,9 @@ function harness() {
     setReplayResult: (next: ReplayDispatchResult | null) => { replayResult = next; },
     setOperationReads: (next: Array<OutboxRecord | null>) => { operationReads = [...next]; },
     setDraftFetch: (next: (draftId: string) => Promise<ReviewDraft>) => { draftFetch = next; },
+    setSavedDraft: (next: ReviewDraft | null) => { savedDraft = next; },
+    isCachedReview: () => cachedReview,
+    savedDraftReads: () => savedDraftReads,
   };
 }
 
@@ -334,6 +347,60 @@ test("resume review ignores a fetched draft when the active receipt session chan
   assert.deepEqual(h.activeSessions, []);
   assert.deepEqual(h.activeDrafts, []);
   assert.deepEqual(h.screens, []);
+});
+
+test("offline cold-start review restores saved data read-only until a fresh server response", async () => {
+  const h = harness();
+  const saved = reviewDraft();
+  h.setSavedDraft(saved);
+  h.setDraftFetch(async () => { throw new ApiRequestTimeoutError(1500); });
+
+  await createReceiptConfirmationWorkflow(h.runtime).resumeReview();
+
+  assert.deepEqual(h.activeDrafts, [saved]);
+  assert.deepEqual(h.screens, ["review"]);
+  assert.equal(h.isCachedReview(), true);
+  assert.equal(h.savedDraftReads(), 1);
+  assert.match(h.messages[0], /saved receipt review while offline/i);
+  await assert.rejects(createReceiptConfirmationWorkflow(h.runtime).confirmPurchase(), /Refresh this saved receipt review/);
+  assert.deepEqual(h.enqueued, []);
+
+  const refreshed = { ...saved, reviewRevision: 5 };
+  h.setDraftFetch(async () => refreshed);
+  await createReceiptConfirmationWorkflow(h.runtime).resumeReview();
+  assert.equal(h.isCachedReview(), false);
+  assert.deepEqual(h.activeDrafts.at(-1), refreshed);
+  assert.equal(h.savedDraftReads(), 1);
+});
+
+test("offline fallback does not mask rejected requests or missing cache entries", async () => {
+  const h = harness();
+  h.setSavedDraft(reviewDraft());
+  h.setDraftFetch(async () => { throw new ApiRequestError("Access denied", 403); });
+  await assert.rejects(createReceiptConfirmationWorkflow(h.runtime).resumeReview(), /Access denied/);
+  assert.equal(h.savedDraftReads(), 0);
+  assert.deepEqual(h.activeDrafts, []);
+
+  h.setSavedDraft(null);
+  h.setDraftFetch(async () => { throw new TypeError("Network request failed"); });
+  await assert.rejects(createReceiptConfirmationWorkflow(h.runtime).resumeReview(), /Network request failed/);
+  assert.equal(h.savedDraftReads(), 1);
+  assert.deepEqual(h.activeDrafts, []);
+});
+
+test("offline fallback rejects a stale session after asynchronous cache retrieval", async () => {
+  const h = harness();
+  h.setSavedDraft(reviewDraft());
+  h.setDraftFetch(async () => {
+    h.setCurrentSessionActive(false);
+    throw new TypeError("Network request failed");
+  });
+
+  await createReceiptConfirmationWorkflow(h.runtime).resumeReview();
+
+  assert.deepEqual(h.activeDrafts, []);
+  assert.deepEqual(h.screens, []);
+  assert.equal(h.isCachedReview(), false);
 });
 
 test("resume review without a durable server draft returns to receipt intake", async () => {

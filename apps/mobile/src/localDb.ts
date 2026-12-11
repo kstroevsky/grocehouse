@@ -1,6 +1,11 @@
 export { schemaVersion } from "./localDb/schema";
 
 export {
+  readReceiptReviewSnapshot,
+  saveReceiptReviewSnapshot,
+} from "./localDb/receiptReviewCache";
+
+export {
   readPantryCache,
   replacePantryCache,
   replacePantryCacheFromSync,
