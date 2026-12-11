@@ -100,6 +100,19 @@ export function createReceiptReviewWorkflow(runtime: ReceiptReviewWorkflowRuntim
     runtime.setMessage("Updated printed receipt total");
   }
 
+  async function savePurchaseDate(purchasedAt: string): Promise<void> {
+    const context = activeContext(runtime);
+    if (!context) return;
+    const updated = await runtime.queue.queueReviewEdit("receipt_purchase_date", {
+      draftId: context.draftId,
+      purchasedAt,
+      reviewRevision: context.draft.reviewRevision,
+    });
+    if (!updated || !runtime.isCurrentDraft(context.sessionId, context.draftId)) return;
+    runtime.updateActiveDraft(updated);
+    runtime.setMessage("Updated purchase date");
+  }
+
   async function saveReviewedAmount(
     line: ReceiptLineCandidate,
     paidMinor: number,
@@ -359,6 +372,7 @@ export function createReceiptReviewWorkflow(runtime: ReceiptReviewWorkflowRuntim
   return {
     recordControlPress,
     savePrintedTotal,
+    savePurchaseDate,
     saveReviewedAmount,
     saveReviewedQuantity,
     rememberProductIdentity,

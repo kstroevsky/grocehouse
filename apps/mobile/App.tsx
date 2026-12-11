@@ -1098,6 +1098,9 @@ function HouseholdApp(props: {
       onSavePrintedTotal={(printedTotalMinor, textEntryCharacters) => receiptReviewActions
         ? receiptReviewActions.savePrintedTotal(printedTotalMinor, textEntryCharacters)
         : Promise.resolve()}
+      onSavePurchaseDate={(purchasedAt) => receiptReviewActions
+        ? receiptReviewActions.savePurchaseDate(purchasedAt)
+        : Promise.resolve()}
       onDecideDuplicate={(action) => receiptReviewActions?.decideDuplicate(action)}
       onRecoverConfirmation={() => receiptReviewActions?.recoverConfirmation()}
       onConfirmPurchase={() => receiptReviewActions?.confirmPurchase()}

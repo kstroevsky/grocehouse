@@ -54,6 +54,7 @@ function actionBindings() {
         assignRecoveryEvidence: async () => true,
         rejectRecoveryEvidence: async () => true,
         savePrintedTotal: async () => undefined,
+        savePurchaseDate: async () => undefined,
         saveReviewedAmount: async () => undefined,
         saveReviewedQuantity: async () => undefined,
         rememberProductIdentity: async () => undefined,

@@ -2444,6 +2444,7 @@ test("failed receipt manual entry follows preflight and stays bound to its retai
 test("receipt review exposes confirmation, error feedback and navigation for a ready draft", () => {
   const onConfirmPurchase = jest.fn();
   const onSavePrintedTotal = jest.fn(async () => {});
+  const onSavePurchaseDate = jest.fn(async () => {});
   const onBack = jest.fn();
   render(
     <ReceiptReviewScreen
@@ -2480,6 +2481,7 @@ test("receipt review exposes confirmation, error feedback and navigation for a r
       onAssignRecoveryEvidence={jest.fn(async () => true)}
       onRejectRecoveryEvidence={jest.fn(async () => true)}
       onSavePrintedTotal={onSavePrintedTotal}
+      onSavePurchaseDate={onSavePurchaseDate}
       onSaveReviewedAmount={jest.fn(async () => {})}
       onSaveReviewedQuantity={jest.fn(async () => true)}
       onDecideDuplicate={jest.fn()}
@@ -2495,6 +2497,11 @@ test("receipt review exposes confirmation, error feedback and navigation for a r
   expect(screen.getByRole("alert")).toHaveTextContent("Recovery evidence is temporarily unavailable");
   fireEvent.press(screen.getByRole("button", { name: "Save printed total" }));
   expect(onSavePrintedTotal).toHaveBeenCalledWith(199, 0);
+  fireEvent.press(screen.getByRole("button", { name: "Save purchase date" }));
+  expect(onSavePurchaseDate).toHaveBeenCalledWith("2026-11-24T08:00:00.000Z");
+  fireEvent.changeText(screen.getByLabelText("Purchase date and time"), "2026-07-14 14:30");
+  fireEvent.press(screen.getByRole("button", { name: "Save purchase date" }));
+  expect(onSavePurchaseDate).toHaveBeenLastCalledWith(new Date(2026, 6, 14, 14, 30).toISOString());
   fireEvent.press(screen.getByRole("button", { name: "Confirm 1 ready line" }));
   fireEvent.press(screen.getByRole("button", { name: "Back to Kitchen" }));
   expect(onConfirmPurchase).toHaveBeenCalledTimes(1);
@@ -2541,6 +2548,7 @@ test("receipt review renders and saves a missing printed total before final comp
       onAssignRecoveryEvidence={jest.fn(async () => true)}
       onRejectRecoveryEvidence={jest.fn(async () => true)}
       onSavePrintedTotal={onSavePrintedTotal}
+      onSavePurchaseDate={jest.fn(async () => {})}
       onSaveReviewedAmount={jest.fn(async () => {})}
       onSaveReviewedQuantity={jest.fn(async () => true)}
       onDecideDuplicate={jest.fn()}
@@ -2601,6 +2609,7 @@ test("receipt review offers source recovery instead of rendering a broken retain
       onAssignRecoveryEvidence={jest.fn(async () => true)}
       onRejectRecoveryEvidence={jest.fn(async () => true)}
       onSavePrintedTotal={jest.fn(async () => {})}
+      onSavePurchaseDate={jest.fn(async () => {})}
       onSaveReviewedAmount={jest.fn(async () => {})}
       onSaveReviewedQuantity={jest.fn(async () => true)}
       onDecideDuplicate={jest.fn()}

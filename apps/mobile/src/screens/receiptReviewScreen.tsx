@@ -14,6 +14,7 @@ import type {
 import { Button } from "../ui/appControls";
 import { styles } from "../ui/appStyles";
 import { euro } from "../ui/displayFormatting";
+import { localPurchaseDateTime, parseLocalPurchaseDateTime } from "../receipts/purchaseDateTime";
 import type { PendingRecoveryUpload } from "../receipts/intake/receiptIntakeWorkflow";
 import {
   ProductDetailPreview,
@@ -64,6 +65,7 @@ export function ReceiptReviewScreen(props: {
   onSaveReviewedAmount: (line: ReceiptLineCandidate, paidMinor: number, textEntryCharacters: number) => Promise<void>;
   onSaveReviewedQuantity: (line: ReceiptLineCandidate, correction: ReceiptLineQuantityCorrection, reviewRevision: number) => Promise<boolean>;
   onSavePrintedTotal: (printedTotalMinor: number, textEntryCharacters: number) => Promise<void>;
+  onSavePurchaseDate: (purchasedAt: string) => Promise<void>;
   onDecideDuplicate: (action: "same_purchase" | "distinct_purchase") => void;
   onRecoverConfirmation: () => void;
   onConfirmPurchase: () => void;
@@ -97,6 +99,12 @@ export function ReceiptReviewScreen(props: {
 
         <View style={styles.card}>
           <Text style={styles.sectionTitle}>Receipt integrity</Text>
+          <EditablePurchaseDate
+            key={`${props.draft.id}:${props.draft.purchasedAt}`}
+            purchasedAt={props.draft.purchasedAt}
+            disabled={props.busy || props.draft.status === "confirmed"}
+            onSave={props.onSavePurchaseDate}
+          />
           <Text style={model.itemSumCheck?.state === "pass" ? styles.strong : styles.warningText}>
             {model.itemSumCheck?.state === "pass"
               ? "Reconciled"
@@ -236,6 +244,36 @@ export function ReceiptReviewScreen(props: {
         <Button label="Back to Kitchen" secondary onPress={props.onBack} />
         {props.error ? <Text accessibilityRole="alert" style={styles.error}>{props.error}</Text> : null}
       </ScrollView>
+    </View>
+  );
+}
+
+function EditablePurchaseDate(props: {
+  purchasedAt: string;
+  disabled: boolean;
+  onSave(purchasedAt: string): Promise<void>;
+}) {
+  const originalLocalValue = localPurchaseDateTime(new Date(props.purchasedAt));
+  const [value, setValue] = useState(originalLocalValue);
+  // An untouched OCR timestamp may contain seconds or fall in a repeated DST hour.
+  const parsed = value === originalLocalValue ? props.purchasedAt : parseLocalPurchaseDateTime(value);
+  return (
+    <View>
+      <Text style={styles.label}>Purchase date and time (local)</Text>
+      <View style={styles.amountEditRow}>
+        <TextInput
+          accessibilityLabel="Purchase date and time"
+          value={value}
+          onChangeText={setValue}
+          placeholder="YYYY-MM-DD HH:mm"
+          autoCorrect={false}
+          maxLength={16}
+          style={styles.amountInput}
+          editable={!props.disabled}
+        />
+        <Button label="Save purchase date" disabled={props.disabled || !parsed} onPress={() => parsed ? props.onSave(parsed) : Promise.resolve()} />
+      </View>
+      {!parsed ? <Text style={styles.warningText}>Enter a valid local date and time (YYYY-MM-DD HH:mm).</Text> : null}
     </View>
   );
 }

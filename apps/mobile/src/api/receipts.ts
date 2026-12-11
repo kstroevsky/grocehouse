@@ -291,6 +291,22 @@ export async function updateDraftPrintedTotal(
   return result.draft;
 }
 
+export async function updateDraftPurchaseDate(
+  draft: Pick<ReviewDraft, "id" | "reviewRevision">,
+  purchasedAt: string,
+  operationId: string,
+  eventAt: string,
+): Promise<ReviewDraft> {
+  const result = await requestJson<{ draft: ReviewDraft }>(
+    `/receipt-drafts/${encodeURIComponent(draft.id)}/purchased-at`,
+    {
+      method: "PATCH",
+      body: JSON.stringify({ purchasedAt, reviewRevision: draft.reviewRevision, operationId, eventAt }),
+    },
+  );
+  return result.draft;
+}
+
 export async function resolveDraftLineProduct(
   draft: Pick<ReviewDraft, "id" | "reviewRevision" | "productMatchRevision">,
   lineId: string,

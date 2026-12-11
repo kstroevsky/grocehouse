@@ -4,6 +4,7 @@ import {
   resolveDuplicateReviewRequestSchema,
   updateDraftLineRequestSchema,
   updateDraftLineQuantityRequestSchema,
+  updateDraftPurchaseDateRequestSchema,
   updateDraftPrintedTotalRequestSchema,
 } from "@groceries/contracts";
 import { quantityDimension, type PriceBasis, type ReceiptDraft } from "@groceries/domain";
@@ -12,6 +13,7 @@ import { operationStorageId, type AccessContext } from "../../household/accessCo
 import type { Database, DatabaseSession } from "../../db/client.js";
 import { lockOperationKey, payloadHash, readExistingOperation } from "../../operationIntents.js";
 import { productPackageSignature } from "../../products/productAliases.js";
+import { refreshReceiptImportIdentityAfterDateEdit } from "../../receipts/receiptDraftPersistence.js";
 
 type ApiError = (statusCode: number, message: string) => Error & { statusCode: number };
 type DraftReader = (
@@ -359,6 +361,61 @@ export function registerReceiptReviewRoutes(
       await tx.query(
         `UPDATE operation_intents SET state='committed', result_json=$3::jsonb, updated_at=now()
           WHERE id=$1 AND household_id=$2`,
+        [storageOperationId, access.householdId, JSON.stringify(result)],
+      );
+      return result;
+    });
+  });
+
+  app.patch<{ Params: { draftId: string } }>("/receipt-drafts/:draftId/purchased-at", async (request) => {
+    const access = accessFor(request);
+    const parsed = updateDraftPurchaseDateRequestSchema.safeParse(request.body);
+    if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "Invalid purchase date update");
+    const body = parsed.data;
+    return db.transaction(async (tx) => {
+      const draft = await tx.query<{ status: string; review_revision: number | string }>(
+        `SELECT status, review_revision FROM receipt_drafts WHERE id=$1 AND household_id=$2 FOR UPDATE`,
+        [request.params.draftId, access.householdId],
+      );
+      if (!draft.rows[0]) throw apiError(404, `Receipt draft ${request.params.draftId} was not found`);
+      const storageOperationId = operationStorageId(access.householdId, body.operationId);
+      const hash = payloadHash({
+        kind: "receipt-purchase-date",
+        draftId: request.params.draftId,
+        purchasedAt: body.purchasedAt,
+        reviewRevision: body.reviewRevision,
+        eventAt: body.eventAt ?? null,
+      });
+      await lockOperationKey(tx, storageOperationId);
+      const prior = await readExistingOperation(tx, access.householdId, body.operationId, hash);
+      if (prior) return prior;
+      if (Number(draft.rows[0].review_revision) !== body.reviewRevision) {
+        throw apiError(409, "Receipt draft changed after this purchase date edit was made. Review the updated receipt before retrying.");
+      }
+      if (draft.rows[0].status === "confirmed") throw apiError(409, "Confirmed receipt purchase dates cannot be edited");
+      await tx.query(
+        `INSERT INTO operation_intents
+          (id, household_id, client_operation_id, kind, payload_hash, state, original_event_at)
+         VALUES($1,$2,$3,'receipt_purchase_date',$4,'started',$5)`,
+        [storageOperationId, access.householdId, body.operationId, hash, body.eventAt ?? new Date().toISOString()],
+      );
+      const changed = await tx.query(
+        `UPDATE receipt_drafts SET purchased_at=$1, review_revision=review_revision+1
+         WHERE id=$2 AND household_id=$3 AND purchased_at IS DISTINCT FROM $1::timestamptz
+         RETURNING id`,
+        [body.purchasedAt, request.params.draftId, access.householdId],
+      );
+      if (changed.rows.length > 0) {
+        await tx.query(
+          `UPDATE purchases SET purchased_at=$1 WHERE receipt_draft_id=$2 AND household_id=$3`,
+          [body.purchasedAt, request.params.draftId, access.householdId],
+        );
+        await refreshReceiptImportIdentityAfterDateEdit(tx, access.householdId, request.params.draftId);
+      }
+      const result = { draft: await loadDraft(tx, request.params.draftId, access.householdId) };
+      await tx.query(
+        `UPDATE operation_intents SET state='committed', result_json=$3::jsonb, updated_at=now()
+         WHERE id=$1 AND household_id=$2`,
         [storageOperationId, access.householdId, JSON.stringify(result)],
       );
       return result;

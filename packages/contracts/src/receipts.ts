@@ -184,6 +184,19 @@ export const updateDraftPrintedTotalRequestSchema = z.object({
 
 export type UpdateDraftPrintedTotalRequest = z.infer<typeof updateDraftPrintedTotalRequestSchema>;
 
+export const receiptPurchaseDateCommandSchema = z.object({
+  draftId: z.string().min(1),
+  purchasedAt: z.string().datetime(),
+  reviewRevision: z.number().int().nonnegative(),
+}).strict();
+
+export type ReceiptPurchaseDateCommand = z.infer<typeof receiptPurchaseDateCommandSchema>;
+
+export const updateDraftPurchaseDateRequestSchema = receiptPurchaseDateCommandSchema.omit({ draftId: true }).extend({
+  operationId: z.string().min(8),
+  eventAt: z.string().datetime().optional(),
+}).strict();
+
 const receiptRetryActionGuardShape = {
   operationId: z.string().min(8),
   eventAt: z.string().datetime().optional(),
@@ -210,6 +223,7 @@ export const receiptReviewControlPressActionSchema = z.enum([
   "assign_recovery_evidence",
   "reject_recovery_evidence",
   "save_printed_total",
+  "save_purchase_date",
   "save_reviewed_amount",
   "save_reviewed_quantity",
   "create_product",

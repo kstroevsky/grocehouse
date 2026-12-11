@@ -45,6 +45,7 @@ const unexpectedFreshnessTransport = {
   recoverFailedReceiptIntake: async () => { throw new Error("unexpected manual recovery"); },
   resolveDuplicateReview: async () => { throw new Error("unexpected duplicate review"); },
   updateDraftPrintedTotal: async () => { throw new Error("unexpected printed total edit"); },
+  updateDraftPurchaseDate: async () => { throw new Error("unexpected purchase date edit"); },
   updateDraftLineAmount: async () => { throw new Error("unexpected receipt amount edit"); },
   updateDraftLineQuantity: async () => { throw new Error("unexpected receipt quantity edit"); },
   resolveDraftLineProduct: async () => { throw new Error("unexpected product resolution"); },
@@ -63,7 +64,7 @@ const unexpectedFreshnessTransport = {
   recordPrintedExpiry: async () => { throw new Error("unexpected printed expiry"); },
   recordFreshnessAssessment: async () => { throw new Error("unexpected freshness assessment"); },
 } satisfies Pick<ReplayTransport,
-  "createReceiptDraft" | "createManualReceiptDraft" | "recoverFailedReceiptIntake" | "resolveDuplicateReview" | "updateDraftPrintedTotal" | "updateDraftLineAmount" | "updateDraftLineQuantity"
+  "createReceiptDraft" | "createManualReceiptDraft" | "recoverFailedReceiptIntake" | "resolveDuplicateReview" | "updateDraftPrintedTotal" | "updateDraftPurchaseDate" | "updateDraftLineAmount" | "updateDraftLineQuantity"
   | "resolveDraftLineProduct"
   | "lookupDraftLineBarcode" | "chooseDraftLineSearchProduct" | "uploadRecoveryPhoto"
   | "assignRecoveryCandidate" | "rejectRecoveryCandidate" | "recordReceiptRetryAction" | "recordReceiptReviewControlPress"
@@ -608,6 +609,7 @@ test("receipt review replay preserves operation identity, event time, and revisi
     confirmPurchase: async () => { throw new Error("unexpected confirmation"); },
     resolveDuplicateReview: async (args) => { observed.push(args); return { id: args.draftId }; },
     updateDraftPrintedTotal: async (args) => { observed.push(args); return { id: args.draftId }; },
+    updateDraftPurchaseDate: async (args) => { observed.push(args); return { id: args.draftId }; },
     updateDraftLineAmount: async (args) => { observed.push(args); return { id: args.draftId }; },
     resolveDraftLineProduct: async (args) => { observed.push(args); return { id: args.draftId }; },
     stockAction: async () => { throw new Error("unexpected stock action"); },
@@ -638,6 +640,16 @@ test("receipt review replay preserves operation identity, event time, and revisi
     kind: "receipt_printed_total",
     payload_json: printedTotal.payloadJson,
     payload_hash: printedTotal.payloadHash,
+  }), transport);
+
+  const purchaseDate = serializeOutboxPayload({
+    draftId: "draft-1", purchasedAt: "2026-07-14T20:45:00.000Z", reviewRevision: 5,
+  });
+  await dispatchOutboxOperation(row({
+    operation_id: "purchase-date-operation-1",
+    kind: "receipt_purchase_date",
+    payload_json: purchaseDate.payloadJson,
+    payload_hash: purchaseDate.payloadHash,
   }), transport);
 
   const amount = serializeOutboxPayload({
@@ -687,6 +699,13 @@ test("receipt review replay preserves operation identity, event time, and revisi
     },
     {
       draftId: "draft-1",
+      purchasedAt: "2026-07-14T20:45:00.000Z",
+      reviewRevision: 5,
+      operationId: "purchase-date-operation-1",
+      eventAt: "2026-11-20T12:34:56.000Z",
+    },
+    {
+      draftId: "draft-1",
       lineId: "line-1",
       paidMinor: 199,
       textEntryCharacters: 5,
@@ -705,6 +724,31 @@ test("receipt review replay preserves operation identity, event time, and revisi
       eventAt: "2026-11-20T12:34:56.000Z",
     },
   ]);
+});
+
+test("persisted purchase-date commands reject invalid and extra fields before replay", async () => {
+  const transport: ReplayTransport = {
+    shoppingCommand: async () => { throw new Error("unexpected shopping command"); },
+    preparationCommand: async () => { throw new Error("unexpected preparation command"); },
+    confirmPurchase: async () => { throw new Error("unexpected confirmation"); },
+    stockAction: async () => { throw new Error("unexpected stock action"); },
+    correctStock: async () => { throw new Error("unexpected stock correction"); },
+    undoMovement: async () => { throw new Error("unexpected undo"); },
+    ...unexpectedFreshnessTransport,
+  };
+  for (const command of [
+    { draftId: "draft-1", purchasedAt: "2026-02-30T12:00:00.000Z", reviewRevision: 2 },
+    { draftId: "draft-1", purchasedAt: "2026-07-14T20:45:00.000Z", reviewRevision: -1 },
+    { draftId: "draft-1", purchasedAt: "2026-07-14T20:45:00.000Z", reviewRevision: 2, extra: true },
+  ]) {
+    const payload = serializeOutboxPayload(command);
+    await assert.rejects(() => dispatchOutboxOperation(row({
+      operation_id: "purchase-date-invalid-replay-1",
+      kind: "receipt_purchase_date",
+      payload_json: payload.payloadJson,
+      payload_hash: payload.payloadHash,
+    }), transport), /invalid purchase date/);
+  }
 });
 
 test("printed receipt total replay rejects negative and fractional amounts before transport", async () => {

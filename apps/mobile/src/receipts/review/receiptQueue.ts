@@ -11,6 +11,7 @@ export type ReceiptReviewOperationKind =
   | "receipt_line_amount"
   | "receipt_line_quantity"
   | "receipt_printed_total"
+  | "receipt_purchase_date"
   | "receipt_product_resolution";
 
 export type ReceiptProductLookupOperationKind =

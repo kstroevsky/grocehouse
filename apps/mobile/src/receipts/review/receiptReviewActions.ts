@@ -19,6 +19,7 @@ interface ReceiptReviewActionWorkflow {
   }): Promise<boolean>;
   rejectRecoveryEvidence(photo: RecoveryPhoto, candidate: RecoveryCandidate): Promise<boolean>;
   savePrintedTotal(printedTotalMinor: number, textEntryCharacters: number): Promise<void>;
+  savePurchaseDate(purchasedAt: string): Promise<void>;
   saveReviewedAmount(line: ReceiptLineCandidate, paidMinor: number, textEntryCharacters: number): Promise<void>;
   saveReviewedQuantity(line: ReceiptLineCandidate, correction: ReceiptLineQuantityCorrection, reviewRevision: number): Promise<void>;
   rememberProductIdentity(line: ReceiptLineCandidate, action: "create" | "create_generic"): Promise<void>;
@@ -90,6 +91,11 @@ export function createReceiptReviewActions(runtime: ReceiptReviewActionsRuntime)
   async function savePrintedTotal(printedTotalMinor: number, textEntryCharacters: number): Promise<void> {
     await recordControlPress("save_printed_total");
     await runtime.runBusy(() => runtime.review.savePrintedTotal(printedTotalMinor, textEntryCharacters));
+  }
+
+  async function savePurchaseDate(purchasedAt: string): Promise<void> {
+    await recordControlPress("save_purchase_date");
+    await runtime.runBusy(() => runtime.review.savePurchaseDate(purchasedAt));
   }
 
   async function saveReviewedAmount(
@@ -185,6 +191,7 @@ export function createReceiptReviewActions(runtime: ReceiptReviewActionsRuntime)
     assignRecoveryEvidence,
     rejectRecoveryEvidence,
     savePrintedTotal,
+    savePurchaseDate,
     saveReviewedAmount,
     saveReviewedQuantity,
     rememberProductIdentity,
