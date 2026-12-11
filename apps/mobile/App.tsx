@@ -11,6 +11,7 @@ import {
   ApiRequestTimeoutError,
   createManualProduct,
   importOpenFoodFactsProduct,
+  searchOpenFoodFactsProducts,
   fetchHouseholdMembers,
   fetchHouseholdStatistics,
   fetchPreparedDishes,
@@ -1253,6 +1254,7 @@ function HouseholdApp(props: {
       })}
       onFindBarcode={importShoppingBarcode}
       onFindAndAddBarcode={(barcode, quantity, note) => importShoppingBarcode(barcode, { quantity, note })}
+      onSearchExternalProducts={async (query) => (await searchOpenFoodFactsProducts(query)).products}
       onResolve={(intentId, resolution) => void shoppingActions.resolve(intentId, resolution)}
       onEdit={(intentId, expectedUpdatedAt, quantity, note) => void shoppingActions.edit(intentId, expectedUpdatedAt, quantity, note)}
       onSave={(productId, unit, minimum, target) => void shoppingActions.save(productId, unit, minimum, target)}

@@ -16,6 +16,63 @@ import { createTestServer } from "../../testing/testServer.js";
 
 const barcode = "8711327624511";
 
+test("Open Food Facts name search caches positive and empty results without creating catalog or Shopping state", async (context) => {
+  const queries: string[] = [];
+  const { app, db } = await createTestServer({
+    routeDependencies: {
+      searchOpenFoodFactsProducts: async (query) => {
+        queries.push(query);
+        if (query === "Unavailable") throw new Error("Open Food Facts provider unavailable");
+        return query.toLocaleLowerCase("de-DE") === "lipton strawberry" ? [openFoodFactsProduct()] : [];
+      },
+    },
+  });
+  context.after(() => app.close());
+
+  const search = (query: string) => app.inject({
+    method: "POST",
+    url: "/products/open-food-facts/search",
+    payload: { query },
+  });
+  const found = await search("Lipton strawberry");
+  assert.equal(found.statusCode, 200, found.body);
+  assert.deepEqual(found.json(), { products: [openFoodFactsProduct()], cacheHit: false });
+  const cached = await search("  LIPTON strawberry  ");
+  assert.equal(cached.statusCode, 200, cached.body);
+  assert.deepEqual(cached.json(), { products: [openFoodFactsProduct()], cacheHit: true });
+  const missing = await search("Unknown snack");
+  assert.deepEqual(missing.json(), { products: [], cacheHit: false });
+  assert.deepEqual((await search("unknown snack")).json(), { products: [], cacheHit: true });
+  assert.deepEqual(queries, ["Lipton strawberry", "Unknown snack"]);
+
+  const products = await app.inject({ method: "GET", url: "/products" });
+  assert.equal(products.statusCode, 200, products.body);
+  assert.deepEqual(products.json<{ products: unknown[] }>().products, []);
+  const shopping = await db.query<{ count: string }>("SELECT COUNT(*) AS count FROM shopping_intents");
+  assert.equal(Number(shopping.rows[0]?.count), 0);
+  const metrics = await db.query<{ count: string }>("SELECT COUNT(*) AS count FROM matching_session_metrics");
+  assert.equal(Number(metrics.rows[0]?.count), 0);
+
+  for (const query of ["", "x", "x".repeat(101)]) {
+    const invalid = await search(query);
+    assert.equal(invalid.statusCode, 400, invalid.body);
+  }
+  const failed = await search("Unavailable");
+  assert.equal(failed.statusCode, 502, failed.body);
+  assert.match(failed.json<{ message: string }>().message, /provider unavailable/);
+});
+
+test("Open Food Facts name search requires authenticated household access", async (context) => {
+  const { app } = await createTestServer({ routeDependencies: { requireAuthenticatedSession: true } });
+  context.after(() => app.close());
+  const response = await app.inject({
+    method: "POST",
+    url: "/products/open-food-facts/search",
+    payload: { query: "Lipton strawberry" },
+  });
+  assert.equal(response.statusCode, 401, response.body);
+});
+
 function openFoodFactsProduct(overrides: Partial<OpenFoodFactsProduct> = {}): OpenFoodFactsProduct {
   return {
     barcode,

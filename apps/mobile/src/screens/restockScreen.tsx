@@ -1,8 +1,9 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { normalizeGtin } from "@groceries/contracts";
 import type { Unit } from "@groceries/domain";
 import { Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import type {
+  ExternalProductCandidate,
   MinimumStockRule,
   PantryItem,
   ProductOption,
@@ -304,6 +305,7 @@ export function RestockScreen(props: {
   onCreateAndAddProduct(displayName: string, quantity?: { value: number; unit: Unit }, note?: string): void;
   onFindBarcode(barcode: string): void;
   onFindAndAddBarcode(barcode: string, quantity?: { value: number; unit: Unit }, note?: string): void;
+  onSearchExternalProducts(query: string): Promise<ExternalProductCandidate[]>;
   onResolve(intentId: string, resolution: ShoppingResolution): void;
   onEdit(intentId: string, expectedUpdatedAt: string, quantity: { value: number; unit: Unit } | null, note: string | null): void;
   onSave(productId: string, unit: Unit, minimum: number, target?: number): void;
@@ -322,6 +324,12 @@ export function RestockScreen(props: {
   const [sortAlphabetically, setSortAlphabetically] = useState(false);
   const [productSearch, setProductSearch] = useState("");
   const [visibleProductCount, setVisibleProductCount] = useState(8);
+  const [externalSearch, setExternalSearch] = useState<{ query: string; products: ExternalProductCandidate[] } | null>(null);
+  const [externalSearching, setExternalSearching] = useState(false);
+  const [externalSearchError, setExternalSearchError] = useState<string | null>(null);
+  const externalSearchRequest = useRef(0);
+  const externalSearchPending = useRef(false);
+  useEffect(() => () => { externalSearchRequest.current += 1; }, []);
   const [scannerOpen, setScannerOpen] = useState(false);
   const [scanError, setScanError] = useState<string | null>(null);
   const [detailsExpanded, setDetailsExpanded] = useState(false);
@@ -343,6 +351,34 @@ export function RestockScreen(props: {
     trimmedNote || undefined,
   );
   const newProductName = productSearch.trim().replace(/\s+/g, " ");
+  const invalidateExternalSearch = () => {
+    externalSearchRequest.current += 1;
+    externalSearchPending.current = false;
+    setExternalSearch(null);
+    setExternalSearching(false);
+    setExternalSearchError(null);
+  };
+  const searchExternalProducts = async () => {
+    if (externalSearchPending.current || props.busy || newProductName.length < 2 || newProductName.length > 100) return;
+    externalSearchPending.current = true;
+    const requestId = ++externalSearchRequest.current;
+    setExternalSearching(true);
+    setExternalSearch(null);
+    setExternalSearchError(null);
+    try {
+      const products = await props.onSearchExternalProducts(newProductName);
+      if (requestId === externalSearchRequest.current) setExternalSearch({ query: newProductName, products });
+    } catch (reason) {
+      if (requestId === externalSearchRequest.current) {
+        setExternalSearchError(reason instanceof Error ? reason.message : "Open Food Facts search failed.");
+      }
+    } finally {
+      if (requestId === externalSearchRequest.current) {
+        externalSearchPending.current = false;
+        setExternalSearching(false);
+      }
+    }
+  };
   const normalizedSearch = newProductName.toLocaleLowerCase();
   const isFullBarcode = /^(?:\d{8}|\d{12,14})$/.test(newProductName);
   const normalizedListFilter = listFilter.trim().toLocaleLowerCase();
@@ -521,6 +557,7 @@ export function RestockScreen(props: {
           placeholder="Find by product name or barcode"
           value={productSearch}
           onChangeText={(text) => {
+            invalidateExternalSearch();
             setProductSearch(text);
             setVisibleProductCount(8);
             setScanError(null);
@@ -544,7 +581,9 @@ export function RestockScreen(props: {
             onClose={() => setScannerOpen(false)}
             onScanned={({ value, barcodeType }) => {
               try {
-                setProductSearch(normalizeGtin(value, barcodeType));
+                const barcode = normalizeGtin(value, barcodeType);
+                invalidateExternalSearch();
+                setProductSearch(barcode);
                 setVisibleProductCount(8);
                 setScanError(null);
               } catch (reason) {
@@ -556,6 +595,7 @@ export function RestockScreen(props: {
         {scanError ? <Text accessibilityRole="alert" style={styles.error}>{scanError}</Text> : null}
         {productSearch ? (
           <Button label="Clear product search" secondary disabled={props.busy} onPress={() => {
+            invalidateExternalSearch();
             setProductSearch("");
             setVisibleProductCount(8);
           }} />
@@ -642,6 +682,41 @@ export function RestockScreen(props: {
             />
           </>
         ) : null}
+        {!isFullBarcode && newProductName.length >= 2 ? (
+          <Button
+            label="Search Open Food Facts by name"
+            secondary
+            disabled={props.busy || externalSearching || newProductName.length > 100}
+            onPress={() => void searchExternalProducts()}
+          />
+        ) : null}
+        {externalSearching ? <Text style={styles.note}>Searching Open Food Facts…</Text> : null}
+        {externalSearchError ? <Text accessibilityRole="alert" style={styles.error}>{externalSearchError}</Text> : null}
+        {externalSearch?.query === newProductName && externalSearch.products.length === 0 ? (
+          <Text style={styles.empty}>No Open Food Facts products found. Try another name.</Text>
+        ) : null}
+        {externalSearch?.query === newProductName ? externalSearch.products.map((candidate) => {
+          const knownProduct = props.products.find((product) => product.barcode === candidate.barcode);
+          const alreadyAdded = knownProduct ? activeProductIds.has(knownProduct.id) : false;
+          return (
+            <View style={styles.card} key={candidate.barcode}>
+              <Text style={styles.itemName}>{candidate.displayName}</Text>
+              <Text style={styles.note}>{[candidate.brand, candidate.quantityText].filter(Boolean).join(" · ")}</Text>
+              <Text style={styles.note}>Barcode · {candidate.barcode}</Text>
+              <Button
+                label={alreadyAdded ? `${candidate.displayName} already on shopping list` : `Import and add ${candidate.displayName} (${candidate.barcode})`}
+                disabled={!canAdd || alreadyAdded}
+                onPress={() => props.onFindAndAddBarcode(candidate.barcode, quantityToAdd, trimmedNote || undefined)}
+              />
+              <Button
+                label={`Import ${candidate.displayName} (${candidate.barcode}) to household`}
+                secondary
+                disabled={props.busy}
+                onPress={() => props.onFindBarcode(candidate.barcode)}
+              />
+            </View>
+          );
+        }) : null}
         {normalizedSearch && !isFullBarcode && !exactProductExists && newProductName.length > 150 ? (
           <Text accessibilityRole="alert" style={styles.error}>Product name must be 150 characters or fewer.</Text>
         ) : null}

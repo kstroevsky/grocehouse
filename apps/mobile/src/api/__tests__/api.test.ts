@@ -16,6 +16,7 @@ import {
   createImageDraft,
   createManualProduct,
   importOpenFoodFactsProduct,
+  searchOpenFoodFactsProducts,
   deleteProductConversionEdge,
   eatPreparedDish,
   freezePreparedDish,
@@ -191,6 +192,27 @@ test("exact Open Food Facts import uses household-scoped JSON transport and pres
   });
   await withFetch(() => jsonResponse({ message: "Open Food Facts unavailable" }, 502), async () => {
     await assert.rejects(importOpenFoodFactsProduct("4006381333931"), (error: unknown) => (
+      error instanceof ApiRequestError && error.status === 502
+    ));
+  });
+});
+
+test("Open Food Facts name search sends household-scoped query and preserves provider failures", async () => {
+  const candidate = { barcode: "8711327624511", displayName: "Green ice tea strawberry", brand: "Lipton" };
+  await withFetch(() => jsonResponse({ products: [candidate], cacheHit: false }), async (requests) => {
+    assert.deepEqual(await searchOpenFoodFactsProducts("Lipton strawberry"), { products: [candidate], cacheHit: false });
+    assert.equal(requests.length, 1);
+    assert.ok(requestUrl(requests[0]).pathname.endsWith("/products/open-food-facts/search"));
+    assert.equal(requests[0].init?.method, "POST");
+    assert.deepEqual(requestBody(requests[0]), { query: "Lipton strawberry" });
+    assert.ok(requestHeaders(requests[0]).get("x-groceries-household-id"));
+    assert.ok(requestHeaders(requests[0]).get("x-groceries-member-id"));
+  });
+  await withFetch(() => jsonResponse({ products: [], cacheHit: true }), async () => {
+    assert.deepEqual(await searchOpenFoodFactsProducts("Unknown"), { products: [], cacheHit: true });
+  });
+  await withFetch(() => jsonResponse({ message: "Provider unavailable" }, 502), async () => {
+    await assert.rejects(searchOpenFoodFactsProducts("Lipton"), (error: unknown) => (
       error instanceof ApiRequestError && error.status === 502
     ));
   });

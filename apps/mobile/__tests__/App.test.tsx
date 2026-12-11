@@ -4,6 +4,7 @@ import { useCameraPermissions } from "expo-camera";
 import { useState } from "react";
 import { BackHandler } from "react-native";
 import App from "../App";
+import * as productsApi from "../src/api/products";
 import {
   closePreparedDish,
   cookRecipeVersion,
@@ -1075,6 +1076,34 @@ test("Shopping recovers a rejected duplicate addition without resending it or lo
   expect(screen.getByRole("button", { name: `${pantryItem.displayName} already on shopping list` })).toBeDisabled();
   expect(createShoppingIntent).toHaveBeenCalledTimes(1);
   expect(setActionMessage).not.toHaveBeenCalledWith("Added to shopping list");
+});
+
+test("Shopping imports a named external candidate by exact barcode through its durable create command", async () => {
+  const barcode = "8711327624511";
+  const product = { id: `gtin:${barcode}`, kind: "packaged" as const, displayName: "Green ice tea strawberry", barcode };
+  const search = jest.spyOn(productsApi, "searchOpenFoodFactsProducts").mockResolvedValue({
+    products: [{ barcode, displayName: product.displayName, brand: "Lipton" }],
+    cacheHit: false,
+  });
+  const importProduct = jest.spyOn(productsApi, "importOpenFoodFactsProduct").mockResolvedValue({
+    barcode, product, cacheHit: false,
+  });
+
+  render(<App />);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Shopping" })).toBeEnabled());
+  fireEvent.press(screen.getByRole("button", { name: "Shopping" }));
+  await screen.findByText("The household shopping list is empty.");
+  fireEvent.changeText(screen.getByLabelText("Shopping product search"), "Lipton strawberry");
+  fireEvent.press(screen.getByRole("button", { name: "Search Open Food Facts by name" }));
+  await screen.findByText(product.displayName);
+  expect(search).toHaveBeenCalledWith("Lipton strawberry");
+  fireEvent.press(screen.getByRole("button", { name: `Import and add ${product.displayName} (${barcode})` }));
+
+  await waitFor(() => expect(importProduct).toHaveBeenCalledWith(barcode));
+  await waitFor(() => expect(createShoppingIntent).toHaveBeenCalledWith(expect.objectContaining({ productId: product.id })));
+  expect(enqueueOperation).toHaveBeenCalledWith(expect.anything(), expect.anything(), expect.objectContaining({ kind: "shopping_command" }));
+  expect(refreshRemote).toHaveBeenCalled();
+  await waitFor(() => expect(setActionMessage).toHaveBeenCalledWith("Added to shopping list"));
 });
 
 test("Shopping accepts a concurrent replay completion only for the submitted command", async () => {

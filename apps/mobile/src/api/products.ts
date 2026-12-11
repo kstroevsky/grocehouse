@@ -1,6 +1,6 @@
 import type { CreateManualProductRequest, ManualProductFieldRequest } from "@groceries/contracts";
 import { requestJson } from "./request";
-import type { MatchingMetrics, ProductConversionEdge, ProductConversionSettings, ProductDetail, ProductOption, UsdaFoodCandidate } from "./types";
+import type { ExternalProductCandidate, MatchingMetrics, ProductConversionEdge, ProductConversionSettings, ProductDetail, ProductOption, UsdaFoodCandidate } from "./types";
 
 export type { ManualProductFieldRequest } from "@groceries/contracts";
 
@@ -119,5 +119,15 @@ export async function importOpenFoodFactsProduct(barcode: string, barcodeType?: 
   return requestJson("/products/open-food-facts/import", {
     method: "POST",
     body: JSON.stringify({ barcode, ...(barcodeType ? { barcodeType } : {}) }),
+  });
+}
+
+export async function searchOpenFoodFactsProducts(query: string): Promise<{
+  products: ExternalProductCandidate[];
+  cacheHit: boolean;
+}> {
+  return requestJson("/products/open-food-facts/search", {
+    method: "POST",
+    body: JSON.stringify({ query }),
   });
 }

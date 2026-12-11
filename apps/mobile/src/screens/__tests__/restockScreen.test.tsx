@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react-native";
 import { ScrollView, StyleSheet, TextInput } from "react-native";
 import type {
+  ExternalProductCandidate,
   MinimumStockRule,
   PantryItem,
   ProductOption,
@@ -101,6 +102,7 @@ function baseProps() {
     onCreateAndAddProduct: jest.fn(),
     onFindBarcode: jest.fn(),
     onFindAndAddBarcode: jest.fn(),
+    onSearchExternalProducts: jest.fn(async (_query: string): Promise<ExternalProductCandidate[]> => []),
     onResolve: jest.fn(),
     onEdit: jest.fn(),
     onSave: jest.fn(),
@@ -110,6 +112,57 @@ function baseProps() {
     onBack: jest.fn(),
   };
 }
+
+test("Shopping explicitly searches Open Food Facts and imports a selected result with item details", async () => {
+  const props = baseProps();
+  props.onSearchExternalProducts.mockResolvedValue([
+    { barcode: "8711327624511", displayName: "Green ice tea strawberry", brand: "Lipton", quantityText: "1,5 l" },
+  ]);
+  render(<RestockScreen {...props} />);
+
+  fireEvent.changeText(screen.getByLabelText("Shopping product search"), "Lipton strawberry");
+  expect(props.onSearchExternalProducts).not.toHaveBeenCalled();
+  fireEvent.press(screen.getByRole("button", { name: "Search Open Food Facts by name" }));
+  await screen.findByText("Green ice tea strawberry");
+  expect(props.onSearchExternalProducts).toHaveBeenCalledWith("Lipton strawberry");
+  expect(screen.getByText("Lipton · 1,5 l")).toBeTruthy();
+
+  fireEvent.press(screen.getByRole("button", { name: "Set optional details" }));
+  fireEvent.changeText(screen.getByLabelText("Shopping item quantity"), "2,5");
+  fireEvent.press(screen.getByRole("button", { name: "Shopping quantity unit l" }));
+  fireEvent.changeText(screen.getByLabelText("Shopping item note"), "Bring cold");
+  fireEvent.press(screen.getByRole("button", { name: "Import and add Green ice tea strawberry (8711327624511)" }));
+  expect(props.onFindAndAddBarcode).toHaveBeenCalledWith("8711327624511", { value: 2.5, unit: "l" }, "Bring cold");
+  fireEvent.press(screen.getByRole("button", { name: "Import Green ice tea strawberry (8711327624511) to household" }));
+  expect(props.onFindBarcode).toHaveBeenCalledWith("8711327624511");
+}, 20000);
+
+test("Shopping discards stale external searches and surfaces empty and failed queries", async () => {
+  const props = baseProps();
+  let resolveFirst!: (products: Array<{ barcode: string; displayName: string }>) => void;
+  const firstSearch = new Promise<Array<{ barcode: string; displayName: string }>>((resolve) => {
+    resolveFirst = resolve;
+  });
+  props.onSearchExternalProducts.mockImplementation(async (query: string) => {
+    if (query === "First product") return firstSearch;
+    if (query === "Error product") throw new Error("Provider unavailable");
+    return [];
+  });
+  render(<RestockScreen {...props} />);
+  fireEvent.changeText(screen.getByLabelText("Shopping product search"), "First product");
+  fireEvent.press(screen.getByRole("button", { name: "Search Open Food Facts by name" }));
+  expect(screen.getByText("Searching Open Food Facts…")).toBeTruthy();
+  fireEvent.changeText(screen.getByLabelText("Shopping product search"), "Second product");
+  fireEvent.press(screen.getByRole("button", { name: "Search Open Food Facts by name" }));
+  await screen.findByText("No Open Food Facts products found. Try another name.");
+  resolveFirst([{ barcode: "8711327624511", displayName: "Stale product" }]);
+  await waitFor(() => expect(screen.queryByText("Stale product")).toBeNull());
+
+  fireEvent.changeText(screen.getByLabelText("Shopping product search"), "Error product");
+  fireEvent.press(screen.getByRole("button", { name: "Search Open Food Facts by name" }));
+  await screen.findByText("Provider unavailable");
+  expect(screen.queryByText("No Open Food Facts products found. Try another name.")).toBeNull();
+});
 
 test("restock editors preserve persisted rules even after stock reaches zero", () => {
   expect(restockEditors([], [rule])).toEqual([
