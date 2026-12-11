@@ -1187,6 +1187,12 @@ function HouseholdApp(props: {
         await household.refreshRemote();
         actionFeedback.setMessage(`Created ${product.displayName}. Tap Add to place it on your shopping list.`);
       })}
+      onCreateAndAddProduct={(displayName, quantity, note) => void actionFeedback.runBusy(async () => {
+        if (!household) throw new Error("Kitchen data is still loading.");
+        const product = await createManualProduct(displayName);
+        await household.refreshRemote();
+        await shoppingActions.add(product.id, quantity, note);
+      })}
       onResolve={(intentId, resolution) => void shoppingActions.resolve(intentId, resolution)}
       onEdit={(intentId, expectedUpdatedAt, quantity, note) => void shoppingActions.edit(intentId, expectedUpdatedAt, quantity, note)}
       onSave={(productId, unit, minimum, target) => void shoppingActions.save(productId, unit, minimum, target)}

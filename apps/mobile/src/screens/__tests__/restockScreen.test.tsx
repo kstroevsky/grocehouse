@@ -87,6 +87,7 @@ function baseProps() {
     error: null,
     onAddProduct: jest.fn(),
     onCreateProduct: jest.fn(),
+    onCreateAndAddProduct: jest.fn(),
     onResolve: jest.fn(),
     onEdit: jest.fn(),
     onSave: jest.fn(),
@@ -117,6 +118,10 @@ test("unknown shopping products can be created beside partial matches, then adde
   fireEvent.press(screen.getByRole("button", { name: "Create household product Fresh basil" }));
   expect(props.onCreateProduct).toHaveBeenCalledWith("Fresh basil");
   expect(props.onAddProduct).not.toHaveBeenCalled();
+  fireEvent.press(screen.getByRole("button", { name: "Create and add Fresh basil" }));
+  expect(props.onCreateAndAddProduct).toHaveBeenCalledWith(
+    "Fresh basil", { value: 2, unit: "piece" }, "For pesto",
+  );
 
   view.rerender(<RestockScreen {...props} products={[...products, {
     id: "manual-product:basil", kind: "generic", displayName: "Fresh basil",
@@ -136,10 +141,31 @@ test("manual Shopping product creation validates names and respects busy state",
   fireEvent.changeText(screen.getByLabelText("Shopping product search"), "x".repeat(151));
   expect(screen.getByText("Product name must be 150 characters or fewer.")).toBeTruthy();
   expect(screen.queryByRole("button", { name: /Create household product/i })).toBeNull();
+  expect(screen.queryByRole("button", { name: /Create and add/i })).toBeNull();
   fireEvent.changeText(screen.getByLabelText("Shopping product search"), "oregano");
   view.rerender(<RestockScreen {...props} busy />);
   expect(screen.getByRole("button", { name: "Create household product oregano" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Create and add oregano" })).toBeDisabled();
   expect(props.onCreateProduct).not.toHaveBeenCalled();
+  expect(props.onCreateAndAddProduct).not.toHaveBeenCalled();
+});
+
+test("Create and add blocks invalid Shopping details while catalog-only creation remains available", () => {
+  const props = baseProps();
+  render(<RestockScreen {...props} />);
+  fireEvent.changeText(screen.getByLabelText("Shopping product search"), "Oregano");
+  fireEvent.press(screen.getByRole("button", { name: "Set optional details" }));
+  fireEvent.changeText(screen.getByLabelText("Shopping item quantity"), "0");
+  expect(screen.getByRole("button", { name: "Create and add Oregano" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Create household product Oregano" })).toBeEnabled();
+  fireEvent.changeText(screen.getByLabelText("Shopping item quantity"), "1,5");
+  fireEvent.changeText(screen.getByLabelText("Shopping item note"), "x".repeat(1001));
+  expect(screen.getByRole("button", { name: "Create and add Oregano" })).toBeDisabled();
+  fireEvent.changeText(screen.getByLabelText("Shopping item note"), "  Fresh  ");
+  fireEvent.press(screen.getByRole("button", { name: "Create and add Oregano" }));
+  expect(props.onCreateAndAddProduct).toHaveBeenCalledWith(
+    "Oregano", { value: 1.5, unit: "piece" }, "Fresh",
+  );
 });
 
 test("shopping screen exposes provenance, explicit additions, resolutions, recurring evidence, and minimums", () => {

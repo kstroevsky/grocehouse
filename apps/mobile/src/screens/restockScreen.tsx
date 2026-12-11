@@ -291,6 +291,7 @@ export function RestockScreen(props: {
   error: string | null;
   onAddProduct(productId: string, quantity?: { value: number; unit: Unit }, note?: string): void;
   onCreateProduct(displayName: string): void;
+  onCreateAndAddProduct(displayName: string, quantity?: { value: number; unit: Unit }, note?: string): void;
   onResolve(intentId: string, resolution: ShoppingResolution): void;
   onEdit(intentId: string, expectedUpdatedAt: string, quantity: { value: number; unit: Unit } | null, note: string | null): void;
   onSave(productId: string, unit: Unit, minimum: number, target?: number): void;
@@ -565,12 +566,19 @@ export function RestockScreen(props: {
           <Text accessibilityRole="alert" style={styles.error}>Product name must be 150 characters or fewer.</Text>
         ) : null}
         {normalizedSearch && !exactProductExists && newProductName.length <= 150 ? (
-          <Button
-            label={`Create household product ${newProductName}`}
-            secondary
-            disabled={props.busy}
-            onPress={() => props.onCreateProduct(newProductName)}
-          />
+          <>
+            <Button
+              label={`Create and add ${newProductName}`}
+              disabled={!canAdd}
+              onPress={() => props.onCreateAndAddProduct(newProductName, quantityToAdd, trimmedNote || undefined)}
+            />
+            <Button
+              label={`Create household product ${newProductName}`}
+              secondary
+              disabled={props.busy}
+              onPress={() => props.onCreateProduct(newProductName)}
+            />
+          </>
         ) : null}
         {matchingProducts.map((product) => {
           const active = activeProductIds.has(product.id);
