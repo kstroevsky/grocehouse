@@ -344,8 +344,10 @@ export function RestockScreen(props: {
   const activeProductIds = new Set(props.intents.map((intent) => intent.productId));
   const matchingProducts = normalizedSearch
     ? [...props.products]
-        .filter((product) => product.displayName.toLocaleLowerCase().includes(normalizedSearch)
-          || (isFullBarcode ? product.barcode === newProductName : product.barcode?.includes(newProductName)))
+        .filter((product) => isFullBarcode
+          ? product.barcode === newProductName
+          : product.displayName.toLocaleLowerCase().includes(normalizedSearch)
+            || product.barcode?.includes(newProductName))
         .sort((left, right) => left.displayName.localeCompare(right.displayName) || left.id.localeCompare(right.id))
         .slice(0, 8)
     : [];

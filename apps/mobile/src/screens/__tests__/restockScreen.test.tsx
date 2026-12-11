@@ -193,6 +193,19 @@ test("Shopping finds existing packaged products by barcode without creating nume
   expect(screen.queryByRole("button", { name: /Create and add/i })).toBeNull();
 });
 
+test("full barcodes require exact catalog barcodes even if a product name or longer barcode contains the digits", () => {
+  const props = baseProps();
+  render(<RestockScreen {...props} intents={[]} products={[
+    { id: "legacy-numeric", kind: "generic", displayName: "4006381333931" },
+    { id: "long-code", kind: "packaged", displayName: "Long code", barcode: "04006381333931" },
+  ]} />);
+
+  fireEvent.changeText(screen.getByLabelText("Shopping product search"), "4006381333931");
+  expect(screen.getByRole("button", { name: "Find product by barcode 4006381333931" })).toBeEnabled();
+  expect(screen.queryByRole("button", { name: "Add Long code" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Add 4006381333931" })).toBeNull();
+});
+
 test("barcode lookup preserves Shopping details and respects busy state", () => {
   const props = baseProps();
   const view = render(<RestockScreen {...props} intents={[]} />);
