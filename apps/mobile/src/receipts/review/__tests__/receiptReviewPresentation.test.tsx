@@ -287,6 +287,8 @@ test("grouped recovery photo assigns different detections to different receipt l
     productId: "product-milk",
   }));
 
+  await waitFor(() => expect(screen.getAllByRole("button", { name: "Assign detection" })).toHaveLength(2));
+
   fireEvent.press(screen.getAllByRole("button", { name: "Assign detection" })[1]!);
   fireEvent.press(screen.getByRole("button", { name: "Assign detection to receipt line Oat milk" }));
   fireEvent.press(screen.getByRole("button", { name: "Assign to selected line" }));
