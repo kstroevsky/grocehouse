@@ -382,6 +382,111 @@ test("Shopping shows the latest available purchase per product and adds it witho
   expect(screen.getByRole("button", { name: "Add Yogurt from recent purchase" })).toBeDisabled();
 });
 
+const repeatablePurchases: Array<{
+  name: string;
+  basis: PriceHistoryItem["basis"];
+  quantity: { value: number; unit: "piece" | "g" | "kg" | "ml" | "l" };
+  label: string;
+}> = [
+  { name: "pieces", basis: { kind: "piece", paid: { minor: 249, currency: "EUR" }, pieces: 10 }, quantity: { value: 10, unit: "piece" }, label: "10×" },
+  { name: "grams", basis: { kind: "mass", paid: { minor: 249, currency: "EUR" }, quantity: { value: 750, unit: "g" } }, quantity: { value: 750, unit: "g" }, label: "750 g" },
+  { name: "kilograms", basis: { kind: "mass", paid: { minor: 249, currency: "EUR" }, quantity: { value: 1.5, unit: "kg" } }, quantity: { value: 1.5, unit: "kg" }, label: "1.5 kg" },
+  { name: "milliliters", basis: { kind: "volume", paid: { minor: 249, currency: "EUR" }, quantity: { value: 500, unit: "ml" } }, quantity: { value: 500, unit: "ml" }, label: "500 ml" },
+  { name: "liters", basis: { kind: "volume", paid: { minor: 249, currency: "EUR" }, quantity: { value: 0.75, unit: "l" } }, quantity: { value: 0.75, unit: "l" }, label: "0.75 l" },
+];
+
+test.each(repeatablePurchases)("Recent purchases repeat verified $name without using entered quantities", ({ basis, quantity: expectedQuantity, label }) => {
+  const props = baseProps();
+  props.prices = [priceHistoryItem({ basis })];
+  render(<RestockScreen {...props} />);
+
+  const buttonName = `Add Yogurt · repeat ${label}`;
+  expect(screen.getByRole("button", { name: buttonName })).toBeEnabled();
+  expect(props.onAddProduct).not.toHaveBeenCalled();
+
+  fireEvent.press(screen.getByRole("button", { name: "Set optional details" }));
+  fireEvent.changeText(screen.getByLabelText("Shopping item quantity"), "0");
+  fireEvent.changeText(screen.getByLabelText("Shopping item note"), "  Choose freshest  ");
+  expect(screen.getByRole("button", { name: "Add Yogurt from recent purchase" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: buttonName })).toBeEnabled();
+
+  fireEvent.press(screen.getByRole("button", { name: buttonName }));
+  expect(props.onAddProduct).toHaveBeenCalledTimes(1);
+  expect(props.onAddProduct).toHaveBeenCalledWith("product-yogurt", expectedQuantity, "Choose freshest");
+});
+
+const invalidRepeatPurchases: Array<{ name: string; price: PriceHistoryItem }> = [
+    { name: "package", price: priceHistoryItem() },
+    { name: "line", price: priceHistoryItem({ basis: { kind: "line", paid: { minor: 249, currency: "EUR" } } }) },
+    { name: "fractional pieces", price: priceHistoryItem({ basis: { kind: "piece", paid: { minor: 249, currency: "EUR" }, pieces: 1.5 } }) },
+    { name: "unsafe pieces", price: priceHistoryItem({ basis: { kind: "piece", paid: { minor: 249, currency: "EUR" }, pieces: Number.MAX_SAFE_INTEGER + 1 } }) },
+    { name: "negative mass", price: priceHistoryItem({ basis: { kind: "mass", paid: { minor: 249, currency: "EUR" }, quantity: { value: -1, unit: "g" } } }) },
+    { name: "zero volume", price: priceHistoryItem({ basis: { kind: "volume", paid: { minor: 249, currency: "EUR" }, quantity: { value: 0, unit: "l" } } }) },
+    { name: "nonfinite mass", price: priceHistoryItem({ basis: { kind: "mass", paid: { minor: 249, currency: "EUR" }, quantity: { value: Infinity, unit: "kg" } } }) },
+    { name: "unrepresentable precision", price: priceHistoryItem({ basis: { kind: "mass", paid: { minor: 249, currency: "EUR" }, quantity: { value: 1.005, unit: "kg" } } }) },
+    { name: "wrong mass unit", price: priceHistoryItem({ basis: { kind: "mass", paid: { minor: 249, currency: "EUR" }, quantity: { value: 1, unit: "l" } } }) },
+    { name: "wrong volume unit", price: priceHistoryItem({ basis: { kind: "volume", paid: { minor: 249, currency: "EUR" }, quantity: { value: 1, unit: "g" } } }) },
+    { name: "mismatched paid amount", price: priceHistoryItem({ basis: { kind: "piece", paid: { minor: 248, currency: "EUR" }, pieces: 2 } }) },
+    { name: "mismatched currency", price: priceHistoryItem({ basis: { kind: "piece", paid: { minor: 249, currency: "USD" as "EUR" }, pieces: 2 } }) },
+    { name: "missing receipt line", price: priceHistoryItem({ purchaseLineId: "", basis: { kind: "piece", paid: { minor: 249, currency: "EUR" }, pieces: 2 } }) },
+    { name: "missing store", price: priceHistoryItem({ storeName: "", basis: { kind: "piece", paid: { minor: 249, currency: "EUR" }, pieces: 2 } }) },
+    { name: "invalid purchase date", price: priceHistoryItem({ observedAt: "unknown", basis: { kind: "piece", paid: { minor: 249, currency: "EUR" }, pieces: 2 } }) },
+];
+
+test.each(invalidRepeatPurchases)("Recent purchases hide repeat actions for $name", ({ price }) => {
+  const props = baseProps();
+  props.prices = [price];
+  render(<RestockScreen {...props} />);
+  expect(screen.queryByRole("button", { name: /Add Yogurt · repeat/ })).toBeNull();
+  expect(props.onAddProduct).not.toHaveBeenCalled();
+});
+
+test("Recent purchases use the newest valid quantity for the same product and identify older evidence", () => {
+  const props = baseProps();
+  props.prices = [
+    priceHistoryItem({
+      id: "bad-newer",
+      observedAt: "2026-12-01T12:00:00.000Z",
+      basis: { kind: "piece", paid: { minor: 999, currency: "EUR" }, pieces: 5 },
+    }),
+    priceHistoryItem({
+      id: "good-older",
+      observedAt: "2026-11-25T12:00:00.000Z",
+      paidMinor: 249,
+      basis: { kind: "piece", paid: { minor: 249, currency: "EUR" }, pieces: 4 },
+    }),
+    priceHistoryItem({
+      id: "unrelated-milk",
+      productId: "product-milk",
+      observedAt: "2026-11-24T12:00:00.000Z",
+      basis: { kind: "piece", paid: { minor: 249, currency: "EUR" }, pieces: 12 },
+    }),
+  ];
+  render(<RestockScreen {...props} />);
+
+  const repeat = screen.getByRole("button", { name: "Add Yogurt · repeat 4× from 2026-11-25" });
+  expect(props.onAddProduct).not.toHaveBeenCalled();
+  expect(screen.queryByRole("button", { name: /Add Whole milk · repeat/ })).toBeNull();
+  fireEvent.press(repeat);
+  expect(props.onAddProduct).toHaveBeenCalledWith("product-yogurt", { value: 4, unit: "piece" }, undefined);
+});
+
+test("Recent purchase repeat quantity respects busy state and note limits", () => {
+  const props = baseProps();
+  props.prices = [priceHistoryItem({ basis: { kind: "piece", paid: { minor: 249, currency: "EUR" }, pieces: 2 } })];
+  const view = render(<RestockScreen {...props} />);
+  const label = "Add Yogurt · repeat 2×";
+  fireEvent.press(screen.getByRole("button", { name: "Set optional details" }));
+  fireEvent.changeText(screen.getByLabelText("Shopping item note"), "x".repeat(1001));
+  expect(screen.getByRole("button", { name: label })).toBeDisabled();
+  fireEvent.changeText(screen.getByLabelText("Shopping item note"), "");
+  view.rerender(<RestockScreen {...props} busy />);
+  expect(screen.getByRole("button", { name: label })).toBeDisabled();
+  view.rerender(<RestockScreen {...props} intents={[...props.intents, { ...intent, id: "intent-yogurt", productId: "product-yogurt" }]} busy={false} />);
+  expect(screen.queryByRole("button", { name: label })).toBeNull();
+  expect(props.onAddProduct).not.toHaveBeenCalled();
+});
+
 test("Shopping compares only distinct older purchases with the same store, receipt text and exact price basis", () => {
   const props = baseProps();
   props.prices = [

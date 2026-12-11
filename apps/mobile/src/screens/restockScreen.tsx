@@ -110,6 +110,26 @@ function hasReceiptPaidEvidence(item: PriceHistoryItem): boolean {
     && Number.isFinite(Date.parse(item.observedAt));
 }
 
+function repeatPurchaseQuantity(item: PriceHistoryItem): { value: number; unit: Unit } | null {
+  if (!hasReceiptPaidEvidence(item)) return null;
+  const basis = item.basis;
+  if (basis.kind === "piece") {
+    return Number.isSafeInteger(basis.pieces) && basis.pieces > 0
+      ? { value: basis.pieces, unit: "piece" } : null;
+  }
+  if (basis.kind !== "mass" && basis.kind !== "volume") return null;
+  const { value, unit } = basis.quantity;
+  if (!Number.isFinite(value) || value <= 0) return null;
+  // The quantity label shows at most two decimals. Never round a repeat order silently.
+  if (!Number.isSafeInteger(Math.round(value * 100)) || Math.round(value * 100) / 100 !== value) {
+    return null;
+  }
+  const compatible = basis.kind === "mass"
+    ? (unit === "g" || unit === "kg")
+    : (unit === "ml" || unit === "l");
+  return compatible ? { value, unit } : null;
+}
+
 function comparablePurchaseBasis(item: PriceHistoryItem): string | null {
   const basis = item.basis;
   if (item.currency !== basis.paid.currency || basis.kind === "line") return null;
@@ -137,6 +157,7 @@ interface RecentPurchase {
   price: PriceHistoryItem;
   productName: string;
   active: boolean;
+  repeatPrice?: PriceHistoryItem;
   previousComparablePrice?: PriceHistoryItem;
 }
 
@@ -529,6 +550,7 @@ export function RestockScreen(props: {
     }
     const recent = recentPurchaseByProduct.get(price.productId);
     if (recent) {
+      if (!recent.repeatPrice && repeatPurchaseQuantity(price)) recent.repeatPrice = price;
       const basis = comparablePurchaseBasis(recent.price);
       if (!recent.previousComparablePrice && basis !== null
         && basis === comparablePurchaseBasis(price)
@@ -547,6 +569,7 @@ export function RestockScreen(props: {
       price,
       productName: product.displayName,
       active: activeProductIds.has(price.productId),
+      repeatPrice: repeatPurchaseQuantity(price) ? price : undefined,
     };
     recentPurchaseByProduct.set(price.productId, purchase);
     recentPurchases.push(purchase);
@@ -959,6 +982,9 @@ export function RestockScreen(props: {
           const unitPrice = normalizedUnitPrice(purchase.price);
           const previousUnitPrice = purchase.previousComparablePrice
             ? normalizedUnitPrice(purchase.previousComparablePrice) : null;
+          const repeatQuantity = purchase.repeatPrice ? repeatPurchaseQuantity(purchase.repeatPrice) : null;
+          const repeatSourceDate = purchase.repeatPrice?.id === purchase.price.id
+            ? "" : ` from ${purchase.repeatPrice?.observedAt.slice(0, 10)}`;
           return (
             <View style={styles.card} key={purchase.price.id}>
               <Text style={styles.itemName}>{purchase.productName}</Text>
@@ -985,6 +1011,14 @@ export function RestockScreen(props: {
                 disabled={!canAdd || purchase.active}
                 onPress={() => addProduct(purchase.price.productId)}
               />
+              {repeatQuantity && !purchase.active ? (
+                <Button
+                  label={`Add ${purchase.productName} · repeat ${quantity(repeatQuantity.value, repeatQuantity.unit)}${repeatSourceDate}`}
+                  secondary
+                  disabled={props.busy || invalidNote}
+                  onPress={() => props.onAddProduct(purchase.price.productId, repeatQuantity, trimmedNote || undefined)}
+                />
+              ) : null}
             </View>
           );
         })}
