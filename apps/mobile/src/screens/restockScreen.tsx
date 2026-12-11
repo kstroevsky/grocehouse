@@ -325,6 +325,7 @@ export function RestockScreen(props: {
   const [productSearch, setProductSearch] = useState("");
   const [visibleProductCount, setVisibleProductCount] = useState(8);
   const [externalSearch, setExternalSearch] = useState<{ query: string; products: ExternalProductCandidate[] } | null>(null);
+  const [visibleExternalCount, setVisibleExternalCount] = useState(8);
   const [externalSearching, setExternalSearching] = useState(false);
   const [externalSearchError, setExternalSearchError] = useState<string | null>(null);
   const externalSearchRequest = useRef(0);
@@ -354,6 +355,7 @@ export function RestockScreen(props: {
   const invalidateExternalSearch = () => {
     externalSearchRequest.current += 1;
     externalSearchPending.current = false;
+    setVisibleExternalCount(8);
     setExternalSearch(null);
     setExternalSearching(false);
     setExternalSearchError(null);
@@ -364,6 +366,7 @@ export function RestockScreen(props: {
     const requestId = ++externalSearchRequest.current;
     setExternalSearching(true);
     setExternalSearch(null);
+    setVisibleExternalCount(8);
     setExternalSearchError(null);
     try {
       const products = await props.onSearchExternalProducts(newProductName);
@@ -695,28 +698,6 @@ export function RestockScreen(props: {
         {externalSearch?.query === newProductName && externalSearch.products.length === 0 ? (
           <Text style={styles.empty}>No Open Food Facts products found. Try another name.</Text>
         ) : null}
-        {externalSearch?.query === newProductName ? externalSearch.products.map((candidate) => {
-          const knownProduct = props.products.find((product) => product.barcode === candidate.barcode);
-          const alreadyAdded = knownProduct ? activeProductIds.has(knownProduct.id) : false;
-          return (
-            <View style={styles.card} key={candidate.barcode}>
-              <Text style={styles.itemName}>{candidate.displayName}</Text>
-              <Text style={styles.note}>{[candidate.brand, candidate.quantityText].filter(Boolean).join(" · ")}</Text>
-              <Text style={styles.note}>Barcode · {candidate.barcode}</Text>
-              <Button
-                label={alreadyAdded ? `${candidate.displayName} already on shopping list` : `Import and add ${candidate.displayName} (${candidate.barcode})`}
-                disabled={!canAdd || alreadyAdded}
-                onPress={() => props.onFindAndAddBarcode(candidate.barcode, quantityToAdd, trimmedNote || undefined)}
-              />
-              <Button
-                label={`Import ${candidate.displayName} (${candidate.barcode}) to household`}
-                secondary
-                disabled={props.busy}
-                onPress={() => props.onFindBarcode(candidate.barcode)}
-              />
-            </View>
-          );
-        }) : null}
         {normalizedSearch && !isFullBarcode && !exactProductExists && newProductName.length > 150 ? (
           <Text accessibilityRole="alert" style={styles.error}>Product name must be 150 characters or fewer.</Text>
         ) : null}
@@ -759,6 +740,43 @@ export function RestockScreen(props: {
             secondary
             disabled={props.busy}
             onPress={() => setVisibleProductCount((count) => count + 8)}
+          />
+        ) : null}
+
+        {externalSearch?.query === newProductName && externalSearch.products.length > 0 ? (
+          <Text style={styles.sectionTitle}>Open Food Facts matches</Text>
+        ) : null}
+        {externalSearch?.query === newProductName ? externalSearch.products.slice(0, visibleExternalCount).map((candidate) => {
+          const knownProduct = props.products.find((product) => product.barcode === candidate.barcode);
+          const alreadyAdded = knownProduct ? activeProductIds.has(knownProduct.id) : false;
+          return (
+            <View style={styles.card} key={candidate.barcode}>
+              <Text style={styles.itemName}>{candidate.displayName}</Text>
+              <Text style={styles.note}>{[candidate.brand, candidate.quantityText].filter(Boolean).join(" · ")}</Text>
+              <Text style={styles.note}>Barcode · {candidate.barcode}</Text>
+              <Button
+                label={alreadyAdded ? `${candidate.displayName} already on shopping list` : `Import and add ${candidate.displayName} (${candidate.barcode})`}
+                disabled={!canAdd || alreadyAdded}
+                onPress={() => props.onFindAndAddBarcode(candidate.barcode, quantityToAdd, trimmedNote || undefined)}
+              />
+              <Button
+                label={`Import ${candidate.displayName} (${candidate.barcode}) to household`}
+                secondary
+                disabled={props.busy}
+                onPress={() => props.onFindBarcode(candidate.barcode)}
+              />
+            </View>
+          );
+        }) : null}
+        {externalSearch?.query === newProductName && externalSearch.products.length > 8 ? (
+          <Text style={styles.note}>Showing {Math.min(visibleExternalCount, externalSearch.products.length)} of {externalSearch.products.length} Open Food Facts matches</Text>
+        ) : null}
+        {externalSearch?.query === newProductName && externalSearch.products.length > visibleExternalCount ? (
+          <Button
+            label="Show more Open Food Facts matches"
+            secondary
+            disabled={props.busy}
+            onPress={() => setVisibleExternalCount((count) => count + 8)}
           />
         ) : null}
 

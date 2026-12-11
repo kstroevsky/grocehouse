@@ -164,6 +164,33 @@ test("Shopping discards stale external searches and surfaces empty and failed qu
   expect(screen.queryByText("No Open Food Facts products found. Try another name.")).toBeNull();
 });
 
+test("Shopping reveals external matches in batches while keeping household matches available", async () => {
+  const props = baseProps();
+  props.onSearchExternalProducts.mockResolvedValue(Array.from({ length: 20 }, (_, index) => ({
+    barcode: String(4006381333931 + index),
+    displayName: `External milk ${index + 1}`,
+  })));
+  render(<RestockScreen {...props} />);
+  fireEvent.changeText(screen.getByLabelText("Shopping product search"), "Whole milk");
+  fireEvent.press(screen.getByRole("button", { name: "Search Open Food Facts by name" }));
+  await screen.findByText("Open Food Facts matches");
+
+  expect(screen.getByRole("button", { name: "Whole milk already on shopping list" })).toBeTruthy();
+  expect(screen.getByText("Showing 8 of 20 Open Food Facts matches")).toBeTruthy();
+  expect(screen.queryByText("External milk 9")).toBeNull();
+  fireEvent.press(screen.getByRole("button", { name: "Show more Open Food Facts matches" }));
+  expect(screen.getByText("External milk 16")).toBeTruthy();
+  expect(screen.queryByText("External milk 17")).toBeNull();
+  fireEvent.press(screen.getByRole("button", { name: "Show more Open Food Facts matches" }));
+  expect(screen.getByText("Showing 20 of 20 Open Food Facts matches")).toBeTruthy();
+  expect(screen.getByText("External milk 20")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Show more Open Food Facts matches" })).toBeNull();
+
+  fireEvent.changeText(screen.getByLabelText("Shopping product search"), "Other product");
+  expect(screen.queryByText("Open Food Facts matches")).toBeNull();
+  expect(screen.queryByText("External milk 20")).toBeNull();
+});
+
 test("restock editors preserve persisted rules even after stock reaches zero", () => {
   expect(restockEditors([], [rule])).toEqual([
     expect.objectContaining({ productId: "product-milk", unit: "piece", rule }),
