@@ -208,6 +208,7 @@ export function createMobileReceiptWorkflowsFromBindings(
     enqueue: data.enqueueOperation,
     replayThrough: state.replayThroughOperation,
     getOperation: data.getOperation,
+    refreshLocal: state.refreshLocal,
     activeDraftId: () => state.activeDraftIdRef.current,
     fetchDraft: data.fetchDraft,
     fetchRecoveryPhotos: data.fetchRecoveryPhotos,

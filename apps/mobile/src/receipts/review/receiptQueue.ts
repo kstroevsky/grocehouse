@@ -43,6 +43,7 @@ export interface ReceiptQueueRuntime<Row extends OutboxRecord = OutboxRecord> {
   enqueue(operation: EnqueueReceiptOperation): Promise<Row>;
   replayThrough(operationId: string): Promise<ReplayDispatchResult | null>;
   getOperation(operationId: string): Promise<Row | null>;
+  refreshLocal(): Promise<void>;
   activeDraftId(): string | null;
   fetchDraft(draftId: string): Promise<ReviewDraft>;
   fetchRecoveryPhotos(draftId: string): Promise<RecoveryPhoto[]>;
@@ -96,7 +97,10 @@ export function createReceiptQueue<Row extends OutboxRecord>(runtime: ReceiptQue
       : dispatched.result as ReviewDraft;
 
     const remaining = await runtime.getOperation(queued.operation_id);
-    if (runtime.activeDraftId() !== draftId) return null;
+    if (runtime.activeDraftId() !== draftId) {
+      await runtime.refreshLocal().catch(() => undefined);
+      return null;
+    }
     if (remaining?.state === "failed") {
       try {
         runtime.updateActiveDraft(await runtime.fetchDraft(draftId));
@@ -107,6 +111,8 @@ export function createReceiptQueue<Row extends OutboxRecord>(runtime: ReceiptQue
     } else {
       runtime.setMessage(`${runtime.queuedChangeLabel(kind)} queued for retry`);
     }
+    // A failed display refresh cannot undo an operation already durably queued.
+    await runtime.refreshLocal().catch(() => undefined);
     return null;
   }
 
