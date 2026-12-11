@@ -168,6 +168,7 @@ export function RestockScreen(props: {
 }) {
   const editors = restockEditors(props.pantry, props.rules);
   const [productSearch, setProductSearch] = useState("");
+  const [detailsExpanded, setDetailsExpanded] = useState(false);
   const [addQuantityInput, setAddQuantityInput] = useState("");
   const [addUnit, setAddUnit] = useState<Unit>("piece");
   const [addNoteInput, setAddNoteInput] = useState("");
@@ -177,6 +178,7 @@ export function RestockScreen(props: {
   const trimmedNote = addNoteInput.trim();
   const invalidNote = trimmedNote.length > 1000;
   const hasAddDetails = Boolean(enteredQuantity || addUnit !== "piece" || addNoteInput);
+  const detailsVisible = detailsExpanded || hasAddDetails;
   const canAdd = !props.busy && !invalidQuantity && !invalidNote;
   const quantityToAdd = parsedQuantity ? { value: parsedQuantity, unit: addUnit } : undefined;
   const addProduct = (productId: string) => props.onAddProduct(
@@ -283,55 +285,67 @@ export function RestockScreen(props: {
         {productSearch ? (
           <Button label="Clear product search" secondary disabled={props.busy} onPress={() => setProductSearch("")} />
         ) : null}
-        <Text style={styles.note}>Optional details apply to each Add button below, including recurring suggestions, until changed or cleared.</Text>
-        <Text style={styles.strong}>Quantity (optional)</Text>
-        <TextInput
-          accessibilityLabel="Shopping item quantity"
-          keyboardType="decimal-pad"
-          placeholder="For example 2 or 1,5"
-          value={addQuantityInput}
-          onChangeText={setAddQuantityInput}
-          editable={!props.busy}
-          style={styles.productSearch}
-        />
-        <Text style={styles.note}>Unit (used when quantity is entered)</Text>
-        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-          {shoppingUnits.map((unit) => (
-            <Pressable
-              key={unit}
-              accessibilityRole="button"
-              accessibilityLabel={`Shopping quantity unit ${unit}`}
-              accessibilityState={{ selected: addUnit === unit, disabled: props.busy }}
-              disabled={props.busy}
-              onPress={() => setAddUnit(unit)}
-              style={[styles.choiceButton, addUnit === unit && styles.choiceButtonSelected, { minWidth: 72, flexGrow: 1, alignItems: "center" }]}
-            >
-              <Text style={styles.strong}>{unit}</Text>
-            </Pressable>
-          ))}
-        </View>
-        <Text style={styles.strong}>Note (optional)</Text>
-        <TextInput
-          accessibilityLabel="Shopping item note"
-          placeholder="Details for this item"
-          multiline
-          value={addNoteInput}
-          onChangeText={setAddNoteInput}
-          editable={!props.busy}
-          style={[styles.productSearch, { minHeight: 72, textAlignVertical: "top" }]}
-        />
-        {invalidQuantity ? <Text accessibilityRole="alert" style={styles.error}>Enter a positive quantity, such as 2 or 1,5.</Text> : null}
-        {invalidNote ? <Text accessibilityRole="alert" style={styles.error}>Note must be 1,000 characters or fewer.</Text> : null}
-        <Button
-          label="Clear item details"
-          secondary
-          disabled={props.busy || !hasAddDetails}
-          onPress={() => {
-            setAddQuantityInput("");
-            setAddUnit("piece");
-            setAddNoteInput("");
-          }}
-        />
+        {!hasAddDetails ? (
+          <Button
+            label={detailsExpanded ? "Hide optional details" : "Set optional details"}
+            secondary
+            disabled={props.busy}
+            onPress={() => setDetailsExpanded(!detailsExpanded)}
+          />
+        ) : null}
+        {detailsVisible ? (
+          <>
+            <Text style={styles.note}>Optional details apply to each Add button below, including recurring suggestions, until changed or cleared.</Text>
+            <Text style={styles.strong}>Quantity (optional)</Text>
+            <TextInput
+              accessibilityLabel="Shopping item quantity"
+              keyboardType="decimal-pad"
+              placeholder="For example 2 or 1,5"
+              value={addQuantityInput}
+              onChangeText={setAddQuantityInput}
+              editable={!props.busy}
+              style={styles.productSearch}
+            />
+            <Text style={styles.note}>Unit (used when quantity is entered)</Text>
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+              {shoppingUnits.map((unit) => (
+                <Pressable
+                  key={unit}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Shopping quantity unit ${unit}`}
+                  accessibilityState={{ selected: addUnit === unit, disabled: props.busy }}
+                  disabled={props.busy}
+                  onPress={() => setAddUnit(unit)}
+                  style={[styles.choiceButton, addUnit === unit && styles.choiceButtonSelected, { minWidth: 72, flexGrow: 1, alignItems: "center" }]}
+                >
+                  <Text style={styles.strong}>{unit}</Text>
+                </Pressable>
+              ))}
+            </View>
+            <Text style={styles.strong}>Note (optional)</Text>
+            <TextInput
+              accessibilityLabel="Shopping item note"
+              placeholder="Details for this item"
+              multiline
+              value={addNoteInput}
+              onChangeText={setAddNoteInput}
+              editable={!props.busy}
+              style={[styles.productSearch, { minHeight: 72, textAlignVertical: "top" }]}
+            />
+            {invalidQuantity ? <Text accessibilityRole="alert" style={styles.error}>Enter a positive quantity, such as 2 or 1,5.</Text> : null}
+            {invalidNote ? <Text accessibilityRole="alert" style={styles.error}>Note must be 1,000 characters or fewer.</Text> : null}
+            <Button
+              label="Clear item details"
+              secondary
+              disabled={props.busy || !hasAddDetails}
+              onPress={() => {
+                setAddQuantityInput("");
+                setAddUnit("piece");
+                setAddNoteInput("");
+              }}
+            />
+          </>
+        ) : null}
         {!normalizedSearch ? <Text style={styles.empty}>Search known household products to add one.</Text> : null}
         {normalizedSearch && matchingProducts.length === 0 ? <Text style={styles.empty}>No matching household product.</Text> : null}
         {matchingProducts.map((product) => {

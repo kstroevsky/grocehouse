@@ -139,6 +139,7 @@ test("shopping additions accept optional decimal quantity, selected unit, and tr
   render(<RestockScreen {...props} />);
 
   fireEvent.changeText(screen.getByLabelText("Shopping product search"), "yog");
+  fireEvent.press(screen.getByRole("button", { name: "Set optional details" }));
   fireEvent.changeText(screen.getByLabelText("Shopping item quantity"), "1,5");
   fireEvent.press(screen.getByRole("button", { name: "Shopping quantity unit kg" }));
   fireEvent.changeText(screen.getByLabelText("Shopping item note"), "  Choose ripe tubs  ");
@@ -164,6 +165,7 @@ test("Shopping clears carried-forward details and recovers from invalid entry", 
   const props = baseProps();
   render(<RestockScreen {...props} />);
   fireEvent.changeText(screen.getByLabelText("Shopping product search"), "yog");
+  fireEvent.press(screen.getByRole("button", { name: "Set optional details" }));
   expect(screen.getByRole("button", { name: "Clear item details" })).toBeDisabled();
 
   fireEvent.changeText(screen.getByLabelText("Shopping item quantity"), "0");
@@ -192,6 +194,8 @@ test("Shopping search is first, clears independently, and accepts taps with the 
   expect(screen.queryByRole("button", { name: "Clear product search" })).toBeNull();
 
   fireEvent.changeText(screen.getByLabelText("Shopping product search"), "yog");
+  expect(screen.getByRole("button", { name: "Add Yogurt" })).toBeEnabled();
+  fireEvent.press(screen.getByRole("button", { name: "Set optional details" }));
   fireEvent.changeText(screen.getByLabelText("Shopping item quantity"), "2");
   fireEvent.press(screen.getByRole("button", { name: "Shopping quantity unit kg" }));
   fireEvent.changeText(screen.getByLabelText("Shopping item note"), "Fresh");
@@ -209,6 +213,28 @@ test("Shopping search is first, clears independently, and accepts taps with the 
   fireEvent.changeText(screen.getByLabelText("Shopping product search"), "yog");
   fireEvent.press(screen.getByRole("button", { name: "Add Yogurt" }));
   expect(props.onAddProduct).toHaveBeenCalledWith("product-yogurt", { value: 2, unit: "kg" }, "Fresh");
+});
+
+test("Shopping exposes matching Add controls before optional details are opened", () => {
+  const props = baseProps();
+  render(<RestockScreen {...props} />);
+  expect(screen.queryByLabelText("Shopping item quantity")).toBeNull();
+  fireEvent.changeText(screen.getByLabelText("Shopping product search"), "yog");
+  expect(screen.getByRole("button", { name: "Add Yogurt" })).toBeEnabled();
+
+  fireEvent.press(screen.getByRole("button", { name: "Set optional details" }));
+  expect(screen.getByLabelText("Shopping item quantity")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Hide optional details" }));
+  expect(screen.queryByLabelText("Shopping item quantity")).toBeNull();
+
+  fireEvent.press(screen.getByRole("button", { name: "Set optional details" }));
+  fireEvent.changeText(screen.getByLabelText("Shopping item quantity"), "2");
+  expect(screen.queryByRole("button", { name: "Hide optional details" })).toBeNull();
+  expect(screen.getByLabelText("Shopping item quantity").props.value).toBe("2");
+  fireEvent.press(screen.getByRole("button", { name: "Clear item details" }));
+  fireEvent.press(screen.getByRole("button", { name: "Hide optional details" }));
+  expect(screen.queryByLabelText("Shopping item quantity")).toBeNull();
+  expect(props.onAddProduct).not.toHaveBeenCalled();
 });
 
 test("Shopping header reserves space for Kitchen navigation when text grows", () => {
@@ -229,6 +255,7 @@ test("invalid Shopping details block search and recurring additions without losi
   const props = baseProps();
   render(<RestockScreen {...props} />);
   fireEvent.changeText(screen.getByLabelText("Shopping product search"), "yog");
+  fireEvent.press(screen.getByRole("button", { name: "Set optional details" }));
 
   for (const invalid of ["0", "-2", "abc", "1e2", "2.3.4"]) {
     fireEvent.changeText(screen.getByLabelText("Shopping item quantity"), invalid);
@@ -249,6 +276,10 @@ test("invalid Shopping details block search and recurring additions without losi
 test("Shopping add controls respect busy state and already-active intents", () => {
   const props = { ...baseProps(), busy: true };
   const view = render(<RestockScreen {...props} />);
+  expect(screen.getByRole("button", { name: "Set optional details" })).toBeDisabled();
+  view.rerender(<RestockScreen {...props} busy={false} />);
+  fireEvent.press(screen.getByRole("button", { name: "Set optional details" }));
+  view.rerender(<RestockScreen {...props} />);
   expect(screen.getByLabelText("Shopping item quantity").props.editable).toBe(false);
   expect(screen.getByLabelText("Shopping item note").props.editable).toBe(false);
   expect(screen.getByRole("button", { name: "Shopping quantity unit g" })).toBeDisabled();
