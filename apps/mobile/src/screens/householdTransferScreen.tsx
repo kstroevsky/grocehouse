@@ -17,14 +17,14 @@ export function HouseholdTransferScreen(props: {
       <StatusBar style="dark" />
       <ScrollView contentContainerStyle={styles.content}>
         <View style={styles.headerRow}>
-          <View>
+          <View style={{ flex: 1, minWidth: 0, marginRight: 8 }}>
             <Text accessibilityRole="header" style={styles.title}>Household transfer</Text>
             <Text style={styles.subtitle}>Move the full household history with retained receipt media</Text>
           </View>
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Back to Kitchen"
-            style={styles.linkButton}
+            style={[styles.linkButton, { alignItems: "center", flexShrink: 0, minWidth: 80 }]}
             onPress={props.onBack}
           >
             <Text style={styles.link}>Kitchen</Text>
