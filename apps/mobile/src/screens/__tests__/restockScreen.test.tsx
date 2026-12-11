@@ -89,6 +89,7 @@ function baseProps() {
     onSave: jest.fn(),
     onRemove: jest.fn(),
     onRefresh: jest.fn(),
+    onRetryQueuedChanges: jest.fn(),
     onBack: jest.fn(),
   };
 }
@@ -200,6 +201,21 @@ test("Shopping list renders explicit quantity and note", () => {
   expect(screen.getByText("Need 250 g")).toBeTruthy();
   expect(screen.getByText("Organic please")).toBeTruthy();
   expect(screen.getByText("Source · Household addition")).toBeTruthy();
+});
+
+test("Shopping retries pending changes in place and leaves failed changes for Kitchen review", () => {
+  const props = { ...baseProps(), recoveryNeeded: true, pendingChanges: 2 };
+  const view = render(<RestockScreen {...props} />);
+  expect(screen.getByText("A shopping change is queued. Retry it here, or review its details in Kitchen.")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Retry queued changes · 2" }));
+  expect(props.onRetryQueuedChanges).toHaveBeenCalledTimes(1);
+
+  view.rerender(<RestockScreen {...props} busy />);
+  expect(screen.getByRole("button", { name: "Retry queued changes · 2" })).toBeDisabled();
+
+  view.rerender(<RestockScreen {...props} busy={false} pendingChanges={0} />);
+  expect(screen.queryByRole("button", { name: "Retry queued changes · 2" })).toBeNull();
+  expect(screen.getByText("Resolve the queued shopping change in Kitchen before submitting another.")).toBeTruthy();
 });
 
 test("restock editor clears the removed persisted minimum", () => {

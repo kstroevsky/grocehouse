@@ -921,10 +921,9 @@ test("recipe shopping retry reuses one operation through reconciliation failure"
 
   fireEvent.press(screen.getByRole("button", { name: "Back to Kitchen" }));
   fireEvent.press(screen.getByRole("button", { name: "Shopping" }));
-  await screen.findByText("Resolve the queued shopping change in Kitchen before submitting another.");
+  await screen.findByText("A shopping change is queued. Retry it here, or review its details in Kitchen.");
   expect(createRecipeShoppingIntents).toHaveBeenCalledTimes(1);
   expect(refreshMinimumStockSuggestions).not.toHaveBeenCalled();
-  fireEvent.press(screen.getByRole("button", { name: "Back to Kitchen" }));
   fireEvent.press(screen.getByRole("button", { name: "Retry queued changes · 1" }));
   await waitFor(() => expect(createRecipeShoppingIntents).toHaveBeenCalledTimes(2));
   await waitFor(() => expect(fetchShoppingIntents).toHaveBeenCalledTimes(2));
@@ -942,8 +941,6 @@ test("recipe shopping retry reuses one operation through reconciliation failure"
   expect(secondRequest).toEqual(firstRequest);
   expect(setActionMessage).not.toHaveBeenCalledWith("Added missing ingredients from Pantry bowl to Shopping.");
   await waitFor(() => expect(screen.queryByRole("button", { name: "Retry queued changes · 1" })).toBeNull());
-
-  fireEvent.press(screen.getByRole("button", { name: "Shopping" }));
   await waitFor(() => expect(screen.getByRole("header", { name: "Shopping" })).toBeTruthy());
   await waitFor(() => expect(screen.getAllByText(pantryItem.displayName).length).toBeGreaterThan(0));
 });

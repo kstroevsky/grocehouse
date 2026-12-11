@@ -154,6 +154,7 @@ export function RestockScreen(props: {
   recurringSuggestions: readonly RecurringShoppingSuggestion[];
   recoveryNeeded?: boolean;
   ready?: boolean;
+  pendingChanges?: number;
   busy: boolean;
   message: string | null;
   error: string | null;
@@ -162,6 +163,7 @@ export function RestockScreen(props: {
   onSave(productId: string, unit: Unit, minimum: number, target?: number): void;
   onRemove(productId: string): void;
   onRefresh(): void;
+  onRetryQueuedChanges?(): void;
   onBack(): void;
 }) {
   const editors = restockEditors(props.pantry, props.rules);
@@ -196,9 +198,18 @@ export function RestockScreen(props: {
         <ScrollView contentContainerStyle={styles.content}>
           <Text accessibilityRole="header" style={styles.title}>Shopping</Text>
           <Text style={styles.note}>{props.recoveryNeeded
-            ? "Resolve the queued shopping change in Kitchen before submitting another."
+            ? props.pendingChanges && props.onRetryQueuedChanges
+              ? "A shopping change is queued. Retry it here, or review its details in Kitchen."
+              : "Resolve the queued shopping change in Kitchen before submitting another."
             : props.busy ? "Loading current shopping list…" : "Current shopping list is unavailable."}</Text>
           {!props.recoveryNeeded && !props.busy ? <Button label="Refresh shopping list" onPress={props.onRefresh} /> : null}
+          {props.recoveryNeeded && Boolean(props.pendingChanges) && props.onRetryQueuedChanges ? (
+            <Button
+              label={`Retry queued changes · ${props.pendingChanges}`}
+              disabled={props.busy}
+              onPress={props.onRetryQueuedChanges}
+            />
+          ) : null}
           {props.message ? <Text style={styles.success}>{props.message}</Text> : null}
           {props.error ? <Text accessibilityRole="alert" style={styles.error}>{props.error}</Text> : null}
           <Button label="Back to Kitchen" secondary onPress={props.onBack} />

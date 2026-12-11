@@ -871,7 +871,7 @@ function HouseholdApp(props: {
       }
       actionFeedback.setMessage(remaining.state === "failed"
         ? "Shopping change needs review. Open queued changes in Kitchen."
-        : "Shopping change is queued. Open Kitchen to retry or check its status.");
+        : "Shopping change is queued. Retry it in Shopping or open Kitchen to check its status.");
       return false;
     }
     if (dispatched.kind !== "shopping_command") throw new Error("Unexpected shopping replay result");
@@ -1175,6 +1175,7 @@ function HouseholdApp(props: {
       recurringSuggestions={recurringShoppingSuggestions}
       recoveryNeeded={shoppingRecoveryNeeded}
       ready={shoppingReady}
+      pendingChanges={householdState.pending}
       busy={actionFeedback.busy}
       message={actionFeedback.message}
       error={actionFeedback.error}
@@ -1183,6 +1184,7 @@ function HouseholdApp(props: {
       onSave={(productId, unit, minimum, target) => void shoppingActions.save(productId, unit, minimum, target)}
       onRemove={(productId) => void shoppingActions.remove(productId)}
       onRefresh={() => void shoppingActions.refresh()}
+      onRetryQueuedChanges={() => void queuedChangesActions?.retryQueuedChanges()}
       onBack={() => setScreen("kitchen")}
     />;
   }
