@@ -62,10 +62,14 @@ export function pantryProductGroups(items: readonly PantryItem[]) {
   return [...groups.values()];
 }
 
-export function matchingPantryLots(items: readonly PantryItem[], search: string, productId: string | null) {
+export function matchingPantryLots(
+  items: readonly PantryItem[], search: string, productId: string | null,
+  locationFilter: { location: string | null } | null = null,
+) {
   const normalized = search.trim().toLocaleLowerCase();
   return items.filter((item) =>
     (productId === null || item.productId === productId) &&
+    (locationFilter === null || (item.location ?? null) === locationFilter.location) &&
     (item.displayName.toLocaleLowerCase().includes(normalized) ||
       (item.storeName ?? "").toLocaleLowerCase().includes(normalized)),
   );

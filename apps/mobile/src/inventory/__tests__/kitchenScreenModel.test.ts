@@ -69,6 +69,14 @@ test("pantry groups exact product identity and keeps incompatible units separate
   assert.deepEqual(matchingPantryLots([
     { ...pantry[0], storeName: "München Markt" }, pantry[1],
   ], "  MÜNCHEN ", null).map((item) => item.lotId), ["a"]);
+  const stored = [
+    { ...pantry[0], location: "Fridge" }, { ...pantry[1], location: "fridge" },
+    { ...pantry[2], location: null }, pantry[3],
+  ];
+  assert.deepEqual(matchingPantryLots(stored, "", null, { location: "Fridge" }).map((item) => item.lotId), ["a"]);
+  assert.deepEqual(matchingPantryLots(stored, "coffee", "one", { location: null }).map((item) => item.lotId), ["c"]);
+  assert.deepEqual(matchingPantryLots(stored, "", null, { location: null }).map((item) => item.lotId), ["c", "d"]);
+  assert.deepEqual(matchingPantryLots(stored, "", null, { location: "freezer" }), []);
 });
 
 test("pantry attention and expiry ordering use source dates without changing input lots", () => {

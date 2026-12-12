@@ -1704,6 +1704,63 @@ test("kitchen searches and focuses exact product lots with unit-safe totals and 
   expect(onApplyCorrection).not.toHaveBeenCalled();
 });
 
+test("Kitchen filters by exact storage location and unassigned lots without changing stock", () => {
+  const pantry = [
+    { ...pantryItem(1), location: null },
+    { ...pantryItem(2), location: "fridge" },
+    { ...pantryItem(3), location: "freezer" },
+    { ...pantryItem(4), location: "fridge" },
+  ];
+  const onStockAction = jest.fn();
+  const onRelocateLot = jest.fn();
+  const view = render(<KitchenScreen {...kitchenProps({ pantry, onStockAction, onRelocateLot })} />);
+
+  expect(screen.getByText("Showing 4 of 4 matching pantry lots")).toBeTruthy();
+  expect(screen.getByText("fridge · 2 lots")).toBeTruthy();
+  const fridge = () => screen.getByRole("button", { name: "Show pantry stored in fridge" });
+  fireEvent.press(fridge());
+  expect(fridge().props.accessibilityState.selected).toBe(true);
+  expect(screen.getByText("Showing 2 of 2 matching pantry lots")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "View product details for Pantry item 3" })).toBeNull();
+
+  const search = screen.getByLabelText("Search pantry by product or store");
+  fireEvent.changeText(search, "Pantry item 2");
+  expect(screen.getByText("Showing 1 of 1 matching pantry lots")).toBeTruthy();
+  fireEvent.changeText(search, "");
+  fireEvent.press(screen.getByRole("button", { name: "Show pantry with unassigned storage" }));
+  expect(screen.getByText("Showing 1 of 1 matching pantry lots")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "View product details for Pantry item 1" })).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Clear pantry filters" }));
+  expect(screen.getByText("Showing 4 of 4 matching pantry lots")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Show pantry from all storage locations" }).props.accessibilityState.selected).toBe(true);
+
+  fireEvent.press(fridge());
+  view.rerender(<KitchenScreen {...kitchenProps({ pantry: pantry.map((item) => ({
+    ...item, location: item.location === "fridge" ? "freezer" : item.location,
+  })), onStockAction, onRelocateLot })} />);
+  expect(screen.getByText("Showing 4 of 4 matching pantry lots")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Show pantry stored in fridge" })).toBeNull();
+  expect(onStockAction).not.toHaveBeenCalled();
+  expect(onRelocateLot).not.toHaveBeenCalled();
+});
+
+test("Kitchen resets pagination when a selected location disappears after refresh", () => {
+  const pantry = Array.from({ length: 10 }, (_, index) => ({
+    ...pantryItem(index + 1), location: index < 6 ? "fridge" : "freezer",
+  }));
+  const view = render(<KitchenScreen {...kitchenProps({ pantry })} />);
+
+  fireEvent.press(screen.getByRole("button", { name: "Show pantry stored in fridge" }));
+  expect(screen.getByText("Showing 5 of 6 matching pantry lots")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Show more pantry lots (1 remaining)" }));
+  expect(screen.getByText("Showing 6 of 6 matching pantry lots")).toBeTruthy();
+
+  view.rerender(<KitchenScreen {...kitchenProps({ pantry: pantry.map((item) => ({ ...item, location: "freezer" })) })} />);
+  expect(screen.getByText("Showing 5 of 10 matching pantry lots")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Show pantry from all storage locations" }).props.accessibilityState.selected).toBe(true);
+  expect(screen.queryByRole("button", { name: "Show pantry stored in fridge" })).toBeNull();
+});
+
 test("kitchen expiry priority and attention filters compose without stock changes", () => {
   const pantry = Array.from({ length: 7 }, (_, index) => pantryItem(index + 1));
   pantry[1] = { ...pantry[1], effectiveExpiry: { date: "2099-12-11", basis: ["printed_expiry"] } };

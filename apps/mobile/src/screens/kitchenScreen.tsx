@@ -87,6 +87,7 @@ export function KitchenScreen(props: KitchenScreenProps) {
   const [freshnessNoteInputs, setFreshnessNoteInputs] = useState<Record<string, string>>({});
   const [locationInputs, setLocationInputs] = useState<Record<string, string>>({});
   const [pantrySearch, setPantrySearch] = useState("");
+  const [selectedLocation, setSelectedLocation] = useState<{ location: string | null } | null>(null);
   const [focusedProductId, setFocusedProductId] = useState<string | null>(null);
   const [visiblePantryCount, setVisiblePantryCount] = useState(5);
   const [sortPantryByExpiry, setSortPantryByExpiry] = useState(false);
@@ -115,10 +116,25 @@ export function KitchenScreen(props: KitchenScreenProps) {
     };
   }, []);
   const productGroups = pantryProductGroups(props.pantry);
+  const locationCounts = new Map<string | null, number>();
+  for (const item of props.pantry) {
+    const location = item.location ?? null;
+    locationCounts.set(location, (locationCounts.get(location) ?? 0) + 1);
+  }
+  const availableLocations = [...locationCounts.keys()].sort((left, right) =>
+    left === null ? -1 : right === null ? 1 : left.localeCompare(right));
+  const activeLocationFilter = selectedLocation !== null && locationCounts.has(selectedLocation.location)
+    ? selectedLocation : null;
+  useEffect(() => {
+    if (selectedLocation !== null && activeLocationFilter === null) {
+      setSelectedLocation(null);
+      setVisiblePantryCount(5);
+    }
+  }, [selectedLocation, activeLocationFilter]);
   const activeProductId = productGroups.some((group) => group.productId === focusedProductId)
     ? focusedProductId : null;
   const attentionCount = props.pantry.filter((item) => pantryNeedsAttention(item, localToday)).length;
-  const searchedLots = matchingPantryLots(props.pantry, pantrySearch, activeProductId);
+  const searchedLots = matchingPantryLots(props.pantry, pantrySearch, activeProductId, activeLocationFilter);
   const attentionFilteredLots = attentionOnly
     ? searchedLots.filter((item) => pantryNeedsAttention(item, localToday))
     : searchedLots;
@@ -276,6 +292,34 @@ export function KitchenScreen(props: KitchenScreenProps) {
               onChangeText={(text) => { setPantrySearch(text); setVisiblePantryCount(5); }}
               style={styles.productSearch}
             />
+            <Text style={styles.strong}>Storage locations</Text>
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Show pantry from all storage locations"
+                accessibilityState={{ selected: activeLocationFilter === null }}
+                style={[styles.choiceButton, activeLocationFilter === null && styles.choiceButtonSelected]}
+                onPress={() => { setSelectedLocation(null); setVisiblePantryCount(5); }}
+              >
+                <Text style={styles.strong}>All locations</Text>
+              </Pressable>
+              {availableLocations.map((location) => (
+                <Pressable
+                  key={location === null ? "unassigned" : `named:${location}`}
+                  accessibilityRole="button"
+                  accessibilityLabel={location === null ? "Show pantry with unassigned storage" : `Show pantry stored in ${location}`}
+                  accessibilityState={{ selected: activeLocationFilter !== null && activeLocationFilter.location === location }}
+                  style={[styles.choiceButton,
+                    activeLocationFilter !== null && activeLocationFilter.location === location && styles.choiceButtonSelected]}
+                  onPress={() => {
+                    setSelectedLocation(activeLocationFilter !== null && activeLocationFilter.location === location ? null : { location });
+                    setVisiblePantryCount(5);
+                  }}
+                >
+                  <Text style={styles.strong}>{location ?? "Unassigned"} · {locationCounts.get(location)} {locationCounts.get(location) === 1 ? "lot" : "lots"}</Text>
+                </Pressable>
+              ))}
+            </View>
             <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
               <Pressable
                 accessibilityRole="button"
@@ -297,11 +341,11 @@ export function KitchenScreen(props: KitchenScreenProps) {
               </Pressable>
             </View>
             <Text style={styles.note}>Attention includes dated lots expiring within seven days or previously, plus lots checked as use soon or spoiled. Undated lots remain visible when sorting.</Text>
-            {(pantrySearch.length > 0 || activeProductId !== null || sortPantryByExpiry || attentionOnly) ? (
+            {(pantrySearch.length > 0 || activeProductId !== null || activeLocationFilter !== null || sortPantryByExpiry || attentionOnly) ? (
               <Button
                 label="Clear pantry filters"
                 secondary
-                onPress={() => { setPantrySearch(""); setFocusedProductId(null); setSortPantryByExpiry(false); setAttentionOnly(false); setVisiblePantryCount(5); }}
+                onPress={() => { setPantrySearch(""); setFocusedProductId(null); setSelectedLocation(null); setSortPantryByExpiry(false); setAttentionOnly(false); setVisiblePantryCount(5); }}
               />
             ) : null}
             <Text style={styles.note}>Showing {Math.min(visiblePantryCount, matchingLots.length)} of {matchingLots.length} matching pantry lots</Text>
