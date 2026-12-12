@@ -3170,6 +3170,42 @@ test("receipt review offers source recovery instead of rendering a broken retain
   expect(onRestoreSource).toHaveBeenCalledTimes(1);
 });
 
+test("stocktake shows the exact session scope after opening or resuming", () => {
+  const session = openStocktake();
+  const props = {
+    analysis: null,
+    openableLotIds: [],
+    input: "",
+    busy: false,
+    message: null,
+    error: null,
+    onInputChange: jest.fn(),
+    onReviewItem: jest.fn(),
+    onMarkOpened: jest.fn(),
+    onOpenProductDetail: jest.fn(),
+    onAnalyzePhotos: jest.fn(),
+    onResolveBarcode: jest.fn(),
+    onChooseObservation: jest.fn(),
+    onTakeObservation: jest.fn(),
+    onApply: jest.fn(),
+    onCancel: jest.fn(),
+    onBack: jest.fn(),
+  };
+
+  const view = render(<StocktakeScreen {...props} stocktake={{ ...session, locationScope: "Fridge" }} />);
+  expect(screen.getByText("Scope · Fridge")).toBeTruthy();
+  expect(screen.getByLabelText("Stocktake scope: Fridge")).toBeTruthy();
+
+  view.rerender(<StocktakeScreen {...props} stocktake={{ ...session, locationScope: "fridge" }} />);
+  expect(screen.queryByText("Scope · Fridge")).toBeNull();
+  expect(screen.getByText("Scope · fridge")).toBeTruthy();
+
+  view.rerender(<StocktakeScreen {...props} stocktake={session} />);
+  expect(screen.getByText("Scope · Whole pantry")).toBeTruthy();
+  expect(screen.getByLabelText("Stocktake scope: Whole pantry")).toBeTruthy();
+  expect(props.onApply).not.toHaveBeenCalled();
+});
+
 test("stocktake validates the rendered count input before dispatching review actions", () => {
   const stocktake = openStocktake();
   const onInputChange = jest.fn();

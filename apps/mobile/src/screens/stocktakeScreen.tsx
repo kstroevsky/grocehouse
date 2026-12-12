@@ -97,6 +97,13 @@ export function StocktakeScreen(props: {
           </Pressable>
         </View>
 
+        <Text
+          style={styles.strong}
+          accessibilityLabel={`Stocktake scope: ${props.stocktake.locationScope ?? "Whole pantry"}`}
+        >
+          Scope · {props.stocktake.locationScope ?? "Whole pantry"}
+        </Text>
+
         <Text style={styles.sectionTitle}>Photos</Text>
         <View style={styles.card}>
           <Text style={styles.strong}>{observations.length} photo{observations.length === 1 ? "" : "s"} retained</Text>
