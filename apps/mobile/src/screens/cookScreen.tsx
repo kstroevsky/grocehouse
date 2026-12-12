@@ -83,6 +83,59 @@ interface CookScreenProps {
   onBack(): void;
 }
 
+function PreparedDishHistoryView({
+  dish,
+  history,
+  memberName,
+  busy,
+  onView,
+}: {
+  dish: PreparedDishSummary;
+  history: CookScreenProps["preparedDishHistory"];
+  memberName: (memberId: string) => string;
+  busy: boolean;
+  onView?: (dish: PreparedDishSummary) => void;
+}) {
+  const selectedHistory = history?.preparationId === dish.preparationId ? history : null;
+
+  return (
+    <View>
+      <SmallButton
+        label={`${selectedHistory?.error ? "Retry" : selectedHistory ? "Hide" : "View"} meal history for ${dish.outputProductName} prepared ${dish.preparedAt}`}
+        text={selectedHistory?.error ? "Retry meal history" : selectedHistory ? "Hide meal history" : "View meal history"}
+        disabled={busy || !onView}
+        onPress={() => onView?.(dish)}
+      />
+      {selectedHistory?.loading ? <Text style={styles.note}>Loading meal history…</Text> : null}
+      {selectedHistory?.error ? <Text accessibilityRole="alert" style={styles.warningText}>
+        Could not load meal history · {selectedHistory.error}
+      </Text> : null}
+      {selectedHistory?.detail ? (
+        <View>
+          <Text style={styles.strong}>Recorded meals</Text>
+          {selectedHistory.detail.meals.length === 0 ? (
+            <Text style={styles.note}>No meals recorded for this dish.</Text>
+          ) : null}
+          {selectedHistory.detail.meals.map((meal) => (
+            <Text key={meal.mealId} style={styles.note}>
+              {quantity(meal.quantity, meal.unit)} · {memberName(meal.memberId)} · {new Date(meal.eatenAt).toLocaleString()}
+              {meal.recordedByMemberId !== meal.memberId
+                ? ` · recorded by ${memberName(meal.recordedByMemberId)}` : ""}
+              {meal.reversed ? " · reversed" : ""}
+            </Text>
+          ))}
+          {selectedHistory.detail.closures.map((closure) => (
+            <Text key={closure.closureId} style={styles.note}>
+              Discarded {quantity(closure.discardedQuantity, closure.unit)} · {new Date(closure.closedAt).toLocaleString()} · {memberName(closure.closedByMemberId)}
+              {closure.reversed ? " · reversed" : ""}
+            </Text>
+          ))}
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
 const EPSILON = 1e-9;
 
 function recipeSuggestionMetrics(preview: RecipePreview): [number, number, number] {
@@ -494,6 +547,16 @@ export function CookScreen(props: CookScreenProps) {
               </Text>
               <Text style={styles.note}>Recipe · {dish.recipeName}</Text>
               <Text style={styles.note}>Stored · {dish.location ?? "unspecified"}</Text>
+              {dish.eaten > EPSILON ? (
+                <Text style={styles.note}>Previously eaten · {quantity(dish.eaten, dish.unit)}</Text>
+              ) : null}
+              <PreparedDishHistoryView
+                dish={dish}
+                history={props.preparedDishHistory}
+                memberName={memberName}
+                busy={props.busy}
+                onView={props.onViewPreparedDishHistory}
+              />
               <SmallButton
                 label={`Freeze remaining ${dish.outputProductName}`}
                 text={dish.location === "freezer" ? "Frozen" : "Freeze remainder"}
@@ -668,9 +731,6 @@ export function CookScreen(props: CookScreenProps) {
           <Text style={styles.empty}>No completed dishes yet.</Text>
         ) : null}
         {completedPreparedDishes.slice(0, completedDishesVisible).map((dish) => {
-          const history = props.preparedDishHistory?.preparationId === dish.preparationId
-            ? props.preparedDishHistory
-            : null;
           return (
             <View style={styles.card} key={dish.preparationId}>
               <Text style={styles.strong}>{dish.outputProductName}</Text>
@@ -681,38 +741,13 @@ export function CookScreen(props: CookScreenProps) {
               <Text style={styles.note}>
                 {dish.explicitlyClosed ? "Closed with remainder discarded" : "No remaining prepared stock"}
               </Text>
-              <SmallButton
-                label={`${history?.error ? "Retry" : history ? "Hide" : "View"} meal history for ${dish.outputProductName} prepared ${dish.preparedAt}`}
-                text={history?.error ? "Retry meal history" : history ? "Hide meal history" : "View meal history"}
-                disabled={props.busy || !props.onViewPreparedDishHistory}
-                onPress={() => props.onViewPreparedDishHistory?.(dish)}
+              <PreparedDishHistoryView
+                dish={dish}
+                history={props.preparedDishHistory}
+                memberName={memberName}
+                busy={props.busy}
+                onView={props.onViewPreparedDishHistory}
               />
-              {history?.loading ? <Text style={styles.note}>Loading meal history…</Text> : null}
-              {history?.error ? <Text accessibilityRole="alert" style={styles.warningText}>
-                Could not load meal history · {history.error}
-              </Text> : null}
-              {history?.detail ? (
-                <View>
-                  <Text style={styles.strong}>Recorded meals</Text>
-                  {history.detail.meals.length === 0 ? (
-                    <Text style={styles.note}>No meals recorded for this dish.</Text>
-                  ) : null}
-                  {history.detail.meals.map((meal) => (
-                    <Text key={meal.mealId} style={styles.note}>
-                      {quantity(meal.quantity, meal.unit)} · {memberName(meal.memberId)} · {new Date(meal.eatenAt).toLocaleString()}
-                      {meal.recordedByMemberId !== meal.memberId
-                        ? ` · recorded by ${memberName(meal.recordedByMemberId)}` : ""}
-                      {meal.reversed ? " · reversed" : ""}
-                    </Text>
-                  ))}
-                  {history.detail.closures.map((closure) => (
-                    <Text key={closure.closureId} style={styles.note}>
-                      Discarded {quantity(closure.discardedQuantity, closure.unit)} · {new Date(closure.closedAt).toLocaleString()} · {memberName(closure.closedByMemberId)}
-                      {closure.reversed ? " · reversed" : ""}
-                    </Text>
-                  ))}
-                </View>
-              ) : null}
             </View>
           );
         })}

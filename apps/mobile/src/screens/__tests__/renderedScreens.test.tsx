@@ -607,6 +607,95 @@ test("cook saves a pantry recipe and renders stock-aware preview evidence", () =
   expect(onBack).toHaveBeenCalledTimes(1);
 });
 
+test("cook shows attributed history for partly eaten active dishes without closing them", () => {
+  const dish: PreparedDishSummary = {
+    preparationId: "active-meal-history",
+    recipeId: "recipe-soup",
+    recipeVersion: 1,
+    recipeName: "Soup",
+    servings: 3,
+    status: "exact",
+    outputProductId: "soup-product",
+    outputProductName: "Family soup",
+    outputLotId: "soup-lot",
+    outputQuantity: 3,
+    unit: "piece",
+    remaining: 2,
+    eaten: 1,
+    preparedAt: "2026-12-11T12:00:00.000Z",
+    preparedByMemberId: "member-cook",
+    active: true,
+    explicitlyClosed: false,
+  };
+  const detail: PreparedDishDetail = {
+    ...dish,
+    meals: [{
+      mealId: "meal-active",
+      quantity: 1,
+      unit: "piece",
+      eatenAt: "2026-12-11T13:00:00.000Z",
+      memberId: "member-other",
+      recordedByMemberId: "member-cook",
+      reversed: false,
+    }],
+    closures: [],
+  };
+  const onViewPreparedDishHistory = jest.fn();
+  const makeScreen = (history?: {
+    preparationId: string;
+    detail: PreparedDishDetail | null;
+    loading: boolean;
+    error: string | null;
+  }) => (
+    <CookScreen
+      pantry={[]}
+      movements={[]}
+      recipes={[]}
+      preparedDishes={[dish]}
+      preparedDishHistory={history}
+      householdMembers={[
+        { memberId: "member-cook", displayName: "Cook" },
+        { memberId: "member-other", displayName: "Housemate" },
+      ]}
+      currentMemberId="member-cook"
+      preview={null}
+      selectedRecipeId={null}
+      busy={false}
+      message={null}
+      error={null}
+      onSaveRecipe={jest.fn()}
+      onPreviewRecipe={jest.fn()}
+      onAddMissingToShopping={jest.fn()}
+      onCookRecipe={jest.fn()}
+      onEatPreparedDish={jest.fn()}
+      onClosePreparedDish={jest.fn()}
+      onFreezePreparedDish={jest.fn()}
+      onViewPreparedDishHistory={onViewPreparedDishHistory}
+      onBack={jest.fn()}
+    />
+  );
+
+  const view = render(makeScreen());
+  expect(screen.getByText("Previously eaten · 1×")).toBeTruthy();
+  expect(screen.getByText("Prepared 3× · 2× remaining")).toBeTruthy();
+  const name = "meal history for Family soup prepared 2026-12-11T12:00:00.000Z";
+  fireEvent.press(screen.getByRole("button", { name: `View ${name}` }));
+  expect(onViewPreparedDishHistory).toHaveBeenLastCalledWith(dish);
+
+  view.rerender(makeScreen({ preparationId: dish.preparationId, detail: null, loading: true, error: null }));
+  expect(screen.getByText("Loading meal history…")).toBeTruthy();
+  view.rerender(makeScreen({ preparationId: dish.preparationId, detail, loading: false, error: null }));
+  expect(screen.getByText(/Housemate.*recorded by Cook/)).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Ate all of Family soup" })).toBeEnabled();
+  fireEvent.press(screen.getByRole("button", { name: `Hide ${name}` }));
+  expect(onViewPreparedDishHistory).toHaveBeenLastCalledWith(dish);
+
+  view.rerender(makeScreen({ preparationId: dish.preparationId, detail: null, loading: false, error: "Offline" }));
+  expect(screen.getByText(/Could not load meal history.*Offline/)).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: `Retry ${name}` }));
+  expect(onViewPreparedDishHistory).toHaveBeenCalledTimes(3);
+});
+
 test("cook shows paged completed dishes and their attributed meal, discard, and reversal records", () => {
   const dishes: PreparedDishSummary[] = Array.from({ length: 7 }, (_, index) => ({
     preparationId: `done-${index + 1}`,
