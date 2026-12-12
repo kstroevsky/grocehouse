@@ -17,7 +17,7 @@ import type {
 } from "../api";
 import { Button } from "../ui/appControls";
 import { styles } from "../ui/appStyles";
-import { euro, priceBasisLabel, quantity } from "../ui/displayFormatting";
+import { euro, paidUnitPriceLabel, priceBasisLabel, quantity } from "../ui/displayFormatting";
 import { StatisticsOverview } from "../statistics/statisticsOverview";
 
 type HistoryItem = PurchaseItem | PriceHistoryItem | MovementItem;
@@ -193,6 +193,7 @@ function renderHistoryItem(
   }
 
   if ("purchaseLineId" in item) {
+    const unitPrice = paidUnitPriceLabel(item);
     return (
       <View style={styles.card}>
         <View style={styles.itemHeader}>
@@ -203,6 +204,7 @@ function renderHistoryItem(
           <Text style={styles.quantity}>{euro(item.paidMinor)}</Text>
         </View>
         <Text style={styles.note}>Basis · {priceBasisLabel(item)}</Text>
+        {unitPrice ? <Text style={styles.note}>Unit price from recorded basis · {unitPrice}</Text> : null}
       </View>
     );
   }

@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react-native";
 import { eur, type ReceiptLineCandidate, type StocktakeSession } from "@groceries/domain";
 import { AppState, SectionList, View } from "react-native";
-import type { MovementItem, PantryItem, PreparedDishDetail, PreparedDishSummary, ProductDetail, RecipePreview, ReviewDraft, ShoppingIntent } from "../../api";
+import type { MovementItem, PantryItem, PreparedDishDetail, PreparedDishSummary, PriceHistoryItem, ProductDetail, RecipePreview, ReviewDraft, ShoppingIntent } from "../../api";
 import type { OutboxRow, ReceiptSessionRow } from "../../localDb";
 import type { OutboxRecord } from "../../offline/outbox";
 import { createStocktakeActions, type StocktakeActionsRuntime } from "../../stocktake/stocktakeActions";
@@ -2328,6 +2328,40 @@ test("history renders its empty sections and navigates back", () => {
   expect(screen.getByText("Movements")).toBeTruthy();
   fireEvent.press(screen.getByRole("button", { name: "Back to Kitchen" }));
   expect(onBack).toHaveBeenCalledTimes(1);
+});
+
+test("history shows supported unit prices without inventing package sizes or changing original prices", () => {
+  const paid = (minor: number) => ({ minor, currency: "EUR" as const });
+  const price = (id: string, basis: PriceHistoryItem["basis"]): PriceHistoryItem => ({
+    id, purchaseLineId: `line-${id}`, productId: `product-${id}`,
+    displayName: `Product ${id}`, rawText: `Receipt ${id}`, storeName: "Local store",
+    observedAt: "2026-12-01T12:00:00Z", paidMinor: basis.paid.minor, currency: "EUR", basis,
+  });
+  const prices = [
+    price("mass", { kind: "mass", paid: paid(250), quantity: { value: 500, unit: "g" } }),
+    price("volume", { kind: "volume", paid: paid(300), quantity: { value: 750, unit: "ml" } }),
+    price("piece", { kind: "piece", paid: paid(100), pieces: 3 }),
+    price("package", { kind: "package", paid: paid(499), packages: 2 }),
+    price("line", { kind: "line", paid: paid(199) }),
+  ];
+  const props = { matchingMetrics: null, purchases: [], movements: [], onBack: jest.fn() };
+  const view = render(<HistoryScreen {...props} prices={prices} />);
+
+  expect(screen.getByText(/Unit price from recorded basis · 5,00.*€ \/ kg/)).toBeTruthy();
+  expect(screen.getByText(/Unit price from recorded basis · 4,00.*€ \/ l/)).toBeTruthy();
+  expect(screen.getByText(/Unit price from recorded basis · ≈0,33.*€ \/ piece/)).toBeTruthy();
+  expect(screen.getByText("Basis · 500 g")).toBeTruthy();
+  expect(screen.getByText("Basis · 750 ml")).toBeTruthy();
+  expect(screen.getByText("Basis · 3 pieces")).toBeTruthy();
+  expect(screen.getByText("Basis · 2 packages")).toBeTruthy();
+  expect(screen.getByText("Basis · receipt line")).toBeTruthy();
+  expect(screen.getByText(/4,99.*€/)).toBeTruthy();
+  expect(screen.getByText(/1,99.*€/)).toBeTruthy();
+  expect(screen.queryAllByText(/Unit price from recorded basis/)).toHaveLength(3);
+
+  view.rerender(<HistoryScreen {...props} prices={[]} />);
+  expect(screen.getByText("Paid prices")).toBeTruthy();
+  expect(screen.queryAllByText(/Unit price from recorded basis/)).toHaveLength(0);
 });
 
 test("history filters movement records by selected lot and can return to all history", () => {
