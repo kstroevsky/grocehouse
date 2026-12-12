@@ -9,6 +9,8 @@ import {
   freshnessLabel,
   isCalendarDate,
   kitchenRecoveryAction,
+  matchingPantryLots,
+  pantryProductGroups,
   reviewedStocktakeCount,
   runtimeStatus,
 } from "../kitchenScreenModel";
@@ -42,6 +44,26 @@ test("exact consumption input requires positive compatible amounts within select
     assert.equal(state.showError, invalid.trim().length > 0, invalid);
   }
   assert.equal(consumptionInputState("3", 3).canSubmit, true);
+});
+
+test("pantry groups exact product identity and keeps incompatible units separate", () => {
+  const lot = (lotId: string, productId: string, remaining: number, unit: "piece" | "g") => ({
+    lotId, productId, displayName: "Coffee", acquired: remaining, remaining, unit,
+  });
+  const pantry = [lot("a", "one", 3, "piece"), lot("b", "one", 200, "g"),
+    lot("c", "one", 2, "piece"), lot("d", "two", 9, "piece")];
+  assert.deepEqual(pantryProductGroups(pantry), [
+    { productId: "one", displayName: "Coffee", lotCount: 3,
+      totals: [{ unit: "piece", remaining: 5 }, { unit: "g", remaining: 200 }] },
+    { productId: "two", displayName: "Coffee", lotCount: 1,
+      totals: [{ unit: "piece", remaining: 9 }] },
+  ]);
+  assert.equal(pantry[0].remaining, 3);
+  assert.deepEqual(matchingPantryLots(pantry, " COFFEE ", "one").map((item) => item.lotId), ["a", "b", "c"]);
+  assert.deepEqual(matchingPantryLots(pantry, "coffee", "missing"), []);
+  assert.deepEqual(matchingPantryLots([
+    { ...pantry[0], storeName: "München Markt" }, pantry[1],
+  ], "  MÜNCHEN ", null).map((item) => item.lotId), ["a"]);
 });
 
 test("calendar-date validation remains strict and expiry input trims before validation", () => {

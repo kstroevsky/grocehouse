@@ -17,6 +17,8 @@ import {
   expiryInputState,
   freshnessLabel,
   kitchenRecoveryAction,
+  matchingPantryLots,
+  pantryProductGroups,
   reviewedStocktakeCount,
   runtimeStatus,
 } from "../inventory/kitchenScreenModel";
@@ -67,6 +69,13 @@ interface KitchenScreenProps {
 
 export function KitchenScreen(props: KitchenScreenProps) {
   const [useAmountInputs, setUseAmountInputs] = useState<Record<string, string>>({});
+  const [pantrySearch, setPantrySearch] = useState("");
+  const [focusedProductId, setFocusedProductId] = useState<string | null>(null);
+  const [visiblePantryCount, setVisiblePantryCount] = useState(5);
+  const productGroups = pantryProductGroups(props.pantry);
+  const activeProductId = productGroups.some((group) => group.productId === focusedProductId)
+    ? focusedProductId : null;
+  const matchingLots = matchingPantryLots(props.pantry, pantrySearch, activeProductId);
   const failedOperation = props.failedOperations[0];
   const recoveryAction = failedOperation
     ? kitchenRecoveryAction(failedOperation.kind, Boolean(props.stocktake))
@@ -184,7 +193,49 @@ export function KitchenScreen(props: KitchenScreenProps) {
 
         <Text style={styles.sectionTitle}>Pantry</Text>
         {props.pantry.length === 0 ? <Text style={styles.empty}>No stock yet. Add a receipt to begin.</Text> : null}
-        {props.pantry.map((item) => {
+        {props.pantry.length > 0 ? (
+          <View style={{ gap: 8 }}>
+            {productGroups.some((group) => group.lotCount > 1) ? (
+              <View style={{ gap: 8 }}>
+                <Text style={styles.strong}>Products with multiple lots</Text>
+                <Text style={styles.note}>Totals include each lot of the same product. Different units remain separate. Choose a product to inspect its lots.</Text>
+                {productGroups.filter((group) => group.lotCount > 1).map((group) => (
+                  <Pressable
+                    key={group.productId}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Show lots for ${group.displayName}`}
+                    accessibilityState={{ selected: activeProductId === group.productId }}
+                    style={[styles.choiceButton, activeProductId === group.productId && styles.choiceButtonSelected]}
+                    onPress={() => {
+                      setFocusedProductId(activeProductId === group.productId ? null : group.productId);
+                      setVisiblePantryCount(5);
+                    }}
+                  >
+                    <Text style={styles.strong}>{group.displayName} · {group.lotCount} lots</Text>
+                    <Text style={styles.note}>{group.totals.map((entry) => quantity(entry.remaining, entry.unit)).join(" + ")}</Text>
+                  </Pressable>
+                ))}
+              </View>
+            ) : null}
+            <TextInput
+              accessibilityLabel="Search pantry by product or store"
+              placeholder="Search pantry product or store"
+              value={pantrySearch}
+              onChangeText={(text) => { setPantrySearch(text); setVisiblePantryCount(5); }}
+              style={styles.productSearch}
+            />
+            {(pantrySearch.length > 0 || activeProductId !== null) ? (
+              <Button
+                label="Clear pantry filters"
+                secondary
+                onPress={() => { setPantrySearch(""); setFocusedProductId(null); setVisiblePantryCount(5); }}
+              />
+            ) : null}
+            <Text style={styles.note}>Showing {Math.min(visiblePantryCount, matchingLots.length)} of {matchingLots.length} matching pantry lots</Text>
+            {matchingLots.length === 0 ? <Text style={styles.empty}>No pantry lots match these filters.</Text> : null}
+          </View>
+        ) : null}
+        {matchingLots.slice(0, visiblePantryCount).map((item) => {
           const correction = correctionInputState(props.correctionInputs[item.lotId], item.remaining);
           const useAmount = consumptionInputState(useAmountInputs[item.lotId], item.remaining);
           const expiry = expiryInputState(props.expiryInputs[item.lotId]);
@@ -195,8 +246,8 @@ export function KitchenScreen(props: KitchenScreenProps) {
                 <View style={styles.itemText}>
                   <Text style={styles.itemName}>{item.displayName}</Text>
                   <Text style={styles.note}>
-                    {item.storeName && item.paidMinor !== undefined
-                      ? `${item.storeName} · ${euro(item.paidMinor)}`
+                    {item.storeName
+                      ? item.paidMinor !== undefined ? `${item.storeName} · ${euro(item.paidMinor)}` : item.storeName
                       : "Prepared / non-purchase stock"}
                   </Text>
                 </View>
@@ -355,6 +406,13 @@ export function KitchenScreen(props: KitchenScreenProps) {
             </View>
           );
         })}
+        {matchingLots.length > visiblePantryCount ? (
+          <Button
+            label={`Show more pantry lots (${matchingLots.length - visiblePantryCount} remaining)`}
+            secondary
+            onPress={() => setVisiblePantryCount((count) => count + 5)}
+          />
+        ) : null}
 
         {props.canUndo ? <Button label="Undo last action" secondary onPress={props.onUndoLast} disabled={props.busy} /> : null}
         {props.pending > 0 ? (

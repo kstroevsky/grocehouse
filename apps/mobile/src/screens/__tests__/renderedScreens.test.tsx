@@ -1644,6 +1644,11 @@ test("kitchen renders a long pantry and blocks mutations while recovery is busy"
   const view = render(<KitchenScreen {...props} />);
   const lastItem = pantry.at(-1)!;
 
+  expect(screen.queryByRole("button", { name: `View product details for ${lastItem.displayName}` })).toBeNull();
+  expect(screen.getByText("Showing 5 of 24 matching pantry lots")).toBeTruthy();
+  for (let index = 0; index < 4; index += 1) {
+    fireEvent.press(screen.getByRole("button", { name: new RegExp("Show more pantry lots") }));
+  }
   expect(screen.getByRole("button", { name: `View product details for ${lastItem.displayName}` })).toBeTruthy();
   expect(screen.getByRole("button", { name: "Use all of Pantry item 1" })).toBeDisabled();
   expect(screen.getByRole("button", { name: "Use all of Pantry item 1" })).toHaveStyle({ minHeight: 48 });
@@ -1660,6 +1665,41 @@ test("kitchen renders a long pantry and blocks mutations while recovery is busy"
   fireEvent.press(screen.getByRole("button", { name: "Discard failed change and continue" }));
   expect(onRetryQueuedChanges).toHaveBeenCalledTimes(1);
   expect(onDiscardFailedChange).toHaveBeenCalledWith(failedOperation);
+});
+
+test("kitchen searches and focuses exact product lots with unit-safe totals and pagination", () => {
+  const pantry = Array.from({ length: 7 }, (_, index) => pantryItem(index + 1));
+  pantry[1] = { ...pantry[1], productId: pantry[0].productId, displayName: "Coffee", remaining: 2, acquired: 2, storeName: "Market One" };
+  pantry[2] = { ...pantry[2], productId: pantry[0].productId, displayName: "Coffee", unit: "g", remaining: 200, acquired: 200, storeName: "Market Two" };
+  pantry[0] = { ...pantry[0], displayName: "Coffee", remaining: 3, acquired: 3 };
+  pantry[3] = { ...pantry[3], displayName: "Coffee", productId: "unrelated-coffee" };
+  const onStockAction = jest.fn();
+  const onApplyCorrection = jest.fn();
+  render(<KitchenScreen {...kitchenProps({ pantry, onStockAction, onApplyCorrection })} />);
+
+  expect(screen.getByText("Showing 5 of 7 matching pantry lots")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "View product details for Pantry item 7" })).toBeNull();
+  expect(screen.getByText("5× + 200 g")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Show lots for Coffee" }));
+  expect(screen.getByRole("button", { name: "Show lots for Coffee" }).props.accessibilityState.selected).toBe(true);
+  expect(screen.getByText("Showing 3 of 3 matching pantry lots")).toBeTruthy();
+  expect(screen.queryByText("Pantry item 5")).toBeNull();
+
+  const search = screen.getByLabelText("Search pantry by product or store");
+  fireEvent.changeText(search, " MARKET TWO ");
+  expect(screen.getByText("Showing 1 of 1 matching pantry lots")).toBeTruthy();
+  expect(screen.getByText("Market Two")).toBeTruthy();
+  fireEvent.changeText(search, "missing");
+  expect(screen.getByText("No pantry lots match these filters.")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Clear pantry filters" }));
+  expect(screen.getByText("Showing 5 of 7 matching pantry lots")).toBeTruthy();
+  expect(search.props.value).toBe("");
+  fireEvent.press(screen.getByRole("button", { name: "Show more pantry lots (2 remaining)" }));
+  expect(screen.getByRole("button", { name: "View product details for Pantry item 7" })).toBeTruthy();
+  fireEvent.changeText(search, " coffee ");
+  expect(screen.getByText("Showing 4 of 4 matching pantry lots")).toBeTruthy();
+  expect(onStockAction).not.toHaveBeenCalled();
+  expect(onApplyCorrection).not.toHaveBeenCalled();
 });
 
 test("kitchen quick fractions consume a portion of the selected lot's remaining amount", () => {

@@ -41,6 +41,36 @@ export function consumptionInputState(input: string | undefined, currentRemainin
   return { value, amount, canSubmit, showError: trimmed.length > 0 && !canSubmit };
 }
 
+export function pantryProductGroups(items: readonly PantryItem[]) {
+  const groups = new Map<string, {
+    productId: string;
+    displayName: string;
+    lotCount: number;
+    totals: Array<{ unit: PantryItem["unit"]; remaining: number }>;
+  }>();
+  for (const item of items) {
+    let group = groups.get(item.productId);
+    if (!group) {
+      group = { productId: item.productId, displayName: item.displayName, lotCount: 0, totals: [] };
+      groups.set(item.productId, group);
+    }
+    group.lotCount += 1;
+    const total = group.totals.find((entry) => entry.unit === item.unit);
+    if (total) total.remaining += item.remaining;
+    else group.totals.push({ unit: item.unit, remaining: item.remaining });
+  }
+  return [...groups.values()];
+}
+
+export function matchingPantryLots(items: readonly PantryItem[], search: string, productId: string | null) {
+  const normalized = search.trim().toLocaleLowerCase();
+  return items.filter((item) =>
+    (productId === null || item.productId === productId) &&
+    (item.displayName.toLocaleLowerCase().includes(normalized) ||
+      (item.storeName ?? "").toLocaleLowerCase().includes(normalized)),
+  );
+}
+
 export function expiryInputState(input: string | undefined) {
   const value = input ?? "";
   return {
