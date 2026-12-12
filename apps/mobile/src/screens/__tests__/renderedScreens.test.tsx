@@ -1795,6 +1795,37 @@ test("Kitchen shows location-specific attention counts without changing stock", 
   expect(onStockAction).not.toHaveBeenCalled();
 });
 
+test("Kitchen shows active stocktake scope and prevents starting a conflicting stocktake", () => {
+  const pantry = [
+    { ...pantryItem(1), location: "Fridge" },
+    { ...pantryItem(2), location: "freezer" },
+  ];
+  const onStartStocktake = jest.fn();
+  const onResumeStocktake = jest.fn();
+  const props = kitchenProps({
+    pantry,
+    stocktake: { ...openStocktake(), locationScope: "Fridge" },
+    onStartStocktake,
+    onResumeStocktake,
+  });
+  const view = render(<KitchenScreen {...props} />);
+
+  expect(screen.getByText("Stocktake in progress")).toBeTruthy();
+  expect(screen.getByText("Scope · Fridge")).toBeTruthy();
+  expect(screen.getByText("0 of 1 reviewed")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Show pantry stored in freezer" }));
+  expect(screen.queryByRole("button", { name: "Start stocktake in freezer" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Start whole-pantry stocktake" })).toBeNull();
+
+  fireEvent.press(screen.getByRole("button", { name: "Resume stocktake" }));
+  expect(onResumeStocktake).toHaveBeenCalledTimes(1);
+  expect(onStartStocktake).not.toHaveBeenCalled();
+
+  view.rerender(<KitchenScreen {...props} stocktake={openStocktake()} />);
+  expect(screen.getByText("Scope · Whole pantry")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Start stocktake in freezer" })).toBeNull();
+});
+
 test("kitchen expiry priority and attention filters compose without stock changes", () => {
   const pantry = Array.from({ length: 7 }, (_, index) => pantryItem(index + 1));
   pantry[1] = { ...pantry[1], effectiveExpiry: { date: "2099-12-11", basis: ["printed_expiry"] } };

@@ -213,6 +213,7 @@ export function KitchenScreen(props: KitchenScreenProps) {
         {props.stocktake ? (
           <View style={styles.noticeCard}>
             <Text style={styles.strong}>Stocktake in progress</Text>
+            <Text style={styles.note}>Scope · {props.stocktake.locationScope ?? "Whole pantry"}</Text>
             <Text style={styles.note}>
               {reviewedStocktakeCount(props.stocktake.items)} of {props.stocktake.items.length} reviewed
             </Text>
@@ -329,7 +330,7 @@ export function KitchenScreen(props: KitchenScreenProps) {
                 </Pressable>
               ))}
             </View>
-            {selectedStocktakeLocation ? (
+            {selectedStocktakeLocation && !props.stocktake ? (
               <Button
                 label={`Start stocktake in ${selectedStocktakeLocation}`}
                 secondary
