@@ -34,6 +34,12 @@ const reasonLabels: Record<StockMovementReason, string> = {
   cooking: "Cooking", direct_use: "Direct use", spoilage: "Spoilage", waste: "Waste", other: "Other",
 };
 
+function quickUseQuantity(amount: number, unit: PantryItem["unit"]): string {
+  if (amount > 0 && Math.round(amount * 100) === 0) return `<0.01 ${unit === "piece" ? "×" : unit}`;
+  const approximate = Math.abs(amount - Math.round(amount * 100) / 100) > 1e-9;
+  return `${approximate ? "≈" : ""}${quantity(amount, unit)}`;
+}
+
 interface KitchenScreenProps {
   databaseReady: boolean;
   busy: boolean;
@@ -500,26 +506,26 @@ export function KitchenScreen(props: KitchenScreenProps) {
                   onPress={() => props.onShowLotHistory(item)}
                 />
                 <SmallButton
-                  label={`Use one quarter of remaining ${item.displayName}`}
-                  text="¼"
+                  label={`Use one quarter of remaining ${item.displayName}, ${quickUseQuantity(item.remaining / 4, item.unit)} from this lot`}
+                  text={`¼ · ${quickUseQuantity(item.remaining / 4, item.unit)}`}
                   disabled={props.busy}
                   onPress={() => props.onStockAction(item, "consume", item.remaining / 4, { reason: useReason, approximate: true })}
                 />
                 <SmallButton
-                  label={`Use one third of ${item.displayName}`}
-                  text="⅓"
+                  label={`Use one third of remaining ${item.displayName}, ${quickUseQuantity(item.remaining / 3, item.unit)} from this lot`}
+                  text={`⅓ · ${quickUseQuantity(item.remaining / 3, item.unit)}`}
                   disabled={props.busy}
                   onPress={() => props.onStockAction(item, "consume", item.remaining / 3, { reason: useReason, approximate: true })}
                 />
                 <SmallButton
-                  label={`Use one half of remaining ${item.displayName}`}
-                  text="½"
+                  label={`Use one half of remaining ${item.displayName}, ${quickUseQuantity(item.remaining / 2, item.unit)} from this lot`}
+                  text={`½ · ${quickUseQuantity(item.remaining / 2, item.unit)}`}
                   disabled={props.busy}
                   onPress={() => props.onStockAction(item, "consume", item.remaining / 2, { reason: useReason, approximate: true })}
                 />
                 <SmallButton
-                  label={`Use all of ${item.displayName}`}
-                  text="All"
+                  label={`Use all of ${item.displayName}, ${quickUseQuantity(item.remaining, item.unit)} from this lot`}
+                  text={`All · ${quickUseQuantity(item.remaining, item.unit)}`}
                   disabled={props.busy}
                   onPress={() => props.onStockAction(item, "consume", item.remaining, { reason: useReason, approximate: false })}
                 />

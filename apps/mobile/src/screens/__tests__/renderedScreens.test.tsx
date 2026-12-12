@@ -1879,8 +1879,8 @@ test("kitchen renders a long pantry and blocks mutations while recovery is busy"
     fireEvent.press(screen.getByRole("button", { name: new RegExp("Show more pantry lots") }));
   }
   expect(screen.getByRole("button", { name: `View product details for ${lastItem.displayName}` })).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Use all of Pantry item 1" })).toBeDisabled();
-  expect(screen.getByRole("button", { name: "Use all of Pantry item 1" })).toHaveStyle({ minHeight: 48 });
+  expect(screen.getByRole("button", { name: /^Use all of Pantry item 1,/ })).toBeDisabled();
+  expect(screen.getByRole("button", { name: /^Use all of Pantry item 1,/ })).toHaveStyle({ minHeight: 48 });
   expect(screen.getByLabelText("Actual remaining quantity for Pantry item 1")).toHaveStyle({ minHeight: 48 });
   expect(screen.getByRole("button", { name: "Retry queued changes · 2" })).toBeDisabled();
   expect(screen.getByRole("button", { name: "Discard failed change and continue" })).toBeDisabled();
@@ -2222,10 +2222,15 @@ test("kitchen quick fractions consume a portion of the selected lot's remaining 
   const view = render(<KitchenScreen {...props} />);
 
   expect(screen.getByText("Quick use fractions are based on this lot’s remaining quantity.")).toBeTruthy();
-  fireEvent.press(screen.getByRole("button", { name: "Use one quarter of remaining Pantry item 1" }));
-  fireEvent.press(screen.getByRole("button", { name: "Use one half of remaining Pantry item 1" }));
-  fireEvent.press(screen.getByRole("button", { name: "Use one third of Pantry item 1" }));
-  fireEvent.press(screen.getByRole("button", { name: "Use all of Pantry item 1" }));
+  expect(screen.getByText("¼ · 3×")).toBeTruthy();
+  expect(screen.getByText("⅓ · 4×")).toBeTruthy();
+  expect(screen.getByText("½ · 6×")).toBeTruthy();
+  expect(screen.getByText("All · 12×")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Use one quarter of remaining Pantry item 1, 3× from this lot" })).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: /^Use one quarter of remaining Pantry item 1,/ }));
+  fireEvent.press(screen.getByRole("button", { name: /^Use one half of remaining Pantry item 1,/ }));
+  fireEvent.press(screen.getByRole("button", { name: /^Use one third of remaining Pantry item 1,/ }));
+  fireEvent.press(screen.getByRole("button", { name: /^Use all of Pantry item 1,/ }));
   expect(onStockAction.mock.calls).toEqual([
     [lot, "consume", 3, { reason: undefined, approximate: true }],
     [lot, "consume", 6, { reason: undefined, approximate: true }],
@@ -2234,10 +2239,25 @@ test("kitchen quick fractions consume a portion of the selected lot's remaining 
   ]);
 
   view.rerender(<KitchenScreen {...props} busy />);
-  expect(screen.getByRole("button", { name: "Use one quarter of remaining Pantry item 1" })).toBeDisabled();
-  expect(screen.getByRole("button", { name: "Use one half of remaining Pantry item 1" })).toBeDisabled();
-  fireEvent.press(screen.getByRole("button", { name: "Use one quarter of remaining Pantry item 1" }));
+  expect(screen.getByRole("button", { name: /^Use one quarter of remaining Pantry item 1,/ })).toBeDisabled();
+  expect(screen.getByRole("button", { name: /^Use one half of remaining Pantry item 1,/ })).toBeDisabled();
+  fireEvent.press(screen.getByRole("button", { name: /^Use one quarter of remaining Pantry item 1,/ }));
   expect(onStockAction).toHaveBeenCalledTimes(4);
+});
+
+test("kitchen quick-use previews distinguish rounded and very small lot amounts", () => {
+  const pantry = [
+    { ...pantryItem(1), remaining: 1 },
+    { ...pantryItem(2), remaining: 0.001, unit: "g" as const },
+  ];
+  render(<KitchenScreen {...kitchenProps({ pantry })} />);
+
+  expect(screen.getByText("⅓ · ≈0.33×")).toBeTruthy();
+  expect(screen.getByText("½ · 0.5×")).toBeTruthy();
+  expect(screen.getByText("All · 1×")).toBeTruthy();
+  expect(screen.getByText("¼ · <0.01 g")).toBeTruthy();
+  expect(screen.getByText("All · <0.01 g")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Use one third of remaining Pantry item 1, ≈0.33× from this lot" })).toBeTruthy();
 });
 
 test("kitchen exact use validates decimal input and current lot balance before dispatch", () => {
@@ -2278,10 +2298,10 @@ test("kitchen records selected reasons and distinguishes approximate fractions f
   expect(screen.getByText("Use reason · Direct use")).toBeTruthy();
   fireEvent.press(screen.getByRole("button", { name: "Choose use reason for Pantry item 1" }));
   expect(screen.getByText("Use reason · Cooking")).toBeTruthy();
-  fireEvent.press(screen.getByRole("button", { name: "Use one quarter of remaining Pantry item 1" }));
+  fireEvent.press(screen.getByRole("button", { name: /^Use one quarter of remaining Pantry item 1,/ }));
   expect(onStockAction).toHaveBeenLastCalledWith(lot, "consume", 2, { reason: "cooking", approximate: true });
 
-  fireEvent.press(screen.getByRole("button", { name: "Use all of Pantry item 1" }));
+  fireEvent.press(screen.getByRole("button", { name: /^Use all of Pantry item 1,/ }));
   expect(onStockAction).toHaveBeenLastCalledWith(lot, "consume", 8, { reason: "cooking", approximate: false });
 
   fireEvent.press(screen.getByRole("button", { name: "Choose discard reason for Pantry item 1" }));
