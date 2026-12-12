@@ -593,6 +593,12 @@ export function RestockScreen(props: {
   const [resolvedError, setResolvedError] = useState<string | null>(null);
   const [resolvedLoading, setResolvedLoading] = useState(false);
   const [visibleResolvedCount, setVisibleResolvedCount] = useState(5);
+  const [resolvedSearch, setResolvedSearch] = useState("");
+  const [resolvedResolutionFilter, setResolvedResolutionFilter] = useState<"all" | Exclude<ShoppingIntent["resolution"], null>>("all");
+  const normalizedResolvedSearch = resolvedSearch.trim().toLocaleLowerCase();
+  const filteredResolvedItems = resolvedItems?.filter((intent) =>
+    (resolvedResolutionFilter === "all" || intent.resolution === resolvedResolutionFilter)
+    && intent.productName.toLocaleLowerCase().includes(normalizedResolvedSearch));
   const resolvedRequestId = useRef(0);
   useEffect(() => () => { resolvedRequestId.current += 1; }, []);
   const repeatingProductRef = useRef<string | null>(null);
@@ -1063,7 +1069,56 @@ export function RestockScreen(props: {
             {!resolvedLoading && !resolvedError && resolvedItems?.length === 0 ? (
               <Text style={styles.note}>No resolved Shopping items yet.</Text>
             ) : null}
-            {!resolvedLoading && !resolvedError && resolvedItems?.slice(0, visibleResolvedCount).map((intent) => (
+            {!resolvedLoading && !resolvedError && (resolvedItems?.length ?? 0) > 0 ? (
+              <>
+                <TextInput
+                  accessibilityLabel="Search resolved Shopping history"
+                  placeholder="Search resolved products"
+                  value={resolvedSearch}
+                  onChangeText={(text) => {
+                    setResolvedSearch(text);
+                    setVisibleResolvedCount(5);
+                  }}
+                  style={styles.productSearch}
+                />
+                <Text style={styles.note}>Filter resolved Shopping by status</Text>
+                <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+                  {(["all", "completed", "no_longer_needed", "dismissed"] as const).map((filter) => {
+                    const label = filter === "all" ? "All statuses" : resolvedShoppingLabel(filter);
+                    return (
+                      <Pressable
+                        key={filter}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Filter resolved Shopping: ${label}`}
+                        accessibilityState={{ selected: resolvedResolutionFilter === filter }}
+                        onPress={() => {
+                          setResolvedResolutionFilter(filter);
+                          setVisibleResolvedCount(5);
+                        }}
+                        style={[styles.choiceButton, resolvedResolutionFilter === filter && styles.choiceButtonSelected,
+                          { minWidth: 130, flexGrow: 1, alignItems: "center" }]}
+                      >
+                        <Text style={styles.strong}>{label}</Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+                {normalizedResolvedSearch || resolvedResolutionFilter !== "all" ? (
+                  <Button label="Clear resolved Shopping filters" secondary onPress={() => {
+                    setResolvedSearch("");
+                    setResolvedResolutionFilter("all");
+                    setVisibleResolvedCount(5);
+                  }} />
+                ) : null}
+                <Text style={styles.note}>
+                  Showing {Math.min(visibleResolvedCount, filteredResolvedItems?.length ?? 0)} of {filteredResolvedItems?.length ?? 0} matching resolved items
+                </Text>
+                {filteredResolvedItems?.length === 0 ? (
+                  <Text style={styles.note}>No resolved Shopping items match these filters.</Text>
+                ) : null}
+              </>
+            ) : null}
+            {!resolvedLoading && !resolvedError && filteredResolvedItems?.slice(0, visibleResolvedCount).map((intent) => (
               <View key={intent.id} style={styles.card}>
                 <Text style={styles.strong}>{intent.productName}</Text>
                 <Text style={styles.note}>
@@ -1087,7 +1142,7 @@ export function RestockScreen(props: {
                 />
               </View>
             ))}
-            {!resolvedLoading && !resolvedError && (resolvedItems?.length ?? 0) > visibleResolvedCount ? (
+            {!resolvedLoading && !resolvedError && (filteredResolvedItems?.length ?? 0) > visibleResolvedCount ? (
               <Button label="Show more resolved Shopping items" secondary onPress={() => setVisibleResolvedCount((count) => count + 5)} />
             ) : null}
             <Button label="Refresh resolved Shopping history" secondary disabled={resolvedLoading} onPress={() => void loadResolved()} />

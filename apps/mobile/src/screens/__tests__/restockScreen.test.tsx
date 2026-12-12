@@ -207,6 +207,68 @@ test("Shopping ignores resolved-history reads finishing after the history is clo
   expect(props.onLoadResolved).toHaveBeenCalledTimes(2);
 });
 
+test("Shopping filters resolved history by product name and resolution without changing requests", async () => {
+  const props = baseProps();
+  const resolved = (id: string, name: string, resolution: Exclude<ShoppingIntent["resolution"], null>): ShoppingIntent => ({
+    ...intent,
+    id,
+    productName: name,
+    state: "resolved",
+    resolution,
+    resolvedAt: `2026-12-${String(12 - Number(id.slice(1))).padStart(2, "0")}T09:00:00.000Z`,
+  });
+  props.onLoadResolved.mockResolvedValue([
+    resolved("r1", "Yogurt Greek", "completed"),
+    resolved("r2", "Yogurt plain", "dismissed"),
+    resolved("r3", "Flour", "completed"),
+    resolved("r4", "Rice", "no_longer_needed"),
+    resolved("r5", "Beans", "dismissed"),
+    resolved("r6", "Apples", "completed"),
+    resolved("r7", "Oats", "completed"),
+  ]);
+  render(<RestockScreen {...props} />);
+
+  fireEvent.press(screen.getByRole("button", { name: "Show recently resolved Shopping" }));
+  await screen.findByText("Showing 5 of 7 matching resolved items");
+  expect(screen.queryByText("Oats")).toBeNull();
+  fireEvent.press(screen.getByRole("button", { name: "Show more resolved Shopping items" }));
+  expect(screen.getByText("Showing 7 of 7 matching resolved items")).toBeTruthy();
+
+  fireEvent.changeText(screen.getByLabelText("Search resolved Shopping history"), " YOGURT ");
+  expect(screen.getByText("Showing 2 of 2 matching resolved items")).toBeTruthy();
+  expect(screen.getByText("Yogurt Greek")).toBeTruthy();
+  expect(screen.getByText("Yogurt plain")).toBeTruthy();
+  expect(screen.queryByText("Flour")).toBeNull();
+
+  fireEvent.press(screen.getByRole("button", { name: "Filter resolved Shopping: All statuses" }));
+  expect(screen.getByRole("button", { name: "Filter resolved Shopping: All statuses" }).props.accessibilityState.selected).toBe(true);
+  fireEvent.press(screen.getByRole("button", { name: "Filter resolved Shopping: Marked bought" }));
+  expect(screen.getByRole("button", { name: "Filter resolved Shopping: Marked bought" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Filter resolved Shopping: Marked bought" }).props.accessibilityState.selected).toBe(true);
+  expect(screen.getByText("Showing 1 of 1 matching resolved items")).toBeTruthy();
+  expect(screen.queryByText("Yogurt plain")).toBeNull();
+
+  fireEvent.press(screen.getByRole("button", { name: "Filter resolved Shopping: No longer needed" }));
+  expect(screen.getByText("No resolved Shopping items match these filters.")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Filter resolved Shopping: Dismissed" }));
+  expect(screen.getByText("Yogurt plain")).toBeTruthy();
+  expect(screen.queryByText("Yogurt Greek")).toBeNull();
+
+  fireEvent.press(screen.getByRole("button", { name: "Hide recently resolved Shopping" }));
+  fireEvent.press(screen.getByRole("button", { name: "Show recently resolved Shopping" }));
+  await screen.findByText("Showing 1 of 1 matching resolved items");
+  expect(screen.getByRole("button", { name: "Filter resolved Shopping: Dismissed" }).props.accessibilityState.selected).toBe(true);
+  expect(screen.getByLabelText("Search resolved Shopping history").props.value).toBe(" YOGURT ");
+
+  fireEvent.press(screen.getByRole("button", { name: "Clear resolved Shopping filters" }));
+  expect(screen.getByText("Showing 5 of 7 matching resolved items")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Filter resolved Shopping: All statuses" })).toBeTruthy();
+  expect(screen.getByLabelText("Search resolved Shopping history").props.value).toBe("");
+  expect(props.onAddProduct).not.toHaveBeenCalled();
+  expect(props.onResolve).not.toHaveBeenCalled();
+  expect(props.onLoadResolved).toHaveBeenCalledTimes(2);
+});
+
 test("Shopping repeats an exact resolved request through the explicit add path only once while pending", async () => {
   const props = baseProps();
   const resolvedYogurt: ShoppingIntent = {
