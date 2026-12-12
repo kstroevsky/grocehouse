@@ -8,6 +8,7 @@ export interface PantryItem {
   remaining: number;
   acquired: number;
   unit: "piece" | "g" | "ml";
+  location?: string | null;
   purchaseLineId?: string;
   storeName?: string;
   purchasedAt?: string;
@@ -147,6 +148,8 @@ export interface MovementItem {
   reversesMovementId?: string;
   reason?: StockActionEvidence["reason"];
   approximate?: boolean;
+  fromLocation?: string | null;
+  toLocation?: string | null;
 }
 
 export interface HouseholdStatisticsQuantity {

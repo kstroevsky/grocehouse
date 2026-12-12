@@ -17,6 +17,7 @@ interface InventoryActionWorkflow {
     correctedRemaining: number,
     onApplied?: () => void,
   ): Promise<InventoryMutationOutcome>;
+  relocateLot(item: PantryItem, location: string | null, onApplied?: () => void): Promise<InventoryMutationOutcome>;
   markLotOpened(item: PantryItem, onApplied?: () => void): Promise<InventoryMutationOutcome>;
   savePrintedExpiry(item: PantryItem, date: string, onApplied?: () => void): Promise<InventoryMutationOutcome>;
   assessLotFreshness(
@@ -61,6 +62,20 @@ export function createInventoryActions(runtime: InventoryActionsRuntime) {
         runtime.setMessage(outcome.status === "needs_review"
           ? `${item.displayName} correction needs review`
           : `${item.displayName} correction queued for retry`);
+      }
+    });
+  }
+
+  async function relocateLot(item: PantryItem, location: string | null): Promise<void> {
+    if (item.remaining <= 0 || item.location === location || (item.location == null && location === null)) return;
+    await runtime.runBusy(async () => {
+      const outcome = await runtime.workflow.relocateLot(item, location, () => {
+        runtime.setMessage(`Moved ${item.displayName} to ${location ?? "unassigned"}`);
+      });
+      if (outcome.status !== "applied") {
+        runtime.setMessage(outcome.status === "needs_review"
+          ? `${item.displayName} relocation needs review`
+          : `${item.displayName} relocation queued for retry`);
       }
     });
   }
@@ -129,6 +144,7 @@ export function createInventoryActions(runtime: InventoryActionsRuntime) {
   return {
     applyStockAction,
     applyStockCorrection,
+    relocateLot,
     markLotOpened,
     savePrintedExpiry,
     assessLotFreshness,

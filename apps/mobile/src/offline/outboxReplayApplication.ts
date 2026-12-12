@@ -147,7 +147,7 @@ export function createOutboxReplayApplication<
       return;
     }
 
-    if (dispatched.kind === "stock_action" || dispatched.kind === "stock_correction") {
+    if (dispatched.kind === "stock_action" || dispatched.kind === "stock_correction" || dispatched.kind === "lot_relocation") {
       const result = dispatched.result as { pantry: PantryItem[] };
       await runtime.replacePantryCache(result.pantry);
       return;

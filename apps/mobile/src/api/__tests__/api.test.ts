@@ -43,6 +43,7 @@ import {
   saveProductConversionEdge,
   saveProductUnitPreferences,
   stockAction,
+  relocateLot,
   finalizeHouseholdTransferImport,
   undoMovement,
   updateDraftPrintedTotal,
@@ -1258,6 +1259,21 @@ test("stock action API sends optional reason and approximation as part of the du
     assert.deepEqual(requestBody(requests[0]), {
       operationId: "movement-reason-op", kind: "consume", expectedRemaining: 3,
       quantity: 0.75, unit: "piece", reason: "direct_use", approximate: true,
+    });
+  });
+});
+
+test("relocation API preserves null location, quantity guard, durable operation, and encoded lot identity", async () => {
+  await withFetch(() => jsonResponse({ result: { movementId: "transfer-movement" }, pantry: [] }), async (requests) => {
+    assert.deepEqual(await relocateLot({
+      lotId: "lot/one", operationId: "relocate-operation-01", expectedRemaining: 3,
+      expectedLocation: null, location: "freezer", eventAt: "2026-12-01T10:00:00.000Z",
+    }), { movementId: "transfer-movement", pantry: [] });
+    assert.ok(requestUrl(requests[0]).pathname.endsWith("/lots/lot%2Fone/relocate"));
+    assert.equal(requests[0].init?.method, "POST");
+    assert.deepEqual(requestBody(requests[0]), {
+      operationId: "relocate-operation-01", expectedRemaining: 3,
+      expectedLocation: null, location: "freezer", eventAt: "2026-12-01T10:00:00.000Z",
     });
   });
 });

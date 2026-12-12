@@ -211,6 +211,9 @@ function renderHistoryItem(
     <View style={styles.card}>
       <Text style={styles.strong}>{item.kind} · {item.displayName}</Text>
       <Text>{quantity(item.quantity, item.unit)}</Text>
+      {item.kind === "transfer" && (item.fromLocation !== undefined || item.toLocation !== undefined) ? (
+        <Text style={styles.note}>Location · {item.fromLocation || "Unassigned"} → {item.toLocation || "Unassigned"}</Text>
+      ) : null}
       {item.reason ? <Text style={styles.note}>Reason · {movementReasonLabels[item.reason]}</Text> : null}
       {item.approximate === true ? <Text style={styles.note}>Approximate quantity</Text> : null}
       {(["consume", "discard", "prepared_input"].includes(item.kind)

@@ -64,6 +64,30 @@ export async function stockAction(args: StockActionEvidence & {
   return { movementId: result.result.movementId, pantry: result.pantry };
 }
 
+export async function relocateLot(args: {
+  lotId: string;
+  operationId: string;
+  expectedRemaining: number;
+  expectedLocation: string | null;
+  location: string | null;
+  eventAt?: string;
+}): Promise<{ movementId: string; pantry: PantryItem[] }> {
+  const result = await requestJson<{ result: { movementId: string }; pantry: PantryItem[] }>(
+    `/lots/${encodeURIComponent(args.lotId)}/relocate`,
+    {
+      method: "POST",
+      body: JSON.stringify({
+        operationId: args.operationId,
+        expectedRemaining: args.expectedRemaining,
+        expectedLocation: args.expectedLocation,
+        location: args.location,
+        ...(args.eventAt ? { eventAt: args.eventAt } : {}),
+      }),
+    },
+  );
+  return { movementId: result.result.movementId, pantry: result.pantry };
+}
+
 export async function openLot(args: {
   lotId: string;
   operationId: string;

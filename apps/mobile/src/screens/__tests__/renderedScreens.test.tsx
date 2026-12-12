@@ -194,6 +194,7 @@ function kitchenProps(overrides: Partial<KitchenProps> = {}): KitchenProps {
     onDiscardFailedChange: jest.fn(),
     onOpenProductDetail: jest.fn(),
     onStockAction: jest.fn(),
+    onRelocateLot: jest.fn(),
     onMarkOpened: jest.fn(),
     onExpiryInputChange: jest.fn(),
     onSavePrintedExpiry: jest.fn(),
@@ -1945,6 +1946,38 @@ test("history shows stock reason and approximation only when evidence exists", (
   expect(screen.getByText("Reason · Cooking")).toBeTruthy();
   expect(screen.getByText("Approximate quantity")).toBeTruthy();
   expect(screen.queryByText("Reason · Unspecified")).toBeNull();
+});
+
+test("Kitchen lets users assign, change and clear a whole-lot storage location", () => {
+  const lot = { ...pantryItem(1), location: "fridge" };
+  const onRelocateLot = jest.fn();
+  const view = render(<KitchenScreen {...kitchenProps({ pantry: [lot], onRelocateLot })} />);
+  expect(screen.getByText("Stored in · fridge")).toBeTruthy();
+  expect(screen.getByLabelText("Move Pantry item 1 to location").props.value).toBe("fridge");
+  const move = () => screen.getByRole("button", { name: "Move entire Pantry item 1 lot to location" });
+  expect(move()).toBeDisabled();
+  fireEvent.changeText(screen.getByLabelText("Move Pantry item 1 to location"), "  freezer  ");
+  expect(move()).not.toBeDisabled();
+  fireEvent.press(move());
+  expect(onRelocateLot).toHaveBeenLastCalledWith(lot, "freezer");
+  fireEvent.changeText(screen.getByLabelText("Move Pantry item 1 to location"), "");
+  fireEvent.press(move());
+  expect(onRelocateLot).toHaveBeenLastCalledWith(lot, null);
+  view.rerender(<KitchenScreen {...kitchenProps({ pantry: [lot], onRelocateLot, busy: true })} />);
+  expect(move()).toBeDisabled();
+});
+
+test("History shows source and destination for transfers with unknown location evidence", () => {
+  const movement: MovementItem = {
+    id: "relocate-movement-01", operationId: "relocate-operation-01", kind: "transfer",
+    lotId: "lot-1", productId: "product-1", displayName: "Milk",
+    quantity: 3, unit: "piece", occurredAt: "2026-12-01T10:00:00Z",
+    fromLocation: null, toLocation: "freezer",
+  };
+  render(<HistoryScreen matchingMetrics={null} purchases={[]} prices={[]}
+    movements={[movement]} onBack={jest.fn()} />);
+  expect(screen.getByText("Location · Unassigned → freezer")).toBeTruthy();
+  expect(screen.queryByText("Approximate quantity")).toBeNull();
 });
 
 test("focused lot history pages older movements and distinguishes loading, errors, and complete ledger", () => {

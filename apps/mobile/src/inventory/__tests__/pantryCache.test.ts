@@ -220,3 +220,28 @@ test("failed and corrupted freshness mutations do not alter the cached pantry", 
     corrupted,
   ]), [apple]);
 });
+
+test("pending relocation projects location without changing lot quantity or purchase evidence", () => {
+  const original = { ...apple, location: null };
+  const first = row({ operationId: "relocate-pending-01", kind: "relocate_lot", payload: {
+    lotId: original.lotId, expectedRemaining: original.remaining,
+    expectedLocation: null, location: "fridge",
+  } });
+  const second = row({ operationId: "relocate-pending-02", kind: "relocate_lot", payload: {
+    lotId: original.lotId, expectedRemaining: original.remaining,
+    expectedLocation: "fridge", location: "freezer",
+  } });
+  assert.deepEqual(projectPendingStockActions([original], [first, second]), [{ ...original, location: "freezer" }]);
+  assert.deepEqual(projectPendingStockActions([original], [
+    row({ operationId: "relocate-failed-01", kind: "relocate_lot", state: "failed", payload: {
+      lotId: original.lotId, expectedRemaining: 5, expectedLocation: null, location: "fridge",
+    } }),
+  ]), [original]);
+  const tampered = { ...first, payload_hash: payloadDigest(`${first.payload_json}tampered`) };
+  assert.deepEqual(projectPendingStockActions([original], [tampered]), [original]);
+  assert.deepEqual(projectPendingStockActions([original], [row({ operationId: "relocate-stale-01", kind: "relocate_lot", payload: {
+    lotId: original.lotId, expectedRemaining: 4, expectedLocation: null, location: "fridge",
+  } })]), [original]);
+  assert.deepEqual(parseCachedPantryItem(JSON.stringify({ ...original, location: "fridge" })), { ...original, location: "fridge" });
+  assert.equal(parseCachedPantryItem(JSON.stringify({ ...original, location: 42 })), null);
+});

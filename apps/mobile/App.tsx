@@ -1414,6 +1414,7 @@ function HouseholdApp(props: {
     onDiscardFailedChange={(row) => void queuedChangesActions?.discardFailedQueuedChange(row)}
     onOpenProductDetail={(productId) => openProductDetail(productId, "kitchen")}
     onStockAction={(item, kind, amount, evidence) => void inventoryActions?.applyStockAction(item, kind, amount, evidence)}
+    onRelocateLot={(item, location) => void inventoryActions?.relocateLot(item, location)}
     onMarkOpened={(item) => void inventoryActions?.markLotOpened(item)}
     onExpiryInputChange={inventoryUiState.updateExpiryInput}
     onSavePrintedExpiry={(item, date) => void inventoryActions?.savePrintedExpiry(item, date)}

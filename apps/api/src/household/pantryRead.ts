@@ -54,6 +54,7 @@ export async function loadPantry(db: DatabaseSession, householdId: string) {
     remaining_quantity: number | string;
     acquired_quantity: number | string;
     normalized_unit: "piece" | "g" | "ml";
+    location: string | null;
     purchase_line_id: string | null;
     store_name: string | null;
     purchased_at: string | Date | null;
@@ -66,7 +67,7 @@ export async function loadPantry(db: DatabaseSession, householdId: string) {
     freshness_metadata: unknown | null;
   } & Record<string, unknown>>(
     `SELECT l.id AS lot_id, l.product_id, p.display_name,
-            l.remaining_quantity, l.acquired_quantity, l.normalized_unit,
+            l.remaining_quantity, l.acquired_quantity, l.normalized_unit, l.location,
             l.purchase_line_id, pu.store_name, pu.purchased_at, pl.paid_minor,
             (SELECT e.occurred_at
                FROM stock_lot_events e
@@ -139,6 +140,7 @@ export async function loadPantry(db: DatabaseSession, householdId: string) {
       remaining: Number(row.remaining_quantity),
       acquired: Number(row.acquired_quantity),
       unit: row.normalized_unit,
+      location: row.location ?? null,
       ...(row.purchase_line_id && row.store_name && row.purchased_at && row.paid_minor !== null
         ? {
             purchaseLineId: row.purchase_line_id,

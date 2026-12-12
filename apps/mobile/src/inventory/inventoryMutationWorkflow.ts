@@ -6,6 +6,7 @@ type InventoryMutationKind =
   | "consume"
   | "discard"
   | "correction"
+  | "relocate_lot"
   | "undo_movement"
   | "open_lot"
   | "printed_expiry"
@@ -88,6 +89,19 @@ export function createInventoryMutationWorkflow<Row extends OutboxRecord>(
     }, onApplied);
   }
 
+  function relocateLot(
+    item: PantryItem,
+    location: string | null,
+    onApplied?: () => void,
+  ): Promise<InventoryMutationOutcome> {
+    return runMutation("relocate", "relocate_lot", {
+      lotId: item.lotId,
+      expectedRemaining: item.remaining,
+      expectedLocation: item.location ?? null,
+      location,
+    }, onApplied);
+  }
+
   function markLotOpened(item: PantryItem, onApplied?: () => void): Promise<InventoryMutationOutcome> {
     return runMutation("open-lot", "open_lot", { lotId: item.lotId }, onApplied);
   }
@@ -127,6 +141,7 @@ export function createInventoryMutationWorkflow<Row extends OutboxRecord>(
   return {
     applyStockAction,
     applyStockCorrection,
+    relocateLot,
     markLotOpened,
     savePrintedExpiry,
     assessLotFreshness,

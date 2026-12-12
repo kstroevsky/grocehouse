@@ -40,6 +40,11 @@ function runtime(overrides: Partial<InventoryActionsRuntime> = {}) {
       return true;
     },
     workflow: {
+      relocateLot: async (_, location, onApplied) => {
+        calls.push(`relocate:${location ?? "unassigned"}`);
+        onApplied?.();
+        return { status: "applied" };
+      },
       applyStockAction: async (_, kind, amount, onApplied) => {
         calls.push(`stock:${kind}:${amount}`);
         onApplied?.();

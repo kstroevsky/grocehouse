@@ -32,6 +32,19 @@ export const correctStockRequestSchema = z.object({
 
 export type CorrectStockRequest = z.infer<typeof correctStockRequestSchema>;
 
+const lotLocationSchema = z.string().trim().min(1).max(200)
+  .refine((value) => !/[\x00-\x1f\x7f]/.test(value), "Location cannot contain control characters");
+
+export const relocateLotRequestSchema = z.object({
+  operationId: z.string().min(8),
+  expectedRemaining: z.number().positive(),
+  expectedLocation: z.string().nullable(),
+  location: lotLocationSchema.nullable(),
+  eventAt: z.string().datetime().optional(),
+});
+
+export type RelocateLotRequest = z.infer<typeof relocateLotRequestSchema>;
+
 const calendarDateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine((value) => {
   const parsed = new Date(`${value}T00:00:00.000Z`);
   return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;

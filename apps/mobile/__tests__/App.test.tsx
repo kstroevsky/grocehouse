@@ -599,6 +599,7 @@ beforeEach(() => {
 
   jest.mocked(createMobileInventoryActions).mockReturnValue({
     applyStockAction: jest.fn(),
+    relocateLot: jest.fn(),
     markLotOpened: jest.fn(),
     savePrintedExpiry: jest.fn(),
     assessLotFreshness: jest.fn(),

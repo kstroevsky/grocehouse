@@ -265,6 +265,39 @@ test("stock movement evidence survives replay after a lost response and rejects 
   assert.equal(commands.length, 2);
 });
 
+test("lot relocation retries the exact operation after response loss and rejects malformed destinations", async () => {
+  const received: unknown[] = [];
+  let first = true;
+  const transport = {
+    relocateLot: async (args: unknown) => {
+      received.push(args);
+      if (first) { first = false; throw new Error("response lost"); }
+      return { result: { movementId: "transfer-1" }, pantry: [] };
+    },
+  } as ReplayTransport;
+  function record(payload: Record<string, unknown>) {
+    const serialized = serializeOutboxPayload(payload);
+    return row({ operation_id: "relocate-replay-01", kind: "relocate_lot",
+      payload_json: serialized.payloadJson, payload_hash: serialized.payloadHash });
+  }
+  const pending = record({ lotId: "lot-1", expectedRemaining: 3, expectedLocation: null, location: "freezer" });
+  await assert.rejects(() => dispatchOutboxOperation(pending, transport), /response lost/);
+  const retry = await dispatchOutboxOperation({ ...pending, attempts: 1 }, transport);
+  assert.equal(retry.kind, "lot_relocation");
+  assert.deepEqual(received, Array(2).fill({
+    lotId: "lot-1", expectedRemaining: 3, expectedLocation: null, location: "freezer",
+    operationId: "relocate-replay-01", eventAt: pending.event_at,
+  }));
+  for (const payload of [
+    { lotId: "lot-1", expectedRemaining: 3, expectedLocation: null, location: "" },
+    { lotId: "lot-1", expectedRemaining: 3, expectedLocation: null, location: 4 },
+    { lotId: "lot-1", expectedRemaining: 3, location: "freezer" },
+  ]) {
+    await assert.rejects(() => dispatchOutboxOperation(record(payload), transport), /invalid lot relocation/);
+  }
+  assert.equal(received.length, 2);
+});
+
 test("lost confirmation response can be replayed after restart with the same operation identity", async () => {
   const calls: Array<{ operationId: string; eventAt: string; lineIds: string[] }> = [];
   let committed: unknown;

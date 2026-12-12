@@ -264,7 +264,9 @@ export async function historyPurchases(db: DatabaseSession, householdId: string)
   }));
 }
 
-function movementEvidence(metadata: unknown): { reason?: string; approximate?: boolean } {
+function movementEvidence(metadata: unknown): {
+  reason?: string; approximate?: boolean; fromLocation?: string | null; toLocation?: string | null;
+} {
   let parsed = metadata;
   if (typeof parsed === "string") {
     try { parsed = JSON.parse(parsed) as unknown; } catch { return {}; }
@@ -275,6 +277,9 @@ function movementEvidence(metadata: unknown): { reason?: string; approximate?: b
     ...(["cooking", "direct_use", "spoilage", "waste", "other"].includes(String(record.reason))
       ? { reason: record.reason as string } : {}),
     ...(typeof record.approximate === "boolean" ? { approximate: record.approximate } : {}),
+    ...((record.fromLocation === null || typeof record.fromLocation === "string")
+      && (record.toLocation === null || typeof record.toLocation === "string")
+      ? { fromLocation: record.fromLocation, toLocation: record.toLocation } : {}),
   };
 }
 

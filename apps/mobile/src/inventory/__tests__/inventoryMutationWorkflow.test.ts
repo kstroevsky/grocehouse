@@ -241,3 +241,15 @@ test("freshness notes are trimmed into the durable operation and blank notes omi
     { lotId: "lot-1", assessment: "fresh" },
   ]);
 });
+
+test("whole-lot relocation queues its location and quantity preconditions for replay", async () => {
+  const { enqueued, runtime } = makeRuntime();
+  const outcome = await createInventoryMutationWorkflow(runtime).relocateLot(
+    pantryItem({ location: "fridge" }), "freezer",
+  );
+  assert.deepEqual(outcome, { status: "applied" });
+  assert.deepEqual(enqueued.map((entry) => ({ kind: entry.kind, payload: entry.payload })), [{
+    kind: "relocate_lot",
+    payload: { lotId: "lot-1", expectedRemaining: 2, expectedLocation: "fridge", location: "freezer" },
+  }]);
+});

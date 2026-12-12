@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import {
   correctStockRequestSchema,
+  relocateLotRequestSchema,
   stockActionRequestSchema,
   undoMovementRequestSchema,
 } from "@groceries/contracts";
@@ -25,6 +26,73 @@ export function registerStockMovementRoutes(
   app: FastifyInstance,
   { db, accessFor, apiError, jsonValue, loadPantry }: StockMovementRouteDependencies,
 ): void {
+  app.post<{ Params: { lotId: string } }>("/lots/:lotId/relocate", async (request) => {
+    const access = accessFor(request);
+    const parsed = relocateLotRequestSchema.safeParse(request.body);
+    if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "Invalid lot relocation request");
+    const body = parsed.data;
+    const storageOperationId = operationStorageId(access.householdId, body.operationId);
+    const hash = payloadHash({
+      kind: "transfer", lotId: request.params.lotId,
+      expectedRemaining: body.expectedRemaining,
+      expectedLocation: body.expectedLocation,
+      location: body.location,
+    });
+    const result = await db.transaction(async (tx) => {
+      await lockOperationKey(tx, storageOperationId);
+      const prior = await readExistingOperation(tx, access.householdId, body.operationId, hash);
+      if (prior) return prior;
+
+      const lotResult = await tx.query<{
+        remaining_quantity: number | string;
+        normalized_unit: "piece" | "g" | "ml";
+        location: string | null;
+      } & Record<string, unknown>>(
+        `SELECT remaining_quantity, normalized_unit, location FROM stock_lots
+          WHERE id=$1 AND household_id=$2 FOR UPDATE`,
+        [request.params.lotId, access.householdId],
+      );
+      const lot = lotResult.rows[0];
+      if (!lot) throw apiError(404, `Lot ${request.params.lotId} was not found`);
+      const remaining = Number(lot.remaining_quantity);
+      if (remaining !== body.expectedRemaining || lot.location !== body.expectedLocation) {
+        throw apiError(409, "Lot quantity or location changed; refresh the pantry before moving it");
+      }
+      if (lot.location === body.location) throw apiError(400, "Lot is already at that location");
+
+      const eventAt = body.eventAt ?? new Date().toISOString();
+      await tx.query(
+        `INSERT INTO operation_intents
+          (id, household_id, client_operation_id, kind, payload_hash, state, original_event_at)
+         VALUES($1,$2,$3,'transfer',$4,'started',$5)`,
+        [storageOperationId, access.householdId, body.operationId, hash, eventAt],
+      );
+      await tx.query(`UPDATE stock_lots SET location=$3 WHERE id=$1 AND household_id=$2`,
+        [request.params.lotId, access.householdId, body.location]);
+      const movementId = `${storageOperationId}:movement`;
+      await tx.query(
+        `INSERT INTO stock_movements
+          (id, household_id, operation_id, kind, lot_id, quantity, normalized_unit, occurred_at, metadata)
+         VALUES($1,$2,$3,'transfer',$4,$5,$6,$7,$8::jsonb)`,
+        [movementId, access.householdId, storageOperationId, request.params.lotId,
+          remaining, lot.normalized_unit, eventAt,
+          JSON.stringify({ fromLocation: lot.location, toLocation: body.location })],
+      );
+      const summary = {
+        movementId, lotId: request.params.lotId, remaining,
+        unit: lot.normalized_unit, location: body.location, previousLocation: lot.location,
+        kind: "transfer",
+      };
+      await tx.query(
+        `UPDATE operation_intents SET state='committed', result_json=$3::jsonb, updated_at=now()
+          WHERE id=$1 AND household_id=$2`,
+        [storageOperationId, access.householdId, JSON.stringify(summary)],
+      );
+      return summary;
+    });
+    return { result, pantry: await loadPantry(db, access.householdId) };
+  });
+
   app.post<{ Params: { lotId: string } }>("/lots/:lotId/action", async (request) => {
     const access = accessFor(request);
     const parsed = stockActionRequestSchema.safeParse(request.body);

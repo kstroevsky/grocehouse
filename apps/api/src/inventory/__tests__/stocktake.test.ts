@@ -1071,6 +1071,59 @@ test("count and skip remain read-only until an idempotent Apply writes correctio
   assert.equal(metadata?.stocktakeItemId, counted.id);
 });
 
+test("Apply rejects a counted lot moved out of the stocktake location after its snapshot", async (context) => {
+  const { app, db } = await createHarness();
+  context.after(() => app.close());
+
+  const lots = await createConfirmedLots(app, "stocktake-relocation-1");
+  const lot = lots[0];
+  assert.ok(lot);
+  await db.query("UPDATE stock_lots SET location='fridge' WHERE id=$1", [lot.lotId]);
+  const stocktake = await createStocktake(app, "stocktake-relocation-session-0001", "fridge");
+  const item = stocktake.items.find((candidate) => candidate.lotId === lot.lotId);
+  assert.ok(item);
+
+  const reviewed = await app.inject({
+    method: "PATCH",
+    url: `/stocktakes/${encodeURIComponent(stocktake.id)}/items/${encodeURIComponent(item.id)}`,
+    payload: {
+      action: "count", countedRemaining: item.expectedRemaining + 1,
+      expectedState: item.state, operationId: "stocktake-relocation-count-0001",
+    },
+  });
+  assert.equal(reviewed.statusCode, 200, reviewed.body);
+
+  const relocated = await app.inject({
+    method: "POST",
+    url: `/lots/${encodeURIComponent(lot.lotId)}/relocate`,
+    payload: {
+      operationId: "stocktake-relocation-move-0001",
+      expectedRemaining: item.expectedRemaining,
+      expectedLocation: "fridge", location: "freezer",
+    },
+  });
+  assert.equal(relocated.statusCode, 200, relocated.body);
+
+  const applied = await app.inject({
+    method: "POST", url: `/stocktakes/${encodeURIComponent(stocktake.id)}/apply`,
+    payload: { operationId: "stocktake-relocation-apply-0001" },
+  });
+  assert.equal(applied.statusCode, 409, applied.body);
+  assert.match(applied.body, /snapshot is stale/i);
+  assert.match(applied.body, /freezer/);
+
+  const current = await db.query<{ location: string | null; remaining_quantity: number | string }>(
+    "SELECT location, remaining_quantity FROM stock_lots WHERE id=$1", [lot.lotId],
+  );
+  assert.equal(current.rows[0]?.location, "freezer");
+  assert.equal(Number(current.rows[0]?.remaining_quantity), item.expectedRemaining);
+  const intents = await db.query<{ count: number | string }>(
+    "SELECT count(*)::int AS count FROM operation_intents WHERE client_operation_id=$1",
+    ["stocktake-relocation-apply-0001"],
+  );
+  assert.equal(Number(intents.rows[0]?.count), 0);
+});
+
 test("Apply rolls back every counted correction when any counted lot changed after the snapshot", async (context) => {
   const { app, db } = await createHarness();
   context.after(() => app.close());

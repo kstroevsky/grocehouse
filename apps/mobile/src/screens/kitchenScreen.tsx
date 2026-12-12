@@ -65,6 +65,7 @@ interface KitchenScreenProps {
   onDiscardFailedChange(row: OutboxRow): void;
   onOpenProductDetail(productId: string): void;
   onStockAction(item: PantryItem, kind: "consume" | "discard", amount: number, evidence?: StockActionEvidence): void;
+  onRelocateLot(item: PantryItem, location: string | null): void;
   onMarkOpened(item: PantryItem): void;
   onExpiryInputChange(lotId: string, value: string): void;
   onSavePrintedExpiry(item: PantryItem, date: string): void;
@@ -84,6 +85,7 @@ export function KitchenScreen(props: KitchenScreenProps) {
   const [useAmountInputs, setUseAmountInputs] = useState<Record<string, string>>({});
   const [selectedReasons, setSelectedReasons] = useState<Record<string, StockMovementReason | undefined>>({});
   const [freshnessNoteInputs, setFreshnessNoteInputs] = useState<Record<string, string>>({});
+  const [locationInputs, setLocationInputs] = useState<Record<string, string>>({});
   const [pantrySearch, setPantrySearch] = useState("");
   const [focusedProductId, setFocusedProductId] = useState<string | null>(null);
   const [visiblePantryCount, setVisiblePantryCount] = useState(5);
@@ -315,6 +317,8 @@ export function KitchenScreen(props: KitchenScreenProps) {
           const freshnessNote = freshnessNoteInputs[item.lotId]?.trim() || undefined;
           const useReason = selectedReasons[`consume:${item.lotId}`];
           const discardReason = selectedReasons[`discard:${item.lotId}`];
+          const locationInput = locationInputs[item.lotId];
+          const nextLocation = locationInput === undefined ? (item.location ?? null) : (locationInput.trim() || null);
           const chooseNextReason = (kind: "consume" | "discard") => {
             const options = kind === "consume" ? useReasons : discardReasons;
             const key = `${kind}:${item.lotId}`;
@@ -336,6 +340,24 @@ export function KitchenScreen(props: KitchenScreenProps) {
                 </View>
                 <Text style={styles.quantity}>{quantity(item.remaining, item.unit)}</Text>
               </View>
+              <Text style={styles.note}>Stored in · {item.location || "Unassigned"}</Text>
+              <View style={[styles.actionRow, { flexWrap: "wrap" }]}>
+                <TextInput
+                  accessibilityLabel={`Move ${item.displayName} to location`}
+                  placeholder="Pantry, fridge, freezer, or another location"
+                  maxLength={200}
+                  value={locationInput ?? (item.location ?? "")}
+                  onChangeText={(text) => setLocationInputs((current) => ({ ...current, [item.lotId]: text }))}
+                  style={styles.correctionInput}
+                />
+                <SmallButton
+                  label={`Move entire ${item.displayName} lot to location`}
+                  text="Move lot"
+                  disabled={props.busy || item.remaining <= 0 || locationInput === undefined || nextLocation === (item.location ?? null)}
+                  onPress={() => props.onRelocateLot(item, nextLocation)}
+                />
+              </View>
+              <Text style={styles.note}>Moves the whole lot. Clear the field to remove its location.</Text>
               {(item.openedAt || item.printedExpiry || item.openedShelfLife || item.effectiveExpiry || item.freshnessAssessment) ? (
                 <View style={styles.freshnessInfo}>
                   {item.openedAt ? <Text style={styles.note}>Opened · {new Date(item.openedAt).toLocaleDateString("de-DE")}</Text> : null}
