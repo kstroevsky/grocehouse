@@ -14,6 +14,7 @@ import {
   searchOpenFoodFactsProducts,
   fetchHouseholdMembers,
   fetchHouseholdStatistics,
+  fetchLotMovements,
   fetchShoppingIntents,
   fetchPreparedDishes,
   fetchRecipeVersionGraph,
@@ -29,6 +30,7 @@ import {
   type HouseholdMember,
   type HouseholdStatistics,
   type MinimumStockRule,
+  type MovementItem,
   type PantryItem,
   type PreparedDishSummary,
   type RecurringShoppingSuggestion,
@@ -222,6 +224,14 @@ function HouseholdApp(props: {
   const [db, setDb] = useState<SQLite.SQLiteDatabase | null>(null);
   const [screen, setScreen] = useState<Screen>("kitchen");
   const [historyLotFocus, setHistoryLotFocus] = useState<{ lotId: string; displayName: string } | null>(null);
+  const [lotMovementHistory, setLotMovementHistory] = useState<{
+    lotId: string;
+    movements: MovementItem[];
+    nextBeforeMovementId?: string;
+    loading: boolean;
+    error: string | null;
+  } | null>(null);
+  const lotMovementRequestId = useRef(0);
   const receiptState = useMobileReceiptState();
   const householdState = useMobileHouseholdState();
   const [minimumStockRules, setMinimumStockRules] = useState<MinimumStockRule[]>([]);
@@ -689,8 +699,42 @@ function HouseholdApp(props: {
     }
   }
 
+  function loadLotMovementPage(lotId: string, beforeMovementId?: string): void {
+    const requestId = ++lotMovementRequestId.current;
+    setLotMovementHistory((previous) => ({
+      lotId,
+      movements: beforeMovementId && previous?.lotId === lotId ? previous.movements : [],
+      nextBeforeMovementId: beforeMovementId,
+      loading: true,
+      error: null,
+    }));
+    void fetchLotMovements(lotId, beforeMovementId).then((page) => {
+      if (requestId !== lotMovementRequestId.current) return;
+      setLotMovementHistory((previous) => {
+        if (previous?.lotId !== lotId) return previous;
+        const existing = beforeMovementId ? previous.movements : [];
+        const seen = new Set(existing.map((movement) => movement.id));
+        return {
+          lotId,
+          movements: [...existing, ...page.movements.filter((movement) => !seen.has(movement.id))],
+          nextBeforeMovementId: page.nextBeforeMovementId,
+          loading: false,
+          error: null,
+        };
+      });
+    }).catch((error: unknown) => {
+      if (requestId !== lotMovementRequestId.current) return;
+      setLotMovementHistory((previous) => previous?.lotId === lotId
+        ? { ...previous, loading: false, error: error instanceof Error ? error.message : String(error) }
+        : previous);
+    });
+  }
+
   function openHistoryScreen(lot?: PantryItem): void {
+    ++lotMovementRequestId.current;
     setHistoryLotFocus(lot ? { lotId: lot.lotId, displayName: lot.displayName } : null);
+    if (lot) loadLotMovementPage(lot.lotId);
+    else setLotMovementHistory(null);
     setScreen("history");
     screenRef.current = "history";
     void loadHistoryReplacementLinks();
@@ -1224,7 +1268,23 @@ function HouseholdApp(props: {
       prices={householdState.prices}
       movements={householdState.movements}
       lotFocus={historyLotFocus}
-      onShowAllHistory={() => setHistoryLotFocus(null)}
+      focusedMovements={lotMovementHistory && historyLotFocus
+        && lotMovementHistory.lotId === historyLotFocus.lotId
+        && !(lotMovementHistory.error && lotMovementHistory.movements.length === 0)
+        ? lotMovementHistory.movements : undefined}
+      focusedMovementsLoading={lotMovementHistory?.loading}
+      focusedMovementsError={lotMovementHistory?.error}
+      nextLotMovementCursor={lotMovementHistory?.nextBeforeMovementId}
+      onLoadOlderLotMovements={() => {
+        if (lotMovementHistory && !lotMovementHistory.loading) {
+          loadLotMovementPage(lotMovementHistory.lotId, lotMovementHistory.nextBeforeMovementId);
+        }
+      }}
+      onShowAllHistory={() => {
+        ++lotMovementRequestId.current;
+        setLotMovementHistory(null);
+        setHistoryLotFocus(null);
+      }}
       shoppingIntents={shoppingIntents}
       linkedMovementIds={historyLinkedMovementIds}
       busy={actionFeedback.busy}
@@ -1238,7 +1298,12 @@ function HouseholdApp(props: {
           if (screenRef.current === "history") void loadHistoryReplacementLinks();
         });
       }}
-      onBack={() => { ++historyLinksRequestId.current; setScreen("kitchen"); }}
+      onBack={() => {
+        ++historyLinksRequestId.current;
+        ++lotMovementRequestId.current;
+        setLotMovementHistory(null);
+        setScreen("kitchen");
+      }}
     />;
   }
 

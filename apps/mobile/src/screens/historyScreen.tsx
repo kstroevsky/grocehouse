@@ -238,6 +238,11 @@ export function HistoryScreen(props: {
   error?: string | null;
   onAddReplacement?: (movementId: string) => void;
   lotFocus?: { lotId: string; displayName: string } | null;
+  focusedMovements?: MovementItem[];
+  focusedMovementsLoading?: boolean;
+  focusedMovementsError?: string | null;
+  nextLotMovementCursor?: string;
+  onLoadOlderLotMovements?: () => void;
   onShowAllHistory?: () => void;
   statisticsOnly?: boolean;
   onBack: () => void;
@@ -249,7 +254,7 @@ export function HistoryScreen(props: {
   const personalNutrition = props.statistics?.nutrition?.members
     .find((member) => member.memberId === props.currentMemberId);
   const lotMovements = props.lotFocus
-    ? props.movements.filter((movement) => movement.lotId === props.lotFocus?.lotId)
+    ? (props.focusedMovements ?? props.movements.filter((movement) => movement.lotId === props.lotFocus?.lotId))
     : props.movements;
   const sections = props.statisticsOnly ? [] : props.lotFocus
     ? [{ title: "Movements", data: lotMovements as HistoryItem[] }]
@@ -281,8 +286,18 @@ export function HistoryScreen(props: {
             {props.lotFocus && !props.statisticsOnly ? (
               <View style={{ gap: 8 }}>
                 <Text style={styles.strong}>Recent movements for {props.lotFocus.displayName}</Text>
-                <Text style={styles.note}>{lotMovements.length} movement{lotMovements.length === 1 ? "" : "s"} for this lot in the loaded household history. Older records may be outside the latest 100 movements.</Text>
-                {lotMovements.length === 0 ? <Text style={styles.empty}>No movements for this lot in the loaded recent history.</Text> : null}
+                <Text style={styles.note}>{lotMovements.length} movement{lotMovements.length === 1 ? "" : "s"} for this lot {props.focusedMovements ? "loaded from the lot ledger." : "in the loaded household history. Older records may be outside the latest 100 movements."}</Text>
+                {props.focusedMovementsLoading ? <Text style={styles.note}>Loading lot movements…</Text> : null}
+                {props.focusedMovementsError ? <Text style={styles.error}>Could not load lot movements: {props.focusedMovementsError}</Text> : null}
+                {lotMovements.length === 0 && !props.focusedMovementsLoading && !props.focusedMovementsError
+                  ? <Text style={styles.empty}>{props.focusedMovements ? "No recorded movements for this lot." : "No movements for this lot in the loaded recent history."}</Text>
+                  : null}
+                {props.nextLotMovementCursor && props.onLoadOlderLotMovements ? (
+                  <Button label="Load older lot movements" secondary onPress={props.onLoadOlderLotMovements} disabled={props.focusedMovementsLoading} />
+                ) : null}
+                {props.focusedMovementsError && props.onLoadOlderLotMovements ? (
+                  <Button label="Retry lot movement history" secondary onPress={props.onLoadOlderLotMovements} />
+                ) : null}
                 {props.onShowAllHistory ? <Button label="Show all history" secondary onPress={props.onShowAllHistory} /> : null}
               </View>
             ) : null}
@@ -595,7 +610,9 @@ export function HistoryScreen(props: {
           <Text style={styles.sectionTitle}>{section.title}</Text>
         )}
         renderItem={({ item }) => renderHistoryItem(item, {
-          onAddReplacement: props.linkedMovementIds === null ? undefined : props.onAddReplacement,
+          onAddReplacement: props.linkedMovementIds === null
+            || (props.lotFocus && !props.movements.some((movement) => movement.id === item.id))
+            ? undefined : props.onAddReplacement,
           busy: props.busy,
           reversedIds,
           linkedIds,

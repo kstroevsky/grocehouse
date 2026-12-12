@@ -1912,6 +1912,37 @@ test("history filters movement records by selected lot and can return to all his
   expect(screen.getByText("No movements for this lot in the loaded recent history.")).toBeTruthy();
 });
 
+test("focused lot history pages older movements and distinguishes loading, errors, and complete ledger", () => {
+  const movement = (id: string): MovementItem => ({
+    id, kind: "consume", operationId: `operation-${id}`, lotId: "lot-a",
+    productId: "milk", displayName: `Milk ${id}`, quantity: 1, unit: "piece", occurredAt: "2026-12-01T12:00:00Z",
+  });
+  const onLoadOlderLotMovements = jest.fn();
+  const props = {
+    matchingMetrics: null, purchases: [], prices: [], movements: [],
+    lotFocus: { lotId: "lot-a", displayName: "Milk" }, onBack: jest.fn(),
+    onLoadOlderLotMovements,
+  };
+  const view = render(<HistoryScreen {...props} focusedMovements={[]} focusedMovementsLoading />);
+  expect(screen.getByText("Loading lot movements…")).toBeTruthy();
+  expect(screen.queryByText("No recorded movements for this lot.")).toBeNull();
+
+  view.rerender(<HistoryScreen {...props} focusedMovements={[movement("older")]} nextLotMovementCursor="older" />);
+  expect(screen.getByText("consume · Milk older")).toBeTruthy();
+  expect(screen.getByText("1 movement for this lot loaded from the lot ledger.")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Load older lot movements" }));
+  expect(onLoadOlderLotMovements).toHaveBeenCalledTimes(1);
+
+  view.rerender(<HistoryScreen {...props} focusedMovements={[movement("older")]} focusedMovementsError="Offline" nextLotMovementCursor="older" />);
+  expect(screen.getByText("Could not load lot movements: Offline")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Retry lot movement history" }));
+  expect(onLoadOlderLotMovements).toHaveBeenCalledTimes(2);
+
+  view.rerender(<HistoryScreen {...props} focusedMovements={[]} />);
+  expect(screen.getByText("No recorded movements for this lot.")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Load older lot movements" })).toBeNull();
+});
+
 test("history offers durable replacement requests only for eligible unreversed movements", () => {
   const onAddReplacement = jest.fn();
   const movement = (id: string, kind: string): MovementItem => ({

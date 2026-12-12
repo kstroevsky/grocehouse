@@ -28,6 +28,7 @@ import {
   fetchHouseholdTransferExportChunk,
   fetchHouseholdTransferImport,
   fetchHouseholdStatistics,
+  fetchLotMovements,
   fetchHouseholdPantrySync,
   fetchHouseholdSnapshot,
   fetchPantry,
@@ -148,6 +149,17 @@ test("GET requests preserve configured household identity and omit body headers"
     restoreEnvironment("EXPO_PUBLIC_GROCERIES_HOUSEHOLD_ID", previousHousehold);
     restoreEnvironment("EXPO_PUBLIC_GROCERIES_MEMBER_ID", previousMember);
   }
+});
+
+test("lot movement history fetches cursor pages with URL-encoded lot and cursor IDs", async () => {
+  await withFetch(() => jsonResponse({ movements: [], nextBeforeMovementId: "cursor-next" }), async (requests) => {
+    assert.deepEqual(await fetchLotMovements("lot/one"), { movements: [], nextBeforeMovementId: "cursor-next" });
+    assert.deepEqual(await fetchLotMovements("lot/one", "move/#2"), { movements: [], nextBeforeMovementId: "cursor-next" });
+    assert.equal(requests.length, 2);
+    assert.ok(String(requests[0].input).includes("/lots/lot%2Fone/movements"));
+    assert.equal(requestUrl(requests[1]).searchParams.get("before"), "move/#2");
+    assert.equal(requests[0].init?.method, undefined);
+  });
 });
 
 test("manual household product creation sends a scoped JSON POST and returns the product", async () => {

@@ -25,8 +25,10 @@ interface PantryRouteDependencies extends RouteAccessDependencies {
 interface HistoryRouteDependencies extends RouteAccessDependencies {
   historyPurchases: HouseholdReader;
   historyMovements: HouseholdReader;
+  historyLotMovements(db: DatabaseSession, householdId: string, lotId: string, beforeMovementId?: string): Promise<unknown>;
   historyPrices: HouseholdReader;
   householdStatistics: HouseholdReader;
+  apiError: ApiError;
 }
 
 interface LotEventRouteDependencies extends PantryRouteDependencies {
@@ -47,7 +49,7 @@ export function registerPantryRoutes(
 
 export function registerHistoryRoutes(
   app: FastifyInstance,
-  { db, accessFor, historyPurchases, historyMovements, historyPrices, householdStatistics }: HistoryRouteDependencies,
+  { db, accessFor, historyPurchases, historyMovements, historyLotMovements, historyPrices, householdStatistics, apiError }: HistoryRouteDependencies,
 ): void {
   app.get("/history/purchases", async (request) => {
     const access = accessFor(request);
@@ -56,6 +58,14 @@ export function registerHistoryRoutes(
   app.get("/history/movements", async (request) => {
     const access = accessFor(request);
     return { movements: await historyMovements(db, access.householdId) };
+  });
+  app.get<{ Params: { lotId: string }; Querystring: { before?: string } }>("/lots/:lotId/movements", async (request) => {
+    const access = accessFor(request);
+    const { before } = request.query;
+    if (before !== undefined && (typeof before !== "string" || before.length < 1 || before.length > 128)) {
+      throw apiError(400, "Invalid movement cursor");
+    }
+    return historyLotMovements(db, access.householdId, request.params.lotId, before);
   });
   app.get("/history/prices", async (request) => {
     const access = accessFor(request);

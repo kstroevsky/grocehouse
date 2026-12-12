@@ -303,6 +303,60 @@ export async function historyMovements(db: DatabaseSession, householdId: string)
   }));
 }
 
+/** Page a single lot's immutable movement ledger using its last movement as a cursor. */
+export async function historyLotMovements(
+  db: DatabaseSession,
+  householdId: string,
+  lotId: string,
+  beforeMovementId?: string,
+) {
+  const result = await db.query<{
+    id: string;
+    kind: string;
+    operation_id: string;
+    lot_id: string;
+    product_id: string;
+    display_name: string;
+    quantity: number | string;
+    normalized_unit: "piece" | "g" | "ml";
+    occurred_at: string | Date;
+    reverses_movement_id: string | null;
+  } & Record<string, unknown>>(
+    `SELECT m.id, m.kind, coalesce(oi.client_operation_id, m.operation_id) AS operation_id,
+            m.lot_id, l.product_id, p.display_name,
+            m.quantity, m.normalized_unit, m.occurred_at, m.reverses_movement_id
+       FROM stock_movements m
+       JOIN stock_lots l ON l.id=m.lot_id
+       JOIN products p ON p.id=l.product_id
+       JOIN operation_intents oi ON oi.id=m.operation_id
+      WHERE m.household_id=$1 AND m.lot_id=$2
+        AND ($3::text IS NULL OR (m.occurred_at, m.id) < (
+          SELECT cursor.occurred_at, cursor.id FROM stock_movements cursor
+           WHERE cursor.household_id=$1 AND cursor.lot_id=$2 AND cursor.id=$3
+        ))
+      ORDER BY m.occurred_at DESC, m.id DESC
+      LIMIT 51`,
+    [householdId, lotId, beforeMovementId ?? null],
+  );
+  const hasMore = result.rows.length > 50;
+  const rows = result.rows.slice(0, 50);
+  return {
+    movements: rows.map((row) => ({
+      id: row.id,
+      kind: row.kind,
+      operationId: row.operation_id,
+      lotId: row.lot_id,
+      productId: row.product_id,
+      displayName: row.display_name,
+      quantity: Number(row.quantity),
+      unit: row.normalized_unit,
+      occurredAt: iso(row.occurred_at),
+      reversesMovementId: row.reverses_movement_id ?? undefined,
+    })),
+    nextBeforeMovementId: hasMore ? rows[rows.length - 1]?.id : undefined,
+  };
+}
+
 export async function householdStatistics(db: DatabaseSession, householdId: string) {
   const spendingResult = await db.query<{
     purchase_count: number | string;

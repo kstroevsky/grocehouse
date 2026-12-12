@@ -15,6 +15,14 @@ export async function fetchMovements(): Promise<MovementItem[]> {
   return (await requestJson<{ movements: MovementItem[] }>("/history/movements")).movements;
 }
 
+export async function fetchLotMovements(lotId: string, beforeMovementId?: string): Promise<{
+  movements: MovementItem[];
+  nextBeforeMovementId?: string;
+}> {
+  const before = beforeMovementId ? `?before=${encodeURIComponent(beforeMovementId)}` : "";
+  return requestJson(`/lots/${encodeURIComponent(lotId)}/movements${before}`);
+}
+
 export async function fetchPurchases(): Promise<PurchaseItem[]> {
   return (await requestJson<{ purchases: PurchaseItem[] }>("/history/purchases")).purchases;
 }
