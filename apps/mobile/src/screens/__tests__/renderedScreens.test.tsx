@@ -1767,6 +1767,34 @@ test("Kitchen resets pagination when a selected location disappears after refres
   expect(screen.queryByRole("button", { name: "Show pantry stored in fridge" })).toBeNull();
 });
 
+test("Kitchen shows location-specific attention counts without changing stock", () => {
+  const pantry = [
+    { ...pantryItem(1), location: "Fridge", freshnessAssessment: { assessment: "spoiled" as const, assessedAt: "2026-12-12T11:00:00Z" } },
+    { ...pantryItem(2), location: "fridge", freshnessAssessment: { assessment: "use_soon" as const, assessedAt: "2026-12-12T11:00:00Z" } },
+    { ...pantryItem(3), location: "fridge" },
+    { ...pantryItem(4), location: null, freshnessAssessment: { assessment: "use_soon" as const, assessedAt: "2026-12-12T11:00:00Z" } },
+    { ...pantryItem(5), location: "freezer" },
+  ];
+  const onStockAction = jest.fn();
+  render(<KitchenScreen {...kitchenProps({ pantry, onStockAction })} />);
+
+  expect(screen.getByText("3 of 5 pantry lots need attention")).toBeTruthy();
+  expect(screen.getAllByText("Needs attention · 1")).toHaveLength(3);
+  expect(screen.getByRole("button", { name: "Show pantry stored in Fridge" }).props.accessibilityHint)
+    .toBe("1 lot here, 1 needing attention");
+  expect(screen.getByRole("button", { name: "Show pantry stored in fridge" }).props.accessibilityHint)
+    .toBe("2 lots here, 1 needing attention");
+  expect(screen.getByRole("button", { name: "Show pantry with unassigned storage" }).props.accessibilityHint)
+    .toBe("1 lot here, 1 needing attention");
+  expect(screen.getByRole("button", { name: "Show pantry stored in freezer" }).props.accessibilityHint)
+    .toBe("1 lot here, 0 needing attention");
+
+  fireEvent.press(screen.getByRole("button", { name: "Show pantry stored in fridge" }));
+  fireEvent.press(screen.getByRole("button", { name: "Show pantry lots needing attention" }));
+  expect(screen.getByText("Showing 1 of 1 matching pantry lots")).toBeTruthy();
+  expect(onStockAction).not.toHaveBeenCalled();
+});
+
 test("kitchen expiry priority and attention filters compose without stock changes", () => {
   const pantry = Array.from({ length: 7 }, (_, index) => pantryItem(index + 1));
   pantry[1] = { ...pantry[1], effectiveExpiry: { date: "2099-12-11", basis: ["printed_expiry"] } };

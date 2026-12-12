@@ -117,9 +117,13 @@ export function KitchenScreen(props: KitchenScreenProps) {
   }, []);
   const productGroups = pantryProductGroups(props.pantry);
   const locationCounts = new Map<string | null, number>();
+  const locationAttentionCounts = new Map<string | null, number>();
   for (const item of props.pantry) {
     const location = item.location ?? null;
     locationCounts.set(location, (locationCounts.get(location) ?? 0) + 1);
+    if (pantryNeedsAttention(item, localToday)) {
+      locationAttentionCounts.set(location, (locationAttentionCounts.get(location) ?? 0) + 1);
+    }
   }
   const availableLocations = [...locationCounts.keys()].sort((left, right) =>
     left === null ? -1 : right === null ? 1 : left.localeCompare(right));
@@ -134,7 +138,7 @@ export function KitchenScreen(props: KitchenScreenProps) {
   }, [selectedLocation, activeLocationFilter]);
   const activeProductId = productGroups.some((group) => group.productId === focusedProductId)
     ? focusedProductId : null;
-  const attentionCount = props.pantry.filter((item) => pantryNeedsAttention(item, localToday)).length;
+  const attentionCount = [...locationAttentionCounts.values()].reduce((total, count) => total + count, 0);
   const searchedLots = matchingPantryLots(props.pantry, pantrySearch, activeProductId, activeLocationFilter);
   const attentionFilteredLots = attentionOnly
     ? searchedLots.filter((item) => pantryNeedsAttention(item, localToday))
@@ -309,6 +313,7 @@ export function KitchenScreen(props: KitchenScreenProps) {
                   key={location === null ? "unassigned" : `named:${location}`}
                   accessibilityRole="button"
                   accessibilityLabel={location === null ? "Show pantry with unassigned storage" : `Show pantry stored in ${location}`}
+                  accessibilityHint={`${locationCounts.get(location)} lot${locationCounts.get(location) === 1 ? "" : "s"} here, ${locationAttentionCounts.get(location) ?? 0} needing attention`}
                   accessibilityState={{ selected: activeLocationFilter !== null && activeLocationFilter.location === location }}
                   style={[styles.choiceButton,
                     activeLocationFilter !== null && activeLocationFilter.location === location && styles.choiceButtonSelected]}
@@ -318,6 +323,9 @@ export function KitchenScreen(props: KitchenScreenProps) {
                   }}
                 >
                   <Text style={styles.strong}>{location ?? "Unassigned"} · {locationCounts.get(location)} {locationCounts.get(location) === 1 ? "lot" : "lots"}</Text>
+                  {(locationAttentionCounts.get(location) ?? 0) > 0 ? (
+                    <Text style={styles.note}>Needs attention · {locationAttentionCounts.get(location)}</Text>
+                  ) : null}
                 </Pressable>
               ))}
             </View>
