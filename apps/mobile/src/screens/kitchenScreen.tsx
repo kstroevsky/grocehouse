@@ -6,6 +6,7 @@ import { AppState, Pressable, ScrollView, Text, TextInput, View } from "react-na
 import { Button, SmallButton } from "../ui/appControls";
 import { styles } from "../ui/appStyles";
 import type { PantryItem } from "../api";
+import type { StockActionEvidence, StockMovementReason } from "@groceries/contracts";
 import { euro, quantity } from "../ui/displayFormatting";
 import type { OutboxRow, ReceiptSessionRow } from "../localDb";
 import { queuedChangeLabel } from "../offline/queuedChangesWorkflow";
@@ -26,6 +27,12 @@ import {
   reviewedStocktakeCount,
   runtimeStatus,
 } from "../inventory/kitchenScreenModel";
+
+const useReasons: ReadonlyArray<StockMovementReason | undefined> = [undefined, "direct_use", "cooking", "other"];
+const discardReasons: ReadonlyArray<StockMovementReason | undefined> = [undefined, "spoilage", "waste", "other"];
+const reasonLabels: Record<StockMovementReason, string> = {
+  cooking: "Cooking", direct_use: "Direct use", spoilage: "Spoilage", waste: "Waste", other: "Other",
+};
 
 interface KitchenScreenProps {
   databaseReady: boolean;
@@ -57,7 +64,7 @@ interface KitchenScreenProps {
   onStartStocktake(): void;
   onDiscardFailedChange(row: OutboxRow): void;
   onOpenProductDetail(productId: string): void;
-  onStockAction(item: PantryItem, kind: "consume" | "discard", amount: number): void;
+  onStockAction(item: PantryItem, kind: "consume" | "discard", amount: number, evidence?: StockActionEvidence): void;
   onMarkOpened(item: PantryItem): void;
   onExpiryInputChange(lotId: string, value: string): void;
   onSavePrintedExpiry(item: PantryItem, date: string): void;
@@ -75,6 +82,7 @@ interface KitchenScreenProps {
 
 export function KitchenScreen(props: KitchenScreenProps) {
   const [useAmountInputs, setUseAmountInputs] = useState<Record<string, string>>({});
+  const [selectedReasons, setSelectedReasons] = useState<Record<string, StockMovementReason | undefined>>({});
   const [freshnessNoteInputs, setFreshnessNoteInputs] = useState<Record<string, string>>({});
   const [pantrySearch, setPantrySearch] = useState("");
   const [focusedProductId, setFocusedProductId] = useState<string | null>(null);
@@ -305,6 +313,16 @@ export function KitchenScreen(props: KitchenScreenProps) {
           const expiryBasis = expiryBasisLabel(item.effectiveExpiry?.basis);
           const expiryCountdown = pantryExpiryCountdown(item, localToday);
           const freshnessNote = freshnessNoteInputs[item.lotId]?.trim() || undefined;
+          const useReason = selectedReasons[`consume:${item.lotId}`];
+          const discardReason = selectedReasons[`discard:${item.lotId}`];
+          const chooseNextReason = (kind: "consume" | "discard") => {
+            const options = kind === "consume" ? useReasons : discardReasons;
+            const key = `${kind}:${item.lotId}`;
+            setSelectedReasons((current) => ({
+              ...current,
+              [key]: options[(options.indexOf(current[key]) + 1) % options.length],
+            }));
+          };
           return (
             <View style={styles.card} key={item.lotId}>
               <View style={styles.itemHeader}>
@@ -348,6 +366,21 @@ export function KitchenScreen(props: KitchenScreenProps) {
                 </View>
               ) : null}
               <Text style={styles.note}>Quick use fractions are based on this lot’s remaining quantity.</Text>
+              <Text style={styles.note}>Optional movement reasons. Tap to change before recording.</Text>
+              <View style={[styles.actionRow, { flexWrap: "wrap" }]}>
+                <SmallButton
+                  label={`Choose use reason for ${item.displayName}`}
+                  text={`Use reason · ${useReason ? reasonLabels[useReason] : "Unspecified"}`}
+                  disabled={props.busy}
+                  onPress={() => chooseNextReason("consume")}
+                />
+                <SmallButton
+                  label={`Choose discard reason for ${item.displayName}`}
+                  text={`Discard reason · ${discardReason ? reasonLabels[discardReason] : "Unspecified"}`}
+                  disabled={props.busy}
+                  onPress={() => chooseNextReason("discard")}
+                />
+              </View>
               <View style={[styles.actionRow, { flexWrap: "wrap" }]}>
                 <SmallButton
                   label={`View product details for ${item.displayName}`}
@@ -363,31 +396,31 @@ export function KitchenScreen(props: KitchenScreenProps) {
                   label={`Use one quarter of remaining ${item.displayName}`}
                   text="¼"
                   disabled={props.busy}
-                  onPress={() => props.onStockAction(item, "consume", item.remaining / 4)}
+                  onPress={() => props.onStockAction(item, "consume", item.remaining / 4, { reason: useReason, approximate: true })}
                 />
                 <SmallButton
                   label={`Use one third of ${item.displayName}`}
                   text="⅓"
                   disabled={props.busy}
-                  onPress={() => props.onStockAction(item, "consume", item.remaining / 3)}
+                  onPress={() => props.onStockAction(item, "consume", item.remaining / 3, { reason: useReason, approximate: true })}
                 />
                 <SmallButton
                   label={`Use one half of remaining ${item.displayName}`}
                   text="½"
                   disabled={props.busy}
-                  onPress={() => props.onStockAction(item, "consume", item.remaining / 2)}
+                  onPress={() => props.onStockAction(item, "consume", item.remaining / 2, { reason: useReason, approximate: true })}
                 />
                 <SmallButton
                   label={`Use all of ${item.displayName}`}
                   text="All"
                   disabled={props.busy}
-                  onPress={() => props.onStockAction(item, "consume", item.remaining)}
+                  onPress={() => props.onStockAction(item, "consume", item.remaining, { reason: useReason, approximate: false })}
                 />
                 <SmallButton
                   label={`Discard all of ${item.displayName}`}
                   text="Discard"
                   disabled={props.busy}
-                  onPress={() => props.onStockAction(item, "discard", item.remaining)}
+                  onPress={() => props.onStockAction(item, "discard", item.remaining, { reason: discardReason, approximate: false })}
                 />
               </View>
               <View style={[styles.correctionRow, { flexWrap: "wrap" }]}>
@@ -404,7 +437,7 @@ export function KitchenScreen(props: KitchenScreenProps) {
                   label={`Use exact amount from ${item.displayName}`}
                   text="Use amount"
                   disabled={props.busy || !useAmount.canSubmit}
-                  onPress={() => props.onStockAction(item, "consume", useAmount.amount)}
+                  onPress={() => props.onStockAction(item, "consume", useAmount.amount, { reason: useReason, approximate: false })}
                 />
               </View>
               {useAmount.showError ? (

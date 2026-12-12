@@ -22,6 +22,14 @@ import { StatisticsOverview } from "../statistics/statisticsOverview";
 
 type HistoryItem = PurchaseItem | PriceHistoryItem | MovementItem;
 
+const movementReasonLabels = {
+  cooking: "Cooking",
+  direct_use: "Direct use",
+  spoilage: "Spoilage",
+  waste: "Waste",
+  other: "Other",
+} as const;
+
 function matchingCorrectionsPerSession(metrics: MatchingMetricsCohort): string {
   if (metrics.sessions === 0) return "Not measured";
   return `${(metrics.corrections / metrics.sessions).toFixed(1)} (${metrics.corrections}/${metrics.sessions})`;
@@ -203,6 +211,8 @@ function renderHistoryItem(
     <View style={styles.card}>
       <Text style={styles.strong}>{item.kind} · {item.displayName}</Text>
       <Text>{quantity(item.quantity, item.unit)}</Text>
+      {item.reason ? <Text style={styles.note}>Reason · {movementReasonLabels[item.reason]}</Text> : null}
+      {item.approximate === true ? <Text style={styles.note}>Approximate quantity</Text> : null}
       {(["consume", "discard", "prepared_input"].includes(item.kind)
         && !item.reversesMovementId && !options.reversedIds.has(item.id)) ? (
         options.linkedIds.has(item.id) ? (

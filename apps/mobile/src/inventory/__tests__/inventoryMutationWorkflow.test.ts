@@ -120,6 +120,17 @@ test("stock action preserves optimistic preconditions and publishes success befo
   ]);
 });
 
+test("stock movement reason and approximation are retained in the durable operation", async () => {
+  const { enqueued, runtime } = makeRuntime();
+  await createInventoryMutationWorkflow(runtime).applyStockAction(
+    pantryItem(), "consume", 0.5, undefined, { reason: "cooking", approximate: true },
+  );
+  assert.deepEqual(enqueued[0]?.payload, {
+    lotId: "lot-1", kind: "consume", expectedRemaining: 2, quantity: 0.5, unit: "piece",
+    reason: "cooking", approximate: true,
+  });
+});
+
 test("inventory mutation methods build the exact durable operation payloads", async () => {
   const { enqueued, runtime } = makeRuntime();
   const workflow = createInventoryMutationWorkflow(runtime);

@@ -7,6 +7,8 @@ import {
   receiptReviewControlPressActionSchema,
   receiptLineQuantityCommandSchema,
   receiptPurchaseDateCommandSchema,
+  stockActionRequestSchema,
+  type StockActionEvidence,
   type CreateManualReceiptDraftRequest,
   type ReceiptReviewControlPressAction,
   type ReceiptLineQuantityCommand,
@@ -92,7 +94,7 @@ export function manualReceiptRecoveryPayload(payload: unknown, operationId: stri
   return { sessionId, uri, originalName, evidence: parsed.data };
 }
 
-export interface StockActionPayload {
+export interface StockActionPayload extends StockActionEvidence {
   lotId: string;
   kind: "consume" | "discard";
   expectedRemaining?: number;
@@ -835,7 +837,12 @@ export async function dispatchOutboxOperation(
       ...(expectedRemaining !== undefined ? { expectedRemaining } : {}),
       quantity: requiredNumber(payload, "quantity", row.operation_id),
       unit,
+      ...(payload.reason !== undefined ? { reason: payload.reason as StockActionPayload["reason"] } : {}),
+      ...(payload.approximate !== undefined ? { approximate: payload.approximate as boolean } : {}),
     };
+    if (!stockActionRequestSchema.safeParse({ ...command, operationId: row.operation_id }).success) {
+      throw new InvalidOutboxOperationError(`Outbox operation ${row.operation_id} has invalid movement evidence`);
+    }
     const result = await transport.stockAction({
       ...command,
       operationId: row.operation_id,

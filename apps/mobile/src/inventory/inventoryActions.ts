@@ -1,4 +1,5 @@
 import type { MovementItem, PantryItem } from "../api";
+import type { StockActionEvidence } from "@groceries/contracts";
 import { quantity } from "../ui/displayFormatting";
 import type { InventoryMutationOutcome } from "./inventoryMutationWorkflow";
 import { freshnessLabel, isCalendarDate } from "./kitchenScreenModel";
@@ -9,6 +10,7 @@ interface InventoryActionWorkflow {
     kind: "consume" | "discard",
     amount: number,
     onApplied?: () => void,
+    evidence?: StockActionEvidence,
   ): Promise<InventoryMutationOutcome>;
   applyStockCorrection(
     item: PantryItem,
@@ -36,11 +38,11 @@ export interface InventoryActionsRuntime {
 }
 
 export function createInventoryActions(runtime: InventoryActionsRuntime) {
-  async function applyStockAction(item: PantryItem, kind: "consume" | "discard", amount: number): Promise<void> {
+  async function applyStockAction(item: PantryItem, kind: "consume" | "discard", amount: number, evidence?: StockActionEvidence): Promise<void> {
     await runtime.runBusy(async () => {
       const outcome = await runtime.workflow.applyStockAction(item, kind, amount, () => {
         runtime.setMessage(kind === "discard" ? `Discarded ${item.displayName}` : `Used ${item.displayName}`);
-      });
+      }, evidence);
       if (outcome.status !== "applied") {
         runtime.setMessage(outcome.status === "needs_review"
           ? `${item.displayName} change needs review`

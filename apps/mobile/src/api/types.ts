@@ -1,4 +1,5 @@
 import type { PriceBasis, ReceiptDraft, StocktakeSession, Unit } from "@groceries/domain";
+import type { StockActionEvidence } from "@groceries/contracts";
 
 export interface PantryItem {
   lotId: string;
@@ -144,6 +145,8 @@ export interface MovementItem {
   unit: "piece" | "g" | "ml";
   occurredAt: string;
   reversesMovementId?: string;
+  reason?: StockActionEvidence["reason"];
+  approximate?: boolean;
 }
 
 export interface HouseholdStatisticsQuantity {

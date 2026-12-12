@@ -264,6 +264,20 @@ export async function historyPurchases(db: DatabaseSession, householdId: string)
   }));
 }
 
+function movementEvidence(metadata: unknown): { reason?: string; approximate?: boolean } {
+  let parsed = metadata;
+  if (typeof parsed === "string") {
+    try { parsed = JSON.parse(parsed) as unknown; } catch { return {}; }
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+  const record = parsed as Record<string, unknown>;
+  return {
+    ...(["cooking", "direct_use", "spoilage", "waste", "other"].includes(String(record.reason))
+      ? { reason: record.reason as string } : {}),
+    ...(typeof record.approximate === "boolean" ? { approximate: record.approximate } : {}),
+  };
+}
+
 export async function historyMovements(db: DatabaseSession, householdId: string) {
   const result = await db.query<{
     id: string;
@@ -276,10 +290,11 @@ export async function historyMovements(db: DatabaseSession, householdId: string)
     normalized_unit: "piece" | "g" | "ml";
     occurred_at: string | Date;
     reverses_movement_id: string | null;
+    metadata: unknown;
   } & Record<string, unknown>>(
     `SELECT m.id, m.kind, coalesce(oi.client_operation_id, m.operation_id) AS operation_id,
             m.lot_id, l.product_id, p.display_name,
-            m.quantity, m.normalized_unit, m.occurred_at, m.reverses_movement_id
+            m.quantity, m.normalized_unit, m.occurred_at, m.reverses_movement_id, m.metadata
        FROM stock_movements m
        JOIN stock_lots l ON l.id=m.lot_id
        JOIN products p ON p.id=l.product_id
@@ -300,6 +315,7 @@ export async function historyMovements(db: DatabaseSession, householdId: string)
     unit: row.normalized_unit,
     occurredAt: iso(row.occurred_at),
     reversesMovementId: row.reverses_movement_id ?? undefined,
+    ...movementEvidence(row.metadata),
   }));
 }
 
@@ -321,10 +337,11 @@ export async function historyLotMovements(
     normalized_unit: "piece" | "g" | "ml";
     occurred_at: string | Date;
     reverses_movement_id: string | null;
+    metadata: unknown;
   } & Record<string, unknown>>(
     `SELECT m.id, m.kind, coalesce(oi.client_operation_id, m.operation_id) AS operation_id,
             m.lot_id, l.product_id, p.display_name,
-            m.quantity, m.normalized_unit, m.occurred_at, m.reverses_movement_id
+            m.quantity, m.normalized_unit, m.occurred_at, m.reverses_movement_id, m.metadata
        FROM stock_movements m
        JOIN stock_lots l ON l.id=m.lot_id
        JOIN products p ON p.id=l.product_id
@@ -352,6 +369,7 @@ export async function historyLotMovements(
       unit: row.normalized_unit,
       occurredAt: iso(row.occurred_at),
       reversesMovementId: row.reverses_movement_id ?? undefined,
+      ...movementEvidence(row.metadata),
     })),
     nextBeforeMovementId: hasMore ? rows[rows.length - 1]?.id : undefined,
   };

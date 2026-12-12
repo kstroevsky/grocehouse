@@ -1,4 +1,5 @@
 import { requestJson } from "./request";
+import type { StockActionEvidence } from "@groceries/contracts";
 import type {
   HouseholdStatistics,
   MovementItem,
@@ -35,7 +36,7 @@ export async function fetchHouseholdStatistics(): Promise<HouseholdStatistics> {
   return (await requestJson<{ statistics: HouseholdStatistics }>("/history/statistics")).statistics;
 }
 
-export async function stockAction(args: {
+export async function stockAction(args: StockActionEvidence & {
   lotId: string;
   operationId: string;
   kind: "consume" | "discard";
@@ -54,6 +55,8 @@ export async function stockAction(args: {
         ...(args.expectedRemaining !== undefined ? { expectedRemaining: args.expectedRemaining } : {}),
         quantity: args.quantity,
         unit: args.unit,
+        ...(args.reason !== undefined ? { reason: args.reason } : {}),
+        ...(args.approximate !== undefined ? { approximate: args.approximate } : {}),
         ...(args.eventAt ? { eventAt: args.eventAt } : {}),
       }),
     },

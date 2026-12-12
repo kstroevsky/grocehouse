@@ -1249,6 +1249,19 @@ test("inventory writes preserve zero-valued guards, operation IDs, and encoded m
   });
 });
 
+test("stock action API sends optional reason and approximation as part of the durable intent", async () => {
+  await withFetch(() => jsonResponse({ result: { movementId: "movement-reason" }, pantry: [] }), async (requests) => {
+    await stockAction({
+      lotId: "lot-1", operationId: "movement-reason-op", kind: "consume", expectedRemaining: 3,
+      quantity: 0.75, unit: "piece", reason: "direct_use", approximate: true,
+    });
+    assert.deepEqual(requestBody(requests[0]), {
+      operationId: "movement-reason-op", kind: "consume", expectedRemaining: 3,
+      quantity: 0.75, unit: "piece", reason: "direct_use", approximate: true,
+    });
+  });
+});
+
 test("HTTP errors retain status and message for outbox replay classification", async () => {
   await withFetch(() => jsonResponse({ message: "Revision conflict" }, 409, "Conflict"), async () => {
     await assert.rejects(fetchPantry(), (error: unknown) => {

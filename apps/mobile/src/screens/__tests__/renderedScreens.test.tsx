@@ -1821,10 +1821,10 @@ test("kitchen quick fractions consume a portion of the selected lot's remaining 
   fireEvent.press(screen.getByRole("button", { name: "Use one third of Pantry item 1" }));
   fireEvent.press(screen.getByRole("button", { name: "Use all of Pantry item 1" }));
   expect(onStockAction.mock.calls).toEqual([
-    [lot, "consume", 3],
-    [lot, "consume", 6],
-    [lot, "consume", 4],
-    [lot, "consume", 12],
+    [lot, "consume", 3, { reason: undefined, approximate: true }],
+    [lot, "consume", 6, { reason: undefined, approximate: true }],
+    [lot, "consume", 4, { reason: undefined, approximate: true }],
+    [lot, "consume", 12, { reason: undefined, approximate: false }],
   ]);
 
   view.rerender(<KitchenScreen {...props} busy />);
@@ -1849,7 +1849,7 @@ test("kitchen exact use validates decimal input and current lot balance before d
   fireEvent.changeText(useAmount, "2,5");
   expect(submit).toBeEnabled();
   fireEvent.press(submit);
-  expect(onStockAction).toHaveBeenLastCalledWith(lot, "consume", 2.5);
+  expect(onStockAction).toHaveBeenLastCalledWith(lot, "consume", 2.5, { reason: undefined, approximate: false });
 
   view.rerender(<KitchenScreen {...props} pantry={[{ ...lot, remaining: 2 }]} />);
   expect(submit).toBeDisabled();
@@ -1857,10 +1857,31 @@ test("kitchen exact use validates decimal input and current lot balance before d
   expect(submit).toBeEnabled();
   fireEvent.press(submit);
   expect(onStockAction).toHaveBeenCalledTimes(2);
-  expect(onStockAction).toHaveBeenLastCalledWith({ ...lot, remaining: 2 }, "consume", 0.5);
+  expect(onStockAction).toHaveBeenLastCalledWith({ ...lot, remaining: 2 }, "consume", 0.5, { reason: undefined, approximate: false });
 
   view.rerender(<KitchenScreen {...props} busy />);
   expect(submit).toBeDisabled();
+});
+
+test("kitchen records selected reasons and distinguishes approximate fractions from exact use and discards", () => {
+  const lot = { ...pantryItem(1), acquired: 8, remaining: 8 };
+  const onStockAction = jest.fn();
+  render(<KitchenScreen {...kitchenProps({ pantry: [lot], onStockAction })} />);
+
+  fireEvent.press(screen.getByRole("button", { name: "Choose use reason for Pantry item 1" }));
+  expect(screen.getByText("Use reason · Direct use")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Choose use reason for Pantry item 1" }));
+  expect(screen.getByText("Use reason · Cooking")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Use one quarter of remaining Pantry item 1" }));
+  expect(onStockAction).toHaveBeenLastCalledWith(lot, "consume", 2, { reason: "cooking", approximate: true });
+
+  fireEvent.press(screen.getByRole("button", { name: "Use all of Pantry item 1" }));
+  expect(onStockAction).toHaveBeenLastCalledWith(lot, "consume", 8, { reason: "cooking", approximate: false });
+
+  fireEvent.press(screen.getByRole("button", { name: "Choose discard reason for Pantry item 1" }));
+  expect(screen.getByText("Discard reason · Spoilage")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Discard all of Pantry item 1" }));
+  expect(onStockAction).toHaveBeenLastCalledWith(lot, "discard", 8, { reason: "spoilage", approximate: false });
 });
 
 test("history renders its empty sections and navigates back", () => {
@@ -1910,6 +1931,20 @@ test("history filters movement records by selected lot and can return to all his
 
   view.rerender(<HistoryScreen {...props} lotFocus={{ lotId: "missing-lot", displayName: "Milk" }} />);
   expect(screen.getByText("No movements for this lot in the loaded recent history.")).toBeTruthy();
+});
+
+test("history shows stock reason and approximation only when evidence exists", () => {
+  const movements: MovementItem[] = [
+    { id: "reason-1", operationId: "reason-op", kind: "consume", productId: "product-1", lotId: "lot-1",
+      displayName: "Milk", quantity: 0.5, unit: "piece", occurredAt: "2026-12-01T10:00:00Z",
+      reason: "cooking", approximate: true },
+    { id: "reason-2", operationId: "legacy-op", kind: "discard", productId: "product-2", lotId: "lot-2",
+      displayName: "Flour", quantity: 1, unit: "g", occurredAt: "2026-12-01T09:00:00Z" },
+  ];
+  render(<HistoryScreen matchingMetrics={null} purchases={[]} prices={[]} movements={movements} onBack={jest.fn()} />);
+  expect(screen.getByText("Reason · Cooking")).toBeTruthy();
+  expect(screen.getByText("Approximate quantity")).toBeTruthy();
+  expect(screen.queryByText("Reason · Unspecified")).toBeNull();
 });
 
 test("focused lot history pages older movements and distinguishes loading, errors, and complete ledger", () => {

@@ -8,10 +8,19 @@ export const stockActionRequestSchema = z.object({
   expectedRemaining: z.number().nonnegative().optional(),
   quantity: z.number().positive(),
   unit: z.enum(["piece", "g", "ml"]),
+  reason: z.enum(["cooking", "direct_use", "spoilage", "waste", "other"]).optional(),
+  approximate: z.boolean().optional(),
   eventAt: z.string().datetime().optional(),
+}).superRefine((body, ctx) => {
+  if ((body.kind === "consume" && (body.reason === "spoilage" || body.reason === "waste"))
+    || (body.kind === "discard" && (body.reason === "cooking" || body.reason === "direct_use"))) {
+    ctx.addIssue({ code: "custom", path: ["reason"], message: `Reason is incompatible with ${body.kind}` });
+  }
 });
 
 export type StockActionRequest = z.infer<typeof stockActionRequestSchema>;
+export type StockMovementReason = NonNullable<StockActionRequest["reason"]>;
+export type StockActionEvidence = Pick<StockActionRequest, "reason" | "approximate">;
 
 export const correctStockRequestSchema = z.object({
   operationId: z.string().min(8),

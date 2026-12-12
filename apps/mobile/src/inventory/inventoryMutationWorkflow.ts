@@ -1,4 +1,5 @@
 import type { MovementItem, PantryItem } from "../api";
+import type { StockActionEvidence } from "@groceries/contracts";
 import type { OutboxRecord } from "../offline/outbox";
 
 type InventoryMutationKind =
@@ -61,6 +62,7 @@ export function createInventoryMutationWorkflow<Row extends OutboxRecord>(
     kind: "consume" | "discard",
     amount: number,
     onApplied?: () => void,
+    evidence?: StockActionEvidence,
   ): Promise<InventoryMutationOutcome> {
     return runMutation(kind, kind, {
       lotId: item.lotId,
@@ -68,6 +70,8 @@ export function createInventoryMutationWorkflow<Row extends OutboxRecord>(
       expectedRemaining: item.remaining,
       quantity: amount,
       unit: item.unit,
+      ...(evidence?.reason !== undefined ? { reason: evidence.reason } : {}),
+      ...(evidence?.approximate !== undefined ? { approximate: evidence.approximate } : {}),
     }, onApplied);
   }
 

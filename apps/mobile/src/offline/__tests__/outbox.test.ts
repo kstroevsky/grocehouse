@@ -228,6 +228,43 @@ test("historical confirmation payload without current review context becomes exp
   assert.equal(replayFailureState(failure), "failed");
 });
 
+test("stock movement evidence survives replay after a lost response and rejects corrupted metadata", async () => {
+  const commands: unknown[] = [];
+  let first = true;
+  const transport = {
+    stockAction: async (args: unknown) => {
+      commands.push(args);
+      if (first) { first = false; throw new Error("response lost after commit"); }
+      return { applied: true };
+    },
+  } as ReplayTransport;
+  const payload = serializeOutboxPayload({
+    lotId: "lot-1", kind: "consume", expectedRemaining: 2, quantity: 0.5, unit: "piece",
+    reason: "cooking", approximate: true,
+  });
+  const pending = row({ operation_id: "movement-reason-operation-1", kind: "consume",
+    payload_json: payload.payloadJson, payload_hash: payload.payloadHash });
+  await assert.rejects(() => dispatchOutboxOperation(pending, transport), /response lost after commit/);
+  const replayed = await dispatchOutboxOperation({ ...pending, state: "pending", attempts: 1 }, transport);
+  assert.equal(replayed.kind, "stock_action");
+  assert.equal(commands.length, 2);
+  assert.deepEqual(commands[0], commands[1]);
+  assert.deepEqual(commands[0], {
+    lotId: "lot-1", kind: "consume", expectedRemaining: 2, quantity: 0.5, unit: "piece",
+    reason: "cooking", approximate: true,
+    operationId: "movement-reason-operation-1", eventAt: pending.event_at,
+  });
+  for (const bad of [{ reason: "spoilage", approximate: true }, { reason: "cooking", approximate: "true" }]) {
+    const invalid = serializeOutboxPayload({
+      lotId: "lot-1", kind: "consume", quantity: 0.5, unit: "piece", ...bad,
+    });
+    await assert.rejects(() => dispatchOutboxOperation({ ...pending,
+      payload_json: invalid.payloadJson, payload_hash: invalid.payloadHash,
+    }, transport), /invalid movement evidence/);
+  }
+  assert.equal(commands.length, 2);
+});
+
 test("lost confirmation response can be replayed after restart with the same operation identity", async () => {
   const calls: Array<{ operationId: string; eventAt: string; lineIds: string[] }> = [];
   let committed: unknown;

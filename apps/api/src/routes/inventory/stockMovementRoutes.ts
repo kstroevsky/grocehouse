@@ -37,6 +37,8 @@ export function registerStockMovementRoutes(
       ...(body.expectedRemaining !== undefined ? { expectedRemaining: body.expectedRemaining } : {}),
       quantity: body.quantity,
       unit: body.unit,
+      ...(body.reason !== undefined ? { reason: body.reason } : {}),
+      ...(body.approximate !== undefined ? { approximate: body.approximate } : {}),
     });
     const result = await db.transaction(async (tx) => {
       await lockOperationKey(tx, storageOperationId);
@@ -77,9 +79,13 @@ export function registerStockMovementRoutes(
       const movementId = `${storageOperationId}:movement`;
       await tx.query(
         `INSERT INTO stock_movements
-          (id, household_id, operation_id, kind, lot_id, quantity, normalized_unit, occurred_at)
-         VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,
-        [movementId, access.householdId, storageOperationId, body.kind, request.params.lotId, body.quantity, body.unit, eventAt],
+          (id, household_id, operation_id, kind, lot_id, quantity, normalized_unit, occurred_at, metadata)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb)`,
+        [movementId, access.householdId, storageOperationId, body.kind, request.params.lotId, body.quantity, body.unit, eventAt,
+          JSON.stringify({
+            ...(body.reason !== undefined ? { reason: body.reason } : {}),
+            ...(body.approximate !== undefined ? { approximate: body.approximate } : {}),
+          })],
       );
       const summary = { movementId, lotId: request.params.lotId, remaining: nextRemaining, unit: body.unit, kind: body.kind };
       await tx.query(
