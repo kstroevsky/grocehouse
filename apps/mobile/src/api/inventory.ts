@@ -29,7 +29,22 @@ export async function fetchPurchases(): Promise<PurchaseItem[]> {
 }
 
 export async function fetchPrices(): Promise<PriceHistoryItem[]> {
-  return (await requestJson<{ prices: PriceHistoryItem[] }>("/history/prices")).prices;
+  return (await fetchPriceHistoryPage()).prices;
+}
+
+export async function fetchPriceHistoryPage(beforePriceId?: string): Promise<{
+  prices: PriceHistoryItem[];
+  nextBeforePriceId?: string;
+}> {
+  const before = beforePriceId === undefined ? "" : `?before=${encodeURIComponent(beforePriceId)}`;
+  return requestJson(`/history/prices${before}`);
+}
+
+export async function fetchOlderPrices(beforePriceId: string): Promise<{
+  prices: PriceHistoryItem[];
+  nextBeforePriceId?: string;
+}> {
+  return fetchPriceHistoryPage(beforePriceId);
 }
 
 export async function fetchHouseholdStatistics(): Promise<HouseholdStatistics> {

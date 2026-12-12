@@ -26,7 +26,10 @@ interface HistoryRouteDependencies extends RouteAccessDependencies {
   historyPurchases: HouseholdReader;
   historyMovements: HouseholdReader;
   historyLotMovements(db: DatabaseSession, householdId: string, lotId: string, beforeMovementId?: string): Promise<unknown>;
-  historyPrices: HouseholdReader;
+  historyPricesPage(db: DatabaseSession, householdId: string, beforePriceId?: string): Promise<{
+    prices: unknown[];
+    nextBeforePriceId?: string;
+  }>;
   householdStatistics: HouseholdReader;
   apiError: ApiError;
 }
@@ -49,7 +52,7 @@ export function registerPantryRoutes(
 
 export function registerHistoryRoutes(
   app: FastifyInstance,
-  { db, accessFor, historyPurchases, historyMovements, historyLotMovements, historyPrices, householdStatistics, apiError }: HistoryRouteDependencies,
+  { db, accessFor, historyPurchases, historyMovements, historyLotMovements, historyPricesPage, householdStatistics, apiError }: HistoryRouteDependencies,
 ): void {
   app.get("/history/purchases", async (request) => {
     const access = accessFor(request);
@@ -67,9 +70,13 @@ export function registerHistoryRoutes(
     }
     return historyLotMovements(db, access.householdId, request.params.lotId, before);
   });
-  app.get("/history/prices", async (request) => {
+  app.get<{ Querystring: { before?: string } }>("/history/prices", async (request) => {
     const access = accessFor(request);
-    return { prices: await historyPrices(db, access.householdId) };
+    const { before } = request.query;
+    if (before !== undefined && (typeof before !== "string" || before.length < 1 || before.length > 128)) {
+      throw apiError(400, "Invalid price cursor");
+    }
+    return historyPricesPage(db, access.householdId, before);
   });
   app.get("/history/statistics", async (request) => {
     const access = accessFor(request);

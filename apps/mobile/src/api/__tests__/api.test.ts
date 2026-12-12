@@ -30,6 +30,8 @@ import {
   fetchHouseholdTransferImport,
   fetchHouseholdStatistics,
   fetchLotMovements,
+  fetchOlderPrices,
+  fetchPriceHistoryPage,
   fetchHouseholdPantrySync,
   fetchHouseholdSnapshot,
   fetchPantry,
@@ -161,6 +163,19 @@ test("lot movement history fetches cursor pages with URL-encoded lot and cursor 
     assert.ok(String(requests[0].input).includes("/lots/lot%2Fone/movements"));
     assert.equal(requestUrl(requests[1]).searchParams.get("before"), "move/#2");
     assert.equal(requests[0].init?.method, undefined);
+  });
+});
+
+test("older paid-price history encodes the immutable cursor and keeps the response page", async () => {
+  const page = { prices: [{ id: "price-one" }], nextBeforePriceId: "price-next" };
+  await withFetch(() => jsonResponse(page), async (requests) => {
+    assert.deepEqual(await fetchPriceHistoryPage(), page);
+    assert.deepEqual(await fetchOlderPrices("price/#200"), page);
+    assert.equal(requests.length, 2);
+    assert.ok(requestUrl(requests[0]).pathname.endsWith("/history/prices"));
+    assert.equal(requestUrl(requests[0]).search, "");
+    assert.equal(requestUrl(requests[1]).searchParams.get("before"), "price/#200");
+    assert.equal(requests[1].init?.method, undefined);
   });
 });
 

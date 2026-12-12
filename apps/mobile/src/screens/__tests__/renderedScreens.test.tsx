@@ -2429,6 +2429,38 @@ test("history filters only the loaded paid prices by product, store and original
   expect(screen.queryByText("No loaded paid prices match this search.")).toBeNull();
 });
 
+test("history can load older paid prices without clearing the active search or movements", () => {
+  const onLoadOlderPrices = jest.fn();
+  const price: PriceHistoryItem = {
+    id: "price-milk", purchaseLineId: "line-milk", productId: "milk",
+    displayName: "Milk", storeName: "Market", rawText: "MILK",
+    observedAt: "2026-12-01T10:00:00Z", paidMinor: 100, currency: "EUR",
+    basis: { kind: "line", paid: { minor: 100, currency: "EUR" } },
+  };
+  const movement: MovementItem = {
+    id: "movement", operationId: "operation-movement", kind: "consume", lotId: "lot-milk",
+    productId: "milk", displayName: "Milk movement", quantity: 1, unit: "piece", occurredAt: "2026-12-01T10:00:00Z",
+  };
+  const props = {
+    matchingMetrics: null, purchases: [], prices: [price], movements: [movement],
+    onBack: jest.fn(), onLoadOlderPrices, olderPricesAvailable: true,
+  };
+  const view = render(<HistoryScreen {...props} />);
+  fireEvent.changeText(screen.getByLabelText("Search loaded paid prices"), "unmatched");
+  expect(screen.getByText("No loaded paid prices match this search.")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Load older paid prices" }));
+  expect(onLoadOlderPrices).toHaveBeenCalledTimes(1);
+  expect(screen.getByText("consume · Milk movement")).toBeTruthy();
+
+  view.rerender(<HistoryScreen {...props} olderPricesLoading olderPricesError="Network offline" />);
+  expect(screen.getByText("Loading older paid prices…")).toBeTruthy();
+  expect(screen.getByText("Could not load older paid prices: Network offline")).toBeTruthy();
+  expect(screen.getByText("No loaded paid prices match this search.")).toBeTruthy();
+
+  view.rerender(<HistoryScreen {...props} olderPricesAvailable={false} olderPricesLoading={false} olderPricesError={null} />);
+  expect(screen.queryByRole("button", { name: "Load older paid prices" })).toBeNull();
+});
+
 test("history filters movement records by selected lot and can return to all history", () => {
   const movement = (id: string, lotId: string, kind: string): MovementItem => ({
     id, kind, lotId, operationId: `operation-${id}`, productId: "product-milk",

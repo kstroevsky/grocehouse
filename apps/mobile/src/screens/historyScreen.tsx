@@ -260,6 +260,13 @@ export function HistoryScreen(props: {
   focusedMovementsError?: string | null;
   nextLotMovementCursor?: string;
   onLoadOlderLotMovements?: () => void;
+  olderPricesAvailable?: boolean;
+  olderPricesLoading?: boolean;
+  olderPricesError?: string | null;
+  onLoadOlderPrices?: () => void;
+  initialPricesLoading?: boolean;
+  initialPricesError?: string | null;
+  onRetryInitialPrices?: () => void;
   onShowAllHistory?: () => void;
   statisticsOnly?: boolean;
   onBack: () => void;
@@ -318,9 +325,20 @@ export function HistoryScreen(props: {
                   autoCorrect={false}
                   style={styles.productSearch}
                 />
-                <Text style={styles.note}>{visiblePrices.length} of {props.prices.length} loaded paid prices shown. Older prices may be outside the latest 200.</Text>
+                <Text style={styles.note}>{visiblePrices.length} of {props.prices.length} loaded paid prices shown. {props.prices.length > 200 ? "Older prices may remain unloaded." : "Older prices may be outside the latest 200."}</Text>
                 {priceSearch.length > 0 ? <Button label="Clear price search" secondary onPress={() => setPriceSearch("")} /> : null}
                 {normalizedPriceSearch && visiblePrices.length === 0 ? <Text style={styles.empty}>No loaded paid prices match this search.</Text> : null}
+                {props.initialPricesLoading ? <Text style={styles.note}>Refreshing paid price history…</Text> : null}
+                {props.initialPricesError ? (
+                  <View style={{ gap: 6 }}>
+                    <Text style={styles.error}>Could not refresh paid price history: {props.initialPricesError}</Text>
+                    {props.onRetryInitialPrices ? <Button label="Retry paid price history" secondary onPress={props.onRetryInitialPrices} /> : null}
+                  </View>
+                ) : null}
+                {props.olderPricesAvailable && props.onLoadOlderPrices
+                  ? <Button label="Load older paid prices" secondary onPress={props.onLoadOlderPrices} disabled={props.olderPricesLoading} /> : null}
+                {props.olderPricesLoading ? <Text style={styles.note}>Loading older paid prices…</Text> : null}
+                {props.olderPricesError ? <Text style={styles.error}>Could not load older paid prices: {props.olderPricesError}</Text> : null}
               </View>
             ) : null}
             {props.lotFocus && !props.statisticsOnly ? (

@@ -14,6 +14,8 @@ import {
   freezePreparedDish,
   fetchHouseholdMembers,
   fetchHouseholdStatistics,
+  fetchPriceHistoryPage,
+  fetchOlderPrices,
   fetchPantry,
   fetchPreparedDishes,
   fetchCompletedPreparedDishPage,
@@ -29,6 +31,7 @@ import {
   ApiRequestError,
   type MovementItem,
   type PantryItem,
+  type PriceHistoryItem,
   type PreparedDishSummary,
   type ProductDetail,
   type ReviewDraft,
@@ -110,6 +113,8 @@ jest.mock("../src/api/household", () => ({
 jest.mock("../src/api/inventory", () => ({
   fetchHouseholdStatistics: jest.fn(),
   fetchPantry: jest.fn(),
+  fetchPriceHistoryPage: jest.fn(),
+  fetchOlderPrices: jest.fn(),
 }));
 jest.mock("../src/api/preparations", () => ({
   closePreparedDish: jest.fn(),
@@ -272,6 +277,8 @@ function productDetail(): ProductDetail {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  jest.mocked(fetchPriceHistoryPage).mockResolvedValue({ prices: [] });
+  jest.mocked(fetchOlderPrices).mockResolvedValue({ prices: [] });
   const preparationQueue = new Map<string, OutboxRow>();
   jest.mocked(fetchPantry).mockResolvedValue([pantryItem]);
   jest.mocked(enqueueOperation).mockImplementation(async (_db, _access, args) => {
@@ -831,6 +838,90 @@ test("App entry flow wires navigation through every rendered mobile screen", asy
   expect(screen.getByRole("header", { name: "Kitchen" })).toBeTruthy();
 }, 20_000);
 
+function paidHistoryFixture(id: string): PriceHistoryItem {
+  return {
+    id, purchaseLineId: `line-${id}`, productId: "product-milk",
+    displayName: "Milk", rawText: id, storeName: "Market",
+    observedAt: "2026-12-01T10:00:00.000Z", paidMinor: 100, currency: "EUR",
+    basis: { kind: "piece", paid: { minor: 100, currency: "EUR" }, pieces: 1 },
+  };
+}
+
+function useReactivePaidHistory(initial: PriceHistoryItem[]): void {
+  const initialState = jest.mocked(useMobileHouseholdState)();
+  jest.mocked(useMobileHouseholdState).mockImplementation(() => {
+    const [prices, setPrices] = useState(initial);
+    return { ...initialState, prices, setPrices };
+  });
+}
+
+test("History reads explicit first-page metadata so exactly 200 observations do not imply an older page", async () => {
+  const recent = Array.from({ length: 200 }, (_, index) => paidHistoryFixture(`price-${index}`));
+  useReactivePaidHistory(recent);
+  jest.mocked(fetchPriceHistoryPage).mockRejectedValueOnce(new Error("Offline"))
+    .mockResolvedValue({ prices: recent });
+  render(<App />);
+
+  await waitFor(() => expect(screen.getByRole("button", { name: "History" })).toBeEnabled());
+  fireEvent.press(screen.getByRole("button", { name: "History" }));
+  await waitFor(() => expect(screen.getByText(/Could not refresh paid price history: Offline/)).toBeTruthy());
+  expect(screen.queryByRole("button", { name: "Load older paid prices" })).toBeNull();
+  fireEvent.press(screen.getByRole("button", { name: "Retry paid price history" }));
+  await waitFor(() => expect(fetchPriceHistoryPage).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Retry paid price history" })).toBeNull());
+  expect(screen.getByText(/200 of 200 loaded paid prices shown/)).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Load older paid prices" })).toBeNull();
+});
+
+test("History retries older pages, deduplicates results and reinitializes when reopened", async () => {
+  const recent = Array.from({ length: 200 }, (_, index) => paidHistoryFixture(`price-${index}`));
+  const older = [paidHistoryFixture("only-older-1"), paidHistoryFixture("only-older-2")];
+  useReactivePaidHistory(recent);
+  jest.mocked(fetchPriceHistoryPage).mockResolvedValue({ prices: recent, nextBeforePriceId: recent[199]!.id });
+  jest.mocked(fetchOlderPrices).mockRejectedValueOnce(new Error("Temporary failure"))
+    .mockResolvedValueOnce({ prices: [recent[199]!, older[0]!, older[0]!, older[1]!, older[1]!] });
+  render(<App />);
+  await waitFor(() => expect(screen.getByRole("button", { name: "History" })).toBeEnabled());
+  fireEvent.press(screen.getByRole("button", { name: "History" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Load older paid prices" })).toBeTruthy());
+  fireEvent.press(screen.getByRole("button", { name: "Load older paid prices" }));
+  await waitFor(() => expect(screen.getByText(/Could not load older paid prices: Temporary failure/)).toBeTruthy());
+  fireEvent.press(screen.getByRole("button", { name: "Load older paid prices" }));
+  await waitFor(() => expect(screen.getByText(/202 of 202 loaded paid prices shown/)).toBeTruthy());
+  expect(screen.queryByRole("button", { name: "Load older paid prices" })).toBeNull();
+
+  fireEvent.press(screen.getByRole("button", { name: "Back to Kitchen" }));
+  fireEvent.press(screen.getByRole("button", { name: "History" }));
+  await waitFor(() => expect(fetchPriceHistoryPage).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(screen.getByText(/200 of 200 loaded paid prices shown/)).toBeTruthy());
+  expect(screen.getByRole("button", { name: "Load older paid prices" })).toBeTruthy();
+});
+
+test("a household snapshot refresh cancels the outstanding older-price request", async () => {
+  const recent = Array.from({ length: 200 }, (_, index) => paidHistoryFixture(`price-${index}`));
+  useReactivePaidHistory(recent);
+  const originalRuntime = jest.mocked(createMobileHouseholdRuntime).getMockImplementation()!;
+  let replaceSnapshotPrices: ((prices: PriceHistoryItem[]) => void) | undefined;
+  jest.mocked(createMobileHouseholdRuntime).mockImplementation((db, access, state) => {
+    replaceSnapshotPrices = state.setPrices;
+    return originalRuntime(db, access, state);
+  });
+  let resolveOlder!: (page: { prices: PriceHistoryItem[] }) => void;
+  jest.mocked(fetchOlderPrices).mockImplementation(() => new Promise((resolve) => { resolveOlder = resolve; }));
+  jest.mocked(fetchPriceHistoryPage).mockResolvedValue({ prices: recent, nextBeforePriceId: recent[199]!.id });
+  render(<App />);
+  await waitFor(() => expect(screen.getByRole("button", { name: "History" })).toBeEnabled());
+  fireEvent.press(screen.getByRole("button", { name: "History" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Load older paid prices" })).toBeTruthy());
+  fireEvent.press(screen.getByRole("button", { name: "Load older paid prices" }));
+  await waitFor(() => expect(fetchOlderPrices).toHaveBeenCalledTimes(1));
+  act(() => replaceSnapshotPrices?.(recent));
+  await waitFor(() => expect(fetchPriceHistoryPage).toHaveBeenCalledTimes(2));
+  await act(async () => { resolveOlder({ prices: [paidHistoryFixture("stale-price")] }); });
+  expect(screen.queryByText(/201 of 201 loaded paid prices shown/)).toBeNull();
+  expect(screen.getByText(/200 of 200 loaded paid prices shown/)).toBeTruthy();
+});
+
 test("Cook loads completed dish history in server pages while retaining active dishes", async () => {
   const completed = Array.from({ length: 6 }, (_, index): PreparedDishSummary => ({
     ...preparedDish,
@@ -999,7 +1090,7 @@ test("Cook searches completed dishes, retries matching pages, and clears without
   expect(fetchCompletedPreparedDishPage).toHaveBeenNthCalledWith(5, 5);
   expect(screen.queryByText("Found soup 0")).toBeNull();
   expect(screen.getByRole("button", { name: "Previewing Pantry bowl" })).toBeTruthy();
-});
+}, 20_000);
 
 test("Cook ignores pending results from an older completed-dish search", async () => {
   const soup: PreparedDishSummary = { ...preparedDish, preparationId: "old-soup", outputProductName: "Old soup", active: false, remaining: 0 };

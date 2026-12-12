@@ -827,7 +827,8 @@ export async function householdStatistics(db: DatabaseSession, householdId: stri
   };
 }
 
-export async function historyPrices(db: DatabaseSession, householdId: string) {
+/** Price observations are immutable, so the final observation ID is a stable page cursor. */
+export async function historyPricesPage(db: DatabaseSession, householdId: string, beforePriceId?: string) {
   const result = await db.query<{
     id: string;
     purchase_line_id: string;
@@ -846,20 +847,33 @@ export async function historyPrices(db: DatabaseSession, householdId: string) {
        JOIN products p ON p.id=po.product_id
        JOIN purchase_lines pl ON pl.id=po.purchase_line_id
       WHERE po.household_id=$1
+        AND ($2::text IS NULL OR (po.observed_at, po.id) < (
+          SELECT cursor.observed_at, cursor.id FROM price_observations cursor
+           WHERE cursor.household_id=$1 AND cursor.id=$2
+        ))
       ORDER BY po.observed_at DESC, po.id DESC
-      LIMIT 200`,
-    [householdId],
+      LIMIT 201`,
+    [householdId, beforePriceId ?? null],
   );
-  return result.rows.map((row) => ({
-    id: row.id,
-    purchaseLineId: row.purchase_line_id,
-    productId: row.product_id,
-    displayName: row.display_name,
-    rawText: row.raw_text,
-    storeName: row.store_name,
-    observedAt: iso(row.observed_at),
-    paidMinor: Number(row.paid_minor),
-    currency: row.currency,
-    basis: jsonValue<PriceBasis>(row.basis_json)!,
-  }));
+  const rows = result.rows.slice(0, 200);
+  return {
+    prices: rows.map((row) => ({
+      id: row.id,
+      purchaseLineId: row.purchase_line_id,
+      productId: row.product_id,
+      displayName: row.display_name,
+      rawText: row.raw_text,
+      storeName: row.store_name,
+      observedAt: iso(row.observed_at),
+      paidMinor: Number(row.paid_minor),
+      currency: row.currency,
+      basis: jsonValue<PriceBasis>(row.basis_json)!,
+    })),
+    nextBeforePriceId: result.rows.length > 200 ? rows[rows.length - 1]?.id : undefined,
+  };
+}
+
+/** The original latest-200 read contract also feeds cached household snapshots. */
+export async function historyPrices(db: DatabaseSession, householdId: string) {
+  return (await historyPricesPage(db, householdId)).prices;
 }

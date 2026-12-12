@@ -68,41 +68,78 @@ export function paidUnitPriceLabel(item: PriceHistoryItem): string | null {
 /** Compare only separate dated purchases for an exact product ID, store label and unit. */
 export function paidPriceChangeLabels(prices: readonly PriceHistoryItem[]): ReadonlyMap<string, string> {
   const labels = new Map<string, string>();
-  for (const current of prices) {
-    if (isUnresolvedProductId(current.productId) || !current.storeName.trim()) continue;
-    const currentPrice = paidUnitPrice(current);
-    const currentTime = Date.parse(current.observedAt);
-    if (!currentPrice || !Number.isFinite(currentTime)) continue;
+  type Comparable = { item: PriceHistoryItem; time: number; minorPerUnit: number };
+  const groups = new Map<string, Comparable[]>();
+  const previousByItem = new Map<PriceHistoryItem, Comparable>();
+  for (const item of prices) {
+    if (isUnresolvedProductId(item.productId) || !item.storeName.trim()) continue;
+    const price = paidUnitPrice(item);
+    const time = Date.parse(item.observedAt);
+    if (!price || !Number.isFinite(time)) continue;
+    const key = JSON.stringify([item.productId, item.storeName, price.unit]);
+    const group = groups.get(key) ?? [];
+    group.push({ item, time, minorPerUnit: price.minorPerUnit });
+    groups.set(key, group);
+  }
 
-    let previous: PriceHistoryItem | undefined;
-    let previousTime = Number.NEGATIVE_INFINITY;
-    let previousPrice = 0;
-    for (const candidate of prices) {
-      if (candidate.id === current.id || candidate.purchaseLineId === current.purchaseLineId
-        || candidate.productId !== current.productId || candidate.storeName !== current.storeName) continue;
-      const candidateTime = Date.parse(candidate.observedAt);
-      if (!Number.isFinite(candidateTime) || candidateTime >= currentTime || candidateTime < previousTime) continue;
-      const candidatePrice = paidUnitPrice(candidate);
-      if (!candidatePrice || candidatePrice.unit !== currentPrice.unit) continue;
-      if (candidateTime === previousTime && previous && candidate.id < previous.id) continue;
-      previous = candidate;
-      previousTime = candidateTime;
-      previousPrice = candidatePrice.minorPerUnit;
+  for (const group of groups.values()) {
+    // Earlier observations are strictly older in time. Among equal timestamps,
+    // the original comparison prefers the lexicographically greatest ID.
+    group.sort((a, b) => a.time - b.time || (a.item.id < b.item.id ? -1 : a.item.id > b.item.id ? 1 : 0));
+    let newest: Comparable | undefined;
+    let secondLine: Comparable | undefined;
+    for (let start = 0; start < group.length;) {
+      let end = start + 1;
+      while (end < group.length && group[end].time === group[start].time) end++;
+      for (let index = start; index < end; index++) {
+        const current = group[index].item;
+        let previous = newest?.item.purchaseLineId === current.purchaseLineId ? secondLine : newest;
+        if (previous?.item.id === current.id) {
+          // Defensive case for malformed duplicate observation IDs. Usually a
+          // database ID is unique, so all normal lookups remain constant-time.
+          previous = undefined;
+          for (let earlier = start - 1; earlier >= 0; earlier--) {
+            const candidate = group[earlier];
+            if (candidate.item.id !== current.id && candidate.item.purchaseLineId !== current.purchaseLineId) {
+              previous = candidate;
+              break;
+            }
+          }
+        }
+        if (previous) previousByItem.set(current, previous);
+      }
+      for (let index = start; index < end; index++) {
+        const candidate = group[index];
+        if (newest?.item.purchaseLineId === candidate.item.purchaseLineId) newest = candidate;
+        else if (secondLine?.item.purchaseLineId === candidate.item.purchaseLineId) {
+          secondLine = newest;
+          newest = candidate;
+        } else {
+          secondLine = newest;
+          newest = candidate;
+        }
+      }
+      start = end;
     }
+  }
+
+  for (const current of prices) {
+    const previous = previousByItem.get(current);
     if (!previous) continue;
 
-    const earlierLabel = paidUnitPriceLabel(previous);
+    const earlierLabel = paidUnitPriceLabel(previous.item);
     if (!earlierLabel) continue;
     let change = "";
-    if (previousPrice > 0) {
-      const percent = ((currentPrice.minorPerUnit / previousPrice) - 1) * 100;
+    if (previous.minorPerUnit > 0) {
+      const currentPrice = paidUnitPrice(current)!;
+      const percent = ((currentPrice.minorPerUnit / previous.minorPerUnit) - 1) * 100;
       if (Number.isFinite(percent)) {
         if (percent === 0) change = " · unchanged";
         else if (Math.abs(percent) < 0.05) change = ` · less than 0.1% ${percent > 0 ? "higher" : "lower"}`;
         else change = ` · ${percent > 0 ? "+" : "−"}${new Intl.NumberFormat("de-DE", { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(Math.abs(percent))}%`;
       }
     }
-    labels.set(current.id, `Earlier with matching store name · ${previous.observedAt.slice(0, 10)} · ${earlierLabel}${change}`);
+    labels.set(current.id, `Earlier with matching store name · ${previous.item.observedAt.slice(0, 10)} · ${earlierLabel}${change}`);
   }
   return labels;
 }

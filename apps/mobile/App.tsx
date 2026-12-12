@@ -15,6 +15,8 @@ import {
   fetchHouseholdMembers,
   fetchHouseholdStatistics,
   fetchLotMovements,
+  fetchPriceHistoryPage,
+  fetchOlderPrices,
   fetchShoppingIntents,
   fetchPreparedDish,
   fetchPreparedDishes,
@@ -235,6 +237,13 @@ function HouseholdApp(props: {
     error: string | null;
   } | null>(null);
   const lotMovementRequestId = useRef(0);
+  const [priceHistoryPage, setPriceHistoryPage] = useState<{
+    nextBeforePriceId: string | null | undefined;
+    loading: boolean;
+    error: string | null;
+  }>({ nextBeforePriceId: undefined, loading: false, error: null });
+  const priceHistoryPageRequestId = useRef(0);
+  const priceHistoryPageLoadingRef = useRef(false);
   const receiptState = useMobileReceiptState();
   const householdState = useMobileHouseholdState();
   const [minimumStockRules, setMinimumStockRules] = useState<MinimumStockRule[]>([]);
@@ -381,7 +390,13 @@ function HouseholdApp(props: {
       setStocktake: householdState.setStocktake,
       setMovements: householdState.setMovements,
       setPurchases: householdState.setPurchases,
-      setPrices: householdState.setPrices,
+      setPrices: (prices) => {
+        ++priceHistoryPageRequestId.current;
+        priceHistoryPageLoadingRef.current = false;
+        householdState.setPrices(prices);
+        setPriceHistoryPage({ nextBeforePriceId: undefined, loading: false, error: null });
+        if (screenRef.current === "history") loadInitialPriceHistory();
+      },
       setProducts: householdState.setProducts,
       setMatchingMetrics: householdState.setMatchingMetrics,
       reconcileShopping: (state, id) => {
@@ -866,13 +881,67 @@ function HouseholdApp(props: {
   }
 
   function openHistoryScreen(lot?: PantryItem): void {
+    ++priceHistoryPageRequestId.current;
+    priceHistoryPageLoadingRef.current = false;
+    setPriceHistoryPage({ nextBeforePriceId: undefined, loading: false, error: null });
     ++lotMovementRequestId.current;
     setHistoryLotFocus(lot ? { lotId: lot.lotId, displayName: lot.displayName } : null);
     if (lot) loadLotMovementPage(lot.lotId);
     else setLotMovementHistory(null);
     setScreen("history");
     screenRef.current = "history";
+    loadInitialPriceHistory();
     void loadHistoryReplacementLinks();
+  }
+
+  function loadInitialPriceHistory(): void {
+    const requestId = ++priceHistoryPageRequestId.current;
+    priceHistoryPageLoadingRef.current = true;
+    setPriceHistoryPage({ nextBeforePriceId: undefined, loading: true, error: null });
+    void fetchPriceHistoryPage().then((page) => {
+      if (requestId !== priceHistoryPageRequestId.current || screenRef.current !== "history") return;
+      householdState.setPrices(page.prices);
+      setPriceHistoryPage({ nextBeforePriceId: page.nextBeforePriceId ?? null, loading: false, error: null });
+    }).catch((error: unknown) => {
+      if (requestId !== priceHistoryPageRequestId.current || screenRef.current !== "history") return;
+      setPriceHistoryPage({
+        nextBeforePriceId: undefined, loading: false,
+        error: error instanceof Error ? error.message : "Unable to refresh paid prices.",
+      });
+    }).finally(() => {
+      if (requestId === priceHistoryPageRequestId.current) priceHistoryPageLoadingRef.current = false;
+    });
+  }
+
+  function loadOlderPriceHistory(): void {
+    if (priceHistoryPageLoadingRef.current) return;
+    const before = priceHistoryPage.nextBeforePriceId;
+    if (!before) return;
+    const requestId = ++priceHistoryPageRequestId.current;
+    priceHistoryPageLoadingRef.current = true;
+    setPriceHistoryPage((current) => ({ ...current, loading: true, error: null }));
+    void fetchOlderPrices(before).then((page) => {
+      if (requestId !== priceHistoryPageRequestId.current || screenRef.current !== "history") return;
+      householdState.setPrices((current) => {
+        if (!current.some((item) => item.id === before)) return current;
+        const seen = new Set(current.map((item) => item.id));
+        const newPrices = page.prices.filter((item) => {
+          if (seen.has(item.id)) return false;
+          seen.add(item.id);
+          return true;
+        });
+        return [...current, ...newPrices];
+      });
+      setPriceHistoryPage({ nextBeforePriceId: page.nextBeforePriceId ?? null, loading: false, error: null });
+    }).catch((error: unknown) => {
+      if (requestId !== priceHistoryPageRequestId.current || screenRef.current !== "history") return;
+      setPriceHistoryPage((current) => ({
+        ...current, loading: false,
+        error: error instanceof Error ? error.message : "Unable to read older paid prices.",
+      }));
+    }).finally(() => {
+      if (requestId === priceHistoryPageRequestId.current) priceHistoryPageLoadingRef.current = false;
+    });
   }
 
   function openStatisticsScreen(): void {
@@ -1444,6 +1513,13 @@ function HouseholdApp(props: {
       matchingMetrics={null}
       purchases={householdState.purchases}
       prices={householdState.prices}
+      olderPricesAvailable={typeof priceHistoryPage.nextBeforePriceId === "string"}
+      olderPricesLoading={priceHistoryPage.loading && priceHistoryPage.nextBeforePriceId !== undefined}
+      olderPricesError={priceHistoryPage.nextBeforePriceId !== undefined ? priceHistoryPage.error : null}
+      onLoadOlderPrices={loadOlderPriceHistory}
+      initialPricesLoading={priceHistoryPage.loading && priceHistoryPage.nextBeforePriceId === undefined}
+      initialPricesError={priceHistoryPage.nextBeforePriceId === undefined ? priceHistoryPage.error : null}
+      onRetryInitialPrices={loadInitialPriceHistory}
       movements={householdState.movements}
       lotFocus={historyLotFocus}
       focusedMovements={lotMovementHistory && historyLotFocus
@@ -1479,6 +1555,8 @@ function HouseholdApp(props: {
       onBack={() => {
         ++historyLinksRequestId.current;
         ++lotMovementRequestId.current;
+        ++priceHistoryPageRequestId.current;
+        priceHistoryPageLoadingRef.current = false;
         setLotMovementHistory(null);
         setScreen("kitchen");
       }}

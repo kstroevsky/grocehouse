@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { PriceHistoryItem } from "../../api";
-import { euro, formatProductValue, isUnresolvedProductId, paidPriceChangeLabels, paidUnitPriceLabel, priceBasisLabel, quantity } from "../displayFormatting";
+import { euro, formatProductValue, isUnresolvedProductId, paidPriceChangeLabels, paidUnitPrice, paidUnitPriceLabel, priceBasisLabel, quantity } from "../displayFormatting";
 
 function priceWithBasis(basis: PriceHistoryItem["basis"]): PriceHistoryItem {
   return {
@@ -109,6 +109,111 @@ test("historical price changes use the nearest earlier same-product, same-store,
 
   const cheaper = historyPrice("cheaper", "2026-12-02T10:00:00Z", mass(200, 500, "g"));
   assert.match(paidPriceChangeLabels([cheaper, latest]).get("cheaper") ?? "", /−20,0%$/);
+});
+
+/** Straightforward independent reference for equivalence to the original scan. */
+function referencePriceChangeLabels(prices: readonly PriceHistoryItem[]): ReadonlyMap<string, string> {
+  const labels = new Map<string, string>();
+  for (const current of prices) {
+    if (isUnresolvedProductId(current.productId) || !current.storeName.trim()) continue;
+    const currentPrice = paidUnitPrice(current);
+    const currentTime = Date.parse(current.observedAt);
+    if (!currentPrice || !Number.isFinite(currentTime)) continue;
+    let previous: PriceHistoryItem | undefined;
+    let previousTime = Number.NEGATIVE_INFINITY;
+    let previousPrice = 0;
+    for (const candidate of prices) {
+      if (candidate.id === current.id || candidate.purchaseLineId === current.purchaseLineId
+        || candidate.productId !== current.productId || candidate.storeName !== current.storeName) continue;
+      const time = Date.parse(candidate.observedAt);
+      if (!Number.isFinite(time) || time >= currentTime || time < previousTime) continue;
+      const price = paidUnitPrice(candidate);
+      if (!price || price.unit !== currentPrice.unit) continue;
+      if (time === previousTime && previous && candidate.id < previous.id) continue;
+      previous = candidate;
+      previousTime = time;
+      previousPrice = price.minorPerUnit;
+    }
+    if (!previous) continue;
+    const earlierLabel = paidUnitPriceLabel(previous);
+    if (!earlierLabel) continue;
+    let change = "";
+    if (previousPrice > 0) {
+      const percent = ((currentPrice.minorPerUnit / previousPrice) - 1) * 100;
+      if (Number.isFinite(percent)) {
+        if (percent === 0) change = " · unchanged";
+        else if (Math.abs(percent) < 0.05) change = ` · less than 0.1% ${percent > 0 ? "higher" : "lower"}`;
+        else change = ` · ${percent > 0 ? "+" : "−"}${new Intl.NumberFormat("de-DE", { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(Math.abs(percent))}%`;
+      }
+    }
+    labels.set(current.id, `Earlier with matching store name · ${previous.observedAt.slice(0, 10)} · ${earlierLabel}${change}`);
+  }
+  return labels;
+}
+
+test("paginated comparisons match the original scan for unsorted, tied, repeated-line and invalid observations", () => {
+  const prices = Array.from({ length: 460 }, (_, index) => {
+    const paid = index % 29 === 0 ? 0 : 10000 + index;
+    const basisPaid = { minor: paid, currency: "EUR" as const };
+    const basis: PriceHistoryItem["basis"] = index % 7 === 0
+      ? { kind: "mass", paid: basisPaid, quantity: { value: 500, unit: "g" } }
+      : index % 7 === 1
+        ? { kind: "volume", paid: basisPaid, quantity: { value: 0.5, unit: "l" } }
+        : index % 7 === 2
+          ? { kind: "package", paid: basisPaid, packages: 2 }
+          : { kind: "piece", paid: basisPaid, pieces: index % 47 === 0 ? 0 : 1 };
+    return {
+      ...historyPrice(index % 53 === 0 ? "reused-id" : `price-${index}`,
+        index % 61 === 0 ? "invalid timestamp" : new Date(Date.UTC(2026, 0, 1) + Math.floor(index / 4) * 60000).toISOString(),
+        basis, index % 23 === 0 ? "ocr:unknown" : `product-${index % 3}`,
+        index % 13 === 0 ? "" : `Market ${index % 2}`),
+      purchaseLineId: `line-${index % 19}`,
+      paidMinor: index % 43 === 0 ? paid + 1 : paid,
+    };
+  });
+  // Reverse chronology and create ties for the duplicate-ID fallback path.
+  const shuffled = prices.slice().sort((a, b) => b.id.localeCompare(a.id));
+  assert.deepEqual([...paidPriceChangeLabels(shuffled)], [...referencePriceChangeLabels(shuffled)]);
+});
+
+test("equal timestamps prefer greatest ID and a repeated purchase line falls back to another line", () => {
+  const piece = (minor: number): PriceHistoryItem["basis"] => ({
+    kind: "piece", paid: { minor, currency: "EUR" }, pieces: 1,
+  });
+  const older = "2026-10-01T10:00:00Z";
+  const tied = "2026-11-01T10:00:00Z";
+  const now = "2026-12-01T10:00:00Z";
+  const prices = [
+    { ...historyPrice("new", now, piece(300)), purchaseLineId: "same-line" },
+    historyPrice("id-a", tied, piece(150)),
+    { ...historyPrice("id-z", tied, piece(200)), purchaseLineId: "same-line" },
+    { ...historyPrice("id-m", tied, piece(250)), purchaseLineId: "same-line" },
+    historyPrice("id-old", older, piece(100)),
+  ];
+  const changes = paidPriceChangeLabels(prices);
+  assert.match(changes.get("new") ?? "", /1,50.*€ \/ piece.*\+100,0%$/);
+  assert.deepEqual([...changes], [...referencePriceChangeLabels(prices)]);
+
+  // A duplicated ID may hide the latest other-line observation. Preserve
+  // the original scan's ID exclusion even for such malformed input.
+  const duplicates = [
+    historyPrice("same-id", now, piece(300)),
+    historyPrice("same-id", tied, piece(150)),
+    historyPrice("fallback", older, piece(100)),
+  ];
+  assert.deepEqual([...paidPriceChangeLabels(duplicates)], [...referencePriceChangeLabels(duplicates)]);
+});
+
+test("historical comparisons remain usable with many loaded price pages", () => {
+  const prices = Array.from({ length: 12000 }, (_, index) => historyPrice(
+    `price-${index}`, new Date(Date.UTC(2026, 0, 1) + index * 60000).toISOString(),
+    { kind: "piece", paid: { minor: 100 + (index % 50), currency: "EUR" }, pieces: 1 },
+    `product-${index % 4}`, "Market A",
+  ));
+  const changes = paidPriceChangeLabels(prices.slice().reverse());
+  assert.equal(changes.size, prices.length - 4);
+  assert.match(changes.get("price-11999") ?? "", /Earlier with matching store name.*€ \/ piece/);
+  assert.equal(changes.has("price-0"), false);
 });
 
 test("historical price comparison refuses different product, store, dimension and time evidence", () => {

@@ -55,7 +55,7 @@ test("lot movement route scopes reads and rejects malformed cursors", async () =
     accessFor: (request) => ({ householdId: String(request.headers["x-test-household"]) }) as AccessContext,
     historyPurchases: async () => [],
     historyMovements: async () => [],
-    historyPrices: async () => [],
+    historyPricesPage: async () => ({ prices: [] }),
     householdStatistics: async () => ({}),
     historyLotMovements: async (_db, household, lot, before) => {
       calls.push({ household, lot, before });
