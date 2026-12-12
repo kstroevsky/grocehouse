@@ -157,6 +157,39 @@ test("monthly trend handles empty evidence and older server responses", () => {
   expect(screen.queryByText("Monthly receipt spending")).toBeNull();
 });
 
+test("spending by store distinguishes named, unknown and other groups with exact amounts", () => {
+  const statistics = statisticsFixture();
+  statistics.spending.stores = [
+    {
+      storeName: "Edeka", isOther: false, purchaseCount: 2, confirmedLineCount: 3,
+      receiptTotalMinor: 1250, confirmedLineTotalMinor: 1100, receiptLineDifferenceMinor: 150,
+    },
+    {
+      storeName: null, isOther: false, purchaseCount: 1, confirmedLineCount: 1,
+      receiptTotalMinor: 500, confirmedLineTotalMinor: 500, receiptLineDifferenceMinor: 0,
+    },
+    {
+      storeName: null, isOther: true, purchaseCount: 3, confirmedLineCount: 5,
+      receiptTotalMinor: 700, confirmedLineTotalMinor: 650, receiptLineDifferenceMinor: 50,
+    },
+  ];
+  const view = render(<StatisticsOverview statistics={statistics} pantry={[]} />);
+
+  expect(screen.getByText("Receipt spending by store")).toBeTruthy();
+  expect(screen.getByLabelText(/^Edeka\. 12,50.*2 receipts$/)).toBeTruthy();
+  expect(screen.getByLabelText(/^Store not recorded\. 5,00.*1 receipt$/)).toBeTruthy();
+  expect(screen.getByLabelText(/^Other stores\. 7,00.*3 receipts$/)).toBeTruthy();
+  expect(screen.getByLabelText(/^Edeka\. Confirmed lines 11,00.*from 3 lines\. Receipt and line difference 1,50/)).toBeTruthy();
+
+  statistics.spending.stores = [];
+  view.rerender(<StatisticsOverview statistics={statistics} pantry={[]} />);
+  expect(screen.getByText("No receipt spending by store in the last six UTC calendar months.")).toBeTruthy();
+
+  delete statistics.spending.stores;
+  view.rerender(<StatisticsOverview statistics={statistics} pantry={[]} />);
+  expect(screen.queryByText("Receipt spending by store")).toBeNull();
+});
+
 test("statistics overview requests missing information without replacing partial results", () => {
   const statistics = statisticsFixture();
   statistics.availableNutrition = {

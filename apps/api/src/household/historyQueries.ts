@@ -440,6 +440,51 @@ export async function householdStatistics(db: DatabaseSession, householdId: stri
     [householdId],
   );
 
+  // Keep the five highest receipt-spending store labels and aggregate the rest.
+  // Labels are evidence from the receipt, so spelling variants remain distinct.
+  const storeSpendingResult = await db.query<{
+    store_name: string | null;
+    is_other: boolean;
+    purchase_count: number | string;
+    confirmed_line_count: number | string;
+    receipt_total_minor: number | string;
+    confirmed_line_total_minor: number | string;
+  } & Record<string, unknown>>(
+    `WITH store_totals AS (
+       SELECT nullif(btrim(p.store_name), '') AS store_name,
+              count(*)::int AS purchase_count,
+              coalesce(sum(p.printed_total_minor), 0)::bigint AS receipt_total_minor,
+              coalesce(sum(lines.line_count), 0)::int AS confirmed_line_count,
+              coalesce(sum(lines.paid_minor), 0)::bigint AS confirmed_line_total_minor
+         FROM purchases p
+         LEFT JOIN LATERAL (
+           SELECT count(*)::int AS line_count,
+                  coalesce(sum(paid_minor), 0)::bigint AS paid_minor
+             FROM purchase_lines
+            WHERE purchase_id=p.id
+         ) lines ON TRUE
+        WHERE p.household_id=$1
+          AND p.printed_total_minor IS NOT NULL
+          AND p.purchased_at >= (date_trunc('month', now() AT TIME ZONE 'UTC') - interval '5 months') AT TIME ZONE 'UTC'
+          AND p.purchased_at < (date_trunc('month', now() AT TIME ZONE 'UTC') + interval '1 month') AT TIME ZONE 'UTC'
+        GROUP BY nullif(btrim(p.store_name), '')
+     ), ranked AS (
+       SELECT store_totals.*,
+              row_number() OVER (ORDER BY receipt_total_minor DESC, store_name ASC NULLS LAST) AS store_rank
+         FROM store_totals
+     )
+     SELECT CASE WHEN store_rank <= 5 THEN store_name ELSE NULL END AS store_name,
+            (store_rank > 5) AS is_other,
+            sum(purchase_count)::int AS purchase_count,
+            sum(confirmed_line_count)::int AS confirmed_line_count,
+            sum(receipt_total_minor)::bigint AS receipt_total_minor,
+            sum(confirmed_line_total_minor)::bigint AS confirmed_line_total_minor
+       FROM ranked
+      GROUP BY CASE WHEN store_rank <= 5 THEN store_name ELSE NULL END, (store_rank > 5)
+      ORDER BY is_other, receipt_total_minor DESC, store_name ASC NULLS LAST`,
+    [householdId],
+  );
+
   const movementResult = await db.query<{
     kind: "consume" | "discard";
     normalized_unit: "piece" | "g" | "ml";
@@ -681,6 +726,19 @@ export async function householdStatistics(db: DatabaseSession, householdId: stri
           receiptTotalMinor: monthReceiptMinor,
           confirmedLineTotalMinor: monthLineMinor,
           receiptLineDifferenceMinor: monthReceiptMinor - monthLineMinor,
+        };
+      }),
+      stores: storeSpendingResult.rows.map((row) => {
+        const storeReceiptMinor = Number(row.receipt_total_minor);
+        const storeLineMinor = Number(row.confirmed_line_total_minor);
+        return {
+          storeName: row.store_name,
+          isOther: row.is_other,
+          purchaseCount: Number(row.purchase_count),
+          confirmedLineCount: Number(row.confirmed_line_count),
+          receiptTotalMinor: storeReceiptMinor,
+          confirmedLineTotalMinor: storeLineMinor,
+          receiptLineDifferenceMinor: storeReceiptMinor - storeLineMinor,
         };
       }),
     },

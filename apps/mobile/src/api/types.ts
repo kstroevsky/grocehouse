@@ -214,6 +214,16 @@ export interface HouseholdStatistics {
       confirmedLineTotalMinor: number;
       receiptLineDifferenceMinor: number;
     }>;
+    /** Receipt-spending groups in the same six-month UTC window, five store labels plus an optional remainder. */
+    stores?: Array<{
+      storeName: string | null;
+      isOther: boolean;
+      purchaseCount: number;
+      confirmedLineCount: number;
+      receiptTotalMinor: number;
+      confirmedLineTotalMinor: number;
+      receiptLineDifferenceMinor: number;
+    }>;
   };
   foodUse: HouseholdStatisticsQuantity[];
   waste: HouseholdStatisticsQuantity[];

@@ -171,6 +171,8 @@ export function StatisticsOverview(props: {
   const spendingDifference = props.statistics.spending.receiptLineDifferenceMinor;
   const monthlySpending = props.statistics.spending.monthly;
   const monthlyMaximum = Math.max(0, ...(monthlySpending?.map((month) => month.receiptTotalMinor) ?? []));
+  const storeSpending = props.statistics.spending.stores;
+  const storeMaximum = Math.max(0, ...(storeSpending?.map((store) => store.receiptTotalMinor) ?? []));
   const outcomeUnits = statisticUnits.filter((unit) => (
     props.statistics.foodUse.some((item) => item.unit === unit)
     || props.statistics.waste.some((item) => item.unit === unit)
@@ -233,6 +235,35 @@ export function StatisticsOverview(props: {
                   accessibilityLabel={`${title}. Confirmed lines ${euro(month.confirmedLineTotalMinor)} from ${month.confirmedLineCount} line${month.confirmedLineCount === 1 ? "" : "s"}. Receipt and line difference ${euro(difference)}.`}
                 >
                   {`Confirmed lines ${euro(month.confirmedLineTotalMinor)} · Difference ${euro(difference)}`}
+                </Text>
+              </View>
+            );
+          })}
+        </View>
+      ) : null}
+
+      {storeSpending ? (
+        <View style={styles.statisticsSummaryCard}>
+          <Text style={styles.strong}>Receipt spending by store</Text>
+          <Text style={styles.note}>Last six UTC calendar months. Stores use recorded receipt names, so spelling variants stay separate. Top five names plus any remainder.</Text>
+          {storeSpending.length === 0 ? (
+            <Text style={styles.note}>No receipt spending by store in the last six UTC calendar months.</Text>
+          ) : storeSpending.map((store, index) => {
+            const title = store.isOther ? "Other stores" : store.storeName ?? "Store not recorded";
+            const difference = store.receiptLineDifferenceMinor;
+            return (
+              <View key={store.isOther ? "other" : `store:${store.storeName ?? index}`} style={styles.statisticOutcomeGroup}>
+                <StatisticBar
+                  label={title}
+                  displayValue={`${euro(store.receiptTotalMinor)} · ${store.purchaseCount} receipt${store.purchaseCount === 1 ? "" : "s"}`}
+                  value={store.receiptTotalMinor}
+                  maximum={storeMaximum}
+                />
+                <Text
+                  style={difference === 0 ? styles.note : styles.warningText}
+                  accessibilityLabel={`${title}. Confirmed lines ${euro(store.confirmedLineTotalMinor)} from ${store.confirmedLineCount} line${store.confirmedLineCount === 1 ? "" : "s"}. Receipt and line difference ${euro(difference)}.`}
+                >
+                  {`Confirmed lines ${euro(store.confirmedLineTotalMinor)} · Difference ${euro(difference)}`}
                 </Text>
               </View>
             );

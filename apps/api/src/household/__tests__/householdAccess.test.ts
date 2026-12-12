@@ -890,6 +890,15 @@ test("monthly receipt spending uses UTC purchase dates, zero buckets and househo
             confirmedLineTotalMinor: number;
             receiptLineDifferenceMinor: number;
           }>;
+          stores: Array<{
+            storeName: string | null;
+            isOther: boolean;
+            purchaseCount: number;
+            confirmedLineCount: number;
+            receiptTotalMinor: number;
+            confirmedLineTotalMinor: number;
+            receiptLineDifferenceMinor: number;
+          }>;
         };
       };
     }>().statistics.spending;
@@ -910,6 +919,7 @@ test("monthly receipt spending uses UTC purchase dates, zero buckets and househo
   assert.deepEqual(empty.monthly.map((month) => month.month), expectedMonths);
   assert.ok(empty.monthly.every((month) => month.purchaseCount === 0
     && month.receiptTotalMinor === 0 && month.confirmedLineTotalMinor === 0));
+  assert.deepEqual(empty.stores, []);
 
   const currentDraft = await createDraft(app, accessA, "monthly-spending-current", "edeka");
   const previousDraft = await createDraft(app, accessA, "monthly-spending-previous", "kaufland");
@@ -986,6 +996,44 @@ test("monthly receipt spending uses UTC purchase dates, zero buckets and househo
   assert.equal(incomplete.purchaseCount, 1);
   assert.equal(incomplete.receiptTotalMinor, Number(current.printed_total_minor));
   assert.equal(incomplete.monthly[5]?.purchaseCount, 1);
+
+  // Distinct recorded store labels are ranked by printed spending, with the
+  // remainder retained and all buckets reconciling to the same six-month total.
+  await db.query(
+    "UPDATE purchases SET store_name='', printed_total_minor=2500 WHERE receipt_draft_id=$1",
+    [currentDraft.id],
+  );
+  for (const [index, minor] of [1000, 900, 800, 700, 600, 500].entries()) {
+    const intake = `store-spending-${index}`;
+    let draft = await createDraft(app, accessA, intake, index % 2 === 0 ? "edeka" : "kaufland");
+    draft = await resolveDuplicateAsDistinct(app, accessA, draft);
+    const confirmed = await confirmDraft(app, accessA, draft, `${intake}-confirm`);
+    assert.equal(confirmed.statusCode, 200, confirmed.body);
+    await db.query(
+      "UPDATE purchases SET store_name=$1, purchased_at=$2, printed_total_minor=$3 WHERE receipt_draft_id=$4",
+      [`QA store ${index}`, monthStart.toISOString(), minor, draft.id],
+    );
+  }
+
+  const grouped = await readMonthly(accessB);
+  assert.equal(grouped.stores.length, 6);
+  assert.deepEqual(grouped.stores.map((store) => [store.storeName, store.isOther]), [
+    [null, false], ["QA store 0", false], ["QA store 1", false],
+    ["QA store 2", false], ["QA store 3", false], [null, true],
+  ]);
+  assert.equal(grouped.stores[0]?.receiptTotalMinor, 2500);
+  assert.equal(grouped.stores[5]?.receiptTotalMinor, 1100);
+  assert.equal(grouped.stores[5]?.purchaseCount, 2);
+  assert.equal(grouped.stores.reduce((total, store) => total + store.purchaseCount, 0), 7);
+  assert.equal(
+    grouped.stores.reduce((total, store) => total + store.receiptTotalMinor, 0),
+    grouped.monthly.reduce((total, month) => total + month.receiptTotalMinor, 0),
+  );
+  assert.equal(
+    grouped.stores.reduce((total, store) => total + store.confirmedLineTotalMinor, 0),
+    grouped.monthly.reduce((total, month) => total + month.confirmedLineTotalMinor, 0),
+  );
+  assert.equal((await readMonthly(accessC)).stores.length, 1);
 });
 
 test("alias learning and alias rejection stay household-scoped", async (context) => {
