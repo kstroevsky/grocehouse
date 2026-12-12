@@ -310,24 +310,47 @@ export function KitchenScreen(props: KitchenScreenProps) {
                 <Text style={styles.strong}>All locations</Text>
               </Pressable>
               {availableLocations.map((location) => (
-                <Pressable
+                <View
                   key={location === null ? "unassigned" : `named:${location}`}
-                  accessibilityRole="button"
-                  accessibilityLabel={location === null ? "Show pantry with unassigned storage" : `Show pantry stored in ${location}`}
-                  accessibilityHint={`${locationCounts.get(location)} lot${locationCounts.get(location) === 1 ? "" : "s"} here, ${locationAttentionCounts.get(location) ?? 0} needing attention`}
-                  accessibilityState={{ selected: activeLocationFilter !== null && activeLocationFilter.location === location }}
-                  style={[styles.choiceButton,
-                    activeLocationFilter !== null && activeLocationFilter.location === location && styles.choiceButtonSelected]}
-                  onPress={() => {
-                    setSelectedLocation(activeLocationFilter !== null && activeLocationFilter.location === location ? null : { location });
-                    setVisiblePantryCount(5);
-                  }}
+                  style={{ gap: 4, maxWidth: "100%" }}
                 >
-                  <Text style={styles.strong}>{location ?? "Unassigned"} · {locationCounts.get(location)} {locationCounts.get(location) === 1 ? "lot" : "lots"}</Text>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={location === null ? "Show pantry with unassigned storage" : `Show pantry stored in ${location}`}
+                    accessibilityHint={`${locationCounts.get(location)} lot${locationCounts.get(location) === 1 ? "" : "s"} here, ${locationAttentionCounts.get(location) ?? 0} needing attention`}
+                    accessibilityState={{ selected: activeLocationFilter !== null && activeLocationFilter.location === location }}
+                    style={[styles.choiceButton,
+                      activeLocationFilter !== null && activeLocationFilter.location === location && styles.choiceButtonSelected]}
+                    onPress={() => {
+                      setSelectedLocation(activeLocationFilter !== null && activeLocationFilter.location === location ? null : { location });
+                      setVisiblePantryCount(5);
+                    }}
+                  >
+                    <Text style={styles.strong}>{location ?? "Unassigned"} · {locationCounts.get(location)} {locationCounts.get(location) === 1 ? "lot" : "lots"}</Text>
+                    {(locationAttentionCounts.get(location) ?? 0) > 0 ? (
+                      <Text style={styles.note}>Needs attention · {locationAttentionCounts.get(location)}</Text>
+                    ) : null}
+                  </Pressable>
                   {(locationAttentionCounts.get(location) ?? 0) > 0 ? (
-                    <Text style={styles.note}>Needs attention · {locationAttentionCounts.get(location)}</Text>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={location === null
+                        ? "Review pantry attention in unassigned storage"
+                        : `Review pantry attention in ${location}`}
+                      accessibilityState={{ selected: attentionOnly && activeLocationFilter?.location === location }}
+                      style={styles.linkButton}
+                      onPress={() => {
+                        setSelectedLocation({ location });
+                        setPantrySearch("");
+                        setFocusedProductId(null);
+                        setAttentionOnly(true);
+                        setVisiblePantryCount(5);
+                      }}
+                    >
+                      <Text style={styles.link}>Review attention</Text>
+                    </Pressable>
                   ) : null}
-                </Pressable>
+                </View>
               ))}
             </View>
             {selectedStocktakeLocation && !props.stocktake ? (

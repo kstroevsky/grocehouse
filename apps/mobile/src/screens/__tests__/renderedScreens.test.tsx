@@ -1795,6 +1795,62 @@ test("Kitchen shows location-specific attention counts without changing stock", 
   expect(onStockAction).not.toHaveBeenCalled();
 });
 
+test("Kitchen attention shortcuts show exact-location urgent lots and clear unrelated filters", () => {
+  const pantry = [
+    { ...pantryItem(1), location: "Fridge", freshnessAssessment: { assessment: "spoiled" as const, assessedAt: "2026-12-12T11:00:00Z" } },
+    { ...pantryItem(2), location: "fridge", freshnessAssessment: { assessment: "use_soon" as const, assessedAt: "2026-12-12T11:00:00Z" } },
+    { ...pantryItem(3), location: "fridge" },
+    { ...pantryItem(4), location: null, freshnessAssessment: { assessment: "use_soon" as const, assessedAt: "2026-12-12T11:00:00Z" } },
+    { ...pantryItem(5), location: "freezer", productId: "product-1" },
+  ];
+  const onStockAction = jest.fn();
+  const view = render(<KitchenScreen {...kitchenProps({ pantry, onStockAction })} />);
+
+  expect(screen.queryByRole("button", { name: "Review pantry attention in freezer" })).toBeNull();
+  fireEvent.press(screen.getByRole("button", { name: "Show lots for Pantry item 1" }));
+  expect(screen.getByRole("button", { name: "Show lots for Pantry item 1" }).props.accessibilityState.selected).toBe(true);
+  fireEvent.changeText(screen.getByLabelText("Search pantry by product or store"), "Pantry item 5");
+  fireEvent.press(screen.getByRole("button", { name: "Review pantry attention in Fridge" }));
+  expect(screen.getByLabelText("Search pantry by product or store").props.value).toBe("");
+  expect(screen.getByRole("button", { name: "Show lots for Pantry item 1" }).props.accessibilityState.selected).toBe(false);
+  expect(screen.getByRole("button", { name: "Show pantry lots needing attention" }).props.accessibilityState.selected).toBe(true);
+  expect(screen.getByRole("button", { name: "Show pantry stored in Fridge" }).props.accessibilityState.selected).toBe(true);
+  expect(screen.getByText("Showing 1 of 1 matching pantry lots")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "View product details for Pantry item 1" })).toBeTruthy();
+
+  fireEvent.press(screen.getByRole("button", { name: "Review pantry attention in fridge" }));
+  expect(screen.getByRole("button", { name: "Show pantry stored in fridge" }).props.accessibilityState.selected).toBe(true);
+  expect(screen.getByRole("button", { name: "View product details for Pantry item 2" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "View product details for Pantry item 1" })).toBeNull();
+
+  fireEvent.press(screen.getByRole("button", { name: "Review pantry attention in unassigned storage" }));
+  expect(screen.getByRole("button", { name: "Show pantry with unassigned storage" }).props.accessibilityState.selected).toBe(true);
+  expect(screen.getByRole("button", { name: "View product details for Pantry item 4" })).toBeTruthy();
+
+  view.rerender(<KitchenScreen {...kitchenProps({ pantry: pantry.map((item) => item.location === null
+    ? { ...item, freshnessAssessment: undefined }
+    : item), onStockAction })} />);
+  expect(screen.queryByRole("button", { name: "Review pantry attention in unassigned storage" })).toBeNull();
+  expect(screen.getByText("No pantry lots match these filters.")).toBeTruthy();
+  expect(onStockAction).not.toHaveBeenCalled();
+});
+
+test("Kitchen attention shortcut resets pagination without modifying lots", () => {
+  const pantry = Array.from({ length: 7 }, (_, index) => ({
+    ...pantryItem(index + 1),
+    location: "Fridge",
+    freshnessAssessment: { assessment: "spoiled" as const, assessedAt: "2026-12-12T11:00:00Z" },
+  }));
+  const onStockAction = jest.fn();
+  render(<KitchenScreen {...kitchenProps({ pantry, onStockAction })} />);
+  fireEvent.press(screen.getByRole("button", { name: "Show more pantry lots (2 remaining)" }));
+  expect(screen.getByText("Showing 7 of 7 matching pantry lots")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Review pantry attention in Fridge" }));
+  expect(screen.getByText("Showing 5 of 7 matching pantry lots")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Review pantry attention in Fridge" }).props.accessibilityState.selected).toBe(true);
+  expect(onStockAction).not.toHaveBeenCalled();
+});
+
 test("Kitchen shows active stocktake scope and prevents starting a conflicting stocktake", () => {
   const pantry = [
     { ...pantryItem(1), location: "Fridge" },
