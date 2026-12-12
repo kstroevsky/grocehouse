@@ -870,6 +870,124 @@ test("pantry, stock actions, undo, and histories are household-scoped with equal
   assert.equal(h2Statistics.spending.purchaseCount, h2Purchases.length);
 });
 
+test("monthly receipt spending uses UTC purchase dates, zero buckets and household isolation", async (context) => {
+  const { app, db } = await createHarness();
+  context.after(() => app.close());
+
+  const readMonthly = async (access: Access) => {
+    const response = await app.inject({ method: "GET", url: "/history/statistics", headers: headers(access) });
+    assert.equal(response.statusCode, 200, response.body);
+    return response.json<{
+      statistics: {
+        spending: {
+          purchaseCount: number;
+          receiptTotalMinor: number;
+          monthly: Array<{
+            month: string;
+            purchaseCount: number;
+            confirmedLineCount: number;
+            receiptTotalMinor: number;
+            confirmedLineTotalMinor: number;
+            receiptLineDifferenceMinor: number;
+          }>;
+        };
+      };
+    }>().statistics.spending;
+  };
+
+  const today = new Date();
+  const monthStart = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), 1));
+  const previousMonthEnd = new Date(monthStart.getTime() - 1);
+  // The local calendar date is already the following month, while the UTC instant is still previous.
+  const previousMonthWithOffset = new Date(previousMonthEnd.getTime() + 3_600_000)
+    .toISOString().replace("Z", "+01:00");
+  const oldestMonthStart = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth() - 5, 1));
+  const expectedMonths = Array.from({ length: 6 }, (_, index) =>
+    new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth() - 5 + index, 1))
+      .toISOString().slice(0, 7));
+
+  const empty = await readMonthly(accessA);
+  assert.deepEqual(empty.monthly.map((month) => month.month), expectedMonths);
+  assert.ok(empty.monthly.every((month) => month.purchaseCount === 0
+    && month.receiptTotalMinor === 0 && month.confirmedLineTotalMinor === 0));
+
+  const currentDraft = await createDraft(app, accessA, "monthly-spending-current", "edeka");
+  const previousDraft = await createDraft(app, accessA, "monthly-spending-previous", "kaufland");
+  const foreignDraft = await createDraft(app, accessC, "monthly-spending-foreign", "edeka");
+  for (const [access, draft, operationId] of [
+    [accessA, currentDraft, "monthly-spending-confirm-current"],
+    [accessA, previousDraft, "monthly-spending-confirm-previous"],
+    [accessC, foreignDraft, "monthly-spending-confirm-foreign"],
+  ] as const) {
+    const confirmation = await confirmDraft(app, access, draft, operationId);
+    assert.equal(confirmation.statusCode, 200, confirmation.body);
+  }
+
+  const purchased = await db.query<{
+    receipt_draft_id: string;
+    printed_total_minor: number;
+    confirmed_line_count: number;
+    confirmed_line_total_minor: number;
+  }>(
+    `SELECT p.receipt_draft_id, p.printed_total_minor,
+            count(pl.id)::int AS confirmed_line_count,
+            coalesce(sum(pl.paid_minor), 0)::bigint AS confirmed_line_total_minor
+       FROM purchases p LEFT JOIN purchase_lines pl ON pl.purchase_id=p.id
+      WHERE p.receipt_draft_id IN ($1, $2, $3)
+      GROUP BY p.id`,
+    [currentDraft.id, previousDraft.id, foreignDraft.id],
+  );
+  const byDraft = (draft: Draft) => {
+    const row = purchased.rows.find((item) => item.receipt_draft_id === draft.id);
+    assert.ok(row);
+    return row;
+  };
+  const current = byDraft(currentDraft);
+  const previous = byDraft(previousDraft);
+  const foreign = byDraft(foreignDraft);
+
+  for (const [date, draft] of [
+    [monthStart.toISOString(), currentDraft],
+    [previousMonthWithOffset, previousDraft],
+    [monthStart.toISOString(), foreignDraft],
+  ] as const) {
+    await db.query("UPDATE purchases SET purchased_at=$1 WHERE receipt_draft_id=$2", [date, draft.id]);
+  }
+
+  const own = await readMonthly(accessB);
+  const other = await readMonthly(accessC);
+  assert.deepEqual(own.monthly.map((month) => month.month), expectedMonths);
+  assert.equal(own.monthly[5]?.purchaseCount, 1);
+  assert.equal(own.monthly[4]?.purchaseCount, 1);
+  assert.equal(own.monthly[5]?.receiptTotalMinor, Number(current.printed_total_minor));
+  assert.equal(own.monthly[4]?.receiptTotalMinor, Number(previous.printed_total_minor));
+  assert.equal(own.monthly[5]?.confirmedLineCount, Number(current.confirmed_line_count));
+  assert.equal(own.monthly[5]?.confirmedLineTotalMinor, Number(current.confirmed_line_total_minor));
+  assert.equal(own.monthly[4]?.confirmedLineTotalMinor, Number(previous.confirmed_line_total_minor));
+  assert.equal(
+    own.monthly[4]?.receiptLineDifferenceMinor,
+    Number(previous.printed_total_minor) - Number(previous.confirmed_line_total_minor),
+  );
+  assert.ok(own.monthly.slice(0, 4).every((month) => month.purchaseCount === 0));
+  assert.equal(other.monthly[5]?.purchaseCount, 1);
+  assert.equal(other.monthly[5]?.receiptTotalMinor, Number(foreign.printed_total_minor));
+  assert.equal(other.monthly[4]?.purchaseCount, 0);
+
+  await db.query("UPDATE purchases SET purchased_at=$1 WHERE receipt_draft_id=$2", [
+    new Date(oldestMonthStart.getTime() - 1).toISOString(), previousDraft.id,
+  ]);
+  const outsideWindow = await readMonthly(accessA);
+  assert.equal(outsideWindow.purchaseCount, 2);
+  assert.equal(outsideWindow.monthly[4]?.purchaseCount, 0);
+  assert.equal(outsideWindow.monthly[5]?.purchaseCount, 1);
+
+  await db.query("UPDATE purchases SET printed_total_minor=NULL WHERE receipt_draft_id=$1", [previousDraft.id]);
+  const incomplete = await readMonthly(accessA);
+  assert.equal(incomplete.purchaseCount, 1);
+  assert.equal(incomplete.receiptTotalMinor, Number(current.printed_total_minor));
+  assert.equal(incomplete.monthly[5]?.purchaseCount, 1);
+});
+
 test("alias learning and alias rejection stay household-scoped", async (context) => {
   const { app, db } = await createHarness();
   context.after(() => app.close());

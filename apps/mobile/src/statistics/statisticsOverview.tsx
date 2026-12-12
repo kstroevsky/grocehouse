@@ -10,6 +10,16 @@ import { euro, quantity } from "../ui/displayFormatting";
 type StatisticUnit = HouseholdStatisticsQuantity["unit"];
 
 const statisticUnits: StatisticUnit[] = ["piece", "g", "ml"];
+const monthNames = [
+  "January", "February", "March", "April", "May", "June",
+  "July", "August", "September", "October", "November", "December",
+];
+
+function spendingMonthTitle(month: string): string {
+  const [year, value] = month.split("-");
+  const title = monthNames[Number(value) - 1];
+  return title && year ? `${title} ${year}` : month;
+}
 
 function statisticUnitTitle(unit: StatisticUnit): string {
   if (unit === "piece") return "Pieces";
@@ -159,6 +169,8 @@ export function StatisticsOverview(props: {
     0,
   );
   const spendingDifference = props.statistics.spending.receiptLineDifferenceMinor;
+  const monthlySpending = props.statistics.spending.monthly;
+  const monthlyMaximum = Math.max(0, ...(monthlySpending?.map((month) => month.receiptTotalMinor) ?? []));
   const outcomeUnits = statisticUnits.filter((unit) => (
     props.statistics.foodUse.some((item) => item.unit === unit)
     || props.statistics.waste.some((item) => item.unit === unit)
@@ -198,6 +210,35 @@ export function StatisticsOverview(props: {
           {differenceLabel}
         </Text>
       </View>
+
+      {monthlySpending ? (
+        <View style={styles.statisticsSummaryCard}>
+          <Text style={styles.strong}>Monthly receipt spending</Text>
+          <Text style={styles.note}>Last six calendar months in UTC, using purchase dates. Includes receipts with recorded printed totals.</Text>
+          {monthlySpending.every((month) => month.purchaseCount === 0) ? (
+            <Text style={styles.note}>No recorded receipt totals in the last six UTC calendar months.</Text>
+          ) : monthlySpending.map((month) => {
+            const title = spendingMonthTitle(month.month);
+            const difference = month.receiptLineDifferenceMinor;
+            return (
+              <View key={month.month} style={styles.statisticOutcomeGroup}>
+                <StatisticBar
+                  label={`Receipt spend · ${title}`}
+                  displayValue={`${euro(month.receiptTotalMinor)} · ${month.purchaseCount} receipt${month.purchaseCount === 1 ? "" : "s"}`}
+                  value={month.receiptTotalMinor}
+                  maximum={monthlyMaximum}
+                />
+                <Text
+                  style={difference === 0 ? styles.note : styles.warningText}
+                  accessibilityLabel={`${title}. Confirmed lines ${euro(month.confirmedLineTotalMinor)} from ${month.confirmedLineCount} line${month.confirmedLineCount === 1 ? "" : "s"}. Receipt and line difference ${euro(difference)}.`}
+                >
+                  {`Confirmed lines ${euro(month.confirmedLineTotalMinor)} · Difference ${euro(difference)}`}
+                </Text>
+              </View>
+            );
+          })}
+        </View>
+      ) : null}
 
       <View style={styles.statisticsSummaryCard}>
         <Text style={styles.strong}>Food outcomes</Text>

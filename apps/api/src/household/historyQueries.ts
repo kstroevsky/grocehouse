@@ -405,6 +405,41 @@ export async function householdStatistics(db: DatabaseSession, householdId: stri
   const receiptTotalMinor = Number(spending?.receipt_total_minor ?? 0);
   const confirmedLineTotalMinor = Number(spending?.confirmed_line_total_minor ?? 0);
 
+  // Calendar months use UTC because households do not yet have a stored time zone.
+  // Keep the buckets and the purchase bounds in UTC regardless of the database session zone.
+  const monthlySpendingResult = await db.query<{
+    month: string;
+    purchase_count: number | string;
+    confirmed_line_count: number | string;
+    receipt_total_minor: number | string;
+    confirmed_line_total_minor: number | string;
+  } & Record<string, unknown>>(
+    `SELECT to_char(months.month_start, 'YYYY-MM') AS month,
+            count(p.id)::int AS purchase_count,
+            coalesce(sum(lines.line_count), 0)::int AS confirmed_line_count,
+            coalesce(sum(p.printed_total_minor), 0)::bigint AS receipt_total_minor,
+            coalesce(sum(lines.paid_minor), 0)::bigint AS confirmed_line_total_minor
+       FROM generate_series(
+         date_trunc('month', now() AT TIME ZONE 'UTC') - interval '5 months',
+         date_trunc('month', now() AT TIME ZONE 'UTC'),
+         interval '1 month'
+       ) AS months(month_start)
+       LEFT JOIN purchases p
+         ON p.household_id=$1
+        AND p.printed_total_minor IS NOT NULL
+        AND p.purchased_at >= months.month_start AT TIME ZONE 'UTC'
+        AND p.purchased_at < (months.month_start + interval '1 month') AT TIME ZONE 'UTC'
+       LEFT JOIN LATERAL (
+         SELECT count(*)::int AS line_count,
+                coalesce(sum(paid_minor), 0)::bigint AS paid_minor
+           FROM purchase_lines
+          WHERE purchase_id=p.id
+       ) lines ON TRUE
+      GROUP BY months.month_start
+      ORDER BY months.month_start`,
+    [householdId],
+  );
+
   const movementResult = await db.query<{
     kind: "consume" | "discard";
     normalized_unit: "piece" | "g" | "ml";
@@ -636,6 +671,18 @@ export async function householdStatistics(db: DatabaseSession, householdId: stri
       receiptTotalMinor,
       confirmedLineTotalMinor,
       receiptLineDifferenceMinor: receiptTotalMinor - confirmedLineTotalMinor,
+      monthly: monthlySpendingResult.rows.map((row) => {
+        const monthReceiptMinor = Number(row.receipt_total_minor);
+        const monthLineMinor = Number(row.confirmed_line_total_minor);
+        return {
+          month: row.month,
+          purchaseCount: Number(row.purchase_count),
+          confirmedLineCount: Number(row.confirmed_line_count),
+          receiptTotalMinor: monthReceiptMinor,
+          confirmedLineTotalMinor: monthLineMinor,
+          receiptLineDifferenceMinor: monthReceiptMinor - monthLineMinor,
+        };
+      }),
     },
     foodUse: movementTotals("consume"),
     waste: movementTotals("discard"),

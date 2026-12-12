@@ -205,6 +205,15 @@ export interface HouseholdStatistics {
     receiptTotalMinor: number;
     confirmedLineTotalMinor: number;
     receiptLineDifferenceMinor: number;
+    /** Six most recent UTC calendar months, oldest first, including months with no receipts. */
+    monthly?: Array<{
+      month: string; // YYYY-MM, UTC purchase date
+      purchaseCount: number;
+      confirmedLineCount: number;
+      receiptTotalMinor: number;
+      confirmedLineTotalMinor: number;
+      receiptLineDifferenceMinor: number;
+    }>;
   };
   foodUse: HouseholdStatisticsQuantity[];
   waste: HouseholdStatisticsQuantity[];

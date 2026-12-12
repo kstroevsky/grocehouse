@@ -113,6 +113,50 @@ test("waste reason breakdown handles no movements and older server responses", (
   expect(screen.queryByText("Why food was discarded")).toBeNull();
 });
 
+test("monthly receipt trend shows UTC year boundaries, empty months and exact line differences", () => {
+  const statistics = statisticsFixture();
+  statistics.spending.monthly = [
+    {
+      month: "2025-12", purchaseCount: 0, confirmedLineCount: 0,
+      receiptTotalMinor: 0, confirmedLineTotalMinor: 0, receiptLineDifferenceMinor: 0,
+    },
+    {
+      month: "2026-01", purchaseCount: 2, confirmedLineCount: 3,
+      receiptTotalMinor: 1000, confirmedLineTotalMinor: 750, receiptLineDifferenceMinor: 250,
+    },
+  ];
+
+  render(<StatisticsOverview statistics={statistics} pantry={[]} />);
+
+  expect(screen.getByText("Monthly receipt spending")).toBeTruthy();
+  expect(screen.getByText("Last six calendar months in UTC, using purchase dates. Includes receipts with recorded printed totals.")).toBeTruthy();
+  expect(screen.getByLabelText(/^Receipt spend · December 2025\. 0,00.*0 receipts$/)).toBeTruthy();
+  expect(screen.getByLabelText(/^Receipt spend · January 2026\. 10,00.*2 receipts$/)).toBeTruthy();
+  expect(screen.getByLabelText(/^January 2026\. Confirmed lines 7,50.*from 3 lines\. Receipt and line difference 2,50/)).toBeTruthy();
+  expect(screen.getByLabelText(/^Receipt spend\. 10,00/)).toBeTruthy();
+});
+
+test("monthly trend handles empty evidence and older server responses", () => {
+  const statistics = statisticsFixture();
+  statistics.spending.monthly = [{
+    month: "2026-12", purchaseCount: 0, confirmedLineCount: 0,
+    receiptTotalMinor: 0, confirmedLineTotalMinor: 0, receiptLineDifferenceMinor: 0,
+  }];
+  const view = render(<StatisticsOverview statistics={statistics} pantry={[]} />);
+  expect(screen.getByText("No recorded receipt totals in the last six UTC calendar months.")).toBeTruthy();
+
+  statistics.spending.monthly = [{
+    month: "2026-12", purchaseCount: 1, confirmedLineCount: 1,
+    receiptTotalMinor: 500, confirmedLineTotalMinor: 500, receiptLineDifferenceMinor: 0,
+  }];
+  view.rerender(<StatisticsOverview statistics={statistics} pantry={[]} />);
+  expect(screen.getByLabelText(/^December 2026\. Confirmed lines 5,00.*from 1 line\. /)).toBeTruthy();
+
+  delete statistics.spending.monthly;
+  view.rerender(<StatisticsOverview statistics={statistics} pantry={[]} />);
+  expect(screen.queryByText("Monthly receipt spending")).toBeNull();
+});
+
 test("statistics overview requests missing information without replacing partial results", () => {
   const statistics = statisticsFixture();
   statistics.availableNutrition = {
