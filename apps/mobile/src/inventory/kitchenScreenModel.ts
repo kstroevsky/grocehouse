@@ -71,6 +71,32 @@ export function matchingPantryLots(items: readonly PantryItem[], search: string,
   );
 }
 
+export function pantryPriorityDate(item: PantryItem) {
+  return item.effectiveExpiry?.date ?? item.printedExpiry?.date;
+}
+
+export function pantryNeedsAttention(item: PantryItem, today: string) {
+  const assessment = item.freshnessAssessment?.assessment;
+  if (assessment === "use_soon" || assessment === "spoiled") return true;
+  const expiry = pantryPriorityDate(item);
+  if (!expiry) return false;
+  const sevenDaysAhead = new Date(`${today}T12:00:00.000Z`);
+  sevenDaysAhead.setUTCDate(sevenDaysAhead.getUTCDate() + 7);
+  return expiry <= sevenDaysAhead.toISOString().slice(0, 10);
+}
+
+export function pantryLotsByExpiry(items: readonly PantryItem[]) {
+  return items.map((item, index) => ({ item, index }))
+    .sort((left, right) => {
+      const a = pantryPriorityDate(left.item);
+      const b = pantryPriorityDate(right.item);
+      if (!a) return b ? 1 : left.index - right.index;
+      if (!b) return -1;
+      return a.localeCompare(b) || left.index - right.index;
+    })
+    .map(({ item }) => item);
+}
+
 export function expiryInputState(input: string | undefined) {
   const value = input ?? "";
   return {

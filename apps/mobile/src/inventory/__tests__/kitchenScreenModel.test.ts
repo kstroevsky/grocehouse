@@ -10,6 +10,9 @@ import {
   isCalendarDate,
   kitchenRecoveryAction,
   matchingPantryLots,
+  pantryLotsByExpiry,
+  pantryNeedsAttention,
+  pantryPriorityDate,
   pantryProductGroups,
   reviewedStocktakeCount,
   runtimeStatus,
@@ -64,6 +67,37 @@ test("pantry groups exact product identity and keeps incompatible units separate
   assert.deepEqual(matchingPantryLots([
     { ...pantry[0], storeName: "München Markt" }, pantry[1],
   ], "  MÜNCHEN ", null).map((item) => item.lotId), ["a"]);
+});
+
+test("pantry attention and expiry ordering use source dates without changing input lots", () => {
+  const lot = (lotId: string, expiry?: string) => ({
+    lotId, productId: lotId, displayName: lotId, acquired: 1, remaining: 1,
+    unit: "piece" as const,
+    ...(expiry ? { effectiveExpiry: { date: expiry, basis: ["printed_expiry" as const] } } : {}),
+  });
+  const pantry = [lot("undated"), lot("late", "2026-12-22"), lot("expired", "2026-12-11"),
+    lot("soon", "2026-12-19"), lot("same", "2026-12-19")];
+  assert.deepEqual(pantryLotsByExpiry(pantry).map((item) => item.lotId),
+    ["expired", "soon", "same", "late", "undated"]);
+  assert.deepEqual(pantry.map((item) => item.lotId), ["undated", "late", "expired", "soon", "same"]);
+  assert.equal(pantryPriorityDate({ ...pantry[0], printedExpiry: {
+    date: "2026-12-18", source: "manual", observedAt: "2026-12-12T10:00:00Z",
+  } }), "2026-12-18");
+  assert.equal(pantryNeedsAttention(pantry[0], "2026-12-12"), false);
+  assert.equal(pantryNeedsAttention(pantry[1], "2026-12-12"), false);
+  assert.equal(pantryNeedsAttention(pantry[2], "2026-12-12"), true);
+  assert.equal(pantryNeedsAttention(pantry[3], "2026-12-12"), true);
+  assert.equal(pantryNeedsAttention({ ...pantry[0], printedExpiry: {
+    date: "2026-12-19", source: "manual", observedAt: "2026-12-12T10:00:00Z",
+  } }, "2026-12-12"), true);
+  assert.equal(pantryNeedsAttention(lot("leap", "2028-03-07"), "2028-02-29"), true);
+  assert.equal(pantryNeedsAttention(lot("after-leap", "2028-03-08"), "2028-02-29"), false);
+  assert.equal(pantryNeedsAttention({ ...pantry[0], freshnessAssessment: {
+    assessment: "spoiled", assessedAt: "2026-12-12T10:00:00Z",
+  } }, "2026-12-12"), true);
+  assert.equal(pantryNeedsAttention({ ...pantry[0], freshnessAssessment: {
+    assessment: "use_soon", assessedAt: "2026-12-12T10:00:00Z",
+  } }, "2026-12-12"), true);
 });
 
 test("calendar-date validation remains strict and expiry input trims before validation", () => {

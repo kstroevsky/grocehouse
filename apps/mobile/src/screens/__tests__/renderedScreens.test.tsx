@@ -1702,6 +1702,32 @@ test("kitchen searches and focuses exact product lots with unit-safe totals and 
   expect(onApplyCorrection).not.toHaveBeenCalled();
 });
 
+test("kitchen expiry priority and attention filters compose without stock changes", () => {
+  const pantry = Array.from({ length: 7 }, (_, index) => pantryItem(index + 1));
+  pantry[1] = { ...pantry[1], effectiveExpiry: { date: "2099-12-11", basis: ["printed_expiry"] } };
+  pantry[5] = { ...pantry[5], effectiveExpiry: { date: "2099-12-10", basis: ["printed_expiry"] } };
+  pantry[2] = { ...pantry[2], freshnessAssessment: { assessment: "use_soon", assessedAt: "2026-12-12T11:00:00Z" } };
+  pantry[4] = { ...pantry[4], freshnessAssessment: { assessment: "spoiled", assessedAt: "2026-12-12T11:00:00Z" } };
+  const onStockAction = jest.fn();
+  render(<KitchenScreen {...kitchenProps({ pantry, onStockAction })} />);
+
+  fireEvent.press(screen.getByRole("button", { name: "Sort pantry by soonest expiry" }));
+  expect(screen.getByRole("button", { name: "Sort pantry by soonest expiry" }).props.accessibilityState.selected).toBe(true);
+  expect(screen.getAllByRole("button", { name: /View product details for/ })[0].props.accessibilityLabel)
+    .toBe("View product details for Pantry item 6");
+  fireEvent.press(screen.getByRole("button", { name: "Show pantry lots needing attention" }));
+  expect(screen.getByRole("button", { name: "Show pantry lots needing attention" }).props.accessibilityState.selected).toBe(true);
+  expect(screen.getByText("Showing 2 of 2 matching pantry lots")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "View product details for Pantry item 6" })).toBeNull();
+  fireEvent.changeText(screen.getByLabelText("Search pantry by product or store"), "Pantry item 5");
+  expect(screen.getByText("Showing 1 of 1 matching pantry lots")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Clear pantry filters" }));
+  expect(screen.getByRole("button", { name: "Sort pantry by soonest expiry" }).props.accessibilityState.selected).toBe(false);
+  expect(screen.getByRole("button", { name: "Show pantry lots needing attention" }).props.accessibilityState.selected).toBe(false);
+  expect(screen.getByText("Showing 5 of 7 matching pantry lots")).toBeTruthy();
+  expect(onStockAction).not.toHaveBeenCalled();
+});
+
 test("kitchen quick fractions consume a portion of the selected lot's remaining amount", () => {
   const lot = { ...pantryItem(1), acquired: 12, remaining: 12 };
   const onStockAction = jest.fn();

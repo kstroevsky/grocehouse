@@ -18,6 +18,8 @@ import {
   freshnessLabel,
   kitchenRecoveryAction,
   matchingPantryLots,
+  pantryLotsByExpiry,
+  pantryNeedsAttention,
   pantryProductGroups,
   reviewedStocktakeCount,
   runtimeStatus,
@@ -72,10 +74,20 @@ export function KitchenScreen(props: KitchenScreenProps) {
   const [pantrySearch, setPantrySearch] = useState("");
   const [focusedProductId, setFocusedProductId] = useState<string | null>(null);
   const [visiblePantryCount, setVisiblePantryCount] = useState(5);
+  const [sortPantryByExpiry, setSortPantryByExpiry] = useState(false);
+  const [attentionOnly, setAttentionOnly] = useState(false);
   const productGroups = pantryProductGroups(props.pantry);
   const activeProductId = productGroups.some((group) => group.productId === focusedProductId)
     ? focusedProductId : null;
-  const matchingLots = matchingPantryLots(props.pantry, pantrySearch, activeProductId);
+  const now = new Date();
+  const localToday = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+  const searchedLots = matchingPantryLots(props.pantry, pantrySearch, activeProductId);
+  const attentionFilteredLots = attentionOnly
+    ? searchedLots.filter((item) => pantryNeedsAttention(item, localToday))
+    : searchedLots;
+  const matchingLots = sortPantryByExpiry
+    ? pantryLotsByExpiry(attentionFilteredLots)
+    : attentionFilteredLots;
   const failedOperation = props.failedOperations[0];
   const recoveryAction = failedOperation
     ? kitchenRecoveryAction(failedOperation.kind, Boolean(props.stocktake))
@@ -224,11 +236,32 @@ export function KitchenScreen(props: KitchenScreenProps) {
               onChangeText={(text) => { setPantrySearch(text); setVisiblePantryCount(5); }}
               style={styles.productSearch}
             />
-            {(pantrySearch.length > 0 || activeProductId !== null) ? (
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Sort pantry by soonest expiry"
+                accessibilityState={{ selected: sortPantryByExpiry }}
+                style={[styles.choiceButton, sortPantryByExpiry && styles.choiceButtonSelected, { flexGrow: 1 }]}
+                onPress={() => { setSortPantryByExpiry((current) => !current); setVisiblePantryCount(5); }}
+              >
+                <Text style={styles.strong}>Soonest expiry first</Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Show pantry lots needing attention"
+                accessibilityState={{ selected: attentionOnly }}
+                style={[styles.choiceButton, attentionOnly && styles.choiceButtonSelected, { flexGrow: 1 }]}
+                onPress={() => { setAttentionOnly((current) => !current); setVisiblePantryCount(5); }}
+              >
+                <Text style={styles.strong}>Needs attention</Text>
+              </Pressable>
+            </View>
+            <Text style={styles.note}>Attention includes dated lots expiring within seven days or previously, plus lots checked as use soon or spoiled. Undated lots remain visible when sorting.</Text>
+            {(pantrySearch.length > 0 || activeProductId !== null || sortPantryByExpiry || attentionOnly) ? (
               <Button
                 label="Clear pantry filters"
                 secondary
-                onPress={() => { setPantrySearch(""); setFocusedProductId(null); setVisiblePantryCount(5); }}
+                onPress={() => { setPantrySearch(""); setFocusedProductId(null); setSortPantryByExpiry(false); setAttentionOnly(false); setVisiblePantryCount(5); }}
               />
             ) : null}
             <Text style={styles.note}>Showing {Math.min(visiblePantryCount, matchingLots.length)} of {matchingLots.length} matching pantry lots</Text>
