@@ -21,6 +21,7 @@ import {
   eatPreparedDish,
   freezePreparedDish,
   fetchPreparedDishes,
+  fetchCompletedPreparedDishPage,
   fetchRecipeVersion,
   fetchRecipeVersionGraph,
   fetchRecipes,
@@ -623,10 +624,25 @@ test("preparation transport lists prepared dishes", async () => {
 
   await withFetch(() => jsonResponse({ preparations: [preparedDish] }), async (requests) => {
     assert.deepEqual(await fetchPreparedDishes(), [preparedDish]);
-    assert.equal(requests.length, 1);
+    assert.deepEqual(await fetchPreparedDishes("active"), [preparedDish]);
+    assert.equal(requests.length, 2);
     assert.ok(requestUrl(requests[0]).pathname.endsWith("/preparations"));
+    assert.equal(requestUrl(requests[1]).searchParams.get("state"), "active");
     assert.equal(requests[0].init?.method, undefined);
     assert.equal(requests[0].init?.body, undefined);
+  });
+});
+
+test("completed preparations are fetched in bounded cursor pages", async () => {
+  const response = { preparations: [], nextCursor: '["2026-12-10T12:00:00.000Z","dish/#1"]' };
+  await withFetch(() => jsonResponse(response), async (requests) => {
+    assert.deepEqual(await fetchCompletedPreparedDishPage(5), response);
+    assert.deepEqual(await fetchCompletedPreparedDishPage(5, response.nextCursor), response);
+    assert.equal(requests.length, 2);
+    assert.equal(requestUrl(requests[0]).searchParams.get("state"), "completed");
+    assert.equal(requestUrl(requests[0]).searchParams.get("limit"), "5");
+    assert.equal(requestUrl(requests[1]).searchParams.get("cursor"), response.nextCursor);
+    assert.equal(requests[1].init?.method, undefined);
   });
 });
 

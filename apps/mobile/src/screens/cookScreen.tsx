@@ -47,6 +47,10 @@ interface CookScreenProps {
   recipes: RecipeSummary[];
   recipeSuggestions?: RecipePreview[];
   preparedDishes: PreparedDishSummary[];
+  completedDishesHasMore?: boolean;
+  completedDishesLoading?: boolean;
+  completedDishesError?: string | null;
+  onLoadMoreCompletedDishes?(): Promise<boolean>;
   preparedDishHistory?: {
     preparationId: string;
     detail: PreparedDishDetail | null;
@@ -727,7 +731,7 @@ export function CookScreen(props: CookScreenProps) {
         })}
 
         <Text style={styles.sectionTitle}>Completed dishes</Text>
-        {completedPreparedDishes.length === 0 ? (
+        {completedPreparedDishes.length === 0 && !props.completedDishesError && !props.completedDishesLoading ? (
           <Text style={styles.empty}>No completed dishes yet.</Text>
         ) : null}
         {completedPreparedDishes.slice(0, completedDishesVisible).map((dish) => {
@@ -751,12 +755,31 @@ export function CookScreen(props: CookScreenProps) {
             </View>
           );
         })}
-        {completedPreparedDishes.length > completedDishesVisible ? (
+        {props.completedDishesLoading ? <Text style={styles.note}>Loading completed dishes…</Text> : null}
+        {props.completedDishesError ? (
+          <Text accessibilityRole="alert" style={styles.warningText}>
+            Could not load completed dishes · {props.completedDishesError}
+          </Text>
+        ) : null}
+        {completedPreparedDishes.length > completedDishesVisible || props.completedDishesHasMore || props.completedDishesError ? (
           <SmallButton
-            label="Show more completed dishes"
-            text={`Show more completed dishes (${completedPreparedDishes.length - completedDishesVisible} remaining)`}
-            disabled={props.busy}
-            onPress={() => setCompletedDishesVisible((count) => count + 5)}
+            label={props.completedDishesError ? "Retry completed dishes" : "Show more completed dishes"}
+            text={props.completedDishesError
+              ? "Retry completed dishes"
+              : completedPreparedDishes.length > completedDishesVisible
+                ? `Show more completed dishes (${completedPreparedDishes.length - completedDishesVisible} remaining)`
+                : "Show more completed dishes"}
+            disabled={props.busy || props.completedDishesLoading ||
+              (completedPreparedDishes.length <= completedDishesVisible && !props.onLoadMoreCompletedDishes)}
+            onPress={() => {
+              if (completedPreparedDishes.length > completedDishesVisible) {
+                setCompletedDishesVisible((count) => count + 5);
+              } else {
+                void props.onLoadMoreCompletedDishes?.().then((loaded) => {
+                  if (loaded) setCompletedDishesVisible((count) => count + 5);
+                });
+              }
+            }}
           />
         ) : null}
 

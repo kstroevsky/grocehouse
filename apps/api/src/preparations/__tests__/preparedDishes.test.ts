@@ -99,6 +99,127 @@ async function cookPreparedDish(app: Awaited<ReturnType<typeof createTestServer>
   return cooked.json<{ result: { preparationId: string; outputLotId: string } }>().result;
 }
 
+test("preparation history pages are bounded, ordered, validated and household-scoped", async (context) => {
+  const { app, db } = await createTestServer();
+  context.after(() => app.close());
+  await seed(db);
+  const first = await cookPreparedDish(app);
+  const completedIds = [first.preparationId];
+
+  const closeDish = async (preparationId: string, index: number) => {
+    const response = await app.inject({
+      method: "POST",
+      url: `/preparations/${encodeURIComponent(preparationId)}/close`,
+      headers: headers(),
+      payload: {
+        operationId: `page-close-${index}`,
+        expectedRemaining: 2,
+        eventAt: `2026-11-2${index + 1}T15:00:00.000Z`,
+      },
+    });
+    assert.equal(response.statusCode, 200, response.body);
+  };
+  await closeDish(first.preparationId, 0);
+
+  for (let index = 1; index <= 3; index += 1) {
+    const lotId = `lot:prepared-flour-page-${index}`;
+    await db.query(
+      `INSERT INTO stock_lots(id, household_id, product_id, purchase_line_id, acquired_quantity,
+         remaining_quantity, normalized_unit)
+       VALUES($1,$2,'product:prepared-flour',NULL,100,100,'g')`,
+      [lotId, householdId],
+    );
+    const response = await app.inject({
+      method: "POST",
+      url: `/recipes/${encodeURIComponent("recipe:prepared-pancakes")}/versions/1/cook`,
+      headers: headers(),
+      payload: {
+        operationId: `page-cook-${index}`,
+        servings: 2,
+        inputs: [{
+          ingredientPath: ["flour"], lotId, expectedRemaining: 100, quantity: 100, unit: "g",
+        }],
+        output: { displayName: `Page dish ${index}`, quantity: 2, unit: "piece", location: "fridge" },
+        eventAt: `2026-11-2${index + 1}T12:00:00.000Z`,
+      },
+    });
+    assert.equal(response.statusCode, 200, response.body);
+    const preparationId = response.json<{ result: { preparationId: string } }>().result.preparationId;
+    if (index < 3) {
+      await closeDish(preparationId, index);
+      completedIds.push(preparationId);
+    }
+  }
+
+  // The cursor must preserve microseconds and break exact timestamp ties by ID.
+  for (const [index, preparationId] of completedIds.entries()) {
+    await db.query("UPDATE recipe_preparations SET prepared_at=$2::timestamptz WHERE id=$1", [
+      preparationId,
+      index < 2 ? "2026-11-21T12:00:00.123456Z" : "2026-11-21T12:00:00.123455Z",
+    ]);
+  }
+
+  const legacy = await app.inject({ method: "GET", url: "/preparations", headers: headers() });
+  assert.equal(legacy.statusCode, 200, legacy.body);
+  assert.equal(legacy.json<{ preparations: unknown[] }>().preparations.length, 4);
+
+  const active = await app.inject({ method: "GET", url: "/preparations?state=active", headers: headers() });
+  assert.equal(active.statusCode, 200, active.body);
+  assert.equal(active.json<{ preparations: unknown[] }>().preparations.length, 1);
+
+  const firstPage = await app.inject({ method: "GET", url: "/preparations?state=completed&limit=2", headers: headers() });
+  assert.equal(firstPage.statusCode, 200, firstPage.body);
+  const pageOne = firstPage.json<{ preparations: Array<{ preparationId: string; active: boolean }>; nextCursor: string | null }>();
+  assert.equal(pageOne.preparations.length, 2);
+  assert.ok(pageOne.preparations.every((dish) => !dish.active));
+  assert.ok(pageOne.nextCursor);
+  assert.deepEqual(pageOne.preparations.map((dish) => dish.preparationId),
+    completedIds.slice(0, 2).sort((a, b) => b.localeCompare(a)));
+  assert.equal(JSON.parse(pageOne.nextCursor)[0], "2026-11-21T12:00:00.123456Z");
+
+  const secondPage = await app.inject({
+    method: "GET",
+    url: `/preparations?state=completed&limit=2&cursor=${encodeURIComponent(pageOne.nextCursor)}`,
+    headers: headers(),
+  });
+  assert.equal(secondPage.statusCode, 200, secondPage.body);
+  const pageTwo = secondPage.json<{ preparations: Array<{ preparationId: string }>; nextCursor: string | null }>();
+  assert.equal(pageTwo.preparations.length, 1);
+  assert.equal(pageTwo.preparations[0]!.preparationId, completedIds[2]);
+  assert.equal(pageTwo.nextCursor, null);
+  assert.equal(new Set([...pageOne.preparations, ...pageTwo.preparations].map((dish) => dish.preparationId)).size, 3);
+
+  const exhausted = await app.inject({
+    method: "GET",
+    url: `/preparations?state=completed&limit=2&cursor=${encodeURIComponent(JSON.stringify(["2026-11-21T00:00:00.000000Z", "none"]))}`,
+    headers: headers(),
+  });
+  assert.equal(exhausted.statusCode, 200, exhausted.body);
+  assert.deepEqual(exhausted.json(), { preparations: [], nextCursor: null });
+
+  await db.query("INSERT INTO households(id, display_name) VALUES('household:prepared-other','Other')");
+  await db.query("INSERT INTO members(id, display_name) VALUES('member:prepared-other','Other')");
+  await db.query("INSERT INTO household_memberships(household_id,member_id) VALUES('household:prepared-other','member:prepared-other')");
+  const foreign = await app.inject({
+    method: "GET", url: "/preparations?state=completed&limit=2",
+    headers: { "x-groceries-household-id": "household:prepared-other", "x-groceries-member-id": "member:prepared-other" },
+  });
+  assert.equal(foreign.statusCode, 200, foreign.body);
+  assert.deepEqual(foreign.json(), { preparations: [], nextCursor: null });
+
+  for (const suffix of ["?limit=2", "?state=completed", "?state=completed&limit=0", "?state=completed&limit=51",
+    "?state=completed&limit=2&cursor=garbage", "?state=completed&cursor=missing-limit",
+    ...[
+      ["2026-02-31T12:00:00.000000Z", "id"],
+      ["2026-11-21T12:00:00.123Z", "id"],
+      ["2026-11-21T12:00:00.123456Z", "x".repeat(501)],
+    ].map((tuple) => `?state=completed&limit=2&cursor=${encodeURIComponent(JSON.stringify(tuple))}`),
+    `?state=completed&limit=2&cursor=${"a".repeat(1501)}`]) {
+    const response = await app.inject({ method: "GET", url: `/preparations${suffix}`, headers: headers() });
+    assert.equal(response.statusCode, 400, `${suffix}: ${response.body}`);
+  }
+});
+
 test("prepared dishes record assigned meals and closure on the stock ledger with safe replay and undo", async (context) => {
   const { app, db } = await createTestServer();
   context.after(() => app.close());

@@ -98,9 +98,21 @@ export interface PreparedDishFreezeResult {
   frozenByMemberId: string;
 }
 
-export async function fetchPreparedDishes(): Promise<PreparedDishSummary[]> {
-  const response = await requestJson<{ preparations: PreparedDishSummary[] }>("/preparations");
+export async function fetchPreparedDishes(state?: "active"): Promise<PreparedDishSummary[]> {
+  const response = await requestJson<{ preparations: PreparedDishSummary[] }>(
+    state ? `/preparations?state=${state}` : "/preparations",
+  );
   return response.preparations;
+}
+
+export interface PreparedDishPage {
+  preparations: PreparedDishSummary[];
+  nextCursor: string | null;
+}
+
+export function fetchCompletedPreparedDishPage(limit: number, cursor?: string): Promise<PreparedDishPage> {
+  const query = `state=completed&limit=${limit}${cursor === undefined ? "" : `&cursor=${encodeURIComponent(cursor)}`}`;
+  return requestJson<PreparedDishPage>(`/preparations?${query}`);
 }
 
 export async function fetchPreparedDish(preparationId: string): Promise<PreparedDishDetail> {

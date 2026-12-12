@@ -16,6 +16,7 @@ import {
   fetchHouseholdStatistics,
   fetchPantry,
   fetchPreparedDishes,
+  fetchCompletedPreparedDishPage,
   fetchRecipeVersion,
   fetchRecipeVersionGraph,
   fetchRecipes,
@@ -114,6 +115,7 @@ jest.mock("../src/api/preparations", () => ({
   closePreparedDish: jest.fn(),
   eatPreparedDish: jest.fn(),
   fetchPreparedDishes: jest.fn(),
+  fetchCompletedPreparedDishPage: jest.fn(),
   freezePreparedDish: jest.fn(),
 }));
 jest.mock("../src/household/mobileHouseholdRuntime", () => ({ createMobileHouseholdRuntime: jest.fn() }));
@@ -340,6 +342,8 @@ beforeEach(() => {
     },
   });
   jest.mocked(fetchPreparedDishes).mockResolvedValue([preparedDish]);
+  jest.mocked(fetchCompletedPreparedDishPage).mockReset();
+  jest.mocked(fetchCompletedPreparedDishPage).mockResolvedValue({ preparations: [], nextCursor: null });
   jest.mocked(fetchRecipeVersion).mockImplementation(async (recipeId, version) => ({
     id: recipeId,
     version,
@@ -826,6 +830,87 @@ test("App entry flow wires navigation through every rendered mobile screen", asy
   expect(invalidateProductRequests).toHaveBeenCalledTimes(1);
   expect(screen.getByRole("header", { name: "Kitchen" })).toBeTruthy();
 }, 20_000);
+
+test("Cook loads completed dish history in server pages while retaining active dishes", async () => {
+  const completed = Array.from({ length: 6 }, (_, index): PreparedDishSummary => ({
+    ...preparedDish,
+    preparationId: `completed-${index + 1}`,
+    outputProductName: `Historical soup ${index + 1}`,
+    remaining: 0,
+    eaten: 1,
+    active: false,
+    explicitlyClosed: false,
+  }));
+  jest.mocked(fetchCompletedPreparedDishPage)
+    .mockResolvedValueOnce({ preparations: completed.slice(0, 5), nextCursor: "cursor/one" })
+    .mockResolvedValueOnce({ preparations: [completed[5]!], nextCursor: null });
+
+  render(<App />);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Cook from pantry" })).toBeEnabled());
+  fireEvent.press(screen.getByRole("button", { name: "Cook from pantry" }));
+  await waitFor(() => expect(screen.getByText("Historical soup 5")).toBeTruthy());
+  expect(fetchPreparedDishes).toHaveBeenCalledWith("active");
+  expect(fetchCompletedPreparedDishPage).toHaveBeenNthCalledWith(1, 5);
+  expect(screen.getByRole("button", { name: "Ate all of Pantry bowl" })).toBeEnabled();
+  expect(screen.queryByText("Historical soup 6")).toBeNull();
+  fireEvent.press(screen.getByRole("button", { name: "Show more completed dishes" }));
+  await waitFor(() => expect(screen.getByText("Historical soup 6")).toBeTruthy());
+  expect(fetchCompletedPreparedDishPage).toHaveBeenNthCalledWith(2, 5, "cursor/one");
+  expect(screen.queryByRole("button", { name: "Show more completed dishes" })).toBeNull();
+});
+
+test("Cook keeps active dishes usable while a failed completed page can be retried", async () => {
+  const completed = {
+    ...preparedDish,
+    preparationId: "completed-retry",
+    outputProductName: "Recovered soup",
+    remaining: 0,
+    active: false,
+  };
+  jest.mocked(fetchCompletedPreparedDishPage)
+    .mockRejectedValueOnce(new Error("Offline"))
+    .mockResolvedValueOnce({ preparations: [completed], nextCursor: null });
+
+  render(<App />);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Cook from pantry" })).toBeEnabled());
+  fireEvent.press(screen.getByRole("button", { name: "Cook from pantry" }));
+  await waitFor(() => expect(screen.getByText(/Could not load completed dishes.*Offline/)).toBeTruthy());
+  expect(screen.getByRole("button", { name: "Ate all of Pantry bowl" })).toBeEnabled();
+  fireEvent.press(screen.getByRole("button", { name: "Retry completed dishes" }));
+  await waitFor(() => expect(screen.getByText("Recovered soup")).toBeTruthy());
+  expect(fetchCompletedPreparedDishPage).toHaveBeenNthCalledWith(2, 5, undefined);
+  expect(screen.queryByText(/Could not load completed dishes/)).toBeNull();
+});
+
+test("Cook retries a later completed page without losing already loaded dishes", async () => {
+  const completed = Array.from({ length: 6 }, (_, index): PreparedDishSummary => ({
+    ...preparedDish,
+    preparationId: `page-retry-${index}`,
+    outputProductName: `Page retry soup ${index}`,
+    remaining: 0,
+    active: false,
+  }));
+  jest.mocked(fetchCompletedPreparedDishPage)
+    .mockResolvedValueOnce({ preparations: completed.slice(0, 5), nextCursor: "cursor/retry" })
+    .mockRejectedValueOnce(new Error("Offline on page two"))
+    .mockResolvedValueOnce({ preparations: [completed[5]!], nextCursor: null });
+
+  render(<App />);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Cook from pantry" })).toBeEnabled());
+  fireEvent.press(screen.getByRole("button", { name: "Cook from pantry" }));
+  await waitFor(() => expect(screen.getByText("Page retry soup 4")).toBeTruthy());
+  fireEvent.press(screen.getByRole("button", { name: "Show more completed dishes" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Retry completed dishes" })).toBeEnabled());
+  expect(screen.getByText("Page retry soup 0")).toBeTruthy();
+  expect(screen.queryByText("Page retry soup 5")).toBeNull();
+  expect(screen.getByRole("button", { name: "Ate all of Pantry bowl" })).toBeEnabled();
+
+  fireEvent.press(screen.getByRole("button", { name: "Retry completed dishes" }));
+  await waitFor(() => expect(screen.getByText("Page retry soup 5")).toBeTruthy());
+  expect(fetchCompletedPreparedDishPage).toHaveBeenNthCalledWith(2, 5, "cursor/retry");
+  expect(fetchCompletedPreparedDishPage).toHaveBeenNthCalledWith(3, 5, "cursor/retry");
+  expect(screen.queryByRole("button", { name: "Show more completed dishes" })).toBeNull();
+});
 
 test("recipe shopping retry reuses one operation through reconciliation failure", async () => {
   const shoppingIntent: ShoppingIntent = {

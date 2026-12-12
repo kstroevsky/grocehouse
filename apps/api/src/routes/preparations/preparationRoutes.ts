@@ -11,6 +11,7 @@ import {
   eatPreparedDish,
   freezePreparedDish,
   listPreparedDishes,
+  listPreparedDishPage,
   loadPreparedDish,
 } from "../../preparations/preparedDishes.js";
 
@@ -25,9 +26,47 @@ export function registerPreparationRoutes(
   app: FastifyInstance,
   { db, accessFor, loadPantry, apiError }: PreparationRouteDependencies,
 ): void {
-  app.get("/preparations", async (request) => {
+  app.get<{ Querystring: { state?: string; limit?: string; cursor?: string } }>("/preparations", async (request) => {
     const access = accessFor(request);
-    return { preparations: await listPreparedDishes(db, access.householdId) };
+    const { state, limit, cursor } = request.query;
+    if (state === undefined && limit === undefined && cursor === undefined) {
+      return { preparations: await listPreparedDishes(db, access.householdId) };
+    }
+    if (state !== "active" && state !== "completed") {
+      throw apiError(400, "A valid preparation state is required");
+    }
+    const pageLimit = limit === undefined ? undefined : Number(limit);
+    if (limit !== undefined && (!/^[1-9]\d*$/.test(limit) || !Number.isInteger(pageLimit) || pageLimit! > 50)) {
+      throw apiError(400, "Preparation page limit must be between 1 and 50");
+    }
+    if (state === "completed" && pageLimit === undefined) {
+      throw apiError(400, "Completed preparations require a page limit");
+    }
+    if (cursor !== undefined && (pageLimit === undefined || cursor.length > 1500)) {
+      throw apiError(400, "A valid preparation page cursor and limit are required");
+    }
+    let before: { preparedAt: string; preparationId: string } | undefined;
+    if (cursor !== undefined) {
+      let tuple: unknown;
+      try {
+        tuple = JSON.parse(cursor);
+      } catch {
+        throw apiError(400, "Invalid preparation page cursor");
+      }
+      if (!Array.isArray(tuple) || tuple.length !== 2 ||
+          typeof tuple[0] !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/.test(tuple[0]) ||
+          !Number.isFinite(Date.parse(tuple[0])) ||
+          new Date(tuple[0]).toISOString() !== `${tuple[0].slice(0, 23)}Z` ||
+          typeof tuple[1] !== "string" || tuple[1].length === 0 || tuple[1].length > 500) {
+        throw apiError(400, "Invalid preparation page cursor");
+      }
+      before = { preparedAt: tuple[0], preparationId: tuple[1] };
+    }
+    return listPreparedDishPage(db, access.householdId, {
+      state,
+      ...(pageLimit !== undefined ? { limit: pageLimit } : {}),
+      ...(before ? { before } : {}),
+    });
   });
 
   app.get<{ Params: { preparationId: string } }>("/preparations/:preparationId", async (request) => {

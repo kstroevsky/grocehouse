@@ -18,6 +18,7 @@ import {
   fetchShoppingIntents,
   fetchPreparedDish,
   fetchPreparedDishes,
+  fetchCompletedPreparedDishPage,
   fetchRecipeVersionGraph,
   fetchRecipes,
   lookupDraftLineBarcode,
@@ -250,6 +251,11 @@ function HouseholdApp(props: {
   const [recipes, setRecipes] = useState<RecipeSummary[]>([]);
   const [recipeSuggestions, setRecipeSuggestions] = useState<RecipePreview[]>([]);
   const [preparedDishes, setPreparedDishes] = useState<PreparedDishSummary[]>([]);
+  const [completedDishesNextCursor, setCompletedDishesNextCursor] = useState<string | null>(null);
+  const [completedDishesPageLoading, setCompletedDishesPageLoading] = useState(false);
+  const [completedDishesPageError, setCompletedDishesPageError] = useState<string | null>(null);
+  const completedDishesPageRequestId = useRef(0);
+  const completedDishesPageLoadingRef = useRef(false);
   const [preparedDishHistory, setPreparedDishHistory] = useState<{
     preparationId: string;
     detail: PreparedDishDetail | null;
@@ -389,6 +395,11 @@ function HouseholdApp(props: {
       reconcilePreparedDishes: (dishes, id) => {
         preparationAppliedRef.current = id;
         preparationReadGeneration.current += 1;
+        completedDishesPageRequestId.current += 1;
+        completedDishesPageLoadingRef.current = false;
+        setCompletedDishesNextCursor(null);
+        setCompletedDishesPageLoading(false);
+        setCompletedDishesPageError(null);
         setPreparedDishes(dishes);
         setRecipePreview(null);
         setRecipeSuggestions([]);
@@ -657,6 +668,11 @@ function HouseholdApp(props: {
   function openCookScreen(): void {
     const loadId = ++cookScreenLoadId.current;
     preparedDishHistoryRequestId.current += 1;
+    completedDishesPageRequestId.current += 1;
+    completedDishesPageLoadingRef.current = false;
+    setCompletedDishesNextCursor(null);
+    setCompletedDishesPageLoading(false);
+    setCompletedDishesPageError(null);
     setPreparedDishHistory(null);
     preparationReadGeneration.current += 1;
     setScreen("cook");
@@ -677,15 +693,24 @@ function HouseholdApp(props: {
         if (loadId !== cookScreenLoadId.current) return;
         if (generation !== preparationReadGeneration.current) continue;
         if (needsRecovery) return;
-        const [nextRecipes, nextPreparedDishes, nextHouseholdMembers] = await Promise.all([
+        const [nextRecipes, nextActiveDishes, nextHouseholdMembers, completedPageResult] = await Promise.all([
           fetchRecipes(),
-          fetchPreparedDishes(),
+          fetchPreparedDishes("active"),
           fetchHouseholdMembers(),
+          fetchCompletedPreparedDishPage(5).then(
+            (page) => ({ page, error: null as string | null }),
+            (error: unknown) => ({
+              page: { preparations: [] as PreparedDishSummary[], nextCursor: null },
+              error: error instanceof Error ? error.message : "Could not load completed dishes.",
+            }),
+          ),
         ]);
         if (loadId !== cookScreenLoadId.current) return;
         if (generation !== preparationReadGeneration.current) continue;
         setRecipes(nextRecipes);
-        setPreparedDishes(nextPreparedDishes);
+        setPreparedDishes([...nextActiveDishes, ...completedPageResult.page.preparations]);
+        setCompletedDishesNextCursor(completedPageResult.page.nextCursor);
+        setCompletedDishesPageError(completedPageResult.error);
         setHouseholdMembers(nextHouseholdMembers);
         const suggestions = await previewSavedRecipes(nextRecipes);
         if (loadId !== cookScreenLoadId.current) return;
@@ -693,6 +718,39 @@ function HouseholdApp(props: {
         setRecipeSuggestions(suggestions);
         return;
       }
+    });
+  }
+
+  function loadMoreCompletedDishes(): Promise<boolean> {
+    if (completedDishesPageLoadingRef.current ||
+        (!completedDishesNextCursor && !completedDishesPageError)) return Promise.resolve(false);
+    const requestId = ++completedDishesPageRequestId.current;
+    const loadId = cookScreenLoadId.current;
+    const generation = preparationReadGeneration.current;
+    completedDishesPageLoadingRef.current = true;
+    setCompletedDishesPageLoading(true);
+    setCompletedDishesPageError(null);
+    return fetchCompletedPreparedDishPage(5, completedDishesNextCursor ?? undefined).then(
+      (page) => {
+        if (requestId !== completedDishesPageRequestId.current || loadId !== cookScreenLoadId.current ||
+            generation !== preparationReadGeneration.current || screenRef.current !== "cook") return false;
+        setPreparedDishes((current) => {
+          const existingIds = new Set(current.map((dish) => dish.preparationId));
+          return [...current, ...page.preparations.filter((dish) => !existingIds.has(dish.preparationId))];
+        });
+        setCompletedDishesNextCursor(page.nextCursor);
+        return true;
+      },
+      (error: unknown) => {
+        if (requestId !== completedDishesPageRequestId.current || loadId !== cookScreenLoadId.current ||
+            generation !== preparationReadGeneration.current || screenRef.current !== "cook") return false;
+        setCompletedDishesPageError(error instanceof Error ? error.message : "Could not load completed dishes.");
+        return false;
+      },
+    ).finally(() => {
+      if (requestId !== completedDishesPageRequestId.current) return;
+      completedDishesPageLoadingRef.current = false;
+      setCompletedDishesPageLoading(false);
     });
   }
 
@@ -890,6 +948,11 @@ function HouseholdApp(props: {
   async function submitPreparationCommand(command: PreparationCommand): Promise<boolean> {
     if (!db || !household) throw new Error("Kitchen data is still loading.");
     preparedDishHistoryRequestId.current += 1;
+    completedDishesPageRequestId.current += 1;
+    completedDishesPageLoadingRef.current = false;
+    setCompletedDishesNextCursor(null);
+    setCompletedDishesPageLoading(false);
+    setCompletedDishesPageError(null);
     setPreparedDishHistory(null);
     const { operationId: id, eventAt } = command.request;
     await enqueueOperation(db, access, { operationId: id, kind: "preparation_command", payload: command, eventAt });
@@ -1136,6 +1199,10 @@ function HouseholdApp(props: {
       recipes={recipes}
       recipeSuggestions={recipeSuggestions}
       preparedDishes={preparedDishes}
+      completedDishesHasMore={completedDishesNextCursor !== null}
+      completedDishesLoading={completedDishesPageLoading}
+      completedDishesError={completedDishesPageError}
+      onLoadMoreCompletedDishes={loadMoreCompletedDishes}
       preparedDishHistory={preparedDishHistory}
       preparationRecoveryNeeded={preparationRecoveryNeeded}
       shoppingRecoveryNeeded={shoppingRecoveryNeeded}
