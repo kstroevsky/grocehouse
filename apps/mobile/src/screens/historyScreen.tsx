@@ -1,5 +1,6 @@
+import { useState } from "react";
 import { StatusBar } from "expo-status-bar";
-import { SectionList, Text, View } from "react-native";
+import { SectionList, Text, TextInput, View } from "react-native";
 import type {
   HouseholdStatistics,
   HouseholdStatisticsAvailableNutrition,
@@ -263,6 +264,12 @@ export function HistoryScreen(props: {
   statisticsOnly?: boolean;
   onBack: () => void;
 }) {
+  const [priceSearch, setPriceSearch] = useState("");
+  const normalizedPriceSearch = priceSearch.trim().toLocaleLowerCase("de-DE");
+  const visiblePrices = normalizedPriceSearch
+    ? props.prices.filter((item) => [item.displayName, item.storeName, item.rawText]
+      .some((value) => value.toLocaleLowerCase("de-DE").includes(normalizedPriceSearch)))
+    : props.prices;
   const personalMeals = props.statistics?.meals.members
     .find((member) => member.memberId === props.currentMemberId)?.quantities ?? [];
   const personalMealCost = props.statistics?.mealCost?.members
@@ -277,7 +284,7 @@ export function HistoryScreen(props: {
     ? [{ title: "Movements", data: lotMovements as HistoryItem[] }]
     : [
       { title: "Purchases", data: props.purchases as HistoryItem[] },
-      { title: "Paid prices", data: props.prices as HistoryItem[] },
+      { title: "Paid prices", data: visiblePrices as HistoryItem[] },
       { title: "Movements", data: props.movements as HistoryItem[] },
     ];
   const reversedIds = new Set(props.movements.map((movement) => movement.reversesMovementId)
@@ -300,6 +307,22 @@ export function HistoryScreen(props: {
         ListHeaderComponent={(
           <>
             <Text accessibilityRole="header" style={styles.title}>{props.statisticsOnly ? "Statistics" : "History"}</Text>
+            {!props.statisticsOnly && !props.lotFocus ? (
+              <View style={{ gap: 6 }}>
+                <TextInput
+                  accessibilityLabel="Search loaded paid prices"
+                  accessibilityHint="Filters product, store and original receipt text in the loaded price history"
+                  placeholder="Search loaded paid prices"
+                  value={priceSearch}
+                  onChangeText={setPriceSearch}
+                  autoCorrect={false}
+                  style={styles.productSearch}
+                />
+                <Text style={styles.note}>{visiblePrices.length} of {props.prices.length} loaded paid prices shown. Older prices may be outside the latest 200.</Text>
+                {priceSearch.length > 0 ? <Button label="Clear price search" secondary onPress={() => setPriceSearch("")} /> : null}
+                {normalizedPriceSearch && visiblePrices.length === 0 ? <Text style={styles.empty}>No loaded paid prices match this search.</Text> : null}
+              </View>
+            ) : null}
             {props.lotFocus && !props.statisticsOnly ? (
               <View style={{ gap: 8 }}>
                 <Text style={styles.strong}>Recent movements for {props.lotFocus.displayName}</Text>

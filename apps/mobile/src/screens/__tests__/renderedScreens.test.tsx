@@ -2386,6 +2386,49 @@ test("history compares only strictly earlier compatible prices for the same save
   expect(screen.getByText(/Unit price from recorded basis · 5,00.*€ \/ kg/)).toBeTruthy();
 });
 
+test("history filters only the loaded paid prices by product, store and original receipt text", () => {
+  const price = (id: string, displayName: string, storeName: string, rawText: string): PriceHistoryItem => ({
+    id, purchaseLineId: `line-${id}`, productId: `product-${id}`, displayName, storeName, rawText,
+    observedAt: "2026-12-01T10:00:00Z", paidMinor: 100, currency: "EUR",
+    basis: { kind: "line", paid: { minor: 100, currency: "EUR" } },
+  });
+  const prices = [
+    price("milk", "Milk", "Market A", "WHOLE MILK"),
+    price("apples", "Apples", "Market B", "FRUIT"),
+    price("bread", "Bread", "Market B", "BAGUETTE"),
+  ];
+  const movement: MovementItem = {
+    id: "movement", operationId: "operation-movement", kind: "consume", lotId: "lot-milk",
+    productId: "product-milk", displayName: "Stock movement", quantity: 1, unit: "piece", occurredAt: "2026-12-01T10:00:00Z",
+  };
+  render(<HistoryScreen matchingMetrics={null} purchases={[]} prices={prices} movements={[movement]} onBack={jest.fn()} />);
+
+  const search = screen.getByLabelText("Search loaded paid prices");
+  expect(screen.getByText("3 of 3 loaded paid prices shown. Older prices may be outside the latest 200.")).toBeTruthy();
+  fireEvent.changeText(search, "MARKET B");
+  expect(screen.getByText("2 of 3 loaded paid prices shown. Older prices may be outside the latest 200.")).toBeTruthy();
+  expect(screen.queryByText("Milk")).toBeNull();
+  expect(screen.getByText("Apples")).toBeTruthy();
+  expect(screen.getByText("Bread")).toBeTruthy();
+  expect(screen.getByText("consume · Stock movement")).toBeTruthy();
+
+  fireEvent.changeText(search, "baguette");
+  expect(screen.getByText("1 of 3 loaded paid prices shown. Older prices may be outside the latest 200.")).toBeTruthy();
+  expect(screen.queryByText("Apples")).toBeNull();
+  expect(screen.getByText("Bread")).toBeTruthy();
+
+  fireEvent.changeText(search, "no-match");
+  expect(screen.getByText("No loaded paid prices match this search.")).toBeTruthy();
+  expect(screen.queryByText("Bread")).toBeNull();
+  expect(screen.getByText("Purchases")).toBeTruthy();
+  expect(screen.getByText("Movements")).toBeTruthy();
+
+  fireEvent.press(screen.getByRole("button", { name: "Clear price search" }));
+  expect(screen.getByText("3 of 3 loaded paid prices shown. Older prices may be outside the latest 200.")).toBeTruthy();
+  expect(screen.getByText("Milk")).toBeTruthy();
+  expect(screen.queryByText("No loaded paid prices match this search.")).toBeNull();
+});
+
 test("history filters movement records by selected lot and can return to all history", () => {
   const movement = (id: string, lotId: string, kind: string): MovementItem => ({
     id, kind, lotId, operationId: `operation-${id}`, productId: "product-milk",
