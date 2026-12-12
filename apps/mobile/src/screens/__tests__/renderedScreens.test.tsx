@@ -180,6 +180,7 @@ function kitchenProps(overrides: Partial<KitchenProps> = {}): KitchenProps {
     failedQueued: 0,
     schema: "6",
     onShowHistory: jest.fn(),
+    onShowLotHistory: jest.fn(),
     onShowStatistics: jest.fn(),
     onShowTransfer: jest.fn(),
     onShowCook: jest.fn(),
@@ -1769,6 +1770,17 @@ test("kitchen shows local-calendar expiry proximity and a whole-pantry attention
   expect(onStockAction).not.toHaveBeenCalled();
 });
 
+test("kitchen opens movement history for the selected lot without changing stock", () => {
+  const lot = pantryItem(1);
+  const onShowLotHistory = jest.fn();
+  const onStockAction = jest.fn();
+  render(<KitchenScreen {...kitchenProps({ pantry: [lot], onShowLotHistory, onStockAction })} />);
+
+  fireEvent.press(screen.getByRole("button", { name: "View movements for Pantry item 1 lot" }));
+  expect(onShowLotHistory).toHaveBeenCalledWith(lot);
+  expect(onStockAction).not.toHaveBeenCalled();
+});
+
 test("kitchen refreshes its attention count when the app resumes after midnight", () => {
   // Keep React Native's timers real. Only the calendar clock needs to advance.
   jest.useFakeTimers({
@@ -1869,6 +1881,35 @@ test("history renders its empty sections and navigates back", () => {
   expect(screen.getByText("Movements")).toBeTruthy();
   fireEvent.press(screen.getByRole("button", { name: "Back to Kitchen" }));
   expect(onBack).toHaveBeenCalledTimes(1);
+});
+
+test("history filters movement records by selected lot and can return to all history", () => {
+  const movement = (id: string, lotId: string, kind: string): MovementItem => ({
+    id, kind, lotId, operationId: `operation-${id}`, productId: "product-milk",
+    displayName: "Milk", quantity: 1, unit: "piece", occurredAt: "2026-12-01T12:00:00Z",
+  });
+  const onShowAllHistory = jest.fn();
+  const props = {
+    matchingMetrics: null, purchases: [], prices: [],
+    movements: [movement("first", "lot-first", "consume"), movement("second", "lot-second", "discard")],
+    onBack: jest.fn(), onShowAllHistory,
+  };
+  const view = render(<HistoryScreen {...props} lotFocus={{ lotId: "lot-first", displayName: "Milk" }} />);
+
+  expect(screen.getByText("Recent movements for Milk")).toBeTruthy();
+  expect(screen.getByText(/1 movement for this lot in the loaded household history/)).toBeTruthy();
+  expect(screen.getByText("consume · Milk")).toBeTruthy();
+  expect(screen.queryByText("discard · Milk")).toBeNull();
+  expect(screen.queryByText("Purchases")).toBeNull();
+  fireEvent.press(screen.getByRole("button", { name: "Show all history" }));
+  expect(onShowAllHistory).toHaveBeenCalledTimes(1);
+
+  view.rerender(<HistoryScreen {...props} lotFocus={null} />);
+  expect(screen.getByText("discard · Milk")).toBeTruthy();
+  expect(screen.getByText("Purchases")).toBeTruthy();
+
+  view.rerender(<HistoryScreen {...props} lotFocus={{ lotId: "missing-lot", displayName: "Milk" }} />);
+  expect(screen.getByText("No movements for this lot in the loaded recent history.")).toBeTruthy();
 });
 
 test("history offers durable replacement requests only for eligible unreversed movements", () => {

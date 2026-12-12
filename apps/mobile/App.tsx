@@ -29,6 +29,7 @@ import {
   type HouseholdMember,
   type HouseholdStatistics,
   type MinimumStockRule,
+  type PantryItem,
   type PreparedDishSummary,
   type RecurringShoppingSuggestion,
   type ShoppingIntent,
@@ -220,6 +221,7 @@ function HouseholdApp(props: {
   const access = mobileRequestAccess(props.identity);
   const [db, setDb] = useState<SQLite.SQLiteDatabase | null>(null);
   const [screen, setScreen] = useState<Screen>("kitchen");
+  const [historyLotFocus, setHistoryLotFocus] = useState<{ lotId: string; displayName: string } | null>(null);
   const receiptState = useMobileReceiptState();
   const householdState = useMobileHouseholdState();
   const [minimumStockRules, setMinimumStockRules] = useState<MinimumStockRule[]>([]);
@@ -687,7 +689,8 @@ function HouseholdApp(props: {
     }
   }
 
-  function openHistoryScreen(): void {
+  function openHistoryScreen(lot?: PantryItem): void {
+    setHistoryLotFocus(lot ? { lotId: lot.lotId, displayName: lot.displayName } : null);
     setScreen("history");
     screenRef.current = "history";
     void loadHistoryReplacementLinks();
@@ -1220,6 +1223,8 @@ function HouseholdApp(props: {
       purchases={householdState.purchases}
       prices={householdState.prices}
       movements={householdState.movements}
+      lotFocus={historyLotFocus}
+      onShowAllHistory={() => setHistoryLotFocus(null)}
       shoppingIntents={shoppingIntents}
       linkedMovementIds={historyLinkedMovementIds}
       busy={actionFeedback.busy}
@@ -1324,7 +1329,8 @@ function HouseholdApp(props: {
     pending={householdState.pending}
     failedQueued={householdState.failedQueued}
     schema={householdState.schema}
-    onShowHistory={openHistoryScreen}
+    onShowHistory={() => openHistoryScreen()}
+    onShowLotHistory={(item) => openHistoryScreen(item)}
     onShowStatistics={openStatisticsScreen}
     onShowTransfer={() => setScreen("transfer")}
     onLogOut={props.identity.kind === "session" ? () => void logOut() : undefined}

@@ -237,6 +237,8 @@ export function HistoryScreen(props: {
   message?: string | null;
   error?: string | null;
   onAddReplacement?: (movementId: string) => void;
+  lotFocus?: { lotId: string; displayName: string } | null;
+  onShowAllHistory?: () => void;
   statisticsOnly?: boolean;
   onBack: () => void;
 }) {
@@ -246,11 +248,16 @@ export function HistoryScreen(props: {
     .find((member) => member.memberId === props.currentMemberId);
   const personalNutrition = props.statistics?.nutrition?.members
     .find((member) => member.memberId === props.currentMemberId);
-  const sections = props.statisticsOnly ? [] : [
-    { title: "Purchases", data: props.purchases as HistoryItem[] },
-    { title: "Paid prices", data: props.prices as HistoryItem[] },
-    { title: "Movements", data: props.movements as HistoryItem[] },
-  ];
+  const lotMovements = props.lotFocus
+    ? props.movements.filter((movement) => movement.lotId === props.lotFocus?.lotId)
+    : props.movements;
+  const sections = props.statisticsOnly ? [] : props.lotFocus
+    ? [{ title: "Movements", data: lotMovements as HistoryItem[] }]
+    : [
+      { title: "Purchases", data: props.purchases as HistoryItem[] },
+      { title: "Paid prices", data: props.prices as HistoryItem[] },
+      { title: "Movements", data: props.movements as HistoryItem[] },
+    ];
   const reversedIds = new Set(props.movements.map((movement) => movement.reversesMovementId)
     .filter((id): id is string => Boolean(id)));
   const linkedIds = new Set(props.linkedMovementIds === undefined
@@ -271,6 +278,14 @@ export function HistoryScreen(props: {
         ListHeaderComponent={(
           <>
             <Text accessibilityRole="header" style={styles.title}>{props.statisticsOnly ? "Statistics" : "History"}</Text>
+            {props.lotFocus && !props.statisticsOnly ? (
+              <View style={{ gap: 8 }}>
+                <Text style={styles.strong}>Recent movements for {props.lotFocus.displayName}</Text>
+                <Text style={styles.note}>{lotMovements.length} movement{lotMovements.length === 1 ? "" : "s"} for this lot in the loaded household history. Older records may be outside the latest 100 movements.</Text>
+                {lotMovements.length === 0 ? <Text style={styles.empty}>No movements for this lot in the loaded recent history.</Text> : null}
+                {props.onShowAllHistory ? <Button label="Show all history" secondary onPress={props.onShowAllHistory} /> : null}
+              </View>
+            ) : null}
             {props.message ? <Text style={styles.note}>{props.message}</Text> : null}
             {props.error ? <Text style={styles.error}>{props.error}</Text> : null}
             {!props.statisticsOnly && props.linkedMovementIds === null

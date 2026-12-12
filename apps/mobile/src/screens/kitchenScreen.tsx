@@ -43,6 +43,7 @@ interface KitchenScreenProps {
   failedQueued: number;
   schema: string;
   onShowHistory(): void;
+  onShowLotHistory(item: PantryItem): void;
   onShowStatistics(): void;
   onShowTransfer(): void;
   onLogOut?(): void;
@@ -352,6 +353,11 @@ export function KitchenScreen(props: KitchenScreenProps) {
                   label={`View product details for ${item.displayName}`}
                   text="Details"
                   onPress={() => props.onOpenProductDetail(item.productId)}
+                />
+                <SmallButton
+                  label={`View movements for ${item.displayName} lot`}
+                  text="Movements"
+                  onPress={() => props.onShowLotHistory(item)}
                 />
                 <SmallButton
                   label={`Use one quarter of remaining ${item.displayName}`}
