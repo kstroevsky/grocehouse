@@ -666,6 +666,14 @@ function HouseholdApp(props: {
   }
 
   function openCookScreen(): void {
+    loadCookScreen(false);
+  }
+
+  function refreshCookScreen(): void {
+    loadCookScreen(true);
+  }
+
+  function loadCookScreen(preserveRecipeDraft: boolean): void {
     const loadId = ++cookScreenLoadId.current;
     preparedDishHistoryRequestId.current += 1;
     completedDishesPageRequestId.current += 1;
@@ -676,9 +684,11 @@ function HouseholdApp(props: {
     setPreparedDishHistory(null);
     preparationReadGeneration.current += 1;
     setScreen("cook");
-    setRecipePreview(null);
-    setRecipeSuggestions([]);
-    setRecipes([]);
+    if (!preserveRecipeDraft) {
+      setRecipePreview(null);
+      setRecipeSuggestions([]);
+      setRecipes([]);
+    }
     setPreparedDishes([]);
     void actionFeedback.runBusy(async () => {
       if (!db) throw new Error("Kitchen data is still loading.");
@@ -1223,6 +1233,7 @@ function HouseholdApp(props: {
       onClosePreparedDish={closeActivePreparedDish}
       onFreezePreparedDish={freezeActivePreparedDish}
       onViewPreparedDishHistory={viewPreparedDishHistory}
+      onRefreshCook={refreshCookScreen}
       onBack={() => setScreen("kitchen")}
     />;
   }

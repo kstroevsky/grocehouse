@@ -84,6 +84,7 @@ interface CookScreenProps {
   onClosePreparedDish(dish: PreparedDishSummary): void;
   onFreezePreparedDish(dish: PreparedDishSummary): void;
   onViewPreparedDishHistory?(dish: PreparedDishSummary): void;
+  onRefreshCook?(): void;
   onBack(): void;
 }
 
@@ -495,6 +496,12 @@ export function CookScreen(props: CookScreenProps) {
       <ScrollView contentContainerStyle={styles.content}>
         <Text accessibilityRole="header" style={styles.title}>Cook</Text>
         <Text style={styles.subtitle}>Save a recipe and preview it against current pantry stock.</Text>
+        {props.onRefreshCook ? (
+          <Button label="Refresh dishes" secondary disabled={props.busy} onPress={() => {
+            setCompletedDishesVisible(5);
+            props.onRefreshCook?.();
+          }} />
+        ) : null}
 
         {props.message ? <Text style={styles.success}>{props.message}</Text> : null}
         {props.error ? <Text accessibilityRole="alert" style={styles.error}>{props.error}</Text> : null}
