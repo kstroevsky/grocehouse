@@ -26,10 +26,10 @@ export function registerPreparationRoutes(
   app: FastifyInstance,
   { db, accessFor, loadPantry, apiError }: PreparationRouteDependencies,
 ): void {
-  app.get<{ Querystring: { state?: string; limit?: string; cursor?: string } }>("/preparations", async (request) => {
+  app.get<{ Querystring: { state?: string; limit?: string; cursor?: string; q?: string } }>("/preparations", async (request) => {
     const access = accessFor(request);
-    const { state, limit, cursor } = request.query;
-    if (state === undefined && limit === undefined && cursor === undefined) {
+    const { state, limit, cursor, q } = request.query;
+    if (state === undefined && limit === undefined && cursor === undefined && q === undefined) {
       return { preparations: await listPreparedDishes(db, access.householdId) };
     }
     if (state !== "active" && state !== "completed") {
@@ -41,6 +41,10 @@ export function registerPreparationRoutes(
     }
     if (state === "completed" && pageLimit === undefined) {
       throw apiError(400, "Completed preparations require a page limit");
+    }
+    const search = typeof q === "string" ? q.trim() : undefined;
+    if (q !== undefined && (typeof q !== "string" || state !== "completed" || !search || q.length > 100)) {
+      throw apiError(400, "Completed-dish search must contain 1 to 100 characters");
     }
     if (cursor !== undefined && (pageLimit === undefined || cursor.length > 1500)) {
       throw apiError(400, "A valid preparation page cursor and limit are required");
@@ -65,6 +69,7 @@ export function registerPreparationRoutes(
     return listPreparedDishPage(db, access.householdId, {
       state,
       ...(pageLimit !== undefined ? { limit: pageLimit } : {}),
+      ...(search ? { search } : {}),
       ...(before ? { before } : {}),
     });
   });

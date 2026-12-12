@@ -956,6 +956,109 @@ test("Cook refreshes the latest dish pages and ignores an older pending page", a
   expect(fetchCompletedPreparedDishPage).toHaveBeenNthCalledWith(3, 5);
 });
 
+test("Cook searches completed dishes, retries matching pages, and clears without changing active dishes or recipe preview", async () => {
+  const found = Array.from({ length: 6 }, (_, index): PreparedDishSummary => ({
+    ...preparedDish,
+    preparationId: `search-soup-${index}`,
+    outputProductName: `Found soup ${index}`,
+    active: false,
+    remaining: 0,
+  }));
+  jest.mocked(fetchCompletedPreparedDishPage)
+    .mockResolvedValueOnce({ preparations: [], nextCursor: null })
+    .mockResolvedValueOnce({ preparations: found.slice(0, 5), nextCursor: "soup/cursor" })
+    .mockRejectedValueOnce(new Error("Offline search page"))
+    .mockResolvedValueOnce({ preparations: [found[5]!], nextCursor: null })
+    .mockResolvedValueOnce({ preparations: [], nextCursor: null });
+
+  render(<App />);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Cook from pantry" })).toBeEnabled());
+  fireEvent.press(screen.getByRole("button", { name: "Cook from pantry" }));
+  await waitFor(() => expect(screen.getByText("No completed dishes yet.")).toBeTruthy());
+  fireEvent.press(screen.getByRole("button", { name: "Preview Pantry bowl" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Previewing Pantry bowl" })).toBeTruthy());
+
+  fireEvent.changeText(screen.getByLabelText("Search completed dishes"), "  soup  ");
+  fireEvent.press(screen.getByRole("button", { name: "Search dishes" }));
+  await waitFor(() => expect(screen.getByText("Found soup 4")).toBeTruthy());
+  expect(fetchCompletedPreparedDishPage).toHaveBeenNthCalledWith(2, 5, undefined, "soup");
+  expect(screen.getByText("Showing matches for soup")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Ate all of Pantry bowl" })).toBeEnabled();
+  expect(screen.getByRole("button", { name: "Previewing Pantry bowl" })).toBeTruthy();
+
+  fireEvent.press(screen.getByRole("button", { name: "Show more completed dishes" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Retry completed dishes" })).toBeEnabled());
+  expect(screen.queryByText("Found soup 5")).toBeNull();
+  fireEvent.press(screen.getByRole("button", { name: "Retry completed dishes" }));
+  await waitFor(() => expect(screen.getByText("Found soup 5")).toBeTruthy());
+  expect(fetchCompletedPreparedDishPage).toHaveBeenNthCalledWith(3, 5, "soup/cursor", "soup");
+  expect(fetchCompletedPreparedDishPage).toHaveBeenNthCalledWith(4, 5, "soup/cursor", "soup");
+
+  fireEvent.press(screen.getByRole("button", { name: "Clear search" }));
+  await waitFor(() => expect(screen.getByText("No completed dishes yet.")).toBeTruthy());
+  expect(fetchCompletedPreparedDishPage).toHaveBeenNthCalledWith(5, 5);
+  expect(screen.queryByText("Found soup 0")).toBeNull();
+  expect(screen.getByRole("button", { name: "Previewing Pantry bowl" })).toBeTruthy();
+});
+
+test("Cook ignores pending results from an older completed-dish search", async () => {
+  const soup: PreparedDishSummary = { ...preparedDish, preparationId: "old-soup", outputProductName: "Old soup", active: false, remaining: 0 };
+  const pasta: PreparedDishSummary = { ...preparedDish, preparationId: "new-pasta", outputProductName: "New pasta", active: false, remaining: 0 };
+  let resolveSoup!: (page: { preparations: PreparedDishSummary[]; nextCursor: string | null }) => void;
+  const pendingSoup = new Promise<{ preparations: PreparedDishSummary[]; nextCursor: string | null }>(
+    (resolve) => { resolveSoup = resolve; },
+  );
+  jest.mocked(fetchCompletedPreparedDishPage)
+    .mockResolvedValueOnce({ preparations: [], nextCursor: null })
+    .mockReturnValueOnce(pendingSoup)
+    .mockResolvedValueOnce({ preparations: [pasta], nextCursor: null });
+
+  render(<App />);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Cook from pantry" })).toBeEnabled());
+  fireEvent.press(screen.getByRole("button", { name: "Cook from pantry" }));
+  await waitFor(() => expect(screen.getByText("No completed dishes yet.")).toBeTruthy());
+  fireEvent.changeText(screen.getByLabelText("Search completed dishes"), "soup");
+  fireEvent.press(screen.getByRole("button", { name: "Search dishes" }));
+  await waitFor(() => expect(fetchCompletedPreparedDishPage).toHaveBeenCalledTimes(2));
+  fireEvent.changeText(screen.getByLabelText("Search completed dishes"), "pasta");
+  fireEvent.press(screen.getByRole("button", { name: "Search dishes" }));
+  await waitFor(() => expect(screen.getByText("New pasta")).toBeTruthy());
+  resolveSoup({ preparations: [soup], nextCursor: "stale-cursor" });
+  await waitFor(() => expect(screen.queryByText("Old soup")).toBeNull());
+  expect(screen.getByText("Showing matches for pasta")).toBeTruthy();
+  expect(fetchCompletedPreparedDishPage).toHaveBeenNthCalledWith(3, 5, undefined, "pasta");
+  expect(screen.getByRole("button", { name: "Ate all of Pantry bowl" })).toBeEnabled();
+});
+
+test("Cook refreshes the current search after a reconciled preparation command", async () => {
+  const originalRuntime = jest.mocked(createMobileHouseholdRuntime).getMockImplementation()!;
+  let reconcile: ((dishes: PreparedDishSummary[], operationId: string) => void) | undefined;
+  jest.mocked(createMobileHouseholdRuntime).mockImplementation((...args) => {
+    reconcile = args[2].reconcilePreparedDishes;
+    return originalRuntime(...args);
+  });
+  const matchingDish: PreparedDishSummary = { ...preparedDish, preparationId: "before-meal-soup", outputProductName: "Before meal soup", active: false, remaining: 0 };
+  const updatedDish: PreparedDishSummary = { ...preparedDish, preparationId: "after-meal-soup", outputProductName: "After meal soup", active: false, remaining: 0 };
+  jest.mocked(fetchCompletedPreparedDishPage)
+    .mockResolvedValueOnce({ preparations: [], nextCursor: null })
+    .mockResolvedValueOnce({ preparations: [matchingDish], nextCursor: null })
+    .mockResolvedValueOnce({ preparations: [updatedDish], nextCursor: null });
+
+  render(<App />);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Cook from pantry" })).toBeEnabled());
+  fireEvent.press(screen.getByRole("button", { name: "Cook from pantry" }));
+  await waitFor(() => expect(screen.getByText("No completed dishes yet.")).toBeTruthy());
+  fireEvent.changeText(screen.getByLabelText("Search completed dishes"), "soup");
+  fireEvent.press(screen.getByRole("button", { name: "Search dishes" }));
+  await waitFor(() => expect(screen.getByText("Before meal soup")).toBeTruthy());
+
+  act(() => reconcile?.([preparedDish, matchingDish], "reconciled-meal"));
+  await waitFor(() => expect(screen.getByText("After meal soup")).toBeTruthy());
+  expect(fetchCompletedPreparedDishPage).toHaveBeenNthCalledWith(3, 5, undefined, "soup");
+  expect(screen.queryByText("Before meal soup")).toBeNull();
+  expect(screen.getByRole("button", { name: "Ate all of Pantry bowl" })).toBeEnabled();
+});
+
 test("recipe shopping retry reuses one operation through reconciliation failure", async () => {
   const shoppingIntent: ShoppingIntent = {
     id: "intent-recipe-milk",

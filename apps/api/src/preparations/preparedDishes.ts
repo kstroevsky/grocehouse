@@ -51,6 +51,7 @@ interface PreparedDishRow extends Record<string, unknown> {
 export interface PreparedDishPageOptions {
   state: "active" | "completed";
   limit?: number;
+  search?: string;
   before?: { preparedAt: string; preparationId: string };
 }
 
@@ -207,6 +208,9 @@ async function queryPreparedDishes(
         AND ($4::timestamptz IS NULL
           OR preparation.prepared_at < $4::timestamptz
           OR (preparation.prepared_at = $4::timestamptz AND preparation.id < $5::text))
+        AND ($7::text IS NULL
+          OR STRPOS(LOWER(product.display_name), LOWER($7::text)) > 0
+          OR STRPOS(LOWER(recipe.name), LOWER($7::text)) > 0)
       ORDER BY preparation.prepared_at DESC, preparation.id DESC
       LIMIT $6::integer`,
     [
@@ -216,6 +220,7 @@ async function queryPreparedDishes(
       page?.before?.preparedAt ?? null,
       page?.before?.preparationId ?? null,
       page?.limit === undefined ? null : page.limit + 1,
+      page?.search ?? null,
     ],
   );
   return result.rows.map((row) => ({

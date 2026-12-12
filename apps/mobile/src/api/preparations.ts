@@ -110,8 +110,8 @@ export interface PreparedDishPage {
   nextCursor: string | null;
 }
 
-export function fetchCompletedPreparedDishPage(limit: number, cursor?: string): Promise<PreparedDishPage> {
-  const query = `state=completed&limit=${limit}${cursor === undefined ? "" : `&cursor=${encodeURIComponent(cursor)}`}`;
+export function fetchCompletedPreparedDishPage(limit: number, cursor?: string, search?: string): Promise<PreparedDishPage> {
+  const query = `state=completed&limit=${limit}${cursor === undefined ? "" : `&cursor=${encodeURIComponent(cursor)}`}${search ? `&q=${encodeURIComponent(search)}` : ""}`;
   return requestJson<PreparedDishPage>(`/preparations?${query}`);
 }
 

@@ -50,6 +50,8 @@ interface CookScreenProps {
   completedDishesHasMore?: boolean;
   completedDishesLoading?: boolean;
   completedDishesError?: string | null;
+  completedDishesSearch?: string;
+  onSearchCompletedDishes?(query: string): void;
   onLoadMoreCompletedDishes?(): Promise<boolean>;
   preparedDishHistory?: {
     preparationId: string;
@@ -308,6 +310,7 @@ export function CookScreen(props: CookScreenProps) {
   const [mealEventAtInputs, setMealEventAtInputs] = useState<Record<string, string>>({});
   const [mealPortionBasisInputs, setMealPortionBasisInputs] = useState<Record<string, "original" | "remaining">>({});
   const [completedDishesVisible, setCompletedDishesVisible] = useState(5);
+  const [completedDishesSearchInput, setCompletedDishesSearchInput] = useState(props.completedDishesSearch ?? "");
   const [reviewedIngredientAmounts, setReviewedIngredientAmounts] = useState<{
     preview: RecipePreview | null;
     byPath: Record<string, string>;
@@ -738,8 +741,49 @@ export function CookScreen(props: CookScreenProps) {
         })}
 
         <Text style={styles.sectionTitle}>Completed dishes</Text>
+        {props.onSearchCompletedDishes ? (
+          <View>
+            <TextInput
+              accessibilityLabel="Search completed dishes"
+              placeholder="Dish or recipe name"
+              value={completedDishesSearchInput}
+              onChangeText={setCompletedDishesSearchInput}
+              maxLength={100}
+              returnKeyType="search"
+              onSubmitEditing={() => {
+                setCompletedDishesVisible(5);
+                props.onSearchCompletedDishes?.(completedDishesSearchInput);
+              }}
+              style={[styles.correctionInput, { width: "100%" }]}
+            />
+            <SmallButton
+              label="Search dishes"
+              text="Search dishes"
+              disabled={props.busy}
+              onPress={() => {
+                setCompletedDishesVisible(5);
+                props.onSearchCompletedDishes?.(completedDishesSearchInput);
+              }}
+            />
+            {props.completedDishesSearch ? (
+              <View>
+                <Text style={styles.note}>Showing matches for {props.completedDishesSearch}</Text>
+                <SmallButton
+                  label="Clear search"
+                  text="Clear search"
+                  disabled={props.busy}
+                  onPress={() => {
+                    setCompletedDishesSearchInput("");
+                    setCompletedDishesVisible(5);
+                    props.onSearchCompletedDishes?.("");
+                  }}
+                />
+              </View>
+            ) : null}
+          </View>
+        ) : null}
         {completedPreparedDishes.length === 0 && !props.completedDishesError && !props.completedDishesLoading ? (
-          <Text style={styles.empty}>No completed dishes yet.</Text>
+          <Text style={styles.empty}>{props.completedDishesSearch ? "No matching completed dishes." : "No completed dishes yet."}</Text>
         ) : null}
         {completedPreparedDishes.slice(0, completedDishesVisible).map((dish) => {
           return (

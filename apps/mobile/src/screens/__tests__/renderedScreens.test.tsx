@@ -696,6 +696,29 @@ test("cook shows attributed history for partly eaten active dishes without closi
   expect(onViewPreparedDishHistory).toHaveBeenCalledTimes(3);
 });
 
+test("cook completed-history search has accessible submit, clear, and distinct empty states", () => {
+  const onSearchCompletedDishes = jest.fn();
+  const props: Parameters<typeof CookScreen>[0] = {
+    pantry: [], movements: [], recipes: [], preparedDishes: [],
+    preview: null, selectedRecipeId: null, busy: false, message: null, error: null,
+    onSaveRecipe: jest.fn(), onPreviewRecipe: jest.fn(), onAddMissingToShopping: jest.fn(),
+    onCookRecipe: jest.fn(), onEatPreparedDish: jest.fn(), onClosePreparedDish: jest.fn(),
+    onFreezePreparedDish: jest.fn(), onBack: jest.fn(), onSearchCompletedDishes,
+  };
+  const view = render(<CookScreen {...props} />);
+  expect(screen.getByText("No completed dishes yet.")).toBeTruthy();
+  fireEvent.changeText(screen.getByLabelText("Search completed dishes"), "pasta");
+  fireEvent.press(screen.getByRole("button", { name: "Search dishes" }));
+  expect(onSearchCompletedDishes).toHaveBeenLastCalledWith("pasta");
+
+  view.rerender(<CookScreen {...props} completedDishesSearch="pasta" />);
+  expect(screen.getByText("No matching completed dishes.")).toBeTruthy();
+  expect(screen.getByText("Showing matches for pasta")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Clear search" }));
+  expect(onSearchCompletedDishes).toHaveBeenLastCalledWith("");
+  expect(screen.getByLabelText("Search completed dishes").props.value).toBe("");
+});
+
 test("cook shows paged completed dishes and their attributed meal, discard, and reversal records", () => {
   const dishes: PreparedDishSummary[] = Array.from({ length: 7 }, (_, index) => ({
     preparationId: `done-${index + 1}`,

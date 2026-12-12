@@ -189,6 +189,58 @@ test("preparation history pages are bounded, ordered, validated and household-sc
   assert.equal(pageTwo.nextCursor, null);
   assert.equal(new Set([...pageOne.preparations, ...pageTwo.preparations].map((dish) => dish.preparationId)).size, 3);
 
+  const searchPageOne = await app.inject({
+    method: "GET", url: "/preparations?state=completed&limit=1&q=PANCAKES", headers: headers(),
+  });
+  assert.equal(searchPageOne.statusCode, 200, searchPageOne.body);
+  const matchesOne = searchPageOne.json<{ preparations: Array<{ preparationId: string }>; nextCursor: string | null }>();
+  assert.equal(matchesOne.preparations.length, 1);
+  assert.ok(matchesOne.nextCursor);
+  const matchingIds = [...matchesOne.preparations.map((dish) => dish.preparationId)];
+  let searchCursor: string | null = matchesOne.nextCursor;
+  while (searchCursor) {
+    const response: Awaited<ReturnType<typeof app.inject>> = await app.inject({
+      method: "GET",
+      url: `/preparations?state=completed&limit=1&q=PANCAKES&cursor=${encodeURIComponent(searchCursor)}`,
+      headers: headers(),
+    });
+    assert.equal(response.statusCode, 200, response.body);
+    const page = response.json<{ preparations: Array<{ preparationId: string }>; nextCursor: string | null }>();
+    matchingIds.push(...page.preparations.map((dish) => dish.preparationId));
+    searchCursor = page.nextCursor;
+  }
+  assert.deepEqual(matchingIds, [...completedIds.slice(0, 2).sort((a, b) => b.localeCompare(a)), completedIds[2]]);
+
+  const outputMatch = await app.inject({
+    method: "GET", url: "/preparations?state=completed&limit=2&q=TWO", headers: headers(),
+  });
+  assert.equal(outputMatch.statusCode, 200, outputMatch.body);
+  assert.deepEqual(outputMatch.json<{ preparations: Array<{ preparationId: string }> }>().preparations
+    .map((dish) => dish.preparationId), completedIds.slice(0, 2).sort((a, b) => b.localeCompare(a)));
+  const emptyMatch = await app.inject({
+    method: "GET", url: "/preparations?state=completed&limit=2&q=missing", headers: headers(),
+  });
+  assert.deepEqual(emptyMatch.json(), { preparations: [], nextCursor: null });
+  for (const literal of ["%", "_"]) {
+    const result = await app.inject({
+      method: "GET", url: `/preparations?state=completed&limit=2&q=${encodeURIComponent(literal)}`, headers: headers(),
+    });
+    assert.equal(result.statusCode, 200, result.body);
+    assert.deepEqual(result.json(), { preparations: [], nextCursor: null });
+  }
+  await db.query(
+    `UPDATE products SET display_name='Two % pancakes_'
+       WHERE id=(SELECT output_product_id FROM recipe_preparations WHERE id=$1)`,
+    [first.preparationId],
+  );
+  for (const literal of ["%", "_"]) {
+    const result = await app.inject({
+      method: "GET", url: `/preparations?state=completed&limit=2&q=${encodeURIComponent(literal)}`, headers: headers(),
+    });
+    assert.equal(result.statusCode, 200, result.body);
+    assert.equal(result.json<{ preparations: unknown[] }>().preparations.length, 2);
+  }
+
   const exhausted = await app.inject({
     method: "GET",
     url: `/preparations?state=completed&limit=2&cursor=${encodeURIComponent(JSON.stringify(["2026-11-21T00:00:00.000000Z", "none"]))}`,
@@ -206,8 +258,15 @@ test("preparation history pages are bounded, ordered, validated and household-sc
   });
   assert.equal(foreign.statusCode, 200, foreign.body);
   assert.deepEqual(foreign.json(), { preparations: [], nextCursor: null });
+  const foreignSearch = await app.inject({
+    method: "GET", url: "/preparations?state=completed&limit=2&q=pancakes",
+    headers: { "x-groceries-household-id": "household:prepared-other", "x-groceries-member-id": "member:prepared-other" },
+  });
+  assert.deepEqual(foreignSearch.json(), { preparations: [], nextCursor: null });
 
   for (const suffix of ["?limit=2", "?state=completed", "?state=completed&limit=0", "?state=completed&limit=51",
+    "?state=active&q=soup", "?state=completed&limit=2&q=", "?state=completed&limit=2&q=%20%20",
+    `?state=completed&limit=2&q=${"a".repeat(101)}`,
     "?state=completed&limit=2&cursor=garbage", "?state=completed&cursor=missing-limit",
     ...[
       ["2026-02-31T12:00:00.000000Z", "id"],

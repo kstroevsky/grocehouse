@@ -254,6 +254,8 @@ function HouseholdApp(props: {
   const [completedDishesNextCursor, setCompletedDishesNextCursor] = useState<string | null>(null);
   const [completedDishesPageLoading, setCompletedDishesPageLoading] = useState(false);
   const [completedDishesPageError, setCompletedDishesPageError] = useState<string | null>(null);
+  const [completedDishesSearch, setCompletedDishesSearch] = useState("");
+  const completedDishesSearchRef = useRef("");
   const completedDishesPageRequestId = useRef(0);
   const completedDishesPageLoadingRef = useRef(false);
   const [preparedDishHistory, setPreparedDishHistory] = useState<{
@@ -400,7 +402,12 @@ function HouseholdApp(props: {
         setCompletedDishesNextCursor(null);
         setCompletedDishesPageLoading(false);
         setCompletedDishesPageError(null);
-        setPreparedDishes(dishes);
+        if (screenRef.current === "cook") {
+          setPreparedDishes(dishes.filter((dish) => dish.active));
+          searchCompletedDishes(completedDishesSearchRef.current);
+        } else {
+          setPreparedDishes(dishes);
+        }
         setRecipePreview(null);
         setRecipeSuggestions([]);
         setPreparationRecoveryNeeded(false);
@@ -666,6 +673,8 @@ function HouseholdApp(props: {
   }
 
   function openCookScreen(): void {
+    completedDishesSearchRef.current = "";
+    setCompletedDishesSearch("");
     loadCookScreen(false);
   }
 
@@ -676,7 +685,8 @@ function HouseholdApp(props: {
   function loadCookScreen(preserveRecipeDraft: boolean): void {
     const loadId = ++cookScreenLoadId.current;
     preparedDishHistoryRequestId.current += 1;
-    completedDishesPageRequestId.current += 1;
+    const completedRequestId = ++completedDishesPageRequestId.current;
+    const completedSearch = completedDishesSearchRef.current;
     completedDishesPageLoadingRef.current = false;
     setCompletedDishesNextCursor(null);
     setCompletedDishesPageLoading(false);
@@ -707,7 +717,9 @@ function HouseholdApp(props: {
           fetchRecipes(),
           fetchPreparedDishes("active"),
           fetchHouseholdMembers(),
-          fetchCompletedPreparedDishPage(5).then(
+          (completedSearch
+            ? fetchCompletedPreparedDishPage(5, undefined, completedSearch)
+            : fetchCompletedPreparedDishPage(5)).then(
             (page) => ({ page, error: null as string | null }),
             (error: unknown) => ({
               page: { preparations: [] as PreparedDishSummary[], nextCursor: null },
@@ -718,9 +730,15 @@ function HouseholdApp(props: {
         if (loadId !== cookScreenLoadId.current) return;
         if (generation !== preparationReadGeneration.current) continue;
         setRecipes(nextRecipes);
-        setPreparedDishes([...nextActiveDishes, ...completedPageResult.page.preparations]);
-        setCompletedDishesNextCursor(completedPageResult.page.nextCursor);
-        setCompletedDishesPageError(completedPageResult.error);
+        setPreparedDishes((current) => [...nextActiveDishes, ...(
+          completedRequestId === completedDishesPageRequestId.current
+            ? completedPageResult.page.preparations
+            : current.filter((dish) => !dish.active)
+        )]);
+        if (completedRequestId === completedDishesPageRequestId.current) {
+          setCompletedDishesNextCursor(completedPageResult.page.nextCursor);
+          setCompletedDishesPageError(completedPageResult.error);
+        }
         setHouseholdMembers(nextHouseholdMembers);
         const suggestions = await previewSavedRecipes(nextRecipes);
         if (loadId !== cookScreenLoadId.current) return;
@@ -728,6 +746,42 @@ function HouseholdApp(props: {
         setRecipeSuggestions(suggestions);
         return;
       }
+    });
+  }
+
+  function searchCompletedDishes(query: string): void {
+    const search = query.trim();
+    if (search.length > 100) return;
+    completedDishesSearchRef.current = search;
+    setCompletedDishesSearch(search);
+    const requestId = ++completedDishesPageRequestId.current;
+    const loadId = cookScreenLoadId.current;
+    const generation = preparationReadGeneration.current;
+    completedDishesPageLoadingRef.current = true;
+    setCompletedDishesPageLoading(true);
+    setCompletedDishesPageError(null);
+    setCompletedDishesNextCursor(null);
+    setPreparedDishes((current) => current.filter((dish) => dish.active));
+    preparedDishHistoryRequestId.current += 1;
+    setPreparedDishHistory(null);
+    void (search
+      ? fetchCompletedPreparedDishPage(5, undefined, search)
+      : fetchCompletedPreparedDishPage(5)).then(
+      (page) => {
+        if (requestId !== completedDishesPageRequestId.current || loadId !== cookScreenLoadId.current ||
+            generation !== preparationReadGeneration.current || screenRef.current !== "cook") return;
+        setPreparedDishes((current) => [...current.filter((dish) => dish.active), ...page.preparations]);
+        setCompletedDishesNextCursor(page.nextCursor);
+      },
+      (error: unknown) => {
+        if (requestId !== completedDishesPageRequestId.current || loadId !== cookScreenLoadId.current ||
+            generation !== preparationReadGeneration.current || screenRef.current !== "cook") return;
+        setCompletedDishesPageError(error instanceof Error ? error.message : "Could not search completed dishes.");
+      },
+    ).finally(() => {
+      if (requestId !== completedDishesPageRequestId.current) return;
+      completedDishesPageLoadingRef.current = false;
+      setCompletedDishesPageLoading(false);
     });
   }
 
@@ -740,7 +794,9 @@ function HouseholdApp(props: {
     completedDishesPageLoadingRef.current = true;
     setCompletedDishesPageLoading(true);
     setCompletedDishesPageError(null);
-    return fetchCompletedPreparedDishPage(5, completedDishesNextCursor ?? undefined).then(
+    return (completedDishesSearchRef.current
+      ? fetchCompletedPreparedDishPage(5, completedDishesNextCursor ?? undefined, completedDishesSearchRef.current)
+      : fetchCompletedPreparedDishPage(5, completedDishesNextCursor ?? undefined)).then(
       (page) => {
         if (requestId !== completedDishesPageRequestId.current || loadId !== cookScreenLoadId.current ||
             generation !== preparationReadGeneration.current || screenRef.current !== "cook") return false;
@@ -1212,6 +1268,8 @@ function HouseholdApp(props: {
       completedDishesHasMore={completedDishesNextCursor !== null}
       completedDishesLoading={completedDishesPageLoading}
       completedDishesError={completedDishesPageError}
+      completedDishesSearch={completedDishesSearch}
+      onSearchCompletedDishes={searchCompletedDishes}
       onLoadMoreCompletedDishes={loadMoreCompletedDishes}
       preparedDishHistory={preparedDishHistory}
       preparationRecoveryNeeded={preparationRecoveryNeeded}

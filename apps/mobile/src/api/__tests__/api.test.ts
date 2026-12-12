@@ -638,10 +638,16 @@ test("completed preparations are fetched in bounded cursor pages", async () => {
   await withFetch(() => jsonResponse(response), async (requests) => {
     assert.deepEqual(await fetchCompletedPreparedDishPage(5), response);
     assert.deepEqual(await fetchCompletedPreparedDishPage(5, response.nextCursor), response);
-    assert.equal(requests.length, 2);
+    assert.deepEqual(await fetchCompletedPreparedDishPage(5, undefined, "soup"), response);
+    assert.deepEqual(await fetchCompletedPreparedDishPage(5, response.nextCursor, "pasta & cheese"), response);
+    assert.equal(requests.length, 4);
     assert.equal(requestUrl(requests[0]).searchParams.get("state"), "completed");
     assert.equal(requestUrl(requests[0]).searchParams.get("limit"), "5");
     assert.equal(requestUrl(requests[1]).searchParams.get("cursor"), response.nextCursor);
+    assert.equal(requestUrl(requests[0]).searchParams.get("q"), null);
+    assert.equal(requestUrl(requests[2]).searchParams.get("q"), "soup");
+    assert.equal(requestUrl(requests[3]).searchParams.get("q"), "pasta & cheese");
+    assert.equal(requestUrl(requests[3]).searchParams.get("cursor"), response.nextCursor);
     assert.equal(requests[1].init?.method, undefined);
   });
 });
