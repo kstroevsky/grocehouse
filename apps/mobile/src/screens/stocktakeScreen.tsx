@@ -59,11 +59,24 @@ export function StocktakeScreen(props: {
   const [scannerFollowUpId, setScannerFollowUpId] = useState<string | null>(null);
   const [revision, setRevision] = useState<{ stocktakeId: string; itemId: string } | null>(null);
   const [revisionInput, setRevisionInput] = useState("");
+  const [selectedUnseen, setSelectedUnseen] = useState<{ stocktakeId: string; itemId: string } | null>(null);
+  const [showUnseenPicker, setShowUnseenPicker] = useState(false);
+  const [unseenSearch, setUnseenSearch] = useState("");
   const revisionItem = revision?.stocktakeId === props.stocktake.id
     ? props.stocktake.items.find((item) => item.id === revision.itemId && item.state !== "unseen")
     : undefined;
   const model = stocktakeScreenModel(props.stocktake, revisionItem ? revisionInput : props.input);
-  const currentItem = revisionItem ?? model.currentItem;
+  const unseenItems = props.stocktake.items.filter((item) => item.state === "unseen");
+  const selectedUnseenItem = selectedUnseen?.stocktakeId === props.stocktake.id
+    ? unseenItems.find((item) => item.id === selectedUnseen.itemId)
+    : undefined;
+  const currentItem = revisionItem ?? selectedUnseenItem ?? model.currentItem;
+  const searchTerm = unseenSearch.trim().toLocaleLowerCase();
+  const matchingUnseenItems = unseenItems.filter((item) => item.id !== currentItem?.id && (
+    searchTerm === ""
+    || item.displayName.toLocaleLowerCase().includes(searchTerm)
+    || (item.location ?? "Unassigned").toLocaleLowerCase().includes(searchTerm)
+  ));
   const observations = props.stocktake.observations ?? [];
   const changeCurrentInput = revisionItem ? setRevisionInput : props.onInputChange;
   const beginRevision = (item: StocktakeItem) => {
@@ -288,6 +301,50 @@ export function StocktakeScreen(props: {
               </>
             ) : null}
           </>
+        ) : null}
+
+        {unseenItems.length > 1 && !revisionItem ? (
+          <View style={styles.card}>
+            <Button
+              label={showUnseenPicker ? "Hide unchecked items" : "Choose another unchecked item"}
+              secondary
+              disabled={props.busy}
+              onPress={() => setShowUnseenPicker((visible) => !visible)}
+            />
+            {showUnseenPicker ? (
+              <>
+                <Text style={styles.note}>Choose a lot to count next. Switching clears any unsaved quantity in the current field.</Text>
+                <TextInput
+                  accessibilityLabel="Search unchecked stocktake items"
+                  placeholder="Search item or storage location"
+                  value={unseenSearch}
+                  onChangeText={setUnseenSearch}
+                  style={styles.productSearch}
+                  editable={!props.busy}
+                />
+                <Text style={styles.note}>
+                  {matchingUnseenItems.length} other unchecked lot{matchingUnseenItems.length === 1 ? "" : "s"} match
+                </Text>
+                {matchingUnseenItems.slice(0, 8).map((item) => (
+                  <Button
+                    key={item.id}
+                    label={`Check lot ${props.stocktake.items.indexOf(item) + 1} · ${item.displayName} · ${item.location ?? "Unassigned"} · ${quantity(item.expectedRemaining, item.unit)} expected`}
+                    secondary
+                    disabled={props.busy}
+                    onPress={() => {
+                      setSelectedUnseen({ stocktakeId: props.stocktake.id, itemId: item.id });
+                      props.onInputChange("");
+                      setUnseenSearch("");
+                      setShowUnseenPicker(false);
+                    }}
+                  />
+                ))}
+                {matchingUnseenItems.length > 8 ? (
+                  <Text style={styles.note}>Showing the first 8 matches. Search to find other unchecked lots.</Text>
+                ) : null}
+              </>
+            ) : null}
+          </View>
         ) : null}
 
         {currentItem ? (

@@ -3374,6 +3374,77 @@ test("completed stocktake withholds apply during revision and restores it on can
   expect(onApply).not.toHaveBeenCalled();
 });
 
+test("stocktake can count an unchecked lot out of order without reusing another lot's draft", () => {
+  const first = { ...openStocktake().items[0]!, location: "Fridge" };
+  const bread = { ...first, id: "item-bread", lotId: "lot-bread", displayName: "Bread", location: "fridge" };
+  const eggs = { ...first, id: "item-eggs", lotId: "lot-eggs", displayName: "Eggs", location: undefined };
+  const stocktake = { ...openStocktake(), items: [first, bread, eggs] };
+  const onInputChange = jest.fn();
+  const onReviewItem = jest.fn();
+  const props = {
+    stocktake, analysis: null, openableLotIds: [], busy: false,
+    message: null, error: null, onInputChange, onReviewItem,
+    onMarkOpened: jest.fn(), onOpenProductDetail: jest.fn(), onAnalyzePhotos: jest.fn(),
+    onResolveBarcode: jest.fn(), onChooseObservation: jest.fn(), onTakeObservation: jest.fn(),
+    onApply: jest.fn(), onCancel: jest.fn(), onBack: jest.fn(),
+  };
+  const view = render(<StocktakeScreen {...props} input="9" />);
+
+  fireEvent.press(screen.getByRole("button", { name: "Choose another unchecked item" }));
+  expect(screen.getByText(/Switching clears any unsaved quantity/)).toBeTruthy();
+  fireEvent.changeText(screen.getByLabelText("Search unchecked stocktake items"), "fridge");
+  expect(screen.getByRole("button", { name: /Check lot 2 · Bread · fridge/ })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /Check lot 3 · Eggs/ })).toBeNull();
+  fireEvent.press(screen.getByRole("button", { name: /Check lot 2 · Bread · fridge/ }));
+  expect(onInputChange).toHaveBeenLastCalledWith("");
+  expect(onReviewItem).not.toHaveBeenCalled();
+
+  view.rerender(<StocktakeScreen {...props} input="" />);
+  expect(screen.getByLabelText("Actual remaining quantity for Bread").props.value).toBe("");
+  expect(screen.queryByRole("button", { name: "Hide unchecked items" })).toBeNull();
+  fireEvent.press(screen.getByRole("button", { name: "Confirm expected" }));
+  expect(onReviewItem).toHaveBeenCalledWith(bread, "count", bread.expectedRemaining);
+
+  const savedBread = { ...bread, state: "counted" as const, countedRemaining: bread.expectedRemaining };
+  view.rerender(<StocktakeScreen {...props} input="" stocktake={{ ...stocktake, items: [first, savedBread, eggs] }} />);
+  expect(screen.getByLabelText("Actual remaining quantity for Whole milk")).toBeTruthy();
+  view.rerender(<StocktakeScreen {...props} input="" stocktake={{ ...stocktake, id: "another-stocktake" }} />);
+  expect(screen.getByLabelText("Actual remaining quantity for Whole milk")).toBeTruthy();
+});
+
+test("stocktake unchecked-lot picker limits its list and searches beyond the first eight", () => {
+  const first = openStocktake().items[0]!;
+  const items = [first, ...Array.from({ length: 11 }, (_, index) => ({
+    ...first,
+    id: `item-${index + 2}`,
+    lotId: `lot-${index + 2}`,
+    displayName: `Shelf item ${index + 2}`,
+    location: index === 10 ? "Cellar" : "Pantry",
+  }))];
+  const onInputChange = jest.fn();
+  const onReviewItem = jest.fn();
+  const props = {
+    stocktake: { ...openStocktake(), items }, analysis: null, openableLotIds: [], input: "",
+    busy: false, message: null, error: null, onInputChange, onReviewItem,
+    onMarkOpened: jest.fn(), onOpenProductDetail: jest.fn(), onAnalyzePhotos: jest.fn(),
+    onResolveBarcode: jest.fn(), onChooseObservation: jest.fn(), onTakeObservation: jest.fn(),
+    onApply: jest.fn(), onCancel: jest.fn(), onBack: jest.fn(),
+  };
+  const view = render(<StocktakeScreen {...props} />);
+  fireEvent.press(screen.getByRole("button", { name: "Choose another unchecked item" }));
+  expect(screen.getByText("Showing the first 8 matches. Search to find other unchecked lots.")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /Check lot 12 · Shelf item 12/ })).toBeNull();
+  fireEvent.changeText(screen.getByLabelText("Search unchecked stocktake items"), "cellar");
+  expect(screen.getByText("1 other unchecked lot match")).toBeTruthy();
+  expect(screen.getByRole("button", { name: /Check lot 12 · Shelf item 12 · Cellar/ })).toBeTruthy();
+
+  view.rerender(<StocktakeScreen {...props} busy />);
+  expect(screen.getByRole("button", { name: /Check lot 12 · Shelf item 12 · Cellar/ })).toBeDisabled();
+  fireEvent.press(screen.getByRole("button", { name: /Check lot 12 · Shelf item 12 · Cellar/ }));
+  expect(onInputChange).not.toHaveBeenCalled();
+  expect(onReviewItem).not.toHaveBeenCalled();
+});
+
 test("stocktake validates the rendered count input before dispatching review actions", () => {
   const stocktake = openStocktake();
   const onInputChange = jest.fn();
