@@ -1253,6 +1253,110 @@ test("Shopping re-evaluates the no-recorded-stock filter as pantry lots change",
   expect(props.onAddProduct).not.toHaveBeenCalled();
 });
 
+test("Shopping compares compatible unflagged lot quantities without treating flagged stock as coverage", () => {
+  const props = baseProps();
+  const lot = pantry[0]!;
+  const mass = { ...intent, id: "mass", productId: "flour", productName: "Flour", quantity: { value: 0.75, unit: "kg" as const } };
+  const volume = { ...intent, id: "volume", productId: "juice", productName: "Juice", quantity: { value: 0.5, unit: "l" as const } };
+  const incompatible = { ...intent, id: "incompatible", productId: "eggs", productName: "Eggs", quantity: { value: 100, unit: "g" as const } };
+  render(<RestockScreen {...props} intents={[intent, mass, volume, incompatible]} pantry={[
+    { ...lot, remaining: 2 },
+    { ...lot, lotId: "spoiled", remaining: 4, freshnessAssessment: { assessment: "spoiled", assessedAt: "2026-12-01T10:00:00Z" }, effectiveExpiry: { date: "2000-01-01", basis: ["printed_expiry"] } },
+    { ...lot, lotId: "expired", remaining: 1, effectiveExpiry: { date: "2000-01-01", basis: ["printed_expiry"] } },
+    { ...lot, lotId: "same-name-other-product", productId: "other-milk", remaining: 1000 },
+    { ...lot, lotId: "mass-one", productId: "flour", unit: "g", remaining: 250 },
+    { ...lot, lotId: "mass-two", productId: "flour", unit: "g", remaining: 500 },
+    { ...lot, lotId: "mass-spoiled", productId: "flour", unit: "g", remaining: 900, freshnessAssessment: { assessment: "spoiled", assessedAt: "2026-12-01T10:00:00Z" } },
+    { ...lot, lotId: "volume-fresh", productId: "juice", unit: "ml", remaining: 100 },
+    { ...lot, lotId: "volume-expired", productId: "juice", unit: "ml", remaining: 500, effectiveExpiry: { date: "2000-01-01", basis: ["printed_expiry"] } },
+    { ...lot, lotId: "eggs", productId: "eggs", unit: "piece", remaining: 2 },
+    { ...lot, lotId: "invalid-flour", productId: "flour", unit: "g", remaining: Number.POSITIVE_INFINITY },
+    { ...lot, lotId: "zero-flour", productId: "flour", unit: "g", remaining: 0 },
+  ]} />);
+
+  expect(screen.getByText("Potential coverage · 2× unflagged vs 3× requested · below requested quantity, verify freshness")).toBeTruthy();
+  expect(screen.getByText("Potential coverage · 750 g unflagged vs 750 g requested · enough by quantity, verify freshness")).toBeTruthy();
+  expect(screen.getByText("Potential coverage · 100 ml unflagged vs 500 ml requested · below requested quantity, verify freshness")).toBeTruthy();
+  expect(screen.getByText("Potential coverage unknown · recorded pantry units differ from the request")).toBeTruthy();
+  expect(screen.getByText("Check freshness · 1 lot marked spoiled · 1 lot past effective expiry")).toBeTruthy();
+  expect(props.onResolve).not.toHaveBeenCalled();
+  expect(props.onEdit).not.toHaveBeenCalled();
+  expect(props.onAddProduct).not.toHaveBeenCalled();
+});
+
+test("Shopping refreshes potential coverage and declines incomplete or unrepresentable comparisons", () => {
+  const props = baseProps();
+  const view = render(<RestockScreen {...props} />);
+  expect(screen.getByText("Potential coverage · 1× unflagged vs 3× requested · below requested quantity, verify freshness")).toBeTruthy();
+
+  view.rerender(<RestockScreen {...props} pantry={[{ ...pantry[0]!, remaining: 4 }]} />);
+  expect(screen.getByText("Potential coverage · 4× unflagged vs 3× requested · enough by quantity, verify freshness")).toBeTruthy();
+
+  view.rerender(<RestockScreen {...props} intents={[{ ...intent, quantity: null, quantityStatus: "incomplete" }]} />);
+  expect(screen.queryByText(/^Potential coverage/)).toBeNull();
+  view.rerender(<RestockScreen {...props} intents={[{ ...intent, quantityStatus: "incomplete" }]} />);
+  expect(screen.queryByText(/^Potential coverage/)).toBeNull();
+
+  view.rerender(<RestockScreen {...props} intents={[{ ...intent, quantity: { value: Number.MAX_VALUE, unit: "piece" } }]} />);
+  expect(screen.getByText("Potential coverage unknown · check shopping quantity")).toBeTruthy();
+  view.rerender(<RestockScreen {...props} pantry={[{ ...pantry[0]!, remaining: 4, freshnessAssessment: { assessment: "spoiled", assessedAt: "2026-12-01T10:00:00Z" } }]} />);
+  expect(screen.getByText("Potential coverage · 0× unflagged vs 3× requested · below requested quantity, verify freshness")).toBeTruthy();
+  expect(props.onResolve).not.toHaveBeenCalled();
+  expect(props.onEdit).not.toHaveBeenCalled();
+});
+
+test("Shopping filters exact requests with potentially sufficient unflagged stock and keeps requests intact", () => {
+  const props = baseProps();
+  const flour: ShoppingIntent = {
+    ...intent, id: "flour", productId: "flour", productName: "Flour",
+    origin: { kind: "explicit_user" }, quantity: { value: 0.75, unit: "kg" },
+  };
+  const estimated: ShoppingIntent = {
+    ...intent, id: "estimated", productId: "estimated", productName: "Estimated flour",
+    quantity: { value: 100, unit: "g" }, quantityStatus: "estimated",
+  };
+  const noStock: ShoppingIntent = { ...intent, id: "yogurt", productId: "product-yogurt", productName: "Yogurt" };
+  const intents = [intent, flour, estimated, noStock];
+  const stocked = [
+    ...pantry,
+    { ...pantry[0]!, lotId: "flour-one", productId: "flour", unit: "g" as const, remaining: 1000 },
+    { ...pantry[0]!, lotId: "estimated-one", productId: "estimated", unit: "g" as const, remaining: 500 },
+  ];
+  const view = render(<RestockScreen {...props} intents={intents} pantry={stocked} />);
+
+  fireEvent.press(screen.getByRole("button", { name: "Filter shopping list" }));
+  const coverageFilter = screen.getByRole("button", { name: "Show items potentially covered by pantry stock" });
+  fireEvent.press(coverageFilter);
+  expect(coverageFilter.props.accessibilityState.selected).toBe(true);
+  expect(screen.getByRole("button", { name: "Mark Flour bought" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Mark Estimated flour bought" })).toBeNull();
+  expect(screen.getByText("Showing 1 of 4 shopping items")).toBeTruthy();
+
+  fireEvent.press(screen.getByRole("button", { name: "Show automatic items" }));
+  expect(screen.getByText("No shopping items match this filter.")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Show household additions" }));
+  expect(screen.getByRole("button", { name: "Mark Flour bought" })).toBeTruthy();
+  fireEvent.changeText(screen.getByLabelText("Filter shopping list"), "milk");
+  expect(screen.getByText("No shopping items match this filter.")).toBeTruthy();
+  fireEvent.changeText(screen.getByLabelText("Filter shopping list"), "");
+
+  view.rerender(<RestockScreen {...props} intents={intents} pantry={stocked.map((lot) => (
+    lot.productId === "flour" ? { ...lot, remaining: 0 } : lot
+  ))} />);
+  expect(screen.getByText("No shopping items match this filter.")).toBeTruthy();
+
+  fireEvent.press(screen.getByRole("button", { name: "Show all sources" }));
+  fireEvent.press(screen.getByRole("button", { name: "Show only items without recorded pantry stock" }));
+  expect(coverageFilter.props.accessibilityState.selected).toBe(false);
+  expect(screen.getByRole("button", { name: "Mark Yogurt bought" })).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Hide shopping list filter" }));
+  expect(screen.getByRole("button", { name: "Mark Whole milk bought" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Mark Flour bought" })).toBeTruthy();
+  expect(props.onResolve).not.toHaveBeenCalled();
+  expect(props.onEdit).not.toHaveBeenCalled();
+  expect(props.onAddProduct).not.toHaveBeenCalled();
+});
+
 test("Shopping organizes manual and automatic sources and orders names without changing intents", () => {
   const props = baseProps();
   const intents: ShoppingIntent[] = [

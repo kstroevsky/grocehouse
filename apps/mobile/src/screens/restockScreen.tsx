@@ -27,6 +27,7 @@ interface RestockEditor {
 
 interface PantryBalance {
   totals: Record<PantryItem["unit"], number>;
+  unflaggedTotals: Record<PantryItem["unit"], number>;
   spoiledLots: number;
   pastExpiryLots: number;
 }
@@ -40,6 +41,7 @@ function recordedPantryBalances(pantry: readonly PantryItem[]): Map<string, Pant
     if (!Number.isFinite(item.remaining) || item.remaining <= 0) continue;
     const balance = balances.get(item.productId) ?? {
       totals: { piece: 0, g: 0, ml: 0 },
+      unflaggedTotals: { piece: 0, g: 0, ml: 0 },
       spoiledLots: 0,
       pastExpiryLots: 0,
     };
@@ -50,10 +52,33 @@ function recordedPantryBalances(pantry: readonly PantryItem[]): Map<string, Pant
       balance.spoiledLots += 1;
     } else if (item.effectiveExpiry?.date && item.effectiveExpiry.date < localToday) {
       balance.pastExpiryLots += 1;
+    } else {
+      balance.unflaggedTotals[item.unit] += item.remaining;
     }
     balances.set(item.productId, balance);
   }
   return balances;
+}
+
+function pantryCoverage(intent: ShoppingIntent, balance?: PantryBalance): { label: string; sufficient: boolean } | null {
+  if (!balance || !intent.quantity || intent.quantityStatus === "incomplete") return null;
+
+  const { value, unit } = intent.quantity;
+  const baseUnit: PantryItem["unit"] = unit === "kg" ? "g" : unit === "l" ? "ml" : unit;
+  const required = value * (unit === "kg" || unit === "l" ? 1000 : 1);
+  if (!Number.isFinite(required) || required < 0.005 || !Number.isSafeInteger(Math.round(required * 100))) {
+    return { label: "Potential coverage unknown · check shopping quantity", sufficient: false };
+  }
+  if (balance.totals[baseUnit] === 0) {
+    return { label: "Potential coverage unknown · recorded pantry units differ from the request", sufficient: false };
+  }
+
+  const unflagged = balance.unflaggedTotals[baseUnit];
+  const comparison = unflagged >= required ? "enough by quantity" : "below requested quantity";
+  return {
+    label: `Potential coverage · ${quantity(unflagged, baseUnit)} unflagged vs ${quantity(required, baseUnit)} requested · ${comparison}, verify freshness`,
+    sufficient: intent.quantityStatus === "exact" && unflagged >= required,
+  };
 }
 
 export function restockEditors(
@@ -313,6 +338,7 @@ function ShoppingIntentCard(props: {
 }) {
   const { intent } = props;
   const lastPaidUnitPrice = props.lastPaid ? normalizedUnitPrice(props.lastPaid) : null;
+  const coverage = pantryCoverage(intent, props.pantryBalance);
   const pantryQuantities = (["piece", "g", "ml"] as const)
     .filter((unit) => (props.pantryBalance?.totals[unit] ?? 0) > 0)
     .map((unit) => {
@@ -365,6 +391,7 @@ function ShoppingIntentCard(props: {
           ].filter(Boolean).join(" · ")}
         </Text>
       ) : null}
+      {coverage ? <Text style={styles.note}>{coverage.label}</Text> : null}
       <Text style={styles.note}>Source · {shoppingOriginLabel(intent.origin.kind)}</Text>
       {props.lastPaid ? (
         <Text style={styles.note}>
@@ -508,6 +535,7 @@ export function RestockScreen(props: {
   const [listFilterExpanded, setListFilterExpanded] = useState(false);
   const [listSource, setListSource] = useState<"all" | "manual" | "automatic">("all");
   const [withoutRecordedStock, setWithoutRecordedStock] = useState(false);
+  const [potentialCoverageOnly, setPotentialCoverageOnly] = useState(false);
   const [sortAlphabetically, setSortAlphabetically] = useState(false);
   const [productSearch, setProductSearch] = useState("");
   const [visibleProductCount, setVisibleProductCount] = useState(8);
@@ -578,6 +606,7 @@ export function RestockScreen(props: {
   const filteredIntents = props.intents.filter((intent) => (
     (listSource === "all" || (intent.origin.kind === "explicit_user") === (listSource === "manual"))
     && (!withoutRecordedStock || !pantryBalances.has(intent.productId))
+    && (!potentialCoverageOnly || pantryCoverage(intent, pantryBalances.get(intent.productId))?.sufficient === true)
     && (!normalizedListFilter
       || intent.productName.toLocaleLowerCase().includes(normalizedListFilter)
       || (typeof intent.origin.note === "string" && intent.origin.note.toLocaleLowerCase().includes(normalizedListFilter)))
@@ -721,6 +750,7 @@ export function RestockScreen(props: {
                 setListFilter("");
                 setListSource("all");
                 setWithoutRecordedStock(false);
+                setPotentialCoverageOnly(false);
               }
               setListFilterExpanded(!listFilterExpanded);
             }}
@@ -761,10 +791,26 @@ export function RestockScreen(props: {
               accessibilityLabel="Show only items without recorded pantry stock"
               accessibilityState={{ selected: withoutRecordedStock, disabled: props.busy }}
               disabled={props.busy}
-              onPress={() => setWithoutRecordedStock((enabled) => !enabled)}
+              onPress={() => {
+                setWithoutRecordedStock((enabled) => !enabled);
+                setPotentialCoverageOnly(false);
+              }}
               style={[styles.choiceButton, withoutRecordedStock && styles.choiceButtonSelected]}
             >
               <Text style={styles.strong}>Without recorded pantry stock</Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Show items potentially covered by pantry stock"
+              accessibilityState={{ selected: potentialCoverageOnly, disabled: props.busy }}
+              disabled={props.busy}
+              onPress={() => {
+                setPotentialCoverageOnly((enabled) => !enabled);
+                setWithoutRecordedStock(false);
+              }}
+              style={[styles.choiceButton, potentialCoverageOnly && styles.choiceButtonSelected]}
+            >
+              <Text style={styles.strong}>Review possible pantry coverage</Text>
             </Pressable>
           </>
         ) : null}
@@ -776,7 +822,7 @@ export function RestockScreen(props: {
             onPress={() => setSortAlphabetically(!sortAlphabetically)}
           />
         ) : null}
-        {normalizedListFilter || listSource !== "all" || withoutRecordedStock ? (
+        {normalizedListFilter || listSource !== "all" || withoutRecordedStock || potentialCoverageOnly ? (
           <>
             <Text style={styles.note}>Showing {filteredIntents.length} of {props.intents.length} shopping items</Text>
             <Button
@@ -787,11 +833,12 @@ export function RestockScreen(props: {
                 setListFilter("");
                 setListSource("all");
                 setWithoutRecordedStock(false);
+                setPotentialCoverageOnly(false);
               }}
             />
           </>
         ) : null}
-        {(normalizedListFilter || listSource !== "all" || withoutRecordedStock) && filteredIntents.length === 0 ? (
+        {(normalizedListFilter || listSource !== "all" || withoutRecordedStock || potentialCoverageOnly) && filteredIntents.length === 0 ? (
           <Text style={styles.empty}>No shopping items match this filter.</Text>
         ) : null}
         {visibleIntents.map((intent) => (
