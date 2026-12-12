@@ -29,7 +29,7 @@ export function priceBasisLabel(item: PriceHistoryItem): string {
 }
 
 /** Price per comparable base unit, only where the saved basis supplies that unit. */
-export function paidUnitPriceLabel(item: PriceHistoryItem): string | null {
+export function paidUnitPrice(item: PriceHistoryItem): { minorPerUnit: number; unit: "piece" | "kg" | "l" } | null {
   const basis = item.basis;
   if (!Number.isFinite(item.paidMinor) || item.paidMinor < 0
     || basis.paid.currency !== item.currency || basis.paid.minor !== item.paidMinor) return null;
@@ -54,6 +54,55 @@ export function paidUnitPriceLabel(item: PriceHistoryItem): string | null {
   if (!Number.isFinite(baseQuantity) || baseQuantity <= 0) return null;
   const minorPerUnit = item.paidMinor / baseQuantity;
   if (!Number.isFinite(minorPerUnit)) return null;
+  return { minorPerUnit, unit };
+}
+
+export function paidUnitPriceLabel(item: PriceHistoryItem): string | null {
+  const price = paidUnitPrice(item);
+  if (!price) return null;
+  const { minorPerUnit, unit } = price;
   const rounded = Math.round(minorPerUnit);
   return `${Math.abs(minorPerUnit - rounded) > 1e-8 ? "≈" : ""}${euro(minorPerUnit)} / ${unit}`;
+}
+
+/** Compare only separate dated purchases for an exact product ID, store label and unit. */
+export function paidPriceChangeLabels(prices: readonly PriceHistoryItem[]): ReadonlyMap<string, string> {
+  const labels = new Map<string, string>();
+  for (const current of prices) {
+    if (isUnresolvedProductId(current.productId) || !current.storeName.trim()) continue;
+    const currentPrice = paidUnitPrice(current);
+    const currentTime = Date.parse(current.observedAt);
+    if (!currentPrice || !Number.isFinite(currentTime)) continue;
+
+    let previous: PriceHistoryItem | undefined;
+    let previousTime = Number.NEGATIVE_INFINITY;
+    let previousPrice = 0;
+    for (const candidate of prices) {
+      if (candidate.id === current.id || candidate.purchaseLineId === current.purchaseLineId
+        || candidate.productId !== current.productId || candidate.storeName !== current.storeName) continue;
+      const candidateTime = Date.parse(candidate.observedAt);
+      if (!Number.isFinite(candidateTime) || candidateTime >= currentTime || candidateTime < previousTime) continue;
+      const candidatePrice = paidUnitPrice(candidate);
+      if (!candidatePrice || candidatePrice.unit !== currentPrice.unit) continue;
+      if (candidateTime === previousTime && previous && candidate.id < previous.id) continue;
+      previous = candidate;
+      previousTime = candidateTime;
+      previousPrice = candidatePrice.minorPerUnit;
+    }
+    if (!previous) continue;
+
+    const earlierLabel = paidUnitPriceLabel(previous);
+    if (!earlierLabel) continue;
+    let change = "";
+    if (previousPrice > 0) {
+      const percent = ((currentPrice.minorPerUnit / previousPrice) - 1) * 100;
+      if (Number.isFinite(percent)) {
+        if (percent === 0) change = " · unchanged";
+        else if (Math.abs(percent) < 0.05) change = ` · less than 0.1% ${percent > 0 ? "higher" : "lower"}`;
+        else change = ` · ${percent > 0 ? "+" : "−"}${new Intl.NumberFormat("de-DE", { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(Math.abs(percent))}%`;
+      }
+    }
+    labels.set(current.id, `Earlier with matching store name · ${previous.observedAt.slice(0, 10)} · ${earlierLabel}${change}`);
+  }
+  return labels;
 }

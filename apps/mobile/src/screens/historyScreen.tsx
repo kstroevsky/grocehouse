@@ -17,7 +17,7 @@ import type {
 } from "../api";
 import { Button } from "../ui/appControls";
 import { styles } from "../ui/appStyles";
-import { euro, paidUnitPriceLabel, priceBasisLabel, quantity } from "../ui/displayFormatting";
+import { euro, paidPriceChangeLabels, paidUnitPriceLabel, priceBasisLabel, quantity } from "../ui/displayFormatting";
 import { StatisticsOverview } from "../statistics/statisticsOverview";
 
 type HistoryItem = PurchaseItem | PriceHistoryItem | MovementItem;
@@ -181,7 +181,7 @@ function historyItemKey(item: HistoryItem): string {
 
 function renderHistoryItem(
   item: HistoryItem,
-  options: { onAddReplacement?: (movementId: string) => void; busy?: boolean; reversedIds: ReadonlySet<string>; linkedIds: ReadonlySet<string> },
+  options: { onAddReplacement?: (movementId: string) => void; busy?: boolean; reversedIds: ReadonlySet<string>; linkedIds: ReadonlySet<string>; previousPriceLabels: ReadonlyMap<string, string> },
 ) {
   if ("receiptDraftId" in item) {
     return (
@@ -205,6 +205,7 @@ function renderHistoryItem(
         </View>
         <Text style={styles.note}>Basis · {priceBasisLabel(item)}</Text>
         {unitPrice ? <Text style={styles.note}>Unit price from recorded basis · {unitPrice}</Text> : null}
+        {options.previousPriceLabels.get(item.id) ? <Text style={styles.note}>{options.previousPriceLabels.get(item.id)}</Text> : null}
       </View>
     );
   }
@@ -271,6 +272,7 @@ export function HistoryScreen(props: {
   const lotMovements = props.lotFocus
     ? (props.focusedMovements ?? props.movements.filter((movement) => movement.lotId === props.lotFocus?.lotId))
     : props.movements;
+  const previousPriceLabels = paidPriceChangeLabels(props.prices);
   const sections = props.statisticsOnly ? [] : props.lotFocus
     ? [{ title: "Movements", data: lotMovements as HistoryItem[] }]
     : [
@@ -631,6 +633,7 @@ export function HistoryScreen(props: {
           busy: props.busy,
           reversedIds,
           linkedIds,
+          previousPriceLabels,
         })}
         ListFooterComponent={<Button label="Back to Kitchen" secondary onPress={props.onBack} />}
       />

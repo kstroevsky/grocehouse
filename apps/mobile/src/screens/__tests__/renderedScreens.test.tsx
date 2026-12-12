@@ -2358,10 +2358,32 @@ test("history shows supported unit prices without inventing package sizes or cha
   expect(screen.getByText(/4,99.*€/)).toBeTruthy();
   expect(screen.getByText(/1,99.*€/)).toBeTruthy();
   expect(screen.queryAllByText(/Unit price from recorded basis/)).toHaveLength(3);
+  expect(screen.queryAllByText(/Earlier with matching store name/)).toHaveLength(0);
 
   view.rerender(<HistoryScreen {...props} prices={[]} />);
   expect(screen.getByText("Paid prices")).toBeTruthy();
   expect(screen.queryAllByText(/Unit price from recorded basis/)).toHaveLength(0);
+});
+
+test("history compares only strictly earlier compatible prices for the same saved product and store label", () => {
+  const price = (id: string, minor: number, value: number, unit: "g" | "kg", observedAt: string, storeName = "Market A", productId = "product-milk"): PriceHistoryItem => ({
+    id, purchaseLineId: `line-${id}`, productId, displayName: "Milk", rawText: `MILK ${id}`,
+    storeName, observedAt, paidMinor: minor, currency: "EUR",
+    basis: { kind: "mass", paid: { minor, currency: "EUR" }, quantity: { value, unit } },
+  });
+  const prices = [
+    price("current", 250, 500, "g", "2026-12-01T10:00:00Z"),
+    price("other-store", 100, 250, "g", "2026-11-20T10:00:00Z", "Market B"),
+    price("old", 400, 1, "kg", "2026-11-01T10:00:00Z"),
+    price("other-product", 100, 500, "g", "2026-10-01T10:00:00Z", "Market A", "product-other"),
+  ];
+  render(<HistoryScreen matchingMetrics={null} purchases={[]} prices={prices} movements={[]} onBack={jest.fn()} />);
+
+  expect(screen.getByText(/Earlier with matching store name · 2026-11-01.*4,00.*€ \/ kg.*\+25,0%/)).toBeTruthy();
+  expect(screen.queryAllByText(/Earlier with matching store name/)).toHaveLength(1);
+  expect(screen.getAllByText("Basis · 500 g")).toHaveLength(2);
+  expect(screen.getByText("Basis · 1 kg")).toBeTruthy();
+  expect(screen.getByText(/Unit price from recorded basis · 5,00.*€ \/ kg/)).toBeTruthy();
 });
 
 test("history filters movement records by selected lot and can return to all history", () => {

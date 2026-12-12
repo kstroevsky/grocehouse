@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { PriceHistoryItem } from "../../api";
-import { euro, formatProductValue, isUnresolvedProductId, paidUnitPriceLabel, priceBasisLabel, quantity } from "../displayFormatting";
+import { euro, formatProductValue, isUnresolvedProductId, paidPriceChangeLabels, paidUnitPriceLabel, priceBasisLabel, quantity } from "../displayFormatting";
 
 function priceWithBasis(basis: PriceHistoryItem["basis"]): PriceHistoryItem {
   return {
@@ -86,4 +86,65 @@ test("unit price requires valid comparable evidence from the original paid basis
   assert.match(paidUnitPriceLabel(observedPrice({
     kind: "piece", paid: { minor: 0, currency: "EUR" }, pieces: 1,
   })) ?? "", /^0,00.*€ \/ piece$/);
+});
+
+function historyPrice(
+  id: string, observedAt: string, basis: PriceHistoryItem["basis"],
+  productId = "product-milk", storeName = "Market A",
+): PriceHistoryItem {
+  return { ...observedPrice(basis), id, purchaseLineId: `line-${id}`, observedAt, productId, storeName };
+}
+
+test("historical price changes use the nearest earlier same-product, same-store, compatible basis", () => {
+  const mass = (minor: number, value: number, unit: "g" | "kg" = "kg"): PriceHistoryItem["basis"] => ({
+    kind: "mass", paid: { minor, currency: "EUR" }, quantity: { value, unit },
+  });
+  const old = historyPrice("old", "2026-10-01T10:00:00Z", mass(100, 250, "g")); // EUR 4/kg
+  const middle = historyPrice("middle", "2026-11-01T10:00:00Z", mass(450, 1)); // EUR 4.50/kg
+  const latest = historyPrice("latest", "2026-12-01T10:00:00Z", mass(250, 500, "g")); // EUR 5/kg
+  const changes = paidPriceChangeLabels([latest, old, middle]);
+  assert.match(changes.get("latest") ?? "", /2026-11-01.*4,50.*€ \/ kg.*\+11,1%$/);
+  assert.match(changes.get("middle") ?? "", /2026-10-01.*4,00.*€ \/ kg.*\+12,5%$/);
+  assert.equal(changes.has("old"), false);
+
+  const cheaper = historyPrice("cheaper", "2026-12-02T10:00:00Z", mass(200, 500, "g"));
+  assert.match(paidPriceChangeLabels([cheaper, latest]).get("cheaper") ?? "", /−20,0%$/);
+});
+
+test("historical price comparison refuses different product, store, dimension and time evidence", () => {
+  const piece = (minor: number): PriceHistoryItem["basis"] => ({
+    kind: "piece", paid: { minor, currency: "EUR" }, pieces: 1,
+  });
+  const now = "2026-12-01T10:00:00Z";
+  const earlier = "2026-11-01T10:00:00Z";
+  const current = historyPrice("current", now, piece(300));
+  const incompatible = [
+    historyPrice("different-product", earlier, piece(100), "product-other"),
+    historyPrice("different-store", earlier, piece(100), "product-milk", "Market B"),
+    historyPrice("same-time", now, piece(100)),
+    historyPrice("no-basis", earlier, { kind: "package", paid: { minor: 100, currency: "EUR" }, packages: 1 }),
+    historyPrice("other-unit", earlier, { kind: "mass", paid: { minor: 100, currency: "EUR" }, quantity: { value: 1, unit: "kg" } }),
+    historyPrice("invalid-date", "invalid", piece(100)),
+  ];
+  assert.equal(paidPriceChangeLabels([current, ...incompatible]).has("current"), false);
+  assert.equal(paidPriceChangeLabels([current]).has("current"), false);
+  assert.equal(paidPriceChangeLabels([current, historyPrice("previous", earlier, piece(100), "ocr:unresolved")]).has("current"), false);
+  assert.equal(paidPriceChangeLabels([historyPrice("uncertain", now, piece(300), "fixture:unknown"), historyPrice("previous", earlier, piece(100), "fixture:unknown")]).size, 0);
+
+  const free = historyPrice("free", earlier, piece(0));
+  const fromFree = paidPriceChangeLabels([current, free]).get("current") ?? "";
+  assert.match(fromFree, /2026-11-01.*0,00.*€ \/ piece$/);
+  assert.doesNotMatch(fromFree, /%/);
+});
+
+test("historical price changes distinguish unchanged and sub-tenth-percent differences", () => {
+  const piece = (minor: number): PriceHistoryItem["basis"] => ({
+    kind: "piece", paid: { minor, currency: "EUR" }, pieces: 1,
+  });
+  const old = historyPrice("old", "2026-10-01T10:00:00Z", piece(100000));
+  const equal = historyPrice("equal", "2026-11-01T10:00:00Z", piece(100000));
+  const slightlyHigher = historyPrice("slightly-higher", "2026-12-01T10:00:00Z", piece(100001));
+  const labels = paidPriceChangeLabels([slightlyHigher, equal, old]);
+  assert.match(labels.get("equal") ?? "", /unchanged$/);
+  assert.match(labels.get("slightly-higher") ?? "", /less than 0\.1% higher$/);
 });
