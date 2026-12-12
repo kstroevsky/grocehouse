@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   calendarDateLabel,
   correctionInputState,
+  consumptionInputState,
   expiryBasisLabel,
   expiryInputState,
   freshnessLabel,
@@ -28,6 +29,19 @@ test("correction input preserves fallback, comma decimals, and submit rules", ()
   assert.equal(correctionInputState("", 3).valid, false);
   assert.equal(correctionInputState("-1", 3).valid, false);
   assert.equal(correctionInputState("abc", 3).valid, false);
+});
+
+test("exact consumption input requires positive compatible amounts within selected lot", () => {
+  assert.deepEqual(consumptionInputState(" 1,5 ", 3), {
+    value: " 1,5 ", amount: 1.5, canSubmit: true, showError: false,
+  });
+  assert.equal(consumptionInputState(".25", 1).canSubmit, true);
+  for (const invalid of ["", "0", "-1", "3.01", "1e0", "NaN", "1,2.3", "Infinity", "abc"]) {
+    const state = consumptionInputState(invalid, 3);
+    assert.equal(state.canSubmit, false, invalid);
+    assert.equal(state.showError, invalid.trim().length > 0, invalid);
+  }
+  assert.equal(consumptionInputState("3", 3).canSubmit, true);
 });
 
 test("calendar-date validation remains strict and expiry input trims before validation", () => {

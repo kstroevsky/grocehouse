@@ -1,4 +1,5 @@
 import { isManualReceiptSource } from "../localDb/receiptSessionSource";
+import { useState } from "react";
 import { StatusBar } from "expo-status-bar";
 import type { StocktakeSession } from "@groceries/domain";
 import { Pressable, ScrollView, Text, TextInput, View } from "react-native";
@@ -11,6 +12,7 @@ import { queuedChangeLabel } from "../offline/queuedChangesWorkflow";
 import {
   calendarDateLabel,
   correctionInputState,
+  consumptionInputState,
   expiryBasisLabel,
   expiryInputState,
   freshnessLabel,
@@ -64,6 +66,7 @@ interface KitchenScreenProps {
 }
 
 export function KitchenScreen(props: KitchenScreenProps) {
+  const [useAmountInputs, setUseAmountInputs] = useState<Record<string, string>>({});
   const failedOperation = props.failedOperations[0];
   const recoveryAction = failedOperation
     ? kitchenRecoveryAction(failedOperation.kind, Boolean(props.stocktake))
@@ -183,6 +186,7 @@ export function KitchenScreen(props: KitchenScreenProps) {
         {props.pantry.length === 0 ? <Text style={styles.empty}>No stock yet. Add a receipt to begin.</Text> : null}
         {props.pantry.map((item) => {
           const correction = correctionInputState(props.correctionInputs[item.lotId], item.remaining);
+          const useAmount = consumptionInputState(useAmountInputs[item.lotId], item.remaining);
           const expiry = expiryInputState(props.expiryInputs[item.lotId]);
           const expiryBasis = expiryBasisLabel(item.effectiveExpiry?.basis);
           return (
@@ -261,6 +265,28 @@ export function KitchenScreen(props: KitchenScreenProps) {
                   onPress={() => props.onStockAction(item, "discard", item.remaining)}
                 />
               </View>
+              <View style={[styles.correctionRow, { flexWrap: "wrap" }]}>
+                <TextInput
+                  accessibilityLabel={`Amount to use from ${item.displayName}`}
+                  keyboardType="decimal-pad"
+                  placeholder="Use amount"
+                  value={useAmount.value}
+                  onChangeText={(text) => setUseAmountInputs((current) => ({ ...current, [item.lotId]: text }))}
+                  style={styles.correctionInput}
+                />
+                <Text style={styles.note}>{item.unit === "piece" ? "×" : item.unit}</Text>
+                <SmallButton
+                  label={`Use exact amount from ${item.displayName}`}
+                  text="Use amount"
+                  disabled={props.busy || !useAmount.canSubmit}
+                  onPress={() => props.onStockAction(item, "consume", useAmount.amount)}
+                />
+              </View>
+              {useAmount.showError ? (
+                <Text accessibilityRole="alert" style={styles.error}>
+                  Enter an amount greater than zero and no more than this lot has remaining.
+                </Text>
+              ) : null}
               {!item.openedAt ? (
                 <View style={styles.actionRow}>
                   <SmallButton

@@ -32,6 +32,15 @@ export function correctionInputState(input: string | undefined, currentRemaining
   };
 }
 
+export function consumptionInputState(input: string | undefined, currentRemaining: number) {
+  const value = input ?? "";
+  const trimmed = value.trim();
+  const validFormat = /^(?:\d+(?:[.,]\d+)?|[.,]\d+)$/.test(trimmed);
+  const amount = validFormat ? Number(trimmed.replace(",", ".")) : Number.NaN;
+  const canSubmit = Number.isFinite(amount) && amount > 0 && amount <= currentRemaining;
+  return { value, amount, canSubmit, showError: trimmed.length > 0 && !canSubmit };
+}
+
 export function expiryInputState(input: string | undefined) {
   const value = input ?? "";
   return {

@@ -1687,6 +1687,35 @@ test("kitchen quick fractions consume a portion of the selected lot's remaining 
   expect(onStockAction).toHaveBeenCalledTimes(4);
 });
 
+test("kitchen exact use validates decimal input and current lot balance before dispatch", () => {
+  const lot = { ...pantryItem(1), acquired: 5, remaining: 5 };
+  const onStockAction = jest.fn();
+  const props = kitchenProps({ pantry: [lot], onStockAction });
+  const view = render(<KitchenScreen {...props} />);
+  const useAmount = screen.getByLabelText("Amount to use from Pantry item 1");
+  const submit = screen.getByRole("button", { name: "Use exact amount from Pantry item 1" });
+  expect(submit).toBeDisabled();
+
+  fireEvent.changeText(useAmount, "0");
+  expect(screen.getByText("Enter an amount greater than zero and no more than this lot has remaining.")).toBeTruthy();
+  expect(submit).toBeDisabled();
+  fireEvent.changeText(useAmount, "2,5");
+  expect(submit).toBeEnabled();
+  fireEvent.press(submit);
+  expect(onStockAction).toHaveBeenLastCalledWith(lot, "consume", 2.5);
+
+  view.rerender(<KitchenScreen {...props} pantry={[{ ...lot, remaining: 2 }]} />);
+  expect(submit).toBeDisabled();
+  fireEvent.changeText(useAmount, ".5");
+  expect(submit).toBeEnabled();
+  fireEvent.press(submit);
+  expect(onStockAction).toHaveBeenCalledTimes(2);
+  expect(onStockAction).toHaveBeenLastCalledWith({ ...lot, remaining: 2 }, "consume", 0.5);
+
+  view.rerender(<KitchenScreen {...props} busy />);
+  expect(submit).toBeDisabled();
+});
+
 test("history renders its empty sections and navigates back", () => {
   const onBack = jest.fn();
   render(
