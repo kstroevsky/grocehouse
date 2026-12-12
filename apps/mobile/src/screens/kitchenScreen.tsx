@@ -61,7 +61,7 @@ interface KitchenScreenProps {
   onChooseReceipt(): void;
   onResumeReview(): void;
   onResumeStocktake(): void;
-  onStartStocktake(): void;
+  onStartStocktake(locationScope?: string): void;
   onDiscardFailedChange(row: OutboxRow): void;
   onOpenProductDetail(productId: string): void;
   onStockAction(item: PantryItem, kind: "consume" | "discard", amount: number, evidence?: StockActionEvidence): void;
@@ -125,6 +125,7 @@ export function KitchenScreen(props: KitchenScreenProps) {
     left === null ? -1 : right === null ? 1 : left.localeCompare(right));
   const activeLocationFilter = selectedLocation !== null && locationCounts.has(selectedLocation.location)
     ? selectedLocation : null;
+  const selectedStocktakeLocation = activeLocationFilter?.location ?? null;
   useEffect(() => {
     if (selectedLocation !== null && activeLocationFilter === null) {
       setSelectedLocation(null);
@@ -215,9 +216,9 @@ export function KitchenScreen(props: KitchenScreenProps) {
           </View>
         ) : (
           <Button
-            label="Start stocktake"
+            label="Start whole-pantry stocktake"
             secondary
-            onPress={props.onStartStocktake}
+            onPress={() => props.onStartStocktake()}
             disabled={!props.databaseReady || props.busy || props.pantry.length === 0}
           />
         )}
@@ -320,6 +321,14 @@ export function KitchenScreen(props: KitchenScreenProps) {
                 </Pressable>
               ))}
             </View>
+            {selectedStocktakeLocation ? (
+              <Button
+                label={`Start stocktake in ${selectedStocktakeLocation}`}
+                secondary
+                onPress={() => props.onStartStocktake(selectedStocktakeLocation)}
+                disabled={!props.databaseReady || props.busy}
+              />
+            ) : null}
             <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
               <Pressable
                 accessibilityRole="button"

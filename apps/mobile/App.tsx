@@ -1410,7 +1410,7 @@ function HouseholdApp(props: {
     onChooseReceipt={() => receiptMediaActions?.chooseReceipt()}
     onResumeReview={() => receiptReviewActions?.resumeReview()}
     onResumeStocktake={() => setScreen("stocktake")}
-    onStartStocktake={() => void stocktakeActions?.start()}
+    onStartStocktake={(locationScope) => void stocktakeActions?.start(locationScope)}
     onDiscardFailedChange={(row) => void queuedChangesActions?.discardFailedQueuedChange(row)}
     onOpenProductDetail={(productId) => openProductDetail(productId, "kitchen")}
     onStockAction={(item, kind, amount, evidence) => void inventoryActions?.applyStockAction(item, kind, amount, evidence)}

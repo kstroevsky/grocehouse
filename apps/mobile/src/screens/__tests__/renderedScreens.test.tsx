@@ -1713,7 +1713,8 @@ test("Kitchen filters by exact storage location and unassigned lots without chan
   ];
   const onStockAction = jest.fn();
   const onRelocateLot = jest.fn();
-  const view = render(<KitchenScreen {...kitchenProps({ pantry, onStockAction, onRelocateLot })} />);
+  const onStartStocktake = jest.fn();
+  const view = render(<KitchenScreen {...kitchenProps({ pantry, onStockAction, onRelocateLot, onStartStocktake })} />);
 
   expect(screen.getByText("Showing 4 of 4 matching pantry lots")).toBeTruthy();
   expect(screen.getByText("fridge · 2 lots")).toBeTruthy();
@@ -1721,6 +1722,8 @@ test("Kitchen filters by exact storage location and unassigned lots without chan
   fireEvent.press(fridge());
   expect(fridge().props.accessibilityState.selected).toBe(true);
   expect(screen.getByText("Showing 2 of 2 matching pantry lots")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Start stocktake in fridge" }));
+  expect(onStartStocktake).toHaveBeenLastCalledWith("fridge");
   expect(screen.queryByRole("button", { name: "View product details for Pantry item 3" })).toBeNull();
 
   const search = screen.getByLabelText("Search pantry by product or store");
@@ -1729,6 +1732,9 @@ test("Kitchen filters by exact storage location and unassigned lots without chan
   fireEvent.changeText(search, "");
   fireEvent.press(screen.getByRole("button", { name: "Show pantry with unassigned storage" }));
   expect(screen.getByText("Showing 1 of 1 matching pantry lots")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Start stocktake in fridge" })).toBeNull();
+  fireEvent.press(screen.getByRole("button", { name: "Start whole-pantry stocktake" }));
+  expect(onStartStocktake.mock.calls.at(-1)).toEqual([]);
   expect(screen.getByRole("button", { name: "View product details for Pantry item 1" })).toBeTruthy();
   fireEvent.press(screen.getByRole("button", { name: "Clear pantry filters" }));
   expect(screen.getByText("Showing 4 of 4 matching pantry lots")).toBeTruthy();

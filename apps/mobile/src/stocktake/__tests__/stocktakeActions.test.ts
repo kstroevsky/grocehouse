@@ -107,6 +107,20 @@ test("start publishes the active stocktake and distinguishes new from resumed se
   assert.equal(resumed.calls.at(-1), "message:Open stocktake resumed");
 });
 
+test("start forwards an exact location scope to the durable workflow", async () => {
+  const state = runtime();
+  state.runtime.workflow = {
+    ...state.runtime.workflow,
+    start: async (locationScope) => {
+      state.calls.push(`scope:${locationScope}`);
+      return { status: "active", stocktake: stocktake(), resumed: false };
+    },
+  };
+
+  await createStocktakeActions(state.runtime).start("Fridge");
+  assert.deepEqual(state.calls.slice(0, 3), ["busy", "scope:Fridge", "stocktake:stocktake-1"]);
+});
+
 test("start preserves recovery, review, and queued status messages", async () => {
   const cases = [
     ["blocked", "Stocktake start needs recovery before it can be tried again."],

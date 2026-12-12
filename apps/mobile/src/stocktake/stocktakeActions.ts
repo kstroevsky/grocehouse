@@ -7,7 +7,7 @@ import type {
 } from "./stocktakeWorkflow";
 
 interface StocktakeActionWorkflow {
-  start(): Promise<StartStocktakeOutcome>;
+  start(locationScope?: string): Promise<StartStocktakeOutcome>;
   reviewItem(args: {
     stocktakeId: string;
     item: StocktakeItem;
@@ -151,9 +151,9 @@ export function createStocktakeObservationActions(runtime: StocktakeObservationA
 }
 
 export function createStocktakeActions(runtime: StocktakeActionsRuntime) {
-  async function start(): Promise<void> {
+  async function start(locationScope?: string): Promise<void> {
     await runtime.runBusy(async () => {
-      const outcome = await runtime.workflow.start();
+      const outcome = await runtime.workflow.start(locationScope);
       if (outcome.status === "blocked") {
         runtime.setMessage("Stocktake start needs recovery before it can be tried again.");
         return;
