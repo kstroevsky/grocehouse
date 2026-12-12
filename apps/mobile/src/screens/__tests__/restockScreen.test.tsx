@@ -1410,6 +1410,75 @@ test("Shopping freshness review finds flagged lots by exact product and responds
   expect(props.onAddProduct).not.toHaveBeenCalled();
 });
 
+test("Shopping identifies pantry lots expiring in seven local calendar days without changing requests", () => {
+  const props = baseProps();
+  const dateAfter = (days: number) => {
+    const now = new Date();
+    const date = new Date(now.getFullYear(), now.getMonth(), now.getDate() + days);
+    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+  };
+  const yogurt: ShoppingIntent = { ...intent, id: "yogurt", productId: "product-yogurt", productName: "Yogurt", origin: { kind: "explicit_user" } };
+  const oats: ShoppingIntent = { ...intent, id: "oats", productId: "oats", productName: "Oats" };
+  const expiring = (lotId: string, productId: string, days: number, remaining = 1): PantryItem => ({
+    ...pantry[0]!, lotId, productId, remaining,
+    effectiveExpiry: { date: dateAfter(days), basis: ["printed_expiry"] },
+  });
+  const pantryLots = [
+    expiring("milk-today", "product-milk", 0),
+    expiring("milk-seven-days", "product-milk", 7),
+    expiring("yogurt-soon", "product-yogurt", 3),
+    expiring("oats-eight-days", "oats", 8),
+    expiring("oats-expired", "oats", -1),
+    expiring("oats-spoiled", "oats", 2),
+    expiring("oats-empty", "oats", 1, 0),
+    expiring("oats-invalid", "oats", 1, Number.POSITIVE_INFINITY),
+  ];
+  pantryLots[5] = {
+    ...pantryLots[5]!, freshnessAssessment: { assessment: "spoiled", assessedAt: "2026-12-01T10:00:00Z" },
+  };
+  const intents = [intent, yogurt, oats];
+  const view = render(<RestockScreen {...props} intents={intents} pantry={pantryLots} />);
+
+  expect(screen.getByText("Expiry approaching · 2 pantry lots due within 7 days · verify date and freshness")).toBeTruthy();
+  expect(screen.getByText("Expiry approaching · 1 pantry lot due within 7 days · verify date and freshness")).toBeTruthy();
+
+  fireEvent.press(screen.getByRole("button", { name: "Filter shopping list" }));
+  const expiryFilter = screen.getByRole("button", { name: "Show items with pantry lots expiring within 7 days" });
+  fireEvent.press(expiryFilter);
+  expect(expiryFilter.props.accessibilityState.selected).toBe(true);
+  expect(screen.getByText("Showing 2 of 3 shopping items")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Mark Whole milk bought" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Mark Yogurt bought" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Mark Oats bought" })).toBeNull();
+
+  fireEvent.press(screen.getByRole("button", { name: "Show household additions" }));
+  expect(screen.getByText("Showing 1 of 3 shopping items")).toBeTruthy();
+  fireEvent.changeText(screen.getByLabelText("Filter shopping list"), "milk");
+  expect(screen.getByText("No shopping items match this filter.")).toBeTruthy();
+  fireEvent.changeText(screen.getByLabelText("Filter shopping list"), "");
+  fireEvent.press(screen.getByRole("button", { name: "Show all sources" }));
+
+  view.rerender(<RestockScreen {...props} intents={intents} pantry={pantryLots.map((lot) => (
+    lot.productId === "product-milk" || lot.productId === "product-yogurt"
+      ? { ...lot, remaining: 0 } : lot
+  ))} />);
+  expect(screen.getByText("No shopping items match this filter.")).toBeTruthy();
+
+  fireEvent.press(screen.getByRole("button", { name: "Show items with spoiled or expired pantry lots" }));
+  expect(expiryFilter.props.accessibilityState.selected).toBe(false);
+  expect(screen.getByRole("button", { name: "Mark Oats bought" })).toBeTruthy();
+  fireEvent.press(expiryFilter);
+  fireEvent.press(screen.getByRole("button", { name: "Clear shopping list filter" }));
+  expect(expiryFilter.props.accessibilityState.selected).toBe(false);
+  expect(screen.getByRole("button", { name: "Mark Whole milk bought" })).toBeTruthy();
+  fireEvent.press(expiryFilter);
+  fireEvent.press(screen.getByRole("button", { name: "Hide shopping list filter" }));
+  expect(screen.getByRole("button", { name: "Mark Yogurt bought" })).toBeTruthy();
+  expect(props.onResolve).not.toHaveBeenCalled();
+  expect(props.onEdit).not.toHaveBeenCalled();
+  expect(props.onAddProduct).not.toHaveBeenCalled();
+});
+
 test("Shopping organizes manual and automatic sources and orders names without changing intents", () => {
   const props = baseProps();
   const intents: ShoppingIntent[] = [

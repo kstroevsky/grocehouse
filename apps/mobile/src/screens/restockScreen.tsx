@@ -30,12 +30,18 @@ interface PantryBalance {
   unflaggedTotals: Record<PantryItem["unit"], number>;
   spoiledLots: number;
   pastExpiryLots: number;
+  expiringSoonLots: number;
+}
+
+function localDateKey(date: Date): string {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 }
 
 function recordedPantryBalances(pantry: readonly PantryItem[]): Map<string, PantryBalance> {
   const balances = new Map<string, PantryBalance>();
   const now = new Date();
-  const localToday = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+  const localToday = localDateKey(now);
+  const expirySoonLimit = localDateKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() + 7));
 
   for (const item of pantry) {
     if (!Number.isFinite(item.remaining) || item.remaining <= 0) continue;
@@ -44,6 +50,7 @@ function recordedPantryBalances(pantry: readonly PantryItem[]): Map<string, Pant
       unflaggedTotals: { piece: 0, g: 0, ml: 0 },
       spoiledLots: 0,
       pastExpiryLots: 0,
+      expiringSoonLots: 0,
     };
     const next = balance.totals[item.unit] + item.remaining;
     if (!Number.isFinite(next) || !Number.isSafeInteger(Math.round(next * 100))) continue;
@@ -53,6 +60,9 @@ function recordedPantryBalances(pantry: readonly PantryItem[]): Map<string, Pant
     } else if (item.effectiveExpiry?.date && item.effectiveExpiry.date < localToday) {
       balance.pastExpiryLots += 1;
     } else {
+      if (item.effectiveExpiry?.date && item.effectiveExpiry.date <= expirySoonLimit) {
+        balance.expiringSoonLots += 1;
+      }
       balance.unflaggedTotals[item.unit] += item.remaining;
     }
     balances.set(item.productId, balance);
@@ -391,6 +401,11 @@ function ShoppingIntentCard(props: {
           ].filter(Boolean).join(" · ")}
         </Text>
       ) : null}
+      {props.pantryBalance && props.pantryBalance.expiringSoonLots > 0 ? (
+        <Text style={styles.note}>
+          Expiry approaching · {props.pantryBalance.expiringSoonLots} {props.pantryBalance.expiringSoonLots === 1 ? "pantry lot" : "pantry lots"} due within 7 days · verify date and freshness
+        </Text>
+      ) : null}
       {coverage ? <Text style={styles.note}>{coverage.label}</Text> : null}
       <Text style={styles.note}>Source · {shoppingOriginLabel(intent.origin.kind)}</Text>
       {props.lastPaid ? (
@@ -537,6 +552,7 @@ export function RestockScreen(props: {
   const [withoutRecordedStock, setWithoutRecordedStock] = useState(false);
   const [potentialCoverageOnly, setPotentialCoverageOnly] = useState(false);
   const [freshnessReviewOnly, setFreshnessReviewOnly] = useState(false);
+  const [expiringSoonOnly, setExpiringSoonOnly] = useState(false);
   const [sortAlphabetically, setSortAlphabetically] = useState(false);
   const [productSearch, setProductSearch] = useState("");
   const [visibleProductCount, setVisibleProductCount] = useState(8);
@@ -610,6 +626,7 @@ export function RestockScreen(props: {
     && (!potentialCoverageOnly || pantryCoverage(intent, pantryBalances.get(intent.productId))?.sufficient === true)
     && (!freshnessReviewOnly || ((pantryBalances.get(intent.productId)?.spoiledLots ?? 0) > 0
       || (pantryBalances.get(intent.productId)?.pastExpiryLots ?? 0) > 0))
+    && (!expiringSoonOnly || (pantryBalances.get(intent.productId)?.expiringSoonLots ?? 0) > 0)
     && (!normalizedListFilter
       || intent.productName.toLocaleLowerCase().includes(normalizedListFilter)
       || (typeof intent.origin.note === "string" && intent.origin.note.toLocaleLowerCase().includes(normalizedListFilter)))
@@ -755,6 +772,7 @@ export function RestockScreen(props: {
                 setWithoutRecordedStock(false);
                 setPotentialCoverageOnly(false);
                 setFreshnessReviewOnly(false);
+                setExpiringSoonOnly(false);
               }
               setListFilterExpanded(!listFilterExpanded);
             }}
@@ -799,6 +817,7 @@ export function RestockScreen(props: {
                 setWithoutRecordedStock((enabled) => !enabled);
                 setPotentialCoverageOnly(false);
                 setFreshnessReviewOnly(false);
+                setExpiringSoonOnly(false);
               }}
               style={[styles.choiceButton, withoutRecordedStock && styles.choiceButtonSelected]}
             >
@@ -813,6 +832,7 @@ export function RestockScreen(props: {
                 setPotentialCoverageOnly((enabled) => !enabled);
                 setWithoutRecordedStock(false);
                 setFreshnessReviewOnly(false);
+                setExpiringSoonOnly(false);
               }}
               style={[styles.choiceButton, potentialCoverageOnly && styles.choiceButtonSelected]}
             >
@@ -827,10 +847,26 @@ export function RestockScreen(props: {
                 setFreshnessReviewOnly((enabled) => !enabled);
                 setWithoutRecordedStock(false);
                 setPotentialCoverageOnly(false);
+                setExpiringSoonOnly(false);
               }}
               style={[styles.choiceButton, freshnessReviewOnly && styles.choiceButtonSelected]}
             >
               <Text style={styles.strong}>Review pantry freshness</Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Show items with pantry lots expiring within 7 days"
+              accessibilityState={{ selected: expiringSoonOnly, disabled: props.busy }}
+              disabled={props.busy}
+              onPress={() => {
+                setExpiringSoonOnly((enabled) => !enabled);
+                setWithoutRecordedStock(false);
+                setPotentialCoverageOnly(false);
+                setFreshnessReviewOnly(false);
+              }}
+              style={[styles.choiceButton, expiringSoonOnly && styles.choiceButtonSelected]}
+            >
+              <Text style={styles.strong}>Review upcoming pantry expiry</Text>
             </Pressable>
           </>
         ) : null}
@@ -842,7 +878,7 @@ export function RestockScreen(props: {
             onPress={() => setSortAlphabetically(!sortAlphabetically)}
           />
         ) : null}
-        {normalizedListFilter || listSource !== "all" || withoutRecordedStock || potentialCoverageOnly || freshnessReviewOnly ? (
+        {normalizedListFilter || listSource !== "all" || withoutRecordedStock || potentialCoverageOnly || freshnessReviewOnly || expiringSoonOnly ? (
           <>
             <Text style={styles.note}>Showing {filteredIntents.length} of {props.intents.length} shopping items</Text>
             <Button
@@ -855,11 +891,12 @@ export function RestockScreen(props: {
                 setWithoutRecordedStock(false);
                 setPotentialCoverageOnly(false);
                 setFreshnessReviewOnly(false);
+                setExpiringSoonOnly(false);
               }}
             />
           </>
         ) : null}
-        {(normalizedListFilter || listSource !== "all" || withoutRecordedStock || potentialCoverageOnly || freshnessReviewOnly) && filteredIntents.length === 0 ? (
+        {(normalizedListFilter || listSource !== "all" || withoutRecordedStock || potentialCoverageOnly || freshnessReviewOnly || expiringSoonOnly) && filteredIntents.length === 0 ? (
           <Text style={styles.empty}>No shopping items match this filter.</Text>
         ) : null}
         {visibleIntents.map((intent) => (
