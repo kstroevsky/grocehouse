@@ -91,6 +91,27 @@ function pantryCoverage(intent: ShoppingIntent, balance?: PantryBalance): { labe
   };
 }
 
+// Recipe and minimum-stock intents already express a derived shopping need.
+// Comparing them again would subtract pantry stock twice.
+function recordedManualGap(intent: ShoppingIntent, balance?: PantryBalance): string | null {
+  if (intent.origin.kind !== "explicit_user" || intent.quantityStatus !== "exact" || !intent.quantity) return null;
+  const { value, unit } = intent.quantity;
+  const baseUnit: PantryItem["unit"] = unit === "kg" ? "g" : unit === "l" ? "ml" : unit;
+  const required = value * (unit === "kg" || unit === "l" ? 1000 : 1);
+  const requiredCenti = Math.round(required * 100);
+  if (!Number.isFinite(required) || requiredCenti <= 0 || !Number.isSafeInteger(requiredCenti)) return null;
+
+  // Mixed unflagged units leave coverage uncertain. Never present their
+  // unconverted quantity as a definite recorded shortage.
+  if (balance && (["piece", "g", "ml"] as const)
+    .some((other) => other !== baseUnit && balance.unflaggedTotals[other] > 0)) {
+    return null;
+  }
+  const unflaggedCenti = Math.round((balance?.unflaggedTotals[baseUnit] ?? 0) * 100);
+  if (!Number.isSafeInteger(unflaggedCenti) || unflaggedCenti >= requiredCenti) return null;
+  return `Recorded gap · ${quantity((requiredCenti - unflaggedCenti) / 100, baseUnit)} not covered by unflagged pantry stock · verify quantity and freshness`;
+}
+
 export function restockEditors(
   pantry: readonly PantryItem[],
   rules: readonly MinimumStockRule[],
@@ -349,6 +370,7 @@ function ShoppingIntentCard(props: {
   const { intent } = props;
   const lastPaidUnitPrice = props.lastPaid ? normalizedUnitPrice(props.lastPaid) : null;
   const coverage = pantryCoverage(intent, props.pantryBalance);
+  const manualGap = recordedManualGap(intent, props.pantryBalance);
   const pantryQuantities = (["piece", "g", "ml"] as const)
     .filter((unit) => (props.pantryBalance?.totals[unit] ?? 0) > 0)
     .map((unit) => {
@@ -407,6 +429,7 @@ function ShoppingIntentCard(props: {
         </Text>
       ) : null}
       {coverage ? <Text style={styles.note}>{coverage.label}</Text> : null}
+      {manualGap ? <Text style={styles.note}>{manualGap}</Text> : null}
       <Text style={styles.note}>Source · {shoppingOriginLabel(intent.origin.kind)}</Text>
       {props.lastPaid ? (
         <Text style={styles.note}>
@@ -551,6 +574,7 @@ export function RestockScreen(props: {
   const [listSource, setListSource] = useState<"all" | "manual" | "automatic">("all");
   const [withoutRecordedStock, setWithoutRecordedStock] = useState(false);
   const [potentialCoverageOnly, setPotentialCoverageOnly] = useState(false);
+  const [recordedGapOnly, setRecordedGapOnly] = useState(false);
   const [freshnessReviewOnly, setFreshnessReviewOnly] = useState(false);
   const [expiringSoonOnly, setExpiringSoonOnly] = useState(false);
   const [sortAlphabetically, setSortAlphabetically] = useState(false);
@@ -624,6 +648,7 @@ export function RestockScreen(props: {
     (listSource === "all" || (intent.origin.kind === "explicit_user") === (listSource === "manual"))
     && (!withoutRecordedStock || !pantryBalances.has(intent.productId))
     && (!potentialCoverageOnly || pantryCoverage(intent, pantryBalances.get(intent.productId))?.sufficient === true)
+    && (!recordedGapOnly || recordedManualGap(intent, pantryBalances.get(intent.productId)) !== null)
     && (!freshnessReviewOnly || ((pantryBalances.get(intent.productId)?.spoiledLots ?? 0) > 0
       || (pantryBalances.get(intent.productId)?.pastExpiryLots ?? 0) > 0))
     && (!expiringSoonOnly || (pantryBalances.get(intent.productId)?.expiringSoonLots ?? 0) > 0)
@@ -771,6 +796,7 @@ export function RestockScreen(props: {
                 setListSource("all");
                 setWithoutRecordedStock(false);
                 setPotentialCoverageOnly(false);
+                setRecordedGapOnly(false);
                 setFreshnessReviewOnly(false);
                 setExpiringSoonOnly(false);
               }
@@ -816,6 +842,7 @@ export function RestockScreen(props: {
               onPress={() => {
                 setWithoutRecordedStock((enabled) => !enabled);
                 setPotentialCoverageOnly(false);
+                setRecordedGapOnly(false);
                 setFreshnessReviewOnly(false);
                 setExpiringSoonOnly(false);
               }}
@@ -831,12 +858,29 @@ export function RestockScreen(props: {
               onPress={() => {
                 setPotentialCoverageOnly((enabled) => !enabled);
                 setWithoutRecordedStock(false);
+                setRecordedGapOnly(false);
                 setFreshnessReviewOnly(false);
                 setExpiringSoonOnly(false);
               }}
               style={[styles.choiceButton, potentialCoverageOnly && styles.choiceButtonSelected]}
             >
               <Text style={styles.strong}>Review possible pantry coverage</Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Show household shopping requests with a recorded pantry gap"
+              accessibilityState={{ selected: recordedGapOnly, disabled: props.busy }}
+              disabled={props.busy}
+              onPress={() => {
+                setRecordedGapOnly((enabled) => !enabled);
+                setWithoutRecordedStock(false);
+                setPotentialCoverageOnly(false);
+                setFreshnessReviewOnly(false);
+                setExpiringSoonOnly(false);
+              }}
+              style={[styles.choiceButton, recordedGapOnly && styles.choiceButtonSelected]}
+            >
+              <Text style={styles.strong}>Review recorded shopping gaps</Text>
             </Pressable>
             <Pressable
               accessibilityRole="button"
@@ -847,6 +891,7 @@ export function RestockScreen(props: {
                 setFreshnessReviewOnly((enabled) => !enabled);
                 setWithoutRecordedStock(false);
                 setPotentialCoverageOnly(false);
+                setRecordedGapOnly(false);
                 setExpiringSoonOnly(false);
               }}
               style={[styles.choiceButton, freshnessReviewOnly && styles.choiceButtonSelected]}
@@ -862,6 +907,7 @@ export function RestockScreen(props: {
                 setExpiringSoonOnly((enabled) => !enabled);
                 setWithoutRecordedStock(false);
                 setPotentialCoverageOnly(false);
+                setRecordedGapOnly(false);
                 setFreshnessReviewOnly(false);
               }}
               style={[styles.choiceButton, expiringSoonOnly && styles.choiceButtonSelected]}
@@ -878,7 +924,7 @@ export function RestockScreen(props: {
             onPress={() => setSortAlphabetically(!sortAlphabetically)}
           />
         ) : null}
-        {normalizedListFilter || listSource !== "all" || withoutRecordedStock || potentialCoverageOnly || freshnessReviewOnly || expiringSoonOnly ? (
+        {normalizedListFilter || listSource !== "all" || withoutRecordedStock || potentialCoverageOnly || recordedGapOnly || freshnessReviewOnly || expiringSoonOnly ? (
           <>
             <Text style={styles.note}>Showing {filteredIntents.length} of {props.intents.length} shopping items</Text>
             <Button
@@ -890,13 +936,14 @@ export function RestockScreen(props: {
                 setListSource("all");
                 setWithoutRecordedStock(false);
                 setPotentialCoverageOnly(false);
+                setRecordedGapOnly(false);
                 setFreshnessReviewOnly(false);
                 setExpiringSoonOnly(false);
               }}
             />
           </>
         ) : null}
-        {(normalizedListFilter || listSource !== "all" || withoutRecordedStock || potentialCoverageOnly || freshnessReviewOnly || expiringSoonOnly) && filteredIntents.length === 0 ? (
+        {(normalizedListFilter || listSource !== "all" || withoutRecordedStock || potentialCoverageOnly || recordedGapOnly || freshnessReviewOnly || expiringSoonOnly) && filteredIntents.length === 0 ? (
           <Text style={styles.empty}>No shopping items match this filter.</Text>
         ) : null}
         {visibleIntents.map((intent) => (
