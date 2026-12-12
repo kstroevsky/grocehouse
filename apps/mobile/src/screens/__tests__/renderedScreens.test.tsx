@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react-native";
 import { eur, type ReceiptLineCandidate, type StocktakeSession } from "@groceries/domain";
 import { AppState, SectionList, View } from "react-native";
-import type { MovementItem, PantryItem, ProductDetail, RecipePreview, ReviewDraft, ShoppingIntent } from "../../api";
+import type { MovementItem, PantryItem, PreparedDishDetail, PreparedDishSummary, ProductDetail, RecipePreview, ReviewDraft, ShoppingIntent } from "../../api";
 import type { OutboxRow, ReceiptSessionRow } from "../../localDb";
 import type { OutboxRecord } from "../../offline/outbox";
 import { createStocktakeActions, type StocktakeActionsRuntime } from "../../stocktake/stocktakeActions";
@@ -332,6 +332,7 @@ test("cook saves a pantry recipe and renders stock-aware preview evidence", () =
   const onEatPreparedDish = jest.fn();
   const onClosePreparedDish = jest.fn();
   const onFreezePreparedDish = jest.fn();
+  const onViewPreparedDishHistory = jest.fn();
   const onBack = jest.fn();
   render(
     <CookScreen
@@ -452,6 +453,7 @@ test("cook saves a pantry recipe and renders stock-aware preview evidence", () =
       onEatPreparedDish={onEatPreparedDish}
       onClosePreparedDish={onClosePreparedDish}
       onFreezePreparedDish={onFreezePreparedDish}
+      onViewPreparedDishHistory={onViewPreparedDishHistory}
       onBack={onBack}
     />,
   );
@@ -461,7 +463,14 @@ test("cook saves a pantry recipe and renders stock-aware preview evidence", () =
   expect(screen.getByText("Prepared 2× · 1× remaining")).toBeTruthy();
   expect(screen.getByText("Stored · fridge")).toBeTruthy();
   expect(screen.getByText("Stored · freezer")).toBeTruthy();
-  expect(screen.queryByText("Old soup")).toBeNull();
+  expect(screen.getByText("Old soup")).toBeTruthy();
+  expect(screen.getByText("Eaten · 1×")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", {
+    name: "View meal history for Old soup prepared 2026-11-24T20:00:00.000Z",
+  }));
+  expect(onViewPreparedDishHistory).toHaveBeenCalledWith(
+    expect.objectContaining({ preparationId: "preparation-inactive" }),
+  );
   const freezeButton = screen.getByRole("button", { name: "Freeze remaining Pantry bowl leftovers" });
   const frozenButton = screen.getByRole("button", { name: "Freeze remaining Half serving" });
   expect(freezeButton).toBeEnabled();
@@ -596,6 +605,112 @@ test("cook saves a pantry recipe and renders stock-aware preview evidence", () =
   });
   fireEvent.press(screen.getByRole("button", { name: "Back to Kitchen" }));
   expect(onBack).toHaveBeenCalledTimes(1);
+});
+
+test("cook shows paged completed dishes and their attributed meal, discard, and reversal records", () => {
+  const dishes: PreparedDishSummary[] = Array.from({ length: 7 }, (_, index) => ({
+    preparationId: `done-${index + 1}`,
+    recipeId: "recipe-history",
+    recipeVersion: 1,
+    recipeName: "Leftovers",
+    servings: 2,
+    status: "exact",
+    outputProductId: `prepared-product-${index + 1}`,
+    outputProductName: `Finished dish ${index + 1}`,
+    outputLotId: `lot-${index + 1}`,
+    outputQuantity: 2,
+    unit: "piece",
+    remaining: 0,
+    eaten: 1,
+    preparedAt: "2026-12-10T12:00:00.000Z",
+    preparedByMemberId: "member-rendered",
+    active: false,
+    explicitlyClosed: true,
+  }));
+  const onViewPreparedDishHistory = jest.fn();
+  const detail: PreparedDishDetail = {
+    ...dishes[0]!,
+    meals: [
+      {
+        mealId: "meal-one", quantity: 1, unit: "piece", eatenAt: "2026-12-10T13:00:00.000Z",
+        memberId: "member-housemate", recordedByMemberId: "member-rendered", reversed: false,
+      },
+      {
+        mealId: "meal-reversed", quantity: 0.5, unit: "piece", eatenAt: "2026-12-10T14:00:00.000Z",
+        memberId: "member-rendered", recordedByMemberId: "member-rendered", reversed: true,
+      },
+    ],
+    closures: [
+      {
+        closureId: "closure-one", discardedQuantity: 1, unit: "piece",
+        closedAt: "2026-12-10T15:00:00.000Z", closedByMemberId: "member-rendered", reversed: false,
+      },
+    ],
+  };
+  const makeScreen = (history?: {
+    preparationId: string;
+    detail: PreparedDishDetail | null;
+    loading: boolean;
+    error: string | null;
+  }) => (
+    <CookScreen
+      pantry={[]}
+      movements={[]}
+      recipes={[]}
+      preparedDishes={dishes}
+      preparedDishHistory={history}
+      householdMembers={[
+        { memberId: "member-rendered", displayName: "Home cook" },
+        { memberId: "member-housemate", displayName: "Housemate" },
+      ]}
+      currentMemberId="member-rendered"
+      preview={null}
+      selectedRecipeId={null}
+      busy={false}
+      message={null}
+      error={null}
+      onSaveRecipe={jest.fn()}
+      onPreviewRecipe={jest.fn()}
+      onAddMissingToShopping={jest.fn()}
+      onCookRecipe={jest.fn()}
+      onEatPreparedDish={jest.fn()}
+      onClosePreparedDish={jest.fn()}
+      onFreezePreparedDish={jest.fn()}
+      onViewPreparedDishHistory={onViewPreparedDishHistory}
+      onBack={jest.fn()}
+    />
+  );
+
+  const view = render(makeScreen());
+  expect(screen.getByText("Finished dish 1")).toBeTruthy();
+  expect(screen.queryByText("Finished dish 6")).toBeNull();
+  expect(screen.getAllByText("Closed with remainder discarded")).toHaveLength(5);
+  fireEvent.press(screen.getByRole("button", {
+    name: "View meal history for Finished dish 1 prepared 2026-12-10T12:00:00.000Z",
+  }));
+  expect(onViewPreparedDishHistory).toHaveBeenLastCalledWith(dishes[0]);
+
+  view.rerender(makeScreen({ preparationId: "done-1", detail: null, loading: true, error: null }));
+  expect(screen.getByText("Loading meal history…")).toBeTruthy();
+  view.rerender(makeScreen({ preparationId: "done-1", detail, loading: false, error: null }));
+  expect(screen.getByText(/Housemate.*recorded by Home cook/)).toBeTruthy();
+  expect(screen.getByText(/reversed/)).toBeTruthy();
+  expect(screen.getByText(/Discarded 1×/)).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", {
+    name: "Hide meal history for Finished dish 1 prepared 2026-12-10T12:00:00.000Z",
+  }));
+  expect(onViewPreparedDishHistory).toHaveBeenLastCalledWith(dishes[0]);
+
+  view.rerender(makeScreen({ preparationId: "done-1", detail: null, loading: false, error: "Offline" }));
+  expect(screen.getByRole("alert").props.children).toBeTruthy();
+  expect(screen.getByText(/Could not load meal history.*Offline/)).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", {
+    name: "Retry meal history for Finished dish 1 prepared 2026-12-10T12:00:00.000Z",
+  }));
+  expect(onViewPreparedDishHistory).toHaveBeenLastCalledWith(dishes[0]);
+  fireEvent.press(screen.getByRole("button", { name: "Show more completed dishes" }));
+  expect(screen.getByText("Finished dish 6")).toBeTruthy();
+  expect(screen.getByText("Finished dish 7")).toBeTruthy();
 });
 
 test("cook ranks stock-aware saved recipe suggestions and previews a selection", () => {

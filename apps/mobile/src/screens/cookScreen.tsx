@@ -11,6 +11,7 @@ import type {
   HouseholdMember,
   MovementItem,
   PantryItem,
+  PreparedDishDetail,
   PreparedDishSummary,
   RecipeCookInput,
   RecipePreview,
@@ -46,6 +47,12 @@ interface CookScreenProps {
   recipes: RecipeSummary[];
   recipeSuggestions?: RecipePreview[];
   preparedDishes: PreparedDishSummary[];
+  preparedDishHistory?: {
+    preparationId: string;
+    detail: PreparedDishDetail | null;
+    loading: boolean;
+    error: string | null;
+  } | null;
   preparationRecoveryNeeded?: boolean;
   shoppingRecoveryNeeded?: boolean;
   householdMembers?: HouseholdMember[];
@@ -72,6 +79,7 @@ interface CookScreenProps {
   onEatPreparedDish(dish: PreparedDishSummary, quantity: number, meal: PreparedDishMealDraft): void;
   onClosePreparedDish(dish: PreparedDishSummary): void;
   onFreezePreparedDish(dish: PreparedDishSummary): void;
+  onViewPreparedDishHistory?(dish: PreparedDishSummary): void;
   onBack(): void;
 }
 
@@ -241,6 +249,7 @@ export function CookScreen(props: CookScreenProps) {
   const [mealMemberInputs, setMealMemberInputs] = useState<Record<string, string>>({});
   const [mealEventAtInputs, setMealEventAtInputs] = useState<Record<string, string>>({});
   const [mealPortionBasisInputs, setMealPortionBasisInputs] = useState<Record<string, "original" | "remaining">>({});
+  const [completedDishesVisible, setCompletedDishesVisible] = useState(5);
   const [reviewedIngredientAmounts, setReviewedIngredientAmounts] = useState<{
     preview: RecipePreview | null;
     byPath: Record<string, string>;
@@ -404,6 +413,10 @@ export function CookScreen(props: CookScreenProps) {
     (demand) => demand.missing === null || demand.missing.value > EPSILON,
   ) ?? false;
   const activePreparedDishes = props.preparedDishes.filter((dish) => dish.active);
+  const completedPreparedDishes = props.preparedDishes.filter((dish) => !dish.active);
+  const memberName = (memberId: string): string =>
+    householdMembers.find((member) => member.memberId === memberId)?.displayName
+    ?? (memberId === currentMemberId ? "You" : memberId);
 
   if (props.preparationRecoveryNeeded) {
     return (
@@ -649,6 +662,68 @@ export function CookScreen(props: CookScreenProps) {
             </View>
           );
         })}
+
+        <Text style={styles.sectionTitle}>Completed dishes</Text>
+        {completedPreparedDishes.length === 0 ? (
+          <Text style={styles.empty}>No completed dishes yet.</Text>
+        ) : null}
+        {completedPreparedDishes.slice(0, completedDishesVisible).map((dish) => {
+          const history = props.preparedDishHistory?.preparationId === dish.preparationId
+            ? props.preparedDishHistory
+            : null;
+          return (
+            <View style={styles.card} key={dish.preparationId}>
+              <Text style={styles.strong}>{dish.outputProductName}</Text>
+              <Text style={styles.note}>
+                Prepared {new Date(dish.preparedAt).toLocaleString()} · {quantity(dish.outputQuantity, dish.unit)}
+              </Text>
+              <Text style={styles.note}>Eaten · {quantity(dish.eaten, dish.unit)}</Text>
+              <Text style={styles.note}>
+                {dish.explicitlyClosed ? "Closed with remainder discarded" : "No remaining prepared stock"}
+              </Text>
+              <SmallButton
+                label={`${history?.error ? "Retry" : history ? "Hide" : "View"} meal history for ${dish.outputProductName} prepared ${dish.preparedAt}`}
+                text={history?.error ? "Retry meal history" : history ? "Hide meal history" : "View meal history"}
+                disabled={props.busy || !props.onViewPreparedDishHistory}
+                onPress={() => props.onViewPreparedDishHistory?.(dish)}
+              />
+              {history?.loading ? <Text style={styles.note}>Loading meal history…</Text> : null}
+              {history?.error ? <Text accessibilityRole="alert" style={styles.warningText}>
+                Could not load meal history · {history.error}
+              </Text> : null}
+              {history?.detail ? (
+                <View>
+                  <Text style={styles.strong}>Recorded meals</Text>
+                  {history.detail.meals.length === 0 ? (
+                    <Text style={styles.note}>No meals recorded for this dish.</Text>
+                  ) : null}
+                  {history.detail.meals.map((meal) => (
+                    <Text key={meal.mealId} style={styles.note}>
+                      {quantity(meal.quantity, meal.unit)} · {memberName(meal.memberId)} · {new Date(meal.eatenAt).toLocaleString()}
+                      {meal.recordedByMemberId !== meal.memberId
+                        ? ` · recorded by ${memberName(meal.recordedByMemberId)}` : ""}
+                      {meal.reversed ? " · reversed" : ""}
+                    </Text>
+                  ))}
+                  {history.detail.closures.map((closure) => (
+                    <Text key={closure.closureId} style={styles.note}>
+                      Discarded {quantity(closure.discardedQuantity, closure.unit)} · {new Date(closure.closedAt).toLocaleString()} · {memberName(closure.closedByMemberId)}
+                      {closure.reversed ? " · reversed" : ""}
+                    </Text>
+                  ))}
+                </View>
+              ) : null}
+            </View>
+          );
+        })}
+        {completedPreparedDishes.length > completedDishesVisible ? (
+          <SmallButton
+            label="Show more completed dishes"
+            text={`Show more completed dishes (${completedPreparedDishes.length - completedDishesVisible} remaining)`}
+            disabled={props.busy}
+            onPress={() => setCompletedDishesVisible((count) => count + 5)}
+          />
+        ) : null}
 
         <Text style={styles.sectionTitle}>What can I cook?</Text>
         {props.recipes.length === 0 ? <Text style={styles.empty}>No saved recipes yet.</Text> : null}

@@ -22,6 +22,26 @@ export interface PreparedDishSummary {
   explicitlyClosed: boolean;
 }
 
+export interface PreparedDishDetail extends PreparedDishSummary {
+  meals: Array<{
+    mealId: string;
+    quantity: number;
+    unit: PantryItem["unit"];
+    eatenAt: string;
+    memberId: string;
+    recordedByMemberId: string;
+    reversed: boolean;
+  }>;
+  closures: Array<{
+    closureId: string;
+    discardedQuantity: number;
+    unit: PantryItem["unit"];
+    closedAt: string;
+    closedByMemberId: string;
+    reversed: boolean;
+  }>;
+}
+
 export interface PreparedDishEatRequest {
   operationId: string;
   expectedRemaining: number;
@@ -81,6 +101,13 @@ export interface PreparedDishFreezeResult {
 export async function fetchPreparedDishes(): Promise<PreparedDishSummary[]> {
   const response = await requestJson<{ preparations: PreparedDishSummary[] }>("/preparations");
   return response.preparations;
+}
+
+export async function fetchPreparedDish(preparationId: string): Promise<PreparedDishDetail> {
+  const response = await requestJson<{ preparation: PreparedDishDetail }>(
+    `/preparations/${encodeURIComponent(preparationId)}`,
+  );
+  return response.preparation;
 }
 
 export function eatPreparedDish(

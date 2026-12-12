@@ -1176,7 +1176,7 @@ test("authenticated session bootstrap drains the old household lifecycle before 
     render(<App />);
     expect(await screen.findByText("Connect household")).toBeTruthy();
     expect(createMobileHouseholdLifecycle).not.toHaveBeenCalled();
-    fireEvent.changeText(screen.getByLabelText("Household session token"), " session-app-token ");
+    fireEvent.changeText(await screen.findByLabelText("Household session token"), " session-app-token ");
     fireEvent.press(screen.getByLabelText("Connect"));
 
     expect(await screen.findByText("Kitchen")).toBeTruthy();

@@ -16,6 +16,7 @@ import {
   fetchHouseholdStatistics,
   fetchLotMovements,
   fetchShoppingIntents,
+  fetchPreparedDish,
   fetchPreparedDishes,
   fetchRecipeVersionGraph,
   fetchRecipes,
@@ -32,6 +33,7 @@ import {
   type MinimumStockRule,
   type MovementItem,
   type PantryItem,
+  type PreparedDishDetail,
   type PreparedDishSummary,
   type RecurringShoppingSuggestion,
   type ShoppingIntent,
@@ -248,6 +250,13 @@ function HouseholdApp(props: {
   const [recipes, setRecipes] = useState<RecipeSummary[]>([]);
   const [recipeSuggestions, setRecipeSuggestions] = useState<RecipePreview[]>([]);
   const [preparedDishes, setPreparedDishes] = useState<PreparedDishSummary[]>([]);
+  const [preparedDishHistory, setPreparedDishHistory] = useState<{
+    preparationId: string;
+    detail: PreparedDishDetail | null;
+    loading: boolean;
+    error: string | null;
+  } | null>(null);
+  const preparedDishHistoryRequestId = useRef(0);
   const [preparationRecoveryNeeded, setPreparationRecoveryNeeded] = useState(false);
   const preparationAppliedRef = useRef<string | null>(null);
   const preparationReadGeneration = useRef(0);
@@ -647,6 +656,8 @@ function HouseholdApp(props: {
 
   function openCookScreen(): void {
     const loadId = ++cookScreenLoadId.current;
+    preparedDishHistoryRequestId.current += 1;
+    setPreparedDishHistory(null);
     preparationReadGeneration.current += 1;
     setScreen("cook");
     setRecipePreview(null);
@@ -878,6 +889,8 @@ function HouseholdApp(props: {
 
   async function submitPreparationCommand(command: PreparationCommand): Promise<boolean> {
     if (!db || !household) throw new Error("Kitchen data is still loading.");
+    preparedDishHistoryRequestId.current += 1;
+    setPreparedDishHistory(null);
     const { operationId: id, eventAt } = command.request;
     await enqueueOperation(db, access, { operationId: id, kind: "preparation_command", payload: command, eventAt });
     preparationReadGeneration.current += 1;
@@ -918,6 +931,33 @@ function HouseholdApp(props: {
       if (generation === preparationReadGeneration.current) setRecipeSuggestions([]);
       return false;
     }
+  }
+
+  function viewPreparedDishHistory(dish: PreparedDishSummary): void {
+    const requestId = ++preparedDishHistoryRequestId.current;
+    if (preparedDishHistory?.preparationId === dish.preparationId && !preparedDishHistory.error) {
+      setPreparedDishHistory(null);
+      return;
+    }
+    const cookLoadId = cookScreenLoadId.current;
+    setPreparedDishHistory({ preparationId: dish.preparationId, detail: null, loading: true, error: null });
+    void fetchPreparedDish(dish.preparationId).then(
+      (detail) => {
+        if (requestId !== preparedDishHistoryRequestId.current ||
+            cookLoadId !== cookScreenLoadId.current || screenRef.current !== "cook") return;
+        setPreparedDishHistory({ preparationId: dish.preparationId, detail, loading: false, error: null });
+      },
+      (error: unknown) => {
+        if (requestId !== preparedDishHistoryRequestId.current ||
+            cookLoadId !== cookScreenLoadId.current || screenRef.current !== "cook") return;
+        setPreparedDishHistory({
+          preparationId: dish.preparationId,
+          detail: null,
+          loading: false,
+          error: error instanceof Error ? error.message : "Could not load prepared dish history.",
+        });
+      },
+    );
   }
 
   function cookPreviewedRecipe(
@@ -1096,6 +1136,7 @@ function HouseholdApp(props: {
       recipes={recipes}
       recipeSuggestions={recipeSuggestions}
       preparedDishes={preparedDishes}
+      preparedDishHistory={preparedDishHistory}
       preparationRecoveryNeeded={preparationRecoveryNeeded}
       shoppingRecoveryNeeded={shoppingRecoveryNeeded}
       householdMembers={householdMembers}
@@ -1114,6 +1155,7 @@ function HouseholdApp(props: {
       onEatPreparedDish={recordPreparedDishMeal}
       onClosePreparedDish={closeActivePreparedDish}
       onFreezePreparedDish={freezeActivePreparedDish}
+      onViewPreparedDishHistory={viewPreparedDishHistory}
       onBack={() => setScreen("kitchen")}
     />;
   }
