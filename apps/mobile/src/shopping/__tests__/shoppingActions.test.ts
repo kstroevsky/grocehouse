@@ -80,6 +80,22 @@ test("explicit shopping writes submit complete commands and report only reconcil
   assert.equal(pending.activity.snapshotRefreshes, 0);
 });
 
+test("depletion replacement uses the durable movement command and only reports committed success", async () => {
+  const confirmed = setup();
+  await confirmed.actions.addFromDepletion("movement-consume-1");
+  assert.equal(confirmed.activity.busyRuns, 1);
+  assert.deepEqual(confirmed.commands, [{
+    action: "depletion", movementId: "movement-consume-1",
+    request: { operationId: "shopping-intent-depletion-1", eventAt: confirmed.commands[0]!.request.eventAt },
+  }]);
+  assert.deepEqual(confirmed.messages, ["Replacement request added to Shopping"]);
+
+  const pending = setup(false, false);
+  await pending.actions.addFromDepletion("movement-discard-2");
+  assert.equal(pending.commands[0]?.action, "depletion");
+  assert.deepEqual(pending.messages, []);
+});
+
 test("Shopping refresh reloads new household purchases after reconciliation and reports complete success", async () => {
   const state = setup();
   const visiblePurchases: string[] = [];

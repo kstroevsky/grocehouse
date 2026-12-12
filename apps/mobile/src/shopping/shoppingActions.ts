@@ -58,6 +58,13 @@ export function createShoppingActions(runtime: ShoppingActionsRuntime) {
     });
   }
 
+  async function addFromDepletion(movementId: string): Promise<void> {
+    await runtime.runBusy(() => submit({
+      action: "depletion", movementId,
+      request: requestIdentity("shopping-intent-depletion"),
+    }, "Replacement request added to Shopping"));
+  }
+
   async function resolve(intentId: string, resolution: ShoppingResolution): Promise<void> {
     await runtime.runBusy(() => submit({
       action: "resolve", intentId,
@@ -106,5 +113,5 @@ export function createShoppingActions(runtime: ShoppingActionsRuntime) {
     });
   }
 
-  return { load, add, submitAdd, resolve, edit, save, remove, refresh };
+  return { load, add, addFromDepletion, submitAdd, resolve, edit, save, remove, refresh };
 }

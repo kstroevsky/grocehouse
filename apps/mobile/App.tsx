@@ -14,6 +14,7 @@ import {
   searchOpenFoodFactsProducts,
   fetchHouseholdMembers,
   fetchHouseholdStatistics,
+  fetchShoppingIntents,
   fetchPreparedDishes,
   fetchRecipeVersionGraph,
   fetchRecipes,
@@ -223,6 +224,9 @@ function HouseholdApp(props: {
   const householdState = useMobileHouseholdState();
   const [minimumStockRules, setMinimumStockRules] = useState<MinimumStockRule[]>([]);
   const [shoppingIntents, setShoppingIntents] = useState<ShoppingIntent[]>([]);
+  const [historyLinkedMovementIds, setHistoryLinkedMovementIds] = useState<string[] | null>(null);
+  const [historyLinksError, setHistoryLinksError] = useState<string | null>(null);
+  const historyLinksRequestId = useRef(0);
   const [recurringShoppingSuggestions, setRecurringShoppingSuggestions] = useState<RecurringShoppingSuggestion[]>([]);
   const [stocktakeInput, setStocktakeInput] = useState("");
   const [stocktakePhotoAnalysis, setStocktakePhotoAnalysis] = useState<{
@@ -669,8 +673,24 @@ function HouseholdApp(props: {
     });
   }
 
+  async function loadHistoryReplacementLinks(): Promise<void> {
+    const requestId = ++historyLinksRequestId.current;
+    setHistoryLinkedMovementIds(null);
+    setHistoryLinksError(null);
+    try {
+      const intents = await fetchShoppingIntents(true);
+      if (requestId !== historyLinksRequestId.current || screenRef.current !== "history") return;
+      setHistoryLinkedMovementIds(intents.flatMap((intent) => intent.sourceMovementId ? [intent.sourceMovementId] : []));
+    } catch {
+      if (requestId !== historyLinksRequestId.current || screenRef.current !== "history") return;
+      setHistoryLinksError("Existing replacement requests could not be checked. Return to History to retry.");
+    }
+  }
+
   function openHistoryScreen(): void {
     setScreen("history");
+    screenRef.current = "history";
+    void loadHistoryReplacementLinks();
   }
 
   function openStatisticsScreen(): void {
@@ -1200,7 +1220,20 @@ function HouseholdApp(props: {
       purchases={householdState.purchases}
       prices={householdState.prices}
       movements={householdState.movements}
-      onBack={() => setScreen("kitchen")}
+      shoppingIntents={shoppingIntents}
+      linkedMovementIds={historyLinkedMovementIds}
+      busy={actionFeedback.busy}
+      message={actionFeedback.message}
+      error={historyLinksError ?? (shoppingRecoveryNeeded
+        ? "Shopping has queued changes. Review them in Kitchen before adding replacements."
+        : actionFeedback.error)}
+      onAddReplacement={shoppingRecoveryNeeded ? undefined : (movementId) => {
+        setHistoryLinkedMovementIds(null);
+        void shoppingActions.addFromDepletion(movementId).then(() => {
+          if (screenRef.current === "history") void loadHistoryReplacementLinks();
+        });
+      }}
+      onBack={() => { ++historyLinksRequestId.current; setScreen("kitchen"); }}
     />;
   }
 

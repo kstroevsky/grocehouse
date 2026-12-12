@@ -137,6 +137,7 @@ test("shopping-list transport uses active-intent, explicit-create, resolve, and 
 
   try {
     assert.deepEqual(await fetchShoppingIntents(), [intent]);
+    assert.deepEqual(await fetchShoppingIntents(true), [intent]);
     assert.deepEqual(await createShoppingIntent({
       operationId: "shopping-create-0001",
       productId: "product/milk",
@@ -148,18 +149,19 @@ test("shopping-list transport uses active-intent, explicit-create, resolve, and 
     assert.deepEqual(await fetchRecurringShoppingSuggestions(), [suggestion]);
 
     assert.equal(new URL(String(requests[0].input)).pathname.endsWith("/shopping/intents"), true);
-    assert.equal(requests[1].init?.method, "POST");
-    assert.deepEqual(JSON.parse(String(requests[1].init?.body)), {
+    assert.equal(new URL(String(requests[1].input)).searchParams.get("includeResolved"), "true");
+    assert.equal(requests[2].init?.method, "POST");
+    assert.deepEqual(JSON.parse(String(requests[2].init?.body)), {
       operationId: "shopping-create-0001",
       productId: "product/milk",
     });
-    assert.equal(requests[2].init?.method, "POST");
-    assert.equal(new URL(String(requests[2].input)).pathname.endsWith("/shopping/intents/intent%2Fmilk/resolve"), true);
-    assert.deepEqual(JSON.parse(String(requests[2].init?.body)), {
+    assert.equal(requests[3].init?.method, "POST");
+    assert.equal(new URL(String(requests[3].input)).pathname.endsWith("/shopping/intents/intent%2Fmilk/resolve"), true);
+    assert.deepEqual(JSON.parse(String(requests[3].init?.body)), {
       operationId: "shopping-resolve-0001",
       resolution: "completed",
     });
-    assert.equal(new URL(String(requests[3].input)).pathname.endsWith("/shopping/recurring-suggestions"), true);
+    assert.equal(new URL(String(requests[4].input)).pathname.endsWith("/shopping/recurring-suggestions"), true);
   } finally {
     globalThis.fetch = originalFetch;
   }

@@ -16,8 +16,10 @@ import type {
   ShoppingIntent,
 } from "./types";
 
-export async function fetchShoppingIntents(): Promise<ShoppingIntent[]> {
-  return (await requestJson<{ intents: ShoppingIntent[] }>("/shopping/intents")).intents;
+export async function fetchShoppingIntents(includeResolved = false): Promise<ShoppingIntent[]> {
+  return (await requestJson<{ intents: ShoppingIntent[] }>(
+    includeResolved ? "/shopping/intents?includeResolved=true" : "/shopping/intents",
+  )).intents;
 }
 
 export async function createShoppingIntent(request: CreateShoppingIntentRequest): Promise<ShoppingIntent[]> {
