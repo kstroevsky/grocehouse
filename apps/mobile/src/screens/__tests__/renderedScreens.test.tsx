@@ -1728,6 +1728,28 @@ test("kitchen expiry priority and attention filters compose without stock change
   expect(onStockAction).not.toHaveBeenCalled();
 });
 
+test("kitchen lets a freshness check include a note and shows the previous note", () => {
+  const pantry = [{ ...pantryItem(1), freshnessAssessment: {
+    assessment: "fresh" as const,
+    note: "Checked yesterday",
+    assessedAt: "2026-12-11T09:00:00Z",
+  } }];
+  const onAssessFreshness = jest.fn();
+  const onStockAction = jest.fn();
+  render(<KitchenScreen {...kitchenProps({ pantry, onAssessFreshness, onStockAction })} />);
+
+  expect(screen.getByText("Freshness note · Checked yesterday")).toBeTruthy();
+  const field = screen.getByLabelText("Freshness note for Pantry item 1");
+  expect(field.props.maxLength).toBe(500);
+  fireEvent.changeText(field, "  Smells slightly sour  ");
+  fireEvent.press(screen.getByRole("button", { name: "Mark Pantry item 1 to use soon" }));
+  expect(onAssessFreshness).toHaveBeenLastCalledWith(pantry[0], "use_soon", "Smells slightly sour");
+  fireEvent.changeText(field, "   ");
+  fireEvent.press(screen.getByRole("button", { name: "Mark Pantry item 1 as fresh" }));
+  expect(onAssessFreshness).toHaveBeenLastCalledWith(pantry[0], "fresh", undefined);
+  expect(onStockAction).not.toHaveBeenCalled();
+});
+
 test("kitchen quick fractions consume a portion of the selected lot's remaining amount", () => {
   const lot = { ...pantryItem(1), acquired: 12, remaining: 12 };
   const onStockAction = jest.fn();

@@ -21,6 +21,7 @@ interface InventoryActionWorkflow {
     item: PantryItem,
     assessment: NonNullable<PantryItem["freshnessAssessment"]>["assessment"],
     onApplied?: () => void,
+    note?: string,
   ): Promise<InventoryMutationOutcome>;
   undoMovement(movement: MovementItem, onApplied?: () => void): Promise<InventoryMutationOutcome>;
 }
@@ -94,11 +95,12 @@ export function createInventoryActions(runtime: InventoryActionsRuntime) {
   async function assessLotFreshness(
     item: PantryItem,
     assessment: NonNullable<PantryItem["freshnessAssessment"]>["assessment"],
+    note?: string,
   ): Promise<void> {
     await runtime.runBusy(async () => {
       const outcome = await runtime.workflow.assessLotFreshness(item, assessment, () => {
         runtime.setMessage(`${item.displayName} marked ${freshnessLabel(assessment).toLowerCase()}`);
-      });
+      }, note);
       if (outcome.status !== "applied") {
         runtime.setMessage(outcome.status === "needs_review"
           ? `${item.displayName} freshness assessment needs review`

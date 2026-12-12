@@ -1346,7 +1346,7 @@ function HouseholdApp(props: {
     onMarkOpened={(item) => void inventoryActions?.markLotOpened(item)}
     onExpiryInputChange={inventoryUiState.updateExpiryInput}
     onSavePrintedExpiry={(item, date) => void inventoryActions?.savePrintedExpiry(item, date)}
-    onAssessFreshness={(item, assessment) => void inventoryActions?.assessLotFreshness(item, assessment)}
+    onAssessFreshness={(item, assessment, note) => void inventoryActions?.assessLotFreshness(item, assessment, note)}
     onCorrectionInputChange={inventoryUiState.updateCorrectionInput}
     onApplyCorrection={(item, correctedRemaining) => void inventoryActions?.applyStockCorrection(item, correctedRemaining)}
     onUndoLast={() => void inventoryActions?.undoLast()}

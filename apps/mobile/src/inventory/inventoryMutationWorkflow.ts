@@ -104,10 +104,12 @@ export function createInventoryMutationWorkflow<Row extends OutboxRecord>(
     item: PantryItem,
     assessment: NonNullable<PantryItem["freshnessAssessment"]>["assessment"],
     onApplied?: () => void,
+    note?: string,
   ): Promise<InventoryMutationOutcome> {
     return runMutation("freshness", "freshness_assessment", {
       lotId: item.lotId,
       assessment,
+      ...(note?.trim() ? { note: note.trim() } : {}),
     }, onApplied);
   }
 

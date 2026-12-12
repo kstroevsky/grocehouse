@@ -60,8 +60,9 @@ function runtime(overrides: Partial<InventoryActionsRuntime> = {}) {
         onApplied?.();
         return { status: "applied" };
       },
-      assessLotFreshness: async (_, assessment, onApplied) => {
+      assessLotFreshness: async (_, assessment, onApplied, note) => {
         calls.push(`freshness:${assessment}`);
+        if (note !== undefined) calls.push(`freshness-note:${note}`);
         onApplied?.();
         return { status: "applied" };
       },
@@ -149,6 +150,14 @@ test("opened, expiry, and freshness applied callbacks preserve Kitchen state upd
     "busy", "open", "message:Opened Milk",
     "busy", "expiry:2026-12-01", "clear-expiry:lot-1", "message:Saved printed expiry for Milk",
     "busy", "freshness:use_soon", "message:Milk marked use soon",
+  ]);
+});
+
+test("freshness assessment forwards a user-provided note through the inventory action", async () => {
+  const state = runtime();
+  await createInventoryActions(state.runtime).assessLotFreshness(pantryItem(), "spoiled", "Package smells sour");
+  assert.deepEqual(state.calls, [
+    "busy", "freshness:spoiled", "freshness-note:Package smells sour", "message:Milk marked spoiled",
   ]);
 });
 

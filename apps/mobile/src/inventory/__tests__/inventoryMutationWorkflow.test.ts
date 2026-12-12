@@ -219,3 +219,14 @@ test("remote refresh failure occurs after the applied callback", async () => {
 
   assert.deepEqual(events.slice(-2), ["applied", "refreshRemote"]);
 });
+
+test("freshness notes are trimmed into the durable operation and blank notes omitted", async () => {
+  const { enqueued, runtime } = makeRuntime();
+  const workflow = createInventoryMutationWorkflow(runtime);
+  await workflow.assessLotFreshness(pantryItem(), "use_soon", undefined, "  Opened package smells off  ");
+  await workflow.assessLotFreshness(pantryItem(), "fresh", undefined, "  ");
+  assert.deepEqual(enqueued.map((row) => row.payload), [
+    { lotId: "lot-1", assessment: "use_soon", note: "Opened package smells off" },
+    { lotId: "lot-1", assessment: "fresh" },
+  ]);
+});

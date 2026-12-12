@@ -61,6 +61,7 @@ interface KitchenScreenProps {
   onAssessFreshness(
     item: PantryItem,
     assessment: NonNullable<PantryItem["freshnessAssessment"]>["assessment"],
+    note?: string,
   ): void;
   onCorrectionInputChange(lotId: string, value: string): void;
   onApplyCorrection(item: PantryItem, correctedRemaining: number): void;
@@ -71,6 +72,7 @@ interface KitchenScreenProps {
 
 export function KitchenScreen(props: KitchenScreenProps) {
   const [useAmountInputs, setUseAmountInputs] = useState<Record<string, string>>({});
+  const [freshnessNoteInputs, setFreshnessNoteInputs] = useState<Record<string, string>>({});
   const [pantrySearch, setPantrySearch] = useState("");
   const [focusedProductId, setFocusedProductId] = useState<string | null>(null);
   const [visiblePantryCount, setVisiblePantryCount] = useState(5);
@@ -273,6 +275,7 @@ export function KitchenScreen(props: KitchenScreenProps) {
           const useAmount = consumptionInputState(useAmountInputs[item.lotId], item.remaining);
           const expiry = expiryInputState(props.expiryInputs[item.lotId]);
           const expiryBasis = expiryBasisLabel(item.effectiveExpiry?.basis);
+          const freshnessNote = freshnessNoteInputs[item.lotId]?.trim() || undefined;
           return (
             <View style={styles.card} key={item.lotId}>
               <View style={styles.itemHeader}>
@@ -308,6 +311,9 @@ export function KitchenScreen(props: KitchenScreenProps) {
                     <Text style={styles.note}>
                       Latest check · {freshnessLabel(item.freshnessAssessment.assessment)} · {new Date(item.freshnessAssessment.assessedAt).toLocaleDateString("de-DE")}
                     </Text>
+                  ) : null}
+                  {item.freshnessAssessment?.note ? (
+                    <Text style={styles.note}>Freshness note · {item.freshnessAssessment.note}</Text>
                   ) : null}
                 </View>
               ) : null}
@@ -399,24 +405,32 @@ export function KitchenScreen(props: KitchenScreenProps) {
                   />
                 </View>
               ) : null}
+              <TextInput
+                accessibilityLabel={`Freshness note for ${item.displayName}`}
+                placeholder="Optional freshness note"
+                maxLength={500}
+                value={freshnessNoteInputs[item.lotId] ?? ""}
+                onChangeText={(text) => setFreshnessNoteInputs((current) => ({ ...current, [item.lotId]: text }))}
+                style={styles.productSearch}
+              />
               <View style={styles.actionRow}>
                 <SmallButton
                   label={`Mark ${item.displayName} as fresh`}
                   text="Fresh"
                   disabled={props.busy}
-                  onPress={() => props.onAssessFreshness(item, "fresh")}
+                  onPress={() => props.onAssessFreshness(item, "fresh", freshnessNote)}
                 />
                 <SmallButton
                   label={`Mark ${item.displayName} to use soon`}
                   text="Use soon"
                   disabled={props.busy}
-                  onPress={() => props.onAssessFreshness(item, "use_soon")}
+                  onPress={() => props.onAssessFreshness(item, "use_soon", freshnessNote)}
                 />
                 <SmallButton
                   label={`Mark ${item.displayName} as spoiled`}
                   text="Spoiled"
                   disabled={props.busy}
-                  onPress={() => props.onAssessFreshness(item, "spoiled")}
+                  onPress={() => props.onAssessFreshness(item, "spoiled", freshnessNote)}
                 />
               </View>
               <View style={styles.correctionRow}>
