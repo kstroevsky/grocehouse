@@ -3237,6 +3237,87 @@ test("stocktake shows the exact session scope after opening or resuming", () => 
   expect(props.onApply).not.toHaveBeenCalled();
 });
 
+test("stocktake revises counted and skipped items without losing the next unseen item", () => {
+  const first = { ...openStocktake().items[0]!, state: "counted" as const, countedRemaining: 2 };
+  const skipped = {
+    ...first,
+    id: "item-bread",
+    lotId: "lot-bread",
+    productId: "product-bread",
+    displayName: "Bread",
+    state: "skipped" as const,
+    countedRemaining: undefined,
+  };
+  const unseen = { ...first, id: "item-cheese", displayName: "Cheese", state: "unseen" as const, countedRemaining: undefined };
+  const stocktake = { ...openStocktake(), items: [first, skipped, unseen] };
+  const onInputChange = jest.fn();
+  const onReviewItem = jest.fn();
+  const props = {
+    stocktake, analysis: null, openableLotIds: [], input: "7", busy: false,
+    message: null, error: null, onInputChange, onReviewItem,
+    onMarkOpened: jest.fn(), onOpenProductDetail: jest.fn(), onAnalyzePhotos: jest.fn(),
+    onResolveBarcode: jest.fn(), onChooseObservation: jest.fn(), onTakeObservation: jest.fn(),
+    onApply: jest.fn(), onCancel: jest.fn(), onBack: jest.fn(),
+  };
+  const view = render(<StocktakeScreen {...props} />);
+
+  expect(screen.getByText("Check next item")).toBeTruthy();
+  expect(screen.getByText("Cheese")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Revise Bread review" }));
+  expect(onInputChange).not.toHaveBeenCalled();
+  expect(screen.getByText("Revise reviewed item")).toBeTruthy();
+  expect(screen.getByText("Previous review · Skipped (quantity unchanged)")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Save revised count" })).toBeDisabled();
+  fireEvent.changeText(screen.getByLabelText("Actual remaining quantity for Bread"), "1,5");
+  expect(onInputChange).not.toHaveBeenCalled();
+  fireEvent.press(screen.getByRole("button", { name: "Save revised count" }));
+  expect(onReviewItem).toHaveBeenLastCalledWith(skipped, "count", 1.5);
+  expect(screen.getByText("Check next item")).toBeTruthy();
+  expect(screen.getByText("Cheese")).toBeTruthy();
+  expect(screen.getByLabelText("Actual remaining quantity for Cheese").props.value).toBe("7");
+
+  fireEvent.press(screen.getByRole("button", { name: "Revise Whole milk review" }));
+  expect(screen.getByLabelText("Actual remaining quantity for Whole milk").props.value).toBe("2");
+  expect(screen.getByText("Previous review · 2×")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Skip this item" }));
+  expect(onReviewItem).toHaveBeenLastCalledWith(first, "skip");
+  expect(onReviewItem).toHaveBeenCalledTimes(2);
+
+  fireEvent.press(screen.getByRole("button", { name: "Revise Bread review" }));
+  fireEvent.press(screen.getByRole("button", { name: "Cancel revision" }));
+  expect(onInputChange).not.toHaveBeenCalled();
+  expect(screen.getByLabelText("Actual remaining quantity for Cheese").props.value).toBe("7");
+  expect(onReviewItem).toHaveBeenCalledTimes(2);
+});
+
+test("completed stocktake withholds apply during revision and restores it on cancel", () => {
+  const counted = { ...openStocktake().items[0]!, state: "counted" as const, countedRemaining: 2 };
+  const stocktake = { ...openStocktake(), items: [counted] };
+  const onInputChange = jest.fn();
+  const onReviewItem = jest.fn();
+  const onApply = jest.fn();
+  const props = {
+    stocktake, analysis: null, openableLotIds: [], input: "", busy: false,
+    message: null, error: null, onInputChange, onReviewItem,
+    onMarkOpened: jest.fn(), onOpenProductDetail: jest.fn(), onAnalyzePhotos: jest.fn(),
+    onResolveBarcode: jest.fn(), onChooseObservation: jest.fn(), onTakeObservation: jest.fn(),
+    onApply, onCancel: jest.fn(), onBack: jest.fn(),
+  };
+  const view = render(<StocktakeScreen {...props} />);
+  expect(screen.getByRole("button", { name: "Apply 1 correction" })).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Revise Whole milk review" }));
+  expect(screen.queryByRole("button", { name: "Apply 1 correction" })).toBeNull();
+  expect(screen.getByLabelText("Actual remaining quantity for Whole milk").props.value).toBe("2");
+  view.rerender(<StocktakeScreen {...props} input="2" busy />);
+  expect(screen.getByRole("button", { name: "Save revised count" })).toBeDisabled();
+  view.rerender(<StocktakeScreen {...props} input="2" />);
+  fireEvent.press(screen.getByRole("button", { name: "Cancel revision" }));
+  expect(screen.getByRole("button", { name: "Apply 1 correction" })).toBeTruthy();
+  expect(onInputChange).not.toHaveBeenCalled();
+  expect(onReviewItem).not.toHaveBeenCalled();
+  expect(onApply).not.toHaveBeenCalled();
+});
+
 test("stocktake validates the rendered count input before dispatching review actions", () => {
   const stocktake = openStocktake();
   const onInputChange = jest.fn();
