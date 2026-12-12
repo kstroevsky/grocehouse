@@ -190,6 +190,31 @@ test("spending by store distinguishes named, unknown and other groups with exact
   expect(screen.queryByText("Receipt spending by store")).toBeNull();
 });
 
+test("spending by confirmed product distinguishes mapped, unassigned and remainder lines", () => {
+  const statistics = statisticsFixture();
+  statistics.spending.products = [
+    { productId: "coffee", displayName: "Coffee", isOther: false, purchaseCount: 2, lineCount: 3, paidTotalMinor: 1250 },
+    { productId: null, displayName: null, isOther: false, purchaseCount: 1, lineCount: 2, paidTotalMinor: 400 },
+    { productId: null, displayName: null, isOther: true, purchaseCount: 2, lineCount: 4, paidTotalMinor: 650 },
+  ];
+  const view = render(<StatisticsOverview statistics={statistics} pantry={[]} />);
+
+  expect(screen.getByText("Confirmed-line spending by product")).toBeTruthy();
+  expect(screen.getByLabelText(/^Coffee\. 12,50.*3 lines$/)).toBeTruthy();
+  expect(screen.getByLabelText(/^Unassigned receipt lines\. 4,00.*2 lines$/)).toBeTruthy();
+  expect(screen.getByLabelText(/^Other products\. 6,50.*4 lines$/)).toBeTruthy();
+  expect(screen.getByLabelText("Coffee. 2 receipts with these lines.")).toBeTruthy();
+  expect(screen.getByLabelText("Unassigned receipt lines. 1 receipt with these lines.")).toBeTruthy();
+
+  statistics.spending.products = [];
+  view.rerender(<StatisticsOverview statistics={statistics} pantry={[]} />);
+  expect(screen.getByText("No confirmed purchase lines in the last six UTC calendar months.")).toBeTruthy();
+
+  delete statistics.spending.products;
+  view.rerender(<StatisticsOverview statistics={statistics} pantry={[]} />);
+  expect(screen.queryByText("Confirmed-line spending by product")).toBeNull();
+});
+
 test("statistics overview requests missing information without replacing partial results", () => {
   const statistics = statisticsFixture();
   statistics.availableNutrition = {

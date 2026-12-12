@@ -173,6 +173,8 @@ export function StatisticsOverview(props: {
   const monthlyMaximum = Math.max(0, ...(monthlySpending?.map((month) => month.receiptTotalMinor) ?? []));
   const storeSpending = props.statistics.spending.stores;
   const storeMaximum = Math.max(0, ...(storeSpending?.map((store) => store.receiptTotalMinor) ?? []));
+  const productSpending = props.statistics.spending.products;
+  const productMaximum = Math.max(0, ...(productSpending?.map((product) => product.paidTotalMinor) ?? []));
   const outcomeUnits = statisticUnits.filter((unit) => (
     props.statistics.foodUse.some((item) => item.unit === unit)
     || props.statistics.waste.some((item) => item.unit === unit)
@@ -264,6 +266,34 @@ export function StatisticsOverview(props: {
                   accessibilityLabel={`${title}. Confirmed lines ${euro(store.confirmedLineTotalMinor)} from ${store.confirmedLineCount} line${store.confirmedLineCount === 1 ? "" : "s"}. Receipt and line difference ${euro(difference)}.`}
                 >
                   {`Confirmed lines ${euro(store.confirmedLineTotalMinor)} · Difference ${euro(difference)}`}
+                </Text>
+              </View>
+            );
+          })}
+        </View>
+      ) : null}
+
+      {productSpending ? (
+        <View style={styles.statisticsSummaryCard}>
+          <Text style={styles.strong}>Confirmed-line spending by product</Text>
+          <Text style={styles.note}>Last six UTC calendar months. Uses product identities saved with purchase lines. Top five products, unmatched lines and any remaining products are separate. Amounts are confirmed-line evidence, which may differ from printed receipt totals.</Text>
+          {productSpending.length === 0 ? (
+            <Text style={styles.note}>No confirmed purchase lines in the last six UTC calendar months.</Text>
+          ) : productSpending.map((product) => {
+            const title = product.isOther ? "Other products" : product.displayName ?? "Unassigned receipt lines";
+            return (
+              <View key={product.isOther ? "other" : `product:${product.productId ?? "unassigned"}`} style={styles.statisticOutcomeGroup}>
+                <StatisticBar
+                  label={title}
+                  displayValue={`${euro(product.paidTotalMinor)} · ${product.lineCount} line${product.lineCount === 1 ? "" : "s"}`}
+                  value={product.paidTotalMinor}
+                  maximum={productMaximum}
+                />
+                <Text
+                  style={styles.note}
+                  accessibilityLabel={`${title}. ${product.purchaseCount} receipt${product.purchaseCount === 1 ? "" : "s"} with these lines.`}
+                >
+                  {`${product.purchaseCount} receipt${product.purchaseCount === 1 ? "" : "s"} with these lines`}
                 </Text>
               </View>
             );

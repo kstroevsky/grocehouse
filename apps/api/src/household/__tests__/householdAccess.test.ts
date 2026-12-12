@@ -899,6 +899,14 @@ test("monthly receipt spending uses UTC purchase dates, zero buckets and househo
             confirmedLineTotalMinor: number;
             receiptLineDifferenceMinor: number;
           }>;
+          products: Array<{
+            productId: string | null;
+            displayName: string | null;
+            isOther: boolean;
+            purchaseCount: number;
+            lineCount: number;
+            paidTotalMinor: number;
+          }>;
         };
       };
     }>().statistics.spending;
@@ -920,6 +928,7 @@ test("monthly receipt spending uses UTC purchase dates, zero buckets and househo
   assert.ok(empty.monthly.every((month) => month.purchaseCount === 0
     && month.receiptTotalMinor === 0 && month.confirmedLineTotalMinor === 0));
   assert.deepEqual(empty.stores, []);
+  assert.deepEqual(empty.products, []);
 
   const currentDraft = await createDraft(app, accessA, "monthly-spending-current", "edeka");
   const previousDraft = await createDraft(app, accessA, "monthly-spending-previous", "kaufland");
@@ -1003,12 +1012,14 @@ test("monthly receipt spending uses UTC purchase dates, zero buckets and househo
     "UPDATE purchases SET store_name='', printed_total_minor=2500 WHERE receipt_draft_id=$1",
     [currentDraft.id],
   );
+  const storeDraftIds: string[] = [];
   for (const [index, minor] of [1000, 900, 800, 700, 600, 500].entries()) {
     const intake = `store-spending-${index}`;
     let draft = await createDraft(app, accessA, intake, index % 2 === 0 ? "edeka" : "kaufland");
     draft = await resolveDuplicateAsDistinct(app, accessA, draft);
     const confirmed = await confirmDraft(app, accessA, draft, `${intake}-confirm`);
     assert.equal(confirmed.statusCode, 200, confirmed.body);
+    storeDraftIds.push(draft.id);
     await db.query(
       "UPDATE purchases SET store_name=$1, purchased_at=$2, printed_total_minor=$3 WHERE receipt_draft_id=$4",
       [`QA store ${index}`, monthStart.toISOString(), minor, draft.id],
@@ -1034,6 +1045,48 @@ test("monthly receipt spending uses UTC purchase dates, zero buckets and househo
     grouped.monthly.reduce((total, month) => total + month.confirmedLineTotalMinor, 0),
   );
   assert.equal((await readMonthly(accessC)).stores.length, 1);
+
+  // Deliberately allocate confirmed-line values across six distinct saved
+  // product identities and one unassigned purchase. The top five, remainder,
+  // and unmapped lines must preserve the exact monthly confirmed-line sum.
+  for (const draftId of [...storeDraftIds, currentDraft.id]) {
+    await db.query(
+      "UPDATE purchase_lines SET product_id=NULL, paid_minor=0 WHERE purchase_id=(SELECT id FROM purchases WHERE receipt_draft_id=$1)",
+      [draftId],
+    );
+  }
+  for (const [index, minor] of [700, 600, 500, 400, 300, 200].entries()) {
+    const productId = `store-stats-product-${index}`;
+    await db.query(
+      "INSERT INTO products(id, kind, display_name) VALUES($1, 'generic', $2)",
+      [productId, `Statistics product ${index}`],
+    );
+    await db.query(
+      `UPDATE purchase_lines SET product_id=$1, paid_minor=$2
+        WHERE id=(SELECT pl.id FROM purchase_lines pl JOIN purchases p ON p.id=pl.purchase_id
+                   WHERE p.receipt_draft_id=$3 ORDER BY pl.sequence LIMIT 1)`,
+      [productId, minor, storeDraftIds[index]],
+    );
+  }
+  await db.query(
+    `UPDATE purchase_lines SET paid_minor=500
+      WHERE id=(SELECT pl.id FROM purchase_lines pl JOIN purchases p ON p.id=pl.purchase_id
+                 WHERE p.receipt_draft_id=$1 ORDER BY pl.sequence LIMIT 1)`,
+    [currentDraft.id],
+  );
+  const productGrouped = await readMonthly(accessB);
+  assert.deepEqual(productGrouped.products.map((entry) => [entry.displayName, entry.isOther, entry.paidTotalMinor]), [
+    ["Statistics product 0", false, 700], ["Statistics product 1", false, 600],
+    ["Statistics product 2", false, 500], ["Statistics product 3", false, 400],
+    ["Statistics product 4", false, 300], [null, false, 500], [null, true, 200],
+  ]);
+  assert.equal(productGrouped.products.find((entry) => entry.isOther)?.purchaseCount, 1);
+  assert.equal(productGrouped.products.filter((entry) => entry.productId !== null).length, 5);
+  assert.equal(
+    productGrouped.products.reduce((total, entry) => total + entry.paidTotalMinor, 0),
+    productGrouped.monthly.reduce((total, entry) => total + entry.confirmedLineTotalMinor, 0),
+  );
+  assert.equal((await readMonthly(accessC)).products.some((entry) => entry.displayName?.startsWith("Statistics product")), false);
 });
 
 test("alias learning and alias rejection stay household-scoped", async (context) => {

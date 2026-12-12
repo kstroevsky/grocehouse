@@ -224,6 +224,15 @@ export interface HouseholdStatistics {
       confirmedLineTotalMinor: number;
       receiptLineDifferenceMinor: number;
     }>;
+    /** Confirmed-line spending by saved product identity for the same six UTC months. */
+    products?: Array<{
+      productId: string | null;
+      displayName: string | null;
+      isOther: boolean;
+      purchaseCount: number;
+      lineCount: number;
+      paidTotalMinor: number;
+    }>;
   };
   foodUse: HouseholdStatisticsQuantity[];
   waste: HouseholdStatisticsQuantity[];

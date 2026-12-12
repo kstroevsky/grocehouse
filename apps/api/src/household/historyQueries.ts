@@ -485,6 +485,48 @@ export async function householdStatistics(db: DatabaseSession, householdId: stri
     [householdId],
   );
 
+  // Attribute confirmed-line spending only to the product identity saved on the
+  // purchased line. Keep unmapped lines visible without guessing an identity.
+  const productSpendingResult = await db.query<{
+    product_id: string | null;
+    display_name: string | null;
+    is_other: boolean;
+    purchase_count: number | string;
+    line_count: number | string;
+    paid_total_minor: number | string;
+  } & Record<string, unknown>>(
+    `WITH eligible_lines AS (
+       SELECT p.id AS purchase_id, pl.product_id, pl.paid_minor
+         FROM purchases p
+         JOIN purchase_lines pl ON pl.purchase_id=p.id
+        WHERE p.household_id=$1
+          AND p.printed_total_minor IS NOT NULL
+          AND p.purchased_at >= (date_trunc('month', now() AT TIME ZONE 'UTC') - interval '5 months') AT TIME ZONE 'UTC'
+          AND p.purchased_at < (date_trunc('month', now() AT TIME ZONE 'UTC') + interval '1 month') AT TIME ZONE 'UTC'
+     ), product_ranks AS (
+       SELECT product_id,
+              row_number() OVER (ORDER BY sum(paid_minor) DESC, product_id) AS product_rank
+         FROM eligible_lines
+        WHERE product_id IS NOT NULL
+        GROUP BY product_id
+     ), grouped_lines AS (
+       SELECT lines.purchase_id, lines.paid_minor,
+              CASE WHEN ranks.product_rank <= 5 THEN lines.product_id ELSE NULL END AS product_id,
+              coalesce(ranks.product_rank > 5, false) AS is_other
+         FROM eligible_lines lines
+         LEFT JOIN product_ranks ranks ON ranks.product_id=lines.product_id
+     )
+     SELECT grouped.product_id, grouped.is_other, max(products.display_name) AS display_name,
+            count(DISTINCT grouped.purchase_id)::int AS purchase_count,
+            count(*)::int AS line_count,
+            coalesce(sum(grouped.paid_minor), 0)::bigint AS paid_total_minor
+       FROM grouped_lines grouped
+       LEFT JOIN products ON products.id=grouped.product_id
+      GROUP BY grouped.product_id, grouped.is_other
+      ORDER BY grouped.is_other, (grouped.product_id IS NULL), paid_total_minor DESC, display_name ASC`,
+    [householdId],
+  );
+
   const movementResult = await db.query<{
     kind: "consume" | "discard";
     normalized_unit: "piece" | "g" | "ml";
@@ -741,6 +783,14 @@ export async function householdStatistics(db: DatabaseSession, householdId: stri
           receiptLineDifferenceMinor: storeReceiptMinor - storeLineMinor,
         };
       }),
+      products: productSpendingResult.rows.map((row) => ({
+        productId: row.product_id,
+        displayName: row.display_name,
+        isOther: row.is_other,
+        purchaseCount: Number(row.purchase_count),
+        lineCount: Number(row.line_count),
+        paidTotalMinor: Number(row.paid_total_minor),
+      })),
     },
     foodUse: movementTotals("consume"),
     waste: movementTotals("discard"),
