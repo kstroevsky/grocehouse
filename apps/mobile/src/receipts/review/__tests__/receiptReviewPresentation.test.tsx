@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react-native";
+import type { ComponentProps } from "react";
 import { eur, type ReceiptLineCandidate } from "@groceries/domain";
 import { useCameraPermissions } from "expo-camera";
 import { BackHandler } from "react-native";
@@ -90,6 +91,29 @@ const recoveryProducts: ProductOption[] = [
   { id: "product-milk", kind: "packaged", displayName: "Whole milk" },
   { id: "product-oat", kind: "packaged", displayName: "Oat milk" },
 ];
+
+function renderRecoverySection(overrides: Partial<ComponentProps<typeof RecoveryEvidenceSection>> = {}) {
+  return render(<RecoveryEvidenceSection {...{
+    draftId: "draft-rendered",
+    photos: [recoveryPhoto()],
+    pendingUpload: null,
+    lines: [line],
+    unresolvedLines: [line],
+    products: recoveryProducts,
+    disabled: false,
+    onChoosePhoto: jest.fn(),
+    onTakePhoto: jest.fn(),
+    onRetryUpload: jest.fn(async () => true),
+    onRefresh: jest.fn(async () => true),
+    onRetryDetection: jest.fn(async () => true),
+    onSearchExternal: jest.fn(async () => []),
+    onImportExternalProduct: jest.fn(async () => null),
+    onAssign: jest.fn(async () => true),
+    onClearAssignment: jest.fn(),
+    onReject: jest.fn(async () => true),
+    ...overrides,
+  }} />);
+}
 
 afterEach(() => {
   jest.restoreAllMocks();
@@ -443,4 +467,73 @@ test("recovery photos distinguish failed, in-progress, and completed empty detec
   expect(screen.getByText("No package detections were proposed. The photo is retained for retry or manual reconciliation.")).toBeTruthy();
   fireEvent.press(screen.getByRole("button", { name: "Retry detection" }));
   expect(onRetryDetection).toHaveBeenCalledWith(failed);
+});
+
+test("grouped recovery ignores slow catalogue results after selecting a different receipt line", async () => {
+  const secondLine = { ...line, id: "line-oat", rawText: "Oat milk" };
+  let resolveSearch!: (products: ExternalProductCandidate[]) => void;
+  const onSearchExternal = jest.fn(() => new Promise<ExternalProductCandidate[]>((resolve) => {
+    resolveSearch = resolve;
+  }));
+  renderRecoverySection({
+    lines: [line, secondLine],
+    unresolvedLines: [line, secondLine],
+    onSearchExternal,
+  });
+
+  fireEvent.press(screen.getByRole("button", { name: "Assign detection" }));
+  fireEvent.changeText(screen.getByLabelText("Search products for recovery assignment"), "Milch");
+  fireEvent.press(screen.getByRole("button", { name: "Search Open Food Facts" }));
+  expect(screen.getByText("Searching product catalogue…")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Assign detection to receipt line Oat milk" }));
+
+  await act(async () => resolveSearch([{ barcode: "4001234567890", displayName: "Old search milk" }]));
+  expect(screen.queryByRole("button", { name: "Import product Old search milk 4001234567890" })).toBeNull();
+  expect(screen.queryByText("Searching product catalogue…")).toBeNull();
+  expect(onSearchExternal).toHaveBeenCalledWith(line, "Milch");
+});
+
+test("grouped recovery keeps its editor usable when catalogue search fails or is empty", async () => {
+  const onSearchExternal = jest.fn()
+    .mockRejectedValueOnce(new Error("network offline"))
+    .mockResolvedValueOnce([]);
+  renderRecoverySection({ onSearchExternal });
+
+  fireEvent.press(screen.getByRole("button", { name: "Assign detection" }));
+  fireEvent.changeText(screen.getByLabelText("Search products for recovery assignment"), "Milk");
+  fireEvent.press(screen.getByRole("button", { name: "Search Open Food Facts" }));
+  await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent(/Catalogue lookup or import failed/));
+  expect(screen.getByRole("button", { name: "Search Open Food Facts" }).props.accessibilityState?.disabled).toBeFalsy();
+
+  fireEvent.press(screen.getByRole("button", { name: "Search Open Food Facts" }));
+  await waitFor(() => expect(screen.getByText(/No catalogue products found/)).toBeTruthy());
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(onSearchExternal).toHaveBeenCalledTimes(2);
+});
+
+test("grouped recovery ignores an imported product when the user changes receipt lines", async () => {
+  const secondLine = { ...line, id: "line-oat", rawText: "Oat milk" };
+  const external = { barcode: "4001234567890", displayName: "Imported oat" };
+  let resolveImport!: (product: ProductOption) => void;
+  const onImportExternalProduct = jest.fn(() => new Promise<ProductOption>((resolve) => {
+    resolveImport = resolve;
+  }));
+  renderRecoverySection({
+    lines: [line, secondLine],
+    unresolvedLines: [line, secondLine],
+    onSearchExternal: jest.fn(async () => [external]),
+    onImportExternalProduct,
+  });
+
+  fireEvent.press(screen.getByRole("button", { name: "Assign detection" }));
+  fireEvent.changeText(screen.getByLabelText("Search products for recovery assignment"), "Oat");
+  fireEvent.press(screen.getByRole("button", { name: "Search Open Food Facts" }));
+  await screen.findByRole("button", { name: "Import product Imported oat 4001234567890" });
+  fireEvent.press(screen.getByRole("button", { name: "Import product Imported oat 4001234567890" }));
+  fireEvent.press(screen.getByRole("button", { name: "Assign detection to receipt line Oat milk" }));
+  await act(async () => resolveImport({ id: "imported-oat", kind: "packaged", displayName: "Imported oat" }));
+
+  expect(screen.queryByRole("button", { name: "Select product Imported oat" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Select detected product Whole milk" }).props.accessibilityState?.selected).toBe(true);
+  expect(onImportExternalProduct).toHaveBeenCalledWith(external);
 });
