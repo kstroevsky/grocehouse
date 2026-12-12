@@ -129,6 +129,8 @@ For exports containing pending receipt media, mobile retains the staged input in
 
 ## 6. Compatibility and verification
 
+`GET /history/statistics` includes an additive `wasteByReason` array. Each entry reports the recorded discard reason (`spoilage`, `waste`, `other`, or `unspecified`), normalized unit, quantity and movement count. `unspecified` covers legacy discards without a supported reason. Like `waste`, this household-scoped breakdown excludes any discard movement with a reversal, and keeps pieces, grams and millilitres separate. Mobile clients tolerate older server responses where `wasteByReason` is absent, showing the existing food-outcome totals without the reason card. No migration or existing response-field change is required.
+
 Grocehouse is pre-beta. Preserve persisted data and the recovery path for queued operations. Establish the supported installed-client horizon before beta or a release that promises upgrade compatibility. [Current compatibility policy](../README.md#offline-state-and-compatibility)
 
 Backend often deploys before mobile, but rolling backend instances, previously released mobile clients, pending offline payloads and OTA/native versioning may overlap. Use staged expand → deploy/backfill → mobile transition → observe → retire (or an equivalent tested strategy). Additive fields can still break strict parsers, semantic assumptions or authentication behavior. Record supported old-client horizon; never guess it.

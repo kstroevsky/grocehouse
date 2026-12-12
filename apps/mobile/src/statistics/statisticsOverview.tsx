@@ -17,6 +17,13 @@ function statisticUnitTitle(unit: StatisticUnit): string {
   return "Millilitres";
 }
 
+function wasteReasonTitle(reason: "spoilage" | "waste" | "other" | "unspecified"): string {
+  if (reason === "spoilage") return "Spoiled";
+  if (reason === "waste") return "Discarded as waste";
+  if (reason === "other") return "Other reason";
+  return "Reason not recorded";
+}
+
 function statisticOutcomeQuantity(value: number, unit: StatisticUnit): string {
   const formatted = quantity(value, unit);
   if (unit !== "piece") return formatted;
@@ -225,6 +232,34 @@ export function StatisticsOverview(props: {
           );
         })}
       </View>
+
+      {props.statistics.wasteByReason ? (
+        <View style={styles.statisticsSummaryCard}>
+          <Text style={styles.strong}>Why food was discarded</Text>
+          {props.statistics.wasteByReason.length === 0 ? (
+            <Text style={styles.note}>No discard movements recorded.</Text>
+          ) : statisticUnits.map((unit) => {
+            const reasons = props.statistics.wasteByReason?.filter((item) => item.unit === unit) ?? [];
+            if (reasons.length === 0) return null;
+            const total = props.statistics.waste.find((item) => item.unit === unit)?.quantity ?? 0;
+            return (
+              <View key={unit} style={styles.statisticOutcomeGroup}>
+                <Text style={styles.note}>{statisticUnitTitle(unit)}</Text>
+                {reasons.map((item) => (
+                  <StatisticBar
+                    key={item.reason}
+                    label={`${wasteReasonTitle(item.reason)} · ${statisticUnitTitle(unit)}`}
+                    displayValue={`${statisticOutcomeQuantity(item.quantity, unit)} · ${item.movementCount} movement${item.movementCount === 1 ? "" : "s"}`}
+                    value={item.quantity}
+                    maximum={total}
+                    muted
+                  />
+                ))}
+              </View>
+            );
+          })}
+        </View>
+      ) : null}
 
       <View style={styles.statisticsSummaryCard}>
         <Text style={styles.strong}>Pantry freshness</Text>

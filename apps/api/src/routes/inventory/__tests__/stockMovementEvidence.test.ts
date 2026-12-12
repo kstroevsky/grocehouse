@@ -3,7 +3,7 @@ import test from "node:test";
 import Fastify from "fastify";
 import { createTestDatabase } from "../../../db/testDatabase.js";
 import type { AccessContext } from "../../../household/accessContext.js";
-import { historyLotMovements, historyMovements } from "../../../household/historyQueries.js";
+import { historyLotMovements, historyMovements, householdStatistics } from "../../../household/historyQueries.js";
 import { registerStockMovementRoutes } from "../stockMovementRoutes.js";
 
 test("stock movement evidence persists, pages in both histories, and preserves idempotent old/new requests", async () => {
@@ -81,6 +81,41 @@ test("stock movement evidence persists, pages in both histories, and preserves i
     assert.equal(reversal?.kind, "reversal");
     assert.equal(reversal?.reason, undefined);
     assert.equal(reversal?.approximate, undefined);
+
+    const spoiled = await send({
+      operationId: "evidence-spoiled", kind: "discard", expectedRemaining: 9,
+      quantity: 2, unit: "g", reason: "spoilage",
+    });
+    assert.equal(spoiled.statusCode, 200, spoiled.body);
+    assert.equal((await send({
+      operationId: "evidence-legacy-discard", kind: "discard", expectedRemaining: 7,
+      quantity: 1, unit: "g",
+    })).statusCode, 200);
+    assert.equal((await send({
+      operationId: "evidence-generic-waste", kind: "discard", expectedRemaining: 6,
+      quantity: 1, unit: "g", reason: "waste",
+    })).statusCode, 200);
+    const wasteStatistics = await householdStatistics(db, "movement-evidence-a");
+    assert.deepEqual(wasteStatistics.waste, [{ unit: "g", quantity: 4, movementCount: 3 }]);
+    assert.deepEqual(wasteStatistics.wasteByReason, [
+      { reason: "spoilage", unit: "g", quantity: 2, movementCount: 1 },
+      { reason: "unspecified", unit: "g", quantity: 1, movementCount: 1 },
+      { reason: "waste", unit: "g", quantity: 1, movementCount: 1 },
+    ]);
+    assert.deepEqual((await householdStatistics(db, "movement-evidence-b")).wasteByReason, []);
+
+    const spoiledId = String(spoiled.json().result.movementId);
+    assert.equal((await app.inject({
+      method: "POST", url: `/movements/${encodeURIComponent(spoiledId)}/undo`,
+      headers: { "x-household": "movement-evidence-a" },
+      payload: { operationId: "evidence-undo-spoiled" },
+    })).statusCode, 200);
+    const afterWasteUndo = await householdStatistics(db, "movement-evidence-a");
+    assert.deepEqual(afterWasteUndo.waste, [{ unit: "g", quantity: 2, movementCount: 2 }]);
+    assert.deepEqual(afterWasteUndo.wasteByReason, [
+      { reason: "unspecified", unit: "g", quantity: 1, movementCount: 1 },
+      { reason: "waste", unit: "g", quantity: 1, movementCount: 1 },
+    ]);
   } finally {
     await app.close();
     await db.close();

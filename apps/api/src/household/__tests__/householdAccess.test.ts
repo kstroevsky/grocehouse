@@ -826,6 +826,7 @@ test("pantry, stock actions, undo, and histories are household-scoped with equal
       kind: "discard",
       quantity: discardQuantity,
       unit: lot.unit,
+      reason: "spoilage",
     },
   });
   assert.equal(discard.statusCode, 200, discard.body);
@@ -846,6 +847,7 @@ test("pantry, stock actions, undo, and histories are household-scoped with equal
       };
       foodUse: Array<{ unit: "piece" | "g" | "ml"; quantity: number; movementCount: number }>;
       waste: Array<{ unit: "piece" | "g" | "ml"; quantity: number; movementCount: number }>;
+      wasteByReason: Array<{ reason: string; unit: "piece" | "g" | "ml"; quantity: number; movementCount: number }>;
     };
   }>().statistics;
   const h2Statistics = statisticsH2.json<{ statistics: { spending: { purchaseCount: number } } }>().statistics;
@@ -862,6 +864,9 @@ test("pantry, stock actions, undo, and histories are household-scoped with equal
   );
   assert.deepEqual(h1Statistics.foodUse, []);
   assert.deepEqual(h1Statistics.waste, [{ unit: lot.unit, quantity: discardQuantity, movementCount: 1 }]);
+  assert.deepEqual(h1Statistics.wasteByReason, [
+    { reason: "spoilage", unit: lot.unit, quantity: discardQuantity, movementCount: 1 },
+  ]);
   assert.equal(h2Statistics.spending.purchaseCount, h2Purchases.length);
 });
 

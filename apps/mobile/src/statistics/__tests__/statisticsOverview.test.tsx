@@ -22,6 +22,11 @@ function statisticsFixture(): HouseholdStatistics {
       { unit: "piece", quantity: 1, movementCount: 1 },
       { unit: "ml", quantity: 250, movementCount: 1 },
     ],
+    wasteByReason: [
+      { reason: "spoilage", unit: "piece", quantity: 1, movementCount: 1 },
+      { reason: "waste", unit: "ml", quantity: 200, movementCount: 1 },
+      { reason: "unspecified", unit: "ml", quantity: 50, movementCount: 1 },
+    ],
     meals: {
       household: [{ unit: "piece", quantity: 3, mealCount: 3 }],
       members: [{
@@ -86,11 +91,26 @@ test("statistics overview keeps exact values and incomplete evidence visible", (
   expect(screen.getByLabelText("Food discarded · Grams. 0 g · 0 movements")).toBeTruthy();
   expect(screen.getByLabelText("Food used · Millilitres. 0 ml · 0 movements")).toBeTruthy();
   expect(screen.getByLabelText("Food discarded · Millilitres. 250 ml · 1 movement")).toBeTruthy();
+  expect(screen.getByText("Why food was discarded")).toBeTruthy();
+  expect(screen.getByLabelText("Spoiled · Pieces. 1 piece · 1 movement")).toBeTruthy();
+  expect(screen.getByLabelText("Discarded as waste · Millilitres. 200 ml · 1 movement")).toBeTruthy();
+  expect(screen.getByLabelText("Reason not recorded · Millilitres. 50 ml · 1 movement")).toBeTruthy();
   expect(screen.getByLabelText("Household meal cost evidence. 2/3 meals complete · incomplete")).toBeTruthy();
   expect(screen.getByLabelText("Your meal cost evidence. 1/1 meals complete")).toBeTruthy();
   expect(screen.getByLabelText("Household nutrition evidence. 1/3 meals complete · 1 estimated · incomplete")).toBeTruthy();
   expect(screen.getByLabelText("Your nutrition evidence. 0/1 meals complete · 1 estimated")).toBeTruthy();
   expect(screen.queryByLabelText(/Food outcomes total/i)).toBeNull();
+});
+
+test("waste reason breakdown handles no movements and older server responses", () => {
+  const statistics = statisticsFixture();
+  statistics.wasteByReason = [];
+  const view = render(<StatisticsOverview statistics={statistics} pantry={[]} />);
+  expect(screen.getByText("No discard movements recorded.")).toBeTruthy();
+
+  delete statistics.wasteByReason;
+  view.rerender(<StatisticsOverview statistics={statistics} pantry={[]} />);
+  expect(screen.queryByText("Why food was discarded")).toBeNull();
 });
 
 test("statistics overview requests missing information without replacing partial results", () => {

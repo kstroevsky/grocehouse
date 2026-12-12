@@ -436,6 +436,34 @@ export async function householdStatistics(db: DatabaseSession, householdId: stri
       movementCount: Number(row.movement_count),
     }));
 
+  const wasteReasonResult = await db.query<{
+    reason: "spoilage" | "waste" | "other" | "unspecified";
+    normalized_unit: "piece" | "g" | "ml";
+    quantity: number | string;
+    movement_count: number | string;
+  }>(
+    `SELECT CASE
+              WHEN movement.metadata->>'reason' IN ('spoilage', 'waste', 'other')
+                THEN movement.metadata->>'reason'
+              ELSE 'unspecified'
+            END AS reason,
+            movement.normalized_unit,
+            sum(movement.quantity) AS quantity,
+            count(*)::int AS movement_count
+       FROM stock_movements movement
+      WHERE movement.household_id=$1
+        AND movement.kind='discard'
+        AND NOT EXISTS (
+          SELECT 1
+            FROM stock_movements reversal
+           WHERE reversal.household_id=movement.household_id
+             AND reversal.reverses_movement_id=movement.id
+        )
+      GROUP BY reason, movement.normalized_unit
+      ORDER BY reason, movement.normalized_unit`,
+    [householdId],
+  );
+
   const pantryResult = await db.query<{
     lot_id: string;
     product_id: string;
@@ -611,6 +639,12 @@ export async function householdStatistics(db: DatabaseSession, householdId: stri
     },
     foodUse: movementTotals("consume"),
     waste: movementTotals("discard"),
+    wasteByReason: wasteReasonResult.rows.map((row) => ({
+      reason: row.reason,
+      unit: row.normalized_unit,
+      quantity: Number(row.quantity),
+      movementCount: Number(row.movement_count),
+    })),
     availableNutrition: summarizeAvailableNutrition(availableNutrition),
     meals: {
       household: [...householdMeals.entries()]

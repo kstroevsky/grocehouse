@@ -208,6 +208,9 @@ export interface HouseholdStatistics {
   };
   foodUse: HouseholdStatisticsQuantity[];
   waste: HouseholdStatisticsQuantity[];
+  wasteByReason?: Array<HouseholdStatisticsQuantity & {
+    reason: "spoilage" | "waste" | "other" | "unspecified";
+  }>;
   availableNutrition?: HouseholdStatisticsAvailableNutrition;
   meals: {
     household: HouseholdStatisticsMealQuantity[];
