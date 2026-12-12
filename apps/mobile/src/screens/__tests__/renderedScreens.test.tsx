@@ -1662,6 +1662,31 @@ test("kitchen renders a long pantry and blocks mutations while recovery is busy"
   expect(onDiscardFailedChange).toHaveBeenCalledWith(failedOperation);
 });
 
+test("kitchen quick fractions consume a portion of the selected lot's remaining amount", () => {
+  const lot = { ...pantryItem(1), acquired: 12, remaining: 12 };
+  const onStockAction = jest.fn();
+  const props = kitchenProps({ pantry: [lot], onStockAction });
+  const view = render(<KitchenScreen {...props} />);
+
+  expect(screen.getByText("Quick use fractions are based on this lot’s remaining quantity.")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Use one quarter of remaining Pantry item 1" }));
+  fireEvent.press(screen.getByRole("button", { name: "Use one half of remaining Pantry item 1" }));
+  fireEvent.press(screen.getByRole("button", { name: "Use one third of Pantry item 1" }));
+  fireEvent.press(screen.getByRole("button", { name: "Use all of Pantry item 1" }));
+  expect(onStockAction.mock.calls).toEqual([
+    [lot, "consume", 3],
+    [lot, "consume", 6],
+    [lot, "consume", 4],
+    [lot, "consume", 12],
+  ]);
+
+  view.rerender(<KitchenScreen {...props} busy />);
+  expect(screen.getByRole("button", { name: "Use one quarter of remaining Pantry item 1" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Use one half of remaining Pantry item 1" })).toBeDisabled();
+  fireEvent.press(screen.getByRole("button", { name: "Use one quarter of remaining Pantry item 1" }));
+  expect(onStockAction).toHaveBeenCalledTimes(4);
+});
+
 test("history renders its empty sections and navigates back", () => {
   const onBack = jest.fn();
   render(

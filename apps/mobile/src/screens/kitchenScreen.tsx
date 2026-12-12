@@ -223,17 +223,30 @@ export function KitchenScreen(props: KitchenScreenProps) {
                   ) : null}
                 </View>
               ) : null}
-              <View style={styles.actionRow}>
+              <Text style={styles.note}>Quick use fractions are based on this lot’s remaining quantity.</Text>
+              <View style={[styles.actionRow, { flexWrap: "wrap" }]}>
                 <SmallButton
                   label={`View product details for ${item.displayName}`}
                   text="Details"
                   onPress={() => props.onOpenProductDetail(item.productId)}
                 />
                 <SmallButton
+                  label={`Use one quarter of remaining ${item.displayName}`}
+                  text="¼"
+                  disabled={props.busy}
+                  onPress={() => props.onStockAction(item, "consume", item.remaining / 4)}
+                />
+                <SmallButton
                   label={`Use one third of ${item.displayName}`}
                   text="⅓"
                   disabled={props.busy}
                   onPress={() => props.onStockAction(item, "consume", item.remaining / 3)}
+                />
+                <SmallButton
+                  label={`Use one half of remaining ${item.displayName}`}
+                  text="½"
+                  disabled={props.busy}
+                  onPress={() => props.onStockAction(item, "consume", item.remaining / 2)}
                 />
                 <SmallButton
                   label={`Use all of ${item.displayName}`}
