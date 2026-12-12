@@ -557,7 +557,7 @@ export function RestockScreen(props: {
   busy: boolean;
   message: string | null;
   error: string | null;
-  onAddProduct(productId: string, quantity?: { value: number; unit: Unit }, note?: string): void;
+  onAddProduct(productId: string, quantity?: { value: number; unit: Unit }, note?: string): void | Promise<void>;
   onCreateProduct(displayName: string): void;
   onCreateAndAddProduct(displayName: string, quantity?: { value: number; unit: Unit }, note?: string): void;
   onFindBarcode(barcode: string): void;
@@ -595,6 +595,30 @@ export function RestockScreen(props: {
   const [visibleResolvedCount, setVisibleResolvedCount] = useState(5);
   const resolvedRequestId = useRef(0);
   useEffect(() => () => { resolvedRequestId.current += 1; }, []);
+  const repeatingProductRef = useRef<string | null>(null);
+  const [repeatingProductId, setRepeatingProductId] = useState<string | null>(null);
+  const [repeatError, setRepeatError] = useState<string | null>(null);
+  const activeExplicitProductIds = new Set(props.intents
+    .filter((intent) => intent.state === "active" && intent.origin.kind === "explicit_user")
+    .map((intent) => intent.productId));
+
+  async function addResolvedAgain(intent: ShoppingIntent): Promise<void> {
+    if (props.busy || repeatingProductRef.current || activeExplicitProductIds.has(intent.productId)) return;
+    repeatingProductRef.current = intent.productId;
+    setRepeatingProductId(intent.productId);
+    setRepeatError(null);
+    try {
+      await props.onAddProduct(
+        intent.productId,
+        intent.quantityStatus === "exact" ? intent.quantity ?? undefined : undefined,
+      );
+    } catch {
+      setRepeatError(`Could not add ${intent.productName} again. Retry when Shopping is available.`);
+    } finally {
+      repeatingProductRef.current = null;
+      setRepeatingProductId(null);
+    }
+  }
   const [productSearch, setProductSearch] = useState("");
   const [visibleProductCount, setVisibleProductCount] = useState(8);
   const [externalSearch, setExternalSearch] = useState<{ query: string; products: ExternalProductCandidate[] } | null>(null);
@@ -1035,6 +1059,7 @@ export function RestockScreen(props: {
             <Text style={styles.note}>Shopping list decisions only. Marking bought does not record a purchase or change pantry stock.</Text>
             {resolvedLoading ? <Text style={styles.note}>Loading resolved Shopping items…</Text> : null}
             {resolvedError ? <Text style={styles.error}>{resolvedError}</Text> : null}
+            {repeatError ? <Text accessibilityRole="alert" style={styles.error}>{repeatError}</Text> : null}
             {!resolvedLoading && !resolvedError && resolvedItems?.length === 0 ? (
               <Text style={styles.note}>No resolved Shopping items yet.</Text>
             ) : null}
@@ -1049,6 +1074,17 @@ export function RestockScreen(props: {
                   {intent.quantity ? quantity(intent.quantity.value, intent.quantity.unit) : "Quantity not set"}
                   {` · Source: ${shoppingOriginLabel(intent.origin.kind)}`}
                 </Text>
+                {intent.quantityStatus !== "exact" ? (
+                  <Text style={styles.note}>Historical quantity was uncertain. A new request will need its quantity set.</Text>
+                ) : null}
+                <Button
+                  label={activeExplicitProductIds.has(intent.productId)
+                    ? `${intent.productName} already on Shopping`
+                    : `Add ${intent.productName} to Shopping again`}
+                  secondary
+                  disabled={props.busy || repeatingProductId !== null || activeExplicitProductIds.has(intent.productId)}
+                  onPress={() => void addResolvedAgain(intent)}
+                />
               </View>
             ))}
             {!resolvedLoading && !resolvedError && (resolvedItems?.length ?? 0) > visibleResolvedCount ? (

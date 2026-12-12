@@ -207,6 +207,114 @@ test("Shopping ignores resolved-history reads finishing after the history is clo
   expect(props.onLoadResolved).toHaveBeenCalledTimes(2);
 });
 
+test("Shopping repeats an exact resolved request through the explicit add path only once while pending", async () => {
+  const props = baseProps();
+  const resolvedYogurt: ShoppingIntent = {
+    ...intent,
+    id: "resolved-yogurt",
+    productId: "product-yogurt",
+    productName: "Yogurt",
+    origin: { kind: "recipe", recipeId: "recipe-1" },
+    quantity: { value: 750, unit: "g" },
+    quantityStatus: "exact",
+    state: "resolved",
+    resolution: "completed",
+    resolvedAt: "2026-12-11T09:00:00.000Z",
+    resolvedByMemberId: "member-1",
+  };
+  props.onLoadResolved.mockResolvedValue([resolvedYogurt]);
+  let finishAdd!: () => void;
+  props.onAddProduct.mockImplementation(() => new Promise<void>((resolve) => { finishAdd = resolve; }));
+  const view = render(<RestockScreen {...props} />);
+
+  fireEvent.press(screen.getByRole("button", { name: "Show recently resolved Shopping" }));
+  await screen.findByText("Yogurt");
+  const repeat = screen.getByRole("button", { name: "Add Yogurt to Shopping again" });
+  fireEvent.press(repeat);
+  fireEvent.press(repeat);
+  expect(props.onAddProduct).toHaveBeenCalledTimes(1);
+  expect(props.onAddProduct).toHaveBeenCalledWith("product-yogurt", { value: 750, unit: "g" });
+  expect(screen.getByText("Marked bought · 2026-12-11 · by you")).toBeTruthy();
+  expect(props.onResolve).not.toHaveBeenCalled();
+  expect(props.onRefresh).not.toHaveBeenCalled();
+
+  await act(async () => { finishAdd(); });
+  view.rerender(<RestockScreen {...props} intents={[intent, {
+    ...resolvedYogurt,
+    id: "new-explicit-yogurt",
+    origin: { kind: "explicit_user" },
+    state: "active",
+    resolution: null,
+    resolvedAt: null,
+  }]} />);
+  expect(screen.getByRole("button", { name: "Yogurt already on Shopping" }).props.accessibilityState?.disabled).toBe(true);
+  expect(screen.getByText("Marked bought · 2026-12-11 · by you")).toBeTruthy();
+});
+
+test("Shopping does not turn uncertain historical quantities into exact new requests", async () => {
+  const props = baseProps();
+  props.onLoadResolved.mockResolvedValue([
+    {
+      ...intent,
+      id: "resolved-estimate",
+      productId: "product-yogurt",
+      productName: "Yogurt",
+      quantityStatus: "estimated",
+      quantity: { value: 2, unit: "piece" },
+      origin: { kind: "depletion_event", movementId: "movement-1" },
+      state: "resolved",
+      resolution: "dismissed",
+    },
+    {
+      ...intent,
+      id: "resolved-incomplete",
+      quantityStatus: "incomplete",
+      quantity: null,
+      origin: { kind: "explicit_user", note: "Old note" },
+      state: "resolved",
+      resolution: "no_longer_needed",
+    },
+  ]);
+  render(<RestockScreen {...props} />);
+
+  fireEvent.press(screen.getByRole("button", { name: "Show recently resolved Shopping" }));
+  await screen.findByText("Yogurt");
+  expect(screen.getAllByText("Historical quantity was uncertain. A new request will need its quantity set.")).toHaveLength(2);
+  fireEvent.press(screen.getByRole("button", { name: "Add Yogurt to Shopping again" }));
+  await waitFor(() => expect(props.onAddProduct).toHaveBeenCalledTimes(1));
+  expect(props.onAddProduct).toHaveBeenLastCalledWith("product-yogurt", undefined);
+  await act(async () => { await Promise.resolve(); });
+  // An active minimum-stock request must not block a separate deliberate explicit request.
+  fireEvent.press(screen.getByRole("button", { name: "Add Whole milk to Shopping again" }));
+  await waitFor(() => expect(props.onAddProduct).toHaveBeenCalledTimes(2));
+  expect(props.onAddProduct).toHaveBeenLastCalledWith("product-milk", undefined);
+});
+
+test("Shopping allows a failed repeat request to be retried without changing history", async () => {
+  const props = baseProps();
+  props.onLoadResolved.mockResolvedValue([{
+    ...intent,
+    id: "resolved-yogurt",
+    productId: "product-yogurt",
+    productName: "Yogurt",
+    origin: { kind: "explicit_user" },
+    state: "resolved",
+    resolution: "dismissed",
+    resolvedByMemberId: "member-1",
+  }]);
+  props.onAddProduct.mockRejectedValueOnce(new Error("Offline")).mockResolvedValueOnce(undefined);
+  render(<RestockScreen {...props} />);
+
+  fireEvent.press(screen.getByRole("button", { name: "Show recently resolved Shopping" }));
+  await screen.findByText("Yogurt");
+  fireEvent.press(screen.getByRole("button", { name: "Add Yogurt to Shopping again" }));
+  await screen.findByText("Could not add Yogurt again. Retry when Shopping is available.");
+  fireEvent.press(screen.getByRole("button", { name: "Add Yogurt to Shopping again" }));
+  await waitFor(() => expect(props.onAddProduct).toHaveBeenCalledTimes(2));
+  expect(screen.getByText("Dismissed · Date unavailable · by you")).toBeTruthy();
+  expect(props.onResolve).not.toHaveBeenCalled();
+});
+
 test("Shopping explicitly searches Open Food Facts and imports a selected result with item details", async () => {
   const props = baseProps();
   props.onSearchExternalProducts.mockResolvedValue([

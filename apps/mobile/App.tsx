@@ -1277,7 +1277,7 @@ function HouseholdApp(props: {
       busy={actionFeedback.busy}
       message={actionFeedback.message}
       error={actionFeedback.error}
-      onAddProduct={(productId, quantity, note) => void shoppingActions.add(productId, quantity, note)}
+      onAddProduct={(productId, quantity, note) => shoppingActions.add(productId, quantity, note)}
       onCreateProduct={(displayName) => void actionFeedback.runBusy(async () => {
         if (!household) throw new Error("Kitchen data is still loading.");
         const product = await createManualProduct(displayName);
