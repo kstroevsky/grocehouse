@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react-native";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react-native";
 import { ScrollView, StyleSheet, TextInput } from "react-native";
 import type {
   ExternalProductCandidate,
@@ -126,10 +126,86 @@ function baseProps() {
     onSave: jest.fn(),
     onRemove: jest.fn(),
     onRefresh: jest.fn(),
+    onLoadResolved: jest.fn(async (): Promise<ShoppingIntent[]> => []),
     onRetryQueuedChanges: jest.fn(),
     onBack: jest.fn(),
   };
 }
+
+test("Shopping lets members review recent resolutions without altering active items or purchases", async () => {
+  const props = baseProps();
+  const resolved = (id: string, productName: string, resolution: ShoppingIntent["resolution"], date: string): ShoppingIntent => ({
+    ...intent,
+    id,
+    productName,
+    state: "resolved",
+    resolution,
+    resolvedAt: date,
+    resolvedByMemberId: id === "r1" ? "member-1" : "member-2",
+  });
+  props.onLoadResolved.mockResolvedValue([
+    intent,
+    resolved("r1", "Yogurt", "completed", "2026-12-10T09:00:00.000Z"),
+    resolved("r2", "Flour", "dismissed", "2026-12-12T09:00:00.000Z"),
+    resolved("r3", "Apples", "no_longer_needed", "2026-12-11T09:00:00.000Z"),
+    resolved("r4", "Oats", "completed", "2026-12-09T09:00:00.000Z"),
+    resolved("r5", "Rice", "completed", "2026-12-08T09:00:00.000Z"),
+    resolved("r6", "Beans", "completed", "2026-12-07T09:00:00.000Z"),
+  ]);
+  render(<RestockScreen {...props} />);
+
+  expect(props.onLoadResolved).not.toHaveBeenCalled();
+  fireEvent.press(screen.getByRole("button", { name: "Show recently resolved Shopping" }));
+  await screen.findByText("Flour");
+  expect(props.onLoadResolved).toHaveBeenCalledTimes(1);
+  expect(screen.getByText("Shopping list decisions only. Marking bought does not record a purchase or change pantry stock.")).toBeTruthy();
+  expect(screen.getByText("Dismissed · 2026-12-12 · by another household member")).toBeTruthy();
+  expect(screen.getByText("No longer needed · 2026-12-11 · by another household member")).toBeTruthy();
+  expect(screen.getByText("Marked bought · 2026-12-10 · by you")).toBeTruthy();
+  expect(screen.queryByText("Beans")).toBeNull();
+  fireEvent.press(screen.getByRole("button", { name: "Show more resolved Shopping items" }));
+  expect(screen.getByText("Beans")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Mark Whole milk bought" })).toBeTruthy();
+  expect(props.onResolve).not.toHaveBeenCalled();
+  expect(props.onRefresh).not.toHaveBeenCalled();
+  fireEvent.press(screen.getByRole("button", { name: "Hide recently resolved Shopping" }));
+  expect(screen.queryByText("Flour")).toBeNull();
+});
+
+test("Shopping resolution history reports read failures and retries without losing active list", async () => {
+  const props = baseProps();
+  props.onLoadResolved.mockRejectedValueOnce(new Error("Offline")).mockResolvedValueOnce([]);
+  render(<RestockScreen {...props} />);
+
+  fireEvent.press(screen.getByRole("button", { name: "Show recently resolved Shopping" }));
+  await screen.findByText("Could not load recently resolved Shopping items. Retry to check the latest history.");
+  expect(screen.getByRole("button", { name: "Mark Whole milk bought" })).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Refresh resolved Shopping history" }));
+  await screen.findByText("No resolved Shopping items yet.");
+  expect(props.onLoadResolved).toHaveBeenCalledTimes(2);
+  expect(props.onResolve).not.toHaveBeenCalled();
+});
+
+test("Shopping ignores resolved-history reads finishing after the history is closed and reopened", async () => {
+  const props = baseProps();
+  let finishOldRead!: (intents: ShoppingIntent[]) => void;
+  props.onLoadResolved
+    .mockImplementationOnce(() => new Promise<ShoppingIntent[]>((resolve) => { finishOldRead = resolve; }))
+    .mockResolvedValueOnce([]);
+  render(<RestockScreen {...props} />);
+
+  fireEvent.press(screen.getByRole("button", { name: "Show recently resolved Shopping" }));
+  expect(screen.getByText("Loading resolved Shopping items…")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Hide recently resolved Shopping" }));
+  fireEvent.press(screen.getByRole("button", { name: "Show recently resolved Shopping" }));
+  await screen.findByText("No resolved Shopping items yet.");
+  await act(async () => {
+    finishOldRead([{ ...intent, id: "old", state: "resolved", resolution: "completed", productName: "Stale Milk" }]);
+  });
+  expect(screen.queryByText("Stale Milk")).toBeNull();
+  expect(screen.getByText("No resolved Shopping items yet.")).toBeTruthy();
+  expect(props.onLoadResolved).toHaveBeenCalledTimes(2);
+});
 
 test("Shopping explicitly searches Open Food Facts and imports a selected result with item details", async () => {
   const props = baseProps();

@@ -1298,6 +1298,7 @@ function HouseholdApp(props: {
       onSave={(productId, unit, minimum, target) => void shoppingActions.save(productId, unit, minimum, target)}
       onRemove={(productId) => void shoppingActions.remove(productId)}
       onRefresh={() => void shoppingActions.refresh()}
+      onLoadResolved={() => fetchShoppingIntents(true)}
       onRetryQueuedChanges={() => void queuedChangesActions?.retryQueuedChanges()}
       onKeepExistingItem={() => void actionFeedback.runBusy(async () => {
         if (!duplicateShoppingAdd || !queuedChangesActions) return;

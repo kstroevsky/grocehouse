@@ -162,6 +162,12 @@ function shoppingOriginLabel(kind: ShoppingIntent["origin"]["kind"]): string {
   return "Stock depletion";
 }
 
+function resolvedShoppingLabel(resolution: ShoppingIntent["resolution"]): string {
+  if (resolution === "completed") return "Marked bought";
+  if (resolution === "no_longer_needed") return "No longer needed";
+  return "Dismissed";
+}
+
 function recurringTimingLabel(status: RecurringShoppingSuggestion["evidence"]["timingStatus"]): string {
   if (status === "due") return "Due based on purchase history";
   if (status === "upcoming") return "Upcoming based on purchase history";
@@ -562,6 +568,7 @@ export function RestockScreen(props: {
   onSave(productId: string, unit: Unit, minimum: number, target?: number): void;
   onRemove(productId: string): void;
   onRefresh(): void;
+  onLoadResolved(): Promise<ShoppingIntent[]>;
   onRetryQueuedChanges?(): void;
   onKeepExistingItem?(): void;
   onBack(): void;
@@ -581,6 +588,13 @@ export function RestockScreen(props: {
   const pantryReviewSelected = withoutRecordedStock || potentialCoverageOnly || recordedGapOnly
     || freshnessReviewOnly || expiringSoonOnly;
   const [sortAlphabetically, setSortAlphabetically] = useState(false);
+  const [resolvedExpanded, setResolvedExpanded] = useState(false);
+  const [resolvedItems, setResolvedItems] = useState<ShoppingIntent[] | null>(null);
+  const [resolvedError, setResolvedError] = useState<string | null>(null);
+  const [resolvedLoading, setResolvedLoading] = useState(false);
+  const [visibleResolvedCount, setVisibleResolvedCount] = useState(5);
+  const resolvedRequestId = useRef(0);
+  useEffect(() => () => { resolvedRequestId.current += 1; }, []);
   const [productSearch, setProductSearch] = useState("");
   const [visibleProductCount, setVisibleProductCount] = useState(8);
   const [externalSearch, setExternalSearch] = useState<{ query: string; products: ExternalProductCandidate[] } | null>(null);
@@ -598,6 +612,26 @@ export function RestockScreen(props: {
   const [addQuantityInput, setAddQuantityInput] = useState("");
   const [addUnit, setAddUnit] = useState<Unit>("piece");
   const [addNoteInput, setAddNoteInput] = useState("");
+  async function loadResolved(): Promise<void> {
+    const requestId = ++resolvedRequestId.current;
+    setResolvedLoading(true);
+    setResolvedError(null);
+    try {
+      const intents = await props.onLoadResolved();
+      if (requestId !== resolvedRequestId.current) return;
+      setResolvedItems(intents
+        .filter((intent) => intent.state === "resolved" && intent.resolution !== null)
+        .sort((left, right) => (right.resolvedAt ?? right.updatedAt).localeCompare(left.resolvedAt ?? left.updatedAt)
+          || left.id.localeCompare(right.id)));
+      setVisibleResolvedCount(5);
+    } catch {
+      if (requestId !== resolvedRequestId.current) return;
+      setResolvedItems(null);
+      setResolvedError("Could not load recently resolved Shopping items. Retry to check the latest history.");
+    } finally {
+      if (requestId === resolvedRequestId.current) setResolvedLoading(false);
+    }
+  }
   const enteredQuantity = addQuantityInput.trim();
   const parsedQuantity = enteredQuantity ? shoppingQuantity(enteredQuantity) : undefined;
   const invalidQuantity = parsedQuantity === null;
@@ -980,6 +1014,49 @@ export function RestockScreen(props: {
           />
         ))}
         <Button label="Refresh shopping" secondary disabled={props.busy} onPress={props.onRefresh} />
+
+        <Button
+          label={resolvedExpanded ? "Hide recently resolved Shopping" : "Show recently resolved Shopping"}
+          secondary
+          onPress={() => {
+            if (resolvedExpanded) {
+              resolvedRequestId.current += 1;
+              setResolvedExpanded(false);
+              setResolvedLoading(false);
+            } else {
+              setResolvedExpanded(true);
+              void loadResolved();
+            }
+          }}
+        />
+        {resolvedExpanded ? (
+          <View style={styles.card}>
+            <Text style={styles.strong}>Recently resolved Shopping</Text>
+            <Text style={styles.note}>Shopping list decisions only. Marking bought does not record a purchase or change pantry stock.</Text>
+            {resolvedLoading ? <Text style={styles.note}>Loading resolved Shopping items…</Text> : null}
+            {resolvedError ? <Text style={styles.error}>{resolvedError}</Text> : null}
+            {!resolvedLoading && !resolvedError && resolvedItems?.length === 0 ? (
+              <Text style={styles.note}>No resolved Shopping items yet.</Text>
+            ) : null}
+            {!resolvedLoading && !resolvedError && resolvedItems?.slice(0, visibleResolvedCount).map((intent) => (
+              <View key={intent.id} style={styles.card}>
+                <Text style={styles.strong}>{intent.productName}</Text>
+                <Text style={styles.note}>
+                  {resolvedShoppingLabel(intent.resolution)} · {intent.resolvedAt?.slice(0, 10) ?? "Date unavailable"}
+                  {intent.resolvedByMemberId === props.currentMemberId ? " · by you" : " · by another household member"}
+                </Text>
+                <Text style={styles.note}>
+                  {intent.quantity ? quantity(intent.quantity.value, intent.quantity.unit) : "Quantity not set"}
+                  {` · Source: ${shoppingOriginLabel(intent.origin.kind)}`}
+                </Text>
+              </View>
+            ))}
+            {!resolvedLoading && !resolvedError && (resolvedItems?.length ?? 0) > visibleResolvedCount ? (
+              <Button label="Show more resolved Shopping items" secondary onPress={() => setVisibleResolvedCount((count) => count + 5)} />
+            ) : null}
+            <Button label="Refresh resolved Shopping history" secondary disabled={resolvedLoading} onPress={() => void loadResolved()} />
+          </View>
+        ) : null}
 
         <Text
           style={styles.sectionTitle}
