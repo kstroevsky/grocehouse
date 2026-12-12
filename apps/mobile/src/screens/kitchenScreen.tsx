@@ -1,8 +1,8 @@
 import { isManualReceiptSource } from "../localDb/receiptSessionSource";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { StatusBar } from "expo-status-bar";
 import type { StocktakeSession } from "@groceries/domain";
-import { Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import { AppState, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { Button, SmallButton } from "../ui/appControls";
 import { styles } from "../ui/appStyles";
 import type { PantryItem } from "../api";
@@ -17,7 +17,9 @@ import {
   expiryInputState,
   freshnessLabel,
   kitchenRecoveryAction,
+  localCalendarDate,
   matchingPantryLots,
+  pantryExpiryCountdown,
   pantryLotsByExpiry,
   pantryNeedsAttention,
   pantryProductGroups,
@@ -78,11 +80,33 @@ export function KitchenScreen(props: KitchenScreenProps) {
   const [visiblePantryCount, setVisiblePantryCount] = useState(5);
   const [sortPantryByExpiry, setSortPantryByExpiry] = useState(false);
   const [attentionOnly, setAttentionOnly] = useState(false);
+  const [localToday, setLocalToday] = useState(() => localCalendarDate(new Date()));
+  useEffect(() => {
+    let midnightTimer: ReturnType<typeof setTimeout>;
+    const scheduleMidnight = () => {
+      const now = new Date();
+      const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+      midnightTimer = setTimeout(() => {
+        setLocalToday(localCalendarDate(new Date()));
+        scheduleMidnight();
+      }, Math.max(100, tomorrow.getTime() - now.getTime() + 100));
+    };
+    scheduleMidnight();
+    const subscription = AppState.addEventListener("change", (state) => {
+      if (state !== "active") return;
+      clearTimeout(midnightTimer);
+      setLocalToday(localCalendarDate(new Date()));
+      scheduleMidnight();
+    });
+    return () => {
+      clearTimeout(midnightTimer);
+      subscription?.remove();
+    };
+  }, []);
   const productGroups = pantryProductGroups(props.pantry);
   const activeProductId = productGroups.some((group) => group.productId === focusedProductId)
     ? focusedProductId : null;
-  const now = new Date();
-  const localToday = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+  const attentionCount = props.pantry.filter((item) => pantryNeedsAttention(item, localToday)).length;
   const searchedLots = matchingPantryLots(props.pantry, pantrySearch, activeProductId);
   const attentionFilteredLots = attentionOnly
     ? searchedLots.filter((item) => pantryNeedsAttention(item, localToday))
@@ -206,6 +230,9 @@ export function KitchenScreen(props: KitchenScreenProps) {
         {props.error ? <Text accessibilityRole="alert" style={styles.error}>{props.error}</Text> : null}
 
         <Text style={styles.sectionTitle}>Pantry</Text>
+        {props.pantry.length > 0 ? (
+          <Text style={styles.note}>{attentionCount} of {props.pantry.length} pantry lots need attention</Text>
+        ) : null}
         {props.pantry.length === 0 ? <Text style={styles.empty}>No stock yet. Add a receipt to begin.</Text> : null}
         {props.pantry.length > 0 ? (
           <View style={{ gap: 8 }}>
@@ -275,6 +302,7 @@ export function KitchenScreen(props: KitchenScreenProps) {
           const useAmount = consumptionInputState(useAmountInputs[item.lotId], item.remaining);
           const expiry = expiryInputState(props.expiryInputs[item.lotId]);
           const expiryBasis = expiryBasisLabel(item.effectiveExpiry?.basis);
+          const expiryCountdown = pantryExpiryCountdown(item, localToday);
           const freshnessNote = freshnessNoteInputs[item.lotId]?.trim() || undefined;
           return (
             <View style={styles.card} key={item.lotId}>
@@ -307,6 +335,7 @@ export function KitchenScreen(props: KitchenScreenProps) {
                       Effective expiry · {calendarDateLabel(item.effectiveExpiry.date)}{expiryBasis ? ` · ${expiryBasis}` : ""}
                     </Text>
                   ) : null}
+                  {expiryCountdown ? <Text style={styles.strong}>{expiryCountdown}</Text> : null}
                   {item.freshnessAssessment ? (
                     <Text style={styles.note}>
                       Latest check · {freshnessLabel(item.freshnessAssessment.assessment)} · {new Date(item.freshnessAssessment.assessedAt).toLocaleDateString("de-DE")}

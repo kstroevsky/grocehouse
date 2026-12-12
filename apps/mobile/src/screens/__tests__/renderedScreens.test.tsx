@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react-native";
 import { eur, type ReceiptLineCandidate, type StocktakeSession } from "@groceries/domain";
-import { SectionList, View } from "react-native";
+import { AppState, SectionList, View } from "react-native";
 import type { MovementItem, PantryItem, ProductDetail, RecipePreview, ReviewDraft, ShoppingIntent } from "../../api";
 import type { OutboxRow, ReceiptSessionRow } from "../../localDb";
 import type { OutboxRecord } from "../../offline/outbox";
@@ -1748,6 +1748,53 @@ test("kitchen lets a freshness check include a note and shows the previous note"
   fireEvent.press(screen.getByRole("button", { name: "Mark Pantry item 1 as fresh" }));
   expect(onAssessFreshness).toHaveBeenLastCalledWith(pantry[0], "fresh", undefined);
   expect(onStockAction).not.toHaveBeenCalled();
+});
+
+test("kitchen shows local-calendar expiry proximity and a whole-pantry attention count", () => {
+  const now = new Date();
+  const localDate = (offset: number) => {
+    const date = new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset);
+    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+  };
+  const pantry = [
+    { ...pantryItem(1), effectiveExpiry: { date: localDate(0), basis: ["printed_expiry" as const] } },
+    { ...pantryItem(2), effectiveExpiry: { date: localDate(1), basis: ["printed_expiry" as const] } },
+  ];
+  const onStockAction = jest.fn();
+  render(<KitchenScreen {...kitchenProps({ pantry, onStockAction })} />);
+
+  expect(screen.getByText("2 of 2 pantry lots need attention")).toBeTruthy();
+  expect(screen.getByText("Date is today")).toBeTruthy();
+  expect(screen.getByText("Date is tomorrow")).toBeTruthy();
+  expect(onStockAction).not.toHaveBeenCalled();
+});
+
+test("kitchen refreshes its attention count when the app resumes after midnight", () => {
+  // Keep React Native's timers real. Only the calendar clock needs to advance.
+  jest.useFakeTimers({
+    now: new Date(2027, 0, 1, 23, 58),
+    doNotFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "setImmediate", "clearImmediate", "requestAnimationFrame", "cancelAnimationFrame", "queueMicrotask", "nextTick", "performance"],
+  });
+  const originalAddEventListener = AppState.addEventListener;
+  const listenerSpy = jest.spyOn(AppState, "addEventListener");
+  let mounted: ReturnType<typeof render> | undefined;
+  try {
+    const pantry = [{ ...pantryItem(1), effectiveExpiry: {
+      date: "2027-01-09", basis: ["printed_expiry" as const],
+    } }];
+    mounted = render(<KitchenScreen {...kitchenProps({ pantry })} />);
+    expect(screen.getByText("0 of 1 pantry lots need attention")).toBeTruthy();
+    const onChange = listenerSpy.mock.calls.find(([event]) => event === "change")?.[1];
+    expect(onChange).toBeDefined();
+    jest.setSystemTime(new Date(2027, 0, 2, 0, 1));
+    act(() => { onChange?.("active"); });
+    expect(screen.getByText("1 of 1 pantry lots need attention")).toBeTruthy();
+  } finally {
+    mounted?.unmount();
+    listenerSpy.mockRestore();
+    AppState.addEventListener = originalAddEventListener;
+    jest.useRealTimers();
+  }
 });
 
 test("kitchen quick fractions consume a portion of the selected lot's remaining amount", () => {

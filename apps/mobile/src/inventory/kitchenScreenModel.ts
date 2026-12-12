@@ -75,6 +75,21 @@ export function pantryPriorityDate(item: PantryItem) {
   return item.effectiveExpiry?.date ?? item.printedExpiry?.date;
 }
 
+export function localCalendarDate(now: Date): string {
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+}
+
+export function pantryExpiryCountdown(item: PantryItem, today: string): string | null {
+  const expiry = pantryPriorityDate(item);
+  if (!expiry || !isCalendarDate(expiry) || !isCalendarDate(today)) return null;
+  const days = Math.round((Date.parse(`${expiry}T00:00:00.000Z`) - Date.parse(`${today}T00:00:00.000Z`)) / 86_400_000);
+  if (days < 0) return `Date passed ${-days} day${days === -1 ? "" : "s"} ago`;
+  if (days === 0) return "Date is today";
+  if (days === 1) return "Date is tomorrow";
+  if (days <= 7) return `Date in ${days} days`;
+  return null;
+}
+
 export function pantryNeedsAttention(item: PantryItem, today: string) {
   const assessment = item.freshnessAssessment?.assessment;
   if (assessment === "use_soon" || assessment === "spoiled") return true;

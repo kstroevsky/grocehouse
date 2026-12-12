@@ -9,7 +9,9 @@ import {
   freshnessLabel,
   isCalendarDate,
   kitchenRecoveryAction,
+  localCalendarDate,
   matchingPantryLots,
+  pantryExpiryCountdown,
   pantryLotsByExpiry,
   pantryNeedsAttention,
   pantryPriorityDate,
@@ -98,6 +100,32 @@ test("pantry attention and expiry ordering use source dates without changing inp
   assert.equal(pantryNeedsAttention({ ...pantry[0], freshnessAssessment: {
     assessment: "use_soon", assessedAt: "2026-12-12T10:00:00Z",
   } }, "2026-12-12"), true);
+});
+
+test("pantry date proximity is calendar-day accurate and avoids declaring food spoiled", () => {
+  const lot = (date: string) => ({
+    lotId: "lot", productId: "product", displayName: "Milk", remaining: 1, acquired: 1,
+    unit: "piece" as const, effectiveExpiry: { date, basis: ["printed_expiry" as const] },
+  });
+  assert.equal(pantryExpiryCountdown(lot("2027-03-26"), "2027-03-27"), "Date passed 1 day ago");
+  assert.equal(pantryExpiryCountdown(lot("2027-03-25"), "2027-03-27"), "Date passed 2 days ago");
+  assert.equal(pantryExpiryCountdown(lot("2027-03-27"), "2027-03-27"), "Date is today");
+  assert.equal(pantryExpiryCountdown(lot("2027-03-28"), "2027-03-27"), "Date is tomorrow");
+  assert.equal(pantryExpiryCountdown(lot("2027-03-29"), "2027-03-27"), "Date in 2 days");
+  assert.equal(pantryExpiryCountdown(lot("2027-04-03"), "2027-03-27"), "Date in 7 days");
+  assert.equal(pantryExpiryCountdown(lot("2027-04-04"), "2027-03-27"), null);
+  assert.equal(pantryExpiryCountdown(lot("2028-03-01"), "2028-02-29"), "Date is tomorrow");
+  assert.equal(pantryExpiryCountdown(lot("invalid"), "2027-03-27"), null);
+  assert.equal(pantryExpiryCountdown(lot("2027-03-27"), "invalid"), null);
+  assert.equal(pantryExpiryCountdown({ ...lot("2027-04-04"), effectiveExpiry: undefined }, "2027-03-27"), null);
+  assert.equal(pantryExpiryCountdown({ ...lot("2027-04-04"), effectiveExpiry: undefined,
+    printedExpiry: { date: "2027-03-28", source: "manual", observedAt: "2027-03-27T10:00:00Z" },
+  }, "2027-03-27"), "Date is tomorrow");
+});
+
+test("local calendar dates preserve month and year boundaries", () => {
+  assert.equal(localCalendarDate(new Date(2026, 11, 31, 23, 59)), "2026-12-31");
+  assert.equal(localCalendarDate(new Date(2027, 0, 1, 0, 1)), "2027-01-01");
 });
 
 test("calendar-date validation remains strict and expiry input trims before validation", () => {
