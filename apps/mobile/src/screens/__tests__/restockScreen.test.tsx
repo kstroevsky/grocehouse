@@ -1207,6 +1207,7 @@ test("Shopping filters to items without recorded pantry stock alongside existing
   ]} />);
 
   fireEvent.press(screen.getByRole("button", { name: "Filter shopping list" }));
+  fireEvent.press(screen.getByRole("button", { name: "Show pantry review filters" }));
   const stockFilter = screen.getByRole("button", { name: "Show only items without recorded pantry stock" });
   expect(stockFilter.props.accessibilityState.selected).toBe(false);
   fireEvent.press(stockFilter);
@@ -1230,6 +1231,7 @@ test("Shopping re-evaluates the no-recorded-stock filter as pantry lots change",
   const intents = [intent, { ...intent, id: "intent-yogurt", productId: "product-yogurt", productName: "Yogurt" }];
   const view = render(<RestockScreen {...props} intents={intents} />);
   fireEvent.press(screen.getByRole("button", { name: "Filter shopping list" }));
+  fireEvent.press(screen.getByRole("button", { name: "Show pantry review filters" }));
   fireEvent.press(screen.getByRole("button", { name: "Show only items without recorded pantry stock" }));
   expect(screen.getByRole("button", { name: "Mark Yogurt bought" })).toBeTruthy();
 
@@ -1325,6 +1327,7 @@ test("Shopping filters exact requests with potentially sufficient unflagged stoc
   const view = render(<RestockScreen {...props} intents={intents} pantry={stocked} />);
 
   fireEvent.press(screen.getByRole("button", { name: "Filter shopping list" }));
+  fireEvent.press(screen.getByRole("button", { name: "Show pantry review filters" }));
   const coverageFilter = screen.getByRole("button", { name: "Show items potentially covered by pantry stock" });
   fireEvent.press(coverageFilter);
   expect(coverageFilter.props.accessibilityState.selected).toBe(true);
@@ -1378,6 +1381,7 @@ test("Shopping freshness review finds flagged lots by exact product and responds
   ]} />);
 
   fireEvent.press(screen.getByRole("button", { name: "Filter shopping list" }));
+  fireEvent.press(screen.getByRole("button", { name: "Show pantry review filters" }));
   const freshnessFilter = screen.getByRole("button", { name: "Show items with spoiled or expired pantry lots" });
   fireEvent.press(freshnessFilter);
   expect(freshnessFilter.props.accessibilityState.selected).toBe(true);
@@ -1443,6 +1447,7 @@ test("Shopping identifies pantry lots expiring in seven local calendar days with
   expect(screen.getByText("Expiry approaching · 1 pantry lot due within 7 days · verify date and freshness")).toBeTruthy();
 
   fireEvent.press(screen.getByRole("button", { name: "Filter shopping list" }));
+  fireEvent.press(screen.getByRole("button", { name: "Show pantry review filters" }));
   const expiryFilter = screen.getByRole("button", { name: "Show items with pantry lots expiring within 7 days" });
   fireEvent.press(expiryFilter);
   expect(expiryFilter.props.accessibilityState.selected).toBe(true);
@@ -1542,10 +1547,20 @@ test("Shopping reviews only comparable exact household gaps and resets without r
   expect(screen.queryByText("Recorded gap · 0× not covered by unflagged pantry stock · verify quantity and freshness")).toBeNull();
 
   fireEvent.press(screen.getByRole("button", { name: "Filter shopping list" }));
-  const gapFilter = screen.getByRole("button", { name: "Show household shopping requests with a recorded pantry gap" });
+  expect(screen.queryByRole("button", { name: "Show household shopping requests with a recorded pantry gap" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Show household additions" })).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Show pantry review filters" }));
+  let gapFilter = screen.getByRole("button", { name: "Show household shopping requests with a recorded pantry gap" });
   fireEvent.press(gapFilter);
   expect(gapFilter.props.accessibilityState.selected).toBe(true);
   expect(screen.getByText("Showing 1 of 8 shopping items")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Hide pantry review filters" }));
+  expect(screen.getByText("Pantry review filters ▾ · 1 selected")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Show household shopping requests with a recorded pantry gap" })).toBeNull();
+  expect(screen.getByText("Showing 1 of 8 shopping items")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Show pantry review filters" }));
+  gapFilter = screen.getByRole("button", { name: "Show household shopping requests with a recorded pantry gap" });
+  expect(gapFilter.props.accessibilityState.selected).toBe(true);
   expect(screen.getByRole("button", { name: "Mark Yogurt bought" })).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Mark Whole milk bought" })).toBeNull();
   fireEvent.changeText(screen.getByLabelText("Filter shopping list"), "milk");
@@ -1561,6 +1576,9 @@ test("Shopping reviews only comparable exact household gaps and resets without r
   fireEvent.press(gapFilter);
   fireEvent.press(screen.getByRole("button", { name: "Hide shopping list filter" }));
   expect(screen.getByRole("button", { name: "Mark Whole milk bought" })).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Filter shopping list" }));
+  expect(screen.getByRole("button", { name: "Show pantry review filters" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Show household shopping requests with a recorded pantry gap" })).toBeNull();
   expect(props.onResolve).not.toHaveBeenCalled();
   expect(props.onEdit).not.toHaveBeenCalled();
   expect(props.onAddProduct).not.toHaveBeenCalled();

@@ -571,12 +571,15 @@ export function RestockScreen(props: {
   const addItemTop = useRef(0);
   const [listFilter, setListFilter] = useState("");
   const [listFilterExpanded, setListFilterExpanded] = useState(false);
+  const [pantryReviewExpanded, setPantryReviewExpanded] = useState(false);
   const [listSource, setListSource] = useState<"all" | "manual" | "automatic">("all");
   const [withoutRecordedStock, setWithoutRecordedStock] = useState(false);
   const [potentialCoverageOnly, setPotentialCoverageOnly] = useState(false);
   const [recordedGapOnly, setRecordedGapOnly] = useState(false);
   const [freshnessReviewOnly, setFreshnessReviewOnly] = useState(false);
   const [expiringSoonOnly, setExpiringSoonOnly] = useState(false);
+  const pantryReviewSelected = withoutRecordedStock || potentialCoverageOnly || recordedGapOnly
+    || freshnessReviewOnly || expiringSoonOnly;
   const [sortAlphabetically, setSortAlphabetically] = useState(false);
   const [productSearch, setProductSearch] = useState("");
   const [visibleProductCount, setVisibleProductCount] = useState(8);
@@ -794,6 +797,7 @@ export function RestockScreen(props: {
               if (listFilterExpanded) {
                 setListFilter("");
                 setListSource("all");
+                setPantryReviewExpanded(false);
                 setWithoutRecordedStock(false);
                 setPotentialCoverageOnly(false);
                 setRecordedGapOnly(false);
@@ -836,84 +840,101 @@ export function RestockScreen(props: {
             </View>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="Show only items without recorded pantry stock"
-              accessibilityState={{ selected: withoutRecordedStock, disabled: props.busy }}
+              accessibilityLabel={pantryReviewExpanded ? "Hide pantry review filters" : "Show pantry review filters"}
+              accessibilityState={{ expanded: pantryReviewExpanded, disabled: props.busy }}
               disabled={props.busy}
-              onPress={() => {
-                setWithoutRecordedStock((enabled) => !enabled);
-                setPotentialCoverageOnly(false);
-                setRecordedGapOnly(false);
-                setFreshnessReviewOnly(false);
-                setExpiringSoonOnly(false);
-              }}
-              style={[styles.choiceButton, withoutRecordedStock && styles.choiceButtonSelected]}
+              onPress={() => setPantryReviewExpanded((expanded) => !expanded)}
+              style={styles.choiceButton}
             >
-              <Text style={styles.strong}>Without recorded pantry stock</Text>
+              <Text style={styles.strong}>
+                {pantryReviewExpanded ? "Pantry review filters ▴" : "Pantry review filters ▾"}
+                {pantryReviewSelected ? " · 1 selected" : ""}
+              </Text>
             </Pressable>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Show items potentially covered by pantry stock"
-              accessibilityState={{ selected: potentialCoverageOnly, disabled: props.busy }}
-              disabled={props.busy}
-              onPress={() => {
-                setPotentialCoverageOnly((enabled) => !enabled);
-                setWithoutRecordedStock(false);
-                setRecordedGapOnly(false);
-                setFreshnessReviewOnly(false);
-                setExpiringSoonOnly(false);
-              }}
-              style={[styles.choiceButton, potentialCoverageOnly && styles.choiceButtonSelected]}
-            >
-              <Text style={styles.strong}>Review possible pantry coverage</Text>
-            </Pressable>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Show household shopping requests with a recorded pantry gap"
-              accessibilityState={{ selected: recordedGapOnly, disabled: props.busy }}
-              disabled={props.busy}
-              onPress={() => {
-                setRecordedGapOnly((enabled) => !enabled);
-                setWithoutRecordedStock(false);
-                setPotentialCoverageOnly(false);
-                setFreshnessReviewOnly(false);
-                setExpiringSoonOnly(false);
-              }}
-              style={[styles.choiceButton, recordedGapOnly && styles.choiceButtonSelected]}
-            >
-              <Text style={styles.strong}>Review recorded shopping gaps</Text>
-            </Pressable>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Show items with spoiled or expired pantry lots"
-              accessibilityState={{ selected: freshnessReviewOnly, disabled: props.busy }}
-              disabled={props.busy}
-              onPress={() => {
-                setFreshnessReviewOnly((enabled) => !enabled);
-                setWithoutRecordedStock(false);
-                setPotentialCoverageOnly(false);
-                setRecordedGapOnly(false);
-                setExpiringSoonOnly(false);
-              }}
-              style={[styles.choiceButton, freshnessReviewOnly && styles.choiceButtonSelected]}
-            >
-              <Text style={styles.strong}>Review pantry freshness</Text>
-            </Pressable>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Show items with pantry lots expiring within 7 days"
-              accessibilityState={{ selected: expiringSoonOnly, disabled: props.busy }}
-              disabled={props.busy}
-              onPress={() => {
-                setExpiringSoonOnly((enabled) => !enabled);
-                setWithoutRecordedStock(false);
-                setPotentialCoverageOnly(false);
-                setRecordedGapOnly(false);
-                setFreshnessReviewOnly(false);
-              }}
-              style={[styles.choiceButton, expiringSoonOnly && styles.choiceButtonSelected]}
-            >
-              <Text style={styles.strong}>Review upcoming pantry expiry</Text>
-            </Pressable>
+            {pantryReviewExpanded ? (
+              <>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Show only items without recorded pantry stock"
+                  accessibilityState={{ selected: withoutRecordedStock, disabled: props.busy }}
+                  disabled={props.busy}
+                  onPress={() => {
+                    setWithoutRecordedStock((enabled) => !enabled);
+                    setPotentialCoverageOnly(false);
+                    setRecordedGapOnly(false);
+                    setFreshnessReviewOnly(false);
+                    setExpiringSoonOnly(false);
+                  }}
+                  style={[styles.choiceButton, withoutRecordedStock && styles.choiceButtonSelected]}
+                >
+                  <Text style={styles.strong}>Without recorded pantry stock</Text>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Show items potentially covered by pantry stock"
+                  accessibilityState={{ selected: potentialCoverageOnly, disabled: props.busy }}
+                  disabled={props.busy}
+                  onPress={() => {
+                    setPotentialCoverageOnly((enabled) => !enabled);
+                    setWithoutRecordedStock(false);
+                    setRecordedGapOnly(false);
+                    setFreshnessReviewOnly(false);
+                    setExpiringSoonOnly(false);
+                  }}
+                  style={[styles.choiceButton, potentialCoverageOnly && styles.choiceButtonSelected]}
+                >
+                  <Text style={styles.strong}>Review possible pantry coverage</Text>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Show household shopping requests with a recorded pantry gap"
+                  accessibilityState={{ selected: recordedGapOnly, disabled: props.busy }}
+                  disabled={props.busy}
+                  onPress={() => {
+                    setRecordedGapOnly((enabled) => !enabled);
+                    setWithoutRecordedStock(false);
+                    setPotentialCoverageOnly(false);
+                    setFreshnessReviewOnly(false);
+                    setExpiringSoonOnly(false);
+                  }}
+                  style={[styles.choiceButton, recordedGapOnly && styles.choiceButtonSelected]}
+                >
+                  <Text style={styles.strong}>Review recorded shopping gaps</Text>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Show items with spoiled or expired pantry lots"
+                  accessibilityState={{ selected: freshnessReviewOnly, disabled: props.busy }}
+                  disabled={props.busy}
+                  onPress={() => {
+                    setFreshnessReviewOnly((enabled) => !enabled);
+                    setWithoutRecordedStock(false);
+                    setPotentialCoverageOnly(false);
+                    setRecordedGapOnly(false);
+                    setExpiringSoonOnly(false);
+                  }}
+                  style={[styles.choiceButton, freshnessReviewOnly && styles.choiceButtonSelected]}
+                >
+                  <Text style={styles.strong}>Review pantry freshness</Text>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Show items with pantry lots expiring within 7 days"
+                  accessibilityState={{ selected: expiringSoonOnly, disabled: props.busy }}
+                  disabled={props.busy}
+                  onPress={() => {
+                    setExpiringSoonOnly((enabled) => !enabled);
+                    setWithoutRecordedStock(false);
+                    setPotentialCoverageOnly(false);
+                    setRecordedGapOnly(false);
+                    setFreshnessReviewOnly(false);
+                  }}
+                  style={[styles.choiceButton, expiringSoonOnly && styles.choiceButtonSelected]}
+                >
+                  <Text style={styles.strong}>Review upcoming pantry expiry</Text>
+                </Pressable>
+              </>
+            ) : null}
           </>
         ) : null}
         {props.intents.length > 1 ? (
