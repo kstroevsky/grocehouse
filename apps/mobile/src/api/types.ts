@@ -329,6 +329,7 @@ export interface RecoveryPhoto {
   detection?: {
     state: "unavailable" | "not_started" | "in_progress" | "completed" | "failed";
     error?: string;
+    retryAvailable?: boolean;
   };
   candidates: RecoveryCandidate[];
 }

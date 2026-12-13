@@ -36,6 +36,7 @@ test("node route dependencies configure vLLM photo inference from scoped setting
   assert.deepEqual(dependencies.recoveryPhotoDetectorIdentity, {
     provider: "vllm-recovery-photo",
     providerVersion: "1:vision-model",
+    retryAfterMs: 210_000,
   });
 });
 

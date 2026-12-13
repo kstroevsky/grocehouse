@@ -132,7 +132,9 @@ test("vLLM recovery detector identity changes with the configured model and stay
   assert.deepEqual(createVllmRecoveryPhotoDetectorIdentity("vision-model"), {
     provider: "vllm-recovery-photo",
     providerVersion: "1:vision-model",
+    retryAfterMs: 150_000,
   });
+  assert.equal(createVllmRecoveryPhotoDetectorIdentity("vision-model", 60_000).retryAfterMs, 90_000);
   const longIdentity = createVllmRecoveryPhotoDetectorIdentity("m".repeat(200));
   assert.match(longIdentity.providerVersion ?? "", /^1:sha256:[0-9a-f]{32}$/);
   assert.ok((longIdentity.providerVersion?.length ?? 101) <= 100);

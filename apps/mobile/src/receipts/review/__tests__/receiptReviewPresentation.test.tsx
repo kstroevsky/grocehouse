@@ -437,13 +437,14 @@ test("accepted recovery evidence exposes a direct assignment correction", () => 
 test("recovery photos distinguish failed, in-progress, and completed empty detection", () => {
   const onRetryDetection = jest.fn(async () => true);
   const failed = { ...recoveryPhoto(), id: "failed", clientPhotoId: "failed", detection: { state: "failed" as const, error: "vision timeout" }, candidates: [] };
-  const inProgress = { ...recoveryPhoto(), id: "running", clientPhotoId: "running", detection: { state: "in_progress" as const }, candidates: [] };
+  const inProgress = { ...recoveryPhoto(), id: "running", clientPhotoId: "running", detection: { state: "in_progress" as const, retryAvailable: false }, candidates: [] };
+  const stalled = { ...recoveryPhoto(), id: "stalled", clientPhotoId: "stalled", detection: { state: "in_progress" as const, retryAvailable: true }, candidates: [] };
   const completed = { ...recoveryPhoto(), id: "empty", clientPhotoId: "empty", detection: { state: "completed" as const }, candidates: [] };
 
   render(
     <RecoveryEvidenceSection
       draftId="draft-rendered"
-      photos={[failed, inProgress, completed]}
+      photos={[failed, inProgress, stalled, completed]}
       pendingUpload={null}
       lines={[line]}
       unresolvedLines={[line]}
@@ -463,10 +464,13 @@ test("recovery photos distinguish failed, in-progress, and completed empty detec
   );
 
   expect(screen.getByText(/Package detection failed · vision timeout/)).toBeTruthy();
-  expect(screen.getByText("Package detection is in progress.")).toBeTruthy();
-  expect(screen.getByText("No package detections were proposed. The photo is retained for retry or manual reconciliation.")).toBeTruthy();
+  expect(screen.getAllByText(/Package detection is in progress\. Results refresh automatically/)).toHaveLength(2);
+  expect(screen.getByText("No package detections were proposed. The photo is retained for manual reconciliation. Choose another photo to retry recognition.")).toBeTruthy();
   fireEvent.press(screen.getByRole("button", { name: "Retry detection" }));
   expect(onRetryDetection).toHaveBeenCalledWith(failed);
+  expect(screen.getAllByRole("button", { name: "Retry stalled detection" })).toHaveLength(1);
+  fireEvent.press(screen.getByRole("button", { name: "Retry stalled detection" }));
+  expect(onRetryDetection).toHaveBeenCalledWith(stalled);
 });
 
 test("grouped recovery ignores slow catalogue results after selecting a different receipt line", async () => {

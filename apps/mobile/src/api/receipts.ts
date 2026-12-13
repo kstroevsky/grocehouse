@@ -102,9 +102,10 @@ export async function uploadRecoveryPhoto(args: {
   return result.recoveryPhoto;
 }
 
-export async function fetchRecoveryPhotos(draftId: string): Promise<RecoveryPhoto[]> {
+export async function fetchRecoveryPhotos(draftId: string, signal?: AbortSignal): Promise<RecoveryPhoto[]> {
   const result = await requestJson<{ recoveryPhotos: RecoveryPhoto[] }>(
     `/receipt-drafts/${encodeURIComponent(draftId)}/recovery-photos`,
+    { signal },
   );
   return result.recoveryPhotos;
 }

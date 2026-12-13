@@ -436,6 +436,55 @@ test("recovery refresh reports a completed fetch but discards evidence after a r
   assert.deepEqual(h.messages, []);
 });
 
+test("in-progress recovery polling refreshes only active evidence without user-action telemetry", async () => {
+  const photos = [{ clientPhotoId: "photo-finished", detection: { state: "completed" } }] as RecoveryPhoto[];
+  const h = harness({ fetchRecoveryPhotos: async () => photos });
+
+  assert.equal(await createReceiptReviewWorkflow(h.runtime).pollRecoveryEvidence(), true);
+  assert.deepEqual(h.replacedPhotos, [{ draftId: "draft-a", photos }]);
+  assert.deepEqual(h.controlPresses, []);
+  assert.deepEqual(h.messages, []);
+});
+
+test("in-progress recovery polling drops a response after the active review changes", async () => {
+  const photos = [{ clientPhotoId: "old-photo" }] as RecoveryPhoto[];
+  let h: ReturnType<typeof harness>;
+  h = harness({
+    fetchRecoveryPhotos: async () => {
+      h.setActive(false);
+      return photos;
+    },
+  });
+
+  assert.equal(await createReceiptReviewWorkflow(h.runtime).pollRecoveryEvidence(), false);
+  assert.deepEqual(h.replacedPhotos, []);
+  assert.deepEqual(h.messages, []);
+});
+
+test("in-progress recovery polling drops a response after its screen cancels the request", async () => {
+  let resolvePhotos!: (photos: RecoveryPhoto[]) => void;
+  let receivedSignal: AbortSignal | undefined;
+  const pendingPhotos = new Promise<RecoveryPhoto[]>((resolve) => {
+    resolvePhotos = resolve;
+  });
+  const h = harness({
+    fetchRecoveryPhotos: async (_draftId, signal) => {
+      receivedSignal = signal;
+      return pendingPhotos;
+    },
+  });
+  const controller = new AbortController();
+  const polling = createReceiptReviewWorkflow(h.runtime).pollRecoveryEvidence(controller.signal);
+
+  assert.equal(receivedSignal, controller.signal);
+  controller.abort();
+  resolvePhotos([{ clientPhotoId: "late-photo" }] as RecoveryPhoto[]);
+
+  assert.equal(await polling, false);
+  assert.deepEqual(h.replacedPhotos, []);
+  assert.deepEqual(h.messages, []);
+});
+
 test("recovery detection retry refreshes retained evidence without changing receipt lines", async () => {
   const photos: RecoveryPhoto[] = [{
     id: "photo-a",

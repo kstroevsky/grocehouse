@@ -78,7 +78,7 @@ export interface MobileReceiptWorkflowData {
   recoverFailedConfirmation(sessionId: string): Promise<string>;
   fetchDraft(draftId: string): Promise<ReviewDraft>;
   readSavedDraft?(draftId: string): Promise<ReviewDraft | null>;
-  fetchRecoveryPhotos(draftId: string): Promise<RecoveryPhoto[]>;
+  fetchRecoveryPhotos: typeof fetchRecoveryPhotos;
   retryRecoveryPhotoDetection(draftId: string, photoId: string): Promise<RecoveryPhoto>;
   fetchProductDetail(productId: string): Promise<ProductDetail>;
   searchExternalProducts: typeof searchDraftLineProducts;

@@ -13,6 +13,19 @@ import type { ReceiptMediaStore } from "./receiptMediaStore.js";
 import { suggestRecoveryReceiptLines } from "./recoveryMatching.js";
 
 const RECOVERY_PHOTO_DETECTION_STALE_AFTER_MS = 60_000;
+const RECOVERY_PHOTO_DETECTION_DEFAULT_RETRY_AFTER_MS = 150_000;
+
+export function recoveryPhotoDetectionRetryAvailable(
+  updatedAt: string | Date | null | undefined,
+  now = Date.now(),
+  retryAfterMs = RECOVERY_PHOTO_DETECTION_DEFAULT_RETRY_AFTER_MS,
+): boolean {
+  const updatedAtMs = updatedAt == null ? Number.NaN : new Date(updatedAt).getTime();
+  const staleAfterMs = Number.isSafeInteger(retryAfterMs) && retryAfterMs > 0
+    ? Math.max(RECOVERY_PHOTO_DETECTION_STALE_AFTER_MS, retryAfterMs)
+    : RECOVERY_PHOTO_DETECTION_DEFAULT_RETRY_AFTER_MS;
+  return !Number.isFinite(updatedAtMs) || now - updatedAtMs >= staleAfterMs;
+}
 
 type JsonObject = Record<string, unknown>;
 
@@ -65,6 +78,7 @@ interface RecoveryPhotoDetectionOperationRow extends Record<string, unknown> {
   id: string;
   state: "started" | "committed" | "failed";
   result_json: JsonObject | string | null;
+  updated_at: string | Date;
 }
 
 export type RecoveryPhotoDetectionCandidate = Omit<
@@ -87,6 +101,7 @@ export type RecoveryPhotoDetector = (
 export interface RecoveryPhotoDetectorIdentity {
   provider: string;
   providerVersion?: string;
+  retryAfterMs?: number;
 }
 
 type RequireAccessibleProduct = (
@@ -185,7 +200,12 @@ function recoveryPhotoDetectionStatus(
   );
   const operation = operationsById.get(operationId);
   if (!operation) return { state: "not_started" as const };
-  if (operation.state === "started") return { state: "in_progress" as const };
+  if (operation.state === "started") {
+    return {
+      state: "in_progress" as const,
+      retryAvailable: recoveryPhotoDetectionRetryAvailable(operation.updated_at, Date.now(), identity.retryAfterMs),
+    };
+  }
   if (operation.state === "committed") return { state: "completed" as const };
   const result = jsonValue<{ error?: unknown }>(operation.result_json);
   return typeof result?.error === "string"
@@ -332,10 +352,7 @@ async function claimRecoveryPhotoDetection(
       if (row.state === "committed") {
         return { alreadyCompleted: true, storageOperationId, operationHash };
       }
-      if (
-        row.state === "started"
-        && Date.now() - new Date(row.updated_at).getTime() < RECOVERY_PHOTO_DETECTION_STALE_AFTER_MS
-      ) {
+      if (row.state === "started" && !recoveryPhotoDetectionRetryAvailable(row.updated_at, Date.now(), identity.retryAfterMs)) {
         throw apiError(503, "Recovery photo detection is already in progress");
       }
       await tx.query(
@@ -423,23 +440,29 @@ async function finishRecoveryPhotoDetection(
 async function failRecoveryPhotoDetection(
   db: Database,
   access: AccessContext,
-  claim: { storageOperationId: string; runToken: string },
+  claim: { storageOperationId: string; operationHash: string; runToken: string },
   error: unknown,
 ): Promise<boolean> {
   return db.transaction(async (tx) => {
     await lockOperationKey(tx, claim.storageOperationId);
     const current = await tx.query<{
+      payload_hash: string;
       state: string;
       result_json: JsonObject | string | null;
     } & Record<string, unknown>>(
-      `SELECT state, result_json
+      `SELECT payload_hash, state, result_json
          FROM operation_intents
         WHERE id=$1 AND household_id=$2`,
       [claim.storageOperationId, access.householdId],
     );
     const operation = current.rows[0];
     const started = operation ? jsonValue<{ runToken?: string }>(operation.result_json) : undefined;
-    if (!operation || operation.state !== "started" || started?.runToken !== claim.runToken) return false;
+    if (
+      !operation
+      || operation.payload_hash !== claim.operationHash
+      || operation.state !== "started"
+      || started?.runToken !== claim.runToken
+    ) return false;
     await tx.query(
       `UPDATE operation_intents
           SET state='failed', result_json=$3::jsonb, updated_at=now()
@@ -493,10 +516,12 @@ async function continueRecoveryPhotoDetection(
     const failedCurrentAttempt = await failRecoveryPhotoDetection(
       db,
       access,
-      { storageOperationId: claim.storageOperationId, runToken: claim.runToken },
+      claim,
       error,
     );
-    if (!failedCurrentAttempt) throw error;
+    if (!failedCurrentAttempt) {
+      throw apiError(503, "Recovery photo detection attempt was superseded");
+    }
   }
 }
 
@@ -588,7 +613,7 @@ async function loadRecoveryPhotos(
   const detectionOperations = detectionOperationIds.length === 0
     ? []
     : (await db.query<RecoveryPhotoDetectionOperationRow>(
-        `SELECT id, state, result_json
+        `SELECT id, state, result_json, updated_at
            FROM operation_intents
           WHERE household_id=$1
             AND kind='receipt-recovery-photo-detection'
@@ -728,11 +753,12 @@ export function createReceiptRecoveryService({
     access: AccessContext,
     draftId: string,
     clientPhotoId: string,
+    reuseActive = true,
   ) {
     if (!detector || !detectorIdentity) return undefined;
     const key = `${access.householdId}\0${draftId}\0${clientPhotoId}\0${detectorIdentity.provider}\0${detectorIdentity.providerVersion ?? ""}`;
     const active = activeRecoveryPhotoDetections.get(key);
-    if (active) return active;
+    if (active && reuseActive) return active;
 
     const starting = startRecoveryPhotoDetection(
       db,
@@ -751,7 +777,16 @@ export function createReceiptRecoveryService({
       }),
     };
     void tracked.started.catch(() => undefined);
-    activeRecoveryPhotoDetections.set(key, tracked);
+    if (active && !reuseActive) {
+      void tracked.started.then(() => {
+        const current = activeRecoveryPhotoDetections.get(key);
+        if (current === active || current === undefined) {
+          activeRecoveryPhotoDetections.set(key, tracked);
+        }
+      }).catch(() => undefined);
+    } else {
+      activeRecoveryPhotoDetections.set(key, tracked);
+    }
     tracked.completion.then(
       () => {
         if (activeRecoveryPhotoDetections.get(key) === tracked) activeRecoveryPhotoDetections.delete(key);
@@ -776,7 +811,7 @@ export function createReceiptRecoveryService({
     draftId: string,
     clientPhotoId: string,
   ): Promise<void> | undefined {
-    return trackedRecoveryPhotoDetection(access, draftId, clientPhotoId)?.started;
+    return trackedRecoveryPhotoDetection(access, draftId, clientPhotoId, false)?.started;
   }
 
   return {

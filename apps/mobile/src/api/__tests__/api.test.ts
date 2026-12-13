@@ -36,6 +36,7 @@ import {
   fetchHouseholdSnapshot,
   fetchPantry,
   fetchProductDetail,
+  fetchRecoveryPhotos,
   refreshWebProductFacts,
   previewRecipeVersion,
   recoveryPhotoMediaSource,
@@ -153,6 +154,28 @@ test("GET requests preserve configured household identity and omit body headers"
     restoreEnvironment("EXPO_PUBLIC_GROCERIES_HOUSEHOLD_ID", previousHousehold);
     restoreEnvironment("EXPO_PUBLIC_GROCERIES_MEMBER_ID", previousMember);
   }
+});
+
+test("recovery evidence requests propagate caller cancellation to the HTTP transport", async () => {
+  const controller = new AbortController();
+  await withFetch((request) => new Promise<Response>((_resolve, reject) => {
+    const signal = request.init?.signal;
+    assert.ok(signal);
+    signal.addEventListener("abort", () => {
+      reject(Object.assign(new Error("Request aborted"), { name: "AbortError" }));
+    }, { once: true });
+  }), async (requests) => {
+    const pending = fetchRecoveryPhotos("draft-one", controller.signal);
+    assert.equal(requests.length, 1);
+    const transportSignal = requests[0].init?.signal;
+    assert.ok(transportSignal);
+    assert.equal(transportSignal.aborted, false);
+
+    controller.abort();
+
+    assert.equal(transportSignal.aborted, true);
+    await assert.rejects(pending, (error: unknown) => error instanceof Error && error.name === "AbortError");
+  });
 });
 
 test("lot movement history fetches cursor pages with URL-encoded lot and cursor IDs", async () => {

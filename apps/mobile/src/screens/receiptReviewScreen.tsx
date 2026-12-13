@@ -1,6 +1,6 @@
 import { StatusBar } from "expo-status-bar";
-import { useState } from "react";
-import { Image, ScrollView, Text, TextInput, View } from "react-native";
+import { useEffect, useRef, useState } from "react";
+import { AppState, Image, ScrollView, Text, TextInput, View } from "react-native";
 import type { ReceiptLineCandidate } from "@groceries/domain";
 import type { ReceiptLineQuantityCorrection } from "@groceries/contracts";
 import type {
@@ -55,6 +55,7 @@ export function ReceiptReviewScreen(props: {
   onTakeRecoveryPhoto: () => void;
   onRetryRecoveryUpload: () => Promise<boolean>;
   onRefreshRecoveryEvidence: () => Promise<boolean>;
+  onPollRecoveryEvidence: (signal?: AbortSignal) => Promise<boolean>;
   onRetryRecoveryDetection: (photo: RecoveryPhoto) => Promise<boolean>;
   onAssignRecoveryEvidence: (args: {
     photo: RecoveryPhoto;
@@ -76,6 +77,63 @@ export function ReceiptReviewScreen(props: {
 }) {
   const model = receiptReviewScreenModel(props.draft);
   const readOnly = props.busy || props.savedOffline;
+  const pendingDetection = props.recoveryPhotos.some((photo) => photo.detection?.state === "in_progress");
+  const pollRecoveryEvidence = useRef(props.onPollRecoveryEvidence);
+  pollRecoveryEvidence.current = props.onPollRecoveryEvidence;
+
+  useEffect(() => {
+    if (!pendingDetection || props.busy || props.savedOffline) return;
+    let active = AppState.currentState !== "background" && AppState.currentState !== "inactive";
+    let disposed = false;
+    let inFlight = false;
+    let failureCount = 0;
+    let controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    const clearTimer = () => {
+      if (timer !== null) clearTimeout(timer);
+      timer = null;
+    };
+    const schedule = (delayMs: number) => {
+      clearTimer();
+      if (disposed || !active) return;
+      timer = setTimeout(() => { void refresh(); }, delayMs);
+    };
+    const refresh = async () => {
+      if (disposed || !active || inFlight) return;
+      inFlight = true;
+      const requestController = controller;
+      try {
+        const succeeded = await pollRecoveryEvidence.current(requestController.signal);
+        if (requestController.signal.aborted) return;
+        failureCount = succeeded ? 0 : Math.min(failureCount + 1, 4);
+      } catch {
+        if (!requestController.signal.aborted) failureCount = Math.min(failureCount + 1, 4);
+      } finally {
+        inFlight = false;
+        schedule(Math.min(5000 * (2 ** failureCount), 60000));
+      }
+    };
+
+    const subscription = AppState.addEventListener("change", (state) => {
+      const wasActive = active;
+      active = state === "active";
+      if (!active) {
+        controller.abort();
+        clearTimer();
+      } else if (!wasActive) {
+        controller = new AbortController();
+        if (!inFlight) schedule(1000);
+      }
+    });
+    schedule(5000);
+    return () => {
+      disposed = true;
+      controller.abort();
+      clearTimer();
+      subscription.remove();
+    };
+  }, [pendingDetection, props.busy, props.draft.id, props.savedOffline]);
   const confirmation = receiptReviewConfirmationState(model, {
     busy: props.busy,
     confirmationNeedsRecovery: props.confirmationNeedsRecovery,

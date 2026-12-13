@@ -2193,7 +2193,6 @@ test("kitchen refreshes its attention count when the app resumes after midnight"
     now: new Date(2027, 0, 1, 23, 58),
     doNotFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "setImmediate", "clearImmediate", "requestAnimationFrame", "cancelAnimationFrame", "queueMicrotask", "nextTick", "performance"],
   });
-  const originalAddEventListener = AppState.addEventListener;
   const listenerSpy = jest.spyOn(AppState, "addEventListener");
   let mounted: ReturnType<typeof render> | undefined;
   try {
@@ -2209,8 +2208,9 @@ test("kitchen refreshes its attention count when the app resumes after midnight"
     expect(screen.getByText("1 of 1 pantry lots need attention")).toBeTruthy();
   } finally {
     mounted?.unmount();
-    listenerSpy.mockRestore();
-    AppState.addEventListener = originalAddEventListener;
+    // React Native's Jest AppState mock is already a jest.fn. mockRestore()
+    // resets that mock's implementation, so preserve its subscription factory.
+    listenerSpy.mockClear();
     jest.useRealTimers();
   }
 });
@@ -3413,6 +3413,7 @@ test("receipt review exposes confirmation, error feedback and navigation for a r
       onTakeRecoveryPhoto={jest.fn()}
       onRetryRecoveryUpload={jest.fn(async () => true)}
       onRefreshRecoveryEvidence={jest.fn(async () => true)}
+      onPollRecoveryEvidence={jest.fn(async () => true)}
       onRetryRecoveryDetection={jest.fn(async () => true)}
       onAssignRecoveryEvidence={jest.fn(async () => true)}
       onRejectRecoveryEvidence={jest.fn(async () => true)}
@@ -3481,6 +3482,7 @@ test("cached receipt review shows a stale warning and disables edits until refre
       onTakeRecoveryPhoto={jest.fn()}
       onRetryRecoveryUpload={jest.fn(async () => true)}
       onRefreshRecoveryEvidence={jest.fn(async () => true)}
+      onPollRecoveryEvidence={jest.fn(async () => true)}
       onRetryRecoveryDetection={jest.fn(async () => true)}
       onAssignRecoveryEvidence={jest.fn(async () => true)}
       onRejectRecoveryEvidence={jest.fn(async () => true)}
@@ -3551,6 +3553,7 @@ test("receipt review renders and saves a missing printed total before final comp
       onTakeRecoveryPhoto={jest.fn()}
       onRetryRecoveryUpload={jest.fn(async () => true)}
       onRefreshRecoveryEvidence={jest.fn(async () => true)}
+      onPollRecoveryEvidence={jest.fn(async () => true)}
       onRetryRecoveryDetection={jest.fn(async () => true)}
       onAssignRecoveryEvidence={jest.fn(async () => true)}
       onRejectRecoveryEvidence={jest.fn(async () => true)}
@@ -3614,6 +3617,7 @@ test("receipt review offers source recovery instead of rendering a broken retain
       onTakeRecoveryPhoto={jest.fn()}
       onRetryRecoveryUpload={jest.fn(async () => true)}
       onRefreshRecoveryEvidence={jest.fn(async () => true)}
+      onPollRecoveryEvidence={jest.fn(async () => true)}
       onRetryRecoveryDetection={jest.fn(async () => true)}
       onAssignRecoveryEvidence={jest.fn(async () => true)}
       onRejectRecoveryEvidence={jest.fn(async () => true)}
@@ -3633,6 +3637,155 @@ test("receipt review offers source recovery instead of rendering a broken retain
   expect(screen.getByText("Receipt image is no longer available on this device.")).toBeTruthy();
   fireEvent.press(screen.getByRole("button", { name: "Restore receipt image" }));
   expect(onRestoreSource).toHaveBeenCalledTimes(1);
+});
+
+test("receipt review polls while visible, pauses in background, and stops on completion or unmount", async () => {
+  jest.useFakeTimers({
+    doNotFake: ["setImmediate", "clearImmediate", "queueMicrotask", "nextTick", "performance", "requestAnimationFrame", "cancelAnimationFrame"],
+  });
+  const listenerSpy = jest.spyOn(AppState, "addEventListener");
+  const pollResolvers: Array<(succeeded: boolean) => void> = [];
+  const onPollRecoveryEvidence = jest.fn((_signal?: AbortSignal) => new Promise<boolean>((resolve) => pollResolvers.push(resolve)));
+  const pendingPhoto = {
+    id: "photo-pending",
+    clientPhotoId: "photo-pending",
+    originalName: "packages.jpg",
+    contentType: "image/jpeg",
+    sizeBytes: 2400,
+    sha256: "photo-hash",
+    createdByMemberId: "member-a",
+    createdAt: "2026-12-12T12:00:00.000Z",
+    detection: { state: "in_progress" as const },
+    candidates: [],
+  };
+  const props = {
+    draft: readyReceiptDraft(),
+    sourceUri: "file:///receipt.jpg",
+    sourceAvailable: true,
+    busy: false,
+    savedOffline: false,
+    error: null,
+    productOptions: [],
+    showProductMatching: false,
+    matchingLineId: null,
+    productSearch: "",
+    productDetail: null,
+    recoveryPhotos: [pendingPhoto],
+    recoveryUpload: null,
+    confirmationNeedsRecovery: false,
+    onToggleProductMatching: jest.fn(),
+    onProductSearchChange: jest.fn(),
+    onToggleMatch: jest.fn(),
+    onCreateProduct: jest.fn(),
+    onCreateGenericProduct: jest.fn(),
+    onMatchProduct: jest.fn(),
+    onRejectProduct: jest.fn(),
+    onBarcodeLookup: jest.fn(async () => {}),
+    onSearchExternal: jest.fn(async () => []),
+    onChooseExternal: jest.fn(),
+    onImportExternalForRecovery: jest.fn(async () => null),
+    onOpenProductDetail: jest.fn(),
+    onChooseRecoveryPhoto: jest.fn(),
+    onTakeRecoveryPhoto: jest.fn(),
+    onRetryRecoveryUpload: jest.fn(async () => true),
+    onRefreshRecoveryEvidence: jest.fn(async () => true),
+    onPollRecoveryEvidence,
+    onRetryRecoveryDetection: jest.fn(async () => true),
+    onAssignRecoveryEvidence: jest.fn(async () => true),
+    onRejectRecoveryEvidence: jest.fn(async () => true),
+    onSaveReviewedAmount: jest.fn(async () => {}),
+    onSaveReviewedQuantity: jest.fn(async () => true),
+    onSavePrintedTotal: jest.fn(async () => {}),
+    onSavePurchaseDate: jest.fn(async () => {}),
+    onDecideDuplicate: jest.fn(),
+    onRecoverConfirmation: jest.fn(),
+    onConfirmPurchase: jest.fn(),
+    onRefreshReview: jest.fn(),
+    onRestoreSource: jest.fn(),
+    onBack: jest.fn(),
+  };
+  let mounted: ReturnType<typeof render> | undefined;
+  let pendingView: ReturnType<typeof render> | undefined;
+  try {
+    mounted = render(<ReceiptReviewScreen {...props} />);
+    await act(async () => { jest.advanceTimersByTime(5000); });
+    expect(onPollRecoveryEvidence).toHaveBeenCalledTimes(1);
+    const firstSignal = onPollRecoveryEvidence.mock.calls[0]?.[0];
+    expect(firstSignal?.aborted).toBe(false);
+
+    const onChange = listenerSpy.mock.calls.find(([event]) => event === "change")?.[1];
+    expect(onChange).toBeDefined();
+    await act(async () => { onChange?.("background"); });
+    expect(firstSignal?.aborted).toBe(true);
+    await act(async () => { jest.advanceTimersByTime(60000); });
+    expect(onPollRecoveryEvidence).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      pollResolvers.shift()?.(true);
+      await Promise.resolve();
+    });
+    await act(async () => { jest.advanceTimersByTime(60000); });
+    expect(onPollRecoveryEvidence).toHaveBeenCalledTimes(1);
+
+    await act(async () => { onChange?.("active"); });
+    await act(async () => { jest.advanceTimersByTime(999); });
+    expect(onPollRecoveryEvidence).toHaveBeenCalledTimes(1);
+    await act(async () => { jest.advanceTimersByTime(1); });
+    expect(onPollRecoveryEvidence).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      pollResolvers.shift()?.(false);
+      await Promise.resolve();
+    });
+    await act(async () => { jest.advanceTimersByTime(9999); });
+    expect(onPollRecoveryEvidence).toHaveBeenCalledTimes(2);
+    await act(async () => { jest.advanceTimersByTime(1); });
+    expect(onPollRecoveryEvidence).toHaveBeenCalledTimes(3);
+
+    await act(async () => {
+      pollResolvers.shift()?.(true);
+      await Promise.resolve();
+    });
+    await act(async () => { jest.advanceTimersByTime(4999); });
+    expect(onPollRecoveryEvidence).toHaveBeenCalledTimes(3);
+    await act(async () => { jest.advanceTimersByTime(1); });
+    expect(onPollRecoveryEvidence).toHaveBeenCalledTimes(4);
+
+    await act(async () => {
+      pollResolvers.shift()?.(true);
+      await Promise.resolve();
+    });
+    mounted.rerender(<ReceiptReviewScreen {...props} recoveryPhotos={[{ ...pendingPhoto, detection: { state: "completed" as const } }]} />);
+    await act(async () => { jest.advanceTimersByTime(60000); });
+    expect(onPollRecoveryEvidence).toHaveBeenCalledTimes(4);
+
+    pendingView = render(<ReceiptReviewScreen {...props} />);
+    await act(async () => { jest.advanceTimersByTime(5000); });
+    expect(onPollRecoveryEvidence).toHaveBeenCalledTimes(5);
+    const pendingSignal = onPollRecoveryEvidence.mock.calls[4]?.[0];
+    expect(pendingSignal?.aborted).toBe(false);
+    const pendingResolver = pollResolvers.shift();
+    expect(pendingResolver).toBeDefined();
+    await act(async () => { pendingView?.unmount(); });
+    expect(pendingSignal?.aborted).toBe(true);
+    pendingView = undefined;
+    await act(async () => {
+      pendingResolver?.(false);
+      await Promise.resolve();
+      jest.advanceTimersByTime(60000);
+    });
+    expect(onPollRecoveryEvidence).toHaveBeenCalledTimes(5);
+    expect(pollResolvers).toHaveLength(0);
+    await act(async () => { mounted?.unmount(); });
+    mounted = undefined;
+  } finally {
+    pendingView?.unmount();
+    mounted?.unmount();
+    // AppState.addEventListener is a pre-existing React Native Jest mock.
+    // Clearing its calls preserves the mock implementation that returns a subscription.
+    listenerSpy.mockClear();
+    jest.useRealTimers();
+  }
 });
 
 test("stocktake shows the exact session scope after opening or resuming", () => {
@@ -4048,6 +4201,7 @@ test("stocktake photo quantity requires explicit save before a durable item upda
     },
   };
   const actions = createStocktakeActions(actionsRuntime);
+  let reviewItemPromise: Promise<void> | null = null;
   const commonProps: Omit<Parameters<typeof StocktakeScreen>[0], "input"> = {
     stocktake,
     analysis: {
@@ -4067,7 +4221,7 @@ test("stocktake photo quantity requires explicit save before a durable item upda
     message: null,
     error: null,
     onInputChange: setInput,
-    onReviewItem: (item, action) => void actions.reviewItem(item, action),
+    onReviewItem: (item, action) => { reviewItemPromise = actions.reviewItem(item, action); },
     onMarkOpened: jest.fn(),
     onOpenProductDetail: jest.fn(),
     onAnalyzePhotos: jest.fn(),
@@ -4087,7 +4241,9 @@ test("stocktake photo quantity requires explicit save before a durable item upda
   view.rerender(<StocktakeScreen {...commonProps} input={input} />);
   fireEvent.press(screen.getByRole("button", { name: "Save count" }));
 
-  await waitFor(() => expect(enqueued).toHaveLength(1));
+  if (!reviewItemPromise) throw new Error("Saving the photo count did not dispatch the stocktake review action");
+  await reviewItemPromise;
+  expect(enqueued).toHaveLength(1);
   expect(enqueued[0]).toEqual({
     operationId: "stocktake-item-photo-1",
     kind: "stocktake_item_update",

@@ -649,6 +649,7 @@ beforeEach(() => {
     },
     reviewActions: {
       refreshRecoveryEvidence: jest.fn(async () => false),
+      pollRecoveryEvidence: jest.fn(async () => false),
       retryRecoveryPhotoDetection: jest.fn(async () => false),
       assignRecoveryEvidence: jest.fn(async () => false),
       rejectRecoveryEvidence: jest.fn(async () => false),

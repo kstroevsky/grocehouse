@@ -295,7 +295,12 @@ export function RecoveryEvidenceSection(props: {
               <Button label="Retry detection" disabled={props.disabled} onPress={() => void props.onRetryDetection(photo)} />
             </View>
           ) : photo.detection?.state === "in_progress" ? (
-            <Text style={styles.note}>Package detection is in progress.</Text>
+            <View style={styles.identityCard}>
+              <Text style={styles.note}>Package detection is in progress. Results refresh automatically while this review is open.</Text>
+              {photo.detection.retryAvailable ? (
+                <Button label="Retry stalled detection" secondary disabled={props.disabled} onPress={() => void props.onRetryDetection(photo)} />
+              ) : null}
+            </View>
           ) : photo.detection?.state === "not_started" ? (
             <View style={styles.identityCard}>
               <Text style={styles.note}>Package detection has not started.</Text>
@@ -304,7 +309,7 @@ export function RecoveryEvidenceSection(props: {
           ) : !photo.detection || photo.detection.state === "unavailable" ? (
             <Text style={styles.note}>Package detection is unavailable. The photo is retained for manual reconciliation.</Text>
           ) : photo.candidates.length === 0 ? (
-            <Text style={styles.empty}>No package detections were proposed. The photo is retained for retry or manual reconciliation.</Text>
+            <Text style={styles.empty}>No package detections were proposed. The photo is retained for manual reconciliation. Choose another photo to retry recognition.</Text>
           ) : photo.candidates.map((candidate) => {
             const accepted = candidate.assignments.find((assignment) => assignment.state === "accepted");
             const assignedLine = accepted ? props.lines.find((line) => line.id === accepted.lineId) : undefined;

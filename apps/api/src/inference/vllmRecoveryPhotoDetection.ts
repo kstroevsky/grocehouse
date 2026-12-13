@@ -23,6 +23,7 @@ export interface VllmRecoveryPhotoDetectionOptions {
 }
 
 const DEFAULT_TIMEOUT_MS = 120_000;
+const RECOVERY_PHOTO_DETECTION_RETRY_GRACE_MS = 30_000;
 const DEFAULT_MAX_TOKENS = 1024;
 const DEFAULT_MAX_RESPONSE_BYTES = 1024 * 1024;
 const modelCandidateBaseSchema = receiptRecoveryCandidateRequestSchema.omit({
@@ -153,15 +154,20 @@ function normalizeCandidates(payload: unknown): RecoveryPhotoDetectionCandidate[
     });
 }
 
-export function createVllmRecoveryPhotoDetectorIdentity(model: string): RecoveryPhotoDetectorIdentity {
+export function createVllmRecoveryPhotoDetectorIdentity(
+  model: string,
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+): RecoveryPhotoDetectorIdentity {
   const normalizedModel = model.trim();
   if (!normalizedModel) throw new Error("model must not be empty");
+  const retryAfterMs = positiveInteger(timeoutMs, "timeoutMs") + RECOVERY_PHOTO_DETECTION_RETRY_GRACE_MS;
   const readableVersion = `1:${normalizedModel}`;
   return {
     provider: "vllm-recovery-photo",
     providerVersion: readableVersion.length <= 100
       ? readableVersion
       : `1:sha256:${createHash("sha256").update(normalizedModel).digest("hex").slice(0, 32)}`,
+    retryAfterMs,
   };
 }
 
