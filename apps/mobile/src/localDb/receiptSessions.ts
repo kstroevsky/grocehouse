@@ -376,8 +376,8 @@ export async function completeReceiptSession(
 ): Promise<string | null> {
   let sourceUri: string | null = null;
   await db.withExclusiveTransactionAsync(async (transaction) => {
-    const session = await transaction.getFirstAsync<Pick<ReceiptSessionRow, "source_uri">>(
-      `SELECT source_uri FROM receipt_sessions WHERE household_id=? AND member_id=? AND id=?`,
+    const session = await transaction.getFirstAsync<Pick<ReceiptSessionRow, "source_uri" | "server_draft_id">>(
+      `SELECT source_uri,server_draft_id FROM receipt_sessions WHERE household_id=? AND member_id=? AND id=?`,
       access.householdId,
       access.memberId,
       sessionId,
@@ -397,6 +397,14 @@ export async function completeReceiptSession(
       activeReceiptSessionKey(access),
       sessionId,
     );
+    if (session?.server_draft_id) {
+      await transaction.runAsync(
+        `DELETE FROM receipt_review_cache WHERE household_id=? AND member_id=? AND draft_id=?`,
+        access.householdId,
+        access.memberId,
+        session.server_draft_id,
+      );
+    }
   });
   return sourceUri;
 }

@@ -28,7 +28,9 @@ import {
   receiptSession,
   receiptSourceOwned,
   recoverInterruptedOperations,
+  readReceiptReviewSnapshot,
   renewReceiptConfirmationOperation,
+  saveReceiptReviewSnapshot,
   replaceCachedStocktake,
   replacePantryCache,
   restoreHouseholdTransferPendingOutbox,
@@ -59,6 +61,7 @@ type SqliteValue = string | number | null;
 interface TestDatabase {
   database: SQLiteDatabase & LocalMigrationDatabase;
   close(): void;
+  failNextRunContaining(fragment: string): void;
 }
 
 const access: AccessContext = { householdId: "household-r07", memberId: "member-r07" };
@@ -149,6 +152,7 @@ async function createApiTestServer(receiptExtractor?: ReceiptExtractor): Promise
 function createTestDatabase(filename: string): TestDatabase {
   const native = new DatabaseSync(filename);
   let exclusiveTransactionActive = false;
+  let nextRunFailure: string | null = null;
 
   function createConnection(isTransactionConnection: boolean) {
     function assertConnectionAvailable(): void {
@@ -173,6 +177,11 @@ function createTestDatabase(filename: string): TestDatabase {
       },
       runAsync: async (sql: string, ...params: SqliteValue[]) => {
         assertConnectionAvailable();
+        if (nextRunFailure && sql.includes(nextRunFailure)) {
+          const fragment = nextRunFailure;
+          nextRunFailure = null;
+          throw new Error(`Injected SQLite failure for ${fragment}`);
+        }
         const result = native.prepare(sql).run(...params);
         return {
           changes: Number(result.changes),
@@ -211,7 +220,11 @@ function createTestDatabase(filename: string): TestDatabase {
     },
   } as unknown as SQLiteDatabase & LocalMigrationDatabase;
 
-  return { database, close: () => native.close() };
+  return {
+    database,
+    close: () => native.close(),
+    failNextRunContaining: (fragment) => { nextRunFailure = fragment; },
+  };
 }
 
 async function openMigratedDatabase(filename: string): Promise<TestDatabase> {
@@ -402,6 +415,7 @@ function replayApplication(database: SQLiteDatabase): MobileOutboxReplayBindings
     isActiveReceiptDraft: () => false,
     replaceCachedStocktake: (stocktake) => replaceCachedStocktake(database, access, stocktake),
     activeDraftId: () => null,
+    persistReceiptReviewDraft: (draft) => saveReceiptReviewSnapshot(database, access, draft),
     setActiveDraft: () => undefined,
     setActiveSession: () => undefined,
     updateActiveDraft: () => undefined,
@@ -2900,6 +2914,51 @@ test("unresolved same-draft quantity correction prevents enqueuing a new confirm
   }
 });
 
+test("background review replay persists before clearance and survives restart after a SQLite write failure", async () => {
+  const path = temporaryDatabasePath();
+  let local = await openMigratedDatabase(path.filename);
+  const draft: ReviewDraft = {
+    id: "background-review-draft", storeName: "Replay Market", purchasedAt: "2026-12-13T12:00:00.000Z",
+    currency: "EUR", printedTotal: eur(200), parser: { provider: "test", version: "1" },
+    lines: [{ id: "background-line", sequence: 1, rawText: "Apples", role: "stock", paidAmount: eur(200) }],
+    status: "review", reviewRevision: 4, productMatchRevision: 2,
+  };
+  const payload = {
+    draftId: draft.id, lineId: "background-line", reviewRevision: 3,
+    acquisitionQuantity: { value: 2, unit: "piece" as const }, packageQuantity: null,
+  };
+  const dispatched: ReplayDispatchResult = { kind: "receipt_line_quantity", payload, result: { draft, recoveryPhotos: [] } };
+  const coordinator = () => createMobileOutboxReplayCoordinatorFromBindings(
+    replayBindings(local.database, "inactive-session", dispatched),
+  );
+
+  try {
+    await enqueueOperation(local.database, access, { operationId: "background-review", kind: "receipt_line_quantity", payload });
+    local.failNextRunContaining("INSERT INTO receipt_review_cache");
+    assert.equal(await coordinator().replayThroughOperation("background-review"), null);
+    const pending = await outboxOperation(local.database, access, "background-review");
+    assert.equal(pending?.state, "pending");
+    assert.match(pending?.last_error ?? "", /Injected SQLite failure/);
+    assert.equal(await readReceiptReviewSnapshot(local.database, access, draft.id), null);
+
+    assert.equal((await coordinator().replayThroughOperation("background-review"))?.kind, "receipt_line_quantity");
+    assert.equal(await outboxOperation(local.database, access, "background-review"), null);
+    assert.deepEqual(await readReceiptReviewSnapshot(local.database, access, draft.id), draft);
+
+    local.close();
+    local = await openMigratedDatabase(path.filename);
+    assert.deepEqual(await readReceiptReviewSnapshot(local.database, access, draft.id), draft);
+    const latest = { ...draft, reviewRevision: 5 };
+    await saveReceiptReviewSnapshot(local.database, access, latest);
+    await enqueueOperation(local.database, access, { operationId: "background-review-duplicate", kind: "receipt_line_quantity", payload });
+    assert.equal((await coordinator().replayThroughOperation("background-review-duplicate"))?.kind, "receipt_line_quantity");
+    assert.deepEqual(await readReceiptReviewSnapshot(local.database, access, draft.id), latest);
+  } finally {
+    local.close();
+    path.cleanup();
+  }
+});
+
 test("quantity correction survives lost response, transfer and destination restart without duplicate effects", async (context) => {
   const server = await createApiTestServer();
   context.after(() => server.app.close());
@@ -2980,6 +3039,7 @@ test("quantity correction survives lost response, transfer and destination resta
     target.close();
     target = await openMigratedDatabase(targetTemporary.filename);
     assert.deepEqual(await pendingOutbox(target.database, access), []);
+    assert.deepEqual(await readReceiptReviewSnapshot(target.database, access, original.id), committed);
     assert.equal(patchCount, 2);
     assert.deepEqual(await fetchDraft(original.id), committed);
     const intents = await server.db.query<{ count: number }>("SELECT count(*)::int AS count FROM operation_intents WHERE household_id=$1 AND client_operation_id=$2", [access.householdId, operationId]);

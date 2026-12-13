@@ -90,6 +90,7 @@ function harness() {
   const pantryWrites: PantryItem[][] = [];
   const stocktakeWrites: Array<StocktakeSession | null> = [];
   const draftWrites: ReviewDraft[] = [];
+  const persistedDrafts: ReviewDraft[] = [];
   const messages: string[] = [];
   const screens: string[] = [];
 
@@ -118,6 +119,9 @@ function harness() {
       stocktakeWrites.push(stocktake);
     },
     activeDraftId: () => activeDraftId,
+    persistReceiptReviewDraft: async (next) => {
+      persistedDrafts.push(next);
+    },
     setActiveDraft: (next) => {
       activeDraftId = next?.id ?? null;
       if (next) draftWrites.push(next);
@@ -146,6 +150,7 @@ function harness() {
     pantryWrites,
     stocktakeWrites,
     draftWrites,
+    persistedDrafts,
     messages,
     screens,
     recoveryPhotos: () => recoveryPhotos,
@@ -169,6 +174,7 @@ test("receipt draft replay publishes the reviewed draft only while the durable s
   }, { operation_id: "receipt-draft:session-a" });
 
   assert.deepEqual(h.draftWrites, [nextDraft]);
+  assert.deepEqual(h.persistedDrafts, [nextDraft]);
   assert.deepEqual(h.events, [
     "mark-review:session-a:draft-a",
     "active-draft:draft-a",
@@ -183,6 +189,7 @@ test("receipt draft replay publishes the reviewed draft only while the durable s
     result: nextDraft,
   }, { operation_id: "receipt-draft:session-a" });
   assert.deepEqual(stale.draftWrites, []);
+  assert.deepEqual(stale.persistedDrafts, [nextDraft]);
 });
 
 test("confirmed manual creation replay completes its session without reopening review", async () => {
@@ -358,7 +365,43 @@ test("receipt review replay keeps draft and recovery evidence updates scoped thr
   }, { operation_id: "recovery-a" });
 
   assert.deepEqual(h.draftWrites, [nextDraft, nextDraft]);
+  assert.deepEqual(h.persistedDrafts, [nextDraft, nextDraft]);
   assert.deepEqual(h.recoveryPhotos(), [photo]);
+});
+
+test("receipt review replay awaits persistence before publishing the server result", async () => {
+  const h = harness();
+  const nextDraft = { ...draft(), reviewRevision: 4 };
+  let releasePersistence: (() => void) | undefined;
+  h.runtime.persistReceiptReviewDraft = async (result) => {
+    await new Promise<void>((resolve) => { releasePersistence = resolve; });
+    h.persistedDrafts.push(result);
+  };
+
+  const apply = createOutboxReplayApplication(h.runtime).apply({
+    kind: "receipt_line_amount",
+    payload: { draftId: nextDraft.id, lineId: "line-a", paidMinor: 199, reviewRevision: 2 },
+    result: nextDraft,
+  }, { operation_id: "amount-a" });
+  assert.deepEqual(h.draftWrites, []);
+  assert.deepEqual(h.persistedDrafts, []);
+  assert.ok(releasePersistence);
+  releasePersistence();
+  await apply;
+  assert.deepEqual(h.persistedDrafts, [nextDraft]);
+  assert.deepEqual(h.draftWrites, [nextDraft]);
+});
+
+test("receipt review replay propagates persistence errors without publishing a draft", async () => {
+  const h = harness();
+  h.runtime.persistReceiptReviewDraft = async () => { throw new Error("SQLite unavailable"); };
+  await assert.rejects(createOutboxReplayApplication(h.runtime).apply({
+    kind: "receipt_barcode_lookup",
+    payload: { draftId: "draft-a", lineId: "line-a", barcode: "12345678", reviewRevision: 2, productMatchRevision: 3 },
+    result: { draft: draft() },
+  }, { operation_id: "barcode-a" }), /SQLite unavailable/);
+  assert.deepEqual(h.draftWrites, []);
+  assert.deepEqual(h.persistedDrafts, []);
 });
 
 

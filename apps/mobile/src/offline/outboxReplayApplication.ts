@@ -35,6 +35,7 @@ export interface OutboxReplayApplicationRuntime<
   isActiveReceiptDraft(sessionId: string, draftId: string): boolean;
   replaceCachedStocktake(stocktake: StocktakeSession | null): Promise<void>;
   activeDraftId(): string | null;
+  persistReceiptReviewDraft(draft: ReviewDraft): Promise<void>;
   setActiveDraft(draft: ReviewDraft | null): void;
   setActiveSession(session: Session | null): void;
   updateActiveDraft(draft: ReviewDraft): void;
@@ -84,6 +85,7 @@ export function createOutboxReplayApplication<
         }
         return;
       }
+      await runtime.persistReceiptReviewDraft(nextDraft);
       const [nextSession, currentSession] = await Promise.all([
         runtime.receiptSession(dispatched.payload.sessionId),
         runtime.activeReceiptSession(),
@@ -160,7 +162,9 @@ export function createOutboxReplayApplication<
       || dispatched.kind === "receipt_purchase_date"
       || dispatched.kind === "receipt_product_resolution"
     ) {
-      runtime.updateActiveDraft(dispatched.result as ReviewDraft);
+      const nextDraft = dispatched.result as ReviewDraft;
+      await runtime.persistReceiptReviewDraft(nextDraft);
+      runtime.updateActiveDraft(nextDraft);
       return;
     }
 
@@ -169,6 +173,7 @@ export function createOutboxReplayApplication<
       || dispatched.kind === "receipt_external_product_choose"
     ) {
       const result = dispatched.result as { draft: ReviewDraft };
+      await runtime.persistReceiptReviewDraft(result.draft);
       runtime.updateActiveDraft(result.draft);
       return;
     }
@@ -179,6 +184,7 @@ export function createOutboxReplayApplication<
       || dispatched.kind === "receipt_recovery_rejection"
     ) {
       const result = dispatched.result as { draft: ReviewDraft; recoveryPhotos: RecoveryPhoto[] };
+      await runtime.persistReceiptReviewDraft(result.draft);
       runtime.updateActiveDraft(result.draft);
       runtime.updateRecoveryPhotos((current) => replaceRecoveryPhotosForDraft(
         runtime.activeDraftId(),

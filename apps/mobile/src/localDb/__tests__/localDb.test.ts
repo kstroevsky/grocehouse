@@ -1258,6 +1258,12 @@ test("failed receipt confirmation recovery is atomic and rotates only the review
 test("completing receipt sessions preserves history and does not clear a newer active session", async () => {
   const testDatabase = await openMigratedDatabase();
   try {
+    const snapshot: ReviewDraft = {
+      id: "first-draft", storeName: "Cache Market", purchasedAt: "2026-12-10T12:00:00.000Z",
+      currency: "EUR", printedTotal: eur(310), parser: { provider: "test", version: "1" },
+      lines: [{ id: "line-1", sequence: 1, rawText: "BANANAS", role: "stock", paidAmount: eur(310) }],
+      status: "review", reviewRevision: 4, productMatchRevision: 2,
+    };
     const first = await createReceiptSession(testDatabase.database, householdA, {
       uri: "file:///receipts/first.jpg",
       name: "first.jpg",
@@ -1266,13 +1272,22 @@ test("completing receipt sessions preserves history and does not clear a newer a
       uri: "file:///receipts/second.jpg",
       name: "second.jpg",
     });
+    await markReceiptForReview(testDatabase.database, householdA, { sessionId: first.id, serverDraftId: snapshot.id });
+    await markReceiptForReview(testDatabase.database, householdA, { sessionId: second.id, serverDraftId: "second-draft" });
+    await saveReceiptReviewSnapshot(testDatabase.database, householdA, snapshot);
+    await saveReceiptReviewSnapshot(testDatabase.database, householdA, { ...snapshot, id: "second-draft" });
+    await saveReceiptReviewSnapshot(testDatabase.database, householdAOtherMember, snapshot);
 
     await completeReceiptSession(testDatabase.database, householdA, first.id);
     assert.equal((await activeReceiptSession(testDatabase.database, householdA))?.id, second.id);
     assert.equal((await receiptSession(testDatabase.database, householdA, first.id))?.status, "confirmed");
-    assert.equal((await receiptSession(testDatabase.database, householdA, second.id))?.status, "selected");
+    assert.equal((await receiptSession(testDatabase.database, householdA, second.id))?.status, "review");
+    assert.equal(await readReceiptReviewSnapshot(testDatabase.database, householdA, snapshot.id), null);
+    assert.equal((await readReceiptReviewSnapshot(testDatabase.database, householdA, "second-draft"))?.id, "second-draft");
+    assert.equal((await readReceiptReviewSnapshot(testDatabase.database, householdAOtherMember, snapshot.id))?.id, snapshot.id);
 
     await completeReceiptSession(testDatabase.database, householdA, second.id);
+    assert.equal(await readReceiptReviewSnapshot(testDatabase.database, householdA, "second-draft"), null);
     assert.equal(await activeReceiptSession(testDatabase.database, householdA), null);
     assert.equal((await receiptSession(testDatabase.database, householdA, first.id))?.source_name, "first.jpg");
     assert.equal((await receiptSession(testDatabase.database, householdA, second.id))?.source_name, "second.jpg");

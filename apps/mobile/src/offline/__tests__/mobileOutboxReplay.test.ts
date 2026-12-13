@@ -97,6 +97,10 @@ test("mobile replay bridge applies a receipt draft before clearing its durable o
       isActiveReceiptDraft: () => true,
       replaceCachedStocktake: async () => undefined,
       activeDraftId: () => reviewed.id,
+      persistReceiptReviewDraft: async (draft) => {
+        assert.deepEqual(draft, reviewed);
+        events.push(`persist:${draft.id}`);
+      },
       setActiveDraft: (next) => {
         if (next) draftWrites.push(next);
         events.push(`active-draft:${next?.id ?? "none"}`);
@@ -144,6 +148,7 @@ test("mobile replay bridge applies a receipt draft before clearing its durable o
     "claim:draft:create:1",
     "dispatch:draft:create:1",
     "mark-review:session-1:draft-1",
+    "persist:draft-1",
     "active-draft:draft-1",
     "active-session:session-1",
     "clear:draft:create:1",
