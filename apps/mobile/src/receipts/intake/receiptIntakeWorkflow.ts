@@ -337,6 +337,15 @@ export function createReceiptIntakeWorkflow(runtime: ReceiptIntakeWorkflowRuntim
     await replayManualPurchase(next);
   }
 
+  function showPendingReceiptIntake(sessionId: string, intake: ReceiptIntakeStatus): void {
+    if (runtime.activeSessionId() !== sessionId) return;
+    runtime.setMessage(
+      intake.state === "failed"
+        ? "Receipt analysis needs review before it can be tried again."
+        : "Receipt analysis is processing and will resume automatically.",
+    );
+  }
+
   async function analyzeReceipt(): Promise<void> {
     const session = runtime.currentSession();
     if (!session || isManualReceiptSource(session.source_uri)) return;
@@ -360,7 +369,16 @@ export function createReceiptIntakeWorkflow(runtime: ReceiptIntakeWorkflowRuntim
         runtime.setMessage("Receipt analysis is already in progress.");
         return;
       }
-      const acceptedDraft = await runtime.retryAcceptedReceiptIntake(sessionId);
+      let acceptedDraft: ReviewDraft | null;
+      try {
+        acceptedDraft = await runtime.retryAcceptedReceiptIntake(sessionId);
+      } catch (reason) {
+        if (reason instanceof ReceiptIntakePendingError) {
+          showPendingReceiptIntake(sessionId, reason.intake);
+          return;
+        }
+        throw reason;
+      }
       if (acceptedDraft) {
         await applyReconciledDraft(session, existing, acceptedDraft);
         return;
@@ -379,9 +397,7 @@ export function createReceiptIntakeWorkflow(runtime: ReceiptIntakeWorkflowRuntim
       dispatched = await runtime.replayThroughOperation(queued.operation_id);
     } catch (reason) {
       if (reason instanceof ReceiptIntakePendingError) {
-        if (runtime.activeSessionId() === sessionId) {
-          runtime.setMessage("Receipt analysis is processing and will resume automatically.");
-        }
+        showPendingReceiptIntake(sessionId, reason.intake);
         return;
       }
       throw reason;
