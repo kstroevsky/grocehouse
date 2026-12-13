@@ -172,9 +172,9 @@ export function StocktakeScreen(props: {
             disabled={props.busy || observations.length === 0}
             onPress={props.onAnalyzePhotos}
           />
-          {observations.map((observation) => (
+          {observations.map((observation, index) => (
             <Text style={styles.note} key={observation.id}>
-              {observationViewLabel(observation.viewType)} photo
+              Photo {index + 1} · {observationViewLabel(observation.viewType)}
             </Text>
           ))}
         </View>
@@ -198,6 +198,15 @@ export function StocktakeScreen(props: {
                 && proposal.quantity.unit === currentItem.unit
                 ? proposal.quantity
                 : null;
+              const alternativeCount = compatibleQuantityProposalIds.length > 1
+                && compatibleQuantityProposalIds.includes(proposal.proposalId)
+                && proposal.quantity.status !== "unknown"
+                ? proposal.quantity
+                : null;
+              const photoEvidence = proposal.evidenceObservationIds.flatMap((id) => {
+                const index = observations.findIndex((observation) => observation.id === id);
+                return index < 0 ? [] : [`${index + 1} ${observationViewLabel(observations[index]!.viewType)}`];
+              });
               return (
                 <View style={styles.card} key={proposal.proposalId}>
                   <Text style={styles.strong}>{proposal.displayName}</Text>
@@ -206,6 +215,9 @@ export function StocktakeScreen(props: {
                   </Text>
                   <Text style={styles.note}>Package · {wordLabel(proposal.packageState)}</Text>
                   <Text style={styles.note}>Quantity · {photoQuantityLabel(proposal)}</Text>
+                  <Text style={styles.note}>
+                    Evidence · {photoEvidence.length > 0 ? photoEvidence.join(", ") : "Photo details unavailable"}
+                  </Text>
                   <Text style={styles.note}>Confidence · {Math.round(proposal.confidence * 100)}%</Text>
                   {proposal.barcode ? <Text style={styles.note}>Barcode · {proposal.barcode}</Text> : null}
                   {(proposal.labelFacts ?? []).map((fact) => (
@@ -230,6 +242,14 @@ export function StocktakeScreen(props: {
                       secondary
                       disabled={props.busy}
                       onPress={() => changeCurrentInput(String(countProposal.value))}
+                    />
+                  ) : null}
+                  {alternativeCount ? (
+                    <Button
+                      label={`Review ${quantity(alternativeCount.value, alternativeCount.unit)} ${alternativeCount.status} count from photos`}
+                      secondary
+                      disabled={props.busy}
+                      onPress={() => changeCurrentInput(String(alternativeCount.value))}
                     />
                   ) : null}
                   {proposal.proposalId === openedProposalId && matchedItem ? (
