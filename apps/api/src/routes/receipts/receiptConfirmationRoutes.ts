@@ -85,6 +85,7 @@ export function registerReceiptConfirmationRoutes(
     const requestedLineIds = body.lineIds ? [...body.lineIds].sort() : undefined;
 
     const result = await db.transaction(async (tx) => {
+      await lockOperationKey(tx, storageOperationId);
       const lockedDraft = await tx.query<{ status: string } & Record<string, unknown>>(
         `SELECT status
            FROM receipt_drafts
@@ -93,7 +94,6 @@ export function registerReceiptConfirmationRoutes(
         [request.params.draftId, access.householdId],
       );
       if (!lockedDraft.rows[0]) throw apiError(404, `Receipt draft ${request.params.draftId} was not found`);
-      await lockOperationKey(tx, storageOperationId);
 
       const draft = await loadDraft(tx, request.params.draftId, access.householdId);
       if (body.reviewRevision === undefined || body.productMatchRevision === undefined) {

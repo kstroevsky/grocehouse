@@ -84,7 +84,30 @@ export function registerReceiptProductDecisionRoutes(
       throw apiError(400, parsed.error.issues[0]?.message ?? "Invalid receipt product resolution request");
     }
     const body = parsed.data;
+    const guarded = body.operationId !== undefined
+      && body.reviewRevision !== undefined
+      && body.productMatchRevision !== undefined;
+    const storageOperationId = guarded ? operationStorageId(access.householdId, body.operationId!) : undefined;
+    const resolutionPayload = body.action === "match"
+      ? { action: body.action, productId: body.productId, source: body.source ?? null }
+      : { action: body.action };
+    const hash = guarded
+      ? payloadHash({
+          kind: "receipt-product-resolution",
+          draftId: request.params.draftId,
+          lineId: request.params.lineId,
+          resolution: resolutionPayload,
+          reviewRevision: body.reviewRevision,
+          productMatchRevision: body.productMatchRevision,
+          eventAt: body.eventAt ?? null,
+        })
+      : undefined;
     return db.transaction(async (tx) => {
+      if (guarded) {
+        await lockOperationKey(tx, storageOperationId!);
+        const prior = await readExistingOperation(tx, access.householdId, body.operationId!, hash!);
+        if (prior) return prior;
+      }
       const draft = await tx.query<{
         status: string;
         store_name: string;
@@ -96,28 +119,7 @@ export function registerReceiptProductDecisionRoutes(
         [request.params.draftId, access.householdId],
       );
       if (!draft.rows[0]) throw apiError(404, `Receipt draft ${request.params.draftId} was not found`);
-      const guarded = body.operationId !== undefined
-        && body.reviewRevision !== undefined
-        && body.productMatchRevision !== undefined;
-      const storageOperationId = guarded ? operationStorageId(access.householdId, body.operationId!) : undefined;
-      const resolutionPayload = body.action === "match"
-        ? { action: body.action, productId: body.productId, source: body.source ?? null }
-        : { action: body.action };
-      const hash = guarded
-        ? payloadHash({
-            kind: "receipt-product-resolution",
-            draftId: request.params.draftId,
-            lineId: request.params.lineId,
-            resolution: resolutionPayload,
-            reviewRevision: body.reviewRevision,
-            productMatchRevision: body.productMatchRevision,
-            eventAt: body.eventAt ?? null,
-          })
-        : undefined;
       if (guarded) {
-        await lockOperationKey(tx, storageOperationId!);
-        const prior = await readExistingOperation(tx, access.householdId, body.operationId!, hash!);
-        if (prior) return prior;
         if (
           Number(draft.rows[0].review_revision) !== body.reviewRevision
           || Number(draft.rows[0].product_match_revision) !== body.productMatchRevision
