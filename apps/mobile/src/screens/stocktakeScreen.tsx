@@ -95,15 +95,27 @@ export function StocktakeScreen(props: {
     });
   }, []);
   useEffect(() => {
-    if (!revision || !revisionScrollPending.current) return;
+    if (!revisionScrollPending.current) return;
     const layoutY = currentItemCardLayoutY.current;
     if (layoutY !== null) scrollToCurrentItem(layoutY);
-  }, [revision, scrollToCurrentItem]);
+  }, [revision, selectedUnseen, scrollToCurrentItem]);
   const beginRevision = (item: StocktakeItem) => {
     revisionScrollPending.current = true;
     currentItemCardLayoutY.current = null;
     setRevisionInput(item.state === "counted" ? String(item.countedRemaining ?? "") : "");
     setRevision({ stocktakeId: props.stocktake.id, itemId: item.id });
+  };
+  const focusMatchedItem = (item: StocktakeItem) => {
+    if (item.state !== "unseen") {
+      beginRevision(item);
+      return;
+    }
+    revisionScrollPending.current = true;
+    currentItemCardLayoutY.current = null;
+    setRevision(null);
+    setSelectedUnseen({ stocktakeId: props.stocktake.id, itemId: item.id });
+    setShowUnseenPicker(false);
+    props.onInputChange("");
   };
   const finishReview = (item: StocktakeItem, action: "count" | "skip", countedRemaining?: number) => {
     const revisionCount = revisionItem && action === "count" && countedRemaining === undefined
@@ -265,8 +277,19 @@ export function StocktakeScreen(props: {
                 <View style={styles.card} key={proposal.proposalId}>
                   <Text style={styles.strong}>{proposal.displayName}</Text>
                   <Text style={styles.note}>
-                    {matchedItem ? `Matched current item · ${matchedItem.displayName}` : "No current item match"}
+                    {matchedItem ? `Matched lot · ${matchedItem.displayName}` : "No stocktake lot match"}
                   </Text>
+                  {matchedItem && currentItem?.id !== matchedItem.id ? (
+                    <>
+                      <Button
+                        label={`Review matched lot · ${matchedItem.displayName}`}
+                        secondary
+                        disabled={props.busy}
+                        onPress={() => focusMatchedItem(matchedItem)}
+                      />
+                      <Text style={styles.note}>Opening another lot clears an unsaved count. Previously reviewed lots open for revision.</Text>
+                    </>
+                  ) : null}
                   <Text style={styles.note}>Package · {wordLabel(proposal.packageState)}</Text>
                   <Text style={styles.note}>Quantity · {photoQuantityLabel(proposal)}</Text>
                   <Text style={styles.note}>
@@ -452,7 +475,7 @@ export function StocktakeScreen(props: {
               onLayout={(event) => {
                 const layoutY = event.nativeEvent.layout.y;
                 currentItemCardLayoutY.current = layoutY;
-                if (revisionItem) scrollToCurrentItem(layoutY);
+                if (revisionScrollPending.current) scrollToCurrentItem(layoutY);
               }}
             >
               <Text style={styles.itemName}>{currentItem.displayName}</Text>

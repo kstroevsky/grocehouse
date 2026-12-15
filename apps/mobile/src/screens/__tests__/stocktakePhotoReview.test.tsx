@@ -222,6 +222,73 @@ test("opens the exact label evidence photo and omits unavailable image links", (
   expect(onReviewItem).not.toHaveBeenCalled();
 });
 
+test("focuses a different unchecked lot from its photo proposal before recording any count", () => {
+  const oats = {
+    id: "item-oats", lotId: "lot-oats", productId: "product-oats", displayName: "Oats",
+    expectedRemaining: 4, unit: "piece" as const, state: "unseen" as const,
+  };
+  const withOats: StocktakeSession = { ...stocktake, items: [...stocktake.items, oats] };
+  const withOatsAnalysis: StocktakePhotoAnalysis = {
+    proposals: [{ ...analysis.proposals[0]!, proposalId: "oats", displayName: "Oats on shelf",
+      stocktakeItemId: oats.id, quantity: { status: "observed", value: 2, unit: "piece" } }],
+    followUps: [],
+  };
+  const onInputChange = jest.fn();
+  const onReviewItem = jest.fn();
+  const props: Parameters<typeof StocktakeScreen>[0] = {
+    stocktake: withOats, analysis: withOatsAnalysis, openableLotIds: [], input: "", busy: false,
+    message: null, error: null, onInputChange, onReviewItem, onMarkOpened: jest.fn(),
+    onOpenProductDetail: jest.fn(), onAnalyzePhotos: jest.fn(), onResolveBarcode: jest.fn(),
+    onChooseObservation: jest.fn(), onTakeObservation: jest.fn(), onApply: jest.fn(),
+    onCancel: jest.fn(), onBack: jest.fn(),
+  };
+  const view = render(<StocktakeScreen {...props} />);
+
+  expect(screen.getByText("Greek yogurt")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Review matched lot · Oats" }));
+  expect(screen.getByText("Oats")).toBeTruthy();
+  expect(screen.getByText("Expected · 4×")).toBeTruthy();
+  expect(onInputChange).toHaveBeenLastCalledWith("");
+  expect(onReviewItem).not.toHaveBeenCalled();
+  expect(screen.queryByRole("button", { name: "Review matched lot · Oats" })).toBeNull();
+  fireEvent.press(screen.getByRole("button", { name: "Use 2× count" }));
+  expect(onInputChange).toHaveBeenLastCalledWith("2");
+  expect(onReviewItem).not.toHaveBeenCalled();
+  view.rerender(<StocktakeScreen {...props} input="2" />);
+  fireEvent.press(screen.getByRole("button", { name: "Save count" }));
+  expect(onReviewItem).toHaveBeenCalledWith(oats, "count");
+});
+
+test("opens a previously skipped matched lot for explicit revision", () => {
+  const skipped = {
+    id: "item-oats", lotId: "lot-oats", productId: "product-oats", displayName: "Oats",
+    expectedRemaining: 4, unit: "piece" as const, state: "skipped" as const,
+  };
+  const withSkipped: StocktakeSession = { ...stocktake, items: [...stocktake.items, skipped] };
+  const withSkippedAnalysis: StocktakePhotoAnalysis = {
+    proposals: [{ ...analysis.proposals[0]!, proposalId: "oats", displayName: "Oats on shelf",
+      stocktakeItemId: skipped.id, quantity: { status: "observed", value: 1, unit: "piece" } }],
+    followUps: [],
+  };
+  const onReviewItem = jest.fn();
+  render(<StocktakeScreen
+    stocktake={withSkipped} analysis={withSkippedAnalysis} openableLotIds={[]} input=""
+    busy={false} message={null} error={null} onInputChange={jest.fn()}
+    onReviewItem={onReviewItem} onMarkOpened={jest.fn()} onOpenProductDetail={jest.fn()}
+    onAnalyzePhotos={jest.fn()} onResolveBarcode={jest.fn()} onChooseObservation={jest.fn()}
+    onTakeObservation={jest.fn()} onApply={jest.fn()} onCancel={jest.fn()} onBack={jest.fn()}
+  />);
+
+  fireEvent.press(screen.getByRole("button", { name: "Review matched lot · Oats" }));
+  expect(screen.getByText("Revise reviewed item")).toBeTruthy();
+  expect(screen.getByText("Previous review · Skipped (quantity unchanged)")).toBeTruthy();
+  expect(onReviewItem).not.toHaveBeenCalled();
+  fireEvent.press(screen.getByRole("button", { name: "Use 1× count" }));
+  expect(onReviewItem).not.toHaveBeenCalled();
+  fireEvent.press(screen.getByRole("button", { name: "Save revised count" }));
+  expect(onReviewItem).toHaveBeenCalledWith(skipped, "count", 1);
+});
+
 test("package follow-up retains both conflicting proposals and requests fresh analysis after capture", () => {
   const onTakeObservation = jest.fn();
   const onChooseObservation = jest.fn();

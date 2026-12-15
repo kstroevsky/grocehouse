@@ -4500,7 +4500,7 @@ test("stocktake presents photo proposals and lets follow-ups capture the request
   fireEvent.press(screen.getByRole("button", { name: "Analyze photos" }));
   expect(onAnalyzePhotos).toHaveBeenCalledTimes(1);
   expect(screen.getByText("Whole milk carton")).toBeTruthy();
-  expect(screen.getAllByText("Matched current item · Whole milk")).toHaveLength(3);
+  expect(screen.getAllByText("Matched lot · Whole milk")).toHaveLength(3);
   expect(screen.getAllByText("Package · Opened")).toHaveLength(3);
   expect(screen.getByText("Quantity · 2× · estimated")).toBeTruthy();
   expect(screen.getByText("Confidence · 82%")).toBeTruthy();

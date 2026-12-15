@@ -76,3 +76,21 @@ Mi A3 `tcp:4310` reverse mapping to host port 4313 was restored afterward.
 Because this local API has no configured photo analyzer, the new proposal and
 label-fact preview buttons were verified in the component suite only. Their
 physical use with real multi-view analysis remains **not run**.
+
+### Matched-lot review navigation
+
+Photo proposals for another stocktake lot now offer “Review matched lot” to
+focus an unchecked lot or reopen a counted/skipped lot for revision. Switching
+to an unchecked lot clears its prior unsaved input. Observed photo quantities
+still require explicit Save count or Save revised count. The proposal's match
+label now identifies a stocktake lot without implying it is the active lot.
+
+The seven focused photo-review tests and the full 297-test mobile UI suite
+passed, along with mobile TypeScript validation. The updated Mi A3 QA release
+APK built successfully (210 Gradle tasks), SHA-256
+`8bc26ff50c4bcd1761a5b0c01f6d87c8909fe7b5f1a3c05bce0cbee5d10bf242`.
+It was installed with `adb install -r`, and Kitchen reopened showing the
+existing four-lot pantry and the stocktake entry point. The Mi A3 reverse
+mapping was restored to host port 4313 afterward. Since the local API still
+lacks a configured image analyzer, navigation from a live recognized proposal
+remains **not run** on the phone.
