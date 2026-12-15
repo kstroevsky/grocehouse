@@ -846,7 +846,7 @@ function HouseholdApp(props: {
       setHistoryLinkedMovementIds(intents.flatMap((intent) => intent.sourceMovementId ? [intent.sourceMovementId] : []));
     } catch {
       if (requestId !== historyLinksRequestId.current || screenRef.current !== "history") return;
-      setHistoryLinksError("Existing replacement requests could not be checked. Return to History to retry.");
+      setHistoryLinksError("Existing replacement requests could not be checked. Retry before adding replacements.");
     }
   }
 
@@ -1388,8 +1388,8 @@ function HouseholdApp(props: {
       onOpenProductDetail={(productId) => void openProductDetail(productId, "stocktake")}
       onAnalyzePhotos={analyzeActiveStocktakePhotos}
       onResolveBarcode={resolveActiveStocktakeBarcode}
-      onChooseObservation={(viewType) => void stocktakeObservationActions.chooseObservation(viewType)}
-      onTakeObservation={(viewType) => void stocktakeObservationActions.takeObservation(viewType)}
+      onChooseObservation={(viewType, reanalyze) => void stocktakeObservationActions.chooseObservation(viewType, reanalyze)}
+      onTakeObservation={(viewType, reanalyze) => void stocktakeObservationActions.takeObservation(viewType, reanalyze)}
       onApply={() => void stocktakeActions?.apply()}
       onCancel={() => void stocktakeActions?.cancel()}
       onBack={() => setScreen("kitchen")}
@@ -1545,11 +1545,13 @@ function HouseholdApp(props: {
       }}
       shoppingIntents={shoppingIntents}
       linkedMovementIds={historyLinkedMovementIds}
+      replacementLinksError={historyLinksError}
+      onRetryReplacementLinks={() => void loadHistoryReplacementLinks()}
       busy={actionFeedback.busy}
       message={actionFeedback.message}
-      error={historyLinksError ?? (shoppingRecoveryNeeded
+      error={shoppingRecoveryNeeded
         ? "Shopping has queued changes. Review them in Kitchen before adding replacements."
-        : actionFeedback.error)}
+        : actionFeedback.error}
       onAddReplacement={shoppingRecoveryNeeded ? undefined : (movementId) => {
         setHistoryLinkedMovementIds(null);
         void shoppingActions.addFromDepletion(movementId).then(() => {

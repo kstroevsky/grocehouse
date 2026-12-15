@@ -1,8 +1,9 @@
 import { StatusBar } from "expo-status-bar";
 import { useState } from "react";
-import { Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import { Image, Modal, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import type { StocktakePhotoAnalysis } from "@groceries/contracts";
 import type { StocktakeItem, StocktakeObservationViewType, StocktakeSession } from "@groceries/domain";
+import { stocktakeObservationMediaSource } from "../api/stocktake";
 import { Button } from "../ui/appControls";
 import { styles } from "../ui/appStyles";
 import { BarcodeScanner } from "../ui/barcodeScanner";
@@ -62,6 +63,7 @@ export function StocktakeScreen(props: {
   const [selectedUnseen, setSelectedUnseen] = useState<{ stocktakeId: string; itemId: string } | null>(null);
   const [showUnseenPicker, setShowUnseenPicker] = useState(false);
   const [unseenSearch, setUnseenSearch] = useState("");
+  const [previewObservationId, setPreviewObservationId] = useState<string | null>(null);
   const revisionItem = revision?.stocktakeId === props.stocktake.id
     ? props.stocktake.items.find((item) => item.id === revision.itemId && item.state !== "unseen")
     : undefined;
@@ -78,6 +80,8 @@ export function StocktakeScreen(props: {
     || (item.location ?? "Unassigned").toLocaleLowerCase().includes(searchTerm)
   ));
   const observations = props.stocktake.observations ?? [];
+  const previewObservationIndex = observations.findIndex((observation) => observation.id === previewObservationId);
+  const previewObservation = observations[previewObservationIndex];
   const changeCurrentInput = revisionItem ? setRevisionInput : props.onInputChange;
   const beginRevision = (item: StocktakeItem) => {
     setRevisionInput(item.state === "counted" ? String(item.countedRemaining ?? "") : "");
@@ -119,7 +123,11 @@ export function StocktakeScreen(props: {
   return (
     <View style={styles.screen}>
       <StatusBar style="dark" />
-      <ScrollView contentContainerStyle={styles.content}>
+      <ScrollView
+        testID="stocktake-scroll"
+        contentContainerStyle={styles.content}
+        keyboardShouldPersistTaps="handled"
+      >
         <View style={styles.headerRow}>
           <View>
             <Text accessibilityRole="header" style={styles.title}>Stocktake</Text>
@@ -173,9 +181,22 @@ export function StocktakeScreen(props: {
             onPress={props.onAnalyzePhotos}
           />
           {observations.map((observation, index) => (
-            <Text style={styles.note} key={observation.id}>
-              Photo {index + 1} · {observationViewLabel(observation.viewType)}
-            </Text>
+            <View style={styles.stocktakeObservationCard} key={observation.id}>
+              <Text style={styles.strong}>
+                Photo {index + 1} · {observationViewLabel(observation.viewType)}
+              </Text>
+              <Image
+                accessibilityLabel={`Stocktake photo ${index + 1}, ${observationViewLabel(observation.viewType)} view`}
+                source={stocktakeObservationMediaSource(props.stocktake.id, observation.id)}
+                style={styles.stocktakeObservationImage}
+                resizeMode="contain"
+              />
+              <Button
+                label={`View photo ${index + 1} full size`}
+                secondary
+                onPress={() => setPreviewObservationId(observation.id)}
+              />
+            </View>
           ))}
         </View>
 
@@ -481,6 +502,30 @@ export function StocktakeScreen(props: {
         {props.error ? <Text accessibilityRole="alert" style={styles.error}>{props.error}</Text> : null}
         <Button label="Cancel stocktake" secondary disabled={props.busy} onPress={props.onCancel} />
       </ScrollView>
+      <Modal
+        visible={Boolean(previewObservation)}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setPreviewObservationId(null)}
+      >
+        <StatusBar style="light" />
+        <View style={styles.stocktakePhotoPreview}>
+          {previewObservation ? (
+            <>
+              <Text style={styles.stocktakePhotoPreviewTitle}>
+                Photo {previewObservationIndex + 1} · {observationViewLabel(previewObservation.viewType)}
+              </Text>
+              <Image
+                accessibilityLabel={`Full-size stocktake photo ${previewObservationIndex + 1}, ${observationViewLabel(previewObservation.viewType)} view`}
+                source={stocktakeObservationMediaSource(props.stocktake.id, previewObservation.id)}
+                style={styles.stocktakePhotoPreviewImage}
+                resizeMode="contain"
+              />
+              <Button label="Close photo preview" onPress={() => setPreviewObservationId(null)} />
+            </>
+          ) : null}
+        </View>
+      </Modal>
     </View>
   );
 }

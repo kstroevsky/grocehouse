@@ -142,7 +142,7 @@ export function ReceiptReviewScreen(props: {
   return (
     <View style={styles.screen}>
       <StatusBar style="dark" />
-      <ScrollView contentContainerStyle={styles.content}>
+      <ScrollView testID="receipt-review-scroll" style={{ flex: 1 }} contentContainerStyle={styles.content}>
         <Text accessibilityRole="header" style={styles.title}>{props.draft.parser.provider === "manual-entry" ? "Review manual purchase" : "Review receipt"}</Text>
         {props.savedOffline ? (
           <View style={styles.card}>
@@ -331,7 +331,7 @@ function EditablePurchaseDate(props: {
   return (
     <View>
       <Text style={styles.label}>Purchase date and time (local)</Text>
-      <View style={styles.amountEditRow}>
+      <View testID="receipt-purchase-date-controls" style={styles.amountEditColumn}>
         <TextInput
           accessibilityLabel="Purchase date and time"
           value={value}
@@ -339,7 +339,7 @@ function EditablePurchaseDate(props: {
           placeholder="YYYY-MM-DD HH:mm"
           autoCorrect={false}
           maxLength={16}
-          style={styles.amountInput}
+          style={[styles.amountInput, { width: "100%" }]}
           editable={!props.disabled}
         />
         <Button label="Save purchase date" disabled={props.disabled || !parsed} onPress={() => parsed ? props.onSave(parsed) : Promise.resolve()} />

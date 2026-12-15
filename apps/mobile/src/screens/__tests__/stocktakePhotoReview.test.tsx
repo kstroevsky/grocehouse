@@ -87,8 +87,20 @@ test("reviewer can compare multi-view quantities, choose one, and explicitly sav
   };
   const view = render(<StocktakeScreen {...props} />);
 
+  expect(screen.getByTestId("stocktake-scroll").props.keyboardShouldPersistTaps).toBe("handled");
   expect(screen.getByText("Photo 1 · Overview")).toBeTruthy();
   expect(screen.getByText("Photo 2 · Perspective")).toBeTruthy();
+  const firstPhoto = screen.getByLabelText("Stocktake photo 1, Overview view");
+  const secondPhoto = screen.getByLabelText("Stocktake photo 2, Perspective view");
+  expect(firstPhoto.props.source.uri).toContain("/stocktakes/stocktake-photo-review/observations/front-view/media");
+  expect(secondPhoto.props.source.uri).toContain("/stocktakes/stocktake-photo-review/observations/side-view/media");
+  expect(firstPhoto.props.source.headers).toEqual(expect.any(Object));
+  fireEvent.press(screen.getByRole("button", { name: "View photo 2 full size" }));
+  const expandedPhoto = screen.getByLabelText("Full-size stocktake photo 2, Perspective view");
+  expect(expandedPhoto.props.source.uri).toBe(secondPhoto.props.source.uri);
+  expect(expandedPhoto.props.source.headers).toEqual(secondPhoto.props.source.headers);
+  fireEvent.press(screen.getByRole("button", { name: "Close photo preview" }));
+  expect(screen.queryByLabelText("Full-size stocktake photo 2, Perspective view")).toBeNull();
   expect(screen.getByText("Evidence · 1 Overview")).toBeTruthy();
   expect(screen.getAllByText("Evidence · 2 Perspective")).toHaveLength(2);
   const one = screen.getByRole("button", { name: "Review 1× observed count from photos" });
@@ -106,4 +118,58 @@ test("reviewer can compare multi-view quantities, choose one, and explicitly sav
   expect(screen.getByRole("button", { name: "Review 1× observed count from photos" }).props.accessibilityState?.disabled).toBe(true);
   fireEvent.press(one);
   expect(onInputChange).toHaveBeenCalledTimes(1);
+});
+
+test("package follow-up retains both conflicting proposals and requests fresh analysis after capture", () => {
+  const onTakeObservation = jest.fn();
+  const onChooseObservation = jest.fn();
+  const withPackageView: StocktakeSession = {
+    ...stocktake,
+    observations: [...(stocktake.observations ?? []), {
+      id: "package-view",
+      viewType: "package",
+      contentType: "image/jpeg",
+      sizeBytes: 1200,
+      createdAt: "2026-12-13T10:02:00.000Z",
+    }],
+  };
+  const withFollowUp: StocktakePhotoAnalysis = {
+    ...analysis,
+    followUps: [{
+      requestId: "package-follow-up",
+      viewType: "package",
+      prompt: "Capture a close-up of the package.",
+      relatedProposalIds: ["one-yogurt", "two-yogurt"],
+    }],
+  };
+  render(<StocktakeScreen
+    stocktake={withPackageView}
+    analysis={withFollowUp}
+    openableLotIds={[]}
+    input=""
+    busy={false}
+    message={null}
+    error={null}
+    onInputChange={jest.fn()}
+    onReviewItem={jest.fn()}
+    onMarkOpened={jest.fn()}
+    onOpenProductDetail={jest.fn()}
+    onAnalyzePhotos={jest.fn()}
+    onResolveBarcode={jest.fn()}
+    onChooseObservation={onChooseObservation}
+    onTakeObservation={onTakeObservation}
+    onApply={jest.fn()}
+    onCancel={jest.fn()}
+    onBack={jest.fn()}
+  />);
+
+  expect(screen.getByText("Photo 3 · Package")).toBeTruthy();
+  expect(screen.getByLabelText("Stocktake photo 3, Package view")).toBeTruthy();
+  expect(screen.getByText("Evidence · 1 Overview")).toBeTruthy();
+  expect(screen.getAllByText("Evidence · 2 Perspective")).toHaveLength(2);
+  expect(screen.getByText("Capture a close-up of the package.")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Take Package photo" }));
+  fireEvent.press(screen.getByRole("button", { name: "Choose Package photo" }));
+  expect(onTakeObservation).toHaveBeenCalledWith("package", true);
+  expect(onChooseObservation).toHaveBeenCalledWith("package", true);
 });

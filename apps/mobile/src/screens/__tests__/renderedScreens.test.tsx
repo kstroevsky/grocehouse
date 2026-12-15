@@ -2567,6 +2567,52 @@ test("focused lot history pages older movements and distinguishes loading, error
   expect(screen.queryByRole("button", { name: "Load older lot movements" })).toBeNull();
 });
 
+test("history displays movement timestamps in the device's local date and time", () => {
+  const occurredAt = "2026-12-01T10:00:00.000Z";
+  render(<HistoryScreen
+    matchingMetrics={null}
+    purchases={[]}
+    prices={[]}
+    movements={[{
+      id: "movement-time",
+      operationId: "operation-movement-time",
+      kind: "consume",
+      lotId: "lot-milk",
+      productId: "product-milk",
+      displayName: "Milk",
+      quantity: 1,
+      unit: "piece",
+      occurredAt,
+    }]}
+    onBack={jest.fn()}
+  />);
+
+  expect(screen.getByText(`Recorded · ${new Date(occurredAt).toLocaleString("de-DE")}`)).toBeTruthy();
+});
+
+test("history omits an invalid movement timestamp", () => {
+  render(<HistoryScreen
+    matchingMetrics={null}
+    purchases={[]}
+    prices={[]}
+    movements={[{
+      id: "movement-invalid-time",
+      operationId: "operation-invalid-time",
+      kind: "consume",
+      lotId: "lot-milk",
+      productId: "product-milk",
+      displayName: "Milk",
+      quantity: 1,
+      unit: "piece",
+      occurredAt: "invalid timestamp",
+    }]}
+    onBack={jest.fn()}
+  />);
+
+  expect(screen.queryByText(/Recorded ·/)).toBeNull();
+  expect(screen.queryByText(/Invalid Date/)).toBeNull();
+});
+
 test("history offers durable replacement requests only for eligible unreversed movements", () => {
   const onAddReplacement = jest.fn();
   const movement = (id: string, kind: string): MovementItem => ({
@@ -2602,6 +2648,19 @@ test("history offers durable replacement requests only for eligible unreversed m
   view.rerender(<HistoryScreen {...props} linkedMovementIds={null} />);
   expect(screen.queryByRole("button", { name: "Add replacement for Milk consume to Shopping" })).toBeNull();
   expect(screen.getByText("Checking existing replacement requests before offering new ones.")).toBeTruthy();
+
+  const onRetryReplacementLinks = jest.fn();
+  view.rerender(<HistoryScreen
+    {...props}
+    linkedMovementIds={null}
+    replacementLinksError="Existing replacement requests could not be checked. Retry before adding replacements."
+    onRetryReplacementLinks={onRetryReplacementLinks}
+  />);
+  expect(screen.queryByText("Checking existing replacement requests before offering new ones.")).toBeNull();
+  expect(screen.getByText("Existing replacement requests could not be checked. Retry before adding replacements.")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Add replacement for Milk consume to Shopping" })).toBeNull();
+  fireEvent.press(screen.getByRole("button", { name: "Retry replacement check" }));
+  expect(onRetryReplacementLinks).toHaveBeenCalledTimes(1);
 
   // A resolved intent still permanently claims its source movement.
   view.rerender(<HistoryScreen {...props} linkedMovementIds={["linked"]} shoppingIntents={[
@@ -3358,8 +3417,9 @@ test("failed receipt manual entry follows preflight and stays bound to its retai
   expect(screen.queryByRole("button", { name: "Choose another receipt image" })).toBeNull();
 
   view.rerender(<ReceiptIntakeScreen {...props} sourceAvailable={false} />);
-  expect(screen.getByRole("button", { name: "Review manual purchase" })).toBeDisabled();
-  expect(screen.getByText("Receipt image is no longer available on this device.")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Review manual purchase" })).toBeEnabled();
+  expect(screen.getByLabelText("Store name")).toBeEnabled();
+  expect(screen.getByText("The local image is unavailable. Manual recovery will use the retained server copy if it is still available.")).toBeTruthy();
   fireEvent.press(screen.getByRole("button", { name: "Cancel manual entry" }));
   expect(screen.queryByLabelText("Store name")).toBeNull();
   expect(screen.getByRole("button", { name: "Restore receipt image" })).toBeEnabled();
@@ -3381,56 +3441,69 @@ test("receipt review exposes confirmation, error feedback and navigation for a r
   const onSavePrintedTotal = jest.fn(async () => {});
   const onSavePurchaseDate = jest.fn(async () => {});
   const onBack = jest.fn();
+  // The Mi A3 has a 720px-wide display at a 2x logical scale (360dp).
   render(
-    <ReceiptReviewScreen
-      draft={readyReceiptDraft()}
-      sourceUri="file:///receipt.jpg"
-      sourceAvailable
-      busy={false}
-      savedOffline={false}
-      error="Recovery evidence is temporarily unavailable"
-      productOptions={[]}
-      showProductMatching={false}
-      matchingLineId={null}
-      productSearch=""
-      productDetail={null}
-      recoveryPhotos={[]}
-      recoveryUpload={null}
-      confirmationNeedsRecovery={false}
-      onToggleProductMatching={jest.fn()}
-      onProductSearchChange={jest.fn()}
-      onToggleMatch={jest.fn()}
-      onCreateProduct={jest.fn()}
-      onCreateGenericProduct={jest.fn()}
-      onMatchProduct={jest.fn()}
-      onRejectProduct={jest.fn()}
-      onBarcodeLookup={jest.fn(async () => {})}
-      onSearchExternal={jest.fn(async () => [])}
-      onChooseExternal={jest.fn()}
-      onImportExternalForRecovery={jest.fn(async () => null)}
-      onOpenProductDetail={jest.fn()}
-      onChooseRecoveryPhoto={jest.fn()}
-      onTakeRecoveryPhoto={jest.fn()}
-      onRetryRecoveryUpload={jest.fn(async () => true)}
-      onRefreshRecoveryEvidence={jest.fn(async () => true)}
-      onPollRecoveryEvidence={jest.fn(async () => true)}
-      onRetryRecoveryDetection={jest.fn(async () => true)}
-      onAssignRecoveryEvidence={jest.fn(async () => true)}
-      onRejectRecoveryEvidence={jest.fn(async () => true)}
-      onSavePrintedTotal={onSavePrintedTotal}
-      onSavePurchaseDate={onSavePurchaseDate}
-      onSaveReviewedAmount={jest.fn(async () => {})}
-      onSaveReviewedQuantity={jest.fn(async () => true)}
-      onDecideDuplicate={jest.fn()}
-      onRecoverConfirmation={jest.fn()}
-      onConfirmPurchase={onConfirmPurchase}
-      onRefreshReview={jest.fn()}
-      onRestoreSource={jest.fn()}
-      onBack={onBack}
-    />,
+    <View style={{ width: 360 }}>
+      <ReceiptReviewScreen
+        draft={readyReceiptDraft()}
+        sourceUri="file:///receipt.jpg"
+        sourceAvailable
+        busy={false}
+        savedOffline={false}
+        error="Recovery evidence is temporarily unavailable"
+        productOptions={[]}
+        showProductMatching={false}
+        matchingLineId={null}
+        productSearch=""
+        productDetail={null}
+        recoveryPhotos={[]}
+        recoveryUpload={null}
+        confirmationNeedsRecovery={false}
+        onToggleProductMatching={jest.fn()}
+        onProductSearchChange={jest.fn()}
+        onToggleMatch={jest.fn()}
+        onCreateProduct={jest.fn()}
+        onCreateGenericProduct={jest.fn()}
+        onMatchProduct={jest.fn()}
+        onRejectProduct={jest.fn()}
+        onBarcodeLookup={jest.fn(async () => {})}
+        onSearchExternal={jest.fn(async () => [])}
+        onChooseExternal={jest.fn()}
+        onImportExternalForRecovery={jest.fn(async () => null)}
+        onOpenProductDetail={jest.fn()}
+        onChooseRecoveryPhoto={jest.fn()}
+        onTakeRecoveryPhoto={jest.fn()}
+        onRetryRecoveryUpload={jest.fn(async () => true)}
+        onRefreshRecoveryEvidence={jest.fn(async () => true)}
+        onPollRecoveryEvidence={jest.fn(async () => true)}
+        onRetryRecoveryDetection={jest.fn(async () => true)}
+        onAssignRecoveryEvidence={jest.fn(async () => true)}
+        onRejectRecoveryEvidence={jest.fn(async () => true)}
+        onSavePrintedTotal={onSavePrintedTotal}
+        onSavePurchaseDate={onSavePurchaseDate}
+        onSaveReviewedAmount={jest.fn(async () => {})}
+        onSaveReviewedQuantity={jest.fn(async () => true)}
+        onDecideDuplicate={jest.fn()}
+        onRecoverConfirmation={jest.fn()}
+        onConfirmPurchase={onConfirmPurchase}
+        onRefreshReview={jest.fn()}
+        onRestoreSource={jest.fn()}
+        onBack={onBack}
+      />
+    </View>,
   );
 
+  expect(screen.getByTestId("receipt-purchase-date-controls").props.style).toMatchObject({
+    flexDirection: "column",
+    alignItems: "stretch",
+  });
+  expect(screen.getByLabelText("Purchase date and time").props.style).toEqual(
+    expect.arrayContaining([expect.objectContaining({ width: "100%" })]),
+  );
+  expect(screen.getByTestId("receipt-review-scroll").props.style).toMatchObject({ flex: 1 });
+  expect(screen.getByTestId("receipt-review-scroll").props.contentContainerStyle).toMatchObject({ paddingBottom: 48 });
   expect(screen.getByRole("header", { name: "Review receipt" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Review product matches · 0 new" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "Correct quantity for Whole milk" })).toBeTruthy();
   expect(screen.getByRole("alert")).toHaveTextContent("Recovery evidence is temporarily unavailable");
   fireEvent.press(screen.getByRole("button", { name: "Save printed total" }));

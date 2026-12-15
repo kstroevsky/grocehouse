@@ -180,6 +180,11 @@ function historyItemKey(item: HistoryItem): string {
   return `movement:${item.id}`;
 }
 
+function movementOccurredAtLabel(occurredAt: string): string | null {
+  const date = new Date(occurredAt);
+  return Number.isFinite(date.getTime()) ? date.toLocaleString("de-DE") : null;
+}
+
 function renderHistoryItem(
   item: HistoryItem,
   options: { onAddReplacement?: (movementId: string) => void; busy?: boolean; reversedIds: ReadonlySet<string>; linkedIds: ReadonlySet<string>; previousPriceLabels: ReadonlyMap<string, string> },
@@ -211,10 +216,12 @@ function renderHistoryItem(
     );
   }
 
+  const occurredAtLabel = movementOccurredAtLabel(item.occurredAt);
   return (
     <View style={styles.card}>
       <Text style={styles.strong}>{item.kind} · {item.displayName}</Text>
       <Text>{quantity(item.quantity, item.unit)}</Text>
+      {occurredAtLabel ? <Text style={styles.note}>Recorded · {occurredAtLabel}</Text> : null}
       {item.kind === "transfer" && (item.fromLocation !== undefined || item.toLocation !== undefined) ? (
         <Text style={styles.note}>Location · {item.fromLocation || "Unassigned"} → {item.toLocation || "Unassigned"}</Text>
       ) : null}
@@ -248,8 +255,10 @@ export function HistoryScreen(props: {
   prices: PriceHistoryItem[];
   movements: MovementItem[];
   shoppingIntents?: readonly ShoppingIntent[];
-  // Null means the complete (including resolved) source-link lookup has not succeeded.
+  // Null means the complete (including resolved) source-link lookup is pending or failed.
   linkedMovementIds?: readonly string[] | null;
+  replacementLinksError?: string | null;
+  onRetryReplacementLinks?: () => void;
   busy?: boolean;
   message?: string | null;
   error?: string | null;
@@ -361,9 +370,17 @@ export function HistoryScreen(props: {
             ) : null}
             {props.message ? <Text style={styles.note}>{props.message}</Text> : null}
             {props.error ? <Text style={styles.error}>{props.error}</Text> : null}
-            {!props.statisticsOnly && props.linkedMovementIds === null
+            {!props.statisticsOnly && props.linkedMovementIds === null && !props.replacementLinksError
               ? <Text style={styles.note}>Checking existing replacement requests before offering new ones.</Text>
               : null}
+            {!props.statisticsOnly && props.replacementLinksError ? (
+              <View style={{ gap: 6 }}>
+                <Text style={styles.error}>{props.replacementLinksError}</Text>
+                {props.onRetryReplacementLinks
+                  ? <Button label="Retry replacement check" secondary onPress={props.onRetryReplacementLinks} />
+                  : null}
+              </View>
+            ) : null}
             {props.statistics || props.statisticsLoading || props.statisticsError ? (
               <View style={styles.card}>
                 <Text style={styles.sectionTitle}>Recorded statistics</Text>
