@@ -27,6 +27,7 @@ export interface CookRecipeDraft {
   name: string;
   servings: number;
   editing?: { id: string; version: number };
+  creatingId?: string;
   ingredients: Array<{
     id?: string;
     productId: string;
@@ -330,6 +331,7 @@ export function CookScreen(props: CookScreenProps) {
   const [nextRecipeIngredientKey, setNextRecipeIngredientKey] = useState(2);
   const [nextRecipeSubstitutionKey, setNextRecipeSubstitutionKey] = useState(1);
   const [editingRecipe, setEditingRecipe] = useState<{ id: string; version: number; name: string } | null>(null);
+  const [copyingRecipe, setCopyingRecipe] = useState<{ id: string; name: string } | null>(null);
   const [loadingRecipeEdit, setLoadingRecipeEdit] = useState(false);
   const [recipeEditError, setRecipeEditError] = useState<string | null>(null);
   const [savedRecipeSearch, setSavedRecipeSearch] = useState("");
@@ -342,6 +344,7 @@ export function CookScreen(props: CookScreenProps) {
     setLoadingRecipeEdit(false);
     setRecipeEditError(null);
     setEditingRecipe(null);
+    setCopyingRecipe(null);
     setRecipeName("Pantry recipe");
     setServingsInput("1");
     setRecipeIngredients([{ key: 1, productId: "", quantityInput: "1", substitutions: [] }]);
@@ -349,7 +352,7 @@ export function CookScreen(props: CookScreenProps) {
     setNextRecipeSubstitutionKey(1);
   }
 
-  async function beginRecipeEdit(recipe: RecipeSummary): Promise<void> {
+  async function beginRecipeEdit(recipe: RecipeSummary, copy = false): Promise<void> {
     if (!props.onLoadRecipeForEdit) return;
     const requestId = ++recipeEditRequestId.current;
     setLoadingRecipeEdit(true);
@@ -367,13 +370,13 @@ export function CookScreen(props: CookScreenProps) {
         if (ingredient.kind !== "product") throw new Error("Unsupported recipe ingredient");
         return {
           key: index + 1,
-          id: ingredient.id,
+          id: copy ? undefined : ingredient.id,
           productId: ingredient.productId,
           quantityInput: String(ingredient.quantity.value),
           unit: ingredient.quantity.unit,
           substitutions: (ingredient.substitutions ?? []).map((substitution, substitutionIndex) => ({
             key: index * 1000 + substitutionIndex + 1,
-            id: substitution.id,
+            id: copy ? undefined : substitution.id,
             productId: substitution.productId,
             quantityInput: String(substitution.quantity.value),
             unit: substitution.quantity.unit,
@@ -382,8 +385,12 @@ export function CookScreen(props: CookScreenProps) {
           })),
         };
       });
-      setEditingRecipe({ id: definition.id, version: definition.version, name: definition.name });
-      setRecipeName(definition.name);
+      setEditingRecipe(copy ? null : { id: definition.id, version: definition.version, name: definition.name });
+      setCopyingRecipe(copy ? {
+        id: `mobile:recipe-copy:${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
+        name: definition.name,
+      } : null);
+      setRecipeName(copy ? `${definition.name} (copy)` : definition.name);
       setServingsInput(String(definition.servings));
       setRecipeIngredients(ingredients);
       setNextRecipeIngredientKey(ingredients.length + 1);
@@ -429,12 +436,12 @@ export function CookScreen(props: CookScreenProps) {
   const recipeIngredientDrafts = recipeIngredients.map((ingredient) => {
     const product = pantryProducts.find((item) => item.productId === ingredient.productId)
       ?? (!ingredient.productId ? pantryProducts[0] : undefined);
-    const productId = product?.productId ?? (editingRecipe ? ingredient.productId : "");
+    const productId = product?.productId ?? (editingRecipe || copyingRecipe ? ingredient.productId : "");
     const unit = ingredient.unit ?? product?.unit;
     const amount = positiveNumber(ingredient.quantityInput);
     const substitutions = ingredient.substitutions.map((substitution) => {
       const substitutionProduct = pantryProducts.find((item) => item.productId === substitution.productId);
-      const substitutionProductId = substitutionProduct?.productId ?? (editingRecipe ? substitution.productId : "");
+      const substitutionProductId = substitutionProduct?.productId ?? (editingRecipe || copyingRecipe ? substitution.productId : "");
       const substitutionUnit = substitution.unit ?? substitutionProduct?.unit;
       const substitutionAmount = positiveNumber(substitution.quantityInput);
       return substitutionProductId
@@ -1063,13 +1070,20 @@ export function CookScreen(props: CookScreenProps) {
           <Text style={styles.empty}>No saved recipes match this search.</Text>
         ) : null}
         {props.onLoadRecipeForEdit ? matchingRecipes.map((recipe) => (
-          <SmallButton
-            key={`edit-${recipe.id}`}
-            label={`Edit recipe ${recipe.name}`}
-            text={`Edit ${recipe.name} · version ${recipe.version}`}
-            disabled={formBusy}
-            onPress={() => { void beginRecipeEdit(recipe); }}
-          />
+          <View key={`edit-${recipe.id}`}>
+            <SmallButton
+              label={`Edit recipe ${recipe.name}`}
+              text={`Edit ${recipe.name} · version ${recipe.version}`}
+              disabled={formBusy}
+              onPress={() => { void beginRecipeEdit(recipe); }}
+            />
+            <SmallButton
+              label={`Copy recipe ${recipe.name}`}
+              text={`Make a copy of ${recipe.name}`}
+              disabled={formBusy}
+              onPress={() => { void beginRecipeEdit(recipe, true); }}
+            />
+          </View>
         )) : null}
         {matchingRecipes.length > 0 && matchingRecipeSuggestions.length === 0 ? matchingRecipes.map((recipe) => (
           <Button
@@ -1414,13 +1428,15 @@ export function CookScreen(props: CookScreenProps) {
           </View>
         ) : null}
 
-        <Text style={styles.sectionTitle}>{editingRecipe ? `Edit ${editingRecipe.name} · version ${editingRecipe.version}` : "Save a pantry recipe"}</Text>
+        <Text style={styles.sectionTitle}>{editingRecipe
+          ? `Edit ${editingRecipe.name} · version ${editingRecipe.version}`
+          : copyingRecipe ? `Copy ${copyingRecipe.name} as a new recipe` : "Save a pantry recipe"}</Text>
         {loadingRecipeEdit ? <Text style={styles.note}>Loading saved recipe…</Text> : null}
         {recipeEditError ? <Text style={styles.warningText}>{recipeEditError}</Text> : null}
-        {editingRecipe || loadingRecipeEdit ? (
+        {editingRecipe || copyingRecipe || loadingRecipeEdit ? (
           <Button label="Cancel recipe editing" secondary disabled={props.busy} onPress={resetRecipeForm} />
         ) : null}
-        {pantryProducts.length === 0 && !editingRecipe ? (
+        {pantryProducts.length === 0 && !editingRecipe && !copyingRecipe ? (
           <Text style={styles.empty}>Add pantry stock before saving a recipe.</Text>
         ) : (
           <>
@@ -1643,10 +1659,11 @@ export function CookScreen(props: CookScreenProps) {
                   name: recipeName.trim(),
                   servings,
                   ...(editingRecipe ? { editing: { id: editingRecipe.id, version: editingRecipe.version } } : {}),
+                  ...(copyingRecipe ? { creatingId: copyingRecipe.id } : {}),
                   ingredients: recipeIngredientDrafts.filter((ingredient): ingredient is NonNullable<typeof ingredient> => ingredient !== null),
                 });
                 if (result) void result.then((saved) => {
-                  if (saved && requestId === recipeEditRequestId.current && editingRecipe) resetRecipeForm();
+                  if (saved && requestId === recipeEditRequestId.current && (editingRecipe || copyingRecipe)) resetRecipeForm();
                 });
               }}
             />

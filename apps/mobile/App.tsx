@@ -1158,8 +1158,8 @@ function HouseholdApp(props: {
   function savePantryRecipe(draft: CookRecipeDraft): Promise<boolean> {
     return actionFeedback.runBusy(async () => {
       const generation = preparationReadGeneration.current;
-      const recipeId = draft.editing?.id ?? mobileRecipeId(draft.name);
-      let currentVersion = recipes.find((recipe) => recipe.id === recipeId)?.version ?? 0;
+      const recipeId = draft.editing?.id ?? draft.creatingId ?? mobileRecipeId(draft.name);
+      let currentVersion = draft.creatingId ? 0 : (recipes.find((recipe) => recipe.id === recipeId)?.version ?? 0);
       if (draft.editing) {
         const latest = (await fetchRecipes()).find((recipe) => recipe.id === recipeId);
         if (!latest || latest.version !== draft.editing.version) {
