@@ -1695,9 +1695,15 @@ test("cook can link prior ingredient use and deduct only the remaining amount fr
     reason: "prepared_dish_meal" as const,
     occurredAt: "2026-11-25T18:05:00.000Z",
   };
+  const linkedUse = {
+    ...priorUse,
+    id: "movement-linked",
+    occurredAt: "2026-11-25T18:07:00.000Z",
+    linkedPreparationId: "preparation-other",
+  };
   const futureUse = { ...priorUse, id: "movement-future", occurredAt: "2099-01-01T00:00:00.000Z" };
   const invalidDateUse = { ...priorUse, id: "movement-invalid-date", occurredAt: "invalid" };
-  const movements = [priorUse, reversal, reversedUse, mealUse, futureUse, invalidDateUse];
+  const movements = [priorUse, reversal, reversedUse, mealUse, linkedUse, futureUse, invalidDateUse];
   const preview = {
     recipe: { id: "recipe-linked", version: 1, name: "Linked bowl" },
     servings: 1,
@@ -1751,7 +1757,7 @@ test("cook can link prior ingredient use and deduct only the remaining amount fr
   expect(screen.queryByRole("button", {
     name: `Link prior use of 0.5× ${reversedUse.displayName} from ${reversedUse.occurredAt}`,
   })).toBeNull();
-  for (const ineligible of [mealUse, futureUse, invalidDateUse]) {
+  for (const ineligible of [mealUse, linkedUse, futureUse, invalidDateUse]) {
     expect(screen.queryByRole("button", {
       name: `Link prior use of 0.5× ${ineligible.displayName} from ${ineligible.occurredAt}`,
     })).toBeNull();
@@ -1760,7 +1766,7 @@ test("cook can link prior ingredient use and deduct only the remaining amount fr
   const preparationTime = Date.parse("2026-11-25T18:30:00.000Z");
   expect(eligiblePriorUseMovements(demand, movements, preparationTime).map((movement) => movement.id))
     .toEqual([priorUse.id]);
-  for (const ineligible of [reversedUse, mealUse, futureUse, invalidDateUse]) {
+  for (const ineligible of [reversedUse, mealUse, linkedUse, futureUse, invalidDateUse]) {
     expect(deriveCookInputs(preview, pantry, movements, {
       [JSON.stringify(demand.ingredientPath)]: ineligible.id,
     }, preparationTime)).toBeNull();
@@ -2523,10 +2529,14 @@ test("history shows stock reason and approximation only when evidence exists", (
     { id: "reason-3", operationId: "meal-op", kind: "consume", productId: "product-3", lotId: "lot-3",
       displayName: "Prepared meal", quantity: 1, unit: "piece", occurredAt: "2026-12-01T11:00:00Z",
       reason: "prepared_dish_meal" },
+    { id: "reason-4", operationId: "linked-op", kind: "consume", productId: "product-4", lotId: "lot-4",
+      displayName: "Linked flour", quantity: 0.5, unit: "g", occurredAt: "2026-12-01T12:00:00Z",
+      linkedPreparationId: "preparation-other" },
   ];
   render(<HistoryScreen matchingMetrics={null} purchases={[]} prices={[]} movements={movements} onBack={jest.fn()} />);
   expect(screen.getByText("Reason · Cooking")).toBeTruthy();
   expect(screen.getByText("Reason · Prepared dish meal")).toBeTruthy();
+  expect(screen.getByText("Already linked to a preparation")).toBeTruthy();
   expect(screen.getByText("Approximate quantity")).toBeTruthy();
   expect(screen.queryByText("Reason · Unspecified")).toBeNull();
 });

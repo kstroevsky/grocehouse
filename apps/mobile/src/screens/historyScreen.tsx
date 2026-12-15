@@ -227,6 +227,7 @@ function renderHistoryItem(
         <Text style={styles.note}>Location · {item.fromLocation || "Unassigned"} → {item.toLocation || "Unassigned"}</Text>
       ) : null}
       {item.reason ? <Text style={styles.note}>Reason · {movementReasonLabels[item.reason]}</Text> : null}
+      {item.linkedPreparationId ? <Text style={styles.note}>Already linked to a preparation</Text> : null}
       {item.approximate === true ? <Text style={styles.note}>Approximate quantity</Text> : null}
       {(["consume", "discard", "prepared_input"].includes(item.kind)
         && !item.reversesMovementId && !options.reversedIds.has(item.id)) ? (

@@ -215,6 +215,7 @@ export function eligiblePriorUseMovements(
   return movements.filter((movement) =>
     movement.kind === "consume" &&
     movement.reason !== "prepared_dish_meal" &&
+    !movement.linkedPreparationId &&
     movement.productId === demand.productId &&
     movement.unit === demand.required.unit &&
     movement.quantity > EPSILON &&
