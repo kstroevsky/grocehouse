@@ -146,6 +146,7 @@ export interface MovementItem {
   unit: "piece" | "g" | "ml";
   occurredAt: string;
   reversesMovementId?: string;
+  isReversed?: boolean;
   linkedPreparationId?: string;
   reason?: StockActionEvidence["reason"] | "prepared_dish_meal";
   approximate?: boolean;

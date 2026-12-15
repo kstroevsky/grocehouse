@@ -1663,6 +1663,7 @@ test("cook exposes stored substitutions from nested recipe ingredients", () => {
 
 test("cook can link prior ingredient use and deduct only the remaining amount from current stock", () => {
   const onCookRecipe = jest.fn();
+  const onLoadOlderRecordedUse = jest.fn();
   const pantry = [pantryItem(1)];
   const priorUse = {
     id: "movement-prior-use",
@@ -1703,6 +1704,8 @@ test("cook can link prior ingredient use and deduct only the remaining amount fr
   };
   const futureUse = { ...priorUse, id: "movement-future", occurredAt: "2099-01-01T00:00:00.000Z" };
   const invalidDateUse = { ...priorUse, id: "movement-invalid-date", occurredAt: "invalid" };
+  const olderUse = { ...priorUse, id: "movement-older-use", occurredAt: "2026-11-20T18:00:00.000Z" };
+  const backdatedReversedUse = { ...olderUse, id: "movement-backdated-reversed", isReversed: true };
   const movements = [priorUse, reversal, reversedUse, mealUse, linkedUse, futureUse, invalidDateUse];
   const preview = {
     recipe: { id: "recipe-linked", version: 1, name: "Linked bowl" },
@@ -1736,6 +1739,8 @@ test("cook can link prior ingredient use and deduct only the remaining amount fr
     <CookScreen
       pantry={pantry}
       movements={movements}
+      olderRecordedUseAvailable
+      onLoadOlderRecordedUse={onLoadOlderRecordedUse}
       recipes={[{ id: "recipe-linked", version: 1, name: "Linked bowl", servings: 1 }]}
       preparedDishes={[]}
       preview={preview}
@@ -1754,6 +1759,9 @@ test("cook can link prior ingredient use and deduct only the remaining amount fr
     />,
   );
 
+  fireEvent.press(screen.getByRole("button", { name: "Load older recorded use" }));
+  expect(onLoadOlderRecordedUse).toHaveBeenCalledTimes(1);
+
   expect(screen.queryByRole("button", {
     name: `Link prior use of 0.5× ${reversedUse.displayName} from ${reversedUse.occurredAt}`,
   })).toBeNull();
@@ -1766,6 +1774,11 @@ test("cook can link prior ingredient use and deduct only the remaining amount fr
   const preparationTime = Date.parse("2026-11-25T18:30:00.000Z");
   expect(eligiblePriorUseMovements(demand, movements, preparationTime).map((movement) => movement.id))
     .toEqual([priorUse.id]);
+  expect(eligiblePriorUseMovements(demand, [...movements, backdatedReversedUse], preparationTime).map((movement) => movement.id))
+    .toEqual([priorUse.id]);
+  expect(deriveCookInputs(preview, pantry, [...movements, backdatedReversedUse], {
+    [JSON.stringify(demand.ingredientPath)]: backdatedReversedUse.id,
+  }, preparationTime)).toBeNull();
   for (const ineligible of [reversedUse, mealUse, linkedUse, futureUse, invalidDateUse]) {
     expect(deriveCookInputs(preview, pantry, movements, {
       [JSON.stringify(demand.ingredientPath)]: ineligible.id,
@@ -1792,7 +1805,9 @@ test("cook can link prior ingredient use and deduct only the remaining amount fr
   view.rerender(
     <CookScreen
       pantry={pantry}
-      movements={[priorUse, reversal, reversedUse]}
+      movements={[priorUse, reversal, reversedUse, olderUse]}
+      olderRecordedUseCount={1}
+      olderRecordedUseAvailable={false}
       recipes={[{ id: "recipe-linked", version: 1, name: "Linked bowl", servings: 1 }]}
       preparedDishes={[]}
       preview={{ ...preview }}
@@ -1814,6 +1829,16 @@ test("cook can link prior ingredient use and deduct only the remaining amount fr
   expect(screen.getByRole("button", {
     name: `Link prior use of 0.5× ${priorUse.displayName} from ${priorUse.occurredAt}`,
   })).toBeTruthy();
+  expect(screen.getByText("1 older history movement loaded for ingredient selection.")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Load older recorded use" })).toBeNull();
+  fireEvent.press(screen.getByRole("button", {
+    name: `Link prior use of 0.5× ${olderUse.displayName} from ${olderUse.occurredAt}`,
+  }));
+  fireEvent.press(screen.getByRole("button", { name: "Cook Linked bowl" }));
+  expect(onCookRecipe).toHaveBeenLastCalledWith(expect.anything(), [
+    { ingredientPath: ["ingredient-1"], linkedMovementId: olderUse.id },
+    { ingredientPath: ["ingredient-1"], lotId: pantry[0].lotId, expectedRemaining: pantry[0].remaining, quantity: 0.5, unit: "piece" },
+  ]);
 });
 
 test("cook allocation accumulates repeated use of one lot across demands", () => {

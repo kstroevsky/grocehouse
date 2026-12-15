@@ -15,6 +15,7 @@ import {
   fetchHouseholdMembers,
   fetchHouseholdStatistics,
   fetchLotMovements,
+  fetchOlderMovements,
   fetchPriceHistoryPage,
   fetchOlderPrices,
   fetchShoppingIntents,
@@ -246,6 +247,20 @@ function HouseholdApp(props: {
   const priceHistoryPageLoadingRef = useRef(false);
   const receiptState = useMobileReceiptState();
   const householdState = useMobileHouseholdState();
+  const [olderCookMovementHistory, setOlderCookMovementHistory] = useState<{
+    movements: MovementItem[];
+    nextBeforeMovementId?: string | null;
+    loading: boolean;
+    error: string | null;
+  }>({ movements: [], loading: false, error: null });
+  const olderCookMovementRequestId = useRef(0);
+  const olderCookMovementLoadingRef = useRef(false);
+  const movementSnapshotSignature = JSON.stringify(householdState.movements);
+  useEffect(() => {
+    olderCookMovementRequestId.current += 1;
+    olderCookMovementLoadingRef.current = false;
+    setOlderCookMovementHistory({ movements: [], loading: false, error: null });
+  }, [movementSnapshotSignature]);
   const [minimumStockRules, setMinimumStockRules] = useState<MinimumStockRule[]>([]);
   const [shoppingIntents, setShoppingIntents] = useState<ShoppingIntent[]>([]);
   const [historyLinkedMovementIds, setHistoryLinkedMovementIds] = useState<string[] | null>(null);
@@ -700,6 +715,9 @@ function HouseholdApp(props: {
 
   function loadCookScreen(preserveRecipeDraft: boolean): void {
     const loadId = ++cookScreenLoadId.current;
+    olderCookMovementRequestId.current += 1;
+    olderCookMovementLoadingRef.current = false;
+    setOlderCookMovementHistory({ movements: [], loading: false, error: null });
     preparedDishHistoryRequestId.current += 1;
     const completedRequestId = ++completedDishesPageRequestId.current;
     const completedSearch = completedDishesSearchRef.current;
@@ -762,6 +780,45 @@ function HouseholdApp(props: {
         setRecipeSuggestions(suggestions);
         return;
       }
+    });
+  }
+
+  function loadOlderCookMovements(): void {
+    if (olderCookMovementLoadingRef.current || olderCookMovementHistory.nextBeforeMovementId === null ||
+        householdState.movements.length < 100) return;
+    const before = olderCookMovementHistory.nextBeforeMovementId
+      ?? householdState.movements[householdState.movements.length - 1]?.id;
+    if (!before) return;
+    const requestId = ++olderCookMovementRequestId.current;
+    const loadId = cookScreenLoadId.current;
+    const generation = preparationReadGeneration.current;
+    olderCookMovementLoadingRef.current = true;
+    setOlderCookMovementHistory((current) => ({ ...current, loading: true, error: null }));
+    void fetchOlderMovements(before).then(
+      (page) => {
+        if (requestId !== olderCookMovementRequestId.current || loadId !== cookScreenLoadId.current ||
+            generation !== preparationReadGeneration.current || screenRef.current !== "cook") return;
+        setOlderCookMovementHistory((current) => {
+          const knownIds = new Set([...householdState.movements, ...current.movements].map((movement) => movement.id));
+          return {
+            ...current,
+            movements: [...current.movements, ...page.movements.filter((movement) => !knownIds.has(movement.id))],
+            nextBeforeMovementId: page.nextBeforeMovementId ?? null,
+          };
+        });
+      },
+      (error: unknown) => {
+        if (requestId !== olderCookMovementRequestId.current || loadId !== cookScreenLoadId.current ||
+            generation !== preparationReadGeneration.current || screenRef.current !== "cook") return;
+        setOlderCookMovementHistory((current) => ({
+          ...current,
+          error: error instanceof Error ? error.message : "Could not fetch movement history.",
+        }));
+      },
+    ).finally(() => {
+      if (requestId !== olderCookMovementRequestId.current) return;
+      olderCookMovementLoadingRef.current = false;
+      setOlderCookMovementHistory((current) => ({ ...current, loading: false }));
     });
   }
 
@@ -1331,7 +1388,12 @@ function HouseholdApp(props: {
   if (screen === "cook") {
     return <CookScreen
       pantry={householdState.pantry}
-      movements={householdState.movements}
+      movements={[...householdState.movements, ...olderCookMovementHistory.movements]}
+      olderRecordedUseAvailable={householdState.movements.length >= 100 && olderCookMovementHistory.nextBeforeMovementId !== null}
+      olderRecordedUseLoading={olderCookMovementHistory.loading}
+      olderRecordedUseError={olderCookMovementHistory.error}
+      olderRecordedUseCount={olderCookMovementHistory.movements.length}
+      onLoadOlderRecordedUse={loadOlderCookMovements}
       recipes={recipes}
       recipeSuggestions={recipeSuggestions}
       preparedDishes={preparedDishes}

@@ -283,24 +283,31 @@ function movementEvidence(metadata: unknown): {
   };
 }
 
-export async function historyMovements(db: DatabaseSession, householdId: string) {
-  const result = await db.query<{
-    id: string;
-    kind: string;
-    operation_id: string;
-    lot_id: string;
-    product_id: string;
-    display_name: string;
-    quantity: number | string;
-    normalized_unit: "piece" | "g" | "ml";
-    occurred_at: string | Date;
-    reverses_movement_id: string | null;
-    linked_preparation_id: string | null;
-    metadata: unknown;
-  } & Record<string, unknown>>(
+type HistoryMovementRow = {
+  id: string;
+  kind: string;
+  operation_id: string;
+  lot_id: string;
+  product_id: string;
+  display_name: string;
+  quantity: number | string;
+  normalized_unit: "piece" | "g" | "ml";
+  occurred_at: string | Date;
+  reverses_movement_id: string | null;
+  is_reversed?: boolean;
+  linked_preparation_id: string | null;
+  metadata: unknown;
+} & Record<string, unknown>;
+
+async function householdMovementRows(db: DatabaseSession, householdId: string, beforeMovementId?: string) {
+  const paging = beforeMovementId !== undefined;
+  const result = await db.query<HistoryMovementRow>(
     `SELECT m.id, m.kind, coalesce(oi.client_operation_id, m.operation_id) AS operation_id,
             m.lot_id, l.product_id, p.display_name,
             m.quantity, m.normalized_unit, m.occurred_at, m.reverses_movement_id, m.metadata,
+            EXISTS (SELECT 1 FROM stock_movements reversal
+                     WHERE reversal.household_id=m.household_id
+                       AND reversal.reverses_movement_id=m.id) AS is_reversed,
             preparation.id AS linked_preparation_id
        FROM stock_movements m
        JOIN stock_lots l ON l.id=m.lot_id
@@ -310,11 +317,19 @@ export async function historyMovements(db: DatabaseSession, householdId: string)
        LEFT JOIN recipe_preparations preparation ON preparation.id=linked.preparation_id
          AND preparation.household_id=m.household_id
       WHERE m.household_id=$1
+        ${paging ? `AND (m.occurred_at, m.id) < (
+          SELECT cursor.occurred_at, cursor.id FROM stock_movements cursor
+           WHERE cursor.household_id=$1 AND cursor.id=$2
+        )` : ""}
       ORDER BY m.occurred_at DESC, m.id DESC
-      LIMIT 100`,
-    [householdId],
+      LIMIT ${paging ? 51 : 100}`,
+    paging ? [householdId, beforeMovementId] : [householdId],
   );
-  return result.rows.map((row) => ({
+  return result.rows;
+}
+
+function movementHistoryEntry(row: HistoryMovementRow) {
+  return {
     id: row.id,
     kind: row.kind,
     operationId: row.operation_id,
@@ -325,9 +340,25 @@ export async function historyMovements(db: DatabaseSession, householdId: string)
     unit: row.normalized_unit,
     occurredAt: iso(row.occurred_at),
     reversesMovementId: row.reverses_movement_id ?? undefined,
+    ...(row.is_reversed ? { isReversed: true } : {}),
     ...(row.linked_preparation_id ? { linkedPreparationId: row.linked_preparation_id } : {}),
     ...movementEvidence(row.metadata),
-  }));
+  };
+}
+
+export async function historyMovements(db: DatabaseSession, householdId: string) {
+  return (await householdMovementRows(db, householdId)).map(movementHistoryEntry);
+}
+
+/** Page older movements after the last item in the 100-item household snapshot. */
+export async function historyMovementsPage(db: DatabaseSession, householdId: string, beforeMovementId: string) {
+  const rows = await householdMovementRows(db, householdId, beforeMovementId);
+  const hasMore = rows.length > 50;
+  const page = rows.slice(0, 50);
+  return {
+    movements: page.map(movementHistoryEntry),
+    nextBeforeMovementId: hasMore ? page[page.length - 1]?.id : undefined,
+  };
 }
 
 /** Page a single lot's immutable movement ledger using its last movement as a cursor. */

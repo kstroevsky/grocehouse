@@ -30,6 +30,7 @@ import {
   fetchHouseholdTransferImport,
   fetchHouseholdStatistics,
   fetchLotMovements,
+  fetchOlderMovements,
   fetchOlderPrices,
   fetchPriceHistoryPage,
   fetchHouseholdPantrySync,
@@ -186,6 +187,16 @@ test("lot movement history fetches cursor pages with URL-encoded lot and cursor 
     assert.ok(String(requests[0].input).includes("/lots/lot%2Fone/movements"));
     assert.equal(requestUrl(requests[1]).searchParams.get("before"), "move/#2");
     assert.equal(requests[0].init?.method, undefined);
+  });
+});
+
+test("older household movements retain page metadata and encode the movement cursor", async () => {
+  const page = { movements: [{ id: "older" }], nextBeforeMovementId: "next-movement" };
+  await withFetch(() => jsonResponse(page), async (requests) => {
+    assert.deepEqual(await fetchOlderMovements("movement/#100"), page);
+    assert.equal(requests.length, 1);
+    assert.ok(requestUrl(requests[0]).pathname.endsWith("/history/movements"));
+    assert.equal(requestUrl(requests[0]).searchParams.get("before"), "movement/#100");
   });
 });
 

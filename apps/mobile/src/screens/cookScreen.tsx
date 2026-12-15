@@ -44,6 +44,11 @@ export interface PreparedDishMealDraft {
 interface CookScreenProps {
   pantry: PantryItem[];
   movements: MovementItem[];
+  olderRecordedUseAvailable?: boolean;
+  olderRecordedUseLoading?: boolean;
+  olderRecordedUseError?: string | null;
+  olderRecordedUseCount?: number;
+  onLoadOlderRecordedUse?(): void;
   recipes: RecipeSummary[];
   recipeSuggestions?: RecipePreview[];
   preparedDishes: PreparedDishSummary[];
@@ -215,6 +220,7 @@ export function eligiblePriorUseMovements(
   return movements.filter((movement) =>
     movement.kind === "consume" &&
     movement.reason !== "prepared_dish_meal" &&
+    !movement.isReversed &&
     !movement.linkedPreparationId &&
     movement.productId === demand.productId &&
     movement.unit === demand.required.unit &&
@@ -1061,6 +1067,21 @@ export function CookScreen(props: CookScreenProps) {
                 </View>
               );
             })}
+            {props.olderRecordedUseCount ? (
+              <Text style={styles.note}>{props.olderRecordedUseCount} older history movement{props.olderRecordedUseCount === 1 ? "" : "s"} loaded for ingredient selection.</Text>
+            ) : null}
+            {props.olderRecordedUseError ? (
+              <Text style={styles.error}>Could not load older recorded use: {props.olderRecordedUseError}</Text>
+            ) : null}
+            {props.olderRecordedUseLoading ? <Text style={styles.note}>Loading older recorded use…</Text> : null}
+            {props.olderRecordedUseAvailable && props.onLoadOlderRecordedUse ? (
+              <Button
+                label="Load older recorded use"
+                secondary
+                disabled={props.busy || props.olderRecordedUseLoading}
+                onPress={props.onLoadOlderRecordedUse}
+              />
+            ) : null}
             {reviewedPreviewDirty || reviewedServingsDirty ? (
               <Button
                 label={reviewedServingsDirty

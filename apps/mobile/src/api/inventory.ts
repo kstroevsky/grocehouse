@@ -16,6 +16,13 @@ export async function fetchMovements(): Promise<MovementItem[]> {
   return (await requestJson<{ movements: MovementItem[] }>("/history/movements")).movements;
 }
 
+export async function fetchOlderMovements(beforeMovementId: string): Promise<{
+  movements: MovementItem[];
+  nextBeforeMovementId?: string;
+}> {
+  return requestJson(`/history/movements?before=${encodeURIComponent(beforeMovementId)}`);
+}
+
 export async function fetchLotMovements(lotId: string, beforeMovementId?: string): Promise<{
   movements: MovementItem[];
   nextBeforeMovementId?: string;
