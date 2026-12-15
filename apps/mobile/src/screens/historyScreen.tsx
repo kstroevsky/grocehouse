@@ -230,7 +230,7 @@ function renderHistoryItem(
       {item.linkedPreparationId ? <Text style={styles.note}>Already linked to a preparation</Text> : null}
       {item.approximate === true ? <Text style={styles.note}>Approximate quantity</Text> : null}
       {(["consume", "discard", "prepared_input"].includes(item.kind)
-        && !item.reversesMovementId && !options.reversedIds.has(item.id)) ? (
+        && !item.reversesMovementId && !item.isReversed && !options.reversedIds.has(item.id)) ? (
         options.linkedIds.has(item.id) ? (
           <Text style={styles.note}>Replacement already requested from this movement</Text>
         ) : options.onAddReplacement ? (
@@ -256,6 +256,11 @@ export function HistoryScreen(props: {
   purchases: PurchaseItem[];
   prices: PriceHistoryItem[];
   movements: MovementItem[];
+  olderMovementsAvailable?: boolean;
+  olderMovementsLoading?: boolean;
+  olderMovementsError?: string | null;
+  olderMovementsCount?: number;
+  onLoadOlderMovements?: () => void;
   shoppingIntents?: readonly ShoppingIntent[];
   // Null means the complete (including resolved) source-link lookup is pending or failed.
   linkedMovementIds?: readonly string[] | null;
@@ -350,6 +355,19 @@ export function HistoryScreen(props: {
                   ? <Button label="Load older paid prices" secondary onPress={props.onLoadOlderPrices} disabled={props.olderPricesLoading} /> : null}
                 {props.olderPricesLoading ? <Text style={styles.note}>Loading older paid prices…</Text> : null}
                 {props.olderPricesError ? <Text style={styles.error}>Could not load older paid prices: {props.olderPricesError}</Text> : null}
+              </View>
+            ) : null}
+            {!props.statisticsOnly && !props.lotFocus ? (
+              <View style={{ gap: 6 }}>
+                <Text style={styles.note}>{props.movements.length} household movement{props.movements.length === 1 ? "" : "s"} currently loaded.</Text>
+                {props.olderMovementsCount ? (
+                  <Text style={styles.note}>{props.olderMovementsCount} older history movement{props.olderMovementsCount === 1 ? "" : "s"} loaded.</Text>
+                ) : null}
+                {props.olderMovementsLoading ? <Text style={styles.note}>Loading older movements…</Text> : null}
+                {props.olderMovementsError ? <Text style={styles.error}>Could not load older movements: {props.olderMovementsError}</Text> : null}
+                {props.olderMovementsAvailable && props.onLoadOlderMovements ? (
+                  <Button label="Load older movements" secondary disabled={props.olderMovementsLoading} onPress={props.onLoadOlderMovements} />
+                ) : null}
               </View>
             ) : null}
             {props.lotFocus && !props.statisticsOnly ? (

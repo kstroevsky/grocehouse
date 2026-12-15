@@ -2515,6 +2515,44 @@ test("history can load older paid prices without clearing the active search or m
   expect(screen.queryByRole("button", { name: "Load older paid prices" })).toBeNull();
 });
 
+test("household history loads older movements and respects reversal flags across pages", () => {
+  const onLoadOlderMovements = jest.fn();
+  const recent: MovementItem = {
+    id: "recent-consumption", operationId: "recent-operation", kind: "consume", lotId: "lot-flour",
+    productId: "flour", displayName: "Fresh flour", quantity: 50, unit: "g",
+    occurredAt: "2026-12-15T10:00:00Z",
+  };
+  const older: MovementItem = {
+    ...recent, id: "old-consumption", operationId: "old-operation",
+    displayName: "Old flour", occurredAt: "2026-11-15T10:00:00Z", isReversed: true,
+  };
+  const props = {
+    matchingMetrics: null, purchases: [], prices: [], movements: [recent, older],
+    onBack: jest.fn(), onLoadOlderMovements, olderMovementsAvailable: true,
+    olderMovementsCount: 1, onAddReplacement: jest.fn(), linkedMovementIds: [],
+  };
+  const view = render(<HistoryScreen {...props} />);
+  expect(screen.getByText("2 household movements currently loaded.")).toBeTruthy();
+  expect(screen.getByText("1 older history movement loaded.")).toBeTruthy();
+  expect(screen.getByText("consume · Old flour")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Add replacement for Fresh flour to Shopping" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Add replacement for Old flour to Shopping" })).toBeNull();
+  fireEvent.press(screen.getByRole("button", { name: "Load older movements" }));
+  expect(onLoadOlderMovements).toHaveBeenCalledTimes(1);
+
+  view.rerender(<HistoryScreen {...props} olderMovementsLoading olderMovementsError="Offline" />);
+  expect(screen.getByText("Loading older movements…")).toBeTruthy();
+  expect(screen.getByText("Could not load older movements: Offline")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Load older movements" })).toBeDisabled();
+
+  view.rerender(<HistoryScreen {...props} olderMovementsAvailable={false} olderMovementsError={null} />);
+  expect(screen.queryByRole("button", { name: "Load older movements" })).toBeNull();
+  expect(screen.getByText("consume · Old flour")).toBeTruthy();
+
+  view.rerender(<HistoryScreen {...props} lotFocus={{ lotId: "lot-flour", displayName: "Flour" }} />);
+  expect(screen.queryByRole("button", { name: "Load older movements" })).toBeNull();
+});
+
 test("history filters movement records by selected lot and can return to all history", () => {
   const movement = (id: string, lotId: string, kind: string): MovementItem => ({
     id, kind, lotId, operationId: `operation-${id}`, productId: "product-milk",
