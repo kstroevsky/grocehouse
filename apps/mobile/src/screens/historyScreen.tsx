@@ -29,6 +29,7 @@ const movementReasonLabels = {
   spoilage: "Spoilage",
   waste: "Waste",
   other: "Other",
+  prepared_dish_meal: "Prepared dish meal",
 } as const;
 
 function matchingCorrectionsPerSession(metrics: MatchingMetricsCohort): string {

@@ -14,7 +14,7 @@ import { ReceiptIntakeScreen } from "../receiptIntakeScreen";
 import { ReceiptReviewScreen } from "../receiptReviewScreen";
 import { ReceiptQuantityEditor } from "../../receipts/review/receiptQuantityEditor";
 import { StocktakeScreen } from "../stocktakeScreen";
-import { CookScreen, deriveCookInputs, rankRecipeSuggestions } from "../cookScreen";
+import { CookScreen, deriveCookInputs, eligiblePriorUseMovements, rankRecipeSuggestions } from "../cookScreen";
 import { HouseholdTransferScreen } from "../householdTransferScreen";
 
 jest.mock("expo-camera", () => {
@@ -1689,6 +1689,15 @@ test("cook can link prior ingredient use and deduct only the remaining amount fr
     quantity: 0.5,
     reversesMovementId: reversedUse.id,
   };
+  const mealUse = {
+    ...priorUse,
+    id: "movement-meal",
+    reason: "prepared_dish_meal" as const,
+    occurredAt: "2026-11-25T18:05:00.000Z",
+  };
+  const futureUse = { ...priorUse, id: "movement-future", occurredAt: "2099-01-01T00:00:00.000Z" };
+  const invalidDateUse = { ...priorUse, id: "movement-invalid-date", occurredAt: "invalid" };
+  const movements = [priorUse, reversal, reversedUse, mealUse, futureUse, invalidDateUse];
   const preview = {
     recipe: { id: "recipe-linked", version: 1, name: "Linked bowl" },
     servings: 1,
@@ -1720,7 +1729,7 @@ test("cook can link prior ingredient use and deduct only the remaining amount fr
   const view = render(
     <CookScreen
       pantry={pantry}
-      movements={[priorUse, reversal, reversedUse]}
+      movements={movements}
       recipes={[{ id: "recipe-linked", version: 1, name: "Linked bowl", servings: 1 }]}
       preparedDishes={[]}
       preview={preview}
@@ -1742,6 +1751,20 @@ test("cook can link prior ingredient use and deduct only the remaining amount fr
   expect(screen.queryByRole("button", {
     name: `Link prior use of 0.5× ${reversedUse.displayName} from ${reversedUse.occurredAt}`,
   })).toBeNull();
+  for (const ineligible of [mealUse, futureUse, invalidDateUse]) {
+    expect(screen.queryByRole("button", {
+      name: `Link prior use of 0.5× ${ineligible.displayName} from ${ineligible.occurredAt}`,
+    })).toBeNull();
+  }
+  const demand = preview.availability.demands[0];
+  const preparationTime = Date.parse("2026-11-25T18:30:00.000Z");
+  expect(eligiblePriorUseMovements(demand, movements, preparationTime).map((movement) => movement.id))
+    .toEqual([priorUse.id]);
+  for (const ineligible of [reversedUse, mealUse, futureUse, invalidDateUse]) {
+    expect(deriveCookInputs(preview, pantry, movements, {
+      [JSON.stringify(demand.ingredientPath)]: ineligible.id,
+    }, preparationTime)).toBeNull();
+  }
   fireEvent.press(screen.getByRole("button", {
     name: `Link prior use of 0.5× ${priorUse.displayName} from ${priorUse.occurredAt}`,
   }));
@@ -2497,9 +2520,13 @@ test("history shows stock reason and approximation only when evidence exists", (
       reason: "cooking", approximate: true },
     { id: "reason-2", operationId: "legacy-op", kind: "discard", productId: "product-2", lotId: "lot-2",
       displayName: "Flour", quantity: 1, unit: "g", occurredAt: "2026-12-01T09:00:00Z" },
+    { id: "reason-3", operationId: "meal-op", kind: "consume", productId: "product-3", lotId: "lot-3",
+      displayName: "Prepared meal", quantity: 1, unit: "piece", occurredAt: "2026-12-01T11:00:00Z",
+      reason: "prepared_dish_meal" },
   ];
   render(<HistoryScreen matchingMetrics={null} purchases={[]} prices={[]} movements={movements} onBack={jest.fn()} />);
   expect(screen.getByText("Reason · Cooking")).toBeTruthy();
+  expect(screen.getByText("Reason · Prepared dish meal")).toBeTruthy();
   expect(screen.getByText("Approximate quantity")).toBeTruthy();
   expect(screen.queryByText("Reason · Unspecified")).toBeNull();
 });

@@ -209,14 +209,18 @@ function reversedMovementIds(movements: readonly MovementItem[]): Set<string> {
 export function eligiblePriorUseMovements(
   demand: RecipePreview["availability"]["demands"][number],
   movements: readonly MovementItem[],
+  preparationTime = Date.now(),
 ): MovementItem[] {
   const reversed = reversedMovementIds(movements);
   return movements.filter((movement) =>
     movement.kind === "consume" &&
+    movement.reason !== "prepared_dish_meal" &&
     movement.productId === demand.productId &&
     movement.unit === demand.required.unit &&
     movement.quantity > EPSILON &&
     movement.quantity - demand.required.value <= EPSILON &&
+    Number.isFinite(Date.parse(movement.occurredAt)) &&
+    Date.parse(movement.occurredAt) <= preparationTime &&
     !reversed.has(movement.id)
   );
 }
@@ -226,11 +230,11 @@ export function deriveCookInputs(
   pantry: PantryItem[],
   movements: readonly MovementItem[] = [],
   linkedMovementByPath: Readonly<Record<string, string>> = {},
+  preparationTime = Date.now(),
 ): RecipeCookInput[] | null {
   if (preview.availability.issues.length > 0) return null;
   const pantryByLot = new Map(pantry.map((item) => [item.lotId, item]));
   const movementById = new Map(movements.map((movement) => [movement.id, movement]));
-  const reversed = reversedMovementIds(movements);
   const linkedMovementIds = new Set<string>();
   const deductionsByLot = new Map<string, number>();
   const inputs: RecipeCookInput[] = [];
@@ -242,12 +246,7 @@ export function deriveCookInputs(
       const movement = movementById.get(linkedMovementId);
       if (
         !movement ||
-        movement.kind !== "consume" ||
-        movement.productId !== demand.productId ||
-        movement.unit !== demand.required.unit ||
-        movement.quantity <= EPSILON ||
-        movement.quantity - needed > EPSILON ||
-        reversed.has(movement.id) ||
+        !eligiblePriorUseMovements(demand, movements, preparationTime).some((candidate) => candidate.id === movement.id) ||
         linkedMovementIds.has(movement.id)
       ) return null;
       linkedMovementIds.add(movement.id);
