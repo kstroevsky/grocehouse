@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react-native";
-import { fetchPurchaseDetail, type PurchaseDetail, type PurchaseItem } from "../../api";
+import { fetchPurchaseDetail, type PriceHistoryItem, type PurchaseDetail, type PurchaseItem } from "../../api";
 import { HistoryScreen } from "../historyScreen";
 
 jest.mock("../../api", () => ({ ...jest.requireActual("../../api"), fetchPurchaseDetail: jest.fn() }));
@@ -22,6 +22,17 @@ function detail(id: string, rawText: string): PurchaseDetail {
 function showHistory(purchaseSnapshotGeneration = 0) {
   return <HistoryScreen purchases={purchases} prices={[]} movements={[]}
     matchingMetrics={null} purchaseSnapshotGeneration={purchaseSnapshotGeneration} onBack={() => undefined} />;
+}
+
+const price: PriceHistoryItem = {
+  id: "price-a", purchaseId: "purchase-a", purchaseLineId: "purchase-a-line", productId: "product-a",
+  displayName: "Apples", rawText: "APPLES", storeName: "First Market",
+  observedAt: "2026-12-01T10:00:00Z", paidMinor: 100, currency: "EUR",
+  basis: { kind: "line", paid: { minor: 100, currency: "EUR" } },
+};
+
+function showPriceHistory(prices: PriceHistoryItem[] = [price]) {
+  return <HistoryScreen purchases={[]} prices={prices} movements={[]} matchingMetrics={null} onBack={() => undefined} />;
 }
 
 afterEach(() => fetchDetailMock.mockReset());
@@ -65,4 +76,54 @@ test("retries failed detail reads and invalidates responses when the household s
   view.rerender(showHistory(1));
   await waitFor(() => expect(screen.getByText("1. NEW SNAPSHOT ITEM")).toBeTruthy());
   expect(screen.queryByText("1. RETRIED ITEM")).toBeNull();
+});
+
+test("opens the exact confirmed source line from price history when its purchase is outside loaded pages", async () => {
+  fetchDetailMock.mockResolvedValue(detail("purchase-a", "SAVED APPLES"));
+  render(showPriceHistory());
+  fireEvent.press(screen.getByRole("button", { name: "View source purchase line for Apples" }));
+  await waitFor(() => expect(screen.getByText("1. SAVED APPLES")).toBeTruthy());
+  expect(screen.getByText(/Source purchase · First Market/)).toBeTruthy();
+  expect(screen.getByText("Recorded quantity · 2×")).toBeTruthy();
+  expect(fetchDetailMock).toHaveBeenCalledWith("purchase-a");
+  fireEvent.press(screen.getByRole("button", { name: "Hide source line for Apples" }));
+  expect(screen.queryByText("1. SAVED APPLES")).toBeNull();
+});
+
+test("price history exposes only the matching line, and older cached prices remain readable", async () => {
+  fetchDetailMock.mockResolvedValue({ ...detail("purchase-a", "SAVED APPLES"), lines: [
+    ...detail("purchase-a", "SAVED APPLES").lines,
+    { ...detail("purchase-a", "SAVED PEARS").lines[0]!, id: "purchase-a-other", sequence: 2 },
+  ] });
+  render(showPriceHistory([
+    { ...price, id: "legacy-price", purchaseId: undefined, displayName: "Old price" },
+    price,
+    { ...price, id: "price-b", purchaseLineId: "purchase-a-other", displayName: "Pears" },
+  ]));
+  expect(screen.queryByRole("button", { name: "View source purchase line for Old price" })).toBeNull();
+  fireEvent.press(screen.getByRole("button", { name: "View source purchase line for Apples" }));
+  await waitFor(() => expect(screen.getByText("1. SAVED APPLES")).toBeTruthy());
+  expect(screen.queryByText("2. SAVED PEARS")).toBeNull();
+  fireEvent.press(screen.getByRole("button", { name: "View source purchase line for Pears" }));
+  expect(screen.queryByText("1. SAVED APPLES")).toBeNull();
+  expect(screen.getByText("2. SAVED PEARS")).toBeTruthy();
+  expect(fetchDetailMock).toHaveBeenCalledTimes(1);
+});
+
+test("price source reads support retry and ignore a response after collapse", async () => {
+  let resolveLate: (value: PurchaseDetail) => void = () => undefined;
+  fetchDetailMock.mockRejectedValueOnce(new Error("Offline"))
+    .mockResolvedValueOnce(detail("purchase-a", "RECOVERED APPLES"))
+    .mockImplementationOnce(() => new Promise((resolve) => { resolveLate = resolve; }));
+  render(showPriceHistory());
+  fireEvent.press(screen.getByRole("button", { name: "View source purchase line for Apples" }));
+  await waitFor(() => expect(screen.getByText("Could not load source purchase line: Offline")).toBeTruthy());
+  fireEvent.press(screen.getByRole("button", { name: "Retry source purchase line" }));
+  await waitFor(() => expect(screen.getByText("1. RECOVERED APPLES")).toBeTruthy());
+  fireEvent.press(screen.getByRole("button", { name: "Hide source line for Apples" }));
+  fireEvent.press(screen.getByRole("button", { name: "View source purchase line for Apples" }));
+  fireEvent.press(screen.getByRole("button", { name: "Hide source line for Apples" }));
+  await act(async () => { resolveLate(detail("purchase-a", "STALE APPLES")); });
+  expect(screen.queryByText("1. STALE APPLES")).toBeNull();
+  expect(fetchDetailMock).toHaveBeenCalledTimes(3);
 });

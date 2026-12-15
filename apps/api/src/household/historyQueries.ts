@@ -982,6 +982,7 @@ export async function historyPricesPage(db: DatabaseSession, householdId: string
   const result = await db.query<{
     id: string;
     purchase_line_id: string;
+    purchase_id: string;
     product_id: string;
     display_name: string;
     raw_text: string;
@@ -991,7 +992,7 @@ export async function historyPricesPage(db: DatabaseSession, householdId: string
     currency: "EUR";
     basis_json: PriceBasis | string;
   } & Record<string, unknown>>(
-    `SELECT po.id, po.purchase_line_id, po.product_id, p.display_name, pl.raw_text,
+    `SELECT po.id, po.purchase_line_id, pl.purchase_id, po.product_id, p.display_name, pl.raw_text,
             po.store_name, po.observed_at, po.paid_minor, po.currency, po.basis_json
        FROM price_observations po
        JOIN products p ON p.id=po.product_id
@@ -1010,6 +1011,7 @@ export async function historyPricesPage(db: DatabaseSession, householdId: string
     prices: rows.map((row) => ({
       id: row.id,
       purchaseLineId: row.purchase_line_id,
+      purchaseId: row.purchase_id,
       productId: row.product_id,
       displayName: row.display_name,
       rawText: row.raw_text,

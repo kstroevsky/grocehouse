@@ -15,6 +15,7 @@ import type {
   PriceHistoryItem,
   PurchaseItem,
   PurchaseDetail,
+  PurchaseLineDetail,
   ShoppingIntent,
 } from "../api";
 import { fetchPurchaseDetail } from "../api";
@@ -194,21 +195,37 @@ function movementOccurredAtLabel(occurredAt: string): string | null {
   return Number.isFinite(date.getTime()) ? date.toLocaleString("de-DE") : null;
 }
 
+function renderConfirmedPurchaseLine(line: PurchaseLineDetail) {
+  return (
+    <View key={line.id} style={{ gap: 2, paddingVertical: 6 }}>
+      <Text style={styles.strong}>{line.sequence}. {line.rawText}</Text>
+      <Text>{euro(line.paidMinor)} · {line.role}</Text>
+      {line.productName ? <Text style={styles.note}>Product · {line.productName}</Text> : null}
+      {line.acquisitionQuantity !== undefined && line.acquisitionUnit
+        ? <Text style={styles.note}>Recorded quantity · {quantity(line.acquisitionQuantity, line.acquisitionUnit)}</Text> : null}
+      {line.packageQuantity !== undefined && line.packageUnit
+        ? <Text style={styles.note}>Package · {quantity(line.packageQuantity, line.packageUnit)}</Text> : null}
+    </View>
+  );
+}
+
 function renderHistoryItem(
   item: HistoryItem,
-  options: { onAddReplacement?: (movementId: string) => void; busy?: boolean; reversedIds: ReadonlySet<string>; linkedIds: ReadonlySet<string>; previousPriceLabels: ReadonlyMap<string, string>; selectedPurchaseId?: string | null; purchaseDetail?: PurchaseDetail | null; purchaseDetailLoading?: boolean; purchaseDetailError?: string | null; onTogglePurchase?: (purchaseId: string) => void; onRetryPurchase?: () => void },
+  options: { onAddReplacement?: (movementId: string) => void; busy?: boolean; reversedIds: ReadonlySet<string>; linkedIds: ReadonlySet<string>; previousPriceLabels: ReadonlyMap<string, string>; selectedPurchaseId?: string | null; selectedPriceId?: string | null; purchaseDetail?: PurchaseDetail | null; purchaseDetailLoading?: boolean; purchaseDetailError?: string | null; onTogglePurchase?: (purchaseId: string) => void; onTogglePriceSource?: (priceId: string, purchaseId: string) => void; onRetryPurchase?: () => void },
 ) {
   if ("receiptDraftId" in item) {
+    const expanded = !options.selectedPriceId && options.selectedPurchaseId === item.id;
+    const expandedDetail = options.purchaseDetail?.purchase.id === item.id ? options.purchaseDetail : null;
     return (
       <View style={styles.card}>
         <Text style={styles.strong}>{item.storeName}</Text>
         <Text>{euro(item.printedTotalMinor)} · {item.lineCount} lines</Text>
         <Text style={styles.note}>Purchased · {movementOccurredAtLabel(item.purchasedAt) ?? item.purchasedAt}</Text>
         {options.onTogglePurchase ? (
-          <Button label={options.selectedPurchaseId === item.id ? "Hide purchase lines" : "View purchase lines"} secondary
+          <Button label={expanded ? "Hide purchase lines" : "View purchase lines"} secondary
             onPress={() => options.onTogglePurchase?.(item.id)} />
         ) : null}
-        {options.selectedPurchaseId === item.id ? (
+        {expanded ? (
           <View style={{ gap: 6 }}>
             {options.purchaseDetailLoading ? <Text style={styles.note}>Loading confirmed purchase lines…</Text> : null}
             {options.purchaseDetailError ? (
@@ -217,20 +234,10 @@ function renderHistoryItem(
                 <Button label="Retry purchase lines" secondary onPress={options.onRetryPurchase ?? (() => undefined)} />
               </View>
             ) : null}
-            {options.purchaseDetail?.purchase.id === item.id && !options.purchaseDetailLoading && !options.purchaseDetailError ? (
-              options.purchaseDetail.lines.length === 0
+            {expandedDetail && !options.purchaseDetailLoading && !options.purchaseDetailError ? (
+              expandedDetail.lines.length === 0
                 ? <Text style={styles.note}>No confirmed lines recorded.</Text>
-                : options.purchaseDetail.lines.map((line) => (
-                  <View key={line.id} style={{ gap: 2, paddingVertical: 6 }}>
-                    <Text style={styles.strong}>{line.sequence}. {line.rawText}</Text>
-                    <Text>{euro(line.paidMinor)} · {line.role}</Text>
-                    {line.productName ? <Text style={styles.note}>Product · {line.productName}</Text> : null}
-                    {line.acquisitionQuantity !== undefined && line.acquisitionUnit
-                      ? <Text style={styles.note}>Recorded quantity · {quantity(line.acquisitionQuantity, line.acquisitionUnit)}</Text> : null}
-                    {line.packageQuantity !== undefined && line.packageUnit
-                      ? <Text style={styles.note}>Package · {quantity(line.packageQuantity, line.packageUnit)}</Text> : null}
-                  </View>
-                ))
+                : expandedDetail.lines.map(renderConfirmedPurchaseLine)
             ) : null}
           </View>
         ) : null}
@@ -240,6 +247,10 @@ function renderHistoryItem(
 
   if ("purchaseLineId" in item) {
     const unitPrice = paidUnitPriceLabel(item);
+    const sourceExpanded = options.selectedPriceId === item.id && options.selectedPurchaseId === item.purchaseId;
+    const sourceDetail = sourceExpanded && options.purchaseDetail?.purchase.id === item.purchaseId
+      ? options.purchaseDetail : null;
+    const sourceLine = sourceDetail?.lines.find((line) => line.id === item.purchaseLineId);
     return (
       <View style={styles.card}>
         <View style={styles.itemHeader}>
@@ -252,6 +263,27 @@ function renderHistoryItem(
         <Text style={styles.note}>Basis · {priceBasisLabel(item)}</Text>
         {unitPrice ? <Text style={styles.note}>Unit price from recorded basis · {unitPrice}</Text> : null}
         {options.previousPriceLabels.get(item.id) ? <Text style={styles.note}>{options.previousPriceLabels.get(item.id)}</Text> : null}
+        {item.purchaseId && options.onTogglePriceSource ? (
+          <Button label={sourceExpanded ? `Hide source line for ${item.displayName}` : `View source purchase line for ${item.displayName}`}
+            secondary onPress={() => options.onTogglePriceSource?.(item.id, item.purchaseId!)} />
+        ) : null}
+        {sourceExpanded ? (
+          <View style={{ gap: 6 }}>
+            {options.purchaseDetailLoading ? <Text style={styles.note}>Loading source purchase line…</Text> : null}
+            {options.purchaseDetailError ? (
+              <View style={{ gap: 6 }}>
+                <Text style={styles.error}>Could not load source purchase line: {options.purchaseDetailError}</Text>
+                <Button label="Retry source purchase line" secondary onPress={options.onRetryPurchase ?? (() => undefined)} />
+              </View>
+            ) : null}
+            {sourceDetail && !options.purchaseDetailLoading && !options.purchaseDetailError ? (
+              <View>
+                <Text style={styles.note}>Source purchase · {sourceDetail.purchase.storeName} · {movementOccurredAtLabel(sourceDetail.purchase.purchasedAt) ?? sourceDetail.purchase.purchasedAt} · {euro(sourceDetail.purchase.printedTotalMinor)} total</Text>
+                {sourceLine ? renderConfirmedPurchaseLine(sourceLine) : <Text style={styles.error}>Confirmed source line unavailable.</Text>}
+              </View>
+            ) : null}
+          </View>
+        ) : null}
       </View>
     );
   }
@@ -336,6 +368,7 @@ export function HistoryScreen(props: {
 }) {
   const [purchaseSearch, setPurchaseSearch] = useState("");
   const [selectedPurchaseId, setSelectedPurchaseId] = useState<string | null>(null);
+  const [selectedPriceId, setSelectedPriceId] = useState<string | null>(null);
   const [purchaseDetail, setPurchaseDetail] = useState<PurchaseDetail | null>(null);
   const [purchaseDetailLoading, setPurchaseDetailLoading] = useState(false);
   const [purchaseDetailError, setPurchaseDetailError] = useState<string | null>(null);
@@ -835,10 +868,18 @@ export function HistoryScreen(props: {
         )}
         renderItem={({ item }) => renderHistoryItem(item, {
           selectedPurchaseId,
+          selectedPriceId,
           purchaseDetail,
           purchaseDetailLoading,
           purchaseDetailError,
-          onTogglePurchase: (id) => setSelectedPurchaseId((current) => current === id ? null : id),
+          onTogglePurchase: (id) => {
+            setSelectedPriceId(null);
+            setSelectedPurchaseId((current) => current === id && !selectedPriceId ? null : id);
+          },
+          onTogglePriceSource: (priceId, purchaseId) => {
+            setSelectedPriceId((current) => current === priceId ? null : priceId);
+            setSelectedPurchaseId((current) => current === purchaseId && selectedPriceId === priceId ? null : purchaseId);
+          },
           onRetryPurchase: () => setPurchaseDetailAttempt((current) => current + 1),
           onAddReplacement: props.linkedMovementIds === null
             || (props.lotFocus && !props.movements.some((movement) => movement.id === item.id))

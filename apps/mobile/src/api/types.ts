@@ -293,6 +293,8 @@ export interface PurchaseDetail {
 export interface PriceHistoryItem {
   id: string;
   purchaseLineId: string;
+  /** Added to price history responses; absent from older cached snapshots. */
+  purchaseId?: string;
   productId: string;
   displayName: string;
   rawText: string;
