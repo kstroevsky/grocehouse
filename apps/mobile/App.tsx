@@ -1494,6 +1494,7 @@ function HouseholdApp(props: {
       onEatPreparedDish={recordPreparedDishMeal}
       onClosePreparedDish={closeActivePreparedDish}
       onFreezePreparedDish={freezeActivePreparedDish}
+      onRelocatePreparedDishLot={(lot, location) => void inventoryActions?.relocateLot(lot, location)}
       onViewPreparedDishHistory={viewPreparedDishHistory}
       onRefreshCook={refreshCookScreen}
       onBack={() => setScreen("kitchen")}

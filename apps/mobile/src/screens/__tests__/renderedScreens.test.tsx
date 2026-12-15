@@ -786,6 +786,70 @@ test("cook active dish filters reflect refreshed dishes without retaining a stal
   expect(screen.getByText("Vegetable rice")).toBeTruthy();
 });
 
+test("cook relocates only the matching prepared output lot and reflects pantry location refresh", () => {
+  const dish: PreparedDishSummary = {
+    preparationId: "dish-rice", recipeId: "recipe-rice", recipeVersion: 1,
+    recipeName: "Lunch", servings: 2, status: "exact",
+    outputProductId: "product-rice", outputProductName: "Rice bowl",
+    outputLotId: "lot-rice", outputQuantity: 3, unit: "piece", remaining: 2,
+    eaten: 1, location: "fridge", preparedAt: "2026-12-10T12:00:00.000Z",
+    preparedByMemberId: "member-a", active: true, explicitlyClosed: false,
+  };
+  const otherDish: PreparedDishSummary = {
+    ...dish, preparationId: "dish-other", outputProductName: "Rice bowl",
+    outputLotId: "lot-other", preparedAt: "2026-12-09T12:00:00.000Z",
+    location: "freezer",
+  };
+  const riceLot = { ...pantryItem(1), lotId: "lot-rice", productId: "product-rice", location: "fridge" };
+  const otherLot = { ...pantryItem(2), lotId: "lot-other", productId: "product-rice", location: "freezer" };
+  const onRelocatePreparedDishLot = jest.fn();
+  const onEatPreparedDish = jest.fn();
+  const onFreezePreparedDish = jest.fn();
+  const props: Parameters<typeof CookScreen>[0] = {
+    pantry: [otherLot, riceLot], movements: [], recipes: [], preparedDishes: [dish, otherDish],
+    preview: null, selectedRecipeId: null, busy: false, message: null, error: null,
+    onSaveRecipe: jest.fn(), onPreviewRecipe: jest.fn(), onAddMissingToShopping: jest.fn(),
+    onCookRecipe: jest.fn(), onEatPreparedDish, onClosePreparedDish: jest.fn(),
+    onFreezePreparedDish, onRelocatePreparedDishLot, onBack: jest.fn(),
+  };
+  const view = render(<CookScreen {...props} />);
+  const moveInput = () => screen.getByLabelText(
+    "Move remaining Rice bowl prepared 2026-12-10T12:00:00.000Z to location",
+  );
+  const moveButton = () => screen.getByRole("button", {
+    name: "Move remaining Rice bowl prepared 2026-12-10T12:00:00.000Z to selected location",
+  });
+
+  expect(moveButton()).toBeDisabled();
+  fireEvent.changeText(moveInput(), "  pantry  ");
+  fireEvent.press(moveButton());
+  expect(onRelocatePreparedDishLot).toHaveBeenCalledTimes(1);
+  expect(onRelocatePreparedDishLot).toHaveBeenCalledWith(riceLot, "pantry");
+  expect(onEatPreparedDish).not.toHaveBeenCalled();
+  expect(onFreezePreparedDish).not.toHaveBeenCalled();
+
+  view.rerender(<CookScreen {...props} pantry={[otherLot, { ...riceLot, location: "pantry" }]} />);
+  expect(screen.getByText("Stored · pantry")).toBeTruthy();
+  expect(moveButton()).toBeDisabled();
+  fireEvent.press(screen.getByRole("button", { name: "Show active dishes stored in pantry" }));
+  expect(screen.getByText("Showing 1 of 2 active dishes")).toBeTruthy();
+  fireEvent.changeText(moveInput(), "");
+  fireEvent.press(moveButton());
+  expect(onRelocatePreparedDishLot).toHaveBeenLastCalledWith(
+    { ...riceLot, location: "pantry" }, null,
+  );
+
+  view.rerender(<CookScreen {...props} pantry={[otherLot, { ...riceLot, location: undefined }]} />);
+  expect(screen.getByText("Showing 0 of 2 active dishes")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Clear active dish filters" }));
+  expect(screen.getByText("Stored · unspecified")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Show active dishes with unassigned storage" })).toBeTruthy();
+  expect(moveButton()).toBeDisabled();
+  view.rerender(<CookScreen {...props} pantry={[otherLot]} />);
+  expect(screen.queryByLabelText("Move remaining Rice bowl prepared 2026-12-10T12:00:00.000Z to location")).toBeNull();
+  expect(onRelocatePreparedDishLot).toHaveBeenCalledTimes(2);
+});
+
 test("cook completed-history search has accessible submit, clear, and distinct empty states", () => {
   const onSearchCompletedDishes = jest.fn();
   const props: Parameters<typeof CookScreen>[0] = {

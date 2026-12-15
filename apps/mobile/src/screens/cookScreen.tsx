@@ -90,6 +90,7 @@ interface CookScreenProps {
   onEatPreparedDish(dish: PreparedDishSummary, quantity: number, meal: PreparedDishMealDraft): void;
   onClosePreparedDish(dish: PreparedDishSummary): void;
   onFreezePreparedDish(dish: PreparedDishSummary): void;
+  onRelocatePreparedDishLot?(lot: PantryItem, location: string | null): void;
   onViewPreparedDishHistory?(dish: PreparedDishSummary): void;
   onRefreshCook?(): void;
   onBack(): void;
@@ -318,6 +319,7 @@ export function CookScreen(props: CookScreenProps) {
   const [activeDishSearch, setActiveDishSearch] = useState("");
   const [activeDishStorage, setActiveDishStorage] = useState<{ location: string | null } | null>(null);
   const [oldestDishesFirst, setOldestDishesFirst] = useState(false);
+  const [activeDishLocationInputs, setActiveDishLocationInputs] = useState<Record<string, string>>({});
   const [completedDishesVisible, setCompletedDishesVisible] = useState(5);
   const [completedDishesSearchInput, setCompletedDishesSearchInput] = useState(props.completedDishesSearch ?? "");
   const [reviewedIngredientAmounts, setReviewedIngredientAmounts] = useState<{
@@ -482,7 +484,11 @@ export function CookScreen(props: CookScreenProps) {
   const hasShoppingRequirements = props.preview?.availability.demands.some(
     (demand) => demand.missing === null || demand.missing.value > EPSILON,
   ) ?? false;
-  const activePreparedDishes = props.preparedDishes.filter((dish) => dish.active);
+  const pantryLotsById = new Map(props.pantry.map((lot) => [lot.lotId, lot]));
+  const activePreparedDishes = props.preparedDishes.filter((dish) => dish.active).map((dish) => {
+    const outputLot = pantryLotsById.get(dish.outputLotId);
+    return outputLot ? { ...dish, location: outputLot.location ?? undefined } : dish;
+  });
   const activeDishLocations = [...new Set(activePreparedDishes.map((dish) => dish.location ?? null))]
     .sort((left, right) => (left ?? "\uffff").localeCompare(right ?? "\uffff"));
   const activeDishQuery = activeDishSearch.trim().toLocaleLowerCase();
@@ -590,6 +596,11 @@ export function CookScreen(props: CookScreenProps) {
           </View>
         ) : null}
         {visibleActiveDishes.map((dish) => {
+          const outputLot = pantryLotsById.get(dish.outputLotId);
+          const locationInput = activeDishLocationInputs[dish.preparationId];
+          const nextLocation = locationInput === undefined
+            ? (dish.location ?? null)
+            : (locationInput.trim() || null);
           const mealQuantity = positiveNumber(mealQuantityInputs[dish.preparationId] ?? "");
           const mealPercentage = positiveNumber(mealPercentageInputs[dish.preparationId] ?? "");
           const selectedMealMemberId = mealMemberInputs[dish.preparationId] ?? currentMemberId;
@@ -639,6 +650,26 @@ export function CookScreen(props: CookScreenProps) {
               </Text>
               <Text style={styles.note}>Recipe · {dish.recipeName}</Text>
               <Text style={styles.note}>Stored · {dish.location ?? "unspecified"}</Text>
+              {outputLot && props.onRelocatePreparedDishLot ? (
+                <View style={styles.correctionRow}>
+                  <TextInput
+                    accessibilityLabel={`Move remaining ${dish.outputProductName} prepared ${dish.preparedAt} to location`}
+                    placeholder="Fridge, pantry, or another location"
+                    maxLength={200}
+                    value={locationInput ?? (dish.location ?? "")}
+                    onChangeText={(text) => setActiveDishLocationInputs((current) => ({
+                      ...current, [dish.preparationId]: text,
+                    }))}
+                    style={styles.correctionInput}
+                  />
+                  <SmallButton
+                    label={`Move remaining ${dish.outputProductName} prepared ${dish.preparedAt} to selected location`}
+                    text="Move remainder"
+                    disabled={props.busy || outputLot.remaining <= 0 || nextLocation === (dish.location ?? null)}
+                    onPress={() => props.onRelocatePreparedDishLot?.(outputLot, nextLocation)}
+                  />
+                </View>
+              ) : null}
               {dish.eaten > EPSILON ? (
                 <Text style={styles.note}>Previously eaten · {quantity(dish.eaten, dish.unit)}</Text>
               ) : null}
