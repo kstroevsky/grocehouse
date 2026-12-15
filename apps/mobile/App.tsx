@@ -16,6 +16,7 @@ import {
   fetchHouseholdStatistics,
   fetchLotMovements,
   fetchOlderMovements,
+  fetchPurchaseHistoryPage,
   fetchPriceHistoryPage,
   fetchOlderPrices,
   fetchShoppingIntents,
@@ -37,6 +38,7 @@ import {
   type MinimumStockRule,
   type MovementItem,
   type PantryItem,
+  type PurchaseItem,
   type PreparedDishDetail,
   type PreparedDishSummary,
   type RecurringShoppingSuggestion,
@@ -245,6 +247,14 @@ function HouseholdApp(props: {
   }>({ nextBeforePriceId: undefined, loading: false, error: null });
   const priceHistoryPageRequestId = useRef(0);
   const priceHistoryPageLoadingRef = useRef(false);
+  const [purchaseHistoryPage, setPurchaseHistoryPage] = useState<{
+    purchases: PurchaseItem[] | null;
+    nextBeforePurchaseId: string | null | undefined;
+    loading: boolean;
+    error: string | null;
+  }>({ purchases: null, nextBeforePurchaseId: undefined, loading: false, error: null });
+  const purchaseHistoryRequestId = useRef(0);
+  const purchaseHistoryLoadingRef = useRef(false);
   const receiptState = useMobileReceiptState();
   const householdState = useMobileHouseholdState();
   const [olderMovementHistory, setOlderMovementHistory] = useState<{
@@ -404,7 +414,13 @@ function HouseholdApp(props: {
       setPantry: householdState.setPantry,
       setStocktake: householdState.setStocktake,
       setMovements: householdState.setMovements,
-      setPurchases: householdState.setPurchases,
+      setPurchases: (purchases) => {
+        ++purchaseHistoryRequestId.current;
+        purchaseHistoryLoadingRef.current = false;
+        householdState.setPurchases(purchases);
+        setPurchaseHistoryPage({ purchases: null, nextBeforePurchaseId: undefined, loading: false, error: null });
+        if (screenRef.current === "history") loadInitialPurchaseHistory();
+      },
       setPrices: (prices) => {
         ++priceHistoryPageRequestId.current;
         priceHistoryPageLoadingRef.current = false;
@@ -932,6 +948,9 @@ function HouseholdApp(props: {
   }
 
   function openHistoryScreen(lot?: PantryItem): void {
+    ++purchaseHistoryRequestId.current;
+    purchaseHistoryLoadingRef.current = false;
+    setPurchaseHistoryPage({ purchases: null, nextBeforePurchaseId: undefined, loading: false, error: null });
     ++priceHistoryPageRequestId.current;
     priceHistoryPageLoadingRef.current = false;
     setPriceHistoryPage({ nextBeforePriceId: undefined, loading: false, error: null });
@@ -941,8 +960,66 @@ function HouseholdApp(props: {
     else setLotMovementHistory(null);
     setScreen("history");
     screenRef.current = "history";
+    loadInitialPurchaseHistory();
     loadInitialPriceHistory();
     void loadHistoryReplacementLinks();
+  }
+
+  function loadInitialPurchaseHistory(): void {
+    const requestId = ++purchaseHistoryRequestId.current;
+    purchaseHistoryLoadingRef.current = true;
+    setPurchaseHistoryPage({ purchases: null, nextBeforePurchaseId: undefined, loading: true, error: null });
+    void fetchPurchaseHistoryPage().then((page) => {
+      if (requestId !== purchaseHistoryRequestId.current || screenRef.current !== "history") return;
+      setPurchaseHistoryPage({
+        purchases: page.purchases,
+        nextBeforePurchaseId: page.nextBeforePurchaseId ?? null,
+        loading: false,
+        error: null,
+      });
+    }).catch((error: unknown) => {
+      if (requestId !== purchaseHistoryRequestId.current || screenRef.current !== "history") return;
+      setPurchaseHistoryPage({
+        purchases: null, nextBeforePurchaseId: undefined, loading: false,
+        error: error instanceof Error ? error.message : "Unable to refresh purchase history.",
+      });
+    }).finally(() => {
+      if (requestId === purchaseHistoryRequestId.current) purchaseHistoryLoadingRef.current = false;
+    });
+  }
+
+  function loadOlderPurchaseHistory(): void {
+    if (purchaseHistoryLoadingRef.current) return;
+    const before = purchaseHistoryPage.nextBeforePurchaseId;
+    if (!before) return;
+    const requestId = ++purchaseHistoryRequestId.current;
+    purchaseHistoryLoadingRef.current = true;
+    setPurchaseHistoryPage((current) => ({ ...current, loading: true, error: null }));
+    void fetchPurchaseHistoryPage(before).then((page) => {
+      if (requestId !== purchaseHistoryRequestId.current || screenRef.current !== "history") return;
+      setPurchaseHistoryPage((current) => {
+        if (!current.purchases?.some((purchase) => purchase.id === before)) return current;
+        const seen = new Set(current.purchases.map((purchase) => purchase.id));
+        return {
+          purchases: [...current.purchases, ...page.purchases.filter((purchase) => {
+            if (seen.has(purchase.id)) return false;
+            seen.add(purchase.id);
+            return true;
+          })],
+          nextBeforePurchaseId: page.nextBeforePurchaseId ?? null,
+          loading: false,
+          error: null,
+        };
+      });
+    }).catch((error: unknown) => {
+      if (requestId !== purchaseHistoryRequestId.current || screenRef.current !== "history") return;
+      setPurchaseHistoryPage((current) => ({
+        ...current, loading: false,
+        error: error instanceof Error ? error.message : "Unable to read older purchases.",
+      }));
+    }).finally(() => {
+      if (requestId === purchaseHistoryRequestId.current) purchaseHistoryLoadingRef.current = false;
+    });
   }
 
   function loadInitialPriceHistory(): void {
@@ -1570,7 +1647,14 @@ function HouseholdApp(props: {
   if (screen === "history") {
     return <HistoryScreen
       matchingMetrics={null}
-      purchases={householdState.purchases}
+      purchases={purchaseHistoryPage.purchases ?? householdState.purchases}
+      olderPurchasesAvailable={typeof purchaseHistoryPage.nextBeforePurchaseId === "string"}
+      olderPurchasesLoading={purchaseHistoryPage.loading && purchaseHistoryPage.nextBeforePurchaseId !== undefined}
+      olderPurchasesError={purchaseHistoryPage.nextBeforePurchaseId !== undefined ? purchaseHistoryPage.error : null}
+      onLoadOlderPurchases={loadOlderPurchaseHistory}
+      initialPurchasesLoading={purchaseHistoryPage.loading && purchaseHistoryPage.nextBeforePurchaseId === undefined}
+      initialPurchasesError={purchaseHistoryPage.nextBeforePurchaseId === undefined ? purchaseHistoryPage.error : null}
+      onRetryInitialPurchases={loadInitialPurchaseHistory}
       prices={householdState.prices}
       olderPricesAvailable={typeof priceHistoryPage.nextBeforePriceId === "string"}
       olderPricesLoading={priceHistoryPage.loading && priceHistoryPage.nextBeforePriceId !== undefined}
@@ -1619,6 +1703,8 @@ function HouseholdApp(props: {
         });
       }}
       onBack={() => {
+        ++purchaseHistoryRequestId.current;
+        purchaseHistoryLoadingRef.current = false;
         ++historyLinksRequestId.current;
         ++lotMovementRequestId.current;
         ++priceHistoryPageRequestId.current;

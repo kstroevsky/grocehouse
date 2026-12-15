@@ -2515,6 +2515,48 @@ test("history can load older paid prices without clearing the active search or m
   expect(screen.queryByRole("button", { name: "Load older paid prices" })).toBeNull();
 });
 
+test("history purchases support older pages, loading feedback, and retry without changing movements", () => {
+  const onLoadOlderPurchases = jest.fn();
+  const onRetryInitialPurchases = jest.fn();
+  const recent = {
+    id: "purchase-recent", receiptDraftId: "draft-recent", storeName: "Market",
+    purchasedAt: "2026-12-15T10:00:00Z", printedTotalMinor: 240, lineCount: 1,
+  };
+  const older = { ...recent, id: "purchase-older", receiptDraftId: "draft-older", purchasedAt: "2026-11-15T10:00:00Z" };
+  const movement: MovementItem = {
+    id: "movement-recent", operationId: "operation-recent", kind: "consume", lotId: "lot-recent",
+    productId: "product-recent", displayName: "Flour", quantity: 1, unit: "piece", occurredAt: "2026-12-15T10:00:00Z",
+  };
+  const props = {
+    matchingMetrics: null, purchases: [recent], prices: [], movements: [movement],
+    onBack: jest.fn(), olderPurchasesAvailable: true, onLoadOlderPurchases, onRetryInitialPurchases,
+  };
+  const view = render(<HistoryScreen {...props} />);
+  expect(screen.getByText("1 household purchase currently loaded.")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Load older purchases" }));
+  expect(onLoadOlderPurchases).toHaveBeenCalledTimes(1);
+
+  view.rerender(<HistoryScreen {...props} olderPurchasesLoading olderPurchasesError="Offline" />);
+  expect(screen.getByText("Loading older purchases…")).toBeTruthy();
+  expect(screen.getByText("Could not load older purchases: Offline")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Load older purchases" })).toBeDisabled();
+  expect(screen.getByText("consume · Flour")).toBeTruthy();
+
+  view.rerender(<HistoryScreen {...props} purchases={[recent, older]} olderPurchasesAvailable={false}
+    olderPurchasesLoading={false} olderPurchasesError={null} />);
+  expect(screen.getByText("2 household purchases currently loaded.")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Load older purchases" })).toBeNull();
+
+  view.rerender(<HistoryScreen {...props} initialPurchasesError="No connection" initialPurchasesLoading />);
+  expect(screen.getByText("Refreshing purchase history…")).toBeTruthy();
+  expect(screen.getByText("Could not refresh purchase history: No connection")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Retry purchase history" }));
+  expect(onRetryInitialPurchases).toHaveBeenCalledTimes(1);
+
+  view.rerender(<HistoryScreen {...props} lotFocus={{ lotId: "lot-recent", displayName: "Flour" }} />);
+  expect(screen.queryByRole("button", { name: "Load older purchases" })).toBeNull();
+});
+
 test("household history loads older movements and respects reversal flags across pages", () => {
   const onLoadOlderMovements = jest.fn();
   const recent: MovementItem = {

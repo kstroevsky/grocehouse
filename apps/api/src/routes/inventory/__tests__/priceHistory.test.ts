@@ -80,6 +80,7 @@ test("price history route scopes each page and rejects repeated or invalid curso
     db: {} as Database,
     accessFor: (request) => ({ householdId: String(request.headers["x-test-household"]) }) as AccessContext,
     historyPurchases: async () => [],
+    historyPurchasesPage: async () => ({ purchases: [] }),
     historyMovements: async () => [],
     historyMovementsPage: async () => ({ movements: [] }),
     historyLotMovements: async () => ({ movements: [] }),

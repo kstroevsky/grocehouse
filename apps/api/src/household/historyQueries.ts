@@ -251,7 +251,7 @@ export async function historyPurchases(db: DatabaseSession, householdId: string)
       WHERE p.household_id=$1
         AND p.printed_total_minor IS NOT NULL
       GROUP BY p.id
-      ORDER BY p.purchased_at DESC, p.created_at DESC`,
+      ORDER BY p.purchased_at DESC, p.created_at DESC, p.id DESC`,
     [householdId],
   );
   return result.rows.map((row) => ({
@@ -262,6 +262,45 @@ export async function historyPurchases(db: DatabaseSession, householdId: string)
     printedTotalMinor: Number(row.printed_total_minor),
     lineCount: Number(row.line_count),
   }));
+}
+
+/** A bounded History view. The legacy purchases query stays complete for household snapshots. */
+export async function historyPurchasesPage(db: DatabaseSession, householdId: string, beforePurchaseId?: string) {
+  const result = await db.query<{
+    id: string;
+    receipt_draft_id: string;
+    store_name: string;
+    purchased_at: string | Date;
+    printed_total_minor: number | string;
+    line_count: number | string;
+  } & Record<string, unknown>>(
+    `SELECT p.id, p.receipt_draft_id, p.store_name, p.purchased_at, p.printed_total_minor,
+            count(pl.id)::int AS line_count
+       FROM purchases p
+       JOIN purchase_lines pl ON pl.purchase_id=p.id
+      WHERE p.household_id=$1
+        AND p.printed_total_minor IS NOT NULL
+        AND ($2::text IS NULL OR (p.purchased_at, p.created_at, p.id) < (
+          SELECT cursor.purchased_at, cursor.created_at, cursor.id FROM purchases cursor
+           WHERE cursor.household_id=$1 AND cursor.id=$2 AND cursor.printed_total_minor IS NOT NULL
+        ))
+      GROUP BY p.id
+      ORDER BY p.purchased_at DESC, p.created_at DESC, p.id DESC
+      LIMIT 51`,
+    [householdId, beforePurchaseId ?? null],
+  );
+  const rows = result.rows.slice(0, 50);
+  return {
+    purchases: rows.map((row) => ({
+      id: row.id,
+      receiptDraftId: row.receipt_draft_id,
+      storeName: row.store_name,
+      purchasedAt: iso(row.purchased_at),
+      printedTotalMinor: Number(row.printed_total_minor),
+      lineCount: Number(row.line_count),
+    })),
+    nextBeforePurchaseId: result.rows.length > 50 ? rows[rows.length - 1]?.id : undefined,
+  };
 }
 
 function movementEvidence(metadata: unknown): {

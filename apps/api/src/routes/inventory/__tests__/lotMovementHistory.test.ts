@@ -54,6 +54,7 @@ test("lot movement route scopes reads and rejects malformed cursors", async () =
     db: {} as Database,
     accessFor: (request) => ({ householdId: String(request.headers["x-test-household"]) }) as AccessContext,
     historyPurchases: async () => [],
+    historyPurchasesPage: async () => ({ purchases: [] }),
     historyMovements: async () => [],
     historyMovementsPage: async () => ({ movements: [] }),
     historyPricesPage: async () => ({ prices: [] }),
@@ -186,6 +187,7 @@ test("household history route keeps legacy response and validates older-page cur
     db: {} as Database,
     accessFor: (request) => ({ householdId: String(request.headers["x-test-household"]) }) as AccessContext,
     historyPurchases: async () => [],
+    historyPurchasesPage: async () => ({ purchases: [] }),
     historyMovements: async () => [{ id: "recent" }],
     historyMovementsPage: async (_db, household, before) => {
       calls.push({ household, before });

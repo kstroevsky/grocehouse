@@ -11,6 +11,7 @@ import {
   historyPrices,
   historyPricesPage,
   historyPurchases,
+  historyPurchasesPage,
   householdStatistics,
 } from "./household/historyQueries.js";
 import { matchingMetricsSummary } from "./matchingMetricsRead.js";
@@ -342,6 +343,7 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
     db,
     accessFor,
     historyPurchases,
+    historyPurchasesPage,
     historyMovements,
     historyMovementsPage,
     historyLotMovements,

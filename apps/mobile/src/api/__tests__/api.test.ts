@@ -32,6 +32,7 @@ import {
   fetchLotMovements,
   fetchOlderMovements,
   fetchOlderPrices,
+  fetchPurchaseHistoryPage,
   fetchPriceHistoryPage,
   fetchHouseholdPantrySync,
   fetchHouseholdSnapshot,
@@ -209,6 +210,19 @@ test("older paid-price history encodes the immutable cursor and keeps the respon
     assert.ok(requestUrl(requests[0]).pathname.endsWith("/history/prices"));
     assert.equal(requestUrl(requests[0]).search, "");
     assert.equal(requestUrl(requests[1]).searchParams.get("before"), "price/#200");
+    assert.equal(requests[1].init?.method, undefined);
+  });
+});
+
+test("paginated purchase history retains page metadata and encodes the cursor", async () => {
+  const page = { purchases: [{ id: "purchase-one" }], nextBeforePurchaseId: "purchase-next" };
+  await withFetch(() => jsonResponse(page), async (requests) => {
+    assert.deepEqual(await fetchPurchaseHistoryPage(), page);
+    assert.deepEqual(await fetchPurchaseHistoryPage("purchase/#50"), page);
+    assert.equal(requests.length, 2);
+    assert.ok(requestUrl(requests[0]).pathname.endsWith("/history/purchases/page"));
+    assert.equal(requestUrl(requests[0]).search, "");
+    assert.equal(requestUrl(requests[1]).searchParams.get("before"), "purchase/#50");
     assert.equal(requests[1].init?.method, undefined);
   });
 });

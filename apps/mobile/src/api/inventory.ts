@@ -35,6 +35,14 @@ export async function fetchPurchases(): Promise<PurchaseItem[]> {
   return (await requestJson<{ purchases: PurchaseItem[] }>("/history/purchases")).purchases;
 }
 
+export async function fetchPurchaseHistoryPage(beforePurchaseId?: string): Promise<{
+  purchases: PurchaseItem[];
+  nextBeforePurchaseId?: string;
+}> {
+  const before = beforePurchaseId === undefined ? "" : `?before=${encodeURIComponent(beforePurchaseId)}`;
+  return requestJson(`/history/purchases/page${before}`);
+}
+
 export async function fetchPrices(): Promise<PriceHistoryItem[]> {
   return (await fetchPriceHistoryPage()).prices;
 }

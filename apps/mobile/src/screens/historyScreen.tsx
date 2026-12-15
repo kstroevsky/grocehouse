@@ -260,6 +260,13 @@ export function HistoryScreen(props: {
   pantry?: readonly PantryItem[];
   matchingMetrics: MatchingMetrics | null;
   purchases: PurchaseItem[];
+  olderPurchasesAvailable?: boolean;
+  olderPurchasesLoading?: boolean;
+  olderPurchasesError?: string | null;
+  onLoadOlderPurchases?: () => void;
+  initialPurchasesLoading?: boolean;
+  initialPurchasesError?: string | null;
+  onRetryInitialPurchases?: () => void;
   prices: PriceHistoryItem[];
   movements: MovementItem[];
   olderMovementsAvailable?: boolean;
@@ -343,6 +350,23 @@ export function HistoryScreen(props: {
         ListHeaderComponent={(
           <>
             <Text accessibilityRole="header" style={styles.title}>{props.statisticsOnly ? "Statistics" : "History"}</Text>
+            {!props.statisticsOnly && !props.lotFocus ? (
+              <View style={{ gap: 6 }}>
+                <Text style={styles.note}>{props.purchases.length} household purchase{props.purchases.length === 1 ? "" : "s"} currently loaded.</Text>
+                {props.initialPurchasesLoading ? <Text style={styles.note}>Refreshing purchase history…</Text> : null}
+                {props.initialPurchasesError ? (
+                  <View style={{ gap: 6 }}>
+                    <Text style={styles.error}>Could not refresh purchase history: {props.initialPurchasesError}</Text>
+                    {props.onRetryInitialPurchases ? <Button label="Retry purchase history" secondary onPress={props.onRetryInitialPurchases} /> : null}
+                  </View>
+                ) : null}
+                {props.olderPurchasesAvailable && props.onLoadOlderPurchases ? (
+                  <Button label="Load older purchases" secondary onPress={props.onLoadOlderPurchases} disabled={props.olderPurchasesLoading} />
+                ) : null}
+                {props.olderPurchasesLoading ? <Text style={styles.note}>Loading older purchases…</Text> : null}
+                {props.olderPurchasesError ? <Text style={styles.error}>Could not load older purchases: {props.olderPurchasesError}</Text> : null}
+              </View>
+            ) : null}
             {!props.statisticsOnly && !props.lotFocus ? (
               <View style={{ gap: 6 }}>
                 <TextInput

@@ -24,6 +24,10 @@ interface PantryRouteDependencies extends RouteAccessDependencies {
 
 interface HistoryRouteDependencies extends RouteAccessDependencies {
   historyPurchases: HouseholdReader;
+  historyPurchasesPage(db: DatabaseSession, householdId: string, beforePurchaseId?: string): Promise<{
+    purchases: unknown[];
+    nextBeforePurchaseId?: string;
+  }>;
   historyMovements: HouseholdReader;
   historyMovementsPage(db: DatabaseSession, householdId: string, beforeMovementId: string): Promise<unknown>;
   historyLotMovements(db: DatabaseSession, householdId: string, lotId: string, beforeMovementId?: string): Promise<unknown>;
@@ -53,11 +57,19 @@ export function registerPantryRoutes(
 
 export function registerHistoryRoutes(
   app: FastifyInstance,
-  { db, accessFor, historyPurchases, historyMovements, historyMovementsPage, historyLotMovements, historyPricesPage, householdStatistics, apiError }: HistoryRouteDependencies,
+  { db, accessFor, historyPurchases, historyPurchasesPage, historyMovements, historyMovementsPage, historyLotMovements, historyPricesPage, householdStatistics, apiError }: HistoryRouteDependencies,
 ): void {
   app.get("/history/purchases", async (request) => {
     const access = accessFor(request);
     return { purchases: await historyPurchases(db, access.householdId) };
+  });
+  app.get<{ Querystring: { before?: string } }>("/history/purchases/page", async (request) => {
+    const access = accessFor(request);
+    const { before } = request.query;
+    if (before !== undefined && (typeof before !== "string" || before.length < 1 || before.length > 128)) {
+      throw apiError(400, "Invalid purchase cursor");
+    }
+    return historyPurchasesPage(db, access.householdId, before);
   });
   app.get<{ Querystring: { before?: string } }>("/history/movements", async (request) => {
     const access = accessFor(request);
