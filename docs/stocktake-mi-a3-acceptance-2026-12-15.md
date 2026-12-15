@@ -50,3 +50,29 @@ This run establishes manual counts, skipped-item preservation, revision UI,
 correction accounting, history visibility and replay safety. It does not
 establish real multi-view photo recognition on the physical phone. That needs
 a configured analyzer and representative real photo inputs.
+
+## Later photo-evidence review increment
+
+Photo-analysis proposals can now open each retained source view directly from
+their evidence list. Extracted label facts also link to their exact source
+photo. Missing or stale observation IDs do not display broken preview actions.
+The preview uses the existing authenticated media request and does not change
+stocktake counts or apply corrections.
+
+The five focused photo-review component tests passed, including separate
+overview/perspective images, label evidence, missing-image references and
+no-count-mutation assertions. The full mobile UI suite passed 295 tests and
+the mobile typecheck passed. The `.stocktakephotoqa` release APK built with
+cleartext enabled only for the loopback QA variant (`BUILD SUCCESSFUL`, 210
+tasks) and SHA-256
+`817cf2f8db35ba60079ed723bc25ccf300b731d04a642bd52d69488512a4343e`.
+
+The APK was installed on the Mi A3 with `adb install -r`, preserving the QA
+package's data. The updated app launched against the original local QA API on
+port 4310. A new whole-pantry stocktake opened with four lots, displayed the
+disabled photo-analysis explanation before image capture, and was cancelled.
+The app confirmed “Stocktake cancelled. Pantry was unchanged.” The existing
+Mi A3 `tcp:4310` reverse mapping to host port 4313 was restored afterward.
+Because this local API has no configured photo analyzer, the new proposal and
+label-fact preview buttons were verified in the component suite only. Their
+physical use with real multi-view analysis remains **not run**.

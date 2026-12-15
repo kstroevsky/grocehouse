@@ -160,6 +160,14 @@ test("reviewer can compare multi-view quantities, choose one, and explicitly sav
   expect(screen.queryByLabelText("Full-size stocktake photo 2, Perspective view")).toBeNull();
   expect(screen.getByText("Evidence · 1 Overview")).toBeTruthy();
   expect(screen.getAllByText("Evidence · 2 Perspective")).toHaveLength(2);
+  fireEvent.press(screen.getByRole("button", { name: "View photo 1 evidence for Greek yogurt, front view" }));
+  expect(screen.getByLabelText("Full-size stocktake photo 1, Overview view").props.source.uri).toBe(firstPhoto.props.source.uri);
+  fireEvent.press(screen.getByRole("button", { name: "Close photo preview" }));
+  fireEvent.press(screen.getByRole("button", { name: "View photo 2 evidence for Greek yogurt, side view" }));
+  expect(screen.getByLabelText("Full-size stocktake photo 2, Perspective view").props.source.uri).toBe(secondPhoto.props.source.uri);
+  fireEvent.press(screen.getByRole("button", { name: "Close photo preview" }));
+  expect(onInputChange).not.toHaveBeenCalled();
+  expect(onReviewItem).not.toHaveBeenCalled();
   const one = screen.getByRole("button", { name: "Review 1× observed count from photos" });
   const two = screen.getByRole("button", { name: "Review 2× estimated count from photos" });
   expect(screen.queryByRole("button", { name: /Review 500/ })).toBeNull();
@@ -175,6 +183,43 @@ test("reviewer can compare multi-view quantities, choose one, and explicitly sav
   expect(screen.getByRole("button", { name: "Review 1× observed count from photos" }).props.accessibilityState?.disabled).toBe(true);
   fireEvent.press(one);
   expect(onInputChange).toHaveBeenCalledTimes(1);
+});
+
+test("opens the exact label evidence photo and omits unavailable image links", () => {
+  const withLabel: StocktakeSession = {
+    ...stocktake,
+    observations: [...(stocktake.observations ?? []), {
+      id: "label-view", viewType: "label", contentType: "image/jpeg", sizeBytes: 1200,
+      createdAt: "2026-12-13T10:02:00.000Z",
+    }],
+  };
+  const withFacts: StocktakePhotoAnalysis = {
+    proposals: [{
+      ...analysis.proposals[0]!,
+      evidenceObservationIds: ["front-view", "unavailable-view"],
+      labelFacts: [{ fieldName: "ingredients", value: "Milk and cultures", confidence: 0.9, evidenceObservationId: "label-view" },
+        { fieldName: "variant", value: "Unknown", confidence: 0.3, evidenceObservationId: "unavailable-view" }],
+    }],
+    followUps: [],
+  };
+  const onInputChange = jest.fn();
+  const onReviewItem = jest.fn();
+  render(<StocktakeScreen
+    stocktake={withLabel} analysis={withFacts} openableLotIds={[]} input="" busy={false}
+    message={null} error={null} onInputChange={onInputChange} onReviewItem={onReviewItem}
+    onMarkOpened={jest.fn()} onOpenProductDetail={jest.fn()} onAnalyzePhotos={jest.fn()}
+    onResolveBarcode={jest.fn()} onChooseObservation={jest.fn()} onTakeObservation={jest.fn()}
+    onApply={jest.fn()} onCancel={jest.fn()} onBack={jest.fn()}
+  />);
+
+  expect(screen.getByText("Label · ingredients · Milk and cultures · 90%")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /unavailable-view|variant label evidence/ })).toBeNull();
+  fireEvent.press(screen.getByRole("button", { name: "View photo 3 for ingredients label evidence" }));
+  expect(screen.getByLabelText("Full-size stocktake photo 3, Label view").props.source.uri)
+    .toContain("/stocktakes/stocktake-photo-review/observations/label-view/media");
+  fireEvent.press(screen.getByRole("button", { name: "Close photo preview" }));
+  expect(onInputChange).not.toHaveBeenCalled();
+  expect(onReviewItem).not.toHaveBeenCalled();
 });
 
 test("package follow-up retains both conflicting proposals and requests fresh analysis after capture", () => {

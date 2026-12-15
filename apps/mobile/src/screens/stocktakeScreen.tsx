@@ -272,16 +272,37 @@ export function StocktakeScreen(props: {
                   <Text style={styles.note}>
                     Evidence · {photoEvidence.length > 0 ? photoEvidence.join(", ") : "Photo details unavailable"}
                   </Text>
+                  {proposal.evidenceObservationIds.flatMap((id) => {
+                    const index = observations.findIndex((observation) => observation.id === id);
+                    if (index < 0) return [];
+                    return [
+                      <Button
+                        key={id}
+                        label={`View photo ${index + 1} evidence for ${proposal.displayName}`}
+                        secondary
+                        onPress={() => setPreviewObservationId(id)}
+                      />,
+                    ];
+                  })}
                   <Text style={styles.note}>Confidence · {Math.round(proposal.confidence * 100)}%</Text>
                   {proposal.barcode ? <Text style={styles.note}>Barcode · {proposal.barcode}</Text> : null}
-                  {(proposal.labelFacts ?? []).map((fact) => (
-                    <Text
-                      key={`${fact.fieldName}:${fact.evidenceObservationId}:${JSON.stringify(fact.value)}`}
-                      style={styles.note}
-                    >
-                      Label · {fact.fieldName.replace(/_/g, " ")} · {formatProductValue(fact.value)} · {Math.round(fact.confidence * 100)}%
-                    </Text>
-                  ))}
+                  {(proposal.labelFacts ?? []).map((fact) => {
+                    const index = observations.findIndex((observation) => observation.id === fact.evidenceObservationId);
+                    return (
+                      <View key={`${fact.fieldName}:${fact.evidenceObservationId}:${JSON.stringify(fact.value)}`}>
+                        <Text style={styles.note}>
+                          Label · {fact.fieldName.replace(/_/g, " ")} · {formatProductValue(fact.value)} · {Math.round(fact.confidence * 100)}%
+                        </Text>
+                        {index >= 0 ? (
+                          <Button
+                            label={`View photo ${index + 1} for ${fact.fieldName.replace(/_/g, " ")} label evidence`}
+                            secondary
+                            onPress={() => setPreviewObservationId(fact.evidenceObservationId)}
+                          />
+                        ) : null}
+                      </View>
+                    );
+                  })}
                   {proposal.productId ? (
                     <Button
                       label="View product facts"
