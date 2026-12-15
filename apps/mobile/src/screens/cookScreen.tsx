@@ -363,15 +363,6 @@ export function CookScreen(props: CookScreenProps) {
       if (definition.ingredients.some((ingredient) => ingredient.kind !== "product")) {
         throw new Error("Recipes containing other recipes cannot be edited in this form yet.");
       }
-      const availableIds = new Set(pantryProducts.map((item) => item.productId));
-      if (definition.ingredients.some((ingredient) =>
-        ingredient.kind === "product" && (
-          !availableIds.has(ingredient.productId)
-          || (ingredient.substitutions ?? []).some((substitution) => !availableIds.has(substitution.productId))
-        )
-      )) {
-        throw new Error("Some recipe products are absent from this pantry. Add their stock before editing.");
-      }
       const ingredients: RecipeFormIngredient[] = definition.ingredients.map((ingredient, index) => {
         if (ingredient.kind !== "product") throw new Error("Unsupported recipe ingredient");
         return {
@@ -436,31 +427,37 @@ export function CookScreen(props: CookScreenProps) {
     : {};
   const servings = positiveNumber(servingsInput);
   const recipeIngredientDrafts = recipeIngredients.map((ingredient) => {
-    const product = pantryProducts.find((item) => item.productId === ingredient.productId) ?? pantryProducts[0];
+    const product = pantryProducts.find((item) => item.productId === ingredient.productId)
+      ?? (!ingredient.productId ? pantryProducts[0] : undefined);
+    const productId = product?.productId ?? (editingRecipe ? ingredient.productId : "");
+    const unit = ingredient.unit ?? product?.unit;
     const amount = positiveNumber(ingredient.quantityInput);
     const substitutions = ingredient.substitutions.map((substitution) => {
       const substitutionProduct = pantryProducts.find((item) => item.productId === substitution.productId);
+      const substitutionProductId = substitutionProduct?.productId ?? (editingRecipe ? substitution.productId : "");
+      const substitutionUnit = substitution.unit ?? substitutionProduct?.unit;
       const substitutionAmount = positiveNumber(substitution.quantityInput);
-      return substitutionProduct
-        && substitutionProduct.productId !== product?.productId
+      return substitutionProductId
+        && substitutionUnit
+        && substitutionProductId !== productId
         && substitutionAmount !== null
         ? {
           ...(substitution.id ? { id: substitution.id } : {}),
-            productId: substitutionProduct.productId,
-            quantity: substitutionAmount,
-          unit: substitution.unit ?? substitutionProduct.unit,
+          productId: substitutionProductId,
+          quantity: substitutionAmount,
+          unit: substitutionUnit,
           ...(substitution.status && substitution.provenance
             ? { status: substitution.status, provenance: substitution.provenance }
             : {}),
           }
         : null;
     });
-    return product && amount !== null && substitutions.every((substitution) => substitution !== null)
+    return productId && unit && amount !== null && substitutions.every((substitution) => substitution !== null)
       ? {
           ...(ingredient.id ? { id: ingredient.id } : {}),
-          productId: product.productId,
+          productId,
           quantity: amount,
-          unit: ingredient.unit ?? product.unit,
+          unit,
           ...(substitutions.length > 0
             ? {
                 substitutions: substitutions.filter(
@@ -1423,10 +1420,13 @@ export function CookScreen(props: CookScreenProps) {
         {editingRecipe || loadingRecipeEdit ? (
           <Button label="Cancel recipe editing" secondary disabled={props.busy} onPress={resetRecipeForm} />
         ) : null}
-        {pantryProducts.length === 0 ? (
+        {pantryProducts.length === 0 && !editingRecipe ? (
           <Text style={styles.empty}>Add pantry stock before saving a recipe.</Text>
         ) : (
           <>
+            {pantryProducts.length === 0 ? (
+              <Text style={styles.note}>No stocked products are available for replacement. You can still update this saved recipe.</Text>
+            ) : null}
             <TextInput
               accessibilityLabel="Recipe name"
               style={styles.productSearch}
@@ -1447,7 +1447,8 @@ export function CookScreen(props: CookScreenProps) {
               />
             </View>
             {recipeIngredients.map((ingredient, index) => {
-              const selectedProduct = pantryProducts.find((item) => item.productId === ingredient.productId) ?? pantryProducts[0];
+              const selectedProduct = pantryProducts.find((item) => item.productId === ingredient.productId)
+                ?? (!ingredient.productId ? pantryProducts[0] : undefined);
               const substitutionProductIds = new Set(ingredient.substitutions.map((substitution) => substitution.productId));
               const availableSubstitution = pantryProducts.find((item) =>
                 item.productId !== selectedProduct?.productId && !substitutionProductIds.has(item.productId)
@@ -1469,7 +1470,10 @@ export function CookScreen(props: CookScreenProps) {
                     />
                     <Text style={styles.label}>{ingredient.unit ?? selectedProduct?.unit}</Text>
                   </View>
-                  <Text style={styles.note}>Selected · {selectedProduct?.displayName}</Text>
+                  <Text style={styles.note}>Selected · {selectedProduct?.displayName ?? (ingredient.productId || "Choose a product")}</Text>
+                  {ingredient.productId && !selectedProduct ? (
+                    <Text style={styles.warningText}>This ingredient is absent from current pantry stock. Keep it or choose a stocked product.</Text>
+                  ) : null}
                   <View style={styles.identityList}>
                     {pantryProducts.map((item) => (
                       <SmallButton
@@ -1526,7 +1530,10 @@ export function CookScreen(props: CookScreenProps) {
                           />
                           <Text style={styles.label}>{substitution.unit ?? substitutionProduct?.unit}</Text>
                         </View>
-                        <Text style={styles.note}>Selected · {substitutionProduct?.displayName}</Text>
+                        <Text style={styles.note}>Selected · {substitutionProduct?.displayName ?? substitution.productId}</Text>
+                        {!substitutionProduct ? (
+                          <Text style={styles.warningText}>This substitution is absent from current pantry stock. Keep it or choose a stocked product.</Text>
+                        ) : null}
                         <View style={styles.identityList}>
                           {pantryProducts
                             .filter((item) => item.productId !== selectedProduct?.productId)

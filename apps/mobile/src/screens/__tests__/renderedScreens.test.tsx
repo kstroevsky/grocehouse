@@ -1303,7 +1303,7 @@ test("cook loads a specific saved recipe version for editing without losing unit
   await waitFor(() => expect(screen.queryByRole("button", { name: "Cancel recipe editing" })).toBeNull());
 });
 
-test("cook cancels pending recipe edits and rejects nested or unavailable recipe ingredients", async () => {
+test("cook cancels pending recipe edits and rejects nested recipe ingredients", async () => {
   let resolveLoad!: (recipe: RecipeDefinition) => void;
   const onLoadRecipeForEdit = jest.fn(() => new Promise<RecipeDefinition>((resolve) => { resolveLoad = resolve; }));
   const props: Parameters<typeof CookScreen>[0] = {
@@ -1336,7 +1336,72 @@ test("cook cancels pending recipe edits and rejects nested or unavailable recipe
     id: "recipe-a", version: 2, name: "Unavailable", servings: 2,
     ingredients: [{ id: "missing", kind: "product", productId: "product-missing", quantity: { value: 1, unit: "piece" } }],
   }));
-  expect(screen.getByText("Some recipe products are absent from this pantry. Add their stock before editing.")).toBeTruthy();
+  expect(screen.getByLabelText("Recipe name").props.value).toBe("Unavailable");
+  expect(screen.getByText("Selected · product-missing")).toBeTruthy();
+  expect(screen.getByText("This ingredient is absent from current pantry stock. Keep it or choose a stocked product.")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Save recipe and preview" })).toBeEnabled();
+  fireEvent.press(screen.getByRole("button", { name: "Use Pantry item 1 as recipe ingredient 1" }));
+  expect(screen.getByText("Selected · Pantry item 1")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Save recipe and preview" }));
+  expect(props.onSaveRecipe).toHaveBeenCalledWith({
+    editing: { id: "recipe-a", version: 2 }, name: "Unavailable", servings: 2,
+    ingredients: [{ id: "missing", productId: "product-1", quantity: 1, unit: "piece" }],
+  });
+});
+
+test("cook retains saved ingredient and substitution references when their products are out of stock", async () => {
+  const onSaveRecipe = jest.fn().mockResolvedValue(false);
+  render(<CookScreen
+    pantry={[]}
+    movements={[]}
+    recipes={[{ id: "recipe-old", version: 5, name: "Old favorites", servings: 2 }]}
+    preparedDishes={[]}
+    preview={null}
+    selectedRecipeId={null}
+    busy={false}
+    message={null}
+    error={null}
+    onSaveRecipe={onSaveRecipe}
+    onLoadRecipeForEdit={jest.fn().mockResolvedValue({
+      id: "recipe-old", version: 5, name: "Old favorites", servings: 2,
+      ingredients: [{
+        id: "saved-ingredient", kind: "product", productId: "missing-primary",
+        quantity: { value: 0.5, unit: "kg" },
+        substitutions: [{
+          id: "saved-substitution", productId: "missing-alternative",
+          quantity: { value: 125, unit: "g" }, status: "exact",
+          provenance: { kind: "recipe_author" },
+        }],
+      }],
+    })}
+    onPreviewRecipe={jest.fn()}
+    onAddMissingToShopping={jest.fn()}
+    onCookRecipe={jest.fn()}
+    onEatPreparedDish={jest.fn()}
+    onClosePreparedDish={jest.fn()}
+    onFreezePreparedDish={jest.fn()}
+    onBack={jest.fn()}
+  />);
+
+  expect(screen.getByText("Add pantry stock before saving a recipe.")).toBeTruthy();
+  await act(async () => fireEvent.press(screen.getByRole("button", { name: "Edit recipe Old favorites" })));
+  expect(screen.getByText("No stocked products are available for replacement. You can still update this saved recipe.")).toBeTruthy();
+  expect(screen.getByText("Selected · missing-primary")).toBeTruthy();
+  expect(screen.getByText("Selected · missing-alternative")).toBeTruthy();
+  expect(screen.getByText("This substitution is absent from current pantry stock. Keep it or choose a stocked product.")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Save recipe and preview" })).toBeEnabled();
+  fireEvent.changeText(screen.getByLabelText("Recipe name"), "Updated favorites");
+  await act(async () => fireEvent.press(screen.getByRole("button", { name: "Save recipe and preview" })));
+  expect(onSaveRecipe).toHaveBeenCalledWith({
+    editing: { id: "recipe-old", version: 5 }, name: "Updated favorites", servings: 2,
+    ingredients: [{
+      id: "saved-ingredient", productId: "missing-primary", quantity: 0.5, unit: "kg",
+      substitutions: [{
+        id: "saved-substitution", productId: "missing-alternative",
+        quantity: 125, unit: "g", status: "exact", provenance: { kind: "recipe_author" },
+      }],
+    }],
+  });
 });
 
 test("cook reviews deterministic lot deductions before committing", () => {
