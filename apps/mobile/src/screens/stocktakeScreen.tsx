@@ -1,5 +1,5 @@
 import { StatusBar } from "expo-status-bar";
-import { useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Image, Modal, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import type { StocktakePhotoAnalysis } from "@groceries/contracts";
 import type { StocktakeItem, StocktakeObservationViewType, StocktakeSession } from "@groceries/domain";
@@ -56,6 +56,9 @@ export function StocktakeScreen(props: {
   onCancel: () => void;
   onBack: () => void;
 }) {
+  const scrollViewRef = useRef<ScrollView | null>(null);
+  const currentItemCardLayoutY = useRef<number | null>(null);
+  const revisionScrollPending = useRef(false);
   const [observationViewType, setObservationViewType] = useState<StocktakeObservationViewType>("overview");
   const [scannerFollowUpId, setScannerFollowUpId] = useState<string | null>(null);
   const [revision, setRevision] = useState<{ stocktakeId: string; itemId: string } | null>(null);
@@ -83,7 +86,22 @@ export function StocktakeScreen(props: {
   const previewObservationIndex = observations.findIndex((observation) => observation.id === previewObservationId);
   const previewObservation = observations[previewObservationIndex];
   const changeCurrentInput = revisionItem ? setRevisionInput : props.onInputChange;
+  const scrollToCurrentItem = useCallback((layoutY: number) => {
+    if (!revisionScrollPending.current) return;
+    revisionScrollPending.current = false;
+    scrollViewRef.current?.scrollTo({
+      y: Math.max(0, layoutY - 72),
+      animated: true,
+    });
+  }, []);
+  useEffect(() => {
+    if (!revision || !revisionScrollPending.current) return;
+    const layoutY = currentItemCardLayoutY.current;
+    if (layoutY !== null) scrollToCurrentItem(layoutY);
+  }, [revision, scrollToCurrentItem]);
   const beginRevision = (item: StocktakeItem) => {
+    revisionScrollPending.current = true;
+    currentItemCardLayoutY.current = null;
     setRevisionInput(item.state === "counted" ? String(item.countedRemaining ?? "") : "");
     setRevision({ stocktakeId: props.stocktake.id, itemId: item.id });
   };
@@ -91,6 +109,7 @@ export function StocktakeScreen(props: {
     const revisionCount = revisionItem && action === "count" && countedRemaining === undefined
       ? model.parsedCount
       : countedRemaining;
+    revisionScrollPending.current = false;
     setRevision(null);
     if (revisionCount === undefined) {
       props.onReviewItem(item, action);
@@ -99,6 +118,7 @@ export function StocktakeScreen(props: {
     }
   };
   const cancelRevision = () => {
+    revisionScrollPending.current = false;
     setRevision(null);
     setRevisionInput("");
   };
@@ -124,6 +144,7 @@ export function StocktakeScreen(props: {
     <View style={styles.screen}>
       <StatusBar style="dark" />
       <ScrollView
+        ref={scrollViewRef}
         testID="stocktake-scroll"
         contentContainerStyle={styles.content}
         keyboardShouldPersistTaps="handled"
@@ -142,6 +163,13 @@ export function StocktakeScreen(props: {
             <Text style={styles.link}>Kitchen</Text>
           </Pressable>
         </View>
+
+        {props.message ? <Text style={styles.success}>{props.message}</Text> : null}
+        {props.error ? (
+          <Text accessibilityRole="alert" accessibilityLiveRegion="polite" style={styles.error}>
+            {props.error}
+          </Text>
+        ) : null}
 
         <Text
           style={styles.strong}
@@ -180,6 +208,11 @@ export function StocktakeScreen(props: {
             disabled={props.busy || observations.length === 0}
             onPress={props.onAnalyzePhotos}
           />
+          {observations.length === 0 ? (
+            <Text style={styles.note}>
+              Add a stocktake photo before using Analyze photos. You can review counts manually without photos.
+            </Text>
+          ) : null}
           {observations.map((observation, index) => (
             <View style={styles.stocktakeObservationCard} key={observation.id}>
               <Text style={styles.strong}>
@@ -391,7 +424,16 @@ export function StocktakeScreen(props: {
         {currentItem ? (
           <>
             <Text style={styles.sectionTitle}>{revisionItem ? "Revise reviewed item" : "Check next item"}</Text>
-            <View style={styles.card}>
+            <View
+              key={currentItem.id}
+              testID="stocktake-current-item-card"
+              style={styles.card}
+              onLayout={(event) => {
+                const layoutY = event.nativeEvent.layout.y;
+                currentItemCardLayoutY.current = layoutY;
+                if (revisionItem) scrollToCurrentItem(layoutY);
+              }}
+            >
               <Text style={styles.itemName}>{currentItem.displayName}</Text>
               <Text style={styles.note}>Expected · {quantity(currentItem.expectedRemaining, currentItem.unit)}</Text>
               {revisionItem ? (
@@ -498,8 +540,6 @@ export function StocktakeScreen(props: {
           </>
         ) : null}
 
-        {props.message ? <Text style={styles.success}>{props.message}</Text> : null}
-        {props.error ? <Text accessibilityRole="alert" style={styles.error}>{props.error}</Text> : null}
         <Button label="Cancel stocktake" secondary disabled={props.busy} onPress={props.onCancel} />
       </ScrollView>
       <Modal

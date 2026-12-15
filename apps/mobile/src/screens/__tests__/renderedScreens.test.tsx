@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react-native";
 import { eur, type ReceiptLineCandidate, type StocktakeSession } from "@groceries/domain";
-import { AppState, SectionList, View } from "react-native";
+import { AppState, ScrollView, SectionList, View } from "react-native";
 import type { MovementItem, PantryItem, PreparedDishDetail, PreparedDishSummary, PriceHistoryItem, ProductDetail, RecipePreview, ReviewDraft, ShoppingIntent } from "../../api";
 import type { OutboxRow, ReceiptSessionRow } from "../../localDb";
 import type { OutboxRecord } from "../../offline/outbox";
@@ -3976,6 +3976,80 @@ test("completed stocktake withholds apply during revision and restores it on can
   expect(onInputChange).not.toHaveBeenCalled();
   expect(onReviewItem).not.toHaveBeenCalled();
   expect(onApply).not.toHaveBeenCalled();
+});
+
+test("scrolls counted and skipped stocktake revisions into view after selection", () => {
+  const base = openStocktake();
+  const current = {
+    ...base.items[0]!,
+    id: "item-next",
+    lotId: "lot-next",
+    displayName: "Bread",
+    state: "unseen" as const,
+  };
+  const counted = {
+    ...base.items[0]!,
+    id: "item-counted",
+    lotId: "lot-counted",
+    displayName: "Whole milk",
+    state: "counted" as const,
+    countedRemaining: 2,
+  };
+  const skipped = {
+    ...base.items[0]!,
+    id: "item-skipped",
+    lotId: "lot-skipped",
+    displayName: "Oranges",
+    state: "skipped" as const,
+  };
+  const stocktake = { ...base, items: [current, counted, skipped] };
+  const scrollTo = jest.spyOn(ScrollView.prototype, "scrollTo").mockImplementation(() => undefined);
+  try {
+    render(<StocktakeScreen
+      stocktake={stocktake}
+      analysis={null}
+      openableLotIds={[]}
+      input=""
+      busy={false}
+      message={null}
+      error={null}
+      onInputChange={jest.fn()}
+      onReviewItem={jest.fn()}
+      onMarkOpened={jest.fn()}
+      onOpenProductDetail={jest.fn()}
+      onAnalyzePhotos={jest.fn()}
+      onResolveBarcode={jest.fn()}
+      onChooseObservation={jest.fn()}
+      onTakeObservation={jest.fn()}
+      onApply={jest.fn()}
+      onCancel={jest.fn()}
+      onBack={jest.fn()}
+    />);
+
+    fireEvent(screen.getByTestId("stocktake-current-item-card"), "layout", {
+      nativeEvent: { layout: { x: 0, y: 1_200, width: 648, height: 300 } },
+    });
+    fireEvent.press(screen.getByRole("button", { name: "Revise Whole milk review" }));
+    expect(scrollTo).not.toHaveBeenCalled();
+    fireEvent(screen.getByTestId("stocktake-current-item-card"), "layout", {
+      nativeEvent: { layout: { x: 0, y: 1_800, width: 648, height: 300 } },
+    });
+    expect(scrollTo).toHaveBeenNthCalledWith(1, { y: 1_728, animated: true });
+    expect(screen.getByLabelText("Actual remaining quantity for Whole milk").props.value).toBe("2");
+
+    fireEvent.press(screen.getByRole("button", { name: "Cancel revision" }));
+    fireEvent.press(screen.getByRole("button", { name: "Revise Oranges review" }));
+
+    expect(scrollTo).toHaveBeenCalledTimes(1);
+    fireEvent(screen.getByTestId("stocktake-current-item-card"), "layout", {
+      nativeEvent: { layout: { x: 0, y: 2_400, width: 648, height: 300 } },
+    });
+    expect(scrollTo).toHaveBeenNthCalledWith(2, { y: 2_328, animated: true });
+    expect(screen.getByLabelText("Actual remaining quantity for Oranges").props.value).toBe("");
+    expect(screen.getByText("Previous review · Skipped (quantity unchanged)")).toBeTruthy();
+  } finally {
+    scrollTo.mockRestore();
+  }
 });
 
 test("stocktake can count an unchecked lot out of order without reusing another lot's draft", () => {

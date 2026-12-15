@@ -75,6 +75,63 @@ const analysis: StocktakePhotoAnalysis = {
   followUps: [],
 };
 
+test("explains why photo analysis is disabled before a stocktake photo is added", () => {
+  const onAnalyzePhotos = jest.fn();
+  render(<StocktakeScreen
+    stocktake={{ ...stocktake, observations: [] }}
+    analysis={null}
+    openableLotIds={[]}
+    input=""
+    busy={false}
+    message={null}
+    error={null}
+    onInputChange={jest.fn()}
+    onReviewItem={jest.fn()}
+    onMarkOpened={jest.fn()}
+    onOpenProductDetail={jest.fn()}
+    onAnalyzePhotos={onAnalyzePhotos}
+    onResolveBarcode={jest.fn()}
+    onChooseObservation={jest.fn()}
+    onTakeObservation={jest.fn()}
+    onApply={jest.fn()}
+    onCancel={jest.fn()}
+    onBack={jest.fn()}
+  />);
+
+  expect(screen.getByText("Add a stocktake photo before using Analyze photos. You can review counts manually without photos.")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Analyze photos" }));
+  expect(onAnalyzePhotos).not.toHaveBeenCalled();
+});
+
+test("shows stocktake photo analysis failures as an accessible alert near the top of the screen", () => {
+  const error = "Stocktake photo analysis is not configured";
+  render(<StocktakeScreen
+    stocktake={stocktake}
+    analysis={null}
+    openableLotIds={[]}
+    input=""
+    busy={false}
+    message={null}
+    error={error}
+    onInputChange={jest.fn()}
+    onReviewItem={jest.fn()}
+    onMarkOpened={jest.fn()}
+    onOpenProductDetail={jest.fn()}
+    onAnalyzePhotos={jest.fn()}
+    onResolveBarcode={jest.fn()}
+    onChooseObservation={jest.fn()}
+    onTakeObservation={jest.fn()}
+    onApply={jest.fn()}
+    onCancel={jest.fn()}
+    onBack={jest.fn()}
+  />);
+
+  const alert = screen.getByRole("alert");
+  expect(alert.props.children).toBe(error);
+  expect(alert.props.accessibilityLiveRegion).toBe("polite");
+  expect(screen.getByRole("button", { name: "Analyze photos" })).toBeTruthy();
+});
+
 test("reviewer can compare multi-view quantities, choose one, and explicitly save the count", () => {
   const onInputChange = jest.fn();
   const onReviewItem = jest.fn();
