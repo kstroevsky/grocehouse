@@ -332,6 +332,7 @@ export function CookScreen(props: CookScreenProps) {
   const [editingRecipe, setEditingRecipe] = useState<{ id: string; version: number; name: string } | null>(null);
   const [loadingRecipeEdit, setLoadingRecipeEdit] = useState(false);
   const [recipeEditError, setRecipeEditError] = useState<string | null>(null);
+  const [savedRecipeSearch, setSavedRecipeSearch] = useState("");
   const recipeEditRequestId = useRef(0);
   useEffect(() => () => { recipeEditRequestId.current += 1; }, []);
   const formBusy = props.busy || loadingRecipeEdit;
@@ -480,6 +481,11 @@ export function CookScreen(props: CookScreenProps) {
   const pantryByLot = new Map(props.pantry.map((item) => [item.lotId, item]));
   const movementById = new Map(props.movements.map((movement) => [movement.id, movement]));
   const recipeSuggestions = rankRecipeSuggestions(props.recipeSuggestions ?? []);
+  const recipeSearchQuery = savedRecipeSearch.trim().toLocaleLowerCase();
+  const matchingRecipes = props.recipes.filter((recipe) =>
+    recipe.name.toLocaleLowerCase().includes(recipeSearchQuery));
+  const matchingRecipeSuggestions = recipeSuggestions.filter((suggestion) =>
+    suggestion.recipe.name.toLocaleLowerCase().includes(recipeSearchQuery));
   const selectedRecipeDefinition = props.recipeDefinition
     && props.preview
     && props.recipeDefinition.id === props.preview.recipe.id
@@ -1044,7 +1050,22 @@ export function CookScreen(props: CookScreenProps) {
 
         <Text style={styles.sectionTitle}>What can I cook?</Text>
         {props.recipes.length === 0 ? <Text style={styles.empty}>No saved recipes yet.</Text> : null}
-        {props.onLoadRecipeForEdit ? props.recipes.map((recipe) => (
+        {props.recipes.length > 0 ? (
+          <TextInput
+            accessibilityLabel="Search saved recipes"
+            style={styles.productSearch}
+            value={savedRecipeSearch}
+            onChangeText={setSavedRecipeSearch}
+            placeholder="Search saved recipes"
+          />
+        ) : null}
+        {recipeSearchQuery ? (
+          <SmallButton label="Clear recipe search" text="Clear recipe search" onPress={() => setSavedRecipeSearch("")} />
+        ) : null}
+        {recipeSearchQuery && matchingRecipes.length === 0 && matchingRecipeSuggestions.length === 0 ? (
+          <Text style={styles.empty}>No saved recipes match this search.</Text>
+        ) : null}
+        {props.onLoadRecipeForEdit ? matchingRecipes.map((recipe) => (
           <SmallButton
             key={`edit-${recipe.id}`}
             label={`Edit recipe ${recipe.name}`}
@@ -1053,7 +1074,7 @@ export function CookScreen(props: CookScreenProps) {
             onPress={() => { void beginRecipeEdit(recipe); }}
           />
         )) : null}
-        {props.recipes.length > 0 && recipeSuggestions.length === 0 ? props.recipes.map((recipe) => (
+        {matchingRecipes.length > 0 && matchingRecipeSuggestions.length === 0 ? matchingRecipes.map((recipe) => (
           <Button
             key={`${recipe.id}@${recipe.version}`}
             label={`${props.selectedRecipeId === recipe.id ? "Previewing" : "Preview"} ${recipe.name}`}
@@ -1066,7 +1087,7 @@ export function CookScreen(props: CookScreenProps) {
             }}
           />
         )) : null}
-        {recipeSuggestions.map((suggestion) => {
+        {matchingRecipeSuggestions.map((suggestion) => {
           const unresolved = suggestion.availability.issues.length > 0
             || suggestion.availability.demands.some((demand) => demand.missing === null);
           const missing = suggestion.availability.demands.filter(

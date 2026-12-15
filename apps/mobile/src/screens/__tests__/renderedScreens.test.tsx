@@ -1033,6 +1033,56 @@ test("cook ranks stock-aware saved recipe suggestions and previews a selection",
   });
 });
 
+test("cook searches saved recipes across suggested and fallback previews", () => {
+  const ready = recipeSuggestionPreview("ready", "Ready bowl", 0);
+  const gap = recipeSuggestionPreview("gap", "Small gap", 1);
+  const onPreviewRecipe = jest.fn();
+  render(<CookScreen
+    pantry={[pantryItem(1)]}
+    movements={[]}
+    recipes={[
+      { id: "ready", version: 1, name: "Ready bowl", servings: 1 },
+      { id: "gap", version: 1, name: "Small gap", servings: 1 },
+      { id: "soup", version: 2, name: "Tomato soup", servings: 3 },
+    ]}
+    recipeSuggestions={[gap, ready]}
+    preparedDishes={[]}
+    preview={null}
+    selectedRecipeId={null}
+    busy={false}
+    message={null}
+    error={null}
+    onSaveRecipe={jest.fn()}
+    onLoadRecipeForEdit={jest.fn()}
+    onPreviewRecipe={onPreviewRecipe}
+    onAddMissingToShopping={jest.fn()}
+    onCookRecipe={jest.fn()}
+    onEatPreparedDish={jest.fn()}
+    onClosePreparedDish={jest.fn()}
+    onFreezePreparedDish={jest.fn()}
+    onBack={jest.fn()}
+  />);
+
+  const search = screen.getByLabelText("Search saved recipes");
+  fireEvent.changeText(search, " READY ");
+  expect(screen.getByRole("button", { name: "Edit recipe Ready bowl" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Preview Ready bowl" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Edit recipe Small gap" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Preview Small gap" })).toBeNull();
+
+  fireEvent.changeText(search, "SOUP");
+  fireEvent.press(screen.getByRole("button", { name: "Preview Tomato soup" }));
+  expect(onPreviewRecipe).toHaveBeenCalledWith({ id: "soup", version: 2, name: "Tomato soup", servings: 3 });
+  expect(screen.queryByRole("button", { name: "Preview Ready bowl" })).toBeNull();
+
+  fireEvent.changeText(search, "unmatched");
+  expect(screen.getByText("No saved recipes match this search.")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Edit recipe Tomato soup" })).toBeNull();
+  fireEvent.press(screen.getByRole("button", { name: "Clear recipe search" }));
+  expect(search.props.value).toBe("");
+  expect(screen.getByRole("button", { name: "Preview Small gap" })).toBeTruthy();
+});
+
 test("cook adds missing requirements to Shopping only from the current preview", () => {
   const preview = recipeSuggestionPreview("recipe-shopping", "Shopping bowl", 1);
   const scaledPreview = {
