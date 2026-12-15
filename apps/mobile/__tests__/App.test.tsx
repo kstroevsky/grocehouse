@@ -842,6 +842,72 @@ test("App entry flow wires navigation through every rendered mobile screen", asy
   expect(screen.getByRole("header", { name: "Kitchen" })).toBeTruthy();
 }, 20_000);
 
+test("Cook edits an existing recipe under a new name while retaining its identity and earlier version", async () => {
+  render(<App />);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Cook from pantry" })).toBeEnabled());
+  fireEvent.press(screen.getByRole("button", { name: "Cook from pantry" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Edit recipe Pantry bowl" })).toBeTruthy());
+  await act(async () => fireEvent.press(screen.getByRole("button", { name: "Edit recipe Pantry bowl" })));
+  expect(fetchRecipeVersion).toHaveBeenCalledWith("recipe-app", 1);
+  expect(screen.getByLabelText("Recipe name").props.value).toBe("Pantry bowl");
+  fireEvent.changeText(screen.getByLabelText("Recipe name"), "Updated pantry bowl");
+  fireEvent.changeText(screen.getByLabelText("Recipe servings"), "2");
+  fireEvent.press(screen.getByRole("button", { name: "Save recipe and preview" }));
+  await waitFor(() => expect(saveRecipeVersion).toHaveBeenCalledWith(expect.objectContaining({
+    id: "recipe-app",
+    version: 2,
+    name: "Updated pantry bowl",
+    servings: 2,
+    ingredients: [{
+      id: "ingredient-1",
+      kind: "product",
+      productId: pantryItem.productId,
+      quantity: { value: 1, unit: "piece" },
+    }],
+  })));
+  await waitFor(() => expect(previewRecipeVersion).toHaveBeenCalledWith("recipe-app", 2, 2));
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Cancel recipe editing" })).toBeNull());
+});
+
+test("Cook refuses to save an edit when a newer recipe version was published", async () => {
+  const errors: unknown[] = [];
+  const actionFeedback = jest.mocked(useMobileActionFeedback)();
+  jest.mocked(useMobileActionFeedback).mockReturnValue({
+    ...actionFeedback,
+    runBusy: async (work) => {
+      try {
+        await work();
+        return true;
+      } catch (reason) {
+        errors.push(reason);
+        return false;
+      }
+    },
+  });
+  const initialRecipes = [
+    { id: "mobile:Pantry recipe", version: 3, name: "Pantry recipe", servings: 1 },
+    { id: "recipe-app", version: 1, name: "Pantry bowl", servings: 1 },
+  ];
+  jest.mocked(fetchRecipes)
+    .mockResolvedValueOnce(initialRecipes)
+    .mockResolvedValueOnce([
+      initialRecipes[0],
+      { ...initialRecipes[1], version: 2 },
+    ]);
+  render(<App />);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Cook from pantry" })).toBeEnabled());
+  fireEvent.press(screen.getByRole("button", { name: "Cook from pantry" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Edit recipe Pantry bowl" })).toBeTruthy());
+  await act(async () => fireEvent.press(screen.getByRole("button", { name: "Edit recipe Pantry bowl" })));
+  fireEvent.changeText(screen.getByLabelText("Recipe name"), "Outdated update");
+  fireEvent.press(screen.getByRole("button", { name: "Save recipe and preview" }));
+  await waitFor(() => expect(errors).toEqual([expect.objectContaining({
+    message: "This recipe has a newer version. Refresh Cook before editing again.",
+  })]));
+  expect(saveRecipeVersion).not.toHaveBeenCalled();
+  expect(screen.getByRole("button", { name: "Cancel recipe editing" })).toBeTruthy();
+});
+
 function paidHistoryFixture(id: string): PriceHistoryItem {
   return {
     id, purchaseLineId: `line-${id}`, productId: "product-milk",

@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react-native";
-import { eur, type ReceiptLineCandidate, type StocktakeSession } from "@groceries/domain";
+import { eur, type ReceiptLineCandidate, type RecipeDefinition, type StocktakeSession } from "@groceries/domain";
 import { AppState, ScrollView, SectionList, View } from "react-native";
 import type { MovementItem, PantryItem, PreparedDishDetail, PreparedDishSummary, PriceHistoryItem, ProductDetail, RecipePreview, ReviewDraft, ShoppingIntent } from "../../api";
 import type { OutboxRow, ReceiptSessionRow } from "../../localDb";
@@ -1178,6 +1178,115 @@ test("cook saves user-authored substitutions with pantry recipe ingredients", ()
       }],
     }],
   });
+});
+
+test("cook loads a specific saved recipe version for editing without losing units or substitution evidence", async () => {
+  const onSaveRecipe = jest.fn(async () => true);
+  const onLoadRecipeForEdit = jest.fn(async () => ({
+    id: "recipe-soup",
+    version: 3,
+    name: "Saved soup",
+    servings: 4,
+    ingredients: [{
+      id: "original-ingredient",
+      kind: "product" as const,
+      productId: "product-1",
+      quantity: { value: 0.5, unit: "kg" as const },
+      substitutions: [{
+        id: "original-substitution",
+        productId: "product-2",
+        quantity: { value: 125, unit: "g" as const },
+        status: "exact" as const,
+        provenance: { kind: "recipe_author" as const },
+      }],
+    }],
+  }));
+  render(<CookScreen
+    pantry={[pantryItem(1), pantryItem(2)]}
+    movements={[]}
+    recipes={[{ id: "recipe-soup", version: 3, name: "Saved soup", servings: 4 }]}
+    preparedDishes={[]}
+    preview={null}
+    selectedRecipeId={null}
+    busy={false}
+    message={null}
+    error={null}
+    onSaveRecipe={onSaveRecipe}
+    onLoadRecipeForEdit={onLoadRecipeForEdit}
+    onPreviewRecipe={jest.fn()}
+    onAddMissingToShopping={jest.fn()}
+    onCookRecipe={jest.fn()}
+    onEatPreparedDish={jest.fn()}
+    onClosePreparedDish={jest.fn()}
+    onFreezePreparedDish={jest.fn()}
+    onBack={jest.fn()}
+  />);
+
+  await act(async () => fireEvent.press(screen.getByRole("button", { name: "Edit recipe Saved soup" })));
+  expect(onLoadRecipeForEdit).toHaveBeenCalledWith({ id: "recipe-soup", version: 3, name: "Saved soup", servings: 4 });
+  expect(screen.getByLabelText("Recipe name").props.value).toBe("Saved soup");
+  expect(screen.getByLabelText("Recipe servings").props.value).toBe("4");
+  expect(screen.getByLabelText("Recipe ingredient 1 amount").props.value).toBe("0.5");
+  expect(screen.getByText("kg")).toBeTruthy();
+  expect(screen.getByText("g")).toBeTruthy();
+  fireEvent.changeText(screen.getByLabelText("Recipe name"), "Renamed soup");
+  await act(async () => fireEvent.press(screen.getByRole("button", { name: "Save recipe and preview" })));
+  expect(onSaveRecipe).toHaveBeenCalledWith({
+    editing: { id: "recipe-soup", version: 3 },
+    name: "Renamed soup",
+    servings: 4,
+    ingredients: [{
+      id: "original-ingredient",
+      productId: "product-1",
+      quantity: 0.5,
+      unit: "kg",
+      substitutions: [{
+        id: "original-substitution",
+        productId: "product-2",
+        quantity: 125,
+        unit: "g",
+        status: "exact",
+        provenance: { kind: "recipe_author" },
+      }],
+    }],
+  });
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Cancel recipe editing" })).toBeNull());
+});
+
+test("cook cancels pending recipe edits and rejects nested or unavailable recipe ingredients", async () => {
+  let resolveLoad!: (recipe: RecipeDefinition) => void;
+  const onLoadRecipeForEdit = jest.fn(() => new Promise<RecipeDefinition>((resolve) => { resolveLoad = resolve; }));
+  const props: Parameters<typeof CookScreen>[0] = {
+    pantry: [pantryItem(1)], movements: [],
+    recipes: [{ id: "recipe-a", version: 2, name: "Saved dinner", servings: 2 }],
+    preparedDishes: [], preview: null, selectedRecipeId: null,
+    busy: false, message: null, error: null,
+    onSaveRecipe: jest.fn(), onLoadRecipeForEdit,
+    onPreviewRecipe: jest.fn(), onAddMissingToShopping: jest.fn(), onCookRecipe: jest.fn(),
+    onEatPreparedDish: jest.fn(), onClosePreparedDish: jest.fn(), onFreezePreparedDish: jest.fn(),
+    onBack: jest.fn(),
+  };
+  render(<CookScreen {...props} />);
+  fireEvent.press(screen.getByRole("button", { name: "Edit recipe Saved dinner" }));
+  expect(screen.getByRole("button", { name: "Save recipe and preview" })).toBeDisabled();
+  fireEvent.press(screen.getByRole("button", { name: "Cancel recipe editing" }));
+  await act(async () => resolveLoad({
+    id: "recipe-a", version: 2, name: "Late reply", servings: 2,
+    ingredients: [{ id: "one", kind: "product", productId: "product-1", quantity: { value: 1, unit: "piece" } }],
+  }));
+  expect(screen.getByLabelText("Recipe name").props.value).toBe("Pantry recipe");
+  fireEvent.press(screen.getByRole("button", { name: "Edit recipe Saved dinner" }));
+  await act(async () => resolveLoad({
+    id: "recipe-a", version: 2, name: "Nested", servings: 2,
+    ingredients: [{ id: "nested", kind: "recipe", recipeId: "other", recipeVersion: 1, servings: 1 }],
+  }));
+  expect(screen.getByText("Recipes containing other recipes cannot be edited in this form yet.")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Edit recipe Saved dinner" }));
+  await act(async () => resolveLoad({
+    id: "recipe-a", version: 2, name: "Unavailable", servings: 2,
+    ingredients: [{ id: "missing", kind: "product", productId: "product-missing", quantity: { value: 1, unit: "piece" } }],
+  }));
+  expect(screen.getByText("Some recipe products are absent from this pantry. Add their stock before editing.")).toBeTruthy();
 });
 
 test("cook reviews deterministic lot deductions before committing", () => {

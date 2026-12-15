@@ -23,6 +23,7 @@ import {
   fetchPreparedDish,
   fetchPreparedDishes,
   fetchCompletedPreparedDishPage,
+  fetchRecipeVersion,
   fetchRecipeVersionGraph,
   fetchRecipes,
   lookupDraftLineBarcode,
@@ -1154,33 +1155,54 @@ function HouseholdApp(props: {
     });
   }
 
-  function savePantryRecipe(draft: CookRecipeDraft): void {
-    void actionFeedback.runBusy(async () => {
+  function savePantryRecipe(draft: CookRecipeDraft): Promise<boolean> {
+    return actionFeedback.runBusy(async () => {
       const generation = preparationReadGeneration.current;
-      const recipeId = mobileRecipeId(draft.name);
-      const currentVersion = recipes.find((recipe) => recipe.id === recipeId)?.version ?? 0;
+      const recipeId = draft.editing?.id ?? mobileRecipeId(draft.name);
+      let currentVersion = recipes.find((recipe) => recipe.id === recipeId)?.version ?? 0;
+      if (draft.editing) {
+        const latest = (await fetchRecipes()).find((recipe) => recipe.id === recipeId);
+        if (!latest || latest.version !== draft.editing.version) {
+          throw new Error("This recipe has a newer version. Refresh Cook before editing again.");
+        }
+        currentVersion = draft.editing.version;
+      }
+      const usedIngredientIds = new Set(draft.ingredients.flatMap((ingredient) => ingredient.id ? [ingredient.id] : []));
+      function uniqueId(base: string, used: Set<string>): string {
+        let candidate = base;
+        let suffix = 2;
+        while (used.has(candidate)) candidate = `${base}-${suffix++}`;
+        used.add(candidate);
+        return candidate;
+      }
       const recipe: RecipeDefinition = {
         id: recipeId,
         version: currentVersion + 1,
         name: draft.name,
         servings: draft.servings,
-        ingredients: draft.ingredients.map((ingredient, index) => ({
-          id: `ingredient-${index + 1}`,
-          kind: "product" as const,
-          productId: ingredient.productId,
-          quantity: { value: ingredient.quantity, unit: ingredient.unit },
-          ...(ingredient.substitutions?.length
-            ? {
-                substitutions: ingredient.substitutions.map((substitution, substitutionIndex) => ({
-                  id: `substitution-${index + 1}-${substitutionIndex + 1}`,
-                  productId: substitution.productId,
-                  quantity: { value: substitution.quantity, unit: substitution.unit },
-                  status: "estimated" as const,
-                  provenance: { kind: "recipe_author" },
-                })),
-              }
-            : {}),
-        })),
+        ingredients: draft.ingredients.map((ingredient, index) => {
+          const usedSubstitutionIds = new Set(ingredient.substitutions?.flatMap((item) => item.id ? [item.id] : []) ?? []);
+          return {
+            id: ingredient.id ?? uniqueId(`ingredient-${index + 1}`, usedIngredientIds),
+            kind: "product" as const,
+            productId: ingredient.productId,
+            quantity: { value: ingredient.quantity, unit: ingredient.unit },
+            ...(ingredient.substitutions?.length
+              ? {
+                  substitutions: ingredient.substitutions.map((substitution, substitutionIndex) => ({
+                    id: substitution.id ?? uniqueId(
+                      `substitution-${index + 1}-${substitutionIndex + 1}`,
+                      usedSubstitutionIds,
+                    ),
+                    productId: substitution.productId,
+                    quantity: { value: substitution.quantity, unit: substitution.unit },
+                    status: substitution.status ?? "estimated" as const,
+                    provenance: substitution.provenance ?? { kind: "recipe_author" },
+                  })),
+                }
+              : {}),
+          };
+        }),
       };
       const saved = await saveRecipeVersion(recipe);
       const [nextRecipes, preview] = await Promise.all([
@@ -1488,6 +1510,7 @@ function HouseholdApp(props: {
       message={actionFeedback.message}
       error={actionFeedback.error}
       onSaveRecipe={savePantryRecipe}
+      onLoadRecipeForEdit={(recipe) => fetchRecipeVersion(recipe.id, recipe.version)}
       onPreviewRecipe={previewSavedRecipe}
       onAddMissingToShopping={addPreviewedRecipeToShopping}
       onCookRecipe={cookPreviewedRecipe}
