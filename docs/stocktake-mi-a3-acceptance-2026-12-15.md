@@ -94,3 +94,34 @@ existing four-lot pantry and the stocktake entry point. The Mi A3 reverse
 mapping was restored to host port 4313 afterward. Since the local API still
 lacks a configured image analyzer, navigation from a live recognized proposal
 remains **not run** on the phone.
+
+### Explicit review matching for unmatched photo proposals
+
+Stocktake photo proposals now offer an existing-lot picker even when photo
+analysis did not identify a matching lot. Reviewers can search by product or
+storage location, select the correct lot, and use a unit-compatible suggested
+count only after inspecting that lot. They can also override an incorrect
+analyzer match and restore the original match. The choice is local to the
+current analysis and resets when new photo analysis arrives. Selecting a lot
+never creates stock or saves a correction. The existing Save count / Save
+revised count and Apply corrections actions remain required.
+
+The focused photo-review suite passed 12 tests, including manual matching,
+wrong-unit rejection, override/clear, session isolation and reanalysis reset.
+All 302 mobile UI tests and the mobile TypeScript check passed. The isolated
+`.stocktakephotoqa` Android release build succeeded with 210 Gradle tasks
+(22 executed, 188 up-to-date). Its SHA-256 is
+`90c3c25471913c1e7da2080f9979460a96f87ff6754403c558e827df8a1c1dbb`.
+
+The new APK was installed on the physical Mi A3 using `adb install -r`.
+The QA package retained its original install timestamp and launched Kitchen.
+The local backend and Kitchen both reported two current pantry lots. Opening
+and cancelling a stocktake displayed “Stocktake cancelled. Pantry was
+unchanged.” The canonical QA pantry hash stayed
+`652141bf21cf3d164a9e75fc9f0c86b381a48f2094d1e174b779c7492f34b94c`,
+and the movement-history hash stayed
+`02d592e03d391c7468245bb7d3a0ed8f4345c07202274c155fb9c761cf47ac55`.
+The QA reverse mapping remained `tcp:4310` to host `tcp:4313`.
+
+The actual manual matching of a recognized proposal on the phone remains
+**unverified** because this API still lacks a configured photo analyzer.

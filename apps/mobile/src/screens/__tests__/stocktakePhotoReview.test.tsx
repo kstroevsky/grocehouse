@@ -222,6 +222,148 @@ test("opens the exact label evidence photo and omits unavailable image links", (
   expect(onReviewItem).not.toHaveBeenCalled();
 });
 
+test("manually matches an unmatched photo proposal to an existing lot before offering its count", () => {
+  const oats = {
+    id: "item-oats", lotId: "lot-oats", productId: "product-oats", displayName: "Oats",
+    expectedRemaining: 4, unit: "piece" as const, state: "unseen" as const,
+    location: "Fridge",
+  };
+  const withOats = { ...stocktake, items: [...stocktake.items, oats] };
+  const unmatchedAnalysis: StocktakePhotoAnalysis = {
+    proposals: [{ ...analysis.proposals[0]!, proposalId: "oats-unmatched", displayName: "Oats from photo",
+      stocktakeItemId: undefined, quantity: { status: "observed", value: 2, unit: "piece" } }],
+    followUps: [],
+  };
+  const onInputChange = jest.fn();
+  const onReviewItem = jest.fn();
+  const onApply = jest.fn();
+  const props: Parameters<typeof StocktakeScreen>[0] = {
+    stocktake: withOats, analysis: unmatchedAnalysis, openableLotIds: [], input: "", busy: false,
+    message: null, error: null, onInputChange, onReviewItem, onApply,
+    onMarkOpened: jest.fn(), onOpenProductDetail: jest.fn(), onAnalyzePhotos: jest.fn(),
+    onResolveBarcode: jest.fn(), onChooseObservation: jest.fn(), onTakeObservation: jest.fn(),
+    onCancel: jest.fn(), onBack: jest.fn(),
+  };
+  const view = render(<StocktakeScreen {...props} />);
+
+  expect(screen.getByText("No stocktake lot match")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /Review 2× observed count/ })).toBeNull();
+  fireEvent.press(screen.getByRole("button", { name: "Match Oats from photo to an existing lot" }));
+  expect(screen.getByText(/This temporary photo-review match resets after new analysis/)).toBeTruthy();
+  fireEvent.changeText(screen.getByLabelText("Search lots to match Oats from photo"), "fridge");
+  expect(screen.getByText("Showing 1 of 1 matching lots")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Match Oats from photo to Oats, lot lot-oats" }));
+
+  expect(screen.getByText("Manually matched lot · Oats")).toBeTruthy();
+  expect(screen.getByText("Expected · 4×")).toBeTruthy();
+  expect(onInputChange).toHaveBeenLastCalledWith("");
+  expect(onReviewItem).not.toHaveBeenCalled();
+  expect(onApply).not.toHaveBeenCalled();
+  fireEvent.press(screen.getByRole("button", { name: "Use 2× count" }));
+  expect(onInputChange).toHaveBeenLastCalledWith("2");
+  expect(onReviewItem).not.toHaveBeenCalled();
+  view.rerender(<StocktakeScreen {...props} input="2" />);
+  fireEvent.press(screen.getByRole("button", { name: "Save count" }));
+  expect(onReviewItem).toHaveBeenCalledWith(oats, "count");
+  expect(onApply).not.toHaveBeenCalled();
+});
+
+test("manual photo matching does not offer a count from an incompatible unit", () => {
+  const unmatchedAnalysis: StocktakePhotoAnalysis = {
+    proposals: [{ ...analysis.proposals[0]!, stocktakeItemId: undefined,
+      quantity: { status: "observed", value: 500, unit: "g" } }],
+    followUps: [],
+  };
+  const onReviewItem = jest.fn();
+  render(<StocktakeScreen
+    stocktake={stocktake} analysis={unmatchedAnalysis} openableLotIds={[]} input="" busy={false}
+    message={null} error={null} onInputChange={jest.fn()} onReviewItem={onReviewItem}
+    onMarkOpened={jest.fn()} onOpenProductDetail={jest.fn()} onAnalyzePhotos={jest.fn()}
+    onResolveBarcode={jest.fn()} onChooseObservation={jest.fn()} onTakeObservation={jest.fn()}
+    onApply={jest.fn()} onCancel={jest.fn()} onBack={jest.fn()}
+  />);
+
+  fireEvent.press(screen.getByRole("button", { name: "Match Greek yogurt, front view to an existing lot" }));
+  fireEvent.press(screen.getByRole("button", { name: "Match Greek yogurt, front view to Greek yogurt, lot lot-yogurt" }));
+  expect(screen.getByText("Manually matched lot · Greek yogurt")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /Use 500g count/ })).toBeNull();
+  fireEvent.press(screen.getByRole("button", { name: "Clear manual match for Greek yogurt, front view" }));
+  expect(screen.getByText("No stocktake lot match")).toBeTruthy();
+  expect(onReviewItem).not.toHaveBeenCalled();
+});
+
+test("manual photo matches stay scoped to their original stocktake session", () => {
+  const unmatchedAnalysis: StocktakePhotoAnalysis = {
+    proposals: [{ ...analysis.proposals[0]!, stocktakeItemId: undefined }], followUps: [],
+  };
+  const props: Parameters<typeof StocktakeScreen>[0] = {
+    stocktake, analysis: unmatchedAnalysis, openableLotIds: [], input: "", busy: false,
+    message: null, error: null, onInputChange: jest.fn(), onReviewItem: jest.fn(),
+    onMarkOpened: jest.fn(), onOpenProductDetail: jest.fn(), onAnalyzePhotos: jest.fn(),
+    onResolveBarcode: jest.fn(), onChooseObservation: jest.fn(), onTakeObservation: jest.fn(),
+    onApply: jest.fn(), onCancel: jest.fn(), onBack: jest.fn(),
+  };
+  const view = render(<StocktakeScreen {...props} />);
+  fireEvent.press(screen.getByRole("button", { name: "Match Greek yogurt, front view to an existing lot" }));
+  fireEvent.press(screen.getByRole("button", { name: "Match Greek yogurt, front view to Greek yogurt, lot lot-yogurt" }));
+  expect(screen.getByText("Manually matched lot · Greek yogurt")).toBeTruthy();
+
+  view.rerender(<StocktakeScreen {...props} stocktake={{ ...stocktake, id: "another-stocktake" }} />);
+  expect(screen.getByText("No stocktake lot match")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /Use 1× count/ })).toBeNull();
+});
+
+test("reviewer can override and restore a photo analyzer's proposed lot match", () => {
+  const oats = {
+    id: "item-oats", lotId: "lot-oats", productId: "product-oats", displayName: "Oats",
+    expectedRemaining: 3, unit: "piece" as const, state: "unseen" as const,
+  };
+  const onReviewItem = jest.fn();
+  render(<StocktakeScreen
+    stocktake={{ ...stocktake, items: [...stocktake.items, oats] }}
+    analysis={{ proposals: [analysis.proposals[0]!], followUps: [] }}
+    openableLotIds={[]} input="" busy={false} message={null} error={null}
+    onInputChange={jest.fn()} onReviewItem={onReviewItem} onMarkOpened={jest.fn()}
+    onOpenProductDetail={jest.fn()} onAnalyzePhotos={jest.fn()} onResolveBarcode={jest.fn()}
+    onChooseObservation={jest.fn()} onTakeObservation={jest.fn()}
+    onApply={jest.fn()} onCancel={jest.fn()} onBack={jest.fn()}
+  />);
+
+  expect(screen.getByText("Matched lot · Greek yogurt")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Change matched lot for Greek yogurt, front view" }));
+  fireEvent.press(screen.getByRole("button", { name: "Match Greek yogurt, front view to Oats, lot lot-oats" }));
+  expect(screen.getByText("Manually matched lot · Oats")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Use 1× count" })).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Clear manual match for Greek yogurt, front view" }));
+  expect(screen.getByText("Matched lot · Greek yogurt")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Use 1× count" })).toBeNull();
+  expect(onReviewItem).not.toHaveBeenCalled();
+});
+
+test("a new photo analysis clears manual matches even if it reuses proposal IDs", () => {
+  const unmatchedAnalysis: StocktakePhotoAnalysis = {
+    proposals: [{ ...analysis.proposals[0]!, stocktakeItemId: undefined }], followUps: [],
+  };
+  const props: Parameters<typeof StocktakeScreen>[0] = {
+    stocktake, analysis: unmatchedAnalysis, openableLotIds: [], input: "", busy: false,
+    message: null, error: null, onInputChange: jest.fn(), onReviewItem: jest.fn(),
+    onMarkOpened: jest.fn(), onOpenProductDetail: jest.fn(), onAnalyzePhotos: jest.fn(),
+    onResolveBarcode: jest.fn(), onChooseObservation: jest.fn(), onTakeObservation: jest.fn(),
+    onApply: jest.fn(), onCancel: jest.fn(), onBack: jest.fn(),
+  };
+  const view = render(<StocktakeScreen {...props} />);
+  fireEvent.press(screen.getByRole("button", { name: "Match Greek yogurt, front view to an existing lot" }));
+  fireEvent.press(screen.getByRole("button", { name: "Match Greek yogurt, front view to Greek yogurt, lot lot-yogurt" }));
+  expect(screen.getByText("Manually matched lot · Greek yogurt")).toBeTruthy();
+
+  const newAnalysis: StocktakePhotoAnalysis = {
+    proposals: [{ ...unmatchedAnalysis.proposals[0]!, displayName: "Unrecognized package" }], followUps: [],
+  };
+  view.rerender(<StocktakeScreen {...props} analysis={newAnalysis} />);
+  expect(screen.getByText("No stocktake lot match")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /Use 1× count/ })).toBeNull();
+});
+
 test("focuses a different unchecked lot from its photo proposal before recording any count", () => {
   const oats = {
     id: "item-oats", lotId: "lot-oats", productId: "product-oats", displayName: "Oats",

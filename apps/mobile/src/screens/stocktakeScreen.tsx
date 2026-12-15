@@ -67,6 +67,14 @@ export function StocktakeScreen(props: {
   const [showUnseenPicker, setShowUnseenPicker] = useState(false);
   const [unseenSearch, setUnseenSearch] = useState("");
   const [previewObservationId, setPreviewObservationId] = useState<string | null>(null);
+  const [manualLotMatches, setManualLotMatches] = useState<Record<string, string>>({});
+  const [matchPicker, setMatchPicker] = useState<{ stocktakeId: string; proposalId: string } | null>(null);
+  const [matchSearch, setMatchSearch] = useState("");
+  useEffect(() => {
+    setManualLotMatches({});
+    setMatchPicker(null);
+    setMatchSearch("");
+  }, [props.stocktake.id, props.analysis]);
   const revisionItem = revision?.stocktakeId === props.stocktake.id
     ? props.stocktake.items.find((item) => item.id === revision.itemId && item.state !== "unseen")
     : undefined;
@@ -134,9 +142,15 @@ export function StocktakeScreen(props: {
     setRevision(null);
     setRevisionInput("");
   };
+  const manualMatchKey = (proposalId: string) => `${props.stocktake.id}:${proposalId}`;
+  const resolveMatchedItem = (proposal: StocktakePhotoAnalysis["proposals"][number]) => {
+    const manualItemId = manualLotMatches[manualMatchKey(proposal.proposalId)];
+    return props.stocktake.items.find((item) => item.id === manualItemId)
+      ?? props.stocktake.items.find((item) => item.id === proposal.stocktakeItemId);
+  };
   const compatibleQuantityProposalIds = currentItem
     ? (props.analysis?.proposals ?? []).flatMap((proposal) => (
-        proposal.stocktakeItemId === currentItem.id
+        resolveMatchedItem(proposal)?.id === currentItem.id
         && proposal.quantity.status !== "unknown"
         && proposal.quantity.unit === currentItem.unit
           ? [proposal.proposalId]
@@ -148,7 +162,7 @@ export function StocktakeScreen(props: {
     : undefined;
   const openedProposalId = currentItem && props.openableLotIds.includes(currentItem.lotId)
     ? props.analysis?.proposals.find((proposal) => (
-      proposal.stocktakeItemId === currentItem.id && proposal.packageState === "opened"
+      resolveMatchedItem(proposal)?.id === currentItem.id && proposal.packageState === "opened"
     ))?.proposalId
     : undefined;
 
@@ -255,9 +269,14 @@ export function StocktakeScreen(props: {
               </Text>
             ) : null}
             {props.analysis.proposals.map((proposal) => {
-              const matchedItem = proposal.stocktakeItemId
-                ? props.stocktake.items.find((item) => item.id === proposal.stocktakeItemId)
-                : undefined;
+              const matchedItem = resolveMatchedItem(proposal);
+              const manualMatch = matchedItem?.id === manualLotMatches[manualMatchKey(proposal.proposalId)];
+              const pickerOpen = matchPicker?.stocktakeId === props.stocktake.id
+                && matchPicker.proposalId === proposal.proposalId;
+              const matchingLots = pickerOpen ? props.stocktake.items.filter((item) => (
+                `${item.displayName} ${item.location ?? "Unassigned"}`.toLocaleLowerCase()
+                  .includes(matchSearch.trim().toLocaleLowerCase())
+              )) : [];
               const countProposal = proposal.proposalId === usableQuantityProposalId
                 && matchedItem?.id === currentItem?.id
                 && proposal.quantity.status !== "unknown"
@@ -277,8 +296,69 @@ export function StocktakeScreen(props: {
                 <View style={styles.card} key={proposal.proposalId}>
                   <Text style={styles.strong}>{proposal.displayName}</Text>
                   <Text style={styles.note}>
-                    {matchedItem ? `Matched lot · ${matchedItem.displayName}` : "No stocktake lot match"}
+                    {matchedItem
+                      ? `${manualMatch ? "Manually matched lot" : "Matched lot"} · ${matchedItem.displayName}`
+                      : "No stocktake lot match"}
                   </Text>
+                  <Button
+                    label={matchedItem
+                      ? `Change matched lot for ${proposal.displayName}`
+                      : `Match ${proposal.displayName} to an existing lot`}
+                    secondary
+                    disabled={props.busy}
+                    onPress={() => {
+                      setMatchPicker(pickerOpen ? null : { stocktakeId: props.stocktake.id, proposalId: proposal.proposalId });
+                      setMatchSearch("");
+                    }}
+                  />
+                  {manualMatch ? (
+                    <Button
+                      label={`Clear manual match for ${proposal.displayName}`}
+                      secondary
+                      disabled={props.busy}
+                      onPress={() => setManualLotMatches((current) => {
+                        const next = { ...current };
+                        delete next[manualMatchKey(proposal.proposalId)];
+                        return next;
+                      })}
+                    />
+                  ) : null}
+                  {pickerOpen ? (
+                    <View style={{ gap: 8 }}>
+                      <Text style={styles.note}>
+                        Select the correct existing lot. This temporary photo-review match resets after new analysis. Saving a count remains a separate action.
+                      </Text>
+                      <TextInput
+                        accessibilityLabel={`Search lots to match ${proposal.displayName}`}
+                        placeholder="Search product or location"
+                        value={matchSearch}
+                        onChangeText={setMatchSearch}
+                        style={styles.productSearch}
+                        editable={!props.busy}
+                      />
+                      <Text style={styles.note}>
+                        Showing {Math.min(10, matchingLots.length)} of {matchingLots.length} matching lots
+                      </Text>
+                      {matchingLots.slice(0, 10).map((item) => (
+                        <Pressable
+                          key={item.id}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Match ${proposal.displayName} to ${item.displayName}, lot ${item.lotId}`}
+                          disabled={props.busy}
+                          style={styles.choiceButton}
+                          onPress={() => {
+                            setManualLotMatches((current) => ({ ...current, [manualMatchKey(proposal.proposalId)]: item.id }));
+                            setMatchPicker(null);
+                            setMatchSearch("");
+                            focusMatchedItem(item);
+                          }}
+                        >
+                          <Text style={styles.strong}>{item.displayName} · {quantity(item.expectedRemaining, item.unit)}</Text>
+                          <Text style={styles.note}>{item.location ?? "Unassigned"} · {item.state} · lot {item.lotId.slice(-6)}</Text>
+                        </Pressable>
+                      ))}
+                    </View>
+                  ) : null}
                   {matchedItem && currentItem?.id !== matchedItem.id ? (
                     <>
                       <Button
