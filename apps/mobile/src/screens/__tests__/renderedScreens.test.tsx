@@ -2557,6 +2557,50 @@ test("history purchases support older pages, loading feedback, and retry without
   expect(screen.queryByRole("button", { name: "Load older purchases" })).toBeNull();
 });
 
+test("history purchases show purchase dates and filter only loaded stores and dates", () => {
+  const first = {
+    id: "purchase-center", receiptDraftId: "draft-center", storeName: "E-Center",
+    purchasedAt: "2026-12-15T10:00:00Z", printedTotalMinor: 234, lineCount: 2,
+  };
+  const second = {
+    ...first, id: "purchase-kaufland", receiptDraftId: "draft-kaufland",
+    storeName: "Kaufland", purchasedAt: "2026-11-15T10:00:00Z",
+  };
+  const props = { matchingMetrics: null, purchases: [first, second], prices: [], movements: [],
+    olderPurchasesAvailable: true, onLoadOlderPurchases: jest.fn(), onBack: jest.fn() };
+  const view = render(<HistoryScreen {...props} />);
+  expect(screen.getByText(/Purchased · 15\.12\.2026/)).toBeTruthy();
+  expect(screen.getByText(/Purchased · 15\.11\.2026/)).toBeTruthy();
+  const search = screen.getByLabelText("Search loaded household purchases");
+  expect(screen.getByText("2 of 2 loaded household purchases shown. Filters cover loaded records only.")).toBeTruthy();
+
+  fireEvent.changeText(search, "KAUFLAND");
+  expect(screen.getByText("Kaufland")).toBeTruthy();
+  expect(screen.queryByText("E-Center")).toBeNull();
+  expect(screen.getByText("1 of 2 loaded household purchases shown. Filters cover loaded records only.")).toBeTruthy();
+
+  view.rerender(<HistoryScreen {...props} purchases={[first, second, {
+    ...second, id: "purchase-new-page", receiptDraftId: "draft-new-page",
+  }]} />);
+  expect(screen.getAllByText("Kaufland")).toHaveLength(2);
+  expect(screen.getByText("2 of 3 loaded household purchases shown. Filters cover loaded records only.")).toBeTruthy();
+  view.rerender(<HistoryScreen {...props} />);
+
+  fireEvent.changeText(search, "2026-12-15");
+  expect(screen.getByText("E-Center")).toBeTruthy();
+  expect(screen.queryByText("Kaufland")).toBeNull();
+  fireEvent.changeText(search, "missing");
+  expect(screen.getByText("No loaded household purchases match this search. Older pages may contain matches.")).toBeTruthy();
+  view.rerender(<HistoryScreen {...props} olderPurchasesAvailable={false} />);
+  expect(screen.getByText("No loaded household purchases match this search.")).toBeTruthy();
+
+  fireEvent.press(screen.getByRole("button", { name: "Clear purchase search" }));
+  expect(screen.getByText("E-Center")).toBeTruthy();
+  expect(screen.getByText("Kaufland")).toBeTruthy();
+  view.rerender(<HistoryScreen {...props} lotFocus={{ lotId: "lot", displayName: "Milk" }} />);
+  expect(screen.queryByLabelText("Search loaded household purchases")).toBeNull();
+});
+
 test("household history loads older movements and respects reversal flags across pages", () => {
   const onLoadOlderMovements = jest.fn();
   const recent: MovementItem = {

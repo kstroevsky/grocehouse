@@ -201,6 +201,7 @@ function renderHistoryItem(
       <View style={styles.card}>
         <Text style={styles.strong}>{item.storeName}</Text>
         <Text>{euro(item.printedTotalMinor)} · {item.lineCount} lines</Text>
+        <Text style={styles.note}>Purchased · {movementOccurredAtLabel(item.purchasedAt) ?? item.purchasedAt}</Text>
       </View>
     );
   }
@@ -300,9 +301,15 @@ export function HistoryScreen(props: {
   statisticsOnly?: boolean;
   onBack: () => void;
 }) {
+  const [purchaseSearch, setPurchaseSearch] = useState("");
   const [priceSearch, setPriceSearch] = useState("");
   const [movementSearch, setMovementSearch] = useState("");
   const [selectedMovementCategory, setSelectedMovementCategory] = useState<MovementCategory>("all");
+  const normalizedPurchaseSearch = purchaseSearch.trim().toLocaleLowerCase("de-DE");
+  const visiblePurchases = normalizedPurchaseSearch
+    ? props.purchases.filter((item) => [item.storeName, item.purchasedAt, movementOccurredAtLabel(item.purchasedAt) ?? ""]
+      .some((value) => value.toLocaleLowerCase("de-DE").includes(normalizedPurchaseSearch)))
+    : props.purchases;
   const normalizedPriceSearch = priceSearch.trim().toLocaleLowerCase("de-DE");
   const visiblePrices = normalizedPriceSearch
     ? props.prices.filter((item) => [item.displayName, item.storeName, item.rawText]
@@ -326,7 +333,7 @@ export function HistoryScreen(props: {
   const sections = props.statisticsOnly ? [] : props.lotFocus
     ? [{ title: "Movements", data: lotMovements as HistoryItem[] }]
     : [
-      { title: "Purchases", data: props.purchases as HistoryItem[] },
+      { title: "Purchases", data: visiblePurchases as HistoryItem[] },
       { title: "Paid prices", data: visiblePrices as HistoryItem[] },
       { title: "Movements", data: visibleMovements as HistoryItem[] },
     ];
@@ -353,6 +360,20 @@ export function HistoryScreen(props: {
             {!props.statisticsOnly && !props.lotFocus ? (
               <View style={{ gap: 6 }}>
                 <Text style={styles.note}>{props.purchases.length} household purchase{props.purchases.length === 1 ? "" : "s"} currently loaded.</Text>
+                <TextInput
+                  accessibilityLabel="Search loaded household purchases"
+                  accessibilityHint="Filters stores and purchase dates within loaded household purchases"
+                  placeholder="Search loaded purchases"
+                  value={purchaseSearch}
+                  onChangeText={setPurchaseSearch}
+                  autoCorrect={false}
+                  style={styles.productSearch}
+                />
+                <Text style={styles.note}>{visiblePurchases.length} of {props.purchases.length} loaded household purchases shown. Filters cover loaded records only.</Text>
+                {purchaseSearch.length > 0 ? <Button label="Clear purchase search" secondary onPress={() => setPurchaseSearch("")} /> : null}
+                {normalizedPurchaseSearch && visiblePurchases.length === 0 ? (
+                  <Text style={styles.empty}>No loaded household purchases match this search.{props.olderPurchasesAvailable ? " Older pages may contain matches." : ""}</Text>
+                ) : null}
                 {props.initialPurchasesLoading ? <Text style={styles.note}>Refreshing purchase history…</Text> : null}
                 {props.initialPurchasesError ? (
                   <View style={{ gap: 6 }}>
