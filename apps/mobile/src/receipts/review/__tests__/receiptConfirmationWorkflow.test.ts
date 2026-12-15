@@ -388,6 +388,30 @@ test("offline fallback does not mask rejected requests or missing cache entries"
   assert.deepEqual(h.activeDrafts, []);
 });
 
+test("missing server draft offers receipt recovery only for the still-active session", async () => {
+  const h = harness();
+  const recovered: string[] = [];
+  h.runtime.recoverMissingDraft = async (receipt) => { recovered.push(receipt.id); };
+  h.setSavedDraft(reviewDraft());
+  h.setDraftFetch(async () => { throw new ApiRequestError("Receipt draft was not found", 404); });
+
+  await createReceiptConfirmationWorkflow(h.runtime).resumeReview();
+  assert.deepEqual(recovered, ["session-a"]);
+  assert.equal(h.savedDraftReads(), 0);
+  assert.deepEqual(h.activeDrafts, []);
+  assert.deepEqual(h.screens, []);
+
+  h.setCurrentSessionActive(false);
+  await createReceiptConfirmationWorkflow(h.runtime).resumeReview();
+  assert.deepEqual(recovered, ["session-a"]);
+});
+
+test("a missing server draft without a recovery handler retains the original error", async () => {
+  const h = harness();
+  h.setDraftFetch(async () => { throw new ApiRequestError("Receipt draft was not found", 404); });
+  await assert.rejects(createReceiptConfirmationWorkflow(h.runtime).resumeReview(), /Receipt draft was not found/);
+});
+
 test("offline fallback rejects a stale session after asynchronous cache retrieval", async () => {
   const h = harness();
   h.setSavedDraft(reviewDraft());

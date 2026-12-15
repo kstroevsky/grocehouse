@@ -559,6 +559,7 @@ function HouseholdApp(props: {
     setPantry: householdState.setPantry,
     setMessage: actionFeedback.setMessage,
     setScreen: (next) => setScreen(next),
+    receiptSourceAvailable: retainedReceiptSourceAvailable,
     matchesAcceptedReceiptSource,
     normalizeReceiptImage: normalizeReceiptImageSource,
     releaseNormalizedReceiptImage: releaseNormalizedReceiptImageSource,

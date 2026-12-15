@@ -305,6 +305,7 @@ function createForegroundReceiptHarness(
     setActiveDraft: (draft) => state.setActiveDraft(draft),
     createManualSession: async () => { throw new Error("Unexpected manual session"); },
     fetchIntakeStatus: async () => { throw new Error("Unexpected intake status lookup"); },
+    receiptSourceAvailable: () => true,
     matchesAcceptedReceiptSource: () => false,
     fetchDraft: async () => { throw new Error("Unexpected receipt review lookup"); },
     clearConfirmedReceipt: () => { throw new Error("Unexpected confirmed receipt"); },

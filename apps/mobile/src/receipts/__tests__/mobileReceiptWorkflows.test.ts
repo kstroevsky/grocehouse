@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { ProductDetail, RecoveryPhoto, ReviewDraft } from "../../api";
+import { ApiRequestError } from "../../api/request";
 import type { OutboxRow, ReceiptSessionRow } from "../../localDb";
 import {
   createMobileReceiptWorkflowsFromBindings,
@@ -102,6 +103,7 @@ function bindings(createSession: MobileReceiptWorkflowData["createSession"]) {
     setPantry: () => undefined,
     setMessage: () => undefined,
     setScreen: (screen) => events.push(`screen:${screen}`),
+    receiptSourceAvailable: () => true,
     matchesAcceptedReceiptSource: () => false,
     normalizeReceiptImage: async (source) => source,
     releaseNormalizedReceiptImage: () => undefined,
@@ -188,4 +190,47 @@ test("mobile receipt workflow restores active receipt refs after session creatio
   assert.equal(h.refs.activeDraftIdRef.current, "previous-draft");
   assert.equal(h.refs.sessionGenerationRef.current, 9);
   assert.deepEqual(h.events, []);
+});
+
+test("missing server review starts a new receipt session while preserving the original", async () => {
+  const previous = {
+    ...session("session-original"),
+    status: "review" as const,
+    server_draft_id: "draft:session-original",
+    confirm_operation_id: "confirm:draft:session-original",
+  };
+  const next = session("session-recovered");
+  const h = bindings(async (source) => {
+    assert.equal(source.name, previous.source_name);
+    return { ...next, source_uri: source.uri };
+  });
+  h.state.setActiveSession(previous);
+  h.data.fetchDraft = async () => { throw new ApiRequestError("Receipt draft was not found", 404); };
+  h.events.length = 0;
+
+  await createMobileReceiptWorkflowsFromBindings(h.data, h.state).confirmation.resumeReview();
+
+  assert.equal(h.refs.activeSessionIdRef.current, next.id);
+  assert.equal(h.refs.activeDraftIdRef.current, null);
+  assert.deepEqual(h.events.slice(-4), ["photos:0", "upload:none", "screen:intake", "refresh-local"]);
+  assert.equal(previous.status, "review");
+  assert.equal(previous.server_draft_id, "draft:session-original");
+});
+
+test("missing server review with an expired image opens the restore-image intake", async () => {
+  const previous = { ...session("session-original"), status: "review" as const, server_draft_id: "draft:session-original" };
+  const next = session("session-recovered");
+  const h = bindings(async (source) => {
+    assert.equal(source.uri, previous.source_uri);
+    return next;
+  });
+  h.state.setActiveSession(previous);
+  h.state.receiptSourceAvailable = () => false;
+  h.data.fetchDraft = async () => { throw new ApiRequestError("Receipt draft was not found", 404); };
+  h.events.length = 0;
+
+  await createMobileReceiptWorkflowsFromBindings(h.data, h.state).confirmation.resumeReview();
+
+  assert.equal(h.refs.activeSessionIdRef.current, next.id);
+  assert.ok(h.events.includes("screen:intake"));
 });

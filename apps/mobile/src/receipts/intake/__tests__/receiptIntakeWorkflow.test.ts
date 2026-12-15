@@ -114,6 +114,7 @@ function harness() {
     },
     createManualSession: async () => { throw new Error("Unexpected manual session"); },
     fetchIntakeStatus: async () => { throw new Error("Unexpected intake status lookup"); },
+    receiptSourceAvailable: () => true,
     matchesAcceptedReceiptSource: () => false,
     fetchDraft: async () => { throw new Error("Unexpected receipt review lookup"); },
     clearConfirmedReceipt: () => { throw new Error("Unexpected confirmed receipt"); },
@@ -726,6 +727,10 @@ test("manual recovery requires authoritative failure and keeps the selected inta
   h.runtime.fetchIntakeStatus = async () => ({ intakeId: "session-a", state: "failed", source });
   await assert.rejects(workflow.checkManualRecovery(), /analysis must finish/);
   h.setOperation(outboxRow("receipt-draft:session-a", "receipt_draft_create", "failed", canonicalPayloadJson({ sessionId: "session-a", uri: "file://receipt.jpg", originalName: "receipt.jpg" })));
+  await assert.rejects(workflow.checkManualRecovery(), /could not be verified/);
+  h.runtime.receiptSourceAvailable = () => false;
+  assert.equal(await workflow.checkManualRecovery(), true);
+  h.runtime.receiptSourceAvailable = () => true;
   await assert.rejects(workflow.checkManualRecovery(), /could not be verified/);
   h.runtime.matchesAcceptedReceiptSource = (uri, accepted) => uri === "file://receipt.jpg" && accepted === source;
   assert.equal(await workflow.checkManualRecovery(), true);
