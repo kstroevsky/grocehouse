@@ -22,6 +22,12 @@ import { euro, paidPriceChangeLabels, paidUnitPriceLabel, priceBasisLabel, quant
 import { StatisticsOverview } from "../statistics/statisticsOverview";
 
 type HistoryItem = PurchaseItem | PriceHistoryItem | MovementItem;
+type MovementCategory = "all" | "use" | "discard" | "other";
+
+function movementCategory(kind: string): Exclude<MovementCategory, "all"> {
+  if (kind === "consume" || kind === "prepared_input") return "use";
+  return kind === "discard" ? "discard" : "other";
+}
 
 const movementReasonLabels = {
   cooking: "Cooking",
@@ -288,6 +294,8 @@ export function HistoryScreen(props: {
   onBack: () => void;
 }) {
   const [priceSearch, setPriceSearch] = useState("");
+  const [movementSearch, setMovementSearch] = useState("");
+  const [selectedMovementCategory, setSelectedMovementCategory] = useState<MovementCategory>("all");
   const normalizedPriceSearch = priceSearch.trim().toLocaleLowerCase("de-DE");
   const visiblePrices = normalizedPriceSearch
     ? props.prices.filter((item) => [item.displayName, item.storeName, item.rawText]
@@ -302,13 +310,18 @@ export function HistoryScreen(props: {
   const lotMovements = props.lotFocus
     ? (props.focusedMovements ?? props.movements.filter((movement) => movement.lotId === props.lotFocus?.lotId))
     : props.movements;
+  const normalizedMovementSearch = movementSearch.trim().toLocaleLowerCase("de-DE");
+  const visibleMovements = props.movements.filter((movement) =>
+    (selectedMovementCategory === "all" || movementCategory(movement.kind) === selectedMovementCategory)
+    && (!normalizedMovementSearch || [movement.displayName, movement.kind, movement.reason ?? "", movement.fromLocation ?? "", movement.toLocation ?? ""]
+      .some((value) => value.toLocaleLowerCase("de-DE").includes(normalizedMovementSearch))));
   const previousPriceLabels = paidPriceChangeLabels(props.prices);
   const sections = props.statisticsOnly ? [] : props.lotFocus
     ? [{ title: "Movements", data: lotMovements as HistoryItem[] }]
     : [
       { title: "Purchases", data: props.purchases as HistoryItem[] },
       { title: "Paid prices", data: visiblePrices as HistoryItem[] },
-      { title: "Movements", data: props.movements as HistoryItem[] },
+      { title: "Movements", data: visibleMovements as HistoryItem[] },
     ];
   const reversedIds = new Set(props.movements.map((movement) => movement.reversesMovementId)
     .filter((id): id is string => Boolean(id)));
@@ -359,6 +372,24 @@ export function HistoryScreen(props: {
             ) : null}
             {!props.statisticsOnly && !props.lotFocus ? (
               <View style={{ gap: 6 }}>
+                <TextInput
+                  accessibilityLabel="Search loaded household movements"
+                  accessibilityHint="Filters product, movement type, reason and storage location within loaded household history"
+                  placeholder="Search loaded movements"
+                  value={movementSearch}
+                  onChangeText={setMovementSearch}
+                  autoCorrect={false}
+                  style={styles.productSearch}
+                />
+                <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                  {([["all", "All movements"], ["use", "Used"], ["discard", "Discarded"], ["other", "Other movements"]] as const).map(([category, label]) => (
+                    <Button key={category} label={label} secondary={selectedMovementCategory !== category} onPress={() => setSelectedMovementCategory(category)} />
+                  ))}
+                </View>
+                <Text style={styles.note}>{visibleMovements.length} of {props.movements.length} loaded household movements shown. Filters cover loaded records only.</Text>
+                {movementSearch ? <Button label="Clear movement search" secondary onPress={() => setMovementSearch("")} /> : null}
+                {(normalizedMovementSearch || selectedMovementCategory !== "all") && visibleMovements.length === 0
+                  ? <Text style={styles.empty}>No loaded household movements match these filters.{props.olderMovementsAvailable ? " Older pages may contain matches." : ""}</Text> : null}
                 <Text style={styles.note}>{props.movements.length} household movement{props.movements.length === 1 ? "" : "s"} currently loaded.</Text>
                 {props.olderMovementsCount ? (
                   <Text style={styles.note}>{props.olderMovementsCount} older history movement{props.olderMovementsCount === 1 ? "" : "s"} loaded.</Text>

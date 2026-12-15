@@ -2553,6 +2553,57 @@ test("household history loads older movements and respects reversal flags across
   expect(screen.queryByRole("button", { name: "Load older movements" })).toBeNull();
 });
 
+test("household history filters loaded movements by product, action and location across pages", () => {
+  const movement = (id: string, kind: string, displayName: string): MovementItem => ({
+    id, kind, displayName, operationId: `operation-${id}`, lotId: `lot-${id}`,
+    productId: `product-${id}`, quantity: 1, unit: "piece", occurredAt: "2026-12-01T10:00:00Z",
+  });
+  const movements = [
+    movement("milk", "consume", "Milk"),
+    movement("flour", "prepared_input", "Flour"),
+    movement("yogurt", "discard", "Yogurt"),
+    { ...movement("cream", "transfer", "Cream"), fromLocation: "fridge", toLocation: "freezer" },
+  ];
+  const onLoadOlderMovements = jest.fn();
+  const props = {
+    matchingMetrics: null, purchases: [], prices: [], movements, onBack: jest.fn(),
+    olderMovementsAvailable: true, onLoadOlderMovements,
+  };
+  const view = render(<HistoryScreen {...props} />);
+  const search = screen.getByLabelText("Search loaded household movements");
+  expect(screen.getByText("4 of 4 loaded household movements shown. Filters cover loaded records only.")).toBeTruthy();
+
+  fireEvent.changeText(search, "FLOUR");
+  expect(screen.getByText("prepared_input · Flour")).toBeTruthy();
+  expect(screen.queryByText("consume · Milk")).toBeNull();
+  fireEvent.press(screen.getByRole("button", { name: "Used" }));
+  expect(screen.getByText("1 of 4 loaded household movements shown. Filters cover loaded records only.")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Discarded" }));
+  expect(screen.getByText("No loaded household movements match these filters. Older pages may contain matches.")).toBeTruthy();
+  view.rerender(<HistoryScreen {...props} olderMovementsAvailable={false} />);
+  expect(screen.getByText("No loaded household movements match these filters.")).toBeTruthy();
+  view.rerender(<HistoryScreen {...props} />);
+  fireEvent.press(screen.getByRole("button", { name: "Clear movement search" }));
+  expect(screen.getByText("discard · Yogurt")).toBeTruthy();
+  expect(screen.queryByText("prepared_input · Flour")).toBeNull();
+
+  fireEvent.press(screen.getByRole("button", { name: "Other movements" }));
+  fireEvent.changeText(search, "FREEZER");
+  expect(screen.getByText("transfer · Cream")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Load older movements" }));
+  expect(onLoadOlderMovements).toHaveBeenCalledTimes(1);
+
+  view.rerender(<HistoryScreen {...props} movements={[
+    ...movements, { ...movement("older", "transfer", "Older veggies"), toLocation: "freezer" },
+  ]} />);
+  expect(screen.getByText("2 of 5 loaded household movements shown. Filters cover loaded records only.")).toBeTruthy();
+  expect(screen.getByText("transfer · Older veggies")).toBeTruthy();
+
+  view.rerender(<HistoryScreen {...props} lotFocus={{ lotId: "lot-milk", displayName: "Milk" }} />);
+  expect(screen.queryByLabelText("Search loaded household movements")).toBeNull();
+  expect(screen.getByText("consume · Milk")).toBeTruthy();
+});
+
 test("history filters movement records by selected lot and can return to all history", () => {
   const movement = (id: string, lotId: string, kind: string): MovementItem => ({
     id, kind, lotId, operationId: `operation-${id}`, productId: "product-milk",
