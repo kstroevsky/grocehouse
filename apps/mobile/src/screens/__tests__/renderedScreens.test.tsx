@@ -696,6 +696,96 @@ test("cook shows attributed history for partly eaten active dishes without closi
   expect(onViewPreparedDishHistory).toHaveBeenCalledTimes(3);
 });
 
+test("cook finds active prepared dishes by name, recipe, and storage without changing stock", () => {
+  const dish: PreparedDishSummary = {
+    preparationId: "dish-new", recipeId: "recipe-new", recipeVersion: 1,
+    recipeName: "Weeknight dinner", servings: 2, status: "exact",
+    outputProductId: "product-pasta", outputProductName: "Pasta bake",
+    outputLotId: "lot-pasta", outputQuantity: 3, unit: "piece", remaining: 2,
+    eaten: 1, location: "freezer", preparedAt: "2026-12-10T12:00:00.000Z",
+    preparedByMemberId: "member-a", active: true, explicitlyClosed: false,
+  };
+  const oldest: PreparedDishSummary = {
+    ...dish, preparationId: "dish-old", outputProductId: "product-soup",
+    outputProductName: "Soup leftovers", outputLotId: "lot-soup",
+    recipeName: "Lunch", location: "fridge", preparedAt: "2026-12-08T12:00:00.000Z",
+  };
+  const unassigned: PreparedDishSummary = {
+    ...dish, preparationId: "dish-unknown", outputProductId: "product-curry",
+    outputProductName: "Curry", outputLotId: "lot-curry",
+    recipeName: "Lunch", location: undefined, preparedAt: "2026-12-09T12:00:00.000Z",
+  };
+  const onEatPreparedDish = jest.fn();
+  const onFreezePreparedDish = jest.fn();
+  const onClosePreparedDish = jest.fn();
+  const baseProps: Parameters<typeof CookScreen>[0] = {
+    pantry: [], movements: [], recipes: [], preparedDishes: [dish, oldest, unassigned],
+    preview: null, selectedRecipeId: null, busy: false, message: null, error: null,
+    onSaveRecipe: jest.fn(), onPreviewRecipe: jest.fn(), onAddMissingToShopping: jest.fn(),
+    onCookRecipe: jest.fn(), onEatPreparedDish, onClosePreparedDish, onFreezePreparedDish,
+    onBack: jest.fn(),
+  };
+  render(<CookScreen {...baseProps} />);
+
+  expect(screen.getByText("Showing 3 of 3 active dishes")).toBeTruthy();
+  expect(screen.getAllByText(/^(Pasta bake|Soup leftovers|Curry)$/).map((text) => text.props.children))
+    .toEqual(["Pasta bake", "Soup leftovers", "Curry"]);
+  fireEvent.press(screen.getByRole("button", { name: "Sort active dishes by oldest preparation first" }));
+  expect(screen.getAllByText(/^(Pasta bake|Soup leftovers|Curry)$/).map((text) => text.props.children))
+    .toEqual(["Soup leftovers", "Curry", "Pasta bake"]);
+
+  fireEvent.changeText(screen.getByLabelText("Search active dishes"), "WEEKnight");
+  expect(screen.getByText("Pasta bake")).toBeTruthy();
+  expect(screen.queryByText("Soup leftovers")).toBeNull();
+  expect(screen.getByText("Showing 1 of 3 active dishes")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Show active dishes stored in fridge" }));
+  expect(screen.getByText("No active dishes match these filters.")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Ate all of Pasta bake" })).toBeNull();
+
+  fireEvent.press(screen.getByRole("button", { name: "Clear active dish filters" }));
+  expect(screen.getByLabelText("Search active dishes").props.value).toBe("");
+  expect(screen.getByText("Showing 3 of 3 active dishes")).toBeTruthy();
+  expect(screen.getAllByText(/^(Pasta bake|Soup leftovers|Curry)$/).map((text) => text.props.children))
+    .toEqual(["Pasta bake", "Soup leftovers", "Curry"]);
+  fireEvent.press(screen.getByRole("button", { name: "Show active dishes with unassigned storage" }));
+  expect(screen.getByText("Curry")).toBeTruthy();
+  expect(screen.queryByText("Pasta bake")).toBeNull();
+  expect(screen.getByText("Showing 1 of 3 active dishes")).toBeTruthy();
+
+  expect(onEatPreparedDish).not.toHaveBeenCalled();
+  expect(onFreezePreparedDish).not.toHaveBeenCalled();
+  expect(onClosePreparedDish).not.toHaveBeenCalled();
+});
+
+test("cook active dish filters reflect refreshed dishes without retaining a stale list", () => {
+  const dish: PreparedDishSummary = {
+    preparationId: "dish-active", recipeId: "recipe-1", recipeVersion: 1,
+    recipeName: "Lunch", servings: 1, status: "exact",
+    outputProductId: "product-1", outputProductName: "Rice bowl",
+    outputLotId: "lot-active", outputQuantity: 2, unit: "piece", remaining: 1,
+    eaten: 1, location: "fridge", preparedAt: "2026-12-08T12:00:00.000Z",
+    preparedByMemberId: "member-a", active: true, explicitlyClosed: false,
+  };
+  const props: Parameters<typeof CookScreen>[0] = {
+    pantry: [], movements: [], recipes: [], preparedDishes: [dish],
+    preview: null, selectedRecipeId: null, busy: false, message: null, error: null,
+    onSaveRecipe: jest.fn(), onPreviewRecipe: jest.fn(), onAddMissingToShopping: jest.fn(),
+    onCookRecipe: jest.fn(), onEatPreparedDish: jest.fn(), onClosePreparedDish: jest.fn(),
+    onFreezePreparedDish: jest.fn(), onBack: jest.fn(),
+  };
+  const view = render(<CookScreen {...props} />);
+  fireEvent.changeText(screen.getByLabelText("Search active dishes"), "rice");
+  expect(screen.getByText("Rice bowl")).toBeTruthy();
+
+  view.rerender(<CookScreen {...props} preparedDishes={[{ ...dish, active: false, remaining: 0 }]} />);
+  expect(screen.getByText("No active prepared dishes.")).toBeTruthy();
+  expect(screen.getByText("Rice bowl")).toBeTruthy(); // Still visible in completed history.
+  expect(screen.queryByRole("button", { name: "Ate all of Rice bowl" })).toBeNull();
+  expect(screen.queryByLabelText("Search active dishes")).toBeNull();
+  view.rerender(<CookScreen {...props} preparedDishes={[{ ...dish, outputProductName: "Vegetable rice" }]} />);
+  expect(screen.getByText("Vegetable rice")).toBeTruthy();
+});
+
 test("cook completed-history search has accessible submit, clear, and distinct empty states", () => {
   const onSearchCompletedDishes = jest.fn();
   const props: Parameters<typeof CookScreen>[0] = {

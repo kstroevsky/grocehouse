@@ -315,6 +315,9 @@ export function CookScreen(props: CookScreenProps) {
   const [mealMemberInputs, setMealMemberInputs] = useState<Record<string, string>>({});
   const [mealEventAtInputs, setMealEventAtInputs] = useState<Record<string, string>>({});
   const [mealPortionBasisInputs, setMealPortionBasisInputs] = useState<Record<string, "original" | "remaining">>({});
+  const [activeDishSearch, setActiveDishSearch] = useState("");
+  const [activeDishStorage, setActiveDishStorage] = useState<{ location: string | null } | null>(null);
+  const [oldestDishesFirst, setOldestDishesFirst] = useState(false);
   const [completedDishesVisible, setCompletedDishesVisible] = useState(5);
   const [completedDishesSearchInput, setCompletedDishesSearchInput] = useState(props.completedDishesSearch ?? "");
   const [reviewedIngredientAmounts, setReviewedIngredientAmounts] = useState<{
@@ -480,6 +483,19 @@ export function CookScreen(props: CookScreenProps) {
     (demand) => demand.missing === null || demand.missing.value > EPSILON,
   ) ?? false;
   const activePreparedDishes = props.preparedDishes.filter((dish) => dish.active);
+  const activeDishLocations = [...new Set(activePreparedDishes.map((dish) => dish.location ?? null))]
+    .sort((left, right) => (left ?? "\uffff").localeCompare(right ?? "\uffff"));
+  const activeDishQuery = activeDishSearch.trim().toLocaleLowerCase();
+  const filteredActiveDishes = activePreparedDishes.filter((dish) => (
+    (activeDishStorage === null || (dish.location ?? null) === activeDishStorage.location)
+    && (activeDishQuery.length === 0 || dish.outputProductName.toLocaleLowerCase().includes(activeDishQuery)
+      || dish.recipeName.toLocaleLowerCase().includes(activeDishQuery))
+  ));
+  const visibleActiveDishes = oldestDishesFirst
+    ? [...filteredActiveDishes].sort((left, right) =>
+      left.preparedAt.localeCompare(right.preparedAt) || left.preparationId.localeCompare(right.preparationId))
+    : filteredActiveDishes;
+  const activeDishFiltersApplied = activeDishQuery.length > 0 || activeDishStorage !== null || oldestDishesFirst;
   const completedPreparedDishes = props.preparedDishes.filter((dish) => !dish.active);
   const memberName = (memberId: string): string =>
     householdMembers.find((member) => member.memberId === memberId)?.displayName
@@ -517,7 +533,63 @@ export function CookScreen(props: CookScreenProps) {
 
         <Text style={styles.sectionTitle}>Active dishes</Text>
         {activePreparedDishes.length === 0 ? <Text style={styles.empty}>No active prepared dishes.</Text> : null}
-        {activePreparedDishes.map((dish) => {
+        {activePreparedDishes.length > 0 ? (
+          <View style={styles.card}>
+            <TextInput
+              accessibilityLabel="Search active dishes"
+              placeholder="Search dish or recipe"
+              value={activeDishSearch}
+              onChangeText={setActiveDishSearch}
+              maxLength={100}
+              style={styles.productSearch}
+            />
+            {activeDishLocations.length > 1 ? (
+              <>
+                <Text style={styles.note}>Stored in</Text>
+                <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+                  <SmallButton
+                    label="Show active dishes from all storage locations"
+                    text={activeDishStorage === null ? "All locations ✓" : "All locations"}
+                    onPress={() => setActiveDishStorage(null)}
+                  />
+                  {activeDishLocations.map((location) => (
+                    <SmallButton
+                      key={location ?? "unassigned"}
+                      label={location === null ? "Show active dishes with unassigned storage" : `Show active dishes stored in ${location}`}
+                      text={`${location ?? "Unassigned"}${activeDishStorage !== null && activeDishStorage.location === location ? " ✓" : ""}`}
+                      onPress={() => setActiveDishStorage({ location })}
+                    />
+                  ))}
+                </View>
+              </>
+            ) : null}
+            {activePreparedDishes.length > 1 ? (
+              <SmallButton
+                label="Sort active dishes by oldest preparation first"
+                text={oldestDishesFirst ? "Oldest first ✓" : "Oldest first"}
+                onPress={() => setOldestDishesFirst((previous) => !previous)}
+              />
+            ) : null}
+            <Text style={styles.note}>
+              Showing {visibleActiveDishes.length} of {activePreparedDishes.length} active dishes
+            </Text>
+            {activeDishFiltersApplied ? (
+              <SmallButton
+                label="Clear active dish filters"
+                text="Clear active dish filters"
+                onPress={() => {
+                  setActiveDishSearch("");
+                  setActiveDishStorage(null);
+                  setOldestDishesFirst(false);
+                }}
+              />
+            ) : null}
+            {visibleActiveDishes.length === 0 ? (
+              <Text style={styles.empty}>No active dishes match these filters.</Text>
+            ) : null}
+          </View>
+        ) : null}
+        {visibleActiveDishes.map((dish) => {
           const mealQuantity = positiveNumber(mealQuantityInputs[dish.preparationId] ?? "");
           const mealPercentage = positiveNumber(mealPercentageInputs[dish.preparationId] ?? "");
           const selectedMealMemberId = mealMemberInputs[dish.preparationId] ?? currentMemberId;
