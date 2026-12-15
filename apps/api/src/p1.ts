@@ -11,6 +11,7 @@ import {
   historyPrices,
   historyPricesPage,
   historyPurchases,
+  historyPurchaseDetail,
   historyPurchasesPage,
   householdStatistics,
 } from "./household/historyQueries.js";
@@ -343,6 +344,7 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
     db,
     accessFor,
     historyPurchases,
+    historyPurchaseDetail,
     historyPurchasesPage,
     historyMovements,
     historyMovementsPage,

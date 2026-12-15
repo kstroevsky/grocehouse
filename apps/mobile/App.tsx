@@ -254,6 +254,7 @@ function HouseholdApp(props: {
     error: string | null;
   }>({ purchases: null, nextBeforePurchaseId: undefined, loading: false, error: null });
   const purchaseHistoryRequestId = useRef(0);
+  const purchaseSnapshotGeneration = useRef(0);
   const purchaseHistoryLoadingRef = useRef(false);
   const receiptState = useMobileReceiptState();
   const householdState = useMobileHouseholdState();
@@ -416,6 +417,7 @@ function HouseholdApp(props: {
       setMovements: householdState.setMovements,
       setPurchases: (purchases) => {
         ++purchaseHistoryRequestId.current;
+        ++purchaseSnapshotGeneration.current;
         purchaseHistoryLoadingRef.current = false;
         householdState.setPurchases(purchases);
         setPurchaseHistoryPage({ purchases: null, nextBeforePurchaseId: undefined, loading: false, error: null });
@@ -1648,6 +1650,7 @@ function HouseholdApp(props: {
     return <HistoryScreen
       matchingMetrics={null}
       purchases={purchaseHistoryPage.purchases ?? householdState.purchases}
+      purchaseSnapshotGeneration={purchaseSnapshotGeneration.current}
       olderPurchasesAvailable={typeof purchaseHistoryPage.nextBeforePurchaseId === "string"}
       olderPurchasesLoading={purchaseHistoryPage.loading && purchaseHistoryPage.nextBeforePurchaseId !== undefined}
       olderPurchasesError={purchaseHistoryPage.nextBeforePurchaseId !== undefined ? purchaseHistoryPage.error : null}

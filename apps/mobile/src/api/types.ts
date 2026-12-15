@@ -268,6 +268,28 @@ export interface PurchaseItem {
   lineCount: number;
 }
 
+export interface PurchaseLineDetail {
+  id: string;
+  sourceCandidateId: string;
+  sequence: number;
+  rawText: string;
+  role: string;
+  paidMinor: number;
+  currency: "EUR";
+  productId?: string;
+  productName?: string;
+  acquisitionQuantity?: number;
+  acquisitionUnit?: string;
+  packageQuantity?: number;
+  packageUnit?: string;
+  priceBasis?: PriceBasis;
+}
+
+export interface PurchaseDetail {
+  purchase: PurchaseItem & { currency: "EUR" };
+  lines: PurchaseLineDetail[];
+}
+
 export interface PriceHistoryItem {
   id: string;
   purchaseLineId: string;

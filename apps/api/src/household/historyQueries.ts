@@ -303,6 +303,74 @@ export async function historyPurchasesPage(db: DatabaseSession, householdId: str
   };
 }
 
+/** Read the immutable confirmed lines of one household purchase without modifying its stock evidence. */
+export async function historyPurchaseDetail(db: DatabaseSession, householdId: string, purchaseId: string) {
+  const result = await db.query<{
+    id: string;
+    receipt_draft_id: string;
+    store_name: string;
+    purchased_at: string | Date;
+    printed_total_minor: number | string;
+    currency: string;
+    line_id: string | null;
+    source_candidate_id: string | null;
+    sequence: number | null;
+    raw_text: string | null;
+    role: string | null;
+    paid_minor: number | null;
+    line_currency: string | null;
+    product_id: string | null;
+    product_name: string | null;
+    acquisition_quantity: string | number | null;
+    acquisition_unit: string | null;
+    package_quantity: string | number | null;
+    package_unit: string | null;
+    price_basis_json: unknown;
+  } & Record<string, unknown>>(
+    `SELECT p.id, p.receipt_draft_id, p.store_name, p.purchased_at, p.printed_total_minor,
+            p.currency, pl.id AS line_id, pl.source_candidate_id, pl.sequence, pl.raw_text, pl.role, pl.paid_minor,
+            pl.currency AS line_currency, pl.product_id, products.display_name AS product_name,
+            pl.acquisition_quantity, pl.acquisition_unit, pl.package_quantity, pl.package_unit,
+            pl.price_basis_json
+       FROM purchases p
+       LEFT JOIN purchase_lines pl ON pl.purchase_id=p.id
+       LEFT JOIN products ON products.id=pl.product_id
+      WHERE p.household_id=$1 AND p.id=$2 AND p.printed_total_minor IS NOT NULL
+      ORDER BY pl.sequence, pl.id`,
+    [householdId, purchaseId],
+  );
+  const first = result.rows[0];
+  if (!first) return null;
+  const lines = result.rows.filter((row) => row.line_id !== null).map((row) => ({
+    id: row.line_id!,
+    sourceCandidateId: row.source_candidate_id!,
+    sequence: Number(row.sequence),
+    rawText: row.raw_text!,
+    role: row.role!,
+    paidMinor: Number(row.paid_minor),
+    currency: row.line_currency!,
+    ...(row.product_id !== null ? { productId: row.product_id } : {}),
+    ...(row.product_name !== null ? { productName: row.product_name } : {}),
+    ...(row.acquisition_quantity !== null ? { acquisitionQuantity: Number(row.acquisition_quantity) } : {}),
+    ...(row.acquisition_unit !== null ? { acquisitionUnit: row.acquisition_unit } : {}),
+    ...(row.package_quantity !== null ? { packageQuantity: Number(row.package_quantity) } : {}),
+    ...(row.package_unit !== null ? { packageUnit: row.package_unit } : {}),
+    ...(row.price_basis_json !== null ? { priceBasis: jsonValue(row.price_basis_json) } : {}),
+  }));
+  return {
+    purchase: {
+      id: first.id,
+      receiptDraftId: first.receipt_draft_id,
+      storeName: first.store_name,
+      purchasedAt: iso(first.purchased_at),
+      printedTotalMinor: Number(first.printed_total_minor),
+      currency: first.currency,
+      lineCount: lines.length,
+    },
+    lines,
+  };
+}
+
 function movementEvidence(metadata: unknown): {
   reason?: string; approximate?: boolean; fromLocation?: string | null; toLocation?: string | null;
 } {

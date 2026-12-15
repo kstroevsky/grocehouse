@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { StatusBar } from "expo-status-bar";
 import { SectionList, Text, TextInput, View } from "react-native";
 import type {
@@ -14,8 +14,10 @@ import type {
   PantryItem,
   PriceHistoryItem,
   PurchaseItem,
+  PurchaseDetail,
   ShoppingIntent,
 } from "../api";
+import { fetchPurchaseDetail } from "../api";
 import { Button } from "../ui/appControls";
 import { styles } from "../ui/appStyles";
 import { euro, paidPriceChangeLabels, paidUnitPriceLabel, priceBasisLabel, quantity } from "../ui/displayFormatting";
@@ -194,7 +196,7 @@ function movementOccurredAtLabel(occurredAt: string): string | null {
 
 function renderHistoryItem(
   item: HistoryItem,
-  options: { onAddReplacement?: (movementId: string) => void; busy?: boolean; reversedIds: ReadonlySet<string>; linkedIds: ReadonlySet<string>; previousPriceLabels: ReadonlyMap<string, string> },
+  options: { onAddReplacement?: (movementId: string) => void; busy?: boolean; reversedIds: ReadonlySet<string>; linkedIds: ReadonlySet<string>; previousPriceLabels: ReadonlyMap<string, string>; selectedPurchaseId?: string | null; purchaseDetail?: PurchaseDetail | null; purchaseDetailLoading?: boolean; purchaseDetailError?: string | null; onTogglePurchase?: (purchaseId: string) => void; onRetryPurchase?: () => void },
 ) {
   if ("receiptDraftId" in item) {
     return (
@@ -202,6 +204,36 @@ function renderHistoryItem(
         <Text style={styles.strong}>{item.storeName}</Text>
         <Text>{euro(item.printedTotalMinor)} · {item.lineCount} lines</Text>
         <Text style={styles.note}>Purchased · {movementOccurredAtLabel(item.purchasedAt) ?? item.purchasedAt}</Text>
+        {options.onTogglePurchase ? (
+          <Button label={options.selectedPurchaseId === item.id ? "Hide purchase lines" : "View purchase lines"} secondary
+            onPress={() => options.onTogglePurchase?.(item.id)} />
+        ) : null}
+        {options.selectedPurchaseId === item.id ? (
+          <View style={{ gap: 6 }}>
+            {options.purchaseDetailLoading ? <Text style={styles.note}>Loading confirmed purchase lines…</Text> : null}
+            {options.purchaseDetailError ? (
+              <View style={{ gap: 6 }}>
+                <Text style={styles.error}>Could not load purchase lines: {options.purchaseDetailError}</Text>
+                <Button label="Retry purchase lines" secondary onPress={options.onRetryPurchase ?? (() => undefined)} />
+              </View>
+            ) : null}
+            {options.purchaseDetail?.purchase.id === item.id && !options.purchaseDetailLoading && !options.purchaseDetailError ? (
+              options.purchaseDetail.lines.length === 0
+                ? <Text style={styles.note}>No confirmed lines recorded.</Text>
+                : options.purchaseDetail.lines.map((line) => (
+                  <View key={line.id} style={{ gap: 2, paddingVertical: 6 }}>
+                    <Text style={styles.strong}>{line.sequence}. {line.rawText}</Text>
+                    <Text>{euro(line.paidMinor)} · {line.role}</Text>
+                    {line.productName ? <Text style={styles.note}>Product · {line.productName}</Text> : null}
+                    {line.acquisitionQuantity !== undefined && line.acquisitionUnit
+                      ? <Text style={styles.note}>Recorded quantity · {quantity(line.acquisitionQuantity, line.acquisitionUnit)}</Text> : null}
+                    {line.packageQuantity !== undefined && line.packageUnit
+                      ? <Text style={styles.note}>Package · {quantity(line.packageQuantity, line.packageUnit)}</Text> : null}
+                  </View>
+                ))
+            ) : null}
+          </View>
+        ) : null}
       </View>
     );
   }
@@ -261,6 +293,7 @@ export function HistoryScreen(props: {
   pantry?: readonly PantryItem[];
   matchingMetrics: MatchingMetrics | null;
   purchases: PurchaseItem[];
+  purchaseSnapshotGeneration?: number;
   olderPurchasesAvailable?: boolean;
   olderPurchasesLoading?: boolean;
   olderPurchasesError?: string | null;
@@ -302,6 +335,26 @@ export function HistoryScreen(props: {
   onBack: () => void;
 }) {
   const [purchaseSearch, setPurchaseSearch] = useState("");
+  const [selectedPurchaseId, setSelectedPurchaseId] = useState<string | null>(null);
+  const [purchaseDetail, setPurchaseDetail] = useState<PurchaseDetail | null>(null);
+  const [purchaseDetailLoading, setPurchaseDetailLoading] = useState(false);
+  const [purchaseDetailError, setPurchaseDetailError] = useState<string | null>(null);
+  const [purchaseDetailAttempt, setPurchaseDetailAttempt] = useState(0);
+  useEffect(() => {
+    if (!selectedPurchaseId) return;
+    let active = true;
+    setPurchaseDetail(null);
+    setPurchaseDetailLoading(true);
+    setPurchaseDetailError(null);
+    void fetchPurchaseDetail(selectedPurchaseId).then((detail) => {
+      if (active) setPurchaseDetail(detail);
+    }).catch((error: unknown) => {
+      if (active) setPurchaseDetailError(error instanceof Error ? error.message : "Unable to read purchase lines.");
+    }).finally(() => {
+      if (active) setPurchaseDetailLoading(false);
+    });
+    return () => { active = false; };
+  }, [selectedPurchaseId, purchaseDetailAttempt, props.purchaseSnapshotGeneration]);
   const [priceSearch, setPriceSearch] = useState("");
   const [movementSearch, setMovementSearch] = useState("");
   const [selectedMovementCategory, setSelectedMovementCategory] = useState<MovementCategory>("all");
@@ -781,6 +834,12 @@ export function HistoryScreen(props: {
           <Text style={styles.sectionTitle}>{section.title}</Text>
         )}
         renderItem={({ item }) => renderHistoryItem(item, {
+          selectedPurchaseId,
+          purchaseDetail,
+          purchaseDetailLoading,
+          purchaseDetailError,
+          onTogglePurchase: (id) => setSelectedPurchaseId((current) => current === id ? null : id),
+          onRetryPurchase: () => setPurchaseDetailAttempt((current) => current + 1),
           onAddReplacement: props.linkedMovementIds === null
             || (props.lotFocus && !props.movements.some((movement) => movement.id === item.id))
             ? undefined : props.onAddReplacement,

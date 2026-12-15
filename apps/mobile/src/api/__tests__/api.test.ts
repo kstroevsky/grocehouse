@@ -33,6 +33,7 @@ import {
   fetchOlderMovements,
   fetchOlderPrices,
   fetchPurchaseHistoryPage,
+  fetchPurchaseDetail,
   fetchPriceHistoryPage,
   fetchHouseholdPantrySync,
   fetchHouseholdSnapshot,
@@ -224,6 +225,19 @@ test("paginated purchase history retains page metadata and encodes the cursor", 
     assert.equal(requestUrl(requests[0]).search, "");
     assert.equal(requestUrl(requests[1]).searchParams.get("before"), "purchase/#50");
     assert.equal(requests[1].init?.method, undefined);
+  });
+});
+
+test("purchase details encode the purchase ID and preserve confirmed line evidence", async () => {
+  const detail = {
+    purchase: { id: "purchase/#one", storeName: "Market", printedTotalMinor: 100 },
+    lines: [{ id: "line-1", rawText: "APPLE", paidMinor: 0, role: "stock" }],
+  };
+  await withFetch(() => jsonResponse(detail), async (requests) => {
+    assert.deepEqual(await fetchPurchaseDetail("purchase/#one"), detail);
+    assert.equal(requests.length, 1);
+    assert.equal(requestUrl(requests[0]).pathname, "/history/purchases/purchase%2F%23one");
+    assert.equal(requests[0].init?.method, undefined);
   });
 });
 
