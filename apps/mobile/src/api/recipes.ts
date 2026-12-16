@@ -73,6 +73,13 @@ export async function fetchRecipes(): Promise<RecipeSummary[]> {
   return response.recipes;
 }
 
+export async function fetchRecipeVersions(recipeId: string): Promise<RecipeSummary[]> {
+  const response = await requestJson<{ versions: RecipeSummary[] }>(
+    `/recipes/${encodeURIComponent(recipeId)}/versions`,
+  );
+  return response.versions;
+}
+
 export async function fetchRecipeVersion(recipeId: string, version: number): Promise<RecipeDefinition> {
   const response = await requestJson<{ recipe: RecipeDefinition }>(
     `/recipes/${encodeURIComponent(recipeId)}/versions/${version}`,

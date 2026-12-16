@@ -24,6 +24,7 @@ import {
   fetchPreparedDishes,
   fetchCompletedPreparedDishPage,
   fetchRecipeVersion,
+  fetchRecipeVersions,
   fetchRecipeVersionGraph,
   fetchRecipes,
   lookupDraftLineBarcode,
@@ -1521,6 +1522,7 @@ function HouseholdApp(props: {
       error={actionFeedback.error}
       onSaveRecipe={savePantryRecipe}
       onLoadRecipeForEdit={(recipe) => fetchRecipeVersion(recipe.id, recipe.version)}
+      onLoadRecipeVersions={fetchRecipeVersions}
       onPreviewRecipe={previewSavedRecipe}
       onAddMissingToShopping={addPreviewedRecipeToShopping}
       onCookRecipe={cookPreviewedRecipe}

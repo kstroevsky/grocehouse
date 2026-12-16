@@ -1404,6 +1404,96 @@ test("cook creates a recipe from pinned saved-recipe ingredients without pantry 
   });
 });
 
+test("cook discovers pinned historical versions and ignores stale version-list responses", async () => {
+  type Version = { id: string; version: number; name: string; servings: number };
+  let resolveFirst!: (versions: Version[]) => void;
+  const onLoadRecipeVersions = jest.fn((recipeId: string): Promise<Version[]> => {
+    if (recipeId === "first") return new Promise((resolve) => { resolveFirst = resolve; });
+    if (recipeId === "second") return Promise.resolve([
+      { id: "second", version: 4, name: "Second now", servings: 5 },
+      { id: "second", version: 1, name: "Second then", servings: 2 },
+    ]);
+    return Promise.reject(new Error("Unexpected recipe"));
+  });
+  const onSaveRecipe = jest.fn().mockResolvedValue(false);
+  render(<CookScreen
+    pantry={[]}
+    movements={[]}
+    recipes={[
+      { id: "first", version: 3, name: "First", servings: 3 },
+      { id: "second", version: 4, name: "Second", servings: 5 },
+    ]}
+    preparedDishes={[]}
+    preview={null}
+    selectedRecipeId={null}
+    busy={false}
+    message={null}
+    error={null}
+    onSaveRecipe={onSaveRecipe}
+    onLoadRecipeVersions={onLoadRecipeVersions}
+    onPreviewRecipe={jest.fn()}
+    onAddMissingToShopping={jest.fn()}
+    onCookRecipe={jest.fn()}
+    onEatPreparedDish={jest.fn()}
+    onClosePreparedDish={jest.fn()}
+    onFreezePreparedDish={jest.fn()}
+    onBack={jest.fn()}
+  />);
+
+  fireEvent.press(screen.getByRole("button", { name: "Remove recipe ingredient 1" }));
+  fireEvent.press(screen.getByRole("button", { name: "Add saved recipe ingredient" }));
+  fireEvent.press(screen.getByRole("button", { name: "Show saved versions for ingredient 1" }));
+  expect(screen.getByText("Loading versions…")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Use saved recipe Second as ingredient 1" }));
+  await act(async () => resolveFirst([{ id: "first", version: 3, name: "First", servings: 3 }]));
+  expect(screen.queryByRole("button", { name: "Use saved recipe version 3 for ingredient 1" })).toBeNull();
+
+  await act(async () => fireEvent.press(screen.getByRole("button", { name: "Show saved versions for ingredient 1" })));
+  expect(onLoadRecipeVersions).toHaveBeenLastCalledWith("second");
+  expect(screen.getByText("Version 4 · Second now · 5 servings ✓")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Use saved recipe version 1 for ingredient 1" }));
+  expect(screen.getByLabelText("Recipe ingredient 1 saved recipe version").props.value).toBe("1");
+  expect(screen.getByLabelText("Recipe ingredient 1 saved recipe servings").props.value).toBe("5");
+  fireEvent.press(screen.getByRole("button", { name: "Save recipe and preview" }));
+  expect(onSaveRecipe).toHaveBeenCalledWith({
+    name: "Pantry recipe", servings: 1,
+    ingredients: [{ kind: "recipe", recipeId: "second", recipeVersion: 1, servings: 5 }],
+  });
+});
+
+test("cook shows missing pinned versions and allows retry after a failed version lookup", async () => {
+  const onLoadRecipeVersions = jest.fn()
+    .mockRejectedValueOnce(new Error("History temporarily unavailable"))
+    .mockResolvedValueOnce([{ id: "first", version: 2, name: "Available", servings: 1 }]);
+  render(<CookScreen
+    pantry={[]}
+    movements={[]}
+    recipes={[{ id: "first", version: 3, name: "First", servings: 3 }]}
+    preparedDishes={[]}
+    preview={null}
+    selectedRecipeId={null}
+    busy={false}
+    message={null}
+    error={null}
+    onSaveRecipe={jest.fn()}
+    onLoadRecipeVersions={onLoadRecipeVersions}
+    onPreviewRecipe={jest.fn()}
+    onAddMissingToShopping={jest.fn()}
+    onCookRecipe={jest.fn()}
+    onEatPreparedDish={jest.fn()}
+    onClosePreparedDish={jest.fn()}
+    onFreezePreparedDish={jest.fn()}
+    onBack={jest.fn()}
+  />);
+  fireEvent.press(screen.getByRole("button", { name: "Remove recipe ingredient 1" }));
+  fireEvent.press(screen.getByRole("button", { name: "Add saved recipe ingredient" }));
+  await act(async () => fireEvent.press(screen.getByRole("button", { name: "Show saved versions for ingredient 1" })));
+  expect(screen.getByText("History temporarily unavailable")).toBeTruthy();
+  await act(async () => fireEvent.press(screen.getByRole("button", { name: "Show saved versions for ingredient 1" })));
+  expect(screen.getByText("The pinned version is absent from the saved version list. Choose an available version or check the number.")).toBeTruthy();
+  expect(screen.getByLabelText("Recipe ingredient 1 saved recipe version").props.value).toBe("3");
+});
+
 test("cook copies nested recipes with pinned references and fresh ingredient identities", async () => {
   const onSaveRecipe = jest.fn().mockResolvedValue(false);
   render(<CookScreen

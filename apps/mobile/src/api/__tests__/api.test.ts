@@ -23,6 +23,7 @@ import {
   fetchPreparedDishes,
   fetchCompletedPreparedDishPage,
   fetchRecipeVersion,
+  fetchRecipeVersions,
   fetchRecipeVersionGraph,
   fetchRecipes,
   fetchHouseholdMembers,
@@ -630,6 +631,21 @@ test("recipe transport lists, loads, saves, previews, and cooks encoded recipe v
       }],
       output: { displayName: "Pantry pasta", quantity: 2, unit: "piece" },
     });
+  });
+});
+
+test("recipe version history transport encodes recipe ids and retains historical metadata", async () => {
+  const versions = [
+    { id: "recipe/one", version: 3, name: "New sauce", servings: 3 },
+    { id: "recipe/one", version: 1, name: "Original sauce", servings: 2 },
+  ];
+  await withFetch(({ input }) => {
+    assert.ok(new URL(String(input)).pathname.endsWith("/recipes/recipe%2Fone/versions"));
+    return jsonResponse({ versions });
+  }, async (requests) => {
+    assert.deepEqual(await fetchRecipeVersions("recipe/one"), versions);
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].init?.method, undefined);
   });
 });
 
