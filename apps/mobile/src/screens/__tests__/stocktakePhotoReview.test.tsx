@@ -226,6 +226,44 @@ test("groups agreeing quantities across views into one optional count without mo
   expect(onReviewItem).toHaveBeenCalledWith(stocktake.items[0], "count");
 });
 
+test.each([
+  ["one shared photo", ["front-view"]],
+  ["overlapping photo sets", ["front-view", "side-view"]],
+  ["unavailable photo references", ["missing-view"]],
+])("requires independent retained views before treating equal quantities as agreement (%s)", (_case, evidenceIds) => {
+  const onInputChange = jest.fn();
+  const onReviewItem = jest.fn();
+  const samePhotoAnalysis: StocktakePhotoAnalysis = {
+    ...analysis,
+    proposals: [
+      analysis.proposals[0]!,
+      {
+        ...analysis.proposals[1]!,
+        quantity: { status: "estimated", value: 1, unit: "piece" },
+        evidenceObservationIds: evidenceIds,
+      },
+    ],
+  };
+  render(<StocktakeScreen
+    stocktake={stocktake} analysis={samePhotoAnalysis} openableLotIds={[]} input="" busy={false}
+    message={null} error={null} onInputChange={onInputChange} onReviewItem={onReviewItem}
+    onMarkOpened={jest.fn()} onOpenProductDetail={jest.fn()} onAnalyzePhotos={jest.fn()}
+    onResolveBarcode={jest.fn()} onChooseObservation={jest.fn()} onTakeObservation={jest.fn()}
+    onApply={jest.fn()} onCancel={jest.fn()} onBack={jest.fn()}
+  />);
+
+  expect(screen.queryByText("Photo quantities agree for Greek yogurt")).toBeNull();
+  expect(screen.getByText(
+    "Photo proposals for Greek yogurt report the same quantity, but do not have independent retained photo evidence. Review them or capture another view before using a photo count.",
+  )).toBeTruthy();
+  const reviewFirst = screen.getByRole("button", { name: "Review 1× observed count from Greek yogurt, front view" });
+  const reviewSecond = screen.getByRole("button", { name: "Review 1× estimated count from Greek yogurt, side view" });
+  expect(reviewFirst).toBeTruthy();
+  fireEvent.press(reviewSecond);
+  expect(onInputChange).toHaveBeenCalledWith("1");
+  expect(onReviewItem).not.toHaveBeenCalled();
+});
+
 test("opens the exact label evidence photo and omits unavailable image links", () => {
   const withLabel: StocktakeSession = {
     ...stocktake,

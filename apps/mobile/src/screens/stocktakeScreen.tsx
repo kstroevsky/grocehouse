@@ -159,16 +159,24 @@ export function StocktakeScreen(props: {
   const usableQuantityProposalId = compatibleQuantityProposalIds.length === 1
     ? compatibleQuantityProposalIds[0]
     : undefined;
-  const agreeingQuantity = (() => {
+  const sameQuantity = (() => {
     const first = compatibleQuantityProposals[0]?.quantity;
     if (compatibleQuantityProposals.length < 2 || !first || first.status === "unknown") return undefined;
     return compatibleQuantityProposals.every((proposal) => (
       proposal.quantity.status !== "unknown" && proposal.quantity.value === first.value
     )) ? first : undefined;
   })();
-  const agreementPhotoCount = new Set(compatibleQuantityProposals.flatMap(
-    (proposal) => proposal.evidenceObservationIds,
-  )).size;
+  const retainedObservationIds = new Set(observations.map((observation) => observation.id));
+  const proposalEvidenceSets = compatibleQuantityProposals.map((proposal) => new Set(
+    proposal.evidenceObservationIds.filter((id) => retainedObservationIds.has(id)),
+  ));
+  const hasIndependentPhotoEvidence = proposalEvidenceSets.some((first, index) => (
+    first.size > 0 && proposalEvidenceSets.some((second, otherIndex) => (
+      otherIndex > index && second.size > 0 && [...first].every((id) => !second.has(id))
+    ))
+  ));
+  const agreeingQuantity = hasIndependentPhotoEvidence ? sameQuantity : undefined;
+  const agreementPhotoCount = new Set(proposalEvidenceSets.flatMap((evidence) => [...evidence])).size;
   const observedQuantityCount = compatibleQuantityProposals.filter(
     (proposal) => proposal.quantity.status === "observed",
   ).length;
@@ -292,7 +300,9 @@ export function StocktakeScreen(props: {
               </View>
             ) : currentItem && compatibleQuantityProposalIds.length > 1 ? (
               <Text style={styles.note}>
-                Multiple photo quantities disagree for {currentItem.displayName}. Review them or capture another view before using a photo count.
+                {sameQuantity
+                  ? `Photo proposals for ${currentItem.displayName} report the same quantity, but do not have independent retained photo evidence. Review them or capture another view before using a photo count.`
+                  : `Multiple photo quantities disagree for ${currentItem.displayName}. Review them or capture another view before using a photo count.`}
               </Text>
             ) : null}
             {props.analysis.proposals.map((proposal) => {
@@ -451,7 +461,7 @@ export function StocktakeScreen(props: {
                   ) : null}
                   {alternativeCount ? (
                     <Button
-                      label={`Review ${quantity(alternativeCount.value, alternativeCount.unit)} ${alternativeCount.status} count from photos`}
+                      label={`Review ${quantity(alternativeCount.value, alternativeCount.unit)} ${alternativeCount.status} count from ${sameQuantity ? proposal.displayName : "photos"}`}
                       secondary
                       disabled={props.busy}
                       onPress={() => changeCurrentInput(String(alternativeCount.value))}
