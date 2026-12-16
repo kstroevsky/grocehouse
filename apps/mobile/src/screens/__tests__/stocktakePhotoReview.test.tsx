@@ -1,4 +1,5 @@
 import { fireEvent, render, screen } from "@testing-library/react-native";
+import { ScrollView } from "react-native";
 import type { StocktakePhotoAnalysis } from "@groceries/contracts";
 import type { StocktakeSession } from "@groceries/domain";
 import { StocktakeScreen } from "../stocktakeScreen";
@@ -203,6 +204,7 @@ test("reviewer can compare multi-view quantities, choose one, and explicitly sav
 });
 
 test("groups conflicting quantities by value and unique retained photos without auto-saving stock", () => {
+  const scrollTo = jest.spyOn(ScrollView.prototype, "scrollTo").mockImplementation(() => {});
   const onInputChange = jest.fn();
   const onReviewItem = jest.fn();
   const conflictingAnalysis: StocktakePhotoAnalysis = {
@@ -224,6 +226,9 @@ test("groups conflicting quantities by value and unique retained photos without 
     onApply: jest.fn(), onCancel: jest.fn(), onBack: jest.fn(),
   };
   const view = render(<StocktakeScreen {...props} />);
+  fireEvent(screen.getByTestId("stocktake-current-item-card"), "layout", {
+    nativeEvent: { layout: { y: 1234 } },
+  });
 
   expect(screen.getByText("Compare 3 photo count options for Greek yogurt")).toBeTruthy();
   expect(screen.getByText("3 proposals · 2 observed, 1 estimated · 1 retained source photo")).toBeTruthy();
@@ -238,9 +243,11 @@ test("groups conflicting quantities by value and unique retained photos without 
   const choose = screen.getByRole("button", { name: "Review 2× photo option" });
   fireEvent.press(choose);
   expect(onInputChange).toHaveBeenCalledWith("2");
+  expect(scrollTo).toHaveBeenCalledWith({ y: 1162, animated: true });
   expect(onReviewItem).not.toHaveBeenCalled();
   view.rerender(<StocktakeScreen {...props} busy />);
   expect(screen.getByRole("button", { name: "Review 2× photo option" }).props.accessibilityState?.disabled).toBe(true);
+  scrollTo.mockRestore();
 });
 
 test("groups agreeing quantities across views into one optional count without modifying stock", () => {
