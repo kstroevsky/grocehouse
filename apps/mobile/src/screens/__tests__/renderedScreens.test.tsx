@@ -5525,7 +5525,7 @@ test("stocktake withholds photo-count prefill while compatible quantities still 
   );
 
   expect(screen.getByText(
-    "Multiple photo quantities match Whole milk. Review them or capture another view before using a photo count.",
+    "Multiple photo quantities disagree for Whole milk. Review them or capture another view before using a photo count.",
   )).toBeTruthy();
   expect(screen.queryAllByRole("button", { name: /^Use .* (count|estimate)$/ })).toHaveLength(0);
 });

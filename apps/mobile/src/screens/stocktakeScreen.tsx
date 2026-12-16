@@ -148,18 +148,30 @@ export function StocktakeScreen(props: {
     return props.stocktake.items.find((item) => item.id === manualItemId)
       ?? props.stocktake.items.find((item) => item.id === proposal.stocktakeItemId);
   };
-  const compatibleQuantityProposalIds = currentItem
-    ? (props.analysis?.proposals ?? []).flatMap((proposal) => (
+  const compatibleQuantityProposals = currentItem
+    ? (props.analysis?.proposals ?? []).filter((proposal) => (
         resolveMatchedItem(proposal)?.id === currentItem.id
         && proposal.quantity.status !== "unknown"
         && proposal.quantity.unit === currentItem.unit
-          ? [proposal.proposalId]
-          : []
       ))
     : [];
+  const compatibleQuantityProposalIds = compatibleQuantityProposals.map((proposal) => proposal.proposalId);
   const usableQuantityProposalId = compatibleQuantityProposalIds.length === 1
     ? compatibleQuantityProposalIds[0]
     : undefined;
+  const agreeingQuantity = (() => {
+    const first = compatibleQuantityProposals[0]?.quantity;
+    if (compatibleQuantityProposals.length < 2 || !first || first.status === "unknown") return undefined;
+    return compatibleQuantityProposals.every((proposal) => (
+      proposal.quantity.status !== "unknown" && proposal.quantity.value === first.value
+    )) ? first : undefined;
+  })();
+  const agreementPhotoCount = new Set(compatibleQuantityProposals.flatMap(
+    (proposal) => proposal.evidenceObservationIds,
+  )).size;
+  const observedQuantityCount = compatibleQuantityProposals.filter(
+    (proposal) => proposal.quantity.status === "observed",
+  ).length;
   const openedProposalId = currentItem && props.openableLotIds.includes(currentItem.lotId)
     ? props.analysis?.proposals.find((proposal) => (
       resolveMatchedItem(proposal)?.id === currentItem.id && proposal.packageState === "opened"
@@ -263,9 +275,24 @@ export function StocktakeScreen(props: {
           <>
             <Text style={styles.sectionTitle}>Photo analysis</Text>
             {props.analysis.proposals.length === 0 ? <Text style={styles.empty}>No item proposals.</Text> : null}
-            {currentItem && compatibleQuantityProposalIds.length > 1 ? (
+            {currentItem && agreeingQuantity ? (
+              <View style={styles.noticeCard}>
+                <Text style={styles.strong}>Photo quantities agree for {currentItem.displayName}</Text>
+                <Text style={styles.note}>
+                  {compatibleQuantityProposals.length} proposals report {quantity(agreeingQuantity.value, currentItem.unit)}
+                  {` · ${observedQuantityCount} observed, ${compatibleQuantityProposals.length - observedQuantityCount} estimated · ${agreementPhotoCount} source photo${agreementPhotoCount === 1 ? "" : "s"}.`}
+                  {" Review the evidence before saving a count."}
+                </Text>
+                <Button
+                  label={`Use agreeing ${quantity(agreeingQuantity.value, currentItem.unit)} photo count`}
+                  secondary
+                  disabled={props.busy}
+                  onPress={() => changeCurrentInput(String(agreeingQuantity.value))}
+                />
+              </View>
+            ) : currentItem && compatibleQuantityProposalIds.length > 1 ? (
               <Text style={styles.note}>
-                Multiple photo quantities match {currentItem.displayName}. Review them or capture another view before using a photo count.
+                Multiple photo quantities disagree for {currentItem.displayName}. Review them or capture another view before using a photo count.
               </Text>
             ) : null}
             {props.analysis.proposals.map((proposal) => {
@@ -283,7 +310,7 @@ export function StocktakeScreen(props: {
                 && proposal.quantity.unit === currentItem.unit
                 ? proposal.quantity
                 : null;
-              const alternativeCount = compatibleQuantityProposalIds.length > 1
+              const alternativeCount = !agreeingQuantity && compatibleQuantityProposalIds.length > 1
                 && compatibleQuantityProposalIds.includes(proposal.proposalId)
                 && proposal.quantity.status !== "unknown"
                 ? proposal.quantity

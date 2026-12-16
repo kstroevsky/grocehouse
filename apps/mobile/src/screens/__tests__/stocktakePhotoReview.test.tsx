@@ -168,6 +168,7 @@ test("reviewer can compare multi-view quantities, choose one, and explicitly sav
   fireEvent.press(screen.getByRole("button", { name: "Close photo preview" }));
   expect(onInputChange).not.toHaveBeenCalled();
   expect(onReviewItem).not.toHaveBeenCalled();
+  expect(screen.getByText("Multiple photo quantities disagree for Greek yogurt. Review them or capture another view before using a photo count.")).toBeTruthy();
   const one = screen.getByRole("button", { name: "Review 1× observed count from photos" });
   const two = screen.getByRole("button", { name: "Review 2× estimated count from photos" });
   expect(screen.queryByRole("button", { name: /Review 500/ })).toBeNull();
@@ -183,6 +184,46 @@ test("reviewer can compare multi-view quantities, choose one, and explicitly sav
   expect(screen.getByRole("button", { name: "Review 1× observed count from photos" }).props.accessibilityState?.disabled).toBe(true);
   fireEvent.press(one);
   expect(onInputChange).toHaveBeenCalledTimes(1);
+});
+
+test("groups agreeing quantities across views into one optional count without modifying stock", () => {
+  const onInputChange = jest.fn();
+  const onReviewItem = jest.fn();
+  const agreeingAnalysis: StocktakePhotoAnalysis = {
+    ...analysis,
+    proposals: [
+      analysis.proposals[0]!,
+      { ...analysis.proposals[1]!, quantity: { status: "estimated", value: 1, unit: "piece" } },
+      analysis.proposals[2]!,
+    ],
+  };
+  const props: Parameters<typeof StocktakeScreen>[0] = {
+    stocktake, analysis: agreeingAnalysis, openableLotIds: [], input: "", busy: false,
+    message: null, error: null, onInputChange, onReviewItem,
+    onMarkOpened: jest.fn(), onOpenProductDetail: jest.fn(), onAnalyzePhotos: jest.fn(),
+    onResolveBarcode: jest.fn(), onChooseObservation: jest.fn(),
+    onTakeObservation: jest.fn(), onApply: jest.fn(), onCancel: jest.fn(), onBack: jest.fn(),
+  };
+  const view = render(<StocktakeScreen {...props} />);
+
+  expect(screen.getByText("Photo quantities agree for Greek yogurt")).toBeTruthy();
+  expect(screen.getByText(/2 proposals report 1×/).props.children).toBeTruthy();
+  expect(screen.getByText(/2 source photos/)).toBeTruthy();
+  expect(screen.getByText("Quantity · 1× · observed")).toBeTruthy();
+  expect(screen.getByText("Quantity · 1× · estimated")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /Review 1× .* count from photos/ })).toBeNull();
+  const useCount = screen.getByRole("button", { name: "Use agreeing 1× photo count" });
+  expect(onInputChange).not.toHaveBeenCalled();
+  expect(onReviewItem).not.toHaveBeenCalled();
+  fireEvent.press(useCount);
+  expect(onInputChange).toHaveBeenCalledWith("1");
+  expect(onReviewItem).not.toHaveBeenCalled();
+
+  view.rerender(<StocktakeScreen {...props} input="1" busy />);
+  expect(screen.getByRole("button", { name: "Use agreeing 1× photo count" }).props.accessibilityState?.disabled).toBe(true);
+  view.rerender(<StocktakeScreen {...props} input="1" />);
+  fireEvent.press(screen.getByRole("button", { name: "Save count" }));
+  expect(onReviewItem).toHaveBeenCalledWith(stocktake.items[0], "count");
 });
 
 test("opens the exact label evidence photo and omits unavailable image links", () => {
