@@ -174,6 +174,19 @@ export const resolveStocktakePhotoBarcodeRequestSchema = z.object({
 
 export type ResolveStocktakePhotoBarcodeRequest = z.infer<typeof resolveStocktakePhotoBarcodeRequestSchema>;
 
+export const addStocktakeFoundItemRequestSchema = z.object({
+  clientItemId: z.string().trim().min(8).max(80).regex(/^[A-Za-z0-9._:-]+$/),
+  sourceProposalId: z.string().trim().min(1).max(80),
+  displayName: z.string().trim().min(1).max(200),
+  productId: z.string().trim().min(1).max(200).optional(),
+  countedQuantity: z.number().positive().max(1_000_000_000),
+  unit: z.enum(["piece", "g", "ml"]),
+  location: z.string().trim().min(1).max(200).optional(),
+  evidenceObservationIds: z.array(z.string().trim().min(1).max(200)).min(1).max(20),
+}).strict();
+
+export type AddStocktakeFoundItemRequest = z.infer<typeof addStocktakeFoundItemRequestSchema>;
+
 const stocktakeItemExpectedStateSchema = z.discriminatedUnion("expectedState", [
   z.object({ expectedState: z.literal("unseen") }),
   z.object({ expectedState: z.literal("skipped") }),

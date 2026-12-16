@@ -152,6 +152,117 @@ test("stocktake creation rejects malformed requests without writing stocktake st
   }
 });
 
+test("reviewed photo-only stock is durable, applied once, and recorded as a traceable correction", async (context) => {
+  const { app, db } = await createHarness();
+  context.after(() => app.close());
+
+  const stocktake = await createStocktake(app, "stocktake-found-item-001", "fridge");
+  assert.equal(stocktake.items.length, 0);
+  const uploaded = await uploadStocktakeObservation(app, stocktake.id, "found-view-00001", jpegBytes("new item"));
+  assert.equal(uploaded.statusCode, 200, uploaded.body);
+
+  const item = {
+    clientItemId: "found-item-00001",
+    sourceProposalId: "new-proposal-01",
+    displayName: "Untracked pear",
+    countedQuantity: 3,
+    unit: "piece",
+    location: "fridge",
+    evidenceObservationIds: ["found-view-00001"],
+  };
+  const url = `/stocktakes/${encodeURIComponent(stocktake.id)}/found-items`;
+  const added = await app.inject({ method: "POST", url, payload: item });
+  assert.equal(added.statusCode, 200, added.body);
+  assert.deepEqual(added.json<{ stocktake: { foundItems: unknown[] } }>().stocktake.foundItems.length, 1);
+
+  const before = await db.query<{ count: number | string } & Record<string, unknown>>(
+    `SELECT count(*)::int AS count FROM stock_movements WHERE metadata->>'source'='stocktake_found'`,
+  );
+  assert.equal(Number(before.rows[0]?.count), 0);
+  const retry = await app.inject({ method: "POST", url, payload: item });
+  assert.equal(retry.statusCode, 200, retry.body);
+  const duplicate = await app.inject({ method: "POST", url, payload: { ...item, clientItemId: "found-item-00002" } });
+  assert.equal(duplicate.statusCode, 409, duplicate.body);
+  const changed = await app.inject({ method: "POST", url, payload: { ...item, countedQuantity: 4 } });
+  assert.equal(changed.statusCode, 409, changed.body);
+  const outsidePhoto = await app.inject({ method: "POST", url, payload: {
+    ...item, clientItemId: "found-item-00003", sourceProposalId: "new-proposal-02",
+    evidenceObservationIds: ["photo-from-elsewhere"],
+  } });
+  assert.equal(outsidePhoto.statusCode, 409, outsidePhoto.body);
+  const invalidQuantity = await app.inject({ method: "POST", url, payload: {
+    ...item, clientItemId: "found-item-00004", sourceProposalId: "new-proposal-03", countedQuantity: 0,
+  } });
+  assert.equal(invalidQuantity.statusCode, 400, invalidQuantity.body);
+
+  const resumed = await app.inject({ method: "GET", url: `/stocktakes/${stocktake.id}` });
+  assert.equal(resumed.statusCode, 200, resumed.body);
+  assert.equal(resumed.json<{ stocktake: { foundItems: unknown[] } }>().stocktake.foundItems.length, 1);
+  const applyUrl = `/stocktakes/${stocktake.id}/apply`;
+  const applied = await app.inject({ method: "POST", url: applyUrl, payload: { operationId: "found-stocktake-apply-01" } });
+  assert.equal(applied.statusCode, 200, applied.body);
+  const result = applied.json<{ result: { corrections: Array<{ previousRemaining: number; remaining: number; lotId: string }> } }>().result;
+  assert.equal(result.corrections.length, 1);
+  assert.equal(result.corrections[0]?.previousRemaining, 0);
+  assert.equal(result.corrections[0]?.remaining, 3);
+
+  const recorded = await db.query<{
+    display_name: string; remaining_quantity: number | string; metadata: { source: string; evidenceObservationIds: string[] };
+  } & Record<string, unknown>>(
+    `SELECT p.display_name, l.remaining_quantity, m.metadata
+       FROM stock_movements m
+       JOIN stock_lots l ON l.id=m.lot_id
+       JOIN products p ON p.id=l.product_id
+      WHERE m.metadata->>'source'='stocktake_found'`,
+  );
+  assert.equal(recorded.rows.length, 1);
+  assert.equal(recorded.rows[0]?.display_name, "Untracked pear");
+  assert.equal(Number(recorded.rows[0]?.remaining_quantity), 3);
+  assert.deepEqual(recorded.rows[0]?.metadata.evidenceObservationIds, ["found-view-00001"]);
+
+  const replay = await app.inject({ method: "POST", url: applyUrl, payload: { operationId: "found-stocktake-apply-01" } });
+  assert.equal(replay.statusCode, 200, replay.body);
+  assert.deepEqual(replay.json().result, result);
+  const closed = await app.inject({ method: "POST", url, payload: {
+    ...item, clientItemId: "found-item-00005", sourceProposalId: "new-proposal-04",
+  } });
+  assert.equal(closed.statusCode, 409, closed.body);
+  const stillOneMovement = await db.query<{ count: number | string } & Record<string, unknown>>(
+    `SELECT count(*)::int AS count FROM stock_movements WHERE metadata->>'source'='stocktake_found'`,
+  );
+  assert.equal(Number(stillOneMovement.rows[0]?.count), 1);
+});
+
+test("removed found-stock drafts stay removed on retry and cancellation never changes pantry", async (context) => {
+  const { app, db } = await createHarness();
+  context.after(() => app.close());
+  const stocktake = await createStocktake(app, "stocktake-found-remove-001");
+  const uploaded = await uploadStocktakeObservation(app, stocktake.id, "found-view-00002", jpegBytes("another new item"));
+  assert.equal(uploaded.statusCode, 200, uploaded.body);
+  const url = `/stocktakes/${stocktake.id}/found-items`;
+  const item = {
+    clientItemId: "found-item-remove-01", sourceProposalId: "new-proposal-01",
+    displayName: "Untracked peach", countedQuantity: 2, unit: "piece",
+    evidenceObservationIds: ["found-view-00002"],
+  };
+  const added = await app.inject({ method: "POST", url, payload: item });
+  assert.equal(added.statusCode, 200, added.body);
+  const removedUrl = `${url}/${item.clientItemId}`;
+  const removed = await app.inject({ method: "DELETE", url: removedUrl });
+  assert.equal(removed.statusCode, 200, removed.body);
+  assert.equal(removed.json<{ stocktake: { foundItems: unknown[] } }>().stocktake.foundItems.length, 0);
+  assert.equal((await app.inject({ method: "DELETE", url: removedUrl })).statusCode, 200);
+  assert.equal((await app.inject({ method: "POST", url, payload: item })).statusCode, 200);
+  const resumed = await app.inject({ method: "GET", url: `/stocktakes/${stocktake.id}` });
+  assert.equal(resumed.json<{ stocktake: { foundItems: unknown[] } }>().stocktake.foundItems.length, 0);
+  const cancelled = await app.inject({ method: "POST", url: `/stocktakes/${stocktake.id}/cancel` });
+  assert.equal(cancelled.statusCode, 200, cancelled.body);
+  const counts = await db.query<{ count: number | string } & Record<string, unknown>>(
+    `SELECT count(*)::int AS count FROM stock_lots`,
+  );
+  assert.equal(Number(counts.rows[0]?.count), 0);
+});
+
 test("stocktake item and apply reject malformed requests without durable writes", async (context) => {
   const { app, db } = await createHarness();
   context.after(() => app.close());
@@ -1433,6 +1544,19 @@ test("stocktake sessions and items remain household scoped", async (context) => 
     "x-groceries-member-id": "member:stocktake-other",
   };
 
+  const uploaded = await uploadStocktakeObservation(app, legacy.id, "legacy-found-view-001", jpegBytes("legacy-private-photo"));
+  assert.equal(uploaded.statusCode, 200, uploaded.body);
+  const foundPayload = {
+    clientItemId: "foreign-found-item-001", sourceProposalId: "foreign-photo-proposal-001",
+    displayName: "Private found product", countedQuantity: 2, unit: "piece",
+    evidenceObservationIds: ["legacy-found-view-001"],
+  };
+  const unauthorizedFound = await app.inject({
+    method: "POST", url: `/stocktakes/${legacy.id}/found-items`,
+    headers: otherHeaders, payload: foundPayload,
+  });
+  assert.equal(unauthorizedFound.statusCode, 404, unauthorizedFound.body);
+
   const hidden = await app.inject({
     method: "GET",
     url: `/stocktakes/${encodeURIComponent(legacy.id)}`,
@@ -1450,6 +1574,15 @@ test("stocktake sessions and items remain household scoped", async (context) => 
   const separateStocktake = separate.json<{ stocktake: Stocktake }>().stocktake;
   assert.equal(separateStocktake.id, legacy.id);
   assert.deepEqual(separateStocktake.items, []);
+  const crossHouseholdEvidence = await app.inject({
+    method: "POST", url: `/stocktakes/${legacy.id}/found-items`,
+    headers: otherHeaders, payload: foundPayload,
+  });
+  assert.equal(crossHouseholdEvidence.statusCode, 409, crossHouseholdEvidence.body);
+  const otherFound = await app.inject({
+    method: "GET", url: `/stocktakes/${legacy.id}`, headers: otherHeaders,
+  });
+  assert.deepEqual(otherFound.json<{ stocktake: { foundItems: unknown[] } }>().stocktake.foundItems, []);
 
   const legacyAgain = await app.inject({ method: "GET", url: `/stocktakes/${encodeURIComponent(legacy.id)}` });
   assert.equal(legacyAgain.statusCode, 200, legacyAgain.body);

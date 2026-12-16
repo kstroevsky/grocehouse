@@ -215,6 +215,7 @@ test("kitchen exposes navigation and database readiness through the rendered con
   const onShowCook = jest.fn();
   const onShowRestock = jest.fn();
   const onAddPurchase = jest.fn();
+  const onStartStocktake = jest.fn();
   const commonProps = kitchenProps({
     onShowHistory,
     onShowStatistics,
@@ -222,10 +223,12 @@ test("kitchen exposes navigation and database readiness through the rendered con
     onShowCook,
     onShowRestock,
     onAddPurchase,
+    onStartStocktake,
   });
   const view = render(<KitchenScreen {...commonProps} databaseReady={false} />);
 
-  expect(screen.getByText("No stock yet. Add a receipt to begin.")).toBeTruthy();
+  expect(screen.getByText("No stock yet. Add a receipt or start a photo stocktake to review found items.")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Start whole-pantry stocktake" })).toBeDisabled();
   expect(screen.getByRole("button", { name: "Add purchase" })).toBeDisabled();
   expect(screen.getByRole("button", { name: "Cook from pantry" })).toBeDisabled();
   expect(screen.getByRole("button", { name: "Shopping" })).toBeDisabled();
@@ -238,6 +241,9 @@ test("kitchen exposes navigation and database readiness through the rendered con
   expect(onShowHistory).toHaveBeenCalledTimes(1);
 
   view.rerender(<KitchenScreen {...commonProps} databaseReady />);
+  expect(screen.getByRole("button", { name: "Start whole-pantry stocktake" })).toBeEnabled();
+  fireEvent.press(screen.getByRole("button", { name: "Start whole-pantry stocktake" }));
+  expect(onStartStocktake).toHaveBeenCalledWith();
   fireEvent.press(screen.getByRole("button", { name: "Add purchase" }));
   fireEvent.press(screen.getByRole("button", { name: "Cook from pantry" }));
   fireEvent.press(screen.getByRole("button", { name: "Shopping" }));

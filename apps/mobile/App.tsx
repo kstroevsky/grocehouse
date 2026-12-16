@@ -3,9 +3,10 @@ import * as ImagePicker from "expo-image-picker";
 import { useEffect, useRef, useState } from "react";
 import { AppState, BackHandler } from "react-native";
 import type * as SQLite from "expo-sqlite";
-import type { ShoppingCommand, PreparationCommand, StocktakePhotoAnalysis } from "@groceries/contracts";
+import type { AddStocktakeFoundItemRequest, ShoppingCommand, PreparationCommand, StocktakePhotoAnalysis } from "@groceries/contracts";
 import type { RecipeBatchIngredientOverride, RecipeDefinition, StocktakeSession, Unit } from "@groceries/domain";
 import {
+  addStocktakeFoundItem,
   analyzeStocktakePhotos,
   ApiRequestError,
   ApiRequestTimeoutError,
@@ -30,6 +31,7 @@ import {
   lookupDraftLineBarcode,
   previewRecipeVersion,
   resolveStocktakePhotoBarcode,
+  removeStocktakeFoundItem,
   saveRecipeVersion,
   uploadStocktakeObservation,
   type RecipePreview,
@@ -698,6 +700,26 @@ function HouseholdApp(props: {
     const stocktake = householdState.stocktake;
     if (!stocktake || (stocktake.observations?.length ?? 0) === 0) return;
     void actionFeedback.runBusy(() => analyzeStocktakePhotosFor(stocktake));
+  }
+
+  function addActiveStocktakeFoundItem(item: Omit<AddStocktakeFoundItemRequest, "clientItemId"> & { clientItemId: string }): Promise<boolean> {
+    const stocktake = householdState.stocktake;
+    if (!stocktake) return Promise.resolve(false);
+    return actionFeedback.runBusy(async () => {
+      const updated = await addStocktakeFoundItem(stocktake.id, item);
+      householdState.setStocktake(updated);
+      actionFeedback.setMessage(`${item.displayName} added to the stocktake review. Pantry changes when you apply the stocktake.`);
+    });
+  }
+
+  function removeActiveStocktakeFoundItem(clientItemId: string): Promise<boolean> {
+    const stocktake = householdState.stocktake;
+    if (!stocktake) return Promise.resolve(false);
+    return actionFeedback.runBusy(async () => {
+      const updated = await removeStocktakeFoundItem(stocktake.id, clientItemId);
+      householdState.setStocktake(updated);
+      actionFeedback.setMessage("Found item removed from stocktake review. Pantry is unchanged.");
+    });
   }
 
   function resolveActiveStocktakeBarcode(
@@ -1558,6 +1580,9 @@ function HouseholdApp(props: {
       onOpenProductDetail={(productId) => void openProductDetail(productId, "stocktake")}
       onAnalyzePhotos={analyzeActiveStocktakePhotos}
       onResolveBarcode={resolveActiveStocktakeBarcode}
+      onAddFoundItem={addActiveStocktakeFoundItem}
+      onRemoveFoundItem={removeActiveStocktakeFoundItem}
+      nextFoundItemId={() => operationId("stocktake-found")}
       onChooseObservation={(viewType, reanalyze) => void stocktakeObservationActions.chooseObservation(viewType, reanalyze)}
       onTakeObservation={(viewType, reanalyze) => void stocktakeObservationActions.takeObservation(viewType, reanalyze)}
       onApply={() => void stocktakeActions?.apply()}

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react-native";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react-native";
 import { ScrollView } from "react-native";
 import type { StocktakePhotoAnalysis } from "@groceries/contracts";
 import type { StocktakeSession } from "@groceries/domain";
@@ -46,6 +46,68 @@ const stocktake: StocktakeSession = {
     createdAt: "2026-12-13T10:01:00.000Z",
   }],
 };
+
+test("an unmatched photo product can be reviewed as new stock without booking inventory", async () => {
+  const foundAnalysis: StocktakePhotoAnalysis = {
+    proposals: [{ ...analysis.proposals[0]!, proposalId: "untracked-pear", displayName: "Pear from photo",
+      stocktakeItemId: undefined, quantity: { status: "estimated", value: 3, unit: "piece" } }],
+    followUps: [],
+  };
+  const onAddFoundItem = jest.fn(async () => true);
+  const onReviewItem = jest.fn();
+  const onApply = jest.fn();
+  render(<StocktakeScreen
+    stocktake={{ ...stocktake, items: [] }} analysis={foundAnalysis} openableLotIds={[]}
+    input="" busy={false} message={null} error={null}
+    onInputChange={jest.fn()} onReviewItem={onReviewItem} onApply={onApply}
+    onMarkOpened={jest.fn()} onOpenProductDetail={jest.fn()} onAnalyzePhotos={jest.fn()}
+    onResolveBarcode={jest.fn()} onChooseObservation={jest.fn()} onTakeObservation={jest.fn()}
+    onCancel={jest.fn()} onBack={jest.fn()}
+    nextFoundItemId={() => "found-client-key-01"} onAddFoundItem={onAddFoundItem}
+  />);
+
+  expect(screen.queryByRole("button", { name: "Clear manual match for Pear from photo" })).toBeNull();
+  fireEvent.press(screen.getByRole("button", { name: "Review Pear from photo as a new stock item" }));
+  expect(screen.getByLabelText("New stock item quantity for Pear from photo").props.value).toBe("");
+  expect(screen.getByRole("button", { name: "Add Pear from photo to stocktake review" }).props.accessibilityState?.disabled).toBe(true);
+  fireEvent.changeText(screen.getByLabelText("New stock item name for Pear from photo"), "Golden pear");
+  fireEvent.changeText(screen.getByLabelText("New stock item quantity for Pear from photo"), "4");
+  fireEvent.changeText(screen.getByLabelText("New stock item location for Pear from photo"), "Fridge");
+  fireEvent.press(screen.getByRole("button", { name: "Add Pear from photo to stocktake review" }));
+  await waitFor(() => expect(onAddFoundItem).toHaveBeenCalledWith({
+    clientItemId: "found-client-key-01", sourceProposalId: "untracked-pear",
+    displayName: "Golden pear", countedQuantity: 4, unit: "piece", location: "Fridge",
+    evidenceObservationIds: ["front-view"],
+  }));
+  expect(onReviewItem).not.toHaveBeenCalled();
+  expect(onApply).not.toHaveBeenCalled();
+});
+
+test("found stock remains reviewable, removable and counted in final correction action", async () => {
+  const onRemoveFoundItem = jest.fn(async () => true);
+  const foundItem = {
+    id: "found-server-01", clientItemId: "found-client-01", sourceProposalId: "untracked-pear",
+    displayName: "Golden pear", countedQuantity: 4, unit: "piece" as const,
+    evidenceObservationIds: ["front-view"],
+  };
+  render(<StocktakeScreen
+    stocktake={{ ...stocktake, items: [], foundItems: [foundItem] }}
+    analysis={{ proposals: [{ ...analysis.proposals[0]!, proposalId: "untracked-pear",
+      displayName: "Pear from photo", stocktakeItemId: undefined }], followUps: [] }}
+    openableLotIds={[]} input="" busy={false} message={null} error={null}
+    onInputChange={jest.fn()} onReviewItem={jest.fn()} onApply={jest.fn()}
+    onMarkOpened={jest.fn()} onOpenProductDetail={jest.fn()} onAnalyzePhotos={jest.fn()}
+    onResolveBarcode={jest.fn()} onChooseObservation={jest.fn()} onTakeObservation={jest.fn()}
+    onCancel={jest.fn()} onBack={jest.fn()}
+    nextFoundItemId={() => "unused-found-key"} onAddFoundItem={jest.fn(async () => true)}
+    onRemoveFoundItem={onRemoveFoundItem}
+  />);
+  expect(screen.getByText("Found stock to add on Apply")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Apply 1 correction" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Review Pear from photo as a new stock item" })).toBeNull();
+  fireEvent.press(screen.getByRole("button", { name: "Remove found item Golden pear" }));
+  await waitFor(() => expect(onRemoveFoundItem).toHaveBeenCalledWith("found-client-01"));
+});
 
 const analysis: StocktakePhotoAnalysis = {
   proposals: [{

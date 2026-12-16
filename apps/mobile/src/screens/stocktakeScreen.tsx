@@ -1,7 +1,7 @@
 import { StatusBar } from "expo-status-bar";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Image, Modal, Pressable, ScrollView, Text, TextInput, View } from "react-native";
-import type { StocktakePhotoAnalysis } from "@groceries/contracts";
+import type { AddStocktakeFoundItemRequest, StocktakePhotoAnalysis } from "@groceries/contracts";
 import type { StocktakeItem, StocktakeObservationViewType, StocktakeSession } from "@groceries/domain";
 import { stocktakeObservationMediaSource } from "../api/stocktake";
 import { Button } from "../ui/appControls";
@@ -50,6 +50,9 @@ export function StocktakeScreen(props: {
     barcode: string,
     barcodeType?: "upc_e",
   ) => void | Promise<void>;
+  onAddFoundItem?: (item: AddStocktakeFoundItemRequest) => Promise<boolean>;
+  onRemoveFoundItem?: (clientItemId: string) => Promise<boolean>;
+  nextFoundItemId?: () => string;
   onChooseObservation: (viewType: StocktakeObservationViewType, reanalyze?: boolean) => void;
   onTakeObservation: (viewType: StocktakeObservationViewType, reanalyze?: boolean) => void;
   onApply: () => void;
@@ -70,10 +73,21 @@ export function StocktakeScreen(props: {
   const [manualLotMatches, setManualLotMatches] = useState<Record<string, string>>({});
   const [matchPicker, setMatchPicker] = useState<{ stocktakeId: string; proposalId: string } | null>(null);
   const [matchSearch, setMatchSearch] = useState("");
+  const [foundDraft, setFoundDraft] = useState<{
+    stocktakeId: string;
+    clientItemId: string;
+    sourceProposalId: string;
+    displayName: string;
+    quantityInput: string;
+    unit: "piece" | "g" | "ml";
+    locationInput: string;
+    evidenceObservationIds: string[];
+  } | null>(null);
   useEffect(() => {
     setManualLotMatches({});
     setMatchPicker(null);
     setMatchSearch("");
+    setFoundDraft(null);
   }, [props.stocktake.id, props.analysis]);
   const revisionItem = revision?.stocktakeId === props.stocktake.id
     ? props.stocktake.items.find((item) => item.id === revision.itemId && item.state !== "unseen")
@@ -395,7 +409,10 @@ export function StocktakeScreen(props: {
             ) : null}
             {props.analysis.proposals.map((proposal) => {
               const matchedItem = resolveMatchedItem(proposal);
-              const manualMatch = matchedItem?.id === manualLotMatches[manualMatchKey(proposal.proposalId)];
+              const foundItem = props.stocktake.foundItems?.find((item) => item.sourceProposalId === proposal.proposalId);
+              const activeFoundDraft = foundDraft?.stocktakeId === props.stocktake.id
+                && foundDraft.sourceProposalId === proposal.proposalId ? foundDraft : null;
+              const manualMatch = Boolean(matchedItem && manualLotMatches[manualMatchKey(proposal.proposalId)] === matchedItem.id);
               const pickerOpen = matchPicker?.stocktakeId === props.stocktake.id
                 && matchPicker.proposalId === proposal.proposalId;
               const matchingLots = pickerOpen ? props.stocktake.items.filter((item) => (
@@ -429,7 +446,87 @@ export function StocktakeScreen(props: {
                       ? `${manualMatch ? "Manually matched lot" : "Matched lot"} · ${matchedItem.displayName}`
                       : "No stocktake lot match"}
                   </Text>
-                  <Button
+                  {foundItem ? (
+                    <Text style={styles.note}>Added to stocktake review · {quantity(foundItem.countedQuantity, foundItem.unit)}. Pantry updates on Apply.</Text>
+                  ) : null}
+                  {!matchedItem && !foundItem && props.onAddFoundItem && props.nextFoundItemId ? (
+                    <Button
+                      label={`Review ${proposal.displayName} as a new stock item`}
+                      secondary
+                      disabled={props.busy}
+                      onPress={() => setFoundDraft({
+                        stocktakeId: props.stocktake.id,
+                        clientItemId: props.nextFoundItemId!(),
+                        sourceProposalId: proposal.proposalId,
+                        displayName: proposal.displayName,
+                        quantityInput: proposal.quantity.status === "observed" ? String(proposal.quantity.value) : "",
+                        unit: proposal.quantity.status === "unknown" ? "piece" : proposal.quantity.unit,
+                        locationInput: props.stocktake.locationScope ?? "",
+                        evidenceObservationIds: proposal.evidenceObservationIds,
+                      })}
+                    />
+                  ) : null}
+                  {activeFoundDraft && props.onAddFoundItem ? (
+                    <View style={{ gap: 8 }}>
+                      <Text style={styles.note}>Review the product name and actual remaining amount. Compare other photo views to avoid counting the same product twice. A new stock lot is created only when you apply this stocktake. Match an existing lot instead if this item is already tracked.</Text>
+                      <TextInput
+                        accessibilityLabel={`New stock item name for ${proposal.displayName}`}
+                        value={activeFoundDraft.displayName}
+                        onChangeText={(displayName) => setFoundDraft((current) => current && { ...current, displayName })}
+                        style={styles.productSearch}
+                        editable={!props.busy}
+                      />
+                      <TextInput
+                        accessibilityLabel={`New stock item quantity for ${proposal.displayName}`}
+                        keyboardType="decimal-pad"
+                        placeholder="Actual quantity"
+                        value={activeFoundDraft.quantityInput}
+                        onChangeText={(quantityInput) => setFoundDraft((current) => current && { ...current, quantityInput })}
+                        style={styles.productSearch}
+                        editable={!props.busy}
+                      />
+                      <View style={{ gap: 6 }}>
+                        {(["piece", "g", "ml"] as const).map((unit) => (
+                          <Button
+                            key={unit}
+                            label={`Unit ${unit}${activeFoundDraft.unit === unit ? " selected" : ""}`}
+                            secondary
+                            disabled={props.busy}
+                            onPress={() => setFoundDraft((current) => current && { ...current, unit })}
+                          />
+                        ))}
+                      </View>
+                      <TextInput
+                        accessibilityLabel={`New stock item location for ${proposal.displayName}`}
+                        placeholder="Storage location (optional)"
+                        value={activeFoundDraft.locationInput}
+                        onChangeText={(locationInput) => setFoundDraft((current) => current && { ...current, locationInput })}
+                        style={styles.productSearch}
+                        editable={!props.busy}
+                      />
+                      <Button
+                        label={`Add ${proposal.displayName} to stocktake review`}
+                        disabled={props.busy || activeFoundDraft.displayName.trim().length === 0
+                          || activeFoundDraft.displayName.trim().length > 200
+                          || !Number.isFinite(Number(activeFoundDraft.quantityInput.replace(",", ".")))
+                          || Number(activeFoundDraft.quantityInput.replace(",", ".")) <= 0}
+                        onPress={() => {
+                          const draft = activeFoundDraft;
+                          void props.onAddFoundItem!({
+                            clientItemId: draft.clientItemId,
+                            sourceProposalId: draft.sourceProposalId,
+                            displayName: draft.displayName.trim(),
+                            countedQuantity: Number(draft.quantityInput.replace(",", ".")),
+                            unit: draft.unit,
+                            ...(draft.locationInput.trim() ? { location: draft.locationInput.trim() } : {}),
+                            evidenceObservationIds: draft.evidenceObservationIds,
+                          }).then((success) => { if (success) setFoundDraft(null); });
+                        }}
+                      />
+                      <Button label="Cancel new stock item" secondary disabled={props.busy} onPress={() => setFoundDraft(null)} />
+                    </View>
+                  ) : null}
+                  {!foundItem ? <Button
                     label={matchedItem
                       ? `Change matched lot for ${proposal.displayName}`
                       : `Match ${proposal.displayName} to an existing lot`}
@@ -439,7 +536,7 @@ export function StocktakeScreen(props: {
                       setMatchPicker(pickerOpen ? null : { stocktakeId: props.stocktake.id, proposalId: proposal.proposalId });
                       setMatchSearch("");
                     }}
-                  />
+                  /> : <Text style={styles.note}>Remove the found-item draft before matching this proposal to an existing lot.</Text>}
                   {manualMatch ? (
                     <Button
                       label={`Clear manual match for ${proposal.displayName}`}
@@ -479,6 +576,7 @@ export function StocktakeScreen(props: {
                             setManualLotMatches((current) => ({ ...current, [manualMatchKey(proposal.proposalId)]: item.id }));
                             setMatchPicker(null);
                             setMatchSearch("");
+                            setFoundDraft(null);
                             focusMatchedItem(item);
                           }}
                         >
@@ -638,6 +736,26 @@ export function StocktakeScreen(props: {
           </>
         ) : null}
 
+        {(props.stocktake.foundItems?.length ?? 0) > 0 ? (
+          <View style={styles.card}>
+            <Text style={styles.sectionTitle}>Found stock to add on Apply</Text>
+            {props.stocktake.foundItems?.map((item) => (
+              <View key={item.id} style={{ gap: 6 }}>
+                <Text style={styles.strong}>{item.displayName} · {quantity(item.countedQuantity, item.unit)}</Text>
+                <Text style={styles.note}>{item.location ?? "Unassigned"} · reviewed photo evidence retained</Text>
+                {props.onRemoveFoundItem ? (
+                  <Button
+                    label={`Remove found item ${item.displayName}`}
+                    secondary
+                    disabled={props.busy}
+                    onPress={() => void props.onRemoveFoundItem?.(item.clientItemId)}
+                  />
+                ) : null}
+              </View>
+            ))}
+          </View>
+        ) : null}
+
         {unseenItems.length > 1 && !revisionItem ? (
           <View style={styles.card}>
             <Button
@@ -746,7 +864,7 @@ export function StocktakeScreen(props: {
             </View>
 
             <Text style={styles.sectionTitle}>Corrections</Text>
-            {model.corrections.length === 0 ? <Text style={styles.empty}>No quantity corrections.</Text> : null}
+            {model.corrections.length === 0 && !props.stocktake.foundItems?.length ? <Text style={styles.empty}>No quantity corrections.</Text> : null}
             {model.corrections.map((item) => (
               <View style={styles.card} key={item.id}>
                 <Text style={styles.strong}>{item.displayName}</Text>
@@ -776,7 +894,7 @@ export function StocktakeScreen(props: {
             ))}
 
             <Button
-              label={`Apply ${model.corrections.length} correction${model.corrections.length === 1 ? "" : "s"}`}
+              label={`Apply ${model.corrections.length + (props.stocktake.foundItems?.length ?? 0)} correction${model.corrections.length + (props.stocktake.foundItems?.length ?? 0) === 1 ? "" : "s"}`}
               disabled={props.busy}
               onPress={props.onApply}
             />

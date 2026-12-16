@@ -230,7 +230,7 @@ export function KitchenScreen(props: KitchenScreenProps) {
             label="Start whole-pantry stocktake"
             secondary
             onPress={() => props.onStartStocktake()}
-            disabled={!props.databaseReady || props.busy || props.pantry.length === 0}
+            disabled={!props.databaseReady || props.busy}
           />
         )}
 
@@ -272,7 +272,7 @@ export function KitchenScreen(props: KitchenScreenProps) {
         {props.pantry.length > 0 ? (
           <Text style={styles.note}>{attentionCount} of {props.pantry.length} pantry lots need attention</Text>
         ) : null}
-        {props.pantry.length === 0 ? <Text style={styles.empty}>No stock yet. Add a receipt to begin.</Text> : null}
+        {props.pantry.length === 0 ? <Text style={styles.empty}>No stock yet. Add a receipt or start a photo stocktake to review found items.</Text> : null}
         {props.pantry.length > 0 ? (
           <View style={{ gap: 8 }}>
             {productGroups.some((group) => group.lotCount > 1) ? (

@@ -30,6 +30,18 @@ interface StocktakeObservationRow extends Record<string, unknown> {
   created_at: string | Date;
 }
 
+interface StocktakeFoundItemRow extends Record<string, unknown> {
+  id: string;
+  client_item_id: string;
+  source_proposal_id: string;
+  display_name: string;
+  product_id: string | null;
+  counted_quantity: number | string;
+  normalized_unit: "piece" | "g" | "ml";
+  location: string | null;
+  evidence_observation_ids: string[];
+}
+
 function apiError(statusCode: number, message: string): Error & { statusCode: number } {
   return Object.assign(new Error(message), { statusCode });
 }
@@ -68,6 +80,14 @@ export async function loadStocktake(
       ORDER BY created_at, id`,
     [session.id],
   );
+  const foundResult = await db.query<StocktakeFoundItemRow>(
+    `SELECT id, client_item_id, source_proposal_id, display_name, product_id, counted_quantity,
+            normalized_unit, location, evidence_observation_ids
+       FROM stocktake_found_items
+      WHERE session_id=$1 AND household_id=$2 AND removed_at IS NULL
+      ORDER BY created_at, id`,
+    [session.id, householdId],
+  );
   return {
     id: session.client_session_id,
     locationScope: session.location_scope ?? undefined,
@@ -84,6 +104,17 @@ export async function loadStocktake(
       location: item.location ?? undefined,
       state: item.state,
       countedRemaining: item.counted_quantity === null ? undefined : Number(item.counted_quantity),
+    })),
+    foundItems: foundResult.rows.map((item) => ({
+      id: item.id,
+      clientItemId: item.client_item_id,
+      sourceProposalId: item.source_proposal_id,
+      displayName: item.display_name,
+      ...(item.product_id ? { productId: item.product_id } : {}),
+      countedQuantity: Number(item.counted_quantity),
+      unit: item.normalized_unit,
+      ...(item.location ? { location: item.location } : {}),
+      evidenceObservationIds: item.evidence_observation_ids,
     })),
     observations: observationResult.rows.map((observation) => ({
       id: observation.client_observation_id,

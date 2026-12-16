@@ -163,6 +163,7 @@ test("historical household, receipt ledger, and shopping data survives the remai
     "026_stocktake_observations.sql",
     "027_household_product_overrides.sql",
     "028_lot_movement_history_index.sql",
+    "029_stocktake_found_items.sql",
   ]);
 
   const receipt = await db.query<{ id: string; status: string }>(

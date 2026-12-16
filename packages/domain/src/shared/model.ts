@@ -234,6 +234,18 @@ export interface StocktakeObservation {
   createdAt: string;
 }
 
+export interface StocktakeFoundItem {
+  id: string;
+  clientItemId: string;
+  sourceProposalId: string;
+  displayName: string;
+  productId?: string;
+  countedQuantity: number;
+  unit: "piece" | "g" | "ml";
+  location?: string;
+  evidenceObservationIds: string[];
+}
+
 export interface StocktakeSession {
   id: string;
   locationScope?: string;
@@ -241,6 +253,7 @@ export interface StocktakeSession {
   createdAt: string;
   appliedAt?: string;
   items: StocktakeItem[];
+  foundItems?: StocktakeFoundItem[];
   observations?: StocktakeObservation[];
 }
 
