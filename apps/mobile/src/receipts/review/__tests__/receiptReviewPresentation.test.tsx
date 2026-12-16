@@ -370,7 +370,7 @@ test("recovery assignment imports an external catalogue result before the explic
   fireEvent.press(screen.getByRole("button", { name: "Search Open Food Facts" }));
 
   await waitFor(() => expect(onSearchExternal).toHaveBeenCalledWith(line, "Philadelphia"));
-  fireEvent.press(screen.getByRole("button", { name: `Import product ${external.displayName} ${external.barcode}` }));
+  fireEvent.press(await screen.findByRole("button", { name: `Import product ${external.displayName} ${external.barcode}` }));
   await waitFor(() => expect(onImportExternalProduct).toHaveBeenCalledWith(external));
   expect(onAssign).not.toHaveBeenCalled();
   await waitFor(() => expect(
