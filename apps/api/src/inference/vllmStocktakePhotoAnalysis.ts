@@ -272,18 +272,17 @@ async function normalizeModelAnalysis(
     return proposalWithTrustedEvidence;
   });
   const proposalMergeKeys = normalizedModelProposals.map((proposal) => JSON.stringify(proposalMergeIdentity(proposal)));
-  const numericQuantitiesByKey = new Map<string, { values: Set<number>; hasObserved: boolean }>();
+  const numericQuantitiesByKey = new Map<string, Set<number>>();
   for (const [index, proposal] of normalizedModelProposals.entries()) {
     if (!proposal.overlapGroupId || proposal.quantity.status === "unknown") continue;
     const key = proposalMergeKeys[index]!;
-    const quantities = numericQuantitiesByKey.get(key) ?? { values: new Set<number>(), hasObserved: false };
-    quantities.values.add(proposal.quantity.value);
-    quantities.hasObserved ||= proposal.quantity.status === "observed";
+    const quantities = numericQuantitiesByKey.get(key) ?? new Set<number>();
+    quantities.add(proposal.quantity.value);
     numericQuantitiesByKey.set(key, quantities);
   }
   const conflictingQuantityKeys = new Set(
     [...numericQuantitiesByKey.entries()]
-      .filter(([, quantities]) => quantities.hasObserved && quantities.values.size > 1)
+      .filter(([, quantities]) => quantities.size > 1)
       .map(([key]) => key),
   );
   const proposalKeys = normalizedModelProposals.map((proposal, index) => {

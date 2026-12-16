@@ -180,6 +180,66 @@ test("vLLM compact overview and perspective reconciliation preserves observed-es
   assert.deepEqual(analysis.followUps[0]?.relatedProposalIds, analysis.proposals.map((proposal) => proposal.proposalId));
 });
 
+test("vLLM compact reconciliation preserves disagreeing estimates and their follow-up references", async () => {
+  const input = reconciliationInput();
+  input.observations.push({
+    id: "fridge-perspective-2",
+    viewType: "perspective",
+    contentType: "image/jpeg",
+    image: Buffer.from([0xff, 0xd8, 0xff, 0x04]),
+  });
+  const candidates = [
+    { quantityValue: 2, confidence: 0.72, evidenceObservationIds: ["fridge-overview-1"] },
+    { quantityValue: 4, confidence: 0.63, evidenceObservationIds: ["fridge-perspective-1"] },
+    { quantityValue: 2, confidence: 0.81, evidenceObservationIds: ["fridge-perspective-2"] },
+  ];
+  const createAnalyzer = (ordered: typeof candidates) => createVllmStocktakePhotoAnalyzer({
+    endpoint: "http://127.0.0.1:8000/v1/chat/completions",
+    model: "vision-test",
+    fetcher: async () => completion({
+      proposals: ordered.map((candidate) => ({
+        displayName: "Greek yogurt",
+        stocktakeItemId: "stocktake-item-yogurt",
+        quantityStatus: "estimated",
+        quantityUnit: "piece",
+        overlapGroupId: "front-shelf",
+        ...candidate,
+      })),
+      followUps: [{
+        viewType: "package",
+        prompt: "Check the yogurt package sizes.",
+        relatedProposalIndexes: [0, 1, 2],
+      }],
+    }),
+  });
+
+  const analysis = await createAnalyzer(candidates)(input);
+  const reordered = await createAnalyzer([...candidates].reverse())(input);
+
+  assert.deepEqual(analysis.proposals.map((proposal) => proposal.quantity), [
+    { status: "estimated", value: 2, unit: "piece" },
+    { status: "estimated", value: 4, unit: "piece" },
+  ]);
+  assert.deepEqual(analysis.proposals.map((proposal) => proposal.evidenceObservationIds), [
+    ["fridge-overview-1", "fridge-perspective-2"],
+    ["fridge-perspective-1"],
+  ]);
+  assert.deepEqual(analysis.proposals.map((proposal) => proposal.confidence), [0.81, 0.63]);
+  assert.equal(analysis.followUps.length, 2);
+  for (const followUp of analysis.followUps) {
+    assert.deepEqual([...followUp.relatedProposalIds].sort(), analysis.proposals.map((proposal) => proposal.proposalId).sort());
+  }
+  assert.match(analysis.followUps.find((followUp) => followUp.viewType === "perspective")?.prompt ?? "", /disagree on their quantity/);
+  assert.deepEqual(
+    [...reordered.proposals.map((proposal) => proposal.proposalId)].sort(),
+    [...analysis.proposals.map((proposal) => proposal.proposalId)].sort(),
+  );
+  assert.deepEqual(
+    [...reordered.followUps.map((followUp) => followUp.requestId)].sort(),
+    [...analysis.followUps.map((followUp) => followUp.requestId)].sort(),
+  );
+});
+
 test("vLLM stocktake analyzer sends every retained view in one structured request", async () => {
   let requestBody: Record<string, unknown> | undefined;
   const analyzer = createVllmStocktakePhotoAnalyzer({
@@ -665,7 +725,7 @@ test("vLLM stocktake analyzer combines matching sightings within a conflicting o
   assert.deepEqual(analysis.followUps[0]?.relatedProposalIds, analysis.proposals.map((proposal) => proposal.proposalId));
 });
 
-test("vLLM stocktake analyzer keeps the maximum for differing estimates without observed evidence", async () => {
+test("vLLM stocktake analyzer requests a recheck for differing estimates without observed evidence", async () => {
   const analyzer = createVllmStocktakePhotoAnalyzer({
     endpoint: "http://127.0.0.1:8000/v1/chat/completions",
     model: "vision-test",
@@ -687,10 +747,17 @@ test("vLLM stocktake analyzer keeps the maximum for differing estimates without 
 
   const analysis = await analyzer(analysisInput());
 
-  assert.equal(analysis.proposals.length, 1);
-  assert.deepEqual(analysis.proposals[0]?.quantity, { status: "estimated", value: 2, unit: "piece" });
-  assert.deepEqual(analysis.proposals[0]?.evidenceObservationIds, ["fridge-perspective-1", "fridge-label-1"]);
-  assert.equal(analysis.followUps.length, 0);
+  assert.deepEqual(analysis.proposals.map((proposal) => proposal.quantity), [
+    { status: "estimated", value: 1, unit: "piece" },
+    { status: "estimated", value: 2, unit: "piece" },
+  ]);
+  assert.deepEqual(analysis.proposals.map((proposal) => proposal.evidenceObservationIds), [
+    ["fridge-perspective-1"],
+    ["fridge-label-1"],
+  ]);
+  assert.equal(analysis.followUps.length, 1);
+  assert.equal(analysis.followUps[0]?.viewType, "perspective");
+  assert.deepEqual(analysis.followUps[0]?.relatedProposalIds, analysis.proposals.map((proposal) => proposal.proposalId));
 });
 
 test("vLLM stocktake analyzer keeps distinct physical overlap groups independent", async () => {
