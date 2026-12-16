@@ -135,16 +135,20 @@ test("shows stocktake photo analysis failures as an accessible alert near the to
 test("reviewer can compare multi-view quantities, choose one, and explicitly save the count", () => {
   const onInputChange = jest.fn();
   const onReviewItem = jest.fn();
+  const onTakeObservation = jest.fn();
+  const onChooseObservation = jest.fn();
   const props: Parameters<typeof StocktakeScreen>[0] = {
     stocktake, analysis, openableLotIds: [], input: "", busy: false,
     message: null, error: null, onInputChange, onReviewItem,
     onMarkOpened: jest.fn(), onOpenProductDetail: jest.fn(), onAnalyzePhotos: jest.fn(),
-    onResolveBarcode: jest.fn(), onChooseObservation: jest.fn(),
-    onTakeObservation: jest.fn(), onApply: jest.fn(), onCancel: jest.fn(), onBack: jest.fn(),
+    onResolveBarcode: jest.fn(), onChooseObservation,
+    onTakeObservation, onApply: jest.fn(), onCancel: jest.fn(), onBack: jest.fn(),
   };
   const view = render(<StocktakeScreen {...props} />);
 
   expect(screen.getByTestId("stocktake-scroll").props.keyboardShouldPersistTaps).toBe("handled");
+  expect(screen.getByTestId("stocktake-scroll").props.keyboardDismissMode).toBe("on-drag");
+  expect(screen.getByLabelText("Actual remaining quantity for Greek yogurt").props.autoFocus).toBeFalsy();
   expect(screen.getByText("Photo 1 · Overview")).toBeTruthy();
   expect(screen.getByText("Photo 2 · Perspective")).toBeTruthy();
   const firstPhoto = screen.getByLabelText("Stocktake photo 1, Overview view");
@@ -169,6 +173,11 @@ test("reviewer can compare multi-view quantities, choose one, and explicitly sav
   expect(onInputChange).not.toHaveBeenCalled();
   expect(onReviewItem).not.toHaveBeenCalled();
   expect(screen.getByText("Multiple photo quantities disagree for Greek yogurt. Review them or capture another view before using a photo count.")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Take another perspective photo" }));
+  fireEvent.press(screen.getByRole("button", { name: "Choose another perspective photo" }));
+  expect(onTakeObservation).toHaveBeenCalledWith("perspective", true);
+  expect(onChooseObservation).toHaveBeenCalledWith("perspective", true);
+  expect(onReviewItem).not.toHaveBeenCalled();
   expect(screen.getByText("Compare 2 photo count options for Greek yogurt")).toBeTruthy();
   fireEvent.press(screen.getByRole("button", { name: "View photo 2 for 2× option" }));
   expect(screen.getByLabelText("Full-size stocktake photo 2, Perspective view").props.source.uri).toBe(secondPhoto.props.source.uri);
@@ -187,6 +196,8 @@ test("reviewer can compare multi-view quantities, choose one, and explicitly sav
   expect(onReviewItem).toHaveBeenCalledWith(stocktake.items[0], "count");
   view.rerender(<StocktakeScreen {...props} busy />);
   expect(screen.getByRole("button", { name: "Review 1× observed count from photos" }).props.accessibilityState?.disabled).toBe(true);
+  expect(screen.getByRole("button", { name: "Take another perspective photo" }).props.accessibilityState?.disabled).toBe(true);
+  expect(screen.getByRole("button", { name: "Choose another perspective photo" }).props.accessibilityState?.disabled).toBe(true);
   fireEvent.press(one);
   expect(onInputChange).toHaveBeenCalledTimes(1);
 });
@@ -253,6 +264,7 @@ test("groups agreeing quantities across views into one optional count without mo
   const view = render(<StocktakeScreen {...props} />);
 
   expect(screen.getByText("Photo quantities agree for Greek yogurt")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Take another perspective photo" })).toBeNull();
   expect(screen.getByText(/2 proposals report 1×/).props.children).toBeTruthy();
   expect(screen.getByText(/2 source photos/)).toBeTruthy();
   expect(screen.getByText("Quantity · 1× · observed")).toBeTruthy();
@@ -279,6 +291,7 @@ test.each([
 ])("requires independent retained views before treating equal quantities as agreement (%s)", (_case, evidenceIds) => {
   const onInputChange = jest.fn();
   const onReviewItem = jest.fn();
+  const onTakeObservation = jest.fn();
   const samePhotoAnalysis: StocktakePhotoAnalysis = {
     ...analysis,
     proposals: [
@@ -294,7 +307,7 @@ test.each([
     stocktake={stocktake} analysis={samePhotoAnalysis} openableLotIds={[]} input="" busy={false}
     message={null} error={null} onInputChange={onInputChange} onReviewItem={onReviewItem}
     onMarkOpened={jest.fn()} onOpenProductDetail={jest.fn()} onAnalyzePhotos={jest.fn()}
-    onResolveBarcode={jest.fn()} onChooseObservation={jest.fn()} onTakeObservation={jest.fn()}
+    onResolveBarcode={jest.fn()} onChooseObservation={jest.fn()} onTakeObservation={onTakeObservation}
     onApply={jest.fn()} onCancel={jest.fn()} onBack={jest.fn()}
   />);
 
@@ -302,6 +315,9 @@ test.each([
   expect(screen.getByText(
     "Photo proposals for Greek yogurt report the same quantity, but do not have independent retained photo evidence. Review them or capture another view before using a photo count.",
   )).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Take another perspective photo" }));
+  expect(onTakeObservation).toHaveBeenCalledWith("perspective", true);
+  expect(onReviewItem).not.toHaveBeenCalled();
   const reviewFirst = screen.getByRole("button", { name: "Review 1× observed count from Greek yogurt, front view" });
   const reviewSecond = screen.getByRole("button", { name: "Review 1× estimated count from Greek yogurt, side view" });
   expect(reviewFirst).toBeTruthy();
@@ -514,6 +530,7 @@ test("focuses a different unchecked lot from its photo proposal before recording
   expect(screen.getByText("Greek yogurt")).toBeTruthy();
   fireEvent.press(screen.getByRole("button", { name: "Review matched lot · Oats" }));
   expect(screen.getByText("Oats")).toBeTruthy();
+  expect(screen.getByLabelText("Actual remaining quantity for Oats").props.autoFocus).toBeFalsy();
   expect(screen.getByText("Expected · 4×")).toBeTruthy();
   expect(onInputChange).toHaveBeenLastCalledWith("");
   expect(onReviewItem).not.toHaveBeenCalled();

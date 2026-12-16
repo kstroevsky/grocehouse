@@ -5240,7 +5240,10 @@ test("stocktake validates the rendered count input before dispatching review act
   fireEvent.press(screen.getByRole("button", { name: "Save count" }));
   expect(screen.getByRole("button", { name: "Package" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "Barcode" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Overview" }).props.accessibilityState?.selected).toBe(true);
   fireEvent.press(screen.getByRole("button", { name: "Label" }));
+  expect(screen.getByRole("button", { name: "Label" }).props.accessibilityState?.selected).toBe(true);
+  expect(screen.getByRole("button", { name: "Overview" }).props.accessibilityState?.selected).toBe(false);
   fireEvent.press(screen.getByRole("button", { name: "Take stocktake photo" }));
   fireEvent.press(screen.getByRole("button", { name: "Choose stocktake photo" }));
   fireEvent.press(screen.getByRole("button", { name: "Back to Kitchen" }));

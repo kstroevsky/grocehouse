@@ -212,6 +212,7 @@ export function StocktakeScreen(props: {
         ref={scrollViewRef}
         testID="stocktake-scroll"
         contentContainerStyle={styles.content}
+        keyboardDismissMode="on-drag"
         keyboardShouldPersistTaps="handled"
       >
         <View style={styles.headerRow}>
@@ -247,15 +248,28 @@ export function StocktakeScreen(props: {
         <View style={styles.card}>
           <Text style={styles.strong}>{observations.length} photo{observations.length === 1 ? "" : "s"} retained</Text>
           <Text style={styles.note}>Purpose · {observationViewLabel(observationViewType)}</Text>
-          {observationViewTypes.map((viewType) => (
-            <Button
-              key={viewType}
-              label={observationViewLabel(viewType)}
-              secondary={observationViewType !== viewType}
-              disabled={props.busy}
-              onPress={() => setObservationViewType(viewType)}
-            />
-          ))}
+          <View style={styles.stocktakePhotoPurposes}>
+            {observationViewTypes.map((viewType) => (
+              <Pressable
+                key={viewType}
+                accessibilityRole="button"
+                accessibilityLabel={observationViewLabel(viewType)}
+                accessibilityState={{ selected: observationViewType === viewType, disabled: props.busy }}
+                disabled={props.busy}
+                onPress={() => setObservationViewType(viewType)}
+                style={[
+                  styles.stocktakePhotoPurpose,
+                  observationViewType === viewType && styles.stocktakePhotoPurposeSelected,
+                  props.busy && styles.buttonDisabled,
+                ]}
+              >
+                <Text style={[
+                  styles.stocktakePhotoPurposeText,
+                  observationViewType === viewType && styles.stocktakePhotoPurposeTextSelected,
+                ]}>{observationViewLabel(viewType)}</Text>
+              </Pressable>
+            ))}
+          </View>
           <Button
             label="Take stocktake photo"
             disabled={props.busy}
@@ -318,11 +332,26 @@ export function StocktakeScreen(props: {
                 />
               </View>
             ) : currentItem && compatibleQuantityProposalIds.length > 1 ? (
-              <Text style={styles.note}>
-                {sameQuantity
-                  ? `Photo proposals for ${currentItem.displayName} report the same quantity, but do not have independent retained photo evidence. Review them or capture another view before using a photo count.`
-                  : `Multiple photo quantities disagree for ${currentItem.displayName}. Review them or capture another view before using a photo count.`}
-              </Text>
+              <View style={styles.noticeCard}>
+                <Text style={styles.note}>
+                  {sameQuantity
+                    ? `Photo proposals for ${currentItem.displayName} report the same quantity, but do not have independent retained photo evidence. Review them or capture another view before using a photo count.`
+                    : `Multiple photo quantities disagree for ${currentItem.displayName}. Review them or capture another view before using a photo count.`}
+                </Text>
+                <Text style={styles.note}>Capture another angle to reanalyze the evidence. Your inventory remains unchanged until you save and apply a count.</Text>
+                <Button
+                  label="Take another perspective photo"
+                  secondary
+                  disabled={props.busy}
+                  onPress={() => props.onTakeObservation("perspective", true)}
+                />
+                <Button
+                  label="Choose another perspective photo"
+                  secondary
+                  disabled={props.busy}
+                  onPress={() => props.onChooseObservation("perspective", true)}
+                />
+              </View>
             ) : null}
             {currentItem && quantityOptions.length > 1 ? (
               <View style={styles.noticeCard}>
@@ -666,7 +695,6 @@ export function StocktakeScreen(props: {
               <View style={styles.correctionRow}>
                 <Text style={styles.note}>Actual</Text>
                 <TextInput
-                  autoFocus
                   accessibilityLabel={`Actual remaining quantity for ${currentItem.displayName}`}
                   keyboardType="decimal-pad"
                   value={revisionItem ? revisionInput : props.input}
