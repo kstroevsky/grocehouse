@@ -381,6 +381,59 @@ test("later overlap recognition binds an already reviewed ungrouped photo item",
   assert.equal(duplicate.statusCode, 409, duplicate.body);
 });
 
+test("reviewed found quantity can be revised before Apply without duplicate stock", async (context) => {
+  const { app } = await createHarness();
+  context.after(() => app.close());
+
+  const stocktake = await createStocktake(app, "revise-found-quantity-001", "fridge");
+  const sessionUrl = `/stocktakes/${stocktake.id}`;
+  assert.equal((await uploadStocktakeObservation(app, stocktake.id, "quantity-view", jpegBytes("pear"))).statusCode, 200);
+  const created = await app.inject({ method: "POST", url: `${sessionUrl}/found-items`, payload: {
+    clientItemId: "revise-found-client-001", sourceProposalId: "quantity-proposal-001",
+    displayName: "Pears", countedQuantity: 2, unit: "piece", location: "fridge",
+    evidenceObservationIds: ["quantity-view"],
+  } });
+  assert.equal(created.statusCode, 200, created.body);
+  const url = `${sessionUrl}/found-items/revise-found-client-001`;
+  const revise = { expectedCountedQuantity: 2, countedQuantity: 4 };
+  const updated = await app.inject({ method: "PATCH", url, payload: revise });
+  assert.equal(updated.statusCode, 200, updated.body);
+  assert.equal(updated.json<{ stocktake: { foundItems: Array<{ countedQuantity: number }> } }>()
+    .stocktake.foundItems[0]?.countedQuantity, 4);
+  assert.equal((await app.inject({ method: "PATCH", url, payload: revise })).statusCode, 200);
+  assert.equal((await app.inject({ method: "PATCH", url, payload: {
+    expectedCountedQuantity: 2, countedQuantity: 5,
+  } })).statusCode, 409);
+  assert.equal((await app.inject({ method: "PATCH", url, payload: {
+    expectedCountedQuantity: 4, countedQuantity: -1,
+  } })).statusCode, 400);
+
+  const competing = await Promise.all([5, 6].map((countedQuantity) => app.inject({
+    method: "PATCH", url, payload: { expectedCountedQuantity: 4, countedQuantity },
+  })));
+  assert.deepEqual(competing.map((response) => response.statusCode).sort(), [200, 409]);
+  const pending = (await app.inject({ method: "GET", url: sessionUrl })).json<{
+    stocktake: { foundItems: Array<{ countedQuantity: number }> };
+  }>().stocktake.foundItems;
+  assert.equal(pending.length, 1);
+  assert.ok(pending[0]?.countedQuantity === 5 || pending[0]?.countedQuantity === 6);
+  assert.deepEqual((await app.inject({ method: "GET", url: "/pantry" })).json<{ pantry: unknown[] }>().pantry, []);
+
+  const applied = await app.inject({
+    method: "POST", url: `${sessionUrl}/apply`, payload: { operationId: "stocktake-apply:revise-found-quantity-001" },
+  });
+  assert.equal(applied.statusCode, 200, applied.body);
+  const lots = (await app.inject({ method: "GET", url: "/pantry" })).json<{
+    pantry: Array<{ displayName: string; remaining: number }>;
+  }>().pantry;
+  assert.equal(lots.length, 1);
+  assert.equal(lots[0]?.displayName, "Pears");
+  assert.equal(lots[0]?.remaining, pending[0]?.countedQuantity);
+  assert.equal((await app.inject({ method: "PATCH", url, payload: {
+    expectedCountedQuantity: pending[0]?.countedQuantity, countedQuantity: 7,
+  } })).statusCode, 409);
+});
+
 test("reviewed photo-only stock is durable, applied once, and recorded as a traceable correction", async (context) => {
   const { app, db } = await createHarness();
   context.after(() => app.close());

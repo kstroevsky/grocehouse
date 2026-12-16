@@ -6,6 +6,7 @@ import {
   createStocktakeRequestSchema,
   resolveStocktakePhotoBarcodeRequestSchema,
   uploadStocktakeObservationQuerySchema,
+  updateStocktakeFoundItemRequestSchema,
   updateStocktakeItemRequestSchema,
 } from "@groceries/contracts";
 import type { StocktakeSession } from "@groceries/domain";
@@ -363,6 +364,34 @@ export function registerStocktakeRoutes(
     });
     return { stocktake: await loadStocktake(db, access.householdId, request.params.sessionId) };
   });
+
+  app.patch<{ Params: { sessionId: string; clientItemId: string } }>(
+    "/stocktakes/:sessionId/found-items/:clientItemId",
+    async (request) => {
+      const access = accessFor(request);
+      const parsed = updateStocktakeFoundItemRequestSchema.safeParse(request.body);
+      if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "Invalid found stock quantity");
+      const body = parsed.data;
+      await db.transaction(async (tx) => {
+        const session = await requireOpenStocktake(tx, access.householdId, request.params.sessionId, apiError, true);
+        const found = await tx.query<{ id: string; counted_quantity: number | string } & Record<string, unknown>>(
+          `SELECT id, counted_quantity FROM stocktake_found_items
+            WHERE session_id=$1 AND household_id=$2 AND client_item_id=$3 AND removed_at IS NULL`,
+          [session.id, access.householdId, request.params.clientItemId],
+        );
+        const item = found.rows[0];
+        if (!item) throw apiError(404, "Found stock item was not found");
+        const current = Number(item.counted_quantity);
+        // A repeated request with the same result is safe after a lost reply.
+        if (current === body.countedQuantity) return;
+        if (current !== body.expectedCountedQuantity) {
+          throw apiError(409, `Found stock quantity changed from ${body.expectedCountedQuantity} to ${current}`);
+        }
+        await tx.query("UPDATE stocktake_found_items SET counted_quantity=$2 WHERE id=$1", [item.id, body.countedQuantity]);
+      });
+      return { stocktake: await loadStocktake(db, access.householdId, request.params.sessionId) };
+    },
+  );
 
   app.delete<{ Params: { sessionId: string; clientItemId: string } }>(
     "/stocktakes/:sessionId/found-items/:clientItemId",

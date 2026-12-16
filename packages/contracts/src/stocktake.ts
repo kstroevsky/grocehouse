@@ -189,6 +189,13 @@ export const addStocktakeFoundItemRequestSchema = z.object({
 
 export type AddStocktakeFoundItemRequest = z.infer<typeof addStocktakeFoundItemRequestSchema>;
 
+export const updateStocktakeFoundItemRequestSchema = z.object({
+  expectedCountedQuantity: z.number().positive().max(1_000_000_000),
+  countedQuantity: z.number().positive().max(1_000_000_000),
+}).strict();
+
+export type UpdateStocktakeFoundItemRequest = z.infer<typeof updateStocktakeFoundItemRequestSchema>;
+
 const stocktakeItemExpectedStateSchema = z.discriminatedUnion("expectedState", [
   z.object({ expectedState: z.literal("unseen") }),
   z.object({ expectedState: z.literal("skipped") }),

@@ -1,7 +1,7 @@
 import { StatusBar } from "expo-status-bar";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Image, Modal, Pressable, ScrollView, Text, TextInput, View } from "react-native";
-import type { AddStocktakeFoundItemRequest, StocktakePhotoAnalysis } from "@groceries/contracts";
+import type { AddStocktakeFoundItemRequest, StocktakePhotoAnalysis, UpdateStocktakeFoundItemRequest } from "@groceries/contracts";
 import type { StocktakeItem, StocktakeObservationViewType, StocktakeSession } from "@groceries/domain";
 import { stocktakeObservationMediaSource } from "../api/stocktake";
 import { Button } from "../ui/appControls";
@@ -52,6 +52,7 @@ export function StocktakeScreen(props: {
   ) => void | Promise<void>;
   onAddFoundItem?: (item: AddStocktakeFoundItemRequest) => Promise<boolean>;
   onRemoveFoundItem?: (clientItemId: string) => Promise<boolean>;
+  onUpdateFoundItem?: (clientItemId: string, request: UpdateStocktakeFoundItemRequest) => Promise<boolean>;
   nextFoundItemId?: () => string;
   onChooseObservation: (viewType: StocktakeObservationViewType, reanalyze?: boolean) => void;
   onTakeObservation: (viewType: StocktakeObservationViewType, reanalyze?: boolean) => void;
@@ -84,12 +85,23 @@ export function StocktakeScreen(props: {
     locationInput: string;
     evidenceObservationIds: string[];
   } | null>(null);
+  const [foundQuantityRevision, setFoundQuantityRevision] = useState<{
+    stocktakeId: string;
+    clientItemId: string;
+    quantityInput: string;
+  } | null>(null);
   useEffect(() => {
     setManualLotMatches({});
     setMatchPicker(null);
     setMatchSearch("");
     setFoundDraft(null);
+    setFoundQuantityRevision(null);
   }, [props.stocktake.id, props.analysis]);
+  const revisedFoundQuantity = foundQuantityRevision
+    ? Number(foundQuantityRevision.quantityInput.replace(",", "."))
+    : Number.NaN;
+  const validRevisedFoundQuantity = Number.isFinite(revisedFoundQuantity)
+    && revisedFoundQuantity > 0 && revisedFoundQuantity <= 1_000_000_000;
   const revisionItem = revision?.stocktakeId === props.stocktake.id
     ? props.stocktake.items.find((item) => item.id === revision.itemId && item.state !== "unseen")
     : undefined;
@@ -767,6 +779,47 @@ export function StocktakeScreen(props: {
               <View key={item.id} style={{ gap: 6 }}>
                 <Text style={styles.strong}>{item.displayName} · {quantity(item.countedQuantity, item.unit)}</Text>
                 <Text style={styles.note}>{item.location ?? "Unassigned"} · reviewed photo evidence retained</Text>
+                {foundQuantityRevision?.stocktakeId === props.stocktake.id
+                && foundQuantityRevision.clientItemId === item.clientItemId && props.onUpdateFoundItem ? (
+                  <View style={{ gap: 6 }}>
+                    <TextInput
+                      accessibilityLabel={`Revised quantity for ${item.displayName}`}
+                      keyboardType="decimal-pad"
+                      value={foundQuantityRevision.quantityInput}
+                      onChangeText={(quantityInput) => setFoundQuantityRevision((current) => current && {
+                        ...current, quantityInput,
+                      })}
+                      style={styles.productSearch}
+                      editable={!props.busy}
+                    />
+                    <Button
+                      label={`Save revised quantity for ${item.displayName}`}
+                      disabled={props.busy || !validRevisedFoundQuantity}
+                      onPress={() => {
+                        if (!validRevisedFoundQuantity) return;
+                        void props.onUpdateFoundItem!(item.clientItemId, {
+                          expectedCountedQuantity: item.countedQuantity,
+                          countedQuantity: revisedFoundQuantity,
+                        }).then((success) => {
+                          if (success) setFoundQuantityRevision((current) => current?.clientItemId === item.clientItemId ? null : current);
+                        });
+                      }}
+                    />
+                    <Button label="Cancel quantity edit" secondary disabled={props.busy}
+                      onPress={() => setFoundQuantityRevision(null)} />
+                  </View>
+                ) : props.onUpdateFoundItem ? (
+                  <Button
+                    label={`Edit quantity for ${item.displayName}`}
+                    secondary
+                    disabled={props.busy}
+                    onPress={() => setFoundQuantityRevision({
+                      stocktakeId: props.stocktake.id,
+                      clientItemId: item.clientItemId,
+                      quantityInput: String(item.countedQuantity),
+                    })}
+                  />
+                ) : null}
                 {props.onRemoveFoundItem ? (
                   <Button
                     label={`Remove found item ${item.displayName}`}

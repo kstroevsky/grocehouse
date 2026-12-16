@@ -151,6 +151,30 @@ test("found stock remains reviewable, removable and counted in final correction 
   await waitFor(() => expect(onRemoveFoundItem).toHaveBeenCalledWith("found-client-01"));
 });
 
+test("reviewed found quantity can be edited in place before applying stocktake", async () => {
+  const onUpdateFoundItem = jest.fn(async () => true);
+  render(<StocktakeScreen
+    stocktake={{ ...stocktake, items: [], foundItems: [{
+      id: "found-server-edit", clientItemId: "found-client-edit", sourceProposalId: "untracked-pear",
+      displayName: "Golden pear", countedQuantity: 4, unit: "piece", evidenceObservationIds: ["front-view"],
+    }] }}
+    analysis={null} openableLotIds={[]} input="" busy={false} message={null} error={null}
+    onInputChange={jest.fn()} onReviewItem={jest.fn()} onApply={jest.fn()}
+    onMarkOpened={jest.fn()} onOpenProductDetail={jest.fn()} onAnalyzePhotos={jest.fn()}
+    onResolveBarcode={jest.fn()} onChooseObservation={jest.fn()} onTakeObservation={jest.fn()}
+    onCancel={jest.fn()} onBack={jest.fn()} onUpdateFoundItem={onUpdateFoundItem}
+  />);
+
+  fireEvent.press(screen.getByRole("button", { name: "Edit quantity for Golden pear" }));
+  fireEvent.changeText(screen.getByLabelText("Revised quantity for Golden pear"), "6");
+  fireEvent.press(screen.getByRole("button", { name: "Save revised quantity for Golden pear" }));
+  await waitFor(() => expect(onUpdateFoundItem).toHaveBeenCalledWith("found-client-edit", {
+    expectedCountedQuantity: 4,
+    countedQuantity: 6,
+  }));
+  await waitFor(() => expect(screen.queryByLabelText("Revised quantity for Golden pear")).toBeNull());
+});
+
 const analysis: StocktakePhotoAnalysis = {
   proposals: [{
     proposalId: "one-yogurt",
