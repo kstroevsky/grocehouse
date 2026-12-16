@@ -1303,7 +1303,7 @@ test("cook loads a specific saved recipe version for editing without losing unit
   await waitFor(() => expect(screen.queryByRole("button", { name: "Cancel recipe editing" })).toBeNull());
 });
 
-test("cook cancels pending recipe edits and rejects nested recipe ingredients", async () => {
+test("cook cancels pending edits and preserves nested recipe ingredients", async () => {
   let resolveLoad!: (recipe: RecipeDefinition) => void;
   const onLoadRecipeForEdit = jest.fn(() => new Promise<RecipeDefinition>((resolve) => { resolveLoad = resolve; }));
   const props: Parameters<typeof CookScreen>[0] = {
@@ -1330,7 +1330,18 @@ test("cook cancels pending recipe edits and rejects nested recipe ingredients", 
     id: "recipe-a", version: 2, name: "Nested", servings: 2,
     ingredients: [{ id: "nested", kind: "recipe", recipeId: "other", recipeVersion: 1, servings: 1 }],
   }));
-  expect(screen.getByText("Recipes containing other recipes cannot be edited in this form yet.")).toBeTruthy();
+  expect(screen.getByText("Selected · other · pinned version 1")).toBeTruthy();
+  expect(screen.getByLabelText("Recipe ingredient 1 saved recipe version").props.value).toBe("1");
+  expect(screen.getByLabelText("Recipe ingredient 1 saved recipe servings").props.value).toBe("1");
+  fireEvent.changeText(screen.getByLabelText("Recipe ingredient 1 saved recipe version"), "0");
+  expect(screen.getByRole("button", { name: "Save recipe and preview" })).toBeDisabled();
+  fireEvent.changeText(screen.getByLabelText("Recipe ingredient 1 saved recipe version"), "1");
+  fireEvent.changeText(screen.getByLabelText("Recipe ingredient 1 saved recipe servings"), "1.5");
+  fireEvent.press(screen.getByRole("button", { name: "Save recipe and preview" }));
+  expect(props.onSaveRecipe).toHaveBeenCalledWith({
+    editing: { id: "recipe-a", version: 2 }, name: "Nested", servings: 2,
+    ingredients: [{ id: "nested", kind: "recipe", recipeId: "other", recipeVersion: 1, servings: 1.5 }],
+  });
   fireEvent.press(screen.getByRole("button", { name: "Edit recipe Saved dinner" }));
   await act(async () => resolveLoad({
     id: "recipe-a", version: 2, name: "Unavailable", servings: 2,
@@ -1346,6 +1357,90 @@ test("cook cancels pending recipe edits and rejects nested recipe ingredients", 
   expect(props.onSaveRecipe).toHaveBeenCalledWith({
     editing: { id: "recipe-a", version: 2 }, name: "Unavailable", servings: 2,
     ingredients: [{ id: "missing", productId: "product-1", quantity: 1, unit: "piece" }],
+  });
+});
+
+test("cook creates a recipe from pinned saved-recipe ingredients without pantry stock", async () => {
+  const onSaveRecipe = jest.fn().mockResolvedValue(false);
+  render(<CookScreen
+    pantry={[]}
+    movements={[]}
+    recipes={[
+      { id: "roasted-veg", version: 3, name: "Roasted vegetables", servings: 4 },
+      { id: "rice-base", version: 2, name: "Rice base", servings: 6 },
+    ]}
+    preparedDishes={[]}
+    preview={null}
+    selectedRecipeId={null}
+    busy={false}
+    message={null}
+    error={null}
+    onSaveRecipe={onSaveRecipe}
+    onPreviewRecipe={jest.fn()}
+    onAddMissingToShopping={jest.fn()}
+    onCookRecipe={jest.fn()}
+    onEatPreparedDish={jest.fn()}
+    onClosePreparedDish={jest.fn()}
+    onFreezePreparedDish={jest.fn()}
+    onBack={jest.fn()}
+  />);
+
+  expect(screen.queryByText("Add pantry stock before saving a recipe.")).toBeNull();
+  fireEvent.press(screen.getByRole("button", { name: "Remove recipe ingredient 1" }));
+  fireEvent.press(screen.getByRole("button", { name: "Add saved recipe ingredient" }));
+  expect(screen.getByText("Selected · Roasted vegetables · pinned version 3")).toBeTruthy();
+  const versionInput = screen.getByLabelText("Recipe ingredient 1 saved recipe version");
+  fireEvent.changeText(versionInput, "3.5");
+  expect(screen.getByRole("button", { name: "Save recipe and preview" })).toBeDisabled();
+  fireEvent.changeText(versionInput, "3");
+  fireEvent.press(screen.getByRole("button", { name: "Use saved recipe Rice base as ingredient 1" }));
+  expect(screen.getByLabelText("Recipe ingredient 1 saved recipe version").props.value).toBe("2");
+  expect(screen.getByLabelText("Recipe ingredient 1 saved recipe servings").props.value).toBe("6");
+  fireEvent.changeText(screen.getByLabelText("Recipe ingredient 1 saved recipe servings"), "2.5");
+  fireEvent.press(screen.getByRole("button", { name: "Save recipe and preview" }));
+  expect(onSaveRecipe).toHaveBeenCalledWith({
+    name: "Pantry recipe", servings: 1,
+    ingredients: [{ kind: "recipe", recipeId: "rice-base", recipeVersion: 2, servings: 2.5 }],
+  });
+});
+
+test("cook copies nested recipes with pinned references and fresh ingredient identities", async () => {
+  const onSaveRecipe = jest.fn().mockResolvedValue(false);
+  render(<CookScreen
+    pantry={[]}
+    movements={[]}
+    recipes={[
+      { id: "parent", version: 3, name: "Dinner", servings: 2 },
+      { id: "child", version: 5, name: "Sauce", servings: 4 },
+    ]}
+    preparedDishes={[]}
+    preview={null}
+    selectedRecipeId={null}
+    busy={false}
+    message={null}
+    error={null}
+    onSaveRecipe={onSaveRecipe}
+    onLoadRecipeForEdit={jest.fn().mockResolvedValue({
+      id: "parent", version: 3, name: "Dinner", servings: 2,
+      ingredients: [{ id: "sauce-reference", kind: "recipe", recipeId: "child", recipeVersion: 2, servings: 1.5 }],
+    })}
+    onPreviewRecipe={jest.fn()}
+    onAddMissingToShopping={jest.fn()}
+    onCookRecipe={jest.fn()}
+    onEatPreparedDish={jest.fn()}
+    onClosePreparedDish={jest.fn()}
+    onFreezePreparedDish={jest.fn()}
+    onBack={jest.fn()}
+  />);
+
+  await act(async () => fireEvent.press(screen.getByRole("button", { name: "Copy recipe Dinner" })));
+  expect(screen.getByText("Selected · Sauce · pinned version 2")).toBeTruthy();
+  expect(screen.getByLabelText("Recipe ingredient 1 saved recipe servings").props.value).toBe("1.5");
+  fireEvent.press(screen.getByRole("button", { name: "Save recipe and preview" }));
+  expect(onSaveRecipe).toHaveBeenCalledWith({
+    creatingId: expect.stringMatching(/^mobile:recipe-copy:/),
+    name: "Dinner (copy)", servings: 2,
+    ingredients: [{ kind: "recipe", recipeId: "child", recipeVersion: 2, servings: 1.5 }],
   });
 });
 
@@ -1383,9 +1478,9 @@ test("cook retains saved ingredient and substitution references when their produ
     onBack={jest.fn()}
   />);
 
-  expect(screen.getByText("Add pantry stock before saving a recipe.")).toBeTruthy();
+  expect(screen.getByText("No stocked products are available. You can keep existing ingredients or use a saved recipe.")).toBeTruthy();
   await act(async () => fireEvent.press(screen.getByRole("button", { name: "Edit recipe Old favorites" })));
-  expect(screen.getByText("No stocked products are available for replacement. You can still update this saved recipe.")).toBeTruthy();
+  expect(screen.getByText("No stocked products are available. You can keep existing ingredients or use a saved recipe.")).toBeTruthy();
   expect(screen.getByText("Selected · missing-primary")).toBeTruthy();
   expect(screen.getByText("Selected · missing-alternative")).toBeTruthy();
   expect(screen.getByText("This substitution is absent from current pantry stock. Keep it or choose a stocked product.")).toBeTruthy();
@@ -1470,7 +1565,7 @@ test("cook restores any earlier saved recipe version as a new latest revision", 
   });
   await waitFor(() => expect(screen.queryByText("Restore Modern soup · version 2 into version 5")).toBeNull());
   expect(screen.queryByLabelText("Earlier version of Modern soup")).toBeNull();
-  expect(screen.getByText("Add pantry stock before saving a recipe.")).toBeTruthy();
+  expect(screen.getByText("No stocked products are available. You can keep existing ingredients or use a saved recipe.")).toBeTruthy();
 });
 
 test("cook copies saved recipes into a separate identity while preserving unavailable ingredients", async () => {
@@ -1533,7 +1628,7 @@ test("cook copies saved recipes into a separate identity while preserving unavai
   expect(onSaveRecipe.mock.calls[1][0].creatingId).toBe(onSaveRecipe.mock.calls[0][0].creatingId);
   fireEvent.press(screen.getByRole("button", { name: "Cancel recipe editing" }));
   expect(screen.queryByText("Copy Old favorites as a new recipe")).toBeNull();
-  expect(screen.getByText("Add pantry stock before saving a recipe.")).toBeTruthy();
+  expect(screen.getByText("No stocked products are available. You can keep existing ingredients or use a saved recipe.")).toBeTruthy();
 });
 
 test("cook can save a stocked recipe copy and return to new recipe creation", async () => {

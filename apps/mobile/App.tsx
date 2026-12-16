@@ -1181,6 +1181,13 @@ function HouseholdApp(props: {
         name: draft.name,
         servings: draft.servings,
         ingredients: draft.ingredients.map((ingredient, index) => {
+          if (ingredient.kind === "recipe") return {
+            id: ingredient.id ?? uniqueId(`ingredient-${index + 1}`, usedIngredientIds),
+            kind: "recipe" as const,
+            recipeId: ingredient.recipeId,
+            recipeVersion: ingredient.recipeVersion,
+            servings: ingredient.servings,
+          };
           const usedSubstitutionIds = new Set(ingredient.substitutions?.flatMap((item) => item.id ? [item.id] : []) ?? []);
           return {
             id: ingredient.id ?? uniqueId(`ingredient-${index + 1}`, usedIngredientIds),
@@ -1205,8 +1212,11 @@ function HouseholdApp(props: {
         }),
       };
       const saved = await saveRecipeVersion(recipe);
-      const [nextRecipes, preview] = await Promise.all([
+      const [nextRecipes, definitions, preview] = await Promise.all([
         fetchRecipes(),
+        saved.recipe.ingredients.some((ingredient) => ingredient.kind === "recipe")
+          ? fetchRecipeVersionGraph(saved.recipe.id, saved.recipe.version)
+          : Promise.resolve([saved.recipe]),
         previewRecipeVersion(saved.recipe.id, saved.recipe.version, saved.recipe.servings),
       ]);
       if (generation !== preparationReadGeneration.current) {
@@ -1214,8 +1224,8 @@ function HouseholdApp(props: {
         return;
       }
       setRecipes(nextRecipes);
-      setRecipeDefinition(saved.recipe);
-      setNestedRecipeDefinitions([]);
+      setRecipeDefinition(definitions[0] ?? saved.recipe);
+      setNestedRecipeDefinitions(definitions.slice(1));
       setRecipePreview(preview);
       let suggestionsRefreshed = true;
       try {

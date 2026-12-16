@@ -869,6 +869,25 @@ test("Cook edits an existing recipe under a new name while retaining its identit
   await waitFor(() => expect(screen.queryByRole("button", { name: "Cancel recipe editing" })).toBeNull());
 });
 
+test("Cook persists pinned saved-recipe ingredients as nested recipe references", async () => {
+  render(<App />);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Cook from pantry" })).toBeEnabled());
+  fireEvent.press(screen.getByRole("button", { name: "Cook from pantry" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Add saved recipe ingredient" })).toBeTruthy());
+  fireEvent.press(screen.getByRole("button", { name: "Remove recipe ingredient 1" }));
+  fireEvent.press(screen.getByRole("button", { name: "Add saved recipe ingredient" }));
+  fireEvent.press(screen.getByRole("button", { name: "Use saved recipe Pantry bowl as ingredient 1" }));
+  fireEvent.changeText(screen.getByLabelText("Recipe name"), "Composite bowl");
+  fireEvent.changeText(screen.getByLabelText("Recipe ingredient 1 saved recipe servings"), "2");
+  fireEvent.press(screen.getByRole("button", { name: "Save recipe and preview" }));
+  await waitFor(() => expect(saveRecipeVersion).toHaveBeenCalledWith(expect.objectContaining({
+    id: "mobile:Composite bowl", version: 1, name: "Composite bowl", servings: 1,
+    ingredients: [{ id: "ingredient-1", kind: "recipe", recipeId: "recipe-app", recipeVersion: 1, servings: 2 }],
+  })));
+  await waitFor(() => expect(fetchRecipeVersionGraph).toHaveBeenCalledWith("mobile:Composite bowl", 1));
+  await waitFor(() => expect(setActionMessage).toHaveBeenCalledWith(expect.stringContaining("Saved Composite bowl.")));
+});
+
 test("Cook refuses to save an edit when a newer recipe version was published", async () => {
   const errors: unknown[] = [];
   const actionFeedback = jest.mocked(useMobileActionFeedback)();
