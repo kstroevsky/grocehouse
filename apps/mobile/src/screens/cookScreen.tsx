@@ -330,8 +330,17 @@ export function CookScreen(props: CookScreenProps) {
   ]);
   const [nextRecipeIngredientKey, setNextRecipeIngredientKey] = useState(2);
   const [nextRecipeSubstitutionKey, setNextRecipeSubstitutionKey] = useState(1);
-  const [editingRecipe, setEditingRecipe] = useState<{ id: string; version: number; name: string } | null>(null);
+  const [editingRecipe, setEditingRecipe] = useState<{
+    id: string;
+    version: number;
+    name: string;
+    restoringVersion?: number;
+  } | null>(null);
   const [copyingRecipe, setCopyingRecipe] = useState<{ id: string; name: string } | null>(null);
+  const [recipeHistorySelection, setRecipeHistorySelection] = useState<{
+    recipeId: string;
+    versionInput: string;
+  } | null>(null);
   const [loadingRecipeEdit, setLoadingRecipeEdit] = useState(false);
   const [recipeEditError, setRecipeEditError] = useState<string | null>(null);
   const [savedRecipeSearch, setSavedRecipeSearch] = useState("");
@@ -345,6 +354,7 @@ export function CookScreen(props: CookScreenProps) {
     setRecipeEditError(null);
     setEditingRecipe(null);
     setCopyingRecipe(null);
+    setRecipeHistorySelection(null);
     setRecipeName("Pantry recipe");
     setServingsInput("1");
     setRecipeIngredients([{ key: 1, productId: "", quantityInput: "1", substitutions: [] }]);
@@ -352,15 +362,16 @@ export function CookScreen(props: CookScreenProps) {
     setNextRecipeSubstitutionKey(1);
   }
 
-  async function beginRecipeEdit(recipe: RecipeSummary, copy = false): Promise<void> {
+  async function beginRecipeEdit(recipe: RecipeSummary, copy = false, historicalVersion?: number): Promise<void> {
     if (!props.onLoadRecipeForEdit) return;
     const requestId = ++recipeEditRequestId.current;
     setLoadingRecipeEdit(true);
     setRecipeEditError(null);
     try {
-      const definition = await props.onLoadRecipeForEdit(recipe);
+      const requestedVersion = historicalVersion ?? recipe.version;
+      const definition = await props.onLoadRecipeForEdit({ ...recipe, version: requestedVersion });
       if (requestId !== recipeEditRequestId.current) return;
-      if (definition.id !== recipe.id || definition.version !== recipe.version) {
+      if (definition.id !== recipe.id || definition.version !== requestedVersion) {
         throw new Error("The requested recipe version changed. Refresh Cook and try again.");
       }
       if (definition.ingredients.some((ingredient) => ingredient.kind !== "product")) {
@@ -385,7 +396,12 @@ export function CookScreen(props: CookScreenProps) {
           })),
         };
       });
-      setEditingRecipe(copy ? null : { id: definition.id, version: definition.version, name: definition.name });
+      setEditingRecipe(copy ? null : {
+        id: definition.id,
+        version: recipe.version,
+        name: recipe.name,
+        ...(historicalVersion !== undefined ? { restoringVersion: historicalVersion } : {}),
+      });
       setCopyingRecipe(copy ? {
         id: `mobile:recipe-copy:${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
         name: definition.name,
@@ -1083,6 +1099,45 @@ export function CookScreen(props: CookScreenProps) {
               disabled={formBusy}
               onPress={() => { void beginRecipeEdit(recipe, true); }}
             />
+            {recipe.version > 1 ? (
+              <>
+                <SmallButton
+                  label={`Browse versions of ${recipe.name}`}
+                  text={recipeHistorySelection?.recipeId === recipe.id ? "Hide earlier versions" : "Restore an earlier version"}
+                  disabled={formBusy}
+                  onPress={() => setRecipeHistorySelection((current) => current?.recipeId === recipe.id
+                    ? null
+                    : { recipeId: recipe.id, versionInput: String(recipe.version - 1) })}
+                />
+                {recipeHistorySelection?.recipeId === recipe.id ? (
+                  <View style={styles.card}>
+                    <Text style={styles.note}>
+                      Latest version {recipe.version}. Choose an earlier version from 1 to {recipe.version - 1}.
+                      Saving it creates version {recipe.version + 1}.
+                    </Text>
+                    <TextInput
+                      accessibilityLabel={`Earlier version of ${recipe.name}`}
+                      style={styles.correctionInput}
+                      value={recipeHistorySelection.versionInput}
+                      keyboardType="number-pad"
+                      editable={!formBusy}
+                      onChangeText={(versionInput) => setRecipeHistorySelection({ recipeId: recipe.id, versionInput })}
+                    />
+                    <SmallButton
+                      label={`Load earlier version of ${recipe.name}`}
+                      text="Load earlier version to edit"
+                      disabled={formBusy || !/^[1-9]\d*$/.test(recipeHistorySelection.versionInput.trim())
+                        || !Number.isSafeInteger(Number(recipeHistorySelection.versionInput.trim()))
+                        || Number(recipeHistorySelection.versionInput.trim()) >= recipe.version}
+                      onPress={() => {
+                        const historicalVersion = Number(recipeHistorySelection.versionInput.trim());
+                        void beginRecipeEdit(recipe, false, historicalVersion);
+                      }}
+                    />
+                  </View>
+                ) : null}
+              </>
+            ) : null}
           </View>
         )) : null}
         {matchingRecipes.length > 0 && matchingRecipeSuggestions.length === 0 ? matchingRecipes.map((recipe) => (
@@ -1429,8 +1484,13 @@ export function CookScreen(props: CookScreenProps) {
         ) : null}
 
         <Text style={styles.sectionTitle}>{editingRecipe
-          ? `Edit ${editingRecipe.name} · version ${editingRecipe.version}`
+          ? editingRecipe.restoringVersion !== undefined
+            ? `Restore ${editingRecipe.name} · version ${editingRecipe.restoringVersion} into version ${editingRecipe.version + 1}`
+            : `Edit ${editingRecipe.name} · version ${editingRecipe.version}`
           : copyingRecipe ? `Copy ${copyingRecipe.name} as a new recipe` : "Save a pantry recipe"}</Text>
+        {editingRecipe?.restoringVersion !== undefined ? (
+          <Text style={styles.note}>Review or change the earlier recipe before saving. Existing versions remain available.</Text>
+        ) : null}
         {loadingRecipeEdit ? <Text style={styles.note}>Loading saved recipe…</Text> : null}
         {recipeEditError ? <Text style={styles.warningText}>{recipeEditError}</Text> : null}
         {editingRecipe || copyingRecipe || loadingRecipeEdit ? (
