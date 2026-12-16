@@ -352,6 +352,9 @@ export function CookScreen(props: CookScreenProps) {
   const [recipeHistorySelection, setRecipeHistorySelection] = useState<{
     recipeId: string;
     versionInput: string;
+    loading: boolean;
+    versions: RecipeSummary[] | null;
+    error: string | null;
   } | null>(null);
   const [loadingRecipeEdit, setLoadingRecipeEdit] = useState(false);
   const [recipeEditError, setRecipeEditError] = useState<string | null>(null);
@@ -364,12 +367,47 @@ export function CookScreen(props: CookScreenProps) {
   } | null>(null);
   const [savedRecipeSearch, setSavedRecipeSearch] = useState("");
   const recipeEditRequestId = useRef(0);
+  const recipeHistoryRequestId = useRef(0);
   const ingredientVersionRequestId = useRef(0);
   useEffect(() => () => {
     recipeEditRequestId.current += 1;
+    recipeHistoryRequestId.current += 1;
     ingredientVersionRequestId.current += 1;
   }, []);
   const formBusy = props.busy || loadingRecipeEdit;
+
+  function closeRecipeHistory(): void {
+    recipeHistoryRequestId.current += 1;
+    setRecipeHistorySelection(null);
+  }
+
+  async function showRecipeHistory(recipe: RecipeSummary, versionInput = String(recipe.version - 1)): Promise<void> {
+    const requestId = ++recipeHistoryRequestId.current;
+    const fetchVersions = props.onLoadRecipeVersions;
+    setRecipeHistorySelection({ recipeId: recipe.id, versionInput, loading: Boolean(fetchVersions), versions: null, error: null });
+    if (!fetchVersions) return;
+    try {
+      const versions = (await fetchVersions(recipe.id))
+        .filter((version) => version.id === recipe.id && Number.isSafeInteger(version.version)
+          && version.version > 0 && version.version < recipe.version)
+        .sort((a, b) => b.version - a.version);
+      if (requestId !== recipeHistoryRequestId.current) return;
+      setRecipeHistorySelection((current) => current?.recipeId === recipe.id ? {
+        ...current,
+        versionInput: current.versionInput === String(recipe.version - 1) && versions.length > 0
+          ? String(versions[0].version) : current.versionInput,
+        loading: false,
+        versions,
+        error: null,
+      } : current);
+    } catch (reason) {
+      if (requestId !== recipeHistoryRequestId.current) return;
+      setRecipeHistorySelection((current) => current?.recipeId === recipe.id ? {
+        ...current, loading: false, versions: null,
+        error: reason instanceof Error ? reason.message : String(reason),
+      } : current);
+    }
+  }
 
   function clearIngredientVersionHistory(): void {
     ingredientVersionRequestId.current += 1;
@@ -399,11 +437,11 @@ export function CookScreen(props: CookScreenProps) {
   function resetRecipeForm(): void {
     recipeEditRequestId.current += 1;
     clearIngredientVersionHistory();
+    closeRecipeHistory();
     setLoadingRecipeEdit(false);
     setRecipeEditError(null);
     setEditingRecipe(null);
     setCopyingRecipe(null);
-    setRecipeHistorySelection(null);
     setRecipeName("Pantry recipe");
     setServingsInput("1");
     setRecipeIngredients([{ key: 1, productId: "", quantityInput: "1", substitutions: [] }]);
@@ -413,6 +451,7 @@ export function CookScreen(props: CookScreenProps) {
 
   async function beginRecipeEdit(recipe: RecipeSummary, copy = false, historicalVersion?: number): Promise<void> {
     if (!props.onLoadRecipeForEdit) return;
+    closeRecipeHistory();
     clearIngredientVersionHistory();
     const requestId = ++recipeEditRequestId.current;
     setLoadingRecipeEdit(true);
@@ -1180,9 +1219,9 @@ export function CookScreen(props: CookScreenProps) {
                   label={`Browse versions of ${recipe.name}`}
                   text={recipeHistorySelection?.recipeId === recipe.id ? "Hide earlier versions" : "Restore an earlier version"}
                   disabled={formBusy}
-                  onPress={() => setRecipeHistorySelection((current) => current?.recipeId === recipe.id
-                    ? null
-                    : { recipeId: recipe.id, versionInput: String(recipe.version - 1) })}
+                  onPress={() => recipeHistorySelection?.recipeId === recipe.id
+                    ? closeRecipeHistory()
+                    : void showRecipeHistory(recipe)}
                 />
                 {recipeHistorySelection?.recipeId === recipe.id ? (
                   <View style={styles.card}>
@@ -1190,20 +1229,58 @@ export function CookScreen(props: CookScreenProps) {
                       Latest version {recipe.version}. Choose an earlier version from 1 to {recipe.version - 1}.
                       Saving it creates version {recipe.version + 1}.
                     </Text>
+                    {recipeHistorySelection.loading ? (
+                      <Text style={styles.note}>Loading earlier recipe versions…</Text>
+                    ) : null}
+                    {recipeHistorySelection.error ? (
+                      <>
+                        <Text style={styles.warningText}>Could not load earlier versions. {recipeHistorySelection.error}</Text>
+                        <SmallButton
+                          label={`Retry earlier versions of ${recipe.name}`}
+                          text="Retry version list"
+                          disabled={formBusy}
+                          onPress={() => { void showRecipeHistory(recipe, recipeHistorySelection.versionInput); }}
+                        />
+                      </>
+                    ) : null}
+                    {recipeHistorySelection.versions ? (
+                      recipeHistorySelection.versions.length > 0 ? (
+                        <View style={styles.identityList}>
+                          {recipeHistorySelection.versions.map((version) => (
+                            <SmallButton
+                              key={version.version}
+                              label={`Restore version ${version.version} of ${recipe.name}`}
+                              text={`Version ${version.version} · ${version.name} · ${version.servings} servings${String(version.version) === recipeHistorySelection.versionInput ? " ✓" : ""}`}
+                              disabled={formBusy}
+                              onPress={() => setRecipeHistorySelection((current) => current?.recipeId === recipe.id
+                                ? { ...current, versionInput: String(version.version) } : current)}
+                            />
+                          ))}
+                        </View>
+                      ) : <Text style={styles.warningText}>No earlier saved versions are available.</Text>
+                    ) : null}
                     <TextInput
                       accessibilityLabel={`Earlier version of ${recipe.name}`}
                       style={styles.correctionInput}
                       value={recipeHistorySelection.versionInput}
                       keyboardType="number-pad"
                       editable={!formBusy}
-                      onChangeText={(versionInput) => setRecipeHistorySelection({ recipeId: recipe.id, versionInput })}
+                      onChangeText={(versionInput) => setRecipeHistorySelection((current) => current?.recipeId === recipe.id
+                        ? { ...current, versionInput } : current)}
                     />
+                    {recipeHistorySelection.versions && recipeHistorySelection.versionInput.trim()
+                      && !recipeHistorySelection.versions.some((version) => String(version.version) === recipeHistorySelection.versionInput.trim()) ? (
+                        <Text style={styles.warningText}>That earlier version is absent from the saved version list.</Text>
+                      ) : null}
                     <SmallButton
                       label={`Load earlier version of ${recipe.name}`}
                       text="Load earlier version to edit"
-                      disabled={formBusy || !/^[1-9]\d*$/.test(recipeHistorySelection.versionInput.trim())
+                      disabled={formBusy || recipeHistorySelection.loading
+                        || !/^[1-9]\d*$/.test(recipeHistorySelection.versionInput.trim())
                         || !Number.isSafeInteger(Number(recipeHistorySelection.versionInput.trim()))
-                        || Number(recipeHistorySelection.versionInput.trim()) >= recipe.version}
+                        || Number(recipeHistorySelection.versionInput.trim()) >= recipe.version
+                        || (recipeHistorySelection.versions !== null && !recipeHistorySelection.versions.some(
+                          (version) => String(version.version) === recipeHistorySelection.versionInput.trim()))}
                       onPress={() => {
                         const historicalVersion = Number(recipeHistorySelection.versionInput.trim());
                         void beginRecipeEdit(recipe, false, historicalVersion);

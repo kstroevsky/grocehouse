@@ -1658,6 +1658,111 @@ test("cook restores any earlier saved recipe version as a new latest revision", 
   expect(screen.getByText("No stocked products are available. You can keep existing ingredients or use a saved recipe.")).toBeTruthy();
 });
 
+test("cook discovers sparse historical recipe versions and restores a chosen revision", async () => {
+  const recipe = { id: "recipe-soup", version: 4, name: "Modern soup", servings: 3 };
+  const onLoadRecipeVersions = jest.fn().mockResolvedValue([
+    recipe,
+    { ...recipe, version: 2, name: "Family soup", servings: 5 },
+    { ...recipe, version: 1, name: "First soup", servings: 2 },
+  ]);
+  const onLoadRecipeForEdit = jest.fn().mockResolvedValue({
+    id: recipe.id, version: 1, name: "First soup", servings: 2,
+    ingredients: [{
+      id: "historical-ingredient", kind: "product", productId: "retired-product",
+      quantity: { value: 1, unit: "piece" },
+    }],
+  });
+  const onSaveRecipe = jest.fn().mockResolvedValue(true);
+  render(<CookScreen
+    pantry={[]} movements={[]} recipes={[recipe]} preparedDishes={[]}
+    preview={null} selectedRecipeId={null} busy={false} message={null} error={null}
+    onSaveRecipe={onSaveRecipe}
+    onLoadRecipeForEdit={onLoadRecipeForEdit}
+    onLoadRecipeVersions={onLoadRecipeVersions}
+    onPreviewRecipe={jest.fn()} onAddMissingToShopping={jest.fn()}
+    onCookRecipe={jest.fn()} onEatPreparedDish={jest.fn()}
+    onClosePreparedDish={jest.fn()} onFreezePreparedDish={jest.fn()} onBack={jest.fn()}
+  />);
+
+  fireEvent.press(screen.getByRole("button", { name: "Browse versions of Modern soup" }));
+  expect(screen.getByText("Loading earlier recipe versions…")).toBeTruthy();
+  await waitFor(() => expect(screen.getByRole("button", { name: "Restore version 2 of Modern soup" })).toBeTruthy());
+  expect(onLoadRecipeVersions).toHaveBeenCalledWith("recipe-soup");
+  expect(screen.queryByRole("button", { name: "Restore version 4 of Modern soup" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Restore version 3 of Modern soup" })).toBeNull();
+  expect(screen.getByText("Version 2 · Family soup · 5 servings ✓")).toBeTruthy();
+  fireEvent.changeText(screen.getByLabelText("Earlier version of Modern soup"), "3");
+  expect(screen.getByText("That earlier version is absent from the saved version list.")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Load earlier version of Modern soup" })).toBeDisabled();
+  fireEvent.press(screen.getByRole("button", { name: "Restore version 1 of Modern soup" }));
+  expect(screen.getByText("Version 1 · First soup · 2 servings ✓")).toBeTruthy();
+  expect(screen.getByLabelText("Earlier version of Modern soup").props.value).toBe("1");
+  await act(async () => fireEvent.press(screen.getByRole("button", { name: "Load earlier version of Modern soup" })));
+  expect(onLoadRecipeForEdit).toHaveBeenCalledWith({ ...recipe, version: 1 });
+  expect(screen.getByText("Restore Modern soup · version 1 into version 5")).toBeTruthy();
+  await act(async () => fireEvent.press(screen.getByRole("button", { name: "Save recipe and preview" })));
+  expect(onSaveRecipe).toHaveBeenCalledWith({
+    editing: { id: "recipe-soup", version: 4 }, name: "First soup", servings: 2,
+    ingredients: [{
+      id: "historical-ingredient", productId: "retired-product", quantity: 1, unit: "piece",
+    }],
+  });
+});
+
+test("cook retries failed restoration history without losing manual entry", async () => {
+  const recipe = { id: "recipe-soup", version: 4, name: "Modern soup", servings: 3 };
+  const onLoadRecipeVersions = jest.fn()
+    .mockRejectedValueOnce(new Error("Offline"))
+    .mockResolvedValue([{ ...recipe, version: 2, name: "Family soup" }]);
+  render(<CookScreen
+    pantry={[]} movements={[]} recipes={[recipe]} preparedDishes={[]}
+    preview={null} selectedRecipeId={null} busy={false} message={null} error={null}
+    onSaveRecipe={jest.fn()} onLoadRecipeForEdit={jest.fn()} onLoadRecipeVersions={onLoadRecipeVersions}
+    onPreviewRecipe={jest.fn()} onAddMissingToShopping={jest.fn()}
+    onCookRecipe={jest.fn()} onEatPreparedDish={jest.fn()}
+    onClosePreparedDish={jest.fn()} onFreezePreparedDish={jest.fn()} onBack={jest.fn()}
+  />);
+  fireEvent.press(screen.getByRole("button", { name: "Browse versions of Modern soup" }));
+  await waitFor(() => expect(screen.getByText("Could not load earlier versions. Offline")).toBeTruthy());
+  fireEvent.changeText(screen.getByLabelText("Earlier version of Modern soup"), "2");
+  expect(screen.getByRole("button", { name: "Load earlier version of Modern soup" })).toBeEnabled();
+  fireEvent.press(screen.getByRole("button", { name: "Retry earlier versions of Modern soup" }));
+  await waitFor(() => expect(screen.getByText("Version 2 · Family soup · 3 servings ✓")).toBeTruthy());
+  expect(onLoadRecipeVersions).toHaveBeenCalledTimes(2);
+  expect(screen.queryByText("Could not load earlier versions. Offline")).toBeNull();
+});
+
+test("cook discards obsolete restoration version responses after switching or hiding recipes", async () => {
+  const recipes = [
+    { id: "recipe-a", version: 4, name: "Soup A", servings: 3 },
+    { id: "recipe-b", version: 3, name: "Soup B", servings: 2 },
+  ];
+  const pending: Record<string, (versions: typeof recipes) => void> = {};
+  const onLoadRecipeVersions = jest.fn((recipeId: string) => new Promise<typeof recipes>((resolve) => {
+    pending[recipeId] = resolve;
+  }));
+  render(<CookScreen
+    pantry={[]} movements={[]} recipes={recipes} preparedDishes={[]}
+    preview={null} selectedRecipeId={null} busy={false} message={null} error={null}
+    onSaveRecipe={jest.fn()} onLoadRecipeForEdit={jest.fn()} onLoadRecipeVersions={onLoadRecipeVersions}
+    onPreviewRecipe={jest.fn()} onAddMissingToShopping={jest.fn()}
+    onCookRecipe={jest.fn()} onEatPreparedDish={jest.fn()}
+    onClosePreparedDish={jest.fn()} onFreezePreparedDish={jest.fn()} onBack={jest.fn()}
+  />);
+  fireEvent.press(screen.getByRole("button", { name: "Browse versions of Soup A" }));
+  fireEvent.press(screen.getByRole("button", { name: "Browse versions of Soup B" }));
+  await act(async () => pending["recipe-b"]([{ ...recipes[1], version: 1 }]));
+  expect(screen.getByText("Version 1 · Soup B · 2 servings ✓")).toBeTruthy();
+  await act(async () => pending["recipe-a"]([{ ...recipes[0], version: 2 }]));
+  expect(screen.getByText("Version 1 · Soup B · 2 servings ✓")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Restore version 2 of Soup A" })).toBeNull();
+  fireEvent.press(screen.getByRole("button", { name: "Browse versions of Soup A" }));
+  fireEvent.press(screen.getByRole("button", { name: "Browse versions of Soup A" }));
+  await act(async () => pending["recipe-a"]([{ ...recipes[0], version: 3 }]));
+  expect(screen.queryByLabelText("Earlier version of Soup A")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Restore version 3 of Soup A" })).toBeNull();
+});
+
 test("cook copies saved recipes into a separate identity while preserving unavailable ingredients", async () => {
   const onSaveRecipe = jest.fn().mockResolvedValue(false);
   const onLoadRecipeForEdit = jest.fn().mockResolvedValue({
