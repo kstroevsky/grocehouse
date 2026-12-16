@@ -167,6 +167,25 @@ export function StocktakeScreen(props: {
     )) ? first : undefined;
   })();
   const retainedObservationIds = new Set(observations.map((observation) => observation.id));
+  const quantityOptions = [...compatibleQuantityProposals.reduce((options, proposal) => {
+    if (proposal.quantity.status === "unknown") return options;
+    const value = proposal.quantity.value;
+    const option = options.get(value) ?? {
+      value, proposalCount: 0, observedCount: 0, evidenceObservationIds: new Set<string>(),
+    };
+    option.proposalCount += 1;
+    if (proposal.quantity.status === "observed") option.observedCount += 1;
+    for (const id of proposal.evidenceObservationIds) {
+      if (retainedObservationIds.has(id)) option.evidenceObservationIds.add(id);
+    }
+    options.set(value, option);
+    return options;
+  }, new Map<number, {
+    value: number;
+    proposalCount: number;
+    observedCount: number;
+    evidenceObservationIds: Set<string>;
+  }>()).values()].sort((first, second) => first.value - second.value);
   const proposalEvidenceSets = compatibleQuantityProposals.map((proposal) => new Set(
     proposal.evidenceObservationIds.filter((id) => retainedObservationIds.has(id)),
   ));
@@ -304,6 +323,39 @@ export function StocktakeScreen(props: {
                   ? `Photo proposals for ${currentItem.displayName} report the same quantity, but do not have independent retained photo evidence. Review them or capture another view before using a photo count.`
                   : `Multiple photo quantities disagree for ${currentItem.displayName}. Review them or capture another view before using a photo count.`}
               </Text>
+            ) : null}
+            {currentItem && quantityOptions.length > 1 ? (
+              <View style={styles.noticeCard}>
+                <Text style={styles.strong}>Compare {quantityOptions.length} photo count options for {currentItem.displayName}</Text>
+                <Text style={styles.note}>
+                  The photo proposals disagree. Compare the source photos before choosing a quantity.
+                  A choice fills the count field. Stock changes only after Save count and Apply corrections.
+                </Text>
+                {quantityOptions.map((option) => (
+                  <View key={option.value} style={{ gap: 8 }}>
+                    <Text style={styles.strong}>{quantity(option.value, currentItem.unit)}</Text>
+                    <Text style={styles.note}>
+                      {`${option.proposalCount} proposal${option.proposalCount === 1 ? "" : "s"} · ${option.observedCount} observed, ${option.proposalCount - option.observedCount} estimated · ${option.evidenceObservationIds.size} retained source photo${option.evidenceObservationIds.size === 1 ? "" : "s"}`}
+                    </Text>
+                    {option.evidenceObservationIds.size === 0 ? (
+                      <Text style={styles.note}>Photo evidence unavailable. Check the original proposal before using this quantity.</Text>
+                    ) : observations.filter((observation) => option.evidenceObservationIds.has(observation.id)).map((observation) => (
+                      <Button
+                        key={observation.id}
+                        label={`View photo ${observations.indexOf(observation) + 1} for ${quantity(option.value, currentItem.unit)} option`}
+                        secondary
+                        onPress={() => setPreviewObservationId(observation.id)}
+                      />
+                    ))}
+                    <Button
+                      label={`Review ${quantity(option.value, currentItem.unit)} photo option`}
+                      secondary
+                      disabled={props.busy}
+                      onPress={() => changeCurrentInput(String(option.value))}
+                    />
+                  </View>
+                ))}
+              </View>
             ) : null}
             {props.analysis.proposals.map((proposal) => {
               const matchedItem = resolveMatchedItem(proposal);
