@@ -83,6 +83,48 @@ test("an unmatched photo product can be reviewed as new stock without booking in
   expect(onApply).not.toHaveBeenCalled();
 });
 
+test("overlapping unmatched sightings share one reviewed addition and retain evidence from both views", async () => {
+  const groupedAnalysis: StocktakePhotoAnalysis = {
+    proposals: [{ ...analysis.proposals[0]!, proposalId: "pear-front", displayName: "Pear front",
+      stocktakeItemId: undefined, overlapGroupId: "overlap-pears-001",
+      evidenceObservationIds: ["front-view"],
+      quantity: { status: "observed", value: 1, unit: "piece" } },
+    { ...analysis.proposals[1]!, proposalId: "pear-side", displayName: "Pear side",
+      stocktakeItemId: undefined, overlapGroupId: "overlap-pears-001",
+      evidenceObservationIds: ["side-view"],
+      quantity: { status: "estimated", value: 2, unit: "piece" } }],
+    followUps: [],
+  };
+  const onAddFoundItem = jest.fn(async () => true);
+  const props: Parameters<typeof StocktakeScreen>[0] = {
+    stocktake: { ...stocktake, items: [] }, analysis: groupedAnalysis, openableLotIds: [],
+    input: "", busy: false, message: null, error: null,
+    onInputChange: jest.fn(), onReviewItem: jest.fn(), onApply: jest.fn(),
+    onMarkOpened: jest.fn(), onOpenProductDetail: jest.fn(), onAnalyzePhotos: jest.fn(),
+    onResolveBarcode: jest.fn(), onChooseObservation: jest.fn(), onTakeObservation: jest.fn(),
+    onCancel: jest.fn(), onBack: jest.fn(),
+    nextFoundItemId: () => "found-overlap-client", onAddFoundItem,
+  };
+  const view = render(<StocktakeScreen {...props} />);
+  expect(screen.getAllByText(/photo proposals refer to one overlapping physical group/)).toHaveLength(2);
+  fireEvent.press(screen.getByRole("button", { name: "Review Pear front as a new stock item" }));
+  expect(screen.getByLabelText("New stock item quantity for Pear front").props.value).toBe("1");
+  fireEvent.press(screen.getByRole("button", { name: "Add Pear front to stocktake review" }));
+  await waitFor(() => expect(onAddFoundItem).toHaveBeenCalledWith({
+    clientItemId: "found-overlap-client", sourceProposalId: "pear-front",
+    overlapGroupId: "overlap-pears-001", displayName: "Pear front",
+    countedQuantity: 1, unit: "piece", evidenceObservationIds: ["front-view", "side-view"],
+  }));
+
+  view.rerender(<StocktakeScreen {...props} stocktake={{ ...props.stocktake, foundItems: [{
+    id: "found-overlap-server", clientItemId: "found-overlap-client", sourceProposalId: "pear-front",
+    overlapGroupId: "overlap-pears-001", displayName: "Pear front", countedQuantity: 1,
+    unit: "piece", evidenceObservationIds: ["front-view", "side-view"],
+  }] }} />);
+  expect(screen.queryByRole("button", { name: "Review Pear side as a new stock item" })).toBeNull();
+  expect(screen.getByText(/This overlapping group is already reviewed as Pear front/)).toBeTruthy();
+});
+
 test("found stock remains reviewable, removable and counted in final correction action", async () => {
   const onRemoveFoundItem = jest.fn(async () => true);
   const foundItem = {

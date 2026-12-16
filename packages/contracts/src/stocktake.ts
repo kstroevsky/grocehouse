@@ -139,6 +139,7 @@ export const stocktakePhotoLabelFactSchema = z.discriminatedUnion("fieldName", [
 
 export const stocktakePhotoProposalSchema = z.object({
   proposalId: z.string().trim().min(1).max(80),
+  overlapGroupId: z.string().trim().min(1).max(100).optional(),
   displayName: z.string().trim().min(1).max(200),
   stocktakeItemId: z.string().trim().min(1).max(200).optional(),
   productId: z.string().trim().min(1).max(200).optional(),
@@ -177,6 +178,7 @@ export type ResolveStocktakePhotoBarcodeRequest = z.infer<typeof resolveStocktak
 export const addStocktakeFoundItemRequestSchema = z.object({
   clientItemId: z.string().trim().min(8).max(80).regex(/^[A-Za-z0-9._:-]+$/),
   sourceProposalId: z.string().trim().min(1).max(80),
+  overlapGroupId: z.string().trim().min(1).max(100).optional(),
   displayName: z.string().trim().min(1).max(200),
   productId: z.string().trim().min(1).max(200).optional(),
   countedQuantity: z.number().positive().max(1_000_000_000),

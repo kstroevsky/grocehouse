@@ -545,7 +545,8 @@ test("vLLM stocktake analyzer preserves observed versus estimated overlap disagr
   ]);
   assert.deepEqual(analysis.proposals.map((proposal) => proposal.confidence), [0.76, 0.9]);
   assert.equal(analysis.proposals.every((proposal) => proposal.displayName === "Greek yogurt"), true);
-  assert.equal(analysis.proposals.every((proposal) => !("overlapGroupId" in proposal)), true);
+  assert.ok(analysis.proposals[0]?.overlapGroupId?.startsWith("overlap-"));
+  assert.equal(analysis.proposals[0]?.overlapGroupId, analysis.proposals[1]?.overlapGroupId);
   assert.notEqual(analysis.proposals[0]?.proposalId, analysis.proposals[1]?.proposalId);
   assert.equal(analysis.followUps.length, 1);
   assert.deepEqual(analysis.followUps[0]?.relatedProposalIds, analysis.proposals.map((proposal) => proposal.proposalId));
@@ -787,6 +788,43 @@ test("vLLM stocktake analyzer keeps distinct physical overlap groups independent
     { status: "estimated", value: 2, unit: "piece" },
   ]);
   assert.notEqual(analysis.proposals[0]?.proposalId, analysis.proposals[1]?.proposalId);
+  assert.notEqual(analysis.proposals[0]?.overlapGroupId, analysis.proposals[1]?.overlapGroupId);
+});
+
+test("vLLM overlap identity survives appended photo evidence but isolates an independent view", async () => {
+  const firstView = {
+    ...modelAnalysis().proposals[0],
+    displayName: "Pears", overlapGroupId: "same-model-label",
+    quantity: { status: "observed", value: 2, unit: "piece" },
+    evidenceObservationIds: ["fridge-perspective-1"],
+  };
+  const secondView = {
+    ...firstView, quantity: { status: "estimated", value: 3, unit: "piece" },
+    evidenceObservationIds: ["fridge-label-1"],
+  };
+  const extraView = { ...secondView, evidenceObservationIds: ["fridge-view-3"] };
+  const analyze = (proposals: unknown[], input: StocktakePhotoAnalysisInput) =>
+    createVllmStocktakePhotoAnalyzer({
+      endpoint: "http://127.0.0.1:8000/v1/chat/completions",
+      model: "vision-test",
+      fetcher: async () => completion(modelAnalysis({ proposals, followUps: [] })),
+    })(input);
+  const input = analysisInput();
+  const original = await analyze([firstView, secondView], input);
+  const expandedInput = {
+    ...input,
+    observations: [...input.observations, {
+      id: "fridge-view-3", viewType: "perspective" as const,
+      contentType: "image/jpeg" as const, image: Buffer.from([0xff, 0xd8, 0xff, 0x03]),
+    }],
+  };
+  const expanded = await analyze([firstView, secondView, extraView], expandedInput);
+  assert.ok(original.proposals[0]?.overlapGroupId);
+  assert.deepEqual(new Set(expanded.proposals.map((proposal) => proposal.overlapGroupId)),
+    new Set([original.proposals[0]?.overlapGroupId]));
+
+  const unrelated = await analyze([extraView], expandedInput);
+  assert.notEqual(unrelated.proposals[0]?.overlapGroupId, original.proposals[0]?.overlapGroupId);
 });
 
 test("vLLM stocktake analyzer only keeps barcodes backed by a barcode view", async () => {

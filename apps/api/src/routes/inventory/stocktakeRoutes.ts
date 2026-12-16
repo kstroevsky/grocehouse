@@ -271,9 +271,28 @@ export function registerStocktakeRoutes(
     const body = parsed.data;
     await db.transaction(async (tx) => {
       const session = await requireOpenStocktake(tx, access.householdId, request.params.sessionId, apiError, true);
+      const recordedProposal = await tx.query<{ overlap_group_id: string | null } & Record<string, unknown>>(
+        `SELECT overlap_group_id FROM stocktake_photo_proposals
+          WHERE session_id=$1 AND proposal_id=$2`,
+        [session.id, body.sourceProposalId],
+      );
+      const bound = recordedProposal.rows[0];
+      if (!bound) {
+        const analyzed = await tx.query<{ proposal_id: string } & Record<string, unknown>>(
+          `SELECT proposal_id FROM stocktake_photo_proposals WHERE session_id=$1 LIMIT 1`,
+          [session.id],
+        );
+        if (analyzed.rows[0]) throw apiError(409, "Photo proposal is unknown to this stocktake analysis");
+      } else if (body.overlapGroupId && body.overlapGroupId !== (bound.overlap_group_id ?? undefined)) {
+        throw apiError(409, "Photo proposal overlap group differs from the analyzed group");
+      }
+      // Older mobile clients may omit the overlap field. Once photo analysis
+      // has bound a proposal, the server supplies its authoritative group.
+      const overlapGroupId = bound ? (bound.overlap_group_id ?? undefined) : body.overlapGroupId;
       const storageId = householdScopedId("stocktake-found", access.householdId, `${session.id}:${body.clientItemId}`);
       const existing = await tx.query<{
         source_proposal_id: string;
+        overlap_group_id: string | null;
         display_name: string;
         product_id: string | null;
         counted_quantity: number | string;
@@ -281,13 +300,14 @@ export function registerStocktakeRoutes(
         location: string | null;
         evidence_observation_ids: string[];
       } & Record<string, unknown>>(
-        `SELECT source_proposal_id, display_name, product_id, counted_quantity, normalized_unit, location, evidence_observation_ids
+        `SELECT source_proposal_id, overlap_group_id, display_name, product_id, counted_quantity, normalized_unit, location, evidence_observation_ids
            FROM stocktake_found_items WHERE id=$1 AND household_id=$2 AND session_id=$3`,
         [storageId, access.householdId, session.id],
       );
       const prior = existing.rows[0];
       if (prior) {
         if (prior.source_proposal_id !== body.sourceProposalId
+          || (prior.overlap_group_id ?? undefined) !== overlapGroupId
           || prior.display_name !== body.displayName
           || (prior.product_id ?? undefined) !== body.productId
           || Number(prior.counted_quantity) !== body.countedQuantity
@@ -306,6 +326,15 @@ export function registerStocktakeRoutes(
       );
       if (activeProposal.rows[0]) throw apiError(409, "This photo proposal already has a found stock item");
 
+      if (overlapGroupId) {
+        const activeGroup = await tx.query<{ id: string } & Record<string, unknown>>(
+          `SELECT id FROM stocktake_found_items
+            WHERE session_id=$1 AND overlap_group_id=$2 AND removed_at IS NULL`,
+          [session.id, overlapGroupId],
+        );
+        if (activeGroup.rows[0]) throw apiError(409, "This overlapping photo group already has a found stock item");
+      }
+
       const observations = await tx.query<{ client_observation_id: string } & Record<string, unknown>>(
         `SELECT client_observation_id FROM stocktake_observations WHERE session_id=$1 AND household_id=$2`,
         [session.id, access.householdId],
@@ -323,10 +352,11 @@ export function registerStocktakeRoutes(
       }
       await tx.query(
         `INSERT INTO stocktake_found_items
-          (id, household_id, session_id, client_item_id, source_proposal_id, display_name, product_id,
+          (id, household_id, session_id, client_item_id, source_proposal_id, overlap_group_id, display_name, product_id,
            counted_quantity, normalized_unit, location, evidence_observation_ids)
-         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb)`,
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb)`,
         [storageId, access.householdId, session.id, body.clientItemId, body.sourceProposalId,
+          overlapGroupId ?? null,
           body.displayName, body.productId ?? null, body.countedQuantity,
           body.unit, body.location ?? null, JSON.stringify(body.evidenceObservationIds)],
       );
@@ -513,7 +543,60 @@ export function registerStocktakeRoutes(
             }
           });
         }
-        return { analysis };
+        const recordedAnalysis = await db.transaction(async (tx) => {
+          const session = await requireOpenStocktake(tx, access.householdId, request.params.sessionId, apiError, true);
+          const recorded = await tx.query<{
+            proposal_id: string;
+            overlap_group_id: string | null;
+          } & Record<string, unknown>>(
+            `SELECT proposal_id, overlap_group_id FROM stocktake_photo_proposals WHERE session_id=$1`,
+            [session.id],
+          );
+          const previousByProposal = new Map(recorded.rows.map((row) => [row.proposal_id, row.overlap_group_id]));
+          const previousGroupByCurrentGroup = new Map<string, string>();
+          for (const proposal of analysis.proposals) {
+            const previousGroup = previousByProposal.get(proposal.proposalId);
+            if (!proposal.overlapGroupId || !previousGroup) continue;
+            const existing = previousGroupByCurrentGroup.get(proposal.overlapGroupId);
+            if (existing && existing !== previousGroup) {
+              throw new Error("Conflicting historical overlap groups in photo analysis");
+            }
+            previousGroupByCurrentGroup.set(proposal.overlapGroupId, previousGroup);
+          }
+          const proposals = analysis.proposals.map((proposal) => {
+            const previous = previousByProposal.get(proposal.proposalId);
+            const overlapGroupId = previous ?? (proposal.overlapGroupId
+              ? previousGroupByCurrentGroup.get(proposal.overlapGroupId) ?? proposal.overlapGroupId
+              : undefined);
+            const { overlapGroupId: _untrusted, ...rest } = proposal;
+            return { ...rest, ...(overlapGroupId ? { overlapGroupId } : {}) };
+          });
+          for (const proposal of proposals) {
+            await tx.query(
+              `INSERT INTO stocktake_photo_proposals(session_id, proposal_id, overlap_group_id)
+               VALUES($1,$2,$3) ON CONFLICT(session_id, proposal_id) DO NOTHING`,
+              [session.id, proposal.proposalId, proposal.overlapGroupId ?? null],
+            );
+            if (proposal.overlapGroupId && previousByProposal.get(proposal.proposalId) === null) {
+              // A new view can reveal that an earlier ungrouped proposal belongs
+              // to this group. Include an already reviewed draft in the group.
+              // The active-group unique index rejects conflicting old drafts.
+              await tx.query(
+                `UPDATE stocktake_found_items SET overlap_group_id=$3
+                  WHERE session_id=$1 AND source_proposal_id=$2
+                    AND overlap_group_id IS NULL AND removed_at IS NULL`,
+                [session.id, proposal.proposalId, proposal.overlapGroupId],
+              );
+              await tx.query(
+                `UPDATE stocktake_photo_proposals SET overlap_group_id=$3
+                  WHERE session_id=$1 AND proposal_id=$2 AND overlap_group_id IS NULL`,
+                [session.id, proposal.proposalId, proposal.overlapGroupId],
+              );
+            }
+          }
+          return { ...analysis, proposals };
+        });
+        return { analysis: recordedAnalysis };
       } catch (error) {
         request.log.error({ err: error }, "Stocktake photo analysis failed");
         throw apiError(502, "Stocktake photo analysis failed");

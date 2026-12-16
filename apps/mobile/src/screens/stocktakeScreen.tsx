@@ -77,6 +77,7 @@ export function StocktakeScreen(props: {
     stocktakeId: string;
     clientItemId: string;
     sourceProposalId: string;
+    overlapGroupId?: string;
     displayName: string;
     quantityInput: string;
     unit: "piece" | "g" | "ml";
@@ -410,6 +411,12 @@ export function StocktakeScreen(props: {
             {props.analysis.proposals.map((proposal) => {
               const matchedItem = resolveMatchedItem(proposal);
               const foundItem = props.stocktake.foundItems?.find((item) => item.sourceProposalId === proposal.proposalId);
+              const overlapProposals = proposal.overlapGroupId
+                ? props.analysis!.proposals.filter((candidate) => candidate.overlapGroupId === proposal.overlapGroupId)
+                : [];
+              const reviewedOverlap = proposal.overlapGroupId
+                ? props.stocktake.foundItems?.find((item) => item.overlapGroupId === proposal.overlapGroupId)
+                : undefined;
               const activeFoundDraft = foundDraft?.stocktakeId === props.stocktake.id
                 && foundDraft.sourceProposalId === proposal.proposalId ? foundDraft : null;
               const manualMatch = Boolean(matchedItem && manualLotMatches[manualMatchKey(proposal.proposalId)] === matchedItem.id);
@@ -449,7 +456,20 @@ export function StocktakeScreen(props: {
                   {foundItem ? (
                     <Text style={styles.note}>Added to stocktake review · {quantity(foundItem.countedQuantity, foundItem.unit)}. Pantry updates on Apply.</Text>
                   ) : null}
-                  {!matchedItem && !foundItem && props.onAddFoundItem && props.nextFoundItemId ? (
+                  {overlapProposals.length > 1 ? (
+                    <View style={{ gap: 4 }}>
+                      <Text style={styles.note}>These {overlapProposals.length} photo proposals refer to one overlapping physical group. Review one actual quantity for the group, without adding the sightings together.</Text>
+                      {overlapProposals.map((candidate) => (
+                        <Text key={candidate.proposalId} style={styles.note}>
+                          {candidate.displayName} · {photoQuantityLabel(candidate)} · {candidate.evidenceObservationIds.length} photo view(s)
+                        </Text>
+                      ))}
+                    </View>
+                  ) : null}
+                  {reviewedOverlap && !foundItem ? (
+                    <Text style={styles.note}>This overlapping group is already reviewed as {reviewedOverlap.displayName} · {quantity(reviewedOverlap.countedQuantity, reviewedOverlap.unit)}. Remove that saved item to review another quantity.</Text>
+                  ) : null}
+                  {!matchedItem && !foundItem && !reviewedOverlap && props.onAddFoundItem && props.nextFoundItemId ? (
                     <Button
                       label={`Review ${proposal.displayName} as a new stock item`}
                       secondary
@@ -458,11 +478,14 @@ export function StocktakeScreen(props: {
                         stocktakeId: props.stocktake.id,
                         clientItemId: props.nextFoundItemId!(),
                         sourceProposalId: proposal.proposalId,
+                        ...(proposal.overlapGroupId ? { overlapGroupId: proposal.overlapGroupId } : {}),
                         displayName: proposal.displayName,
                         quantityInput: proposal.quantity.status === "observed" ? String(proposal.quantity.value) : "",
                         unit: proposal.quantity.status === "unknown" ? "piece" : proposal.quantity.unit,
                         locationInput: props.stocktake.locationScope ?? "",
-                        evidenceObservationIds: proposal.evidenceObservationIds,
+                        evidenceObservationIds: overlapProposals.length > 1
+                          ? [...new Set(overlapProposals.flatMap((candidate) => candidate.evidenceObservationIds))].slice(0, 20)
+                          : proposal.evidenceObservationIds,
                       })}
                     />
                   ) : null}
@@ -515,6 +538,7 @@ export function StocktakeScreen(props: {
                           void props.onAddFoundItem!({
                             clientItemId: draft.clientItemId,
                             sourceProposalId: draft.sourceProposalId,
+                            ...(draft.overlapGroupId ? { overlapGroupId: draft.overlapGroupId } : {}),
                             displayName: draft.displayName.trim(),
                             countedQuantity: Number(draft.quantityInput.replace(",", ".")),
                             unit: draft.unit,

@@ -238,6 +238,7 @@ export interface StocktakeFoundItem {
   id: string;
   clientItemId: string;
   sourceProposalId: string;
+  overlapGroupId?: string;
   displayName: string;
   productId?: string;
   countedQuantity: number;

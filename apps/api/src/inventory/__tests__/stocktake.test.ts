@@ -152,6 +152,235 @@ test("stocktake creation rejects malformed requests without writing stocktake st
   }
 });
 
+test("overlapping photo proposals can save one reviewed group and retry after removal", async (context) => {
+  const { app } = await createHarness();
+  context.after(() => app.close());
+
+  const stocktake = await createStocktake(app, "stocktake-overlap-001", "fridge");
+  assert.equal((await uploadStocktakeObservation(app, stocktake.id, "overlap-view-001", jpegBytes("front"))).statusCode, 200);
+  assert.equal((await uploadStocktakeObservation(app, stocktake.id, "overlap-view-002", jpegBytes("side"))).statusCode, 200);
+  const url = `/stocktakes/${encodeURIComponent(stocktake.id)}/found-items`;
+  const first = {
+    clientItemId: "overlap-client-001", sourceProposalId: "observed-pear-001",
+    overlapGroupId: "overlap-physical-pears-001",
+    displayName: "Pear", countedQuantity: 2, unit: "piece", location: "fridge",
+    evidenceObservationIds: ["overlap-view-001", "overlap-view-002"],
+  };
+  const alternative = {
+    ...first, clientItemId: "overlap-client-002", sourceProposalId: "estimated-pear-002",
+    countedQuantity: 3,
+  };
+  const saved = await app.inject({ method: "POST", url, payload: first });
+  assert.equal(saved.statusCode, 200, saved.body);
+  assert.equal(saved.json<{ stocktake: { foundItems: Array<{ overlapGroupId: string }> } }>()
+    .stocktake.foundItems[0]?.overlapGroupId, first.overlapGroupId);
+  assert.equal((await app.inject({ method: "POST", url, payload: first })).statusCode, 200);
+  const blocked = await app.inject({ method: "POST", url, payload: alternative });
+  assert.equal(blocked.statusCode, 409, blocked.body);
+  assert.match(blocked.body, /overlapping photo group/);
+  assert.equal((await app.inject({ method: "POST", url, payload: {
+    ...first, overlapGroupId: "overlap-changed",
+  } })).statusCode, 409);
+
+  const independent = { ...alternative, clientItemId: "overlap-client-003", sourceProposalId: "other-pear-003",
+    overlapGroupId: "overlap-other-physical-group" };
+  assert.equal((await app.inject({ method: "POST", url, payload: independent })).statusCode, 200);
+  assert.equal((await app.inject({ method: "DELETE", url: `${url}/${first.clientItemId}` })).statusCode, 200);
+  assert.equal((await app.inject({ method: "POST", url, payload: alternative })).statusCode, 200);
+
+  const loaded = await app.inject({ method: "GET", url: `/stocktakes/${stocktake.id}` });
+  assert.equal(loaded.statusCode, 200, loaded.body);
+  const found = loaded.json<{ stocktake: { foundItems: Array<{ overlapGroupId: string }> } }>().stocktake.foundItems;
+  assert.equal(found.length, 2);
+  assert.deepEqual(new Set(found.map((item) => item.overlapGroupId)),
+    new Set([first.overlapGroupId, independent.overlapGroupId]));
+});
+
+test("analyzed photo groups bind server-side across retries and added views", async (context) => {
+  const { app } = await createTestServer({
+    databaseUrl: postgresDatabaseUrl ?? "pglite:",
+    resetDatabase: postgresDatabaseUrl !== undefined,
+    routeDependencies: {
+      stocktakePhotoAnalyzer: async (input) => {
+        const groupId = input.observations.length > 2 ? "model-renamed-group" : "model-original-group";
+        return {
+          proposals: [
+            {
+              proposalId: "bound-pear-observed-001", overlapGroupId: groupId,
+              displayName: "Pear", packageState: "unknown" as const,
+              quantity: { status: "observed" as const, value: 2, unit: "piece" as const },
+              confidence: 0.9, evidenceObservationIds: [input.observations[0]!.id],
+            },
+            {
+              proposalId: "bound-pear-estimated-002", overlapGroupId: groupId,
+              displayName: "Pear", packageState: "unknown" as const,
+              quantity: { status: "estimated" as const, value: 3, unit: "piece" as const },
+              confidence: 0.7, evidenceObservationIds: [input.observations[1]!.id],
+            },
+            ...(input.observations[2] ? [{
+              proposalId: "bound-pear-new-003", overlapGroupId: groupId,
+              displayName: "Pear", packageState: "unknown" as const,
+              quantity: { status: "estimated" as const, value: 2, unit: "piece" as const },
+              confidence: 0.8, evidenceObservationIds: [input.observations[2].id],
+            }] : []),
+          ],
+          followUps: [],
+        };
+      },
+    },
+  });
+  context.after(() => app.close());
+
+  const stocktake = await createStocktake(app, "stocktake-bound-overlap-001", "fridge");
+  const sessionUrl = `/stocktakes/${stocktake.id}`;
+  for (const id of ["bound-view-front", "bound-view-side"]) {
+    const upload = await uploadStocktakeObservation(app, stocktake.id, id, jpegBytes(id));
+    assert.equal(upload.statusCode, 200, upload.body);
+  }
+  const firstAnalysis = await app.inject({ method: "POST", url: `${sessionUrl}/analyze-photos` });
+  assert.equal(firstAnalysis.statusCode, 200, firstAnalysis.body);
+  const initialGroup = firstAnalysis.json<{
+    analysis: { proposals: Array<{ overlapGroupId: string }> };
+  }>().analysis.proposals[0]?.overlapGroupId;
+  assert.equal(initialGroup, "model-original-group");
+
+  const url = `${sessionUrl}/found-items`;
+  const first = {
+    clientItemId: "bound-client-001", sourceProposalId: "bound-pear-observed-001",
+    displayName: "Pear", countedQuantity: 2, unit: "piece", location: "fridge",
+    evidenceObservationIds: ["bound-view-front", "bound-view-side"],
+  };
+  const saved = await app.inject({ method: "POST", url, payload: first });
+  assert.equal(saved.statusCode, 200, saved.body);
+  assert.equal(saved.json<{ stocktake: { foundItems: Array<{ overlapGroupId: string }> } }>()
+    .stocktake.foundItems[0]?.overlapGroupId, initialGroup);
+  assert.equal((await app.inject({ method: "POST", url, payload: first })).statusCode, 200);
+  for (const candidate of [
+    { ...first, clientItemId: "bound-client-002", sourceProposalId: "bound-pear-estimated-002" },
+    { ...first, clientItemId: "bound-client-003", sourceProposalId: "bound-pear-estimated-002", overlapGroupId: "forged-group" },
+    { ...first, clientItemId: "bound-client-004", sourceProposalId: "unknown-photo-proposal" },
+  ]) {
+    const blocked = await app.inject({ method: "POST", url, payload: candidate });
+    assert.equal(blocked.statusCode, 409, blocked.body);
+  }
+
+  const uploaded = await uploadStocktakeObservation(app, stocktake.id, "bound-view-third", jpegBytes("third"));
+  assert.equal(uploaded.statusCode, 200, uploaded.body);
+  const repeatedAnalysis = await app.inject({ method: "POST", url: `${sessionUrl}/analyze-photos` });
+  assert.equal(repeatedAnalysis.statusCode, 200, repeatedAnalysis.body);
+  assert.deepEqual(repeatedAnalysis.json<{
+    analysis: { proposals: Array<{ overlapGroupId: string }> };
+  }>().analysis.proposals.map((proposal) => proposal.overlapGroupId),
+  [initialGroup, initialGroup, initialGroup]);
+  const blockedNewView = await app.inject({ method: "POST", url, payload: {
+    ...first, clientItemId: "bound-client-005", sourceProposalId: "bound-pear-new-003",
+    evidenceObservationIds: ["bound-view-third"],
+  } });
+  assert.equal(blockedNewView.statusCode, 409, blockedNewView.body);
+  const persisted = await app.inject({ method: "GET", url: sessionUrl });
+  assert.equal(persisted.json<{ stocktake: { foundItems: unknown[] } }>().stocktake.foundItems.length, 1);
+});
+
+test("concurrent photo analyses return the same durable overlap identity", async (context) => {
+  let analyses = 0;
+  const { app, db } = await createTestServer({
+    databaseUrl: postgresDatabaseUrl ?? "pglite:",
+    resetDatabase: postgresDatabaseUrl !== undefined,
+    routeDependencies: {
+      stocktakePhotoAnalyzer: async (input) => ({
+        proposals: [{
+          proposalId: "concurrent-pear-001",
+          overlapGroupId: `concurrent-group-${++analyses}`,
+          displayName: "Pear",
+          packageState: "unknown" as const,
+          quantity: { status: "observed" as const, value: 2, unit: "piece" as const },
+          confidence: 0.9,
+          evidenceObservationIds: [input.observations[0]!.id],
+        }],
+        followUps: [],
+      }),
+    },
+  });
+  context.after(() => app.close());
+
+  const stocktake = await createStocktake(app, "concurrent-photo-analysis-001", "fridge");
+  const upload = await uploadStocktakeObservation(app, stocktake.id, "concurrent-view", jpegBytes("pear"));
+  assert.equal(upload.statusCode, 200, upload.body);
+  const url = `/stocktakes/${stocktake.id}/analyze-photos`;
+  const results = await Promise.all([
+    app.inject({ method: "POST", url }),
+    app.inject({ method: "POST", url }),
+  ]);
+  assert.equal(analyses, 2);
+  const groups = results.map((response) => {
+    assert.equal(response.statusCode, 200, response.body);
+    return response.json<{ analysis: { proposals: Array<{ overlapGroupId?: string }> } }>()
+      .analysis.proposals[0]?.overlapGroupId;
+  });
+  assert.ok(groups[0]);
+  assert.equal(groups[1], groups[0]);
+
+  const recorded = await db.query<{ overlap_group_id: string | null } & Record<string, unknown>>(
+    `SELECT overlap_group_id FROM stocktake_photo_proposals WHERE proposal_id=$1`,
+    ["concurrent-pear-001"],
+  );
+  assert.equal(recorded.rows.length, 1);
+  assert.equal(recorded.rows[0]?.overlap_group_id, groups[0]);
+});
+
+test("later overlap recognition binds an already reviewed ungrouped photo item", async (context) => {
+  const { app } = await createTestServer({
+    databaseUrl: postgresDatabaseUrl ?? "pglite:",
+    resetDatabase: postgresDatabaseUrl !== undefined,
+    routeDependencies: {
+      stocktakePhotoAnalyzer: async (input) => ({
+        proposals: [
+          {
+            proposalId: "late-group-original", displayName: "Pears",
+            ...(input.observations.length > 1 ? { overlapGroupId: "late-group-pears" } : {}),
+            packageState: "unknown" as const,
+            quantity: { status: "observed" as const, value: 2, unit: "piece" as const },
+            confidence: 0.9, evidenceObservationIds: [input.observations[0]!.id],
+          },
+          ...(input.observations[1] ? [{
+            proposalId: "late-group-new-view", overlapGroupId: "late-group-pears",
+            displayName: "Pears", packageState: "unknown" as const,
+            quantity: { status: "estimated" as const, value: 3, unit: "piece" as const },
+            confidence: 0.7, evidenceObservationIds: [input.observations[1].id],
+          }] : []),
+        ],
+        followUps: [],
+      }),
+    },
+  });
+  context.after(() => app.close());
+  const stocktake = await createStocktake(app, "stocktake-late-bound-group", "fridge");
+  const url = `/stocktakes/${stocktake.id}`;
+  assert.equal((await uploadStocktakeObservation(app, stocktake.id, "late-view-one", jpegBytes("one"))).statusCode, 200);
+  assert.equal((await app.inject({ method: "POST", url: `${url}/analyze-photos` })).statusCode, 200);
+  const first = {
+    clientItemId: "late-found-client-001", sourceProposalId: "late-group-original",
+    displayName: "Pears", countedQuantity: 2, unit: "piece", location: "fridge",
+    evidenceObservationIds: ["late-view-one"],
+  };
+  assert.equal((await app.inject({ method: "POST", url: `${url}/found-items`, payload: first })).statusCode, 200);
+  assert.equal((await uploadStocktakeObservation(app, stocktake.id, "late-view-two", jpegBytes("two"))).statusCode, 200);
+  const grouped = await app.inject({ method: "POST", url: `${url}/analyze-photos` });
+  assert.equal(grouped.statusCode, 200, grouped.body);
+  assert.deepEqual(grouped.json<{
+    analysis: { proposals: Array<{ overlapGroupId?: string }> };
+  }>().analysis.proposals.map((proposal) => proposal.overlapGroupId), ["late-group-pears", "late-group-pears"]);
+  const reviewed = (await app.inject({ method: "GET", url })).json<{
+    stocktake: { foundItems: Array<{ overlapGroupId?: string }> };
+  }>().stocktake.foundItems;
+  assert.equal(reviewed[0]?.overlapGroupId, "late-group-pears");
+  const duplicate = await app.inject({ method: "POST", url: `${url}/found-items`, payload: {
+    ...first, clientItemId: "late-found-client-002", sourceProposalId: "late-group-new-view",
+    evidenceObservationIds: ["late-view-two"],
+  } });
+  assert.equal(duplicate.statusCode, 409, duplicate.body);
+});
+
 test("reviewed photo-only stock is durable, applied once, and recorded as a traceable correction", async (context) => {
   const { app, db } = await createHarness();
   context.after(() => app.close());

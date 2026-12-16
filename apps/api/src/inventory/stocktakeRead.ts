@@ -34,6 +34,7 @@ interface StocktakeFoundItemRow extends Record<string, unknown> {
   id: string;
   client_item_id: string;
   source_proposal_id: string;
+  overlap_group_id: string | null;
   display_name: string;
   product_id: string | null;
   counted_quantity: number | string;
@@ -81,7 +82,7 @@ export async function loadStocktake(
     [session.id],
   );
   const foundResult = await db.query<StocktakeFoundItemRow>(
-    `SELECT id, client_item_id, source_proposal_id, display_name, product_id, counted_quantity,
+    `SELECT id, client_item_id, source_proposal_id, overlap_group_id, display_name, product_id, counted_quantity,
             normalized_unit, location, evidence_observation_ids
        FROM stocktake_found_items
       WHERE session_id=$1 AND household_id=$2 AND removed_at IS NULL
@@ -109,6 +110,7 @@ export async function loadStocktake(
       id: item.id,
       clientItemId: item.client_item_id,
       sourceProposalId: item.source_proposal_id,
+      ...(item.overlap_group_id ? { overlapGroupId: item.overlap_group_id } : {}),
       displayName: item.display_name,
       ...(item.product_id ? { productId: item.product_id } : {}),
       countedQuantity: Number(item.counted_quantity),
