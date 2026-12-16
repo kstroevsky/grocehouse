@@ -196,6 +196,13 @@ export const updateStocktakeFoundItemRequestSchema = z.object({
 
 export type UpdateStocktakeFoundItemRequest = z.infer<typeof updateStocktakeFoundItemRequestSchema>;
 
+export const renameStocktakeFoundItemRequestSchema = z.object({
+  expectedDisplayName: z.string().trim().min(1).max(200),
+  displayName: z.string().trim().min(1).max(200),
+}).strict();
+
+export type RenameStocktakeFoundItemRequest = z.infer<typeof renameStocktakeFoundItemRequestSchema>;
+
 const stocktakeItemExpectedStateSchema = z.discriminatedUnion("expectedState", [
   z.object({ expectedState: z.literal("unseen") }),
   z.object({ expectedState: z.literal("skipped") }),

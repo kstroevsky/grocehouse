@@ -32,6 +32,7 @@ import {
   previewRecipeVersion,
   resolveStocktakePhotoBarcode,
   removeStocktakeFoundItem,
+  renameStocktakeFoundItem,
   updateStocktakeFoundItem,
   saveRecipeVersion,
   uploadStocktakeObservation,
@@ -733,6 +734,19 @@ function HouseholdApp(props: {
       const updated = await updateStocktakeFoundItem(stocktake.id, clientItemId, request);
       householdState.setStocktake(updated);
       actionFeedback.setMessage("Reviewed quantity updated. Pantry changes when you apply the stocktake.");
+    });
+  }
+
+  function renameActiveStocktakeFoundItem(
+    clientItemId: string,
+    request: { expectedDisplayName: string; displayName: string },
+  ): Promise<boolean> {
+    const stocktake = householdState.stocktake;
+    if (!stocktake) return Promise.resolve(false);
+    return actionFeedback.runBusy(async () => {
+      const updated = await renameStocktakeFoundItem(stocktake.id, clientItemId, request);
+      householdState.setStocktake(updated);
+      actionFeedback.setMessage("Reviewed product name updated. Pantry changes when you apply the stocktake.");
     });
   }
 
@@ -1597,6 +1611,7 @@ function HouseholdApp(props: {
       onAddFoundItem={addActiveStocktakeFoundItem}
       onRemoveFoundItem={removeActiveStocktakeFoundItem}
       onUpdateFoundItem={updateActiveStocktakeFoundItem}
+      onRenameFoundItem={renameActiveStocktakeFoundItem}
       nextFoundItemId={() => operationId("stocktake-found")}
       onChooseObservation={(viewType, reanalyze) => void stocktakeObservationActions.chooseObservation(viewType, reanalyze)}
       onTakeObservation={(viewType, reanalyze) => void stocktakeObservationActions.takeObservation(viewType, reanalyze)}

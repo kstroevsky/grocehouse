@@ -151,6 +151,29 @@ test("found stock remains reviewable, removable and counted in final correction 
   await waitFor(() => expect(onRemoveFoundItem).toHaveBeenCalledWith("found-client-01"));
 });
 
+test("an unlinked reviewed found product can be renamed before Apply", async () => {
+  const onRenameFoundItem = jest.fn(async () => true);
+  render(<StocktakeScreen
+    stocktake={{ ...stocktake, items: [], foundItems: [{
+      id: "found-server-rename", clientItemId: "found-client-rename", sourceProposalId: "untracked-pear",
+      displayName: "Unknown pear", countedQuantity: 4, unit: "piece", evidenceObservationIds: ["front-view"],
+    }] }}
+    analysis={null} openableLotIds={[]} input="" busy={false} message={null} error={null}
+    onInputChange={jest.fn()} onReviewItem={jest.fn()} onApply={jest.fn()}
+    onMarkOpened={jest.fn()} onOpenProductDetail={jest.fn()} onAnalyzePhotos={jest.fn()}
+    onResolveBarcode={jest.fn()} onChooseObservation={jest.fn()} onTakeObservation={jest.fn()}
+    onCancel={jest.fn()} onBack={jest.fn()} onRenameFoundItem={onRenameFoundItem}
+  />);
+
+  fireEvent.press(screen.getByRole("button", { name: "Edit product name for Unknown pear" }));
+  fireEvent.changeText(screen.getByLabelText("Revised name for Unknown pear"), " Conference pear ");
+  fireEvent.press(screen.getByRole("button", { name: "Save revised name for Unknown pear" }));
+  await waitFor(() => expect(onRenameFoundItem).toHaveBeenCalledWith("found-client-rename", {
+    expectedDisplayName: "Unknown pear", displayName: "Conference pear",
+  }));
+  await waitFor(() => expect(screen.queryByLabelText("Revised name for Unknown pear")).toBeNull());
+});
+
 test("reviewed found quantity can be edited in place before applying stocktake", async () => {
   const onUpdateFoundItem = jest.fn(async () => true);
   render(<StocktakeScreen

@@ -1,7 +1,7 @@
 import { StatusBar } from "expo-status-bar";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Image, Modal, Pressable, ScrollView, Text, TextInput, View } from "react-native";
-import type { AddStocktakeFoundItemRequest, StocktakePhotoAnalysis, UpdateStocktakeFoundItemRequest } from "@groceries/contracts";
+import type { AddStocktakeFoundItemRequest, RenameStocktakeFoundItemRequest, StocktakePhotoAnalysis, UpdateStocktakeFoundItemRequest } from "@groceries/contracts";
 import type { StocktakeItem, StocktakeObservationViewType, StocktakeSession } from "@groceries/domain";
 import { stocktakeObservationMediaSource } from "../api/stocktake";
 import { Button } from "../ui/appControls";
@@ -53,6 +53,7 @@ export function StocktakeScreen(props: {
   onAddFoundItem?: (item: AddStocktakeFoundItemRequest) => Promise<boolean>;
   onRemoveFoundItem?: (clientItemId: string) => Promise<boolean>;
   onUpdateFoundItem?: (clientItemId: string, request: UpdateStocktakeFoundItemRequest) => Promise<boolean>;
+  onRenameFoundItem?: (clientItemId: string, request: RenameStocktakeFoundItemRequest) => Promise<boolean>;
   nextFoundItemId?: () => string;
   onChooseObservation: (viewType: StocktakeObservationViewType, reanalyze?: boolean) => void;
   onTakeObservation: (viewType: StocktakeObservationViewType, reanalyze?: boolean) => void;
@@ -90,12 +91,18 @@ export function StocktakeScreen(props: {
     clientItemId: string;
     quantityInput: string;
   } | null>(null);
+  const [foundNameRevision, setFoundNameRevision] = useState<{
+    stocktakeId: string;
+    clientItemId: string;
+    nameInput: string;
+  } | null>(null);
   useEffect(() => {
     setManualLotMatches({});
     setMatchPicker(null);
     setMatchSearch("");
     setFoundDraft(null);
     setFoundQuantityRevision(null);
+    setFoundNameRevision(null);
   }, [props.stocktake.id, props.analysis]);
   const revisedFoundQuantity = foundQuantityRevision
     ? Number(foundQuantityRevision.quantityInput.replace(",", "."))
@@ -819,6 +826,50 @@ export function StocktakeScreen(props: {
                       quantityInput: String(item.countedQuantity),
                     })}
                   />
+                ) : null}
+                {!item.productId && props.onRenameFoundItem ? (
+                  foundNameRevision?.stocktakeId === props.stocktake.id
+                  && foundNameRevision.clientItemId === item.clientItemId ? (
+                    <View style={{ gap: 6 }}>
+                      <TextInput
+                        accessibilityLabel={`Revised name for ${item.displayName}`}
+                        value={foundNameRevision.nameInput}
+                        onChangeText={(nameInput) => setFoundNameRevision((current) => current && { ...current, nameInput })}
+                        style={styles.productSearch}
+                        editable={!props.busy}
+                      />
+                      <Button
+                        label={`Save revised name for ${item.displayName}`}
+                        disabled={props.busy || !foundNameRevision.nameInput.trim()
+                          || foundNameRevision.nameInput.trim().length > 200
+                          || foundNameRevision.nameInput.trim() === item.displayName}
+                        onPress={() => {
+                          const displayName = foundNameRevision.nameInput.trim();
+                          if (!displayName || displayName.length > 200 || displayName === item.displayName) return;
+                          void props.onRenameFoundItem!(item.clientItemId, {
+                            expectedDisplayName: item.displayName,
+                            displayName,
+                          }).then((success) => {
+                            if (success) setFoundNameRevision((current) =>
+                              current?.clientItemId === item.clientItemId ? null : current);
+                          });
+                        }}
+                      />
+                      <Button label="Cancel name edit" secondary disabled={props.busy}
+                        onPress={() => setFoundNameRevision(null)} />
+                    </View>
+                  ) : (
+                    <Button
+                      label={`Edit product name for ${item.displayName}`}
+                      secondary
+                      disabled={props.busy}
+                      onPress={() => setFoundNameRevision({
+                        stocktakeId: props.stocktake.id,
+                        clientItemId: item.clientItemId,
+                        nameInput: item.displayName,
+                      })}
+                    />
+                  )
                 ) : null}
                 {props.onRemoveFoundItem ? (
                   <Button

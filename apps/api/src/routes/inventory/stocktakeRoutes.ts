@@ -4,6 +4,7 @@ import {
   addStocktakeFoundItemRequestSchema,
   applyStocktakeRequestSchema,
   createStocktakeRequestSchema,
+  renameStocktakeFoundItemRequestSchema,
   resolveStocktakePhotoBarcodeRequestSchema,
   uploadStocktakeObservationQuerySchema,
   updateStocktakeFoundItemRequestSchema,
@@ -388,6 +389,33 @@ export function registerStocktakeRoutes(
           throw apiError(409, `Found stock quantity changed from ${body.expectedCountedQuantity} to ${current}`);
         }
         await tx.query("UPDATE stocktake_found_items SET counted_quantity=$2 WHERE id=$1", [item.id, body.countedQuantity]);
+      });
+      return { stocktake: await loadStocktake(db, access.householdId, request.params.sessionId) };
+    },
+  );
+
+  app.patch<{ Params: { sessionId: string; clientItemId: string } }>(
+    "/stocktakes/:sessionId/found-items/:clientItemId/name",
+    async (request) => {
+      const access = accessFor(request);
+      const parsed = renameStocktakeFoundItemRequestSchema.safeParse(request.body);
+      if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "Invalid found stock name");
+      const body = parsed.data;
+      await db.transaction(async (tx) => {
+        const session = await requireOpenStocktake(tx, access.householdId, request.params.sessionId, apiError, true);
+        const result = await tx.query<{ id: string; display_name: string; product_id: string | null } & Record<string, unknown>>(
+          `SELECT id, display_name, product_id FROM stocktake_found_items
+            WHERE session_id=$1 AND household_id=$2 AND client_item_id=$3 AND removed_at IS NULL`,
+          [session.id, access.householdId, request.params.clientItemId],
+        );
+        const item = result.rows[0];
+        if (!item) throw apiError(404, "Found stock item was not found");
+        if (item.product_id) throw apiError(409, "A found item linked to a product cannot be renamed");
+        if (item.display_name === body.displayName) return;
+        if (item.display_name !== body.expectedDisplayName) {
+          throw apiError(409, "Found stock name changed during review");
+        }
+        await tx.query("UPDATE stocktake_found_items SET display_name=$2 WHERE id=$1", [item.id, body.displayName]);
       });
       return { stocktake: await loadStocktake(db, access.householdId, request.params.sessionId) };
     },

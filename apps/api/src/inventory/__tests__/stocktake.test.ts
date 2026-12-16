@@ -434,6 +434,51 @@ test("reviewed found quantity can be revised before Apply without duplicate stoc
   } })).statusCode, 409);
 });
 
+test("an unlinked found product can be renamed before Apply while retaining evidence", async (context) => {
+  const { app } = await createHarness();
+  context.after(() => app.close());
+
+  const session = await createStocktake(app, "rename-found-item-001", "fridge");
+  const sessionUrl = `/stocktakes/${session.id}`;
+  assert.equal((await uploadStocktakeObservation(app, session.id, "rename-view", jpegBytes("pear"))).statusCode, 200);
+  const created = await app.inject({ method: "POST", url: `${sessionUrl}/found-items`, payload: {
+    clientItemId: "rename-found-client-001", sourceProposalId: "rename-proposal-001",
+    displayName: "Unknown pears", countedQuantity: 3, unit: "piece", location: "fridge",
+    evidenceObservationIds: ["rename-view"],
+  } });
+  assert.equal(created.statusCode, 200, created.body);
+  const renameUrl = `${sessionUrl}/found-items/rename-found-client-001/name`;
+  const rename = { expectedDisplayName: "Unknown pears", displayName: "Conference pears" };
+  const updated = await app.inject({ method: "PATCH", url: renameUrl, payload: rename });
+  assert.equal(updated.statusCode, 200, updated.body);
+  const item = updated.json<{ stocktake: { foundItems: Array<{
+    displayName: string; countedQuantity: number; evidenceObservationIds: string[];
+  }> } }>().stocktake.foundItems[0];
+  assert.equal(item?.displayName, "Conference pears");
+  assert.equal(item?.countedQuantity, 3);
+  assert.deepEqual(item?.evidenceObservationIds, ["rename-view"]);
+  assert.equal((await app.inject({ method: "PATCH", url: renameUrl, payload: rename })).statusCode, 200);
+  assert.equal((await app.inject({ method: "PATCH", url: renameUrl, payload: {
+    expectedDisplayName: "Unknown pears", displayName: "Wrong pears",
+  } })).statusCode, 409);
+  assert.equal((await app.inject({ method: "PATCH", url: renameUrl, payload: {
+    expectedDisplayName: "Conference pears", displayName: "  ",
+  } })).statusCode, 400);
+  assert.deepEqual((await app.inject({ method: "GET", url: "/pantry" })).json<{ pantry: unknown[] }>().pantry, []);
+
+  const applied = await app.inject({
+    method: "POST", url: `${sessionUrl}/apply`, payload: { operationId: "stocktake-apply:rename-found-item-001" },
+  });
+  assert.equal(applied.statusCode, 200, applied.body);
+  const lots = (await app.inject({ method: "GET", url: "/pantry" })).json<{
+    pantry: Array<{ displayName: string; remaining: number }>;
+  }>().pantry;
+  assert.deepEqual(lots.map((lot) => [lot.displayName, lot.remaining]), [["Conference pears", 3]]);
+  assert.equal((await app.inject({ method: "PATCH", url: renameUrl, payload: {
+    expectedDisplayName: "Conference pears", displayName: "More pears",
+  } })).statusCode, 409);
+});
+
 test("reviewed photo-only stock is durable, applied once, and recorded as a traceable correction", async (context) => {
   const { app, db } = await createHarness();
   context.after(() => app.close());
