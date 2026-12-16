@@ -5,6 +5,7 @@ import {
   applyStocktakeRequestSchema,
   createStocktakeRequestSchema,
   renameStocktakeFoundItemRequestSchema,
+  relocateStocktakeFoundItemRequestSchema,
   resolveStocktakePhotoBarcodeRequestSchema,
   uploadStocktakeObservationQuerySchema,
   updateStocktakeFoundItemRequestSchema,
@@ -416,6 +417,33 @@ export function registerStocktakeRoutes(
           throw apiError(409, "Found stock name changed during review");
         }
         await tx.query("UPDATE stocktake_found_items SET display_name=$2 WHERE id=$1", [item.id, body.displayName]);
+      });
+      return { stocktake: await loadStocktake(db, access.householdId, request.params.sessionId) };
+    },
+  );
+
+  app.patch<{ Params: { sessionId: string; clientItemId: string } }>(
+    "/stocktakes/:sessionId/found-items/:clientItemId/location",
+    async (request) => {
+      const access = accessFor(request);
+      const parsed = relocateStocktakeFoundItemRequestSchema.safeParse(request.body);
+      if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "Invalid found stock location");
+      const body = parsed.data;
+      await db.transaction(async (tx) => {
+        const session = await requireOpenStocktake(tx, access.householdId, request.params.sessionId, apiError, true);
+        const found = await tx.query<{ id: string; location: string | null } & Record<string, unknown>>(
+          `SELECT id, location FROM stocktake_found_items
+            WHERE session_id=$1 AND household_id=$2 AND client_item_id=$3 AND removed_at IS NULL`,
+          [session.id, access.householdId, request.params.clientItemId],
+        );
+        const item = found.rows[0];
+        if (!item) throw apiError(404, "Found stock item was not found");
+        // A lost response can be retried without relocating inventory twice.
+        if (item.location === body.location) return;
+        if (item.location !== body.expectedLocation) {
+          throw apiError(409, "Found stock location changed during review");
+        }
+        await tx.query("UPDATE stocktake_found_items SET location=$2 WHERE id=$1", [item.id, body.location]);
       });
       return { stocktake: await loadStocktake(db, access.householdId, request.params.sessionId) };
     },

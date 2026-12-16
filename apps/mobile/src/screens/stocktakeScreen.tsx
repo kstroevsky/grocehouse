@@ -1,7 +1,7 @@
 import { StatusBar } from "expo-status-bar";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Image, Modal, Pressable, ScrollView, Text, TextInput, View } from "react-native";
-import type { AddStocktakeFoundItemRequest, RenameStocktakeFoundItemRequest, StocktakePhotoAnalysis, UpdateStocktakeFoundItemRequest } from "@groceries/contracts";
+import type { AddStocktakeFoundItemRequest, RelocateStocktakeFoundItemRequest, RenameStocktakeFoundItemRequest, StocktakePhotoAnalysis, UpdateStocktakeFoundItemRequest } from "@groceries/contracts";
 import type { StocktakeItem, StocktakeObservationViewType, StocktakeSession } from "@groceries/domain";
 import { stocktakeObservationMediaSource } from "../api/stocktake";
 import { Button } from "../ui/appControls";
@@ -54,6 +54,7 @@ export function StocktakeScreen(props: {
   onRemoveFoundItem?: (clientItemId: string) => Promise<boolean>;
   onUpdateFoundItem?: (clientItemId: string, request: UpdateStocktakeFoundItemRequest) => Promise<boolean>;
   onRenameFoundItem?: (clientItemId: string, request: RenameStocktakeFoundItemRequest) => Promise<boolean>;
+  onRelocateFoundItem?: (clientItemId: string, request: RelocateStocktakeFoundItemRequest) => Promise<boolean>;
   nextFoundItemId?: () => string;
   onChooseObservation: (viewType: StocktakeObservationViewType, reanalyze?: boolean) => void;
   onTakeObservation: (viewType: StocktakeObservationViewType, reanalyze?: boolean) => void;
@@ -96,6 +97,11 @@ export function StocktakeScreen(props: {
     clientItemId: string;
     nameInput: string;
   } | null>(null);
+  const [foundLocationRevision, setFoundLocationRevision] = useState<{
+    stocktakeId: string;
+    clientItemId: string;
+    locationInput: string;
+  } | null>(null);
   useEffect(() => {
     setManualLotMatches({});
     setMatchPicker(null);
@@ -103,6 +109,7 @@ export function StocktakeScreen(props: {
     setFoundDraft(null);
     setFoundQuantityRevision(null);
     setFoundNameRevision(null);
+    setFoundLocationRevision(null);
   }, [props.stocktake.id, props.analysis]);
   const revisedFoundQuantity = foundQuantityRevision
     ? Number(foundQuantityRevision.quantityInput.replace(",", "."))
@@ -867,6 +874,50 @@ export function StocktakeScreen(props: {
                         stocktakeId: props.stocktake.id,
                         clientItemId: item.clientItemId,
                         nameInput: item.displayName,
+                      })}
+                    />
+                  )
+                ) : null}
+                {props.onRelocateFoundItem ? (
+                  foundLocationRevision?.stocktakeId === props.stocktake.id
+                  && foundLocationRevision.clientItemId === item.clientItemId ? (
+                    <View style={{ gap: 6 }}>
+                      <TextInput
+                        accessibilityLabel={`Revised storage location for ${item.displayName}`}
+                        placeholder="Leave blank for Unassigned"
+                        value={foundLocationRevision.locationInput}
+                        onChangeText={(locationInput) => setFoundLocationRevision((current) => current && { ...current, locationInput })}
+                        style={styles.productSearch}
+                        editable={!props.busy}
+                      />
+                      <Button
+                        label={`Save revised location for ${item.displayName}`}
+                        disabled={props.busy || foundLocationRevision.locationInput.trim().length > 200
+                          || (foundLocationRevision.locationInput.trim() || null) === (item.location ?? null)}
+                        onPress={() => {
+                          const location = foundLocationRevision.locationInput.trim() || null;
+                          if (location === (item.location ?? null) || (location && location.length > 200)) return;
+                          void props.onRelocateFoundItem!(item.clientItemId, {
+                            expectedLocation: item.location ?? null,
+                            location,
+                          }).then((success) => {
+                            if (success) setFoundLocationRevision((current) =>
+                              current?.clientItemId === item.clientItemId ? null : current);
+                          });
+                        }}
+                      />
+                      <Button label="Cancel location edit" secondary disabled={props.busy}
+                        onPress={() => setFoundLocationRevision(null)} />
+                    </View>
+                  ) : (
+                    <Button
+                      label={`Edit storage location for ${item.displayName}`}
+                      secondary
+                      disabled={props.busy}
+                      onPress={() => setFoundLocationRevision({
+                        stocktakeId: props.stocktake.id,
+                        clientItemId: item.clientItemId,
+                        locationInput: item.location ?? "",
                       })}
                     />
                   )

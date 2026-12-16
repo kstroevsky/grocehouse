@@ -1,5 +1,5 @@
 import type { StocktakeItem, StocktakeObservationViewType, StocktakeSession } from "@groceries/domain";
-import type { AddStocktakeFoundItemRequest, RenameStocktakeFoundItemRequest, StocktakePhotoAnalysis, UpdateStocktakeFoundItemRequest } from "@groceries/contracts";
+import type { AddStocktakeFoundItemRequest, RelocateStocktakeFoundItemRequest, RenameStocktakeFoundItemRequest, StocktakePhotoAnalysis, UpdateStocktakeFoundItemRequest } from "@groceries/contracts";
 import { mobileRequestHeaders } from "../household/requestIdentity";
 import { API_BASE, requestJson, requestMobileResponseJson } from "./request";
 import type { PantryItem } from "./types";
@@ -109,6 +109,18 @@ export async function renameStocktakeFoundItem(
 ): Promise<StocktakeSession> {
   const result = await requestJson<{ stocktake: StocktakeSession }>(
     `/stocktakes/${encodeURIComponent(sessionId)}/found-items/${encodeURIComponent(clientItemId)}/name`,
+    { method: "PATCH", body: JSON.stringify(request) },
+  );
+  return result.stocktake;
+}
+
+export async function relocateStocktakeFoundItem(
+  sessionId: string,
+  clientItemId: string,
+  request: RelocateStocktakeFoundItemRequest,
+): Promise<StocktakeSession> {
+  const result = await requestJson<{ stocktake: StocktakeSession }>(
+    `/stocktakes/${encodeURIComponent(sessionId)}/found-items/${encodeURIComponent(clientItemId)}/location`,
     { method: "PATCH", body: JSON.stringify(request) },
   );
   return result.stocktake;

@@ -174,6 +174,83 @@ test("an unlinked reviewed found product can be renamed before Apply", async () 
   await waitFor(() => expect(screen.queryByLabelText("Revised name for Unknown pear")).toBeNull());
 });
 
+test("reviewed found stock can change storage location without applying inventory", async () => {
+  const onRelocateFoundItem = jest.fn(async () => true);
+  const props: Parameters<typeof StocktakeScreen>[0] = {
+    stocktake: { ...stocktake, items: [], foundItems: [{
+      id: "found-server-location", clientItemId: "found-client-location", sourceProposalId: "pear-photo",
+      displayName: "Golden pear", countedQuantity: 4, unit: "piece", location: "Fridge",
+      evidenceObservationIds: ["front-view"],
+    }] },
+    analysis: null, openableLotIds: [], input: "", busy: false, message: null, error: null,
+    onInputChange: jest.fn(), onReviewItem: jest.fn(), onApply: jest.fn(),
+    onMarkOpened: jest.fn(), onOpenProductDetail: jest.fn(), onAnalyzePhotos: jest.fn(),
+    onResolveBarcode: jest.fn(), onChooseObservation: jest.fn(), onTakeObservation: jest.fn(),
+    onCancel: jest.fn(), onBack: jest.fn(), onRelocateFoundItem,
+  };
+  const view = render(<StocktakeScreen {...props} />);
+
+  fireEvent.press(screen.getByRole("button", { name: "Edit storage location for Golden pear" }));
+  const locationInput = screen.getByLabelText("Revised storage location for Golden pear");
+  expect(locationInput.props.value).toBe("Fridge");
+  const save = screen.getByRole("button", { name: "Save revised location for Golden pear" });
+  expect(save.props.accessibilityState?.disabled).toBe(true);
+  fireEvent.changeText(locationInput, " Freezer ");
+  fireEvent.press(save);
+  await waitFor(() => expect(onRelocateFoundItem).toHaveBeenCalledWith("found-client-location", {
+    expectedLocation: "Fridge", location: "Freezer",
+  }));
+  await waitFor(() => expect(screen.queryByLabelText("Revised storage location for Golden pear")).toBeNull());
+  expect(props.onApply).not.toHaveBeenCalled();
+
+  view.rerender(<StocktakeScreen {...props} stocktake={{ ...props.stocktake, foundItems: [
+    { ...props.stocktake.foundItems![0]!, location: "Freezer" },
+  ] }} />);
+  fireEvent.press(screen.getByRole("button", { name: "Edit storage location for Golden pear" }));
+  fireEvent.changeText(screen.getByLabelText("Revised storage location for Golden pear"), "  ");
+  fireEvent.press(screen.getByRole("button", { name: "Save revised location for Golden pear" }));
+  await waitFor(() => expect(onRelocateFoundItem).toHaveBeenLastCalledWith("found-client-location", {
+    expectedLocation: "Freezer", location: null,
+  }));
+});
+
+test("found-item location editor validates input, cancels and retains unsuccessful changes", async () => {
+  const onRelocateFoundItem = jest.fn(async () => false);
+  const props: Parameters<typeof StocktakeScreen>[0] = {
+    stocktake: { ...stocktake, items: [], foundItems: [{
+      id: "found-server-unassigned", clientItemId: "found-client-unassigned", sourceProposalId: "pear-photo",
+      displayName: "Golden pear", countedQuantity: 4, unit: "piece", evidenceObservationIds: ["front-view"],
+    }] },
+    analysis: null, openableLotIds: [], input: "", busy: false, message: null, error: null,
+    onInputChange: jest.fn(), onReviewItem: jest.fn(), onApply: jest.fn(),
+    onMarkOpened: jest.fn(), onOpenProductDetail: jest.fn(), onAnalyzePhotos: jest.fn(),
+    onResolveBarcode: jest.fn(), onChooseObservation: jest.fn(), onTakeObservation: jest.fn(),
+    onCancel: jest.fn(), onBack: jest.fn(), onRelocateFoundItem,
+  };
+  const view = render(<StocktakeScreen {...props} />);
+  fireEvent.press(screen.getByRole("button", { name: "Edit storage location for Golden pear" }));
+  const input = screen.getByLabelText("Revised storage location for Golden pear");
+  const save = screen.getByRole("button", { name: "Save revised location for Golden pear" });
+  expect(input.props.value).toBe("");
+  expect(save.props.accessibilityState?.disabled).toBe(true);
+  fireEvent.changeText(input, "X".repeat(201));
+  expect(save.props.accessibilityState?.disabled).toBe(true);
+  fireEvent.changeText(input, "Pantry");
+  fireEvent.press(save);
+  await waitFor(() => expect(onRelocateFoundItem).toHaveBeenCalledWith("found-client-unassigned", {
+    expectedLocation: null, location: "Pantry",
+  }));
+  expect(screen.getByLabelText("Revised storage location for Golden pear").props.value).toBe("Pantry");
+  view.rerender(<StocktakeScreen {...props} busy />);
+  expect(screen.getByLabelText("Revised storage location for Golden pear").props.editable).toBe(false);
+  expect(screen.getByRole("button", { name: "Save revised location for Golden pear" }).props.accessibilityState?.disabled).toBe(true);
+  expect(screen.getByRole("button", { name: "Cancel location edit" }).props.accessibilityState?.disabled).toBe(true);
+  view.rerender(<StocktakeScreen {...props} />);
+  fireEvent.press(screen.getByRole("button", { name: "Cancel location edit" }));
+  expect(screen.queryByLabelText("Revised storage location for Golden pear")).toBeNull();
+  expect(onRelocateFoundItem).toHaveBeenCalledTimes(1);
+});
+
 test("reviewed found quantity can be edited in place before applying stocktake", async () => {
   const onUpdateFoundItem = jest.fn(async () => true);
   render(<StocktakeScreen

@@ -479,6 +479,92 @@ test("an unlinked found product can be renamed before Apply while retaining evid
   } })).statusCode, 409);
 });
 
+test("reviewed found-item storage location can be revised or cleared before Apply", async (context) => {
+  const { app, db } = await createHarness();
+  context.after(() => app.close());
+
+  const session = await createStocktake(app, "relocate-found-item-001", "Fridge");
+  const sessionUrl = `/stocktakes/${session.id}`;
+  assert.equal((await uploadStocktakeObservation(app, session.id, "location-view", jpegBytes("pear"))).statusCode, 200);
+  assert.equal((await app.inject({ method: "POST", url: `${sessionUrl}/found-items`, payload: {
+    clientItemId: "relocate-found-client-001", sourceProposalId: "relocate-proposal-001",
+    displayName: "Found pears", countedQuantity: 3, unit: "piece", location: "Fridge",
+    evidenceObservationIds: ["location-view"],
+  } })).statusCode, 200);
+  const url = `${sessionUrl}/found-items/relocate-found-client-001/location`;
+  await db.query("INSERT INTO households(id, display_name) VALUES($1,$2)", ["household:relocate-other", "Other household"]);
+  await db.query("INSERT INTO members(id, display_name) VALUES($1,$2)", ["member:relocate-other", "Other member"]);
+  await db.query(
+    "INSERT INTO household_memberships(household_id, member_id) VALUES($1,$2)",
+    ["household:relocate-other", "member:relocate-other"],
+  );
+  assert.equal((await app.inject({ method: "PATCH", url, headers: {
+    "x-groceries-household-id": "household:relocate-other",
+    "x-groceries-member-id": "member:relocate-other",
+  }, payload: { expectedLocation: "Fridge", location: "Freezer" } })).statusCode, 404);
+
+  const relocate = { expectedLocation: "Fridge", location: "Pantry" };
+  const updated = await app.inject({ method: "PATCH", url, payload: relocate });
+  assert.equal(updated.statusCode, 200, updated.body);
+  const found = updated.json<{ stocktake: { foundItems: Array<{
+    location?: string; displayName: string; countedQuantity: number; evidenceObservationIds: string[];
+  }> } }>().stocktake.foundItems;
+  assert.deepEqual(found.map(({ location, displayName, countedQuantity, evidenceObservationIds }) => ({
+    location, displayName, countedQuantity, evidenceObservationIds,
+  })), [{ location: "Pantry", displayName: "Found pears", countedQuantity: 3,
+    evidenceObservationIds: ["location-view"] }]);
+  assert.equal((await app.inject({ method: "PATCH", url, payload: relocate })).statusCode, 200);
+  assert.equal((await app.inject({ method: "PATCH", url, payload: {
+    expectedLocation: "Fridge", location: "Freezer",
+  } })).statusCode, 409);
+  assert.equal((await app.inject({ method: "PATCH", url, payload: {
+    expectedLocation: "Pantry", location: "   ",
+  } })).statusCode, 400);
+  assert.equal((await app.inject({ method: "PATCH", url, payload: {
+    expectedLocation: "Pantry", location: "Shelf", unexpected: true,
+  } })).statusCode, 400);
+  assert.equal((await app.inject({ method: "PATCH", url: `${sessionUrl}/found-items/other-found-client/location`,
+    payload: relocate })).statusCode, 404);
+
+  const cleared = await app.inject({ method: "PATCH", url, payload: {
+    expectedLocation: "Pantry", location: null,
+  } });
+  assert.equal(cleared.statusCode, 200, cleared.body);
+  assert.equal(cleared.json<{ stocktake: { foundItems: Array<{ location?: string }> } }>()
+    .stocktake.foundItems[0]?.location, undefined);
+  assert.equal((await app.inject({ method: "PATCH", url, payload: {
+    expectedLocation: "Pantry", location: null,
+  } })).statusCode, 200);
+
+  assert.equal((await app.inject({ method: "PATCH", url, payload: {
+    expectedLocation: null, location: "Freezer",
+  } })).statusCode, 200);
+  const reloaded = (await app.inject({ method: "GET", url: sessionUrl })).json<{
+    stocktake: { foundItems: Array<{ location?: string; countedQuantity: number }> };
+  }>().stocktake.foundItems;
+  assert.equal(reloaded[0]?.location, "Freezer");
+  assert.equal(reloaded[0]?.countedQuantity, 3);
+  assert.deepEqual((await app.inject({ method: "GET", url: "/pantry" })).json<{ pantry: unknown[] }>().pantry, []);
+
+  const applyUrl = `${sessionUrl}/apply`;
+  const operationId = "stocktake-apply:relocate-found-item-001";
+  const applied = await app.inject({ method: "POST", url: applyUrl, payload: { operationId } });
+  assert.equal(applied.statusCode, 200, applied.body);
+  const lots = (await app.inject({ method: "GET", url: "/pantry" })).json<{
+    pantry: Array<{ location?: string; displayName: string; remaining: number }>;
+  }>().pantry;
+  assert.deepEqual(lots.map(({ location, displayName, remaining }) => ({ location, displayName, remaining })),
+    [{ location: "Freezer", displayName: "Found pears", remaining: 3 }]);
+  assert.equal((await app.inject({ method: "POST", url: applyUrl, payload: { operationId } })).statusCode, 200);
+  assert.equal((await app.inject({ method: "PATCH", url, payload: {
+    expectedLocation: "Freezer", location: "Fridge",
+  } })).statusCode, 409);
+  const movements = await db.query<{ count: number | string } & Record<string, unknown>>(
+    `SELECT count(*)::int AS count FROM stock_movements WHERE metadata->>'source'='stocktake_found'`,
+  );
+  assert.equal(Number(movements.rows[0]?.count), 1);
+});
+
 test("reviewed photo-only stock is durable, applied once, and recorded as a traceable correction", async (context) => {
   const { app, db } = await createHarness();
   context.after(() => app.close());

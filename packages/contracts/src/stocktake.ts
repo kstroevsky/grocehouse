@@ -203,6 +203,13 @@ export const renameStocktakeFoundItemRequestSchema = z.object({
 
 export type RenameStocktakeFoundItemRequest = z.infer<typeof renameStocktakeFoundItemRequestSchema>;
 
+export const relocateStocktakeFoundItemRequestSchema = z.object({
+  expectedLocation: z.string().trim().min(1).max(200).nullable(),
+  location: z.string().trim().min(1).max(200).nullable(),
+}).strict();
+
+export type RelocateStocktakeFoundItemRequest = z.infer<typeof relocateStocktakeFoundItemRequestSchema>;
+
 const stocktakeItemExpectedStateSchema = z.discriminatedUnion("expectedState", [
   z.object({ expectedState: z.literal("unseen") }),
   z.object({ expectedState: z.literal("skipped") }),
