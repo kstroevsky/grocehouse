@@ -4,6 +4,7 @@ import {
   addStocktakeFoundItemRequestSchema,
   applyStocktakeRequestSchema,
   createStocktakeRequestSchema,
+  linkStocktakeFoundItemRequestSchema,
   renameStocktakeFoundItemRequestSchema,
   relocateStocktakeFoundItemRequestSchema,
   resolveStocktakePhotoBarcodeRequestSchema,
@@ -444,6 +445,42 @@ export function registerStocktakeRoutes(
           throw apiError(409, "Found stock location changed during review");
         }
         await tx.query("UPDATE stocktake_found_items SET location=$2 WHERE id=$1", [item.id, body.location]);
+      });
+      return { stocktake: await loadStocktake(db, access.householdId, request.params.sessionId) };
+    },
+  );
+
+  app.patch<{ Params: { sessionId: string; clientItemId: string } }>(
+    "/stocktakes/:sessionId/found-items/:clientItemId/product",
+    async (request) => {
+      const access = accessFor(request);
+      const parsed = linkStocktakeFoundItemRequestSchema.safeParse(request.body);
+      if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "Invalid found stock product");
+      const body = parsed.data;
+      await db.transaction(async (tx) => {
+        const session = await requireOpenStocktake(tx, access.householdId, request.params.sessionId, apiError, true);
+        const found = await tx.query<{ id: string; product_id: string | null } & Record<string, unknown>>(
+          `SELECT id, product_id FROM stocktake_found_items
+            WHERE session_id=$1 AND household_id=$2 AND client_item_id=$3 AND removed_at IS NULL`,
+          [session.id, access.householdId, request.params.clientItemId],
+        );
+        const item = found.rows[0];
+        if (!item) throw apiError(404, "Found stock item was not found");
+        // A retry after a lost reply must preserve the already selected identity.
+        if (item.product_id === body.productId) return;
+        if (item.product_id !== body.expectedProductId) {
+          throw apiError(409, "Found stock product changed during review");
+        }
+        if (body.productId !== null) {
+          const product = await tx.query<{ id: string } & Record<string, unknown>>(
+            `SELECT id FROM products
+              WHERE id=$1 AND id NOT LIKE 'ocr:%' AND id NOT LIKE 'fixture:%'
+                AND (owner_household_id IS NULL OR owner_household_id=$2)`,
+            [body.productId, access.householdId],
+          );
+          if (!product.rows[0]) throw apiError(404, "Product is unavailable to this household");
+        }
+        await tx.query("UPDATE stocktake_found_items SET product_id=$2 WHERE id=$1", [item.id, body.productId]);
       });
       return { stocktake: await loadStocktake(db, access.householdId, request.params.sessionId) };
     },

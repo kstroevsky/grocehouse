@@ -1,8 +1,9 @@
 import { StatusBar } from "expo-status-bar";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Image, Modal, Pressable, ScrollView, Text, TextInput, View } from "react-native";
-import type { AddStocktakeFoundItemRequest, RelocateStocktakeFoundItemRequest, RenameStocktakeFoundItemRequest, StocktakePhotoAnalysis, UpdateStocktakeFoundItemRequest } from "@groceries/contracts";
+import type { AddStocktakeFoundItemRequest, LinkStocktakeFoundItemRequest, RelocateStocktakeFoundItemRequest, RenameStocktakeFoundItemRequest, StocktakePhotoAnalysis, UpdateStocktakeFoundItemRequest } from "@groceries/contracts";
 import type { StocktakeItem, StocktakeObservationViewType, StocktakeSession } from "@groceries/domain";
+import type { ProductOption } from "../api/types";
 import { stocktakeObservationMediaSource } from "../api/stocktake";
 import { Button } from "../ui/appControls";
 import { styles } from "../ui/appStyles";
@@ -55,6 +56,8 @@ export function StocktakeScreen(props: {
   onUpdateFoundItem?: (clientItemId: string, request: UpdateStocktakeFoundItemRequest) => Promise<boolean>;
   onRenameFoundItem?: (clientItemId: string, request: RenameStocktakeFoundItemRequest) => Promise<boolean>;
   onRelocateFoundItem?: (clientItemId: string, request: RelocateStocktakeFoundItemRequest) => Promise<boolean>;
+  onLinkFoundItem?: (clientItemId: string, request: LinkStocktakeFoundItemRequest) => Promise<boolean>;
+  products?: readonly ProductOption[];
   nextFoundItemId?: () => string;
   onChooseObservation: (viewType: StocktakeObservationViewType, reanalyze?: boolean) => void;
   onTakeObservation: (viewType: StocktakeObservationViewType, reanalyze?: boolean) => void;
@@ -102,6 +105,12 @@ export function StocktakeScreen(props: {
     clientItemId: string;
     locationInput: string;
   } | null>(null);
+  const [foundProductRevision, setFoundProductRevision] = useState<{
+    stocktakeId: string;
+    clientItemId: string;
+    productId: string | null;
+    search: string;
+  } | null>(null);
   useEffect(() => {
     setManualLotMatches({});
     setMatchPicker(null);
@@ -110,12 +119,19 @@ export function StocktakeScreen(props: {
     setFoundQuantityRevision(null);
     setFoundNameRevision(null);
     setFoundLocationRevision(null);
+    setFoundProductRevision(null);
   }, [props.stocktake.id, props.analysis]);
   const revisedFoundQuantity = foundQuantityRevision
     ? Number(foundQuantityRevision.quantityInput.replace(",", "."))
     : Number.NaN;
   const validRevisedFoundQuantity = Number.isFinite(revisedFoundQuantity)
     && revisedFoundQuantity > 0 && revisedFoundQuantity <= 1_000_000_000;
+  const foundProductSearch = foundProductRevision?.search.trim().toLocaleLowerCase() ?? "";
+  const matchingCatalogProducts = (props.products ?? []).filter((product) => (
+    !foundProductSearch
+    || product.displayName.toLocaleLowerCase().includes(foundProductSearch)
+    || (product.barcode ?? "").includes(foundProductSearch)
+  ));
   const revisionItem = revision?.stocktakeId === props.stocktake.id
     ? props.stocktake.items.find((item) => item.id === revision.itemId && item.state !== "unseen")
     : undefined;
@@ -793,6 +809,11 @@ export function StocktakeScreen(props: {
               <View key={item.id} style={{ gap: 6 }}>
                 <Text style={styles.strong}>{item.displayName} · {quantity(item.countedQuantity, item.unit)}</Text>
                 <Text style={styles.note}>{item.location ?? "Unassigned"} · reviewed photo evidence retained</Text>
+                <Text style={styles.note}>
+                  Catalog product · {item.productId
+                    ? (props.products?.find((product) => product.id === item.productId)?.displayName ?? item.productId)
+                    : "Unlinked (a new catalog product will be created on Apply)"}
+                </Text>
                 {foundQuantityRevision?.stocktakeId === props.stocktake.id
                 && foundQuantityRevision.clientItemId === item.clientItemId && props.onUpdateFoundItem ? (
                   <View style={{ gap: 6 }}>
@@ -918,6 +939,84 @@ export function StocktakeScreen(props: {
                         stocktakeId: props.stocktake.id,
                         clientItemId: item.clientItemId,
                         locationInput: item.location ?? "",
+                      })}
+                    />
+                  )
+                ) : null}
+                {props.onLinkFoundItem ? (
+                  foundProductRevision?.stocktakeId === props.stocktake.id
+                  && foundProductRevision.clientItemId === item.clientItemId ? (
+                    <View style={{ gap: 6 }}>
+                      <Text style={styles.note}>
+                        Choose an existing catalog product for this reviewed stock. Quantity, unit, location and photo evidence stay unchanged. Pantry updates on Apply.
+                      </Text>
+                      <Text style={styles.note}>
+                        Selected product · {foundProductRevision.productId
+                          ? (props.products?.find((product) => product.id === foundProductRevision.productId)?.displayName
+                            ?? foundProductRevision.productId)
+                          : "Unlinked"}
+                      </Text>
+                      <TextInput
+                        accessibilityLabel={`Search catalog products for ${item.displayName}`}
+                        placeholder="Search catalog name or barcode"
+                        value={foundProductRevision.search}
+                        onChangeText={(search) => setFoundProductRevision((current) => current && { ...current, search })}
+                        style={styles.productSearch}
+                        editable={!props.busy}
+                      />
+                      <Text style={styles.note}>
+                        Showing {Math.min(10, matchingCatalogProducts.length)} of {matchingCatalogProducts.length} catalog products
+                      </Text>
+                      {matchingCatalogProducts.slice(0, 10).map((product) => (
+                        <Pressable
+                          key={product.id}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Select catalog product ${product.displayName} for ${item.displayName}`}
+                          accessibilityState={{ disabled: props.busy, selected: foundProductRevision.productId === product.id }}
+                          disabled={props.busy}
+                          style={styles.choiceButton}
+                          onPress={() => setFoundProductRevision((current) => current && { ...current, productId: product.id })}
+                        >
+                          <Text style={styles.strong}>{product.displayName}</Text>
+                          <Text style={styles.note}>{product.kind}{product.barcode ? ` · ${product.barcode}` : ""}</Text>
+                        </Pressable>
+                      ))}
+                      {foundProductRevision.productId !== null ? (
+                        <Button
+                          label={`Clear catalog product for ${item.displayName}`}
+                          secondary
+                          disabled={props.busy}
+                          onPress={() => setFoundProductRevision((current) => current && { ...current, productId: null })}
+                        />
+                      ) : null}
+                      <Button
+                        label={`Save catalog product for ${item.displayName}`}
+                        disabled={props.busy || foundProductRevision.productId === (item.productId ?? null)}
+                        onPress={() => {
+                          const productId = foundProductRevision.productId;
+                          if (productId === (item.productId ?? null)) return;
+                          void props.onLinkFoundItem!(item.clientItemId, {
+                            expectedProductId: item.productId ?? null,
+                            productId,
+                          }).then((success) => {
+                            if (success) setFoundProductRevision((current) =>
+                              current?.clientItemId === item.clientItemId ? null : current);
+                          });
+                        }}
+                      />
+                      <Button label="Cancel catalog product edit" secondary disabled={props.busy}
+                        onPress={() => setFoundProductRevision(null)} />
+                    </View>
+                  ) : (
+                    <Button
+                      label={`${item.productId ? "Change" : "Link"} catalog product for ${item.displayName}`}
+                      secondary
+                      disabled={props.busy}
+                      onPress={() => setFoundProductRevision({
+                        stocktakeId: props.stocktake.id,
+                        clientItemId: item.clientItemId,
+                        productId: item.productId ?? null,
+                        search: "",
                       })}
                     />
                   )

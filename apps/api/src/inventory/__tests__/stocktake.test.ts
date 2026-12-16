@@ -565,6 +565,110 @@ test("reviewed found-item storage location can be revised or cleared before Appl
   assert.equal(Number(movements.rows[0]?.count), 1);
 });
 
+test("reviewed found items link, change and clear visible catalog products without altering photo evidence or inventory", async (context) => {
+  const { app, db } = await createHarness();
+  context.after(() => app.close());
+
+  await db.query("INSERT INTO households(id, display_name) VALUES($1,$2)", ["household:link-other", "Other household"]);
+  await db.query("INSERT INTO members(id, display_name) VALUES($1,$2)", ["member:link-other", "Other member"]);
+  await db.query(
+    "INSERT INTO household_memberships(household_id, member_id) VALUES($1,$2)",
+    ["household:link-other", "member:link-other"],
+  );
+  const owner = (await db.query<{ id: string } & Record<string, unknown>>(
+    "SELECT id FROM households WHERE id <> $1 LIMIT 1", ["household:link-other"],
+  )).rows[0]!.id;
+  for (const [id, householdId] of [
+    ["product:link-shared", null],
+    ["product:link-private", owner],
+    ["product:link-other", "household:link-other"],
+    ["ocr:link-internal", null],
+    ["fixture:link-internal", null],
+  ] as const) {
+    await db.query(
+      "INSERT INTO products(id, kind, display_name, owner_household_id) VALUES($1,'generic',$2,$3)",
+      [id, id, householdId],
+    );
+  }
+
+  const session = await createStocktake(app, "link-found-item-001", "Fridge");
+  const sessionUrl = `/stocktakes/${session.id}`;
+  for (const view of ["link-front", "link-side"]) {
+    assert.equal((await uploadStocktakeObservation(app, session.id, view, jpegBytes(view))).statusCode, 200);
+  }
+  const foundPayload = {
+    clientItemId: "link-found-client-001", sourceProposalId: "link-photo-proposal",
+    overlapGroupId: "link-overlap-group", displayName: "Found ingredient", countedQuantity: 375,
+    unit: "g", location: "Fridge", evidenceObservationIds: ["link-front", "link-side"],
+  };
+  assert.equal((await app.inject({ method: "POST", url: `${sessionUrl}/found-items`, payload: foundPayload })).statusCode, 200);
+  const url = `${sessionUrl}/found-items/${foundPayload.clientItemId}/product`;
+  const linkShared = { expectedProductId: null, productId: "product:link-shared" };
+  assert.equal((await app.inject({ method: "PATCH", url, headers: {
+    "x-groceries-household-id": "household:link-other",
+    "x-groceries-member-id": "member:link-other",
+  }, payload: linkShared })).statusCode, 404);
+  assert.equal((await app.inject({ method: "PATCH", url, payload: {
+    ...linkShared, productId: "product:link-other",
+  } })).statusCode, 404);
+  for (const productId of ["missing:link-product", "ocr:link-internal", "fixture:link-internal"]) {
+    assert.equal((await app.inject({ method: "PATCH", url, payload: {
+      ...linkShared, productId,
+    } })).statusCode, 404);
+  }
+  for (const payload of [
+    { expectedProductId: null },
+    { expectedProductId: null, productId: "" },
+    { ...linkShared, extra: true },
+  ]) {
+    assert.equal((await app.inject({ method: "PATCH", url, payload })).statusCode, 400);
+  }
+  assert.equal((await app.inject({ method: "PATCH", url: `${sessionUrl}/found-items/no-such-item/product`,
+    payload: linkShared })).statusCode, 404);
+
+  const linked = await app.inject({ method: "PATCH", url, payload: linkShared });
+  assert.equal(linked.statusCode, 200, linked.body);
+  assert.equal((await app.inject({ method: "PATCH", url, payload: linkShared })).statusCode, 200);
+  assert.equal((await app.inject({ method: "PATCH", url, payload: {
+    expectedProductId: null, productId: "product:link-private",
+  } })).statusCode, 409);
+  const change = { expectedProductId: "product:link-shared", productId: "product:link-private" };
+  assert.equal((await app.inject({ method: "PATCH", url, payload: change })).statusCode, 200);
+  assert.equal((await app.inject({ method: "PATCH", url, payload: change })).statusCode, 200);
+  const clear = { expectedProductId: "product:link-private", productId: null };
+  assert.equal((await app.inject({ method: "PATCH", url, payload: clear })).statusCode, 200);
+  assert.equal((await app.inject({ method: "PATCH", url, payload: clear })).statusCode, 200);
+  assert.equal((await app.inject({ method: "PATCH", url, payload: linkShared })).statusCode, 200);
+
+  const reloaded = (await app.inject({ method: "GET", url: sessionUrl })).json<{
+    stocktake: { foundItems: Array<Record<string, unknown>> };
+  }>().stocktake.foundItems;
+  assert.deepEqual(reloaded.map(({ id, ...fields }) => fields).map((fields) => ({
+    clientItemId: fields.clientItemId, productId: fields.productId, sourceProposalId: fields.sourceProposalId,
+    overlapGroupId: fields.overlapGroupId, displayName: fields.displayName, countedQuantity: fields.countedQuantity,
+    unit: fields.unit, location: fields.location, evidenceObservationIds: fields.evidenceObservationIds,
+  })), [{ ...foundPayload, productId: "product:link-shared" }]);
+  assert.deepEqual((await app.inject({ method: "GET", url: "/pantry" })).json<{ pantry: unknown[] }>().pantry, []);
+
+  const applyUrl = `${sessionUrl}/apply`;
+  const operationId = "stocktake-apply:link-found-item-001";
+  const applied = await app.inject({ method: "POST", url: applyUrl, payload: { operationId } });
+  assert.equal(applied.statusCode, 200, applied.body);
+  assert.equal((await app.inject({ method: "POST", url: applyUrl, payload: { operationId } })).statusCode, 200);
+  const lots = await db.query<{ product_id: string; normalized_unit: string; location: string; remaining_quantity: number | string } & Record<string, unknown>>(
+    "SELECT product_id, normalized_unit, location, remaining_quantity FROM stock_lots WHERE household_id=$1",
+    [owner],
+  );
+  assert.deepEqual(lots.rows.map(({ product_id, normalized_unit, location, remaining_quantity }) => ({
+    product_id, normalized_unit, location, remaining_quantity: Number(remaining_quantity),
+  })), [{ product_id: "product:link-shared", normalized_unit: "g", location: "Fridge", remaining_quantity: 375 }]);
+  const movement = await db.query<{ count: number | string } & Record<string, unknown>>(
+    "SELECT count(*)::int AS count FROM stock_movements WHERE metadata->>'source'='stocktake_found'",
+  );
+  assert.equal(Number(movement.rows[0]?.count), 1);
+  assert.equal((await app.inject({ method: "PATCH", url, payload: change })).statusCode, 409);
+});
+
 test("reviewed photo-only stock is durable, applied once, and recorded as a traceable correction", async (context) => {
   const { app, db } = await createHarness();
   context.after(() => app.close());

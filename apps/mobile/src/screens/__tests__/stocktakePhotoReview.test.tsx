@@ -251,6 +251,92 @@ test("found-item location editor validates input, cancels and retains unsuccessf
   expect(onRelocateFoundItem).toHaveBeenCalledTimes(1);
 });
 
+test("reviewed found stock links and changes existing catalog products before Apply", async () => {
+  const onLinkFoundItem = jest.fn(async () => true);
+  const onApply = jest.fn();
+  const products = [
+    { id: "catalog-pear", kind: "generic" as const, displayName: "Conference pear" },
+    { id: "catalog-juice", kind: "packaged" as const, displayName: "Pear juice", barcode: "4001234567890" },
+    { id: "catalog-apple", kind: "generic" as const, displayName: "Apple" },
+  ];
+  const foundItem = {
+    id: "found-server-product", clientItemId: "found-client-product", sourceProposalId: "pear-photo",
+    overlapGroupId: "pears-one-group", displayName: "Golden pear", countedQuantity: 4,
+    unit: "piece" as const, location: "Fridge", evidenceObservationIds: ["front-view", "side-view"],
+  };
+  const props: Parameters<typeof StocktakeScreen>[0] = {
+    stocktake: { ...stocktake, items: [], foundItems: [foundItem] }, analysis: null, products,
+    openableLotIds: [], input: "", busy: false, message: null, error: null,
+    onInputChange: jest.fn(), onReviewItem: jest.fn(), onApply,
+    onMarkOpened: jest.fn(), onOpenProductDetail: jest.fn(), onAnalyzePhotos: jest.fn(),
+    onResolveBarcode: jest.fn(), onChooseObservation: jest.fn(), onTakeObservation: jest.fn(),
+    onCancel: jest.fn(), onBack: jest.fn(), onLinkFoundItem,
+  };
+  const view = render(<StocktakeScreen {...props} />);
+  expect(screen.getByText(/Catalog product · Unlinked/)).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Link catalog product for Golden pear" }));
+  expect(screen.getByRole("button", { name: "Save catalog product for Golden pear" }).props.accessibilityState?.disabled).toBe(true);
+  fireEvent.changeText(screen.getByLabelText("Search catalog products for Golden pear"), "400123");
+  expect(screen.getByText("Showing 1 of 1 catalog products")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Select catalog product Pear juice for Golden pear" }));
+  expect(screen.getByText("Selected product · Pear juice")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Save catalog product for Golden pear" }));
+  await waitFor(() => expect(onLinkFoundItem).toHaveBeenCalledWith("found-client-product", {
+    expectedProductId: null, productId: "catalog-juice",
+  }));
+  await waitFor(() => expect(screen.queryByLabelText("Search catalog products for Golden pear")).toBeNull());
+  expect(onApply).not.toHaveBeenCalled();
+
+  view.rerender(<StocktakeScreen {...props} stocktake={{ ...props.stocktake, foundItems: [
+    { ...foundItem, productId: "catalog-juice" },
+  ] }} />);
+  expect(screen.getByText("Catalog product · Pear juice")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Change catalog product for Golden pear" }));
+  fireEvent.changeText(screen.getByLabelText("Search catalog products for Golden pear"), "conference");
+  fireEvent.press(screen.getByRole("button", { name: "Select catalog product Conference pear for Golden pear" }));
+  fireEvent.press(screen.getByRole("button", { name: "Save catalog product for Golden pear" }));
+  await waitFor(() => expect(onLinkFoundItem).toHaveBeenLastCalledWith("found-client-product", {
+    expectedProductId: "catalog-juice", productId: "catalog-pear",
+  }));
+  expect(onApply).not.toHaveBeenCalled();
+});
+
+test("found stock catalog picker can clear or cancel, retain failures, and respects busy state", async () => {
+  const onLinkFoundItem = jest.fn(async () => false);
+  const foundItem = {
+    id: "found-server-product", clientItemId: "found-client-product", sourceProposalId: "pear-photo",
+    displayName: "Golden pear", productId: "catalog-pear", countedQuantity: 4,
+    unit: "piece" as const, evidenceObservationIds: ["front-view"],
+  };
+  const props: Parameters<typeof StocktakeScreen>[0] = {
+    stocktake: { ...stocktake, items: [], foundItems: [foundItem] },
+    products: [{ id: "catalog-pear", kind: "generic", displayName: "Conference pear" }],
+    analysis: null, openableLotIds: [], input: "", busy: false, message: null, error: null,
+    onInputChange: jest.fn(), onReviewItem: jest.fn(), onApply: jest.fn(),
+    onMarkOpened: jest.fn(), onOpenProductDetail: jest.fn(), onAnalyzePhotos: jest.fn(),
+    onResolveBarcode: jest.fn(), onChooseObservation: jest.fn(), onTakeObservation: jest.fn(),
+    onCancel: jest.fn(), onBack: jest.fn(), onLinkFoundItem,
+  };
+  const view = render(<StocktakeScreen {...props} />);
+  fireEvent.press(screen.getByRole("button", { name: "Change catalog product for Golden pear" }));
+  fireEvent.press(screen.getByRole("button", { name: "Clear catalog product for Golden pear" }));
+  expect(screen.getByText("Selected product · Unlinked")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Save catalog product for Golden pear" }));
+  await waitFor(() => expect(onLinkFoundItem).toHaveBeenCalledWith("found-client-product", {
+    expectedProductId: "catalog-pear", productId: null,
+  }));
+  expect(screen.getByLabelText("Search catalog products for Golden pear")).toBeTruthy();
+  view.rerender(<StocktakeScreen {...props} busy />);
+  expect(screen.getByLabelText("Search catalog products for Golden pear").props.editable).toBe(false);
+  expect(screen.getByRole("button", { name: "Select catalog product Conference pear for Golden pear" }).props.accessibilityState?.disabled).toBe(true);
+  expect(screen.getByRole("button", { name: "Save catalog product for Golden pear" }).props.accessibilityState?.disabled).toBe(true);
+  expect(screen.getByRole("button", { name: "Cancel catalog product edit" }).props.accessibilityState?.disabled).toBe(true);
+  view.rerender(<StocktakeScreen {...props} />);
+  fireEvent.press(screen.getByRole("button", { name: "Cancel catalog product edit" }));
+  expect(screen.queryByLabelText("Search catalog products for Golden pear")).toBeNull();
+  expect(onLinkFoundItem).toHaveBeenCalledTimes(1);
+});
+
 test("reviewed found quantity can be edited in place before applying stocktake", async () => {
   const onUpdateFoundItem = jest.fn(async () => true);
   render(<StocktakeScreen
