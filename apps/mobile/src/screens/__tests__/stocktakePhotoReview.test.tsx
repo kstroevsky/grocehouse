@@ -550,6 +550,47 @@ test("focuses a different unchecked lot from its photo proposal before recording
   expect(onReviewItem).toHaveBeenCalledWith(oats, "count");
 });
 
+test("prepares a matched photo count in another lot without reviewing or applying it", () => {
+  const oats = {
+    id: "item-oats", lotId: "lot-oats", productId: "product-oats", displayName: "Oats",
+    expectedRemaining: 4, unit: "piece" as const, state: "unseen" as const,
+  };
+  const stocktakeWithOats: StocktakeSession = { ...stocktake, items: [...stocktake.items, oats] };
+  const photoAnalysis: StocktakePhotoAnalysis = {
+    proposals: [
+      { ...analysis.proposals[0]!, proposalId: "oats", displayName: "Oats on shelf",
+        stocktakeItemId: oats.id, quantity: { status: "estimated", value: 2, unit: "piece" } },
+      { ...analysis.proposals[2]!, proposalId: "oats-weight", displayName: "Oats net weight",
+        stocktakeItemId: oats.id },
+    ],
+    followUps: [],
+  };
+  const onInputChange = jest.fn();
+  const onReviewItem = jest.fn();
+  const onApply = jest.fn();
+  const props: Parameters<typeof StocktakeScreen>[0] = {
+    stocktake: stocktakeWithOats, analysis: photoAnalysis, openableLotIds: [], input: "8",
+    busy: false, message: null, error: null, onInputChange, onReviewItem,
+    onMarkOpened: jest.fn(), onOpenProductDetail: jest.fn(), onAnalyzePhotos: jest.fn(),
+    onResolveBarcode: jest.fn(), onChooseObservation: jest.fn(), onTakeObservation: jest.fn(),
+    onApply, onCancel: jest.fn(), onBack: jest.fn(),
+  };
+  const view = render(<StocktakeScreen {...props} />);
+
+  expect(screen.queryByRole("button", { name: /Review 500g observed count for Oats/ })).toBeNull();
+  fireEvent.press(screen.getByRole("button", { name: "Review 2× estimated count for Oats" }));
+  expect(screen.getByLabelText("Actual remaining quantity for Oats").props.value).toBe("8");
+  expect(onInputChange).toHaveBeenCalledWith("2");
+  expect(onReviewItem).not.toHaveBeenCalled();
+  expect(onApply).not.toHaveBeenCalled();
+
+  view.rerender(<StocktakeScreen {...props} input="2" />);
+  expect(screen.getByLabelText("Actual remaining quantity for Oats").props.value).toBe("2");
+  fireEvent.press(screen.getByRole("button", { name: "Save count" }));
+  expect(onReviewItem).toHaveBeenCalledWith(oats, "count");
+  expect(onApply).not.toHaveBeenCalled();
+});
+
 test("opens a previously skipped matched lot for explicit revision", () => {
   const skipped = {
     id: "item-oats", lotId: "lot-oats", productId: "product-oats", displayName: "Oats",
@@ -570,11 +611,10 @@ test("opens a previously skipped matched lot for explicit revision", () => {
     onTakeObservation={jest.fn()} onApply={jest.fn()} onCancel={jest.fn()} onBack={jest.fn()}
   />);
 
-  fireEvent.press(screen.getByRole("button", { name: "Review matched lot · Oats" }));
+  fireEvent.press(screen.getByRole("button", { name: "Review 1× observed count for Oats" }));
   expect(screen.getByText("Revise reviewed item")).toBeTruthy();
   expect(screen.getByText("Previous review · Skipped (quantity unchanged)")).toBeTruthy();
-  expect(onReviewItem).not.toHaveBeenCalled();
-  fireEvent.press(screen.getByRole("button", { name: "Use 1× count" }));
+  expect(screen.getByLabelText("Actual remaining quantity for Oats").props.value).toBe("1");
   expect(onReviewItem).not.toHaveBeenCalled();
   fireEvent.press(screen.getByRole("button", { name: "Save revised count" }));
   expect(onReviewItem).toHaveBeenCalledWith(skipped, "count", 1);

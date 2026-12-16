@@ -119,9 +119,10 @@ export function StocktakeScreen(props: {
     setRevisionInput(item.state === "counted" ? String(item.countedRemaining ?? "") : "");
     setRevision({ stocktakeId: props.stocktake.id, itemId: item.id });
   };
-  const focusMatchedItem = (item: StocktakeItem) => {
+  const focusMatchedItem = (item: StocktakeItem, photoCount?: number) => {
     if (item.state !== "unseen") {
       beginRevision(item);
+      if (photoCount !== undefined) setRevisionInput(String(photoCount));
       return;
     }
     itemScrollPending.current = true;
@@ -129,7 +130,7 @@ export function StocktakeScreen(props: {
     setRevision(null);
     setSelectedUnseen({ stocktakeId: props.stocktake.id, itemId: item.id });
     setShowUnseenPicker(false);
-    props.onInputChange("");
+    props.onInputChange(photoCount === undefined ? "" : String(photoCount));
   };
   const finishReview = (item: StocktakeItem, action: "count" | "skip", countedRemaining?: number) => {
     const revisionCount = revisionItem && action === "count" && countedRemaining === undefined
@@ -412,6 +413,10 @@ export function StocktakeScreen(props: {
                 && proposal.quantity.status !== "unknown"
                 ? proposal.quantity
                 : null;
+              const otherLotCount = matchedItem && currentItem?.id !== matchedItem.id
+                && proposal.quantity.status !== "unknown"
+                && proposal.quantity.unit === matchedItem.unit
+                ? proposal.quantity : null;
               const photoEvidence = proposal.evidenceObservationIds.flatMap((id) => {
                 const index = observations.findIndex((observation) => observation.id === id);
                 return index < 0 ? [] : [`${index + 1} ${observationViewLabel(observations[index]!.viewType)}`];
@@ -491,6 +496,14 @@ export function StocktakeScreen(props: {
                         disabled={props.busy}
                         onPress={() => focusMatchedItem(matchedItem)}
                       />
+                      {otherLotCount ? (
+                        <Button
+                          label={`Review ${quantity(otherLotCount.value, otherLotCount.unit)} ${otherLotCount.status} count for ${matchedItem.displayName}`}
+                          secondary
+                          disabled={props.busy}
+                          onPress={() => focusMatchedItem(matchedItem, otherLotCount.value)}
+                        />
+                      ) : null}
                       <Text style={styles.note}>Opening another lot clears an unsaved count. Previously reviewed lots open for revision.</Text>
                     </>
                   ) : null}
