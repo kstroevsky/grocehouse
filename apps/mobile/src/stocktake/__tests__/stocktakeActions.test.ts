@@ -317,11 +317,114 @@ test("stocktake observation actions retain selected evidence without changing re
     "prepare:file:///stocktake/fridge.heic:fridge.heic:3000x4000",
     "upload:stocktake-1:stocktake-observation-1:label:file:///stocktake/prepared-fridge.jpg:fridge.jpg:image/jpeg",
     "stocktake:1",
+    "release",
     "message:Label stocktake photo retained",
     "reanalyze:stocktake-1:1",
-    "release",
   ]);
   assert.deepEqual(active.items, []);
+});
+
+test("stocktake picker retains every selected photo before analyzing the combined evidence", async () => {
+  const calls: string[] = [];
+  let active = stocktake();
+  let serial = 0;
+  const runtime: StocktakeObservationActionsRuntime = {
+    runBusy: async (work) => { await work(); return true; },
+    currentStocktake: () => active,
+    requestCameraPermission: async () => ({ granted: true }),
+    chooseImage: async () => ({
+      canceled: false,
+      assets: [
+        { uri: "file:///front.heic", fileName: "front.heic" },
+        { uri: "file:///side.png", fileName: "side.png" },
+      ],
+    }),
+    takeImage: async () => ({ canceled: true }),
+    prepareObservationImage: async (source) => ({
+      uri: `file:///prepared-${source.originalName}.jpg`,
+      originalName: `${source.originalName}.jpg`,
+      contentType: "image/jpeg",
+      release: () => calls.push(`release:${source.originalName}`),
+    }),
+    uploadObservation: async (args) => {
+      calls.push(`upload:${args.sessionId}:${args.observationId}:${args.uri}`);
+      return {
+        ...active,
+        observations: [
+          ...(active.observations ?? []),
+          { id: args.observationId, viewType: args.viewType, contentType: "image/jpeg", sizeBytes: 123, createdAt: "2026-12-17T00:00:00.000Z" },
+        ],
+      };
+    },
+    nextObservationId: () => `observation-${++serial}`,
+    setStocktake: (next) => {
+      active = next;
+      calls.push(`stocktake:${next.observations?.length}`);
+    },
+    setMessage: (message) => calls.push(`message:${message}`),
+    reanalyzeStocktakePhotos: async (next) => { calls.push(`reanalyze:${next.observations?.map((observation) => observation.id).join(",")}`); },
+  };
+
+  await createStocktakeObservationActions(runtime).chooseObservation("overview", true);
+
+  assert.deepEqual(calls, [
+    "upload:stocktake-1:observation-1:file:///prepared-front.heic.jpg",
+    "stocktake:1",
+    "release:front.heic",
+    "upload:stocktake-1:observation-2:file:///prepared-side.png.jpg",
+    "stocktake:2",
+    "release:side.png",
+    "message:Overview stocktake photos retained",
+    "reanalyze:observation-1,observation-2",
+  ]);
+  assert.deepEqual(active.items, []);
+});
+
+test("stocktake batch reports partial retention and reanalyzes it when the second upload fails", async () => {
+  const calls: string[] = [];
+  let active = stocktake();
+  let serial = 0;
+  const failure = new Error("Second photo upload failed");
+  const runtime: StocktakeObservationActionsRuntime = {
+    runBusy: async (work) => { await work(); return true; },
+    currentStocktake: () => active,
+    requestCameraPermission: async () => ({ granted: true }),
+    chooseImage: async () => ({ canceled: false, assets: [
+      { uri: "file:///front.jpg" }, { uri: "file:///side.jpg" },
+    ] }),
+    takeImage: async () => ({ canceled: true }),
+    prepareObservationImage: async (source) => ({
+      uri: source.uri,
+      originalName: source.originalName,
+      contentType: "image/jpeg",
+      release: () => calls.push(`release:${source.uri}`),
+    }),
+    uploadObservation: async (args) => {
+      calls.push(`upload:${args.observationId}`);
+      if (args.observationId === "observation-2") throw failure;
+      return {
+        ...active,
+        observations: [{ id: args.observationId, viewType: args.viewType, contentType: "image/jpeg", sizeBytes: 100, createdAt: "2026-12-17T00:00:00.000Z" }],
+      };
+    },
+    nextObservationId: () => `observation-${++serial}`,
+    setStocktake: (next) => { active = next; calls.push(`stocktake:${next.observations?.length}`); },
+    setMessage: (message) => calls.push(`message:${message}`),
+    reanalyzeStocktakePhotos: async (next) => { calls.push(`reanalyze:${next.observations?.length}`); },
+  };
+
+  await assert.rejects(createStocktakeObservationActions(runtime).chooseObservation("perspective", true), (error) => error === failure);
+
+  assert.deepEqual(calls, [
+    "upload:observation-1",
+    "stocktake:1",
+    "release:file:///front.jpg",
+    "upload:observation-2",
+    "release:file:///side.jpg",
+    "message:1 of 2 perspective stocktake photos retained. Check retained photos before retrying.",
+    "reanalyze:1",
+  ]);
+  assert.deepEqual(active.observations?.map((observation) => observation.id), ["observation-1"]);
 });
 
 test("stocktake camera evidence records a capture time for source provenance", async () => {

@@ -654,7 +654,11 @@ function HouseholdApp(props: {
     runBusy: actionFeedback.runBusy,
     currentStocktake: () => householdState.stocktake,
     requestCameraPermission: ImagePicker.requestCameraPermissionsAsync,
-    chooseImage: () => ImagePicker.launchImageLibraryAsync({ mediaTypes: ["images"], quality: 1 }),
+    chooseImage: () => ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ["images"],
+      allowsMultipleSelection: true,
+      quality: 1,
+    }),
     takeImage: () => ImagePicker.launchCameraAsync({ mediaTypes: ["images"], quality: 1 }),
     prepareObservationImage: prepareStocktakeObservationImage,
     uploadObservation: uploadStocktakeObservation,

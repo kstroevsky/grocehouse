@@ -97,33 +97,54 @@ export function createStocktakeObservationActions(runtime: StocktakeObservationA
     reanalyze: boolean,
     capturedAt?: string,
   ): Promise<void> {
-    if (result.canceled || !result.assets?.[0]) return;
+    if (result.canceled || !result.assets?.length) return;
     const stocktake = runtime.currentStocktake();
     if (!stocktake) return;
-    const asset = result.assets[0];
-    const observationId = runtime.nextObservationId("stocktake-observation");
-    const prepared = await runtime.prepareObservationImage({
-      uri: asset.uri,
-      originalName: stocktakeObservationName(asset, observationId),
-      width: asset.width,
-      height: asset.height,
-    });
+    let latest: StocktakeSession | null = null;
+    let retained = 0;
+    let uploadError: unknown = null;
     try {
-      const next = await runtime.uploadObservation({
-        sessionId: stocktake.id,
-        observationId,
-        viewType,
-        uri: prepared.uri,
-        originalName: prepared.originalName,
-        contentType: prepared.contentType,
-        ...(capturedAt ? { capturedAt } : {}),
-      });
-      runtime.setStocktake(next);
-      runtime.setMessage(`${stocktakeObservationViewLabel(viewType)} stocktake photo retained`);
-      if (reanalyze) await runtime.reanalyzeStocktakePhotos?.(next);
-    } finally {
-      prepared.release();
+      for (const asset of result.assets) {
+        const observationId = runtime.nextObservationId("stocktake-observation");
+        const prepared = await runtime.prepareObservationImage({
+          uri: asset.uri,
+          originalName: stocktakeObservationName(asset, observationId),
+          width: asset.width,
+          height: asset.height,
+        });
+        try {
+          latest = await runtime.uploadObservation({
+            sessionId: stocktake.id,
+            observationId,
+            viewType,
+            uri: prepared.uri,
+            originalName: prepared.originalName,
+            contentType: prepared.contentType,
+            ...(capturedAt ? { capturedAt } : {}),
+          });
+          runtime.setStocktake(latest);
+          retained += 1;
+        } finally {
+          prepared.release();
+        }
+      }
+    } catch (error) {
+      uploadError = error;
     }
+    if (latest) {
+      const label = stocktakeObservationViewLabel(viewType);
+      runtime.setMessage(uploadError
+        ? `${retained} of ${result.assets.length} ${label.toLowerCase()} stocktake photos retained. Check retained photos before retrying.`
+        : `${label} stocktake photo${retained === 1 ? "" : "s"} retained`);
+      if (reanalyze) {
+        try {
+          await runtime.reanalyzeStocktakePhotos?.(latest);
+        } catch (error) {
+          if (!uploadError) uploadError = error;
+        }
+      }
+    }
+    if (uploadError) throw uploadError;
   }
 
   async function chooseObservation(
