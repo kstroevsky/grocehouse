@@ -32,6 +32,14 @@ function photoQuantityLabel(proposal: StocktakePhotoAnalysis["proposals"][number
   return `${quantity(proposal.quantity.value, proposal.quantity.unit)} · ${proposal.quantity.status}`;
 }
 
+function filterCatalogProducts(products: readonly ProductOption[], search: string): ProductOption[] {
+  const term = search.trim().toLocaleLowerCase();
+  return products.filter((product) => (
+    !term || product.displayName.toLocaleLowerCase().includes(term)
+    || (product.barcode ?? "").includes(term)
+  ));
+}
+
 export function StocktakeScreen(props: {
   stocktake: StocktakeSession;
   analysis: StocktakePhotoAnalysis | null;
@@ -89,6 +97,9 @@ export function StocktakeScreen(props: {
     unit: "piece" | "g" | "ml";
     locationInput: string;
     evidenceObservationIds: string[];
+    productId: string | null;
+    catalogSearch: string;
+    showCatalogPicker: boolean;
   } | null>(null);
   const [foundQuantityRevision, setFoundQuantityRevision] = useState<{
     stocktakeId: string;
@@ -126,12 +137,8 @@ export function StocktakeScreen(props: {
     : Number.NaN;
   const validRevisedFoundQuantity = Number.isFinite(revisedFoundQuantity)
     && revisedFoundQuantity > 0 && revisedFoundQuantity <= 1_000_000_000;
-  const foundProductSearch = foundProductRevision?.search.trim().toLocaleLowerCase() ?? "";
-  const matchingCatalogProducts = (props.products ?? []).filter((product) => (
-    !foundProductSearch
-    || product.displayName.toLocaleLowerCase().includes(foundProductSearch)
-    || (product.barcode ?? "").includes(foundProductSearch)
-  ));
+  const matchingCatalogProducts = filterCatalogProducts(props.products ?? [], foundProductRevision?.search ?? "");
+  const matchingFoundCatalogProducts = filterCatalogProducts(props.products ?? [], foundDraft?.catalogSearch ?? "");
   const revisionItem = revision?.stocktakeId === props.stocktake.id
     ? props.stocktake.items.find((item) => item.id === revision.itemId && item.state !== "unseen")
     : undefined;
@@ -525,6 +532,9 @@ export function StocktakeScreen(props: {
                         quantityInput: proposal.quantity.status === "observed" ? String(proposal.quantity.value) : "",
                         unit: proposal.quantity.status === "unknown" ? "piece" : proposal.quantity.unit,
                         locationInput: props.stocktake.locationScope ?? "",
+                        productId: null,
+                        catalogSearch: "",
+                        showCatalogPicker: false,
                         evidenceObservationIds: overlapProposals.length > 1
                           ? [...new Set(overlapProposals.flatMap((candidate) => candidate.evidenceObservationIds))].slice(0, 20)
                           : proposal.evidenceObservationIds,
@@ -569,6 +579,61 @@ export function StocktakeScreen(props: {
                         style={styles.productSearch}
                         editable={!props.busy}
                       />
+                      {(props.products?.length ?? 0) > 0 ? (
+                        <View style={{ gap: 6 }}>
+                          <Text style={styles.note}>
+                            Catalog product · {activeFoundDraft.productId
+                              ? (props.products?.find((product) => product.id === activeFoundDraft.productId)?.displayName
+                                ?? activeFoundDraft.productId)
+                              : "Unlinked"}. An existing catalog product is optional. Pantry updates on Apply.
+                          </Text>
+                          <Button
+                            label={`Choose catalog product for ${proposal.displayName}`}
+                            secondary
+                            disabled={props.busy}
+                            onPress={() => setFoundDraft((current) => current && {
+                              ...current, showCatalogPicker: !current.showCatalogPicker, catalogSearch: "",
+                            })}
+                          />
+                          {activeFoundDraft.showCatalogPicker ? (
+                            <View style={{ gap: 6 }}>
+                              <TextInput
+                                accessibilityLabel={`Search catalog for new stock ${proposal.displayName}`}
+                                placeholder="Search catalog name or barcode"
+                                value={activeFoundDraft.catalogSearch}
+                                onChangeText={(catalogSearch) => setFoundDraft((current) => current && { ...current, catalogSearch })}
+                                style={styles.productSearch}
+                                editable={!props.busy}
+                              />
+                              <Text style={styles.note}>Showing {Math.min(10, matchingFoundCatalogProducts.length)} of {matchingFoundCatalogProducts.length} catalog products</Text>
+                              {matchingFoundCatalogProducts.slice(0, 10).map((product) => (
+                                <Pressable
+                                  key={product.id}
+                                  accessibilityRole="button"
+                                  accessibilityLabel={`Select ${product.displayName} for new stock ${proposal.displayName}`}
+                                  accessibilityState={{ disabled: props.busy, selected: activeFoundDraft.productId === product.id }}
+                                  disabled={props.busy}
+                                  style={styles.choiceButton}
+                                  onPress={() => setFoundDraft((current) => current && {
+                                    ...current, productId: product.id, showCatalogPicker: false,
+                                  })}
+                                >
+                                  <Text style={styles.strong}>{product.displayName}</Text>
+                                  <Text style={styles.note}>{product.kind}{product.barcode ? ` · ${product.barcode}` : ""}</Text>
+                                </Pressable>
+                              ))}
+                            </View>
+                          ) : null}
+                          {activeFoundDraft.productId ? (
+                            <Button
+                              label={`Clear catalog selection for ${proposal.displayName}`}
+                              secondary
+                              disabled={props.busy}
+                              onPress={() => setFoundDraft((current) => current && { ...current, productId: null })}
+                            />
+                          ) : null}
+                        </View>
+                      ) : null}
                       <Button
                         label={`Add ${proposal.displayName} to stocktake review`}
                         disabled={props.busy || activeFoundDraft.displayName.trim().length === 0
@@ -582,6 +647,7 @@ export function StocktakeScreen(props: {
                             sourceProposalId: draft.sourceProposalId,
                             ...(draft.overlapGroupId ? { overlapGroupId: draft.overlapGroupId } : {}),
                             displayName: draft.displayName.trim(),
+                            ...(draft.productId ? { productId: draft.productId } : {}),
                             countedQuantity: Number(draft.quantityInput.replace(",", ".")),
                             unit: draft.unit,
                             ...(draft.locationInput.trim() ? { location: draft.locationInput.trim() } : {}),

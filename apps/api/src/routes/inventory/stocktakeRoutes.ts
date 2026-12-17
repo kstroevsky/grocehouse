@@ -349,7 +349,9 @@ export function registerStocktakeRoutes(
       }
       if (body.productId) {
         const product = await tx.query<{ id: string } & Record<string, unknown>>(
-          `SELECT id FROM products WHERE id=$1 AND (owner_household_id IS NULL OR owner_household_id=$2)`,
+          `SELECT id FROM products
+            WHERE id=$1 AND id NOT LIKE 'ocr:%' AND id NOT LIKE 'fixture:%'
+              AND (owner_household_id IS NULL OR owner_household_id=$2)`,
           [body.productId, access.householdId],
         );
         if (!product.rows[0]) throw apiError(404, "Product is unavailable to this household");

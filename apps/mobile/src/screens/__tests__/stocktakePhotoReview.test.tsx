@@ -83,6 +83,74 @@ test("an unmatched photo product can be reviewed as new stock without booking in
   expect(onApply).not.toHaveBeenCalled();
 });
 
+test("initial photo finding review can select a catalog product by barcode and retry without applying inventory", async () => {
+  const foundAnalysis: StocktakePhotoAnalysis = {
+    proposals: [{ ...analysis.proposals[0]!, proposalId: "catalog-pear-photo", displayName: "Pear from photo",
+      stocktakeItemId: undefined, quantity: { status: "observed", value: 2, unit: "piece" } }],
+    followUps: [],
+  };
+  const onAddFoundItem = jest.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+  const onApply = jest.fn();
+  render(<StocktakeScreen
+    stocktake={{ ...stocktake, items: [] }} analysis={foundAnalysis} openableLotIds={[]}
+    products={[
+      { id: "catalog-pear", kind: "generic", displayName: "Conference pear" },
+      { id: "catalog-juice", kind: "packaged", displayName: "Pear juice", barcode: "4001234567890" },
+    ]}
+    input="" busy={false} message={null} error={null}
+    onInputChange={jest.fn()} onReviewItem={jest.fn()} onApply={onApply}
+    onMarkOpened={jest.fn()} onOpenProductDetail={jest.fn()} onAnalyzePhotos={jest.fn()}
+    onResolveBarcode={jest.fn()} onChooseObservation={jest.fn()} onTakeObservation={jest.fn()}
+    onCancel={jest.fn()} onBack={jest.fn()}
+    nextFoundItemId={() => "found-catalog-create-01"} onAddFoundItem={onAddFoundItem}
+  />);
+
+  fireEvent.press(screen.getByRole("button", { name: "Review Pear from photo as a new stock item" }));
+  expect(screen.getByText(/Catalog product · Unlinked/)).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Choose catalog product for Pear from photo" }));
+  fireEvent.changeText(screen.getByLabelText("Search catalog for new stock Pear from photo"), "400123");
+  expect(screen.getByText("Showing 1 of 1 catalog products")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Select Pear juice for new stock Pear from photo" }));
+  expect(screen.getByText(/Catalog product · Pear juice/)).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Add Pear from photo to stocktake review" }));
+  await waitFor(() => expect(onAddFoundItem).toHaveBeenCalledWith({
+    clientItemId: "found-catalog-create-01", sourceProposalId: "catalog-pear-photo",
+    displayName: "Pear from photo", productId: "catalog-juice", countedQuantity: 2,
+    unit: "piece", evidenceObservationIds: ["front-view"],
+  }));
+  expect(screen.getByText(/Catalog product · Pear juice/)).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Add Pear from photo to stocktake review" }));
+  await waitFor(() => expect(onAddFoundItem).toHaveBeenCalledTimes(2));
+  expect(onApply).not.toHaveBeenCalled();
+});
+
+test("initial photo finding review can clear a catalog selection before submission", async () => {
+  const onAddFoundItem = jest.fn(async () => true);
+  render(<StocktakeScreen
+    stocktake={{ ...stocktake, items: [] }} analysis={{
+      proposals: [{ ...analysis.proposals[0]!, proposalId: "unlinked-pear", displayName: "Pear from photo",
+        stocktakeItemId: undefined, quantity: { status: "observed", value: 1, unit: "piece" } }],
+      followUps: [],
+    }} products={[{ id: "catalog-pear", kind: "generic", displayName: "Conference pear" }]}
+    openableLotIds={[]} input="" busy={false} message={null} error={null}
+    onInputChange={jest.fn()} onReviewItem={jest.fn()} onApply={jest.fn()}
+    onMarkOpened={jest.fn()} onOpenProductDetail={jest.fn()} onAnalyzePhotos={jest.fn()}
+    onResolveBarcode={jest.fn()} onChooseObservation={jest.fn()} onTakeObservation={jest.fn()}
+    onCancel={jest.fn()} onBack={jest.fn()}
+    nextFoundItemId={() => "found-clear-create-01"} onAddFoundItem={onAddFoundItem}
+  />);
+  fireEvent.press(screen.getByRole("button", { name: "Review Pear from photo as a new stock item" }));
+  fireEvent.press(screen.getByRole("button", { name: "Choose catalog product for Pear from photo" }));
+  fireEvent.press(screen.getByRole("button", { name: "Select Conference pear for new stock Pear from photo" }));
+  fireEvent.press(screen.getByRole("button", { name: "Clear catalog selection for Pear from photo" }));
+  fireEvent.press(screen.getByRole("button", { name: "Add Pear from photo to stocktake review" }));
+  await waitFor(() => expect(onAddFoundItem).toHaveBeenCalledWith({
+    clientItemId: "found-clear-create-01", sourceProposalId: "unlinked-pear",
+    displayName: "Pear from photo", countedQuantity: 1, unit: "piece",
+    evidenceObservationIds: ["front-view"],
+  }));
+});
+
 test("overlapping unmatched sightings share one reviewed addition and retain evidence from both views", async () => {
   const groupedAnalysis: StocktakePhotoAnalysis = {
     proposals: [{ ...analysis.proposals[0]!, proposalId: "pear-front", displayName: "Pear front",

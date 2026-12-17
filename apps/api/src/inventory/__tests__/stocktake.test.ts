@@ -669,6 +669,72 @@ test("reviewed found items link, change and clear visible catalog products witho
   assert.equal((await app.inject({ method: "PATCH", url, payload: change })).statusCode, 409);
 });
 
+test("found-item creation with a catalog product respects visibility and applies the linked identity once", async (context) => {
+  const { app, db } = await createHarness();
+  context.after(() => app.close());
+
+  const householdId = (await db.query<{ id: string } & Record<string, unknown>>(
+    "SELECT id FROM households LIMIT 1",
+  )).rows[0]!.id;
+  await db.query("INSERT INTO households(id, display_name) VALUES($1,$2)", ["household:create-other", "Other household"]);
+  for (const [id, owner] of [
+    ["product:create-shared", null],
+    ["product:create-private", householdId],
+    ["product:create-other", "household:create-other"],
+    ["ocr:create-internal", null],
+    ["fixture:create-internal", null],
+  ] as const) {
+    await db.query("INSERT INTO products(id, kind, display_name, owner_household_id) VALUES($1,'generic',$2,$3)",
+      [id, id, owner]);
+  }
+  const session = await createStocktake(app, "create-linked-stock-01", "Fridge");
+  assert.equal((await uploadStocktakeObservation(app, session.id, "catalog-found-view", jpegBytes("photo"))).statusCode, 200);
+  const url = `/stocktakes/${session.id}/found-items`;
+  const body = {
+    clientItemId: "catalog-found-client", sourceProposalId: "catalog-found-photo",
+    displayName: "Photo finding", countedQuantity: 2, unit: "piece", location: "Fridge",
+    evidenceObservationIds: ["catalog-found-view"],
+  };
+  for (const productId of ["product:create-other", "ocr:create-internal", "fixture:create-internal", "product:missing"]) {
+    const rejected = await app.inject({ method: "POST", url, payload: { ...body, productId } });
+    assert.equal(rejected.statusCode, 404, rejected.body);
+    const loaded = await app.inject({ method: "GET", url: `/stocktakes/${session.id}` });
+    assert.deepEqual(loaded.json<{ stocktake: { foundItems: unknown[] } }>().stocktake.foundItems, []);
+  }
+  assert.equal((await app.inject({ method: "POST", url, payload: {
+    ...body, productId: "",
+  } })).statusCode, 400);
+
+  const linked = { ...body, productId: "product:create-private" };
+  const created = await app.inject({ method: "POST", url, payload: linked });
+  assert.equal(created.statusCode, 200, created.body);
+  assert.equal((await app.inject({ method: "POST", url, payload: linked })).statusCode, 200);
+  assert.equal((await app.inject({ method: "POST", url, payload: {
+    ...linked, productId: "product:create-shared",
+  } })).statusCode, 409);
+  const found = created.json<{ stocktake: { foundItems: Array<Record<string, unknown>> } }>().stocktake.foundItems;
+  assert.equal(found.length, 1);
+  assert.equal(found[0]?.productId, linked.productId);
+  assert.equal(found[0]?.countedQuantity, 2);
+  assert.deepEqual(found[0]?.evidenceObservationIds, body.evidenceObservationIds);
+  assert.deepEqual((await app.inject({ method: "GET", url: "/pantry" })).json<{ pantry: unknown[] }>().pantry, []);
+
+  const applyUrl = `/stocktakes/${session.id}/apply`;
+  const operationId = "stocktake-apply:create-linked-stock-01";
+  assert.equal((await app.inject({ method: "POST", url: applyUrl, payload: { operationId } })).statusCode, 200);
+  assert.equal((await app.inject({ method: "POST", url: applyUrl, payload: { operationId } })).statusCode, 200);
+  const lots = await db.query<{ product_id: string; remaining_quantity: number | string; location: string } & Record<string, unknown>>(
+    "SELECT product_id, remaining_quantity, location FROM stock_lots WHERE household_id=$1", [householdId],
+  );
+  assert.deepEqual(lots.rows.map(({ product_id, remaining_quantity, location }) => ({
+    productId: product_id, quantity: Number(remaining_quantity), location,
+  })), [{ productId: "product:create-private", quantity: 2, location: "Fridge" }]);
+  const movements = await db.query<{ count: number | string } & Record<string, unknown>>(
+    "SELECT count(*)::int AS count FROM stock_movements WHERE metadata->>'source'='stocktake_found'",
+  );
+  assert.equal(Number(movements.rows[0]?.count), 1);
+});
+
 test("reviewed photo-only stock is durable, applied once, and recorded as a traceable correction", async (context) => {
   const { app, db } = await createHarness();
   context.after(() => app.close());
