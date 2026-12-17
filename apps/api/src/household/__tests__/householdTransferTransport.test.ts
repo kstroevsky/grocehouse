@@ -3,7 +3,8 @@ import { createHash } from "node:crypto";
 import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
+import type { ShoppingCommand } from "@groceries/contracts";
 import { canonicalJson } from "../../canonicalJson.js";
 import type { Database } from "../../db/client.js";
 import { createLocalReceiptMediaStore, type ReceiptMediaStore } from "../../receipts/receiptMediaStore.js";
@@ -1195,4 +1196,289 @@ test("shopping archive preserves partial compound commands for independent repla
   for (const table of ["stock_lots", "stock_movements", "purchases", "price_observations"]) {
     assert.deepEqual((await target.db.query(`SELECT * FROM ${table}`)).rows, []);
   }
+});
+
+async function shoppingArchiveHarness(context: TestContext) {
+  const sourceRoot = await mkdtemp(join(tmpdir(), "groceries-shopping-v5-source-"));
+  const targetRoot = await mkdtemp(join(tmpdir(), "groceries-shopping-v5-target-"));
+  const source = await createTestServer({ routeDependencies: { householdTransferStore: createLocalHouseholdTransferStore(sourceRoot) } });
+  const target = await createTestServer({ routeDependencies: { householdTransferStore: createLocalHouseholdTransferStore(targetRoot) } });
+  context.after(async () => {
+    await source.app.close();
+    await target.app.close();
+    await Promise.all([
+      rm(sourceRoot, { recursive: true, force: true }),
+      rm(targetRoot, { recursive: true, force: true }),
+    ]);
+  });
+  await seedAccess(source.db);
+  await seedAccess(target.db);
+
+  async function transfer(command: ShoppingCommand) {
+    const payloadJson = canonicalJson(command);
+    const pending = {
+      operationId: command.request.operationId,
+      kind: "shopping_command",
+      payloadJson,
+      payloadHash: pendingPayloadDigest(payloadJson),
+      eventAt: command.request.eventAt!,
+      state: "pending",
+      attempts: 2,
+      lastError: "Lost connection after sending Shopping request",
+      createdAt: seededAt,
+    };
+    const exported = await source.app.inject({
+      method: "POST", url: "/household/transfer/exports", headers: headers(),
+      payload: { pendingOperations: [pending] },
+    });
+    assert.equal(exported.statusCode, 200, exported.body);
+    const archive = await readExportArchive(source.app, exported.json<{ transfer: HouseholdTransferSessionDescriptor }>().transfer);
+    const staged = await stageImportArchive(target.app, archive);
+    const finalized = await target.app.inject({
+      method: "POST", url: `/household/transfer/imports/${staged.sessionId}/finalize`, headers: headers(),
+    });
+    assert.equal(finalized.statusCode, 200, finalized.body);
+    assert.deepEqual(finalized.json().result.pendingState, {
+      content: "mobile_outbox_v1", memberId, operations: [pending],
+    });
+    assert.deepEqual(JSON.parse(pending.payloadJson), command);
+    return pending;
+  }
+
+  return { source, target, transfer };
+}
+
+async function shoppingInventorySnapshot(db: Database) {
+  return Promise.all(["stock_lots", "stock_movements", "purchases", "price_observations"].map(
+    async (table) => (await db.query(`SELECT * FROM ${table} ORDER BY id`)).rows,
+  ));
+}
+
+async function replayShoppingTwice(
+  target: Awaited<ReturnType<typeof createTestServer>>,
+  method: "POST" | "PATCH" | "DELETE",
+  url: string,
+  request: ShoppingCommand["request"],
+) {
+  const replay = () => target.app.inject({ method, url, headers: headers(), payload: request });
+  const first = await replay();
+  assert.equal(first.statusCode, 200, first.body);
+  const repeated = await replay();
+  assert.equal(repeated.statusCode, 200, repeated.body);
+  assert.deepEqual(repeated.json().result, first.json().result);
+  return first.json().result;
+}
+
+async function assertTransferredShoppingLedger(db: Database, command: ShoppingCommand, derived = false) {
+  const ids = derived
+    ? [command.request.operationId, `${command.request.operationId}:refresh`]
+    : [command.request.operationId];
+  const rows = await db.query<{ client_operation_id: string; event_at: string }>(
+    "SELECT client_operation_id, original_event_at::text AS event_at FROM operation_intents WHERE household_id=$1 AND client_operation_id=ANY($2) ORDER BY client_operation_id",
+    [householdId, ids],
+  );
+  assert.deepEqual(rows.rows.map((row) => row.client_operation_id), ids.sort());
+  for (const row of rows.rows) assert.equal(new Date(row.event_at).toISOString(), command.request.eventAt);
+}
+
+test("Shopping V5 archive replays recipe ingredients with servings and overrides", async (context) => {
+  const { source, target, transfer } = await shoppingArchiveHarness(context);
+  const productId = "product:shopping-v5-recipe-milk";
+  const recipeId = "recipe:shopping-v5-milk";
+  await source.db.query("INSERT INTO products(id,kind,display_name,owner_household_id) VALUES($1,'generic','Milk',NULL)", [productId]);
+  const recipeUrl = `/recipes/${encodeURIComponent(recipeId)}/versions/1`;
+  const saved = await source.app.inject({ method: "PUT", url: recipeUrl, headers: headers(), payload: {
+    name: "Milk porridge", servings: 1,
+    ingredients: [{ id: "milk", kind: "product", productId, quantity: { value: 1, unit: "piece" } }],
+  } });
+  assert.equal(saved.statusCode, 200, saved.body);
+  const command: ShoppingCommand = {
+    action: "recipe", recipeId, recipeVersion: 1,
+    request: { operationId: "shopping-v5-recipe-transfer", eventAt: "2026-11-26T02:05:00.000Z", servings: 2,
+      overrides: [{ ingredientPath: ["milk"], quantity: { value: 3, unit: "piece" } }],
+    },
+  };
+  await transfer(command);
+  const importedRecipe = await target.app.inject({ method: "GET", url: recipeUrl, headers: headers() });
+  assert.equal(importedRecipe.statusCode, 200, importedRecipe.body);
+  const before = await shoppingInventorySnapshot(target.db);
+  const result = await replayShoppingTwice(target, "POST", `${recipeUrl}/shopping-intents`, command.request) as {
+    intents: Array<{ productId: string; quantity: unknown; origin: { kind: string; contributions: Array<Record<string, unknown>> } }>;
+  };
+  assert.equal(result.intents.length, 1);
+  assert.equal(result.intents[0]?.productId, productId);
+  assert.deepEqual(result.intents[0]?.quantity, { value: 3, unit: "piece" });
+  assert.equal(result.intents[0]?.origin.kind, "recipe");
+  assert.equal(result.intents[0]?.origin.contributions.length, 1);
+  assert.ok(JSON.stringify(result.intents[0]?.origin.contributions).includes(recipeId));
+  assert.deepEqual((await target.app.inject({ method: "GET", url: "/shopping/intents", headers: headers() })).json().intents, result.intents);
+  await assertTransferredShoppingLedger(target.db, command);
+  assert.deepEqual(await shoppingInventorySnapshot(target.db), before);
+});
+
+test("Shopping V5 archive replays a replacement linked to real depletion", async (context) => {
+  const { source, target, transfer } = await shoppingArchiveHarness(context);
+  const productId = "product:shopping-v5-eggs";
+  const lotId = "lot:shopping-v5-eggs";
+  await source.db.query("INSERT INTO products(id,kind,display_name,owner_household_id) VALUES($1,'generic','Eggs',NULL)", [productId]);
+  await source.db.query(
+    "INSERT INTO stock_lots(id,household_id,product_id,acquired_quantity,remaining_quantity,normalized_unit) VALUES($1,$2,$3,6,6,'piece')",
+    [lotId, householdId, productId],
+  );
+  const consumed = await source.app.inject({ method: "POST", url: `/lots/${encodeURIComponent(lotId)}/action`, headers: headers(), payload: {
+    operationId: "shopping-v5-stock-consumption", eventAt: "2026-11-26T02:00:00.000Z",
+    kind: "consume", expectedRemaining: 6, quantity: 2, unit: "piece",
+  } });
+  assert.equal(consumed.statusCode, 200, consumed.body);
+  const movementId = consumed.json<{ result: { movementId: string } }>().result.movementId;
+  const command: ShoppingCommand = {
+    action: "depletion", movementId,
+    request: { operationId: "shopping-v5-depletion-transfer", eventAt: "2026-11-26T02:06:00.000Z" },
+  };
+  await transfer(command);
+  const before = await shoppingInventorySnapshot(target.db);
+  assert.equal(before[0]?.length, 1);
+  assert.equal(before[1]?.length, 1);
+  const result = await replayShoppingTwice(target, "POST", `/movements/${encodeURIComponent(movementId)}/shopping-intent`, command.request) as {
+    intents: Array<{ productId: string; quantity: unknown; sourceMovementId: string; origin: { kind: string } }>;
+  };
+  assert.equal(result.intents.length, 1);
+  assert.equal(result.intents[0]?.productId, productId);
+  assert.deepEqual(result.intents[0]?.quantity, { value: 2, unit: "piece" });
+  assert.equal(result.intents[0]?.sourceMovementId, movementId);
+  assert.equal(result.intents[0]?.origin.kind, "depletion_event");
+  await assertTransferredShoppingLedger(target.db, command);
+  assert.deepEqual(await shoppingInventorySnapshot(target.db), before);
+});
+
+test("Shopping V5 archive replays resolution of an existing intent", async (context) => {
+  const { source, target, transfer } = await shoppingArchiveHarness(context);
+  const productId = "product:shopping-v5-resolve";
+  await source.db.query("INSERT INTO products(id,kind,display_name,owner_household_id) VALUES($1,'generic','Bread',NULL)", [productId]);
+  const created = await source.app.inject({ method: "POST", url: "/shopping/intents", headers: headers(), payload: {
+    operationId: "shopping-v5-resolve-seed", productId, eventAt: "2026-11-26T02:00:00.000Z",
+  } });
+  assert.equal(created.statusCode, 200, created.body);
+  const intentId = created.json<{ result: { intents: Array<{ id: string }> } }>().result.intents[0]!.id;
+  const command: ShoppingCommand = {
+    action: "resolve", intentId,
+    request: { operationId: "shopping-v5-resolve-transfer", eventAt: "2026-11-26T02:07:00.000Z", resolution: "completed" },
+  };
+  await transfer(command);
+  const before = await shoppingInventorySnapshot(target.db);
+  const result = await replayShoppingTwice(target, "POST", `/shopping/intents/${encodeURIComponent(intentId)}/resolve`, command.request) as {
+    intent: { id: string; state: string; resolution: string; resolvedByMemberId: string };
+  };
+  assert.equal(result.intent.id, intentId);
+  assert.equal(result.intent.state, "resolved");
+  assert.equal(result.intent.resolution, "completed");
+  assert.equal(result.intent.resolvedByMemberId, memberId);
+  const active = await target.app.inject({ method: "GET", url: "/shopping/intents", headers: headers() });
+  assert.deepEqual(active.json().intents, []);
+  const history = await target.app.inject({ method: "GET", url: "/shopping/intents?includeResolved=true", headers: headers() });
+  assert.deepEqual(history.json().intents, [result.intent]);
+  await assertTransferredShoppingLedger(target.db, command);
+  assert.deepEqual(await shoppingInventorySnapshot(target.db), before);
+});
+
+test("Shopping V5 archive replays an edit with its exact optimistic-lock timestamp", async (context) => {
+  const { source, target, transfer } = await shoppingArchiveHarness(context);
+  const productId = "product:shopping-v5-edit";
+  await source.db.query("INSERT INTO products(id,kind,display_name,owner_household_id) VALUES($1,'generic','Bread',NULL)", [productId]);
+  const created = await source.app.inject({ method: "POST", url: "/shopping/intents", headers: headers(), payload: {
+    operationId: "shopping-v5-edit-seed", productId, quantity: { value: 1, unit: "piece" },
+    note: "Original", eventAt: "2026-11-26T02:00:00.000Z",
+  } });
+  assert.equal(created.statusCode, 200, created.body);
+  const current = created.json<{ result: { intents: Array<{ id: string; updatedAt: string }> } }>().result.intents[0]!;
+  const command: ShoppingCommand = {
+    action: "edit", intentId: current.id,
+    request: { operationId: "shopping-v5-edit-transfer", eventAt: "2026-11-26T02:08:00.000Z",
+      expectedUpdatedAt: current.updatedAt, quantity: { value: 3, unit: "piece" }, note: "Three loaves",
+    },
+  };
+  await transfer(command);
+  const imported = await target.app.inject({ method: "GET", url: "/shopping/intents", headers: headers() });
+  assert.equal(imported.json().intents[0]?.updatedAt, command.request.expectedUpdatedAt);
+  const before = await shoppingInventorySnapshot(target.db);
+  const result = await replayShoppingTwice(target, "PATCH", `/shopping/intents/${encodeURIComponent(current.id)}`, command.request) as {
+    intent: { id: string; updatedAt: string; quantity: unknown; origin: { note: string } };
+  };
+  assert.equal(result.intent.id, current.id);
+  assert.deepEqual(result.intent.quantity, { value: 3, unit: "piece" });
+  assert.equal(result.intent.origin.note, "Three loaves");
+  assert.notEqual(result.intent.updatedAt, current.updatedAt);
+  await assertTransferredShoppingLedger(target.db, command);
+  assert.deepEqual(await shoppingInventorySnapshot(target.db), before);
+});
+
+test("Shopping V5 archive removing a rule resolves its active minimum-stock intent", async (context) => {
+  const { source, target, transfer } = await shoppingArchiveHarness(context);
+  const productId = "product:shopping-v5-remove-rule";
+  await source.db.query("INSERT INTO products(id,kind,display_name,owner_household_id) VALUES($1,'generic','Milk',NULL)", [productId]);
+  const ruleUrl = `/products/${encodeURIComponent(productId)}/minimum-stock`;
+  const saved = await source.app.inject({ method: "PUT", url: ruleUrl, headers: headers(), payload: {
+    operationId: "shopping-v5-remove-seed-rule", eventAt: "2026-11-26T02:00:00.000Z",
+    minimum: { value: 2, unit: "piece" }, target: { value: 5, unit: "piece" },
+  } });
+  assert.equal(saved.statusCode, 200, saved.body);
+  const initialRefresh = await source.app.inject({ method: "POST", url: "/shopping/minimum-stock/refresh", headers: headers(), payload: {
+    operationId: "shopping-v5-remove-seed-refresh", eventAt: "2026-11-26T02:01:00.000Z",
+  } });
+  assert.equal(initialRefresh.statusCode, 200, initialRefresh.body);
+  const intentId = initialRefresh.json<{ result: { intents: Array<{ id: string }> } }>().result.intents[0]!.id;
+  const command: ShoppingCommand = {
+    action: "remove_rule", productId,
+    request: { operationId: "shopping-v5-remove-rule-transfer", eventAt: "2026-11-26T02:09:00.000Z" },
+  };
+  await transfer(command);
+  const before = await shoppingInventorySnapshot(target.db);
+  const result = await replayShoppingTwice(target, "DELETE", ruleUrl, command.request) as {
+    deleted: boolean; resolvedIntentIds: string[];
+  };
+  assert.equal(result.deleted, true);
+  assert.deepEqual(result.resolvedIntentIds, [intentId]);
+  await replayShoppingTwice(target, "POST", "/shopping/minimum-stock/refresh", {
+    operationId: `${command.request.operationId}:refresh`, eventAt: command.request.eventAt,
+  });
+  const rules = await target.app.inject({ method: "GET", url: "/shopping/minimum-stock-rules", headers: headers() });
+  assert.deepEqual(rules.json().rules, []);
+  const active = await target.app.inject({ method: "GET", url: "/shopping/intents", headers: headers() });
+  assert.deepEqual(active.json().intents, []);
+  const history = await target.app.inject({ method: "GET", url: "/shopping/intents?includeResolved=true", headers: headers() });
+  assert.equal(history.json().intents[0]?.id, intentId);
+  assert.equal(history.json().intents[0]?.resolution, "no_longer_needed");
+  await assertTransferredShoppingLedger(target.db, command, true);
+  assert.deepEqual(await shoppingInventorySnapshot(target.db), before);
+});
+
+test("Shopping V5 archive refresh derives an unmet minimum-stock requirement", async (context) => {
+  const { source, target, transfer } = await shoppingArchiveHarness(context);
+  const productId = "product:shopping-v5-refresh";
+  await source.db.query("INSERT INTO products(id,kind,display_name,owner_household_id) VALUES($1,'generic','Milk',NULL)", [productId]);
+  await source.db.query(
+    "INSERT INTO stock_lots(id,household_id,product_id,acquired_quantity,remaining_quantity,normalized_unit) VALUES($1,$2,$3,1,1,'piece')",
+    ["lot:shopping-v5-refresh", householdId, productId],
+  );
+  const ruleUrl = `/products/${encodeURIComponent(productId)}/minimum-stock`;
+  const saved = await source.app.inject({ method: "PUT", url: ruleUrl, headers: headers(), payload: {
+    operationId: "shopping-v5-refresh-seed-rule", eventAt: "2026-11-26T02:00:00.000Z",
+    minimum: { value: 2, unit: "piece" }, target: { value: 5, unit: "piece" },
+  } });
+  assert.equal(saved.statusCode, 200, saved.body);
+  const command: ShoppingCommand = {
+    action: "refresh", request: { operationId: "shopping-v5-refresh-transfer", eventAt: "2026-11-26T02:10:00.000Z" },
+  };
+  await transfer(command);
+  const before = await shoppingInventorySnapshot(target.db);
+  const result = await replayShoppingTwice(target, "POST", "/shopping/minimum-stock/refresh", command.request) as {
+    intents: Array<{ productId: string; quantity: unknown; origin: { kind: string } }>;
+  };
+  assert.equal(result.intents.length, 1);
+  assert.equal(result.intents[0]?.productId, productId);
+  assert.deepEqual(result.intents[0]?.quantity, { value: 4, unit: "piece" });
+  assert.equal(result.intents[0]?.origin.kind, "minimum_stock");
+  assert.deepEqual((await target.app.inject({ method: "GET", url: "/shopping/intents", headers: headers() })).json().intents, result.intents);
+  await assertTransferredShoppingLedger(target.db, command);
+  assert.deepEqual(await shoppingInventorySnapshot(target.db), before);
 });
