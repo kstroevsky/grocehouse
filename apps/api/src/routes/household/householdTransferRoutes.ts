@@ -378,11 +378,21 @@ export function registerHouseholdTransferRoutes(
         if (!object || !(object.bytesBase64 instanceof StagedRetainedMediaPayload)) {
           throw apiError(404, "Pending media not found");
         }
+        const responseAbort = new AbortController();
+        let responseFinished = false;
+        reply.raw.once("finish", () => {
+          responseFinished = true;
+        });
+        reply.raw.once("close", () => {
+          if (!responseFinished) {
+            responseAbort.abort(new Error("Pending media response was closed before completion"));
+          }
+        });
         return reply
           .type("application/octet-stream")
           .header("content-length", String(payload.sizeBytes))
           .header("cache-control", "no-store")
-          .send(Readable.from(streamStagedRetainedMedia(archive, object.bytesBase64)));
+          .send(Readable.from(streamStagedRetainedMedia(archive, object.bytesBase64, responseAbort.signal)));
       } catch (error) {
         transferError(apiError, error);
       }

@@ -49,6 +49,12 @@ function testHouseholdTransferBucket(): CloudflareWorkerEnv["HOUSEHOLD_TRANSFER"
       if (!bytes) return null;
       return {
         size: bytes.byteLength,
+        body: new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(bytes.slice());
+            controller.close();
+          },
+        }),
         async arrayBuffer() {
           return bytes.slice().buffer as ArrayBuffer;
         },

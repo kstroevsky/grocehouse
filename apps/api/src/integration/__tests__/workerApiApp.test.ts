@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import test from "node:test";
 import type { ReceiptDraft } from "@groceries/domain";
 import { edekaReceipt } from "@groceries/testing";
@@ -6,11 +7,26 @@ import type { Database } from "../../db/database.js";
 import { requiredMigrationNames } from "../../db/migrationManifest.js";
 import { createTestDatabase } from "../../db/testDatabase.js";
 import type { AccessContext } from "../../household/accessContext.js";
+import { HOUSEHOLD_BACKUP_KIND } from "../../household/householdBackup.js";
+import {
+  HOUSEHOLD_TRANSFER_FORMAT_VERSION,
+  HOUSEHOLD_TRANSFER_MEDIA_CONTENT,
+  HOUSEHOLD_TRANSFER_TABLES,
+  decodeHouseholdTransferBackup,
+  householdTransferPendingMediaDescriptors,
+  streamHouseholdTransferBackup,
+} from "../../household/householdTransferBackup.js";
+import { createHouseholdTransferPendingState } from "../../household/householdTransferPendingState.js";
+import { readHouseholdTransferJson } from "../../household/householdTransferImportJson.js";
+import type {
+  HouseholdTransferImportReader,
+  HouseholdTransferStore,
+} from "../../household/householdTransferStoreShared.js";
 import { issueHouseholdSession } from "../../household/sessionAccess.js";
 import type { P1RouteDependencies } from "../../p1.js";
 import { createObjectReceiptMediaStore } from "../../receipts/receiptObjectMediaStore.js";
 import { pngUploadBytes } from "../../testing/receiptImageFixtures.js";
-import { createWorkerApiApp } from "../../workerApiApp.js";
+import { createWorkerApiApp, workerResponseHasBody } from "../../workerApiApp.js";
 
 const access: AccessContext = {
   householdId: "household:worker-api",
@@ -99,6 +115,213 @@ function extractedDraft(draftId: string): ReceiptDraft {
     lines: edekaReceipt.lines.map((line) => ({ ...line })),
   };
 }
+
+const pendingMediaOperationId = "worker-pending-media-001";
+const pendingMediaSessionId = "f4f3d9b4-7f6a-4a2d-8a7f-4f4c8f4e3a21";
+
+function pendingPayloadHash(payloadJson: string): string {
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < payloadJson.length; index += 1) {
+    hash ^= payloadJson.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return `fnv1a32:${(hash >>> 0).toString(16).padStart(8, "0")}`;
+}
+
+function archiveChunks(
+  bytes: Buffer,
+  expectedDigest = createHash("sha256").update(bytes).digest("hex"),
+  chunkSize = 64 * 1024,
+): AsyncIterable<Buffer> {
+  return (async function* () {
+    const hash = createHash("sha256");
+    for (let offset = 0; offset < bytes.length;) {
+      const end = Math.min(offset + chunkSize, bytes.length);
+      const chunk = bytes.subarray(offset, end);
+      hash.update(chunk);
+      yield chunk;
+      offset = end;
+    }
+    assert.equal(hash.digest("hex"), expectedDigest, "staged archive reader verifies the complete archive digest");
+  })();
+}
+
+async function pendingMediaArchive(db: Database, media: Buffer) {
+  const sha256 = createHash("sha256").update(media).digest("hex");
+  const encoded = media.toString("base64");
+  const pendingState = createHouseholdTransferPendingState(access.memberId, [{
+    operationId: pendingMediaOperationId,
+    kind: "receipt_draft_create",
+    payloadJson: "{}",
+    payloadHash: pendingPayloadHash("{}"),
+    eventAt: "2026-12-17T00:00:00.000Z",
+    state: "pending",
+    attempts: 0,
+    lastError: null,
+    createdAt: "2026-12-17T00:00:00.000Z",
+  }]);
+  const archiveChunks: Buffer[] = [];
+  for await (const chunk of streamHouseholdTransferBackup(
+    db,
+    memoryReceiptMediaStore(),
+    access.householdId,
+    pendingState,
+    new Date("2026-12-17T00:00:00.000Z"),
+    [{
+      operationId: pendingMediaOperationId,
+      kind: "receipt_draft_create",
+      sha256,
+      sizeBytes: media.length,
+      bytesBase64: encoded,
+    }],
+  )) {
+    archiveChunks.push(chunk);
+  }
+  const archive = Buffer.concat(archiveChunks);
+  const archiveSha256 = createHash("sha256").update(archive).digest("hex");
+  const encodedStart = archive.indexOf(Buffer.from(encoded));
+  assert.notEqual(encodedStart, -1);
+  return {
+    archive,
+    archiveSha256,
+    start: encodedStart,
+    end: encodedStart + encoded.length,
+    sizeBytes: media.length,
+    sha256,
+    media,
+  };
+}
+
+function pendingMediaUrl(fixture: Awaited<ReturnType<typeof pendingMediaArchive>>): string {
+  return `https://worker.example/household/transfer/imports/${pendingMediaSessionId}`
+    + `/pending-media/${pendingMediaOperationId}?start=${fixture.start}&end=${fixture.end}`
+    + `&sizeBytes=${fixture.sizeBytes}&sha256=${fixture.sha256}`;
+}
+
+function pendingMediaTestBytes(sizeBytes: number): Buffer {
+  const bytes = Buffer.allocUnsafe(sizeBytes);
+  for (let index = 0; index < bytes.length; index += 1) bytes[index] = (index * 37 + 11) & 0xff;
+  return bytes;
+}
+
+function pendingMediaTransferStore(
+  archive: Buffer,
+  readRange: HouseholdTransferImportReader["readRange"],
+  expectedArchiveSha256 = createHash("sha256").update(archive).digest("hex"),
+): HouseholdTransferStore {
+  return {
+    async openImport(householdId: string, sessionId: string) {
+      assert.equal(householdId, access.householdId);
+      assert.equal(sessionId, pendingMediaSessionId);
+      return {
+        sizeBytes: archive.length,
+        chunks: archiveChunks(archive, expectedArchiveSha256),
+        readRange,
+      };
+    },
+  } as unknown as HouseholdTransferStore;
+}
+
+function pendingMediaRangeReader(
+  archive: Buffer,
+  options: { pauseAfterFirstChunk?: boolean; corruptOffset?: number } = {},
+) {
+  let rangeChunksRead = 0;
+  let totalRangeChunks = 0;
+  let closed = false;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const readRange: HouseholdTransferImportReader["readRange"] = (rangeStart, rangeEnd, signal) => (async function* () {
+    try {
+      totalRangeChunks = Math.ceil((rangeEnd - rangeStart) / (64 * 1024));
+      let offset = rangeStart;
+      while (offset < rangeEnd) {
+        signal?.throwIfAborted();
+        const next = Math.min(offset + 64 * 1024, rangeEnd);
+        const chunk = Buffer.from(archive.subarray(offset, next));
+        if (options.corruptOffset !== undefined && options.corruptOffset >= offset && options.corruptOffset < next) {
+          const index = options.corruptOffset - offset;
+          chunk[index] = chunk[index] === 0x41 ? 0x42 : 0x41;
+        }
+        rangeChunksRead += 1;
+        yield chunk;
+        offset = next;
+        if (rangeChunksRead === 1 && options.pauseAfterFirstChunk) {
+          if (signal) {
+            signal.throwIfAborted();
+            let abort!: () => void;
+            try {
+              await Promise.race([
+                gate,
+                new Promise<void>((resolve) => {
+                  abort = () => resolve();
+                  signal.addEventListener("abort", abort, { once: true });
+                }),
+              ]);
+              signal.throwIfAborted();
+            } finally {
+              signal.removeEventListener("abort", abort);
+            }
+          } else {
+            await gate;
+          }
+        }
+      }
+    } finally {
+      closed = true;
+    }
+  })();
+  return {
+    readRange,
+    release,
+    get rangeChunksRead() { return rangeChunksRead; },
+    get totalRangeChunks() { return totalRangeChunks; },
+    get closed() { return closed; },
+  };
+}
+
+async function waitForRangeReaderClose(state: ReturnType<typeof pendingMediaRangeReader>): Promise<void> {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    if (state.closed) return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.fail("pending-media archive range reader did not close");
+}
+
+async function waitForAppClose(getCloseCount: () => number): Promise<void> {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    if (getCloseCount() === 1) return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.equal(getCloseCount(), 1, "Worker Fastify application closes exactly once");
+}
+
+async function waitForRangeReaderPause(state: ReturnType<typeof pendingMediaRangeReader>): Promise<void> {
+  let previousCount = state.rangeChunksRead;
+  let stableForMs = 0;
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    if (state.rangeChunksRead === previousCount) {
+      stableForMs += 10;
+      if (stableForMs >= 60) return;
+    } else {
+      previousCount = state.rangeChunksRead;
+      stableForMs = 0;
+    }
+  }
+  assert.fail("pending-media producer did not pause while the response consumer was idle");
+}
+
+test("Worker response body handling follows Fetch bodyless-response rules", () => {
+  assert.equal(workerResponseHasBody("HEAD", 200), false);
+  assert.equal(workerResponseHasBody("GET", 204), false);
+  assert.equal(workerResponseHasBody("GET", 205), false);
+  assert.equal(workerResponseHasBody("GET", 304), false);
+  assert.equal(workerResponseHasBody("GET", 200), true);
+  assert.equal(workerResponseHasBody("POST", 201), true);
+});
 
 test("Worker API preserves health and readiness payloads", async (context) => {
   const db = await createTestDatabase();
@@ -219,6 +442,242 @@ test("Worker API allows authenticated manual purchase without an extractor", asy
   assert.equal(result.draft.parser.provider, "manual-entry");
   assert.equal(result.draft.printedTotal, null);
   assert.deepEqual(await (await app.fetch(request(authorization))).json(), result);
+});
+
+test("pending-media archive fixture passes the production decoder and preserves its exact range", async (context) => {
+  const { db } = await authenticatedHarness();
+  context.after(() => db.close());
+  const fixture = await pendingMediaArchive(db, pendingMediaTestBytes(192 * 1024 + 1));
+  const archive = {
+    sizeBytes: fixture.archive.length,
+    chunks: archiveChunks(fixture.archive, fixture.archiveSha256),
+    async *readRange(start: number, end: number) {
+      yield fixture.archive.subarray(start, end);
+    },
+  };
+
+  const decoded = decodeHouseholdTransferBackup(
+    await readHouseholdTransferJson(archive),
+    access.householdId,
+  );
+  const [descriptor] = householdTransferPendingMediaDescriptors(decoded, access.memberId);
+  assert.ok(descriptor);
+  assert.equal(descriptor.operationId, pendingMediaOperationId);
+  assert.equal(descriptor.sizeBytes, fixture.sizeBytes);
+  assert.equal(descriptor.sha256, fixture.sha256);
+  assert.deepEqual(descriptor.archiveRange, { start: fixture.start, end: fixture.end });
+});
+
+test("Worker API streams pending media incrementally with backpressure and exact bytes", async (context) => {
+  const { db, authorization } = await authenticatedHarness();
+  context.after(() => db.close());
+  const fixture = await pendingMediaArchive(db, pendingMediaTestBytes(1024 * 1024 + 1));
+  const rangeReader = pendingMediaRangeReader(fixture.archive);
+  let closeCount = 0;
+  const app = createWorkerApiApp(db, {
+    requiredMigrationNames,
+    routeDependencies: routeDependencies({
+      householdTransferStore: pendingMediaTransferStore(
+        fixture.archive,
+        rangeReader.readRange,
+        fixture.archiveSha256,
+      ),
+    }),
+    onAppClose: () => { closeCount += 1; },
+  });
+
+  const response = await app.fetch(new Request(pendingMediaUrl(fixture), {
+    headers: { authorization },
+  }));
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("content-type"), "application/octet-stream");
+  assert.equal(response.headers.get("content-length"), String(fixture.sizeBytes));
+  assert.ok(rangeReader.rangeChunksRead > 0, "the first retained-media bytes are produced before fetch resolves");
+  assert.ok(
+    rangeReader.rangeChunksRead < rangeReader.totalRangeChunks,
+    "the response becomes available before the archive range reader reaches EOF",
+  );
+  assert.equal(rangeReader.closed, false);
+  assert.equal(closeCount, 0, "Fastify remains open while the response is being consumed");
+
+  await waitForRangeReaderPause(rangeReader);
+  const bufferedChunks = rangeReader.rangeChunksRead;
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(
+    rangeReader.rangeChunksRead,
+    bufferedChunks,
+    "the Worker adapter stops requesting source chunks once its response buffers are full",
+  );
+  assert.ok(bufferedChunks < rangeReader.totalRangeChunks, "the idle response does not drain the complete archive range");
+
+  assert.ok(response.body);
+  const received = await collectReceiptMediaBytes(response.body);
+  assert.deepEqual(received, fixture.media);
+  assert.equal(rangeReader.rangeChunksRead, rangeReader.totalRangeChunks);
+  await waitForRangeReaderClose(rangeReader);
+  await waitForAppClose(() => closeCount);
+  assert.equal(closeCount, 1, "Fastify shuts down exactly once after normal completion");
+  const databaseProbe = await db.query<{ value: number }>("SELECT 1 AS value");
+  assert.equal(databaseProbe.rows[0]?.value, 1, "closing the Worker Fastify app leaves its shared database usable");
+});
+
+test("Worker API response cancellation aborts pending-media reads and closes Fastify once", async (context) => {
+  const { db, authorization } = await authenticatedHarness();
+  context.after(() => db.close());
+  const fixture = await pendingMediaArchive(db, pendingMediaTestBytes(256 * 1024 + 1));
+  const rangeReader = pendingMediaRangeReader(fixture.archive, { pauseAfterFirstChunk: true });
+  let closeCount = 0;
+  const app = createWorkerApiApp(db, {
+    requiredMigrationNames,
+    routeDependencies: routeDependencies({
+      householdTransferStore: pendingMediaTransferStore(
+        fixture.archive,
+        rangeReader.readRange,
+        fixture.archiveSha256,
+      ),
+    }),
+    onAppClose: () => { closeCount += 1; },
+  });
+
+  const response = await app.fetch(new Request(pendingMediaUrl(fixture), {
+    headers: { authorization },
+  }));
+  assert.equal(response.status, 200);
+  assert.ok(response.body);
+  const reader = response.body.getReader();
+  const first = await reader.read();
+  assert.equal(first.done, false);
+  assert.ok(first.value && first.value.length > 0);
+  assert.equal(rangeReader.rangeChunksRead, 1);
+  assert.equal(rangeReader.closed, false);
+  assert.equal(closeCount, 0);
+
+  const cancellation = reader.cancel("Worker response consumer disconnected");
+  try {
+    await waitForRangeReaderClose(rangeReader);
+    await cancellation;
+  } finally {
+    rangeReader.release();
+    await cancellation.catch(() => undefined);
+  }
+  await waitForAppClose(() => closeCount);
+  assert.equal(closeCount, 1, "Fastify shuts down exactly once after cancellation");
+});
+
+test("Worker API propagates incoming request abort to pending-media reads", async (context) => {
+  const { db, authorization } = await authenticatedHarness();
+  context.after(() => db.close());
+  const fixture = await pendingMediaArchive(db, pendingMediaTestBytes(256 * 1024 + 1));
+  const rangeReader = pendingMediaRangeReader(fixture.archive, { pauseAfterFirstChunk: true });
+  const controller = new AbortController();
+  let closeCount = 0;
+  const app = createWorkerApiApp(db, {
+    requiredMigrationNames,
+    routeDependencies: routeDependencies({
+      householdTransferStore: pendingMediaTransferStore(
+        fixture.archive,
+        rangeReader.readRange,
+        fixture.archiveSha256,
+      ),
+    }),
+    onAppClose: () => { closeCount += 1; },
+  });
+
+  const response = await app.fetch(new Request(pendingMediaUrl(fixture), {
+    headers: { authorization },
+    signal: controller.signal,
+  }));
+  assert.ok(response.body);
+  const reader = response.body.getReader();
+  const first = await reader.read();
+  assert.equal(first.done, false);
+  controller.abort(new Error("Incoming Worker request was cancelled"));
+  try {
+    await waitForRangeReaderClose(rangeReader);
+  } finally {
+    rangeReader.release();
+    await reader.cancel().catch(() => undefined);
+  }
+  await waitForAppClose(() => closeCount);
+  assert.equal(closeCount, 1);
+});
+
+test("Worker API fails a pending-media stream before releasing its final bytes when the digest is wrong", async (context) => {
+  const { db, authorization } = await authenticatedHarness();
+  context.after(() => db.close());
+  const fixture = await pendingMediaArchive(db, pendingMediaTestBytes(256 * 1024 + 1));
+  const rangeReader = pendingMediaRangeReader(fixture.archive, {
+    corruptOffset: fixture.start + 8,
+  });
+  let closeCount = 0;
+  const app = createWorkerApiApp(db, {
+    requiredMigrationNames,
+    routeDependencies: routeDependencies({
+      householdTransferStore: pendingMediaTransferStore(
+        fixture.archive,
+        rangeReader.readRange,
+        fixture.archiveSha256,
+      ),
+    }),
+    onAppClose: () => { closeCount += 1; },
+  });
+
+  const response = await app.fetch(new Request(pendingMediaUrl(fixture), {
+    headers: { authorization },
+  }));
+  assert.equal(response.status, 200);
+  assert.ok(response.body);
+  const reader = response.body.getReader();
+  const received: Buffer[] = [];
+  let streamError: unknown;
+  try {
+    while (true) {
+      const next = await reader.read();
+      if (next.done) break;
+      received.push(Buffer.from(next.value));
+    }
+  } catch (error) {
+    streamError = error;
+  } finally {
+    reader.releaseLock();
+  }
+  assert.ok(streamError instanceof Error, "the Web response exposes the retained-media digest failure");
+  assert.ok(Buffer.concat(received).length < fixture.sizeBytes, "the final media bytes are withheld until SHA-256 succeeds");
+  await waitForRangeReaderClose(rangeReader);
+  await waitForAppClose(() => closeCount);
+  assert.equal(closeCount, 1);
+});
+
+test("Worker API rejects a corrupted transfer archive before opening its pending-media range", async (context) => {
+  const { db, authorization } = await authenticatedHarness();
+  context.after(() => db.close());
+  const fixture = await pendingMediaArchive(db, pendingMediaTestBytes(64 * 1024 + 1));
+  const corruptedArchive = Buffer.from(fixture.archive);
+  const exportedAt = corruptedArchive.indexOf(Buffer.from("2026-12-17T00:00:00.000Z"));
+  assert.notEqual(exportedAt, -1);
+  corruptedArchive[exportedAt] = 0x33;
+  const rangeReader = pendingMediaRangeReader(corruptedArchive);
+  let closeCount = 0;
+  const app = createWorkerApiApp(db, {
+    requiredMigrationNames,
+    routeDependencies: routeDependencies({
+      householdTransferStore: pendingMediaTransferStore(
+        corruptedArchive,
+        rangeReader.readRange,
+        fixture.archiveSha256,
+      ),
+    }),
+    onAppClose: () => { closeCount += 1; },
+  });
+
+  const response = await app.fetch(new Request(pendingMediaUrl(fixture), {
+    headers: { authorization },
+  }));
+  assert.equal(response.status, 400);
+  assert.equal(rangeReader.rangeChunksRead, 0, "unverified archive bytes are never reread as retained media");
+  await response.text();
+  await waitForAppClose(() => closeCount);
+  assert.equal(closeCount, 1);
 });
 
 test("Worker API carries authenticated receipt intake into the normal review route", async (context) => {

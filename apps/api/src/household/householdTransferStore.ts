@@ -131,7 +131,9 @@ export function createLocalHouseholdTransferStore(
   async function openImport(householdId: string, sessionId: string) {
     const metadata = await loadSession(householdId, sessionId, "import");
     const status = await importStatusFor(metadata);
-    return createImportReader(metadata, status, (index) => readFile(importChunkPath(sessionId, index)));
+    return createImportReader(metadata, status, (index, signal) => signal
+      ? readFile(importChunkPath(sessionId, index), { signal })
+      : readFile(importChunkPath(sessionId, index)));
   }
 
   const store: HouseholdTransferStore = {
