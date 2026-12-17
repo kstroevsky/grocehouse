@@ -1,6 +1,7 @@
 import {
   ApiRequestError,
   createShoppingIntent,
+  updateShoppingIntent,
   createRecipeShoppingIntents,
   createDepletionShoppingIntent,
   resolveShoppingIntent,
@@ -62,6 +63,7 @@ import type { PreparedReceiptImageUpload } from "../receipts/intake/receiptSourc
 
 interface MobileReplayTransportDependencies {
   createShoppingIntent: typeof createShoppingIntent;
+  updateShoppingIntent: typeof updateShoppingIntent;
   createRecipeShoppingIntents: typeof createRecipeShoppingIntents;
   createDepletionShoppingIntent: typeof createDepletionShoppingIntent;
   resolveShoppingIntent: typeof resolveShoppingIntent;
@@ -121,6 +123,7 @@ export function createMobileReplayTransport(
     shoppingCommand: async (command) => {
       switch (command.action) {
         case "create": await (overrides.createShoppingIntent ?? createShoppingIntent)(command.request); break;
+        case "edit": await (overrides.updateShoppingIntent ?? updateShoppingIntent)(command.intentId, command.request); break;
         case "recipe": await (overrides.createRecipeShoppingIntents ?? createRecipeShoppingIntents)(command.recipeId, command.recipeVersion, command.request); break;
         case "depletion": await (overrides.createDepletionShoppingIntent ?? createDepletionShoppingIntent)(command.movementId, command.request); break;
         case "resolve": await (overrides.resolveShoppingIntent ?? resolveShoppingIntent)(command.intentId, command.request); break;

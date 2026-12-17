@@ -13,6 +13,7 @@ import type {
   PantryItem,
   PriceHistoryItem,
   PurchaseItem,
+  ShoppingIntent,
 } from "../api";
 import { Button } from "../ui/appControls";
 import { styles } from "../ui/appStyles";
@@ -170,7 +171,10 @@ function historyItemKey(item: HistoryItem): string {
   return `movement:${item.id}`;
 }
 
-function renderHistoryItem(item: HistoryItem) {
+function renderHistoryItem(
+  item: HistoryItem,
+  options: { onAddReplacement?: (movementId: string) => void; busy?: boolean; reversedIds: ReadonlySet<string>; linkedIds: ReadonlySet<string> },
+) {
   if ("receiptDraftId" in item) {
     return (
       <View style={styles.card}>
@@ -199,6 +203,19 @@ function renderHistoryItem(item: HistoryItem) {
     <View style={styles.card}>
       <Text style={styles.strong}>{item.kind} · {item.displayName}</Text>
       <Text>{quantity(item.quantity, item.unit)}</Text>
+      {(["consume", "discard", "prepared_input"].includes(item.kind)
+        && !item.reversesMovementId && !options.reversedIds.has(item.id)) ? (
+        options.linkedIds.has(item.id) ? (
+          <Text style={styles.note}>Replacement already requested from this movement</Text>
+        ) : options.onAddReplacement ? (
+          <Button
+            label={`Add replacement for ${item.displayName} to Shopping`}
+            secondary
+            disabled={options.busy}
+            onPress={() => options.onAddReplacement?.(item.id)}
+          />
+        ) : null
+      ) : null}
     </View>
   );
 }
@@ -213,6 +230,13 @@ export function HistoryScreen(props: {
   purchases: PurchaseItem[];
   prices: PriceHistoryItem[];
   movements: MovementItem[];
+  shoppingIntents?: readonly ShoppingIntent[];
+  // Null means the complete (including resolved) source-link lookup has not succeeded.
+  linkedMovementIds?: readonly string[] | null;
+  busy?: boolean;
+  message?: string | null;
+  error?: string | null;
+  onAddReplacement?: (movementId: string) => void;
   statisticsOnly?: boolean;
   onBack: () => void;
 }) {
@@ -227,6 +251,12 @@ export function HistoryScreen(props: {
     { title: "Paid prices", data: props.prices as HistoryItem[] },
     { title: "Movements", data: props.movements as HistoryItem[] },
   ];
+  const reversedIds = new Set(props.movements.map((movement) => movement.reversesMovementId)
+    .filter((id): id is string => Boolean(id)));
+  const linkedIds = new Set(props.linkedMovementIds === undefined
+    ? (props.shoppingIntents ?? []).map((intent) => intent.sourceMovementId)
+      .filter((id): id is string => Boolean(id))
+    : (props.linkedMovementIds ?? []));
 
   return (
     <View style={styles.screen}>
@@ -241,6 +271,11 @@ export function HistoryScreen(props: {
         ListHeaderComponent={(
           <>
             <Text accessibilityRole="header" style={styles.title}>{props.statisticsOnly ? "Statistics" : "History"}</Text>
+            {props.message ? <Text style={styles.note}>{props.message}</Text> : null}
+            {props.error ? <Text style={styles.error}>{props.error}</Text> : null}
+            {!props.statisticsOnly && props.linkedMovementIds === null
+              ? <Text style={styles.note}>Checking existing replacement requests before offering new ones.</Text>
+              : null}
             {props.statistics || props.statisticsLoading || props.statisticsError ? (
               <View style={styles.card}>
                 <Text style={styles.sectionTitle}>Recorded statistics</Text>
@@ -544,7 +579,12 @@ export function HistoryScreen(props: {
         renderSectionHeader={({ section }) => (
           <Text style={styles.sectionTitle}>{section.title}</Text>
         )}
-        renderItem={({ item }) => renderHistoryItem(item)}
+        renderItem={({ item }) => renderHistoryItem(item, {
+          onAddReplacement: props.linkedMovementIds === null ? undefined : props.onAddReplacement,
+          busy: props.busy,
+          reversedIds,
+          linkedIds,
+        })}
         ListFooterComponent={<Button label="Back to Kitchen" secondary onPress={props.onBack} />}
       />
     </View>

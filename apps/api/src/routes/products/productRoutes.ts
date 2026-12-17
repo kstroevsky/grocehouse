@@ -1,6 +1,8 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import {
+  createManualProductRequestSchema,
   externalProductImportRequestSchema,
+  externalProductSearchRequestSchema,
   manualProductFieldRequestSchema,
   usdaMapRequestSchema,
   usdaSearchRequestSchema,
@@ -12,11 +14,14 @@ import {
   fetchOpenPrices,
   fetchUsdaFoodDetails,
   normalizeGtin,
+  searchOpenFoodFactsProducts,
+  type OpenFoodFactsProduct,
   searchUsdaFoods,
   type OpenPriceObservation,
   type UsdaFoodCandidate,
 } from "../../products/productData.js";
 import {
+  createManualHouseholdProduct,
   loadProductDetail,
   lookupExactOpenFoodFactsProduct,
   persistExactWebProductSources,
@@ -30,6 +35,9 @@ import {
 const OPEN_PRICES_LOOKUP_TTL_MS = 12 * 60 * 60 * 1000;
 const USDA_FOUND_LOOKUP_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const USDA_NOT_FOUND_LOOKUP_TTL_MS = 24 * 60 * 60 * 1000;
+const OPEN_FOOD_FACTS_SEARCH_CACHE_PROVIDER = "openfoodfacts_search_v2";
+const SEARCH_FOUND_LOOKUP_TTL_MS = 24 * 60 * 60 * 1000;
+const SEARCH_NOT_FOUND_LOOKUP_TTL_MS = 6 * 60 * 60 * 1000;
 
 interface ProductRouteDependencies {
   db: Database;
@@ -38,6 +46,7 @@ interface ProductRouteDependencies {
   loadProducts(db: DatabaseSession, householdId: string): Promise<unknown[]>;
   matchingMetricsSummary(db: DatabaseSession, householdId: string): Promise<unknown>;
   lookupExactOpenFoodFactsProduct: typeof lookupExactOpenFoodFactsProduct;
+  searchOpenFoodFactsProducts: typeof searchOpenFoodFactsProducts;
   apiError(statusCode: number, message: string): Error & { statusCode: number };
 }
 
@@ -53,7 +62,7 @@ type ExternalProductDataRouteDependencies = Pick<
 
 type ProductCatalogRouteDependencies = Pick<
   ProductRouteDependencies,
-  "db" | "accessFor" | "loadProducts" | "matchingMetricsSummary" | "lookupExactOpenFoodFactsProduct" | "apiError"
+  "db" | "accessFor" | "loadProducts" | "matchingMetricsSummary" | "lookupExactOpenFoodFactsProduct" | "searchOpenFoodFactsProducts" | "apiError"
 >;
 
 export function registerProductDetailRoutes(
@@ -253,12 +262,49 @@ export function registerProductCatalogRoutes(
     loadProducts,
     matchingMetricsSummary,
     lookupExactOpenFoodFactsProduct: lookupExactProduct,
+    searchOpenFoodFactsProducts: searchExternalProducts,
     apiError,
   }: ProductCatalogRouteDependencies,
 ): void {
   app.get("/products", async (request) => {
     const access = accessFor(request);
     return { products: await loadProducts(db, access.householdId) };
+  });
+  app.post("/products/manual", async (request) => {
+    const access = accessFor(request);
+    const parsed = createManualProductRequestSchema.safeParse(request.body);
+    if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "A product name is required");
+    const product = await db.transaction((tx) => createManualHouseholdProduct(
+      tx,
+      access.householdId,
+      parsed.data.displayName,
+    ));
+    return { product };
+  });
+  app.post("/products/open-food-facts/search", async (request) => {
+    accessFor(request);
+    const parsed = externalProductSearchRequestSchema.safeParse(request.body);
+    if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "A product search query is required");
+    const query = parsed.data.query;
+    const lookupKey = query.toLocaleLowerCase("de-DE");
+    const cached = await readLookupCache<OpenFoodFactsProduct[]>(db, OPEN_FOOD_FACTS_SEARCH_CACHE_PROVIDER, lookupKey);
+    if (cached?.status === "not_found") return { products: [], cacheHit: true };
+    if (cached?.status === "found") return { products: cached.response, cacheHit: true };
+
+    try {
+      const products = await searchExternalProducts(query);
+      await writeLookupCache(
+        db,
+        OPEN_FOOD_FACTS_SEARCH_CACHE_PROVIDER,
+        lookupKey,
+        products.length > 0 ? "found" : "not_found",
+        products,
+        products.length > 0 ? SEARCH_FOUND_LOOKUP_TTL_MS : SEARCH_NOT_FOUND_LOOKUP_TTL_MS,
+      );
+      return { products, cacheHit: false };
+    } catch (error) {
+      throw apiError(502, error instanceof Error ? error.message : "Open Food Facts search failed");
+    }
   });
   app.post("/products/open-food-facts/import", async (request) => {
     accessFor(request);
@@ -267,7 +313,7 @@ export function registerProductCatalogRoutes(
 
     let barcode: string;
     try {
-      barcode = normalizeGtin(parsed.data.barcode);
+      barcode = normalizeGtin(parsed.data.barcode, parsed.data.barcodeType);
     } catch (error) {
       throw apiError(400, error instanceof Error ? error.message : "Invalid barcode");
     }

@@ -6,6 +6,7 @@ import type {
   MinimumStockRuleRequest,
   RefreshMinimumStockRequest,
   ResolveShoppingIntentRequest,
+  UpdateShoppingIntentRequest,
 } from "@groceries/contracts";
 import { requestJson } from "./request";
 import type {
@@ -15,8 +16,10 @@ import type {
   ShoppingIntent,
 } from "./types";
 
-export async function fetchShoppingIntents(): Promise<ShoppingIntent[]> {
-  return (await requestJson<{ intents: ShoppingIntent[] }>("/shopping/intents")).intents;
+export async function fetchShoppingIntents(includeResolved = false): Promise<ShoppingIntent[]> {
+  return (await requestJson<{ intents: ShoppingIntent[] }>(
+    includeResolved ? "/shopping/intents?includeResolved=true" : "/shopping/intents",
+  )).intents;
 }
 
 export async function createShoppingIntent(request: CreateShoppingIntentRequest): Promise<ShoppingIntent[]> {
@@ -25,6 +28,17 @@ export async function createShoppingIntent(request: CreateShoppingIntentRequest)
     { method: "POST", body: JSON.stringify(request) },
   );
   return response.result.intents;
+}
+
+export async function updateShoppingIntent(
+  intentId: string,
+  request: UpdateShoppingIntentRequest,
+): Promise<ShoppingIntent> {
+  const response = await requestJson<{ result: { intent: ShoppingIntent } }>(
+    `/shopping/intents/${encodeURIComponent(intentId)}`,
+    { method: "PATCH", body: JSON.stringify(request) },
+  );
+  return response.result.intent;
 }
 
 export async function createRecipeShoppingIntents(

@@ -4,9 +4,11 @@ import { useCameraPermissions } from "expo-camera";
 import { useState } from "react";
 import { BackHandler } from "react-native";
 import App from "../App";
+import * as productsApi from "../src/api/products";
 import {
   closePreparedDish,
   cookRecipeVersion,
+  createShoppingIntent,
   createRecipeShoppingIntents,
   eatPreparedDish,
   freezePreparedDish,
@@ -568,7 +570,7 @@ beforeEach(() => {
       return dispatched;
     } catch (reason) {
       row.state = replayFailureState(reason);
-      row.last_error = String(reason);
+      row.last_error = reason instanceof Error ? reason.message : String(reason);
       refreshQueueState();
       return null;
     }
@@ -921,10 +923,9 @@ test("recipe shopping retry reuses one operation through reconciliation failure"
 
   fireEvent.press(screen.getByRole("button", { name: "Back to Kitchen" }));
   fireEvent.press(screen.getByRole("button", { name: "Shopping" }));
-  await screen.findByText("Resolve the queued shopping change in Kitchen before submitting another.");
+  await screen.findByText("A shopping change is queued. Retry it here, or review its details in Kitchen.");
   expect(createRecipeShoppingIntents).toHaveBeenCalledTimes(1);
   expect(refreshMinimumStockSuggestions).not.toHaveBeenCalled();
-  fireEvent.press(screen.getByRole("button", { name: "Back to Kitchen" }));
   fireEvent.press(screen.getByRole("button", { name: "Retry queued changes · 1" }));
   await waitFor(() => expect(createRecipeShoppingIntents).toHaveBeenCalledTimes(2));
   await waitFor(() => expect(fetchShoppingIntents).toHaveBeenCalledTimes(2));
@@ -942,8 +943,6 @@ test("recipe shopping retry reuses one operation through reconciliation failure"
   expect(secondRequest).toEqual(firstRequest);
   expect(setActionMessage).not.toHaveBeenCalledWith("Added missing ingredients from Pantry bowl to Shopping.");
   await waitFor(() => expect(screen.queryByRole("button", { name: "Retry queued changes · 1" })).toBeNull());
-
-  fireEvent.press(screen.getByRole("button", { name: "Shopping" }));
   await waitFor(() => expect(screen.getByRole("header", { name: "Shopping" })).toBeTruthy());
   await waitFor(() => expect(screen.getAllByText(pantryItem.displayName).length).toBeGreaterThan(0));
 });
@@ -1023,6 +1022,88 @@ test("Shopping exposes a committed rule refresh conflict and reopens from author
   expect(refreshMinimumStockSuggestions).toHaveBeenCalledTimes(3);
   expect(jest.mocked(refreshMinimumStockSuggestions).mock.calls[2]![0].operationId).not.toBe(`${request.operationId}:refresh`);
   expect(fetchMinimumStockRules).toHaveBeenCalledTimes(2);
+});
+
+test("Shopping recovers a rejected duplicate addition without resending it or losing the existing item", async () => {
+  const duplicateMessage = "This product is already on the Shopping list. Refresh Shopping to review it.";
+  const existing: ShoppingIntent = {
+    id: "housemate-intent-milk",
+    productId: pantryItem.productId,
+    productName: pantryItem.displayName,
+    sourceMovementId: null,
+    origin: { kind: "explicit_user" },
+    quantity: { value: 3, unit: "piece" },
+    unit: "piece",
+    quantityStatus: "exact",
+    state: "active",
+    resolution: null,
+    createdByMemberId: "member:housemate",
+    resolvedByMemberId: null,
+    createdAt: "2026-12-11T12:00:00.000Z",
+    updatedAt: "2026-12-11T12:00:00.000Z",
+    resolvedAt: null,
+  };
+  jest.mocked(useMobileHouseholdState)().products = [
+    { id: pantryItem.productId, kind: "packaged", displayName: pantryItem.displayName },
+  ];
+  jest.mocked(createShoppingIntent).mockRejectedValueOnce(new ApiRequestError(duplicateMessage, 409));
+  jest.mocked(fetchShoppingIntents).mockResolvedValueOnce([]).mockResolvedValue([existing]);
+
+  const view = render(<App />);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Shopping" })).toBeEnabled());
+  fireEvent.press(screen.getByRole("button", { name: "Shopping" }));
+  await screen.findByText("The household shopping list is empty.");
+  fireEvent.changeText(screen.getByLabelText("Shopping product search"), pantryItem.displayName);
+  fireEvent.press(screen.getByRole("button", { name: `Add ${pantryItem.displayName}` }));
+
+  await screen.findByRole("button", { name: "Keep existing item and continue" });
+  expect(createShoppingIntent).toHaveBeenCalledTimes(1);
+  expect(setActionMessage).not.toHaveBeenCalledWith("Added to shopping list");
+  expect(setActionMessage).toHaveBeenCalledWith(expect.stringContaining("already on the household Shopping list"));
+
+  // Reopening reconstructs the conflict notice from the durable failed row.
+  view.unmount();
+  render(<App />);
+  fireEvent.press(await screen.findByRole("button", { name: "Shopping" }));
+  await screen.findByRole("button", { name: "Keep existing item and continue" });
+  expect(createShoppingIntent).toHaveBeenCalledTimes(1);
+
+  fireEvent.press(screen.getByRole("button", { name: "Keep existing item and continue" }));
+  await waitFor(() => expect(fetchShoppingIntents).toHaveBeenCalledTimes(2));
+  await screen.findByText("Source · Household addition");
+  expect(screen.getByText("Added by another household member")).toBeTruthy();
+  fireEvent.changeText(screen.getByLabelText("Shopping product search"), pantryItem.displayName);
+  expect(screen.getByRole("button", { name: `${pantryItem.displayName} already on shopping list` })).toBeDisabled();
+  expect(createShoppingIntent).toHaveBeenCalledTimes(1);
+  expect(setActionMessage).not.toHaveBeenCalledWith("Added to shopping list");
+});
+
+test("Shopping imports a named external candidate by exact barcode through its durable create command", async () => {
+  const barcode = "8711327624511";
+  const product = { id: `gtin:${barcode}`, kind: "packaged" as const, displayName: "Green ice tea strawberry", barcode };
+  const search = jest.spyOn(productsApi, "searchOpenFoodFactsProducts").mockResolvedValue({
+    products: [{ barcode, displayName: product.displayName, brand: "Lipton" }],
+    cacheHit: false,
+  });
+  const importProduct = jest.spyOn(productsApi, "importOpenFoodFactsProduct").mockResolvedValue({
+    barcode, product, cacheHit: false,
+  });
+
+  render(<App />);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Shopping" })).toBeEnabled());
+  fireEvent.press(screen.getByRole("button", { name: "Shopping" }));
+  await screen.findByText("The household shopping list is empty.");
+  fireEvent.changeText(screen.getByLabelText("Shopping product search"), "Lipton strawberry");
+  fireEvent.press(screen.getByRole("button", { name: "Search Open Food Facts by name" }));
+  await screen.findByText(product.displayName);
+  expect(search).toHaveBeenCalledWith("Lipton strawberry");
+  fireEvent.press(screen.getByRole("button", { name: `Import and add ${product.displayName} (${barcode})` }));
+
+  await waitFor(() => expect(importProduct).toHaveBeenCalledWith(barcode));
+  await waitFor(() => expect(createShoppingIntent).toHaveBeenCalledWith(expect.objectContaining({ productId: product.id })));
+  expect(enqueueOperation).toHaveBeenCalledWith(expect.anything(), expect.anything(), expect.objectContaining({ kind: "shopping_command" }));
+  expect(refreshRemote).toHaveBeenCalled();
+  await waitFor(() => expect(setActionMessage).toHaveBeenCalledWith("Added to shopping list"));
 });
 
 test("Shopping accepts a concurrent replay completion only for the submitted command", async () => {

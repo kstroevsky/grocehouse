@@ -1,8 +1,16 @@
-import type { ManualProductFieldRequest } from "@groceries/contracts";
+import type { CreateManualProductRequest, ManualProductFieldRequest } from "@groceries/contracts";
 import { requestJson } from "./request";
-import type { MatchingMetrics, ProductConversionEdge, ProductConversionSettings, ProductDetail, ProductOption, UsdaFoodCandidate } from "./types";
+import type { ExternalProductCandidate, MatchingMetrics, ProductConversionEdge, ProductConversionSettings, ProductDetail, ProductOption, UsdaFoodCandidate } from "./types";
 
 export type { ManualProductFieldRequest } from "@groceries/contracts";
+
+export async function createManualProduct(displayName: CreateManualProductRequest["displayName"]): Promise<ProductOption> {
+  const result = await requestJson<{ product: ProductOption }>("/products/manual", {
+    method: "POST",
+    body: JSON.stringify({ displayName }),
+  });
+  return result.product;
+}
 
 export async function fetchProductDetail(productId: string): Promise<ProductDetail> {
   const result = await requestJson<{ detail: ProductDetail }>(`/products/${encodeURIComponent(productId)}`);
@@ -103,13 +111,23 @@ export async function fetchProducts(): Promise<ProductOption[]> {
   return (await requestJson<{ products: ProductOption[] }>("/products")).products;
 }
 
-export async function importOpenFoodFactsProduct(barcode: string): Promise<{
+export async function importOpenFoodFactsProduct(barcode: string, barcodeType?: "upc_e"): Promise<{
   barcode: string;
   product: ProductOption | null;
   cacheHit: boolean;
 }> {
   return requestJson("/products/open-food-facts/import", {
     method: "POST",
-    body: JSON.stringify({ barcode }),
+    body: JSON.stringify({ barcode, ...(barcodeType ? { barcodeType } : {}) }),
+  });
+}
+
+export async function searchOpenFoodFactsProducts(query: string): Promise<{
+  products: ExternalProductCandidate[];
+  cacheHit: boolean;
+}> {
+  return requestJson("/products/open-food-facts/search", {
+    method: "POST",
+    body: JSON.stringify({ query }),
   });
 }

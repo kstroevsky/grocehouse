@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react-native";
 import { eur, type ReceiptLineCandidate, type StocktakeSession } from "@groceries/domain";
 import { SectionList, View } from "react-native";
-import type { PantryItem, ProductDetail, RecipePreview, ReviewDraft } from "../../api";
+import type { MovementItem, PantryItem, ProductDetail, RecipePreview, ReviewDraft, ShoppingIntent } from "../../api";
 import type { OutboxRow, ReceiptSessionRow } from "../../localDb";
 import type { OutboxRecord } from "../../offline/outbox";
 import { createStocktakeActions, type StocktakeActionsRuntime } from "../../stocktake/stocktakeActions";
@@ -1680,6 +1680,56 @@ test("history renders its empty sections and navigates back", () => {
   expect(screen.getByText("Movements")).toBeTruthy();
   fireEvent.press(screen.getByRole("button", { name: "Back to Kitchen" }));
   expect(onBack).toHaveBeenCalledTimes(1);
+});
+
+test("history offers durable replacement requests only for eligible unreversed movements", () => {
+  const onAddReplacement = jest.fn();
+  const movement = (id: string, kind: string): MovementItem => ({
+    id, kind, operationId: `operation-${id}`, lotId: "lot-milk", productId: "product-milk",
+    displayName: `Milk ${id}`, quantity: 2, unit: "piece", occurredAt: "2026-12-01T12:00:00Z",
+  });
+  const linked: ShoppingIntent = {
+    id: "linked-shopping", productId: "product-milk", productName: "Milk linked",
+    sourceMovementId: "linked", origin: { kind: "depletion_event" },
+    quantity: { value: 2, unit: "piece" }, unit: "piece", quantityStatus: "exact",
+    state: "active", resolution: null, createdByMemberId: "member-1", resolvedByMemberId: null,
+    createdAt: "2026-12-01T12:00:00Z", updatedAt: "2026-12-01T12:00:00Z", resolvedAt: null,
+  };
+  const props = {
+    matchingMetrics: null, purchases: [], prices: [],
+    movements: [movement("consume", "consume"), movement("discard", "discard"),
+      movement("prepared", "prepared_input"), movement("linked", "consume"),
+      movement("reversed", "consume"),
+      { ...movement("undo", "reversal"), reversesMovementId: "reversed" },
+      movement("purchase", "acquire")],
+    shoppingIntents: [linked], onBack: jest.fn(), onAddReplacement,
+  };
+  const view = render(<HistoryScreen {...props} />);
+
+  fireEvent.press(screen.getByRole("button", { name: "Add replacement for Milk consume to Shopping" }));
+  fireEvent.press(screen.getByRole("button", { name: "Add replacement for Milk discard to Shopping" }));
+  fireEvent.press(screen.getByRole("button", { name: "Add replacement for Milk prepared to Shopping" }));
+  expect(onAddReplacement.mock.calls).toEqual([["consume"], ["discard"], ["prepared"]]);
+  expect(screen.getByText("Replacement already requested from this movement")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Add replacement for Milk reversed to Shopping" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Add replacement for Milk purchase to Shopping" })).toBeNull();
+
+  view.rerender(<HistoryScreen {...props} linkedMovementIds={null} />);
+  expect(screen.queryByRole("button", { name: "Add replacement for Milk consume to Shopping" })).toBeNull();
+  expect(screen.getByText("Checking existing replacement requests before offering new ones.")).toBeTruthy();
+
+  // A resolved intent still permanently claims its source movement.
+  view.rerender(<HistoryScreen {...props} linkedMovementIds={["linked"]} shoppingIntents={[
+    { ...linked, state: "resolved", resolution: "completed", resolvedAt: "2026-12-02T12:00:00Z" },
+  ]} />);
+  expect(screen.queryByRole("button", { name: "Add replacement for Milk linked to Shopping" })).toBeNull();
+  expect(screen.getByText("Replacement already requested from this movement")).toBeTruthy();
+
+  view.rerender(<HistoryScreen {...props} busy message="Replacement request added to Shopping" error="Example retry error" />);
+  const disabled = screen.getByRole("button", { name: "Add replacement for Milk consume to Shopping" });
+  expect(disabled.props.accessibilityState?.disabled ?? disabled.props.disabled).toBe(true);
+  expect(screen.getByText("Replacement request added to Shopping")).toBeTruthy();
+  expect(screen.getByText("Example retry error")).toBeTruthy();
 });
 
 test("history preserves matching metrics and each history row type", () => {

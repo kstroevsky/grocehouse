@@ -3,6 +3,7 @@ import {
   type ReceiptDraft,
 } from "@groceries/domain";
 import type { Database } from "./db/database.js";
+import { searchOpenFoodFactsProducts } from "./products/productData.js";
 import {
   historyMovements,
   historyPrices,
@@ -91,6 +92,7 @@ export interface P1RouteDependencies {
   recoveryPhotoDetectorIdentity?: RecoveryPhotoDetectorIdentity;
   stocktakePhotoAnalyzer?: StocktakePhotoAnalyzer;
   lookupExactOpenFoodFactsProduct?: typeof lookupExactOpenFoodFactsProduct;
+  searchOpenFoodFactsProducts?: typeof import("./products/productData.js").searchOpenFoodFactsProducts;
   processingOwner: string;
   fixtureReceipts?: Readonly<Record<"edeka" | "kaufland", ReceiptDraft>>;
 }
@@ -330,6 +332,7 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
     loadProducts,
     matchingMetricsSummary,
     lookupExactOpenFoodFactsProduct: dependencies.lookupExactOpenFoodFactsProduct ?? lookupExactOpenFoodFactsProduct,
+    searchOpenFoodFactsProducts: dependencies.searchOpenFoodFactsProducts ?? searchOpenFoodFactsProducts,
     apiError,
   });
   registerHistoryRoutes(app, {

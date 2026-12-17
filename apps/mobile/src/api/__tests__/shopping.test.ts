@@ -9,6 +9,7 @@ import {
   refreshMinimumStockSuggestions,
   removeMinimumStockRule,
   resolveShoppingIntent,
+  updateShoppingIntent,
   saveMinimumStockRule,
 } from "../../api";
 
@@ -136,6 +137,7 @@ test("shopping-list transport uses active-intent, explicit-create, resolve, and 
 
   try {
     assert.deepEqual(await fetchShoppingIntents(), [intent]);
+    assert.deepEqual(await fetchShoppingIntents(true), [intent]);
     assert.deepEqual(await createShoppingIntent({
       operationId: "shopping-create-0001",
       productId: "product/milk",
@@ -147,18 +149,43 @@ test("shopping-list transport uses active-intent, explicit-create, resolve, and 
     assert.deepEqual(await fetchRecurringShoppingSuggestions(), [suggestion]);
 
     assert.equal(new URL(String(requests[0].input)).pathname.endsWith("/shopping/intents"), true);
-    assert.equal(requests[1].init?.method, "POST");
-    assert.deepEqual(JSON.parse(String(requests[1].init?.body)), {
+    assert.equal(new URL(String(requests[1].input)).searchParams.get("includeResolved"), "true");
+    assert.equal(requests[2].init?.method, "POST");
+    assert.deepEqual(JSON.parse(String(requests[2].init?.body)), {
       operationId: "shopping-create-0001",
       productId: "product/milk",
     });
-    assert.equal(requests[2].init?.method, "POST");
-    assert.equal(new URL(String(requests[2].input)).pathname.endsWith("/shopping/intents/intent%2Fmilk/resolve"), true);
-    assert.deepEqual(JSON.parse(String(requests[2].init?.body)), {
+    assert.equal(requests[3].init?.method, "POST");
+    assert.equal(new URL(String(requests[3].input)).pathname.endsWith("/shopping/intents/intent%2Fmilk/resolve"), true);
+    assert.deepEqual(JSON.parse(String(requests[3].init?.body)), {
       operationId: "shopping-resolve-0001",
       resolution: "completed",
     });
-    assert.equal(new URL(String(requests[3].input)).pathname.endsWith("/shopping/recurring-suggestions"), true);
+    assert.equal(new URL(String(requests[4].input)).pathname.endsWith("/shopping/recurring-suggestions"), true);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("Shopping edit transport uses the versioned item PATCH route", async () => {
+  const originalFetch = globalThis.fetch;
+  const requests: CapturedRequest[] = [];
+  globalThis.fetch = (async (input, init) => {
+    requests.push({ input, init });
+    return response({ result: { intent: { id: "intent/milk", quantity: null } } });
+  }) as typeof fetch;
+
+  try {
+    const request = {
+      operationId: "shopping-edit-0001",
+      expectedUpdatedAt: "2026-12-11T12:00:00.000Z",
+      quantity: null,
+      note: null,
+    };
+    assert.deepEqual(await updateShoppingIntent("intent/milk", request), { id: "intent/milk", quantity: null });
+    assert.equal(requests[0]?.init?.method, "PATCH");
+    assert.equal(new URL(String(requests[0]?.input)).pathname.endsWith("/shopping/intents/intent%2Fmilk"), true);
+    assert.deepEqual(JSON.parse(String(requests[0]?.init?.body)), request);
   } finally {
     globalThis.fetch = originalFetch;
   }

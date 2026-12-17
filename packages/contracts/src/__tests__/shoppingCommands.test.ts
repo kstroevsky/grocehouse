@@ -12,6 +12,7 @@ test("durable shopping requests retain complete payload and event identity", () 
     { action: "recipe", recipeId: "recipe", recipeVersion: 1, request: { ...identity, servings: 2 } },
     { action: "depletion", movementId: "movement", request: identity },
     { action: "resolve", intentId: "intent", request: { ...identity, resolution: "completed" } },
+    { action: "edit", intentId: "intent", request: { ...identity, expectedUpdatedAt: eventAt, quantity: null, note: null } },
     { action: "save_rule", productId: "milk", request: { ...identity, minimum: { value: 1, unit: "piece" }, target: { value: 2, unit: "piece" } } },
     { action: "remove_rule", productId: "milk", request: identity },
     { action: "refresh", request: identity },

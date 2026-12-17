@@ -9,6 +9,7 @@ export interface ShoppingActionsRuntime {
   operationId(prefix: string): string;
   submit(command: ShoppingCommand): Promise<boolean>;
   checkRecovery(): Promise<boolean>;
+  refreshHouseholdSnapshot(): Promise<void>;
   setMessage(message: string): void;
 }
 
@@ -24,15 +25,44 @@ export function createShoppingActions(runtime: ShoppingActionsRuntime) {
   async function load(): Promise<void> {
     await runtime.runBusy(async () => {
       if (await runtime.checkRecovery()) return;
-      await submit({ action: "refresh", request: requestIdentity("minimum-stock-refresh") });
+      await refreshShopping();
     });
   }
 
-  async function add(productId: string): Promise<void> {
-    await runtime.runBusy(() => submit({
+  async function refreshShopping(): Promise<boolean> {
+    const confirmed = await runtime.submit({
+      action: "refresh", request: requestIdentity("minimum-stock-refresh"),
+    });
+    if (!confirmed) return false;
+    await runtime.refreshHouseholdSnapshot();
+    return true;
+  }
+
+  async function submitAdd(productId: string, quantity?: { value: number; unit: Unit }, note?: string): Promise<boolean> {
+    const trimmedNote = note?.trim();
+    const confirmed = await runtime.submit({
       action: "create",
-      request: { ...requestIdentity("shopping-intent-create"), productId },
-    }, "Added to shopping list"));
+      request: {
+        ...requestIdentity("shopping-intent-create"), productId,
+        ...(quantity ? { quantity } : {}),
+        ...(trimmedNote ? { note: trimmedNote } : {}),
+      },
+    });
+    if (confirmed) runtime.setMessage("Added to shopping list");
+    return confirmed;
+  }
+
+  async function add(productId: string, quantity?: { value: number; unit: Unit }, note?: string): Promise<void> {
+    await runtime.runBusy(async () => {
+      await submitAdd(productId, quantity, note);
+    });
+  }
+
+  async function addFromDepletion(movementId: string): Promise<void> {
+    await runtime.runBusy(() => submit({
+      action: "depletion", movementId,
+      request: requestIdentity("shopping-intent-depletion"),
+    }, "Replacement request added to Shopping"));
   }
 
   async function resolve(intentId: string, resolution: ShoppingResolution): Promise<void> {
@@ -40,6 +70,23 @@ export function createShoppingActions(runtime: ShoppingActionsRuntime) {
       action: "resolve", intentId,
       request: { ...requestIdentity("shopping-intent-resolve"), resolution },
     }, "Shopping item updated"));
+  }
+
+  async function edit(
+    intentId: string,
+    expectedUpdatedAt: string,
+    quantity: { value: number; unit: Unit } | null,
+    note: string | null,
+  ): Promise<void> {
+    await runtime.runBusy(() => submit({
+      action: "edit", intentId,
+      request: {
+        ...requestIdentity("shopping-intent-edit"),
+        expectedUpdatedAt,
+        quantity,
+        note: note?.trim() || null,
+      },
+    }, "Shopping item details saved"));
   }
 
   async function save(productId: string, unit: Unit, minimum: number, target?: number): Promise<void> {
@@ -61,10 +108,10 @@ export function createShoppingActions(runtime: ShoppingActionsRuntime) {
   }
 
   async function refresh(): Promise<void> {
-    await runtime.runBusy(() => submit({
-      action: "refresh", request: requestIdentity("minimum-stock-refresh"),
-    }, "Shopping list refreshed"));
+    await runtime.runBusy(async () => {
+      if (await refreshShopping()) runtime.setMessage("Shopping list refreshed");
+    });
   }
 
-  return { load, add, resolve, save, remove, refresh };
+  return { load, add, addFromDepletion, submitAdd, resolve, edit, save, remove, refresh };
 }
