@@ -228,6 +228,76 @@ test("historical confirmation payload without current review context becomes exp
   assert.equal(replayFailureState(failure), "failed");
 });
 
+test("stock movement evidence survives replay after a lost response and rejects corrupted metadata", async () => {
+  const commands: unknown[] = [];
+  let first = true;
+  const transport = {
+    stockAction: async (args: unknown) => {
+      commands.push(args);
+      if (first) { first = false; throw new Error("response lost after commit"); }
+      return { applied: true };
+    },
+  } as ReplayTransport;
+  const payload = serializeOutboxPayload({
+    lotId: "lot-1", kind: "consume", expectedRemaining: 2, quantity: 0.5, unit: "piece",
+    reason: "cooking", approximate: true,
+  });
+  const pending = row({ operation_id: "movement-reason-operation-1", kind: "consume",
+    payload_json: payload.payloadJson, payload_hash: payload.payloadHash });
+  await assert.rejects(() => dispatchOutboxOperation(pending, transport), /response lost after commit/);
+  const replayed = await dispatchOutboxOperation({ ...pending, state: "pending", attempts: 1 }, transport);
+  assert.equal(replayed.kind, "stock_action");
+  assert.equal(commands.length, 2);
+  assert.deepEqual(commands[0], commands[1]);
+  assert.deepEqual(commands[0], {
+    lotId: "lot-1", kind: "consume", expectedRemaining: 2, quantity: 0.5, unit: "piece",
+    reason: "cooking", approximate: true,
+    operationId: "movement-reason-operation-1", eventAt: pending.event_at,
+  });
+  for (const bad of [{ reason: "spoilage", approximate: true }, { reason: "cooking", approximate: "true" }]) {
+    const invalid = serializeOutboxPayload({
+      lotId: "lot-1", kind: "consume", quantity: 0.5, unit: "piece", ...bad,
+    });
+    await assert.rejects(() => dispatchOutboxOperation({ ...pending,
+      payload_json: invalid.payloadJson, payload_hash: invalid.payloadHash,
+    }, transport), /invalid movement evidence/);
+  }
+  assert.equal(commands.length, 2);
+});
+
+test("lot relocation retries the exact operation after response loss and rejects malformed destinations", async () => {
+  const received: unknown[] = [];
+  let first = true;
+  const transport = {
+    relocateLot: async (args: unknown) => {
+      received.push(args);
+      if (first) { first = false; throw new Error("response lost"); }
+      return { result: { movementId: "transfer-1" }, pantry: [] };
+    },
+  } as ReplayTransport;
+  function record(payload: Record<string, unknown>) {
+    const serialized = serializeOutboxPayload(payload);
+    return row({ operation_id: "relocate-replay-01", kind: "relocate_lot",
+      payload_json: serialized.payloadJson, payload_hash: serialized.payloadHash });
+  }
+  const pending = record({ lotId: "lot-1", expectedRemaining: 3, expectedLocation: null, location: "freezer" });
+  await assert.rejects(() => dispatchOutboxOperation(pending, transport), /response lost/);
+  const retry = await dispatchOutboxOperation({ ...pending, attempts: 1 }, transport);
+  assert.equal(retry.kind, "lot_relocation");
+  assert.deepEqual(received, Array(2).fill({
+    lotId: "lot-1", expectedRemaining: 3, expectedLocation: null, location: "freezer",
+    operationId: "relocate-replay-01", eventAt: pending.event_at,
+  }));
+  for (const payload of [
+    { lotId: "lot-1", expectedRemaining: 3, expectedLocation: null, location: "" },
+    { lotId: "lot-1", expectedRemaining: 3, expectedLocation: null, location: 4 },
+    { lotId: "lot-1", expectedRemaining: 3, location: "freezer" },
+  ]) {
+    await assert.rejects(() => dispatchOutboxOperation(record(payload), transport), /invalid lot relocation/);
+  }
+  assert.equal(received.length, 2);
+});
+
 test("lost confirmation response can be replayed after restart with the same operation identity", async () => {
   const calls: Array<{ operationId: string; eventAt: string; lineIds: string[] }> = [];
   let committed: unknown;

@@ -5,8 +5,10 @@ import {
 import type { Database } from "./db/database.js";
 import { searchOpenFoodFactsProducts } from "./products/productData.js";
 import {
+  historyLotMovements,
   historyMovements,
   historyPrices,
+  historyPricesPage,
   historyPurchases,
   householdStatistics,
 } from "./household/historyQueries.js";
@@ -340,8 +342,10 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
     accessFor,
     historyPurchases,
     historyMovements,
-    historyPrices,
+    historyLotMovements,
+    historyPricesPage,
     householdStatistics,
+    apiError,
   });
   registerLotEventRoutes(app, { db, accessFor, apiError, iso, jsonValue, loadPantry });
 

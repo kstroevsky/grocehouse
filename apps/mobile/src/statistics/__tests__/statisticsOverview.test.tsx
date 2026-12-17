@@ -22,6 +22,11 @@ function statisticsFixture(): HouseholdStatistics {
       { unit: "piece", quantity: 1, movementCount: 1 },
       { unit: "ml", quantity: 250, movementCount: 1 },
     ],
+    wasteByReason: [
+      { reason: "spoilage", unit: "piece", quantity: 1, movementCount: 1 },
+      { reason: "waste", unit: "ml", quantity: 200, movementCount: 1 },
+      { reason: "unspecified", unit: "ml", quantity: 50, movementCount: 1 },
+    ],
     meals: {
       household: [{ unit: "piece", quantity: 3, mealCount: 3 }],
       members: [{
@@ -86,11 +91,128 @@ test("statistics overview keeps exact values and incomplete evidence visible", (
   expect(screen.getByLabelText("Food discarded · Grams. 0 g · 0 movements")).toBeTruthy();
   expect(screen.getByLabelText("Food used · Millilitres. 0 ml · 0 movements")).toBeTruthy();
   expect(screen.getByLabelText("Food discarded · Millilitres. 250 ml · 1 movement")).toBeTruthy();
+  expect(screen.getByText("Why food was discarded")).toBeTruthy();
+  expect(screen.getByLabelText("Spoiled · Pieces. 1 piece · 1 movement")).toBeTruthy();
+  expect(screen.getByLabelText("Discarded as waste · Millilitres. 200 ml · 1 movement")).toBeTruthy();
+  expect(screen.getByLabelText("Reason not recorded · Millilitres. 50 ml · 1 movement")).toBeTruthy();
   expect(screen.getByLabelText("Household meal cost evidence. 2/3 meals complete · incomplete")).toBeTruthy();
   expect(screen.getByLabelText("Your meal cost evidence. 1/1 meals complete")).toBeTruthy();
   expect(screen.getByLabelText("Household nutrition evidence. 1/3 meals complete · 1 estimated · incomplete")).toBeTruthy();
   expect(screen.getByLabelText("Your nutrition evidence. 0/1 meals complete · 1 estimated")).toBeTruthy();
   expect(screen.queryByLabelText(/Food outcomes total/i)).toBeNull();
+});
+
+test("waste reason breakdown handles no movements and older server responses", () => {
+  const statistics = statisticsFixture();
+  statistics.wasteByReason = [];
+  const view = render(<StatisticsOverview statistics={statistics} pantry={[]} />);
+  expect(screen.getByText("No discard movements recorded.")).toBeTruthy();
+
+  delete statistics.wasteByReason;
+  view.rerender(<StatisticsOverview statistics={statistics} pantry={[]} />);
+  expect(screen.queryByText("Why food was discarded")).toBeNull();
+});
+
+test("monthly receipt trend shows UTC year boundaries, empty months and exact line differences", () => {
+  const statistics = statisticsFixture();
+  statistics.spending.monthly = [
+    {
+      month: "2025-12", purchaseCount: 0, confirmedLineCount: 0,
+      receiptTotalMinor: 0, confirmedLineTotalMinor: 0, receiptLineDifferenceMinor: 0,
+    },
+    {
+      month: "2026-01", purchaseCount: 2, confirmedLineCount: 3,
+      receiptTotalMinor: 1000, confirmedLineTotalMinor: 750, receiptLineDifferenceMinor: 250,
+    },
+  ];
+
+  render(<StatisticsOverview statistics={statistics} pantry={[]} />);
+
+  expect(screen.getByText("Monthly receipt spending")).toBeTruthy();
+  expect(screen.getByText("Last six calendar months in UTC, using purchase dates. Includes receipts with recorded printed totals.")).toBeTruthy();
+  expect(screen.getByLabelText(/^Receipt spend · December 2025\. 0,00.*0 receipts$/)).toBeTruthy();
+  expect(screen.getByLabelText(/^Receipt spend · January 2026\. 10,00.*2 receipts$/)).toBeTruthy();
+  expect(screen.getByLabelText(/^January 2026\. Confirmed lines 7,50.*from 3 lines\. Receipt and line difference 2,50/)).toBeTruthy();
+  expect(screen.getByLabelText(/^Receipt spend\. 10,00/)).toBeTruthy();
+});
+
+test("monthly trend handles empty evidence and older server responses", () => {
+  const statistics = statisticsFixture();
+  statistics.spending.monthly = [{
+    month: "2026-12", purchaseCount: 0, confirmedLineCount: 0,
+    receiptTotalMinor: 0, confirmedLineTotalMinor: 0, receiptLineDifferenceMinor: 0,
+  }];
+  const view = render(<StatisticsOverview statistics={statistics} pantry={[]} />);
+  expect(screen.getByText("No recorded receipt totals in the last six UTC calendar months.")).toBeTruthy();
+
+  statistics.spending.monthly = [{
+    month: "2026-12", purchaseCount: 1, confirmedLineCount: 1,
+    receiptTotalMinor: 500, confirmedLineTotalMinor: 500, receiptLineDifferenceMinor: 0,
+  }];
+  view.rerender(<StatisticsOverview statistics={statistics} pantry={[]} />);
+  expect(screen.getByLabelText(/^December 2026\. Confirmed lines 5,00.*from 1 line\. /)).toBeTruthy();
+
+  delete statistics.spending.monthly;
+  view.rerender(<StatisticsOverview statistics={statistics} pantry={[]} />);
+  expect(screen.queryByText("Monthly receipt spending")).toBeNull();
+});
+
+test("spending by store distinguishes named, unknown and other groups with exact amounts", () => {
+  const statistics = statisticsFixture();
+  statistics.spending.stores = [
+    {
+      storeName: "Edeka", isOther: false, purchaseCount: 2, confirmedLineCount: 3,
+      receiptTotalMinor: 1250, confirmedLineTotalMinor: 1100, receiptLineDifferenceMinor: 150,
+    },
+    {
+      storeName: null, isOther: false, purchaseCount: 1, confirmedLineCount: 1,
+      receiptTotalMinor: 500, confirmedLineTotalMinor: 500, receiptLineDifferenceMinor: 0,
+    },
+    {
+      storeName: null, isOther: true, purchaseCount: 3, confirmedLineCount: 5,
+      receiptTotalMinor: 700, confirmedLineTotalMinor: 650, receiptLineDifferenceMinor: 50,
+    },
+  ];
+  const view = render(<StatisticsOverview statistics={statistics} pantry={[]} />);
+
+  expect(screen.getByText("Receipt spending by store")).toBeTruthy();
+  expect(screen.getByLabelText(/^Edeka\. 12,50.*2 receipts$/)).toBeTruthy();
+  expect(screen.getByLabelText(/^Store not recorded\. 5,00.*1 receipt$/)).toBeTruthy();
+  expect(screen.getByLabelText(/^Other stores\. 7,00.*3 receipts$/)).toBeTruthy();
+  expect(screen.getByLabelText(/^Edeka\. Confirmed lines 11,00.*from 3 lines\. Receipt and line difference 1,50/)).toBeTruthy();
+
+  statistics.spending.stores = [];
+  view.rerender(<StatisticsOverview statistics={statistics} pantry={[]} />);
+  expect(screen.getByText("No receipt spending by store in the last six UTC calendar months.")).toBeTruthy();
+
+  delete statistics.spending.stores;
+  view.rerender(<StatisticsOverview statistics={statistics} pantry={[]} />);
+  expect(screen.queryByText("Receipt spending by store")).toBeNull();
+});
+
+test("spending by confirmed product distinguishes mapped, unassigned and remainder lines", () => {
+  const statistics = statisticsFixture();
+  statistics.spending.products = [
+    { productId: "coffee", displayName: "Coffee", isOther: false, purchaseCount: 2, lineCount: 3, paidTotalMinor: 1250 },
+    { productId: null, displayName: null, isOther: false, purchaseCount: 1, lineCount: 2, paidTotalMinor: 400 },
+    { productId: null, displayName: null, isOther: true, purchaseCount: 2, lineCount: 4, paidTotalMinor: 650 },
+  ];
+  const view = render(<StatisticsOverview statistics={statistics} pantry={[]} />);
+
+  expect(screen.getByText("Confirmed-line spending by product")).toBeTruthy();
+  expect(screen.getByLabelText(/^Coffee\. 12,50.*3 lines$/)).toBeTruthy();
+  expect(screen.getByLabelText(/^Unassigned receipt lines\. 4,00.*2 lines$/)).toBeTruthy();
+  expect(screen.getByLabelText(/^Other products\. 6,50.*4 lines$/)).toBeTruthy();
+  expect(screen.getByLabelText("Coffee. 2 receipts with these lines.")).toBeTruthy();
+  expect(screen.getByLabelText("Unassigned receipt lines. 1 receipt with these lines.")).toBeTruthy();
+
+  statistics.spending.products = [];
+  view.rerender(<StatisticsOverview statistics={statistics} pantry={[]} />);
+  expect(screen.getByText("No confirmed purchase lines in the last six UTC calendar months.")).toBeTruthy();
+
+  delete statistics.spending.products;
+  view.rerender(<StatisticsOverview statistics={statistics} pantry={[]} />);
+  expect(screen.queryByText("Confirmed-line spending by product")).toBeNull();
 });
 
 test("statistics overview requests missing information without replacing partial results", () => {

@@ -1,5 +1,6 @@
+import { useState } from "react";
 import { StatusBar } from "expo-status-bar";
-import { SectionList, Text, View } from "react-native";
+import { SectionList, Text, TextInput, View } from "react-native";
 import type {
   HouseholdStatistics,
   HouseholdStatisticsAvailableNutrition,
@@ -17,10 +18,18 @@ import type {
 } from "../api";
 import { Button } from "../ui/appControls";
 import { styles } from "../ui/appStyles";
-import { euro, priceBasisLabel, quantity } from "../ui/displayFormatting";
+import { euro, paidPriceChangeLabels, paidUnitPriceLabel, priceBasisLabel, quantity } from "../ui/displayFormatting";
 import { StatisticsOverview } from "../statistics/statisticsOverview";
 
 type HistoryItem = PurchaseItem | PriceHistoryItem | MovementItem;
+
+const movementReasonLabels = {
+  cooking: "Cooking",
+  direct_use: "Direct use",
+  spoilage: "Spoilage",
+  waste: "Waste",
+  other: "Other",
+} as const;
 
 function matchingCorrectionsPerSession(metrics: MatchingMetricsCohort): string {
   if (metrics.sessions === 0) return "Not measured";
@@ -173,7 +182,7 @@ function historyItemKey(item: HistoryItem): string {
 
 function renderHistoryItem(
   item: HistoryItem,
-  options: { onAddReplacement?: (movementId: string) => void; busy?: boolean; reversedIds: ReadonlySet<string>; linkedIds: ReadonlySet<string> },
+  options: { onAddReplacement?: (movementId: string) => void; busy?: boolean; reversedIds: ReadonlySet<string>; linkedIds: ReadonlySet<string>; previousPriceLabels: ReadonlyMap<string, string> },
 ) {
   if ("receiptDraftId" in item) {
     return (
@@ -185,6 +194,7 @@ function renderHistoryItem(
   }
 
   if ("purchaseLineId" in item) {
+    const unitPrice = paidUnitPriceLabel(item);
     return (
       <View style={styles.card}>
         <View style={styles.itemHeader}>
@@ -195,6 +205,8 @@ function renderHistoryItem(
           <Text style={styles.quantity}>{euro(item.paidMinor)}</Text>
         </View>
         <Text style={styles.note}>Basis · {priceBasisLabel(item)}</Text>
+        {unitPrice ? <Text style={styles.note}>Unit price from recorded basis · {unitPrice}</Text> : null}
+        {options.previousPriceLabels.get(item.id) ? <Text style={styles.note}>{options.previousPriceLabels.get(item.id)}</Text> : null}
       </View>
     );
   }
@@ -203,6 +215,11 @@ function renderHistoryItem(
     <View style={styles.card}>
       <Text style={styles.strong}>{item.kind} · {item.displayName}</Text>
       <Text>{quantity(item.quantity, item.unit)}</Text>
+      {item.kind === "transfer" && (item.fromLocation !== undefined || item.toLocation !== undefined) ? (
+        <Text style={styles.note}>Location · {item.fromLocation || "Unassigned"} → {item.toLocation || "Unassigned"}</Text>
+      ) : null}
+      {item.reason ? <Text style={styles.note}>Reason · {movementReasonLabels[item.reason]}</Text> : null}
+      {item.approximate === true ? <Text style={styles.note}>Approximate quantity</Text> : null}
       {(["consume", "discard", "prepared_input"].includes(item.kind)
         && !item.reversesMovementId && !options.reversedIds.has(item.id)) ? (
         options.linkedIds.has(item.id) ? (
@@ -237,20 +254,46 @@ export function HistoryScreen(props: {
   message?: string | null;
   error?: string | null;
   onAddReplacement?: (movementId: string) => void;
+  lotFocus?: { lotId: string; displayName: string } | null;
+  focusedMovements?: MovementItem[];
+  focusedMovementsLoading?: boolean;
+  focusedMovementsError?: string | null;
+  nextLotMovementCursor?: string;
+  onLoadOlderLotMovements?: () => void;
+  olderPricesAvailable?: boolean;
+  olderPricesLoading?: boolean;
+  olderPricesError?: string | null;
+  onLoadOlderPrices?: () => void;
+  initialPricesLoading?: boolean;
+  initialPricesError?: string | null;
+  onRetryInitialPrices?: () => void;
+  onShowAllHistory?: () => void;
   statisticsOnly?: boolean;
   onBack: () => void;
 }) {
+  const [priceSearch, setPriceSearch] = useState("");
+  const normalizedPriceSearch = priceSearch.trim().toLocaleLowerCase("de-DE");
+  const visiblePrices = normalizedPriceSearch
+    ? props.prices.filter((item) => [item.displayName, item.storeName, item.rawText]
+      .some((value) => value.toLocaleLowerCase("de-DE").includes(normalizedPriceSearch)))
+    : props.prices;
   const personalMeals = props.statistics?.meals.members
     .find((member) => member.memberId === props.currentMemberId)?.quantities ?? [];
   const personalMealCost = props.statistics?.mealCost?.members
     .find((member) => member.memberId === props.currentMemberId);
   const personalNutrition = props.statistics?.nutrition?.members
     .find((member) => member.memberId === props.currentMemberId);
-  const sections = props.statisticsOnly ? [] : [
-    { title: "Purchases", data: props.purchases as HistoryItem[] },
-    { title: "Paid prices", data: props.prices as HistoryItem[] },
-    { title: "Movements", data: props.movements as HistoryItem[] },
-  ];
+  const lotMovements = props.lotFocus
+    ? (props.focusedMovements ?? props.movements.filter((movement) => movement.lotId === props.lotFocus?.lotId))
+    : props.movements;
+  const previousPriceLabels = paidPriceChangeLabels(props.prices);
+  const sections = props.statisticsOnly ? [] : props.lotFocus
+    ? [{ title: "Movements", data: lotMovements as HistoryItem[] }]
+    : [
+      { title: "Purchases", data: props.purchases as HistoryItem[] },
+      { title: "Paid prices", data: visiblePrices as HistoryItem[] },
+      { title: "Movements", data: props.movements as HistoryItem[] },
+    ];
   const reversedIds = new Set(props.movements.map((movement) => movement.reversesMovementId)
     .filter((id): id is string => Boolean(id)));
   const linkedIds = new Set(props.linkedMovementIds === undefined
@@ -271,6 +314,51 @@ export function HistoryScreen(props: {
         ListHeaderComponent={(
           <>
             <Text accessibilityRole="header" style={styles.title}>{props.statisticsOnly ? "Statistics" : "History"}</Text>
+            {!props.statisticsOnly && !props.lotFocus ? (
+              <View style={{ gap: 6 }}>
+                <TextInput
+                  accessibilityLabel="Search loaded paid prices"
+                  accessibilityHint="Filters product, store and original receipt text in the loaded price history"
+                  placeholder="Search loaded paid prices"
+                  value={priceSearch}
+                  onChangeText={setPriceSearch}
+                  autoCorrect={false}
+                  style={styles.productSearch}
+                />
+                <Text style={styles.note}>{visiblePrices.length} of {props.prices.length} loaded paid prices shown. {props.prices.length > 200 ? "Older prices may remain unloaded." : "Older prices may be outside the latest 200."}</Text>
+                {priceSearch.length > 0 ? <Button label="Clear price search" secondary onPress={() => setPriceSearch("")} /> : null}
+                {normalizedPriceSearch && visiblePrices.length === 0 ? <Text style={styles.empty}>No loaded paid prices match this search.</Text> : null}
+                {props.initialPricesLoading ? <Text style={styles.note}>Refreshing paid price history…</Text> : null}
+                {props.initialPricesError ? (
+                  <View style={{ gap: 6 }}>
+                    <Text style={styles.error}>Could not refresh paid price history: {props.initialPricesError}</Text>
+                    {props.onRetryInitialPrices ? <Button label="Retry paid price history" secondary onPress={props.onRetryInitialPrices} /> : null}
+                  </View>
+                ) : null}
+                {props.olderPricesAvailable && props.onLoadOlderPrices
+                  ? <Button label="Load older paid prices" secondary onPress={props.onLoadOlderPrices} disabled={props.olderPricesLoading} /> : null}
+                {props.olderPricesLoading ? <Text style={styles.note}>Loading older paid prices…</Text> : null}
+                {props.olderPricesError ? <Text style={styles.error}>Could not load older paid prices: {props.olderPricesError}</Text> : null}
+              </View>
+            ) : null}
+            {props.lotFocus && !props.statisticsOnly ? (
+              <View style={{ gap: 8 }}>
+                <Text style={styles.strong}>Recent movements for {props.lotFocus.displayName}</Text>
+                <Text style={styles.note}>{lotMovements.length} movement{lotMovements.length === 1 ? "" : "s"} for this lot {props.focusedMovements ? "loaded from the lot ledger." : "in the loaded household history. Older records may be outside the latest 100 movements."}</Text>
+                {props.focusedMovementsLoading ? <Text style={styles.note}>Loading lot movements…</Text> : null}
+                {props.focusedMovementsError ? <Text style={styles.error}>Could not load lot movements: {props.focusedMovementsError}</Text> : null}
+                {lotMovements.length === 0 && !props.focusedMovementsLoading && !props.focusedMovementsError
+                  ? <Text style={styles.empty}>{props.focusedMovements ? "No recorded movements for this lot." : "No movements for this lot in the loaded recent history."}</Text>
+                  : null}
+                {props.nextLotMovementCursor && props.onLoadOlderLotMovements ? (
+                  <Button label="Load older lot movements" secondary onPress={props.onLoadOlderLotMovements} disabled={props.focusedMovementsLoading} />
+                ) : null}
+                {props.focusedMovementsError && props.onLoadOlderLotMovements ? (
+                  <Button label="Retry lot movement history" secondary onPress={props.onLoadOlderLotMovements} />
+                ) : null}
+                {props.onShowAllHistory ? <Button label="Show all history" secondary onPress={props.onShowAllHistory} /> : null}
+              </View>
+            ) : null}
             {props.message ? <Text style={styles.note}>{props.message}</Text> : null}
             {props.error ? <Text style={styles.error}>{props.error}</Text> : null}
             {!props.statisticsOnly && props.linkedMovementIds === null
@@ -580,10 +668,13 @@ export function HistoryScreen(props: {
           <Text style={styles.sectionTitle}>{section.title}</Text>
         )}
         renderItem={({ item }) => renderHistoryItem(item, {
-          onAddReplacement: props.linkedMovementIds === null ? undefined : props.onAddReplacement,
+          onAddReplacement: props.linkedMovementIds === null
+            || (props.lotFocus && !props.movements.some((movement) => movement.id === item.id))
+            ? undefined : props.onAddReplacement,
           busy: props.busy,
           reversedIds,
           linkedIds,
+          previousPriceLabels,
         })}
         ListFooterComponent={<Button label="Back to Kitchen" secondary onPress={props.onBack} />}
       />

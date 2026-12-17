@@ -1,10 +1,12 @@
 import type { MovementItem, PantryItem } from "../api";
+import type { StockActionEvidence } from "@groceries/contracts";
 import type { OutboxRecord } from "../offline/outbox";
 
 type InventoryMutationKind =
   | "consume"
   | "discard"
   | "correction"
+  | "relocate_lot"
   | "undo_movement"
   | "open_lot"
   | "printed_expiry"
@@ -61,6 +63,7 @@ export function createInventoryMutationWorkflow<Row extends OutboxRecord>(
     kind: "consume" | "discard",
     amount: number,
     onApplied?: () => void,
+    evidence?: StockActionEvidence,
   ): Promise<InventoryMutationOutcome> {
     return runMutation(kind, kind, {
       lotId: item.lotId,
@@ -68,6 +71,8 @@ export function createInventoryMutationWorkflow<Row extends OutboxRecord>(
       expectedRemaining: item.remaining,
       quantity: amount,
       unit: item.unit,
+      ...(evidence?.reason !== undefined ? { reason: evidence.reason } : {}),
+      ...(evidence?.approximate !== undefined ? { approximate: evidence.approximate } : {}),
     }, onApplied);
   }
 
@@ -81,6 +86,19 @@ export function createInventoryMutationWorkflow<Row extends OutboxRecord>(
       expectedRemaining: item.remaining,
       correctedRemaining,
       unit: item.unit,
+    }, onApplied);
+  }
+
+  function relocateLot(
+    item: PantryItem,
+    location: string | null,
+    onApplied?: () => void,
+  ): Promise<InventoryMutationOutcome> {
+    return runMutation("relocate", "relocate_lot", {
+      lotId: item.lotId,
+      expectedRemaining: item.remaining,
+      expectedLocation: item.location ?? null,
+      location,
     }, onApplied);
   }
 
@@ -104,10 +122,12 @@ export function createInventoryMutationWorkflow<Row extends OutboxRecord>(
     item: PantryItem,
     assessment: NonNullable<PantryItem["freshnessAssessment"]>["assessment"],
     onApplied?: () => void,
+    note?: string,
   ): Promise<InventoryMutationOutcome> {
     return runMutation("freshness", "freshness_assessment", {
       lotId: item.lotId,
       assessment,
+      ...(note?.trim() ? { note: note.trim() } : {}),
     }, onApplied);
   }
 
@@ -121,6 +141,7 @@ export function createInventoryMutationWorkflow<Row extends OutboxRecord>(
   return {
     applyStockAction,
     applyStockCorrection,
+    relocateLot,
     markLotOpened,
     savePrintedExpiry,
     assessLotFreshness,

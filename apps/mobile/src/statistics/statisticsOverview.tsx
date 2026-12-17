@@ -10,11 +10,28 @@ import { euro, quantity } from "../ui/displayFormatting";
 type StatisticUnit = HouseholdStatisticsQuantity["unit"];
 
 const statisticUnits: StatisticUnit[] = ["piece", "g", "ml"];
+const monthNames = [
+  "January", "February", "March", "April", "May", "June",
+  "July", "August", "September", "October", "November", "December",
+];
+
+function spendingMonthTitle(month: string): string {
+  const [year, value] = month.split("-");
+  const title = monthNames[Number(value) - 1];
+  return title && year ? `${title} ${year}` : month;
+}
 
 function statisticUnitTitle(unit: StatisticUnit): string {
   if (unit === "piece") return "Pieces";
   if (unit === "g") return "Grams";
   return "Millilitres";
+}
+
+function wasteReasonTitle(reason: "spoilage" | "waste" | "other" | "unspecified"): string {
+  if (reason === "spoilage") return "Spoiled";
+  if (reason === "waste") return "Discarded as waste";
+  if (reason === "other") return "Other reason";
+  return "Reason not recorded";
 }
 
 function statisticOutcomeQuantity(value: number, unit: StatisticUnit): string {
@@ -152,6 +169,12 @@ export function StatisticsOverview(props: {
     0,
   );
   const spendingDifference = props.statistics.spending.receiptLineDifferenceMinor;
+  const monthlySpending = props.statistics.spending.monthly;
+  const monthlyMaximum = Math.max(0, ...(monthlySpending?.map((month) => month.receiptTotalMinor) ?? []));
+  const storeSpending = props.statistics.spending.stores;
+  const storeMaximum = Math.max(0, ...(storeSpending?.map((store) => store.receiptTotalMinor) ?? []));
+  const productSpending = props.statistics.spending.products;
+  const productMaximum = Math.max(0, ...(productSpending?.map((product) => product.paidTotalMinor) ?? []));
   const outcomeUnits = statisticUnits.filter((unit) => (
     props.statistics.foodUse.some((item) => item.unit === unit)
     || props.statistics.waste.some((item) => item.unit === unit)
@@ -192,6 +215,92 @@ export function StatisticsOverview(props: {
         </Text>
       </View>
 
+      {monthlySpending ? (
+        <View style={styles.statisticsSummaryCard}>
+          <Text style={styles.strong}>Monthly receipt spending</Text>
+          <Text style={styles.note}>Last six calendar months in UTC, using purchase dates. Includes receipts with recorded printed totals.</Text>
+          {monthlySpending.every((month) => month.purchaseCount === 0) ? (
+            <Text style={styles.note}>No recorded receipt totals in the last six UTC calendar months.</Text>
+          ) : monthlySpending.map((month) => {
+            const title = spendingMonthTitle(month.month);
+            const difference = month.receiptLineDifferenceMinor;
+            return (
+              <View key={month.month} style={styles.statisticOutcomeGroup}>
+                <StatisticBar
+                  label={`Receipt spend · ${title}`}
+                  displayValue={`${euro(month.receiptTotalMinor)} · ${month.purchaseCount} receipt${month.purchaseCount === 1 ? "" : "s"}`}
+                  value={month.receiptTotalMinor}
+                  maximum={monthlyMaximum}
+                />
+                <Text
+                  style={difference === 0 ? styles.note : styles.warningText}
+                  accessibilityLabel={`${title}. Confirmed lines ${euro(month.confirmedLineTotalMinor)} from ${month.confirmedLineCount} line${month.confirmedLineCount === 1 ? "" : "s"}. Receipt and line difference ${euro(difference)}.`}
+                >
+                  {`Confirmed lines ${euro(month.confirmedLineTotalMinor)} · Difference ${euro(difference)}`}
+                </Text>
+              </View>
+            );
+          })}
+        </View>
+      ) : null}
+
+      {storeSpending ? (
+        <View style={styles.statisticsSummaryCard}>
+          <Text style={styles.strong}>Receipt spending by store</Text>
+          <Text style={styles.note}>Last six UTC calendar months. Stores use recorded receipt names, so spelling variants stay separate. Top five names plus any remainder.</Text>
+          {storeSpending.length === 0 ? (
+            <Text style={styles.note}>No receipt spending by store in the last six UTC calendar months.</Text>
+          ) : storeSpending.map((store, index) => {
+            const title = store.isOther ? "Other stores" : store.storeName ?? "Store not recorded";
+            const difference = store.receiptLineDifferenceMinor;
+            return (
+              <View key={store.isOther ? "other" : `store:${store.storeName ?? index}`} style={styles.statisticOutcomeGroup}>
+                <StatisticBar
+                  label={title}
+                  displayValue={`${euro(store.receiptTotalMinor)} · ${store.purchaseCount} receipt${store.purchaseCount === 1 ? "" : "s"}`}
+                  value={store.receiptTotalMinor}
+                  maximum={storeMaximum}
+                />
+                <Text
+                  style={difference === 0 ? styles.note : styles.warningText}
+                  accessibilityLabel={`${title}. Confirmed lines ${euro(store.confirmedLineTotalMinor)} from ${store.confirmedLineCount} line${store.confirmedLineCount === 1 ? "" : "s"}. Receipt and line difference ${euro(difference)}.`}
+                >
+                  {`Confirmed lines ${euro(store.confirmedLineTotalMinor)} · Difference ${euro(difference)}`}
+                </Text>
+              </View>
+            );
+          })}
+        </View>
+      ) : null}
+
+      {productSpending ? (
+        <View style={styles.statisticsSummaryCard}>
+          <Text style={styles.strong}>Confirmed-line spending by product</Text>
+          <Text style={styles.note}>Last six UTC calendar months. Uses product identities saved with purchase lines. Top five products, unmatched lines and any remaining products are separate. Amounts are confirmed-line evidence, which may differ from printed receipt totals.</Text>
+          {productSpending.length === 0 ? (
+            <Text style={styles.note}>No confirmed purchase lines in the last six UTC calendar months.</Text>
+          ) : productSpending.map((product) => {
+            const title = product.isOther ? "Other products" : product.displayName ?? "Unassigned receipt lines";
+            return (
+              <View key={product.isOther ? "other" : `product:${product.productId ?? "unassigned"}`} style={styles.statisticOutcomeGroup}>
+                <StatisticBar
+                  label={title}
+                  displayValue={`${euro(product.paidTotalMinor)} · ${product.lineCount} line${product.lineCount === 1 ? "" : "s"}`}
+                  value={product.paidTotalMinor}
+                  maximum={productMaximum}
+                />
+                <Text
+                  style={styles.note}
+                  accessibilityLabel={`${title}. ${product.purchaseCount} receipt${product.purchaseCount === 1 ? "" : "s"} with these lines.`}
+                >
+                  {`${product.purchaseCount} receipt${product.purchaseCount === 1 ? "" : "s"} with these lines`}
+                </Text>
+              </View>
+            );
+          })}
+        </View>
+      ) : null}
+
       <View style={styles.statisticsSummaryCard}>
         <Text style={styles.strong}>Food outcomes</Text>
         {outcomeUnits.length === 0 ? (
@@ -225,6 +334,34 @@ export function StatisticsOverview(props: {
           );
         })}
       </View>
+
+      {props.statistics.wasteByReason ? (
+        <View style={styles.statisticsSummaryCard}>
+          <Text style={styles.strong}>Why food was discarded</Text>
+          {props.statistics.wasteByReason.length === 0 ? (
+            <Text style={styles.note}>No discard movements recorded.</Text>
+          ) : statisticUnits.map((unit) => {
+            const reasons = props.statistics.wasteByReason?.filter((item) => item.unit === unit) ?? [];
+            if (reasons.length === 0) return null;
+            const total = props.statistics.waste.find((item) => item.unit === unit)?.quantity ?? 0;
+            return (
+              <View key={unit} style={styles.statisticOutcomeGroup}>
+                <Text style={styles.note}>{statisticUnitTitle(unit)}</Text>
+                {reasons.map((item) => (
+                  <StatisticBar
+                    key={item.reason}
+                    label={`${wasteReasonTitle(item.reason)} · ${statisticUnitTitle(unit)}`}
+                    displayValue={`${statisticOutcomeQuantity(item.quantity, unit)} · ${item.movementCount} movement${item.movementCount === 1 ? "" : "s"}`}
+                    value={item.quantity}
+                    maximum={total}
+                    muted
+                  />
+                ))}
+              </View>
+            );
+          })}
+        </View>
+      ) : null}
 
       <View style={styles.statisticsSummaryCard}>
         <Text style={styles.strong}>Pantry freshness</Text>

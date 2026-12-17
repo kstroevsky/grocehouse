@@ -37,7 +37,7 @@ export type ApplyStocktakeOutcome =
   | { status: "applied"; correctionCount: number };
 
 export function createStocktakeWorkflow<Row extends OutboxRecord>(runtime: StocktakeWorkflowRuntime<Row>) {
-  async function start(): Promise<StartStocktakeOutcome> {
+  async function start(locationScope?: string): Promise<StartStocktakeOutcome> {
     const unresolved = await runtime.unresolvedRows();
     const existingCreate = unresolved.find((row) => row.kind === "stocktake_create");
     if (existingCreate?.state === "failed") return { status: "blocked" };
@@ -46,7 +46,7 @@ export function createStocktakeWorkflow<Row extends OutboxRecord>(runtime: Stock
     const queued = existingCreate ?? await runtime.enqueue({
       operationId: runtime.nextOperationId("stocktake-create"),
       kind: "stocktake_create",
-      payload: { sessionId },
+      payload: { sessionId, ...(locationScope === undefined ? {} : { locationScope }) },
     });
 
     await runtime.refreshLocal();

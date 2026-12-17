@@ -134,15 +134,29 @@ test("stocktake start enqueues, replays and reports a newly created session", as
   ]);
 });
 
+test("location-scoped stocktake persists its exact scope in the durable create operation", async () => {
+  const { enqueued, runtime } = makeRuntime();
+  runtime.replayThrough = async () => createResult("stocktake-1", stocktake());
+
+  const outcome = await createStocktakeWorkflow(runtime).start("Fridge");
+
+  assert.equal(outcome.status, "active");
+  assert.deepEqual(enqueued.map((operation) => operation.payload), [
+    { sessionId: "stocktake-1", locationScope: "Fridge" },
+  ]);
+});
+
 test("stocktake start reuses a pending create and distinguishes a resumed server session", async () => {
   const { events, enqueued, runtime } = makeRuntime();
-  runtime.unresolvedRows = async () => [row("existing-create")];
+  runtime.unresolvedRows = async () => [row("existing-create", {
+    payload_json: JSON.stringify({ sessionId: "original-session", locationScope: "Fridge" }),
+  })];
   runtime.replayThrough = async (operationId) => {
     events.push(`replay:${operationId}`);
     return createResult("original-session", stocktake("server-open-session"));
   };
 
-  const result = await createStocktakeWorkflow(runtime).start();
+  const result = await createStocktakeWorkflow(runtime).start("freezer");
 
   assert.deepEqual(result, { status: "active", stocktake: stocktake("server-open-session"), resumed: true });
   assert.deepEqual(enqueued, []);

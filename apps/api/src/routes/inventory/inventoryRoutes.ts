@@ -25,8 +25,13 @@ interface PantryRouteDependencies extends RouteAccessDependencies {
 interface HistoryRouteDependencies extends RouteAccessDependencies {
   historyPurchases: HouseholdReader;
   historyMovements: HouseholdReader;
-  historyPrices: HouseholdReader;
+  historyLotMovements(db: DatabaseSession, householdId: string, lotId: string, beforeMovementId?: string): Promise<unknown>;
+  historyPricesPage(db: DatabaseSession, householdId: string, beforePriceId?: string): Promise<{
+    prices: unknown[];
+    nextBeforePriceId?: string;
+  }>;
   householdStatistics: HouseholdReader;
+  apiError: ApiError;
 }
 
 interface LotEventRouteDependencies extends PantryRouteDependencies {
@@ -47,7 +52,7 @@ export function registerPantryRoutes(
 
 export function registerHistoryRoutes(
   app: FastifyInstance,
-  { db, accessFor, historyPurchases, historyMovements, historyPrices, householdStatistics }: HistoryRouteDependencies,
+  { db, accessFor, historyPurchases, historyMovements, historyLotMovements, historyPricesPage, householdStatistics, apiError }: HistoryRouteDependencies,
 ): void {
   app.get("/history/purchases", async (request) => {
     const access = accessFor(request);
@@ -57,9 +62,21 @@ export function registerHistoryRoutes(
     const access = accessFor(request);
     return { movements: await historyMovements(db, access.householdId) };
   });
-  app.get("/history/prices", async (request) => {
+  app.get<{ Params: { lotId: string }; Querystring: { before?: string } }>("/lots/:lotId/movements", async (request) => {
     const access = accessFor(request);
-    return { prices: await historyPrices(db, access.householdId) };
+    const { before } = request.query;
+    if (before !== undefined && (typeof before !== "string" || before.length < 1 || before.length > 128)) {
+      throw apiError(400, "Invalid movement cursor");
+    }
+    return historyLotMovements(db, access.householdId, request.params.lotId, before);
+  });
+  app.get<{ Querystring: { before?: string } }>("/history/prices", async (request) => {
+    const access = accessFor(request);
+    const { before } = request.query;
+    if (before !== undefined && (typeof before !== "string" || before.length < 1 || before.length > 128)) {
+      throw apiError(400, "Invalid price cursor");
+    }
+    return historyPricesPage(db, access.householdId, before);
   });
   app.get("/history/statistics", async (request) => {
     const access = accessFor(request);

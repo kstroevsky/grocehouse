@@ -264,6 +264,25 @@ export async function historyPurchases(db: DatabaseSession, householdId: string)
   }));
 }
 
+function movementEvidence(metadata: unknown): {
+  reason?: string; approximate?: boolean; fromLocation?: string | null; toLocation?: string | null;
+} {
+  let parsed = metadata;
+  if (typeof parsed === "string") {
+    try { parsed = JSON.parse(parsed) as unknown; } catch { return {}; }
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+  const record = parsed as Record<string, unknown>;
+  return {
+    ...(["cooking", "direct_use", "spoilage", "waste", "other"].includes(String(record.reason))
+      ? { reason: record.reason as string } : {}),
+    ...(typeof record.approximate === "boolean" ? { approximate: record.approximate } : {}),
+    ...((record.fromLocation === null || typeof record.fromLocation === "string")
+      && (record.toLocation === null || typeof record.toLocation === "string")
+      ? { fromLocation: record.fromLocation, toLocation: record.toLocation } : {}),
+  };
+}
+
 export async function historyMovements(db: DatabaseSession, householdId: string) {
   const result = await db.query<{
     id: string;
@@ -276,10 +295,11 @@ export async function historyMovements(db: DatabaseSession, householdId: string)
     normalized_unit: "piece" | "g" | "ml";
     occurred_at: string | Date;
     reverses_movement_id: string | null;
+    metadata: unknown;
   } & Record<string, unknown>>(
     `SELECT m.id, m.kind, coalesce(oi.client_operation_id, m.operation_id) AS operation_id,
             m.lot_id, l.product_id, p.display_name,
-            m.quantity, m.normalized_unit, m.occurred_at, m.reverses_movement_id
+            m.quantity, m.normalized_unit, m.occurred_at, m.reverses_movement_id, m.metadata
        FROM stock_movements m
        JOIN stock_lots l ON l.id=m.lot_id
        JOIN products p ON p.id=l.product_id
@@ -300,7 +320,64 @@ export async function historyMovements(db: DatabaseSession, householdId: string)
     unit: row.normalized_unit,
     occurredAt: iso(row.occurred_at),
     reversesMovementId: row.reverses_movement_id ?? undefined,
+    ...movementEvidence(row.metadata),
   }));
+}
+
+/** Page a single lot's immutable movement ledger using its last movement as a cursor. */
+export async function historyLotMovements(
+  db: DatabaseSession,
+  householdId: string,
+  lotId: string,
+  beforeMovementId?: string,
+) {
+  const result = await db.query<{
+    id: string;
+    kind: string;
+    operation_id: string;
+    lot_id: string;
+    product_id: string;
+    display_name: string;
+    quantity: number | string;
+    normalized_unit: "piece" | "g" | "ml";
+    occurred_at: string | Date;
+    reverses_movement_id: string | null;
+    metadata: unknown;
+  } & Record<string, unknown>>(
+    `SELECT m.id, m.kind, coalesce(oi.client_operation_id, m.operation_id) AS operation_id,
+            m.lot_id, l.product_id, p.display_name,
+            m.quantity, m.normalized_unit, m.occurred_at, m.reverses_movement_id, m.metadata
+       FROM stock_movements m
+       JOIN stock_lots l ON l.id=m.lot_id
+       JOIN products p ON p.id=l.product_id
+       JOIN operation_intents oi ON oi.id=m.operation_id
+      WHERE m.household_id=$1 AND m.lot_id=$2
+        AND ($3::text IS NULL OR (m.occurred_at, m.id) < (
+          SELECT cursor.occurred_at, cursor.id FROM stock_movements cursor
+           WHERE cursor.household_id=$1 AND cursor.lot_id=$2 AND cursor.id=$3
+        ))
+      ORDER BY m.occurred_at DESC, m.id DESC
+      LIMIT 51`,
+    [householdId, lotId, beforeMovementId ?? null],
+  );
+  const hasMore = result.rows.length > 50;
+  const rows = result.rows.slice(0, 50);
+  return {
+    movements: rows.map((row) => ({
+      id: row.id,
+      kind: row.kind,
+      operationId: row.operation_id,
+      lotId: row.lot_id,
+      productId: row.product_id,
+      displayName: row.display_name,
+      quantity: Number(row.quantity),
+      unit: row.normalized_unit,
+      occurredAt: iso(row.occurred_at),
+      reversesMovementId: row.reverses_movement_id ?? undefined,
+      ...movementEvidence(row.metadata),
+    })),
+    nextBeforeMovementId: hasMore ? rows[rows.length - 1]?.id : undefined,
+  };
 }
 
 export async function householdStatistics(db: DatabaseSession, householdId: string) {
@@ -327,6 +404,128 @@ export async function householdStatistics(db: DatabaseSession, householdId: stri
   const spending = spendingResult.rows[0];
   const receiptTotalMinor = Number(spending?.receipt_total_minor ?? 0);
   const confirmedLineTotalMinor = Number(spending?.confirmed_line_total_minor ?? 0);
+
+  // Calendar months use UTC because households do not yet have a stored time zone.
+  // Keep the buckets and the purchase bounds in UTC regardless of the database session zone.
+  const monthlySpendingResult = await db.query<{
+    month: string;
+    purchase_count: number | string;
+    confirmed_line_count: number | string;
+    receipt_total_minor: number | string;
+    confirmed_line_total_minor: number | string;
+  } & Record<string, unknown>>(
+    `SELECT to_char(months.month_start, 'YYYY-MM') AS month,
+            count(p.id)::int AS purchase_count,
+            coalesce(sum(lines.line_count), 0)::int AS confirmed_line_count,
+            coalesce(sum(p.printed_total_minor), 0)::bigint AS receipt_total_minor,
+            coalesce(sum(lines.paid_minor), 0)::bigint AS confirmed_line_total_minor
+       FROM generate_series(
+         date_trunc('month', now() AT TIME ZONE 'UTC') - interval '5 months',
+         date_trunc('month', now() AT TIME ZONE 'UTC'),
+         interval '1 month'
+       ) AS months(month_start)
+       LEFT JOIN purchases p
+         ON p.household_id=$1
+        AND p.printed_total_minor IS NOT NULL
+        AND p.purchased_at >= months.month_start AT TIME ZONE 'UTC'
+        AND p.purchased_at < (months.month_start + interval '1 month') AT TIME ZONE 'UTC'
+       LEFT JOIN LATERAL (
+         SELECT count(*)::int AS line_count,
+                coalesce(sum(paid_minor), 0)::bigint AS paid_minor
+           FROM purchase_lines
+          WHERE purchase_id=p.id
+       ) lines ON TRUE
+      GROUP BY months.month_start
+      ORDER BY months.month_start`,
+    [householdId],
+  );
+
+  // Keep the five highest receipt-spending store labels and aggregate the rest.
+  // Labels are evidence from the receipt, so spelling variants remain distinct.
+  const storeSpendingResult = await db.query<{
+    store_name: string | null;
+    is_other: boolean;
+    purchase_count: number | string;
+    confirmed_line_count: number | string;
+    receipt_total_minor: number | string;
+    confirmed_line_total_minor: number | string;
+  } & Record<string, unknown>>(
+    `WITH store_totals AS (
+       SELECT nullif(btrim(p.store_name), '') AS store_name,
+              count(*)::int AS purchase_count,
+              coalesce(sum(p.printed_total_minor), 0)::bigint AS receipt_total_minor,
+              coalesce(sum(lines.line_count), 0)::int AS confirmed_line_count,
+              coalesce(sum(lines.paid_minor), 0)::bigint AS confirmed_line_total_minor
+         FROM purchases p
+         LEFT JOIN LATERAL (
+           SELECT count(*)::int AS line_count,
+                  coalesce(sum(paid_minor), 0)::bigint AS paid_minor
+             FROM purchase_lines
+            WHERE purchase_id=p.id
+         ) lines ON TRUE
+        WHERE p.household_id=$1
+          AND p.printed_total_minor IS NOT NULL
+          AND p.purchased_at >= (date_trunc('month', now() AT TIME ZONE 'UTC') - interval '5 months') AT TIME ZONE 'UTC'
+          AND p.purchased_at < (date_trunc('month', now() AT TIME ZONE 'UTC') + interval '1 month') AT TIME ZONE 'UTC'
+        GROUP BY nullif(btrim(p.store_name), '')
+     ), ranked AS (
+       SELECT store_totals.*,
+              row_number() OVER (ORDER BY receipt_total_minor DESC, store_name ASC NULLS LAST) AS store_rank
+         FROM store_totals
+     )
+     SELECT CASE WHEN store_rank <= 5 THEN store_name ELSE NULL END AS store_name,
+            (store_rank > 5) AS is_other,
+            sum(purchase_count)::int AS purchase_count,
+            sum(confirmed_line_count)::int AS confirmed_line_count,
+            sum(receipt_total_minor)::bigint AS receipt_total_minor,
+            sum(confirmed_line_total_minor)::bigint AS confirmed_line_total_minor
+       FROM ranked
+      GROUP BY CASE WHEN store_rank <= 5 THEN store_name ELSE NULL END, (store_rank > 5)
+      ORDER BY is_other, receipt_total_minor DESC, store_name ASC NULLS LAST`,
+    [householdId],
+  );
+
+  // Attribute confirmed-line spending only to the product identity saved on the
+  // purchased line. Keep unmapped lines visible without guessing an identity.
+  const productSpendingResult = await db.query<{
+    product_id: string | null;
+    display_name: string | null;
+    is_other: boolean;
+    purchase_count: number | string;
+    line_count: number | string;
+    paid_total_minor: number | string;
+  } & Record<string, unknown>>(
+    `WITH eligible_lines AS (
+       SELECT p.id AS purchase_id, pl.product_id, pl.paid_minor
+         FROM purchases p
+         JOIN purchase_lines pl ON pl.purchase_id=p.id
+        WHERE p.household_id=$1
+          AND p.printed_total_minor IS NOT NULL
+          AND p.purchased_at >= (date_trunc('month', now() AT TIME ZONE 'UTC') - interval '5 months') AT TIME ZONE 'UTC'
+          AND p.purchased_at < (date_trunc('month', now() AT TIME ZONE 'UTC') + interval '1 month') AT TIME ZONE 'UTC'
+     ), product_ranks AS (
+       SELECT product_id,
+              row_number() OVER (ORDER BY sum(paid_minor) DESC, product_id) AS product_rank
+         FROM eligible_lines
+        WHERE product_id IS NOT NULL
+        GROUP BY product_id
+     ), grouped_lines AS (
+       SELECT lines.purchase_id, lines.paid_minor,
+              CASE WHEN ranks.product_rank <= 5 THEN lines.product_id ELSE NULL END AS product_id,
+              coalesce(ranks.product_rank > 5, false) AS is_other
+         FROM eligible_lines lines
+         LEFT JOIN product_ranks ranks ON ranks.product_id=lines.product_id
+     )
+     SELECT grouped.product_id, grouped.is_other, max(products.display_name) AS display_name,
+            count(DISTINCT grouped.purchase_id)::int AS purchase_count,
+            count(*)::int AS line_count,
+            coalesce(sum(grouped.paid_minor), 0)::bigint AS paid_total_minor
+       FROM grouped_lines grouped
+       LEFT JOIN products ON products.id=grouped.product_id
+      GROUP BY grouped.product_id, grouped.is_other
+      ORDER BY grouped.is_other, (grouped.product_id IS NULL), paid_total_minor DESC, display_name ASC`,
+    [householdId],
+  );
 
   const movementResult = await db.query<{
     kind: "consume" | "discard";
@@ -358,6 +557,34 @@ export async function householdStatistics(db: DatabaseSession, householdId: stri
       quantity: Number(row.quantity),
       movementCount: Number(row.movement_count),
     }));
+
+  const wasteReasonResult = await db.query<{
+    reason: "spoilage" | "waste" | "other" | "unspecified";
+    normalized_unit: "piece" | "g" | "ml";
+    quantity: number | string;
+    movement_count: number | string;
+  }>(
+    `SELECT CASE
+              WHEN movement.metadata->>'reason' IN ('spoilage', 'waste', 'other')
+                THEN movement.metadata->>'reason'
+              ELSE 'unspecified'
+            END AS reason,
+            movement.normalized_unit,
+            sum(movement.quantity) AS quantity,
+            count(*)::int AS movement_count
+       FROM stock_movements movement
+      WHERE movement.household_id=$1
+        AND movement.kind='discard'
+        AND NOT EXISTS (
+          SELECT 1
+            FROM stock_movements reversal
+           WHERE reversal.household_id=movement.household_id
+             AND reversal.reverses_movement_id=movement.id
+        )
+      GROUP BY reason, movement.normalized_unit
+      ORDER BY reason, movement.normalized_unit`,
+    [householdId],
+  );
 
   const pantryResult = await db.query<{
     lot_id: string;
@@ -531,9 +758,48 @@ export async function householdStatistics(db: DatabaseSession, householdId: stri
       receiptTotalMinor,
       confirmedLineTotalMinor,
       receiptLineDifferenceMinor: receiptTotalMinor - confirmedLineTotalMinor,
+      monthly: monthlySpendingResult.rows.map((row) => {
+        const monthReceiptMinor = Number(row.receipt_total_minor);
+        const monthLineMinor = Number(row.confirmed_line_total_minor);
+        return {
+          month: row.month,
+          purchaseCount: Number(row.purchase_count),
+          confirmedLineCount: Number(row.confirmed_line_count),
+          receiptTotalMinor: monthReceiptMinor,
+          confirmedLineTotalMinor: monthLineMinor,
+          receiptLineDifferenceMinor: monthReceiptMinor - monthLineMinor,
+        };
+      }),
+      stores: storeSpendingResult.rows.map((row) => {
+        const storeReceiptMinor = Number(row.receipt_total_minor);
+        const storeLineMinor = Number(row.confirmed_line_total_minor);
+        return {
+          storeName: row.store_name,
+          isOther: row.is_other,
+          purchaseCount: Number(row.purchase_count),
+          confirmedLineCount: Number(row.confirmed_line_count),
+          receiptTotalMinor: storeReceiptMinor,
+          confirmedLineTotalMinor: storeLineMinor,
+          receiptLineDifferenceMinor: storeReceiptMinor - storeLineMinor,
+        };
+      }),
+      products: productSpendingResult.rows.map((row) => ({
+        productId: row.product_id,
+        displayName: row.display_name,
+        isOther: row.is_other,
+        purchaseCount: Number(row.purchase_count),
+        lineCount: Number(row.line_count),
+        paidTotalMinor: Number(row.paid_total_minor),
+      })),
     },
     foodUse: movementTotals("consume"),
     waste: movementTotals("discard"),
+    wasteByReason: wasteReasonResult.rows.map((row) => ({
+      reason: row.reason,
+      unit: row.normalized_unit,
+      quantity: Number(row.quantity),
+      movementCount: Number(row.movement_count),
+    })),
     availableNutrition: summarizeAvailableNutrition(availableNutrition),
     meals: {
       household: [...householdMeals.entries()]
@@ -561,7 +827,8 @@ export async function householdStatistics(db: DatabaseSession, householdId: stri
   };
 }
 
-export async function historyPrices(db: DatabaseSession, householdId: string) {
+/** Price observations are immutable, so the final observation ID is a stable page cursor. */
+export async function historyPricesPage(db: DatabaseSession, householdId: string, beforePriceId?: string) {
   const result = await db.query<{
     id: string;
     purchase_line_id: string;
@@ -580,20 +847,33 @@ export async function historyPrices(db: DatabaseSession, householdId: string) {
        JOIN products p ON p.id=po.product_id
        JOIN purchase_lines pl ON pl.id=po.purchase_line_id
       WHERE po.household_id=$1
+        AND ($2::text IS NULL OR (po.observed_at, po.id) < (
+          SELECT cursor.observed_at, cursor.id FROM price_observations cursor
+           WHERE cursor.household_id=$1 AND cursor.id=$2
+        ))
       ORDER BY po.observed_at DESC, po.id DESC
-      LIMIT 200`,
-    [householdId],
+      LIMIT 201`,
+    [householdId, beforePriceId ?? null],
   );
-  return result.rows.map((row) => ({
-    id: row.id,
-    purchaseLineId: row.purchase_line_id,
-    productId: row.product_id,
-    displayName: row.display_name,
-    rawText: row.raw_text,
-    storeName: row.store_name,
-    observedAt: iso(row.observed_at),
-    paidMinor: Number(row.paid_minor),
-    currency: row.currency,
-    basis: jsonValue<PriceBasis>(row.basis_json)!,
-  }));
+  const rows = result.rows.slice(0, 200);
+  return {
+    prices: rows.map((row) => ({
+      id: row.id,
+      purchaseLineId: row.purchase_line_id,
+      productId: row.product_id,
+      displayName: row.display_name,
+      rawText: row.raw_text,
+      storeName: row.store_name,
+      observedAt: iso(row.observed_at),
+      paidMinor: Number(row.paid_minor),
+      currency: row.currency,
+      basis: jsonValue<PriceBasis>(row.basis_json)!,
+    })),
+    nextBeforePriceId: result.rows.length > 200 ? rows[rows.length - 1]?.id : undefined,
+  };
+}
+
+/** The original latest-200 read contract also feeds cached household snapshots. */
+export async function historyPrices(db: DatabaseSession, householdId: string) {
+  return (await historyPricesPage(db, householdId)).prices;
 }

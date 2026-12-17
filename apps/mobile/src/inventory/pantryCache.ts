@@ -1,4 +1,5 @@
 import type { PantryItem } from "../api";
+import { relocateLotRequestSchema } from "@groceries/contracts";
 import { payloadDigest, type OutboxRecord } from "../offline/outbox";
 
 function isPantryUnit(value: unknown): value is PantryItem["unit"] {
@@ -77,6 +78,7 @@ export function parseCachedPantryItem(payloadJson: string): PantryItem | null {
     typeof item.acquired !== "number" ||
     !Number.isFinite(item.acquired) ||
     !isPantryUnit(item.unit) ||
+    (item.location !== undefined && item.location !== null && typeof item.location !== "string") ||
     (hasPurchaseOrigin && (
       typeof item.purchaseLineId !== "string"
       || typeof item.storeName !== "string"
@@ -93,6 +95,13 @@ export function parseCachedPantryItem(payloadJson: string): PantryItem | null {
 
 type PendingStockMutation =
   | {
+      kind: "relocate_lot";
+      lotId: string;
+      expectedRemaining: number;
+      expectedLocation: string | null;
+      location: string | null;
+    }
+  | {
       kind: "stock_action";
       lotId: string;
       expectedRemaining?: number;
@@ -108,7 +117,7 @@ type PendingStockMutation =
     };
 
 function pendingStockMutation(row: OutboxRecord): PendingStockMutation | null {
-  if (row.state !== "pending" || (row.kind !== "consume" && row.kind !== "discard" && row.kind !== "correction")) return null;
+  if (row.state !== "pending" || (row.kind !== "consume" && row.kind !== "discard" && row.kind !== "correction" && row.kind !== "relocate_lot")) return null;
   if (row.payload_hash !== payloadDigest(row.payload_json)) return null;
   let value: unknown;
   try {
@@ -118,6 +127,13 @@ function pendingStockMutation(row: OutboxRecord): PendingStockMutation | null {
   }
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const payload = value as Record<string, unknown>;
+  if (row.kind === "relocate_lot") {
+    const parsed = relocateLotRequestSchema.safeParse({ ...payload, operationId: row.operation_id });
+    if (!parsed.success || typeof payload.lotId !== "string") return null;
+    return { kind: "relocate_lot", lotId: payload.lotId,
+      expectedRemaining: parsed.data.expectedRemaining,
+      expectedLocation: parsed.data.expectedLocation, location: parsed.data.location };
+  }
   if (row.kind === "correction") {
     if (
       typeof payload.lotId !== "string" ||
@@ -170,7 +186,14 @@ export function projectPendingStockActions(items: PantryItem[], rows: OutboxReco
     const action = pendingStockMutation(row);
     if (!action) continue;
     const item = byLot.get(action.lotId);
-    if (!item || item.unit !== action.unit) continue;
+    if (!item) continue;
+    if (action.kind === "relocate_lot") {
+      if (item.remaining === action.expectedRemaining && (item.location ?? null) === action.expectedLocation) {
+        item.location = action.location;
+      }
+      continue;
+    }
+    if (item.unit !== action.unit) continue;
     if (action.kind === "correction") {
       if (item.remaining !== action.expectedRemaining) continue;
       item.remaining = action.correctedRemaining;

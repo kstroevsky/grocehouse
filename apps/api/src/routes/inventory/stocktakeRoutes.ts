@@ -650,9 +650,12 @@ export function registerStocktakeRoutes(
         normalized_unit: "piece" | "g" | "ml";
         remaining_quantity: number | string;
         current_unit: "piece" | "g" | "ml";
+        location: string | null;
+        current_location: string | null;
       } & Record<string, unknown>>(
         `SELECT i.id, i.lot_id, i.expected_quantity, i.counted_quantity, i.normalized_unit,
-                l.remaining_quantity, l.normalized_unit AS current_unit
+                i.location, l.remaining_quantity, l.normalized_unit AS current_unit,
+                l.location AS current_location
            FROM stocktake_items i
            JOIN stock_lots l ON l.id=i.lot_id AND l.household_id=$2
           WHERE i.session_id=$1 AND i.state='counted'
@@ -663,10 +666,11 @@ export function registerStocktakeRoutes(
 
       const conflicts = itemResult.rows.filter((item) =>
         item.current_unit !== item.normalized_unit
-        || Number(item.remaining_quantity) !== Number(item.expected_quantity));
+        || Number(item.remaining_quantity) !== Number(item.expected_quantity)
+        || item.current_location !== item.location);
       if (conflicts.length > 0) {
         const details = conflicts
-          .map((item) => `${item.lot_id} expected ${Number(item.expected_quantity)} ${item.normalized_unit}, current ${Number(item.remaining_quantity)} ${item.current_unit}`)
+          .map((item) => `${item.lot_id} expected ${Number(item.expected_quantity)} ${item.normalized_unit} at ${item.location ?? "unassigned"}, current ${Number(item.remaining_quantity)} ${item.current_unit} at ${item.current_location ?? "unassigned"}`)
           .join("; ");
         throw apiError(409, `Stocktake snapshot is stale: ${details}`);
       }

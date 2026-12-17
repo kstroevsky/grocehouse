@@ -26,4 +26,5 @@ export const requiredMigrationNames = [
   "025_household_sessions.sql",
   "026_stocktake_observations.sql",
   "027_household_product_overrides.sql",
+  "028_lot_movement_history_index.sql",
 ] as const;

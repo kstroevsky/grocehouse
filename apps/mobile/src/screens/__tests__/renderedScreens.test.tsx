@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react-native";
 import { eur, type ReceiptLineCandidate, type StocktakeSession } from "@groceries/domain";
-import { SectionList, View } from "react-native";
-import type { MovementItem, PantryItem, ProductDetail, RecipePreview, ReviewDraft, ShoppingIntent } from "../../api";
+import { AppState, SectionList, View } from "react-native";
+import type { MovementItem, PantryItem, PreparedDishDetail, PreparedDishSummary, PriceHistoryItem, ProductDetail, RecipePreview, ReviewDraft, ShoppingIntent } from "../../api";
 import type { OutboxRow, ReceiptSessionRow } from "../../localDb";
 import type { OutboxRecord } from "../../offline/outbox";
 import { createStocktakeActions, type StocktakeActionsRuntime } from "../../stocktake/stocktakeActions";
@@ -180,6 +180,7 @@ function kitchenProps(overrides: Partial<KitchenProps> = {}): KitchenProps {
     failedQueued: 0,
     schema: "6",
     onShowHistory: jest.fn(),
+    onShowLotHistory: jest.fn(),
     onShowStatistics: jest.fn(),
     onShowTransfer: jest.fn(),
     onShowCook: jest.fn(),
@@ -193,6 +194,7 @@ function kitchenProps(overrides: Partial<KitchenProps> = {}): KitchenProps {
     onDiscardFailedChange: jest.fn(),
     onOpenProductDetail: jest.fn(),
     onStockAction: jest.fn(),
+    onRelocateLot: jest.fn(),
     onMarkOpened: jest.fn(),
     onExpiryInputChange: jest.fn(),
     onSavePrintedExpiry: jest.fn(),
@@ -330,6 +332,7 @@ test("cook saves a pantry recipe and renders stock-aware preview evidence", () =
   const onEatPreparedDish = jest.fn();
   const onClosePreparedDish = jest.fn();
   const onFreezePreparedDish = jest.fn();
+  const onViewPreparedDishHistory = jest.fn();
   const onBack = jest.fn();
   render(
     <CookScreen
@@ -450,6 +453,7 @@ test("cook saves a pantry recipe and renders stock-aware preview evidence", () =
       onEatPreparedDish={onEatPreparedDish}
       onClosePreparedDish={onClosePreparedDish}
       onFreezePreparedDish={onFreezePreparedDish}
+      onViewPreparedDishHistory={onViewPreparedDishHistory}
       onBack={onBack}
     />,
   );
@@ -459,7 +463,14 @@ test("cook saves a pantry recipe and renders stock-aware preview evidence", () =
   expect(screen.getByText("Prepared 2× · 1× remaining")).toBeTruthy();
   expect(screen.getByText("Stored · fridge")).toBeTruthy();
   expect(screen.getByText("Stored · freezer")).toBeTruthy();
-  expect(screen.queryByText("Old soup")).toBeNull();
+  expect(screen.getByText("Old soup")).toBeTruthy();
+  expect(screen.getByText("Eaten · 1×")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", {
+    name: "View meal history for Old soup prepared 2026-11-24T20:00:00.000Z",
+  }));
+  expect(onViewPreparedDishHistory).toHaveBeenCalledWith(
+    expect.objectContaining({ preparationId: "preparation-inactive" }),
+  );
   const freezeButton = screen.getByRole("button", { name: "Freeze remaining Pantry bowl leftovers" });
   const frozenButton = screen.getByRole("button", { name: "Freeze remaining Half serving" });
   expect(freezeButton).toBeEnabled();
@@ -594,6 +605,224 @@ test("cook saves a pantry recipe and renders stock-aware preview evidence", () =
   });
   fireEvent.press(screen.getByRole("button", { name: "Back to Kitchen" }));
   expect(onBack).toHaveBeenCalledTimes(1);
+});
+
+test("cook shows attributed history for partly eaten active dishes without closing them", () => {
+  const dish: PreparedDishSummary = {
+    preparationId: "active-meal-history",
+    recipeId: "recipe-soup",
+    recipeVersion: 1,
+    recipeName: "Soup",
+    servings: 3,
+    status: "exact",
+    outputProductId: "soup-product",
+    outputProductName: "Family soup",
+    outputLotId: "soup-lot",
+    outputQuantity: 3,
+    unit: "piece",
+    remaining: 2,
+    eaten: 1,
+    preparedAt: "2026-12-11T12:00:00.000Z",
+    preparedByMemberId: "member-cook",
+    active: true,
+    explicitlyClosed: false,
+  };
+  const detail: PreparedDishDetail = {
+    ...dish,
+    meals: [{
+      mealId: "meal-active",
+      quantity: 1,
+      unit: "piece",
+      eatenAt: "2026-12-11T13:00:00.000Z",
+      memberId: "member-other",
+      recordedByMemberId: "member-cook",
+      reversed: false,
+    }],
+    closures: [],
+  };
+  const onViewPreparedDishHistory = jest.fn();
+  const makeScreen = (history?: {
+    preparationId: string;
+    detail: PreparedDishDetail | null;
+    loading: boolean;
+    error: string | null;
+  }) => (
+    <CookScreen
+      pantry={[]}
+      movements={[]}
+      recipes={[]}
+      preparedDishes={[dish]}
+      preparedDishHistory={history}
+      householdMembers={[
+        { memberId: "member-cook", displayName: "Cook" },
+        { memberId: "member-other", displayName: "Housemate" },
+      ]}
+      currentMemberId="member-cook"
+      preview={null}
+      selectedRecipeId={null}
+      busy={false}
+      message={null}
+      error={null}
+      onSaveRecipe={jest.fn()}
+      onPreviewRecipe={jest.fn()}
+      onAddMissingToShopping={jest.fn()}
+      onCookRecipe={jest.fn()}
+      onEatPreparedDish={jest.fn()}
+      onClosePreparedDish={jest.fn()}
+      onFreezePreparedDish={jest.fn()}
+      onViewPreparedDishHistory={onViewPreparedDishHistory}
+      onBack={jest.fn()}
+    />
+  );
+
+  const view = render(makeScreen());
+  expect(screen.getByText("Previously eaten · 1×")).toBeTruthy();
+  expect(screen.getByText("Prepared 3× · 2× remaining")).toBeTruthy();
+  const name = "meal history for Family soup prepared 2026-12-11T12:00:00.000Z";
+  fireEvent.press(screen.getByRole("button", { name: `View ${name}` }));
+  expect(onViewPreparedDishHistory).toHaveBeenLastCalledWith(dish);
+
+  view.rerender(makeScreen({ preparationId: dish.preparationId, detail: null, loading: true, error: null }));
+  expect(screen.getByText("Loading meal history…")).toBeTruthy();
+  view.rerender(makeScreen({ preparationId: dish.preparationId, detail, loading: false, error: null }));
+  expect(screen.getByText(/Housemate.*recorded by Cook/)).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Ate all of Family soup" })).toBeEnabled();
+  fireEvent.press(screen.getByRole("button", { name: `Hide ${name}` }));
+  expect(onViewPreparedDishHistory).toHaveBeenLastCalledWith(dish);
+
+  view.rerender(makeScreen({ preparationId: dish.preparationId, detail: null, loading: false, error: "Offline" }));
+  expect(screen.getByText(/Could not load meal history.*Offline/)).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: `Retry ${name}` }));
+  expect(onViewPreparedDishHistory).toHaveBeenCalledTimes(3);
+});
+
+test("cook completed-history search has accessible submit, clear, and distinct empty states", () => {
+  const onSearchCompletedDishes = jest.fn();
+  const props: Parameters<typeof CookScreen>[0] = {
+    pantry: [], movements: [], recipes: [], preparedDishes: [],
+    preview: null, selectedRecipeId: null, busy: false, message: null, error: null,
+    onSaveRecipe: jest.fn(), onPreviewRecipe: jest.fn(), onAddMissingToShopping: jest.fn(),
+    onCookRecipe: jest.fn(), onEatPreparedDish: jest.fn(), onClosePreparedDish: jest.fn(),
+    onFreezePreparedDish: jest.fn(), onBack: jest.fn(), onSearchCompletedDishes,
+  };
+  const view = render(<CookScreen {...props} />);
+  expect(screen.getByText("No completed dishes yet.")).toBeTruthy();
+  fireEvent.changeText(screen.getByLabelText("Search completed dishes"), "pasta");
+  fireEvent.press(screen.getByRole("button", { name: "Search dishes" }));
+  expect(onSearchCompletedDishes).toHaveBeenLastCalledWith("pasta");
+
+  view.rerender(<CookScreen {...props} completedDishesSearch="pasta" />);
+  expect(screen.getByText("No matching completed dishes.")).toBeTruthy();
+  expect(screen.getByText("Showing matches for pasta")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Clear search" }));
+  expect(onSearchCompletedDishes).toHaveBeenLastCalledWith("");
+  expect(screen.getByLabelText("Search completed dishes").props.value).toBe("");
+});
+
+test("cook shows paged completed dishes and their attributed meal, discard, and reversal records", () => {
+  const dishes: PreparedDishSummary[] = Array.from({ length: 7 }, (_, index) => ({
+    preparationId: `done-${index + 1}`,
+    recipeId: "recipe-history",
+    recipeVersion: 1,
+    recipeName: "Leftovers",
+    servings: 2,
+    status: "exact",
+    outputProductId: `prepared-product-${index + 1}`,
+    outputProductName: `Finished dish ${index + 1}`,
+    outputLotId: `lot-${index + 1}`,
+    outputQuantity: 2,
+    unit: "piece",
+    remaining: 0,
+    eaten: 1,
+    preparedAt: "2026-12-10T12:00:00.000Z",
+    preparedByMemberId: "member-rendered",
+    active: false,
+    explicitlyClosed: true,
+  }));
+  const onViewPreparedDishHistory = jest.fn();
+  const detail: PreparedDishDetail = {
+    ...dishes[0]!,
+    meals: [
+      {
+        mealId: "meal-one", quantity: 1, unit: "piece", eatenAt: "2026-12-10T13:00:00.000Z",
+        memberId: "member-housemate", recordedByMemberId: "member-rendered", reversed: false,
+      },
+      {
+        mealId: "meal-reversed", quantity: 0.5, unit: "piece", eatenAt: "2026-12-10T14:00:00.000Z",
+        memberId: "member-rendered", recordedByMemberId: "member-rendered", reversed: true,
+      },
+    ],
+    closures: [
+      {
+        closureId: "closure-one", discardedQuantity: 1, unit: "piece",
+        closedAt: "2026-12-10T15:00:00.000Z", closedByMemberId: "member-rendered", reversed: false,
+      },
+    ],
+  };
+  const makeScreen = (history?: {
+    preparationId: string;
+    detail: PreparedDishDetail | null;
+    loading: boolean;
+    error: string | null;
+  }) => (
+    <CookScreen
+      pantry={[]}
+      movements={[]}
+      recipes={[]}
+      preparedDishes={dishes}
+      preparedDishHistory={history}
+      householdMembers={[
+        { memberId: "member-rendered", displayName: "Home cook" },
+        { memberId: "member-housemate", displayName: "Housemate" },
+      ]}
+      currentMemberId="member-rendered"
+      preview={null}
+      selectedRecipeId={null}
+      busy={false}
+      message={null}
+      error={null}
+      onSaveRecipe={jest.fn()}
+      onPreviewRecipe={jest.fn()}
+      onAddMissingToShopping={jest.fn()}
+      onCookRecipe={jest.fn()}
+      onEatPreparedDish={jest.fn()}
+      onClosePreparedDish={jest.fn()}
+      onFreezePreparedDish={jest.fn()}
+      onViewPreparedDishHistory={onViewPreparedDishHistory}
+      onBack={jest.fn()}
+    />
+  );
+
+  const view = render(makeScreen());
+  expect(screen.getByText("Finished dish 1")).toBeTruthy();
+  expect(screen.queryByText("Finished dish 6")).toBeNull();
+  expect(screen.getAllByText("Closed with remainder discarded")).toHaveLength(5);
+  fireEvent.press(screen.getByRole("button", {
+    name: "View meal history for Finished dish 1 prepared 2026-12-10T12:00:00.000Z",
+  }));
+  expect(onViewPreparedDishHistory).toHaveBeenLastCalledWith(dishes[0]);
+
+  view.rerender(makeScreen({ preparationId: "done-1", detail: null, loading: true, error: null }));
+  expect(screen.getByText("Loading meal history…")).toBeTruthy();
+  view.rerender(makeScreen({ preparationId: "done-1", detail, loading: false, error: null }));
+  expect(screen.getByText(/Housemate.*recorded by Home cook/)).toBeTruthy();
+  expect(screen.getByText(/reversed/)).toBeTruthy();
+  expect(screen.getByText(/Discarded 1×/)).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", {
+    name: "Hide meal history for Finished dish 1 prepared 2026-12-10T12:00:00.000Z",
+  }));
+  expect(onViewPreparedDishHistory).toHaveBeenLastCalledWith(dishes[0]);
+
+  view.rerender(makeScreen({ preparationId: "done-1", detail: null, loading: false, error: "Offline" }));
+  expect(screen.getByRole("alert").props.children).toBeTruthy();
+  expect(screen.getByText(/Could not load meal history.*Offline/)).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", {
+    name: "Retry meal history for Finished dish 1 prepared 2026-12-10T12:00:00.000Z",
+  }));
+  expect(onViewPreparedDishHistory).toHaveBeenLastCalledWith(dishes[0]);
+  fireEvent.press(screen.getByRole("button", { name: "Show more completed dishes" }));
+  expect(screen.getByText("Finished dish 6")).toBeTruthy();
+  expect(screen.getByText("Finished dish 7")).toBeTruthy();
 });
 
 test("cook ranks stock-aware saved recipe suggestions and previews a selection", () => {
@@ -1644,9 +1873,14 @@ test("kitchen renders a long pantry and blocks mutations while recovery is busy"
   const view = render(<KitchenScreen {...props} />);
   const lastItem = pantry.at(-1)!;
 
+  expect(screen.queryByRole("button", { name: `View product details for ${lastItem.displayName}` })).toBeNull();
+  expect(screen.getByText("Showing 5 of 24 matching pantry lots")).toBeTruthy();
+  for (let index = 0; index < 4; index += 1) {
+    fireEvent.press(screen.getByRole("button", { name: new RegExp("Show more pantry lots") }));
+  }
   expect(screen.getByRole("button", { name: `View product details for ${lastItem.displayName}` })).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Use all of Pantry item 1" })).toBeDisabled();
-  expect(screen.getByRole("button", { name: "Use all of Pantry item 1" })).toHaveStyle({ minHeight: 48 });
+  expect(screen.getByRole("button", { name: /^Use all of Pantry item 1,/ })).toBeDisabled();
+  expect(screen.getByRole("button", { name: /^Use all of Pantry item 1,/ })).toHaveStyle({ minHeight: 48 });
   expect(screen.getByLabelText("Actual remaining quantity for Pantry item 1")).toHaveStyle({ minHeight: 48 });
   expect(screen.getByRole("button", { name: "Retry queued changes · 2" })).toBeDisabled();
   expect(screen.getByRole("button", { name: "Discard failed change and continue" })).toBeDisabled();
@@ -1660,6 +1894,420 @@ test("kitchen renders a long pantry and blocks mutations while recovery is busy"
   fireEvent.press(screen.getByRole("button", { name: "Discard failed change and continue" }));
   expect(onRetryQueuedChanges).toHaveBeenCalledTimes(1);
   expect(onDiscardFailedChange).toHaveBeenCalledWith(failedOperation);
+});
+
+test("kitchen searches and focuses exact product lots with unit-safe totals and pagination", () => {
+  const pantry = Array.from({ length: 7 }, (_, index) => pantryItem(index + 1));
+  pantry[1] = { ...pantry[1], productId: pantry[0].productId, displayName: "Coffee", remaining: 2, acquired: 2, storeName: "Market One" };
+  pantry[2] = { ...pantry[2], productId: pantry[0].productId, displayName: "Coffee", unit: "g", remaining: 200, acquired: 200, storeName: "Market Two" };
+  pantry[0] = { ...pantry[0], displayName: "Coffee", remaining: 3, acquired: 3 };
+  pantry[3] = { ...pantry[3], displayName: "Coffee", productId: "unrelated-coffee" };
+  const onStockAction = jest.fn();
+  const onApplyCorrection = jest.fn();
+  render(<KitchenScreen {...kitchenProps({ pantry, onStockAction, onApplyCorrection })} />);
+
+  expect(screen.getByText("Showing 5 of 7 matching pantry lots")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "View product details for Pantry item 7" })).toBeNull();
+  expect(screen.getByText("5× + 200 g")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Show lots for Coffee" }));
+  expect(screen.getByRole("button", { name: "Show lots for Coffee" }).props.accessibilityState.selected).toBe(true);
+  expect(screen.getByText("Showing 3 of 3 matching pantry lots")).toBeTruthy();
+  expect(screen.queryByText("Pantry item 5")).toBeNull();
+
+  const search = screen.getByLabelText("Search pantry by product or store");
+  fireEvent.changeText(search, " MARKET TWO ");
+  expect(screen.getByText("Showing 1 of 1 matching pantry lots")).toBeTruthy();
+  expect(screen.getByText("Market Two")).toBeTruthy();
+  fireEvent.changeText(search, "missing");
+  expect(screen.getByText("No pantry lots match these filters.")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Clear pantry filters" }));
+  expect(screen.getByText("Showing 5 of 7 matching pantry lots")).toBeTruthy();
+  expect(search.props.value).toBe("");
+  fireEvent.press(screen.getByRole("button", { name: "Show more pantry lots (2 remaining)" }));
+  expect(screen.getByRole("button", { name: "View product details for Pantry item 7" })).toBeTruthy();
+  fireEvent.changeText(search, " coffee ");
+  expect(screen.getByText("Showing 4 of 4 matching pantry lots")).toBeTruthy();
+  expect(onStockAction).not.toHaveBeenCalled();
+  expect(onApplyCorrection).not.toHaveBeenCalled();
+});
+
+test("Kitchen filters by exact storage location and unassigned lots without changing stock", () => {
+  const pantry = [
+    { ...pantryItem(1), location: null },
+    { ...pantryItem(2), location: "fridge" },
+    { ...pantryItem(3), location: "freezer" },
+    { ...pantryItem(4), location: "fridge" },
+  ];
+  const onStockAction = jest.fn();
+  const onRelocateLot = jest.fn();
+  const onStartStocktake = jest.fn();
+  const view = render(<KitchenScreen {...kitchenProps({ pantry, onStockAction, onRelocateLot, onStartStocktake })} />);
+
+  expect(screen.getByText("Showing 4 of 4 matching pantry lots")).toBeTruthy();
+  expect(screen.getByText("fridge · 2 lots")).toBeTruthy();
+  const fridge = () => screen.getByRole("button", { name: "Show pantry stored in fridge" });
+  fireEvent.press(fridge());
+  expect(fridge().props.accessibilityState.selected).toBe(true);
+  expect(screen.getByText("Showing 2 of 2 matching pantry lots")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Start stocktake in fridge" }));
+  expect(onStartStocktake).toHaveBeenLastCalledWith("fridge");
+  expect(screen.queryByRole("button", { name: "View product details for Pantry item 3" })).toBeNull();
+
+  const search = screen.getByLabelText("Search pantry by product or store");
+  fireEvent.changeText(search, "Pantry item 2");
+  expect(screen.getByText("Showing 1 of 1 matching pantry lots")).toBeTruthy();
+  fireEvent.changeText(search, "");
+  fireEvent.press(screen.getByRole("button", { name: "Show pantry with unassigned storage" }));
+  expect(screen.getByText("Showing 1 of 1 matching pantry lots")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Start stocktake in fridge" })).toBeNull();
+  fireEvent.press(screen.getByRole("button", { name: "Start whole-pantry stocktake" }));
+  expect(onStartStocktake.mock.calls.at(-1)).toEqual([]);
+  expect(screen.getByRole("button", { name: "View product details for Pantry item 1" })).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Clear pantry filters" }));
+  expect(screen.getByText("Showing 4 of 4 matching pantry lots")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Show pantry from all storage locations" }).props.accessibilityState.selected).toBe(true);
+
+  fireEvent.press(fridge());
+  view.rerender(<KitchenScreen {...kitchenProps({ pantry: pantry.map((item) => ({
+    ...item, location: item.location === "fridge" ? "freezer" : item.location,
+  })), onStockAction, onRelocateLot })} />);
+  expect(screen.getByText("Showing 4 of 4 matching pantry lots")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Show pantry stored in fridge" })).toBeNull();
+  expect(onStockAction).not.toHaveBeenCalled();
+  expect(onRelocateLot).not.toHaveBeenCalled();
+});
+
+test("Kitchen resets pagination when a selected location disappears after refresh", () => {
+  const pantry = Array.from({ length: 10 }, (_, index) => ({
+    ...pantryItem(index + 1), location: index < 6 ? "fridge" : "freezer",
+  }));
+  const view = render(<KitchenScreen {...kitchenProps({ pantry })} />);
+
+  fireEvent.press(screen.getByRole("button", { name: "Show pantry stored in fridge" }));
+  expect(screen.getByText("Showing 5 of 6 matching pantry lots")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Show more pantry lots (1 remaining)" }));
+  expect(screen.getByText("Showing 6 of 6 matching pantry lots")).toBeTruthy();
+
+  view.rerender(<KitchenScreen {...kitchenProps({ pantry: pantry.map((item) => ({ ...item, location: "freezer" })) })} />);
+  expect(screen.getByText("Showing 5 of 10 matching pantry lots")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Show pantry from all storage locations" }).props.accessibilityState.selected).toBe(true);
+  expect(screen.queryByRole("button", { name: "Show pantry stored in fridge" })).toBeNull();
+});
+
+test("Kitchen shows location-specific attention counts without changing stock", () => {
+  const pantry = [
+    { ...pantryItem(1), location: "Fridge", freshnessAssessment: { assessment: "spoiled" as const, assessedAt: "2026-12-12T11:00:00Z" } },
+    { ...pantryItem(2), location: "fridge", freshnessAssessment: { assessment: "use_soon" as const, assessedAt: "2026-12-12T11:00:00Z" } },
+    { ...pantryItem(3), location: "fridge" },
+    { ...pantryItem(4), location: null, freshnessAssessment: { assessment: "use_soon" as const, assessedAt: "2026-12-12T11:00:00Z" } },
+    { ...pantryItem(5), location: "freezer" },
+  ];
+  const onStockAction = jest.fn();
+  render(<KitchenScreen {...kitchenProps({ pantry, onStockAction })} />);
+
+  expect(screen.getByText("3 of 5 pantry lots need attention")).toBeTruthy();
+  expect(screen.getAllByText("Needs attention · 1")).toHaveLength(3);
+  expect(screen.getByRole("button", { name: "Show pantry stored in Fridge" }).props.accessibilityHint)
+    .toBe("1 lot here, 1 needing attention");
+  expect(screen.getByRole("button", { name: "Show pantry stored in fridge" }).props.accessibilityHint)
+    .toBe("2 lots here, 1 needing attention");
+  expect(screen.getByRole("button", { name: "Show pantry with unassigned storage" }).props.accessibilityHint)
+    .toBe("1 lot here, 1 needing attention");
+  expect(screen.getByRole("button", { name: "Show pantry stored in freezer" }).props.accessibilityHint)
+    .toBe("1 lot here, 0 needing attention");
+
+  fireEvent.press(screen.getByRole("button", { name: "Show pantry stored in fridge" }));
+  fireEvent.press(screen.getByRole("button", { name: "Show pantry lots needing attention" }));
+  expect(screen.getByText("Showing 1 of 1 matching pantry lots")).toBeTruthy();
+  expect(onStockAction).not.toHaveBeenCalled();
+});
+
+test("Kitchen attention shortcuts show exact-location urgent lots and clear unrelated filters", () => {
+  const pantry = [
+    { ...pantryItem(1), location: "Fridge", freshnessAssessment: { assessment: "spoiled" as const, assessedAt: "2026-12-12T11:00:00Z" } },
+    { ...pantryItem(2), location: "fridge", freshnessAssessment: { assessment: "use_soon" as const, assessedAt: "2026-12-12T11:00:00Z" } },
+    { ...pantryItem(3), location: "fridge" },
+    { ...pantryItem(4), location: null, freshnessAssessment: { assessment: "use_soon" as const, assessedAt: "2026-12-12T11:00:00Z" } },
+    { ...pantryItem(5), location: "freezer", productId: "product-1" },
+  ];
+  const onStockAction = jest.fn();
+  const view = render(<KitchenScreen {...kitchenProps({ pantry, onStockAction })} />);
+
+  expect(screen.queryByRole("button", { name: "Review pantry attention in freezer" })).toBeNull();
+  fireEvent.press(screen.getByRole("button", { name: "Show lots for Pantry item 1" }));
+  expect(screen.getByRole("button", { name: "Show lots for Pantry item 1" }).props.accessibilityState.selected).toBe(true);
+  fireEvent.changeText(screen.getByLabelText("Search pantry by product or store"), "Pantry item 5");
+  fireEvent.press(screen.getByRole("button", { name: "Review pantry attention in Fridge" }));
+  expect(screen.getByLabelText("Search pantry by product or store").props.value).toBe("");
+  expect(screen.getByRole("button", { name: "Show lots for Pantry item 1" }).props.accessibilityState.selected).toBe(false);
+  expect(screen.getByRole("button", { name: "Show pantry lots needing attention" }).props.accessibilityState.selected).toBe(true);
+  expect(screen.getByRole("button", { name: "Show pantry stored in Fridge" }).props.accessibilityState.selected).toBe(true);
+  expect(screen.getByText("Showing 1 of 1 matching pantry lots")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "View product details for Pantry item 1" })).toBeTruthy();
+
+  fireEvent.press(screen.getByRole("button", { name: "Review pantry attention in fridge" }));
+  expect(screen.getByRole("button", { name: "Show pantry stored in fridge" }).props.accessibilityState.selected).toBe(true);
+  expect(screen.getByRole("button", { name: "View product details for Pantry item 2" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "View product details for Pantry item 1" })).toBeNull();
+
+  fireEvent.press(screen.getByRole("button", { name: "Review pantry attention in unassigned storage" }));
+  expect(screen.getByRole("button", { name: "Show pantry with unassigned storage" }).props.accessibilityState.selected).toBe(true);
+  expect(screen.getByRole("button", { name: "View product details for Pantry item 4" })).toBeTruthy();
+
+  view.rerender(<KitchenScreen {...kitchenProps({ pantry: pantry.map((item) => item.location === null
+    ? { ...item, freshnessAssessment: undefined }
+    : item), onStockAction })} />);
+  expect(screen.queryByRole("button", { name: "Review pantry attention in unassigned storage" })).toBeNull();
+  expect(screen.getByText("No pantry lots match these filters.")).toBeTruthy();
+  expect(onStockAction).not.toHaveBeenCalled();
+});
+
+test("Kitchen attention shortcut resets pagination without modifying lots", () => {
+  const pantry = Array.from({ length: 7 }, (_, index) => ({
+    ...pantryItem(index + 1),
+    location: "Fridge",
+    freshnessAssessment: { assessment: "spoiled" as const, assessedAt: "2026-12-12T11:00:00Z" },
+  }));
+  const onStockAction = jest.fn();
+  render(<KitchenScreen {...kitchenProps({ pantry, onStockAction })} />);
+  fireEvent.press(screen.getByRole("button", { name: "Show more pantry lots (2 remaining)" }));
+  expect(screen.getByText("Showing 7 of 7 matching pantry lots")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Review pantry attention in Fridge" }));
+  expect(screen.getByText("Showing 5 of 7 matching pantry lots")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Review pantry attention in Fridge" }).props.accessibilityState.selected).toBe(true);
+  expect(onStockAction).not.toHaveBeenCalled();
+});
+
+test("Kitchen shows active stocktake scope and prevents starting a conflicting stocktake", () => {
+  const pantry = [
+    { ...pantryItem(1), location: "Fridge" },
+    { ...pantryItem(2), location: "freezer" },
+  ];
+  const onStartStocktake = jest.fn();
+  const onResumeStocktake = jest.fn();
+  const props = kitchenProps({
+    pantry,
+    stocktake: { ...openStocktake(), locationScope: "Fridge" },
+    onStartStocktake,
+    onResumeStocktake,
+  });
+  const view = render(<KitchenScreen {...props} />);
+
+  expect(screen.getByText("Stocktake in progress")).toBeTruthy();
+  expect(screen.getByText("Scope · Fridge")).toBeTruthy();
+  expect(screen.getByText("0 of 1 reviewed")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Show pantry stored in freezer" }));
+  expect(screen.queryByRole("button", { name: "Start stocktake in freezer" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Start whole-pantry stocktake" })).toBeNull();
+
+  fireEvent.press(screen.getByRole("button", { name: "Resume stocktake" }));
+  expect(onResumeStocktake).toHaveBeenCalledTimes(1);
+  expect(onStartStocktake).not.toHaveBeenCalled();
+
+  view.rerender(<KitchenScreen {...props} stocktake={openStocktake()} />);
+  expect(screen.getByText("Scope · Whole pantry")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Start stocktake in freezer" })).toBeNull();
+});
+
+test("kitchen expiry priority and attention filters compose without stock changes", () => {
+  const pantry = Array.from({ length: 7 }, (_, index) => pantryItem(index + 1));
+  pantry[1] = { ...pantry[1], effectiveExpiry: { date: "2099-12-11", basis: ["printed_expiry"] } };
+  pantry[5] = { ...pantry[5], effectiveExpiry: { date: "2099-12-10", basis: ["printed_expiry"] } };
+  pantry[2] = { ...pantry[2], freshnessAssessment: { assessment: "use_soon", assessedAt: "2026-12-12T11:00:00Z" } };
+  pantry[4] = { ...pantry[4], freshnessAssessment: { assessment: "spoiled", assessedAt: "2026-12-12T11:00:00Z" } };
+  const onStockAction = jest.fn();
+  render(<KitchenScreen {...kitchenProps({ pantry, onStockAction })} />);
+
+  fireEvent.press(screen.getByRole("button", { name: "Sort pantry by soonest expiry" }));
+  expect(screen.getByRole("button", { name: "Sort pantry by soonest expiry" }).props.accessibilityState.selected).toBe(true);
+  expect(screen.getAllByRole("button", { name: /View product details for/ })[0].props.accessibilityLabel)
+    .toBe("View product details for Pantry item 6");
+  fireEvent.press(screen.getByRole("button", { name: "Show pantry lots needing attention" }));
+  expect(screen.getByRole("button", { name: "Show pantry lots needing attention" }).props.accessibilityState.selected).toBe(true);
+  expect(screen.getByText("Showing 2 of 2 matching pantry lots")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "View product details for Pantry item 6" })).toBeNull();
+  fireEvent.changeText(screen.getByLabelText("Search pantry by product or store"), "Pantry item 5");
+  expect(screen.getByText("Showing 1 of 1 matching pantry lots")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Clear pantry filters" }));
+  expect(screen.getByRole("button", { name: "Sort pantry by soonest expiry" }).props.accessibilityState.selected).toBe(false);
+  expect(screen.getByRole("button", { name: "Show pantry lots needing attention" }).props.accessibilityState.selected).toBe(false);
+  expect(screen.getByText("Showing 5 of 7 matching pantry lots")).toBeTruthy();
+  expect(onStockAction).not.toHaveBeenCalled();
+});
+
+test("kitchen lets a freshness check include a note and shows the previous note", () => {
+  const pantry = [{ ...pantryItem(1), freshnessAssessment: {
+    assessment: "fresh" as const,
+    note: "Checked yesterday",
+    assessedAt: "2026-12-11T09:00:00Z",
+  } }];
+  const onAssessFreshness = jest.fn();
+  const onStockAction = jest.fn();
+  render(<KitchenScreen {...kitchenProps({ pantry, onAssessFreshness, onStockAction })} />);
+
+  expect(screen.getByText("Freshness note · Checked yesterday")).toBeTruthy();
+  const field = screen.getByLabelText("Freshness note for Pantry item 1");
+  expect(field.props.maxLength).toBe(500);
+  fireEvent.changeText(field, "  Smells slightly sour  ");
+  fireEvent.press(screen.getByRole("button", { name: "Mark Pantry item 1 to use soon" }));
+  expect(onAssessFreshness).toHaveBeenLastCalledWith(pantry[0], "use_soon", "Smells slightly sour");
+  fireEvent.changeText(field, "   ");
+  fireEvent.press(screen.getByRole("button", { name: "Mark Pantry item 1 as fresh" }));
+  expect(onAssessFreshness).toHaveBeenLastCalledWith(pantry[0], "fresh", undefined);
+  expect(onStockAction).not.toHaveBeenCalled();
+});
+
+test("kitchen shows local-calendar expiry proximity and a whole-pantry attention count", () => {
+  const now = new Date();
+  const localDate = (offset: number) => {
+    const date = new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset);
+    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+  };
+  const pantry = [
+    { ...pantryItem(1), effectiveExpiry: { date: localDate(0), basis: ["printed_expiry" as const] } },
+    { ...pantryItem(2), effectiveExpiry: { date: localDate(1), basis: ["printed_expiry" as const] } },
+  ];
+  const onStockAction = jest.fn();
+  render(<KitchenScreen {...kitchenProps({ pantry, onStockAction })} />);
+
+  expect(screen.getByText("2 of 2 pantry lots need attention")).toBeTruthy();
+  expect(screen.getByText("Date is today")).toBeTruthy();
+  expect(screen.getByText("Date is tomorrow")).toBeTruthy();
+  expect(onStockAction).not.toHaveBeenCalled();
+});
+
+test("kitchen opens movement history for the selected lot without changing stock", () => {
+  const lot = pantryItem(1);
+  const onShowLotHistory = jest.fn();
+  const onStockAction = jest.fn();
+  render(<KitchenScreen {...kitchenProps({ pantry: [lot], onShowLotHistory, onStockAction })} />);
+
+  fireEvent.press(screen.getByRole("button", { name: "View movements for Pantry item 1 lot" }));
+  expect(onShowLotHistory).toHaveBeenCalledWith(lot);
+  expect(onStockAction).not.toHaveBeenCalled();
+});
+
+test("kitchen refreshes its attention count when the app resumes after midnight", () => {
+  // Keep React Native's timers real. Only the calendar clock needs to advance.
+  jest.useFakeTimers({
+    now: new Date(2027, 0, 1, 23, 58),
+    doNotFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "setImmediate", "clearImmediate", "requestAnimationFrame", "cancelAnimationFrame", "queueMicrotask", "nextTick", "performance"],
+  });
+  const originalAddEventListener = AppState.addEventListener;
+  const listenerSpy = jest.spyOn(AppState, "addEventListener");
+  let mounted: ReturnType<typeof render> | undefined;
+  try {
+    const pantry = [{ ...pantryItem(1), effectiveExpiry: {
+      date: "2027-01-09", basis: ["printed_expiry" as const],
+    } }];
+    mounted = render(<KitchenScreen {...kitchenProps({ pantry })} />);
+    expect(screen.getByText("0 of 1 pantry lots need attention")).toBeTruthy();
+    const onChange = listenerSpy.mock.calls.find(([event]) => event === "change")?.[1];
+    expect(onChange).toBeDefined();
+    jest.setSystemTime(new Date(2027, 0, 2, 0, 1));
+    act(() => { onChange?.("active"); });
+    expect(screen.getByText("1 of 1 pantry lots need attention")).toBeTruthy();
+  } finally {
+    mounted?.unmount();
+    listenerSpy.mockRestore();
+    AppState.addEventListener = originalAddEventListener;
+    jest.useRealTimers();
+  }
+});
+
+test("kitchen quick fractions consume a portion of the selected lot's remaining amount", () => {
+  const lot = { ...pantryItem(1), acquired: 12, remaining: 12 };
+  const onStockAction = jest.fn();
+  const props = kitchenProps({ pantry: [lot], onStockAction });
+  const view = render(<KitchenScreen {...props} />);
+
+  expect(screen.getByText("Quick use fractions are based on this lot’s remaining quantity.")).toBeTruthy();
+  expect(screen.getByText("¼ · 3×")).toBeTruthy();
+  expect(screen.getByText("⅓ · 4×")).toBeTruthy();
+  expect(screen.getByText("½ · 6×")).toBeTruthy();
+  expect(screen.getByText("All · 12×")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Use one quarter of remaining Pantry item 1, 3× from this lot" })).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: /^Use one quarter of remaining Pantry item 1,/ }));
+  fireEvent.press(screen.getByRole("button", { name: /^Use one half of remaining Pantry item 1,/ }));
+  fireEvent.press(screen.getByRole("button", { name: /^Use one third of remaining Pantry item 1,/ }));
+  fireEvent.press(screen.getByRole("button", { name: /^Use all of Pantry item 1,/ }));
+  expect(onStockAction.mock.calls).toEqual([
+    [lot, "consume", 3, { reason: undefined, approximate: true }],
+    [lot, "consume", 6, { reason: undefined, approximate: true }],
+    [lot, "consume", 4, { reason: undefined, approximate: true }],
+    [lot, "consume", 12, { reason: undefined, approximate: false }],
+  ]);
+
+  view.rerender(<KitchenScreen {...props} busy />);
+  expect(screen.getByRole("button", { name: /^Use one quarter of remaining Pantry item 1,/ })).toBeDisabled();
+  expect(screen.getByRole("button", { name: /^Use one half of remaining Pantry item 1,/ })).toBeDisabled();
+  fireEvent.press(screen.getByRole("button", { name: /^Use one quarter of remaining Pantry item 1,/ }));
+  expect(onStockAction).toHaveBeenCalledTimes(4);
+});
+
+test("kitchen quick-use previews distinguish rounded and very small lot amounts", () => {
+  const pantry = [
+    { ...pantryItem(1), remaining: 1 },
+    { ...pantryItem(2), remaining: 0.001, unit: "g" as const },
+  ];
+  render(<KitchenScreen {...kitchenProps({ pantry })} />);
+
+  expect(screen.getByText("⅓ · ≈0.33×")).toBeTruthy();
+  expect(screen.getByText("½ · 0.5×")).toBeTruthy();
+  expect(screen.getByText("All · 1×")).toBeTruthy();
+  expect(screen.getByText("¼ · <0.01 g")).toBeTruthy();
+  expect(screen.getByText("All · <0.01 g")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Use one third of remaining Pantry item 1, ≈0.33× from this lot" })).toBeTruthy();
+});
+
+test("kitchen exact use validates decimal input and current lot balance before dispatch", () => {
+  const lot = { ...pantryItem(1), acquired: 5, remaining: 5 };
+  const onStockAction = jest.fn();
+  const props = kitchenProps({ pantry: [lot], onStockAction });
+  const view = render(<KitchenScreen {...props} />);
+  const useAmount = screen.getByLabelText("Amount to use from Pantry item 1");
+  const submit = screen.getByRole("button", { name: "Use exact amount from Pantry item 1" });
+  expect(submit).toBeDisabled();
+
+  fireEvent.changeText(useAmount, "0");
+  expect(screen.getByText("Enter an amount greater than zero and no more than this lot has remaining.")).toBeTruthy();
+  expect(submit).toBeDisabled();
+  fireEvent.changeText(useAmount, "2,5");
+  expect(submit).toBeEnabled();
+  fireEvent.press(submit);
+  expect(onStockAction).toHaveBeenLastCalledWith(lot, "consume", 2.5, { reason: undefined, approximate: false });
+
+  view.rerender(<KitchenScreen {...props} pantry={[{ ...lot, remaining: 2 }]} />);
+  expect(submit).toBeDisabled();
+  fireEvent.changeText(useAmount, ".5");
+  expect(submit).toBeEnabled();
+  fireEvent.press(submit);
+  expect(onStockAction).toHaveBeenCalledTimes(2);
+  expect(onStockAction).toHaveBeenLastCalledWith({ ...lot, remaining: 2 }, "consume", 0.5, { reason: undefined, approximate: false });
+
+  view.rerender(<KitchenScreen {...props} busy />);
+  expect(submit).toBeDisabled();
+});
+
+test("kitchen records selected reasons and distinguishes approximate fractions from exact use and discards", () => {
+  const lot = { ...pantryItem(1), acquired: 8, remaining: 8 };
+  const onStockAction = jest.fn();
+  render(<KitchenScreen {...kitchenProps({ pantry: [lot], onStockAction })} />);
+
+  fireEvent.press(screen.getByRole("button", { name: "Choose use reason for Pantry item 1" }));
+  expect(screen.getByText("Use reason · Direct use")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Choose use reason for Pantry item 1" }));
+  expect(screen.getByText("Use reason · Cooking")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: /^Use one quarter of remaining Pantry item 1,/ }));
+  expect(onStockAction).toHaveBeenLastCalledWith(lot, "consume", 2, { reason: "cooking", approximate: true });
+
+  fireEvent.press(screen.getByRole("button", { name: /^Use all of Pantry item 1,/ }));
+  expect(onStockAction).toHaveBeenLastCalledWith(lot, "consume", 8, { reason: "cooking", approximate: false });
+
+  fireEvent.press(screen.getByRole("button", { name: "Choose discard reason for Pantry item 1" }));
+  expect(screen.getByText("Discard reason · Spoilage")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Discard all of Pantry item 1" }));
+  expect(onStockAction).toHaveBeenLastCalledWith(lot, "discard", 8, { reason: "spoilage", approximate: false });
 });
 
 test("history renders its empty sections and navigates back", () => {
@@ -1680,6 +2328,243 @@ test("history renders its empty sections and navigates back", () => {
   expect(screen.getByText("Movements")).toBeTruthy();
   fireEvent.press(screen.getByRole("button", { name: "Back to Kitchen" }));
   expect(onBack).toHaveBeenCalledTimes(1);
+});
+
+test("history shows supported unit prices without inventing package sizes or changing original prices", () => {
+  const paid = (minor: number) => ({ minor, currency: "EUR" as const });
+  const price = (id: string, basis: PriceHistoryItem["basis"]): PriceHistoryItem => ({
+    id, purchaseLineId: `line-${id}`, productId: `product-${id}`,
+    displayName: `Product ${id}`, rawText: `Receipt ${id}`, storeName: "Local store",
+    observedAt: "2026-12-01T12:00:00Z", paidMinor: basis.paid.minor, currency: "EUR", basis,
+  });
+  const prices = [
+    price("mass", { kind: "mass", paid: paid(250), quantity: { value: 500, unit: "g" } }),
+    price("volume", { kind: "volume", paid: paid(300), quantity: { value: 750, unit: "ml" } }),
+    price("piece", { kind: "piece", paid: paid(100), pieces: 3 }),
+    price("package", { kind: "package", paid: paid(499), packages: 2 }),
+    price("line", { kind: "line", paid: paid(199) }),
+  ];
+  const props = { matchingMetrics: null, purchases: [], movements: [], onBack: jest.fn() };
+  const view = render(<HistoryScreen {...props} prices={prices} />);
+
+  expect(screen.getByText(/Unit price from recorded basis · 5,00.*€ \/ kg/)).toBeTruthy();
+  expect(screen.getByText(/Unit price from recorded basis · 4,00.*€ \/ l/)).toBeTruthy();
+  expect(screen.getByText(/Unit price from recorded basis · ≈0,33.*€ \/ piece/)).toBeTruthy();
+  expect(screen.getByText("Basis · 500 g")).toBeTruthy();
+  expect(screen.getByText("Basis · 750 ml")).toBeTruthy();
+  expect(screen.getByText("Basis · 3 pieces")).toBeTruthy();
+  expect(screen.getByText("Basis · 2 packages")).toBeTruthy();
+  expect(screen.getByText("Basis · receipt line")).toBeTruthy();
+  expect(screen.getByText(/4,99.*€/)).toBeTruthy();
+  expect(screen.getByText(/1,99.*€/)).toBeTruthy();
+  expect(screen.queryAllByText(/Unit price from recorded basis/)).toHaveLength(3);
+  expect(screen.queryAllByText(/Earlier with matching store name/)).toHaveLength(0);
+
+  view.rerender(<HistoryScreen {...props} prices={[]} />);
+  expect(screen.getByText("Paid prices")).toBeTruthy();
+  expect(screen.queryAllByText(/Unit price from recorded basis/)).toHaveLength(0);
+});
+
+test("history compares only strictly earlier compatible prices for the same saved product and store label", () => {
+  const price = (id: string, minor: number, value: number, unit: "g" | "kg", observedAt: string, storeName = "Market A", productId = "product-milk"): PriceHistoryItem => ({
+    id, purchaseLineId: `line-${id}`, productId, displayName: "Milk", rawText: `MILK ${id}`,
+    storeName, observedAt, paidMinor: minor, currency: "EUR",
+    basis: { kind: "mass", paid: { minor, currency: "EUR" }, quantity: { value, unit } },
+  });
+  const prices = [
+    price("current", 250, 500, "g", "2026-12-01T10:00:00Z"),
+    price("other-store", 100, 250, "g", "2026-11-20T10:00:00Z", "Market B"),
+    price("old", 400, 1, "kg", "2026-11-01T10:00:00Z"),
+    price("other-product", 100, 500, "g", "2026-10-01T10:00:00Z", "Market A", "product-other"),
+  ];
+  render(<HistoryScreen matchingMetrics={null} purchases={[]} prices={prices} movements={[]} onBack={jest.fn()} />);
+
+  expect(screen.getByText(/Earlier with matching store name · 2026-11-01.*4,00.*€ \/ kg.*\+25,0%/)).toBeTruthy();
+  expect(screen.queryAllByText(/Earlier with matching store name/)).toHaveLength(1);
+  expect(screen.getAllByText("Basis · 500 g")).toHaveLength(2);
+  expect(screen.getByText("Basis · 1 kg")).toBeTruthy();
+  expect(screen.getByText(/Unit price from recorded basis · 5,00.*€ \/ kg/)).toBeTruthy();
+});
+
+test("history filters only the loaded paid prices by product, store and original receipt text", () => {
+  const price = (id: string, displayName: string, storeName: string, rawText: string): PriceHistoryItem => ({
+    id, purchaseLineId: `line-${id}`, productId: `product-${id}`, displayName, storeName, rawText,
+    observedAt: "2026-12-01T10:00:00Z", paidMinor: 100, currency: "EUR",
+    basis: { kind: "line", paid: { minor: 100, currency: "EUR" } },
+  });
+  const prices = [
+    price("milk", "Milk", "Market A", "WHOLE MILK"),
+    price("apples", "Apples", "Market B", "FRUIT"),
+    price("bread", "Bread", "Market B", "BAGUETTE"),
+  ];
+  const movement: MovementItem = {
+    id: "movement", operationId: "operation-movement", kind: "consume", lotId: "lot-milk",
+    productId: "product-milk", displayName: "Stock movement", quantity: 1, unit: "piece", occurredAt: "2026-12-01T10:00:00Z",
+  };
+  render(<HistoryScreen matchingMetrics={null} purchases={[]} prices={prices} movements={[movement]} onBack={jest.fn()} />);
+
+  const search = screen.getByLabelText("Search loaded paid prices");
+  expect(screen.getByText("3 of 3 loaded paid prices shown. Older prices may be outside the latest 200.")).toBeTruthy();
+  fireEvent.changeText(search, "MARKET B");
+  expect(screen.getByText("2 of 3 loaded paid prices shown. Older prices may be outside the latest 200.")).toBeTruthy();
+  expect(screen.queryByText("Milk")).toBeNull();
+  expect(screen.getByText("Apples")).toBeTruthy();
+  expect(screen.getByText("Bread")).toBeTruthy();
+  expect(screen.getByText("consume · Stock movement")).toBeTruthy();
+
+  fireEvent.changeText(search, "baguette");
+  expect(screen.getByText("1 of 3 loaded paid prices shown. Older prices may be outside the latest 200.")).toBeTruthy();
+  expect(screen.queryByText("Apples")).toBeNull();
+  expect(screen.getByText("Bread")).toBeTruthy();
+
+  fireEvent.changeText(search, "no-match");
+  expect(screen.getByText("No loaded paid prices match this search.")).toBeTruthy();
+  expect(screen.queryByText("Bread")).toBeNull();
+  expect(screen.getByText("Purchases")).toBeTruthy();
+  expect(screen.getByText("Movements")).toBeTruthy();
+
+  fireEvent.press(screen.getByRole("button", { name: "Clear price search" }));
+  expect(screen.getByText("3 of 3 loaded paid prices shown. Older prices may be outside the latest 200.")).toBeTruthy();
+  expect(screen.getByText("Milk")).toBeTruthy();
+  expect(screen.queryByText("No loaded paid prices match this search.")).toBeNull();
+});
+
+test("history can load older paid prices without clearing the active search or movements", () => {
+  const onLoadOlderPrices = jest.fn();
+  const price: PriceHistoryItem = {
+    id: "price-milk", purchaseLineId: "line-milk", productId: "milk",
+    displayName: "Milk", storeName: "Market", rawText: "MILK",
+    observedAt: "2026-12-01T10:00:00Z", paidMinor: 100, currency: "EUR",
+    basis: { kind: "line", paid: { minor: 100, currency: "EUR" } },
+  };
+  const movement: MovementItem = {
+    id: "movement", operationId: "operation-movement", kind: "consume", lotId: "lot-milk",
+    productId: "milk", displayName: "Milk movement", quantity: 1, unit: "piece", occurredAt: "2026-12-01T10:00:00Z",
+  };
+  const props = {
+    matchingMetrics: null, purchases: [], prices: [price], movements: [movement],
+    onBack: jest.fn(), onLoadOlderPrices, olderPricesAvailable: true,
+  };
+  const view = render(<HistoryScreen {...props} />);
+  fireEvent.changeText(screen.getByLabelText("Search loaded paid prices"), "unmatched");
+  expect(screen.getByText("No loaded paid prices match this search.")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Load older paid prices" }));
+  expect(onLoadOlderPrices).toHaveBeenCalledTimes(1);
+  expect(screen.getByText("consume · Milk movement")).toBeTruthy();
+
+  view.rerender(<HistoryScreen {...props} olderPricesLoading olderPricesError="Network offline" />);
+  expect(screen.getByText("Loading older paid prices…")).toBeTruthy();
+  expect(screen.getByText("Could not load older paid prices: Network offline")).toBeTruthy();
+  expect(screen.getByText("No loaded paid prices match this search.")).toBeTruthy();
+
+  view.rerender(<HistoryScreen {...props} olderPricesAvailable={false} olderPricesLoading={false} olderPricesError={null} />);
+  expect(screen.queryByRole("button", { name: "Load older paid prices" })).toBeNull();
+});
+
+test("history filters movement records by selected lot and can return to all history", () => {
+  const movement = (id: string, lotId: string, kind: string): MovementItem => ({
+    id, kind, lotId, operationId: `operation-${id}`, productId: "product-milk",
+    displayName: "Milk", quantity: 1, unit: "piece", occurredAt: "2026-12-01T12:00:00Z",
+  });
+  const onShowAllHistory = jest.fn();
+  const props = {
+    matchingMetrics: null, purchases: [], prices: [],
+    movements: [movement("first", "lot-first", "consume"), movement("second", "lot-second", "discard")],
+    onBack: jest.fn(), onShowAllHistory,
+  };
+  const view = render(<HistoryScreen {...props} lotFocus={{ lotId: "lot-first", displayName: "Milk" }} />);
+
+  expect(screen.getByText("Recent movements for Milk")).toBeTruthy();
+  expect(screen.getByText(/1 movement for this lot in the loaded household history/)).toBeTruthy();
+  expect(screen.getByText("consume · Milk")).toBeTruthy();
+  expect(screen.queryByText("discard · Milk")).toBeNull();
+  expect(screen.queryByText("Purchases")).toBeNull();
+  fireEvent.press(screen.getByRole("button", { name: "Show all history" }));
+  expect(onShowAllHistory).toHaveBeenCalledTimes(1);
+
+  view.rerender(<HistoryScreen {...props} lotFocus={null} />);
+  expect(screen.getByText("discard · Milk")).toBeTruthy();
+  expect(screen.getByText("Purchases")).toBeTruthy();
+
+  view.rerender(<HistoryScreen {...props} lotFocus={{ lotId: "missing-lot", displayName: "Milk" }} />);
+  expect(screen.getByText("No movements for this lot in the loaded recent history.")).toBeTruthy();
+});
+
+test("history shows stock reason and approximation only when evidence exists", () => {
+  const movements: MovementItem[] = [
+    { id: "reason-1", operationId: "reason-op", kind: "consume", productId: "product-1", lotId: "lot-1",
+      displayName: "Milk", quantity: 0.5, unit: "piece", occurredAt: "2026-12-01T10:00:00Z",
+      reason: "cooking", approximate: true },
+    { id: "reason-2", operationId: "legacy-op", kind: "discard", productId: "product-2", lotId: "lot-2",
+      displayName: "Flour", quantity: 1, unit: "g", occurredAt: "2026-12-01T09:00:00Z" },
+  ];
+  render(<HistoryScreen matchingMetrics={null} purchases={[]} prices={[]} movements={movements} onBack={jest.fn()} />);
+  expect(screen.getByText("Reason · Cooking")).toBeTruthy();
+  expect(screen.getByText("Approximate quantity")).toBeTruthy();
+  expect(screen.queryByText("Reason · Unspecified")).toBeNull();
+});
+
+test("Kitchen lets users assign, change and clear a whole-lot storage location", () => {
+  const lot = { ...pantryItem(1), location: "fridge" };
+  const onRelocateLot = jest.fn();
+  const view = render(<KitchenScreen {...kitchenProps({ pantry: [lot], onRelocateLot })} />);
+  expect(screen.getByText("Stored in · fridge")).toBeTruthy();
+  expect(screen.getByLabelText("Move Pantry item 1 to location").props.value).toBe("fridge");
+  const move = () => screen.getByRole("button", { name: "Move entire Pantry item 1 lot to location" });
+  expect(move()).toBeDisabled();
+  fireEvent.changeText(screen.getByLabelText("Move Pantry item 1 to location"), "  freezer  ");
+  expect(move()).not.toBeDisabled();
+  fireEvent.press(move());
+  expect(onRelocateLot).toHaveBeenLastCalledWith(lot, "freezer");
+  fireEvent.changeText(screen.getByLabelText("Move Pantry item 1 to location"), "");
+  fireEvent.press(move());
+  expect(onRelocateLot).toHaveBeenLastCalledWith(lot, null);
+  view.rerender(<KitchenScreen {...kitchenProps({ pantry: [lot], onRelocateLot, busy: true })} />);
+  expect(move()).toBeDisabled();
+});
+
+test("History shows source and destination for transfers with unknown location evidence", () => {
+  const movement: MovementItem = {
+    id: "relocate-movement-01", operationId: "relocate-operation-01", kind: "transfer",
+    lotId: "lot-1", productId: "product-1", displayName: "Milk",
+    quantity: 3, unit: "piece", occurredAt: "2026-12-01T10:00:00Z",
+    fromLocation: null, toLocation: "freezer",
+  };
+  render(<HistoryScreen matchingMetrics={null} purchases={[]} prices={[]}
+    movements={[movement]} onBack={jest.fn()} />);
+  expect(screen.getByText("Location · Unassigned → freezer")).toBeTruthy();
+  expect(screen.queryByText("Approximate quantity")).toBeNull();
+});
+
+test("focused lot history pages older movements and distinguishes loading, errors, and complete ledger", () => {
+  const movement = (id: string): MovementItem => ({
+    id, kind: "consume", operationId: `operation-${id}`, lotId: "lot-a",
+    productId: "milk", displayName: `Milk ${id}`, quantity: 1, unit: "piece", occurredAt: "2026-12-01T12:00:00Z",
+  });
+  const onLoadOlderLotMovements = jest.fn();
+  const props = {
+    matchingMetrics: null, purchases: [], prices: [], movements: [],
+    lotFocus: { lotId: "lot-a", displayName: "Milk" }, onBack: jest.fn(),
+    onLoadOlderLotMovements,
+  };
+  const view = render(<HistoryScreen {...props} focusedMovements={[]} focusedMovementsLoading />);
+  expect(screen.getByText("Loading lot movements…")).toBeTruthy();
+  expect(screen.queryByText("No recorded movements for this lot.")).toBeNull();
+
+  view.rerender(<HistoryScreen {...props} focusedMovements={[movement("older")]} nextLotMovementCursor="older" />);
+  expect(screen.getByText("consume · Milk older")).toBeTruthy();
+  expect(screen.getByText("1 movement for this lot loaded from the lot ledger.")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Load older lot movements" }));
+  expect(onLoadOlderLotMovements).toHaveBeenCalledTimes(1);
+
+  view.rerender(<HistoryScreen {...props} focusedMovements={[movement("older")]} focusedMovementsError="Offline" nextLotMovementCursor="older" />);
+  expect(screen.getByText("Could not load lot movements: Offline")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Retry lot movement history" }));
+  expect(onLoadOlderLotMovements).toHaveBeenCalledTimes(2);
+
+  view.rerender(<HistoryScreen {...props} focusedMovements={[]} />);
+  expect(screen.getByText("No recorded movements for this lot.")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Load older lot movements" })).toBeNull();
 });
 
 test("history offers durable replacement requests only for eligible unreversed movements", () => {
@@ -2748,6 +3633,194 @@ test("receipt review offers source recovery instead of rendering a broken retain
   expect(screen.getByText("Receipt image is no longer available on this device.")).toBeTruthy();
   fireEvent.press(screen.getByRole("button", { name: "Restore receipt image" }));
   expect(onRestoreSource).toHaveBeenCalledTimes(1);
+});
+
+test("stocktake shows the exact session scope after opening or resuming", () => {
+  const session = openStocktake();
+  const props = {
+    analysis: null,
+    openableLotIds: [],
+    input: "",
+    busy: false,
+    message: null,
+    error: null,
+    onInputChange: jest.fn(),
+    onReviewItem: jest.fn(),
+    onMarkOpened: jest.fn(),
+    onOpenProductDetail: jest.fn(),
+    onAnalyzePhotos: jest.fn(),
+    onResolveBarcode: jest.fn(),
+    onChooseObservation: jest.fn(),
+    onTakeObservation: jest.fn(),
+    onApply: jest.fn(),
+    onCancel: jest.fn(),
+    onBack: jest.fn(),
+  };
+
+  const view = render(<StocktakeScreen {...props} stocktake={{ ...session, locationScope: "Fridge" }} />);
+  expect(screen.getByText("Scope · Fridge")).toBeTruthy();
+  expect(screen.getByLabelText("Stocktake scope: Fridge")).toBeTruthy();
+
+  view.rerender(<StocktakeScreen {...props} stocktake={{ ...session, locationScope: "fridge" }} />);
+  expect(screen.queryByText("Scope · Fridge")).toBeNull();
+  expect(screen.getByText("Scope · fridge")).toBeTruthy();
+
+  view.rerender(<StocktakeScreen {...props} stocktake={session} />);
+  expect(screen.getByText("Scope · Whole pantry")).toBeTruthy();
+  expect(screen.getByLabelText("Stocktake scope: Whole pantry")).toBeTruthy();
+  expect(props.onApply).not.toHaveBeenCalled();
+});
+
+test("stocktake revises counted and skipped items without losing the next unseen item", () => {
+  const first = { ...openStocktake().items[0]!, state: "counted" as const, countedRemaining: 2 };
+  const skipped = {
+    ...first,
+    id: "item-bread",
+    lotId: "lot-bread",
+    productId: "product-bread",
+    displayName: "Bread",
+    state: "skipped" as const,
+    countedRemaining: undefined,
+  };
+  const unseen = { ...first, id: "item-cheese", displayName: "Cheese", state: "unseen" as const, countedRemaining: undefined };
+  const stocktake = { ...openStocktake(), items: [first, skipped, unseen] };
+  const onInputChange = jest.fn();
+  const onReviewItem = jest.fn();
+  const props = {
+    stocktake, analysis: null, openableLotIds: [], input: "7", busy: false,
+    message: null, error: null, onInputChange, onReviewItem,
+    onMarkOpened: jest.fn(), onOpenProductDetail: jest.fn(), onAnalyzePhotos: jest.fn(),
+    onResolveBarcode: jest.fn(), onChooseObservation: jest.fn(), onTakeObservation: jest.fn(),
+    onApply: jest.fn(), onCancel: jest.fn(), onBack: jest.fn(),
+  };
+  const view = render(<StocktakeScreen {...props} />);
+
+  expect(screen.getByText("Check next item")).toBeTruthy();
+  expect(screen.getByText("Cheese")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Revise Bread review" }));
+  expect(onInputChange).not.toHaveBeenCalled();
+  expect(screen.getByText("Revise reviewed item")).toBeTruthy();
+  expect(screen.getByText("Previous review · Skipped (quantity unchanged)")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Save revised count" })).toBeDisabled();
+  fireEvent.changeText(screen.getByLabelText("Actual remaining quantity for Bread"), "1,5");
+  expect(onInputChange).not.toHaveBeenCalled();
+  fireEvent.press(screen.getByRole("button", { name: "Save revised count" }));
+  expect(onReviewItem).toHaveBeenLastCalledWith(skipped, "count", 1.5);
+  expect(screen.getByText("Check next item")).toBeTruthy();
+  expect(screen.getByText("Cheese")).toBeTruthy();
+  expect(screen.getByLabelText("Actual remaining quantity for Cheese").props.value).toBe("7");
+
+  fireEvent.press(screen.getByRole("button", { name: "Revise Whole milk review" }));
+  expect(screen.getByLabelText("Actual remaining quantity for Whole milk").props.value).toBe("2");
+  expect(screen.getByText("Previous review · 2×")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Skip this item" }));
+  expect(onReviewItem).toHaveBeenLastCalledWith(first, "skip");
+  expect(onReviewItem).toHaveBeenCalledTimes(2);
+
+  fireEvent.press(screen.getByRole("button", { name: "Revise Bread review" }));
+  fireEvent.press(screen.getByRole("button", { name: "Cancel revision" }));
+  expect(onInputChange).not.toHaveBeenCalled();
+  expect(screen.getByLabelText("Actual remaining quantity for Cheese").props.value).toBe("7");
+  expect(onReviewItem).toHaveBeenCalledTimes(2);
+});
+
+test("completed stocktake withholds apply during revision and restores it on cancel", () => {
+  const counted = { ...openStocktake().items[0]!, state: "counted" as const, countedRemaining: 2 };
+  const stocktake = { ...openStocktake(), items: [counted] };
+  const onInputChange = jest.fn();
+  const onReviewItem = jest.fn();
+  const onApply = jest.fn();
+  const props = {
+    stocktake, analysis: null, openableLotIds: [], input: "", busy: false,
+    message: null, error: null, onInputChange, onReviewItem,
+    onMarkOpened: jest.fn(), onOpenProductDetail: jest.fn(), onAnalyzePhotos: jest.fn(),
+    onResolveBarcode: jest.fn(), onChooseObservation: jest.fn(), onTakeObservation: jest.fn(),
+    onApply, onCancel: jest.fn(), onBack: jest.fn(),
+  };
+  const view = render(<StocktakeScreen {...props} />);
+  expect(screen.getByRole("button", { name: "Apply 1 correction" })).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Revise Whole milk review" }));
+  expect(screen.queryByRole("button", { name: "Apply 1 correction" })).toBeNull();
+  expect(screen.getByLabelText("Actual remaining quantity for Whole milk").props.value).toBe("2");
+  view.rerender(<StocktakeScreen {...props} input="2" busy />);
+  expect(screen.getByRole("button", { name: "Save revised count" })).toBeDisabled();
+  view.rerender(<StocktakeScreen {...props} input="2" />);
+  fireEvent.press(screen.getByRole("button", { name: "Cancel revision" }));
+  expect(screen.getByRole("button", { name: "Apply 1 correction" })).toBeTruthy();
+  expect(onInputChange).not.toHaveBeenCalled();
+  expect(onReviewItem).not.toHaveBeenCalled();
+  expect(onApply).not.toHaveBeenCalled();
+});
+
+test("stocktake can count an unchecked lot out of order without reusing another lot's draft", () => {
+  const first = { ...openStocktake().items[0]!, location: "Fridge" };
+  const bread = { ...first, id: "item-bread", lotId: "lot-bread", displayName: "Bread", location: "fridge" };
+  const eggs = { ...first, id: "item-eggs", lotId: "lot-eggs", displayName: "Eggs", location: undefined };
+  const stocktake = { ...openStocktake(), items: [first, bread, eggs] };
+  const onInputChange = jest.fn();
+  const onReviewItem = jest.fn();
+  const props = {
+    stocktake, analysis: null, openableLotIds: [], busy: false,
+    message: null, error: null, onInputChange, onReviewItem,
+    onMarkOpened: jest.fn(), onOpenProductDetail: jest.fn(), onAnalyzePhotos: jest.fn(),
+    onResolveBarcode: jest.fn(), onChooseObservation: jest.fn(), onTakeObservation: jest.fn(),
+    onApply: jest.fn(), onCancel: jest.fn(), onBack: jest.fn(),
+  };
+  const view = render(<StocktakeScreen {...props} input="9" />);
+
+  fireEvent.press(screen.getByRole("button", { name: "Choose another unchecked item" }));
+  expect(screen.getByText(/Switching clears any unsaved quantity/)).toBeTruthy();
+  fireEvent.changeText(screen.getByLabelText("Search unchecked stocktake items"), "fridge");
+  expect(screen.getByRole("button", { name: /Check lot 2 · Bread · fridge/ })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /Check lot 3 · Eggs/ })).toBeNull();
+  fireEvent.press(screen.getByRole("button", { name: /Check lot 2 · Bread · fridge/ }));
+  expect(onInputChange).toHaveBeenLastCalledWith("");
+  expect(onReviewItem).not.toHaveBeenCalled();
+
+  view.rerender(<StocktakeScreen {...props} input="" />);
+  expect(screen.getByLabelText("Actual remaining quantity for Bread").props.value).toBe("");
+  expect(screen.queryByRole("button", { name: "Hide unchecked items" })).toBeNull();
+  fireEvent.press(screen.getByRole("button", { name: "Confirm expected" }));
+  expect(onReviewItem).toHaveBeenCalledWith(bread, "count", bread.expectedRemaining);
+
+  const savedBread = { ...bread, state: "counted" as const, countedRemaining: bread.expectedRemaining };
+  view.rerender(<StocktakeScreen {...props} input="" stocktake={{ ...stocktake, items: [first, savedBread, eggs] }} />);
+  expect(screen.getByLabelText("Actual remaining quantity for Whole milk")).toBeTruthy();
+  view.rerender(<StocktakeScreen {...props} input="" stocktake={{ ...stocktake, id: "another-stocktake" }} />);
+  expect(screen.getByLabelText("Actual remaining quantity for Whole milk")).toBeTruthy();
+});
+
+test("stocktake unchecked-lot picker limits its list and searches beyond the first eight", () => {
+  const first = openStocktake().items[0]!;
+  const items = [first, ...Array.from({ length: 11 }, (_, index) => ({
+    ...first,
+    id: `item-${index + 2}`,
+    lotId: `lot-${index + 2}`,
+    displayName: `Shelf item ${index + 2}`,
+    location: index === 10 ? "Cellar" : "Pantry",
+  }))];
+  const onInputChange = jest.fn();
+  const onReviewItem = jest.fn();
+  const props = {
+    stocktake: { ...openStocktake(), items }, analysis: null, openableLotIds: [], input: "",
+    busy: false, message: null, error: null, onInputChange, onReviewItem,
+    onMarkOpened: jest.fn(), onOpenProductDetail: jest.fn(), onAnalyzePhotos: jest.fn(),
+    onResolveBarcode: jest.fn(), onChooseObservation: jest.fn(), onTakeObservation: jest.fn(),
+    onApply: jest.fn(), onCancel: jest.fn(), onBack: jest.fn(),
+  };
+  const view = render(<StocktakeScreen {...props} />);
+  fireEvent.press(screen.getByRole("button", { name: "Choose another unchecked item" }));
+  expect(screen.getByText("Showing the first 8 matches. Search to find other unchecked lots.")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /Check lot 12 · Shelf item 12/ })).toBeNull();
+  fireEvent.changeText(screen.getByLabelText("Search unchecked stocktake items"), "cellar");
+  expect(screen.getByText("1 other unchecked lot match")).toBeTruthy();
+  expect(screen.getByRole("button", { name: /Check lot 12 · Shelf item 12 · Cellar/ })).toBeTruthy();
+
+  view.rerender(<StocktakeScreen {...props} busy />);
+  expect(screen.getByRole("button", { name: /Check lot 12 · Shelf item 12 · Cellar/ })).toBeDisabled();
+  fireEvent.press(screen.getByRole("button", { name: /Check lot 12 · Shelf item 12 · Cellar/ }));
+  expect(onInputChange).not.toHaveBeenCalled();
+  expect(onReviewItem).not.toHaveBeenCalled();
 });
 
 test("stocktake validates the rendered count input before dispatching review actions", () => {

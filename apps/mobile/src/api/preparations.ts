@@ -22,6 +22,26 @@ export interface PreparedDishSummary {
   explicitlyClosed: boolean;
 }
 
+export interface PreparedDishDetail extends PreparedDishSummary {
+  meals: Array<{
+    mealId: string;
+    quantity: number;
+    unit: PantryItem["unit"];
+    eatenAt: string;
+    memberId: string;
+    recordedByMemberId: string;
+    reversed: boolean;
+  }>;
+  closures: Array<{
+    closureId: string;
+    discardedQuantity: number;
+    unit: PantryItem["unit"];
+    closedAt: string;
+    closedByMemberId: string;
+    reversed: boolean;
+  }>;
+}
+
 export interface PreparedDishEatRequest {
   operationId: string;
   expectedRemaining: number;
@@ -78,9 +98,28 @@ export interface PreparedDishFreezeResult {
   frozenByMemberId: string;
 }
 
-export async function fetchPreparedDishes(): Promise<PreparedDishSummary[]> {
-  const response = await requestJson<{ preparations: PreparedDishSummary[] }>("/preparations");
+export async function fetchPreparedDishes(state?: "active"): Promise<PreparedDishSummary[]> {
+  const response = await requestJson<{ preparations: PreparedDishSummary[] }>(
+    state ? `/preparations?state=${state}` : "/preparations",
+  );
   return response.preparations;
+}
+
+export interface PreparedDishPage {
+  preparations: PreparedDishSummary[];
+  nextCursor: string | null;
+}
+
+export function fetchCompletedPreparedDishPage(limit: number, cursor?: string, search?: string): Promise<PreparedDishPage> {
+  const query = `state=completed&limit=${limit}${cursor === undefined ? "" : `&cursor=${encodeURIComponent(cursor)}`}${search ? `&q=${encodeURIComponent(search)}` : ""}`;
+  return requestJson<PreparedDishPage>(`/preparations?${query}`);
+}
+
+export async function fetchPreparedDish(preparationId: string): Promise<PreparedDishDetail> {
+  const response = await requestJson<{ preparation: PreparedDishDetail }>(
+    `/preparations/${encodeURIComponent(preparationId)}`,
+  );
+  return response.preparation;
 }
 
 export function eatPreparedDish(

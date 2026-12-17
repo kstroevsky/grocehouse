@@ -7,6 +7,9 @@ import {
   receiptReviewControlPressActionSchema,
   receiptLineQuantityCommandSchema,
   receiptPurchaseDateCommandSchema,
+  stockActionRequestSchema,
+  relocateLotRequestSchema,
+  type StockActionEvidence,
   type CreateManualReceiptDraftRequest,
   type ReceiptReviewControlPressAction,
   type ReceiptLineQuantityCommand,
@@ -92,7 +95,7 @@ export function manualReceiptRecoveryPayload(payload: unknown, operationId: stri
   return { sessionId, uri, originalName, evidence: parsed.data };
 }
 
-export interface StockActionPayload {
+export interface StockActionPayload extends StockActionEvidence {
   lotId: string;
   kind: "consume" | "discard";
   expectedRemaining?: number;
@@ -105,6 +108,13 @@ export interface StockCorrectionPayload {
   expectedRemaining: number;
   correctedRemaining: number;
   unit: "piece" | "g" | "ml";
+}
+
+export interface RelocateLotPayload {
+  lotId: string;
+  expectedRemaining: number;
+  expectedLocation: string | null;
+  location: string | null;
 }
 
 export interface UndoMovementPayload {
@@ -282,6 +292,7 @@ export type ReplayDispatchResult =
   | { kind: "stocktake_item_update"; result: unknown; payload: StocktakeItemUpdatePayload }
   | { kind: "stock_action"; result: unknown; payload: StockActionPayload }
   | { kind: "stock_correction"; result: unknown; payload: StockCorrectionPayload }
+  | { kind: "lot_relocation"; result: unknown; payload: RelocateLotPayload }
   | { kind: "undo_movement"; result: unknown; payload: UndoMovementPayload }
   | { kind: "open_lot"; result: unknown; payload: OpenLotPayload }
   | { kind: "printed_expiry"; result: unknown; payload: PrintedExpiryPayload }
@@ -315,6 +326,7 @@ export interface ReplayTransport {
   updateStocktakeItem(args: StocktakeItemUpdatePayload & { operationId: string; eventAt: string }): Promise<unknown>;
   stockAction(args: StockActionPayload & { operationId: string; eventAt: string }): Promise<unknown>;
   correctStock(args: StockCorrectionPayload & { operationId: string; eventAt: string }): Promise<unknown>;
+  relocateLot?(args: RelocateLotPayload & { operationId: string; eventAt: string }): Promise<unknown>;
   undoMovement(args: UndoMovementPayload & { operationId: string; eventAt: string }): Promise<unknown>;
   openLot(args: OpenLotPayload & { operationId: string; eventAt: string }): Promise<unknown>;
   recordPrintedExpiry(args: PrintedExpiryPayload & { operationId: string; eventAt: string }): Promise<unknown>;
@@ -835,13 +847,33 @@ export async function dispatchOutboxOperation(
       ...(expectedRemaining !== undefined ? { expectedRemaining } : {}),
       quantity: requiredNumber(payload, "quantity", row.operation_id),
       unit,
+      ...(payload.reason !== undefined ? { reason: payload.reason as StockActionPayload["reason"] } : {}),
+      ...(payload.approximate !== undefined ? { approximate: payload.approximate as boolean } : {}),
     };
+    if (!stockActionRequestSchema.safeParse({ ...command, operationId: row.operation_id }).success) {
+      throw new InvalidOutboxOperationError(`Outbox operation ${row.operation_id} has invalid movement evidence`);
+    }
     const result = await transport.stockAction({
       ...command,
       operationId: row.operation_id,
       eventAt: row.event_at,
     });
     return { kind: "stock_action", result, payload: command };
+  }
+
+  if (row.kind === "relocate_lot") {
+    const command: RelocateLotPayload = {
+      lotId: requiredString(payload, "lotId", row.operation_id),
+      expectedRemaining: requiredNumber(payload, "expectedRemaining", row.operation_id),
+      expectedLocation: payload.expectedLocation as string | null,
+      location: payload.location as string | null,
+    };
+    if (!relocateLotRequestSchema.safeParse({ ...command, operationId: row.operation_id }).success) {
+      throw new InvalidOutboxOperationError(`Outbox operation ${row.operation_id} has invalid lot relocation`);
+    }
+    if (!transport.relocateLot) throw new Error("Lot relocation transport is unavailable");
+    const result = await transport.relocateLot({ ...command, operationId: row.operation_id, eventAt: row.event_at });
+    return { kind: "lot_relocation", result, payload: command };
   }
 
   if (row.kind === "correction") {

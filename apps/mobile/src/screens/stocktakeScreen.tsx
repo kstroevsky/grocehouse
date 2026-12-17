@@ -57,9 +57,47 @@ export function StocktakeScreen(props: {
 }) {
   const [observationViewType, setObservationViewType] = useState<StocktakeObservationViewType>("overview");
   const [scannerFollowUpId, setScannerFollowUpId] = useState<string | null>(null);
-  const model = stocktakeScreenModel(props.stocktake, props.input);
-  const currentItem = model.currentItem;
+  const [revision, setRevision] = useState<{ stocktakeId: string; itemId: string } | null>(null);
+  const [revisionInput, setRevisionInput] = useState("");
+  const [selectedUnseen, setSelectedUnseen] = useState<{ stocktakeId: string; itemId: string } | null>(null);
+  const [showUnseenPicker, setShowUnseenPicker] = useState(false);
+  const [unseenSearch, setUnseenSearch] = useState("");
+  const revisionItem = revision?.stocktakeId === props.stocktake.id
+    ? props.stocktake.items.find((item) => item.id === revision.itemId && item.state !== "unseen")
+    : undefined;
+  const model = stocktakeScreenModel(props.stocktake, revisionItem ? revisionInput : props.input);
+  const unseenItems = props.stocktake.items.filter((item) => item.state === "unseen");
+  const selectedUnseenItem = selectedUnseen?.stocktakeId === props.stocktake.id
+    ? unseenItems.find((item) => item.id === selectedUnseen.itemId)
+    : undefined;
+  const currentItem = revisionItem ?? selectedUnseenItem ?? model.currentItem;
+  const searchTerm = unseenSearch.trim().toLocaleLowerCase();
+  const matchingUnseenItems = unseenItems.filter((item) => item.id !== currentItem?.id && (
+    searchTerm === ""
+    || item.displayName.toLocaleLowerCase().includes(searchTerm)
+    || (item.location ?? "Unassigned").toLocaleLowerCase().includes(searchTerm)
+  ));
   const observations = props.stocktake.observations ?? [];
+  const changeCurrentInput = revisionItem ? setRevisionInput : props.onInputChange;
+  const beginRevision = (item: StocktakeItem) => {
+    setRevisionInput(item.state === "counted" ? String(item.countedRemaining ?? "") : "");
+    setRevision({ stocktakeId: props.stocktake.id, itemId: item.id });
+  };
+  const finishReview = (item: StocktakeItem, action: "count" | "skip", countedRemaining?: number) => {
+    const revisionCount = revisionItem && action === "count" && countedRemaining === undefined
+      ? model.parsedCount
+      : countedRemaining;
+    setRevision(null);
+    if (revisionCount === undefined) {
+      props.onReviewItem(item, action);
+    } else {
+      props.onReviewItem(item, action, revisionCount);
+    }
+  };
+  const cancelRevision = () => {
+    setRevision(null);
+    setRevisionInput("");
+  };
   const compatibleQuantityProposalIds = currentItem
     ? (props.analysis?.proposals ?? []).flatMap((proposal) => (
         proposal.stocktakeItemId === currentItem.id
@@ -96,6 +134,13 @@ export function StocktakeScreen(props: {
             <Text style={styles.link}>Kitchen</Text>
           </Pressable>
         </View>
+
+        <Text
+          style={styles.strong}
+          accessibilityLabel={`Stocktake scope: ${props.stocktake.locationScope ?? "Whole pantry"}`}
+        >
+          Scope · {props.stocktake.locationScope ?? "Whole pantry"}
+        </Text>
 
         <Text style={styles.sectionTitle}>Photos</Text>
         <View style={styles.card}>
@@ -184,7 +229,7 @@ export function StocktakeScreen(props: {
                       label={`Use ${quantity(countProposal.value, countProposal.unit)} ${countProposal.status === "observed" ? "count" : "estimate"}`}
                       secondary
                       disabled={props.busy}
-                      onPress={() => props.onInputChange(String(countProposal.value))}
+                      onPress={() => changeCurrentInput(String(countProposal.value))}
                     />
                   ) : null}
                   {proposal.proposalId === openedProposalId && matchedItem ? (
@@ -258,18 +303,69 @@ export function StocktakeScreen(props: {
           </>
         ) : null}
 
+        {unseenItems.length > 1 && !revisionItem ? (
+          <View style={styles.card}>
+            <Button
+              label={showUnseenPicker ? "Hide unchecked items" : "Choose another unchecked item"}
+              secondary
+              disabled={props.busy}
+              onPress={() => setShowUnseenPicker((visible) => !visible)}
+            />
+            {showUnseenPicker ? (
+              <>
+                <Text style={styles.note}>Choose a lot to count next. Switching clears any unsaved quantity in the current field.</Text>
+                <TextInput
+                  accessibilityLabel="Search unchecked stocktake items"
+                  placeholder="Search item or storage location"
+                  value={unseenSearch}
+                  onChangeText={setUnseenSearch}
+                  style={styles.productSearch}
+                  editable={!props.busy}
+                />
+                <Text style={styles.note}>
+                  {matchingUnseenItems.length} other unchecked lot{matchingUnseenItems.length === 1 ? "" : "s"} match
+                </Text>
+                {matchingUnseenItems.slice(0, 8).map((item) => (
+                  <Button
+                    key={item.id}
+                    label={`Check lot ${props.stocktake.items.indexOf(item) + 1} · ${item.displayName} · ${item.location ?? "Unassigned"} · ${quantity(item.expectedRemaining, item.unit)} expected`}
+                    secondary
+                    disabled={props.busy}
+                    onPress={() => {
+                      setSelectedUnseen({ stocktakeId: props.stocktake.id, itemId: item.id });
+                      props.onInputChange("");
+                      setUnseenSearch("");
+                      setShowUnseenPicker(false);
+                    }}
+                  />
+                ))}
+                {matchingUnseenItems.length > 8 ? (
+                  <Text style={styles.note}>Showing the first 8 matches. Search to find other unchecked lots.</Text>
+                ) : null}
+              </>
+            ) : null}
+          </View>
+        ) : null}
+
         {currentItem ? (
           <>
-            <Text style={styles.sectionTitle}>Check next item</Text>
+            <Text style={styles.sectionTitle}>{revisionItem ? "Revise reviewed item" : "Check next item"}</Text>
             <View style={styles.card}>
               <Text style={styles.itemName}>{currentItem.displayName}</Text>
               <Text style={styles.note}>Expected · {quantity(currentItem.expectedRemaining, currentItem.unit)}</Text>
+              {revisionItem ? (
+                <Text style={styles.note}>
+                  Previous review · {revisionItem.state === "skipped"
+                    ? "Skipped (quantity unchanged)"
+                    : quantity(revisionItem.countedRemaining ?? revisionItem.expectedRemaining, revisionItem.unit)}
+                </Text>
+              ) : null}
               {currentItem.location ? <Text style={styles.note}>Location · {currentItem.location}</Text> : null}
               <Button
                 label="Confirm expected"
                 secondary
                 disabled={props.busy}
-                onPress={() => props.onReviewItem(currentItem, "count", currentItem.expectedRemaining)}
+                onPress={() => finishReview(currentItem, "count", currentItem.expectedRemaining)}
               />
               <View style={styles.correctionRow}>
                 <Text style={styles.note}>Actual</Text>
@@ -277,24 +373,25 @@ export function StocktakeScreen(props: {
                   autoFocus
                   accessibilityLabel={`Actual remaining quantity for ${currentItem.displayName}`}
                   keyboardType="decimal-pad"
-                  value={props.input}
-                  onChangeText={props.onInputChange}
+                  value={revisionItem ? revisionInput : props.input}
+                  onChangeText={changeCurrentInput}
                   style={styles.correctionInput}
                   editable={!props.busy}
                 />
                 <Text style={styles.note}>{currentItem.unit === "piece" ? "×" : currentItem.unit}</Text>
               </View>
               <Button
-                label="Save count"
+                label={revisionItem ? "Save revised count" : "Save count"}
                 disabled={props.busy || !model.countIsValid}
-                onPress={() => props.onReviewItem(currentItem, "count")}
+                onPress={() => finishReview(currentItem, "count")}
               />
               <Button
                 label="Skip this item"
                 secondary
                 disabled={props.busy}
-                onPress={() => props.onReviewItem(currentItem, "skip")}
+                onPress={() => finishReview(currentItem, "skip")}
               />
+              {revisionItem ? <Button label="Cancel revision" secondary disabled={props.busy} onPress={cancelRevision} /> : null}
               <Text style={styles.note}>Skipped items stay unchanged. They are never treated as zero.</Text>
             </View>
           </>
@@ -311,6 +408,7 @@ export function StocktakeScreen(props: {
               <View style={styles.card} key={item.id}>
                 <Text style={styles.strong}>{item.displayName}</Text>
                 <Text>{quantity(item.expectedRemaining, item.unit)} → {quantity(item.countedRemaining ?? item.expectedRemaining, item.unit)}</Text>
+                <Button label={`Revise ${item.displayName} review`} secondary disabled={props.busy} onPress={() => beginRevision(item)} />
               </View>
             ))}
 
@@ -320,6 +418,7 @@ export function StocktakeScreen(props: {
               <View style={styles.card} key={item.id}>
                 <Text style={styles.strong}>{item.displayName}</Text>
                 <Text>{quantity(item.expectedRemaining, item.unit)}</Text>
+                <Button label={`Revise ${item.displayName} review`} secondary disabled={props.busy} onPress={() => beginRevision(item)} />
               </View>
             ))}
 
@@ -329,6 +428,7 @@ export function StocktakeScreen(props: {
               <View style={styles.card} key={item.id}>
                 <Text style={styles.strong}>{item.displayName}</Text>
                 <Text style={styles.note}>Left unchanged at {quantity(item.expectedRemaining, item.unit)}</Text>
+                <Button label={`Revise ${item.displayName} review`} secondary disabled={props.busy} onPress={() => beginRevision(item)} />
               </View>
             ))}
 
@@ -339,6 +439,23 @@ export function StocktakeScreen(props: {
             />
           </>
         )}
+
+        {model.currentItem && model.reviewedCount > 0 ? (
+          <>
+            <Text style={styles.sectionTitle}>Previously reviewed</Text>
+            {props.stocktake.items.filter((item) => item.state !== "unseen").map((item) => (
+              <View style={styles.card} key={item.id}>
+                <Text style={styles.strong}>{item.displayName}</Text>
+                <Text style={styles.note}>
+                  {item.state === "skipped"
+                    ? "Skipped · left unchanged"
+                    : `Counted · ${quantity(item.countedRemaining ?? item.expectedRemaining, item.unit)}`}
+                </Text>
+                <Button label={`Revise ${item.displayName} review`} secondary disabled={props.busy} onPress={() => beginRevision(item)} />
+              </View>
+            ))}
+          </>
+        ) : null}
 
         {props.message ? <Text style={styles.success}>{props.message}</Text> : null}
         {props.error ? <Text accessibilityRole="alert" style={styles.error}>{props.error}</Text> : null}

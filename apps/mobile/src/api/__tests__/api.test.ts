@@ -21,6 +21,7 @@ import {
   eatPreparedDish,
   freezePreparedDish,
   fetchPreparedDishes,
+  fetchCompletedPreparedDishPage,
   fetchRecipeVersion,
   fetchRecipeVersionGraph,
   fetchRecipes,
@@ -28,6 +29,9 @@ import {
   fetchHouseholdTransferExportChunk,
   fetchHouseholdTransferImport,
   fetchHouseholdStatistics,
+  fetchLotMovements,
+  fetchOlderPrices,
+  fetchPriceHistoryPage,
   fetchHouseholdPantrySync,
   fetchHouseholdSnapshot,
   fetchPantry,
@@ -42,6 +46,7 @@ import {
   saveProductConversionEdge,
   saveProductUnitPreferences,
   stockAction,
+  relocateLot,
   finalizeHouseholdTransferImport,
   undoMovement,
   updateDraftPrintedTotal,
@@ -148,6 +153,30 @@ test("GET requests preserve configured household identity and omit body headers"
     restoreEnvironment("EXPO_PUBLIC_GROCERIES_HOUSEHOLD_ID", previousHousehold);
     restoreEnvironment("EXPO_PUBLIC_GROCERIES_MEMBER_ID", previousMember);
   }
+});
+
+test("lot movement history fetches cursor pages with URL-encoded lot and cursor IDs", async () => {
+  await withFetch(() => jsonResponse({ movements: [], nextBeforeMovementId: "cursor-next" }), async (requests) => {
+    assert.deepEqual(await fetchLotMovements("lot/one"), { movements: [], nextBeforeMovementId: "cursor-next" });
+    assert.deepEqual(await fetchLotMovements("lot/one", "move/#2"), { movements: [], nextBeforeMovementId: "cursor-next" });
+    assert.equal(requests.length, 2);
+    assert.ok(String(requests[0].input).includes("/lots/lot%2Fone/movements"));
+    assert.equal(requestUrl(requests[1]).searchParams.get("before"), "move/#2");
+    assert.equal(requests[0].init?.method, undefined);
+  });
+});
+
+test("older paid-price history encodes the immutable cursor and keeps the response page", async () => {
+  const page = { prices: [{ id: "price-one" }], nextBeforePriceId: "price-next" };
+  await withFetch(() => jsonResponse(page), async (requests) => {
+    assert.deepEqual(await fetchPriceHistoryPage(), page);
+    assert.deepEqual(await fetchOlderPrices("price/#200"), page);
+    assert.equal(requests.length, 2);
+    assert.ok(requestUrl(requests[0]).pathname.endsWith("/history/prices"));
+    assert.equal(requestUrl(requests[0]).search, "");
+    assert.equal(requestUrl(requests[1]).searchParams.get("before"), "price/#200");
+    assert.equal(requests[1].init?.method, undefined);
+  });
 });
 
 test("manual household product creation sends a scoped JSON POST and returns the product", async () => {
@@ -610,10 +639,31 @@ test("preparation transport lists prepared dishes", async () => {
 
   await withFetch(() => jsonResponse({ preparations: [preparedDish] }), async (requests) => {
     assert.deepEqual(await fetchPreparedDishes(), [preparedDish]);
-    assert.equal(requests.length, 1);
+    assert.deepEqual(await fetchPreparedDishes("active"), [preparedDish]);
+    assert.equal(requests.length, 2);
     assert.ok(requestUrl(requests[0]).pathname.endsWith("/preparations"));
+    assert.equal(requestUrl(requests[1]).searchParams.get("state"), "active");
     assert.equal(requests[0].init?.method, undefined);
     assert.equal(requests[0].init?.body, undefined);
+  });
+});
+
+test("completed preparations are fetched in bounded cursor pages", async () => {
+  const response = { preparations: [], nextCursor: '["2026-12-10T12:00:00.000Z","dish/#1"]' };
+  await withFetch(() => jsonResponse(response), async (requests) => {
+    assert.deepEqual(await fetchCompletedPreparedDishPage(5), response);
+    assert.deepEqual(await fetchCompletedPreparedDishPage(5, response.nextCursor), response);
+    assert.deepEqual(await fetchCompletedPreparedDishPage(5, undefined, "soup"), response);
+    assert.deepEqual(await fetchCompletedPreparedDishPage(5, response.nextCursor, "pasta & cheese"), response);
+    assert.equal(requests.length, 4);
+    assert.equal(requestUrl(requests[0]).searchParams.get("state"), "completed");
+    assert.equal(requestUrl(requests[0]).searchParams.get("limit"), "5");
+    assert.equal(requestUrl(requests[1]).searchParams.get("cursor"), response.nextCursor);
+    assert.equal(requestUrl(requests[0]).searchParams.get("q"), null);
+    assert.equal(requestUrl(requests[2]).searchParams.get("q"), "soup");
+    assert.equal(requestUrl(requests[3]).searchParams.get("q"), "pasta & cheese");
+    assert.equal(requestUrl(requests[3]).searchParams.get("cursor"), response.nextCursor);
+    assert.equal(requests[1].init?.method, undefined);
   });
 });
 
@@ -1234,6 +1284,34 @@ test("inventory writes preserve zero-valued guards, operation IDs, and encoded m
     });
     assert.ok(requestUrl(requests[2]).pathname.endsWith("/movements/movement%2Fone/undo"));
     assert.deepEqual(requestBody(requests[2]), { operationId: "undo-op-1" });
+  });
+});
+
+test("stock action API sends optional reason and approximation as part of the durable intent", async () => {
+  await withFetch(() => jsonResponse({ result: { movementId: "movement-reason" }, pantry: [] }), async (requests) => {
+    await stockAction({
+      lotId: "lot-1", operationId: "movement-reason-op", kind: "consume", expectedRemaining: 3,
+      quantity: 0.75, unit: "piece", reason: "direct_use", approximate: true,
+    });
+    assert.deepEqual(requestBody(requests[0]), {
+      operationId: "movement-reason-op", kind: "consume", expectedRemaining: 3,
+      quantity: 0.75, unit: "piece", reason: "direct_use", approximate: true,
+    });
+  });
+});
+
+test("relocation API preserves null location, quantity guard, durable operation, and encoded lot identity", async () => {
+  await withFetch(() => jsonResponse({ result: { movementId: "transfer-movement" }, pantry: [] }), async (requests) => {
+    assert.deepEqual(await relocateLot({
+      lotId: "lot/one", operationId: "relocate-operation-01", expectedRemaining: 3,
+      expectedLocation: null, location: "freezer", eventAt: "2026-12-01T10:00:00.000Z",
+    }), { movementId: "transfer-movement", pantry: [] });
+    assert.ok(requestUrl(requests[0]).pathname.endsWith("/lots/lot%2Fone/relocate"));
+    assert.equal(requests[0].init?.method, "POST");
+    assert.deepEqual(requestBody(requests[0]), {
+      operationId: "relocate-operation-01", expectedRemaining: 3,
+      expectedLocation: null, location: "freezer", eventAt: "2026-12-01T10:00:00.000Z",
+    });
   });
 });
 

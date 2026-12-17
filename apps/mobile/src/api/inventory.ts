@@ -1,4 +1,5 @@
 import { requestJson } from "./request";
+import type { StockActionEvidence } from "@groceries/contracts";
 import type {
   HouseholdStatistics,
   MovementItem,
@@ -15,19 +16,42 @@ export async function fetchMovements(): Promise<MovementItem[]> {
   return (await requestJson<{ movements: MovementItem[] }>("/history/movements")).movements;
 }
 
+export async function fetchLotMovements(lotId: string, beforeMovementId?: string): Promise<{
+  movements: MovementItem[];
+  nextBeforeMovementId?: string;
+}> {
+  const before = beforeMovementId ? `?before=${encodeURIComponent(beforeMovementId)}` : "";
+  return requestJson(`/lots/${encodeURIComponent(lotId)}/movements${before}`);
+}
+
 export async function fetchPurchases(): Promise<PurchaseItem[]> {
   return (await requestJson<{ purchases: PurchaseItem[] }>("/history/purchases")).purchases;
 }
 
 export async function fetchPrices(): Promise<PriceHistoryItem[]> {
-  return (await requestJson<{ prices: PriceHistoryItem[] }>("/history/prices")).prices;
+  return (await fetchPriceHistoryPage()).prices;
+}
+
+export async function fetchPriceHistoryPage(beforePriceId?: string): Promise<{
+  prices: PriceHistoryItem[];
+  nextBeforePriceId?: string;
+}> {
+  const before = beforePriceId === undefined ? "" : `?before=${encodeURIComponent(beforePriceId)}`;
+  return requestJson(`/history/prices${before}`);
+}
+
+export async function fetchOlderPrices(beforePriceId: string): Promise<{
+  prices: PriceHistoryItem[];
+  nextBeforePriceId?: string;
+}> {
+  return fetchPriceHistoryPage(beforePriceId);
 }
 
 export async function fetchHouseholdStatistics(): Promise<HouseholdStatistics> {
   return (await requestJson<{ statistics: HouseholdStatistics }>("/history/statistics")).statistics;
 }
 
-export async function stockAction(args: {
+export async function stockAction(args: StockActionEvidence & {
   lotId: string;
   operationId: string;
   kind: "consume" | "discard";
@@ -46,6 +70,32 @@ export async function stockAction(args: {
         ...(args.expectedRemaining !== undefined ? { expectedRemaining: args.expectedRemaining } : {}),
         quantity: args.quantity,
         unit: args.unit,
+        ...(args.reason !== undefined ? { reason: args.reason } : {}),
+        ...(args.approximate !== undefined ? { approximate: args.approximate } : {}),
+        ...(args.eventAt ? { eventAt: args.eventAt } : {}),
+      }),
+    },
+  );
+  return { movementId: result.result.movementId, pantry: result.pantry };
+}
+
+export async function relocateLot(args: {
+  lotId: string;
+  operationId: string;
+  expectedRemaining: number;
+  expectedLocation: string | null;
+  location: string | null;
+  eventAt?: string;
+}): Promise<{ movementId: string; pantry: PantryItem[] }> {
+  const result = await requestJson<{ result: { movementId: string }; pantry: PantryItem[] }>(
+    `/lots/${encodeURIComponent(args.lotId)}/relocate`,
+    {
+      method: "POST",
+      body: JSON.stringify({
+        operationId: args.operationId,
+        expectedRemaining: args.expectedRemaining,
+        expectedLocation: args.expectedLocation,
+        location: args.location,
         ...(args.eventAt ? { eventAt: args.eventAt } : {}),
       }),
     },

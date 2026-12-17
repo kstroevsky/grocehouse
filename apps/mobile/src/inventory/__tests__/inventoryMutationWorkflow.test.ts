@@ -120,6 +120,17 @@ test("stock action preserves optimistic preconditions and publishes success befo
   ]);
 });
 
+test("stock movement reason and approximation are retained in the durable operation", async () => {
+  const { enqueued, runtime } = makeRuntime();
+  await createInventoryMutationWorkflow(runtime).applyStockAction(
+    pantryItem(), "consume", 0.5, undefined, { reason: "cooking", approximate: true },
+  );
+  assert.deepEqual(enqueued[0]?.payload, {
+    lotId: "lot-1", kind: "consume", expectedRemaining: 2, quantity: 0.5, unit: "piece",
+    reason: "cooking", approximate: true,
+  });
+});
+
 test("inventory mutation methods build the exact durable operation payloads", async () => {
   const { enqueued, runtime } = makeRuntime();
   const workflow = createInventoryMutationWorkflow(runtime);
@@ -218,4 +229,27 @@ test("remote refresh failure occurs after the applied callback", async () => {
   );
 
   assert.deepEqual(events.slice(-2), ["applied", "refreshRemote"]);
+});
+
+test("freshness notes are trimmed into the durable operation and blank notes omitted", async () => {
+  const { enqueued, runtime } = makeRuntime();
+  const workflow = createInventoryMutationWorkflow(runtime);
+  await workflow.assessLotFreshness(pantryItem(), "use_soon", undefined, "  Opened package smells off  ");
+  await workflow.assessLotFreshness(pantryItem(), "fresh", undefined, "  ");
+  assert.deepEqual(enqueued.map((row) => row.payload), [
+    { lotId: "lot-1", assessment: "use_soon", note: "Opened package smells off" },
+    { lotId: "lot-1", assessment: "fresh" },
+  ]);
+});
+
+test("whole-lot relocation queues its location and quantity preconditions for replay", async () => {
+  const { enqueued, runtime } = makeRuntime();
+  const outcome = await createInventoryMutationWorkflow(runtime).relocateLot(
+    pantryItem({ location: "fridge" }), "freezer",
+  );
+  assert.deepEqual(outcome, { status: "applied" });
+  assert.deepEqual(enqueued.map((entry) => ({ kind: entry.kind, payload: entry.payload })), [{
+    kind: "relocate_lot",
+    payload: { lotId: "lot-1", expectedRemaining: 2, expectedLocation: "fridge", location: "freezer" },
+  }]);
 });

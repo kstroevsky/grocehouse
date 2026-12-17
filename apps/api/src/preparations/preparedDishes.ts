@@ -40,11 +40,19 @@ interface PreparedDishRow extends Record<string, unknown> {
   remaining_quantity: number | string;
   location: string | null;
   prepared_at: string | Date;
+  cursor_prepared_at: string;
   prepared_by_member_id: string;
   meal_quantity: number | string;
   explicitly_closed: boolean;
   cost_json: PreparationEvidenceSnapshot["cost"] | string | null;
   nutrition_json: PreparationEvidenceSnapshot["nutrition"] | string | null;
+}
+
+export interface PreparedDishPageOptions {
+  state: "active" | "completed";
+  limit?: number;
+  search?: string;
+  before?: { preparedAt: string; preparationId: string };
 }
 
 export interface PreparedDishSummary {
@@ -149,7 +157,8 @@ async function queryPreparedDishes(
   db: DatabaseSession,
   householdId: string,
   preparationId?: string,
-): Promise<PreparedDishSummary[]> {
+  page?: PreparedDishPageOptions,
+): Promise<Array<{ summary: PreparedDishSummary; cursorPreparedAt: string }>> {
   const result = await db.query<PreparedDishRow>(
     `SELECT preparation.id,
             preparation.recipe_id,
@@ -166,6 +175,7 @@ async function queryPreparedDishes(
             lot.remaining_quantity,
             lot.location,
             preparation.prepared_at,
+            to_char(preparation.prepared_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_prepared_at,
             preparation.prepared_by_member_id,
             COALESCE((
               SELECT SUM(meal.quantity)
@@ -192,14 +202,52 @@ async function queryPreparedDishes(
          ON evidence.preparation_id=preparation.id
       WHERE preparation.household_id=$1
         AND ($2::text IS NULL OR preparation.id=$2)
-      ORDER BY preparation.prepared_at DESC, preparation.id DESC`,
-    [householdId, preparationId ?? null],
+        AND ($3::text IS NULL
+          OR ($3::text='active' AND lot.remaining_quantity > 0.000000001)
+          OR ($3::text='completed' AND lot.remaining_quantity <= 0.000000001))
+        AND ($4::timestamptz IS NULL
+          OR preparation.prepared_at < $4::timestamptz
+          OR (preparation.prepared_at = $4::timestamptz AND preparation.id < $5::text))
+        AND ($7::text IS NULL
+          OR STRPOS(LOWER(product.display_name), LOWER($7::text)) > 0
+          OR STRPOS(LOWER(recipe.name), LOWER($7::text)) > 0)
+      ORDER BY preparation.prepared_at DESC, preparation.id DESC
+      LIMIT $6::integer`,
+    [
+      householdId,
+      preparationId ?? null,
+      page?.state ?? null,
+      page?.before?.preparedAt ?? null,
+      page?.before?.preparationId ?? null,
+      page?.limit === undefined ? null : page.limit + 1,
+      page?.search ?? null,
+    ],
   );
-  return result.rows.map(mapPreparedDish);
+  return result.rows.map((row) => ({
+    summary: mapPreparedDish(row),
+    cursorPreparedAt: row.cursor_prepared_at,
+  }));
 }
 
 export async function listPreparedDishes(db: DatabaseSession, householdId: string): Promise<PreparedDishSummary[]> {
-  return queryPreparedDishes(db, householdId);
+  return (await queryPreparedDishes(db, householdId)).map((row) => row.summary);
+}
+
+export async function listPreparedDishPage(
+  db: DatabaseSession,
+  householdId: string,
+  options: PreparedDishPageOptions,
+): Promise<{ preparations: PreparedDishSummary[]; nextCursor: string | null }> {
+  const rows = await queryPreparedDishes(db, householdId, undefined, options);
+  if (options.limit === undefined || rows.length <= options.limit) {
+    return { preparations: rows.map((row) => row.summary), nextCursor: null };
+  }
+  const page = rows.slice(0, options.limit);
+  const last = page[page.length - 1]!;
+  return {
+    preparations: page.map((row) => row.summary),
+    nextCursor: JSON.stringify([last.cursorPreparedAt, last.summary.preparationId]),
+  };
 }
 
 export async function loadPreparedDish(
@@ -207,7 +255,7 @@ export async function loadPreparedDish(
   householdId: string,
   preparationId: string,
 ): Promise<PreparedDishDetail | undefined> {
-  const summary = (await queryPreparedDishes(db, householdId, preparationId))[0];
+  const summary = (await queryPreparedDishes(db, householdId, preparationId))[0]?.summary;
   if (!summary) return undefined;
 
   const [inputs, meals, closures] = await Promise.all([

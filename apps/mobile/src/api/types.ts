@@ -1,4 +1,5 @@
 import type { PriceBasis, ReceiptDraft, StocktakeSession, Unit } from "@groceries/domain";
+import type { StockActionEvidence } from "@groceries/contracts";
 
 export interface PantryItem {
   lotId: string;
@@ -7,6 +8,7 @@ export interface PantryItem {
   remaining: number;
   acquired: number;
   unit: "piece" | "g" | "ml";
+  location?: string | null;
   purchaseLineId?: string;
   storeName?: string;
   purchasedAt?: string;
@@ -144,6 +146,10 @@ export interface MovementItem {
   unit: "piece" | "g" | "ml";
   occurredAt: string;
   reversesMovementId?: string;
+  reason?: StockActionEvidence["reason"];
+  approximate?: boolean;
+  fromLocation?: string | null;
+  toLocation?: string | null;
 }
 
 export interface HouseholdStatisticsQuantity {
@@ -199,9 +205,40 @@ export interface HouseholdStatistics {
     receiptTotalMinor: number;
     confirmedLineTotalMinor: number;
     receiptLineDifferenceMinor: number;
+    /** Six most recent UTC calendar months, oldest first, including months with no receipts. */
+    monthly?: Array<{
+      month: string; // YYYY-MM, UTC purchase date
+      purchaseCount: number;
+      confirmedLineCount: number;
+      receiptTotalMinor: number;
+      confirmedLineTotalMinor: number;
+      receiptLineDifferenceMinor: number;
+    }>;
+    /** Receipt-spending groups in the same six-month UTC window, five store labels plus an optional remainder. */
+    stores?: Array<{
+      storeName: string | null;
+      isOther: boolean;
+      purchaseCount: number;
+      confirmedLineCount: number;
+      receiptTotalMinor: number;
+      confirmedLineTotalMinor: number;
+      receiptLineDifferenceMinor: number;
+    }>;
+    /** Confirmed-line spending by saved product identity for the same six UTC months. */
+    products?: Array<{
+      productId: string | null;
+      displayName: string | null;
+      isOther: boolean;
+      purchaseCount: number;
+      lineCount: number;
+      paidTotalMinor: number;
+    }>;
   };
   foodUse: HouseholdStatisticsQuantity[];
   waste: HouseholdStatisticsQuantity[];
+  wasteByReason?: Array<HouseholdStatisticsQuantity & {
+    reason: "spoilage" | "waste" | "other" | "unspecified";
+  }>;
   availableNutrition?: HouseholdStatisticsAvailableNutrition;
   meals: {
     household: HouseholdStatisticsMealQuantity[];

@@ -14,8 +14,13 @@ import {
   searchOpenFoodFactsProducts,
   fetchHouseholdMembers,
   fetchHouseholdStatistics,
+  fetchLotMovements,
+  fetchPriceHistoryPage,
+  fetchOlderPrices,
   fetchShoppingIntents,
+  fetchPreparedDish,
   fetchPreparedDishes,
+  fetchCompletedPreparedDishPage,
   fetchRecipeVersionGraph,
   fetchRecipes,
   lookupDraftLineBarcode,
@@ -29,6 +34,9 @@ import {
   type HouseholdMember,
   type HouseholdStatistics,
   type MinimumStockRule,
+  type MovementItem,
+  type PantryItem,
+  type PreparedDishDetail,
   type PreparedDishSummary,
   type RecurringShoppingSuggestion,
   type ShoppingIntent,
@@ -220,6 +228,22 @@ function HouseholdApp(props: {
   const access = mobileRequestAccess(props.identity);
   const [db, setDb] = useState<SQLite.SQLiteDatabase | null>(null);
   const [screen, setScreen] = useState<Screen>("kitchen");
+  const [historyLotFocus, setHistoryLotFocus] = useState<{ lotId: string; displayName: string } | null>(null);
+  const [lotMovementHistory, setLotMovementHistory] = useState<{
+    lotId: string;
+    movements: MovementItem[];
+    nextBeforeMovementId?: string;
+    loading: boolean;
+    error: string | null;
+  } | null>(null);
+  const lotMovementRequestId = useRef(0);
+  const [priceHistoryPage, setPriceHistoryPage] = useState<{
+    nextBeforePriceId: string | null | undefined;
+    loading: boolean;
+    error: string | null;
+  }>({ nextBeforePriceId: undefined, loading: false, error: null });
+  const priceHistoryPageRequestId = useRef(0);
+  const priceHistoryPageLoadingRef = useRef(false);
   const receiptState = useMobileReceiptState();
   const householdState = useMobileHouseholdState();
   const [minimumStockRules, setMinimumStockRules] = useState<MinimumStockRule[]>([]);
@@ -236,6 +260,20 @@ function HouseholdApp(props: {
   const [recipes, setRecipes] = useState<RecipeSummary[]>([]);
   const [recipeSuggestions, setRecipeSuggestions] = useState<RecipePreview[]>([]);
   const [preparedDishes, setPreparedDishes] = useState<PreparedDishSummary[]>([]);
+  const [completedDishesNextCursor, setCompletedDishesNextCursor] = useState<string | null>(null);
+  const [completedDishesPageLoading, setCompletedDishesPageLoading] = useState(false);
+  const [completedDishesPageError, setCompletedDishesPageError] = useState<string | null>(null);
+  const [completedDishesSearch, setCompletedDishesSearch] = useState("");
+  const completedDishesSearchRef = useRef("");
+  const completedDishesPageRequestId = useRef(0);
+  const completedDishesPageLoadingRef = useRef(false);
+  const [preparedDishHistory, setPreparedDishHistory] = useState<{
+    preparationId: string;
+    detail: PreparedDishDetail | null;
+    loading: boolean;
+    error: string | null;
+  } | null>(null);
+  const preparedDishHistoryRequestId = useRef(0);
   const [preparationRecoveryNeeded, setPreparationRecoveryNeeded] = useState(false);
   const preparationAppliedRef = useRef<string | null>(null);
   const preparationReadGeneration = useRef(0);
@@ -352,7 +390,13 @@ function HouseholdApp(props: {
       setStocktake: householdState.setStocktake,
       setMovements: householdState.setMovements,
       setPurchases: householdState.setPurchases,
-      setPrices: householdState.setPrices,
+      setPrices: (prices) => {
+        ++priceHistoryPageRequestId.current;
+        priceHistoryPageLoadingRef.current = false;
+        householdState.setPrices(prices);
+        setPriceHistoryPage({ nextBeforePriceId: undefined, loading: false, error: null });
+        if (screenRef.current === "history") loadInitialPriceHistory();
+      },
       setProducts: householdState.setProducts,
       setMatchingMetrics: householdState.setMatchingMetrics,
       reconcileShopping: (state, id) => {
@@ -368,7 +412,17 @@ function HouseholdApp(props: {
       reconcilePreparedDishes: (dishes, id) => {
         preparationAppliedRef.current = id;
         preparationReadGeneration.current += 1;
-        setPreparedDishes(dishes);
+        completedDishesPageRequestId.current += 1;
+        completedDishesPageLoadingRef.current = false;
+        setCompletedDishesNextCursor(null);
+        setCompletedDishesPageLoading(false);
+        setCompletedDishesPageError(null);
+        if (screenRef.current === "cook") {
+          setPreparedDishes(dishes.filter((dish) => dish.active));
+          searchCompletedDishes(completedDishesSearchRef.current);
+        } else {
+          setPreparedDishes(dishes);
+        }
         setRecipePreview(null);
         setRecipeSuggestions([]);
         setPreparationRecoveryNeeded(false);
@@ -634,12 +688,32 @@ function HouseholdApp(props: {
   }
 
   function openCookScreen(): void {
+    completedDishesSearchRef.current = "";
+    setCompletedDishesSearch("");
+    loadCookScreen(false);
+  }
+
+  function refreshCookScreen(): void {
+    loadCookScreen(true);
+  }
+
+  function loadCookScreen(preserveRecipeDraft: boolean): void {
     const loadId = ++cookScreenLoadId.current;
+    preparedDishHistoryRequestId.current += 1;
+    const completedRequestId = ++completedDishesPageRequestId.current;
+    const completedSearch = completedDishesSearchRef.current;
+    completedDishesPageLoadingRef.current = false;
+    setCompletedDishesNextCursor(null);
+    setCompletedDishesPageLoading(false);
+    setCompletedDishesPageError(null);
+    setPreparedDishHistory(null);
     preparationReadGeneration.current += 1;
     setScreen("cook");
-    setRecipePreview(null);
-    setRecipeSuggestions([]);
-    setRecipes([]);
+    if (!preserveRecipeDraft) {
+      setRecipePreview(null);
+      setRecipeSuggestions([]);
+      setRecipes([]);
+    }
     setPreparedDishes([]);
     void actionFeedback.runBusy(async () => {
       if (!db) throw new Error("Kitchen data is still loading.");
@@ -654,15 +728,32 @@ function HouseholdApp(props: {
         if (loadId !== cookScreenLoadId.current) return;
         if (generation !== preparationReadGeneration.current) continue;
         if (needsRecovery) return;
-        const [nextRecipes, nextPreparedDishes, nextHouseholdMembers] = await Promise.all([
+        const [nextRecipes, nextActiveDishes, nextHouseholdMembers, completedPageResult] = await Promise.all([
           fetchRecipes(),
-          fetchPreparedDishes(),
+          fetchPreparedDishes("active"),
           fetchHouseholdMembers(),
+          (completedSearch
+            ? fetchCompletedPreparedDishPage(5, undefined, completedSearch)
+            : fetchCompletedPreparedDishPage(5)).then(
+            (page) => ({ page, error: null as string | null }),
+            (error: unknown) => ({
+              page: { preparations: [] as PreparedDishSummary[], nextCursor: null },
+              error: error instanceof Error ? error.message : "Could not load completed dishes.",
+            }),
+          ),
         ]);
         if (loadId !== cookScreenLoadId.current) return;
         if (generation !== preparationReadGeneration.current) continue;
         setRecipes(nextRecipes);
-        setPreparedDishes(nextPreparedDishes);
+        setPreparedDishes((current) => [...nextActiveDishes, ...(
+          completedRequestId === completedDishesPageRequestId.current
+            ? completedPageResult.page.preparations
+            : current.filter((dish) => !dish.active)
+        )]);
+        if (completedRequestId === completedDishesPageRequestId.current) {
+          setCompletedDishesNextCursor(completedPageResult.page.nextCursor);
+          setCompletedDishesPageError(completedPageResult.error);
+        }
         setHouseholdMembers(nextHouseholdMembers);
         const suggestions = await previewSavedRecipes(nextRecipes);
         if (loadId !== cookScreenLoadId.current) return;
@@ -670,6 +761,77 @@ function HouseholdApp(props: {
         setRecipeSuggestions(suggestions);
         return;
       }
+    });
+  }
+
+  function searchCompletedDishes(query: string): void {
+    const search = query.trim();
+    if (search.length > 100) return;
+    completedDishesSearchRef.current = search;
+    setCompletedDishesSearch(search);
+    const requestId = ++completedDishesPageRequestId.current;
+    const loadId = cookScreenLoadId.current;
+    const generation = preparationReadGeneration.current;
+    completedDishesPageLoadingRef.current = true;
+    setCompletedDishesPageLoading(true);
+    setCompletedDishesPageError(null);
+    setCompletedDishesNextCursor(null);
+    setPreparedDishes((current) => current.filter((dish) => dish.active));
+    preparedDishHistoryRequestId.current += 1;
+    setPreparedDishHistory(null);
+    void (search
+      ? fetchCompletedPreparedDishPage(5, undefined, search)
+      : fetchCompletedPreparedDishPage(5)).then(
+      (page) => {
+        if (requestId !== completedDishesPageRequestId.current || loadId !== cookScreenLoadId.current ||
+            generation !== preparationReadGeneration.current || screenRef.current !== "cook") return;
+        setPreparedDishes((current) => [...current.filter((dish) => dish.active), ...page.preparations]);
+        setCompletedDishesNextCursor(page.nextCursor);
+      },
+      (error: unknown) => {
+        if (requestId !== completedDishesPageRequestId.current || loadId !== cookScreenLoadId.current ||
+            generation !== preparationReadGeneration.current || screenRef.current !== "cook") return;
+        setCompletedDishesPageError(error instanceof Error ? error.message : "Could not search completed dishes.");
+      },
+    ).finally(() => {
+      if (requestId !== completedDishesPageRequestId.current) return;
+      completedDishesPageLoadingRef.current = false;
+      setCompletedDishesPageLoading(false);
+    });
+  }
+
+  function loadMoreCompletedDishes(): Promise<boolean> {
+    if (completedDishesPageLoadingRef.current ||
+        (!completedDishesNextCursor && !completedDishesPageError)) return Promise.resolve(false);
+    const requestId = ++completedDishesPageRequestId.current;
+    const loadId = cookScreenLoadId.current;
+    const generation = preparationReadGeneration.current;
+    completedDishesPageLoadingRef.current = true;
+    setCompletedDishesPageLoading(true);
+    setCompletedDishesPageError(null);
+    return (completedDishesSearchRef.current
+      ? fetchCompletedPreparedDishPage(5, completedDishesNextCursor ?? undefined, completedDishesSearchRef.current)
+      : fetchCompletedPreparedDishPage(5, completedDishesNextCursor ?? undefined)).then(
+      (page) => {
+        if (requestId !== completedDishesPageRequestId.current || loadId !== cookScreenLoadId.current ||
+            generation !== preparationReadGeneration.current || screenRef.current !== "cook") return false;
+        setPreparedDishes((current) => {
+          const existingIds = new Set(current.map((dish) => dish.preparationId));
+          return [...current, ...page.preparations.filter((dish) => !existingIds.has(dish.preparationId))];
+        });
+        setCompletedDishesNextCursor(page.nextCursor);
+        return true;
+      },
+      (error: unknown) => {
+        if (requestId !== completedDishesPageRequestId.current || loadId !== cookScreenLoadId.current ||
+            generation !== preparationReadGeneration.current || screenRef.current !== "cook") return false;
+        setCompletedDishesPageError(error instanceof Error ? error.message : "Could not load completed dishes.");
+        return false;
+      },
+    ).finally(() => {
+      if (requestId !== completedDishesPageRequestId.current) return;
+      completedDishesPageLoadingRef.current = false;
+      setCompletedDishesPageLoading(false);
     });
   }
 
@@ -687,10 +849,99 @@ function HouseholdApp(props: {
     }
   }
 
-  function openHistoryScreen(): void {
+  function loadLotMovementPage(lotId: string, beforeMovementId?: string): void {
+    const requestId = ++lotMovementRequestId.current;
+    setLotMovementHistory((previous) => ({
+      lotId,
+      movements: beforeMovementId && previous?.lotId === lotId ? previous.movements : [],
+      nextBeforeMovementId: beforeMovementId,
+      loading: true,
+      error: null,
+    }));
+    void fetchLotMovements(lotId, beforeMovementId).then((page) => {
+      if (requestId !== lotMovementRequestId.current) return;
+      setLotMovementHistory((previous) => {
+        if (previous?.lotId !== lotId) return previous;
+        const existing = beforeMovementId ? previous.movements : [];
+        const seen = new Set(existing.map((movement) => movement.id));
+        return {
+          lotId,
+          movements: [...existing, ...page.movements.filter((movement) => !seen.has(movement.id))],
+          nextBeforeMovementId: page.nextBeforeMovementId,
+          loading: false,
+          error: null,
+        };
+      });
+    }).catch((error: unknown) => {
+      if (requestId !== lotMovementRequestId.current) return;
+      setLotMovementHistory((previous) => previous?.lotId === lotId
+        ? { ...previous, loading: false, error: error instanceof Error ? error.message : String(error) }
+        : previous);
+    });
+  }
+
+  function openHistoryScreen(lot?: PantryItem): void {
+    ++priceHistoryPageRequestId.current;
+    priceHistoryPageLoadingRef.current = false;
+    setPriceHistoryPage({ nextBeforePriceId: undefined, loading: false, error: null });
+    ++lotMovementRequestId.current;
+    setHistoryLotFocus(lot ? { lotId: lot.lotId, displayName: lot.displayName } : null);
+    if (lot) loadLotMovementPage(lot.lotId);
+    else setLotMovementHistory(null);
     setScreen("history");
     screenRef.current = "history";
+    loadInitialPriceHistory();
     void loadHistoryReplacementLinks();
+  }
+
+  function loadInitialPriceHistory(): void {
+    const requestId = ++priceHistoryPageRequestId.current;
+    priceHistoryPageLoadingRef.current = true;
+    setPriceHistoryPage({ nextBeforePriceId: undefined, loading: true, error: null });
+    void fetchPriceHistoryPage().then((page) => {
+      if (requestId !== priceHistoryPageRequestId.current || screenRef.current !== "history") return;
+      householdState.setPrices(page.prices);
+      setPriceHistoryPage({ nextBeforePriceId: page.nextBeforePriceId ?? null, loading: false, error: null });
+    }).catch((error: unknown) => {
+      if (requestId !== priceHistoryPageRequestId.current || screenRef.current !== "history") return;
+      setPriceHistoryPage({
+        nextBeforePriceId: undefined, loading: false,
+        error: error instanceof Error ? error.message : "Unable to refresh paid prices.",
+      });
+    }).finally(() => {
+      if (requestId === priceHistoryPageRequestId.current) priceHistoryPageLoadingRef.current = false;
+    });
+  }
+
+  function loadOlderPriceHistory(): void {
+    if (priceHistoryPageLoadingRef.current) return;
+    const before = priceHistoryPage.nextBeforePriceId;
+    if (!before) return;
+    const requestId = ++priceHistoryPageRequestId.current;
+    priceHistoryPageLoadingRef.current = true;
+    setPriceHistoryPage((current) => ({ ...current, loading: true, error: null }));
+    void fetchOlderPrices(before).then((page) => {
+      if (requestId !== priceHistoryPageRequestId.current || screenRef.current !== "history") return;
+      householdState.setPrices((current) => {
+        if (!current.some((item) => item.id === before)) return current;
+        const seen = new Set(current.map((item) => item.id));
+        const newPrices = page.prices.filter((item) => {
+          if (seen.has(item.id)) return false;
+          seen.add(item.id);
+          return true;
+        });
+        return [...current, ...newPrices];
+      });
+      setPriceHistoryPage({ nextBeforePriceId: page.nextBeforePriceId ?? null, loading: false, error: null });
+    }).catch((error: unknown) => {
+      if (requestId !== priceHistoryPageRequestId.current || screenRef.current !== "history") return;
+      setPriceHistoryPage((current) => ({
+        ...current, loading: false,
+        error: error instanceof Error ? error.message : "Unable to read older paid prices.",
+      }));
+    }).finally(() => {
+      if (requestId === priceHistoryPageRequestId.current) priceHistoryPageLoadingRef.current = false;
+    });
   }
 
   function openStatisticsScreen(): void {
@@ -831,6 +1082,13 @@ function HouseholdApp(props: {
 
   async function submitPreparationCommand(command: PreparationCommand): Promise<boolean> {
     if (!db || !household) throw new Error("Kitchen data is still loading.");
+    preparedDishHistoryRequestId.current += 1;
+    completedDishesPageRequestId.current += 1;
+    completedDishesPageLoadingRef.current = false;
+    setCompletedDishesNextCursor(null);
+    setCompletedDishesPageLoading(false);
+    setCompletedDishesPageError(null);
+    setPreparedDishHistory(null);
     const { operationId: id, eventAt } = command.request;
     await enqueueOperation(db, access, { operationId: id, kind: "preparation_command", payload: command, eventAt });
     preparationReadGeneration.current += 1;
@@ -871,6 +1129,33 @@ function HouseholdApp(props: {
       if (generation === preparationReadGeneration.current) setRecipeSuggestions([]);
       return false;
     }
+  }
+
+  function viewPreparedDishHistory(dish: PreparedDishSummary): void {
+    const requestId = ++preparedDishHistoryRequestId.current;
+    if (preparedDishHistory?.preparationId === dish.preparationId && !preparedDishHistory.error) {
+      setPreparedDishHistory(null);
+      return;
+    }
+    const cookLoadId = cookScreenLoadId.current;
+    setPreparedDishHistory({ preparationId: dish.preparationId, detail: null, loading: true, error: null });
+    void fetchPreparedDish(dish.preparationId).then(
+      (detail) => {
+        if (requestId !== preparedDishHistoryRequestId.current ||
+            cookLoadId !== cookScreenLoadId.current || screenRef.current !== "cook") return;
+        setPreparedDishHistory({ preparationId: dish.preparationId, detail, loading: false, error: null });
+      },
+      (error: unknown) => {
+        if (requestId !== preparedDishHistoryRequestId.current ||
+            cookLoadId !== cookScreenLoadId.current || screenRef.current !== "cook") return;
+        setPreparedDishHistory({
+          preparationId: dish.preparationId,
+          detail: null,
+          loading: false,
+          error: error instanceof Error ? error.message : "Could not load prepared dish history.",
+        });
+      },
+    );
   }
 
   function cookPreviewedRecipe(
@@ -1049,6 +1334,13 @@ function HouseholdApp(props: {
       recipes={recipes}
       recipeSuggestions={recipeSuggestions}
       preparedDishes={preparedDishes}
+      completedDishesHasMore={completedDishesNextCursor !== null}
+      completedDishesLoading={completedDishesPageLoading}
+      completedDishesError={completedDishesPageError}
+      completedDishesSearch={completedDishesSearch}
+      onSearchCompletedDishes={searchCompletedDishes}
+      onLoadMoreCompletedDishes={loadMoreCompletedDishes}
+      preparedDishHistory={preparedDishHistory}
       preparationRecoveryNeeded={preparationRecoveryNeeded}
       shoppingRecoveryNeeded={shoppingRecoveryNeeded}
       householdMembers={householdMembers}
@@ -1067,6 +1359,8 @@ function HouseholdApp(props: {
       onEatPreparedDish={recordPreparedDishMeal}
       onClosePreparedDish={closeActivePreparedDish}
       onFreezePreparedDish={freezeActivePreparedDish}
+      onViewPreparedDishHistory={viewPreparedDishHistory}
+      onRefreshCook={refreshCookScreen}
       onBack={() => setScreen("kitchen")}
     />;
   }
@@ -1219,7 +1513,32 @@ function HouseholdApp(props: {
       matchingMetrics={null}
       purchases={householdState.purchases}
       prices={householdState.prices}
+      olderPricesAvailable={typeof priceHistoryPage.nextBeforePriceId === "string"}
+      olderPricesLoading={priceHistoryPage.loading && priceHistoryPage.nextBeforePriceId !== undefined}
+      olderPricesError={priceHistoryPage.nextBeforePriceId !== undefined ? priceHistoryPage.error : null}
+      onLoadOlderPrices={loadOlderPriceHistory}
+      initialPricesLoading={priceHistoryPage.loading && priceHistoryPage.nextBeforePriceId === undefined}
+      initialPricesError={priceHistoryPage.nextBeforePriceId === undefined ? priceHistoryPage.error : null}
+      onRetryInitialPrices={loadInitialPriceHistory}
       movements={householdState.movements}
+      lotFocus={historyLotFocus}
+      focusedMovements={lotMovementHistory && historyLotFocus
+        && lotMovementHistory.lotId === historyLotFocus.lotId
+        && !(lotMovementHistory.error && lotMovementHistory.movements.length === 0)
+        ? lotMovementHistory.movements : undefined}
+      focusedMovementsLoading={lotMovementHistory?.loading}
+      focusedMovementsError={lotMovementHistory?.error}
+      nextLotMovementCursor={lotMovementHistory?.nextBeforeMovementId}
+      onLoadOlderLotMovements={() => {
+        if (lotMovementHistory && !lotMovementHistory.loading) {
+          loadLotMovementPage(lotMovementHistory.lotId, lotMovementHistory.nextBeforeMovementId);
+        }
+      }}
+      onShowAllHistory={() => {
+        ++lotMovementRequestId.current;
+        setLotMovementHistory(null);
+        setHistoryLotFocus(null);
+      }}
       shoppingIntents={shoppingIntents}
       linkedMovementIds={historyLinkedMovementIds}
       busy={actionFeedback.busy}
@@ -1233,7 +1552,14 @@ function HouseholdApp(props: {
           if (screenRef.current === "history") void loadHistoryReplacementLinks();
         });
       }}
-      onBack={() => { ++historyLinksRequestId.current; setScreen("kitchen"); }}
+      onBack={() => {
+        ++historyLinksRequestId.current;
+        ++lotMovementRequestId.current;
+        ++priceHistoryPageRequestId.current;
+        priceHistoryPageLoadingRef.current = false;
+        setLotMovementHistory(null);
+        setScreen("kitchen");
+      }}
     />;
   }
 
@@ -1324,7 +1650,8 @@ function HouseholdApp(props: {
     pending={householdState.pending}
     failedQueued={householdState.failedQueued}
     schema={householdState.schema}
-    onShowHistory={openHistoryScreen}
+    onShowHistory={() => openHistoryScreen()}
+    onShowLotHistory={(item) => openHistoryScreen(item)}
     onShowStatistics={openStatisticsScreen}
     onShowTransfer={() => setScreen("transfer")}
     onLogOut={props.identity.kind === "session" ? () => void logOut() : undefined}
@@ -1339,14 +1666,15 @@ function HouseholdApp(props: {
     onChooseReceipt={() => receiptMediaActions?.chooseReceipt()}
     onResumeReview={() => receiptReviewActions?.resumeReview()}
     onResumeStocktake={() => setScreen("stocktake")}
-    onStartStocktake={() => void stocktakeActions?.start()}
+    onStartStocktake={(locationScope) => void stocktakeActions?.start(locationScope)}
     onDiscardFailedChange={(row) => void queuedChangesActions?.discardFailedQueuedChange(row)}
     onOpenProductDetail={(productId) => openProductDetail(productId, "kitchen")}
-    onStockAction={(item, kind, amount) => void inventoryActions?.applyStockAction(item, kind, amount)}
+    onStockAction={(item, kind, amount, evidence) => void inventoryActions?.applyStockAction(item, kind, amount, evidence)}
+    onRelocateLot={(item, location) => void inventoryActions?.relocateLot(item, location)}
     onMarkOpened={(item) => void inventoryActions?.markLotOpened(item)}
     onExpiryInputChange={inventoryUiState.updateExpiryInput}
     onSavePrintedExpiry={(item, date) => void inventoryActions?.savePrintedExpiry(item, date)}
-    onAssessFreshness={(item, assessment) => void inventoryActions?.assessLotFreshness(item, assessment)}
+    onAssessFreshness={(item, assessment, note) => void inventoryActions?.assessLotFreshness(item, assessment, note)}
     onCorrectionInputChange={inventoryUiState.updateCorrectionInput}
     onApplyCorrection={(item, correctedRemaining) => void inventoryActions?.applyStockCorrection(item, correctedRemaining)}
     onUndoLast={() => void inventoryActions?.undoLast()}
