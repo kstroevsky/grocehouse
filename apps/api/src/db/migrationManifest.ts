@@ -27,4 +27,7 @@ export const requiredMigrationNames = [
   "026_stocktake_observations.sql",
   "027_household_product_overrides.sql",
   "028_lot_movement_history_index.sql",
+  "029_stocktake_found_items.sql",
+  "030_stocktake_found_overlap_groups.sql",
+  "031_stocktake_photo_proposal_provenance.sql",
 ] as const;

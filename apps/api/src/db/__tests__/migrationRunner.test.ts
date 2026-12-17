@@ -65,6 +65,33 @@ test("production migrations apply once through the pinned PGlite transaction", a
   assert.deepEqual(await runMigrations(db), []);
 });
 
+test("photo proposal provenance migration preserves previously reviewed overlap drafts", async (context) => {
+  const db = await openDatabase("pglite:");
+  context.after(() => db.close());
+  await installHistoricalMigrationState(db, "030_stocktake_found_overlap_groups.sql");
+  await db.query(
+    `INSERT INTO stocktake_sessions(id,household_id,client_session_id,location_scope,created_by_member_id)
+      VALUES('stocktake:upgrade','household:legacy','upgrade-stocktake','fridge','member:legacy')`,
+  );
+  await db.query(
+    `INSERT INTO stocktake_found_items(
+      id,household_id,session_id,client_item_id,source_proposal_id,overlap_group_id,
+      display_name,counted_quantity,normalized_unit,evidence_observation_ids)
+     VALUES('found:upgrade','household:legacy','stocktake:upgrade','upgrade-client',
+      'upgrade-proposal','upgrade-group','Pears',2,'piece','["upgrade-photo"]'::jsonb)`,
+  );
+
+  assert.deepEqual(await runMigrations(db), ["031_stocktake_photo_proposal_provenance.sql"]);
+  const found = await db.query<{
+    overlap_group_id: string;
+    counted_quantity: number | string;
+  }>("SELECT overlap_group_id,counted_quantity FROM stocktake_found_items WHERE id='found:upgrade'");
+  assert.equal(found.rows[0]?.overlap_group_id, "upgrade-group");
+  assert.equal(Number(found.rows[0]?.counted_quantity), 2);
+  assert.equal(await tableExists(db, "stocktake_photo_proposals"), true);
+  assert.deepEqual(await runMigrations(db), []);
+});
+
 test("historical household, receipt ledger, and shopping data survives the remaining production migrations", async (context) => {
   const db = await openDatabase("pglite:");
   context.after(() => db.close());
@@ -163,6 +190,9 @@ test("historical household, receipt ledger, and shopping data survives the remai
     "026_stocktake_observations.sql",
     "027_household_product_overrides.sql",
     "028_lot_movement_history_index.sql",
+    "029_stocktake_found_items.sql",
+    "030_stocktake_found_overlap_groups.sql",
+    "031_stocktake_photo_proposal_provenance.sql",
   ]);
 
   const receipt = await db.query<{ id: string; status: string }>(

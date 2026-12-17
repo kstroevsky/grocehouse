@@ -175,7 +175,7 @@ function chatCompletionContent(payload: unknown): string {
   return content;
 }
 
-async function stableId(prefix: "proposal" | "follow-up", value: unknown): Promise<string> {
+async function stableId(prefix: "proposal" | "follow-up" | "overlap", value: unknown): Promise<string> {
   const bytes = new TextEncoder().encode(JSON.stringify(value));
   const digestBytes = new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256", bytes));
   const digest = Array.from(digestBytes, (byte) => byte.toString(16).padStart(2, "0")).join("").slice(0, 20);
@@ -271,19 +271,43 @@ async function normalizeModelAnalysis(
     };
     return proposalWithTrustedEvidence;
   });
+  // Model group labels are local to an analysis. Scope them to this session and
+  // the earliest retained view of the group. When another photo is appended,
+  // the group's ID stays stable as long as that view remains in its evidence.
+  // A reused model label with evidence from a different group gets a new ID.
+  const overlapEvidenceByKey = new Map<string, Set<string>>();
+  // The model can name the same group differently across photos, especially
+  // when it is unmatched. Its explicit group label is the association signal.
+  const overlapKey = (proposal: z.infer<typeof modelProposalSchema>) => proposal.overlapGroupId!;
+  for (const proposal of normalizedModelProposals) {
+    if (!proposal.overlapGroupId) continue;
+    const key = overlapKey(proposal);
+    const evidence = overlapEvidenceByKey.get(key) ?? new Set<string>();
+    proposal.evidenceObservationIds.forEach((id) => evidence.add(id));
+    overlapEvidenceByKey.set(key, evidence);
+  }
+  const publicOverlapIdByKey = new Map<string, string>();
+  for (const [key, evidence] of overlapEvidenceByKey) {
+    const firstEvidenceId = input.observations.find((observation) => evidence.has(observation.id))?.id;
+    if (!firstEvidenceId) throw new Error("Overlap group has no retained photographic evidence");
+    publicOverlapIdByKey.set(key, await stableId("overlap", {
+      sessionId: input.sessionId,
+      key,
+      firstEvidenceId,
+    }));
+  }
   const proposalMergeKeys = normalizedModelProposals.map((proposal) => JSON.stringify(proposalMergeIdentity(proposal)));
-  const numericQuantitiesByKey = new Map<string, { values: Set<number>; hasObserved: boolean }>();
+  const numericQuantitiesByKey = new Map<string, Set<number>>();
   for (const [index, proposal] of normalizedModelProposals.entries()) {
     if (!proposal.overlapGroupId || proposal.quantity.status === "unknown") continue;
     const key = proposalMergeKeys[index]!;
-    const quantities = numericQuantitiesByKey.get(key) ?? { values: new Set<number>(), hasObserved: false };
-    quantities.values.add(proposal.quantity.value);
-    quantities.hasObserved ||= proposal.quantity.status === "observed";
+    const quantities = numericQuantitiesByKey.get(key) ?? new Set<number>();
+    quantities.add(proposal.quantity.value);
     numericQuantitiesByKey.set(key, quantities);
   }
   const conflictingQuantityKeys = new Set(
     [...numericQuantitiesByKey.entries()]
-      .filter(([, quantities]) => quantities.hasObserved && quantities.values.size > 1)
+      .filter(([, quantities]) => quantities.size > 1)
       .map(([key]) => key),
   );
   const proposalKeys = normalizedModelProposals.map((proposal, index) => {
@@ -338,7 +362,13 @@ async function normalizeModelAnalysis(
     const { overlapGroupId: _overlapGroupId, ...publicProposal } = proposal;
     const proposalId = await stableId("proposal", proposalIdentity(publicProposal));
     proposalIdByKey.set(key, proposalId);
-    proposals.push({ ...publicProposal, proposalId });
+    proposals.push({
+      ...publicProposal,
+      proposalId,
+      ...(proposal.overlapGroupId ? {
+        overlapGroupId: publicOverlapIdByKey.get(overlapKey(proposal)),
+      } : {}),
+    });
   }
   const proposalIdsByModelIndex = proposalKeys.map((key) => proposalIdByKey.get(key)!);
   const followUpsById = new Map<string, StocktakePhotoAnalysis["followUps"][number]>();

@@ -3,9 +3,10 @@ import * as ImagePicker from "expo-image-picker";
 import { useEffect, useRef, useState } from "react";
 import { AppState, BackHandler } from "react-native";
 import type * as SQLite from "expo-sqlite";
-import type { ShoppingCommand, PreparationCommand, StocktakePhotoAnalysis } from "@groceries/contracts";
+import type { AddStocktakeFoundItemRequest, ShoppingCommand, PreparationCommand, StocktakePhotoAnalysis } from "@groceries/contracts";
 import type { RecipeBatchIngredientOverride, RecipeDefinition, StocktakeSession, Unit } from "@groceries/domain";
 import {
+  addStocktakeFoundItem,
   analyzeStocktakePhotos,
   ApiRequestError,
   ApiRequestTimeoutError,
@@ -28,8 +29,13 @@ import {
   fetchRecipeVersionGraph,
   fetchRecipes,
   lookupDraftLineBarcode,
+  linkStocktakeFoundItem,
   previewRecipeVersion,
   resolveStocktakePhotoBarcode,
+  removeStocktakeFoundItem,
+  renameStocktakeFoundItem,
+  relocateStocktakeFoundItem,
+  updateStocktakeFoundItem,
   saveRecipeVersion,
   uploadStocktakeObservation,
   type RecipePreview,
@@ -648,7 +654,11 @@ function HouseholdApp(props: {
     runBusy: actionFeedback.runBusy,
     currentStocktake: () => householdState.stocktake,
     requestCameraPermission: ImagePicker.requestCameraPermissionsAsync,
-    chooseImage: () => ImagePicker.launchImageLibraryAsync({ mediaTypes: ["images"], quality: 1 }),
+    chooseImage: () => ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ["images"],
+      allowsMultipleSelection: true,
+      quality: 1,
+    }),
     takeImage: () => ImagePicker.launchCameraAsync({ mediaTypes: ["images"], quality: 1 }),
     prepareObservationImage: prepareStocktakeObservationImage,
     uploadObservation: uploadStocktakeObservation,
@@ -698,6 +708,78 @@ function HouseholdApp(props: {
     const stocktake = householdState.stocktake;
     if (!stocktake || (stocktake.observations?.length ?? 0) === 0) return;
     void actionFeedback.runBusy(() => analyzeStocktakePhotosFor(stocktake));
+  }
+
+  function addActiveStocktakeFoundItem(item: Omit<AddStocktakeFoundItemRequest, "clientItemId"> & { clientItemId: string }): Promise<boolean> {
+    const stocktake = householdState.stocktake;
+    if (!stocktake) return Promise.resolve(false);
+    return actionFeedback.runBusy(async () => {
+      const updated = await addStocktakeFoundItem(stocktake.id, item);
+      householdState.setStocktake(updated);
+      actionFeedback.setMessage(`${item.displayName} added to the stocktake review. Pantry changes when you apply the stocktake.`);
+    });
+  }
+
+  function removeActiveStocktakeFoundItem(clientItemId: string): Promise<boolean> {
+    const stocktake = householdState.stocktake;
+    if (!stocktake) return Promise.resolve(false);
+    return actionFeedback.runBusy(async () => {
+      const updated = await removeStocktakeFoundItem(stocktake.id, clientItemId);
+      householdState.setStocktake(updated);
+      actionFeedback.setMessage("Found item removed from stocktake review. Pantry is unchanged.");
+    });
+  }
+
+  function updateActiveStocktakeFoundItem(
+    clientItemId: string,
+    request: { expectedCountedQuantity: number; countedQuantity: number },
+  ): Promise<boolean> {
+    const stocktake = householdState.stocktake;
+    if (!stocktake) return Promise.resolve(false);
+    return actionFeedback.runBusy(async () => {
+      const updated = await updateStocktakeFoundItem(stocktake.id, clientItemId, request);
+      householdState.setStocktake(updated);
+      actionFeedback.setMessage("Reviewed quantity updated. Pantry changes when you apply the stocktake.");
+    });
+  }
+
+  function renameActiveStocktakeFoundItem(
+    clientItemId: string,
+    request: { expectedDisplayName: string; displayName: string },
+  ): Promise<boolean> {
+    const stocktake = householdState.stocktake;
+    if (!stocktake) return Promise.resolve(false);
+    return actionFeedback.runBusy(async () => {
+      const updated = await renameStocktakeFoundItem(stocktake.id, clientItemId, request);
+      householdState.setStocktake(updated);
+      actionFeedback.setMessage("Reviewed product name updated. Pantry changes when you apply the stocktake.");
+    });
+  }
+
+  function relocateActiveStocktakeFoundItem(
+    clientItemId: string,
+    request: { expectedLocation: string | null; location: string | null },
+  ): Promise<boolean> {
+    const stocktake = householdState.stocktake;
+    if (!stocktake) return Promise.resolve(false);
+    return actionFeedback.runBusy(async () => {
+      const updated = await relocateStocktakeFoundItem(stocktake.id, clientItemId, request);
+      householdState.setStocktake(updated);
+      actionFeedback.setMessage("Reviewed storage location updated. Pantry changes when you apply the stocktake.");
+    });
+  }
+
+  function linkActiveStocktakeFoundItem(
+    clientItemId: string,
+    request: { expectedProductId: string | null; productId: string | null },
+  ): Promise<boolean> {
+    const stocktake = householdState.stocktake;
+    if (!stocktake) return Promise.resolve(false);
+    return actionFeedback.runBusy(async () => {
+      const updated = await linkStocktakeFoundItem(stocktake.id, clientItemId, request);
+      householdState.setStocktake(updated);
+      actionFeedback.setMessage("Reviewed product identity updated. Pantry changes when you apply the stocktake.");
+    });
   }
 
   function resolveActiveStocktakeBarcode(
@@ -1558,6 +1640,14 @@ function HouseholdApp(props: {
       onOpenProductDetail={(productId) => void openProductDetail(productId, "stocktake")}
       onAnalyzePhotos={analyzeActiveStocktakePhotos}
       onResolveBarcode={resolveActiveStocktakeBarcode}
+      onAddFoundItem={addActiveStocktakeFoundItem}
+      onRemoveFoundItem={removeActiveStocktakeFoundItem}
+      onUpdateFoundItem={updateActiveStocktakeFoundItem}
+      onRenameFoundItem={renameActiveStocktakeFoundItem}
+      onRelocateFoundItem={relocateActiveStocktakeFoundItem}
+      onLinkFoundItem={linkActiveStocktakeFoundItem}
+      products={householdState.products}
+      nextFoundItemId={() => operationId("stocktake-found")}
       onChooseObservation={(viewType, reanalyze) => void stocktakeObservationActions.chooseObservation(viewType, reanalyze)}
       onTakeObservation={(viewType, reanalyze) => void stocktakeObservationActions.takeObservation(viewType, reanalyze)}
       onApply={() => void stocktakeActions?.apply()}

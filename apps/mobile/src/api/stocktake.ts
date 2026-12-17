@@ -1,5 +1,5 @@
 import type { StocktakeItem, StocktakeObservationViewType, StocktakeSession } from "@groceries/domain";
-import type { StocktakePhotoAnalysis } from "@groceries/contracts";
+import type { AddStocktakeFoundItemRequest, LinkStocktakeFoundItemRequest, RelocateStocktakeFoundItemRequest, RenameStocktakeFoundItemRequest, StocktakePhotoAnalysis, UpdateStocktakeFoundItemRequest } from "@groceries/contracts";
 import { mobileRequestHeaders } from "../household/requestIdentity";
 import { API_BASE, requestJson, requestMobileResponseJson } from "./request";
 import type { PantryItem } from "./types";
@@ -66,6 +66,76 @@ export async function analyzeStocktakePhotos(sessionId: string): Promise<Stockta
     STOCKTAKE_PHOTO_ANALYSIS_REQUEST_TIMEOUT_MS,
   );
   return result.analysis;
+}
+
+export async function addStocktakeFoundItem(
+  sessionId: string,
+  item: AddStocktakeFoundItemRequest,
+): Promise<StocktakeSession> {
+  const result = await requestJson<{ stocktake: StocktakeSession }>(
+    `/stocktakes/${encodeURIComponent(sessionId)}/found-items`,
+    { method: "POST", body: JSON.stringify(item) },
+  );
+  return result.stocktake;
+}
+
+export async function removeStocktakeFoundItem(
+  sessionId: string,
+  clientItemId: string,
+): Promise<StocktakeSession> {
+  const result = await requestJson<{ stocktake: StocktakeSession }>(
+    `/stocktakes/${encodeURIComponent(sessionId)}/found-items/${encodeURIComponent(clientItemId)}`,
+    { method: "DELETE" },
+  );
+  return result.stocktake;
+}
+
+export async function updateStocktakeFoundItem(
+  sessionId: string,
+  clientItemId: string,
+  request: UpdateStocktakeFoundItemRequest,
+): Promise<StocktakeSession> {
+  const result = await requestJson<{ stocktake: StocktakeSession }>(
+    `/stocktakes/${encodeURIComponent(sessionId)}/found-items/${encodeURIComponent(clientItemId)}`,
+    { method: "PATCH", body: JSON.stringify(request) },
+  );
+  return result.stocktake;
+}
+
+export async function renameStocktakeFoundItem(
+  sessionId: string,
+  clientItemId: string,
+  request: RenameStocktakeFoundItemRequest,
+): Promise<StocktakeSession> {
+  const result = await requestJson<{ stocktake: StocktakeSession }>(
+    `/stocktakes/${encodeURIComponent(sessionId)}/found-items/${encodeURIComponent(clientItemId)}/name`,
+    { method: "PATCH", body: JSON.stringify(request) },
+  );
+  return result.stocktake;
+}
+
+export async function relocateStocktakeFoundItem(
+  sessionId: string,
+  clientItemId: string,
+  request: RelocateStocktakeFoundItemRequest,
+): Promise<StocktakeSession> {
+  const result = await requestJson<{ stocktake: StocktakeSession }>(
+    `/stocktakes/${encodeURIComponent(sessionId)}/found-items/${encodeURIComponent(clientItemId)}/location`,
+    { method: "PATCH", body: JSON.stringify(request) },
+  );
+  return result.stocktake;
+}
+
+export async function linkStocktakeFoundItem(
+  sessionId: string,
+  clientItemId: string,
+  request: LinkStocktakeFoundItemRequest,
+): Promise<StocktakeSession> {
+  const result = await requestJson<{ stocktake: StocktakeSession }>(
+    `/stocktakes/${encodeURIComponent(sessionId)}/found-items/${encodeURIComponent(clientItemId)}/product`,
+    { method: "PATCH", body: JSON.stringify(request) },
+  );
+  return result.stocktake;
 }
 
 export async function resolveStocktakePhotoBarcode(args: {

@@ -1,10 +1,15 @@
 import { createHash } from "node:crypto";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import {
+  addStocktakeFoundItemRequestSchema,
   applyStocktakeRequestSchema,
   createStocktakeRequestSchema,
+  linkStocktakeFoundItemRequestSchema,
+  renameStocktakeFoundItemRequestSchema,
+  relocateStocktakeFoundItemRequestSchema,
   resolveStocktakePhotoBarcodeRequestSchema,
   uploadStocktakeObservationQuerySchema,
+  updateStocktakeFoundItemRequestSchema,
   updateStocktakeItemRequestSchema,
 } from "@groceries/contracts";
 import type { StocktakeSession } from "@groceries/domain";
@@ -263,6 +268,244 @@ export function registerStocktakeRoutes(
     return { stocktake: await loadOpenStocktake(db, access.householdId) ?? null };
   });
 
+  app.post<{ Params: { sessionId: string } }>("/stocktakes/:sessionId/found-items", async (request) => {
+    const access = accessFor(request);
+    const parsed = addStocktakeFoundItemRequestSchema.safeParse(request.body);
+    if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "Invalid found stock item");
+    const body = parsed.data;
+    await db.transaction(async (tx) => {
+      const session = await requireOpenStocktake(tx, access.householdId, request.params.sessionId, apiError, true);
+      const recordedProposal = await tx.query<{ overlap_group_id: string | null } & Record<string, unknown>>(
+        `SELECT overlap_group_id FROM stocktake_photo_proposals
+          WHERE session_id=$1 AND proposal_id=$2`,
+        [session.id, body.sourceProposalId],
+      );
+      const bound = recordedProposal.rows[0];
+      if (!bound) {
+        const analyzed = await tx.query<{ proposal_id: string } & Record<string, unknown>>(
+          `SELECT proposal_id FROM stocktake_photo_proposals WHERE session_id=$1 LIMIT 1`,
+          [session.id],
+        );
+        if (analyzed.rows[0]) throw apiError(409, "Photo proposal is unknown to this stocktake analysis");
+      } else if (body.overlapGroupId && body.overlapGroupId !== (bound.overlap_group_id ?? undefined)) {
+        throw apiError(409, "Photo proposal overlap group differs from the analyzed group");
+      }
+      // Older mobile clients may omit the overlap field. Once photo analysis
+      // has bound a proposal, the server supplies its authoritative group.
+      const overlapGroupId = bound ? (bound.overlap_group_id ?? undefined) : body.overlapGroupId;
+      const storageId = householdScopedId("stocktake-found", access.householdId, `${session.id}:${body.clientItemId}`);
+      const existing = await tx.query<{
+        source_proposal_id: string;
+        overlap_group_id: string | null;
+        display_name: string;
+        product_id: string | null;
+        counted_quantity: number | string;
+        normalized_unit: string;
+        location: string | null;
+        evidence_observation_ids: string[];
+      } & Record<string, unknown>>(
+        `SELECT source_proposal_id, overlap_group_id, display_name, product_id, counted_quantity, normalized_unit, location, evidence_observation_ids
+           FROM stocktake_found_items WHERE id=$1 AND household_id=$2 AND session_id=$3`,
+        [storageId, access.householdId, session.id],
+      );
+      const prior = existing.rows[0];
+      if (prior) {
+        if (prior.source_proposal_id !== body.sourceProposalId
+          || (prior.overlap_group_id ?? undefined) !== overlapGroupId
+          || prior.display_name !== body.displayName
+          || (prior.product_id ?? undefined) !== body.productId
+          || Number(prior.counted_quantity) !== body.countedQuantity
+          || prior.normalized_unit !== body.unit
+          || (prior.location ?? undefined) !== body.location
+          || JSON.stringify(prior.evidence_observation_ids) !== JSON.stringify(body.evidenceObservationIds)) {
+          throw apiError(409, "Found-item ID was already used with different details");
+        }
+        return;
+      }
+
+      const activeProposal = await tx.query<{ id: string } & Record<string, unknown>>(
+        `SELECT id FROM stocktake_found_items
+          WHERE session_id=$1 AND source_proposal_id=$2 AND removed_at IS NULL`,
+        [session.id, body.sourceProposalId],
+      );
+      if (activeProposal.rows[0]) throw apiError(409, "This photo proposal already has a found stock item");
+
+      if (overlapGroupId) {
+        const activeGroup = await tx.query<{ id: string } & Record<string, unknown>>(
+          `SELECT id FROM stocktake_found_items
+            WHERE session_id=$1 AND overlap_group_id=$2 AND removed_at IS NULL`,
+          [session.id, overlapGroupId],
+        );
+        if (activeGroup.rows[0]) throw apiError(409, "This overlapping photo group already has a found stock item");
+      }
+
+      const observations = await tx.query<{ client_observation_id: string } & Record<string, unknown>>(
+        `SELECT client_observation_id FROM stocktake_observations WHERE session_id=$1 AND household_id=$2`,
+        [session.id, access.householdId],
+      );
+      const retainedIds = new Set(observations.rows.map((row) => row.client_observation_id));
+      if (body.evidenceObservationIds.some((id) => !retainedIds.has(id))) {
+        throw apiError(409, "Found stock item references photos outside this stocktake");
+      }
+      if (body.productId) {
+        const product = await tx.query<{ id: string } & Record<string, unknown>>(
+          `SELECT id FROM products
+            WHERE id=$1 AND id NOT LIKE 'ocr:%' AND id NOT LIKE 'fixture:%'
+              AND (owner_household_id IS NULL OR owner_household_id=$2)`,
+          [body.productId, access.householdId],
+        );
+        if (!product.rows[0]) throw apiError(404, "Product is unavailable to this household");
+      }
+      await tx.query(
+        `INSERT INTO stocktake_found_items
+          (id, household_id, session_id, client_item_id, source_proposal_id, overlap_group_id, display_name, product_id,
+           counted_quantity, normalized_unit, location, evidence_observation_ids)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb)`,
+        [storageId, access.householdId, session.id, body.clientItemId, body.sourceProposalId,
+          overlapGroupId ?? null,
+          body.displayName, body.productId ?? null, body.countedQuantity,
+          body.unit, body.location ?? null, JSON.stringify(body.evidenceObservationIds)],
+      );
+    });
+    return { stocktake: await loadStocktake(db, access.householdId, request.params.sessionId) };
+  });
+
+  app.patch<{ Params: { sessionId: string; clientItemId: string } }>(
+    "/stocktakes/:sessionId/found-items/:clientItemId",
+    async (request) => {
+      const access = accessFor(request);
+      const parsed = updateStocktakeFoundItemRequestSchema.safeParse(request.body);
+      if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "Invalid found stock quantity");
+      const body = parsed.data;
+      await db.transaction(async (tx) => {
+        const session = await requireOpenStocktake(tx, access.householdId, request.params.sessionId, apiError, true);
+        const found = await tx.query<{ id: string; counted_quantity: number | string } & Record<string, unknown>>(
+          `SELECT id, counted_quantity FROM stocktake_found_items
+            WHERE session_id=$1 AND household_id=$2 AND client_item_id=$3 AND removed_at IS NULL`,
+          [session.id, access.householdId, request.params.clientItemId],
+        );
+        const item = found.rows[0];
+        if (!item) throw apiError(404, "Found stock item was not found");
+        const current = Number(item.counted_quantity);
+        // A repeated request with the same result is safe after a lost reply.
+        if (current === body.countedQuantity) return;
+        if (current !== body.expectedCountedQuantity) {
+          throw apiError(409, `Found stock quantity changed from ${body.expectedCountedQuantity} to ${current}`);
+        }
+        await tx.query("UPDATE stocktake_found_items SET counted_quantity=$2 WHERE id=$1", [item.id, body.countedQuantity]);
+      });
+      return { stocktake: await loadStocktake(db, access.householdId, request.params.sessionId) };
+    },
+  );
+
+  app.patch<{ Params: { sessionId: string; clientItemId: string } }>(
+    "/stocktakes/:sessionId/found-items/:clientItemId/name",
+    async (request) => {
+      const access = accessFor(request);
+      const parsed = renameStocktakeFoundItemRequestSchema.safeParse(request.body);
+      if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "Invalid found stock name");
+      const body = parsed.data;
+      await db.transaction(async (tx) => {
+        const session = await requireOpenStocktake(tx, access.householdId, request.params.sessionId, apiError, true);
+        const result = await tx.query<{ id: string; display_name: string; product_id: string | null } & Record<string, unknown>>(
+          `SELECT id, display_name, product_id FROM stocktake_found_items
+            WHERE session_id=$1 AND household_id=$2 AND client_item_id=$3 AND removed_at IS NULL`,
+          [session.id, access.householdId, request.params.clientItemId],
+        );
+        const item = result.rows[0];
+        if (!item) throw apiError(404, "Found stock item was not found");
+        if (item.product_id) throw apiError(409, "A found item linked to a product cannot be renamed");
+        if (item.display_name === body.displayName) return;
+        if (item.display_name !== body.expectedDisplayName) {
+          throw apiError(409, "Found stock name changed during review");
+        }
+        await tx.query("UPDATE stocktake_found_items SET display_name=$2 WHERE id=$1", [item.id, body.displayName]);
+      });
+      return { stocktake: await loadStocktake(db, access.householdId, request.params.sessionId) };
+    },
+  );
+
+  app.patch<{ Params: { sessionId: string; clientItemId: string } }>(
+    "/stocktakes/:sessionId/found-items/:clientItemId/location",
+    async (request) => {
+      const access = accessFor(request);
+      const parsed = relocateStocktakeFoundItemRequestSchema.safeParse(request.body);
+      if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "Invalid found stock location");
+      const body = parsed.data;
+      await db.transaction(async (tx) => {
+        const session = await requireOpenStocktake(tx, access.householdId, request.params.sessionId, apiError, true);
+        const found = await tx.query<{ id: string; location: string | null } & Record<string, unknown>>(
+          `SELECT id, location FROM stocktake_found_items
+            WHERE session_id=$1 AND household_id=$2 AND client_item_id=$3 AND removed_at IS NULL`,
+          [session.id, access.householdId, request.params.clientItemId],
+        );
+        const item = found.rows[0];
+        if (!item) throw apiError(404, "Found stock item was not found");
+        // A lost response can be retried without relocating inventory twice.
+        if (item.location === body.location) return;
+        if (item.location !== body.expectedLocation) {
+          throw apiError(409, "Found stock location changed during review");
+        }
+        await tx.query("UPDATE stocktake_found_items SET location=$2 WHERE id=$1", [item.id, body.location]);
+      });
+      return { stocktake: await loadStocktake(db, access.householdId, request.params.sessionId) };
+    },
+  );
+
+  app.patch<{ Params: { sessionId: string; clientItemId: string } }>(
+    "/stocktakes/:sessionId/found-items/:clientItemId/product",
+    async (request) => {
+      const access = accessFor(request);
+      const parsed = linkStocktakeFoundItemRequestSchema.safeParse(request.body);
+      if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "Invalid found stock product");
+      const body = parsed.data;
+      await db.transaction(async (tx) => {
+        const session = await requireOpenStocktake(tx, access.householdId, request.params.sessionId, apiError, true);
+        const found = await tx.query<{ id: string; product_id: string | null } & Record<string, unknown>>(
+          `SELECT id, product_id FROM stocktake_found_items
+            WHERE session_id=$1 AND household_id=$2 AND client_item_id=$3 AND removed_at IS NULL`,
+          [session.id, access.householdId, request.params.clientItemId],
+        );
+        const item = found.rows[0];
+        if (!item) throw apiError(404, "Found stock item was not found");
+        // A retry after a lost reply must preserve the already selected identity.
+        if (item.product_id === body.productId) return;
+        if (item.product_id !== body.expectedProductId) {
+          throw apiError(409, "Found stock product changed during review");
+        }
+        if (body.productId !== null) {
+          const product = await tx.query<{ id: string } & Record<string, unknown>>(
+            `SELECT id FROM products
+              WHERE id=$1 AND id NOT LIKE 'ocr:%' AND id NOT LIKE 'fixture:%'
+                AND (owner_household_id IS NULL OR owner_household_id=$2)`,
+            [body.productId, access.householdId],
+          );
+          if (!product.rows[0]) throw apiError(404, "Product is unavailable to this household");
+        }
+        await tx.query("UPDATE stocktake_found_items SET product_id=$2 WHERE id=$1", [item.id, body.productId]);
+      });
+      return { stocktake: await loadStocktake(db, access.householdId, request.params.sessionId) };
+    },
+  );
+
+  app.delete<{ Params: { sessionId: string; clientItemId: string } }>(
+    "/stocktakes/:sessionId/found-items/:clientItemId",
+    async (request) => {
+      const access = accessFor(request);
+      await db.transaction(async (tx) => {
+        const session = await requireOpenStocktake(tx, access.householdId, request.params.sessionId, apiError, true);
+        const item = await tx.query<{ id: string } & Record<string, unknown>>(
+          `SELECT id FROM stocktake_found_items
+            WHERE session_id=$1 AND household_id=$2 AND client_item_id=$3`,
+          [session.id, access.householdId, request.params.clientItemId],
+        );
+        if (!item.rows[0]) throw apiError(404, "Found stock item was not found");
+        await tx.query("UPDATE stocktake_found_items SET removed_at=COALESCE(removed_at, now()) WHERE id=$1", [item.rows[0].id]);
+      });
+      return { stocktake: await loadStocktake(db, access.householdId, request.params.sessionId) };
+    },
+  );
+
   app.post<{
     Params: { sessionId: string };
     Querystring: { observationId?: string | string[]; viewType?: string | string[]; capturedAt?: string | string[] };
@@ -424,7 +667,60 @@ export function registerStocktakeRoutes(
             }
           });
         }
-        return { analysis };
+        const recordedAnalysis = await db.transaction(async (tx) => {
+          const session = await requireOpenStocktake(tx, access.householdId, request.params.sessionId, apiError, true);
+          const recorded = await tx.query<{
+            proposal_id: string;
+            overlap_group_id: string | null;
+          } & Record<string, unknown>>(
+            `SELECT proposal_id, overlap_group_id FROM stocktake_photo_proposals WHERE session_id=$1`,
+            [session.id],
+          );
+          const previousByProposal = new Map(recorded.rows.map((row) => [row.proposal_id, row.overlap_group_id]));
+          const previousGroupByCurrentGroup = new Map<string, string>();
+          for (const proposal of analysis.proposals) {
+            const previousGroup = previousByProposal.get(proposal.proposalId);
+            if (!proposal.overlapGroupId || !previousGroup) continue;
+            const existing = previousGroupByCurrentGroup.get(proposal.overlapGroupId);
+            if (existing && existing !== previousGroup) {
+              throw new Error("Conflicting historical overlap groups in photo analysis");
+            }
+            previousGroupByCurrentGroup.set(proposal.overlapGroupId, previousGroup);
+          }
+          const proposals = analysis.proposals.map((proposal) => {
+            const previous = previousByProposal.get(proposal.proposalId);
+            const overlapGroupId = previous ?? (proposal.overlapGroupId
+              ? previousGroupByCurrentGroup.get(proposal.overlapGroupId) ?? proposal.overlapGroupId
+              : undefined);
+            const { overlapGroupId: _untrusted, ...rest } = proposal;
+            return { ...rest, ...(overlapGroupId ? { overlapGroupId } : {}) };
+          });
+          for (const proposal of proposals) {
+            await tx.query(
+              `INSERT INTO stocktake_photo_proposals(session_id, proposal_id, overlap_group_id)
+               VALUES($1,$2,$3) ON CONFLICT(session_id, proposal_id) DO NOTHING`,
+              [session.id, proposal.proposalId, proposal.overlapGroupId ?? null],
+            );
+            if (proposal.overlapGroupId && previousByProposal.get(proposal.proposalId) === null) {
+              // A new view can reveal that an earlier ungrouped proposal belongs
+              // to this group. Include an already reviewed draft in the group.
+              // The active-group unique index rejects conflicting old drafts.
+              await tx.query(
+                `UPDATE stocktake_found_items SET overlap_group_id=$3
+                  WHERE session_id=$1 AND source_proposal_id=$2
+                    AND overlap_group_id IS NULL AND removed_at IS NULL`,
+                [session.id, proposal.proposalId, proposal.overlapGroupId],
+              );
+              await tx.query(
+                `UPDATE stocktake_photo_proposals SET overlap_group_id=$3
+                  WHERE session_id=$1 AND proposal_id=$2 AND overlap_group_id IS NULL`,
+                [session.id, proposal.proposalId, proposal.overlapGroupId],
+              );
+            }
+          }
+          return { ...analysis, proposals };
+        });
+        return { analysis: recordedAnalysis };
       } catch (error) {
         request.log.error({ err: error }, "Stocktake photo analysis failed");
         throw apiError(502, "Stocktake photo analysis failed");
@@ -675,6 +971,24 @@ export function registerStocktakeRoutes(
         throw apiError(409, `Stocktake snapshot is stale: ${details}`);
       }
 
+      const foundItems = await tx.query<{
+        id: string;
+        source_proposal_id: string;
+        display_name: string;
+        product_id: string | null;
+        counted_quantity: number | string;
+        normalized_unit: "piece" | "g" | "ml";
+        location: string | null;
+        evidence_observation_ids: string[];
+      } & Record<string, unknown>>(
+        `SELECT id, source_proposal_id, display_name, product_id, counted_quantity, normalized_unit,
+                location, evidence_observation_ids
+           FROM stocktake_found_items
+          WHERE session_id=$1 AND household_id=$2 AND removed_at IS NULL
+          ORDER BY created_at, id`,
+        [session.id, access.householdId],
+      );
+
       const eventAt = body.eventAt ?? new Date().toISOString();
       await tx.query(
         `INSERT INTO operation_intents
@@ -728,6 +1042,44 @@ export function registerStocktakeRoutes(
           remaining: correctedRemaining,
           unit: item.normalized_unit,
         });
+      }
+
+      for (const [index, item] of foundItems.rows.entries()) {
+        const amount = Number(item.counted_quantity);
+        const productId = item.product_id
+          ?? householdScopedId("product", access.householdId, item.id);
+        if (!item.product_id) {
+          await tx.query(
+            `INSERT INTO products(id, kind, display_name, owner_household_id)
+             VALUES($1,'generic',$2,$3)`,
+            [productId, item.display_name, access.householdId],
+          );
+        }
+        const lotId = householdScopedId("stocktake-found-lot", access.householdId, item.id);
+        await tx.query(
+          `INSERT INTO stock_lots
+            (id, household_id, product_id, acquired_quantity, remaining_quantity, normalized_unit, location)
+           VALUES($1,$2,$3,$4,$4,$5,$6)`,
+          [lotId, access.householdId, productId, amount, item.normalized_unit, item.location],
+        );
+        const movementId = `${storageOperationId}:found:${index + 1}`;
+        await tx.query(
+          `INSERT INTO stock_movements
+            (id, household_id, operation_id, kind, lot_id, quantity, normalized_unit, occurred_at, metadata)
+           VALUES($1,$2,$3,'correction',$4,$5,$6,$7,$8::jsonb)`,
+          [movementId, access.householdId, storageOperationId, lotId, amount,
+            item.normalized_unit, eventAt, JSON.stringify({
+              delta: amount,
+              previousRemaining: 0,
+              correctedRemaining: amount,
+              source: "stocktake_found",
+              stocktakeSessionId: request.params.sessionId,
+              stocktakeFoundItemId: item.id,
+              sourceProposalId: item.source_proposal_id,
+              evidenceObservationIds: item.evidence_observation_ids,
+            })],
+        );
+        corrections.push({ movementId, lotId, previousRemaining: 0, remaining: amount, unit: item.normalized_unit });
       }
 
       const summary = { sessionId: request.params.sessionId, corrections };

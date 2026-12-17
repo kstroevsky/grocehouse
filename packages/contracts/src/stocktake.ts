@@ -139,6 +139,7 @@ export const stocktakePhotoLabelFactSchema = z.discriminatedUnion("fieldName", [
 
 export const stocktakePhotoProposalSchema = z.object({
   proposalId: z.string().trim().min(1).max(80),
+  overlapGroupId: z.string().trim().min(1).max(100).optional(),
   displayName: z.string().trim().min(1).max(200),
   stocktakeItemId: z.string().trim().min(1).max(200).optional(),
   productId: z.string().trim().min(1).max(200).optional(),
@@ -173,6 +174,48 @@ export const resolveStocktakePhotoBarcodeRequestSchema = z.object({
 });
 
 export type ResolveStocktakePhotoBarcodeRequest = z.infer<typeof resolveStocktakePhotoBarcodeRequestSchema>;
+
+export const addStocktakeFoundItemRequestSchema = z.object({
+  clientItemId: z.string().trim().min(8).max(80).regex(/^[A-Za-z0-9._:-]+$/),
+  sourceProposalId: z.string().trim().min(1).max(80),
+  overlapGroupId: z.string().trim().min(1).max(100).optional(),
+  displayName: z.string().trim().min(1).max(200),
+  productId: z.string().trim().min(1).max(200).optional(),
+  countedQuantity: z.number().positive().max(1_000_000_000),
+  unit: z.enum(["piece", "g", "ml"]),
+  location: z.string().trim().min(1).max(200).optional(),
+  evidenceObservationIds: z.array(z.string().trim().min(1).max(200)).min(1).max(20),
+}).strict();
+
+export type AddStocktakeFoundItemRequest = z.infer<typeof addStocktakeFoundItemRequestSchema>;
+
+export const updateStocktakeFoundItemRequestSchema = z.object({
+  expectedCountedQuantity: z.number().positive().max(1_000_000_000),
+  countedQuantity: z.number().positive().max(1_000_000_000),
+}).strict();
+
+export type UpdateStocktakeFoundItemRequest = z.infer<typeof updateStocktakeFoundItemRequestSchema>;
+
+export const renameStocktakeFoundItemRequestSchema = z.object({
+  expectedDisplayName: z.string().trim().min(1).max(200),
+  displayName: z.string().trim().min(1).max(200),
+}).strict();
+
+export type RenameStocktakeFoundItemRequest = z.infer<typeof renameStocktakeFoundItemRequestSchema>;
+
+export const relocateStocktakeFoundItemRequestSchema = z.object({
+  expectedLocation: z.string().trim().min(1).max(200).nullable(),
+  location: z.string().trim().min(1).max(200).nullable(),
+}).strict();
+
+export type RelocateStocktakeFoundItemRequest = z.infer<typeof relocateStocktakeFoundItemRequestSchema>;
+
+export const linkStocktakeFoundItemRequestSchema = z.object({
+  expectedProductId: z.string().trim().min(1).max(200).nullable(),
+  productId: z.string().trim().min(1).max(200).nullable(),
+}).strict();
+
+export type LinkStocktakeFoundItemRequest = z.infer<typeof linkStocktakeFoundItemRequestSchema>;
 
 const stocktakeItemExpectedStateSchema = z.discriminatedUnion("expectedState", [
   z.object({ expectedState: z.literal("unseen") }),
