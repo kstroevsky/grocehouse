@@ -10,6 +10,7 @@ import type {
 interface ReceiptReviewActionWorkflow {
   recordControlPress(action: ReceiptReviewControlPressAction): Promise<void>;
   refreshRecoveryEvidence(): Promise<boolean>;
+  pollRecoveryEvidence(signal?: AbortSignal): Promise<boolean>;
   retryRecoveryPhotoDetection(photo: RecoveryPhoto): Promise<boolean>;
   assignRecoveryEvidence(args: {
     photo: RecoveryPhoto;
@@ -63,6 +64,15 @@ export function createReceiptReviewActions(runtime: ReceiptReviewActionsRuntime)
     return runEditableReview(async () => {
       await runtime.review.refreshRecoveryEvidence();
     });
+  }
+
+  async function pollRecoveryEvidence(signal?: AbortSignal): Promise<boolean> {
+    if (signal?.aborted || runtime.isCachedReview?.()) return false;
+    try {
+      return await runtime.review.pollRecoveryEvidence(signal);
+    } catch {
+      return false;
+    }
   }
 
   async function retryRecoveryPhotoDetection(photo: RecoveryPhoto): Promise<boolean> {
@@ -196,6 +206,7 @@ export function createReceiptReviewActions(runtime: ReceiptReviewActionsRuntime)
 
   return {
     refreshRecoveryEvidence,
+    pollRecoveryEvidence,
     retryRecoveryPhotoDetection,
     assignRecoveryEvidence,
     rejectRecoveryEvidence,

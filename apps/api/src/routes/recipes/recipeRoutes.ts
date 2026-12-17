@@ -11,6 +11,7 @@ import { cookRecipe } from "../../recipes/recipeCooking.js";
 import { previewRecipe, RecipePreviewProductReferenceError } from "../../recipes/recipePreview.js";
 import {
   listLatestRecipes,
+  listRecipeVersions,
   loadRecipeDefinition,
   RecipeReferenceError,
   RecipeVersionConflictError,
@@ -41,6 +42,15 @@ export function registerRecipeRoutes(
     const recipe = await loadRecipeDefinition(db, access.householdId, recipeId);
     if (!recipe) throw apiError(404, `Recipe ${recipeId} was not found`);
     return { recipe };
+  });
+
+  app.get<{ Params: { recipeId: string } }>("/recipes/:recipeId/versions", async (request) => {
+    const access = accessFor(request);
+    const recipeId = request.params.recipeId.trim();
+    if (!recipeId || recipeId.length > 200) throw apiError(400, "A recipe id is required");
+    const versions = await listRecipeVersions(db, access.householdId, recipeId);
+    if (versions.length === 0) throw apiError(404, `Recipe ${recipeId} was not found`);
+    return { versions };
   });
 
   app.get<{ Params: { recipeId: string; version: string } }>(

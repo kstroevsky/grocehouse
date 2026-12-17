@@ -146,7 +146,9 @@ export interface MovementItem {
   unit: "piece" | "g" | "ml";
   occurredAt: string;
   reversesMovementId?: string;
-  reason?: StockActionEvidence["reason"];
+  isReversed?: boolean;
+  linkedPreparationId?: string;
+  reason?: StockActionEvidence["reason"] | "prepared_dish_meal";
   approximate?: boolean;
   fromLocation?: string | null;
   toLocation?: string | null;
@@ -266,9 +268,33 @@ export interface PurchaseItem {
   lineCount: number;
 }
 
+export interface PurchaseLineDetail {
+  id: string;
+  sourceCandidateId: string;
+  sequence: number;
+  rawText: string;
+  role: string;
+  paidMinor: number;
+  currency: "EUR";
+  productId?: string;
+  productName?: string;
+  acquisitionQuantity?: number;
+  acquisitionUnit?: string;
+  packageQuantity?: number;
+  packageUnit?: string;
+  priceBasis?: PriceBasis;
+}
+
+export interface PurchaseDetail {
+  purchase: PurchaseItem & { currency: "EUR" };
+  lines: PurchaseLineDetail[];
+}
+
 export interface PriceHistoryItem {
   id: string;
   purchaseLineId: string;
+  /** Added to price history responses; absent from older cached snapshots. */
+  purchaseId?: string;
   productId: string;
   displayName: string;
   rawText: string;
@@ -329,6 +355,7 @@ export interface RecoveryPhoto {
   detection?: {
     state: "unavailable" | "not_started" | "in_progress" | "completed" | "failed";
     error?: string;
+    retryAvailable?: boolean;
   };
   candidates: RecoveryCandidate[];
 }

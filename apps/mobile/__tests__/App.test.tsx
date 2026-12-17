@@ -15,11 +15,13 @@ import {
   fetchHouseholdMembers,
   fetchHouseholdStatistics,
   fetchPriceHistoryPage,
+  fetchPurchaseHistoryPage,
   fetchOlderPrices,
   fetchPantry,
   fetchPreparedDishes,
   fetchCompletedPreparedDishPage,
   fetchRecipeVersion,
+  fetchRecipeVersions,
   fetchRecipeVersionGraph,
   fetchRecipes,
   fetchShoppingIntents,
@@ -90,6 +92,7 @@ jest.mock("../src/household/mobileSession", () => ({
 jest.mock("../src/api/recipes", () => ({
   cookRecipeVersion: jest.fn(),
   fetchRecipeVersion: jest.fn(),
+  fetchRecipeVersions: jest.fn(),
   fetchRecipeVersionGraph: jest.fn(),
   fetchRecipes: jest.fn(),
   previewRecipeVersion: jest.fn(),
@@ -114,6 +117,7 @@ jest.mock("../src/api/inventory", () => ({
   fetchHouseholdStatistics: jest.fn(),
   fetchPantry: jest.fn(),
   fetchPriceHistoryPage: jest.fn(),
+  fetchPurchaseHistoryPage: jest.fn(),
   fetchOlderPrices: jest.fn(),
 }));
 jest.mock("../src/api/preparations", () => ({
@@ -278,6 +282,7 @@ function productDetail(): ProductDetail {
 beforeEach(() => {
   jest.clearAllMocks();
   jest.mocked(fetchPriceHistoryPage).mockResolvedValue({ prices: [] });
+  jest.mocked(fetchPurchaseHistoryPage).mockResolvedValue({ purchases: [] });
   jest.mocked(fetchOlderPrices).mockResolvedValue({ prices: [] });
   const preparationQueue = new Map<string, OutboxRow>();
   jest.mocked(fetchPantry).mockResolvedValue([pantryItem]);
@@ -324,6 +329,10 @@ beforeEach(() => {
       name: "Pantry bowl",
       servings: 1,
     },
+  ]);
+  jest.mocked(fetchRecipeVersions).mockResolvedValue([
+    { id: "recipe-app", version: 2, name: "Pantry bowl revised", servings: 2 },
+    { id: "recipe-app", version: 1, name: "Pantry bowl", servings: 1 },
   ]);
   jest.mocked(fetchHouseholdMembers).mockResolvedValue([
     { memberId: "member:legacy", displayName: "Current member" },
@@ -649,6 +658,7 @@ beforeEach(() => {
     },
     reviewActions: {
       refreshRecoveryEvidence: jest.fn(async () => false),
+      pollRecoveryEvidence: jest.fn(async () => false),
       retryRecoveryPhotoDetection: jest.fn(async () => false),
       assignRecoveryEvidence: jest.fn(async () => false),
       rejectRecoveryEvidence: jest.fn(async () => false),
@@ -838,6 +848,95 @@ test("App entry flow wires navigation through every rendered mobile screen", asy
   expect(screen.getByRole("header", { name: "Kitchen" })).toBeTruthy();
 }, 20_000);
 
+test("Cook edits an existing recipe under a new name while retaining its identity and earlier version", async () => {
+  render(<App />);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Cook from pantry" })).toBeEnabled());
+  fireEvent.press(screen.getByRole("button", { name: "Cook from pantry" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Edit recipe Pantry bowl" })).toBeTruthy());
+  await act(async () => fireEvent.press(screen.getByRole("button", { name: "Edit recipe Pantry bowl" })));
+  expect(fetchRecipeVersion).toHaveBeenCalledWith("recipe-app", 1);
+  expect(screen.getByLabelText("Recipe name").props.value).toBe("Pantry bowl");
+  fireEvent.changeText(screen.getByLabelText("Recipe name"), "Updated pantry bowl");
+  fireEvent.changeText(screen.getByLabelText("Recipe servings"), "2");
+  fireEvent.press(screen.getByRole("button", { name: "Save recipe and preview" }));
+  await waitFor(() => expect(saveRecipeVersion).toHaveBeenCalledWith(expect.objectContaining({
+    id: "recipe-app",
+    version: 2,
+    name: "Updated pantry bowl",
+    servings: 2,
+    ingredients: [{
+      id: "ingredient-1",
+      kind: "product",
+      productId: pantryItem.productId,
+      quantity: { value: 1, unit: "piece" },
+    }],
+  })));
+  await waitFor(() => expect(previewRecipeVersion).toHaveBeenCalledWith("recipe-app", 2, 2));
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Cancel recipe editing" })).toBeNull());
+});
+
+test("Cook persists pinned saved-recipe ingredients as nested recipe references", async () => {
+  render(<App />);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Cook from pantry" })).toBeEnabled());
+  fireEvent.press(screen.getByRole("button", { name: "Cook from pantry" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Add saved recipe ingredient" })).toBeTruthy());
+  fireEvent.press(screen.getByRole("button", { name: "Remove recipe ingredient 1" }));
+  fireEvent.press(screen.getByRole("button", { name: "Add saved recipe ingredient" }));
+  fireEvent.press(screen.getByRole("button", { name: "Use saved recipe Pantry bowl as ingredient 1" }));
+  await act(async () => fireEvent.press(screen.getByRole("button", { name: "Show saved versions for ingredient 1" })));
+  expect(fetchRecipeVersions).toHaveBeenCalledWith("recipe-app");
+  fireEvent.press(screen.getByRole("button", { name: "Use saved recipe version 2 for ingredient 1" }));
+  expect(screen.getByLabelText("Recipe ingredient 1 saved recipe version").props.value).toBe("2");
+  fireEvent.changeText(screen.getByLabelText("Recipe name"), "Composite bowl");
+  fireEvent.changeText(screen.getByLabelText("Recipe ingredient 1 saved recipe servings"), "2");
+  fireEvent.press(screen.getByRole("button", { name: "Save recipe and preview" }));
+  await waitFor(() => expect(saveRecipeVersion).toHaveBeenCalledWith(expect.objectContaining({
+    id: "mobile:Composite bowl", version: 1, name: "Composite bowl", servings: 1,
+    ingredients: [{ id: "ingredient-1", kind: "recipe", recipeId: "recipe-app", recipeVersion: 2, servings: 2 }],
+  })));
+  await waitFor(() => expect(fetchRecipeVersionGraph).toHaveBeenCalledWith("mobile:Composite bowl", 1));
+  await waitFor(() => expect(setActionMessage).toHaveBeenCalledWith(expect.stringContaining("Saved Composite bowl.")));
+});
+
+test("Cook refuses to save an edit when a newer recipe version was published", async () => {
+  const errors: unknown[] = [];
+  const actionFeedback = jest.mocked(useMobileActionFeedback)();
+  jest.mocked(useMobileActionFeedback).mockReturnValue({
+    ...actionFeedback,
+    runBusy: async (work) => {
+      try {
+        await work();
+        return true;
+      } catch (reason) {
+        errors.push(reason);
+        return false;
+      }
+    },
+  });
+  const initialRecipes = [
+    { id: "mobile:Pantry recipe", version: 3, name: "Pantry recipe", servings: 1 },
+    { id: "recipe-app", version: 1, name: "Pantry bowl", servings: 1 },
+  ];
+  jest.mocked(fetchRecipes)
+    .mockResolvedValueOnce(initialRecipes)
+    .mockResolvedValueOnce([
+      initialRecipes[0],
+      { ...initialRecipes[1], version: 2 },
+    ]);
+  render(<App />);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Cook from pantry" })).toBeEnabled());
+  fireEvent.press(screen.getByRole("button", { name: "Cook from pantry" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Edit recipe Pantry bowl" })).toBeTruthy());
+  await act(async () => fireEvent.press(screen.getByRole("button", { name: "Edit recipe Pantry bowl" })));
+  fireEvent.changeText(screen.getByLabelText("Recipe name"), "Outdated update");
+  fireEvent.press(screen.getByRole("button", { name: "Save recipe and preview" }));
+  await waitFor(() => expect(errors).toEqual([expect.objectContaining({
+    message: "This recipe has a newer version. Refresh Cook before editing again.",
+  })]));
+  expect(saveRecipeVersion).not.toHaveBeenCalled();
+  expect(screen.getByRole("button", { name: "Cancel recipe editing" })).toBeTruthy();
+});
+
 function paidHistoryFixture(id: string): PriceHistoryItem {
   return {
     id, purchaseLineId: `line-${id}`, productId: "product-milk",
@@ -871,6 +970,60 @@ test("History reads explicit first-page metadata so exactly 200 observations do 
   await waitFor(() => expect(screen.queryByRole("button", { name: "Retry paid price history" })).toBeNull());
   expect(screen.getByText(/200 of 200 loaded paid prices shown/)).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Load older paid prices" })).toBeNull();
+});
+
+test("History loads older purchases with retry, deduplication and a fresh page on reopening", async () => {
+  const recent = Array.from({ length: 50 }, (_, index) => ({
+    id: `purchase-${String(index).padStart(3, "0")}`,
+    receiptDraftId: `draft-${index}`, storeName: "Market",
+    purchasedAt: "2026-12-01T10:00:00Z", printedTotalMinor: 249, lineCount: 1,
+  }));
+  const older = { ...recent[0]!, id: "purchase-older", receiptDraftId: "draft-older" };
+  jest.mocked(fetchPurchaseHistoryPage)
+    .mockResolvedValueOnce({ purchases: recent, nextBeforePurchaseId: recent[49]!.id })
+    .mockRejectedValueOnce(new Error("Offline"))
+    .mockResolvedValueOnce({ purchases: [recent[49]!, older, older] })
+    .mockResolvedValueOnce({ purchases: recent });
+  render(<App />);
+  await waitFor(() => expect(screen.getByRole("button", { name: "History" })).toBeEnabled());
+  fireEvent.press(screen.getByRole("button", { name: "History" }));
+  await waitFor(() => expect(screen.getByText("50 household purchases currently loaded.")).toBeTruthy());
+  fireEvent.press(screen.getByRole("button", { name: "Load older purchases" }));
+  await waitFor(() => expect(screen.getByText("Could not load older purchases: Offline")).toBeTruthy());
+  fireEvent.press(screen.getByRole("button", { name: "Load older purchases" }));
+  await waitFor(() => expect(screen.getByText("51 household purchases currently loaded.")).toBeTruthy());
+  expect(screen.queryByRole("button", { name: "Load older purchases" })).toBeNull();
+  expect(fetchPurchaseHistoryPage).toHaveBeenNthCalledWith(2, recent[49]!.id);
+  expect(fetchPurchaseHistoryPage).toHaveBeenNthCalledWith(3, recent[49]!.id);
+  fireEvent.press(screen.getByRole("button", { name: "Back to Kitchen" }));
+  fireEvent.press(screen.getByRole("button", { name: "History" }));
+  await waitFor(() => expect(fetchPurchaseHistoryPage).toHaveBeenCalledTimes(4));
+  await waitFor(() => expect(screen.getByText("50 household purchases currently loaded.")).toBeTruthy());
+});
+
+test("a household snapshot refresh cancels outstanding older-purchase responses", async () => {
+  const recent = [{ id: "purchase-new", receiptDraftId: "draft-new", storeName: "Market",
+    purchasedAt: "2026-12-01T10:00:00Z", printedTotalMinor: 249, lineCount: 1 }];
+  const originalRuntime = jest.mocked(createMobileHouseholdRuntime).getMockImplementation()!;
+  let replaceSnapshotPurchases: ((purchases: typeof recent) => void) | undefined;
+  jest.mocked(createMobileHouseholdRuntime).mockImplementation((db, access, state) => {
+    replaceSnapshotPurchases = state.setPurchases;
+    return originalRuntime(db, access, state);
+  });
+  let resolveOlder!: (page: { purchases: typeof recent }) => void;
+  jest.mocked(fetchPurchaseHistoryPage).mockImplementation((before) => before
+    ? new Promise((resolve) => { resolveOlder = resolve; })
+    : Promise.resolve({ purchases: recent, nextBeforePurchaseId: recent[0]!.id }));
+  render(<App />);
+  await waitFor(() => expect(screen.getByRole("button", { name: "History" })).toBeEnabled());
+  fireEvent.press(screen.getByRole("button", { name: "History" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Load older purchases" })).toBeTruthy());
+  fireEvent.press(screen.getByRole("button", { name: "Load older purchases" }));
+  await waitFor(() => expect(fetchPurchaseHistoryPage).toHaveBeenCalledTimes(2));
+  act(() => replaceSnapshotPurchases?.(recent));
+  await waitFor(() => expect(fetchPurchaseHistoryPage).toHaveBeenCalledTimes(3));
+  await act(async () => { resolveOlder({ purchases: [{ ...recent[0]!, id: "stale-purchase" }] }); });
+  expect(screen.getByText("1 household purchase currently loaded.")).toBeTruthy();
 });
 
 test("History retries older pages, deduplicates results and reinitializes when reopened", async () => {

@@ -78,7 +78,7 @@ export interface MobileReceiptWorkflowData {
   recoverFailedConfirmation(sessionId: string): Promise<string>;
   fetchDraft(draftId: string): Promise<ReviewDraft>;
   readSavedDraft?(draftId: string): Promise<ReviewDraft | null>;
-  fetchRecoveryPhotos(draftId: string): Promise<RecoveryPhoto[]>;
+  fetchRecoveryPhotos: typeof fetchRecoveryPhotos;
   retryRecoveryPhotoDetection(draftId: string, photoId: string): Promise<RecoveryPhoto>;
   fetchProductDetail(productId: string): Promise<ProductDetail>;
   searchExternalProducts: typeof searchDraftLineProducts;
@@ -107,6 +107,7 @@ export interface MobileReceiptWorkflowState {
   setPantry(pantry: PantryItem[]): void;
   setMessage(message: string): void;
   setScreen(screen: "intake" | "review" | "kitchen"): void;
+  receiptSourceAvailable: import("./intake/receiptIntakeWorkflow").ReceiptIntakeWorkflowRuntime["receiptSourceAvailable"];
   matchesAcceptedReceiptSource: import("./intake/receiptIntakeWorkflow").ReceiptIntakeWorkflowRuntime["matchesAcceptedReceiptSource"];
   normalizeReceiptImage(source: { uri: string; originalName: string }): Promise<{ uri: string; originalName: string }>;
   releaseNormalizedReceiptImage(uri: string): void;
@@ -186,6 +187,7 @@ export function createMobileReceiptWorkflowsFromBindings(
       state.setScreen("kitchen");
     },
     refreshRemote: state.refreshRemote,
+    receiptSourceAvailable: state.receiptSourceAvailable,
     matchesAcceptedReceiptSource: state.matchesAcceptedReceiptSource,
     queueManualRecovery: data.queueManualRecovery,
     replaceSessionSource: data.replaceSessionSource,
@@ -263,6 +265,7 @@ export function createMobileReceiptWorkflowsFromBindings(
     receiptSession: data.receiptSession,
     fetchDraft: data.fetchDraft,
     readSavedDraft: data.readSavedDraft,
+    recoverMissingDraft: (session) => intake.recoverMissingDraft(session),
     setCachedReview: state.setCachedReview,
     isCachedReview: state.isCachedReview,
     enqueueOperation: data.enqueueOperation,

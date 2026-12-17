@@ -60,7 +60,7 @@ export interface ReceiptReviewWorkflowRuntime {
     product: ProductOption | null;
     cacheHit: boolean;
   }>;
-  fetchRecoveryPhotos(draftId: string): Promise<RecoveryPhoto[]>;
+  fetchRecoveryPhotos(draftId: string, signal?: AbortSignal): Promise<RecoveryPhoto[]>;
   retryRecoveryPhotoDetection(draftId: string, photoId: string): Promise<RecoveryPhoto>;
   hasRecoveryPhotos(): boolean;
   updateActiveDraft(draft: ReviewDraft): void;
@@ -296,6 +296,15 @@ export function createReceiptReviewWorkflow(runtime: ReceiptReviewWorkflowRuntim
     return true;
   }
 
+  async function pollRecoveryEvidence(signal?: AbortSignal): Promise<boolean> {
+    const context = activeContext(runtime);
+    if (!context || signal?.aborted) return false;
+    const photos = await runtime.fetchRecoveryPhotos(context.draftId, signal);
+    if (signal?.aborted || !runtime.isCurrentDraft(context.sessionId, context.draftId)) return false;
+    runtime.replaceRecoveryPhotos(context.draftId, photos);
+    return true;
+  }
+
   async function retryRecoveryPhotoDetection(photo: RecoveryPhoto): Promise<boolean> {
     const context = activeContext(runtime);
     if (!context) return false;
@@ -383,6 +392,7 @@ export function createReceiptReviewWorkflow(runtime: ReceiptReviewWorkflowRuntim
     importExternalProductForRecovery,
     rejectProductIdentity,
     refreshRecoveryEvidence,
+    pollRecoveryEvidence,
     retryRecoveryPhotoDetection,
     assignRecoveryEvidence,
     rejectRecoveryEvidence,

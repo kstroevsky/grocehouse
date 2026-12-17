@@ -7,9 +7,12 @@ import { searchOpenFoodFactsProducts } from "./products/productData.js";
 import {
   historyLotMovements,
   historyMovements,
+  historyMovementsPage,
   historyPrices,
   historyPricesPage,
   historyPurchases,
+  historyPurchaseDetail,
+  historyPurchasesPage,
   householdStatistics,
 } from "./household/historyQueries.js";
 import { matchingMetricsSummary } from "./matchingMetricsRead.js";
@@ -341,7 +344,10 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
     db,
     accessFor,
     historyPurchases,
+    historyPurchaseDetail,
+    historyPurchasesPage,
     historyMovements,
+    historyMovementsPage,
     historyLotMovements,
     historyPricesPage,
     householdStatistics,

@@ -194,6 +194,26 @@ export async function listLatestRecipes(db: DatabaseSession, householdId: string
   }));
 }
 
+export async function listRecipeVersions(
+  db: DatabaseSession,
+  householdId: string,
+  recipeId: string,
+): Promise<RecipeSummary[]> {
+  const result = await db.query<RecipeVersionRow>(
+    `SELECT id, version, name, servings
+       FROM recipe_versions
+      WHERE household_id=$1 AND id=$2
+      ORDER BY version DESC`,
+    [householdId, recipeId],
+  );
+  return result.rows.map((row) => ({
+    id: row.id,
+    version: Number(row.version),
+    name: row.name,
+    servings: Number(row.servings),
+  }));
+}
+
 async function requireProductReferences(
   db: DatabaseSession,
   householdId: string,

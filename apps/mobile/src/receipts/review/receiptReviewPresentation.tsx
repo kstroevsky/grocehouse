@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Image, Pressable, Text, TextInput, View } from "react-native";
 import type { ReceiptLineCandidate } from "@groceries/domain";
 import type { ReceiptLineQuantityCorrection } from "@groceries/contracts";
@@ -175,7 +175,21 @@ export function RecoveryEvidenceSection(props: {
   const [selectedProductId, setSelectedProductId] = useState("");
   const [productSearch, setProductSearch] = useState("");
   const [externalResults, setExternalResults] = useState<ExternalProductCandidate[]>([]);
+  const [externalSearchState, setExternalSearchState] = useState<"idle" | "loading" | "ready" | "empty" | "failed">("idle");
+  const [importingBarcode, setImportingBarcode] = useState<string | null>(null);
   const [importedProduct, setImportedProduct] = useState<ProductOption | null>(null);
+  const externalRequestRevision = useRef(0);
+
+  useEffect(() => () => {
+    externalRequestRevision.current += 1;
+  }, [props.draftId]);
+
+  function clearExternalLookup() {
+    externalRequestRevision.current += 1;
+    setExternalSearchState("idle");
+    setExternalResults([]);
+    setImportingBarcode(null);
+  }
 
   const availableProducts = useMemo(
     () => importedProduct && !props.products.some((product) => product.id === importedProduct.id)
@@ -197,7 +211,7 @@ export function RecoveryEvidenceSection(props: {
     );
     setSelectedProductId(candidate.productId ?? "");
     setProductSearch("");
-    setExternalResults([]);
+    clearExternalLookup();
     setImportedProduct(null);
   }
 
@@ -205,15 +219,37 @@ export function RecoveryEvidenceSection(props: {
     const line = props.unresolvedLines.find((item) => item.id === selectedLineId);
     const query = productSearch.trim();
     if (!line || query.length < 2) return;
-    setExternalResults(await props.onSearchExternal(line, query));
+    const revision = ++externalRequestRevision.current;
+    setExternalSearchState("loading");
+    setExternalResults([]);
+    try {
+      const results = await props.onSearchExternal(line, query);
+      if (revision !== externalRequestRevision.current) return;
+      setExternalResults(results);
+      setExternalSearchState(results.length ? "ready" : "empty");
+    } catch {
+      if (revision === externalRequestRevision.current) setExternalSearchState("failed");
+    }
   }
 
   async function importExternalProduct(product: ExternalProductCandidate) {
-    const imported = await props.onImportExternalProduct(product);
-    if (!imported) return;
-    setImportedProduct(imported);
-    setSelectedProductId(imported.id);
-    setExternalResults([]);
+    const revision = externalRequestRevision.current;
+    setImportingBarcode(product.barcode);
+    try {
+      const imported = await props.onImportExternalProduct(product);
+      if (revision !== externalRequestRevision.current) return;
+      if (!imported) {
+        setExternalSearchState("failed");
+        return;
+      }
+      setImportedProduct(imported);
+      setSelectedProductId(imported.id);
+      clearExternalLookup();
+    } catch {
+      if (revision === externalRequestRevision.current) setExternalSearchState("failed");
+    } finally {
+      if (revision === externalRequestRevision.current) setImportingBarcode(null);
+    }
   }
 
   async function submitAssignment(photo: RecoveryPhoto, candidate: RecoveryCandidate) {
@@ -225,7 +261,7 @@ export function RecoveryEvidenceSection(props: {
       setSelectedLineId("");
       setSelectedProductId("");
       setProductSearch("");
-      setExternalResults([]);
+      clearExternalLookup();
       setImportedProduct(null);
     }
   }
@@ -259,7 +295,12 @@ export function RecoveryEvidenceSection(props: {
               <Button label="Retry detection" disabled={props.disabled} onPress={() => void props.onRetryDetection(photo)} />
             </View>
           ) : photo.detection?.state === "in_progress" ? (
-            <Text style={styles.note}>Package detection is in progress.</Text>
+            <View style={styles.identityCard}>
+              <Text style={styles.note}>Package detection is in progress. Results refresh automatically while this review is open.</Text>
+              {photo.detection.retryAvailable ? (
+                <Button label="Retry stalled detection" secondary disabled={props.disabled} onPress={() => void props.onRetryDetection(photo)} />
+              ) : null}
+            </View>
           ) : photo.detection?.state === "not_started" ? (
             <View style={styles.identityCard}>
               <Text style={styles.note}>Package detection has not started.</Text>
@@ -268,7 +309,7 @@ export function RecoveryEvidenceSection(props: {
           ) : !photo.detection || photo.detection.state === "unavailable" ? (
             <Text style={styles.note}>Package detection is unavailable. The photo is retained for manual reconciliation.</Text>
           ) : photo.candidates.length === 0 ? (
-            <Text style={styles.empty}>No package detections were proposed. The photo is retained for retry or manual reconciliation.</Text>
+            <Text style={styles.empty}>No package detections were proposed. The photo is retained for manual reconciliation. Choose another photo to retry recognition.</Text>
           ) : photo.candidates.map((candidate) => {
             const accepted = candidate.assignments.find((assignment) => assignment.state === "accepted");
             const assignedLine = accepted ? props.lines.find((line) => line.id === accepted.lineId) : undefined;
@@ -320,7 +361,14 @@ export function RecoveryEvidenceSection(props: {
                       label={assignmentOpen ? "Close assignment" : "Assign detection"}
                       secondary
                       disabled={props.disabled || props.unresolvedLines.length === 0}
-                      onPress={() => assignmentOpen ? setActiveCandidateId(null) : startAssignment(candidate)}
+                      onPress={() => {
+                        if (assignmentOpen) {
+                          clearExternalLookup();
+                          setActiveCandidateId(null);
+                        } else {
+                          startAssignment(candidate);
+                        }
+                      }}
                     />
                     {assignmentOpen ? (
                       <View style={styles.assignmentEditor}>
@@ -335,7 +383,9 @@ export function RecoveryEvidenceSection(props: {
                             style={[styles.choiceButton, selectedLineId === line.id && styles.choiceButtonSelected]}
                             onPress={() => {
                               setSelectedLineId(line.id);
-                              setExternalResults([]);
+                              setSelectedProductId(candidate.productId ?? "");
+                              setImportedProduct(null);
+                              clearExternalLookup();
                             }}
                           >
                             <Text style={styles.smallButtonText}>
@@ -363,7 +413,7 @@ export function RecoveryEvidenceSection(props: {
                           value={productSearch}
                           onChangeText={(value) => {
                             setProductSearch(value);
-                            setExternalResults([]);
+                            clearExternalLookup();
                           }}
                           style={styles.productSearch}
                           placeholder="Search existing products"
@@ -387,16 +437,19 @@ export function RecoveryEvidenceSection(props: {
                         <Button
                           label="Search Open Food Facts"
                           secondary
-                          disabled={props.disabled || !selectedLineId || productSearch.trim().length < 2}
+                          disabled={props.disabled || !selectedLineId || productSearch.trim().length < 2 || externalSearchState === "loading" || importingBarcode !== null}
                           onPress={() => void searchExternalProducts()}
                         />
+                        {externalSearchState === "loading" ? <Text style={styles.note}>Searching product catalogue…</Text> : null}
+                        {externalSearchState === "empty" ? <Text style={styles.note}>No catalogue products found. Try another name or use an existing product.</Text> : null}
+                        {externalSearchState === "failed" ? <Text accessibilityRole="alert" style={styles.warningText}>Catalogue lookup or import failed. You can retry without losing the assignment.</Text> : null}
                         {externalResults.map((product) => (
                           <Pressable
                             key={product.barcode}
                             accessibilityRole="button"
                             accessibilityLabel={`Import product ${product.displayName} ${product.barcode}`}
-                            accessibilityState={{ disabled: props.disabled }}
-                            disabled={props.disabled}
+                            accessibilityState={{ disabled: props.disabled || importingBarcode !== null }}
+                            disabled={props.disabled || importingBarcode !== null}
                             style={styles.choiceButton}
                             onPress={() => void importExternalProduct(product)}
                           >
@@ -405,9 +458,10 @@ export function RecoveryEvidenceSection(props: {
                             </Text>
                           </Pressable>
                         ))}
+                        {importingBarcode ? <Text style={styles.note}>Importing selected product…</Text> : null}
                         <Button
                           label="Assign to selected line"
-                          disabled={props.disabled || !selectedLineId || !selectedProductId}
+                          disabled={props.disabled || !selectedLineId || !selectedProductId || importingBarcode !== null}
                           onPress={() => void submitAssignment(photo, candidate)}
                         />
                       </View>

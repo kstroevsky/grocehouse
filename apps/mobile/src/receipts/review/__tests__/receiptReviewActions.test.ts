@@ -24,6 +24,10 @@ function runtime(overrides: Partial<ReceiptReviewActionsRuntime> = {}) {
         calls.push("refresh-recovery");
         return true;
       },
+      pollRecoveryEvidence: async () => {
+        calls.push("poll-recovery");
+        return true;
+      },
       retryRecoveryPhotoDetection: async () => {
         calls.push("retry-recovery-detection");
         return true;
@@ -136,6 +140,7 @@ test("cached receipt reviews block all review mutations and allow an authoritati
   await actions.rejectProductIdentity(line);
   await actions.decideDuplicate("distinct_purchase");
   assert.equal(await actions.refreshRecoveryEvidence(), false);
+  assert.equal(await actions.pollRecoveryEvidence(), false);
   assert.equal(await actions.retryRecoveryPhotoDetection(photo), false);
   assert.equal(await actions.assignRecoveryEvidence({ photo, candidate, line, productId: product.id }), false);
   assert.equal(await actions.rejectRecoveryEvidence(photo, candidate), false);
@@ -167,6 +172,17 @@ test("recovery evidence actions preserve completion and mutation outcomes", asyn
     "busy", "assign:product-1",
     "busy", "reject-recovery",
   ]);
+});
+
+test("background recovery polling avoids busy UI and action telemetry, and tolerates request failure", async () => {
+  const state = runtime();
+  const actions = createReceiptReviewActions(state.runtime);
+  assert.equal(await actions.pollRecoveryEvidence(), true);
+  assert.deepEqual(state.calls, ["poll-recovery"]);
+
+  state.runtime.review.pollRecoveryEvidence = async () => { throw new Error("offline"); };
+  assert.equal(await actions.pollRecoveryEvidence(), false);
+  assert.deepEqual(state.calls, ["poll-recovery"]);
 });
 
 test("recovery mutation actions return false when the workflow declines the mutation", async () => {

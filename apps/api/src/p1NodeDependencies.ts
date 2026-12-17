@@ -51,7 +51,10 @@ export function createNodeP1RouteDependencies(
         : undefined),
     recoveryPhotoDetectorIdentity: overrides.recoveryPhotoDetectorIdentity
       ?? (recoveryPhotoDetectionConfig
-        ? createVllmRecoveryPhotoDetectorIdentity(recoveryPhotoDetectionConfig.model)
+        ? createVllmRecoveryPhotoDetectorIdentity(
+            recoveryPhotoDetectionConfig.model,
+            recoveryPhotoDetectionConfig.timeoutMs,
+          )
         : undefined),
     processingOwner: overrides.processingOwner ?? randomUUID(),
   };

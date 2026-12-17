@@ -251,7 +251,7 @@ export async function historyPurchases(db: DatabaseSession, householdId: string)
       WHERE p.household_id=$1
         AND p.printed_total_minor IS NOT NULL
       GROUP BY p.id
-      ORDER BY p.purchased_at DESC, p.created_at DESC`,
+      ORDER BY p.purchased_at DESC, p.created_at DESC, p.id DESC`,
     [householdId],
   );
   return result.rows.map((row) => ({
@@ -264,6 +264,113 @@ export async function historyPurchases(db: DatabaseSession, householdId: string)
   }));
 }
 
+/** A bounded History view. The legacy purchases query stays complete for household snapshots. */
+export async function historyPurchasesPage(db: DatabaseSession, householdId: string, beforePurchaseId?: string) {
+  const result = await db.query<{
+    id: string;
+    receipt_draft_id: string;
+    store_name: string;
+    purchased_at: string | Date;
+    printed_total_minor: number | string;
+    line_count: number | string;
+  } & Record<string, unknown>>(
+    `SELECT p.id, p.receipt_draft_id, p.store_name, p.purchased_at, p.printed_total_minor,
+            count(pl.id)::int AS line_count
+       FROM purchases p
+       JOIN purchase_lines pl ON pl.purchase_id=p.id
+      WHERE p.household_id=$1
+        AND p.printed_total_minor IS NOT NULL
+        AND ($2::text IS NULL OR (p.purchased_at, p.created_at, p.id) < (
+          SELECT cursor.purchased_at, cursor.created_at, cursor.id FROM purchases cursor
+           WHERE cursor.household_id=$1 AND cursor.id=$2 AND cursor.printed_total_minor IS NOT NULL
+        ))
+      GROUP BY p.id
+      ORDER BY p.purchased_at DESC, p.created_at DESC, p.id DESC
+      LIMIT 51`,
+    [householdId, beforePurchaseId ?? null],
+  );
+  const rows = result.rows.slice(0, 50);
+  return {
+    purchases: rows.map((row) => ({
+      id: row.id,
+      receiptDraftId: row.receipt_draft_id,
+      storeName: row.store_name,
+      purchasedAt: iso(row.purchased_at),
+      printedTotalMinor: Number(row.printed_total_minor),
+      lineCount: Number(row.line_count),
+    })),
+    nextBeforePurchaseId: result.rows.length > 50 ? rows[rows.length - 1]?.id : undefined,
+  };
+}
+
+/** Read the immutable confirmed lines of one household purchase without modifying its stock evidence. */
+export async function historyPurchaseDetail(db: DatabaseSession, householdId: string, purchaseId: string) {
+  const result = await db.query<{
+    id: string;
+    receipt_draft_id: string;
+    store_name: string;
+    purchased_at: string | Date;
+    printed_total_minor: number | string;
+    currency: string;
+    line_id: string | null;
+    source_candidate_id: string | null;
+    sequence: number | null;
+    raw_text: string | null;
+    role: string | null;
+    paid_minor: number | null;
+    line_currency: string | null;
+    product_id: string | null;
+    product_name: string | null;
+    acquisition_quantity: string | number | null;
+    acquisition_unit: string | null;
+    package_quantity: string | number | null;
+    package_unit: string | null;
+    price_basis_json: unknown;
+  } & Record<string, unknown>>(
+    `SELECT p.id, p.receipt_draft_id, p.store_name, p.purchased_at, p.printed_total_minor,
+            p.currency, pl.id AS line_id, pl.source_candidate_id, pl.sequence, pl.raw_text, pl.role, pl.paid_minor,
+            pl.currency AS line_currency, pl.product_id, products.display_name AS product_name,
+            pl.acquisition_quantity, pl.acquisition_unit, pl.package_quantity, pl.package_unit,
+            pl.price_basis_json
+       FROM purchases p
+       LEFT JOIN purchase_lines pl ON pl.purchase_id=p.id
+       LEFT JOIN products ON products.id=pl.product_id
+      WHERE p.household_id=$1 AND p.id=$2 AND p.printed_total_minor IS NOT NULL
+      ORDER BY pl.sequence, pl.id`,
+    [householdId, purchaseId],
+  );
+  const first = result.rows[0];
+  if (!first) return null;
+  const lines = result.rows.filter((row) => row.line_id !== null).map((row) => ({
+    id: row.line_id!,
+    sourceCandidateId: row.source_candidate_id!,
+    sequence: Number(row.sequence),
+    rawText: row.raw_text!,
+    role: row.role!,
+    paidMinor: Number(row.paid_minor),
+    currency: row.line_currency!,
+    ...(row.product_id !== null ? { productId: row.product_id } : {}),
+    ...(row.product_name !== null ? { productName: row.product_name } : {}),
+    ...(row.acquisition_quantity !== null ? { acquisitionQuantity: Number(row.acquisition_quantity) } : {}),
+    ...(row.acquisition_unit !== null ? { acquisitionUnit: row.acquisition_unit } : {}),
+    ...(row.package_quantity !== null ? { packageQuantity: Number(row.package_quantity) } : {}),
+    ...(row.package_unit !== null ? { packageUnit: row.package_unit } : {}),
+    ...(row.price_basis_json !== null ? { priceBasis: jsonValue(row.price_basis_json) } : {}),
+  }));
+  return {
+    purchase: {
+      id: first.id,
+      receiptDraftId: first.receipt_draft_id,
+      storeName: first.store_name,
+      purchasedAt: iso(first.purchased_at),
+      printedTotalMinor: Number(first.printed_total_minor),
+      currency: first.currency,
+      lineCount: lines.length,
+    },
+    lines,
+  };
+}
+
 function movementEvidence(metadata: unknown): {
   reason?: string; approximate?: boolean; fromLocation?: string | null; toLocation?: string | null;
 } {
@@ -274,7 +381,7 @@ function movementEvidence(metadata: unknown): {
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
   const record = parsed as Record<string, unknown>;
   return {
-    ...(["cooking", "direct_use", "spoilage", "waste", "other"].includes(String(record.reason))
+    ...(["cooking", "direct_use", "spoilage", "waste", "other", "prepared_dish_meal"].includes(String(record.reason))
       ? { reason: record.reason as string } : {}),
     ...(typeof record.approximate === "boolean" ? { approximate: record.approximate } : {}),
     ...((record.fromLocation === null || typeof record.fromLocation === "string")
@@ -283,33 +390,53 @@ function movementEvidence(metadata: unknown): {
   };
 }
 
-export async function historyMovements(db: DatabaseSession, householdId: string) {
-  const result = await db.query<{
-    id: string;
-    kind: string;
-    operation_id: string;
-    lot_id: string;
-    product_id: string;
-    display_name: string;
-    quantity: number | string;
-    normalized_unit: "piece" | "g" | "ml";
-    occurred_at: string | Date;
-    reverses_movement_id: string | null;
-    metadata: unknown;
-  } & Record<string, unknown>>(
+type HistoryMovementRow = {
+  id: string;
+  kind: string;
+  operation_id: string;
+  lot_id: string;
+  product_id: string;
+  display_name: string;
+  quantity: number | string;
+  normalized_unit: "piece" | "g" | "ml";
+  occurred_at: string | Date;
+  reverses_movement_id: string | null;
+  is_reversed?: boolean;
+  linked_preparation_id: string | null;
+  metadata: unknown;
+} & Record<string, unknown>;
+
+async function householdMovementRows(db: DatabaseSession, householdId: string, beforeMovementId?: string) {
+  const paging = beforeMovementId !== undefined;
+  const result = await db.query<HistoryMovementRow>(
     `SELECT m.id, m.kind, coalesce(oi.client_operation_id, m.operation_id) AS operation_id,
             m.lot_id, l.product_id, p.display_name,
-            m.quantity, m.normalized_unit, m.occurred_at, m.reverses_movement_id, m.metadata
+            m.quantity, m.normalized_unit, m.occurred_at, m.reverses_movement_id, m.metadata,
+            EXISTS (SELECT 1 FROM stock_movements reversal
+                     WHERE reversal.household_id=m.household_id
+                       AND reversal.reverses_movement_id=m.id) AS is_reversed,
+            preparation.id AS linked_preparation_id
        FROM stock_movements m
        JOIN stock_lots l ON l.id=m.lot_id
        JOIN products p ON p.id=l.product_id
        JOIN operation_intents oi ON oi.id=m.operation_id
+       LEFT JOIN recipe_preparation_inputs linked ON linked.movement_id=m.id
+       LEFT JOIN recipe_preparations preparation ON preparation.id=linked.preparation_id
+         AND preparation.household_id=m.household_id
       WHERE m.household_id=$1
+        ${paging ? `AND (m.occurred_at, m.id) < (
+          SELECT cursor.occurred_at, cursor.id FROM stock_movements cursor
+           WHERE cursor.household_id=$1 AND cursor.id=$2
+        )` : ""}
       ORDER BY m.occurred_at DESC, m.id DESC
-      LIMIT 100`,
-    [householdId],
+      LIMIT ${paging ? 51 : 100}`,
+    paging ? [householdId, beforeMovementId] : [householdId],
   );
-  return result.rows.map((row) => ({
+  return result.rows;
+}
+
+function movementHistoryEntry(row: HistoryMovementRow) {
+  return {
     id: row.id,
     kind: row.kind,
     operationId: row.operation_id,
@@ -320,8 +447,25 @@ export async function historyMovements(db: DatabaseSession, householdId: string)
     unit: row.normalized_unit,
     occurredAt: iso(row.occurred_at),
     reversesMovementId: row.reverses_movement_id ?? undefined,
+    ...(row.is_reversed ? { isReversed: true } : {}),
+    ...(row.linked_preparation_id ? { linkedPreparationId: row.linked_preparation_id } : {}),
     ...movementEvidence(row.metadata),
-  }));
+  };
+}
+
+export async function historyMovements(db: DatabaseSession, householdId: string) {
+  return (await householdMovementRows(db, householdId)).map(movementHistoryEntry);
+}
+
+/** Page older movements after the last item in the 100-item household snapshot. */
+export async function historyMovementsPage(db: DatabaseSession, householdId: string, beforeMovementId: string) {
+  const rows = await householdMovementRows(db, householdId, beforeMovementId);
+  const hasMore = rows.length > 50;
+  const page = rows.slice(0, 50);
+  return {
+    movements: page.map(movementHistoryEntry),
+    nextBeforeMovementId: hasMore ? page[page.length - 1]?.id : undefined,
+  };
 }
 
 /** Page a single lot's immutable movement ledger using its last movement as a cursor. */
@@ -342,15 +486,20 @@ export async function historyLotMovements(
     normalized_unit: "piece" | "g" | "ml";
     occurred_at: string | Date;
     reverses_movement_id: string | null;
+    linked_preparation_id: string | null;
     metadata: unknown;
   } & Record<string, unknown>>(
     `SELECT m.id, m.kind, coalesce(oi.client_operation_id, m.operation_id) AS operation_id,
             m.lot_id, l.product_id, p.display_name,
-            m.quantity, m.normalized_unit, m.occurred_at, m.reverses_movement_id, m.metadata
+            m.quantity, m.normalized_unit, m.occurred_at, m.reverses_movement_id, m.metadata,
+            preparation.id AS linked_preparation_id
        FROM stock_movements m
        JOIN stock_lots l ON l.id=m.lot_id
        JOIN products p ON p.id=l.product_id
        JOIN operation_intents oi ON oi.id=m.operation_id
+       LEFT JOIN recipe_preparation_inputs linked ON linked.movement_id=m.id
+       LEFT JOIN recipe_preparations preparation ON preparation.id=linked.preparation_id
+         AND preparation.household_id=m.household_id
       WHERE m.household_id=$1 AND m.lot_id=$2
         AND ($3::text IS NULL OR (m.occurred_at, m.id) < (
           SELECT cursor.occurred_at, cursor.id FROM stock_movements cursor
@@ -374,6 +523,7 @@ export async function historyLotMovements(
       unit: row.normalized_unit,
       occurredAt: iso(row.occurred_at),
       reversesMovementId: row.reverses_movement_id ?? undefined,
+      ...(row.linked_preparation_id ? { linkedPreparationId: row.linked_preparation_id } : {}),
       ...movementEvidence(row.metadata),
     })),
     nextBeforeMovementId: hasMore ? rows[rows.length - 1]?.id : undefined,
@@ -832,6 +982,7 @@ export async function historyPricesPage(db: DatabaseSession, householdId: string
   const result = await db.query<{
     id: string;
     purchase_line_id: string;
+    purchase_id: string;
     product_id: string;
     display_name: string;
     raw_text: string;
@@ -841,7 +992,7 @@ export async function historyPricesPage(db: DatabaseSession, householdId: string
     currency: "EUR";
     basis_json: PriceBasis | string;
   } & Record<string, unknown>>(
-    `SELECT po.id, po.purchase_line_id, po.product_id, p.display_name, pl.raw_text,
+    `SELECT po.id, po.purchase_line_id, pl.purchase_id, po.product_id, p.display_name, pl.raw_text,
             po.store_name, po.observed_at, po.paid_minor, po.currency, po.basis_json
        FROM price_observations po
        JOIN products p ON p.id=po.product_id
@@ -860,6 +1011,7 @@ export async function historyPricesPage(db: DatabaseSession, householdId: string
     prices: rows.map((row) => ({
       id: row.id,
       purchaseLineId: row.purchase_line_id,
+      purchaseId: row.purchase_id,
       productId: row.product_id,
       displayName: row.display_name,
       rawText: row.raw_text,

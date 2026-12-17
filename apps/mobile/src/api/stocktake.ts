@@ -1,5 +1,6 @@
 import type { StocktakeItem, StocktakeObservationViewType, StocktakeSession } from "@groceries/domain";
 import type { StocktakePhotoAnalysis } from "@groceries/contracts";
+import { mobileRequestHeaders } from "../household/requestIdentity";
 import { API_BASE, requestJson, requestMobileResponseJson } from "./request";
 import type { PantryItem } from "./types";
 
@@ -7,6 +8,16 @@ const STOCKTAKE_PHOTO_ANALYSIS_REQUEST_TIMEOUT_MS = 330_000;
 
 export async function fetchOpenStocktake(): Promise<StocktakeSession | null> {
   return (await requestJson<{ stocktake: StocktakeSession | null }>("/stocktakes/open")).stocktake;
+}
+
+export function stocktakeObservationMediaSource(sessionId: string, observationId: string): {
+  uri: string;
+  headers: Record<string, string>;
+} {
+  return {
+    uri: `${API_BASE}/stocktakes/${encodeURIComponent(sessionId)}/observations/${encodeURIComponent(observationId)}/media`,
+    headers: mobileRequestHeaders(),
+  };
 }
 
 export async function createStocktake(args: {

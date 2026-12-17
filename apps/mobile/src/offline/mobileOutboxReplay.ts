@@ -14,6 +14,7 @@ import {
   renewReceiptConfirmationOperation,
   replaceCachedStocktake,
   replacePantryCache,
+  saveReceiptReviewSnapshot,
   type OutboxRow,
   type ReceiptSessionRow,
 } from "../localDb";
@@ -132,6 +133,7 @@ export function createMobileOutboxReplayCoordinator(
       ),
       replaceCachedStocktake: (stocktake) => replaceCachedStocktake(database, access, stocktake),
       activeDraftId: state.activeDraftId,
+      persistReceiptReviewDraft: (draft) => saveReceiptReviewSnapshot(database, access, draft),
       reconcileShopping: state.reconcileShopping,
       reconcilePreparedDishes: state.reconcilePreparedDishes,
       setActiveDraft: state.setActiveDraft,

@@ -60,12 +60,15 @@ test("price pages keep immutable same-time observations in order and scope curso
     assert.equal(first.prices[199]?.id, "price-003");
     assert.equal(first.nextBeforePriceId, "price-003");
     assert.deepEqual(first.prices[0]?.basis, { kind: "line", paid: { minor: 100, currency: "EUR" } });
+    assert.equal(first.prices[0]?.purchaseId, "price-purchase");
+    assert.equal(first.prices[0]?.purchaseLineId, "price-line-202");
     const next = await historyPricesPage(db, "price-house-a", first.nextBeforePriceId);
     assert.deepEqual(next.prices.map((price) => price.id), ["price-002", "price-001"]);
     assert.equal(next.nextBeforePriceId, undefined);
     assert.deepEqual((await historyPrices(db, "price-house-a")).map((price) => price.id), first.prices.map((price) => price.id));
 
     assert.deepEqual((await historyPricesPage(db, "price-house-b")).prices.map((price) => price.id), ["price-b-001"]);
+    assert.equal((await historyPricesPage(db, "price-house-b")).prices[0]?.purchaseId, "price-purchase-b");
     assert.deepEqual((await historyPricesPage(db, "price-house-b", "price-003")).prices, []);
     assert.deepEqual((await historyPricesPage(db, "price-house-a", "missing-cursor")).prices, []);
   } finally {
@@ -80,7 +83,10 @@ test("price history route scopes each page and rejects repeated or invalid curso
     db: {} as Database,
     accessFor: (request) => ({ householdId: String(request.headers["x-test-household"]) }) as AccessContext,
     historyPurchases: async () => [],
+    historyPurchaseDetail: async () => null,
+    historyPurchasesPage: async () => ({ purchases: [] }),
     historyMovements: async () => [],
+    historyMovementsPage: async () => ({ movements: [] }),
     historyLotMovements: async () => ({ movements: [] }),
     historyPricesPage: async (_db, household, before) => {
       calls.push({ household, before });

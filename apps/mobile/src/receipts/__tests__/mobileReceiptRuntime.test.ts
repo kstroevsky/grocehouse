@@ -50,6 +50,7 @@ function actionBindings() {
       review: {
         recordControlPress: async () => undefined,
         refreshRecoveryEvidence: async () => true,
+        pollRecoveryEvidence: async () => true,
         retryRecoveryPhotoDetection: async () => true,
         assignRecoveryEvidence: async () => true,
         rejectRecoveryEvidence: async () => true,

@@ -32,6 +32,7 @@ export interface ReceiptConfirmationWorkflowRuntime<
   activeReceiptSession(): Promise<Session | null>;
   receiptSession(sessionId: string): Promise<Session | null>;
   fetchDraft(draftId: string): Promise<ReviewDraft>;
+  recoverMissingDraft?(session: Session): Promise<void>;
   readSavedDraft?(draftId: string): Promise<ReviewDraft | null>;
   setCachedReview?(cached: boolean): void;
   isCachedReview?(): boolean;
@@ -97,8 +98,11 @@ export function createReceiptConfirmationWorkflow<
     const draftId = session.server_draft_id;
     const [result, currentSession] = await Promise.all([
       runtime.fetchDraft(draftId).then(
-        (draft) => ({ draft, cached: false }),
+        (draft) => ({ draft, cached: false } as const),
         async (reason: unknown) => {
+          if (reason instanceof ApiRequestError && reason.status === 404 && runtime.recoverMissingDraft) {
+            return { missing: true } as const;
+          }
           const unavailable = reason instanceof ApiRequestTimeoutError
             || (reason instanceof ApiRequestError && reason.status >= 500)
             || reason instanceof TypeError;
@@ -115,6 +119,11 @@ export function createReceiptConfirmationWorkflow<
       || currentSession?.id !== sessionId
       || currentSession.server_draft_id !== draftId
     ) return;
+
+    if ("missing" in result) {
+      await runtime.recoverMissingDraft?.(currentSession);
+      return;
+    }
 
     runtime.setActiveSession(currentSession);
     runtime.setActiveDraft(result.draft);

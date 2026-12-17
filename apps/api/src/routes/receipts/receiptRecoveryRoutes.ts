@@ -280,7 +280,36 @@ export function registerReceiptRecoveryRoutes(
         throw apiError(400, parsed.error.issues[0]?.message ?? "Invalid recovery assignment request");
       }
       const body = parsed.data;
+      const guarded = body.operationId !== undefined
+        && body.reviewRevision !== undefined
+        && body.productMatchRevision !== undefined;
+      const storageOperationId = guarded ? operationStorageId(access.householdId, body.operationId!) : undefined;
+      const actionPayload = body.action === "assign"
+        ? {
+            action: body.action,
+            assignmentId: body.assignmentId,
+            lineId: body.lineId,
+            productId: body.productId,
+          }
+        : { action: body.action };
+      const hash = guarded
+        ? payloadHash({
+            kind: "receipt-recovery-evidence",
+            draftId: request.params.draftId,
+            photoId: request.params.photoId,
+            candidateId: request.params.candidateId,
+            action: actionPayload,
+            reviewRevision: body.reviewRevision,
+            productMatchRevision: body.productMatchRevision,
+            eventAt: body.eventAt ?? null,
+          })
+        : undefined;
       return db.transaction(async (tx) => {
+        if (guarded) {
+          await lockOperationKey(tx, storageOperationId!);
+          const prior = await readExistingOperation(tx, access.householdId, body.operationId!, hash!);
+          if (prior) return prior;
+        }
         const draftResult = await tx.query<{
           status: string;
           review_revision: number | string;
@@ -295,34 +324,7 @@ export function registerReceiptRecoveryRoutes(
         const draft = draftResult.rows[0];
         if (!draft) throw apiError(404, `Receipt draft ${request.params.draftId} was not found`);
 
-        const guarded = body.operationId !== undefined
-          && body.reviewRevision !== undefined
-          && body.productMatchRevision !== undefined;
-        const storageOperationId = guarded ? operationStorageId(access.householdId, body.operationId!) : undefined;
-        const actionPayload = body.action === "assign"
-          ? {
-              action: body.action,
-              assignmentId: body.assignmentId,
-              lineId: body.lineId,
-              productId: body.productId,
-            }
-          : { action: body.action };
-        const hash = guarded
-          ? payloadHash({
-              kind: "receipt-recovery-evidence",
-              draftId: request.params.draftId,
-              photoId: request.params.photoId,
-              candidateId: request.params.candidateId,
-              action: actionPayload,
-              reviewRevision: body.reviewRevision,
-              productMatchRevision: body.productMatchRevision,
-              eventAt: body.eventAt ?? null,
-            })
-          : undefined;
         if (guarded) {
-          await lockOperationKey(tx, storageOperationId!);
-          const prior = await readExistingOperation(tx, access.householdId, body.operationId!, hash!);
-          if (prior) return prior;
           if (
             Number(draft.review_revision) !== body.reviewRevision
             || Number(draft.product_match_revision) !== body.productMatchRevision

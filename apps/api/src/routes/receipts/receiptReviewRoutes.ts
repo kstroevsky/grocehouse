@@ -131,7 +131,23 @@ export function registerReceiptReviewRoutes(
     const parsed = resolveDuplicateReviewRequestSchema.safeParse(request.body);
     if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "Invalid duplicate review request");
     const body = parsed.data;
+    const guarded = body.operationId !== undefined && body.reviewRevision !== undefined;
+    const storageOperationId = guarded ? operationStorageId(access.householdId, body.operationId!) : undefined;
+    const hash = guarded
+      ? payloadHash({
+          kind: "receipt-duplicate-review",
+          draftId: request.params.draftId,
+          action: body.action,
+          reviewRevision: body.reviewRevision,
+          eventAt: body.eventAt ?? null,
+        })
+      : undefined;
     return db.transaction(async (tx) => {
+      if (guarded) {
+        await lockOperationKey(tx, storageOperationId!);
+        const prior = await readExistingOperation(tx, access.householdId, body.operationId!, hash!);
+        if (prior) return prior;
+      }
       const draft = await tx.query<{
         duplicate_review_state: string;
         duplicate_match_draft_id: string | null;
@@ -143,21 +159,7 @@ export function registerReceiptReviewRoutes(
       );
       const row = draft.rows[0];
       if (!row) throw apiError(404, `Receipt draft ${request.params.draftId} was not found`);
-      const guarded = body.operationId !== undefined && body.reviewRevision !== undefined;
-      const storageOperationId = guarded ? operationStorageId(access.householdId, body.operationId!) : undefined;
-      const hash = guarded
-        ? payloadHash({
-            kind: "receipt-duplicate-review",
-            draftId: request.params.draftId,
-            action: body.action,
-            reviewRevision: body.reviewRevision,
-            eventAt: body.eventAt ?? null,
-          })
-        : undefined;
       if (guarded) {
-        await lockOperationKey(tx, storageOperationId!);
-        const prior = await readExistingOperation(tx, access.householdId, body.operationId!, hash!);
-        if (prior) return prior;
         if (Number(row.review_revision) !== body.reviewRevision) {
           throw apiError(409, "Receipt draft changed after this duplicate decision was made. Review the updated receipt before retrying.");
         }
@@ -202,29 +204,31 @@ export function registerReceiptReviewRoutes(
     const parsed = updateDraftLineRequestSchema.safeParse(request.body);
     if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "Invalid receipt line update request");
     const body = parsed.data;
+    const guarded = body.operationId !== undefined && body.reviewRevision !== undefined;
+    const storageOperationId = guarded ? operationStorageId(access.householdId, body.operationId!) : undefined;
+    const hash = guarded
+      ? payloadHash({
+          kind: "receipt-line-amount",
+          draftId: request.params.draftId,
+          lineId: request.params.lineId,
+          paidMinor: body.paidMinor,
+          ...(body.textEntryCharacters !== undefined ? { textEntryCharacters: body.textEntryCharacters } : {}),
+          reviewRevision: body.reviewRevision,
+          eventAt: body.eventAt ?? null,
+        })
+      : undefined;
     return db.transaction(async (tx) => {
+      if (guarded) {
+        await lockOperationKey(tx, storageOperationId!);
+        const prior = await readExistingOperation(tx, access.householdId, body.operationId!, hash!);
+        if (prior) return prior;
+      }
       const draft = await tx.query<{ status: string; review_revision: number | string } & Record<string, unknown>>(
         `SELECT status, review_revision FROM receipt_drafts WHERE id=$1 AND household_id=$2 FOR UPDATE`,
         [request.params.draftId, access.householdId],
       );
       if (!draft.rows[0]) throw apiError(404, `Receipt draft ${request.params.draftId} was not found`);
-      const guarded = body.operationId !== undefined && body.reviewRevision !== undefined;
-      const storageOperationId = guarded ? operationStorageId(access.householdId, body.operationId!) : undefined;
-      const hash = guarded
-        ? payloadHash({
-            kind: "receipt-line-amount",
-            draftId: request.params.draftId,
-            lineId: request.params.lineId,
-            paidMinor: body.paidMinor,
-            ...(body.textEntryCharacters !== undefined ? { textEntryCharacters: body.textEntryCharacters } : {}),
-            reviewRevision: body.reviewRevision,
-            eventAt: body.eventAt ?? null,
-          })
-        : undefined;
       if (guarded) {
-        await lockOperationKey(tx, storageOperationId!);
-        const prior = await readExistingOperation(tx, access.householdId, body.operationId!, hash!);
-        if (prior) return prior;
         if (Number(draft.rows[0].review_revision) !== body.reviewRevision) {
           throw apiError(409, "Receipt draft changed after this amount edit was made. Review the updated receipt before retrying.");
         }
@@ -283,20 +287,20 @@ export function registerReceiptReviewRoutes(
     if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "Invalid receipt quantity correction");
     const { draftId, lineId } = request.params;
     const { acquisitionQuantity, packageQuantity, operationId, reviewRevision, eventAt } = parsed.data;
+    const storageOperationId = operationStorageId(access.householdId, operationId);
+    const hash = payloadHash({
+      kind: "receipt-line-quantity", draftId, lineId, acquisitionQuantity, packageQuantity,
+      reviewRevision, eventAt: eventAt ?? null,
+    });
     return db.transaction(async (tx) => {
+      await lockOperationKey(tx, storageOperationId);
+      const prior = await readExistingOperation(tx, access.householdId, operationId, hash);
+      if (prior) return prior;
       const locked = await tx.query<{ status: string; review_revision: number | string } & Record<string, unknown>>(
         `SELECT status, review_revision FROM receipt_drafts WHERE id=$1 AND household_id=$2 FOR UPDATE`,
         [draftId, access.householdId],
       );
       if (!locked.rows[0]) throw apiError(404, `Receipt draft ${draftId} was not found`);
-      const storageOperationId = operationStorageId(access.householdId, operationId);
-      const hash = payloadHash({
-        kind: "receipt-line-quantity", draftId, lineId, acquisitionQuantity, packageQuantity,
-        reviewRevision, eventAt: eventAt ?? null,
-      });
-      await lockOperationKey(tx, storageOperationId);
-      const prior = await readExistingOperation(tx, access.householdId, operationId, hash);
-      if (prior) return prior;
       if (Number(locked.rows[0].review_revision) !== reviewRevision) {
         throw apiError(409, "Receipt draft changed after this quantity correction was made. Review the updated receipt before retrying.");
       }
@@ -372,7 +376,18 @@ export function registerReceiptReviewRoutes(
     const parsed = updateDraftPurchaseDateRequestSchema.safeParse(request.body);
     if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "Invalid purchase date update");
     const body = parsed.data;
+    const storageOperationId = operationStorageId(access.householdId, body.operationId);
+    const hash = payloadHash({
+      kind: "receipt-purchase-date",
+      draftId: request.params.draftId,
+      purchasedAt: body.purchasedAt,
+      reviewRevision: body.reviewRevision,
+      eventAt: body.eventAt ?? null,
+    });
     return db.transaction(async (tx) => {
+      await lockOperationKey(tx, storageOperationId);
+      const prior = await readExistingOperation(tx, access.householdId, body.operationId, hash);
+      if (prior) return prior;
       // Date corrections can also lock drafts that reference this one as a duplicate.
       // Serialize date corrections before locking their individual draft rows.
       await lockOperationKey(tx, `receipt-purchase-date:${access.householdId}`);
@@ -381,17 +396,6 @@ export function registerReceiptReviewRoutes(
         [request.params.draftId, access.householdId],
       );
       if (!draft.rows[0]) throw apiError(404, `Receipt draft ${request.params.draftId} was not found`);
-      const storageOperationId = operationStorageId(access.householdId, body.operationId);
-      const hash = payloadHash({
-        kind: "receipt-purchase-date",
-        draftId: request.params.draftId,
-        purchasedAt: body.purchasedAt,
-        reviewRevision: body.reviewRevision,
-        eventAt: body.eventAt ?? null,
-      });
-      await lockOperationKey(tx, storageOperationId);
-      const prior = await readExistingOperation(tx, access.householdId, body.operationId, hash);
-      if (prior) return prior;
       if (Number(draft.rows[0].review_revision) !== body.reviewRevision) {
         throw apiError(409, "Receipt draft changed after this purchase date edit was made. Review the updated receipt before retrying.");
       }
@@ -430,28 +434,30 @@ export function registerReceiptReviewRoutes(
     const parsed = updateDraftPrintedTotalRequestSchema.safeParse(request.body);
     if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "Invalid printed total update request");
     const body = parsed.data;
+    const guarded = body.operationId !== undefined && body.reviewRevision !== undefined;
+    const storageOperationId = guarded ? operationStorageId(access.householdId, body.operationId!) : undefined;
+    const hash = guarded
+      ? payloadHash({
+          kind: "receipt-printed-total",
+          draftId: request.params.draftId,
+          printedTotalMinor: body.printedTotalMinor,
+          ...(body.textEntryCharacters !== undefined ? { textEntryCharacters: body.textEntryCharacters } : {}),
+          reviewRevision: body.reviewRevision,
+          eventAt: body.eventAt ?? null,
+        })
+      : undefined;
     return db.transaction(async (tx) => {
+      if (guarded) {
+        await lockOperationKey(tx, storageOperationId!);
+        const prior = await readExistingOperation(tx, access.householdId, body.operationId!, hash!);
+        if (prior) return prior;
+      }
       const draft = await tx.query<{ status: string; review_revision: number | string } & Record<string, unknown>>(
         `SELECT status, review_revision FROM receipt_drafts WHERE id=$1 AND household_id=$2 FOR UPDATE`,
         [request.params.draftId, access.householdId],
       );
       if (!draft.rows[0]) throw apiError(404, `Receipt draft ${request.params.draftId} was not found`);
-      const guarded = body.operationId !== undefined && body.reviewRevision !== undefined;
-      const storageOperationId = guarded ? operationStorageId(access.householdId, body.operationId!) : undefined;
-      const hash = guarded
-        ? payloadHash({
-            kind: "receipt-printed-total",
-            draftId: request.params.draftId,
-            printedTotalMinor: body.printedTotalMinor,
-            ...(body.textEntryCharacters !== undefined ? { textEntryCharacters: body.textEntryCharacters } : {}),
-            reviewRevision: body.reviewRevision,
-            eventAt: body.eventAt ?? null,
-          })
-        : undefined;
       if (guarded) {
-        await lockOperationKey(tx, storageOperationId!);
-        const prior = await readExistingOperation(tx, access.householdId, body.operationId!, hash!);
-        if (prior) return prior;
         if (Number(draft.rows[0].review_revision) !== body.reviewRevision) {
           throw apiError(409, "Receipt draft changed after this printed total edit was made. Review the updated receipt before retrying.");
         }

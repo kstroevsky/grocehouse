@@ -272,25 +272,27 @@ async function normalizeModelAnalysis(
     return proposalWithTrustedEvidence;
   });
   const proposalMergeKeys = normalizedModelProposals.map((proposal) => JSON.stringify(proposalMergeIdentity(proposal)));
-  const observedQuantityValuesByKey = new Map<string, Set<number>>();
+  const numericQuantitiesByKey = new Map<string, { values: Set<number>; hasObserved: boolean }>();
   for (const [index, proposal] of normalizedModelProposals.entries()) {
-    if (!proposal.overlapGroupId || proposal.quantity.status !== "observed") continue;
+    if (!proposal.overlapGroupId || proposal.quantity.status === "unknown") continue;
     const key = proposalMergeKeys[index]!;
-    const values = observedQuantityValuesByKey.get(key) ?? new Set<number>();
-    values.add(proposal.quantity.value);
-    observedQuantityValuesByKey.set(key, values);
+    const quantities = numericQuantitiesByKey.get(key) ?? { values: new Set<number>(), hasObserved: false };
+    quantities.values.add(proposal.quantity.value);
+    quantities.hasObserved ||= proposal.quantity.status === "observed";
+    numericQuantitiesByKey.set(key, quantities);
   }
-  const conflictingObservedQuantityKeys = new Set(
-    [...observedQuantityValuesByKey.entries()]
-      .filter(([, values]) => values.size > 1)
+  const conflictingQuantityKeys = new Set(
+    [...numericQuantitiesByKey.entries()]
+      .filter(([, quantities]) => quantities.hasObserved && quantities.values.size > 1)
       .map(([key]) => key),
   );
   const proposalKeys = normalizedModelProposals.map((proposal, index) => {
     const mergeKey = proposalMergeKeys[index]!;
-    if (!conflictingObservedQuantityKeys.has(mergeKey)) return mergeKey;
+    if (!conflictingQuantityKeys.has(mergeKey) || proposal.quantity.status === "unknown") return mergeKey;
+    // Keep distinct counts available for review while merging repeated evidence for the same count.
     return JSON.stringify({
-      ...proposalIdentity(proposal),
-      overlapGroupId: proposal.overlapGroupId,
+      mergeKey,
+      quantityValue: proposal.quantity.value,
     });
   });
   const proposalsByKey = new Map<string, z.infer<typeof modelProposalSchema>>();
@@ -374,7 +376,7 @@ async function normalizeModelAnalysis(
     proposalIdsByMergeKey.set(mergeKey, relatedProposalIds);
   }
   const conflictingProposalIds = new Set<string>();
-  for (const key of conflictingObservedQuantityKeys) {
+  for (const key of conflictingQuantityKeys) {
     const relatedProposalIds = [...(proposalIdsByMergeKey.get(key) ?? [])];
     if (relatedProposalIds.length === 0) continue;
     for (const proposalId of relatedProposalIds) conflictingProposalIds.add(proposalId);

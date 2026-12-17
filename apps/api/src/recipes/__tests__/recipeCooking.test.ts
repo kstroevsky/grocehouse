@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Database } from "../../db/client.js";
+import { historyLotMovements, historyMovements } from "../../household/historyQueries.js";
 import { createTestServer } from "../../testing/testServer.js";
 
 const householdId = "household:recipe-cooking";
@@ -284,6 +285,14 @@ test("cooking can link prior ingredient use without deducting it again and repla
     unit: "g",
     eventAt: "2026-11-23T12:00:00.000Z",
   });
+  for (const history of [
+    await historyMovements(db, householdId),
+    (await historyLotMovements(db, householdId, "lot:cook-linked-flour")).movements,
+  ]) {
+    const beforeLink = history.find((movement) => movement.id === linkedMovementId);
+    assert.ok(beforeLink);
+    assert.equal(Object.hasOwn(beforeLink, "linkedPreparationId"), false);
+  }
   const payload = {
     operationId: "recipe-cook-linked-0001",
     servings: 1,
@@ -338,6 +347,14 @@ test("cooking can link prior ingredient use without deducting it again and repla
     [0, linkedMovementId],
     [1, `${first.preparationId.replace(/:preparation$/, "")}:prepared-input:1`],
   ]);
+
+  for (const history of [
+    await historyMovements(db, householdId),
+    (await historyLotMovements(db, householdId, "lot:cook-linked-flour")).movements,
+  ]) {
+    assert.equal(history.find((movement) => movement.id === linkedMovementId)?.linkedPreparationId, first.preparationId);
+    assert.equal(history.find((movement) => movement.id === linkedMovementId)?.kind, "consume");
+  }
 
   const cookMovements = await db.query<{ kind: string } & Record<string, unknown>>(
     "SELECT kind FROM stock_movements WHERE operation_id=$1 ORDER BY kind",
@@ -482,6 +499,12 @@ test("cooking rejects ineligible linked ingredient use without partial cooking w
     "UPDATE stock_movements SET metadata=$2::jsonb WHERE id=$1",
     [mealMovementId, JSON.stringify({ reason: "prepared_dish_meal" })],
   );
+  for (const history of [
+    await historyMovements(db, householdId),
+    (await historyLotMovements(db, householdId, "lot:cook-meal-flour")).movements,
+  ]) {
+    assert.equal(history.find((movement) => movement.id === mealMovementId)?.reason, "prepared_dish_meal");
+  }
   const preparedDishMeal = await attemptLinkedCook(
     "recipe-cook-linked-meal-0001",
     mealMovementId,

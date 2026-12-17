@@ -211,7 +211,7 @@ function recoveryPhotoDetectionFromEnv(
       ...(timeoutMs !== undefined ? { timeoutMs } : {}),
       fetcher: fetcher ?? ((input, init) => globalThis.fetch(input, init)),
     }),
-    recoveryPhotoDetectorIdentity: createVllmRecoveryPhotoDetectorIdentity(model),
+    recoveryPhotoDetectorIdentity: createVllmRecoveryPhotoDetectorIdentity(model, timeoutMs),
   };
 }
 

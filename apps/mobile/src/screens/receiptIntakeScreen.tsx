@@ -47,8 +47,8 @@ export function ReceiptIntakeScreen(props: {
           <>
             {props.sourceAvailable ? (
               <Image accessibilityLabel="Selected receipt image" source={{ uri: props.session.source_uri }} style={styles.receiptImage} resizeMode="contain" />
-            ) : <Text style={styles.warningText}>Receipt image is no longer available on this device.</Text>}
-            <ManualPurchaseForm disabled={props.busy || !props.databaseReady || !props.sourceAvailable} cancelDisabled={props.busy} onSubmit={props.onSubmitManual} onCancel={() => setRecoveryFormSession(null)} />
+            ) : <Text style={styles.warningText}>The local image is unavailable. Manual recovery will use the retained server copy if it is still available.</Text>}
+            <ManualPurchaseForm disabled={props.busy || !props.databaseReady} cancelDisabled={props.busy} onSubmit={props.onSubmitManual} onCancel={() => setRecoveryFormSession(null)} />
           </>
         ) : props.session ? (
           <>

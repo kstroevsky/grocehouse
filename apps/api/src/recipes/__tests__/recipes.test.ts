@@ -121,6 +121,15 @@ test("recipe versions persist ingredients, substitutions, nesting, and latest su
     { id: "recipe:pancakes", version: 2, name: "Better pancakes", servings: 2 },
     { id: "recipe:breakfast", version: 1, name: "Pancake breakfast", servings: 2 },
   ]);
+
+  const history = await app.inject({
+    method: "GET", url: `/recipes/${encodeURIComponent("recipe:pancakes")}/versions`, headers: access,
+  });
+  assert.equal(history.statusCode, 200, history.body);
+  assert.deepEqual(history.json().versions, [
+    { id: "recipe:pancakes", version: 2, name: "Better pancakes", servings: 2 },
+    { id: "recipe:pancakes", version: 1, name: "Pancakes", servings: 2 },
+  ]);
 });
 
 test("recipe version writes are retry-safe and immutable", async (context) => {
@@ -169,6 +178,28 @@ test("recipe access and references remain household scoped", async (context) => 
 
   const hidden = await app.inject({ method: "GET", url, headers: two });
   assert.equal(hidden.statusCode, 404, hidden.body);
+
+  const hiddenHistory = await app.inject({
+    method: "GET", url: `/recipes/${encodeURIComponent("recipe:private")}/versions`, headers: two,
+  });
+  assert.equal(hiddenHistory.statusCode, 404, hiddenHistory.body);
+  const ownHistory = await app.inject({
+    method: "GET", url: `/recipes/${encodeURIComponent("recipe:private")}/versions`, headers: one,
+  });
+  assert.equal(ownHistory.statusCode, 200, ownHistory.body);
+  assert.deepEqual(ownHistory.json().versions.map((recipe: { version: number }) => recipe.version), [1]);
+  const missingHistory = await app.inject({
+    method: "GET", url: "/recipes/unknown/versions", headers: one,
+  });
+  assert.equal(missingHistory.statusCode, 404, missingHistory.body);
+  const blankHistory = await app.inject({
+    method: "GET", url: "/recipes/%20/versions", headers: one,
+  });
+  assert.equal(blankHistory.statusCode, 400, blankHistory.body);
+  const invalidHistory = await app.inject({
+    method: "GET", url: `/recipes/${"x".repeat(201)}/versions`, headers: one,
+  });
+  assert.equal(invalidHistory.statusCode, 414, invalidHistory.body);
 
   const foreignProduct = await app.inject({
     method: "PUT",

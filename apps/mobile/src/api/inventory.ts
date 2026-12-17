@@ -6,6 +6,7 @@ import type {
   PantryItem,
   PriceHistoryItem,
   PurchaseItem,
+  PurchaseDetail,
 } from "./types";
 
 export async function fetchPantry(): Promise<PantryItem[]> {
@@ -14,6 +15,13 @@ export async function fetchPantry(): Promise<PantryItem[]> {
 
 export async function fetchMovements(): Promise<MovementItem[]> {
   return (await requestJson<{ movements: MovementItem[] }>("/history/movements")).movements;
+}
+
+export async function fetchOlderMovements(beforeMovementId: string): Promise<{
+  movements: MovementItem[];
+  nextBeforeMovementId?: string;
+}> {
+  return requestJson(`/history/movements?before=${encodeURIComponent(beforeMovementId)}`);
 }
 
 export async function fetchLotMovements(lotId: string, beforeMovementId?: string): Promise<{
@@ -26,6 +34,18 @@ export async function fetchLotMovements(lotId: string, beforeMovementId?: string
 
 export async function fetchPurchases(): Promise<PurchaseItem[]> {
   return (await requestJson<{ purchases: PurchaseItem[] }>("/history/purchases")).purchases;
+}
+
+export async function fetchPurchaseHistoryPage(beforePurchaseId?: string): Promise<{
+  purchases: PurchaseItem[];
+  nextBeforePurchaseId?: string;
+}> {
+  const before = beforePurchaseId === undefined ? "" : `?before=${encodeURIComponent(beforePurchaseId)}`;
+  return requestJson(`/history/purchases/page${before}`);
+}
+
+export async function fetchPurchaseDetail(purchaseId: string): Promise<PurchaseDetail> {
+  return requestJson(`/history/purchases/${encodeURIComponent(purchaseId)}`);
 }
 
 export async function fetchPrices(): Promise<PriceHistoryItem[]> {

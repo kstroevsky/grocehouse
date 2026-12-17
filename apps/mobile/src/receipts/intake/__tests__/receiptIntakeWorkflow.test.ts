@@ -114,6 +114,7 @@ function harness() {
     },
     createManualSession: async () => { throw new Error("Unexpected manual session"); },
     fetchIntakeStatus: async () => { throw new Error("Unexpected intake status lookup"); },
+    receiptSourceAvailable: () => true,
     matchesAcceptedReceiptSource: () => false,
     fetchDraft: async () => { throw new Error("Unexpected receipt review lookup"); },
     clearConfirmedReceipt: () => { throw new Error("Unexpected confirmed receipt"); },
@@ -521,6 +522,69 @@ test("restored receipt analysis does not rewrite a stale upload when intake reco
   assert.deepEqual(h.calls.replayed, []);
 });
 
+test("restored receipt analysis keeps the accepted upload when retry is still processing", async () => {
+  const h = harness();
+  const operationId = "receipt-draft:session-a";
+  h.setOperation(outboxRow(
+    operationId,
+    "receipt_draft_create",
+    "failed",
+    canonicalPayloadJson({
+      sessionId: "session-a",
+      uri: "file://retained/old-receipt.jpg",
+      originalName: "old-receipt.jpg",
+    }),
+  ));
+  h.runtime.retryAcceptedReceiptIntake = async (sessionId) => {
+    h.calls.retriedIntakes.push(sessionId);
+    throw new ReceiptIntakePendingError({
+      intakeId: sessionId,
+      state: "processing",
+      source: { originalName: "old-receipt.jpg", sha256: "accepted-image-sha256" },
+    });
+  };
+
+  await createReceiptIntakeWorkflow(h.runtime).analyzeReceipt();
+
+  assert.deepEqual(h.calls.retriedIntakes, ["session-a"]);
+  assert.deepEqual(h.calls.messages, ["Receipt analysis is processing and will resume automatically."]);
+  assert.deepEqual(h.calls.replacedQueuedSources, []);
+  assert.deepEqual(h.calls.enqueued, []);
+  assert.deepEqual(h.calls.replayed, []);
+  assert.deepEqual(h.calls.reconciledDrafts, []);
+  assert.equal(h.calls.refreshed, 0);
+});
+
+test("restored receipt analysis reports a failed accepted intake for review", async () => {
+  const h = harness();
+  const operationId = "receipt-draft:session-a";
+  h.setOperation(outboxRow(
+    operationId,
+    "receipt_draft_create",
+    "failed",
+    canonicalPayloadJson({
+      sessionId: "session-a",
+      uri: "file://retained/old-receipt.jpg",
+      originalName: "old-receipt.jpg",
+    }),
+  ));
+  h.runtime.retryAcceptedReceiptIntake = async (sessionId) => {
+    h.calls.retriedIntakes.push(sessionId);
+    throw new ReceiptIntakePendingError({
+      intakeId: sessionId,
+      state: "failed",
+      source: { originalName: "old-receipt.jpg", sha256: "accepted-image-sha256" },
+    });
+  };
+
+  await createReceiptIntakeWorkflow(h.runtime).analyzeReceipt();
+
+  assert.deepEqual(h.calls.messages, ["Receipt analysis needs review before it can be tried again."]);
+  assert.deepEqual(h.calls.replacedQueuedSources, []);
+  assert.deepEqual(h.calls.enqueued, []);
+  assert.deepEqual(h.calls.replayed, []);
+});
+
 test("receipt analysis queues the retained source and opens review only for its active draft", async () => {
   const h = harness();
   const nextDraft = reviewDraft("draft-new");
@@ -663,6 +727,10 @@ test("manual recovery requires authoritative failure and keeps the selected inta
   h.runtime.fetchIntakeStatus = async () => ({ intakeId: "session-a", state: "failed", source });
   await assert.rejects(workflow.checkManualRecovery(), /analysis must finish/);
   h.setOperation(outboxRow("receipt-draft:session-a", "receipt_draft_create", "failed", canonicalPayloadJson({ sessionId: "session-a", uri: "file://receipt.jpg", originalName: "receipt.jpg" })));
+  await assert.rejects(workflow.checkManualRecovery(), /could not be verified/);
+  h.runtime.receiptSourceAvailable = () => false;
+  assert.equal(await workflow.checkManualRecovery(), true);
+  h.runtime.receiptSourceAvailable = () => true;
   await assert.rejects(workflow.checkManualRecovery(), /could not be verified/);
   h.runtime.matchesAcceptedReceiptSource = (uri, accepted) => uri === "file://receipt.jpg" && accepted === source;
   assert.equal(await workflow.checkManualRecovery(), true);

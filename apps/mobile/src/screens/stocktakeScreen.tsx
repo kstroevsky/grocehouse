@@ -1,8 +1,9 @@
 import { StatusBar } from "expo-status-bar";
-import { useState } from "react";
-import { Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Image, Modal, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import type { StocktakePhotoAnalysis } from "@groceries/contracts";
 import type { StocktakeItem, StocktakeObservationViewType, StocktakeSession } from "@groceries/domain";
+import { stocktakeObservationMediaSource } from "../api/stocktake";
 import { Button } from "../ui/appControls";
 import { styles } from "../ui/appStyles";
 import { BarcodeScanner } from "../ui/barcodeScanner";
@@ -55,6 +56,9 @@ export function StocktakeScreen(props: {
   onCancel: () => void;
   onBack: () => void;
 }) {
+  const scrollViewRef = useRef<ScrollView | null>(null);
+  const currentItemCardLayoutY = useRef<number | null>(null);
+  const revisionScrollPending = useRef(false);
   const [observationViewType, setObservationViewType] = useState<StocktakeObservationViewType>("overview");
   const [scannerFollowUpId, setScannerFollowUpId] = useState<string | null>(null);
   const [revision, setRevision] = useState<{ stocktakeId: string; itemId: string } | null>(null);
@@ -62,6 +66,15 @@ export function StocktakeScreen(props: {
   const [selectedUnseen, setSelectedUnseen] = useState<{ stocktakeId: string; itemId: string } | null>(null);
   const [showUnseenPicker, setShowUnseenPicker] = useState(false);
   const [unseenSearch, setUnseenSearch] = useState("");
+  const [previewObservationId, setPreviewObservationId] = useState<string | null>(null);
+  const [manualLotMatches, setManualLotMatches] = useState<Record<string, string>>({});
+  const [matchPicker, setMatchPicker] = useState<{ stocktakeId: string; proposalId: string } | null>(null);
+  const [matchSearch, setMatchSearch] = useState("");
+  useEffect(() => {
+    setManualLotMatches({});
+    setMatchPicker(null);
+    setMatchSearch("");
+  }, [props.stocktake.id, props.analysis]);
   const revisionItem = revision?.stocktakeId === props.stocktake.id
     ? props.stocktake.items.find((item) => item.id === revision.itemId && item.state !== "unseen")
     : undefined;
@@ -78,15 +91,45 @@ export function StocktakeScreen(props: {
     || (item.location ?? "Unassigned").toLocaleLowerCase().includes(searchTerm)
   ));
   const observations = props.stocktake.observations ?? [];
+  const previewObservationIndex = observations.findIndex((observation) => observation.id === previewObservationId);
+  const previewObservation = observations[previewObservationIndex];
   const changeCurrentInput = revisionItem ? setRevisionInput : props.onInputChange;
+  const scrollToCurrentItem = useCallback((layoutY: number) => {
+    if (!revisionScrollPending.current) return;
+    revisionScrollPending.current = false;
+    scrollViewRef.current?.scrollTo({
+      y: Math.max(0, layoutY - 72),
+      animated: true,
+    });
+  }, []);
+  useEffect(() => {
+    if (!revisionScrollPending.current) return;
+    const layoutY = currentItemCardLayoutY.current;
+    if (layoutY !== null) scrollToCurrentItem(layoutY);
+  }, [revision, selectedUnseen, scrollToCurrentItem]);
   const beginRevision = (item: StocktakeItem) => {
+    revisionScrollPending.current = true;
+    currentItemCardLayoutY.current = null;
     setRevisionInput(item.state === "counted" ? String(item.countedRemaining ?? "") : "");
     setRevision({ stocktakeId: props.stocktake.id, itemId: item.id });
+  };
+  const focusMatchedItem = (item: StocktakeItem) => {
+    if (item.state !== "unseen") {
+      beginRevision(item);
+      return;
+    }
+    revisionScrollPending.current = true;
+    currentItemCardLayoutY.current = null;
+    setRevision(null);
+    setSelectedUnseen({ stocktakeId: props.stocktake.id, itemId: item.id });
+    setShowUnseenPicker(false);
+    props.onInputChange("");
   };
   const finishReview = (item: StocktakeItem, action: "count" | "skip", countedRemaining?: number) => {
     const revisionCount = revisionItem && action === "count" && countedRemaining === undefined
       ? model.parsedCount
       : countedRemaining;
+    revisionScrollPending.current = false;
     setRevision(null);
     if (revisionCount === undefined) {
       props.onReviewItem(item, action);
@@ -95,12 +138,19 @@ export function StocktakeScreen(props: {
     }
   };
   const cancelRevision = () => {
+    revisionScrollPending.current = false;
     setRevision(null);
     setRevisionInput("");
   };
+  const manualMatchKey = (proposalId: string) => `${props.stocktake.id}:${proposalId}`;
+  const resolveMatchedItem = (proposal: StocktakePhotoAnalysis["proposals"][number]) => {
+    const manualItemId = manualLotMatches[manualMatchKey(proposal.proposalId)];
+    return props.stocktake.items.find((item) => item.id === manualItemId)
+      ?? props.stocktake.items.find((item) => item.id === proposal.stocktakeItemId);
+  };
   const compatibleQuantityProposalIds = currentItem
     ? (props.analysis?.proposals ?? []).flatMap((proposal) => (
-        proposal.stocktakeItemId === currentItem.id
+        resolveMatchedItem(proposal)?.id === currentItem.id
         && proposal.quantity.status !== "unknown"
         && proposal.quantity.unit === currentItem.unit
           ? [proposal.proposalId]
@@ -112,14 +162,19 @@ export function StocktakeScreen(props: {
     : undefined;
   const openedProposalId = currentItem && props.openableLotIds.includes(currentItem.lotId)
     ? props.analysis?.proposals.find((proposal) => (
-      proposal.stocktakeItemId === currentItem.id && proposal.packageState === "opened"
+      resolveMatchedItem(proposal)?.id === currentItem.id && proposal.packageState === "opened"
     ))?.proposalId
     : undefined;
 
   return (
     <View style={styles.screen}>
       <StatusBar style="dark" />
-      <ScrollView contentContainerStyle={styles.content}>
+      <ScrollView
+        ref={scrollViewRef}
+        testID="stocktake-scroll"
+        contentContainerStyle={styles.content}
+        keyboardShouldPersistTaps="handled"
+      >
         <View style={styles.headerRow}>
           <View>
             <Text accessibilityRole="header" style={styles.title}>Stocktake</Text>
@@ -134,6 +189,13 @@ export function StocktakeScreen(props: {
             <Text style={styles.link}>Kitchen</Text>
           </Pressable>
         </View>
+
+        {props.message ? <Text style={styles.success}>{props.message}</Text> : null}
+        {props.error ? (
+          <Text accessibilityRole="alert" accessibilityLiveRegion="polite" style={styles.error}>
+            {props.error}
+          </Text>
+        ) : null}
 
         <Text
           style={styles.strong}
@@ -172,10 +234,28 @@ export function StocktakeScreen(props: {
             disabled={props.busy || observations.length === 0}
             onPress={props.onAnalyzePhotos}
           />
-          {observations.map((observation) => (
-            <Text style={styles.note} key={observation.id}>
-              {observationViewLabel(observation.viewType)} photo
+          {observations.length === 0 ? (
+            <Text style={styles.note}>
+              Add a stocktake photo before using Analyze photos. You can review counts manually without photos.
             </Text>
+          ) : null}
+          {observations.map((observation, index) => (
+            <View style={styles.stocktakeObservationCard} key={observation.id}>
+              <Text style={styles.strong}>
+                Photo {index + 1} · {observationViewLabel(observation.viewType)}
+              </Text>
+              <Image
+                accessibilityLabel={`Stocktake photo ${index + 1}, ${observationViewLabel(observation.viewType)} view`}
+                source={stocktakeObservationMediaSource(props.stocktake.id, observation.id)}
+                style={styles.stocktakeObservationImage}
+                resizeMode="contain"
+              />
+              <Button
+                label={`View photo ${index + 1} full size`}
+                secondary
+                onPress={() => setPreviewObservationId(observation.id)}
+              />
+            </View>
           ))}
         </View>
 
@@ -189,33 +269,143 @@ export function StocktakeScreen(props: {
               </Text>
             ) : null}
             {props.analysis.proposals.map((proposal) => {
-              const matchedItem = proposal.stocktakeItemId
-                ? props.stocktake.items.find((item) => item.id === proposal.stocktakeItemId)
-                : undefined;
+              const matchedItem = resolveMatchedItem(proposal);
+              const manualMatch = matchedItem?.id === manualLotMatches[manualMatchKey(proposal.proposalId)];
+              const pickerOpen = matchPicker?.stocktakeId === props.stocktake.id
+                && matchPicker.proposalId === proposal.proposalId;
+              const matchingLots = pickerOpen ? props.stocktake.items.filter((item) => (
+                `${item.displayName} ${item.location ?? "Unassigned"}`.toLocaleLowerCase()
+                  .includes(matchSearch.trim().toLocaleLowerCase())
+              )) : [];
               const countProposal = proposal.proposalId === usableQuantityProposalId
                 && matchedItem?.id === currentItem?.id
                 && proposal.quantity.status !== "unknown"
                 && proposal.quantity.unit === currentItem.unit
                 ? proposal.quantity
                 : null;
+              const alternativeCount = compatibleQuantityProposalIds.length > 1
+                && compatibleQuantityProposalIds.includes(proposal.proposalId)
+                && proposal.quantity.status !== "unknown"
+                ? proposal.quantity
+                : null;
+              const photoEvidence = proposal.evidenceObservationIds.flatMap((id) => {
+                const index = observations.findIndex((observation) => observation.id === id);
+                return index < 0 ? [] : [`${index + 1} ${observationViewLabel(observations[index]!.viewType)}`];
+              });
               return (
                 <View style={styles.card} key={proposal.proposalId}>
                   <Text style={styles.strong}>{proposal.displayName}</Text>
                   <Text style={styles.note}>
-                    {matchedItem ? `Matched current item · ${matchedItem.displayName}` : "No current item match"}
+                    {matchedItem
+                      ? `${manualMatch ? "Manually matched lot" : "Matched lot"} · ${matchedItem.displayName}`
+                      : "No stocktake lot match"}
                   </Text>
+                  <Button
+                    label={matchedItem
+                      ? `Change matched lot for ${proposal.displayName}`
+                      : `Match ${proposal.displayName} to an existing lot`}
+                    secondary
+                    disabled={props.busy}
+                    onPress={() => {
+                      setMatchPicker(pickerOpen ? null : { stocktakeId: props.stocktake.id, proposalId: proposal.proposalId });
+                      setMatchSearch("");
+                    }}
+                  />
+                  {manualMatch ? (
+                    <Button
+                      label={`Clear manual match for ${proposal.displayName}`}
+                      secondary
+                      disabled={props.busy}
+                      onPress={() => setManualLotMatches((current) => {
+                        const next = { ...current };
+                        delete next[manualMatchKey(proposal.proposalId)];
+                        return next;
+                      })}
+                    />
+                  ) : null}
+                  {pickerOpen ? (
+                    <View style={{ gap: 8 }}>
+                      <Text style={styles.note}>
+                        Select the correct existing lot. This temporary photo-review match resets after new analysis. Saving a count remains a separate action.
+                      </Text>
+                      <TextInput
+                        accessibilityLabel={`Search lots to match ${proposal.displayName}`}
+                        placeholder="Search product or location"
+                        value={matchSearch}
+                        onChangeText={setMatchSearch}
+                        style={styles.productSearch}
+                        editable={!props.busy}
+                      />
+                      <Text style={styles.note}>
+                        Showing {Math.min(10, matchingLots.length)} of {matchingLots.length} matching lots
+                      </Text>
+                      {matchingLots.slice(0, 10).map((item) => (
+                        <Pressable
+                          key={item.id}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Match ${proposal.displayName} to ${item.displayName}, lot ${item.lotId}`}
+                          disabled={props.busy}
+                          style={styles.choiceButton}
+                          onPress={() => {
+                            setManualLotMatches((current) => ({ ...current, [manualMatchKey(proposal.proposalId)]: item.id }));
+                            setMatchPicker(null);
+                            setMatchSearch("");
+                            focusMatchedItem(item);
+                          }}
+                        >
+                          <Text style={styles.strong}>{item.displayName} · {quantity(item.expectedRemaining, item.unit)}</Text>
+                          <Text style={styles.note}>{item.location ?? "Unassigned"} · {item.state} · lot {item.lotId.slice(-6)}</Text>
+                        </Pressable>
+                      ))}
+                    </View>
+                  ) : null}
+                  {matchedItem && currentItem?.id !== matchedItem.id ? (
+                    <>
+                      <Button
+                        label={`Review matched lot · ${matchedItem.displayName}`}
+                        secondary
+                        disabled={props.busy}
+                        onPress={() => focusMatchedItem(matchedItem)}
+                      />
+                      <Text style={styles.note}>Opening another lot clears an unsaved count. Previously reviewed lots open for revision.</Text>
+                    </>
+                  ) : null}
                   <Text style={styles.note}>Package · {wordLabel(proposal.packageState)}</Text>
                   <Text style={styles.note}>Quantity · {photoQuantityLabel(proposal)}</Text>
+                  <Text style={styles.note}>
+                    Evidence · {photoEvidence.length > 0 ? photoEvidence.join(", ") : "Photo details unavailable"}
+                  </Text>
+                  {proposal.evidenceObservationIds.flatMap((id) => {
+                    const index = observations.findIndex((observation) => observation.id === id);
+                    if (index < 0) return [];
+                    return [
+                      <Button
+                        key={id}
+                        label={`View photo ${index + 1} evidence for ${proposal.displayName}`}
+                        secondary
+                        onPress={() => setPreviewObservationId(id)}
+                      />,
+                    ];
+                  })}
                   <Text style={styles.note}>Confidence · {Math.round(proposal.confidence * 100)}%</Text>
                   {proposal.barcode ? <Text style={styles.note}>Barcode · {proposal.barcode}</Text> : null}
-                  {(proposal.labelFacts ?? []).map((fact) => (
-                    <Text
-                      key={`${fact.fieldName}:${fact.evidenceObservationId}:${JSON.stringify(fact.value)}`}
-                      style={styles.note}
-                    >
-                      Label · {fact.fieldName.replace(/_/g, " ")} · {formatProductValue(fact.value)} · {Math.round(fact.confidence * 100)}%
-                    </Text>
-                  ))}
+                  {(proposal.labelFacts ?? []).map((fact) => {
+                    const index = observations.findIndex((observation) => observation.id === fact.evidenceObservationId);
+                    return (
+                      <View key={`${fact.fieldName}:${fact.evidenceObservationId}:${JSON.stringify(fact.value)}`}>
+                        <Text style={styles.note}>
+                          Label · {fact.fieldName.replace(/_/g, " ")} · {formatProductValue(fact.value)} · {Math.round(fact.confidence * 100)}%
+                        </Text>
+                        {index >= 0 ? (
+                          <Button
+                            label={`View photo ${index + 1} for ${fact.fieldName.replace(/_/g, " ")} label evidence`}
+                            secondary
+                            onPress={() => setPreviewObservationId(fact.evidenceObservationId)}
+                          />
+                        ) : null}
+                      </View>
+                    );
+                  })}
                   {proposal.productId ? (
                     <Button
                       label="View product facts"
@@ -230,6 +420,14 @@ export function StocktakeScreen(props: {
                       secondary
                       disabled={props.busy}
                       onPress={() => changeCurrentInput(String(countProposal.value))}
+                    />
+                  ) : null}
+                  {alternativeCount ? (
+                    <Button
+                      label={`Review ${quantity(alternativeCount.value, alternativeCount.unit)} ${alternativeCount.status} count from photos`}
+                      secondary
+                      disabled={props.busy}
+                      onPress={() => changeCurrentInput(String(alternativeCount.value))}
                     />
                   ) : null}
                   {proposal.proposalId === openedProposalId && matchedItem ? (
@@ -350,7 +548,16 @@ export function StocktakeScreen(props: {
         {currentItem ? (
           <>
             <Text style={styles.sectionTitle}>{revisionItem ? "Revise reviewed item" : "Check next item"}</Text>
-            <View style={styles.card}>
+            <View
+              key={currentItem.id}
+              testID="stocktake-current-item-card"
+              style={styles.card}
+              onLayout={(event) => {
+                const layoutY = event.nativeEvent.layout.y;
+                currentItemCardLayoutY.current = layoutY;
+                if (revisionScrollPending.current) scrollToCurrentItem(layoutY);
+              }}
+            >
               <Text style={styles.itemName}>{currentItem.displayName}</Text>
               <Text style={styles.note}>Expected · {quantity(currentItem.expectedRemaining, currentItem.unit)}</Text>
               {revisionItem ? (
@@ -457,10 +664,32 @@ export function StocktakeScreen(props: {
           </>
         ) : null}
 
-        {props.message ? <Text style={styles.success}>{props.message}</Text> : null}
-        {props.error ? <Text accessibilityRole="alert" style={styles.error}>{props.error}</Text> : null}
         <Button label="Cancel stocktake" secondary disabled={props.busy} onPress={props.onCancel} />
       </ScrollView>
+      <Modal
+        visible={Boolean(previewObservation)}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setPreviewObservationId(null)}
+      >
+        <StatusBar style="light" />
+        <View style={styles.stocktakePhotoPreview}>
+          {previewObservation ? (
+            <>
+              <Text style={styles.stocktakePhotoPreviewTitle}>
+                Photo {previewObservationIndex + 1} · {observationViewLabel(previewObservation.viewType)}
+              </Text>
+              <Image
+                accessibilityLabel={`Full-size stocktake photo ${previewObservationIndex + 1}, ${observationViewLabel(previewObservation.viewType)} view`}
+                source={stocktakeObservationMediaSource(props.stocktake.id, previewObservation.id)}
+                style={styles.stocktakePhotoPreviewImage}
+                resizeMode="contain"
+              />
+              <Button label="Close photo preview" onPress={() => setPreviewObservationId(null)} />
+            </>
+          ) : null}
+        </View>
+      </Modal>
     </View>
   );
 }

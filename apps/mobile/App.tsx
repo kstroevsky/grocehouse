@@ -15,12 +15,16 @@ import {
   fetchHouseholdMembers,
   fetchHouseholdStatistics,
   fetchLotMovements,
+  fetchOlderMovements,
+  fetchPurchaseHistoryPage,
   fetchPriceHistoryPage,
   fetchOlderPrices,
   fetchShoppingIntents,
   fetchPreparedDish,
   fetchPreparedDishes,
   fetchCompletedPreparedDishPage,
+  fetchRecipeVersion,
+  fetchRecipeVersions,
   fetchRecipeVersionGraph,
   fetchRecipes,
   lookupDraftLineBarcode,
@@ -36,6 +40,7 @@ import {
   type MinimumStockRule,
   type MovementItem,
   type PantryItem,
+  type PurchaseItem,
   type PreparedDishDetail,
   type PreparedDishSummary,
   type RecurringShoppingSuggestion,
@@ -244,8 +249,31 @@ function HouseholdApp(props: {
   }>({ nextBeforePriceId: undefined, loading: false, error: null });
   const priceHistoryPageRequestId = useRef(0);
   const priceHistoryPageLoadingRef = useRef(false);
+  const [purchaseHistoryPage, setPurchaseHistoryPage] = useState<{
+    purchases: PurchaseItem[] | null;
+    nextBeforePurchaseId: string | null | undefined;
+    loading: boolean;
+    error: string | null;
+  }>({ purchases: null, nextBeforePurchaseId: undefined, loading: false, error: null });
+  const purchaseHistoryRequestId = useRef(0);
+  const purchaseSnapshotGeneration = useRef(0);
+  const purchaseHistoryLoadingRef = useRef(false);
   const receiptState = useMobileReceiptState();
   const householdState = useMobileHouseholdState();
+  const [olderMovementHistory, setOlderMovementHistory] = useState<{
+    movements: MovementItem[];
+    nextBeforeMovementId?: string | null;
+    loading: boolean;
+    error: string | null;
+  }>({ movements: [], loading: false, error: null });
+  const olderMovementRequestId = useRef(0);
+  const olderMovementLoadingRef = useRef(false);
+  const movementSnapshotSignature = JSON.stringify(householdState.movements);
+  useEffect(() => {
+    olderMovementRequestId.current += 1;
+    olderMovementLoadingRef.current = false;
+    setOlderMovementHistory({ movements: [], loading: false, error: null });
+  }, [movementSnapshotSignature]);
   const [minimumStockRules, setMinimumStockRules] = useState<MinimumStockRule[]>([]);
   const [shoppingIntents, setShoppingIntents] = useState<ShoppingIntent[]>([]);
   const [historyLinkedMovementIds, setHistoryLinkedMovementIds] = useState<string[] | null>(null);
@@ -389,7 +417,14 @@ function HouseholdApp(props: {
       setPantry: householdState.setPantry,
       setStocktake: householdState.setStocktake,
       setMovements: householdState.setMovements,
-      setPurchases: householdState.setPurchases,
+      setPurchases: (purchases) => {
+        ++purchaseHistoryRequestId.current;
+        ++purchaseSnapshotGeneration.current;
+        purchaseHistoryLoadingRef.current = false;
+        householdState.setPurchases(purchases);
+        setPurchaseHistoryPage({ purchases: null, nextBeforePurchaseId: undefined, loading: false, error: null });
+        if (screenRef.current === "history") loadInitialPurchaseHistory();
+      },
       setPrices: (prices) => {
         ++priceHistoryPageRequestId.current;
         priceHistoryPageLoadingRef.current = false;
@@ -559,6 +594,7 @@ function HouseholdApp(props: {
     setPantry: householdState.setPantry,
     setMessage: actionFeedback.setMessage,
     setScreen: (next) => setScreen(next),
+    receiptSourceAvailable: retainedReceiptSourceAvailable,
     matchesAcceptedReceiptSource,
     normalizeReceiptImage: normalizeReceiptImageSource,
     releaseNormalizedReceiptImage: releaseNormalizedReceiptImageSource,
@@ -764,6 +800,41 @@ function HouseholdApp(props: {
     });
   }
 
+  function loadOlderHouseholdMovements(): void {
+    if (olderMovementLoadingRef.current || olderMovementHistory.nextBeforeMovementId === null ||
+        householdState.movements.length < 100) return;
+    const before = olderMovementHistory.nextBeforeMovementId
+      ?? householdState.movements[householdState.movements.length - 1]?.id;
+    if (!before) return;
+    const requestId = ++olderMovementRequestId.current;
+    olderMovementLoadingRef.current = true;
+    setOlderMovementHistory((current) => ({ ...current, loading: true, error: null }));
+    void fetchOlderMovements(before).then(
+      (page) => {
+        if (requestId !== olderMovementRequestId.current) return;
+        setOlderMovementHistory((current) => {
+          const knownIds = new Set([...householdState.movements, ...current.movements].map((movement) => movement.id));
+          return {
+            ...current,
+            movements: [...current.movements, ...page.movements.filter((movement) => !knownIds.has(movement.id))],
+            nextBeforeMovementId: page.nextBeforeMovementId ?? null,
+          };
+        });
+      },
+      (error: unknown) => {
+        if (requestId !== olderMovementRequestId.current) return;
+        setOlderMovementHistory((current) => ({
+          ...current,
+          error: error instanceof Error ? error.message : "Could not fetch movement history.",
+        }));
+      },
+    ).finally(() => {
+      if (requestId !== olderMovementRequestId.current) return;
+      olderMovementLoadingRef.current = false;
+      setOlderMovementHistory((current) => ({ ...current, loading: false }));
+    });
+  }
+
   function searchCompletedDishes(query: string): void {
     const search = query.trim();
     if (search.length > 100) return;
@@ -845,7 +916,7 @@ function HouseholdApp(props: {
       setHistoryLinkedMovementIds(intents.flatMap((intent) => intent.sourceMovementId ? [intent.sourceMovementId] : []));
     } catch {
       if (requestId !== historyLinksRequestId.current || screenRef.current !== "history") return;
-      setHistoryLinksError("Existing replacement requests could not be checked. Return to History to retry.");
+      setHistoryLinksError("Existing replacement requests could not be checked. Retry before adding replacements.");
     }
   }
 
@@ -881,6 +952,9 @@ function HouseholdApp(props: {
   }
 
   function openHistoryScreen(lot?: PantryItem): void {
+    ++purchaseHistoryRequestId.current;
+    purchaseHistoryLoadingRef.current = false;
+    setPurchaseHistoryPage({ purchases: null, nextBeforePurchaseId: undefined, loading: false, error: null });
     ++priceHistoryPageRequestId.current;
     priceHistoryPageLoadingRef.current = false;
     setPriceHistoryPage({ nextBeforePriceId: undefined, loading: false, error: null });
@@ -890,8 +964,66 @@ function HouseholdApp(props: {
     else setLotMovementHistory(null);
     setScreen("history");
     screenRef.current = "history";
+    loadInitialPurchaseHistory();
     loadInitialPriceHistory();
     void loadHistoryReplacementLinks();
+  }
+
+  function loadInitialPurchaseHistory(): void {
+    const requestId = ++purchaseHistoryRequestId.current;
+    purchaseHistoryLoadingRef.current = true;
+    setPurchaseHistoryPage({ purchases: null, nextBeforePurchaseId: undefined, loading: true, error: null });
+    void fetchPurchaseHistoryPage().then((page) => {
+      if (requestId !== purchaseHistoryRequestId.current || screenRef.current !== "history") return;
+      setPurchaseHistoryPage({
+        purchases: page.purchases,
+        nextBeforePurchaseId: page.nextBeforePurchaseId ?? null,
+        loading: false,
+        error: null,
+      });
+    }).catch((error: unknown) => {
+      if (requestId !== purchaseHistoryRequestId.current || screenRef.current !== "history") return;
+      setPurchaseHistoryPage({
+        purchases: null, nextBeforePurchaseId: undefined, loading: false,
+        error: error instanceof Error ? error.message : "Unable to refresh purchase history.",
+      });
+    }).finally(() => {
+      if (requestId === purchaseHistoryRequestId.current) purchaseHistoryLoadingRef.current = false;
+    });
+  }
+
+  function loadOlderPurchaseHistory(): void {
+    if (purchaseHistoryLoadingRef.current) return;
+    const before = purchaseHistoryPage.nextBeforePurchaseId;
+    if (!before) return;
+    const requestId = ++purchaseHistoryRequestId.current;
+    purchaseHistoryLoadingRef.current = true;
+    setPurchaseHistoryPage((current) => ({ ...current, loading: true, error: null }));
+    void fetchPurchaseHistoryPage(before).then((page) => {
+      if (requestId !== purchaseHistoryRequestId.current || screenRef.current !== "history") return;
+      setPurchaseHistoryPage((current) => {
+        if (!current.purchases?.some((purchase) => purchase.id === before)) return current;
+        const seen = new Set(current.purchases.map((purchase) => purchase.id));
+        return {
+          purchases: [...current.purchases, ...page.purchases.filter((purchase) => {
+            if (seen.has(purchase.id)) return false;
+            seen.add(purchase.id);
+            return true;
+          })],
+          nextBeforePurchaseId: page.nextBeforePurchaseId ?? null,
+          loading: false,
+          error: null,
+        };
+      });
+    }).catch((error: unknown) => {
+      if (requestId !== purchaseHistoryRequestId.current || screenRef.current !== "history") return;
+      setPurchaseHistoryPage((current) => ({
+        ...current, loading: false,
+        error: error instanceof Error ? error.message : "Unable to read older purchases.",
+      }));
+    }).finally(() => {
+      if (requestId === purchaseHistoryRequestId.current) purchaseHistoryLoadingRef.current = false;
+    });
   }
 
   function loadInitialPriceHistory(): void {
@@ -1024,37 +1156,68 @@ function HouseholdApp(props: {
     });
   }
 
-  function savePantryRecipe(draft: CookRecipeDraft): void {
-    void actionFeedback.runBusy(async () => {
+  function savePantryRecipe(draft: CookRecipeDraft): Promise<boolean> {
+    return actionFeedback.runBusy(async () => {
       const generation = preparationReadGeneration.current;
-      const recipeId = mobileRecipeId(draft.name);
-      const currentVersion = recipes.find((recipe) => recipe.id === recipeId)?.version ?? 0;
+      const recipeId = draft.editing?.id ?? draft.creatingId ?? mobileRecipeId(draft.name);
+      let currentVersion = draft.creatingId ? 0 : (recipes.find((recipe) => recipe.id === recipeId)?.version ?? 0);
+      if (draft.editing) {
+        const latest = (await fetchRecipes()).find((recipe) => recipe.id === recipeId);
+        if (!latest || latest.version !== draft.editing.version) {
+          throw new Error("This recipe has a newer version. Refresh Cook before editing again.");
+        }
+        currentVersion = draft.editing.version;
+      }
+      const usedIngredientIds = new Set(draft.ingredients.flatMap((ingredient) => ingredient.id ? [ingredient.id] : []));
+      function uniqueId(base: string, used: Set<string>): string {
+        let candidate = base;
+        let suffix = 2;
+        while (used.has(candidate)) candidate = `${base}-${suffix++}`;
+        used.add(candidate);
+        return candidate;
+      }
       const recipe: RecipeDefinition = {
         id: recipeId,
         version: currentVersion + 1,
         name: draft.name,
         servings: draft.servings,
-        ingredients: draft.ingredients.map((ingredient, index) => ({
-          id: `ingredient-${index + 1}`,
-          kind: "product" as const,
-          productId: ingredient.productId,
-          quantity: { value: ingredient.quantity, unit: ingredient.unit },
-          ...(ingredient.substitutions?.length
-            ? {
-                substitutions: ingredient.substitutions.map((substitution, substitutionIndex) => ({
-                  id: `substitution-${index + 1}-${substitutionIndex + 1}`,
-                  productId: substitution.productId,
-                  quantity: { value: substitution.quantity, unit: substitution.unit },
-                  status: "estimated" as const,
-                  provenance: { kind: "recipe_author" },
-                })),
-              }
-            : {}),
-        })),
+        ingredients: draft.ingredients.map((ingredient, index) => {
+          if (ingredient.kind === "recipe") return {
+            id: ingredient.id ?? uniqueId(`ingredient-${index + 1}`, usedIngredientIds),
+            kind: "recipe" as const,
+            recipeId: ingredient.recipeId,
+            recipeVersion: ingredient.recipeVersion,
+            servings: ingredient.servings,
+          };
+          const usedSubstitutionIds = new Set(ingredient.substitutions?.flatMap((item) => item.id ? [item.id] : []) ?? []);
+          return {
+            id: ingredient.id ?? uniqueId(`ingredient-${index + 1}`, usedIngredientIds),
+            kind: "product" as const,
+            productId: ingredient.productId,
+            quantity: { value: ingredient.quantity, unit: ingredient.unit },
+            ...(ingredient.substitutions?.length
+              ? {
+                  substitutions: ingredient.substitutions.map((substitution, substitutionIndex) => ({
+                    id: substitution.id ?? uniqueId(
+                      `substitution-${index + 1}-${substitutionIndex + 1}`,
+                      usedSubstitutionIds,
+                    ),
+                    productId: substitution.productId,
+                    quantity: { value: substitution.quantity, unit: substitution.unit },
+                    status: substitution.status ?? "estimated" as const,
+                    provenance: substitution.provenance ?? { kind: "recipe_author" },
+                  })),
+                }
+              : {}),
+          };
+        }),
       };
       const saved = await saveRecipeVersion(recipe);
-      const [nextRecipes, preview] = await Promise.all([
+      const [nextRecipes, definitions, preview] = await Promise.all([
         fetchRecipes(),
+        saved.recipe.ingredients.some((ingredient) => ingredient.kind === "recipe")
+          ? fetchRecipeVersionGraph(saved.recipe.id, saved.recipe.version)
+          : Promise.resolve([saved.recipe]),
         previewRecipeVersion(saved.recipe.id, saved.recipe.version, saved.recipe.servings),
       ]);
       if (generation !== preparationReadGeneration.current) {
@@ -1062,8 +1225,8 @@ function HouseholdApp(props: {
         return;
       }
       setRecipes(nextRecipes);
-      setRecipeDefinition(saved.recipe);
-      setNestedRecipeDefinitions([]);
+      setRecipeDefinition(definitions[0] ?? saved.recipe);
+      setNestedRecipeDefinitions(definitions.slice(1));
       setRecipePreview(preview);
       let suggestionsRefreshed = true;
       try {
@@ -1330,7 +1493,12 @@ function HouseholdApp(props: {
   if (screen === "cook") {
     return <CookScreen
       pantry={householdState.pantry}
-      movements={householdState.movements}
+      movements={[...householdState.movements, ...olderMovementHistory.movements]}
+      olderRecordedUseAvailable={householdState.movements.length >= 100 && olderMovementHistory.nextBeforeMovementId !== null}
+      olderRecordedUseLoading={olderMovementHistory.loading}
+      olderRecordedUseError={olderMovementHistory.error}
+      olderRecordedUseCount={olderMovementHistory.movements.length}
+      onLoadOlderRecordedUse={loadOlderHouseholdMovements}
       recipes={recipes}
       recipeSuggestions={recipeSuggestions}
       preparedDishes={preparedDishes}
@@ -1353,12 +1521,15 @@ function HouseholdApp(props: {
       message={actionFeedback.message}
       error={actionFeedback.error}
       onSaveRecipe={savePantryRecipe}
+      onLoadRecipeForEdit={(recipe) => fetchRecipeVersion(recipe.id, recipe.version)}
+      onLoadRecipeVersions={fetchRecipeVersions}
       onPreviewRecipe={previewSavedRecipe}
       onAddMissingToShopping={addPreviewedRecipeToShopping}
       onCookRecipe={cookPreviewedRecipe}
       onEatPreparedDish={recordPreparedDishMeal}
       onClosePreparedDish={closeActivePreparedDish}
       onFreezePreparedDish={freezeActivePreparedDish}
+      onRelocatePreparedDishLot={(lot, location) => void inventoryActions?.relocateLot(lot, location)}
       onViewPreparedDishHistory={viewPreparedDishHistory}
       onRefreshCook={refreshCookScreen}
       onBack={() => setScreen("kitchen")}
@@ -1387,8 +1558,8 @@ function HouseholdApp(props: {
       onOpenProductDetail={(productId) => void openProductDetail(productId, "stocktake")}
       onAnalyzePhotos={analyzeActiveStocktakePhotos}
       onResolveBarcode={resolveActiveStocktakeBarcode}
-      onChooseObservation={(viewType) => void stocktakeObservationActions.chooseObservation(viewType)}
-      onTakeObservation={(viewType) => void stocktakeObservationActions.takeObservation(viewType)}
+      onChooseObservation={(viewType, reanalyze) => void stocktakeObservationActions.chooseObservation(viewType, reanalyze)}
+      onTakeObservation={(viewType, reanalyze) => void stocktakeObservationActions.takeObservation(viewType, reanalyze)}
       onApply={() => void stocktakeActions?.apply()}
       onCancel={() => void stocktakeActions?.cancel()}
       onBack={() => setScreen("kitchen")}
@@ -1459,6 +1630,9 @@ function HouseholdApp(props: {
       onRefreshRecoveryEvidence={() => receiptReviewActions
         ? receiptReviewActions.refreshRecoveryEvidence()
         : Promise.resolve(false)}
+      onPollRecoveryEvidence={(signal) => receiptReviewActions
+        ? receiptReviewActions.pollRecoveryEvidence(signal)
+        : Promise.resolve(false)}
       onRetryRecoveryDetection={(photo) => receiptReviewActions
         ? receiptReviewActions.retryRecoveryPhotoDetection(photo)
         : Promise.resolve(false)}
@@ -1511,7 +1685,15 @@ function HouseholdApp(props: {
   if (screen === "history") {
     return <HistoryScreen
       matchingMetrics={null}
-      purchases={householdState.purchases}
+      purchases={purchaseHistoryPage.purchases ?? householdState.purchases}
+      purchaseSnapshotGeneration={purchaseSnapshotGeneration.current}
+      olderPurchasesAvailable={typeof purchaseHistoryPage.nextBeforePurchaseId === "string"}
+      olderPurchasesLoading={purchaseHistoryPage.loading && purchaseHistoryPage.nextBeforePurchaseId !== undefined}
+      olderPurchasesError={purchaseHistoryPage.nextBeforePurchaseId !== undefined ? purchaseHistoryPage.error : null}
+      onLoadOlderPurchases={loadOlderPurchaseHistory}
+      initialPurchasesLoading={purchaseHistoryPage.loading && purchaseHistoryPage.nextBeforePurchaseId === undefined}
+      initialPurchasesError={purchaseHistoryPage.nextBeforePurchaseId === undefined ? purchaseHistoryPage.error : null}
+      onRetryInitialPurchases={loadInitialPurchaseHistory}
       prices={householdState.prices}
       olderPricesAvailable={typeof priceHistoryPage.nextBeforePriceId === "string"}
       olderPricesLoading={priceHistoryPage.loading && priceHistoryPage.nextBeforePriceId !== undefined}
@@ -1520,7 +1702,12 @@ function HouseholdApp(props: {
       initialPricesLoading={priceHistoryPage.loading && priceHistoryPage.nextBeforePriceId === undefined}
       initialPricesError={priceHistoryPage.nextBeforePriceId === undefined ? priceHistoryPage.error : null}
       onRetryInitialPrices={loadInitialPriceHistory}
-      movements={householdState.movements}
+      movements={[...householdState.movements, ...olderMovementHistory.movements]}
+      olderMovementsAvailable={householdState.movements.length >= 100 && olderMovementHistory.nextBeforeMovementId !== null}
+      olderMovementsLoading={olderMovementHistory.loading}
+      olderMovementsError={olderMovementHistory.error}
+      olderMovementsCount={olderMovementHistory.movements.length}
+      onLoadOlderMovements={loadOlderHouseholdMovements}
       lotFocus={historyLotFocus}
       focusedMovements={lotMovementHistory && historyLotFocus
         && lotMovementHistory.lotId === historyLotFocus.lotId
@@ -1541,11 +1728,13 @@ function HouseholdApp(props: {
       }}
       shoppingIntents={shoppingIntents}
       linkedMovementIds={historyLinkedMovementIds}
+      replacementLinksError={historyLinksError}
+      onRetryReplacementLinks={() => void loadHistoryReplacementLinks()}
       busy={actionFeedback.busy}
       message={actionFeedback.message}
-      error={historyLinksError ?? (shoppingRecoveryNeeded
+      error={shoppingRecoveryNeeded
         ? "Shopping has queued changes. Review them in Kitchen before adding replacements."
-        : actionFeedback.error)}
+        : actionFeedback.error}
       onAddReplacement={shoppingRecoveryNeeded ? undefined : (movementId) => {
         setHistoryLinkedMovementIds(null);
         void shoppingActions.addFromDepletion(movementId).then(() => {
@@ -1553,6 +1742,8 @@ function HouseholdApp(props: {
         });
       }}
       onBack={() => {
+        ++purchaseHistoryRequestId.current;
+        purchaseHistoryLoadingRef.current = false;
         ++historyLinksRequestId.current;
         ++lotMovementRequestId.current;
         ++priceHistoryPageRequestId.current;

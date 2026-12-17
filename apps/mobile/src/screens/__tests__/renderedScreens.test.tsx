@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react-native";
-import { eur, type ReceiptLineCandidate, type StocktakeSession } from "@groceries/domain";
-import { AppState, SectionList, View } from "react-native";
+import { eur, type ReceiptLineCandidate, type RecipeDefinition, type StocktakeSession } from "@groceries/domain";
+import { AppState, ScrollView, SectionList, View } from "react-native";
 import type { MovementItem, PantryItem, PreparedDishDetail, PreparedDishSummary, PriceHistoryItem, ProductDetail, RecipePreview, ReviewDraft, ShoppingIntent } from "../../api";
 import type { OutboxRow, ReceiptSessionRow } from "../../localDb";
 import type { OutboxRecord } from "../../offline/outbox";
@@ -14,7 +14,7 @@ import { ReceiptIntakeScreen } from "../receiptIntakeScreen";
 import { ReceiptReviewScreen } from "../receiptReviewScreen";
 import { ReceiptQuantityEditor } from "../../receipts/review/receiptQuantityEditor";
 import { StocktakeScreen } from "../stocktakeScreen";
-import { CookScreen, deriveCookInputs, rankRecipeSuggestions } from "../cookScreen";
+import { CookScreen, deriveCookInputs, eligiblePriorUseMovements, rankRecipeSuggestions } from "../cookScreen";
 import { HouseholdTransferScreen } from "../householdTransferScreen";
 
 jest.mock("expo-camera", () => {
@@ -696,6 +696,160 @@ test("cook shows attributed history for partly eaten active dishes without closi
   expect(onViewPreparedDishHistory).toHaveBeenCalledTimes(3);
 });
 
+test("cook finds active prepared dishes by name, recipe, and storage without changing stock", () => {
+  const dish: PreparedDishSummary = {
+    preparationId: "dish-new", recipeId: "recipe-new", recipeVersion: 1,
+    recipeName: "Weeknight dinner", servings: 2, status: "exact",
+    outputProductId: "product-pasta", outputProductName: "Pasta bake",
+    outputLotId: "lot-pasta", outputQuantity: 3, unit: "piece", remaining: 2,
+    eaten: 1, location: "freezer", preparedAt: "2026-12-10T12:00:00.000Z",
+    preparedByMemberId: "member-a", active: true, explicitlyClosed: false,
+  };
+  const oldest: PreparedDishSummary = {
+    ...dish, preparationId: "dish-old", outputProductId: "product-soup",
+    outputProductName: "Soup leftovers", outputLotId: "lot-soup",
+    recipeName: "Lunch", location: "fridge", preparedAt: "2026-12-08T12:00:00.000Z",
+  };
+  const unassigned: PreparedDishSummary = {
+    ...dish, preparationId: "dish-unknown", outputProductId: "product-curry",
+    outputProductName: "Curry", outputLotId: "lot-curry",
+    recipeName: "Lunch", location: undefined, preparedAt: "2026-12-09T12:00:00.000Z",
+  };
+  const onEatPreparedDish = jest.fn();
+  const onFreezePreparedDish = jest.fn();
+  const onClosePreparedDish = jest.fn();
+  const baseProps: Parameters<typeof CookScreen>[0] = {
+    pantry: [], movements: [], recipes: [], preparedDishes: [dish, oldest, unassigned],
+    preview: null, selectedRecipeId: null, busy: false, message: null, error: null,
+    onSaveRecipe: jest.fn(), onPreviewRecipe: jest.fn(), onAddMissingToShopping: jest.fn(),
+    onCookRecipe: jest.fn(), onEatPreparedDish, onClosePreparedDish, onFreezePreparedDish,
+    onBack: jest.fn(),
+  };
+  render(<CookScreen {...baseProps} />);
+
+  expect(screen.getByText("Showing 3 of 3 active dishes")).toBeTruthy();
+  expect(screen.getAllByText(/^(Pasta bake|Soup leftovers|Curry)$/).map((text) => text.props.children))
+    .toEqual(["Pasta bake", "Soup leftovers", "Curry"]);
+  fireEvent.press(screen.getByRole("button", { name: "Sort active dishes by oldest preparation first" }));
+  expect(screen.getAllByText(/^(Pasta bake|Soup leftovers|Curry)$/).map((text) => text.props.children))
+    .toEqual(["Soup leftovers", "Curry", "Pasta bake"]);
+
+  fireEvent.changeText(screen.getByLabelText("Search active dishes"), "WEEKnight");
+  expect(screen.getByText("Pasta bake")).toBeTruthy();
+  expect(screen.queryByText("Soup leftovers")).toBeNull();
+  expect(screen.getByText("Showing 1 of 3 active dishes")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Show active dishes stored in fridge" }));
+  expect(screen.getByText("No active dishes match these filters.")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Ate all of Pasta bake" })).toBeNull();
+
+  fireEvent.press(screen.getByRole("button", { name: "Clear active dish filters" }));
+  expect(screen.getByLabelText("Search active dishes").props.value).toBe("");
+  expect(screen.getByText("Showing 3 of 3 active dishes")).toBeTruthy();
+  expect(screen.getAllByText(/^(Pasta bake|Soup leftovers|Curry)$/).map((text) => text.props.children))
+    .toEqual(["Pasta bake", "Soup leftovers", "Curry"]);
+  fireEvent.press(screen.getByRole("button", { name: "Show active dishes with unassigned storage" }));
+  expect(screen.getByText("Curry")).toBeTruthy();
+  expect(screen.queryByText("Pasta bake")).toBeNull();
+  expect(screen.getByText("Showing 1 of 3 active dishes")).toBeTruthy();
+
+  expect(onEatPreparedDish).not.toHaveBeenCalled();
+  expect(onFreezePreparedDish).not.toHaveBeenCalled();
+  expect(onClosePreparedDish).not.toHaveBeenCalled();
+});
+
+test("cook active dish filters reflect refreshed dishes without retaining a stale list", () => {
+  const dish: PreparedDishSummary = {
+    preparationId: "dish-active", recipeId: "recipe-1", recipeVersion: 1,
+    recipeName: "Lunch", servings: 1, status: "exact",
+    outputProductId: "product-1", outputProductName: "Rice bowl",
+    outputLotId: "lot-active", outputQuantity: 2, unit: "piece", remaining: 1,
+    eaten: 1, location: "fridge", preparedAt: "2026-12-08T12:00:00.000Z",
+    preparedByMemberId: "member-a", active: true, explicitlyClosed: false,
+  };
+  const props: Parameters<typeof CookScreen>[0] = {
+    pantry: [], movements: [], recipes: [], preparedDishes: [dish],
+    preview: null, selectedRecipeId: null, busy: false, message: null, error: null,
+    onSaveRecipe: jest.fn(), onPreviewRecipe: jest.fn(), onAddMissingToShopping: jest.fn(),
+    onCookRecipe: jest.fn(), onEatPreparedDish: jest.fn(), onClosePreparedDish: jest.fn(),
+    onFreezePreparedDish: jest.fn(), onBack: jest.fn(),
+  };
+  const view = render(<CookScreen {...props} />);
+  fireEvent.changeText(screen.getByLabelText("Search active dishes"), "rice");
+  expect(screen.getByText("Rice bowl")).toBeTruthy();
+
+  view.rerender(<CookScreen {...props} preparedDishes={[{ ...dish, active: false, remaining: 0 }]} />);
+  expect(screen.getByText("No active prepared dishes.")).toBeTruthy();
+  expect(screen.getByText("Rice bowl")).toBeTruthy(); // Still visible in completed history.
+  expect(screen.queryByRole("button", { name: "Ate all of Rice bowl" })).toBeNull();
+  expect(screen.queryByLabelText("Search active dishes")).toBeNull();
+  view.rerender(<CookScreen {...props} preparedDishes={[{ ...dish, outputProductName: "Vegetable rice" }]} />);
+  expect(screen.getByText("Vegetable rice")).toBeTruthy();
+});
+
+test("cook relocates only the matching prepared output lot and reflects pantry location refresh", () => {
+  const dish: PreparedDishSummary = {
+    preparationId: "dish-rice", recipeId: "recipe-rice", recipeVersion: 1,
+    recipeName: "Lunch", servings: 2, status: "exact",
+    outputProductId: "product-rice", outputProductName: "Rice bowl",
+    outputLotId: "lot-rice", outputQuantity: 3, unit: "piece", remaining: 2,
+    eaten: 1, location: "fridge", preparedAt: "2026-12-10T12:00:00.000Z",
+    preparedByMemberId: "member-a", active: true, explicitlyClosed: false,
+  };
+  const otherDish: PreparedDishSummary = {
+    ...dish, preparationId: "dish-other", outputProductName: "Rice bowl",
+    outputLotId: "lot-other", preparedAt: "2026-12-09T12:00:00.000Z",
+    location: "freezer",
+  };
+  const riceLot = { ...pantryItem(1), lotId: "lot-rice", productId: "product-rice", location: "fridge" };
+  const otherLot = { ...pantryItem(2), lotId: "lot-other", productId: "product-rice", location: "freezer" };
+  const onRelocatePreparedDishLot = jest.fn();
+  const onEatPreparedDish = jest.fn();
+  const onFreezePreparedDish = jest.fn();
+  const props: Parameters<typeof CookScreen>[0] = {
+    pantry: [otherLot, riceLot], movements: [], recipes: [], preparedDishes: [dish, otherDish],
+    preview: null, selectedRecipeId: null, busy: false, message: null, error: null,
+    onSaveRecipe: jest.fn(), onPreviewRecipe: jest.fn(), onAddMissingToShopping: jest.fn(),
+    onCookRecipe: jest.fn(), onEatPreparedDish, onClosePreparedDish: jest.fn(),
+    onFreezePreparedDish, onRelocatePreparedDishLot, onBack: jest.fn(),
+  };
+  const view = render(<CookScreen {...props} />);
+  const moveInput = () => screen.getByLabelText(
+    "Move remaining Rice bowl prepared 2026-12-10T12:00:00.000Z to location",
+  );
+  const moveButton = () => screen.getByRole("button", {
+    name: "Move remaining Rice bowl prepared 2026-12-10T12:00:00.000Z to selected location",
+  });
+
+  expect(moveButton()).toBeDisabled();
+  fireEvent.changeText(moveInput(), "  pantry  ");
+  fireEvent.press(moveButton());
+  expect(onRelocatePreparedDishLot).toHaveBeenCalledTimes(1);
+  expect(onRelocatePreparedDishLot).toHaveBeenCalledWith(riceLot, "pantry");
+  expect(onEatPreparedDish).not.toHaveBeenCalled();
+  expect(onFreezePreparedDish).not.toHaveBeenCalled();
+
+  view.rerender(<CookScreen {...props} pantry={[otherLot, { ...riceLot, location: "pantry" }]} />);
+  expect(screen.getByText("Stored · pantry")).toBeTruthy();
+  expect(moveButton()).toBeDisabled();
+  fireEvent.press(screen.getByRole("button", { name: "Show active dishes stored in pantry" }));
+  expect(screen.getByText("Showing 1 of 2 active dishes")).toBeTruthy();
+  fireEvent.changeText(moveInput(), "");
+  fireEvent.press(moveButton());
+  expect(onRelocatePreparedDishLot).toHaveBeenLastCalledWith(
+    { ...riceLot, location: "pantry" }, null,
+  );
+
+  view.rerender(<CookScreen {...props} pantry={[otherLot, { ...riceLot, location: undefined }]} />);
+  expect(screen.getByText("Showing 0 of 2 active dishes")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Clear active dish filters" }));
+  expect(screen.getByText("Stored · unspecified")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Show active dishes with unassigned storage" })).toBeTruthy();
+  expect(moveButton()).toBeDisabled();
+  view.rerender(<CookScreen {...props} pantry={[otherLot]} />);
+  expect(screen.queryByLabelText("Move remaining Rice bowl prepared 2026-12-10T12:00:00.000Z to location")).toBeNull();
+  expect(onRelocatePreparedDishLot).toHaveBeenCalledTimes(2);
+});
+
 test("cook completed-history search has accessible submit, clear, and distinct empty states", () => {
   const onSearchCompletedDishes = jest.fn();
   const props: Parameters<typeof CookScreen>[0] = {
@@ -879,6 +1033,56 @@ test("cook ranks stock-aware saved recipe suggestions and previews a selection",
   });
 });
 
+test("cook searches saved recipes across suggested and fallback previews", () => {
+  const ready = recipeSuggestionPreview("ready", "Ready bowl", 0);
+  const gap = recipeSuggestionPreview("gap", "Small gap", 1);
+  const onPreviewRecipe = jest.fn();
+  render(<CookScreen
+    pantry={[pantryItem(1)]}
+    movements={[]}
+    recipes={[
+      { id: "ready", version: 1, name: "Ready bowl", servings: 1 },
+      { id: "gap", version: 1, name: "Small gap", servings: 1 },
+      { id: "soup", version: 2, name: "Tomato soup", servings: 3 },
+    ]}
+    recipeSuggestions={[gap, ready]}
+    preparedDishes={[]}
+    preview={null}
+    selectedRecipeId={null}
+    busy={false}
+    message={null}
+    error={null}
+    onSaveRecipe={jest.fn()}
+    onLoadRecipeForEdit={jest.fn()}
+    onPreviewRecipe={onPreviewRecipe}
+    onAddMissingToShopping={jest.fn()}
+    onCookRecipe={jest.fn()}
+    onEatPreparedDish={jest.fn()}
+    onClosePreparedDish={jest.fn()}
+    onFreezePreparedDish={jest.fn()}
+    onBack={jest.fn()}
+  />);
+
+  const search = screen.getByLabelText("Search saved recipes");
+  fireEvent.changeText(search, " READY ");
+  expect(screen.getByRole("button", { name: "Edit recipe Ready bowl" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Preview Ready bowl" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Edit recipe Small gap" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Preview Small gap" })).toBeNull();
+
+  fireEvent.changeText(search, "SOUP");
+  fireEvent.press(screen.getByRole("button", { name: "Preview Tomato soup" }));
+  expect(onPreviewRecipe).toHaveBeenCalledWith({ id: "soup", version: 2, name: "Tomato soup", servings: 3 });
+  expect(screen.queryByRole("button", { name: "Preview Ready bowl" })).toBeNull();
+
+  fireEvent.changeText(search, "unmatched");
+  expect(screen.getByText("No saved recipes match this search.")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Edit recipe Tomato soup" })).toBeNull();
+  fireEvent.press(screen.getByRole("button", { name: "Clear recipe search" }));
+  expect(search.props.value).toBe("");
+  expect(screen.getByRole("button", { name: "Preview Small gap" })).toBeTruthy();
+});
+
 test("cook adds missing requirements to Shopping only from the current preview", () => {
   const preview = recipeSuggestionPreview("recipe-shopping", "Shopping bowl", 1);
   const scaledPreview = {
@@ -1024,6 +1228,641 @@ test("cook saves user-authored substitutions with pantry recipe ingredients", ()
       }],
     }],
   });
+});
+
+test("cook loads a specific saved recipe version for editing without losing units or substitution evidence", async () => {
+  const onSaveRecipe = jest.fn(async () => true);
+  const onLoadRecipeForEdit = jest.fn(async () => ({
+    id: "recipe-soup",
+    version: 3,
+    name: "Saved soup",
+    servings: 4,
+    ingredients: [{
+      id: "original-ingredient",
+      kind: "product" as const,
+      productId: "product-1",
+      quantity: { value: 0.5, unit: "kg" as const },
+      substitutions: [{
+        id: "original-substitution",
+        productId: "product-2",
+        quantity: { value: 125, unit: "g" as const },
+        status: "exact" as const,
+        provenance: { kind: "recipe_author" as const },
+      }],
+    }],
+  }));
+  render(<CookScreen
+    pantry={[pantryItem(1), pantryItem(2)]}
+    movements={[]}
+    recipes={[{ id: "recipe-soup", version: 3, name: "Saved soup", servings: 4 }]}
+    preparedDishes={[]}
+    preview={null}
+    selectedRecipeId={null}
+    busy={false}
+    message={null}
+    error={null}
+    onSaveRecipe={onSaveRecipe}
+    onLoadRecipeForEdit={onLoadRecipeForEdit}
+    onPreviewRecipe={jest.fn()}
+    onAddMissingToShopping={jest.fn()}
+    onCookRecipe={jest.fn()}
+    onEatPreparedDish={jest.fn()}
+    onClosePreparedDish={jest.fn()}
+    onFreezePreparedDish={jest.fn()}
+    onBack={jest.fn()}
+  />);
+
+  await act(async () => fireEvent.press(screen.getByRole("button", { name: "Edit recipe Saved soup" })));
+  expect(onLoadRecipeForEdit).toHaveBeenCalledWith({ id: "recipe-soup", version: 3, name: "Saved soup", servings: 4 });
+  expect(screen.getByLabelText("Recipe name").props.value).toBe("Saved soup");
+  expect(screen.getByLabelText("Recipe servings").props.value).toBe("4");
+  expect(screen.getByLabelText("Recipe ingredient 1 amount").props.value).toBe("0.5");
+  expect(screen.getByText("kg")).toBeTruthy();
+  expect(screen.getByText("g")).toBeTruthy();
+  fireEvent.changeText(screen.getByLabelText("Recipe name"), "Renamed soup");
+  await act(async () => fireEvent.press(screen.getByRole("button", { name: "Save recipe and preview" })));
+  expect(onSaveRecipe).toHaveBeenCalledWith({
+    editing: { id: "recipe-soup", version: 3 },
+    name: "Renamed soup",
+    servings: 4,
+    ingredients: [{
+      id: "original-ingredient",
+      productId: "product-1",
+      quantity: 0.5,
+      unit: "kg",
+      substitutions: [{
+        id: "original-substitution",
+        productId: "product-2",
+        quantity: 125,
+        unit: "g",
+        status: "exact",
+        provenance: { kind: "recipe_author" },
+      }],
+    }],
+  });
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Cancel recipe editing" })).toBeNull());
+});
+
+test("cook cancels pending edits and preserves nested recipe ingredients", async () => {
+  let resolveLoad!: (recipe: RecipeDefinition) => void;
+  const onLoadRecipeForEdit = jest.fn(() => new Promise<RecipeDefinition>((resolve) => { resolveLoad = resolve; }));
+  const props: Parameters<typeof CookScreen>[0] = {
+    pantry: [pantryItem(1)], movements: [],
+    recipes: [{ id: "recipe-a", version: 2, name: "Saved dinner", servings: 2 }],
+    preparedDishes: [], preview: null, selectedRecipeId: null,
+    busy: false, message: null, error: null,
+    onSaveRecipe: jest.fn(), onLoadRecipeForEdit,
+    onPreviewRecipe: jest.fn(), onAddMissingToShopping: jest.fn(), onCookRecipe: jest.fn(),
+    onEatPreparedDish: jest.fn(), onClosePreparedDish: jest.fn(), onFreezePreparedDish: jest.fn(),
+    onBack: jest.fn(),
+  };
+  render(<CookScreen {...props} />);
+  fireEvent.press(screen.getByRole("button", { name: "Edit recipe Saved dinner" }));
+  expect(screen.getByRole("button", { name: "Save recipe and preview" })).toBeDisabled();
+  fireEvent.press(screen.getByRole("button", { name: "Cancel recipe editing" }));
+  await act(async () => resolveLoad({
+    id: "recipe-a", version: 2, name: "Late reply", servings: 2,
+    ingredients: [{ id: "one", kind: "product", productId: "product-1", quantity: { value: 1, unit: "piece" } }],
+  }));
+  expect(screen.getByLabelText("Recipe name").props.value).toBe("Pantry recipe");
+  fireEvent.press(screen.getByRole("button", { name: "Edit recipe Saved dinner" }));
+  await act(async () => resolveLoad({
+    id: "recipe-a", version: 2, name: "Nested", servings: 2,
+    ingredients: [{ id: "nested", kind: "recipe", recipeId: "other", recipeVersion: 1, servings: 1 }],
+  }));
+  expect(screen.getByText("Selected · other · pinned version 1")).toBeTruthy();
+  expect(screen.getByLabelText("Recipe ingredient 1 saved recipe version").props.value).toBe("1");
+  expect(screen.getByLabelText("Recipe ingredient 1 saved recipe servings").props.value).toBe("1");
+  fireEvent.changeText(screen.getByLabelText("Recipe ingredient 1 saved recipe version"), "0");
+  expect(screen.getByRole("button", { name: "Save recipe and preview" })).toBeDisabled();
+  fireEvent.changeText(screen.getByLabelText("Recipe ingredient 1 saved recipe version"), "1");
+  fireEvent.changeText(screen.getByLabelText("Recipe ingredient 1 saved recipe servings"), "1.5");
+  fireEvent.press(screen.getByRole("button", { name: "Save recipe and preview" }));
+  expect(props.onSaveRecipe).toHaveBeenCalledWith({
+    editing: { id: "recipe-a", version: 2 }, name: "Nested", servings: 2,
+    ingredients: [{ id: "nested", kind: "recipe", recipeId: "other", recipeVersion: 1, servings: 1.5 }],
+  });
+  fireEvent.press(screen.getByRole("button", { name: "Edit recipe Saved dinner" }));
+  await act(async () => resolveLoad({
+    id: "recipe-a", version: 2, name: "Unavailable", servings: 2,
+    ingredients: [{ id: "missing", kind: "product", productId: "product-missing", quantity: { value: 1, unit: "piece" } }],
+  }));
+  expect(screen.getByLabelText("Recipe name").props.value).toBe("Unavailable");
+  expect(screen.getByText("Selected · product-missing")).toBeTruthy();
+  expect(screen.getByText("This ingredient is absent from current pantry stock. Keep it or choose a stocked product.")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Save recipe and preview" })).toBeEnabled();
+  fireEvent.press(screen.getByRole("button", { name: "Use Pantry item 1 as recipe ingredient 1" }));
+  expect(screen.getByText("Selected · Pantry item 1")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Save recipe and preview" }));
+  expect(props.onSaveRecipe).toHaveBeenCalledWith({
+    editing: { id: "recipe-a", version: 2 }, name: "Unavailable", servings: 2,
+    ingredients: [{ id: "missing", productId: "product-1", quantity: 1, unit: "piece" }],
+  });
+});
+
+test("cook creates a recipe from pinned saved-recipe ingredients without pantry stock", async () => {
+  const onSaveRecipe = jest.fn().mockResolvedValue(false);
+  render(<CookScreen
+    pantry={[]}
+    movements={[]}
+    recipes={[
+      { id: "roasted-veg", version: 3, name: "Roasted vegetables", servings: 4 },
+      { id: "rice-base", version: 2, name: "Rice base", servings: 6 },
+    ]}
+    preparedDishes={[]}
+    preview={null}
+    selectedRecipeId={null}
+    busy={false}
+    message={null}
+    error={null}
+    onSaveRecipe={onSaveRecipe}
+    onPreviewRecipe={jest.fn()}
+    onAddMissingToShopping={jest.fn()}
+    onCookRecipe={jest.fn()}
+    onEatPreparedDish={jest.fn()}
+    onClosePreparedDish={jest.fn()}
+    onFreezePreparedDish={jest.fn()}
+    onBack={jest.fn()}
+  />);
+
+  expect(screen.queryByText("Add pantry stock before saving a recipe.")).toBeNull();
+  fireEvent.press(screen.getByRole("button", { name: "Remove recipe ingredient 1" }));
+  fireEvent.press(screen.getByRole("button", { name: "Add saved recipe ingredient" }));
+  expect(screen.getByText("Selected · Roasted vegetables · pinned version 3")).toBeTruthy();
+  const versionInput = screen.getByLabelText("Recipe ingredient 1 saved recipe version");
+  fireEvent.changeText(versionInput, "3.5");
+  expect(screen.getByRole("button", { name: "Save recipe and preview" })).toBeDisabled();
+  fireEvent.changeText(versionInput, "3");
+  fireEvent.press(screen.getByRole("button", { name: "Use saved recipe Rice base as ingredient 1" }));
+  expect(screen.getByLabelText("Recipe ingredient 1 saved recipe version").props.value).toBe("2");
+  expect(screen.getByLabelText("Recipe ingredient 1 saved recipe servings").props.value).toBe("6");
+  fireEvent.changeText(screen.getByLabelText("Recipe ingredient 1 saved recipe servings"), "2.5");
+  fireEvent.press(screen.getByRole("button", { name: "Save recipe and preview" }));
+  expect(onSaveRecipe).toHaveBeenCalledWith({
+    name: "Pantry recipe", servings: 1,
+    ingredients: [{ kind: "recipe", recipeId: "rice-base", recipeVersion: 2, servings: 2.5 }],
+  });
+});
+
+test("cook discovers pinned historical versions and ignores stale version-list responses", async () => {
+  type Version = { id: string; version: number; name: string; servings: number };
+  let resolveFirst!: (versions: Version[]) => void;
+  const onLoadRecipeVersions = jest.fn((recipeId: string): Promise<Version[]> => {
+    if (recipeId === "first") return new Promise((resolve) => { resolveFirst = resolve; });
+    if (recipeId === "second") return Promise.resolve([
+      { id: "second", version: 4, name: "Second now", servings: 5 },
+      { id: "second", version: 1, name: "Second then", servings: 2 },
+    ]);
+    return Promise.reject(new Error("Unexpected recipe"));
+  });
+  const onSaveRecipe = jest.fn().mockResolvedValue(false);
+  render(<CookScreen
+    pantry={[]}
+    movements={[]}
+    recipes={[
+      { id: "first", version: 3, name: "First", servings: 3 },
+      { id: "second", version: 4, name: "Second", servings: 5 },
+    ]}
+    preparedDishes={[]}
+    preview={null}
+    selectedRecipeId={null}
+    busy={false}
+    message={null}
+    error={null}
+    onSaveRecipe={onSaveRecipe}
+    onLoadRecipeVersions={onLoadRecipeVersions}
+    onPreviewRecipe={jest.fn()}
+    onAddMissingToShopping={jest.fn()}
+    onCookRecipe={jest.fn()}
+    onEatPreparedDish={jest.fn()}
+    onClosePreparedDish={jest.fn()}
+    onFreezePreparedDish={jest.fn()}
+    onBack={jest.fn()}
+  />);
+
+  fireEvent.press(screen.getByRole("button", { name: "Remove recipe ingredient 1" }));
+  fireEvent.press(screen.getByRole("button", { name: "Add saved recipe ingredient" }));
+  fireEvent.press(screen.getByRole("button", { name: "Show saved versions for ingredient 1" }));
+  expect(screen.getByText("Loading versions…")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Use saved recipe Second as ingredient 1" }));
+  await act(async () => resolveFirst([{ id: "first", version: 3, name: "First", servings: 3 }]));
+  expect(screen.queryByRole("button", { name: "Use saved recipe version 3 for ingredient 1" })).toBeNull();
+
+  await act(async () => fireEvent.press(screen.getByRole("button", { name: "Show saved versions for ingredient 1" })));
+  expect(onLoadRecipeVersions).toHaveBeenLastCalledWith("second");
+  expect(screen.getByText("Version 4 · Second now · 5 servings ✓")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Use saved recipe version 1 for ingredient 1" }));
+  expect(screen.getByLabelText("Recipe ingredient 1 saved recipe version").props.value).toBe("1");
+  expect(screen.getByLabelText("Recipe ingredient 1 saved recipe servings").props.value).toBe("5");
+  fireEvent.press(screen.getByRole("button", { name: "Save recipe and preview" }));
+  expect(onSaveRecipe).toHaveBeenCalledWith({
+    name: "Pantry recipe", servings: 1,
+    ingredients: [{ kind: "recipe", recipeId: "second", recipeVersion: 1, servings: 5 }],
+  });
+});
+
+test("cook shows missing pinned versions and allows retry after a failed version lookup", async () => {
+  const onLoadRecipeVersions = jest.fn()
+    .mockRejectedValueOnce(new Error("History temporarily unavailable"))
+    .mockResolvedValueOnce([{ id: "first", version: 2, name: "Available", servings: 1 }]);
+  render(<CookScreen
+    pantry={[]}
+    movements={[]}
+    recipes={[{ id: "first", version: 3, name: "First", servings: 3 }]}
+    preparedDishes={[]}
+    preview={null}
+    selectedRecipeId={null}
+    busy={false}
+    message={null}
+    error={null}
+    onSaveRecipe={jest.fn()}
+    onLoadRecipeVersions={onLoadRecipeVersions}
+    onPreviewRecipe={jest.fn()}
+    onAddMissingToShopping={jest.fn()}
+    onCookRecipe={jest.fn()}
+    onEatPreparedDish={jest.fn()}
+    onClosePreparedDish={jest.fn()}
+    onFreezePreparedDish={jest.fn()}
+    onBack={jest.fn()}
+  />);
+  fireEvent.press(screen.getByRole("button", { name: "Remove recipe ingredient 1" }));
+  fireEvent.press(screen.getByRole("button", { name: "Add saved recipe ingredient" }));
+  await act(async () => fireEvent.press(screen.getByRole("button", { name: "Show saved versions for ingredient 1" })));
+  expect(screen.getByText("History temporarily unavailable")).toBeTruthy();
+  await act(async () => fireEvent.press(screen.getByRole("button", { name: "Show saved versions for ingredient 1" })));
+  expect(screen.getByText("The pinned version is absent from the saved version list. Choose an available version or check the number.")).toBeTruthy();
+  expect(screen.getByLabelText("Recipe ingredient 1 saved recipe version").props.value).toBe("3");
+});
+
+test("cook copies nested recipes with pinned references and fresh ingredient identities", async () => {
+  const onSaveRecipe = jest.fn().mockResolvedValue(false);
+  render(<CookScreen
+    pantry={[]}
+    movements={[]}
+    recipes={[
+      { id: "parent", version: 3, name: "Dinner", servings: 2 },
+      { id: "child", version: 5, name: "Sauce", servings: 4 },
+    ]}
+    preparedDishes={[]}
+    preview={null}
+    selectedRecipeId={null}
+    busy={false}
+    message={null}
+    error={null}
+    onSaveRecipe={onSaveRecipe}
+    onLoadRecipeForEdit={jest.fn().mockResolvedValue({
+      id: "parent", version: 3, name: "Dinner", servings: 2,
+      ingredients: [{ id: "sauce-reference", kind: "recipe", recipeId: "child", recipeVersion: 2, servings: 1.5 }],
+    })}
+    onPreviewRecipe={jest.fn()}
+    onAddMissingToShopping={jest.fn()}
+    onCookRecipe={jest.fn()}
+    onEatPreparedDish={jest.fn()}
+    onClosePreparedDish={jest.fn()}
+    onFreezePreparedDish={jest.fn()}
+    onBack={jest.fn()}
+  />);
+
+  await act(async () => fireEvent.press(screen.getByRole("button", { name: "Copy recipe Dinner" })));
+  expect(screen.getByText("Selected · Sauce · pinned version 2")).toBeTruthy();
+  expect(screen.getByLabelText("Recipe ingredient 1 saved recipe servings").props.value).toBe("1.5");
+  fireEvent.press(screen.getByRole("button", { name: "Save recipe and preview" }));
+  expect(onSaveRecipe).toHaveBeenCalledWith({
+    creatingId: expect.stringMatching(/^mobile:recipe-copy:/),
+    name: "Dinner (copy)", servings: 2,
+    ingredients: [{ kind: "recipe", recipeId: "child", recipeVersion: 2, servings: 1.5 }],
+  });
+});
+
+test("cook retains saved ingredient and substitution references when their products are out of stock", async () => {
+  const onSaveRecipe = jest.fn().mockResolvedValue(false);
+  render(<CookScreen
+    pantry={[]}
+    movements={[]}
+    recipes={[{ id: "recipe-old", version: 5, name: "Old favorites", servings: 2 }]}
+    preparedDishes={[]}
+    preview={null}
+    selectedRecipeId={null}
+    busy={false}
+    message={null}
+    error={null}
+    onSaveRecipe={onSaveRecipe}
+    onLoadRecipeForEdit={jest.fn().mockResolvedValue({
+      id: "recipe-old", version: 5, name: "Old favorites", servings: 2,
+      ingredients: [{
+        id: "saved-ingredient", kind: "product", productId: "missing-primary",
+        quantity: { value: 0.5, unit: "kg" },
+        substitutions: [{
+          id: "saved-substitution", productId: "missing-alternative",
+          quantity: { value: 125, unit: "g" }, status: "exact",
+          provenance: { kind: "recipe_author" },
+        }],
+      }],
+    })}
+    onPreviewRecipe={jest.fn()}
+    onAddMissingToShopping={jest.fn()}
+    onCookRecipe={jest.fn()}
+    onEatPreparedDish={jest.fn()}
+    onClosePreparedDish={jest.fn()}
+    onFreezePreparedDish={jest.fn()}
+    onBack={jest.fn()}
+  />);
+
+  expect(screen.getByText("No stocked products are available. You can keep existing ingredients or use a saved recipe.")).toBeTruthy();
+  await act(async () => fireEvent.press(screen.getByRole("button", { name: "Edit recipe Old favorites" })));
+  expect(screen.getByText("No stocked products are available. You can keep existing ingredients or use a saved recipe.")).toBeTruthy();
+  expect(screen.getByText("Selected · missing-primary")).toBeTruthy();
+  expect(screen.getByText("Selected · missing-alternative")).toBeTruthy();
+  expect(screen.getByText("This substitution is absent from current pantry stock. Keep it or choose a stocked product.")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Save recipe and preview" })).toBeEnabled();
+  fireEvent.changeText(screen.getByLabelText("Recipe name"), "Updated favorites");
+  await act(async () => fireEvent.press(screen.getByRole("button", { name: "Save recipe and preview" })));
+  expect(onSaveRecipe).toHaveBeenCalledWith({
+    editing: { id: "recipe-old", version: 5 }, name: "Updated favorites", servings: 2,
+    ingredients: [{
+      id: "saved-ingredient", productId: "missing-primary", quantity: 0.5, unit: "kg",
+      substitutions: [{
+        id: "saved-substitution", productId: "missing-alternative",
+        quantity: 125, unit: "g", status: "exact", provenance: { kind: "recipe_author" },
+      }],
+    }],
+  });
+});
+
+test("cook restores any earlier saved recipe version as a new latest revision", async () => {
+  const onSaveRecipe = jest.fn(async () => true);
+  const onLoadRecipeForEdit = jest.fn(async () => ({
+    id: "recipe-soup", version: 2, name: "Original soup", servings: 5,
+    ingredients: [{
+      id: "historical-ingredient", kind: "product" as const, productId: "retired-product",
+      quantity: { value: 0.75, unit: "kg" as const },
+      substitutions: [{
+        id: "historical-substitution", productId: "retired-substitute",
+        quantity: { value: 200, unit: "g" as const }, status: "exact" as const,
+        provenance: { kind: "recipe_author" as const },
+      }],
+    }],
+  }));
+  render(<CookScreen
+    pantry={[]}
+    movements={[]}
+    recipes={[{ id: "recipe-soup", version: 4, name: "Modern soup", servings: 3 }]}
+    preparedDishes={[]}
+    preview={null}
+    selectedRecipeId={null}
+    busy={false}
+    message={null}
+    error={null}
+    onSaveRecipe={onSaveRecipe}
+    onLoadRecipeForEdit={onLoadRecipeForEdit}
+    onPreviewRecipe={jest.fn()}
+    onAddMissingToShopping={jest.fn()}
+    onCookRecipe={jest.fn()}
+    onEatPreparedDish={jest.fn()}
+    onClosePreparedDish={jest.fn()}
+    onFreezePreparedDish={jest.fn()}
+    onBack={jest.fn()}
+  />);
+
+  fireEvent.press(screen.getByRole("button", { name: "Browse versions of Modern soup" }));
+  const versionInput = screen.getByLabelText("Earlier version of Modern soup");
+  expect(versionInput.props.value).toBe("3");
+  expect(screen.getByText(/Saving it creates version 5/)).toBeTruthy();
+  fireEvent.changeText(versionInput, "4");
+  expect(screen.getByRole("button", { name: "Load earlier version of Modern soup" })).toBeDisabled();
+  fireEvent.changeText(versionInput, "0");
+  expect(screen.getByRole("button", { name: "Load earlier version of Modern soup" })).toBeDisabled();
+  fireEvent.changeText(versionInput, "1.5");
+  expect(screen.getByRole("button", { name: "Load earlier version of Modern soup" })).toBeDisabled();
+  fireEvent.changeText(versionInput, "2");
+  await act(async () => fireEvent.press(screen.getByRole("button", { name: "Load earlier version of Modern soup" })));
+  expect(onLoadRecipeForEdit).toHaveBeenCalledWith({ id: "recipe-soup", version: 2, name: "Modern soup", servings: 3 });
+  expect(screen.getByText("Restore Modern soup · version 2 into version 5")).toBeTruthy();
+  expect(screen.getByLabelText("Recipe name").props.value).toBe("Original soup");
+  expect(screen.getByLabelText("Recipe servings").props.value).toBe("5");
+  expect(screen.getByText("Selected · retired-product")).toBeTruthy();
+  expect(screen.getByText("Selected · retired-substitute")).toBeTruthy();
+  await act(async () => fireEvent.press(screen.getByRole("button", { name: "Save recipe and preview" })));
+  expect(onSaveRecipe).toHaveBeenCalledWith({
+    editing: { id: "recipe-soup", version: 4 }, name: "Original soup", servings: 5,
+    ingredients: [{
+      id: "historical-ingredient", productId: "retired-product", quantity: 0.75, unit: "kg",
+      substitutions: [{
+        id: "historical-substitution", productId: "retired-substitute", quantity: 200, unit: "g",
+        status: "exact", provenance: { kind: "recipe_author" },
+      }],
+    }],
+  });
+  await waitFor(() => expect(screen.queryByText("Restore Modern soup · version 2 into version 5")).toBeNull());
+  expect(screen.queryByLabelText("Earlier version of Modern soup")).toBeNull();
+  expect(screen.getByText("No stocked products are available. You can keep existing ingredients or use a saved recipe.")).toBeTruthy();
+});
+
+test("cook discovers sparse historical recipe versions and restores a chosen revision", async () => {
+  const recipe = { id: "recipe-soup", version: 4, name: "Modern soup", servings: 3 };
+  const onLoadRecipeVersions = jest.fn().mockResolvedValue([
+    recipe,
+    { ...recipe, version: 2, name: "Family soup", servings: 5 },
+    { ...recipe, version: 1, name: "First soup", servings: 2 },
+  ]);
+  const onLoadRecipeForEdit = jest.fn().mockResolvedValue({
+    id: recipe.id, version: 1, name: "First soup", servings: 2,
+    ingredients: [{
+      id: "historical-ingredient", kind: "product", productId: "retired-product",
+      quantity: { value: 1, unit: "piece" },
+    }],
+  });
+  const onSaveRecipe = jest.fn().mockResolvedValue(true);
+  render(<CookScreen
+    pantry={[]} movements={[]} recipes={[recipe]} preparedDishes={[]}
+    preview={null} selectedRecipeId={null} busy={false} message={null} error={null}
+    onSaveRecipe={onSaveRecipe}
+    onLoadRecipeForEdit={onLoadRecipeForEdit}
+    onLoadRecipeVersions={onLoadRecipeVersions}
+    onPreviewRecipe={jest.fn()} onAddMissingToShopping={jest.fn()}
+    onCookRecipe={jest.fn()} onEatPreparedDish={jest.fn()}
+    onClosePreparedDish={jest.fn()} onFreezePreparedDish={jest.fn()} onBack={jest.fn()}
+  />);
+
+  fireEvent.press(screen.getByRole("button", { name: "Browse versions of Modern soup" }));
+  expect(screen.getByText("Loading earlier recipe versions…")).toBeTruthy();
+  await waitFor(() => expect(screen.getByRole("button", { name: "Restore version 2 of Modern soup" })).toBeTruthy());
+  expect(onLoadRecipeVersions).toHaveBeenCalledWith("recipe-soup");
+  expect(screen.queryByRole("button", { name: "Restore version 4 of Modern soup" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Restore version 3 of Modern soup" })).toBeNull();
+  expect(screen.getByText("Version 2 · Family soup · 5 servings ✓")).toBeTruthy();
+  fireEvent.changeText(screen.getByLabelText("Earlier version of Modern soup"), "3");
+  expect(screen.getByText("That earlier version is absent from the saved version list.")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Load earlier version of Modern soup" })).toBeDisabled();
+  fireEvent.press(screen.getByRole("button", { name: "Restore version 1 of Modern soup" }));
+  expect(screen.getByText("Version 1 · First soup · 2 servings ✓")).toBeTruthy();
+  expect(screen.getByLabelText("Earlier version of Modern soup").props.value).toBe("1");
+  await act(async () => fireEvent.press(screen.getByRole("button", { name: "Load earlier version of Modern soup" })));
+  expect(onLoadRecipeForEdit).toHaveBeenCalledWith({ ...recipe, version: 1 });
+  expect(screen.getByText("Restore Modern soup · version 1 into version 5")).toBeTruthy();
+  await act(async () => fireEvent.press(screen.getByRole("button", { name: "Save recipe and preview" })));
+  expect(onSaveRecipe).toHaveBeenCalledWith({
+    editing: { id: "recipe-soup", version: 4 }, name: "First soup", servings: 2,
+    ingredients: [{
+      id: "historical-ingredient", productId: "retired-product", quantity: 1, unit: "piece",
+    }],
+  });
+});
+
+test("cook retries failed restoration history without losing manual entry", async () => {
+  const recipe = { id: "recipe-soup", version: 4, name: "Modern soup", servings: 3 };
+  const onLoadRecipeVersions = jest.fn()
+    .mockRejectedValueOnce(new Error("Offline"))
+    .mockResolvedValue([{ ...recipe, version: 2, name: "Family soup" }]);
+  render(<CookScreen
+    pantry={[]} movements={[]} recipes={[recipe]} preparedDishes={[]}
+    preview={null} selectedRecipeId={null} busy={false} message={null} error={null}
+    onSaveRecipe={jest.fn()} onLoadRecipeForEdit={jest.fn()} onLoadRecipeVersions={onLoadRecipeVersions}
+    onPreviewRecipe={jest.fn()} onAddMissingToShopping={jest.fn()}
+    onCookRecipe={jest.fn()} onEatPreparedDish={jest.fn()}
+    onClosePreparedDish={jest.fn()} onFreezePreparedDish={jest.fn()} onBack={jest.fn()}
+  />);
+  fireEvent.press(screen.getByRole("button", { name: "Browse versions of Modern soup" }));
+  await waitFor(() => expect(screen.getByText("Could not load earlier versions. Offline")).toBeTruthy());
+  fireEvent.changeText(screen.getByLabelText("Earlier version of Modern soup"), "2");
+  expect(screen.getByRole("button", { name: "Load earlier version of Modern soup" })).toBeEnabled();
+  fireEvent.press(screen.getByRole("button", { name: "Retry earlier versions of Modern soup" }));
+  await waitFor(() => expect(screen.getByText("Version 2 · Family soup · 3 servings ✓")).toBeTruthy());
+  expect(onLoadRecipeVersions).toHaveBeenCalledTimes(2);
+  expect(screen.queryByText("Could not load earlier versions. Offline")).toBeNull();
+});
+
+test("cook discards obsolete restoration version responses after switching or hiding recipes", async () => {
+  const recipes = [
+    { id: "recipe-a", version: 4, name: "Soup A", servings: 3 },
+    { id: "recipe-b", version: 3, name: "Soup B", servings: 2 },
+  ];
+  const pending: Record<string, (versions: typeof recipes) => void> = {};
+  const onLoadRecipeVersions = jest.fn((recipeId: string) => new Promise<typeof recipes>((resolve) => {
+    pending[recipeId] = resolve;
+  }));
+  render(<CookScreen
+    pantry={[]} movements={[]} recipes={recipes} preparedDishes={[]}
+    preview={null} selectedRecipeId={null} busy={false} message={null} error={null}
+    onSaveRecipe={jest.fn()} onLoadRecipeForEdit={jest.fn()} onLoadRecipeVersions={onLoadRecipeVersions}
+    onPreviewRecipe={jest.fn()} onAddMissingToShopping={jest.fn()}
+    onCookRecipe={jest.fn()} onEatPreparedDish={jest.fn()}
+    onClosePreparedDish={jest.fn()} onFreezePreparedDish={jest.fn()} onBack={jest.fn()}
+  />);
+  fireEvent.press(screen.getByRole("button", { name: "Browse versions of Soup A" }));
+  fireEvent.press(screen.getByRole("button", { name: "Browse versions of Soup B" }));
+  await act(async () => pending["recipe-b"]([{ ...recipes[1], version: 1 }]));
+  expect(screen.getByText("Version 1 · Soup B · 2 servings ✓")).toBeTruthy();
+  await act(async () => pending["recipe-a"]([{ ...recipes[0], version: 2 }]));
+  expect(screen.getByText("Version 1 · Soup B · 2 servings ✓")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Restore version 2 of Soup A" })).toBeNull();
+  fireEvent.press(screen.getByRole("button", { name: "Browse versions of Soup A" }));
+  fireEvent.press(screen.getByRole("button", { name: "Browse versions of Soup A" }));
+  await act(async () => pending["recipe-a"]([{ ...recipes[0], version: 3 }]));
+  expect(screen.queryByLabelText("Earlier version of Soup A")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Restore version 3 of Soup A" })).toBeNull();
+});
+
+test("cook copies saved recipes into a separate identity while preserving unavailable ingredients", async () => {
+  const onSaveRecipe = jest.fn().mockResolvedValue(false);
+  const onLoadRecipeForEdit = jest.fn().mockResolvedValue({
+    id: "recipe-old", version: 5, name: "Old favorites", servings: 2,
+    ingredients: [{
+      id: "saved-ingredient", kind: "product", productId: "missing-primary",
+      quantity: { value: 0.5, unit: "kg" },
+      substitutions: [{
+        id: "saved-substitution", productId: "missing-alternative",
+        quantity: { value: 125, unit: "g" }, status: "exact",
+        provenance: { kind: "recipe_author" },
+      }],
+    }],
+  });
+  render(<CookScreen
+    pantry={[]}
+    movements={[]}
+    recipes={[{ id: "recipe-old", version: 5, name: "Old favorites", servings: 2 }]}
+    preparedDishes={[]}
+    preview={null}
+    selectedRecipeId={null}
+    busy={false}
+    message={null}
+    error={null}
+    onSaveRecipe={onSaveRecipe}
+    onLoadRecipeForEdit={onLoadRecipeForEdit}
+    onPreviewRecipe={jest.fn()}
+    onAddMissingToShopping={jest.fn()}
+    onCookRecipe={jest.fn()}
+    onEatPreparedDish={jest.fn()}
+    onClosePreparedDish={jest.fn()}
+    onFreezePreparedDish={jest.fn()}
+    onBack={jest.fn()}
+  />);
+
+  await act(async () => fireEvent.press(screen.getByRole("button", { name: "Copy recipe Old favorites" })));
+  expect(onLoadRecipeForEdit).toHaveBeenCalledWith({ id: "recipe-old", version: 5, name: "Old favorites", servings: 2 });
+  expect(screen.getByText("Copy Old favorites as a new recipe")).toBeTruthy();
+  expect(screen.getByLabelText("Recipe name").props.value).toBe("Old favorites (copy)");
+  expect(screen.getByLabelText("Recipe servings").props.value).toBe("2");
+  expect(screen.getByLabelText("Recipe ingredient 1 amount").props.value).toBe("0.5");
+  expect(screen.getByText("Selected · missing-primary")).toBeTruthy();
+  expect(screen.getByText("Selected · missing-alternative")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Save recipe and preview" })).toBeEnabled();
+  await act(async () => fireEvent.press(screen.getByRole("button", { name: "Save recipe and preview" })));
+  expect(onSaveRecipe).toHaveBeenCalledWith({
+    creatingId: expect.stringMatching(/^mobile:recipe-copy:/),
+    name: "Old favorites (copy)", servings: 2,
+    ingredients: [{
+      productId: "missing-primary", quantity: 0.5, unit: "kg",
+      substitutions: [{
+        productId: "missing-alternative", quantity: 125, unit: "g",
+        status: "exact", provenance: { kind: "recipe_author" },
+      }],
+    }],
+  });
+  await act(async () => fireEvent.press(screen.getByRole("button", { name: "Save recipe and preview" })));
+  expect(onSaveRecipe.mock.calls[1][0].creatingId).toBe(onSaveRecipe.mock.calls[0][0].creatingId);
+  fireEvent.press(screen.getByRole("button", { name: "Cancel recipe editing" }));
+  expect(screen.queryByText("Copy Old favorites as a new recipe")).toBeNull();
+  expect(screen.getByText("No stocked products are available. You can keep existing ingredients or use a saved recipe.")).toBeTruthy();
+});
+
+test("cook can save a stocked recipe copy and return to new recipe creation", async () => {
+  const onSaveRecipe = jest.fn().mockResolvedValue(true);
+  render(<CookScreen
+    pantry={[pantryItem(1), pantryItem(2)]}
+    movements={[]}
+    recipes={[{ id: "recipe-old", version: 2, name: "Saved soup", servings: 3 }]}
+    preparedDishes={[]}
+    preview={null}
+    selectedRecipeId={null}
+    busy={false}
+    message={null}
+    error={null}
+    onSaveRecipe={onSaveRecipe}
+    onLoadRecipeForEdit={jest.fn().mockResolvedValue({
+      id: "recipe-old", version: 2, name: "Saved soup", servings: 3,
+      ingredients: [{ id: "old-ingredient", kind: "product", productId: "product-1", quantity: { value: 2, unit: "kg" } }],
+    })}
+    onPreviewRecipe={jest.fn()}
+    onAddMissingToShopping={jest.fn()}
+    onCookRecipe={jest.fn()}
+    onEatPreparedDish={jest.fn()}
+    onClosePreparedDish={jest.fn()}
+    onFreezePreparedDish={jest.fn()}
+    onBack={jest.fn()}
+  />);
+
+  await act(async () => fireEvent.press(screen.getByRole("button", { name: "Copy recipe Saved soup" })));
+  fireEvent.press(screen.getByRole("button", { name: "Use Pantry item 2 as recipe ingredient 1" }));
+  expect(screen.getByText("Selected · Pantry item 2")).toBeTruthy();
+  await act(async () => fireEvent.press(screen.getByRole("button", { name: "Save recipe and preview" })));
+  expect(onSaveRecipe).toHaveBeenCalledWith({
+    creatingId: expect.stringMatching(/^mobile:recipe-copy:/),
+    name: "Saved soup (copy)", servings: 3,
+    ingredients: [{ productId: "product-2", quantity: 2, unit: "piece" }],
+  });
+  await waitFor(() => expect(screen.queryByText("Copy Saved soup as a new recipe")).toBeNull());
+  expect(screen.getByLabelText("Recipe name").props.value).toBe("Pantry recipe");
 });
 
 test("cook reviews deterministic lot deductions before committing", () => {
@@ -1663,6 +2502,7 @@ test("cook exposes stored substitutions from nested recipe ingredients", () => {
 
 test("cook can link prior ingredient use and deduct only the remaining amount from current stock", () => {
   const onCookRecipe = jest.fn();
+  const onLoadOlderRecordedUse = jest.fn();
   const pantry = [pantryItem(1)];
   const priorUse = {
     id: "movement-prior-use",
@@ -1689,6 +2529,23 @@ test("cook can link prior ingredient use and deduct only the remaining amount fr
     quantity: 0.5,
     reversesMovementId: reversedUse.id,
   };
+  const mealUse = {
+    ...priorUse,
+    id: "movement-meal",
+    reason: "prepared_dish_meal" as const,
+    occurredAt: "2026-11-25T18:05:00.000Z",
+  };
+  const linkedUse = {
+    ...priorUse,
+    id: "movement-linked",
+    occurredAt: "2026-11-25T18:07:00.000Z",
+    linkedPreparationId: "preparation-other",
+  };
+  const futureUse = { ...priorUse, id: "movement-future", occurredAt: "2099-01-01T00:00:00.000Z" };
+  const invalidDateUse = { ...priorUse, id: "movement-invalid-date", occurredAt: "invalid" };
+  const olderUse = { ...priorUse, id: "movement-older-use", occurredAt: "2026-11-20T18:00:00.000Z" };
+  const backdatedReversedUse = { ...olderUse, id: "movement-backdated-reversed", isReversed: true };
+  const movements = [priorUse, reversal, reversedUse, mealUse, linkedUse, futureUse, invalidDateUse];
   const preview = {
     recipe: { id: "recipe-linked", version: 1, name: "Linked bowl" },
     servings: 1,
@@ -1720,7 +2577,9 @@ test("cook can link prior ingredient use and deduct only the remaining amount fr
   const view = render(
     <CookScreen
       pantry={pantry}
-      movements={[priorUse, reversal, reversedUse]}
+      movements={movements}
+      olderRecordedUseAvailable
+      onLoadOlderRecordedUse={onLoadOlderRecordedUse}
       recipes={[{ id: "recipe-linked", version: 1, name: "Linked bowl", servings: 1 }]}
       preparedDishes={[]}
       preview={preview}
@@ -1739,9 +2598,31 @@ test("cook can link prior ingredient use and deduct only the remaining amount fr
     />,
   );
 
+  fireEvent.press(screen.getByRole("button", { name: "Load older recorded use" }));
+  expect(onLoadOlderRecordedUse).toHaveBeenCalledTimes(1);
+
   expect(screen.queryByRole("button", {
     name: `Link prior use of 0.5× ${reversedUse.displayName} from ${reversedUse.occurredAt}`,
   })).toBeNull();
+  for (const ineligible of [mealUse, linkedUse, futureUse, invalidDateUse]) {
+    expect(screen.queryByRole("button", {
+      name: `Link prior use of 0.5× ${ineligible.displayName} from ${ineligible.occurredAt}`,
+    })).toBeNull();
+  }
+  const demand = preview.availability.demands[0];
+  const preparationTime = Date.parse("2026-11-25T18:30:00.000Z");
+  expect(eligiblePriorUseMovements(demand, movements, preparationTime).map((movement) => movement.id))
+    .toEqual([priorUse.id]);
+  expect(eligiblePriorUseMovements(demand, [...movements, backdatedReversedUse], preparationTime).map((movement) => movement.id))
+    .toEqual([priorUse.id]);
+  expect(deriveCookInputs(preview, pantry, [...movements, backdatedReversedUse], {
+    [JSON.stringify(demand.ingredientPath)]: backdatedReversedUse.id,
+  }, preparationTime)).toBeNull();
+  for (const ineligible of [reversedUse, mealUse, linkedUse, futureUse, invalidDateUse]) {
+    expect(deriveCookInputs(preview, pantry, movements, {
+      [JSON.stringify(demand.ingredientPath)]: ineligible.id,
+    }, preparationTime)).toBeNull();
+  }
   fireEvent.press(screen.getByRole("button", {
     name: `Link prior use of 0.5× ${priorUse.displayName} from ${priorUse.occurredAt}`,
   }));
@@ -1763,7 +2644,9 @@ test("cook can link prior ingredient use and deduct only the remaining amount fr
   view.rerender(
     <CookScreen
       pantry={pantry}
-      movements={[priorUse, reversal, reversedUse]}
+      movements={[priorUse, reversal, reversedUse, olderUse]}
+      olderRecordedUseCount={1}
+      olderRecordedUseAvailable={false}
       recipes={[{ id: "recipe-linked", version: 1, name: "Linked bowl", servings: 1 }]}
       preparedDishes={[]}
       preview={{ ...preview }}
@@ -1785,6 +2668,16 @@ test("cook can link prior ingredient use and deduct only the remaining amount fr
   expect(screen.getByRole("button", {
     name: `Link prior use of 0.5× ${priorUse.displayName} from ${priorUse.occurredAt}`,
   })).toBeTruthy();
+  expect(screen.getByText("1 older history movement loaded for ingredient selection.")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Load older recorded use" })).toBeNull();
+  fireEvent.press(screen.getByRole("button", {
+    name: `Link prior use of 0.5× ${olderUse.displayName} from ${olderUse.occurredAt}`,
+  }));
+  fireEvent.press(screen.getByRole("button", { name: "Cook Linked bowl" }));
+  expect(onCookRecipe).toHaveBeenLastCalledWith(expect.anything(), [
+    { ingredientPath: ["ingredient-1"], linkedMovementId: olderUse.id },
+    { ingredientPath: ["ingredient-1"], lotId: pantry[0].lotId, expectedRemaining: pantry[0].remaining, quantity: 0.5, unit: "piece" },
+  ]);
 });
 
 test("cook allocation accumulates repeated use of one lot across demands", () => {
@@ -2193,7 +3086,6 @@ test("kitchen refreshes its attention count when the app resumes after midnight"
     now: new Date(2027, 0, 1, 23, 58),
     doNotFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "setImmediate", "clearImmediate", "requestAnimationFrame", "cancelAnimationFrame", "queueMicrotask", "nextTick", "performance"],
   });
-  const originalAddEventListener = AppState.addEventListener;
   const listenerSpy = jest.spyOn(AppState, "addEventListener");
   let mounted: ReturnType<typeof render> | undefined;
   try {
@@ -2209,8 +3101,9 @@ test("kitchen refreshes its attention count when the app resumes after midnight"
     expect(screen.getByText("1 of 1 pantry lots need attention")).toBeTruthy();
   } finally {
     mounted?.unmount();
-    listenerSpy.mockRestore();
-    AppState.addEventListener = originalAddEventListener;
+    // React Native's Jest AppState mock is already a jest.fn. mockRestore()
+    // resets that mock's implementation, so preserve its subscription factory.
+    listenerSpy.mockClear();
     jest.useRealTimers();
   }
 });
@@ -2461,6 +3354,181 @@ test("history can load older paid prices without clearing the active search or m
   expect(screen.queryByRole("button", { name: "Load older paid prices" })).toBeNull();
 });
 
+test("history purchases support older pages, loading feedback, and retry without changing movements", () => {
+  const onLoadOlderPurchases = jest.fn();
+  const onRetryInitialPurchases = jest.fn();
+  const recent = {
+    id: "purchase-recent", receiptDraftId: "draft-recent", storeName: "Market",
+    purchasedAt: "2026-12-15T10:00:00Z", printedTotalMinor: 240, lineCount: 1,
+  };
+  const older = { ...recent, id: "purchase-older", receiptDraftId: "draft-older", purchasedAt: "2026-11-15T10:00:00Z" };
+  const movement: MovementItem = {
+    id: "movement-recent", operationId: "operation-recent", kind: "consume", lotId: "lot-recent",
+    productId: "product-recent", displayName: "Flour", quantity: 1, unit: "piece", occurredAt: "2026-12-15T10:00:00Z",
+  };
+  const props = {
+    matchingMetrics: null, purchases: [recent], prices: [], movements: [movement],
+    onBack: jest.fn(), olderPurchasesAvailable: true, onLoadOlderPurchases, onRetryInitialPurchases,
+  };
+  const view = render(<HistoryScreen {...props} />);
+  expect(screen.getByText("1 household purchase currently loaded.")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Load older purchases" }));
+  expect(onLoadOlderPurchases).toHaveBeenCalledTimes(1);
+
+  view.rerender(<HistoryScreen {...props} olderPurchasesLoading olderPurchasesError="Offline" />);
+  expect(screen.getByText("Loading older purchases…")).toBeTruthy();
+  expect(screen.getByText("Could not load older purchases: Offline")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Load older purchases" })).toBeDisabled();
+  expect(screen.getByText("consume · Flour")).toBeTruthy();
+
+  view.rerender(<HistoryScreen {...props} purchases={[recent, older]} olderPurchasesAvailable={false}
+    olderPurchasesLoading={false} olderPurchasesError={null} />);
+  expect(screen.getByText("2 household purchases currently loaded.")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Load older purchases" })).toBeNull();
+
+  view.rerender(<HistoryScreen {...props} initialPurchasesError="No connection" initialPurchasesLoading />);
+  expect(screen.getByText("Refreshing purchase history…")).toBeTruthy();
+  expect(screen.getByText("Could not refresh purchase history: No connection")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Retry purchase history" }));
+  expect(onRetryInitialPurchases).toHaveBeenCalledTimes(1);
+
+  view.rerender(<HistoryScreen {...props} lotFocus={{ lotId: "lot-recent", displayName: "Flour" }} />);
+  expect(screen.queryByRole("button", { name: "Load older purchases" })).toBeNull();
+});
+
+test("history purchases show purchase dates and filter only loaded stores and dates", () => {
+  const first = {
+    id: "purchase-center", receiptDraftId: "draft-center", storeName: "E-Center",
+    purchasedAt: "2026-12-15T10:00:00Z", printedTotalMinor: 234, lineCount: 2,
+  };
+  const second = {
+    ...first, id: "purchase-kaufland", receiptDraftId: "draft-kaufland",
+    storeName: "Kaufland", purchasedAt: "2026-11-15T10:00:00Z",
+  };
+  const props = { matchingMetrics: null, purchases: [first, second], prices: [], movements: [],
+    olderPurchasesAvailable: true, onLoadOlderPurchases: jest.fn(), onBack: jest.fn() };
+  const view = render(<HistoryScreen {...props} />);
+  expect(screen.getByText(/Purchased · 15\.12\.2026/)).toBeTruthy();
+  expect(screen.getByText(/Purchased · 15\.11\.2026/)).toBeTruthy();
+  const search = screen.getByLabelText("Search loaded household purchases");
+  expect(screen.getByText("2 of 2 loaded household purchases shown. Filters cover loaded records only.")).toBeTruthy();
+
+  fireEvent.changeText(search, "KAUFLAND");
+  expect(screen.getByText("Kaufland")).toBeTruthy();
+  expect(screen.queryByText("E-Center")).toBeNull();
+  expect(screen.getByText("1 of 2 loaded household purchases shown. Filters cover loaded records only.")).toBeTruthy();
+
+  view.rerender(<HistoryScreen {...props} purchases={[first, second, {
+    ...second, id: "purchase-new-page", receiptDraftId: "draft-new-page",
+  }]} />);
+  expect(screen.getAllByText("Kaufland")).toHaveLength(2);
+  expect(screen.getByText("2 of 3 loaded household purchases shown. Filters cover loaded records only.")).toBeTruthy();
+  view.rerender(<HistoryScreen {...props} />);
+
+  fireEvent.changeText(search, "2026-12-15");
+  expect(screen.getByText("E-Center")).toBeTruthy();
+  expect(screen.queryByText("Kaufland")).toBeNull();
+  fireEvent.changeText(search, "missing");
+  expect(screen.getByText("No loaded household purchases match this search. Older pages may contain matches.")).toBeTruthy();
+  view.rerender(<HistoryScreen {...props} olderPurchasesAvailable={false} />);
+  expect(screen.getByText("No loaded household purchases match this search.")).toBeTruthy();
+
+  fireEvent.press(screen.getByRole("button", { name: "Clear purchase search" }));
+  expect(screen.getByText("E-Center")).toBeTruthy();
+  expect(screen.getByText("Kaufland")).toBeTruthy();
+  view.rerender(<HistoryScreen {...props} lotFocus={{ lotId: "lot", displayName: "Milk" }} />);
+  expect(screen.queryByLabelText("Search loaded household purchases")).toBeNull();
+});
+
+test("household history loads older movements and respects reversal flags across pages", () => {
+  const onLoadOlderMovements = jest.fn();
+  const recent: MovementItem = {
+    id: "recent-consumption", operationId: "recent-operation", kind: "consume", lotId: "lot-flour",
+    productId: "flour", displayName: "Fresh flour", quantity: 50, unit: "g",
+    occurredAt: "2026-12-15T10:00:00Z",
+  };
+  const older: MovementItem = {
+    ...recent, id: "old-consumption", operationId: "old-operation",
+    displayName: "Old flour", occurredAt: "2026-11-15T10:00:00Z", isReversed: true,
+  };
+  const props = {
+    matchingMetrics: null, purchases: [], prices: [], movements: [recent, older],
+    onBack: jest.fn(), onLoadOlderMovements, olderMovementsAvailable: true,
+    olderMovementsCount: 1, onAddReplacement: jest.fn(), linkedMovementIds: [],
+  };
+  const view = render(<HistoryScreen {...props} />);
+  expect(screen.getByText("2 household movements currently loaded.")).toBeTruthy();
+  expect(screen.getByText("1 older history movement loaded.")).toBeTruthy();
+  expect(screen.getByText("consume · Old flour")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Add replacement for Fresh flour to Shopping" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Add replacement for Old flour to Shopping" })).toBeNull();
+  fireEvent.press(screen.getByRole("button", { name: "Load older movements" }));
+  expect(onLoadOlderMovements).toHaveBeenCalledTimes(1);
+
+  view.rerender(<HistoryScreen {...props} olderMovementsLoading olderMovementsError="Offline" />);
+  expect(screen.getByText("Loading older movements…")).toBeTruthy();
+  expect(screen.getByText("Could not load older movements: Offline")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Load older movements" })).toBeDisabled();
+
+  view.rerender(<HistoryScreen {...props} olderMovementsAvailable={false} olderMovementsError={null} />);
+  expect(screen.queryByRole("button", { name: "Load older movements" })).toBeNull();
+  expect(screen.getByText("consume · Old flour")).toBeTruthy();
+
+  view.rerender(<HistoryScreen {...props} lotFocus={{ lotId: "lot-flour", displayName: "Flour" }} />);
+  expect(screen.queryByRole("button", { name: "Load older movements" })).toBeNull();
+});
+
+test("household history filters loaded movements by product, action and location across pages", () => {
+  const movement = (id: string, kind: string, displayName: string): MovementItem => ({
+    id, kind, displayName, operationId: `operation-${id}`, lotId: `lot-${id}`,
+    productId: `product-${id}`, quantity: 1, unit: "piece", occurredAt: "2026-12-01T10:00:00Z",
+  });
+  const movements = [
+    movement("milk", "consume", "Milk"),
+    movement("flour", "prepared_input", "Flour"),
+    movement("yogurt", "discard", "Yogurt"),
+    { ...movement("cream", "transfer", "Cream"), fromLocation: "fridge", toLocation: "freezer" },
+  ];
+  const onLoadOlderMovements = jest.fn();
+  const props = {
+    matchingMetrics: null, purchases: [], prices: [], movements, onBack: jest.fn(),
+    olderMovementsAvailable: true, onLoadOlderMovements,
+  };
+  const view = render(<HistoryScreen {...props} />);
+  const search = screen.getByLabelText("Search loaded household movements");
+  expect(screen.getByText("4 of 4 loaded household movements shown. Filters cover loaded records only.")).toBeTruthy();
+
+  fireEvent.changeText(search, "FLOUR");
+  expect(screen.getByText("prepared_input · Flour")).toBeTruthy();
+  expect(screen.queryByText("consume · Milk")).toBeNull();
+  fireEvent.press(screen.getByRole("button", { name: "Used" }));
+  expect(screen.getByText("1 of 4 loaded household movements shown. Filters cover loaded records only.")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Discarded" }));
+  expect(screen.getByText("No loaded household movements match these filters. Older pages may contain matches.")).toBeTruthy();
+  view.rerender(<HistoryScreen {...props} olderMovementsAvailable={false} />);
+  expect(screen.getByText("No loaded household movements match these filters.")).toBeTruthy();
+  view.rerender(<HistoryScreen {...props} />);
+  fireEvent.press(screen.getByRole("button", { name: "Clear movement search" }));
+  expect(screen.getByText("discard · Yogurt")).toBeTruthy();
+  expect(screen.queryByText("prepared_input · Flour")).toBeNull();
+
+  fireEvent.press(screen.getByRole("button", { name: "Other movements" }));
+  fireEvent.changeText(search, "FREEZER");
+  expect(screen.getByText("transfer · Cream")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Load older movements" }));
+  expect(onLoadOlderMovements).toHaveBeenCalledTimes(1);
+
+  view.rerender(<HistoryScreen {...props} movements={[
+    ...movements, { ...movement("older", "transfer", "Older veggies"), toLocation: "freezer" },
+  ]} />);
+  expect(screen.getByText("2 of 5 loaded household movements shown. Filters cover loaded records only.")).toBeTruthy();
+  expect(screen.getByText("transfer · Older veggies")).toBeTruthy();
+
+  view.rerender(<HistoryScreen {...props} lotFocus={{ lotId: "lot-milk", displayName: "Milk" }} />);
+  expect(screen.queryByLabelText("Search loaded household movements")).toBeNull();
+  expect(screen.getByText("consume · Milk")).toBeTruthy();
+});
+
 test("history filters movement records by selected lot and can return to all history", () => {
   const movement = (id: string, lotId: string, kind: string): MovementItem => ({
     id, kind, lotId, operationId: `operation-${id}`, productId: "product-milk",
@@ -2497,9 +3565,17 @@ test("history shows stock reason and approximation only when evidence exists", (
       reason: "cooking", approximate: true },
     { id: "reason-2", operationId: "legacy-op", kind: "discard", productId: "product-2", lotId: "lot-2",
       displayName: "Flour", quantity: 1, unit: "g", occurredAt: "2026-12-01T09:00:00Z" },
+    { id: "reason-3", operationId: "meal-op", kind: "consume", productId: "product-3", lotId: "lot-3",
+      displayName: "Prepared meal", quantity: 1, unit: "piece", occurredAt: "2026-12-01T11:00:00Z",
+      reason: "prepared_dish_meal" },
+    { id: "reason-4", operationId: "linked-op", kind: "consume", productId: "product-4", lotId: "lot-4",
+      displayName: "Linked flour", quantity: 0.5, unit: "g", occurredAt: "2026-12-01T12:00:00Z",
+      linkedPreparationId: "preparation-other" },
   ];
   render(<HistoryScreen matchingMetrics={null} purchases={[]} prices={[]} movements={movements} onBack={jest.fn()} />);
   expect(screen.getByText("Reason · Cooking")).toBeTruthy();
+  expect(screen.getByText("Reason · Prepared dish meal")).toBeTruthy();
+  expect(screen.getByText("Already linked to a preparation")).toBeTruthy();
   expect(screen.getByText("Approximate quantity")).toBeTruthy();
   expect(screen.queryByText("Reason · Unspecified")).toBeNull();
 });
@@ -2567,6 +3643,52 @@ test("focused lot history pages older movements and distinguishes loading, error
   expect(screen.queryByRole("button", { name: "Load older lot movements" })).toBeNull();
 });
 
+test("history displays movement timestamps in the device's local date and time", () => {
+  const occurredAt = "2026-12-01T10:00:00.000Z";
+  render(<HistoryScreen
+    matchingMetrics={null}
+    purchases={[]}
+    prices={[]}
+    movements={[{
+      id: "movement-time",
+      operationId: "operation-movement-time",
+      kind: "consume",
+      lotId: "lot-milk",
+      productId: "product-milk",
+      displayName: "Milk",
+      quantity: 1,
+      unit: "piece",
+      occurredAt,
+    }]}
+    onBack={jest.fn()}
+  />);
+
+  expect(screen.getByText(`Recorded · ${new Date(occurredAt).toLocaleString("de-DE")}`)).toBeTruthy();
+});
+
+test("history omits an invalid movement timestamp", () => {
+  render(<HistoryScreen
+    matchingMetrics={null}
+    purchases={[]}
+    prices={[]}
+    movements={[{
+      id: "movement-invalid-time",
+      operationId: "operation-invalid-time",
+      kind: "consume",
+      lotId: "lot-milk",
+      productId: "product-milk",
+      displayName: "Milk",
+      quantity: 1,
+      unit: "piece",
+      occurredAt: "invalid timestamp",
+    }]}
+    onBack={jest.fn()}
+  />);
+
+  expect(screen.queryByText(/Recorded ·/)).toBeNull();
+  expect(screen.queryByText(/Invalid Date/)).toBeNull();
+});
+
 test("history offers durable replacement requests only for eligible unreversed movements", () => {
   const onAddReplacement = jest.fn();
   const movement = (id: string, kind: string): MovementItem => ({
@@ -2602,6 +3724,19 @@ test("history offers durable replacement requests only for eligible unreversed m
   view.rerender(<HistoryScreen {...props} linkedMovementIds={null} />);
   expect(screen.queryByRole("button", { name: "Add replacement for Milk consume to Shopping" })).toBeNull();
   expect(screen.getByText("Checking existing replacement requests before offering new ones.")).toBeTruthy();
+
+  const onRetryReplacementLinks = jest.fn();
+  view.rerender(<HistoryScreen
+    {...props}
+    linkedMovementIds={null}
+    replacementLinksError="Existing replacement requests could not be checked. Retry before adding replacements."
+    onRetryReplacementLinks={onRetryReplacementLinks}
+  />);
+  expect(screen.queryByText("Checking existing replacement requests before offering new ones.")).toBeNull();
+  expect(screen.getByText("Existing replacement requests could not be checked. Retry before adding replacements.")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Add replacement for Milk consume to Shopping" })).toBeNull();
+  fireEvent.press(screen.getByRole("button", { name: "Retry replacement check" }));
+  expect(onRetryReplacementLinks).toHaveBeenCalledTimes(1);
 
   // A resolved intent still permanently claims its source movement.
   view.rerender(<HistoryScreen {...props} linkedMovementIds={["linked"]} shoppingIntents={[
@@ -3358,8 +4493,9 @@ test("failed receipt manual entry follows preflight and stays bound to its retai
   expect(screen.queryByRole("button", { name: "Choose another receipt image" })).toBeNull();
 
   view.rerender(<ReceiptIntakeScreen {...props} sourceAvailable={false} />);
-  expect(screen.getByRole("button", { name: "Review manual purchase" })).toBeDisabled();
-  expect(screen.getByText("Receipt image is no longer available on this device.")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Review manual purchase" })).toBeEnabled();
+  expect(screen.getByLabelText("Store name")).toBeEnabled();
+  expect(screen.getByText("The local image is unavailable. Manual recovery will use the retained server copy if it is still available.")).toBeTruthy();
   fireEvent.press(screen.getByRole("button", { name: "Cancel manual entry" }));
   expect(screen.queryByLabelText("Store name")).toBeNull();
   expect(screen.getByRole("button", { name: "Restore receipt image" })).toBeEnabled();
@@ -3381,55 +4517,69 @@ test("receipt review exposes confirmation, error feedback and navigation for a r
   const onSavePrintedTotal = jest.fn(async () => {});
   const onSavePurchaseDate = jest.fn(async () => {});
   const onBack = jest.fn();
+  // The Mi A3 has a 720px-wide display at a 2x logical scale (360dp).
   render(
-    <ReceiptReviewScreen
-      draft={readyReceiptDraft()}
-      sourceUri="file:///receipt.jpg"
-      sourceAvailable
-      busy={false}
-      savedOffline={false}
-      error="Recovery evidence is temporarily unavailable"
-      productOptions={[]}
-      showProductMatching={false}
-      matchingLineId={null}
-      productSearch=""
-      productDetail={null}
-      recoveryPhotos={[]}
-      recoveryUpload={null}
-      confirmationNeedsRecovery={false}
-      onToggleProductMatching={jest.fn()}
-      onProductSearchChange={jest.fn()}
-      onToggleMatch={jest.fn()}
-      onCreateProduct={jest.fn()}
-      onCreateGenericProduct={jest.fn()}
-      onMatchProduct={jest.fn()}
-      onRejectProduct={jest.fn()}
-      onBarcodeLookup={jest.fn(async () => {})}
-      onSearchExternal={jest.fn(async () => [])}
-      onChooseExternal={jest.fn()}
-      onImportExternalForRecovery={jest.fn(async () => null)}
-      onOpenProductDetail={jest.fn()}
-      onChooseRecoveryPhoto={jest.fn()}
-      onTakeRecoveryPhoto={jest.fn()}
-      onRetryRecoveryUpload={jest.fn(async () => true)}
-      onRefreshRecoveryEvidence={jest.fn(async () => true)}
-      onRetryRecoveryDetection={jest.fn(async () => true)}
-      onAssignRecoveryEvidence={jest.fn(async () => true)}
-      onRejectRecoveryEvidence={jest.fn(async () => true)}
-      onSavePrintedTotal={onSavePrintedTotal}
-      onSavePurchaseDate={onSavePurchaseDate}
-      onSaveReviewedAmount={jest.fn(async () => {})}
-      onSaveReviewedQuantity={jest.fn(async () => true)}
-      onDecideDuplicate={jest.fn()}
-      onRecoverConfirmation={jest.fn()}
-      onConfirmPurchase={onConfirmPurchase}
-      onRefreshReview={jest.fn()}
-      onRestoreSource={jest.fn()}
-      onBack={onBack}
-    />,
+    <View style={{ width: 360 }}>
+      <ReceiptReviewScreen
+        draft={readyReceiptDraft()}
+        sourceUri="file:///receipt.jpg"
+        sourceAvailable
+        busy={false}
+        savedOffline={false}
+        error="Recovery evidence is temporarily unavailable"
+        productOptions={[]}
+        showProductMatching={false}
+        matchingLineId={null}
+        productSearch=""
+        productDetail={null}
+        recoveryPhotos={[]}
+        recoveryUpload={null}
+        confirmationNeedsRecovery={false}
+        onToggleProductMatching={jest.fn()}
+        onProductSearchChange={jest.fn()}
+        onToggleMatch={jest.fn()}
+        onCreateProduct={jest.fn()}
+        onCreateGenericProduct={jest.fn()}
+        onMatchProduct={jest.fn()}
+        onRejectProduct={jest.fn()}
+        onBarcodeLookup={jest.fn(async () => {})}
+        onSearchExternal={jest.fn(async () => [])}
+        onChooseExternal={jest.fn()}
+        onImportExternalForRecovery={jest.fn(async () => null)}
+        onOpenProductDetail={jest.fn()}
+        onChooseRecoveryPhoto={jest.fn()}
+        onTakeRecoveryPhoto={jest.fn()}
+        onRetryRecoveryUpload={jest.fn(async () => true)}
+        onRefreshRecoveryEvidence={jest.fn(async () => true)}
+        onPollRecoveryEvidence={jest.fn(async () => true)}
+        onRetryRecoveryDetection={jest.fn(async () => true)}
+        onAssignRecoveryEvidence={jest.fn(async () => true)}
+        onRejectRecoveryEvidence={jest.fn(async () => true)}
+        onSavePrintedTotal={onSavePrintedTotal}
+        onSavePurchaseDate={onSavePurchaseDate}
+        onSaveReviewedAmount={jest.fn(async () => {})}
+        onSaveReviewedQuantity={jest.fn(async () => true)}
+        onDecideDuplicate={jest.fn()}
+        onRecoverConfirmation={jest.fn()}
+        onConfirmPurchase={onConfirmPurchase}
+        onRefreshReview={jest.fn()}
+        onRestoreSource={jest.fn()}
+        onBack={onBack}
+      />
+    </View>,
   );
 
+  expect(screen.getByTestId("receipt-purchase-date-controls").props.style).toMatchObject({
+    flexDirection: "column",
+    alignItems: "stretch",
+  });
+  expect(screen.getByLabelText("Purchase date and time").props.style).toEqual(
+    expect.arrayContaining([expect.objectContaining({ width: "100%" })]),
+  );
+  expect(screen.getByTestId("receipt-review-scroll").props.style).toMatchObject({ flex: 1 });
+  expect(screen.getByTestId("receipt-review-scroll").props.contentContainerStyle).toMatchObject({ paddingBottom: 48 });
   expect(screen.getByRole("header", { name: "Review receipt" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Review product matches · 0 new" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "Correct quantity for Whole milk" })).toBeTruthy();
   expect(screen.getByRole("alert")).toHaveTextContent("Recovery evidence is temporarily unavailable");
   fireEvent.press(screen.getByRole("button", { name: "Save printed total" }));
@@ -3481,6 +4631,7 @@ test("cached receipt review shows a stale warning and disables edits until refre
       onTakeRecoveryPhoto={jest.fn()}
       onRetryRecoveryUpload={jest.fn(async () => true)}
       onRefreshRecoveryEvidence={jest.fn(async () => true)}
+      onPollRecoveryEvidence={jest.fn(async () => true)}
       onRetryRecoveryDetection={jest.fn(async () => true)}
       onAssignRecoveryEvidence={jest.fn(async () => true)}
       onRejectRecoveryEvidence={jest.fn(async () => true)}
@@ -3551,6 +4702,7 @@ test("receipt review renders and saves a missing printed total before final comp
       onTakeRecoveryPhoto={jest.fn()}
       onRetryRecoveryUpload={jest.fn(async () => true)}
       onRefreshRecoveryEvidence={jest.fn(async () => true)}
+      onPollRecoveryEvidence={jest.fn(async () => true)}
       onRetryRecoveryDetection={jest.fn(async () => true)}
       onAssignRecoveryEvidence={jest.fn(async () => true)}
       onRejectRecoveryEvidence={jest.fn(async () => true)}
@@ -3614,6 +4766,7 @@ test("receipt review offers source recovery instead of rendering a broken retain
       onTakeRecoveryPhoto={jest.fn()}
       onRetryRecoveryUpload={jest.fn(async () => true)}
       onRefreshRecoveryEvidence={jest.fn(async () => true)}
+      onPollRecoveryEvidence={jest.fn(async () => true)}
       onRetryRecoveryDetection={jest.fn(async () => true)}
       onAssignRecoveryEvidence={jest.fn(async () => true)}
       onRejectRecoveryEvidence={jest.fn(async () => true)}
@@ -3633,6 +4786,155 @@ test("receipt review offers source recovery instead of rendering a broken retain
   expect(screen.getByText("Receipt image is no longer available on this device.")).toBeTruthy();
   fireEvent.press(screen.getByRole("button", { name: "Restore receipt image" }));
   expect(onRestoreSource).toHaveBeenCalledTimes(1);
+});
+
+test("receipt review polls while visible, pauses in background, and stops on completion or unmount", async () => {
+  jest.useFakeTimers({
+    doNotFake: ["setImmediate", "clearImmediate", "queueMicrotask", "nextTick", "performance", "requestAnimationFrame", "cancelAnimationFrame"],
+  });
+  const listenerSpy = jest.spyOn(AppState, "addEventListener");
+  const pollResolvers: Array<(succeeded: boolean) => void> = [];
+  const onPollRecoveryEvidence = jest.fn((_signal?: AbortSignal) => new Promise<boolean>((resolve) => pollResolvers.push(resolve)));
+  const pendingPhoto = {
+    id: "photo-pending",
+    clientPhotoId: "photo-pending",
+    originalName: "packages.jpg",
+    contentType: "image/jpeg",
+    sizeBytes: 2400,
+    sha256: "photo-hash",
+    createdByMemberId: "member-a",
+    createdAt: "2026-12-12T12:00:00.000Z",
+    detection: { state: "in_progress" as const },
+    candidates: [],
+  };
+  const props = {
+    draft: readyReceiptDraft(),
+    sourceUri: "file:///receipt.jpg",
+    sourceAvailable: true,
+    busy: false,
+    savedOffline: false,
+    error: null,
+    productOptions: [],
+    showProductMatching: false,
+    matchingLineId: null,
+    productSearch: "",
+    productDetail: null,
+    recoveryPhotos: [pendingPhoto],
+    recoveryUpload: null,
+    confirmationNeedsRecovery: false,
+    onToggleProductMatching: jest.fn(),
+    onProductSearchChange: jest.fn(),
+    onToggleMatch: jest.fn(),
+    onCreateProduct: jest.fn(),
+    onCreateGenericProduct: jest.fn(),
+    onMatchProduct: jest.fn(),
+    onRejectProduct: jest.fn(),
+    onBarcodeLookup: jest.fn(async () => {}),
+    onSearchExternal: jest.fn(async () => []),
+    onChooseExternal: jest.fn(),
+    onImportExternalForRecovery: jest.fn(async () => null),
+    onOpenProductDetail: jest.fn(),
+    onChooseRecoveryPhoto: jest.fn(),
+    onTakeRecoveryPhoto: jest.fn(),
+    onRetryRecoveryUpload: jest.fn(async () => true),
+    onRefreshRecoveryEvidence: jest.fn(async () => true),
+    onPollRecoveryEvidence,
+    onRetryRecoveryDetection: jest.fn(async () => true),
+    onAssignRecoveryEvidence: jest.fn(async () => true),
+    onRejectRecoveryEvidence: jest.fn(async () => true),
+    onSaveReviewedAmount: jest.fn(async () => {}),
+    onSaveReviewedQuantity: jest.fn(async () => true),
+    onSavePrintedTotal: jest.fn(async () => {}),
+    onSavePurchaseDate: jest.fn(async () => {}),
+    onDecideDuplicate: jest.fn(),
+    onRecoverConfirmation: jest.fn(),
+    onConfirmPurchase: jest.fn(),
+    onRefreshReview: jest.fn(),
+    onRestoreSource: jest.fn(),
+    onBack: jest.fn(),
+  };
+  let mounted: ReturnType<typeof render> | undefined;
+  let pendingView: ReturnType<typeof render> | undefined;
+  try {
+    mounted = render(<ReceiptReviewScreen {...props} />);
+    await act(async () => { jest.advanceTimersByTime(5000); });
+    expect(onPollRecoveryEvidence).toHaveBeenCalledTimes(1);
+    const firstSignal = onPollRecoveryEvidence.mock.calls[0]?.[0];
+    expect(firstSignal?.aborted).toBe(false);
+
+    const onChange = listenerSpy.mock.calls.find(([event]) => event === "change")?.[1];
+    expect(onChange).toBeDefined();
+    await act(async () => { onChange?.("background"); });
+    expect(firstSignal?.aborted).toBe(true);
+    await act(async () => { jest.advanceTimersByTime(60000); });
+    expect(onPollRecoveryEvidence).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      pollResolvers.shift()?.(true);
+      await Promise.resolve();
+    });
+    await act(async () => { jest.advanceTimersByTime(60000); });
+    expect(onPollRecoveryEvidence).toHaveBeenCalledTimes(1);
+
+    await act(async () => { onChange?.("active"); });
+    await act(async () => { jest.advanceTimersByTime(999); });
+    expect(onPollRecoveryEvidence).toHaveBeenCalledTimes(1);
+    await act(async () => { jest.advanceTimersByTime(1); });
+    expect(onPollRecoveryEvidence).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      pollResolvers.shift()?.(false);
+      await Promise.resolve();
+    });
+    await act(async () => { jest.advanceTimersByTime(9999); });
+    expect(onPollRecoveryEvidence).toHaveBeenCalledTimes(2);
+    await act(async () => { jest.advanceTimersByTime(1); });
+    expect(onPollRecoveryEvidence).toHaveBeenCalledTimes(3);
+
+    await act(async () => {
+      pollResolvers.shift()?.(true);
+      await Promise.resolve();
+    });
+    await act(async () => { jest.advanceTimersByTime(4999); });
+    expect(onPollRecoveryEvidence).toHaveBeenCalledTimes(3);
+    await act(async () => { jest.advanceTimersByTime(1); });
+    expect(onPollRecoveryEvidence).toHaveBeenCalledTimes(4);
+
+    await act(async () => {
+      pollResolvers.shift()?.(true);
+      await Promise.resolve();
+    });
+    mounted.rerender(<ReceiptReviewScreen {...props} recoveryPhotos={[{ ...pendingPhoto, detection: { state: "completed" as const } }]} />);
+    await act(async () => { jest.advanceTimersByTime(60000); });
+    expect(onPollRecoveryEvidence).toHaveBeenCalledTimes(4);
+
+    pendingView = render(<ReceiptReviewScreen {...props} />);
+    await act(async () => { jest.advanceTimersByTime(5000); });
+    expect(onPollRecoveryEvidence).toHaveBeenCalledTimes(5);
+    const pendingSignal = onPollRecoveryEvidence.mock.calls[4]?.[0];
+    expect(pendingSignal?.aborted).toBe(false);
+    const pendingResolver = pollResolvers.shift();
+    expect(pendingResolver).toBeDefined();
+    await act(async () => { pendingView?.unmount(); });
+    expect(pendingSignal?.aborted).toBe(true);
+    pendingView = undefined;
+    await act(async () => {
+      pendingResolver?.(false);
+      await Promise.resolve();
+      jest.advanceTimersByTime(60000);
+    });
+    expect(onPollRecoveryEvidence).toHaveBeenCalledTimes(5);
+    expect(pollResolvers).toHaveLength(0);
+    await act(async () => { mounted?.unmount(); });
+    mounted = undefined;
+  } finally {
+    pendingView?.unmount();
+    mounted?.unmount();
+    // AppState.addEventListener is a pre-existing React Native Jest mock.
+    // Clearing its calls preserves the mock implementation that returns a subscription.
+    listenerSpy.mockClear();
+    jest.useRealTimers();
+  }
 });
 
 test("stocktake shows the exact session scope after opening or resuming", () => {
@@ -3750,6 +5052,80 @@ test("completed stocktake withholds apply during revision and restores it on can
   expect(onInputChange).not.toHaveBeenCalled();
   expect(onReviewItem).not.toHaveBeenCalled();
   expect(onApply).not.toHaveBeenCalled();
+});
+
+test("scrolls counted and skipped stocktake revisions into view after selection", () => {
+  const base = openStocktake();
+  const current = {
+    ...base.items[0]!,
+    id: "item-next",
+    lotId: "lot-next",
+    displayName: "Bread",
+    state: "unseen" as const,
+  };
+  const counted = {
+    ...base.items[0]!,
+    id: "item-counted",
+    lotId: "lot-counted",
+    displayName: "Whole milk",
+    state: "counted" as const,
+    countedRemaining: 2,
+  };
+  const skipped = {
+    ...base.items[0]!,
+    id: "item-skipped",
+    lotId: "lot-skipped",
+    displayName: "Oranges",
+    state: "skipped" as const,
+  };
+  const stocktake = { ...base, items: [current, counted, skipped] };
+  const scrollTo = jest.spyOn(ScrollView.prototype, "scrollTo").mockImplementation(() => undefined);
+  try {
+    render(<StocktakeScreen
+      stocktake={stocktake}
+      analysis={null}
+      openableLotIds={[]}
+      input=""
+      busy={false}
+      message={null}
+      error={null}
+      onInputChange={jest.fn()}
+      onReviewItem={jest.fn()}
+      onMarkOpened={jest.fn()}
+      onOpenProductDetail={jest.fn()}
+      onAnalyzePhotos={jest.fn()}
+      onResolveBarcode={jest.fn()}
+      onChooseObservation={jest.fn()}
+      onTakeObservation={jest.fn()}
+      onApply={jest.fn()}
+      onCancel={jest.fn()}
+      onBack={jest.fn()}
+    />);
+
+    fireEvent(screen.getByTestId("stocktake-current-item-card"), "layout", {
+      nativeEvent: { layout: { x: 0, y: 1_200, width: 648, height: 300 } },
+    });
+    fireEvent.press(screen.getByRole("button", { name: "Revise Whole milk review" }));
+    expect(scrollTo).not.toHaveBeenCalled();
+    fireEvent(screen.getByTestId("stocktake-current-item-card"), "layout", {
+      nativeEvent: { layout: { x: 0, y: 1_800, width: 648, height: 300 } },
+    });
+    expect(scrollTo).toHaveBeenNthCalledWith(1, { y: 1_728, animated: true });
+    expect(screen.getByLabelText("Actual remaining quantity for Whole milk").props.value).toBe("2");
+
+    fireEvent.press(screen.getByRole("button", { name: "Cancel revision" }));
+    fireEvent.press(screen.getByRole("button", { name: "Revise Oranges review" }));
+
+    expect(scrollTo).toHaveBeenCalledTimes(1);
+    fireEvent(screen.getByTestId("stocktake-current-item-card"), "layout", {
+      nativeEvent: { layout: { x: 0, y: 2_400, width: 648, height: 300 } },
+    });
+    expect(scrollTo).toHaveBeenNthCalledWith(2, { y: 2_328, animated: true });
+    expect(screen.getByLabelText("Actual remaining quantity for Oranges").props.value).toBe("");
+    expect(screen.getByText("Previous review · Skipped (quantity unchanged)")).toBeTruthy();
+  } finally {
+    scrollTo.mockRestore();
+  }
 });
 
 test("stocktake can count an unchecked lot out of order without reusing another lot's draft", () => {
@@ -3963,7 +5339,7 @@ test("stocktake presents photo proposals and lets follow-ups capture the request
   fireEvent.press(screen.getByRole("button", { name: "Analyze photos" }));
   expect(onAnalyzePhotos).toHaveBeenCalledTimes(1);
   expect(screen.getByText("Whole milk carton")).toBeTruthy();
-  expect(screen.getAllByText("Matched current item · Whole milk")).toHaveLength(3);
+  expect(screen.getAllByText("Matched lot · Whole milk")).toHaveLength(3);
   expect(screen.getAllByText("Package · Opened")).toHaveLength(3);
   expect(screen.getByText("Quantity · 2× · estimated")).toBeTruthy();
   expect(screen.getByText("Confidence · 82%")).toBeTruthy();
@@ -4048,6 +5424,7 @@ test("stocktake photo quantity requires explicit save before a durable item upda
     },
   };
   const actions = createStocktakeActions(actionsRuntime);
+  let reviewItemPromise: Promise<void> | null = null;
   const commonProps: Omit<Parameters<typeof StocktakeScreen>[0], "input"> = {
     stocktake,
     analysis: {
@@ -4067,7 +5444,7 @@ test("stocktake photo quantity requires explicit save before a durable item upda
     message: null,
     error: null,
     onInputChange: setInput,
-    onReviewItem: (item, action) => void actions.reviewItem(item, action),
+    onReviewItem: (item, action) => { reviewItemPromise = actions.reviewItem(item, action); },
     onMarkOpened: jest.fn(),
     onOpenProductDetail: jest.fn(),
     onAnalyzePhotos: jest.fn(),
@@ -4087,7 +5464,9 @@ test("stocktake photo quantity requires explicit save before a durable item upda
   view.rerender(<StocktakeScreen {...commonProps} input={input} />);
   fireEvent.press(screen.getByRole("button", { name: "Save count" }));
 
-  await waitFor(() => expect(enqueued).toHaveLength(1));
+  if (!reviewItemPromise) throw new Error("Saving the photo count did not dispatch the stocktake review action");
+  await reviewItemPromise;
+  expect(enqueued).toHaveLength(1);
   expect(enqueued[0]).toEqual({
     operationId: "stocktake-item-photo-1",
     kind: "stocktake_item_update",

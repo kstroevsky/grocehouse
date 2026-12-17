@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { StatusBar } from "expo-status-bar";
 import { SectionList, Text, TextInput, View } from "react-native";
 import type {
@@ -14,14 +14,23 @@ import type {
   PantryItem,
   PriceHistoryItem,
   PurchaseItem,
+  PurchaseDetail,
+  PurchaseLineDetail,
   ShoppingIntent,
 } from "../api";
+import { fetchPurchaseDetail } from "../api";
 import { Button } from "../ui/appControls";
 import { styles } from "../ui/appStyles";
 import { euro, paidPriceChangeLabels, paidUnitPriceLabel, priceBasisLabel, quantity } from "../ui/displayFormatting";
 import { StatisticsOverview } from "../statistics/statisticsOverview";
 
 type HistoryItem = PurchaseItem | PriceHistoryItem | MovementItem;
+type MovementCategory = "all" | "use" | "discard" | "other";
+
+function movementCategory(kind: string): Exclude<MovementCategory, "all"> {
+  if (kind === "consume" || kind === "prepared_input") return "use";
+  return kind === "discard" ? "discard" : "other";
+}
 
 const movementReasonLabels = {
   cooking: "Cooking",
@@ -29,6 +38,7 @@ const movementReasonLabels = {
   spoilage: "Spoilage",
   waste: "Waste",
   other: "Other",
+  prepared_dish_meal: "Prepared dish meal",
 } as const;
 
 function matchingCorrectionsPerSession(metrics: MatchingMetricsCohort): string {
@@ -180,21 +190,67 @@ function historyItemKey(item: HistoryItem): string {
   return `movement:${item.id}`;
 }
 
+function movementOccurredAtLabel(occurredAt: string): string | null {
+  const date = new Date(occurredAt);
+  return Number.isFinite(date.getTime()) ? date.toLocaleString("de-DE") : null;
+}
+
+function renderConfirmedPurchaseLine(line: PurchaseLineDetail) {
+  return (
+    <View key={line.id} style={{ gap: 2, paddingVertical: 6 }}>
+      <Text style={styles.strong}>{line.sequence}. {line.rawText}</Text>
+      <Text>{euro(line.paidMinor)} · {line.role}</Text>
+      {line.productName ? <Text style={styles.note}>Product · {line.productName}</Text> : null}
+      {line.acquisitionQuantity !== undefined && line.acquisitionUnit
+        ? <Text style={styles.note}>Recorded quantity · {quantity(line.acquisitionQuantity, line.acquisitionUnit)}</Text> : null}
+      {line.packageQuantity !== undefined && line.packageUnit
+        ? <Text style={styles.note}>Package · {quantity(line.packageQuantity, line.packageUnit)}</Text> : null}
+    </View>
+  );
+}
+
 function renderHistoryItem(
   item: HistoryItem,
-  options: { onAddReplacement?: (movementId: string) => void; busy?: boolean; reversedIds: ReadonlySet<string>; linkedIds: ReadonlySet<string>; previousPriceLabels: ReadonlyMap<string, string> },
+  options: { onAddReplacement?: (movementId: string) => void; busy?: boolean; reversedIds: ReadonlySet<string>; linkedIds: ReadonlySet<string>; previousPriceLabels: ReadonlyMap<string, string>; selectedPurchaseId?: string | null; selectedPriceId?: string | null; purchaseDetail?: PurchaseDetail | null; purchaseDetailLoading?: boolean; purchaseDetailError?: string | null; onTogglePurchase?: (purchaseId: string) => void; onTogglePriceSource?: (priceId: string, purchaseId: string) => void; onRetryPurchase?: () => void },
 ) {
   if ("receiptDraftId" in item) {
+    const expanded = !options.selectedPriceId && options.selectedPurchaseId === item.id;
+    const expandedDetail = options.purchaseDetail?.purchase.id === item.id ? options.purchaseDetail : null;
     return (
       <View style={styles.card}>
         <Text style={styles.strong}>{item.storeName}</Text>
         <Text>{euro(item.printedTotalMinor)} · {item.lineCount} lines</Text>
+        <Text style={styles.note}>Purchased · {movementOccurredAtLabel(item.purchasedAt) ?? item.purchasedAt}</Text>
+        {options.onTogglePurchase ? (
+          <Button label={expanded ? "Hide purchase lines" : "View purchase lines"} secondary
+            onPress={() => options.onTogglePurchase?.(item.id)} />
+        ) : null}
+        {expanded ? (
+          <View style={{ gap: 6 }}>
+            {options.purchaseDetailLoading ? <Text style={styles.note}>Loading confirmed purchase lines…</Text> : null}
+            {options.purchaseDetailError ? (
+              <View style={{ gap: 6 }}>
+                <Text style={styles.error}>Could not load purchase lines: {options.purchaseDetailError}</Text>
+                <Button label="Retry purchase lines" secondary onPress={options.onRetryPurchase ?? (() => undefined)} />
+              </View>
+            ) : null}
+            {expandedDetail && !options.purchaseDetailLoading && !options.purchaseDetailError ? (
+              expandedDetail.lines.length === 0
+                ? <Text style={styles.note}>No confirmed lines recorded.</Text>
+                : expandedDetail.lines.map(renderConfirmedPurchaseLine)
+            ) : null}
+          </View>
+        ) : null}
       </View>
     );
   }
 
   if ("purchaseLineId" in item) {
     const unitPrice = paidUnitPriceLabel(item);
+    const sourceExpanded = options.selectedPriceId === item.id && options.selectedPurchaseId === item.purchaseId;
+    const sourceDetail = sourceExpanded && options.purchaseDetail?.purchase.id === item.purchaseId
+      ? options.purchaseDetail : null;
+    const sourceLine = sourceDetail?.lines.find((line) => line.id === item.purchaseLineId);
     return (
       <View style={styles.card}>
         <View style={styles.itemHeader}>
@@ -207,21 +263,45 @@ function renderHistoryItem(
         <Text style={styles.note}>Basis · {priceBasisLabel(item)}</Text>
         {unitPrice ? <Text style={styles.note}>Unit price from recorded basis · {unitPrice}</Text> : null}
         {options.previousPriceLabels.get(item.id) ? <Text style={styles.note}>{options.previousPriceLabels.get(item.id)}</Text> : null}
+        {item.purchaseId && options.onTogglePriceSource ? (
+          <Button label={sourceExpanded ? `Hide source line for ${item.displayName}` : `View source purchase line for ${item.displayName}`}
+            secondary onPress={() => options.onTogglePriceSource?.(item.id, item.purchaseId!)} />
+        ) : null}
+        {sourceExpanded ? (
+          <View style={{ gap: 6 }}>
+            {options.purchaseDetailLoading ? <Text style={styles.note}>Loading source purchase line…</Text> : null}
+            {options.purchaseDetailError ? (
+              <View style={{ gap: 6 }}>
+                <Text style={styles.error}>Could not load source purchase line: {options.purchaseDetailError}</Text>
+                <Button label="Retry source purchase line" secondary onPress={options.onRetryPurchase ?? (() => undefined)} />
+              </View>
+            ) : null}
+            {sourceDetail && !options.purchaseDetailLoading && !options.purchaseDetailError ? (
+              <View>
+                <Text style={styles.note}>Source purchase · {sourceDetail.purchase.storeName} · {movementOccurredAtLabel(sourceDetail.purchase.purchasedAt) ?? sourceDetail.purchase.purchasedAt} · {euro(sourceDetail.purchase.printedTotalMinor)} total</Text>
+                {sourceLine ? renderConfirmedPurchaseLine(sourceLine) : <Text style={styles.error}>Confirmed source line unavailable.</Text>}
+              </View>
+            ) : null}
+          </View>
+        ) : null}
       </View>
     );
   }
 
+  const occurredAtLabel = movementOccurredAtLabel(item.occurredAt);
   return (
     <View style={styles.card}>
       <Text style={styles.strong}>{item.kind} · {item.displayName}</Text>
       <Text>{quantity(item.quantity, item.unit)}</Text>
+      {occurredAtLabel ? <Text style={styles.note}>Recorded · {occurredAtLabel}</Text> : null}
       {item.kind === "transfer" && (item.fromLocation !== undefined || item.toLocation !== undefined) ? (
         <Text style={styles.note}>Location · {item.fromLocation || "Unassigned"} → {item.toLocation || "Unassigned"}</Text>
       ) : null}
       {item.reason ? <Text style={styles.note}>Reason · {movementReasonLabels[item.reason]}</Text> : null}
+      {item.linkedPreparationId ? <Text style={styles.note}>Already linked to a preparation</Text> : null}
       {item.approximate === true ? <Text style={styles.note}>Approximate quantity</Text> : null}
       {(["consume", "discard", "prepared_input"].includes(item.kind)
-        && !item.reversesMovementId && !options.reversedIds.has(item.id)) ? (
+        && !item.reversesMovementId && !item.isReversed && !options.reversedIds.has(item.id)) ? (
         options.linkedIds.has(item.id) ? (
           <Text style={styles.note}>Replacement already requested from this movement</Text>
         ) : options.onAddReplacement ? (
@@ -245,11 +325,26 @@ export function HistoryScreen(props: {
   pantry?: readonly PantryItem[];
   matchingMetrics: MatchingMetrics | null;
   purchases: PurchaseItem[];
+  purchaseSnapshotGeneration?: number;
+  olderPurchasesAvailable?: boolean;
+  olderPurchasesLoading?: boolean;
+  olderPurchasesError?: string | null;
+  onLoadOlderPurchases?: () => void;
+  initialPurchasesLoading?: boolean;
+  initialPurchasesError?: string | null;
+  onRetryInitialPurchases?: () => void;
   prices: PriceHistoryItem[];
   movements: MovementItem[];
+  olderMovementsAvailable?: boolean;
+  olderMovementsLoading?: boolean;
+  olderMovementsError?: string | null;
+  olderMovementsCount?: number;
+  onLoadOlderMovements?: () => void;
   shoppingIntents?: readonly ShoppingIntent[];
-  // Null means the complete (including resolved) source-link lookup has not succeeded.
+  // Null means the complete (including resolved) source-link lookup is pending or failed.
   linkedMovementIds?: readonly string[] | null;
+  replacementLinksError?: string | null;
+  onRetryReplacementLinks?: () => void;
   busy?: boolean;
   message?: string | null;
   error?: string | null;
@@ -271,7 +366,36 @@ export function HistoryScreen(props: {
   statisticsOnly?: boolean;
   onBack: () => void;
 }) {
+  const [purchaseSearch, setPurchaseSearch] = useState("");
+  const [selectedPurchaseId, setSelectedPurchaseId] = useState<string | null>(null);
+  const [selectedPriceId, setSelectedPriceId] = useState<string | null>(null);
+  const [purchaseDetail, setPurchaseDetail] = useState<PurchaseDetail | null>(null);
+  const [purchaseDetailLoading, setPurchaseDetailLoading] = useState(false);
+  const [purchaseDetailError, setPurchaseDetailError] = useState<string | null>(null);
+  const [purchaseDetailAttempt, setPurchaseDetailAttempt] = useState(0);
+  useEffect(() => {
+    if (!selectedPurchaseId) return;
+    let active = true;
+    setPurchaseDetail(null);
+    setPurchaseDetailLoading(true);
+    setPurchaseDetailError(null);
+    void fetchPurchaseDetail(selectedPurchaseId).then((detail) => {
+      if (active) setPurchaseDetail(detail);
+    }).catch((error: unknown) => {
+      if (active) setPurchaseDetailError(error instanceof Error ? error.message : "Unable to read purchase lines.");
+    }).finally(() => {
+      if (active) setPurchaseDetailLoading(false);
+    });
+    return () => { active = false; };
+  }, [selectedPurchaseId, purchaseDetailAttempt, props.purchaseSnapshotGeneration]);
   const [priceSearch, setPriceSearch] = useState("");
+  const [movementSearch, setMovementSearch] = useState("");
+  const [selectedMovementCategory, setSelectedMovementCategory] = useState<MovementCategory>("all");
+  const normalizedPurchaseSearch = purchaseSearch.trim().toLocaleLowerCase("de-DE");
+  const visiblePurchases = normalizedPurchaseSearch
+    ? props.purchases.filter((item) => [item.storeName, item.purchasedAt, movementOccurredAtLabel(item.purchasedAt) ?? ""]
+      .some((value) => value.toLocaleLowerCase("de-DE").includes(normalizedPurchaseSearch)))
+    : props.purchases;
   const normalizedPriceSearch = priceSearch.trim().toLocaleLowerCase("de-DE");
   const visiblePrices = normalizedPriceSearch
     ? props.prices.filter((item) => [item.displayName, item.storeName, item.rawText]
@@ -286,13 +410,18 @@ export function HistoryScreen(props: {
   const lotMovements = props.lotFocus
     ? (props.focusedMovements ?? props.movements.filter((movement) => movement.lotId === props.lotFocus?.lotId))
     : props.movements;
+  const normalizedMovementSearch = movementSearch.trim().toLocaleLowerCase("de-DE");
+  const visibleMovements = props.movements.filter((movement) =>
+    (selectedMovementCategory === "all" || movementCategory(movement.kind) === selectedMovementCategory)
+    && (!normalizedMovementSearch || [movement.displayName, movement.kind, movement.reason ?? "", movement.fromLocation ?? "", movement.toLocation ?? ""]
+      .some((value) => value.toLocaleLowerCase("de-DE").includes(normalizedMovementSearch))));
   const previousPriceLabels = paidPriceChangeLabels(props.prices);
   const sections = props.statisticsOnly ? [] : props.lotFocus
     ? [{ title: "Movements", data: lotMovements as HistoryItem[] }]
     : [
-      { title: "Purchases", data: props.purchases as HistoryItem[] },
+      { title: "Purchases", data: visiblePurchases as HistoryItem[] },
       { title: "Paid prices", data: visiblePrices as HistoryItem[] },
-      { title: "Movements", data: props.movements as HistoryItem[] },
+      { title: "Movements", data: visibleMovements as HistoryItem[] },
     ];
   const reversedIds = new Set(props.movements.map((movement) => movement.reversesMovementId)
     .filter((id): id is string => Boolean(id)));
@@ -314,6 +443,37 @@ export function HistoryScreen(props: {
         ListHeaderComponent={(
           <>
             <Text accessibilityRole="header" style={styles.title}>{props.statisticsOnly ? "Statistics" : "History"}</Text>
+            {!props.statisticsOnly && !props.lotFocus ? (
+              <View style={{ gap: 6 }}>
+                <Text style={styles.note}>{props.purchases.length} household purchase{props.purchases.length === 1 ? "" : "s"} currently loaded.</Text>
+                <TextInput
+                  accessibilityLabel="Search loaded household purchases"
+                  accessibilityHint="Filters stores and purchase dates within loaded household purchases"
+                  placeholder="Search loaded purchases"
+                  value={purchaseSearch}
+                  onChangeText={setPurchaseSearch}
+                  autoCorrect={false}
+                  style={styles.productSearch}
+                />
+                <Text style={styles.note}>{visiblePurchases.length} of {props.purchases.length} loaded household purchases shown. Filters cover loaded records only.</Text>
+                {purchaseSearch.length > 0 ? <Button label="Clear purchase search" secondary onPress={() => setPurchaseSearch("")} /> : null}
+                {normalizedPurchaseSearch && visiblePurchases.length === 0 ? (
+                  <Text style={styles.empty}>No loaded household purchases match this search.{props.olderPurchasesAvailable ? " Older pages may contain matches." : ""}</Text>
+                ) : null}
+                {props.initialPurchasesLoading ? <Text style={styles.note}>Refreshing purchase history…</Text> : null}
+                {props.initialPurchasesError ? (
+                  <View style={{ gap: 6 }}>
+                    <Text style={styles.error}>Could not refresh purchase history: {props.initialPurchasesError}</Text>
+                    {props.onRetryInitialPurchases ? <Button label="Retry purchase history" secondary onPress={props.onRetryInitialPurchases} /> : null}
+                  </View>
+                ) : null}
+                {props.olderPurchasesAvailable && props.onLoadOlderPurchases ? (
+                  <Button label="Load older purchases" secondary onPress={props.onLoadOlderPurchases} disabled={props.olderPurchasesLoading} />
+                ) : null}
+                {props.olderPurchasesLoading ? <Text style={styles.note}>Loading older purchases…</Text> : null}
+                {props.olderPurchasesError ? <Text style={styles.error}>Could not load older purchases: {props.olderPurchasesError}</Text> : null}
+              </View>
+            ) : null}
             {!props.statisticsOnly && !props.lotFocus ? (
               <View style={{ gap: 6 }}>
                 <TextInput
@@ -341,6 +501,37 @@ export function HistoryScreen(props: {
                 {props.olderPricesError ? <Text style={styles.error}>Could not load older paid prices: {props.olderPricesError}</Text> : null}
               </View>
             ) : null}
+            {!props.statisticsOnly && !props.lotFocus ? (
+              <View style={{ gap: 6 }}>
+                <TextInput
+                  accessibilityLabel="Search loaded household movements"
+                  accessibilityHint="Filters product, movement type, reason and storage location within loaded household history"
+                  placeholder="Search loaded movements"
+                  value={movementSearch}
+                  onChangeText={setMovementSearch}
+                  autoCorrect={false}
+                  style={styles.productSearch}
+                />
+                <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                  {([["all", "All movements"], ["use", "Used"], ["discard", "Discarded"], ["other", "Other movements"]] as const).map(([category, label]) => (
+                    <Button key={category} label={label} secondary={selectedMovementCategory !== category} onPress={() => setSelectedMovementCategory(category)} />
+                  ))}
+                </View>
+                <Text style={styles.note}>{visibleMovements.length} of {props.movements.length} loaded household movements shown. Filters cover loaded records only.</Text>
+                {movementSearch ? <Button label="Clear movement search" secondary onPress={() => setMovementSearch("")} /> : null}
+                {(normalizedMovementSearch || selectedMovementCategory !== "all") && visibleMovements.length === 0
+                  ? <Text style={styles.empty}>No loaded household movements match these filters.{props.olderMovementsAvailable ? " Older pages may contain matches." : ""}</Text> : null}
+                <Text style={styles.note}>{props.movements.length} household movement{props.movements.length === 1 ? "" : "s"} currently loaded.</Text>
+                {props.olderMovementsCount ? (
+                  <Text style={styles.note}>{props.olderMovementsCount} older history movement{props.olderMovementsCount === 1 ? "" : "s"} loaded.</Text>
+                ) : null}
+                {props.olderMovementsLoading ? <Text style={styles.note}>Loading older movements…</Text> : null}
+                {props.olderMovementsError ? <Text style={styles.error}>Could not load older movements: {props.olderMovementsError}</Text> : null}
+                {props.olderMovementsAvailable && props.onLoadOlderMovements ? (
+                  <Button label="Load older movements" secondary disabled={props.olderMovementsLoading} onPress={props.onLoadOlderMovements} />
+                ) : null}
+              </View>
+            ) : null}
             {props.lotFocus && !props.statisticsOnly ? (
               <View style={{ gap: 8 }}>
                 <Text style={styles.strong}>Recent movements for {props.lotFocus.displayName}</Text>
@@ -361,9 +552,17 @@ export function HistoryScreen(props: {
             ) : null}
             {props.message ? <Text style={styles.note}>{props.message}</Text> : null}
             {props.error ? <Text style={styles.error}>{props.error}</Text> : null}
-            {!props.statisticsOnly && props.linkedMovementIds === null
+            {!props.statisticsOnly && props.linkedMovementIds === null && !props.replacementLinksError
               ? <Text style={styles.note}>Checking existing replacement requests before offering new ones.</Text>
               : null}
+            {!props.statisticsOnly && props.replacementLinksError ? (
+              <View style={{ gap: 6 }}>
+                <Text style={styles.error}>{props.replacementLinksError}</Text>
+                {props.onRetryReplacementLinks
+                  ? <Button label="Retry replacement check" secondary onPress={props.onRetryReplacementLinks} />
+                  : null}
+              </View>
+            ) : null}
             {props.statistics || props.statisticsLoading || props.statisticsError ? (
               <View style={styles.card}>
                 <Text style={styles.sectionTitle}>Recorded statistics</Text>
@@ -668,6 +867,20 @@ export function HistoryScreen(props: {
           <Text style={styles.sectionTitle}>{section.title}</Text>
         )}
         renderItem={({ item }) => renderHistoryItem(item, {
+          selectedPurchaseId,
+          selectedPriceId,
+          purchaseDetail,
+          purchaseDetailLoading,
+          purchaseDetailError,
+          onTogglePurchase: (id) => {
+            setSelectedPriceId(null);
+            setSelectedPurchaseId((current) => current === id && !selectedPriceId ? null : id);
+          },
+          onTogglePriceSource: (priceId, purchaseId) => {
+            setSelectedPriceId((current) => current === priceId ? null : priceId);
+            setSelectedPurchaseId((current) => current === purchaseId && selectedPriceId === priceId ? null : purchaseId);
+          },
+          onRetryPurchase: () => setPurchaseDetailAttempt((current) => current + 1),
           onAddReplacement: props.linkedMovementIds === null
             || (props.lotFocus && !props.movements.some((movement) => movement.id === item.id))
             ? undefined : props.onAddReplacement,

@@ -53,6 +53,7 @@ export interface ReceiptIntakeWorkflowRuntime {
   setActiveSession(session: ReceiptSessionRow): void;
   setActiveDraft(draft: ReviewDraft): void;
   fetchIntakeStatus(sessionId: string): Promise<ReceiptIntakeStatus>;
+  receiptSourceAvailable(uri: string): boolean;
   matchesAcceptedReceiptSource(uri: string, source: ReceiptIntakeStatus["source"]): boolean;
   queueManualRecovery(sessionId: string, evidence: ManualReceiptEvidence, expectedSource: { uri: string; name: string }): Promise<ReceiptSessionRow>;
   fetchDraft(draftId: string): Promise<ReviewDraft>;
@@ -126,6 +127,35 @@ export function createReceiptIntakeWorkflow(runtime: ReceiptIntakeWorkflowRuntim
     }
     runtime.activateSession(next);
     await runtime.refreshLocal();
+  }
+
+  async function recoverMissingDraft(session: ReceiptSessionRow): Promise<void> {
+    if (isManualReceiptSource(session.source_uri)) {
+      throw new Error("This manual receipt review is unavailable on the server. The local session is preserved, but automatic recovery requires a receipt image.");
+    }
+    if (session.pending_manual_recovery) {
+      throw new Error("Resolve the queued manual receipt recovery before restarting this receipt.");
+    }
+
+    if (runtime.receiptSourceAvailable(session.source_uri)) {
+      await startReceiptSession({ uri: session.source_uri, fileName: session.source_name });
+      runtime.setMessage("The server no longer has this receipt review. A new session is ready from the saved image. Analyze it again and re-enter any corrections.");
+      return;
+    }
+
+    // Older receipt sessions can point into an image-picker cache that has since been cleared.
+    // A selected session keeps the existing restore-image flow available without losing the old review.
+    const previous = runtime.beginSessionTransition();
+    let next: ReceiptSessionRow;
+    try {
+      next = await runtime.createSession({ uri: session.source_uri, name: session.source_name });
+    } catch (reason) {
+      runtime.restoreSessionTransition(previous);
+      throw reason;
+    }
+    runtime.activateSession(next);
+    await runtime.refreshLocal();
+    runtime.setMessage("The server review and local receipt image are unavailable. Restore the original image, then analyze it again. The older session record is preserved.");
   }
 
   async function restoreReceiptSource(asset: ReceiptImageAsset): Promise<void> {
@@ -307,7 +337,8 @@ export function createReceiptIntakeWorkflow(runtime: ReceiptIntakeWorkflowRuntim
     if (image.payload_json !== canonicalPayloadJson({ sessionId: session.id, uri: session.source_uri, originalName: session.source_name })) {
       throw new Error("The selected receipt image differs from the original analysis source. Retry the original analysis before manual recovery.");
     }
-    if (!runtime.matchesAcceptedReceiptSource(session.source_uri, intake.source)) {
+    // The recovery endpoint verifies the retained server media. Verify the local copy too when it still exists.
+    if (runtime.receiptSourceAvailable(session.source_uri) && !runtime.matchesAcceptedReceiptSource(session.source_uri, intake.source)) {
       throw new Error("The retained image could not be verified against the receipt accepted by the server. Restore the accepted image before manual recovery.");
     }
     return true;
@@ -337,6 +368,15 @@ export function createReceiptIntakeWorkflow(runtime: ReceiptIntakeWorkflowRuntim
     await replayManualPurchase(next);
   }
 
+  function showPendingReceiptIntake(sessionId: string, intake: ReceiptIntakeStatus): void {
+    if (runtime.activeSessionId() !== sessionId) return;
+    runtime.setMessage(
+      intake.state === "failed"
+        ? "Receipt analysis needs review before it can be tried again."
+        : "Receipt analysis is processing and will resume automatically.",
+    );
+  }
+
   async function analyzeReceipt(): Promise<void> {
     const session = runtime.currentSession();
     if (!session || isManualReceiptSource(session.source_uri)) return;
@@ -360,7 +400,16 @@ export function createReceiptIntakeWorkflow(runtime: ReceiptIntakeWorkflowRuntim
         runtime.setMessage("Receipt analysis is already in progress.");
         return;
       }
-      const acceptedDraft = await runtime.retryAcceptedReceiptIntake(sessionId);
+      let acceptedDraft: ReviewDraft | null;
+      try {
+        acceptedDraft = await runtime.retryAcceptedReceiptIntake(sessionId);
+      } catch (reason) {
+        if (reason instanceof ReceiptIntakePendingError) {
+          showPendingReceiptIntake(sessionId, reason.intake);
+          return;
+        }
+        throw reason;
+      }
       if (acceptedDraft) {
         await applyReconciledDraft(session, existing, acceptedDraft);
         return;
@@ -379,9 +428,7 @@ export function createReceiptIntakeWorkflow(runtime: ReceiptIntakeWorkflowRuntim
       dispatched = await runtime.replayThroughOperation(queued.operation_id);
     } catch (reason) {
       if (reason instanceof ReceiptIntakePendingError) {
-        if (runtime.activeSessionId() === sessionId) {
-          runtime.setMessage("Receipt analysis is processing and will resume automatically.");
-        }
+        showPendingReceiptIntake(sessionId, reason.intake);
         return;
       }
       throw reason;
@@ -411,6 +458,7 @@ export function createReceiptIntakeWorkflow(runtime: ReceiptIntakeWorkflowRuntim
 
   return {
     startReceiptSession,
+    recoverMissingDraft,
     submitManualPurchase,
     checkManualRecovery,
     retryManualPurchase,

@@ -470,3 +470,115 @@ test("concurrent PostgreSQL date corrections of mutually related drafts serializ
     await Promise.all([first.app.close(), second.app.close(), blocker.close()]);
   }
 });
+
+test("PostgreSQL receipt review and date edits serialize a shared operation key before draft locking", {
+  skip: !postgresDatabaseUrl,
+  timeout: 20_000,
+}, async () => {
+  const { openDatabase } = await import("../../../db/client.js");
+  const first = await createTestServer({ databaseUrl: postgresDatabaseUrl!, resetDatabase: true });
+  const second = await createTestServer({ databaseUrl: postgresDatabaseUrl!, applyMigrations: false });
+  const blocker = await openDatabase(postgresDatabaseUrl!);
+
+  let releaseDraft = () => {};
+  let reportDraftLocked = () => {};
+  const draftLocked = new Promise<void>((resolve) => { reportDraftLocked = resolve; });
+  const blocked = new Promise<void>((resolve) => { releaseDraft = resolve; });
+  let heldDraftLock: Promise<void> | undefined;
+  let reviewRequest: Promise<Awaited<ReturnType<typeof first.app.inject>>> | undefined;
+  let dateRequest: Promise<Awaited<ReturnType<typeof second.app.inject>>> | undefined;
+
+  try {
+    const created = await first.app.inject({
+      method: "POST",
+      url: "/receipt-drafts/manual",
+      payload: {
+        operationId: "receipt-lock-order-draft-001",
+        storeName: "Receipt operation lock market",
+        purchasedAt: originalDate,
+        printedTotalMinor: 399,
+        lines: [{ label: "Apples", quantity: { value: 1, unit: "piece" }, paidMinor: 399 }],
+      },
+    });
+    assert.equal(created.statusCode, 200, created.body);
+    const draft = created.json<{ draft: ReceiptDraft }>().draft;
+    const line = draft.lines[0];
+    assert.ok(line);
+
+    heldDraftLock = blocker.transaction(async (tx) => {
+      await tx.query("SELECT id FROM receipt_drafts WHERE id=$1 FOR UPDATE", [draft.id]);
+      reportDraftLocked();
+      await blocked;
+    });
+    await draftLocked;
+
+    const operationId = "receipt-shared-operation-lock-001";
+    reviewRequest = first.app.inject({
+      method: "PATCH",
+      url: `/receipt-drafts/${encodeURIComponent(draft.id)}/lines/${encodeURIComponent(line.id)}`,
+      payload: {
+        operationId,
+        paidMinor: 450,
+        reviewRevision: draft.reviewRevision,
+        eventAt: originalDate,
+      },
+    });
+
+    const waitForBlockedTransactions = async (expected: number) => {
+      for (let attempt = 0; attempt < 150; attempt += 1) {
+        const result = await blocker.query<{ waiting: number }>(
+          `SELECT count(*)::int AS waiting FROM pg_stat_activity
+             WHERE datname=current_database() AND wait_event_type='Lock'
+               AND query ~ 'pg_advisory_xact_lock|receipt_drafts'`,
+        );
+        if (result.rows[0]!.waiting >= expected) return;
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      throw new Error(`Expected ${expected} overlapping PostgreSQL lock waits`);
+    };
+
+    await waitForBlockedTransactions(1);
+    dateRequest = second.app.inject({
+      method: "PATCH",
+      url: `/receipt-drafts/${encodeURIComponent(draft.id)}/purchased-at`,
+      payload: {
+        operationId,
+        purchasedAt: correctedDate,
+        reviewRevision: draft.reviewRevision,
+        eventAt: originalDate,
+      },
+    });
+    await waitForBlockedTransactions(2);
+
+    releaseDraft();
+    await heldDraftLock;
+    const [reviewResponse, dateResponse] = await Promise.all([reviewRequest, dateRequest]);
+    assert.equal(reviewResponse.statusCode, 200, reviewResponse.body);
+    assert.equal(dateResponse.statusCode, 409, dateResponse.body);
+    assert.match(dateResponse.json<{ message: string }>().message, /already used with a different payload/);
+
+    const stored = await first.db.query<{ paid_minor: number | string; purchased_at: string | Date }>(
+      `SELECT line.paid_minor, draft.purchased_at
+         FROM receipt_line_candidates line
+         JOIN receipt_drafts draft ON draft.id=line.draft_id
+        WHERE line.id=$1 AND draft.id=$2`,
+      [line.id, draft.id],
+    );
+    assert.equal(Number(stored.rows[0]?.paid_minor), 450);
+    assert.equal(new Date(stored.rows[0]!.purchased_at).toISOString(), originalDate);
+
+    const intents = await first.db.query<{ kind: string; state: string }>(
+      "SELECT kind, state FROM operation_intents WHERE client_operation_id=$1",
+      [operationId],
+    );
+    assert.deepEqual(intents.rows, [{ kind: "receipt_line_amount", state: "committed" }]);
+  } finally {
+    releaseDraft();
+    await heldDraftLock?.catch(() => undefined);
+    await Promise.all([
+      reviewRequest?.catch(() => undefined),
+      dateRequest?.catch(() => undefined),
+    ]);
+    await Promise.all([first.app.close(), second.app.close(), blocker.close()]);
+  }
+});

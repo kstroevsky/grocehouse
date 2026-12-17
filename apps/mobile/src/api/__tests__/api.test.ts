@@ -23,6 +23,7 @@ import {
   fetchPreparedDishes,
   fetchCompletedPreparedDishPage,
   fetchRecipeVersion,
+  fetchRecipeVersions,
   fetchRecipeVersionGraph,
   fetchRecipes,
   fetchHouseholdMembers,
@@ -30,12 +31,16 @@ import {
   fetchHouseholdTransferImport,
   fetchHouseholdStatistics,
   fetchLotMovements,
+  fetchOlderMovements,
   fetchOlderPrices,
+  fetchPurchaseHistoryPage,
+  fetchPurchaseDetail,
   fetchPriceHistoryPage,
   fetchHouseholdPantrySync,
   fetchHouseholdSnapshot,
   fetchPantry,
   fetchProductDetail,
+  fetchRecoveryPhotos,
   refreshWebProductFacts,
   previewRecipeVersion,
   recoveryPhotoMediaSource,
@@ -155,6 +160,28 @@ test("GET requests preserve configured household identity and omit body headers"
   }
 });
 
+test("recovery evidence requests propagate caller cancellation to the HTTP transport", async () => {
+  const controller = new AbortController();
+  await withFetch((request) => new Promise<Response>((_resolve, reject) => {
+    const signal = request.init?.signal;
+    assert.ok(signal);
+    signal.addEventListener("abort", () => {
+      reject(Object.assign(new Error("Request aborted"), { name: "AbortError" }));
+    }, { once: true });
+  }), async (requests) => {
+    const pending = fetchRecoveryPhotos("draft-one", controller.signal);
+    assert.equal(requests.length, 1);
+    const transportSignal = requests[0].init?.signal;
+    assert.ok(transportSignal);
+    assert.equal(transportSignal.aborted, false);
+
+    controller.abort();
+
+    assert.equal(transportSignal.aborted, true);
+    await assert.rejects(pending, (error: unknown) => error instanceof Error && error.name === "AbortError");
+  });
+});
+
 test("lot movement history fetches cursor pages with URL-encoded lot and cursor IDs", async () => {
   await withFetch(() => jsonResponse({ movements: [], nextBeforeMovementId: "cursor-next" }), async (requests) => {
     assert.deepEqual(await fetchLotMovements("lot/one"), { movements: [], nextBeforeMovementId: "cursor-next" });
@@ -163,6 +190,16 @@ test("lot movement history fetches cursor pages with URL-encoded lot and cursor 
     assert.ok(String(requests[0].input).includes("/lots/lot%2Fone/movements"));
     assert.equal(requestUrl(requests[1]).searchParams.get("before"), "move/#2");
     assert.equal(requests[0].init?.method, undefined);
+  });
+});
+
+test("older household movements retain page metadata and encode the movement cursor", async () => {
+  const page = { movements: [{ id: "older" }], nextBeforeMovementId: "next-movement" };
+  await withFetch(() => jsonResponse(page), async (requests) => {
+    assert.deepEqual(await fetchOlderMovements("movement/#100"), page);
+    assert.equal(requests.length, 1);
+    assert.ok(requestUrl(requests[0]).pathname.endsWith("/history/movements"));
+    assert.equal(requestUrl(requests[0]).searchParams.get("before"), "movement/#100");
   });
 });
 
@@ -176,6 +213,32 @@ test("older paid-price history encodes the immutable cursor and keeps the respon
     assert.equal(requestUrl(requests[0]).search, "");
     assert.equal(requestUrl(requests[1]).searchParams.get("before"), "price/#200");
     assert.equal(requests[1].init?.method, undefined);
+  });
+});
+
+test("paginated purchase history retains page metadata and encodes the cursor", async () => {
+  const page = { purchases: [{ id: "purchase-one" }], nextBeforePurchaseId: "purchase-next" };
+  await withFetch(() => jsonResponse(page), async (requests) => {
+    assert.deepEqual(await fetchPurchaseHistoryPage(), page);
+    assert.deepEqual(await fetchPurchaseHistoryPage("purchase/#50"), page);
+    assert.equal(requests.length, 2);
+    assert.ok(requestUrl(requests[0]).pathname.endsWith("/history/purchases/page"));
+    assert.equal(requestUrl(requests[0]).search, "");
+    assert.equal(requestUrl(requests[1]).searchParams.get("before"), "purchase/#50");
+    assert.equal(requests[1].init?.method, undefined);
+  });
+});
+
+test("purchase details encode the purchase ID and preserve confirmed line evidence", async () => {
+  const detail = {
+    purchase: { id: "purchase/#one", storeName: "Market", printedTotalMinor: 100 },
+    lines: [{ id: "line-1", rawText: "APPLE", paidMinor: 0, role: "stock" }],
+  };
+  await withFetch(() => jsonResponse(detail), async (requests) => {
+    assert.deepEqual(await fetchPurchaseDetail("purchase/#one"), detail);
+    assert.equal(requests.length, 1);
+    assert.equal(requestUrl(requests[0]).pathname, "/history/purchases/purchase%2F%23one");
+    assert.equal(requests[0].init?.method, undefined);
   });
 });
 
@@ -568,6 +631,21 @@ test("recipe transport lists, loads, saves, previews, and cooks encoded recipe v
       }],
       output: { displayName: "Pantry pasta", quantity: 2, unit: "piece" },
     });
+  });
+});
+
+test("recipe version history transport encodes recipe ids and retains historical metadata", async () => {
+  const versions = [
+    { id: "recipe/one", version: 3, name: "New sauce", servings: 3 },
+    { id: "recipe/one", version: 1, name: "Original sauce", servings: 2 },
+  ];
+  await withFetch(({ input }) => {
+    assert.ok(new URL(String(input)).pathname.endsWith("/recipes/recipe%2Fone/versions"));
+    return jsonResponse({ versions });
+  }, async (requests) => {
+    assert.deepEqual(await fetchRecipeVersions("recipe/one"), versions);
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].init?.method, undefined);
   });
 });
 

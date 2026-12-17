@@ -583,7 +583,7 @@ export async function exportHouseholdTransferArchive(
   const nativeFileWriter = NativeModules.HouseholdTransferFileWriter as HouseholdTransferFileWriterModule | undefined;
   let directoryUri: string;
   try {
-    directoryUri = (await Directory.pickDirectoryAsync()).uri;
+    directoryUri = (await Directory.pickDirectoryAsync(process.env.EXPO_PUBLIC_HOUSEHOLD_TRANSFER_EXPORT_INITIAL_URI)).uri;
   } catch (error) {
     if (pickerWasCancelled(error)) return null;
     throw error;
