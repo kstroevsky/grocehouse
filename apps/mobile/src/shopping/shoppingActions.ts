@@ -1,6 +1,6 @@
 import type { ShoppingCommand } from "@groceries/contracts";
-import type { Unit } from "@groceries/domain";
-import type { ShoppingIntent } from "../api";
+import type { RecipeBatchIngredientOverride, Unit } from "@groceries/domain";
+import type { RecipePreview, ShoppingIntent } from "../api";
 
 export type ShoppingResolution = Exclude<ShoppingIntent["resolution"], null>;
 
@@ -65,6 +65,22 @@ export function createShoppingActions(runtime: ShoppingActionsRuntime) {
     }, "Replacement request added to Shopping"));
   }
 
+  async function addRecipe(
+    preview: Pick<RecipePreview, "recipe" | "servings">,
+    overrides?: RecipeBatchIngredientOverride[],
+  ): Promise<void> {
+    await runtime.runBusy(() => submit({
+      action: "recipe",
+      recipeId: preview.recipe.id,
+      recipeVersion: preview.recipe.version,
+      request: {
+        ...requestIdentity("recipe-shopping"),
+        servings: preview.servings,
+        ...(overrides ? { overrides } : {}),
+      },
+    }, `Added missing ingredients from ${preview.recipe.name} to Shopping.`));
+  }
+
   async function resolve(intentId: string, resolution: ShoppingResolution): Promise<void> {
     await runtime.runBusy(() => submit({
       action: "resolve", intentId,
@@ -113,5 +129,5 @@ export function createShoppingActions(runtime: ShoppingActionsRuntime) {
     });
   }
 
-  return { load, add, addFromDepletion, submitAdd, resolve, edit, save, remove, refresh };
+  return { load, add, addFromDepletion, addRecipe, submitAdd, resolve, edit, save, remove, refresh };
 }

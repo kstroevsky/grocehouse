@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -118,33 +119,38 @@ interface ApiTestServer {
 
 type ReceiptExtractor = (imagePath: string, draftId: string) => Promise<ReceiptDraft>;
 
-async function createApiTestServer(receiptExtractor?: ReceiptExtractor): Promise<ApiTestServer> {
+async function createApiTestServer(receiptExtractor?: ReceiptExtractor, transferRoot?: string): Promise<ApiTestServer> {
   const moduleUrl = new URL("../../../../api/src/testing/testServer.ts", import.meta.url).href;
   const module = await import(moduleUrl) as {
     createTestServer(options?: {
       routeDependencies?: {
         receiptExtractor?: ReceiptExtractor;
         receiptExtractorIdentity?: { provider: string; model?: string; parserVersion?: string };
+        householdTransferStore?: unknown;
       };
     }): Promise<ApiTestServer>;
   };
-  const server = await module.createTestServer(receiptExtractor ? {
+  const transferStore = transferRoot ? (await import(new URL(
+    "../../../../api/src/household/householdTransferStore.ts", import.meta.url,
+  ).href) as { createLocalHouseholdTransferStore(root: string): unknown }).createLocalHouseholdTransferStore(transferRoot) : undefined;
+  const server = await module.createTestServer(receiptExtractor || transferStore ? {
     routeDependencies: {
-      receiptExtractor,
-      receiptExtractorIdentity: { provider: "mobile-integration-test", parserVersion: "test-v1" },
+      ...(receiptExtractor ? { receiptExtractor, receiptExtractorIdentity: { provider: "mobile-integration-test", parserVersion: "test-v1" } } : {}),
+      ...(transferStore ? { householdTransferStore: transferStore } : {}),
     },
   } : undefined);
+  const transferSeededAt = transferRoot ? "2026-11-26T01:00:00.000Z" : null;
   await server.db.query(
-    "INSERT INTO households(id, display_name) VALUES($1,$2)",
-    [access.householdId, "R07 durable outbox"],
+    "INSERT INTO households(id, display_name, created_at) VALUES($1,$2,COALESCE($3,CURRENT_TIMESTAMP))",
+    [access.householdId, "R07 durable outbox", transferSeededAt],
   );
   await server.db.query(
-    "INSERT INTO members(id, display_name) VALUES($1,$2)",
-    [access.memberId, "R07 durable outbox member"],
+    "INSERT INTO members(id, display_name, created_at) VALUES($1,$2,COALESCE($3,CURRENT_TIMESTAMP))",
+    [access.memberId, "R07 durable outbox member", transferSeededAt],
   );
   await server.db.query(
-    "INSERT INTO household_memberships(household_id, member_id) VALUES($1,$2)",
-    [access.householdId, access.memberId],
+    "INSERT INTO household_memberships(household_id, member_id, joined_at) VALUES($1,$2,COALESCE($3,CURRENT_TIMESTAMP))",
+    [access.householdId, access.memberId, transferSeededAt],
   );
   return server;
 }
@@ -3746,4 +3752,158 @@ test("durable recipe and depletion shopping replay retains original sources and 
     }
     assert.deepEqual(await pendingOutbox(local.database, access), []);
   } finally { local.close(); temp.cleanup(); }
+});
+
+test("Shopping V5 native archive restores SQLite and replays a lost committed rule response after restart", async (context) => {
+  const sourceRoot = mkdtempSync(join(tmpdir(), "groceries-shopping-archive-source-"));
+  const targetRoot = mkdtempSync(join(tmpdir(), "groceries-shopping-archive-target-"));
+  const source = await createApiTestServer(undefined, sourceRoot);
+  const target = await createApiTestServer(undefined, targetRoot);
+  context.after(async () => {
+    await source.app.close();
+    await target.app.close();
+    rmSync(sourceRoot, { recursive: true, force: true });
+    rmSync(targetRoot, { recursive: true, force: true });
+  });
+  const productId = "product:shopping-native-archive-milk";
+  // Global catalog entries are provisioned independently on each API deployment.
+  await Promise.all([source, target].map(server => server.db.query(
+    "INSERT INTO products(id,kind,display_name,owner_household_id) VALUES($1,'generic','Milk',NULL)",
+    [productId],
+  )));
+  assert.deepEqual((await target.db.query<{ id: string; owner_household_id: string | null }>(
+    "SELECT id,owner_household_id FROM products WHERE id=$1",
+    [productId],
+  )).rows, [{ id: productId, owner_household_id: null }]);
+  const command: import("@groceries/contracts").ShoppingCommand = {
+    action: "save_rule", productId, request: {
+      operationId: "shopping-native-archive-rule", eventAt: "2026-11-26T14:35:00.000Z",
+      minimum: { value: 2, unit: "piece" }, target: { value: 5, unit: "piece" },
+    },
+  };
+  const sourcePath = temporaryDatabasePath();
+  const targetPath = temporaryDatabasePath();
+  const sourceLocal = await openMigratedDatabase(sourcePath.filename);
+  let destination = await openMigratedDatabase(targetPath.filename);
+  try {
+    await enqueueOperation(sourceLocal.database, access, {
+      operationId: command.request.operationId, kind: "shopping_command",
+      payload: command, eventAt: command.request.eventAt,
+    });
+    assert.equal(await markOperationSending(sourceLocal.database, access, command.request.operationId), true);
+    await markOperationPending(sourceLocal.database, access, command.request.operationId, "Lost connection after sending");
+    const pending = await snapshotHouseholdTransferPendingOutbox(sourceLocal.database, access);
+    assert.equal(pending.length, 1);
+    assert.equal(pending[0]!.state, "pending");
+    assert.equal(pending[0]!.attempts, 1);
+    assert.deepEqual(JSON.parse(pending[0]!.payloadJson), command);
+    const exported = await source.app.inject({
+      method: "POST", url: "/household/transfer/exports", headers: accessHeaders,
+      payload: { pendingOperations: pending },
+    });
+    assert.equal(exported.statusCode, 200, exported.body);
+    const exportSession = exported.json<{ transfer: { sessionId: string; chunkCount: number } }>().transfer;
+    const chunks: Buffer[] = [];
+    for (let index = 0; index < exportSession.chunkCount; index += 1) {
+      const response = await source.app.inject({
+        method: "GET", url: `/household/transfer/exports/${exportSession.sessionId}/chunks/${index}`,
+        headers: accessHeaders,
+      });
+      assert.equal(response.statusCode, 200, response.body);
+      chunks.push(Buffer.from(response.json<{ chunk: { bytesBase64: string } }>().chunk.bytesBase64, "base64"));
+    }
+    const archive = Buffer.concat(chunks);
+    const created = await target.app.inject({
+      method: "POST", url: "/household/transfer/imports", headers: accessHeaders,
+      payload: { sizeBytes: archive.length, sha256: createHash("sha256").update(archive).digest("hex") },
+    });
+    assert.equal(created.statusCode, 200, created.body);
+    const importSession = created.json<{ transfer: { sessionId: string; chunkCount: number; chunkSizeBytes: number } }>().transfer;
+    for (let index = 0; index < importSession.chunkCount; index += 1) {
+      const bytes = archive.subarray(index * importSession.chunkSizeBytes, (index + 1) * importSession.chunkSizeBytes);
+      const uploaded = await target.app.inject({
+        method: "PUT", url: `/household/transfer/imports/${importSession.sessionId}/chunks/${index}`,
+        headers: accessHeaders, payload: { bytesBase64: bytes.toString("base64") },
+      });
+      assert.equal(uploaded.statusCode, 200, uploaded.body);
+    }
+    const finalized = await target.app.inject({
+      method: "POST", url: `/household/transfer/imports/${importSession.sessionId}/finalize`, headers: accessHeaders,
+    });
+    assert.equal(finalized.statusCode, 200, finalized.body);
+    const imported = finalized.json<{ result: { pendingState: Parameters<typeof restoreHouseholdTransferPendingOutbox>[2] } }>().result.pendingState;
+    assert.deepEqual(imported, { content: "mobile_outbox_v1", memberId: access.memberId, operations: pending });
+    assert.deepEqual(await restoreHouseholdTransferPendingOutbox(destination.database, access, imported), { inserted: 1, existing: 0 });
+    assert.deepEqual(await restoreHouseholdTransferPendingOutbox(destination.database, access, imported), { inserted: 0, existing: 1 });
+    destination.close();
+    destination = await openMigratedDatabase(targetPath.filename);
+    assert.deepEqual(await snapshotHouseholdTransferPendingOutbox(destination.database, access), pending);
+
+    type State = import("../../offline/outboxReplayApplication").ReconciledShoppingState;
+    let reconciled: State | null = null;
+    let loseResponse = true;
+    const sent: Array<{ operationId: string; eventAt?: string }> = [];
+    async function read<T>(url: string): Promise<T> {
+      const response = await target.app.inject({ method: "GET", url, headers: accessHeaders });
+      assert.equal(response.statusCode, 200, response.body);
+      return response.json<T>();
+    }
+    async function send<T>(method: string, url: string, request: typeof command.request): Promise<T> {
+      sent.push({ operationId: request.operationId, eventAt: request.eventAt });
+      const response = await target.app.inject({ method, url, headers: accessHeaders, payload: request });
+      assert.equal(response.statusCode, 200, response.body);
+      if (loseResponse) { loseResponse = false; throw new Error("Lost committed HTTP response"); }
+      return response.json<{ result: T }>().result;
+    }
+    function coordinator(database: SQLiteDatabase) {
+      const transport = createMobileReplayTransport({
+        saveMinimumStockRule: async (id, request) => (await send<{ rule: State["rules"][number] }>(
+          "PUT", `/products/${encodeURIComponent(id)}/minimum-stock`, request,
+        )).rule,
+        refreshMinimumStockSuggestions: request => send("POST", "/shopping/minimum-stock/refresh", request),
+        fetchMinimumStockRules: async () => (await read<{ rules: State["rules"] }>("/shopping/minimum-stock-rules")).rules,
+        fetchShoppingIntents: async () => (await read<{ intents: State["intents"] }>("/shopping/intents")).intents,
+        fetchRecurringShoppingSuggestions: async () => (await read<{ suggestions: State["recurringSuggestions"] }>("/shopping/recurring-suggestions")).suggestions,
+      });
+      return createMobileOutboxReplayCoordinatorFromBindings({
+        application: { ...replayApplication(database), reconcileShopping: state => { reconciled = state; } },
+        replay: {
+          pendingRows: () => pendingOutbox(database, access), claim: id => markOperationSending(database, access, id),
+          dispatch: row => dispatchMobileOutboxOperation(row, transport), clear: id => clearOperation(database, access, id),
+          markFailed: (id, error) => markOperationFailed(database, access, id, error),
+          markPending: (id, error) => markOperationPending(database, access, id, error),
+          releaseRecoveryPhotoSource: () => undefined,
+        },
+      });
+    }
+    assert.equal(await coordinator(destination.database).replayThroughOperation(command.request.operationId), null);
+    assert.equal(reconciled, null);
+    assert.equal((await outboxOperation(destination.database, access, command.request.operationId))?.state, "pending");
+    destination.close();
+    destination = await openMigratedDatabase(targetPath.filename);
+    assert.equal((await coordinator(destination.database).replayThroughOperation(command.request.operationId))?.kind, "shopping_command");
+    assert.deepEqual(await pendingOutbox(destination.database, access), []);
+    assert.deepEqual(sent, [
+      { operationId: command.request.operationId, eventAt: command.request.eventAt },
+      { operationId: command.request.operationId, eventAt: command.request.eventAt },
+      { operationId: `${command.request.operationId}:refresh`, eventAt: command.request.eventAt },
+    ]);
+    const rules = (await read<{ rules: State["rules"] }>("/shopping/minimum-stock-rules")).rules;
+    const intents = (await read<{ intents: State["intents"] }>("/shopping/intents")).intents;
+    assert.deepEqual(reconciled, { rules, intents, recurringSuggestions: [] });
+    assert.equal(rules.length, 1);
+    assert.equal(intents.length, 1);
+    assert.deepEqual(intents[0]!.quantity, { value: 5, unit: "piece" });
+    const ledger = await target.db.query<{ client_operation_id: string; event_at: string }>(
+      "SELECT client_operation_id, original_event_at::text AS event_at FROM operation_intents WHERE household_id=$1 ORDER BY client_operation_id",
+      [access.householdId],
+    );
+    assert.deepEqual(ledger.rows.map(row => row.client_operation_id), [command.request.operationId, `${command.request.operationId}:refresh`]);
+    assert.ok(ledger.rows.every(row => new Date(row.event_at).toISOString() === command.request.eventAt));
+    for (const table of ["stock_lots", "stock_movements", "purchases", "price_observations"]) {
+      assert.deepEqual((await target.db.query(`SELECT * FROM ${table}`)).rows, []);
+    }
+  } finally {
+    sourceLocal.close(); destination.close(); sourcePath.cleanup(); targetPath.cleanup();
+  }
 });

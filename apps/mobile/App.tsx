@@ -1495,20 +1495,7 @@ function HouseholdApp(props: {
     preview: RecipePreview,
     overrides?: RecipeBatchIngredientOverride[],
   ): void {
-    void actionFeedback.runBusy(async () => {
-      if (!await submitShoppingCommand({
-        action: "recipe",
-        recipeId: preview.recipe.id,
-        recipeVersion: preview.recipe.version,
-        request: {
-          operationId: operationId("recipe-shopping"),
-          eventAt: new Date().toISOString(),
-          servings: preview.servings,
-          ...(overrides ? { overrides } : {}),
-        },
-      })) return;
-      actionFeedback.setMessage(`Added missing ingredients from ${preview.recipe.name} to Shopping.`);
-    });
+    void shoppingActions.addRecipe(preview, overrides);
   }
 
   function recordPreparedDishMeal(
