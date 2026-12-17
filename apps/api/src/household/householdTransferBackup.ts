@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { Database, DatabaseSession } from "../db/client.js";
+import type { Database, DatabaseCursor, DatabaseSession } from "../db/client.js";
 import type { ReceiptMediaStore } from "../receipts/receiptMediaStore.js";
 import { receiptMediaStorageKey } from "../receipts/receiptMediaIntegrity.js";
 import {
@@ -7,6 +7,8 @@ import {
   exportHouseholdBackupSnapshot,
   HOUSEHOLD_BACKUP_KIND,
   HOUSEHOLD_BACKUP_TABLES,
+  openHouseholdBackupStreamSnapshot,
+  projectHouseholdBackupV1Row,
   type HouseholdBackupRow,
   type HouseholdBackupTable,
   type HouseholdBackupV1,
@@ -15,6 +17,12 @@ import {
   decodeHouseholdTransferPendingState,
   type HouseholdTransferPendingState,
 } from "./householdTransferPendingState.js";
+import {
+  HouseholdTransferJsonBudget,
+  StagedRetainedMediaPayload,
+  streamStagedRetainedMedia,
+} from "./householdTransferImportJson.js";
+import type { HouseholdTransferImportReader } from "./householdTransferStoreShared.js";
 
 const HOUSEHOLD_TRANSFER_V2_FORMAT_VERSION = 2;
 const HOUSEHOLD_TRANSFER_V3_FORMAT_VERSION = 3;
@@ -49,7 +57,7 @@ export interface HouseholdTransferMediaObject {
   storageKey: string;
   sha256: string;
   sizeBytes: number;
-  bytesBase64: string;
+  bytesBase64: string | StagedRetainedMediaPayload;
 }
 
 export type HouseholdTransferPendingMediaKind = "receipt_draft_create" | "receipt_manual_intake_recover" | "receipt_recovery_photo_upload";
@@ -59,7 +67,15 @@ export interface HouseholdTransferPendingMediaObject {
   kind: HouseholdTransferPendingMediaKind;
   sha256: string;
   sizeBytes: number;
-  bytesBase64: string;
+  bytesBase64: string | StagedRetainedMediaPayload;
+}
+
+export interface HouseholdTransferPendingMediaDescriptor {
+  operationId: string;
+  kind: HouseholdTransferPendingMediaKind;
+  sha256: string;
+  sizeBytes: number;
+  archiveRange: { start: number; end: number };
 }
 
 export interface HouseholdBackupV2 {
@@ -134,6 +150,20 @@ interface MediaReference {
   sha256: string;
   sizeBytes: number;
   label: string;
+}
+
+type HouseholdTransferMediaReferenceRow = Record<string, unknown> & {
+  storage_key: string | null;
+  sha256: string | null;
+  size_bytes: number | string | null;
+  label: string;
+};
+
+interface HouseholdTransferStreamSnapshot {
+  recordCounts: Record<HouseholdTransferTable, number>;
+  tableCursors: Record<HouseholdTransferTable, DatabaseCursor<{ data: HouseholdBackupRow }>>;
+  mediaCursor: DatabaseCursor<HouseholdTransferMediaReferenceRow>;
+  close(): Promise<void>;
 }
 
 function transferError(message: string): Error {
@@ -226,15 +256,60 @@ function mediaReferences(backup: HouseholdTransferBackup): MediaReference[] {
   return [...byStorageKey.values()].sort((left, right) => left.storageKey.localeCompare(right.storageKey));
 }
 
-function sha256(buffer: Buffer): string {
-  return createHash("sha256").update(buffer).digest("hex");
+const HOUSEHOLD_TRANSFER_SERIALIZATION_CHUNK_BYTES = 64 * 1024;
+const HOUSEHOLD_TRANSFER_BASE64_INPUT_CHUNK_BYTES = 48 * 1024;
+
+function verifyBase64Payload(
+  value: unknown,
+  label: string,
+  expectedSha256: string,
+  expectedSizeBytes: number,
+): void {
+  if (typeof value !== "string" || !value) throw transferError(`${label}.bytesBase64 must be a non-empty string`);
+  if (value.length % 4 !== 0) throw transferError(`${label}.bytesBase64 is not canonical base64`);
+
+  const hash = createHash("sha256");
+  let sizeBytes = 0;
+  for (let offset = 0; offset < value.length; offset += HOUSEHOLD_TRANSFER_SERIALIZATION_CHUNK_BYTES) {
+    const end = Math.min(offset + HOUSEHOLD_TRANSFER_SERIALIZATION_CHUNK_BYTES, value.length);
+    const encoded = value.slice(offset, end);
+    const bytes = Buffer.from(encoded, "base64");
+    if (bytes.toString("base64") !== encoded || (end < value.length && encoded.includes("="))) {
+      throw transferError(`${label}.bytesBase64 is not canonical base64`);
+    }
+    sizeBytes += bytes.length;
+    hash.update(bytes);
+  }
+
+  if (sizeBytes !== expectedSizeBytes) throw transferError(`${label}.sizeBytes does not match embedded bytes`);
+  if (hash.digest("hex") !== expectedSha256) throw transferError(`${label}.sha256 does not match embedded bytes`);
 }
 
-function decodeBase64(value: unknown, label: string): Buffer {
-  if (typeof value !== "string" || !value) throw transferError(`${label}.bytesBase64 must be a non-empty string`);
-  const buffer = Buffer.from(value, "base64");
-  if (buffer.toString("base64") !== value) throw transferError(`${label}.bytesBase64 is not canonical base64`);
-  return buffer;
+function verifyMediaPayload(
+  value: unknown,
+  label: string,
+  expectedSha256: string,
+  expectedSizeBytes: number,
+): asserts value is string | StagedRetainedMediaPayload {
+  if (typeof value === "string") {
+    verifyBase64Payload(value, label, expectedSha256, expectedSizeBytes);
+    return;
+  }
+  if (!(value instanceof StagedRetainedMediaPayload)) {
+    throw transferError(`${label}.bytesBase64 must be an embedded or staged media payload`);
+  }
+  if (
+    !Number.isSafeInteger(value.start) || !Number.isSafeInteger(value.end)
+    || value.start < 0 || value.end <= value.start
+  ) {
+    throw transferError(`${label}.bytesBase64 has an invalid archive range`);
+  }
+  if (value.sizeBytes !== expectedSizeBytes) {
+    throw transferError(`${label}.sizeBytes does not match embedded bytes`);
+  }
+  if (value.sha256 !== expectedSha256) {
+    throw transferError(`${label}.sha256 does not match embedded bytes`);
+  }
 }
 
 function asObject(value: unknown, label: string): Record<string, unknown> {
@@ -254,7 +329,7 @@ export function householdTransferLogicalBackup(backup: HouseholdTransferBackup):
   };
 }
 
-export function* iterateHouseholdTransferMediaBytes(backup: HouseholdTransferBackup): Generator<HouseholdTransferMediaBytes> {
+function* iterateVerifiedMediaObjects(backup: HouseholdTransferBackup): Generator<HouseholdTransferMediaObject> {
   const references = mediaReferences(backup);
   const referenceByStorageKey = new Map(references.map((reference) => [reference.storageKey, reference]));
   const seen = new Set<string>();
@@ -268,21 +343,29 @@ export function* iterateHouseholdTransferMediaBytes(backup: HouseholdTransferBac
     if (!reference) throw transferError(`${label}.storageKey is not referenced by this household`);
     if (object.sha256 !== reference.sha256) throw transferError(`${label}.sha256 does not match its household reference`);
     if (object.sizeBytes !== reference.sizeBytes) throw transferError(`${label}.sizeBytes does not match its household reference`);
-    if (typeof object.bytesBase64 !== "string") {
-      throw transferError(`${label}.bytesBase64 must be a string`);
-    }
-    const bytesBase64 = object.bytesBase64;
-    const buffer = decodeBase64(bytesBase64, label);
-    if (buffer.length !== object.sizeBytes) throw transferError(`${label}.sizeBytes does not match embedded bytes`);
-    if (sha256(buffer) !== object.sha256) throw transferError(`${label}.sha256 does not match embedded bytes`);
-    yield { storageKey: object.storageKey, sha256: object.sha256, sizeBytes: object.sizeBytes, buffer };
+    verifyMediaPayload(object.bytesBase64, label, object.sha256, object.sizeBytes);
+    yield object;
   }
   if (seen.size !== references.length) throw transferError("media objects do not cover every retained household media reference");
 }
 
+export function* iterateHouseholdTransferMediaBytes(backup: HouseholdTransferBackup): Generator<HouseholdTransferMediaBytes> {
+  for (const object of iterateVerifiedMediaObjects(backup)) {
+    if (typeof object.bytesBase64 !== "string") {
+      throw transferError("Staged media must be persisted through the streaming import path");
+    }
+    yield {
+      storageKey: object.storageKey,
+      sha256: object.sha256,
+      sizeBytes: object.sizeBytes,
+      buffer: Buffer.from(object.bytesBase64, "base64"),
+    };
+  }
+}
+
 export function validateHouseholdTransferMedia(backup: HouseholdTransferBackup): void {
-  for (const _object of iterateHouseholdTransferMediaBytes(backup)) {
-    // Validate each object without retaining its decoded bytes.
+  for (const _object of iterateVerifiedMediaObjects(backup)) {
+    // Validate each object in bounded slices before materializing any media for persistence.
   }
 }
 
@@ -320,6 +403,92 @@ function transferLogicalBackupFromRoot(
   );
 }
 
+interface StocktakeObservationValidationContext {
+  householdId: string;
+  sessionIds?: Set<string>;
+  memberIds?: Set<string>;
+  ids?: Set<string>;
+  clientIdentities?: Set<string>;
+}
+
+function stocktakeObservationValidationContext(
+  logical: HouseholdBackupV1,
+  checkDuplicates = true,
+): StocktakeObservationValidationContext {
+  return {
+    householdId: logical.householdId,
+    sessionIds: new Set(
+      logical.tables.stocktake_sessions
+        .map((row) => row.id)
+        .filter((id): id is string => typeof id === "string" && id.length > 0),
+    ),
+    memberIds: new Set(
+      logical.tables.members
+        .map((row) => row.id)
+        .filter((id): id is string => typeof id === "string" && id.length > 0),
+    ),
+    ids: checkDuplicates ? new Set<string>() : undefined,
+    clientIdentities: checkDuplicates ? new Set<string>() : undefined,
+  };
+}
+
+function validateStocktakeObservationRow(
+  value: unknown,
+  index: number,
+  context: StocktakeObservationValidationContext,
+): HouseholdBackupRow {
+  const expectedColumns = [...HOUSEHOLD_TRANSFER_V3_STOCKTAKE_OBSERVATION_COLUMNS].sort();
+  const label = `tables.stocktake_observations[${index}]`;
+  const row = asObject(value, label);
+  const actualColumns = Object.keys(row).sort();
+  if (
+    actualColumns.length !== expectedColumns.length
+    || actualColumns.some((column, position) => column !== expectedColumns[position])
+  ) {
+    throw transferError(`${label} columns do not match format v3`);
+  }
+
+  const id = requiredString(row, "id", label);
+  if (context.ids?.has(id)) throw transferError("tables.stocktake_observations contains a duplicate id");
+  context.ids?.add(id);
+  if (row.household_id !== context.householdId) throw transferError(`${label} belongs to another household`);
+
+  const sessionId = requiredString(row, "session_id", label);
+  if (context.sessionIds && !context.sessionIds.has(sessionId)) {
+    throw transferError(`${label}.session_id references data outside this backup`);
+  }
+  const memberId = requiredString(row, "created_by_member_id", label);
+  if (context.memberIds && !context.memberIds.has(memberId)) {
+    throw transferError(`${label}.created_by_member_id references data outside this backup`);
+  }
+
+  const clientObservationId = requiredString(row, "client_observation_id", label);
+  const clientIdentity = `${sessionId}\0${clientObservationId}`;
+  if (context.clientIdentities?.has(clientIdentity)) {
+    throw transferError("tables.stocktake_observations contains a duplicate session/client observation identity");
+  }
+  context.clientIdentities?.add(clientIdentity);
+
+  if (!["overview", "perspective", "package", "barcode", "label"].includes(String(row.view_type))) {
+    throw transferError(`${label}.view_type is unsupported`);
+  }
+  requiredString(row, "media_storage_key", label);
+  requiredString(row, "original_name", label);
+  if (row.content_type !== "image/png" && row.content_type !== "image/jpeg") {
+    throw transferError(`${label}.content_type is unsupported`);
+  }
+  if (requiredSize(row, "size_bytes", label) <= 0) {
+    throw transferError(`${label}.size_bytes must be a positive safe integer`);
+  }
+  const digest = requiredString(row, "sha256", label);
+  if (!/^[a-f0-9]{64}$/.test(digest)) throw transferError(`${label}.sha256 must be a lowercase SHA-256 digest`);
+  if (row.captured_at !== null && (typeof row.captured_at !== "string" || !row.captured_at)) {
+    throw transferError(`${label}.captured_at must be null or a non-empty string`);
+  }
+  requiredString(row, "created_at", label);
+  return row;
+}
+
 function validateStocktakeObservationRows(
   logical: HouseholdBackupV1,
   values: unknown[],
@@ -332,67 +501,8 @@ function validateStocktakeObservationRows(
     throw transferError("recordCounts.stocktake_observations does not match tables.stocktake_observations");
   }
 
-  const expectedColumns = [...HOUSEHOLD_TRANSFER_V3_STOCKTAKE_OBSERVATION_COLUMNS].sort();
-  const sessionIds = new Set(
-    logical.tables.stocktake_sessions
-      .map((row) => row.id)
-      .filter((id): id is string => typeof id === "string" && id.length > 0),
-  );
-  const memberIds = new Set(
-    logical.tables.members
-      .map((row) => row.id)
-      .filter((id): id is string => typeof id === "string" && id.length > 0),
-  );
-  const ids = new Set<string>();
-  const clientIdentities = new Set<string>();
-
-  return values.map((value, index) => {
-    const label = `tables.stocktake_observations[${index}]`;
-    const row = asObject(value, label);
-    const actualColumns = Object.keys(row).sort();
-    if (
-      actualColumns.length !== expectedColumns.length
-      || actualColumns.some((column, position) => column !== expectedColumns[position])
-    ) {
-      throw transferError(`${label} columns do not match format v3`);
-    }
-
-    const id = requiredString(row, "id", label);
-    if (ids.has(id)) throw transferError("tables.stocktake_observations contains a duplicate id");
-    ids.add(id);
-    if (row.household_id !== logical.householdId) throw transferError(`${label} belongs to another household`);
-
-    const sessionId = requiredString(row, "session_id", label);
-    if (!sessionIds.has(sessionId)) throw transferError(`${label}.session_id references data outside this backup`);
-    const memberId = requiredString(row, "created_by_member_id", label);
-    if (!memberIds.has(memberId)) throw transferError(`${label}.created_by_member_id references data outside this backup`);
-
-    const clientObservationId = requiredString(row, "client_observation_id", label);
-    const clientIdentity = `${sessionId}\0${clientObservationId}`;
-    if (clientIdentities.has(clientIdentity)) {
-      throw transferError("tables.stocktake_observations contains a duplicate session/client observation identity");
-    }
-    clientIdentities.add(clientIdentity);
-
-    if (!["overview", "perspective", "package", "barcode", "label"].includes(String(row.view_type))) {
-      throw transferError(`${label}.view_type is unsupported`);
-    }
-    requiredString(row, "media_storage_key", label);
-    requiredString(row, "original_name", label);
-    if (row.content_type !== "image/png" && row.content_type !== "image/jpeg") {
-      throw transferError(`${label}.content_type is unsupported`);
-    }
-    if (requiredSize(row, "size_bytes", label) <= 0) {
-      throw transferError(`${label}.size_bytes must be a positive safe integer`);
-    }
-    const digest = requiredString(row, "sha256", label);
-    if (!/^[a-f0-9]{64}$/.test(digest)) throw transferError(`${label}.sha256 must be a lowercase SHA-256 digest`);
-    if (row.captured_at !== null && (typeof row.captured_at !== "string" || !row.captured_at)) {
-      throw transferError(`${label}.captured_at must be null or a non-empty string`);
-    }
-    requiredString(row, "created_at", label);
-    return row;
-  });
+  const context = stocktakeObservationValidationContext(logical);
+  return values.map((value, index) => validateStocktakeObservationRow(value, index, context));
 }
 
 function decodeMediaObjects(media: Record<string, unknown>): HouseholdTransferMediaObject[] {
@@ -408,14 +518,15 @@ function decodeMediaObjects(media: Record<string, unknown>): HouseholdTransferMe
     if (typeof object.sizeBytes !== "number" || !Number.isSafeInteger(object.sizeBytes) || object.sizeBytes < 0) {
       throw transferError(`media.objects[${index}].sizeBytes must be a non-negative safe integer`);
     }
-    if (typeof object.bytesBase64 !== "string") {
-      throw transferError(`media.objects[${index}].bytesBase64 must be a string`);
+    const bytesBase64 = object.bytesBase64;
+    if (typeof bytesBase64 !== "string" && !(bytesBase64 instanceof StagedRetainedMediaPayload)) {
+      throw transferError(`media.objects[${index}].bytesBase64 must be an embedded or staged media payload`);
     }
     return {
       storageKey: object.storageKey,
       sha256: object.sha256,
       sizeBytes: object.sizeBytes,
-      bytesBase64: object.bytesBase64,
+      bytesBase64,
     };
   });
 }
@@ -454,13 +565,8 @@ export function decodeHouseholdTransferPendingMediaObjects(
     if (typeof object.sizeBytes !== "number" || !Number.isSafeInteger(object.sizeBytes) || object.sizeBytes <= 0) {
       throw transferError(`${label}.sizeBytes must be a positive safe integer`);
     }
-    if (typeof object.bytesBase64 !== "string") {
-      throw transferError(`${label}.bytesBase64 must be a string`);
-    }
     const bytesBase64 = object.bytesBase64;
-    const buffer = decodeBase64(bytesBase64, label);
-    if (buffer.length !== object.sizeBytes) throw transferError(`${label}.sizeBytes does not match embedded bytes`);
-    if (sha256(buffer) !== object.sha256) throw transferError(`${label}.sha256 does not match embedded bytes`);
+    verifyMediaPayload(bytesBase64, label, object.sha256, object.sizeBytes);
     return {
       operationId: object.operationId,
       kind: object.kind,
@@ -528,12 +634,228 @@ async function createHouseholdTransferSnapshot(
   };
 }
 
+const HOUSEHOLD_TRANSFER_MEDIA_REFERENCE_SQL = `
+  SELECT storage_key, sha256, size_bytes, label
+    FROM (
+      SELECT media_storage_key AS storage_key,
+             sha256,
+             media_size_bytes AS size_bytes,
+             'tables.receipt_sources' AS label
+        FROM receipt_sources
+       WHERE household_id=$1
+         AND NOT (
+           kind IN ('fixture', 'fixture-reference', 'manual-entry')
+           AND media_storage_key IS NULL
+           AND media_content_type IS NULL
+           AND media_size_bytes IS NULL
+         )
+      UNION ALL
+      SELECT media_storage_key AS storage_key,
+             sha256,
+             size_bytes,
+             'tables.receipt_recovery_photos' AS label
+        FROM receipt_recovery_photos
+       WHERE household_id=$1
+      UNION ALL
+      SELECT media_storage_key AS storage_key,
+             sha256,
+             size_bytes,
+             'tables.stocktake_observations' AS label
+        FROM stocktake_observations
+       WHERE household_id=$1
+    ) media_references
+   ORDER BY storage_key COLLATE "C", label`;
+
+async function openHouseholdTransferStreamSnapshot(
+  db: Database,
+  householdId: string,
+): Promise<HouseholdTransferStreamSnapshot> {
+  return db.transaction(async (tx) => {
+    await tx.exec("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
+    const householdSnapshot = await openHouseholdBackupStreamSnapshot(tx, householdId);
+    let stocktakeCursor: DatabaseCursor<{ data: HouseholdBackupRow }> | undefined;
+    let mediaCursor: DatabaseCursor<HouseholdTransferMediaReferenceRow> | undefined;
+
+    try {
+      if (!tx.openCursor) throw new Error("Database session does not support streaming cursors");
+
+      const stocktakeCountResult = await tx.query<{ count: string | number }>(
+        "SELECT COUNT(*)::text AS count FROM stocktake_observations WHERE household_id=$1",
+        [householdId],
+      );
+      if (stocktakeCountResult.rows.length !== 1) {
+        throw transferError("recordCounts.stocktake_observations could not be calculated");
+      }
+      const stocktakeCount = Number(stocktakeCountResult.rows[0]?.count);
+      if (!Number.isSafeInteger(stocktakeCount) || stocktakeCount < 0) {
+        throw transferError("recordCounts.stocktake_observations must be a non-negative safe integer");
+      }
+
+      const invalidStocktakeReferences = await tx.query<{ count: string | number }>(
+        `SELECT COUNT(*)::text AS count
+           FROM stocktake_observations observations
+           LEFT JOIN stocktake_sessions sessions
+             ON sessions.id=observations.session_id
+            AND sessions.household_id=observations.household_id
+           LEFT JOIN household_memberships memberships
+             ON memberships.member_id=observations.created_by_member_id
+            AND memberships.household_id=observations.household_id
+          WHERE observations.household_id=$1
+            AND (sessions.id IS NULL OR memberships.member_id IS NULL)`,
+        [householdId],
+      );
+      const invalidReferenceCount = Number(invalidStocktakeReferences.rows[0]?.count);
+      if (!Number.isSafeInteger(invalidReferenceCount) || invalidReferenceCount < 0) {
+        throw transferError("Stocktake observation references could not be validated");
+      }
+      if (invalidReferenceCount > 0) {
+        throw transferError("tables.stocktake_observations references data outside this backup");
+      }
+
+      stocktakeCursor = await tx.openCursor<{ data: HouseholdBackupRow }>(
+        `SELECT to_jsonb(row_data) AS data
+           FROM (
+             SELECT ${HOUSEHOLD_TRANSFER_V3_STOCKTAKE_OBSERVATION_COLUMNS.join(",")}
+               FROM stocktake_observations
+              WHERE household_id=$1
+              ORDER BY session_id,created_at,id
+           ) row_data`,
+        [householdId],
+        { batchSize: 64, hold: true },
+      );
+      mediaCursor = await tx.openCursor<HouseholdTransferMediaReferenceRow>(
+        HOUSEHOLD_TRANSFER_MEDIA_REFERENCE_SQL,
+        [householdId],
+        { batchSize: 64, hold: true },
+      );
+      const tableCursors: Record<HouseholdTransferTable, DatabaseCursor<{ data: HouseholdBackupRow }>> = {
+        ...householdSnapshot.tableCursors,
+        stocktake_observations: stocktakeCursor,
+      };
+      const recordCounts: Record<HouseholdTransferTable, number> = {
+        ...householdSnapshot.recordCounts,
+        stocktake_observations: stocktakeCount,
+      };
+      const openedStocktakeCursor = stocktakeCursor;
+      const openedMediaCursor = mediaCursor;
+
+      let closePromise: Promise<void> | undefined;
+      return {
+        recordCounts,
+        tableCursors,
+        mediaCursor,
+        close() {
+          closePromise ??= (async () => {
+            const failures: unknown[] = [];
+            for (const close of [
+              () => openedMediaCursor.close(),
+              () => openedStocktakeCursor.close(),
+              householdSnapshot.close,
+            ]) {
+              try {
+                await close();
+              } catch (error) {
+                failures.push(error);
+              }
+            }
+            if (failures.length === 1) throw failures[0];
+            if (failures.length > 1) {
+              throw new AggregateError(failures, "Household transfer snapshot cursors could not be closed");
+            }
+          })();
+          return closePromise;
+        },
+      };
+    } catch (error) {
+      const failures: unknown[] = [error];
+      for (const cursor of [mediaCursor, stocktakeCursor]) {
+        if (!cursor) continue;
+        try {
+          await cursor.close();
+        } catch (closeError) {
+          failures.push(closeError);
+        }
+      }
+      try {
+        await householdSnapshot.close();
+      } catch (closeError) {
+        failures.push(closeError);
+      }
+      if (failures.length > 1) {
+        throw new AggregateError(failures, "Household transfer snapshot initialization and cleanup failed");
+      }
+      throw error;
+    }
+  });
+}
+
 async function* readTransferMedia(backup: HouseholdBackupV5, mediaStore: ReceiptMediaStore) {
   for (const reference of mediaReferences(backup)) {
     const buffer = await mediaStore.read(reference.storageKey, reference.sha256);
     if (buffer.length !== reference.sizeBytes) throw transferError(`${reference.label} size does not match retained media`);
     yield { reference, buffer };
   }
+}
+
+async function* streamTransferMedia(
+  cursor: DatabaseCursor<HouseholdTransferMediaReferenceRow>,
+  mediaStore: ReceiptMediaStore,
+) {
+  let previous: MediaReference | undefined;
+  for await (const row of cursor) {
+    const reference: MediaReference = {
+      storageKey: requiredString(row, "storage_key", row.label),
+      sha256: requiredString(row, "sha256", row.label),
+      sizeBytes: requiredSize(row, "size_bytes", row.label),
+      label: row.label,
+    };
+    if (!/^[a-f0-9]{64}$/.test(reference.sha256)) {
+      throw transferError(`${reference.label}.sha256 must be a lowercase SHA-256 digest`);
+    }
+    if (reference.storageKey !== receiptMediaStorageKey(reference.sha256)) {
+      throw transferError(`${reference.label}.media_storage_key does not match its SHA-256 digest`);
+    }
+    if (previous?.storageKey === reference.storageKey) {
+      if (previous.sha256 !== reference.sha256 || previous.sizeBytes !== reference.sizeBytes) {
+        throw transferError(`${reference.label}.media_storage_key conflicts with another media reference`);
+      }
+      continue;
+    }
+    previous = reference;
+    yield {
+      reference,
+      chunks: mediaStore.readStream(reference.storageKey, reference.sha256, reference.sizeBytes),
+    };
+  }
+}
+
+async function* encodeBase64Chunks(chunks: AsyncIterable<Buffer>): AsyncGenerator<Buffer> {
+  let remainder = Buffer.alloc(0);
+  for await (const chunk of chunks) {
+    let offset = 0;
+    if (remainder.length > 0) {
+      const needed = 3 - remainder.length;
+      if (chunk.length < needed) {
+        remainder = Buffer.concat([remainder, chunk]);
+        continue;
+      }
+      const firstGroup = Buffer.allocUnsafe(3);
+      remainder.copy(firstGroup);
+      chunk.copy(firstGroup, remainder.length, 0, needed);
+      yield Buffer.from(firstGroup.toString("base64"), "ascii");
+      remainder = Buffer.alloc(0);
+      offset = needed;
+    }
+
+    const completeLength = Math.floor((chunk.length - offset) / 3) * 3;
+    const end = offset + completeLength;
+    for (let sliceStart = offset; sliceStart < end; sliceStart += HOUSEHOLD_TRANSFER_BASE64_INPUT_CHUNK_BYTES) {
+      const sliceEnd = Math.min(sliceStart + HOUSEHOLD_TRANSFER_BASE64_INPUT_CHUNK_BYTES, end);
+      yield Buffer.from(chunk.subarray(sliceStart, sliceEnd).toString("base64"), "ascii");
+    }
+    if (end < chunk.length) remainder = Buffer.from(chunk.subarray(end));
+  }
+  if (remainder.length > 0) yield Buffer.from(remainder.toString("base64"), "ascii");
 }
 
 export async function exportHouseholdTransferBackup(
@@ -556,21 +878,93 @@ export async function exportHouseholdTransferBackup(
   return backup;
 }
 
-function jsonBytes(value: unknown): Buffer {
-  return Buffer.from(JSON.stringify(value), "utf8");
+function* jsonBytes(value: unknown): Generator<Buffer> {
+  const serialized = JSON.stringify(value);
+  if (serialized === undefined) throw transferError("Transfer archive contains a value that cannot be serialized");
+
+  for (let offset = 0; offset < serialized.length;) {
+    let end = Math.min(offset + HOUSEHOLD_TRANSFER_SERIALIZATION_CHUNK_BYTES, serialized.length);
+    if (end < serialized.length) {
+      const previous = serialized.charCodeAt(end - 1);
+      const next = serialized.charCodeAt(end);
+      if (previous >= 0xd800 && previous <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) end -= 1;
+    }
+    yield Buffer.from(serialized.slice(offset, end), "utf8");
+    offset = end;
+  }
 }
 
-function* jsonArrayBytes(values: readonly unknown[]): Generator<Buffer> {
+async function* tableBytes(
+  table: HouseholdTransferTable,
+  cursor: DatabaseCursor<{ data: HouseholdBackupRow }>,
+  householdId: string,
+  expectedCount: number,
+  budget: HouseholdTransferJsonBudget,
+): AsyncGenerator<Buffer> {
   yield Buffer.from("[");
-  for (const [index, value] of values.entries()) {
+  let count = 0;
+  for await (const { data } of cursor) {
+    const row = table === "stocktake_observations"
+      ? validateStocktakeObservationRow(data, count, { householdId })
+      : projectHouseholdBackupV1Row(table, data);
+    budget.accountValue(row, 3);
+    if (count > 0) yield Buffer.from(",");
+    yield* jsonBytes(row);
+    count += 1;
+  }
+  if (count !== expectedCount) throw transferError(`recordCounts.${table} does not match tables.${table}`);
+  yield Buffer.from("]");
+}
+
+async function* pendingMediaObjectBytes(
+  object: HouseholdBackupV5["pendingMedia"]["objects"][number],
+  sourceArchive?: HouseholdTransferImportReader,
+): AsyncGenerator<Buffer> {
+  const stagedPayload = object.bytesBase64;
+  if (typeof stagedPayload !== "string" && !(stagedPayload instanceof StagedRetainedMediaPayload)) {
+    throw transferError("Pending media payload is invalid");
+  }
+  const header = JSON.stringify({
+    operationId: object.operationId,
+    kind: object.kind,
+    sha256: object.sha256,
+    sizeBytes: object.sizeBytes,
+  });
+  yield Buffer.from(header.slice(0, -1) + ',\"bytesBase64\":\"', "utf8");
+  if (typeof stagedPayload === "string") {
+    for (let offset = 0; offset < stagedPayload.length; offset += HOUSEHOLD_TRANSFER_SERIALIZATION_CHUNK_BYTES) {
+      yield Buffer.from(
+        stagedPayload.slice(offset, offset + HOUSEHOLD_TRANSFER_SERIALIZATION_CHUNK_BYTES),
+        "ascii",
+      );
+    }
+  } else {
+    if (!sourceArchive) {
+      throw transferError("Staged pending media requires its source archive reader");
+    }
+    for await (const encoded of encodeBase64Chunks(streamStagedRetainedMedia(sourceArchive, stagedPayload))) {
+      yield encoded;
+    }
+  }
+  yield Buffer.from('"}');
+}
+
+async function* pendingMediaArrayBytes(
+  objects: readonly HouseholdBackupV5["pendingMedia"]["objects"][number][],
+  budget: HouseholdTransferJsonBudget,
+  sourceArchive?: HouseholdTransferImportReader,
+): AsyncGenerator<Buffer> {
+  yield Buffer.from("[");
+  for (const [index, object] of objects.entries()) {
+    budget.accountValue({ ...object, bytesBase64: "" }, 3);
     if (index > 0) yield Buffer.from(",");
-    yield jsonBytes(value);
+    yield* pendingMediaObjectBytes(object, sourceArchive);
   }
   yield Buffer.from("]");
 }
 
 // Keep the V5 wire format byte-for-byte compatible with JSON.stringify(backup),
-// while retaining only one server media object and one encoded slice at a time.
+// while retaining only the current media chunk and one encoded slice at a time.
 export async function* streamHouseholdTransferBackup(
   db: Database,
   mediaStore: ReceiptMediaStore,
@@ -578,37 +972,69 @@ export async function* streamHouseholdTransferBackup(
   pendingState: HouseholdTransferPendingState,
   exportedAt = new Date(),
   pendingMedia: unknown = [],
+  pendingMediaArchive?: HouseholdTransferImportReader,
 ): AsyncGenerator<Buffer> {
-  const backup = await createHouseholdTransferSnapshot(db, householdId, pendingState, exportedAt, pendingMedia);
-  const { kind, formatVersion, householdId: owner, media, pendingState: pending, recordCounts, tables } = backup;
-  yield Buffer.from(JSON.stringify({ kind, formatVersion, exportedAt: backup.exportedAt, householdId: owner }).slice(0, -1));
-  yield Buffer.from(`,"media":{"content":${JSON.stringify(media.content)},"objects":[`);
-  let first = true;
-  for await (const { reference, buffer } of readTransferMedia(backup, mediaStore)) {
-    if (!first) yield Buffer.from(",");
-    first = false;
-    const { storageKey, sha256, sizeBytes } = reference;
-    yield Buffer.from(JSON.stringify({ storageKey, sha256, sizeBytes }).slice(0, -1) + ',"bytesBase64":"');
-    // A multiple of three keeps the base64 encoding canonical across slices.
-    const sliceBytes = 384 * 1024;
-    for (let offset = 0; offset < buffer.length; offset += sliceBytes) {
-      yield Buffer.from(buffer.subarray(offset, offset + sliceBytes).toString("base64"));
+  const pendingObjects = decodeHouseholdTransferPendingMediaObjects(pendingMedia, pendingState);
+  const snapshot = await openHouseholdTransferStreamSnapshot(db, householdId);
+  let streamFailed = false;
+  let streamError: unknown;
+  try {
+    const header = {
+      kind: HOUSEHOLD_BACKUP_KIND,
+      formatVersion: HOUSEHOLD_TRANSFER_FORMAT_VERSION,
+      exportedAt: exportedAt.toISOString(),
+      householdId,
+    };
+    const budget = new HouseholdTransferJsonBudget();
+    // Include every envelope node up front; streamed array elements are
+    // accounted individually before they are emitted.
+    budget.accountValue({
+      ...header,
+      media: { content: HOUSEHOLD_TRANSFER_MEDIA_CONTENT, objects: [] },
+      pendingState,
+      pendingMedia: { content: HOUSEHOLD_TRANSFER_MEDIA_CONTENT, objects: [] },
+      recordCounts: snapshot.recordCounts,
+      tables: Object.fromEntries(HOUSEHOLD_TRANSFER_TABLES.map((table) => [table, []])),
+    });
+    yield Buffer.from(JSON.stringify(header).slice(0, -1));
+    yield Buffer.from(`,"media":{"content":${JSON.stringify(HOUSEHOLD_TRANSFER_MEDIA_CONTENT)},"objects":[`);
+    let first = true;
+    for await (const { reference, chunks } of streamTransferMedia(snapshot.mediaCursor, mediaStore)) {
+      if (!first) yield Buffer.from(",");
+      first = false;
+      const { storageKey, sha256, sizeBytes } = reference;
+      budget.accountValue({ storageKey, sha256, sizeBytes, bytesBase64: "" }, 3);
+      yield Buffer.from(JSON.stringify({ storageKey, sha256, sizeBytes }).slice(0, -1) + ',"bytesBase64":"');
+      for await (const encoded of encodeBase64Chunks(chunks)) yield encoded;
+      yield Buffer.from('"}');
     }
-    yield Buffer.from('"}');
+    yield Buffer.from(']},"pendingState":');
+    yield* jsonBytes(pendingState);
+    yield Buffer.from(`,"pendingMedia":{"content":${JSON.stringify(HOUSEHOLD_TRANSFER_MEDIA_CONTENT)},"objects":`);
+    yield* pendingMediaArrayBytes(pendingObjects, budget, pendingMediaArchive);
+    yield Buffer.from('},"recordCounts":');
+    yield* jsonBytes(snapshot.recordCounts);
+    yield Buffer.from(',"tables":{');
+    for (const [index, table] of HOUSEHOLD_TRANSFER_TABLES.entries()) {
+      if (index > 0) yield Buffer.from(",");
+      yield Buffer.from(`${JSON.stringify(table)}:`);
+      yield* tableBytes(table, snapshot.tableCursors[table], householdId, snapshot.recordCounts[table], budget);
+    }
+    yield Buffer.from("}}");
+  } catch (error) {
+    streamFailed = true;
+    streamError = error;
+    throw error;
+  } finally {
+    try {
+      await snapshot.close();
+    } catch (closeError) {
+      if (streamFailed) {
+        throw new AggregateError([streamError, closeError], "Household transfer stream and snapshot cleanup failed");
+      }
+      throw closeError;
+    }
   }
-  yield Buffer.from(']},"pendingState":');
-  yield jsonBytes(pending);
-  yield Buffer.from(`,"pendingMedia":{"content":${JSON.stringify(backup.pendingMedia.content)},"objects":`);
-  yield* jsonArrayBytes(backup.pendingMedia.objects);
-  yield Buffer.from('},"recordCounts":');
-  yield jsonBytes(recordCounts);
-  yield Buffer.from(',"tables":{');
-  for (const [index, [table, rows]] of Object.entries(tables).entries()) {
-    if (index > 0) yield Buffer.from(",");
-    yield Buffer.from(`${JSON.stringify(table)}:`);
-    yield* jsonArrayBytes(rows);
-  }
-  yield Buffer.from("}}");
 }
 
 export function decodeHouseholdTransferBackup(input: unknown, expectedHouseholdId?: string): HouseholdTransferBackup {
@@ -735,6 +1161,37 @@ export function householdTransferPendingMedia(
     throw transferError("pendingMedia belongs to another member");
   }
   return backup.pendingMedia.objects;
+}
+
+export function householdTransferPendingMediaDescriptors(
+  backup: HouseholdTransferBackup,
+  expectedMemberId?: string,
+): HouseholdTransferPendingMediaDescriptor[] {
+  return householdTransferPendingMedia(backup, expectedMemberId).map((object) => {
+    const payload = object.bytesBase64;
+    if (!(payload instanceof StagedRetainedMediaPayload)) {
+      throw transferError(`pendingMedia.objects for ${object.operationId} is not staged for streaming`);
+    }
+    const start = payload.start + 1;
+    const end = payload.end - 1;
+    const encodedSize = Math.ceil(object.sizeBytes / 3) * 4;
+    if (
+      payload.sizeBytes !== object.sizeBytes || payload.sha256 !== object.sha256 ||
+      end - start !== encodedSize
+    ) {
+      throw transferError(`pendingMedia.objects for ${object.operationId} is not a canonical raw base64 range`);
+    }
+    return {
+      operationId: object.operationId,
+      kind: object.kind,
+      sha256: object.sha256,
+      sizeBytes: object.sizeBytes,
+      archiveRange: {
+        start,
+        end,
+      },
+    };
+  });
 }
 
 export function householdTransferBackupSummary(backup: HouseholdTransferBackup) {

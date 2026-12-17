@@ -33,10 +33,15 @@ const productionRouteTree = `├── /health (GET, HEAD)
 ├── /household/transfer/exports (POST)
 │   └── /:sessionId (GET, HEAD)
 │       └── /chunks/:index (GET, HEAD)
-├── /household/transfer/imports (POST)
+├── /household/transfer/export-inputs (POST)
 │   └── /:sessionId (GET, HEAD)
 │       ├── /chunks/:index (PUT)
 │       └── /finalize (POST)
+├── /household/transfer/imports (POST)
+│   └── /:sessionId (GET, HEAD)
+│       ├── /chunks/:index (PUT)
+│       ├── /finalize (POST)
+│       └── /pending-media/:operationId (GET, HEAD)
 ├── /history/purchases (GET, HEAD)
 ├── /history/prices (GET, HEAD)
 ├── /history/movements (GET, HEAD)
@@ -60,6 +65,7 @@ const productionRouteTree = `├── /health (GET, HEAD)
 │   │       ├── s/barcode (POST)
 │   │       └── s/search (POST)
 │   │           └── /choose (POST)
+│   ├── /purchased-at (PATCH)
 │   ├── /printed-total (PATCH)
 │   └── /confirm (POST)
 ├── /receipt-effort/retry-actions (POST)
@@ -270,6 +276,7 @@ test("production API rejects repeated receipt upload query identities before dur
           return localStore.persist(buffer, expectedSha256);
         },
         read: localStore.read,
+        readStream: localStore.readStream,
       },
     },
   });

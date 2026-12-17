@@ -4,6 +4,7 @@ import {
   resolveDuplicateReviewRequestSchema,
   updateDraftLineRequestSchema,
   updateDraftLineQuantityRequestSchema,
+  updateDraftPurchaseDateRequestSchema,
   updateDraftPrintedTotalRequestSchema,
 } from "@groceries/contracts";
 import { quantityDimension, type PriceBasis, type ReceiptDraft } from "@groceries/domain";
@@ -12,6 +13,7 @@ import { operationStorageId, type AccessContext } from "../../household/accessCo
 import type { Database, DatabaseSession } from "../../db/client.js";
 import { lockOperationKey, payloadHash, readExistingOperation } from "../../operationIntents.js";
 import { productPackageSignature } from "../../products/productAliases.js";
+import { refreshReceiptImportIdentityAfterDateEdit } from "../../receipts/receiptDraftPersistence.js";
 
 type ApiError = (statusCode: number, message: string) => Error & { statusCode: number };
 type DraftReader = (
@@ -312,36 +314,42 @@ export function registerReceiptReviewRoutes(
           ? { kind: "package", paid, packages: acquisitionQuantity.value }
           : { kind: "piece", paid, pieces: acquisitionQuantity.value }
         : { kind: dimension, paid, quantity: acquisitionQuantity };
+      const quantityUnchanged = line.acquisitionQuantity?.value === acquisitionQuantity.value
+        && line.acquisitionQuantity?.unit === acquisitionQuantity.unit
+        && line.packageQuantity?.value === packageQuantity?.value
+        && line.packageQuantity?.unit === packageQuantity?.unit;
       const changedMatchingEvidence = productPackageSignature(line.packageQuantity) !== productPackageSignature(packageQuantity)
         || (line.acquisitionQuantity ? quantityDimension(line.acquisitionQuantity.unit) : null) !== dimension;
       const invalidateMatch = changedMatchingEvidence && (
         line.productResolution === "retailer_alias" || line.productResolution === "receipt_history"
         || line.productResolution === "recovery_photo"
       );
-      if (invalidateMatch) await supersedeRecoveryAssignmentsForLine(tx, lineId, "proposed");
       await tx.query(
         `INSERT INTO operation_intents
           (id, household_id, client_operation_id, kind, payload_hash, state, original_event_at)
          VALUES($1,$2,$3,'receipt_line_quantity',$4,'started',$5)`,
         [storageOperationId, access.householdId, operationId, hash, eventAt ?? new Date().toISOString()],
       );
-      await tx.query(
-        `UPDATE receipt_line_candidates
-            SET acquisition_quantity=$1, acquisition_unit=$2,
-                package_quantity=$3, package_unit=$4, explicit_count=$5,
-                price_basis_json=$6::jsonb,
-                product_id=CASE WHEN $7 THEN NULL ELSE product_id END,
-                product_resolution=CASE WHEN $7 THEN NULL ELSE product_resolution END
-          WHERE id=$8 AND draft_id=$9`,
-        [acquisitionQuantity.value, acquisitionQuantity.unit, packageQuantity?.value ?? null,
-          packageQuantity?.unit ?? null, dimension === "count" ? acquisitionQuantity.value : null,
-          JSON.stringify(priceBasis), Boolean(invalidateMatch), lineId, draftId],
-      );
-      await tx.query(
-        `UPDATE receipt_drafts SET review_revision=review_revision+1, product_match_revision=product_match_revision+1
-          WHERE id=$1 AND household_id=$2`,
-        [draftId, access.householdId],
-      );
+      if (!quantityUnchanged) {
+        if (invalidateMatch) await supersedeRecoveryAssignmentsForLine(tx, lineId, "proposed");
+        await tx.query(
+          `UPDATE receipt_line_candidates
+              SET acquisition_quantity=$1, acquisition_unit=$2,
+                  package_quantity=$3, package_unit=$4, explicit_count=$5,
+                  price_basis_json=$6::jsonb,
+                  product_id=CASE WHEN $7 THEN NULL ELSE product_id END,
+                  product_resolution=CASE WHEN $7 THEN NULL ELSE product_resolution END
+            WHERE id=$8 AND draft_id=$9`,
+          [acquisitionQuantity.value, acquisitionQuantity.unit, packageQuantity?.value ?? null,
+            packageQuantity?.unit ?? null, dimension === "count" ? acquisitionQuantity.value : null,
+            JSON.stringify(priceBasis), Boolean(invalidateMatch), lineId, draftId],
+        );
+        await tx.query(
+          `UPDATE receipt_drafts SET review_revision=review_revision+1, product_match_revision=product_match_revision+1
+            WHERE id=$1 AND household_id=$2`,
+          [draftId, access.householdId],
+        );
+      }
       const result = {
         draft: await loadDraft(tx, draftId, access.householdId),
         previousQuantityEvidence: {
@@ -353,6 +361,64 @@ export function registerReceiptReviewRoutes(
       await tx.query(
         `UPDATE operation_intents SET state='committed', result_json=$3::jsonb, updated_at=now()
           WHERE id=$1 AND household_id=$2`,
+        [storageOperationId, access.householdId, JSON.stringify(result)],
+      );
+      return result;
+    });
+  });
+
+  app.patch<{ Params: { draftId: string } }>("/receipt-drafts/:draftId/purchased-at", async (request) => {
+    const access = accessFor(request);
+    const parsed = updateDraftPurchaseDateRequestSchema.safeParse(request.body);
+    if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "Invalid purchase date update");
+    const body = parsed.data;
+    return db.transaction(async (tx) => {
+      // Date corrections can also lock drafts that reference this one as a duplicate.
+      // Serialize date corrections before locking their individual draft rows.
+      await lockOperationKey(tx, `receipt-purchase-date:${access.householdId}`);
+      const draft = await tx.query<{ status: string; review_revision: number | string }>(
+        `SELECT status, review_revision FROM receipt_drafts WHERE id=$1 AND household_id=$2 FOR UPDATE`,
+        [request.params.draftId, access.householdId],
+      );
+      if (!draft.rows[0]) throw apiError(404, `Receipt draft ${request.params.draftId} was not found`);
+      const storageOperationId = operationStorageId(access.householdId, body.operationId);
+      const hash = payloadHash({
+        kind: "receipt-purchase-date",
+        draftId: request.params.draftId,
+        purchasedAt: body.purchasedAt,
+        reviewRevision: body.reviewRevision,
+        eventAt: body.eventAt ?? null,
+      });
+      await lockOperationKey(tx, storageOperationId);
+      const prior = await readExistingOperation(tx, access.householdId, body.operationId, hash);
+      if (prior) return prior;
+      if (Number(draft.rows[0].review_revision) !== body.reviewRevision) {
+        throw apiError(409, "Receipt draft changed after this purchase date edit was made. Review the updated receipt before retrying.");
+      }
+      if (draft.rows[0].status === "confirmed") throw apiError(409, "Confirmed receipt purchase dates cannot be edited");
+      await tx.query(
+        `INSERT INTO operation_intents
+          (id, household_id, client_operation_id, kind, payload_hash, state, original_event_at)
+         VALUES($1,$2,$3,'receipt_purchase_date',$4,'started',$5)`,
+        [storageOperationId, access.householdId, body.operationId, hash, body.eventAt ?? new Date().toISOString()],
+      );
+      const changed = await tx.query(
+        `UPDATE receipt_drafts SET purchased_at=$1, review_revision=review_revision+1
+         WHERE id=$2 AND household_id=$3 AND purchased_at IS DISTINCT FROM $1::timestamptz
+         RETURNING id`,
+        [body.purchasedAt, request.params.draftId, access.householdId],
+      );
+      if (changed.rows.length > 0) {
+        await tx.query(
+          `UPDATE purchases SET purchased_at=$1 WHERE receipt_draft_id=$2 AND household_id=$3`,
+          [body.purchasedAt, request.params.draftId, access.householdId],
+        );
+        await refreshReceiptImportIdentityAfterDateEdit(tx, access.householdId, request.params.draftId);
+      }
+      const result = { draft: await loadDraft(tx, request.params.draftId, access.householdId) };
+      await tx.query(
+        `UPDATE operation_intents SET state='committed', result_json=$3::jsonb, updated_at=now()
+         WHERE id=$1 AND household_id=$2`,
         [storageOperationId, access.householdId, JSON.stringify(result)],
       );
       return result;

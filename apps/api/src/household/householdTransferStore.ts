@@ -4,7 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
-  collectImport, createImportReader, createTransferMetadata, describeImport, descriptor, expectedChunkSize,
+  createImportReader, createTransferMetadata, describeImport, descriptor, expectedChunkSize,
   HOUSEHOLD_TRANSFER_MAX_ARCHIVE_BYTES, HOUSEHOLD_TRANSFER_SESSION_TTL_MS,
   HouseholdTransferArchiveTooLargeError, HouseholdTransferSessionConflictError,
   HouseholdTransferSessionNotFoundError, HouseholdTransferSessionValidationError,
@@ -134,7 +134,7 @@ export function createLocalHouseholdTransferStore(
     return createImportReader(metadata, status, (index) => readFile(importChunkPath(sessionId, index)));
   }
 
-  return {
+  const store: HouseholdTransferStore = {
     async createExport(householdId, archive) {
       const metadata = await createSession("export", householdId, async (path) => {
         const file = await open(join(path, "archive.json"), "wx", 0o600);
@@ -158,6 +158,52 @@ export function createLocalHouseholdTransferStore(
         return { sizeBytes, sha256: hash.digest("hex") };
       });
       return descriptor(metadata);
+    },
+
+    async finalizeExportInput(inputScope, sessionId, householdId, buildArchive) {
+      await loadSession(inputScope, sessionId, "import");
+      const resultPath = join(sessionPath(sessionId), "finalized-export");
+      async function existingResult() {
+        let file;
+        try {
+          file = await open(resultPath, "r");
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+          throw error;
+        }
+        try {
+          const bytes = Buffer.alloc(37);
+          const { bytesRead } = await file.read(bytes, 0, bytes.length, 0);
+          const exportId = bytes.subarray(0, bytesRead).toString("utf8");
+          if (bytesRead !== 36 || !SESSION_ID_PATTERN.test(exportId)) {
+            throw new HouseholdTransferSessionValidationError("Transfer export result is invalid");
+          }
+          return await store.exportStatus(householdId, exportId);
+        } finally {
+          await file.close();
+        }
+      }
+      const existing = await existingResult();
+      if (existing) return existing;
+      const exported = await store.createExport(householdId, await buildArchive(await openImport(inputScope, sessionId)));
+      await loadSession(inputScope, sessionId, "import");
+      const temporaryPath = `${resultPath}.${randomUUID()}.tmp`;
+      try {
+        await writeFile(temporaryPath, exported.sessionId, { flag: "wx", mode: 0o600 });
+        try {
+          await link(temporaryPath, resultPath);
+          return exported;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+          const winner = await existingResult();
+          if (!winner) throw new HouseholdTransferSessionConflictError("Transfer export result was not found");
+          return winner;
+        }
+      } finally {
+        await unlink(temporaryPath).catch((error) => {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        });
+      }
     },
 
     async createImport(householdId, input) {
@@ -238,8 +284,6 @@ export function createLocalHouseholdTransferStore(
     },
 
     openImport,
-    async readCompleteImport(householdId, sessionId) {
-      return collectImport(await openImport(householdId, sessionId));
-    },
   };
+  return store;
 }

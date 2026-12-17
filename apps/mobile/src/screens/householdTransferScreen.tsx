@@ -17,14 +17,14 @@ export function HouseholdTransferScreen(props: {
       <StatusBar style="dark" />
       <ScrollView contentContainerStyle={styles.content}>
         <View style={styles.headerRow}>
-          <View>
+          <View style={{ flex: 1, minWidth: 0, marginRight: 8 }}>
             <Text accessibilityRole="header" style={styles.title}>Household transfer</Text>
             <Text style={styles.subtitle}>Move the full household history with retained receipt media</Text>
           </View>
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Back to Kitchen"
-            style={styles.linkButton}
+            style={[styles.linkButton, { alignItems: "center", flexShrink: 0, minWidth: 80 }]}
             onPress={props.onBack}
           >
             <Text style={styles.link}>Kitchen</Text>
@@ -33,7 +33,11 @@ export function HouseholdTransferScreen(props: {
 
         <View style={styles.card}>
           <Text style={styles.sectionTitle}>Export</Text>
-          <Text style={styles.note}>Choose a folder, then Grocehouse writes the archive in verified chunks.</Text>
+          <Text style={styles.note}>
+            Choose a folder, then Grocehouse writes the archive in verified chunks. On Android, the shared storage root
+            cannot be selected. Choose an existing subfolder or create one in the picker. If an export with pending
+            receipt media was interrupted, choose a folder again to resume the saved input.
+          </Text>
           <Button label="Export household archive" onPress={props.onExport} disabled={props.busy} />
         </View>
 

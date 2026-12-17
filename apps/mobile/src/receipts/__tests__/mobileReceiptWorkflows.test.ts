@@ -85,6 +85,8 @@ function bindings(createSession: MobileReceiptWorkflowData["createSession"]) {
       activeDraftIdRef.current = next?.id ?? null;
       events.push(`draft:${next?.id ?? "none"}`);
     },
+    setCachedReview: () => undefined,
+    isCachedReview: () => false,
     updateActiveDraft: (next) => {
       currentDraft = next;
       activeDraftIdRef.current = next.id;

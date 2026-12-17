@@ -17,11 +17,27 @@ const access: AccessContext = {
   memberId: "member:worker-api",
 };
 
+async function collectReceiptMediaBytes(input: Uint8Array | ReadableStream<Uint8Array>): Promise<Uint8Array> {
+  if (input instanceof Uint8Array) return Uint8Array.from(input);
+  const reader = input.getReader();
+  const chunks: Buffer[] = [];
+  try {
+    while (true) {
+      const result = await reader.read();
+      if (result.done) break;
+      chunks.push(Buffer.from(result.value));
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks);
+}
+
 function memoryReceiptMediaStore() {
   const objects = new Map<string, Uint8Array>();
   return createObjectReceiptMediaStore({
     async put(storageKey, bytes) {
-      objects.set(storageKey, Uint8Array.from(bytes));
+      objects.set(storageKey, await collectReceiptMediaBytes(bytes));
     },
     async get(storageKey) {
       const bytes = objects.get(storageKey);

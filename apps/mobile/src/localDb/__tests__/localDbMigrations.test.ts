@@ -306,12 +306,13 @@ function assertCommittedMigrationState(database: DatabaseSync, version: string):
   const readCache = database.prepare(
     "SELECT name FROM sqlite_master WHERE type='table' AND name='household_read_cache'",
   ).get();
-  assert.equal(Boolean(readCache), version === "6" || version === "7");
-  assert.equal(outboxColumns.some((column) => column.name === "next_retry_at"), version === "7");
+  assert.equal(Boolean(readCache), version === "6" || version === "7" || version === "8");
+  assert.equal(outboxColumns.some((column) => column.name === "next_retry_at"), version === "7" || version === "8");
+  assert.equal(Boolean(database.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='receipt_review_cache'").get()), version === "8");
 }
 
 function assertCurrentSchemaState(database: DatabaseSync): void {
-  assert.equal(schemaVersion(database), "7");
+  assert.equal(schemaVersion(database), "8");
 
   const receipt = database.prepare(
     "SELECT household_id,member_id,source_uri,server_draft_id,status,confirm_operation_id FROM receipt_sessions WHERE id=?",
@@ -412,6 +413,7 @@ function assertCurrentSchemaState(database: DatabaseSync): void {
   assert.ok(pantryColumns.every((column) => column.name !== "product_id"));
   assert.equal(database.prepare("SELECT count(*) AS count FROM pantry_cache").get()?.count, 0);
   assert.ok(database.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='household_read_cache'").get());
+  assert.ok(database.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='receipt_review_cache'").get());
 }
 
 test("version 2 migration preserves durable records and invalidates the legacy pantry cache", async () => {
@@ -511,10 +513,11 @@ test("a fresh database initializes directly to the current schema", async () => 
   try {
     await migrateLocalDatabase(createMigrationAdapter(database));
 
-    assert.equal(schemaVersion(database), "7");
+    assert.equal(schemaVersion(database), "8");
     assert.ok(database.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='receipt_sessions'").get());
     assert.ok(database.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='outbox_items'").get());
     assert.ok(database.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='household_read_cache'").get());
+    assert.ok(database.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='receipt_review_cache'").get());
     assert.equal(database.prepare("SELECT count(*) AS count FROM outbox_items").get()?.count, 0);
   } finally {
     database.close();
@@ -522,7 +525,7 @@ test("a fresh database initializes directly to the current schema", async () => 
 });
 
 test("invalid and future schema versions are rejected without rewriting the version", async () => {
-  for (const version of ["invalid", "1", "8"]) {
+  for (const version of ["invalid", "1", "9"]) {
     const database = createLegacyDatabase();
     try {
       database.prepare("UPDATE local_meta SET value=? WHERE key='schema_version'").run(version);
@@ -541,7 +544,7 @@ test("invalid and future schema versions are rejected without rewriting the vers
 });
 
 test("each failed migration transaction rolls back and resumes on retry", async () => {
-  for (const [transaction, committedVersion] of [[1, "2"], [2, "3"], [3, "4"], [4, "5"], [5, "6"]] as const) {
+  for (const [transaction, committedVersion] of [[1, "2"], [2, "3"], [3, "4"], [4, "5"], [5, "6"], [6, "7"]] as const) {
     const temporary = temporaryDatabasePath();
     try {
       const interrupted = createLegacyDatabase(temporary.filename);
@@ -570,7 +573,7 @@ test("each failed migration transaction rolls back and resumes on retry", async 
 });
 
 test("interrupted migrations resume from each committed schema version", async () => {
-  for (const [transaction, committedVersion] of [[1, "3"], [2, "4"], [3, "5"], [4, "6"], [5, "7"]] as const) {
+  for (const [transaction, committedVersion] of [[1, "3"], [2, "4"], [3, "5"], [4, "6"], [5, "7"], [6, "8"]] as const) {
     const temporary = temporaryDatabasePath();
     try {
       const interrupted = createLegacyDatabase(temporary.filename);

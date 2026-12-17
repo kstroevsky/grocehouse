@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react-native";
 import { eur, type ReceiptLineCandidate, type StocktakeSession } from "@groceries/domain";
-import { SectionList } from "react-native";
+import { SectionList, View } from "react-native";
 import type { PantryItem, ProductDetail, RecipePreview, ReviewDraft } from "../../api";
 import type { OutboxRow, ReceiptSessionRow } from "../../localDb";
 import type { OutboxRecord } from "../../offline/outbox";
@@ -303,6 +303,7 @@ test("household transfer presents export, import resume, and feedback actions", 
   fireEvent.press(screen.getByRole("button", { name: "Export household archive" }));
   fireEvent.press(screen.getByRole("button", { name: "Import household archive" }));
   fireEvent.press(screen.getByRole("button", { name: "Back to Kitchen" }));
+  expect(screen.getByText(/On Android, the shared storage root cannot be selected/)).toBeTruthy();
   expect(onExport).toHaveBeenCalledTimes(1);
   expect(onImport).toHaveBeenCalledTimes(1);
   expect(onBack).toHaveBeenCalledTimes(1);
@@ -1683,7 +1684,8 @@ test("history renders its empty sections and navigates back", () => {
 
 test("history preserves matching metrics and each history row type", () => {
   render(
-    <HistoryScreen
+    <View style={{ width: 320 }}>
+      <HistoryScreen
       statistics={{
         spending: {
           currency: "EUR",
@@ -1882,8 +1884,9 @@ test("history preserves matching metrics and each history row type", () => {
         unit: "piece",
         occurredAt: "2026-11-23T13:00:00.000Z",
       }]}
-      onBack={() => undefined}
-    />,
+        onBack={() => undefined}
+      />
+    </View>,
   );
 
   expect(screen.getByText("Matching quality")).toBeTruthy();
@@ -1914,8 +1917,8 @@ test("history preserves matching metrics and each history row type", () => {
   expect(screen.getByText("8.0 (8/1)")).toBeTruthy();
   expect(screen.getByText("Repeat retailer visits · product-search characters/session")).toBeTruthy();
   expect(screen.getByText("1.3 (4/3)")).toBeTruthy();
-  expect(screen.getByText("First visit per retailer · committed review text characters/session")).toHaveStyle({ flex: 1 });
-  expect(screen.getByText("7.0 (7/1)")).toHaveStyle({ flexShrink: 1, maxWidth: "45%", textAlign: "right" });
+  expect(screen.getByText("First visit per retailer · committed review text characters/session")).toHaveStyle({ flex: 1, minWidth: 0 });
+  expect(screen.getByText("7.0 (7/1)")).toHaveStyle({ width: "45%", minWidth: 0, flexShrink: 1, textAlign: "right" });
   expect(screen.getByText("Repeat retailer visits · committed review text characters/session")).toBeTruthy();
   expect(screen.getByText("4.0 (12/3)")).toBeTruthy();
   expect(screen.getByText("First visit per retailer · median tracked interventions/receipt")).toBeTruthy();
@@ -2441,6 +2444,7 @@ test("failed receipt manual entry follows preflight and stays bound to its retai
 test("receipt review exposes confirmation, error feedback and navigation for a ready draft", () => {
   const onConfirmPurchase = jest.fn();
   const onSavePrintedTotal = jest.fn(async () => {});
+  const onSavePurchaseDate = jest.fn(async () => {});
   const onBack = jest.fn();
   render(
     <ReceiptReviewScreen
@@ -2448,6 +2452,7 @@ test("receipt review exposes confirmation, error feedback and navigation for a r
       sourceUri="file:///receipt.jpg"
       sourceAvailable
       busy={false}
+      savedOffline={false}
       error="Recovery evidence is temporarily unavailable"
       productOptions={[]}
       showProductMatching={false}
@@ -2477,11 +2482,13 @@ test("receipt review exposes confirmation, error feedback and navigation for a r
       onAssignRecoveryEvidence={jest.fn(async () => true)}
       onRejectRecoveryEvidence={jest.fn(async () => true)}
       onSavePrintedTotal={onSavePrintedTotal}
+      onSavePurchaseDate={onSavePurchaseDate}
       onSaveReviewedAmount={jest.fn(async () => {})}
       onSaveReviewedQuantity={jest.fn(async () => true)}
       onDecideDuplicate={jest.fn()}
       onRecoverConfirmation={jest.fn()}
       onConfirmPurchase={onConfirmPurchase}
+      onRefreshReview={jest.fn()}
       onRestoreSource={jest.fn()}
       onBack={onBack}
     />,
@@ -2492,10 +2499,84 @@ test("receipt review exposes confirmation, error feedback and navigation for a r
   expect(screen.getByRole("alert")).toHaveTextContent("Recovery evidence is temporarily unavailable");
   fireEvent.press(screen.getByRole("button", { name: "Save printed total" }));
   expect(onSavePrintedTotal).toHaveBeenCalledWith(199, 0);
+  fireEvent.press(screen.getByRole("button", { name: "Save purchase date" }));
+  expect(onSavePurchaseDate).toHaveBeenCalledWith("2026-11-24T08:00:00.000Z");
+  fireEvent.changeText(screen.getByLabelText("Purchase date and time"), "2026-07-14 14:30");
+  fireEvent.press(screen.getByRole("button", { name: "Save purchase date" }));
+  expect(onSavePurchaseDate).toHaveBeenLastCalledWith(new Date(2026, 6, 14, 14, 30).toISOString());
   fireEvent.press(screen.getByRole("button", { name: "Confirm 1 ready line" }));
   fireEvent.press(screen.getByRole("button", { name: "Back to Kitchen" }));
   expect(onConfirmPurchase).toHaveBeenCalledTimes(1);
   expect(onBack).toHaveBeenCalledTimes(1);
+});
+
+test("cached receipt review shows a stale warning and disables edits until refreshed", () => {
+  const onRefreshReview = jest.fn();
+  const onSavePrintedTotal = jest.fn(async () => {});
+  const onConfirmPurchase = jest.fn();
+  render(
+    <ReceiptReviewScreen
+      draft={readyReceiptDraft()}
+      sourceUri="file:///missing-receipt.jpg"
+      sourceAvailable={false}
+      busy={false}
+      savedOffline
+      error={null}
+      productOptions={[]}
+      showProductMatching
+      matchingLineId={null}
+      productSearch=""
+      productDetail={null}
+      recoveryPhotos={[]}
+      recoveryUpload={null}
+      confirmationNeedsRecovery={false}
+      onToggleProductMatching={jest.fn()}
+      onProductSearchChange={jest.fn()}
+      onToggleMatch={jest.fn()}
+      onCreateProduct={jest.fn()}
+      onCreateGenericProduct={jest.fn()}
+      onMatchProduct={jest.fn()}
+      onRejectProduct={jest.fn()}
+      onBarcodeLookup={jest.fn(async () => {})}
+      onSearchExternal={jest.fn(async () => [])}
+      onChooseExternal={jest.fn()}
+      onImportExternalForRecovery={jest.fn(async () => null)}
+      onOpenProductDetail={jest.fn()}
+      onChooseRecoveryPhoto={jest.fn()}
+      onTakeRecoveryPhoto={jest.fn()}
+      onRetryRecoveryUpload={jest.fn(async () => true)}
+      onRefreshRecoveryEvidence={jest.fn(async () => true)}
+      onRetryRecoveryDetection={jest.fn(async () => true)}
+      onAssignRecoveryEvidence={jest.fn(async () => true)}
+      onRejectRecoveryEvidence={jest.fn(async () => true)}
+      onSavePrintedTotal={onSavePrintedTotal}
+      onSavePurchaseDate={jest.fn(async () => {})}
+      onSaveReviewedAmount={jest.fn(async () => {})}
+      onSaveReviewedQuantity={jest.fn(async () => true)}
+      onDecideDuplicate={jest.fn()}
+      onRecoverConfirmation={jest.fn()}
+      onConfirmPurchase={onConfirmPurchase}
+      onRefreshReview={onRefreshReview}
+      onRestoreSource={jest.fn()}
+      onBack={jest.fn()}
+    />,
+  );
+
+  expect(screen.getByText(/Saved offline review\./)).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Confirm 1 ready line" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Save purchase date" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Save printed total" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Restore receipt image" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: /Hide product matching/ })).toBeDisabled();
+  expect(screen.getByLabelText("Purchase date and time").props.editable).toBe(false);
+  expect(screen.getByLabelText("Printed receipt total").props.editable).toBe(false);
+  expect(screen.getByRole("button", { name: "Back to Kitchen" })).toBeEnabled();
+  const refresh = screen.getByRole("button", { name: "Refresh receipt from server" });
+  expect(refresh).toBeEnabled();
+  fireEvent.press(refresh);
+  expect(onRefreshReview).toHaveBeenCalledTimes(1);
+  expect(onSavePrintedTotal).not.toHaveBeenCalled();
+  expect(onConfirmPurchase).not.toHaveBeenCalled();
 });
 
 test("receipt review renders and saves a missing printed total before final completion", () => {
@@ -2509,6 +2590,7 @@ test("receipt review renders and saves a missing printed total before final comp
       sourceUri="file:///receipt.jpg"
       sourceAvailable
       busy={false}
+      savedOffline={false}
       error={null}
       productOptions={[]}
       showProductMatching={false}
@@ -2538,11 +2620,13 @@ test("receipt review renders and saves a missing printed total before final comp
       onAssignRecoveryEvidence={jest.fn(async () => true)}
       onRejectRecoveryEvidence={jest.fn(async () => true)}
       onSavePrintedTotal={onSavePrintedTotal}
+      onSavePurchaseDate={jest.fn(async () => {})}
       onSaveReviewedAmount={jest.fn(async () => {})}
       onSaveReviewedQuantity={jest.fn(async () => true)}
       onDecideDuplicate={jest.fn()}
       onRecoverConfirmation={jest.fn()}
       onConfirmPurchase={jest.fn()}
+      onRefreshReview={jest.fn()}
       onRestoreSource={jest.fn()}
       onBack={jest.fn()}
     />,
@@ -2569,6 +2653,7 @@ test("receipt review offers source recovery instead of rendering a broken retain
       sourceUri={receiptSessionForRender("review").source_uri}
       sourceAvailable={false}
       busy={false}
+      savedOffline={false}
       error={null}
       productOptions={[]}
       showProductMatching={false}
@@ -2598,11 +2683,13 @@ test("receipt review offers source recovery instead of rendering a broken retain
       onAssignRecoveryEvidence={jest.fn(async () => true)}
       onRejectRecoveryEvidence={jest.fn(async () => true)}
       onSavePrintedTotal={jest.fn(async () => {})}
+      onSavePurchaseDate={jest.fn(async () => {})}
       onSaveReviewedAmount={jest.fn(async () => {})}
       onSaveReviewedQuantity={jest.fn(async () => true)}
       onDecideDuplicate={jest.fn()}
       onRecoverConfirmation={jest.fn()}
       onConfirmPurchase={jest.fn()}
+      onRefreshReview={jest.fn()}
       onRestoreSource={onRestoreSource}
       onBack={jest.fn()}
     />,
@@ -2978,6 +3065,7 @@ test("quantity editor preserves its revision and input through unsuccessful save
   const props = { line, reviewRevision: 1, onSave: save };
   const { rerender } = render(<ReceiptQuantityEditor {...props} />);
   fireEvent.press(screen.getByLabelText("Correct quantity for Whole milk"));
+  expect(screen.getByLabelText("Save quantity for Whole milk")).toBeDisabled();
   fireEvent.changeText(screen.getByLabelText("Acquired quantity for Whole milk"), "1,5");
   expect(screen.getByLabelText("Save quantity for Whole milk")).toBeDisabled();
   fireEvent.press(screen.getByLabelText("Acquired quantity for Whole milk unit kg"));

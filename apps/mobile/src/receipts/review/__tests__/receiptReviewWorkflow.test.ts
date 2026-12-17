@@ -158,6 +158,17 @@ test("printed total keeps the captured revision guard and updates the active dra
   assert.deepEqual(h.messages, ["Updated printed receipt total"]);
 });
 
+test("purchase date edit queues the current review revision and applies the returned draft", async () => {
+  const h = harness();
+  await createReceiptReviewWorkflow(h.runtime).savePurchaseDate("2026-12-01T10:00:00.000Z");
+  assert.deepEqual(h.reviewCalls, [{
+    kind: "receipt_purchase_date",
+    payload: { draftId: "draft-a", purchasedAt: "2026-12-01T10:00:00.000Z", reviewRevision: 2 },
+  }]);
+  assert.equal(h.updatedDrafts.length, 1);
+  assert.deepEqual(h.messages, ["Updated purchase date"]);
+});
+
 test("late matched-product detail cannot update a receipt after the active draft changes", async () => {
   const h = harness({
     fetchProductDetail: async (productId) => {

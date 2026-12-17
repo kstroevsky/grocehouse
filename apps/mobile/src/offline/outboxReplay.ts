@@ -45,6 +45,7 @@ import {
   updateDraftLineAmount,
   updateDraftLineQuantity,
   updateDraftPrintedTotal,
+  updateDraftPurchaseDate,
   updateStocktakeItem,
   uploadRecoveryPhoto,
 } from "../api";
@@ -251,6 +252,8 @@ export function createMobileReplayTransport(
         eventAt,
         textEntryCharacters,
       ),
+    updateDraftPurchaseDate: ({ draftId, purchasedAt, reviewRevision, operationId, eventAt }) =>
+      updateDraftPurchaseDate({ id: draftId, reviewRevision }, purchasedAt, operationId, eventAt),
     resolveDraftLineProduct: ({
       draftId,
       lineId,

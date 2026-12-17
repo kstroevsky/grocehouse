@@ -4,6 +4,7 @@ import { createManualReceiptDraftRequestSchema } from "@groceries/contracts";
 import type { ManualReceiptEvidence } from "../../offline/outbox";
 import { Button, SmallButton } from "../../ui/appControls";
 import { styles } from "../../ui/appStyles";
+import { localPurchaseDateTime, parseLocalPurchaseDateTime } from "../purchaseDateTime";
 
 type Unit = ManualReceiptEvidence["lines"][number]["quantity"]["unit"];
 type Entry = { id: number; label: string; quantity: string; unit: Unit; paid: string };
@@ -11,18 +12,6 @@ const units: Unit[] = ["piece", "g", "kg", "ml", "l"];
 
 function emptyLine(id: number): Entry {
   return { id, label: "", quantity: "1", unit: "piece", paid: "" };
-}
-
-function localDateTime(date: Date): string {
-  const pad = (value: number) => String(value).padStart(2, "0");
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
-}
-
-function parsePurchaseDate(input: string): string | undefined {
-  const value = input.trim();
-  if (!/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(value)) return undefined;
-  const date = new Date(value.replace(" ", "T"));
-  return Number.isFinite(date.getTime()) && localDateTime(date) === value ? date.toISOString() : undefined;
 }
 
 function parseMinor(input: string): number | undefined {
@@ -46,7 +35,7 @@ export function ManualPurchaseForm(props: {
   onCancel(): void;
 }) {
   const [storeName, setStoreName] = useState("");
-  const [purchasedAt, setPurchasedAt] = useState(() => localDateTime(new Date()));
+  const [purchasedAt, setPurchasedAt] = useState(() => localPurchaseDateTime(new Date()));
   const [printedTotal, setPrintedTotal] = useState("");
   const [lines, setLines] = useState<Entry[]>([emptyLine(0)]);
   const [nextId, setNextId] = useState(1);
@@ -55,7 +44,7 @@ export function ManualPurchaseForm(props: {
     setLines((current) => current.map((line) => line.id === id ? { ...line, ...patch } : line));
   }
   function submit() {
-    const date = parsePurchaseDate(purchasedAt);
+    const date = parseLocalPurchaseDateTime(purchasedAt);
     if (!date) {
       setError("Enter a valid local purchase date and time (YYYY-MM-DD HH:mm).");
       return;

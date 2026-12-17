@@ -1,4 +1,4 @@
-import { parseShoppingCommand, parsePreparationCommand, receiptLineQuantityCommandSchema } from "@groceries/contracts";
+import { parseShoppingCommand, parsePreparationCommand, receiptLineQuantityCommandSchema, receiptPurchaseDateCommandSchema } from "@groceries/contracts";
 import type { SQLiteDatabase } from "expo-sqlite";
 import type { AccessContext } from "../household/accessContext";
 import {
@@ -49,6 +49,7 @@ const TRANSFERABLE_OUTBOX_KINDS = new Set([
   "receipt_line_amount",
   "receipt_line_quantity",
   "receipt_printed_total",
+  "receipt_purchase_date",
   "receipt_product_resolution",
   "receipt_barcode_lookup",
   "receipt_external_product_choose",
@@ -94,6 +95,9 @@ function validateTransferOperation(operation: HouseholdTransferPendingOperation)
   }
   if (operation.kind === "receipt_line_quantity" && !receiptLineQuantityCommandSchema.safeParse(parsed).success) {
     throw new Error(`Pending operation ${operation.operationId} has invalid quantity correction`);
+  }
+  if (operation.kind === "receipt_purchase_date" && !receiptPurchaseDateCommandSchema.safeParse(parsed).success) {
+    throw new Error(`Pending operation ${operation.operationId} has invalid purchase date correction`);
   }
   if (operation.kind === "preparation_command" && !parsePreparationCommand(parsed, operation.operationId, operation.eventAt)) {
     throw new Error(`Pending operation ${operation.operationId} has invalid preparation command`);

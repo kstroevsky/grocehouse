@@ -6,9 +6,11 @@ import {
   type PreparationCommand,
   receiptReviewControlPressActionSchema,
   receiptLineQuantityCommandSchema,
+  receiptPurchaseDateCommandSchema,
   type CreateManualReceiptDraftRequest,
   type ReceiptReviewControlPressAction,
   type ReceiptLineQuantityCommand,
+  type ReceiptPurchaseDateCommand,
 } from "@groceries/contracts";
 import { manualReceiptOperationId, manualReceiptRecoveryOperationId, isManualReceiptSource } from "../localDb/receiptSessionSource";
 import type { StocktakeSession } from "@groceries/domain";
@@ -168,6 +170,8 @@ export interface ReceiptPrintedTotalPayload {
   reviewRevision: number;
 }
 
+export type ReceiptPurchaseDatePayload = ReceiptPurchaseDateCommand;
+
 export interface ReceiptProductResolutionPayload {
   draftId: string;
   lineId: string;
@@ -238,6 +242,7 @@ const RECEIPT_WORK_OUTBOX_KINDS = new Set([
   "receipt_line_amount",
   "receipt_line_quantity",
   "receipt_printed_total",
+  "receipt_purchase_date",
   "receipt_product_resolution",
   "receipt_barcode_lookup",
   "receipt_external_product_choose",
@@ -262,6 +267,7 @@ export type ReplayDispatchResult =
   | { kind: "receipt_line_amount"; result: unknown; payload: ReceiptLineAmountPayload }
   | { kind: "receipt_line_quantity"; result: unknown; payload: ReceiptLineQuantityCommand }
   | { kind: "receipt_printed_total"; result: unknown; payload: ReceiptPrintedTotalPayload }
+  | { kind: "receipt_purchase_date"; result: unknown; payload: ReceiptPurchaseDatePayload }
   | { kind: "receipt_product_resolution"; result: unknown; payload: ReceiptProductResolutionPayload }
   | { kind: "receipt_barcode_lookup"; result: unknown; payload: ReceiptBarcodeLookupPayload }
   | { kind: "receipt_external_product_choose"; result: unknown; payload: ReceiptExternalProductChoosePayload }
@@ -294,6 +300,7 @@ export interface ReplayTransport {
   updateDraftLineAmount(args: ReceiptLineAmountPayload & { operationId: string; eventAt: string }): Promise<unknown>;
   updateDraftLineQuantity(args: ReceiptLineQuantityCommand & { operationId: string; eventAt: string }): Promise<unknown>;
   updateDraftPrintedTotal(args: ReceiptPrintedTotalPayload & { operationId: string; eventAt: string }): Promise<unknown>;
+  updateDraftPurchaseDate(args: ReceiptPurchaseDatePayload & { operationId: string; eventAt: string }): Promise<unknown>;
   resolveDraftLineProduct(args: ReceiptProductResolutionPayload & { operationId: string; eventAt: string }): Promise<unknown>;
   lookupDraftLineBarcode(args: ReceiptBarcodeLookupPayload & { operationId: string; eventAt: string }): Promise<unknown>;
   chooseDraftLineSearchProduct(args: ReceiptExternalProductChoosePayload & { operationId: string; eventAt: string }): Promise<unknown>;
@@ -590,6 +597,13 @@ export async function dispatchOutboxOperation(
       eventAt: row.event_at,
     });
     return { kind: "receipt_printed_total", result, payload: command };
+  }
+
+  if (row.kind === "receipt_purchase_date") {
+    const parsed = receiptPurchaseDateCommandSchema.safeParse(payload);
+    if (!parsed.success) throw new InvalidOutboxOperationError(`Outbox operation ${row.operation_id} has invalid purchase date`);
+    const result = await transport.updateDraftPurchaseDate({ ...parsed.data, operationId: row.operation_id, eventAt: row.event_at });
+    return { kind: "receipt_purchase_date", result, payload: parsed.data };
   }
 
   if (row.kind === "receipt_product_resolution") {

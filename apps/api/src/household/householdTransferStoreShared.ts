@@ -46,6 +46,9 @@ export interface HouseholdTransferImportReader {
   sizeBytes: number;
   // Chunks are untrusted until iteration finishes successfully and verifies the archive digest.
   chunks: AsyncIterable<Buffer>;
+  // Reread a byte range of the staged archive. Consumers must first verify the
+  // complete archive, and verify any reread content against its accepted digest.
+  readRange(start: number, end: number): AsyncIterable<Buffer>;
 }
 
 export class HouseholdTransferSessionNotFoundError extends Error {}
@@ -55,6 +58,12 @@ export class HouseholdTransferArchiveTooLargeError extends Error {}
 
 export interface HouseholdTransferStore {
   createExport(householdId: string, archive: Buffer | AsyncIterable<Buffer>): Promise<HouseholdTransferSessionDescriptor>;
+  finalizeExportInput(
+    inputScope: string,
+    sessionId: string,
+    householdId: string,
+    buildArchive: (input: HouseholdTransferImportReader) => Promise<Buffer | AsyncIterable<Buffer>>,
+  ): Promise<HouseholdTransferSessionDescriptor>;
   createImport(householdId: string, input: { sizeBytes: number; sha256: string }): Promise<HouseholdTransferImportStatus>;
   exportStatus(householdId: string, sessionId: string): Promise<HouseholdTransferSessionDescriptor>;
   importStatus(householdId: string, sessionId: string): Promise<HouseholdTransferImportStatus>;
@@ -70,7 +79,6 @@ export interface HouseholdTransferStore {
     buffer: Buffer,
   ): Promise<HouseholdTransferChunkDescriptor>;
   openImport(householdId: string, sessionId: string): Promise<HouseholdTransferImportReader>;
-  readCompleteImport(householdId: string, sessionId: string): Promise<Buffer>;
 }
 
 export interface HouseholdTransferStoreOptions {
@@ -154,23 +162,23 @@ export function createImportReader(
       throw new HouseholdTransferSessionValidationError("Transfer archive SHA-256 does not match the staged chunks");
     }
   }
-  return { sizeBytes: metadata.sizeBytes, chunks: chunks() };
-}
-
-export async function collectImport(reader: HouseholdTransferImportReader): Promise<Buffer> {
-  const archive = Buffer.allocUnsafe(reader.sizeBytes);
-  let offset = 0;
-  for await (const chunk of reader.chunks) {
-    if (chunk.length > archive.length - offset) {
-      throw new HouseholdTransferSessionValidationError("Transfer archive exceeds its declared size");
+  async function* readRange(start: number, end: number): AsyncGenerator<Buffer> {
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end < start || end > metadata.sizeBytes) {
+      throw new HouseholdTransferSessionValidationError("Transfer archive byte range is invalid");
     }
-    chunk.copy(archive, offset);
-    offset += chunk.length;
+    for (let offset = start; offset < end;) {
+      const index = Math.floor(offset / metadata.chunkSizeBytes);
+      const chunk = await readChunk(index);
+      if (chunk.length !== expectedChunkSize(metadata, index)) {
+        throw new HouseholdTransferSessionValidationError(`Transfer chunk ${index} has an invalid staged size`);
+      }
+      const within = offset % metadata.chunkSizeBytes;
+      const length = Math.min(end - offset, chunk.length - within);
+      yield chunk.subarray(within, within + length);
+      offset += length;
+    }
   }
-  if (offset !== archive.length) {
-    throw new HouseholdTransferSessionValidationError("Transfer archive does not match its declared size");
-  }
-  return archive;
+  return { sizeBytes: metadata.sizeBytes, chunks: chunks(), readRange };
 }
 
 export function parseMetadata(input: string): HouseholdTransferSessionMetadata {

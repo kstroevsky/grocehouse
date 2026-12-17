@@ -5,7 +5,7 @@ import { householdScopedId } from "../household/accessContext.js";
 import type { Database, DatabaseSession } from "../db/client.js";
 import type { ReceiptMediaStore } from "./receiptMediaStore.js";
 
-const RECEIPT_EXTRACTION_STALE_AFTER_MS = 60_000;
+export const RECEIPT_EXTRACTION_STALE_AFTER_MS = 60_000;
 
 interface ReceiptIntakeRow extends Record<string, unknown> {
   id: string;

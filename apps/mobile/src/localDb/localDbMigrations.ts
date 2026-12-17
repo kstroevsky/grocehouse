@@ -3,7 +3,7 @@ import { LEGACY_HOUSEHOLD_ID, LEGACY_MEMBER_ID } from "../household/accessContex
 import { activeReceiptSessionKey } from "./keys";
 import { recoveredOutboxState, serializeOutboxPayload, type OutboxState } from "../offline/outbox";
 
-const DB_VERSION = 7;
+const DB_VERSION = 8;
 
 export type LocalMigrationConnection = Pick<
   SQLiteDatabase,
@@ -314,6 +314,24 @@ export async function migrateLocalDatabase(db: LocalMigrationDatabase): Promise<
         ALTER TABLE outbox_items ADD COLUMN next_retry_at TEXT;
       `);
       await writeSchemaVersion(transaction, 7);
+    });
+  }
+
+  if (currentVersion < 8) {
+    await db.withExclusiveTransactionAsync(async (transaction) => {
+      await transaction.execAsync(`
+        CREATE TABLE receipt_review_cache (
+          household_id TEXT NOT NULL,
+          member_id TEXT NOT NULL,
+          draft_id TEXT NOT NULL,
+          payload_json TEXT NOT NULL,
+          review_revision INTEGER NOT NULL,
+          product_match_revision INTEGER NOT NULL,
+          updated_at TEXT NOT NULL,
+          PRIMARY KEY (household_id, member_id, draft_id)
+        );
+      `);
+      await writeSchemaVersion(transaction, 8);
     });
   }
 

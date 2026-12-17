@@ -1,6 +1,11 @@
 export { schemaVersion } from "./localDb/schema";
 
 export {
+  readReceiptReviewSnapshot,
+  saveReceiptReviewSnapshot,
+} from "./localDb/receiptReviewCache";
+
+export {
   readPantryCache,
   replacePantryCache,
   replacePantryCacheFromSync,
@@ -18,7 +23,9 @@ export type { HouseholdReadSnapshot } from "./localDb/householdCache";
 
 export {
   clearHouseholdTransferImportAttempt,
+  readHouseholdTransferExportAttempt,
   readHouseholdTransferImportAttempt,
+  saveHouseholdTransferExportAttempt,
   saveHouseholdTransferImportAttempt,
 } from "./localDb/householdTransferAttempts";
 export type { HouseholdTransferImportAttemptRecord } from "./localDb/householdTransferAttempts";

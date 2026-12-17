@@ -13,13 +13,14 @@ const visionScript = resolve(here, "vision_ocr.swift");
 
 export const receiptOcrIdentity = {
   provider: "vision-macos",
-  parserVersion: "p1-ordered-columns-v2",
+  parserVersion: "p1-ordered-columns-v4",
 } as const;
 
 interface VisionObservation {
   text: string;
   confidence: number;
   alternatives: string[];
+  totalRecovery?: boolean;
   x: number;
   y: number;
   width: number;
@@ -144,7 +145,82 @@ function packageQuantity(rawText: string): ReceiptLineCandidate["packageQuantity
 function parsedCaptureTime(value?: string): string {
   const match = value?.match(/^(\d{4}):(\d{2}):(\d{2})\s+(\d{2}):(\d{2}):(\d{2})$/);
   if (!match) return new Date().toISOString();
-  return `${match[1]}-${match[2]}-${match[3]}T${match[4]}:${match[5]}:${match[6]}.000Z`;
+  return printedLocalTimeToIso(match.slice(1).map(Number)) ?? new Date().toISOString();
+}
+
+const berlinLocalDateTime = new Intl.DateTimeFormat("en-GB", {
+  timeZone: "Europe/Berlin",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  hourCycle: "h23",
+});
+
+// Purchase times on the German pilot receipts are printed in local civil time.
+// Round-trip both possible Berlin offsets to reject DST gaps and repeated hours.
+function printedLocalTimeToIso(parts: number[]): string | undefined {
+  const [year, month, day, hour, minute, second] = parts;
+  if (year === undefined || month === undefined || day === undefined || hour === undefined
+    || minute === undefined || second === undefined || year < 2000 || year > 2099
+    || month < 1 || month > 12 || day < 1 || day > 31
+    || hour > 23 || minute > 59 || second > 59) return undefined;
+
+  const localMillis = Date.UTC(year, month - 1, day, hour, minute, second);
+  const local = new Date(localMillis);
+  if (local.getUTCFullYear() !== year || local.getUTCMonth() !== month - 1
+    || local.getUTCDate() !== day) return undefined;
+
+  const expected = [year, month, day, hour, minute, second];
+  const candidates = [60, 120].map((offset) => new Date(localMillis - offset * 60_000))
+    .filter((candidate) => {
+      const observed = berlinLocalDateTime.formatToParts(candidate);
+      return ["year", "month", "day", "hour", "minute", "second"].every((field, index) =>
+        Number(observed.find((part) => part.type === field)?.value) === expected[index]);
+    });
+  return candidates.length === 1 ? candidates[0]?.toISOString() : undefined;
+}
+
+function printedPurchaseTime(observations: VisionObservation[]): string | undefined {
+  const visible = observations.filter((observation) => !observation.totalRecovery && observation.confidence >= 0.5);
+  const candidates = new Set<string>();
+  let invalidPrintedTime = false;
+  const excluded = /\b(?:g[üu]ltig|ablauf|mhd|haltbar|verfall|coupon|aktion\s+bis)\b/i;
+  const datePattern = /(?<!\d)(?:(\d{1,2})[./](\d{1,2})[./](\d{2}|\d{4})|(20\d{2})-(\d{2})-(\d{2}))\s*(?:,|um)?\s+(\d{1,2}):(\d{2})(?::(\d{2}))?(?!\d)/g;
+
+  for (const observation of visible) {
+    const sameRow = visible.filter((other) =>
+      Math.abs(middleY(other) - middleY(observation)) <= Math.min(other.height, observation.height) * 0.65)
+      .sort((left, right) => left.x - right.x);
+    if (excluded.test(sameRow.map((part) => part.text).join(" "))) continue;
+    const nextTime = sameRow.find((part) =>
+      part !== observation && part.x >= observation.x + observation.width - 0.01
+      && part.x - (observation.x + observation.width) <= 0.1
+      && /^\d{1,2}:\d{2}(?::\d{2})?$/.test(part.text.trim()));
+    const textOptions = [observation.text];
+    if (nextTime) textOptions.push(`${observation.text} ${nextTime.text}`);
+
+    for (const text of textOptions) {
+      for (const match of text.matchAll(datePattern)) {
+        const yearText = match[4] ?? match[3];
+        if (!yearText) continue;
+        const year = Number(yearText.length === 2 ? `20${yearText}` : yearText);
+        const month = Number(match[5] ?? match[2]);
+        const day = Number(match[6] ?? match[1]);
+        const date = printedLocalTimeToIso([
+          year, month, day, Number(match[7]), Number(match[8]), Number(match[9] ?? 0),
+        ]);
+        if (date) candidates.add(date);
+        else invalidPrintedTime = true;
+      }
+    }
+  }
+  if (invalidPrintedTime || candidates.size > 1) {
+    throw new Error("OCR purchase date is invalid or conflicting; manual date review is required");
+  }
+  return candidates.size === 1 ? [...candidates][0] : undefined;
 }
 
 function detectStore(observations: VisionObservation[]): string {
@@ -212,20 +288,42 @@ function extractPrintedTotal(observations: VisionObservation[]): { minor: number
     && middleY(observation) > sumY - 0.07
     && /\d/.test(observation.text)
   ));
-  const prominent = nearby.filter((observation) => observation.height >= sum.height);
   const nearest = [...nearby]
     .sort((a, b) => Math.abs(middleY(a) - sumY) - Math.abs(middleY(b) - sumY))[0];
   const nearestY = nearest ? middleY(nearest) : null;
   const nearestRow = nearestY === null
     ? []
     : nearby.filter((observation) => Math.abs(middleY(observation) - nearestY) <= 0.01);
-  const totalCandidates = prominent.length > 0 ? prominent : nearestRow;
-  const direct = totalCandidates
+  const recoveredDirect = nearestRow
+    .filter((observation) => observation.totalRecovery)
     .map((observation) => ({ observation, parsed: parseSingleMoney(observation.text) }))
     .filter(({ parsed }) => parsed.minor !== undefined && parsed.minor > 0)
     .sort((a, b) => Math.abs(middleY(a.observation) - sumY) - Math.abs(middleY(b.observation) - sumY))[0];
-  if (direct?.parsed.minor !== undefined) {
-    return { minor: direct.parsed.minor, confidence: direct.parsed.confidence };
+  if (recoveredDirect?.parsed.minor !== undefined) {
+    return { minor: recoveredDirect.parsed.minor, confidence: recoveredDirect.parsed.confidence };
+  }
+  const nearestDirect = nearestRow
+    .map((observation) => ({ observation, parsed: parseSingleMoney(observation.text) }))
+    .filter(({ parsed }) => parsed.minor !== undefined && parsed.minor > 0)
+    .sort((a, b) => Math.abs(middleY(a.observation) - sumY) - Math.abs(middleY(b.observation) - sumY))[0];
+  const nearestDirectDistance = nearestDirect
+    ? Math.abs(middleY(nearestDirect.observation) - sumY)
+    : Number.POSITIVE_INFINITY;
+  if (
+    nearestDirect?.parsed.minor !== undefined
+    && (nearestDirectDistance <= Math.max(0.01, sum.height * 0.5) || nearestRow.length === 1)
+  ) {
+    return { minor: nearestDirect.parsed.minor, confidence: nearestDirect.parsed.confidence };
+  }
+
+  const prominent = nearby.filter((observation) => observation.height >= sum.height);
+  const totalCandidates = prominent.length > 0 ? prominent : nearestRow;
+  const prominentDirect = prominent
+    .map((observation) => ({ observation, parsed: parseSingleMoney(observation.text) }))
+    .filter(({ parsed }) => parsed.minor !== undefined && parsed.minor > 0)
+    .sort((a, b) => Math.abs(middleY(a.observation) - sumY) - Math.abs(middleY(b.observation) - sumY))[0];
+  if (prominentDirect?.parsed.minor !== undefined) {
+    return { minor: prominentDirect.parsed.minor, confidence: prominentDirect.parsed.confidence };
   }
 
   const digits = [...totalCandidates]
@@ -297,6 +395,7 @@ function parseReceiptLines(observations: VisionObservation[], printedTotalMinor:
       && middleY(observation) < sumY + 0.03
       && middleY(observation) > sumY - 0.07
       && /\d/.test(observation.text)
+      && !/^\s*\d+\s*[*xX]\s*/.test(observation.text)
     ))
     .sort((a, b) => Math.abs(middleY(a) - sumY) - Math.abs(middleY(b) - sumY))[0];
   const columnSplitX = totalAmount ? (sumRight + totalAmount.x) / 2 : 0.52;
@@ -373,7 +472,10 @@ function parseReceiptLines(observations: VisionObservation[], printedTotalMinor:
 
 export function buildReceiptDraftFromVisionResult(result: VisionResult, draftId: string): ReceiptDraft {
   const printedTotal = extractPrintedTotal(result.observations);
-  const parsedLines = parseReceiptLines(result.observations, printedTotal?.minor ?? null);
+  const parsedLines = parseReceiptLines(
+    result.observations.filter((observation) => !observation.totalRecovery),
+    printedTotal?.minor ?? null,
+  );
   const storeName = detectStore(result.observations);
 
   const lines: ReceiptLineCandidate[] = parsedLines.map((line, sequence) => {
@@ -409,7 +511,7 @@ export function buildReceiptDraftFromVisionResult(result: VisionResult, draftId:
   return {
     id: draftId,
     storeName,
-    purchasedAt: parsedCaptureTime(result.capturedAt),
+    purchasedAt: printedPurchaseTime(result.observations) ?? parsedCaptureTime(result.capturedAt),
     currency: "EUR",
     printedTotal: printedTotal ? { minor: printedTotal.minor, currency: "EUR" } : null,
     parser: { provider: receiptOcrIdentity.provider, version: receiptOcrIdentity.parserVersion },

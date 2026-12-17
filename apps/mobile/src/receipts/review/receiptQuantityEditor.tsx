@@ -55,6 +55,11 @@ export function ReceiptQuantityEditor(props: {
     acquisitionQuantity: parseQuantity(value, unit),
     packageQuantity: showPackage ? parseQuantity(packageValue, packageUnit) : null,
   });
+  const unchanged = correction.success
+    && line.acquisitionQuantity?.value === correction.data.acquisitionQuantity.value
+    && line.acquisitionQuantity?.unit === correction.data.acquisitionQuantity.unit
+    && line.packageQuantity?.value === correction.data.packageQuantity?.value
+    && line.packageQuantity?.unit === correction.data.packageQuantity?.unit;
   function beginEdit() {
     setValue(line.acquisitionQuantity ? String(line.acquisitionQuantity.value) : "");
     setUnit(line.acquisitionQuantity?.unit ?? "piece");
@@ -92,7 +97,7 @@ export function ReceiptQuantityEditor(props: {
             <Text style={styles.note}>Enter the total purchased quantity. A measured total replaces package count and size.</Text>
           )}
           <Text style={styles.note}>The paid amount and receipt text stay unchanged.</Text>
-          <Button label={`Save quantity for ${line.rawText}`} disabled={props.disabled || !correction.success}
+          <Button label={`Save quantity for ${line.rawText}`} disabled={props.disabled || !correction.success || unchanged}
             onPress={async () => {
               if (!correction.success || !props.onSave || editingRevision === null) return;
               if (await props.onSave(line, correction.data, editingRevision)) setEditingRevision(null);

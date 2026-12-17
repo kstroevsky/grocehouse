@@ -39,6 +39,9 @@ function runtime(overrides: Partial<ReceiptReviewActionsRuntime> = {}) {
       savePrintedTotal: async (printedTotalMinor, textEntryCharacters) => {
         calls.push(`printed-total:${printedTotalMinor}:${textEntryCharacters}`);
       },
+      savePurchaseDate: async (purchasedAt) => {
+        calls.push(`purchase-date:${purchasedAt}`);
+      },
       saveReviewedAmount: async (_, paidMinor, textEntryCharacters) => {
         calls.push(`amount:${paidMinor}:${textEntryCharacters}`);
       },
@@ -92,6 +95,7 @@ test("review edit actions preserve the shared busy wrapper and identity modes", 
   const actions = createReceiptReviewActions(state.runtime);
 
   await actions.savePrintedTotal(500, 4);
+  await actions.savePurchaseDate("2026-12-01T10:00:00.000Z");
   await actions.saveReviewedAmount(line, 249, 4);
   assert.equal(await actions.saveReviewedQuantity(line, { acquisitionQuantity: { value: 2, unit: "piece" }, packageQuantity: null }, 3), true);
   await actions.rememberProductIdentity(line);
@@ -104,6 +108,7 @@ test("review edit actions preserve the shared busy wrapper and identity modes", 
 
   assert.deepEqual(state.calls, [
     "busy", "printed-total:500:4",
+    "busy", "purchase-date:2026-12-01T10:00:00.000Z",
     "busy", "amount:249:4",
     "busy", "quantity:2:3",
     "busy", "remember:create",
@@ -114,6 +119,36 @@ test("review edit actions preserve the shared busy wrapper and identity modes", 
     "busy", "reject-product",
     "busy", "duplicate:distinct_purchase",
   ]);
+});
+
+test("cached receipt reviews block all review mutations and allow an authoritative refresh", async () => {
+  const state = runtime({ isCachedReview: () => true });
+  state.runtime.review.recordControlPress = async () => { state.calls.push("control-press"); };
+  const actions = createReceiptReviewActions(state.runtime);
+
+  await actions.savePrintedTotal(500, 4);
+  await actions.savePurchaseDate("2026-12-01T10:00:00.000Z");
+  await actions.saveReviewedAmount(line, 249, 4);
+  assert.equal(await actions.saveReviewedQuantity(line, { acquisitionQuantity: { value: 2, unit: "piece" }, packageQuantity: null }, 3), false);
+  await actions.rememberProductIdentity(line);
+  await actions.rememberGenericProductIdentity(line);
+  await actions.matchProductIdentity(line, product);
+  await actions.rejectProductIdentity(line);
+  await actions.decideDuplicate("distinct_purchase");
+  assert.equal(await actions.refreshRecoveryEvidence(), false);
+  assert.equal(await actions.retryRecoveryPhotoDetection(photo), false);
+  assert.equal(await actions.assignRecoveryEvidence({ photo, candidate, line, productId: product.id }), false);
+  assert.equal(await actions.rejectRecoveryEvidence(photo, candidate), false);
+  assert.equal(await actions.importExternalProductForRecovery(external), null);
+  assert.deepEqual(await actions.searchExternalProducts(line, "milk"), []);
+  await actions.chooseExternalProduct(line, external);
+  await actions.lookupProductBarcode(line, "01234565");
+  await actions.confirmPurchase();
+  await actions.recoverConfirmation();
+  assert.deepEqual(state.calls, []);
+
+  await actions.resumeReview();
+  assert.deepEqual(state.calls, ["busy", "resume"]);
 });
 
 test("recovery evidence actions preserve completion and mutation outcomes", async () => {

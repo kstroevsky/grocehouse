@@ -49,6 +49,12 @@ export function useMobileReceiptState() {
   const sessionTransitionRef = useRef(false);
   const [draft, setDraft] = useState<ReviewDraft | null>(null);
   const activeDraftIdRef = useRef<string | null>(null);
+  const [cachedReview, setCachedReviewState] = useState(false);
+  const cachedReviewRef = useRef(false);
+  function setCachedReview(cached: boolean) {
+    cachedReviewRef.current = cached;
+    setCachedReviewState(cached);
+  }
   const [confirmationNeedsRecovery, setConfirmationNeedsRecovery] = useState(false);
   const [recoveryPhotos, setRecoveryPhotos] = useState<RecoveryPhoto[]>([]);
   const [recoveryUpload, setRecoveryUpload] = useState<PendingRecoveryUpload | null>(null);
@@ -60,9 +66,22 @@ export function useMobileReceiptState() {
     setDraft,
   });
 
+  function setActiveSession(next: ReceiptSessionRow | null) {
+    if (activeSessionIdRef.current !== next?.id) setCachedReview(false);
+    actions.setActiveSession(next);
+  }
+
+  function setActiveDraft(next: ReviewDraft | null) {
+    if (activeDraftIdRef.current !== next?.id) setCachedReview(false);
+    actions.setActiveDraft(next);
+  }
+
   return {
     session,
     draft,
+    cachedReview,
+    setCachedReview,
+    isCachedReview: () => cachedReviewRef.current,
     confirmationNeedsRecovery,
     recoveryPhotos,
     recoveryUpload,
@@ -71,6 +90,8 @@ export function useMobileReceiptState() {
     sessionTransitionRef,
     activeDraftIdRef,
     ...actions,
+    setActiveSession,
+    setActiveDraft,
     setConfirmationNeedsRecovery,
     updateRecoveryPhotos: setRecoveryPhotos,
     setRecoveryUpload,

@@ -54,11 +54,20 @@ export interface HouseholdTransferPendingMediaObject {
   bytesBase64: string;
 }
 
+export interface HouseholdTransferPendingMediaDescriptor {
+  operationId: string;
+  kind: HouseholdTransferPendingMediaKind;
+  sha256: string;
+  sizeBytes: number;
+  // Half-open UTF-8 byte range of the base64 characters, excluding JSON quotes.
+  archiveRange: { start: number; end: number };
+}
+
 export interface HouseholdTransferImportResult {
   insertedRecords: number;
   existingRecords: number;
   pendingState?: HouseholdTransferPendingState | null;
-  pendingMedia?: HouseholdTransferPendingMediaObject[];
+  pendingMedia?: HouseholdTransferPendingMediaDescriptor[];
 }
 
 export async function createHouseholdTransferExport(input?: {
@@ -78,6 +87,40 @@ export async function fetchHouseholdTransferExportChunk(
   return (await requestJson<{ chunk: HouseholdTransferExportChunk }>(
     `/household/transfer/exports/${encodeURIComponent(sessionId)}/chunks/${index}`,
   )).chunk;
+}
+
+export async function createHouseholdTransferExportInput(input: {
+  sizeBytes: number;
+  sha256: string;
+}): Promise<HouseholdTransferImportStatus> {
+  return (await requestJson<{ transfer: HouseholdTransferImportStatus }>("/household/transfer/export-inputs", {
+    method: "POST",
+    body: JSON.stringify(input),
+  })).transfer;
+}
+
+export async function fetchHouseholdTransferExportInput(sessionId: string): Promise<HouseholdTransferImportStatus> {
+  return (await requestJson<{ transfer: HouseholdTransferImportStatus }>(
+    `/household/transfer/export-inputs/${encodeURIComponent(sessionId)}`,
+  )).transfer;
+}
+
+export async function uploadHouseholdTransferExportInputChunk(
+  sessionId: string,
+  index: number,
+  bytesBase64: string,
+): Promise<HouseholdTransferChunk> {
+  return (await requestJson<{ chunk: HouseholdTransferChunk }>(
+    `/household/transfer/export-inputs/${encodeURIComponent(sessionId)}/chunks/${index}`,
+    { method: "PUT", body: JSON.stringify({ bytesBase64 }) },
+  )).chunk;
+}
+
+export async function finalizeHouseholdTransferExportInput(sessionId: string): Promise<HouseholdTransferSession> {
+  return (await requestJson<{ transfer: HouseholdTransferSession }>(
+    `/household/transfer/export-inputs/${encodeURIComponent(sessionId)}/finalize`,
+    { method: "POST" },
+  )).transfer;
 }
 
 export async function createHouseholdTransferImport(input: {

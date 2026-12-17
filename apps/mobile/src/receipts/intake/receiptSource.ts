@@ -86,22 +86,70 @@ export function materializeTransferredReceiptSource(source: {
   operationId: string;
   sha256: string;
   originalName: string;
-  bytes: Uint8Array;
-}): { uri: string; name: string } {
+  sizeBytes: number;
+  sourceUri: string;
+}): { uri: string; name: string; created: boolean } {
   const directory = receiptSourceDirectory();
   directory.create({ idempotent: true, intermediates: true });
   const retained = new File(
     directory,
     `transfer-${encodeURIComponent(source.operationId)}-${source.sha256}${safeExtension(source.originalName, "")}`,
   );
+  if (retainedFileMatchesDigest(retained, source.sha256, source.sizeBytes)) {
+    return { uri: retained.uri, name: source.originalName, created: false };
+  }
+  const incoming = new File(source.sourceUri);
+  if (!incoming.exists || incoming.size !== source.sizeBytes) {
+    throw new Error("Transferred receipt source has an invalid size");
+  }
   try {
-    retained.create({ overwrite: true });
-    retained.write(source.bytes);
-    if (retained.size !== source.bytes.length) throw new Error("Transferred receipt source was not written completely");
-    return { uri: retained.uri, name: source.originalName };
+    if (retained.exists) retained.delete();
+    incoming.move(retained);
+    if (!retainedFileMatchesDigest(retained, source.sha256, source.sizeBytes)) {
+      throw new Error("Transferred receipt source failed integrity validation");
+    }
+    return { uri: retained.uri, name: source.originalName, created: true };
   } catch (error) {
     if (retained.exists) retained.delete();
     throw error;
+  }
+}
+
+export function findTransferredReceiptSource(source: {
+  operationId: string;
+  sha256: string;
+  originalName: string;
+  sizeBytes: number;
+}): { uri: string; name: string } | null {
+  const retained = new File(
+    receiptSourceDirectory(),
+    `transfer-${encodeURIComponent(source.operationId)}-${source.sha256}${safeExtension(source.originalName, "")}`,
+  );
+  return retainedFileMatchesDigest(retained, source.sha256, source.sizeBytes)
+    ? { uri: retained.uri, name: source.originalName }
+    : null;
+}
+
+function retainedFileMatchesDigest(file: File, expectedSha256: string, expectedSizeBytes: number): boolean {
+  if (!file.exists || file.size !== expectedSizeBytes || expectedSizeBytes <= 0) return false;
+  try {
+    const handle = file.open();
+    const digest = sha256.create();
+    try {
+      handle.offset = 0;
+      let offset = 0;
+      while (offset < expectedSizeBytes) {
+        const chunk = handle.readBytes(Math.min(512 * 1024, expectedSizeBytes - offset));
+        if (!chunk.length || chunk.length > expectedSizeBytes - offset) return false;
+        digest.update(chunk);
+        offset += chunk.length;
+      }
+      return file.size === expectedSizeBytes && bytesToHex(digest.digest()) === expectedSha256;
+    } finally {
+      handle.close();
+    }
+  } catch {
+    return false;
   }
 }
 

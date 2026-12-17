@@ -32,9 +32,11 @@ import {
   clearHouseholdTransferImportAttempt,
   enqueueOperation,
   outboxOperation,
+  readHouseholdTransferExportAttempt,
   readHouseholdTransferImportAttempt,
   recoverInterruptedOperations,
   restoreHouseholdTransferPendingOutbox,
+  saveHouseholdTransferExportAttempt,
   saveHouseholdTransferImportAttempt,
   snapshotHouseholdTransferPendingOutbox,
   unresolvedOutbox,
@@ -430,6 +432,8 @@ function HouseholdApp(props: {
     recoveryPhotoCount: () => receiptState.recoveryPhotos.length,
     setActiveSession: receiptState.setActiveSession,
     setActiveDraft: receiptState.setActiveDraft,
+    setCachedReview: receiptState.setCachedReview,
+    isCachedReview: receiptState.isCachedReview,
     updateActiveDraft: receiptState.updateActiveDraft,
     updateRecoveryPhotos: receiptState.updateRecoveryPhotos,
     setRecoveryUpload: receiptState.setRecoveryUpload,
@@ -626,8 +630,12 @@ function HouseholdApp(props: {
   function exportHouseholdArchive(): void {
     void actionFeedback.runBusy(async () => {
       if (!db) throw new Error("Local database is still starting");
-      const pendingOperations = await snapshotHouseholdTransferPendingOutbox(db, access);
-      const result = await exportHouseholdTransferArchive(pendingOperations);
+      const previousAttempt = await readHouseholdTransferExportAttempt(db, access);
+      const pendingOperations = previousAttempt ? [] : await snapshotHouseholdTransferPendingOutbox(db, access);
+      const result = await exportHouseholdTransferArchive(pendingOperations, {
+        previousAttempt,
+        onAttemptChange: (attempt) => saveHouseholdTransferExportAttempt(db, access, attempt),
+      });
       if (!result) return;
       actionFeedback.setMessage(`Saved ${result.fileName} · ${result.sizeBytes} bytes.`);
     });
@@ -1039,6 +1047,7 @@ function HouseholdApp(props: {
       sourceUri={receiptState.session.source_uri}
       sourceAvailable={receiptSourceAvailable}
       busy={actionFeedback.busy}
+      savedOffline={receiptState.cachedReview}
       error={actionFeedback.error}
       productOptions={receiptReviewUiState.productOptions}
       showProductMatching={receiptReviewUiState.showProductMatching}
@@ -1092,9 +1101,13 @@ function HouseholdApp(props: {
       onSavePrintedTotal={(printedTotalMinor, textEntryCharacters) => receiptReviewActions
         ? receiptReviewActions.savePrintedTotal(printedTotalMinor, textEntryCharacters)
         : Promise.resolve()}
+      onSavePurchaseDate={(purchasedAt) => receiptReviewActions
+        ? receiptReviewActions.savePurchaseDate(purchasedAt)
+        : Promise.resolve()}
       onDecideDuplicate={(action) => receiptReviewActions?.decideDuplicate(action)}
       onRecoverConfirmation={() => receiptReviewActions?.recoverConfirmation()}
       onConfirmPurchase={() => receiptReviewActions?.confirmPurchase()}
+      onRefreshReview={() => receiptReviewActions?.resumeReview()}
       onRestoreSource={() => receiptMediaActions?.chooseReceiptReplacement()}
       onBack={() => setScreen("kitchen")}
     />;

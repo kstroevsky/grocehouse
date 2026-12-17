@@ -35,12 +35,14 @@ function draft(id: string, reviewRevision = 1): ReviewDraft {
 
 function runtime(overrides: Partial<ReceiptQueueRuntime<OutboxRecord>> = {}) {
   const messages: string[] = [];
+  const localRefreshes: string[] = [];
   const updatedDrafts: ReviewDraft[] = [];
   const replacedPhotos: Array<{ draftId: string; photos: RecoveryPhoto[] }> = [];
   const base: ReceiptQueueRuntime<OutboxRecord> = {
     enqueue: async ({ operationId }) => row(operationId),
     replayThrough: async () => null,
     getOperation: async (operationId) => row(operationId),
+    refreshLocal: async () => { localRefreshes.push("refresh"); },
     activeDraftId: () => "draft-a",
     fetchDraft: async (draftId) => draft(draftId, 2),
     fetchRecoveryPhotos: async () => [],
@@ -51,8 +53,38 @@ function runtime(overrides: Partial<ReceiptQueueRuntime<OutboxRecord>> = {}) {
     queuedChangeLabel: (kind) => kind,
     ...overrides,
   };
-  return { base, messages, updatedDrafts, replacedPhotos };
+  return { base, messages, localRefreshes, updatedDrafts, replacedPhotos };
 }
+
+test("offline purchase-date edit refreshes the durable queue count immediately", async () => {
+  const harness = runtime({ queuedChangeLabel: () => "purchase date edit" });
+
+  const result = await createReceiptQueue(harness.base).queueReviewEdit("receipt_purchase_date", {
+    draftId: "draft-a",
+    purchasedAt: "2026-10-19T06:15:00.000Z",
+    reviewRevision: 5,
+  });
+
+  assert.equal(result, null);
+  assert.deepEqual(harness.messages, ["purchase date edit queued for retry"]);
+  assert.deepEqual(harness.localRefreshes, ["refresh"]);
+});
+
+test("failed local refresh preserves the queued purchase-date result and retry message", async () => {
+  const harness = runtime({
+    queuedChangeLabel: () => "purchase date edit",
+    refreshLocal: async () => { throw new Error("local display refresh unavailable"); },
+  });
+
+  const result = await createReceiptQueue(harness.base).queueReviewEdit("receipt_purchase_date", {
+    draftId: "draft-a",
+    purchasedAt: "2026-10-19T06:15:00.000Z",
+    reviewRevision: 5,
+  });
+
+  assert.equal(result, null);
+  assert.deepEqual(harness.messages, ["purchase date edit queued for retry"]);
+});
 
 test("review control telemetry is queued durably and starts replay without blocking the user action", async () => {
   const enqueued: Array<{ operationId: string; kind: string; payload: Record<string, unknown> }> = [];
@@ -177,7 +209,7 @@ test("queued product lookup keeps the active draft unchanged and reports retry",
   assert.deepEqual(harness.messages, ["barcode product match queued for retry"]);
 });
 
-test("stale queue results do not refresh or message a different receipt draft", async () => {
+test("stale queue results refresh the queue without changing or messaging another draft", async () => {
   const harness = runtime({
     activeDraftId: () => "draft-b",
     getOperation: async (operationId) => row(operationId, "failed"),
@@ -187,6 +219,7 @@ test("stale queue results do not refresh or message a different receipt draft", 
 
   assert.deepEqual(harness.updatedDrafts, []);
   assert.deepEqual(harness.messages, []);
+  assert.deepEqual(harness.localRefreshes, ["refresh"]);
 });
 
 test("failed recovery mutation refreshes both draft and recovery evidence while still active", async () => {

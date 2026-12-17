@@ -15,10 +15,26 @@ const access: AccessContext = {
   memberId: "member:worker-runtime",
 };
 
+async function collectReceiptMediaBytes(input: Uint8Array | ReadableStream<Uint8Array>): Promise<Buffer> {
+  if (input instanceof Uint8Array) return Buffer.from(input);
+  const reader = input.getReader();
+  const chunks: Buffer[] = [];
+  try {
+    while (true) {
+      const result = await reader.read();
+      if (result.done) break;
+      chunks.push(Buffer.from(result.value));
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks);
+}
+
 function memoryObjectStore(objects: Map<string, Buffer>): ReceiptMediaObjectStore {
   return {
     async put(storageKey, bytes) {
-      objects.set(storageKey, Buffer.from(bytes));
+      objects.set(storageKey, await collectReceiptMediaBytes(bytes));
     },
     async get(storageKey) {
       const bytes = objects.get(storageKey);

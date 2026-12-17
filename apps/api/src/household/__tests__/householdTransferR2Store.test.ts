@@ -18,12 +18,21 @@ const sha256 = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex
 function testBucket() {
   const objects = new Map<string, Uint8Array>();
   let failPublication = false;
+  let failResultPublication = false;
+  let loseChunkWriteResponseAt: number | undefined;
+  let chunkWriteCount = 0;
+  let failDelete = false;
   const bucket: R2HouseholdTransferBucket = {
     async put(key, value, options) {
       assert.equal(options.onlyIf.get("If-None-Match"), "*");
       if (objects.has(key)) return null;
       objects.set(key, Uint8Array.from(value));
+      if (key.endsWith(".part")) {
+        const writeIndex = chunkWriteCount++;
+        if (loseChunkWriteResponseAt === writeIndex) throw new Error("chunk write response lost");
+      }
       if (failPublication && key.endsWith("/session.json")) throw new Error("publication response lost");
+      if (failResultPublication && key.endsWith("/finalized-export")) throw new Error("result response lost");
       return {};
     },
     async get(key) {
@@ -41,11 +50,90 @@ function testBucket() {
       };
     },
     async delete(keys) {
+      if (failDelete) throw new Error("chunk cleanup failed");
       for (const key of keys) objects.delete(key);
     },
   };
-  return { bucket, objects, losePublicationResponse: () => { failPublication = true; } };
+  return {
+    bucket,
+    objects,
+    losePublicationResponse: () => { failPublication = true; },
+    loseResultResponse: () => { failResultPublication = true; },
+    loseChunkWriteResponse: (chunkIndex = 0) => { loseChunkWriteResponseAt = chunkIndex; },
+    failDelete: () => { failDelete = true; },
+  };
 }
+
+test("R2 finalization reuses the winning export after concurrent calls and a lost response", async () => {
+  const { bucket, objects, loseResultResponse } = testBucket();
+  let time = Date.now();
+  const options = { now: () => new Date(time), ttlMs: 1000 };
+  const source = createR2HouseholdTransferStore(bucket, options);
+  const reopened = createR2HouseholdTransferStore(bucket, options);
+  const scope = "export-input:member";
+  const input = Buffer.from("staged input");
+  const session = await source.createImport(scope, { sizeBytes: input.length, sha256: sha256(input) });
+  const id = session.sessionId;
+  const resultKey = `${id}/finalized-export`;
+  const failBuild = async () => { throw new Error("unexpected rebuild"); };
+  await assert.rejects(source.finalizeExportInput(scope, id, householdId, failBuild), /incomplete/);
+  await source.writeImportChunk(scope, id, 0, input);
+  await assert.rejects(source.finalizeExportInput(scope, id, householdId, failBuild), /unexpected rebuild/);
+  assert.equal(objects.has(resultKey), false);
+
+  let entered = 0;
+  let release!: () => void;
+  const bothEntered = new Promise<void>((resolve) => { release = resolve; });
+  const finalize = (store: typeof source, output: Buffer) => store.finalizeExportInput(scope, id, householdId, async (reader) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of reader.chunks) chunks.push(chunk);
+    assert.deepEqual(Buffer.concat(chunks), input);
+    if (++entered === 2) release();
+    await bothEntered;
+    return output;
+  });
+  const first = Buffer.from("first archive");
+  const second = Buffer.from("second archive");
+  loseResultResponse();
+  const results = await Promise.allSettled([finalize(source, first), finalize(reopened, second)]);
+  assert.equal(results.filter((result) => result.status === "fulfilled").length, 1);
+  const rejected = results.find((result) => result.status === "rejected");
+  assert.match(String(rejected?.status === "rejected" && rejected.reason), /result response lost/);
+  const winner = await reopened.finalizeExportInput(scope, id, householdId, failBuild);
+  for (const result of results) if (result.status === "fulfilled") assert.deepEqual(result.value, winner);
+  assert.equal(winner.sessionId, Buffer.from(objects.get(resultKey)!).toString());
+  const archive = (await reopened.readExportChunk(householdId, winner.sessionId, 0)).buffer;
+  assert.ok(archive.equals(first) || archive.equals(second));
+  assert.equal(winner.sha256, sha256(archive));
+  await assert.rejects(reopened.finalizeExportInput("other-member", id, householdId, failBuild), HouseholdTransferSessionNotFoundError);
+  await assert.rejects(reopened.finalizeExportInput(scope, id, otherHousehold, failBuild), HouseholdTransferSessionNotFoundError);
+  time += 1000;
+  await assert.rejects(reopened.finalizeExportInput(scope, id, householdId, failBuild), HouseholdTransferSessionNotFoundError);
+});
+
+test("R2 finalization rejects corrupted input and expiration during building", async () => {
+  const { bucket, objects } = testBucket();
+  let time = Date.now();
+  const store = createR2HouseholdTransferStore(bucket, { now: () => new Date(time), ttlMs: 1000 });
+  const input = Buffer.from("x");
+  const session = await store.createImport(householdId, { sizeBytes: 1, sha256: sha256(input) });
+  const id = session.sessionId;
+  await store.writeImportChunk(householdId, id, 0, input);
+  const build = async (reader: Awaited<ReturnType<typeof store.openImport>>) => {
+    for await (const chunk of reader.chunks) assert.equal(chunk.length, 1);
+    return Buffer.from("archive");
+  };
+  objects.set(`${id}/chunks/0.part`, Buffer.from("y"));
+  await assert.rejects(store.finalizeExportInput(householdId, id, householdId, build), /SHA-256/);
+  assert.equal(objects.has(`${id}/finalized-export`), false);
+  objects.set(`${id}/chunks/0.part`, input);
+  await assert.rejects(store.finalizeExportInput(householdId, id, householdId, async (reader) => {
+    const archive = await build(reader);
+    time += 1000;
+    return archive;
+  }), HouseholdTransferSessionNotFoundError);
+  assert.equal(objects.has(`${id}/finalized-export`), false);
+});
 
 test("R2 staging streams exact chunks and publishes metadata last", async () => {
   const { bucket, objects } = testBucket();
@@ -89,7 +177,7 @@ test("R2 import survives independent stores, paginated listing, concurrent repla
   assert.deepEqual(session.missingChunkIndexes, [0, 1, 2]);
   const reopened = createR2HouseholdTransferStore(bucket);
   await assert.rejects(reopened.writeImportChunk(otherHousehold, session.sessionId, 0, first), HouseholdTransferSessionNotFoundError);
-  await assert.rejects(reopened.readCompleteImport(householdId, session.sessionId), HouseholdTransferSessionConflictError);
+  await assert.rejects(reopened.openImport(householdId, session.sessionId), HouseholdTransferSessionConflictError);
   await assert.rejects(reopened.writeImportChunk(householdId, session.sessionId, 0, third), HouseholdTransferSessionValidationError);
   const writes = await Promise.all([
     source.writeImportChunk(householdId, session.sessionId, 0, first),
@@ -107,7 +195,35 @@ test("R2 import survives independent stores, paginated listing, concurrent repla
   const chunks: Buffer[] = [];
   for await (const chunk of reader.chunks) chunks.push(chunk);
   assert.deepEqual(chunks, [first, second, third]);
-  assert.deepEqual(await reopened.readCompleteImport(householdId, session.sessionId), expected);
+
+  const competingSession = await source.createImport(householdId, {
+    sizeBytes: first.length,
+    sha256: sha256(first),
+  });
+  const competingPayload = Buffer.alloc(chunkSize, 0x37);
+  const competingWrites = await Promise.allSettled([
+    source.writeImportChunk(householdId, competingSession.sessionId, 0, first),
+    reopened.writeImportChunk(householdId, competingSession.sessionId, 0, competingPayload),
+  ]);
+  assert.equal(competingWrites.filter((result) => result.status === "fulfilled").length, 1);
+  const winnerIndex = competingWrites[0]?.status === "fulfilled" ? 0 : 1;
+  const winningPayload = winnerIndex === 0 ? first : competingPayload;
+  const losingPayload = winnerIndex === 0 ? competingPayload : first;
+  const rejected = competingWrites[1 - winnerIndex];
+  assert.equal(rejected?.status, "rejected");
+  if (rejected?.status === "rejected") {
+    assert.ok(rejected.reason instanceof HouseholdTransferSessionConflictError);
+  }
+  assert.deepEqual(
+    Buffer.from(objects.get(`${competingSession.sessionId}/chunks/0.part`) ?? []),
+    winningPayload,
+  );
+  await reopened.writeImportChunk(householdId, competingSession.sessionId, 0, winningPayload);
+  await assert.rejects(
+    reopened.writeImportChunk(householdId, competingSession.sessionId, 0, losingPayload),
+    HouseholdTransferSessionConflictError,
+  );
+
   objects.set(`${session.sessionId}/chunks/1.part`, Uint8Array.from(first));
   const corrupt = await reopened.openImport(householdId, session.sessionId);
   let received = 0;
@@ -115,7 +231,6 @@ test("R2 import survives independent stores, paginated listing, concurrent repla
     for await (const chunk of corrupt.chunks) received += chunk.length;
   }, /SHA-256/);
   assert.equal(received, expected.length);
-  await assert.rejects(reopened.readCompleteImport(householdId, session.sessionId), /SHA-256/);
 });
 
 test("R2 sessions expire logically and failed exports are never partially published", async () => {
@@ -140,10 +255,72 @@ test("R2 sessions expire logically and failed exports are never partially publis
   await assert.rejects(store.writeImportChunk(householdId, imported.sessionId, 0, Buffer.from("x")), HouseholdTransferSessionNotFoundError);
   // Physical reclamation is the responsibility of the private bucket lifecycle.
   assert.equal(objects.size, 3);
+
+  const inFlight = await store.createImport(householdId, {
+    sizeBytes: 1,
+    sha256: sha256(Buffer.from("x")),
+  });
+  time += 999;
+  const expiryDuringUploadBucket: R2HouseholdTransferBucket = {
+    async put(key, value, options) {
+      if (key.endsWith("/chunks/0.part")) time += 2;
+      return bucket.put(key, value, options);
+    },
+    get: (key) => bucket.get(key),
+    list: (options) => bucket.list(options),
+    delete: (keys) => bucket.delete(keys),
+  };
+  const expiryDuringUploadStore = createR2HouseholdTransferStore(expiryDuringUploadBucket, {
+    now: () => new Date(time),
+    ttlMs: 1000,
+  });
+  await expiryDuringUploadStore.writeImportChunk(householdId, inFlight.sessionId, 0, Buffer.from("x"));
+  await assert.rejects(
+    expiryDuringUploadStore.importStatus(householdId, inFlight.sessionId),
+    HouseholdTransferSessionNotFoundError,
+  );
+
   losePublicationResponse();
   await assert.rejects(store.createExport(householdId, Buffer.from("ambiguous")), /publication response lost/);
-  const newMetadata = [...objects.keys()].find((key) => key.endsWith("session.json") && !key.startsWith(exported.sessionId) && !key.startsWith(imported.sessionId));
+  const newMetadata = [...objects.keys()].find((key) => key.endsWith("session.json")
+    && !key.startsWith(exported.sessionId)
+    && !key.startsWith(imported.sessionId)
+    && !key.startsWith(inFlight.sessionId));
   assert.ok(newMetadata);
   const id = newMetadata.split("/")[0]!;
   assert.equal((await store.readExportChunk(householdId, id, 0)).buffer.toString(), "ambiguous");
+});
+
+test("R2 export removes all staged chunks when a later chunk write response is lost", async () => {
+  const { bucket, objects, loseChunkWriteResponse } = testBucket();
+  loseChunkWriteResponse(1);
+  const store = createR2HouseholdTransferStore(bucket);
+
+  await assert.rejects(
+    store.createExport(householdId, Buffer.alloc(chunkSize * 2)),
+    /chunk write response lost/,
+  );
+  assert.equal(objects.size, 0);
+});
+
+test("R2 export exposes cleanup failure while preserving the producer failure", async () => {
+  const { bucket, objects, failDelete } = testBucket();
+  failDelete();
+  const store = createR2HouseholdTransferStore(bucket);
+  const producerError = new Error("producer failed");
+
+  await assert.rejects(
+    store.createExport(householdId, (async function* () {
+      yield Buffer.alloc(chunkSize);
+      throw producerError;
+    })()),
+    (error: unknown) => {
+      assert.ok(error instanceof AggregateError);
+      assert.equal(error.errors[0], producerError);
+      assert.match(String(error.errors[1]), /chunk cleanup failed/);
+      return true;
+    },
+  );
+  assert.equal(objects.size, 1);
+  assert.ok([...objects.keys()].every((key) => key.endsWith(".part")));
 });

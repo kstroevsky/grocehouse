@@ -1,5 +1,6 @@
 import { receiptLineApprovalState, type ReceiptLineCandidate } from "@groceries/domain";
 import type { ConfirmDraftResult, ReviewDraft } from "../../api";
+import { ApiRequestError, ApiRequestTimeoutError } from "../../api/request";
 import type { OutboxRecord, ReplayDispatchResult } from "../../offline/outbox";
 
 export interface ReceiptConfirmationSession {
@@ -31,6 +32,9 @@ export interface ReceiptConfirmationWorkflowRuntime<
   activeReceiptSession(): Promise<Session | null>;
   receiptSession(sessionId: string): Promise<Session | null>;
   fetchDraft(draftId: string): Promise<ReviewDraft>;
+  readSavedDraft?(draftId: string): Promise<ReviewDraft | null>;
+  setCachedReview?(cached: boolean): void;
+  isCachedReview?(): boolean;
   enqueueOperation(operation: EnqueueConfirmationOperation): Promise<Row>;
   replayThrough(operationId: string): Promise<ReplayDispatchResult | null>;
   getOperation(operationId: string): Promise<Row | null>;
@@ -91,8 +95,19 @@ export function createReceiptConfirmationWorkflow<
 
     const sessionId = session.id;
     const draftId = session.server_draft_id;
-    const [nextDraft, currentSession] = await Promise.all([
-      runtime.fetchDraft(draftId),
+    const [result, currentSession] = await Promise.all([
+      runtime.fetchDraft(draftId).then(
+        (draft) => ({ draft, cached: false }),
+        async (reason: unknown) => {
+          const unavailable = reason instanceof ApiRequestTimeoutError
+            || (reason instanceof ApiRequestError && reason.status >= 500)
+            || reason instanceof TypeError;
+          if (!unavailable || !runtime.readSavedDraft) throw reason;
+          const draft = await runtime.readSavedDraft(draftId);
+          if (!draft) throw reason;
+          return { draft, cached: true };
+        },
+      ),
       runtime.activeReceiptSession(),
     ]);
     if (
@@ -102,11 +117,18 @@ export function createReceiptConfirmationWorkflow<
     ) return;
 
     runtime.setActiveSession(currentSession);
-    runtime.setActiveDraft(nextDraft);
+    runtime.setActiveDraft(result.draft);
+    runtime.setCachedReview?.(result.cached);
+    if (result.cached) {
+      runtime.setMessage("Showing a saved receipt review while offline. Refresh from the server to edit or confirm.");
+    }
     runtime.setScreen("review");
   }
 
   async function confirmPurchase(): Promise<void> {
+    if (runtime.isCachedReview?.()) {
+      throw new Error("Refresh this saved receipt review from the server before confirming.");
+    }
     const context = confirmationContext(runtime);
     if (!context) return;
 

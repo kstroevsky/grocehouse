@@ -1,4 +1,6 @@
 import { Directory, File, Paths } from "expo-file-system";
+import { sha256 } from "@noble/hashes/sha2.js";
+import { bytesToHex } from "@noble/hashes/utils.js";
 
 function safeExtension(name: string, uri: string): string {
   const candidate = name.match(/\.[A-Za-z0-9]{1,8}$/)?.[0] ?? uri.match(/\.[A-Za-z0-9]{1,8}(?:\?|$)/)?.[0];
@@ -24,22 +26,70 @@ export function materializeTransferredRecoveryPhotoSource(source: {
   operationId: string;
   sha256: string;
   originalName: string;
-  bytes: Uint8Array;
-}): { uri: string; originalName: string } {
+  sizeBytes: number;
+  sourceUri: string;
+}): { uri: string; originalName: string; created: boolean } {
   const directory = recoveryMediaDirectory();
   directory.create({ idempotent: true, intermediates: true });
   const retained = new File(
     directory,
     `transfer-${encodeURIComponent(source.operationId)}-${source.sha256}${safeExtension(source.originalName, "")}`,
   );
+  if (retainedFileMatchesDigest(retained, source.sha256, source.sizeBytes)) {
+    return { uri: retained.uri, originalName: source.originalName, created: false };
+  }
+  const incoming = new File(source.sourceUri);
+  if (!incoming.exists || incoming.size !== source.sizeBytes) {
+    throw new Error("Transferred recovery photo has an invalid size");
+  }
   try {
-    retained.create({ overwrite: true });
-    retained.write(source.bytes);
-    if (retained.size !== source.bytes.length) throw new Error("Transferred recovery photo was not written completely");
-    return { uri: retained.uri, originalName: source.originalName };
+    if (retained.exists) retained.delete();
+    incoming.move(retained);
+    if (!retainedFileMatchesDigest(retained, source.sha256, source.sizeBytes)) {
+      throw new Error("Transferred recovery photo failed integrity validation");
+    }
+    return { uri: retained.uri, originalName: source.originalName, created: true };
   } catch (error) {
     if (retained.exists) retained.delete();
     throw error;
+  }
+}
+
+export function findTransferredRecoveryPhotoSource(source: {
+  operationId: string;
+  sha256: string;
+  originalName: string;
+  sizeBytes: number;
+}): { uri: string; originalName: string } | null {
+  const retained = new File(
+    recoveryMediaDirectory(),
+    `transfer-${encodeURIComponent(source.operationId)}-${source.sha256}${safeExtension(source.originalName, "")}`,
+  );
+  return retainedFileMatchesDigest(retained, source.sha256, source.sizeBytes)
+    ? { uri: retained.uri, originalName: source.originalName }
+    : null;
+}
+
+function retainedFileMatchesDigest(file: File, expectedSha256: string, expectedSizeBytes: number): boolean {
+  if (!file.exists || file.size !== expectedSizeBytes || expectedSizeBytes <= 0) return false;
+  try {
+    const handle = file.open();
+    const digest = sha256.create();
+    try {
+      handle.offset = 0;
+      let offset = 0;
+      while (offset < expectedSizeBytes) {
+        const chunk = handle.readBytes(Math.min(512 * 1024, expectedSizeBytes - offset));
+        if (!chunk.length || chunk.length > expectedSizeBytes - offset) return false;
+        digest.update(chunk);
+        offset += chunk.length;
+      }
+      return file.size === expectedSizeBytes && bytesToHex(digest.digest()) === expectedSha256;
+    } finally {
+      handle.close();
+    }
+  } catch {
+    return false;
   }
 }
 

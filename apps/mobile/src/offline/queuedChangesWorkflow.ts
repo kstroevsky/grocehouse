@@ -11,6 +11,7 @@ export function queuedChangeLabel(kind: string): string {
   if (kind === "receipt_line_amount") return "receipt amount edit";
   if (kind === "receipt_line_quantity") return "receipt quantity correction";
   if (kind === "receipt_printed_total") return "printed total edit";
+  if (kind === "receipt_purchase_date") return "purchase date edit";
   if (kind === "receipt_product_resolution") return "product match edit";
   if (kind === "receipt_barcode_lookup") return "barcode product match";
   if (kind === "receipt_external_product_choose") return "catalogue product match";

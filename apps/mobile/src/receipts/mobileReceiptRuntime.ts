@@ -48,6 +48,7 @@ type MobileReceiptActionWorkflows = {
 export interface MobileReceiptRuntimeBindings {
   workflows: MobileReceiptActionWorkflows | null;
   runBusy(work: () => Promise<void>): Promise<boolean>;
+  isCachedReview(): boolean;
   hasDraft(): boolean;
   media: MobileReceiptMedia;
   fetchRecoveryPhotos: typeof fetchRecoveryPhotos;
@@ -75,6 +76,7 @@ export function createMobileReceiptRuntimeFromBindings(bindings: MobileReceiptRu
 
   const reviewActions = bindings.workflows ? createReceiptReviewActions({
     runBusy: bindings.runBusy,
+    isCachedReview: bindings.isCachedReview,
     review: bindings.workflows.review,
     confirmation: bindings.workflows.confirmation,
   }) : null;
@@ -115,6 +117,7 @@ export function createMobileReceiptRuntime(
   return createMobileReceiptRuntimeFromBindings({
     workflows,
     runBusy: state.runBusy,
+    isCachedReview: state.isCachedReview,
     hasDraft: () => Boolean(state.currentDraft()),
     media,
     fetchRecoveryPhotos,

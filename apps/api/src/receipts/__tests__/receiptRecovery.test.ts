@@ -357,6 +357,7 @@ test("recovery uploads reject invalid references before writing media and leave 
         return localStore.persist(buffer, expectedSha256);
       },
       read: localStore.read,
+      readStream: localStore.readStream,
     },
   });
   try {
@@ -399,6 +400,7 @@ test("recovery uploads reject invalid references before writing media and leave 
           throw Object.assign(new Error("simulated receipt media write failure"), { code: "ENOSPC" });
         },
         read: localStore.read,
+        readStream: localStore.readStream,
       },
     });
     const failed = await uploadPhoto(
