@@ -13,6 +13,12 @@ const databases = ["txn", "migrations", "household", "recovery", "stocktake", "i
   const client = new Client({ connectionString: process.env.POSTGRES_TEST_ADMIN_URL });
   await client.connect();
   try {
+    const versionResult = await client.query("SHOW server_version_num");
+    const versionNumber = Number(versionResult.rows[0]?.server_version_num);
+    if (!Number.isSafeInteger(versionNumber) || Math.floor(versionNumber / 10000) !== 18) {
+      throw new Error(`PostgreSQL 18 is required for integration tests, found ${versionResult.rows[0]?.server_version_num ?? "unknown"}`);
+    }
+    console.log(`PostgreSQL ${versionNumber} integration target confirmed.`);
     for (const database of databases) {
       await client.query(`CREATE DATABASE "${database}"`);
     }

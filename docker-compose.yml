@@ -1,6 +1,6 @@
 services:
   postgres:
-    image: postgres:17-alpine
+    image: postgres:18-alpine
     environment:
       POSTGRES_USER: groceries
       POSTGRES_PASSWORD: groceries
@@ -13,7 +13,9 @@ services:
       timeout: 2s
       retries: 20
     volumes:
-      - groceries-pg:/var/lib/postgresql/data
+      # PostgreSQL 18 uses a versioned PGDATA below this parent directory.
+      # Keep a separate volume so an existing PostgreSQL 17 cluster is never reused.
+      - groceries-pg18:/var/lib/postgresql
 
 volumes:
-  groceries-pg:
+  groceries-pg18:

@@ -17,7 +17,7 @@ docker run --rm -d \
   -e POSTGRES_PASSWORD=groceries \
   -e POSTGRES_DB=postgres \
   -p 127.0.0.1::5432 \
-  postgres:17-alpine >/dev/null
+  postgres:18-alpine >/dev/null
 
 ready=0
 for _ in {1..30}; do
@@ -35,6 +35,16 @@ if [[ "$ready" != "1" ]]; then
   docker logs "$container_name" >&2
   exit 1
 fi
+
+server_version="$(docker exec \
+  -e PGPASSWORD=groceries \
+  "$container_name" \
+  psql -h 127.0.0.1 -U groceries -d postgres -v ON_ERROR_STOP=1 -Atqc 'SHOW server_version')"
+if [[ "${server_version%%.*}" != "18" ]]; then
+  printf 'Expected PostgreSQL 18 for the recovery rehearsal, found %s.\n' "$server_version" >&2
+  exit 1
+fi
+printf 'Recovery rehearsal database is PostgreSQL %s.\n' "$server_version"
 
 port_binding="$(docker port "$container_name" 5432/tcp | head -n 1)"
 host_port="${port_binding##*:}"
