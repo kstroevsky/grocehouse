@@ -74,11 +74,42 @@ test("confirmation creates exactly one purchase movement per stock-bearing line"
   assert.deepEqual(result.movements.map((m) => m.purchaseLineId), result.purchase.lines.filter((l) => l.role === "stock").map((l) => l.id));
 });
 
+test("full confirmation rejects stock lines that still require review or product evidence", () => {
+  const lowConfidence = structuredClone(weighted);
+  lowConfidence.lines[0]!.confidence = 0;
+  const lowConfidenceLedger = createLedger();
+  assert.throws(
+    () => confirmPurchase({ operationId: "low-confidence-op", draft: lowConfidence }, lowConfidenceLedger),
+    /apple \(requires_review\)/,
+  );
+  assert.equal(lowConfidenceLedger.confirmationsByOperationId.size, 0);
+
+  const unresolved = structuredClone(weighted);
+  delete unresolved.lines[0]!.productId;
+  const unresolvedLedger = createLedger();
+  assert.throws(
+    () => confirmPurchase({ operationId: "unresolved-op", draft: unresolved }, unresolvedLedger),
+    /apple \(unresolved_evidence\)/,
+  );
+  assert.equal(unresolvedLedger.confirmationsByOperationId.size, 0);
+});
+
 test("retry with the same operation id returns the original result with no duplicate effect", () => {
   const ledger = createLedger();
   const first = confirmPurchase({ operationId: "stable-op", draft: weighted }, ledger);
   const retry = confirmPurchase({ operationId: "stable-op", draft: structuredClone(weighted) }, ledger);
   assert.equal(retry, first);
+  assert.equal(ledger.confirmationsByOperationId.size, 1);
+});
+
+test("an exact full-confirmation replay returns its committed result before readiness checks", () => {
+  const ledger = createLedger();
+  const first = confirmPurchase({ operationId: "stable-replay-op", draft: weighted }, ledger);
+  const changed = structuredClone(weighted);
+  changed.lines[0]!.confidence = 0;
+
+  const replay = confirmPurchase({ operationId: "stable-replay-op", draft: changed }, ledger);
+  assert.equal(replay, first);
   assert.equal(ledger.confirmationsByOperationId.size, 1);
 });
 

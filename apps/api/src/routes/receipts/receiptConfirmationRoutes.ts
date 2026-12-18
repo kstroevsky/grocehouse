@@ -157,32 +157,6 @@ export function registerReceiptConfirmationRoutes(
         throw apiError(409, `Receipt draft ${request.params.draftId} is already confirmed`);
       }
 
-      if (requestedLineIds && selectedLines.some((line) => line.confirmationState === "confirmed")) {
-        throw apiError(409, "One or more selected receipt lines are already confirmed");
-      }
-
-      if (requestedLineIds) {
-        const blockedLines = selectedLines
-          .map((line) => ({ line, state: receiptLineApprovalState(draft, line) }))
-          .filter(({ state }) => state !== "ready");
-        if (blockedLines.length > 0) {
-          throw apiError(
-            409,
-            `Receipt lines require review or unresolved evidence before approval: ${blockedLines.map(({ line, state }) => `${line.id} (${state})`).join(", ")}`,
-          );
-        }
-        const selectedIds = new Set(requestedLineIds);
-        const remainingAfterSelection = draft.lines.filter((line) => (
-          line.confirmationState !== "confirmed" && !selectedIds.has(line.id)
-        ));
-        if (
-          remainingAfterSelection.length === 0
-          && !receiptIntegrityAllowsCompletion(evaluateReceiptIntegrity(draft))
-        ) {
-          throw apiError(409, "Receipt-level integrity evidence must be resolved before final confirmation");
-        }
-      }
-
       const existingPurchase = await tx.query<{ id: string; operation_id: string } & Record<string, unknown>>(
         `SELECT id, operation_id
            FROM purchases
@@ -191,6 +165,31 @@ export function registerReceiptConfirmationRoutes(
       );
       if (!requestedLineIds && existingPurchase.rows[0]) {
         throw apiError(409, `Receipt draft ${request.params.draftId} is already confirmed`);
+      }
+
+      if (requestedLineIds && selectedLines.some((line) => line.confirmationState === "confirmed")) {
+        throw apiError(409, "One or more selected receipt lines are already confirmed");
+      }
+
+      const blockedLines = selectedLines
+        .map((line) => ({ line, state: receiptLineApprovalState(draft, line) }))
+        .filter(({ state }) => state !== "ready");
+      if (blockedLines.length > 0) {
+        throw apiError(
+          409,
+          `Receipt lines require review or unresolved evidence before approval: ${blockedLines.map(({ line, state }) => `${line.id} (${state})`).join(", ")}`,
+        );
+      }
+
+      const selectedIds = new Set(requestedLineIds ?? []);
+      const remainingAfterSelection = draft.lines.filter((line) => (
+        line.confirmationState !== "confirmed" && !selectedIds.has(line.id)
+      ));
+      if (
+        (!requestedLineIds || remainingAfterSelection.length === 0)
+        && !receiptIntegrityAllowsCompletion(evaluateReceiptIntegrity(draft))
+      ) {
+        throw apiError(409, "Receipt-level integrity evidence must be resolved before final confirmation");
       }
 
       const duplicateState = draft.duplicateReview;

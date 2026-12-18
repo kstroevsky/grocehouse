@@ -44,6 +44,14 @@ function subsetPayload(draft: PartialDraft, operationId: string, lineIds: string
   };
 }
 
+function fullPayload(draft: PartialDraft, operationId: string) {
+  return {
+    operationId,
+    reviewRevision: draft.reviewRevision ?? 0,
+    productMatchRevision: draft.productMatchRevision ?? 0,
+  };
+}
+
 async function confirmSubset(app: FastifyInstance, draft: PartialDraft, operationId: string, lineIds: string[]) {
   return app.inject({
     method: "POST",
@@ -52,8 +60,63 @@ async function confirmSubset(app: FastifyInstance, draft: PartialDraft, operatio
   });
 }
 
+async function confirmFull(app: FastifyInstance, draft: PartialDraft, operationId: string) {
+  return app.inject({
+    method: "POST",
+    url: `/receipt-drafts/${encodeURIComponent(draft.id)}/confirm`,
+    payload: fullPayload(draft, operationId),
+  });
+}
+
 function stockLines(draft: PartialDraft) {
   return draft.lines.filter((line) => line.role === "stock");
+}
+
+async function confirmationEffectCounts(
+  db: Awaited<ReturnType<typeof createTestServer>>["db"],
+  draftId: string,
+  operationIds: readonly [string, string],
+) {
+  const result = await db.query<{
+    purchases: number;
+    purchase_lines: number;
+    stock_lots: number;
+    stock_movements: number;
+    price_observations: number;
+    product_aliases: number;
+    products: number;
+    operation_intents: number;
+  } & Record<string, unknown>>(
+    `SELECT
+       (SELECT count(*)::int FROM purchases WHERE receipt_draft_id=$1) AS purchases,
+       (SELECT count(*)::int FROM purchase_lines line
+          JOIN purchases purchase ON purchase.id=line.purchase_id
+         WHERE purchase.receipt_draft_id=$1) AS purchase_lines,
+       (SELECT count(*)::int FROM stock_lots
+         WHERE purchase_line_id IN (
+           SELECT line.id FROM purchase_lines line
+           JOIN purchases purchase ON purchase.id=line.purchase_id
+           WHERE purchase.receipt_draft_id=$1
+         )) AS stock_lots,
+       (SELECT count(*)::int FROM stock_movements
+         WHERE purchase_line_id IN (
+           SELECT line.id FROM purchase_lines line
+           JOIN purchases purchase ON purchase.id=line.purchase_id
+           WHERE purchase.receipt_draft_id=$1
+         )) AS stock_movements,
+       (SELECT count(*)::int FROM price_observations
+         WHERE purchase_line_id IN (
+           SELECT line.id FROM purchase_lines line
+           JOIN purchases purchase ON purchase.id=line.purchase_id
+           WHERE purchase.receipt_draft_id=$1
+         )) AS price_observations,
+       (SELECT count(*)::int FROM product_aliases) AS product_aliases,
+       (SELECT count(*)::int FROM products) AS products,
+       (SELECT count(*)::int FROM operation_intents
+         WHERE client_operation_id IN ($2,$3)) AS operation_intents`,
+    [draftId, ...operationIds],
+  );
+  return result.rows[0];
 }
 
 test("partial approvals extend one purchase and only final approval completes the draft", async (context) => {
@@ -137,6 +200,42 @@ test("partial approvals extend one purchase and only final approval completes th
     [firstSummary.purchaseId],
   );
   assert.equal(inconsistentStockLines.rows[0]?.count, 0);
+});
+
+test("full and explicit confirmation reject low-confidence lines before creating any effects", async (context) => {
+  const { app, db } = await createHarness();
+  context.after(() => app.close());
+  let draft = await createDraft(app);
+  const lowConfidenceLine = stockLines(draft)[0];
+  assert.ok(lowConfidenceLine);
+  await db.query(
+    "UPDATE receipt_line_candidates SET confidence=$1 WHERE id=$2 AND draft_id=$3",
+    [0.2, lowConfidenceLine.id, draft.id],
+  );
+  draft = await readDraft(app, draft.id);
+  const persistedLowConfidenceLine = draft.lines.find((line) => line.id === lowConfidenceLine.id);
+  assert.ok(persistedLowConfidenceLine);
+  assert.equal(receiptLineApprovalState(draft, persistedLowConfidenceLine), "requires_review");
+
+  const explicitOperationId = `partial-review-explicit-${randomUUID()}`;
+  const fullOperationId = `partial-review-full-${randomUUID()}`;
+  const before = await confirmationEffectCounts(db, draft.id, [explicitOperationId, fullOperationId]);
+
+  const explicit = await confirmSubset(
+    app,
+    draft,
+    explicitOperationId,
+    draft.lines.map((line) => line.id),
+  );
+  assert.equal(explicit.statusCode, 409, explicit.body);
+  assert.match(explicit.body, new RegExp(lowConfidenceLine.id));
+
+  const full = await confirmFull(app, draft, fullOperationId);
+  assert.equal(full.statusCode, 409, full.body);
+  assert.match(full.body, new RegExp(lowConfidenceLine.id));
+
+  const after = await confirmationEffectCounts(db, draft.id, [explicitOperationId, fullOperationId]);
+  assert.deepEqual(after, before);
 });
 
 test("review-ready subset can commit first and the receipt completes after low-confidence lines are reviewed", async (context) => {
