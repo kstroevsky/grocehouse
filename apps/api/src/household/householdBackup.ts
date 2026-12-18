@@ -374,7 +374,7 @@ export async function openHouseholdBackupStreamSnapshot(
       cursors[table] = await db.openCursor<{ data: HouseholdBackupRow }>(
         streamingTableSql(table, productReferenceTable),
         [householdId],
-        { batchSize: 64, hold: true },
+        { batchSize: 64 },
       );
       signal?.throwIfAborted();
     }

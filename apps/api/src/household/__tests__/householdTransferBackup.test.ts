@@ -560,7 +560,7 @@ test("streamed transfer releases the database snapshot on cancellation and produ
   await assertDatabaseReleased();
 });
 
-test("aborting an active media read closes its reader and the database snapshot", async (context) => {
+test("aborting an active media read closes its reader after releasing the manifest transaction", async (context) => {
   const source = await createTestServer();
   const root = await mkdtemp(join(tmpdir(), "groceries-transfer-signal-cancel-"));
   context.after(async () => {
@@ -572,6 +572,21 @@ test("aborting an active media read closes its reader and the database snapshot"
   await seedRetainedSource(source.db, localStore, bytes);
   const controller = new AbortController();
   const reason = new Error("client disconnected while reading media");
+  let activeTransactions = 0;
+  const trackingDb: Database = {
+    kind: source.db.kind,
+    query: source.db.query.bind(source.db),
+    exec: source.db.exec.bind(source.db),
+    async transaction<T>(work: (session: DatabaseSession) => Promise<T>): Promise<T> {
+      activeTransactions += 1;
+      try {
+        return await source.db.transaction(work);
+      } finally {
+        activeTransactions -= 1;
+      }
+    },
+    close: source.db.close.bind(source.db),
+  };
   let reading!: () => void;
   const readStarted = new Promise<void>((resolve) => { reading = resolve; });
   let readerClosed = false;
@@ -579,6 +594,7 @@ test("aborting an active media read closes its reader and the database snapshot"
     ...localStore,
     async *readStream(_key, _hash, _size, signal) {
       assert.equal(signal, controller.signal);
+      assert.equal(activeTransactions, 0, "media storage reads must not hold a database transaction");
       try {
         yield bytes.subarray(0, 48 * 1024);
         reading();
@@ -593,7 +609,7 @@ test("aborting an active media read closes its reader and the database snapshot"
     },
   };
   const archive = streamHouseholdTransferBackup(
-    source.db, mediaStore, householdId, emptyPendingState(), undefined, [], undefined, controller.signal,
+    trackingDb, mediaStore, householdId, emptyPendingState(), undefined, [], undefined, controller.signal,
   );
   const consuming = (async () => {
     for await (const _chunk of archive) { /* consume until cancellation */ }
@@ -608,6 +624,203 @@ test("aborting an active media read closes its reader and the database snapshot"
   assert.equal(cursors.rows[0]?.count, 0);
 });
 
+test("streamed transfer detects retained media manifest changes after reading media outside a transaction", async (context) => {
+  const source = await createTestServer();
+  const root = await mkdtemp(join(tmpdir(), "groceries-transfer-manifest-change-"));
+  context.after(async () => {
+    await source.app.close();
+    await rm(root, { recursive: true, force: true });
+  });
+
+  const localStore = createLocalReceiptMediaStore(root);
+  await seedRetainedSource(source.db, localStore, Buffer.from("media manifest consistency fixture"));
+  let activeTransactions = 0;
+  let mediaReadCompleted = false;
+  const trackingDb: Database = {
+    kind: source.db.kind,
+    query: source.db.query.bind(source.db),
+    exec: source.db.exec.bind(source.db),
+    async transaction<T>(work: (session: DatabaseSession) => Promise<T>): Promise<T> {
+      activeTransactions += 1;
+      try {
+        return await source.db.transaction(work);
+      } finally {
+        activeTransactions -= 1;
+      }
+    },
+    close: source.db.close.bind(source.db),
+  };
+  const changingMediaStore: ReceiptMediaStore = {
+    ...localStore,
+    async *readStream(storageKey, digest, sizeBytes, signal) {
+      assert.equal(activeTransactions, 0);
+      yield* localStore.readStream(storageKey, digest, sizeBytes, signal);
+      await source.db.query(
+        "UPDATE receipt_sources SET media_size_bytes=media_size_bytes+1 WHERE id=$1 AND household_id=$2",
+        [sourceId, householdId],
+      );
+      mediaReadCompleted = true;
+    },
+  };
+
+  await assert.rejects(async () => {
+    for await (const _chunk of streamHouseholdTransferBackup(
+      trackingDb, changingMediaStore, householdId, emptyPendingState(),
+    )) {
+      // Drain the export until the second snapshot detects the changed manifest.
+    }
+  }, /retained media references changed during export/);
+  assert.equal(mediaReadCompleted, true);
+  assert.equal(activeTransactions, 0);
+});
+
+test("table streaming applies backpressure and releases its snapshot when the consumer stops early", async (context) => {
+  const source = await createTestServer();
+  const root = await mkdtemp(join(tmpdir(), "groceries-transfer-table-backpressure-"));
+  context.after(async () => {
+    await source.app.close();
+    await rm(root, { recursive: true, force: true });
+  });
+
+  const localStore = createLocalReceiptMediaStore(root);
+  await seedRetainedSource(source.db, localStore, Buffer.from("table backpressure fixture"));
+  const largeDisplayName = "x".repeat(512 * 1024);
+  let transactionCount = 0;
+  let activeTransactions = 0;
+  let householdCursorNextCalls = 0;
+  const trackingDb: Database = {
+    kind: source.db.kind,
+    query: source.db.query.bind(source.db),
+    exec: source.db.exec.bind(source.db),
+    async transaction<T>(work: (session: DatabaseSession) => Promise<T>): Promise<T> {
+      const transactionIndex = ++transactionCount;
+      activeTransactions += 1;
+      try {
+        return await source.db.transaction(async (session) => {
+          const instrumentedSession: DatabaseSession = {
+            kind: session.kind,
+            query: session.query.bind(session),
+            exec: session.exec.bind(session),
+            commit: session.commit?.bind(session),
+            async openCursor<Row extends Record<string, unknown>>(
+              sql: string,
+              params: unknown[] = [],
+              options: DatabaseCursorOptions = {},
+            ): Promise<DatabaseCursor<Row>> {
+              if (!session.openCursor) throw new Error("Database session does not support streaming cursors");
+              const cursor = await session.openCursor<Row>(sql, params, options);
+              if (transactionIndex <= 1 || !sql.includes("FROM households")) return cursor;
+              const iterator = cursor[Symbol.asyncIterator]();
+              return {
+                close: () => cursor.close(),
+                async *[Symbol.asyncIterator]() {
+                  while (true) {
+                    householdCursorNextCalls += 1;
+                    const next = await iterator.next();
+                    if (next.done) return;
+                    const row = next.value as Row & { data: Record<string, unknown> };
+                    yield {
+                      ...row,
+                      data: { ...row.data, display_name: largeDisplayName },
+                    } as Row;
+                  }
+                },
+              };
+            },
+          };
+          return work(instrumentedSession);
+        });
+      } finally {
+        activeTransactions -= 1;
+      }
+    },
+    close: source.db.close.bind(source.db),
+  };
+
+  const iterator = streamHouseholdTransferBackup(
+    trackingDb, localStore, householdId, emptyPendingState(),
+  )[Symbol.asyncIterator]();
+  while (householdCursorNextCalls === 0) {
+    const next = await iterator.next();
+    assert.equal(next.done, false);
+  }
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(householdCursorNextCalls, 1, "the producer must pause before advancing the cursor while output is unread");
+  assert.equal(activeTransactions, 1, "the relational snapshot remains active while its cursor is being streamed");
+
+  await iterator.return?.(undefined);
+  assert.equal(activeTransactions, 0);
+  const openCursors = await source.db.query<{ count: number }>(
+    "SELECT COUNT(*)::integer AS count FROM pg_cursors WHERE name LIKE 'grocehouse_cursor_%'",
+  );
+  assert.equal(openCursors.rows[0]?.count, 0);
+});
+
+test("streamed transfer honors cancellation after the relational producer completes", async (context) => {
+  const source = await createTestServer();
+  const root = await mkdtemp(join(tmpdir(), "groceries-transfer-completed-abort-"));
+  context.after(async () => {
+    await source.app.close();
+    await rm(root, { recursive: true, force: true });
+  });
+
+  const localStore = createLocalReceiptMediaStore(root);
+  await seedRetainedSource(source.db, localStore, Buffer.from("completed producer cancellation fixture"));
+  const controller = new AbortController();
+  const reason = new Error("client disconnected after table production");
+  let transactionCount = 0;
+  let finishRelationalTransaction!: () => void;
+  const relationalTransactionFinished = new Promise<void>((resolve) => {
+    finishRelationalTransaction = resolve;
+  });
+  const trackingDb: Database = {
+    kind: source.db.kind,
+    query: source.db.query.bind(source.db),
+    exec: source.db.exec.bind(source.db),
+    async transaction<T>(work: (session: DatabaseSession) => Promise<T>): Promise<T> {
+      const transactionIndex = ++transactionCount;
+      try {
+        return await source.db.transaction(work);
+      } finally {
+        if (transactionIndex === 2) finishRelationalTransaction();
+      }
+    },
+    close: source.db.close.bind(source.db),
+  };
+
+  const iterator = streamHouseholdTransferBackup(
+    trackingDb,
+    localStore,
+    householdId,
+    emptyPendingState(),
+    undefined,
+    [],
+    undefined,
+    controller.signal,
+  )[Symbol.asyncIterator]();
+
+  try {
+    let next = await iterator.next();
+    while (transactionCount < 2) {
+      assert.equal(next.done, false);
+      next = await iterator.next();
+    }
+    assert.equal(next.done, false);
+    const producerFinished = await Promise.race([
+      relationalTransactionFinished.then(() => true),
+      new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 5_000)),
+    ]);
+    assert.equal(producerFinished, true, "the small fixture should finish within the bounded output buffer");
+    await new Promise<void>((resolve) => setImmediate(resolve));
+
+    controller.abort(reason);
+    await assert.rejects(iterator.next(), (error: unknown) => error === reason);
+  } finally {
+    if (!controller.signal.aborted) controller.abort(reason);
+    await iterator.return?.(undefined).catch(() => undefined);
+  }
+});
+
 test("streamed transfer releases partially opened cursors when snapshot initialization fails", async (context) => {
   const source = await createTestServer();
   const root = await mkdtemp(join(tmpdir(), "groceries-transfer-snapshot-failure-"));
@@ -619,16 +832,18 @@ test("streamed transfer releases partially opened cursors when snapshot initiali
   const localStore = createLocalReceiptMediaStore(root);
   await seedRetainedSource(source.db, localStore, Buffer.from("snapshot initialization fixture"));
 
-  let stocktakeCursorOpened = false;
-  let mediaCursorOpenAttempted = false;
+  let transactionCount = 0;
+  let stocktakeCursorOpenAttempted = false;
   let openedCursorCount = 0;
   let cursorCloseAttempts = 0;
+  let relationalCursorCloseAttempts = 0;
   const cleanupError = new Error("injected snapshot cursor close failure");
   const failingDb: Database = {
     kind: source.db.kind,
     query: source.db.query.bind(source.db),
     exec: source.db.exec.bind(source.db),
     async transaction<T>(work: (session: DatabaseSession) => Promise<T>): Promise<T> {
+      const transactionIndex = ++transactionCount;
       return source.db.transaction(async (session) => {
         const instrumentedSession: DatabaseSession = {
           kind: session.kind,
@@ -640,19 +855,21 @@ test("streamed transfer releases partially opened cursors when snapshot initiali
             params: unknown[] = [],
             options: DatabaseCursorOptions = {},
           ): Promise<DatabaseCursor<Row>> {
-            if (stocktakeCursorOpened) {
-              mediaCursorOpenAttempted = true;
-              throw new Error("injected media cursor setup failure");
+            const isMediaManifestCursor = sql.includes("media_references");
+            if (transactionIndex > 1 && !isMediaManifestCursor && sql.includes("FROM stocktake_observations")) {
+              stocktakeCursorOpenAttempted = true;
+              throw new Error("injected stocktake cursor setup failure");
             }
             if (!session.openCursor) throw new Error("Database session does not support streaming cursors");
             const cursor = await session.openCursor<Row>(sql, params, options);
             openedCursorCount += 1;
-            if (sql.includes("FROM stocktake_observations")) stocktakeCursorOpened = true;
             return {
               async close() {
                 cursorCloseAttempts += 1;
                 await cursor.close();
-                if (cursorCloseAttempts === 1) throw cleanupError;
+                if (transactionIndex > 1 && !isMediaManifestCursor && ++relationalCursorCloseAttempts === 1) {
+                  throw cleanupError;
+                }
               },
               async *[Symbol.asyncIterator]() {
                 for await (const row of cursor) yield row;
@@ -667,14 +884,17 @@ test("streamed transfer releases partially opened cursors when snapshot initiali
   };
 
   const stream = streamHouseholdTransferBackup(failingDb, localStore, householdId, emptyPendingState());
-  await assert.rejects(() => stream.next(), (error: unknown) => {
+  await assert.rejects(async () => {
+    for await (const _chunk of stream) {
+      // The relational snapshot opens after the media phase has completed.
+    }
+  }, (error: unknown) => {
     assert.ok(error instanceof AggregateError);
-    assert.match(String(error.errors[0]), /injected media cursor setup failure/);
+    assert.match(String(error.errors[0]), /injected stocktake cursor setup failure/);
     assert.equal(error.errors[1], cleanupError);
     return true;
   });
-  assert.equal(stocktakeCursorOpened, true);
-  assert.equal(mediaCursorOpenAttempted, true);
+  assert.equal(stocktakeCursorOpenAttempted, true);
   assert.ok(openedCursorCount > 1);
   assert.equal(cursorCloseAttempts, openedCursorCount);
 
@@ -706,6 +926,9 @@ test("streamed transfer preserves producer errors and aggregates multiple snapsh
     new Error("injected first cursor close failure"),
     new Error("injected second cursor close failure"),
   ];
+  let transactionCount = 0;
+  let relationalCursorCloseAttempts = 0;
+  let producerFailureInjected = false;
   let openedCursorCount = 0;
   let cursorCloseAttempts = 0;
   const failingDb: Database = {
@@ -713,6 +936,7 @@ test("streamed transfer preserves producer errors and aggregates multiple snapsh
     query: source.db.query.bind(source.db),
     exec: source.db.exec.bind(source.db),
     async transaction<T>(work: (session: DatabaseSession) => Promise<T>): Promise<T> {
+      const transactionIndex = ++transactionCount;
       return source.db.transaction(async (session) => {
         const instrumentedSession: DatabaseSession = {
           kind: session.kind,
@@ -727,15 +951,25 @@ test("streamed transfer preserves producer errors and aggregates multiple snapsh
             if (!session.openCursor) throw new Error("Database session does not support streaming cursors");
             const cursor = await session.openCursor<Row>(sql, params, options);
             openedCursorCount += 1;
+            const isMediaManifestCursor = sql.includes("media_references");
             return {
               async close() {
-                const closeIndex = cursorCloseAttempts;
                 cursorCloseAttempts += 1;
                 await cursor.close();
-                if (closeIndex < cleanupErrors.length) throw cleanupErrors[closeIndex];
+                if (transactionIndex > 1 && !isMediaManifestCursor) {
+                  const closeIndex = relationalCursorCloseAttempts;
+                  relationalCursorCloseAttempts += 1;
+                  if (closeIndex < cleanupErrors.length) throw cleanupErrors[closeIndex];
+                }
               },
               async *[Symbol.asyncIterator]() {
-                for await (const row of cursor) yield row;
+                for await (const row of cursor) {
+                  yield row;
+                  if (transactionIndex > 1 && sql.includes("FROM households") && !producerFailureInjected) {
+                    producerFailureInjected = true;
+                    throw producerError;
+                  }
+                }
               },
             };
           },
@@ -745,16 +979,9 @@ test("streamed transfer preserves producer errors and aggregates multiple snapsh
     },
     close: source.db.close.bind(source.db),
   };
-  const mediaStore: ReceiptMediaStore = {
-    ...localStore,
-    async *readStream() {
-      yield bytes;
-      throw producerError;
-    },
-  };
 
   await assert.rejects(async () => {
-    for await (const _part of streamHouseholdTransferBackup(failingDb, mediaStore, householdId, emptyPendingState())) {
+    for await (const _part of streamHouseholdTransferBackup(failingDb, localStore, householdId, emptyPendingState())) {
       // Drain the stream to reach the injected producer failure.
     }
   }, (error: unknown) => {

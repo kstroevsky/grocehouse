@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import { once } from "node:events";
+import { PassThrough } from "node:stream";
 import type { Database, DatabaseCursor, DatabaseSession } from "../db/client.js";
 import type { ReceiptMediaStore } from "../receipts/receiptMediaStore.js";
 import { receiptMediaStorageKey } from "../receipts/receiptMediaIntegrity.js";
@@ -162,7 +164,6 @@ type HouseholdTransferMediaReferenceRow = Record<string, unknown> & {
 interface HouseholdTransferStreamSnapshot {
   recordCounts: Record<HouseholdTransferTable, number>;
   tableCursors: Record<HouseholdTransferTable, DatabaseCursor<{ data: HouseholdBackupRow }>>;
-  mediaCursor: DatabaseCursor<HouseholdTransferMediaReferenceRow>;
   close(): Promise<void>;
 }
 
@@ -667,143 +668,112 @@ const HOUSEHOLD_TRANSFER_MEDIA_REFERENCE_SQL = `
    ORDER BY storage_key COLLATE "C", label`;
 
 async function openHouseholdTransferStreamSnapshot(
-  db: Database,
+  tx: DatabaseSession,
   householdId: string,
+  expectedMediaReferences: readonly MediaReference[],
   signal?: AbortSignal,
 ): Promise<HouseholdTransferStreamSnapshot> {
   signal?.throwIfAborted();
-  const snapshot = await db.transaction(async (tx) => {
+  if (!tx.openCursor) throw new Error("Database session does not support streaming cursors");
+  await assertHouseholdTransferMediaReferencesMatch(tx, householdId, expectedMediaReferences, signal);
+  const householdSnapshot = await openHouseholdBackupStreamSnapshot(tx, householdId, signal);
+  let stocktakeCursor: DatabaseCursor<{ data: HouseholdBackupRow }> | undefined;
+  try {
     signal?.throwIfAborted();
-    await tx.exec("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
+    const stocktakeCountResult = await tx.query<{ count: string | number }>(
+      "SELECT COUNT(*)::text AS count FROM stocktake_observations WHERE household_id=$1",
+      [householdId],
+    );
     signal?.throwIfAborted();
-    const householdSnapshot = await openHouseholdBackupStreamSnapshot(tx, householdId, signal);
-    let stocktakeCursor: DatabaseCursor<{ data: HouseholdBackupRow }> | undefined;
-    let mediaCursor: DatabaseCursor<HouseholdTransferMediaReferenceRow> | undefined;
+    if (stocktakeCountResult.rows.length !== 1) {
+      throw transferError("recordCounts.stocktake_observations could not be calculated");
+    }
+    const stocktakeCount = Number(stocktakeCountResult.rows[0]?.count);
+    if (!Number.isSafeInteger(stocktakeCount) || stocktakeCount < 0) {
+      throw transferError("recordCounts.stocktake_observations must be a non-negative safe integer");
+    }
 
-    try {
-      signal?.throwIfAborted();
-      if (!tx.openCursor) throw new Error("Database session does not support streaming cursors");
+    const invalidStocktakeReferences = await tx.query<{ count: string | number }>(
+      `SELECT COUNT(*)::text AS count
+         FROM stocktake_observations observations
+         LEFT JOIN stocktake_sessions sessions
+           ON sessions.id=observations.session_id
+          AND sessions.household_id=observations.household_id
+         LEFT JOIN household_memberships memberships
+           ON memberships.member_id=observations.created_by_member_id
+          AND memberships.household_id=observations.household_id
+        WHERE observations.household_id=$1
+          AND (sessions.id IS NULL OR memberships.member_id IS NULL)`,
+      [householdId],
+    );
+    signal?.throwIfAborted();
+    const invalidReferenceCount = Number(invalidStocktakeReferences.rows[0]?.count);
+    if (!Number.isSafeInteger(invalidReferenceCount) || invalidReferenceCount < 0) {
+      throw transferError("Stocktake observation references could not be validated");
+    }
+    if (invalidReferenceCount > 0) {
+      throw transferError("tables.stocktake_observations references data outside this backup");
+    }
 
-      const stocktakeCountResult = await tx.query<{ count: string | number }>(
-        "SELECT COUNT(*)::text AS count FROM stocktake_observations WHERE household_id=$1",
-        [householdId],
-      );
-      signal?.throwIfAborted();
-      if (stocktakeCountResult.rows.length !== 1) {
-        throw transferError("recordCounts.stocktake_observations could not be calculated");
-      }
-      const stocktakeCount = Number(stocktakeCountResult.rows[0]?.count);
-      if (!Number.isSafeInteger(stocktakeCount) || stocktakeCount < 0) {
-        throw transferError("recordCounts.stocktake_observations must be a non-negative safe integer");
-      }
+    stocktakeCursor = await tx.openCursor<{ data: HouseholdBackupRow }>(
+      `SELECT to_jsonb(row_data) AS data
+         FROM (
+           SELECT ${HOUSEHOLD_TRANSFER_V3_STOCKTAKE_OBSERVATION_COLUMNS.join(",")}
+             FROM stocktake_observations
+            WHERE household_id=$1
+            ORDER BY session_id,created_at,id
+         ) row_data`,
+      [householdId],
+      { batchSize: 64 },
+    );
+    signal?.throwIfAborted();
+    const tableCursors: Record<HouseholdTransferTable, DatabaseCursor<{ data: HouseholdBackupRow }>> = {
+      ...householdSnapshot.tableCursors,
+      stocktake_observations: stocktakeCursor,
+    };
+    const recordCounts: Record<HouseholdTransferTable, number> = {
+      ...householdSnapshot.recordCounts,
+      stocktake_observations: stocktakeCount,
+    };
 
-      const invalidStocktakeReferences = await tx.query<{ count: string | number }>(
-        `SELECT COUNT(*)::text AS count
-           FROM stocktake_observations observations
-           LEFT JOIN stocktake_sessions sessions
-             ON sessions.id=observations.session_id
-            AND sessions.household_id=observations.household_id
-           LEFT JOIN household_memberships memberships
-             ON memberships.member_id=observations.created_by_member_id
-            AND memberships.household_id=observations.household_id
-          WHERE observations.household_id=$1
-            AND (sessions.id IS NULL OR memberships.member_id IS NULL)`,
-        [householdId],
-      );
-      signal?.throwIfAborted();
-      const invalidReferenceCount = Number(invalidStocktakeReferences.rows[0]?.count);
-      if (!Number.isSafeInteger(invalidReferenceCount) || invalidReferenceCount < 0) {
-        throw transferError("Stocktake observation references could not be validated");
-      }
-      if (invalidReferenceCount > 0) {
-        throw transferError("tables.stocktake_observations references data outside this backup");
-      }
-
-      stocktakeCursor = await tx.openCursor<{ data: HouseholdBackupRow }>(
-        `SELECT to_jsonb(row_data) AS data
-           FROM (
-             SELECT ${HOUSEHOLD_TRANSFER_V3_STOCKTAKE_OBSERVATION_COLUMNS.join(",")}
-               FROM stocktake_observations
-              WHERE household_id=$1
-              ORDER BY session_id,created_at,id
-           ) row_data`,
-        [householdId],
-        { batchSize: 64, hold: true },
-      );
-      signal?.throwIfAborted();
-      mediaCursor = await tx.openCursor<HouseholdTransferMediaReferenceRow>(
-        HOUSEHOLD_TRANSFER_MEDIA_REFERENCE_SQL,
-        [householdId],
-        { batchSize: 64, hold: true },
-      );
-      signal?.throwIfAborted();
-      const tableCursors: Record<HouseholdTransferTable, DatabaseCursor<{ data: HouseholdBackupRow }>> = {
-        ...householdSnapshot.tableCursors,
-        stocktake_observations: stocktakeCursor,
-      };
-      const recordCounts: Record<HouseholdTransferTable, number> = {
-        ...householdSnapshot.recordCounts,
-        stocktake_observations: stocktakeCount,
-      };
-      const openedStocktakeCursor = stocktakeCursor;
-      const openedMediaCursor = mediaCursor;
-
-      let closePromise: Promise<void> | undefined;
-      return {
-        recordCounts,
-        tableCursors,
-        mediaCursor,
-        close() {
-          closePromise ??= (async () => {
-            const failures: unknown[] = [];
-            for (const close of [
-              () => openedMediaCursor.close(),
-              () => openedStocktakeCursor.close(),
-              householdSnapshot.close,
-            ]) {
-              try {
-                await close();
-              } catch (error) {
-                failures.push(error);
-              }
+    let closePromise: Promise<void> | undefined;
+    return {
+      recordCounts,
+      tableCursors,
+      close() {
+        closePromise ??= (async () => {
+          const failures: unknown[] = [];
+          for (const close of [() => stocktakeCursor!.close(), householdSnapshot.close]) {
+            try {
+              await close();
+            } catch (error) {
+              failures.push(error);
             }
-            if (failures.length === 1) throw failures[0];
-            if (failures.length > 1) {
-              throw new AggregateError(failures, "Household transfer snapshot cursors could not be closed");
-            }
-          })();
-          return closePromise;
-        },
-      };
-    } catch (error) {
-      const failures: unknown[] = [error];
-      for (const cursor of [mediaCursor, stocktakeCursor]) {
-        if (!cursor) continue;
-        try {
-          await cursor.close();
-        } catch (closeError) {
-          failures.push(closeError);
-        }
-      }
+          }
+          if (failures.length === 1) throw failures[0];
+          if (failures.length > 1) {
+            throw new AggregateError(failures, "Household transfer snapshot cursors could not be closed");
+          }
+        })();
+        return closePromise;
+      },
+    };
+  } catch (error) {
+    const failures: unknown[] = [error];
+    if (stocktakeCursor) {
       try {
-        await householdSnapshot.close();
+        await stocktakeCursor.close();
       } catch (closeError) {
         failures.push(closeError);
       }
-      if (failures.length > 1) {
-        throw new AggregateError(failures, "Household transfer snapshot initialization and cleanup failed");
-      }
-      throw error;
     }
-  });
-  try {
-    signal?.throwIfAborted();
-    return snapshot;
-  } catch (error) {
     try {
-      await snapshot.close();
+      await householdSnapshot.close();
     } catch (closeError) {
-      throw new AggregateError([error, closeError], "Household transfer snapshot cancellation and cleanup failed");
+      failures.push(closeError);
+    }
+    if (failures.length > 1) {
+      throw new AggregateError(failures, "Household transfer snapshot initialization and cleanup failed");
     }
     throw error;
   }
@@ -817,26 +787,30 @@ async function* readTransferMedia(backup: HouseholdBackupV5, mediaStore: Receipt
   }
 }
 
-async function* streamTransferMedia(
+function mediaReferenceFromRow(row: HouseholdTransferMediaReferenceRow): MediaReference {
+  const reference: MediaReference = {
+    storageKey: requiredString(row, "storage_key", row.label),
+    sha256: requiredString(row, "sha256", row.label),
+    sizeBytes: requiredSize(row, "size_bytes", row.label),
+    label: row.label,
+  };
+  if (!/^[a-f0-9]{64}$/.test(reference.sha256)) {
+    throw transferError(`${reference.label}.sha256 must be a lowercase SHA-256 digest`);
+  }
+  if (reference.storageKey !== receiptMediaStorageKey(reference.sha256)) {
+    throw transferError(`${reference.label}.media_storage_key does not match its SHA-256 digest`);
+  }
+  return reference;
+}
+
+async function* uniqueMediaReferences(
   cursor: DatabaseCursor<HouseholdTransferMediaReferenceRow>,
-  mediaStore: ReceiptMediaStore,
   signal?: AbortSignal,
-) {
+): AsyncGenerator<MediaReference> {
   let previous: MediaReference | undefined;
   for await (const row of cursor) {
     signal?.throwIfAborted();
-    const reference: MediaReference = {
-      storageKey: requiredString(row, "storage_key", row.label),
-      sha256: requiredString(row, "sha256", row.label),
-      sizeBytes: requiredSize(row, "size_bytes", row.label),
-      label: row.label,
-    };
-    if (!/^[a-f0-9]{64}$/.test(reference.sha256)) {
-      throw transferError(`${reference.label}.sha256 must be a lowercase SHA-256 digest`);
-    }
-    if (reference.storageKey !== receiptMediaStorageKey(reference.sha256)) {
-      throw transferError(`${reference.label}.media_storage_key does not match its SHA-256 digest`);
-    }
+    const reference = mediaReferenceFromRow(row);
     if (previous?.storageKey === reference.storageKey) {
       if (previous.sha256 !== reference.sha256 || previous.sizeBytes !== reference.sizeBytes) {
         throw transferError(`${reference.label}.media_storage_key conflicts with another media reference`);
@@ -844,6 +818,110 @@ async function* streamTransferMedia(
       continue;
     }
     previous = reference;
+    yield reference;
+  }
+}
+
+async function readHouseholdTransferMediaReferences(
+  db: Database,
+  householdId: string,
+  budget: HouseholdTransferJsonBudget,
+  signal?: AbortSignal,
+): Promise<MediaReference[]> {
+  return db.transaction(async (tx) => {
+    signal?.throwIfAborted();
+    await tx.exec("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
+    if (!tx.openCursor) throw new Error("Database session does not support streaming cursors");
+    const cursor = await tx.openCursor<HouseholdTransferMediaReferenceRow>(
+      HOUSEHOLD_TRANSFER_MEDIA_REFERENCE_SQL,
+      [householdId],
+      { batchSize: 64 },
+    );
+    const references: MediaReference[] = [];
+    let failed = false;
+    let failure: unknown;
+    try {
+      for await (const reference of uniqueMediaReferences(cursor, signal)) {
+        budget.accountValue({
+          storageKey: reference.storageKey,
+          sha256: reference.sha256,
+          sizeBytes: reference.sizeBytes,
+          bytesBase64: "",
+        }, 3);
+        references.push(reference);
+      }
+      return references;
+    } catch (error) {
+      failed = true;
+      failure = error;
+      throw error;
+    } finally {
+      try {
+        await cursor.close();
+      } catch (closeError) {
+        if (failed) {
+          throw new AggregateError([failure, closeError], "Household transfer media manifest read and cursor cleanup failed");
+        }
+        throw closeError;
+      }
+    }
+  });
+}
+
+async function assertHouseholdTransferMediaReferencesMatch(
+  tx: DatabaseSession,
+  householdId: string,
+  expected: readonly MediaReference[],
+  signal?: AbortSignal,
+): Promise<void> {
+  if (!tx.openCursor) throw new Error("Database session does not support streaming cursors");
+  const cursor = await tx.openCursor<HouseholdTransferMediaReferenceRow>(
+    HOUSEHOLD_TRANSFER_MEDIA_REFERENCE_SQL,
+    [householdId],
+    { batchSize: 64 },
+  );
+  let index = 0;
+  let failed = false;
+  let failure: unknown;
+  try {
+    for await (const reference of uniqueMediaReferences(cursor, signal)) {
+      const previous = expected[index];
+      if (
+        !previous ||
+        previous.storageKey !== reference.storageKey ||
+        previous.sha256 !== reference.sha256 ||
+        previous.sizeBytes !== reference.sizeBytes
+      ) {
+        throw transferError("retained media references changed during export");
+      }
+      index += 1;
+    }
+    if (index !== expected.length) {
+      throw transferError("retained media references changed during export");
+    }
+  } catch (error) {
+    failed = true;
+    failure = error;
+    throw error;
+  } finally {
+    try {
+      await cursor.close();
+    } catch (closeError) {
+      if (failed) {
+        throw new AggregateError([failure, closeError], "Household transfer media manifest validation and cursor cleanup failed");
+      }
+      throw closeError;
+    }
+  }
+}
+
+async function* streamTransferMedia(
+  references: readonly MediaReference[],
+  mediaStore: ReceiptMediaStore,
+  signal?: AbortSignal,
+) {
+  for (const reference of references) {
+    signal?.throwIfAborted();
     yield {
       reference,
       chunks: mediaStore.readStream(reference.storageKey, reference.sha256, reference.sizeBytes, signal),
@@ -1007,6 +1085,23 @@ async function* pendingMediaArrayBytes(
   yield Buffer.from("]");
 }
 
+async function writeTransferChunk(
+  output: PassThrough,
+  chunk: Buffer,
+  signal: AbortSignal,
+): Promise<void> {
+  signal.throwIfAborted();
+  if (!output.write(chunk)) {
+    try {
+      await once(output, "drain", { signal });
+    } catch (error) {
+      signal.throwIfAborted();
+      throw error;
+    }
+  }
+  signal.throwIfAborted();
+}
+
 // Keep the V5 wire format byte-for-byte compatible with JSON.stringify(backup),
 // while retaining only the current media chunk and one encoded slice at a time.
 export async function* streamHouseholdTransferBackup(
@@ -1021,70 +1116,139 @@ export async function* streamHouseholdTransferBackup(
 ): AsyncGenerator<Buffer> {
   signal?.throwIfAborted();
   const pendingObjects = decodeHouseholdTransferPendingMediaObjects(pendingMedia, pendingState);
-  const snapshot = await openHouseholdTransferStreamSnapshot(db, householdId, signal);
-  let streamFailed = false;
-  let streamError: unknown;
-  try {
+  const header = {
+    kind: HOUSEHOLD_BACKUP_KIND,
+    formatVersion: HOUSEHOLD_TRANSFER_FORMAT_VERSION,
+    exportedAt: exportedAt.toISOString(),
+    householdId,
+  };
+  const budget = new HouseholdTransferJsonBudget();
+  // The record counts are added after the relational snapshot opens. Account
+  // the rest of the envelope now and account that property at its original depth.
+  budget.accountValue({
+    ...header,
+    media: { content: HOUSEHOLD_TRANSFER_MEDIA_CONTENT, objects: [] },
+    pendingState,
+    pendingMedia: { content: HOUSEHOLD_TRANSFER_MEDIA_CONTENT, objects: [] },
+    tables: Object.fromEntries(HOUSEHOLD_TRANSFER_TABLES.map((table) => [table, []])),
+  });
+
+  const mediaReferences = await readHouseholdTransferMediaReferences(db, householdId, budget, signal);
+  yield Buffer.from(JSON.stringify(header).slice(0, -1));
+  yield Buffer.from(`,"media":{"content":${JSON.stringify(HOUSEHOLD_TRANSFER_MEDIA_CONTENT)},"objects":[`);
+  let first = true;
+  for await (const { reference, chunks } of streamTransferMedia(mediaReferences, mediaStore, signal)) {
     signal?.throwIfAborted();
-    const header = {
-      kind: HOUSEHOLD_BACKUP_KIND,
-      formatVersion: HOUSEHOLD_TRANSFER_FORMAT_VERSION,
-      exportedAt: exportedAt.toISOString(),
-      householdId,
-    };
-    const budget = new HouseholdTransferJsonBudget();
-    // Include every envelope node up front; streamed array elements are
-    // accounted individually before they are emitted.
-    budget.accountValue({
-      ...header,
-      media: { content: HOUSEHOLD_TRANSFER_MEDIA_CONTENT, objects: [] },
-      pendingState,
-      pendingMedia: { content: HOUSEHOLD_TRANSFER_MEDIA_CONTENT, objects: [] },
-      recordCounts: snapshot.recordCounts,
-      tables: Object.fromEntries(HOUSEHOLD_TRANSFER_TABLES.map((table) => [table, []])),
-    });
-    yield Buffer.from(JSON.stringify(header).slice(0, -1));
-    yield Buffer.from(`,"media":{"content":${JSON.stringify(HOUSEHOLD_TRANSFER_MEDIA_CONTENT)},"objects":[`);
-    let first = true;
-    for await (const { reference, chunks } of streamTransferMedia(snapshot.mediaCursor, mediaStore, signal)) {
-      signal?.throwIfAborted();
-      if (!first) yield Buffer.from(",");
-      first = false;
-      const { storageKey, sha256, sizeBytes } = reference;
-      budget.accountValue({ storageKey, sha256, sizeBytes, bytesBase64: "" }, 3);
-      yield Buffer.from(JSON.stringify({ storageKey, sha256, sizeBytes }).slice(0, -1) + ',"bytesBase64":"');
-      for await (const encoded of encodeBase64Chunks(chunks, signal)) yield encoded;
-      signal?.throwIfAborted();
-      yield Buffer.from('"}');
-    }
+    if (!first) yield Buffer.from(",");
+    first = false;
+    const { storageKey, sha256, sizeBytes } = reference;
+    yield Buffer.from(JSON.stringify({ storageKey, sha256, sizeBytes }).slice(0, -1) + ',"bytesBase64":"');
+    for await (const encoded of encodeBase64Chunks(chunks, signal)) yield encoded;
     signal?.throwIfAborted();
-    yield Buffer.from(']},"pendingState":');
-    yield* jsonBytes(pendingState, signal);
-    yield Buffer.from(`,"pendingMedia":{"content":${JSON.stringify(HOUSEHOLD_TRANSFER_MEDIA_CONTENT)},"objects":`);
-    yield* pendingMediaArrayBytes(pendingObjects, budget, pendingMediaArchive, signal);
-    yield Buffer.from('},"recordCounts":');
-    yield* jsonBytes(snapshot.recordCounts, signal);
-    yield Buffer.from(',"tables":{');
-    for (const [index, table] of HOUSEHOLD_TRANSFER_TABLES.entries()) {
-      signal?.throwIfAborted();
-      if (index > 0) yield Buffer.from(",");
-      yield Buffer.from(`${JSON.stringify(table)}:`);
-      yield* tableBytes(table, snapshot.tableCursors[table], householdId, snapshot.recordCounts[table], budget, signal);
-    }
-    signal?.throwIfAborted();
-    yield Buffer.from("}}");
-  } catch (error) {
-    streamFailed = true;
-    streamError = error;
-    throw error;
-  } finally {
+    yield Buffer.from('"}');
+  }
+  signal?.throwIfAborted();
+  yield Buffer.from(']},"pendingState":');
+  yield* jsonBytes(pendingState, signal);
+  yield Buffer.from(`,"pendingMedia":{"content":${JSON.stringify(HOUSEHOLD_TRANSFER_MEDIA_CONTENT)},"objects":`);
+  yield* pendingMediaArrayBytes(pendingObjects, budget, pendingMediaArchive, signal);
+  yield Buffer.from('},"recordCounts":');
+
+  const output = new PassThrough({
+    readableHighWaterMark: 64 * 1024,
+    writableHighWaterMark: 64 * 1024,
+  });
+  // The async iterator below observes stream failures. This listener also
+  // prevents an early producer failure from becoming an unhandled event.
+  output.on("error", () => undefined);
+
+  const tableController = new AbortController();
+  const forwardAbort = () => tableController.abort(signal?.reason);
+  if (signal?.aborted) forwardAbort();
+  else signal?.addEventListener("abort", forwardAbort, { once: true });
+  const tableSignal = tableController.signal;
+
+  let producerSettled = false;
+  const producer = db.transaction(async (tx) => {
+    tableSignal.throwIfAborted();
+    await tx.exec("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
+    const snapshot = await openHouseholdTransferStreamSnapshot(tx, householdId, mediaReferences, tableSignal);
+    let streamFailed = false;
+    let streamError: unknown;
     try {
-      await snapshot.close();
-    } catch (closeError) {
-      if (streamFailed) {
-        throw new AggregateError([streamError, closeError], "Household transfer stream and snapshot cleanup failed");
+      tableSignal.throwIfAborted();
+      budget.consumeNode();
+      budget.accountBytes("recordCounts".length * 2);
+      budget.accountValue(snapshot.recordCounts, 1);
+      for (const chunk of jsonBytes(snapshot.recordCounts, tableSignal)) {
+        await writeTransferChunk(output, chunk, tableSignal);
       }
-      throw closeError;
+      await writeTransferChunk(output, Buffer.from(',"tables":{'), tableSignal);
+      for (const [index, table] of HOUSEHOLD_TRANSFER_TABLES.entries()) {
+        tableSignal.throwIfAborted();
+        if (index > 0) await writeTransferChunk(output, Buffer.from(","), tableSignal);
+        await writeTransferChunk(output, Buffer.from(`${JSON.stringify(table)}:`), tableSignal);
+        for await (const chunk of tableBytes(
+          table,
+          snapshot.tableCursors[table],
+          householdId,
+          snapshot.recordCounts[table],
+          budget,
+          tableSignal,
+        )) {
+          await writeTransferChunk(output, chunk, tableSignal);
+        }
+      }
+      tableSignal.throwIfAborted();
+      await writeTransferChunk(output, Buffer.from("}}"), tableSignal);
+    } catch (error) {
+      streamFailed = true;
+      streamError = error;
+      throw error;
+    } finally {
+      try {
+        await snapshot.close();
+      } catch (closeError) {
+        if (streamFailed) {
+          throw new AggregateError([streamError, closeError], "Household transfer stream and snapshot cleanup failed");
+        }
+        throw closeError;
+      }
+    }
+  }).then(() => {
+    tableSignal.throwIfAborted();
+    output.end();
+  }).catch((error: unknown) => {
+    if (!output.destroyed) {
+      output.destroy(error instanceof Error ? error : new Error("Household transfer stream failed", { cause: error }));
+    }
+    throw error;
+  }).finally(() => {
+    producerSettled = true;
+  });
+  void producer.catch(() => undefined);
+
+  try {
+    for await (const chunk of output) {
+      signal?.throwIfAborted();
+      yield chunk;
+    }
+    signal?.throwIfAborted();
+    await producer;
+  } finally {
+    if (!producerSettled) tableController.abort(new Error("Household transfer stream consumer stopped"));
+    output.destroy();
+    let producerFailed = false;
+    let producerError: unknown;
+    try {
+      await producer;
+    } catch (error) {
+      producerFailed = true;
+      producerError = error;
+    }
+    signal?.removeEventListener("abort", forwardAbort);
+    if (producerFailed && (!tableSignal.aborted || producerError !== tableSignal.reason)) {
+      throw producerError;
     }
   }
 }
