@@ -406,6 +406,62 @@ test("R2 export removes all staged chunks when a later chunk write response is l
   assert.equal(objects.size, 0);
 });
 
+test("R2 export waits for an outstanding PUT before cleaning up after cancellation", async () => {
+  const state = testBucket();
+  const controller = new AbortController();
+  const reason = new Error("export disconnected during PUT");
+  let started!: () => void;
+  let release!: () => void;
+  const putStarted = new Promise<void>((resolve) => { started = resolve; });
+  const putGate = new Promise<void>((resolve) => { release = resolve; });
+  const deleted: string[][] = [];
+  const bucket: R2HouseholdTransferBucket = {
+    ...state.bucket,
+    async put(key, value, options) {
+      if (key.endsWith(".part")) {
+        started();
+        await putGate;
+      }
+      return state.bucket.put(key, value, options);
+    },
+    async delete(keys) {
+      deleted.push([...keys]);
+      return state.bucket.delete(keys);
+    },
+  };
+  const exportResult = createR2HouseholdTransferStore(bucket).createExport(
+    householdId, Buffer.from("staged archive"), controller.signal,
+  );
+  await putStarted;
+  controller.abort(reason);
+  assert.equal(deleted.length, 0);
+  release();
+  await assert.rejects(exportResult, (error: unknown) => error === reason);
+  assert.equal(deleted.length, 1);
+  assert.equal(deleted[0]?.length, 1);
+  assert.equal(state.objects.size, 0);
+});
+
+test("R2 export never deletes an object owned by a conflicting conditional write", async () => {
+  const state = testBucket();
+  const owned = Buffer.from("another operation's chunk");
+  const bucket: R2HouseholdTransferBucket = {
+    ...state.bucket,
+    async put(key, value, options) {
+      if (key.endsWith(".part")) state.objects.set(key, owned);
+      return state.bucket.put(key, value, options);
+    },
+    async delete() {
+      throw new Error("conflicting object must not be deleted");
+    },
+  };
+  await assert.rejects(
+    createR2HouseholdTransferStore(bucket).createExport(householdId, Buffer.from("archive")),
+    HouseholdTransferSessionConflictError,
+  );
+  assert.deepEqual([...state.objects.values()].map((value) => Buffer.from(value)), [owned]);
+});
+
 test("R2 export exposes cleanup failure while preserving the producer failure", async () => {
   const { bucket, objects, failDelete } = testBucket();
   failDelete();

@@ -123,6 +123,73 @@ test("local receipt media streams verify the exact byte count and digest", async
   }, /size did not match/i);
 });
 
+test("local receipt media stream stops reading after its signal aborts", async (context) => {
+  const root = await mkdtemp(join(tmpdir(), "groceries-receipt-media-abort-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const bytes = Buffer.alloc(256 * 1024, 0x4d);
+  const digest = createHash("sha256").update(bytes).digest("hex");
+  const store = createLocalReceiptMediaStore(root);
+  const { storageKey } = await store.persist(bytes, digest);
+  const controller = new AbortController();
+  const reason = new Error("local media read cancelled");
+  const iterator = store.readStream(storageKey, digest, bytes.length, controller.signal)[Symbol.asyncIterator]();
+  assert.equal((await iterator.next()).done, false);
+  controller.abort(reason);
+  await assert.rejects(iterator.next(), (error: unknown) =>
+    error instanceof Error && error.name === "AbortError");
+});
+
+test("object media cancellation abandons a pending lookup and closes the late body", async () => {
+  let releaseLookup!: (body: { body: ReadableStream<Uint8Array>; arrayBuffer(): Promise<ArrayBuffer> }) => void;
+  let lookupStarted!: () => void;
+  const started = new Promise<void>((resolve) => { lookupStarted = resolve; });
+  const lookup = new Promise<{ body: ReadableStream<Uint8Array>; arrayBuffer(): Promise<ArrayBuffer> }>((resolve) => {
+    releaseLookup = resolve;
+  });
+  let cancelled!: () => void;
+  const closed = new Promise<void>((resolve) => { cancelled = resolve; });
+  const body = new ReadableStream<Uint8Array>({ cancel() { cancelled(); } });
+  const store = createObjectReceiptMediaStore({
+    async put() {},
+    get() { lookupStarted(); return lookup; },
+  });
+  const controller = new AbortController();
+  const reason = new Error("object lookup cancelled");
+  const digest = "a".repeat(64);
+  const pending = store.readStream(`sha256/aa/${digest}`, digest, 1, controller.signal)[Symbol.asyncIterator]().next();
+  await started;
+  controller.abort(reason);
+  await assert.rejects(pending, (error: unknown) => error === reason);
+  releaseLookup({ body, async arrayBuffer() { return new ArrayBuffer(0); } });
+  await closed;
+});
+
+test("object media abort cancels a reader blocked on the next chunk", async () => {
+  let blocked!: () => void;
+  const readBlocked = new Promise<void>((resolve) => { blocked = resolve; });
+  let cancelled = 0;
+  const bytes = Buffer.alloc(128 * 1024, 0x56);
+  const digest = createHash("sha256").update(bytes).digest("hex");
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) { controller.enqueue(bytes.subarray(0, 64 * 1024)); },
+    pull() { blocked(); },
+    cancel() { cancelled += 1; },
+  });
+  const store = createObjectReceiptMediaStore({
+    async put() {},
+    async get() { return { body, async arrayBuffer() { return new ArrayBuffer(0); } }; },
+  });
+  const controller = new AbortController();
+  const reason = new Error("object reader cancelled");
+  const iterator = store.readStream(`sha256/${digest.slice(0, 2)}/${digest}`, digest, bytes.length, controller.signal)[Symbol.asyncIterator]();
+  assert.equal((await iterator.next()).done, false);
+  const pending = iterator.next();
+  await readBlocked;
+  controller.abort(reason);
+  await assert.rejects(pending, (error: unknown) => error === reason);
+  assert.equal(cancelled, 1);
+});
+
 test("receipt media persistence repairs a corrupt object at its expected hash path", async () => {
   const root = await mkdtemp(join(tmpdir(), "groceries-receipt-media-store-test-"));
   const bytes = Buffer.from("verified receipt media payload");

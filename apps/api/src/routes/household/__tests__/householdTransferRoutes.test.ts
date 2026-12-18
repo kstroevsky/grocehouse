@@ -57,6 +57,43 @@ function createReader(archive: Buffer, chunkSize = 997): HouseholdTransferImport
   };
 }
 
+test("export route forwards the incoming abort signal to archive and transfer storage", async () => {
+  const controller = new AbortController();
+  const reason = new Error("export request disconnected");
+  let observedSignal: AbortSignal | undefined;
+  const transferStore = {
+    async createExport(_householdId: string, archive: AsyncIterable<Buffer>, signal?: AbortSignal) {
+      observedSignal = signal;
+      controller.abort(reason);
+      await assert.rejects(archive[Symbol.asyncIterator]().next(), (error: unknown) => error === reason);
+      throw reason;
+    },
+  } as unknown as HouseholdTransferStore;
+  const app = Fastify({ logger: false });
+  app.addHook("onRequest", async (request) => {
+    Object.defineProperty(request, "signal", { value: controller.signal });
+  });
+  registerHouseholdTransferRoutes(app, {
+    db: {} as Database,
+    accessFor: () => access,
+    apiError: (statusCode, message) => Object.assign(new Error(message), { statusCode }),
+    receiptMediaStore: {} as ReceiptMediaStore,
+    transferStore,
+  });
+  try {
+    const response = await app.inject({
+      method: "POST",
+      url: "/household/transfer/exports",
+      payload: {},
+    });
+    assert.equal(response.statusCode, 500);
+    assert.match(response.body, /export request disconnected/);
+    assert.equal(observedSignal, controller.signal);
+  } finally {
+    await app.close();
+  }
+});
+
 test("export input status resumes uploaded chunks and isolates the input from other members and imports", async () => {
   const root = await mkdtemp(join(tmpdir(), "export-input-status-"));
   const app = Fastify({ logger: false });

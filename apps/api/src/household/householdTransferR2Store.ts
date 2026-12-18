@@ -200,7 +200,8 @@ export function createR2HouseholdTransferStore(
   }
 
   const store: HouseholdTransferStore = {
-    async createExport(householdId, archive) {
+    async createExport(householdId, archive, signal) {
+      signal?.throwIfAborted();
       const sessionId = randomUUID();
       const hash = createHash("sha256");
       const stagedKeys: string[] = [];
@@ -210,26 +211,28 @@ export function createR2HouseholdTransferStore(
       let publicationAttempted = false;
       let uncertainChunkKey: string | undefined;
       async function flush() {
+        signal?.throwIfAborted();
         const key = chunkKey(sessionId, stagedKeys.length);
-        let stored: boolean;
-        try {
-          stored = await putNew(bucket, key, chunk.subarray(0, used));
-        } catch (error) {
-          // A failed response may follow a successful remote write. Include
-          // this key in cleanup while the session metadata is unpublished.
-          uncertainChunkKey = key;
-          throw error;
-        }
+        // A failed PUT response can be ambiguous. Track its key before issuing
+        // the request and do not clean it up until the PUT has settled.
+        uncertainChunkKey = key;
+        const stored = await putNew(bucket, key, chunk.subarray(0, used));
         if (!stored) {
+          // A definite conditional-write conflict belongs to another
+          // operation. Never include that key in cleanup.
+          uncertainChunkKey = undefined;
+          signal?.throwIfAborted();
           throw new HouseholdTransferSessionConflictError("Transfer export chunk already exists");
         }
         stagedKeys.push(key);
         uncertainChunkKey = undefined;
+        signal?.throwIfAborted();
         chunk = Buffer.allocUnsafe(HOUSEHOLD_TRANSFER_CHUNK_SIZE_BYTES);
         used = 0;
       }
       try {
         for await (const part of Buffer.isBuffer(archive) ? [archive] : archive) {
+          signal?.throwIfAborted();
           sizeBytes += part.length;
           if (sizeBytes > HOUSEHOLD_TRANSFER_MAX_ARCHIVE_BYTES) {
             throw new HouseholdTransferArchiveTooLargeError(
@@ -238,6 +241,7 @@ export function createR2HouseholdTransferStore(
           }
           hash.update(part);
           for (let offset = 0; offset < part.length;) {
+            signal?.throwIfAborted();
             const length = Math.min(part.length - offset, chunk.length - used);
             part.copy(chunk, used, offset, offset + length);
             used += length;
@@ -246,9 +250,11 @@ export function createR2HouseholdTransferStore(
           }
         }
         if (used > 0) await flush();
+        signal?.throwIfAborted();
         const metadata = createTransferMetadata(sessionId, "export", householdId, sizeBytes, hash.digest("hex"), now(), ttlMs);
         // If publication has an ambiguous result, preserve the chunks. A bucket
         // lifecycle rule reclaims them without risking a published broken session.
+        signal?.throwIfAborted();
         publicationAttempted = true;
         await publish(metadata);
         return descriptor(metadata);

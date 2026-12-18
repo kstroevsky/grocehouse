@@ -35,12 +35,63 @@ function readableStreamFromAsyncIterable(chunks: AsyncIterable<Uint8Array>): Rea
   });
 }
 
-async function* objectBodyChunks(body: ReadableStream<Uint8Array>): AsyncGenerator<Uint8Array> {
+async function getReceiptMediaObject(
+  objectStore: ReceiptMediaObjectStore,
+  storageKey: string,
+  signal?: AbortSignal,
+): Promise<ReceiptMediaObjectBody | null> {
+  if (!signal) return objectStore.get(storageKey);
+  signal.throwIfAborted();
+
+  // The object-store adapter has no abortable GET contract. Stop waiting for
+  // the lookup and dispose of its body if it arrives after the consumer leaves.
+  const pending = objectStore.get(storageKey);
+  let removeAbortListener: (() => void) | undefined;
+  const aborted = new Promise<never>((_resolve, reject) => {
+    const onAbort = () => reject(signal.reason ?? new Error("Receipt media lookup was aborted"));
+    removeAbortListener = () => signal.removeEventListener("abort", onAbort);
+    signal.addEventListener("abort", onAbort, { once: true });
+    if (signal.aborted) onAbort();
+  });
+
+  let object: ReceiptMediaObjectBody | null | undefined;
+  let received = false;
+  try {
+    object = await Promise.race([pending, aborted]);
+    received = true;
+    signal.throwIfAborted();
+    return object;
+  } catch (error) {
+    if (signal.aborted) {
+      if (received) {
+        await object?.body?.cancel(signal.reason).catch(() => undefined);
+      } else {
+        void pending.then(
+          (lateObject) => lateObject?.body?.cancel(signal.reason).catch(() => undefined),
+          () => undefined,
+        );
+      }
+      throw signal.reason ?? error;
+    }
+    throw error;
+  } finally {
+    removeAbortListener?.();
+  }
+}
+
+async function* objectBodyChunks(
+  body: ReadableStream<Uint8Array>,
+  signal?: AbortSignal,
+): AsyncGenerator<Uint8Array> {
   const reader = body.getReader();
   let completed = false;
+  const abort = signal ? () => { void reader.cancel(signal.reason).catch(() => undefined); } : undefined;
+  signal?.addEventListener("abort", abort!, { once: true });
   try {
     while (true) {
+      signal?.throwIfAborted();
       const result = await reader.read();
+      signal?.throwIfAborted();
       if (result.done) {
         completed = true;
         return;
@@ -48,6 +99,7 @@ async function* objectBodyChunks(body: ReadableStream<Uint8Array>): AsyncGenerat
       yield result.value;
     }
   } finally {
+    if (abort) signal?.removeEventListener("abort", abort);
     if (!completed) await reader.cancel().catch(() => undefined);
     reader.releaseLock();
   }
@@ -109,9 +161,14 @@ export function createObjectReceiptMediaStore(objectStore: ReceiptMediaObjectSto
       return buffer;
     },
 
-    async *readStream(storageKey, expectedSha256, expectedSizeBytes) {
+    async *readStream(storageKey, expectedSha256, expectedSizeBytes, signal) {
+      signal?.throwIfAborted();
       requireReceiptMediaStorageKey(storageKey);
-      const object = await objectStore.get(storageKey);
+      const object = await getReceiptMediaObject(objectStore, storageKey, signal);
+      if (signal?.aborted) {
+        await object?.body?.cancel(signal.reason).catch(() => undefined);
+        signal.throwIfAborted();
+      }
       if (!object) {
         const error = new Error("Persisted receipt media was not found") as NodeJS.ErrnoException;
         error.code = "ENOENT";
@@ -120,7 +177,7 @@ export function createObjectReceiptMediaStore(objectStore: ReceiptMediaObjectSto
       if (!object.body) {
         throw new Error("Persisted receipt media does not support streaming reads");
       }
-      yield* verifyReceiptMediaStream(objectBodyChunks(object.body), expectedSha256, expectedSizeBytes);
+      yield* verifyReceiptMediaStream(objectBodyChunks(object.body, signal), expectedSha256, expectedSizeBytes);
     },
   };
 }

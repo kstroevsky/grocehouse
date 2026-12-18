@@ -57,7 +57,11 @@ export class HouseholdTransferSessionConflictError extends Error {}
 export class HouseholdTransferArchiveTooLargeError extends Error {}
 
 export interface HouseholdTransferStore {
-  createExport(householdId: string, archive: Buffer | AsyncIterable<Buffer>): Promise<HouseholdTransferSessionDescriptor>;
+  createExport(
+    householdId: string,
+    archive: Buffer | AsyncIterable<Buffer>,
+    signal?: AbortSignal,
+  ): Promise<HouseholdTransferSessionDescriptor>;
   finalizeExportInput(
     inputScope: string,
     sessionId: string,

@@ -324,20 +324,25 @@ function productReferenceSql(): string {
 export async function openHouseholdBackupStreamSnapshot(
   db: DatabaseSession,
   householdId: string,
+  signal?: AbortSignal,
 ): Promise<HouseholdBackupStreamSnapshot> {
+  signal?.throwIfAborted();
   if (!db.openCursor) throw new Error("Database session does not support streaming cursors");
 
   const productReferenceTable = `household_backup_product_ids_${++nextProductReferenceTableId}`;
   const cursors = {} as Record<HouseholdBackupTable, DatabaseCursor<{ data: HouseholdBackupRow }>>;
   let temporaryTableCreated = false;
   try {
+    signal?.throwIfAborted();
     await db.exec(`CREATE TEMP TABLE ${productReferenceTable} (product_id text PRIMARY KEY) ON COMMIT DROP`);
     temporaryTableCreated = true;
+    signal?.throwIfAborted();
     await db.query(
       `INSERT INTO ${productReferenceTable}(product_id)
        SELECT DISTINCT product_id FROM (${productReferenceSql()}) referenced_products`,
       [householdId],
     );
+    signal?.throwIfAborted();
 
     const countSql = HOUSEHOLD_BACKUP_TABLES.map((table) => `
       SELECT '${table}' AS table_name, COUNT(*)::text AS count
@@ -347,6 +352,7 @@ export async function openHouseholdBackupStreamSnapshot(
       countSql,
       [householdId],
     );
+    signal?.throwIfAborted();
     const recordCounts = Object.fromEntries(HOUSEHOLD_BACKUP_TABLES.map((table) => [table, 0])) as Record<
       HouseholdBackupTable,
       number
@@ -364,11 +370,13 @@ export async function openHouseholdBackupStreamSnapshot(
     if (recordCounts.households !== 1) throw new Error(`Household ${householdId} was not found`);
 
     for (const table of HOUSEHOLD_BACKUP_TABLES) {
+      signal?.throwIfAborted();
       cursors[table] = await db.openCursor<{ data: HouseholdBackupRow }>(
         streamingTableSql(table, productReferenceTable),
         [householdId],
         { batchSize: 64, hold: true },
       );
+      signal?.throwIfAborted();
     }
 
     let closePromise: Promise<void> | undefined;

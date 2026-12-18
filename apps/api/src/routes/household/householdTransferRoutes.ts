@@ -162,8 +162,10 @@ export function registerHouseholdTransferRoutes(
           pendingState,
           undefined,
           pendingMedia,
+          undefined,
+          request.signal,
         );
-        return { transfer: await transferStore.createExport(access.householdId, archive) };
+        return { transfer: await transferStore.createExport(access.householdId, archive, request.signal) };
       } catch (error) {
         transferError(apiError, error);
       }

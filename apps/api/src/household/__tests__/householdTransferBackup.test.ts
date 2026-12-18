@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { readdirSync } from "node:fs";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -478,6 +479,29 @@ test("streamed export rejects excessive JSON nodes and nesting before publishing
   }
 });
 
+test("local export removes a session when cancelled immediately after publication", async (context) => {
+  const root = await mkdtemp(join(tmpdir(), "groceries-transfer-publish-abort-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const controller = new AbortController();
+  const reason = new Error("export disconnected during publication");
+  const originalCheck = controller.signal.throwIfAborted.bind(controller.signal);
+  let observedPublication = false;
+  Object.defineProperty(controller.signal, "throwIfAborted", {
+    value() {
+      if (readdirSync(root).some((entry) => !entry.startsWith("."))) {
+        observedPublication = true;
+        controller.abort(reason);
+      }
+      originalCheck();
+    },
+  });
+  const store = createLocalHouseholdTransferStore(root);
+  await assert.rejects(store.createExport(householdId, Buffer.from("archive"), controller.signal),
+    (error: unknown) => error === reason);
+  assert.equal(observedPublication, true);
+  assert.deepEqual(await readdir(root), []);
+});
+
 test("streamed transfer releases the database snapshot on cancellation and producer failure", async (context) => {
   const source = await createTestServer();
   const root = await mkdtemp(join(tmpdir(), "groceries-transfer-cancel-"));
@@ -534,6 +558,54 @@ test("streamed transfer releases the database snapshot on cancellation and produ
   assert.equal(mediaActive, false);
   assert.equal(mediaClosed, 2);
   await assertDatabaseReleased();
+});
+
+test("aborting an active media read closes its reader and the database snapshot", async (context) => {
+  const source = await createTestServer();
+  const root = await mkdtemp(join(tmpdir(), "groceries-transfer-signal-cancel-"));
+  context.after(async () => {
+    await source.app.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  const localStore = createLocalReceiptMediaStore(root);
+  const bytes = Buffer.alloc(96 * 1024, 0xab);
+  await seedRetainedSource(source.db, localStore, bytes);
+  const controller = new AbortController();
+  const reason = new Error("client disconnected while reading media");
+  let reading!: () => void;
+  const readStarted = new Promise<void>((resolve) => { reading = resolve; });
+  let readerClosed = false;
+  const mediaStore: ReceiptMediaStore = {
+    ...localStore,
+    async *readStream(_key, _hash, _size, signal) {
+      assert.equal(signal, controller.signal);
+      try {
+        yield bytes.subarray(0, 48 * 1024);
+        reading();
+        await new Promise<void>((resolve, reject) => {
+          const onAbort = () => reject(signal?.reason);
+          signal?.addEventListener("abort", onAbort, { once: true });
+          if (signal?.aborted) onAbort();
+        });
+      } finally {
+        readerClosed = true;
+      }
+    },
+  };
+  const archive = streamHouseholdTransferBackup(
+    source.db, mediaStore, householdId, emptyPendingState(), undefined, [], undefined, controller.signal,
+  );
+  const consuming = (async () => {
+    for await (const _chunk of archive) { /* consume until cancellation */ }
+  })();
+  await readStarted;
+  controller.abort(reason);
+  await assert.rejects(consuming, (error: unknown) => error === reason);
+  assert.equal(readerClosed, true);
+  const cursors = await source.db.query<{ count: number }>(
+    "SELECT COUNT(*)::integer AS count FROM pg_cursors WHERE name LIKE 'grocehouse_cursor_%'",
+  );
+  assert.equal(cursors.rows[0]?.count, 0);
 });
 
 test("streamed transfer releases partially opened cursors when snapshot initialization fails", async (context) => {
