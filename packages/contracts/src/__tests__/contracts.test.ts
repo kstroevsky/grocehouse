@@ -3,6 +3,7 @@ import test from "node:test";
 import * as contracts from "@groceries/contracts";
 import type {
   AddRecipeShoppingRequest,
+  AddStocktakeFoundItemRequest,
   ApplyStocktakeRequest,
   ConfirmDraftRequest,
   ConfirmPurchaseRequest,
@@ -12,6 +13,7 @@ import type {
   CreateShoppingIntentRequest,
   CreateStocktakeRequest,
   DeleteMinimumStockRuleRequest,
+  LinkStocktakeFoundItemRequest,
   MinimumStockRuleRequest,
   PreparedDishCloseRequest,
   PreparedDishEatRequest,
@@ -23,6 +25,8 @@ import type {
   ReceiptReviewControlPressRequest,
   ReceiptRetryActionRequest,
   RefreshMinimumStockRequest,
+  RelocateStocktakeFoundItemRequest,
+  RenameStocktakeFoundItemRequest,
   ResolveDraftLineProductRequest,
   ResolveDuplicateReviewRequest,
   ResolveShoppingIntentRequest,
@@ -32,12 +36,14 @@ import type {
   StockActionRequest,
   UndoMovementRequest,
   UpdateDraftLineRequest,
+  UpdateStocktakeFoundItemRequest,
   UpdateStocktakeItemRequest,
 } from "@groceries/contracts";
 
 test("package root preserves every runtime schema export", () => {
   assert.deepEqual(Object.keys(contracts).sort(), [
     "addRecipeShoppingRequestSchema",
+    "addStocktakeFoundItemRequestSchema",
     "applyStocktakeRequestSchema",
     "barcodeLookupRequestSchema",
     "confirmDraftRequestSchema",
@@ -54,6 +60,7 @@ test("package root preserves every runtime schema export", () => {
     "externalProductImportRequestSchema",
     "externalProductSearchRequestSchema",
     "fixtureReceiptIdSchema",
+    "linkStocktakeFoundItemRequestSchema",
     "manualProductFieldRequestSchema",
     "minimumStockRuleRequestSchema",
     "moneySchema",
@@ -92,6 +99,9 @@ test("package root preserves every runtime schema export", () => {
     "recordFreshnessAssessmentRequestSchema",
     "recordPrintedExpiryRequestSchema",
     "refreshMinimumStockRequestSchema",
+    "relocateLotRequestSchema",
+    "relocateStocktakeFoundItemRequestSchema",
+    "renameStocktakeFoundItemRequestSchema",
     "resolveDraftLineProductRequestSchema",
     "resolveDuplicateReviewRequestSchema",
     "resolveShoppingIntentRequestSchema",
@@ -111,6 +121,7 @@ test("package root preserves every runtime schema export", () => {
     "updateDraftPrintedTotalRequestSchema",
     "updateDraftPurchaseDateRequestSchema",
     "updateShoppingIntentRequestSchema",
+    "updateStocktakeFoundItemRequestSchema",
     "updateStocktakeItemRequestSchema",
     "uploadStocktakeObservationQuerySchema",
     "usdaMapRequestSchema",
@@ -127,6 +138,7 @@ test("package root preserves every runtime schema export", () => {
 
 type PublicRequestTypes = [
   AddRecipeShoppingRequest,
+  AddStocktakeFoundItemRequest,
   ApplyStocktakeRequest,
   ConfirmDraftRequest,
   ConfirmPurchaseRequest,
@@ -136,6 +148,7 @@ type PublicRequestTypes = [
   CreateShoppingIntentRequest,
   CreateStocktakeRequest,
   DeleteMinimumStockRuleRequest,
+  LinkStocktakeFoundItemRequest,
   MinimumStockRuleRequest,
   PreparedDishCloseRequest,
   PreparedDishEatRequest,
@@ -147,6 +160,8 @@ type PublicRequestTypes = [
   ReceiptReviewControlPressRequest,
   ReceiptRetryActionRequest,
   RefreshMinimumStockRequest,
+  RelocateStocktakeFoundItemRequest,
+  RenameStocktakeFoundItemRequest,
   ResolveDraftLineProductRequest,
   ResolveDuplicateReviewRequest,
   ResolveShoppingIntentRequest,
@@ -156,8 +171,9 @@ type PublicRequestTypes = [
   StockActionRequest,
   UndoMovementRequest,
   UpdateDraftLineRequest,
+  UpdateStocktakeFoundItemRequest,
   UpdateStocktakeItemRequest,
 ];
 
-const publicRequestTypeCount: PublicRequestTypes["length"] = 31;
+const publicRequestTypeCount: PublicRequestTypes["length"] = 36;
 void publicRequestTypeCount;
