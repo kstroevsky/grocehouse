@@ -124,11 +124,18 @@ importers:
 
   packages/contracts:
     dependencies:
+      '@groceries/domain':
+        specifier: workspace:*
+        version: link:../domain
       zod:
         specifier: ^4.0.0
         version: 4.6.7
 
-  packages/domain: {}
+  packages/domain:
+    dependencies:
+      '@noble/hashes':
+        specifier: ^2.4.0
+        version: 2.4.0
 
   packages/testing:
     dependencies:

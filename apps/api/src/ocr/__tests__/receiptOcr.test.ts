@@ -36,6 +36,28 @@ function lineByText(draft: ReturnType<typeof buildReceiptDraftFromVisionResult>,
   return line;
 }
 
+test("Vision adapter validates provider observations against the shared OCR contract", () => {
+  assert.throws(() => buildReceiptDraftFromVisionResult({ observations: [] }, "draft:invalid-vision-result"));
+});
+
+test("Vision adapter rejects bounding boxes that extend beyond the tolerated image edge", () => {
+  assert.throws(
+    () => buildReceiptDraftFromVisionResult({
+      observations: [{
+        text: "Invalid bounds",
+        confidence: 1,
+        alternatives: [],
+        totalRecovery: false,
+        x: 0.1,
+        y: -0.02,
+        width: 0.2,
+        height: 0.03,
+      }],
+    }, "draft:invalid-vision-bounds"),
+    (error: unknown) => error instanceof Error && error.name === "ZodError",
+  );
+});
+
 const kauflandRoiTotal = {
   text: "56,66",
   confidence: 1,

@@ -65,6 +65,8 @@ test("package root preserves every runtime schema export", () => {
     "minimumStockRuleRequestSchema",
     "moneySchema",
     "normalizeGtin",
+    "normalizedReceiptOcrObservationSchema",
+    "normalizedReceiptOcrResultSchema",
     "openLotRequestSchema",
     "parsePreparationCommand",
     "parseShoppingCommand",

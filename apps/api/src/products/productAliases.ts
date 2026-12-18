@@ -1,7 +1,10 @@
 import { createHash } from "node:crypto";
+import { normalizeProductAliasLabel, normalizeRetailerScope } from "@groceries/domain";
 import type { PurchaseLine, Quantity, ReceiptLineCandidate } from "@groceries/domain";
 import { LEGACY_HOUSEHOLD_ID } from "../household/accessContext.js";
 import type { DatabaseSession } from "../db/client.js";
+
+export { normalizeProductAliasLabel, normalizeRetailerScope, provisionalProductId } from "@groceries/domain";
 
 interface AliasRow extends Record<string, unknown> {
   store_name: string | null;
@@ -29,28 +32,6 @@ interface RejectionRow extends Record<string, unknown> {
   package_signature: string;
 }
 
-export function normalizeProductAliasLabel(value: string): string {
-  return value
-    .replace(/[Ää]/g, "ae")
-    .replace(/[Öö]/g, "oe")
-    .replace(/[Üü]/g, "ue")
-    .replace(/ß/g, "ss")
-    .replace(/ẞ/g, "SS")
-    .normalize("NFKD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, " ")
-    .trim();
-}
-
-export function normalizeRetailerScope(value: string): string {
-  const normalized = normalizeProductAliasLabel(value);
-  if (normalized === "e center" || normalized.startsWith("e center ")) return "e center";
-  if (normalized === "kaufland" || normalized.startsWith("kaufland ")) return "kaufland";
-  if (normalized === "edeka" || normalized.startsWith("edeka ")) return "edeka";
-  return normalized;
-}
-
 export function productPackageSignature(quantity?: Quantity | null): string {
   if (!quantity || !Number.isFinite(quantity.value) || quantity.value <= 0) return "";
 
@@ -64,12 +45,6 @@ export function productPackageSignature(quantity?: Quantity | null): string {
       : "count";
 
   return `${dimension}:${Number(normalized.toPrecision(12))}`;
-}
-
-export function provisionalProductId(storeName: string, rawLabel: string): string {
-  const scope = normalizeRetailerScope(storeName);
-  const label = normalizeProductAliasLabel(rawLabel);
-  return `ocr:${createHash("sha256").update(`${scope}\0${label}`).digest("hex").slice(0, 20)}`;
 }
 
 function rowPackageSignature(row: {
