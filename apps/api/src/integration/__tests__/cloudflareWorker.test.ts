@@ -7,6 +7,10 @@ import { createTestDatabase } from "../../db/testDatabase.js";
 import type { AccessContext } from "../../household/accessContext.js";
 import { issueHouseholdSession } from "../../household/sessionAccess.js";
 import { HOUSEHOLD_TRANSFER_MAX_ARCHIVE_BYTES } from "../../household/householdTransferStoreShared.js";
+import {
+  RECEIPT_EXTRACTION_MAX_INFERENCE_TIMEOUT_MS,
+  RECEIPT_EXTRACTION_STALE_AFTER_MS,
+} from "../../receipts/receiptExtraction.js";
 import { pngUploadBytes } from "../../testing/receiptImageFixtures.js";
 import {
   createCloudflareWorker,
@@ -240,9 +244,10 @@ test("Cloudflare Worker composes Hyperdrive-shaped database access and R2 receip
     `UPDATE receipt_intakes
         SET state='processing', processing_owner=$1, processing_started_at=$2
       WHERE household_id=$3 AND client_intake_id=$4`,
-    ["interrupted-worker", new Date().toISOString(), access.householdId, "cloudflare-intake-001"],
+    ["interrupted-worker", new Date(Date.now() - 300_000).toISOString(), access.householdId, "cloudflare-intake-001"],
   );
   await worker.queue({
+    queue: "grocehouse-receipt-extraction-pilot",
     messages: [{
       body: queuedMessages[0],
       ack: () => { acknowledged.push("processing"); },
@@ -250,15 +255,16 @@ test("Cloudflare Worker composes Hyperdrive-shaped database access and R2 receip
     }],
   }, env);
   assert.equal(acknowledged.length, 0);
-  assert.deepEqual(delayedRetries, [65]);
+  assert.deepEqual(delayedRetries, [Math.ceil(RECEIPT_EXTRACTION_STALE_AFTER_MS / 1000) + 5]);
   assert.equal(extractionCalls, 0);
   await db.query(
     `UPDATE receipt_intakes SET processing_started_at=$1
       WHERE household_id=$2 AND client_intake_id=$3`,
-    [new Date(Date.now() - 66_000).toISOString(), access.householdId, "cloudflare-intake-001"],
+    [new Date(Date.now() - RECEIPT_EXTRACTION_STALE_AFTER_MS - 1_000).toISOString(), access.householdId, "cloudflare-intake-001"],
   );
   await assert.rejects(
     worker.queue({
+      queue: "grocehouse-receipt-extraction-pilot",
       messages: [
         {
           body: queuedMessages[0],
@@ -276,6 +282,7 @@ test("Cloudflare Worker composes Hyperdrive-shaped database access and R2 receip
   );
   assert.deepEqual(acknowledged, ["accepted"]);
   await worker.queue({
+    queue: "grocehouse-receipt-extraction-pilot",
     messages: [{
       body: queuedMessages[0],
       ack: () => { acknowledged.push("replayed"); },
@@ -355,6 +362,173 @@ test("Cloudflare Worker composes Hyperdrive-shaped database access and R2 receip
       stockLots: edekaReceipt.lines.filter((line) => line.role === "stock").length,
       stockMovements: edekaReceipt.lines.filter((line) => line.role === "stock").length,
       prices: edekaReceipt.lines.filter((line) => line.role === "stock").length,
+    },
+  );
+});
+
+test("Cloudflare Worker recovers failed extraction through the dead-letter consumer and acknowledges completed duplicates", async (context) => {
+  const db = await createTestDatabase();
+  context.after(() => db.close());
+  await db.query("INSERT INTO households(id, display_name) VALUES($1,$2)", [
+    access.householdId,
+    "Cloudflare Worker retry household",
+  ]);
+  await db.query("INSERT INTO members(id, display_name) VALUES($1,$2)", [
+    access.memberId,
+    "Cloudflare Worker retry member",
+  ]);
+  await db.query("INSERT INTO household_memberships(household_id, member_id) VALUES($1,$2)", [
+    access.householdId,
+    access.memberId,
+  ]);
+  const session = await issueHouseholdSession(db, access, new Date(Date.now() + 60_000));
+
+  const retainedObjects = new Map<string, Uint8Array>();
+  const queuedMessages: ReceiptExtractionQueueMessage[] = [];
+  const env: CloudflareWorkerEnv = {
+    HYPERDRIVE: { connectionString: "postgres://hyperdrive.example.invalid/grocehouse" },
+    HOUSEHOLD_TRANSFER: testHouseholdTransferBucket(),
+    RECEIPT_MEDIA: {
+      async put(storageKey, bytes) {
+        retainedObjects.set(storageKey, await collectReceiptMediaBytes(bytes));
+      },
+      async get(storageKey) {
+        const bytes = retainedObjects.get(storageKey);
+        if (!bytes) return null;
+        return {
+          async arrayBuffer() {
+            return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+          },
+        };
+      },
+    },
+    RECEIPT_EXTRACTION_QUEUE: {
+      async send(message) {
+        queuedMessages.push(message);
+      },
+    },
+  };
+  const workerDb: Database = {
+    ...db,
+    async close() {},
+  };
+  let extractionCalls = 0;
+  const worker = createCloudflareWorker({
+    async openDatabase(connectionString) {
+      assert.equal(connectionString, env.HYPERDRIVE.connectionString);
+      return workerDb;
+    },
+    createProcessingOwner: () => `cloudflare-worker:retry-${extractionCalls}`,
+    receiptStrategies: [{
+      identity: { provider: "worker-retry-test", parserVersion: "cloudflare-v1" },
+      async extractor(_image, draftId) {
+        extractionCalls += 1;
+        if (extractionCalls === 1) throw new Error("temporary inference gateway timeout");
+        return extractedDraft(draftId);
+      },
+    }],
+  });
+
+  const accepted = await worker.fetch(
+    receiptRequest(
+      "https://worker.example/receipt-drafts/from-image?intakeId=cloudflare-retry-intake-001",
+      `Bearer ${session.token}`,
+      pngUploadBytes("cloudflare retry receipt"),
+    ),
+    env,
+  );
+  assert.equal(accepted.status, 202);
+  assert.equal(queuedMessages.length, 1);
+
+  let acknowledged = 0;
+  const explicitRetries: Array<number | undefined> = [];
+  const redeliver = (queue: string) => worker.queue({
+    queue,
+    messages: [{
+      body: queuedMessages[0],
+      ack: () => { acknowledged += 1; },
+      retry: (options) => { explicitRetries.push(options?.delaySeconds); },
+    }],
+  }, env);
+
+  await assert.rejects(
+    redeliver("grocehouse-receipt-extraction-pilot"),
+    /Receipt extraction failed; the retained intake can be retried/,
+  );
+  assert.equal(acknowledged, 0, "a failed extraction must remain unacknowledged for queue redelivery");
+  assert.deepEqual(explicitRetries, [], "an extraction failure must reject the batch for automatic queue retry");
+  assert.equal(extractionCalls, 1);
+
+  const failed = await db.query<{
+    state: string;
+    attempt_count: number | string;
+    last_error: string | null;
+    attempts: number | string;
+    failed_attempts: number | string;
+    drafts: number | string;
+  } & Record<string, unknown>>(
+    `SELECT i.state, i.attempt_count, i.last_error,
+            (SELECT count(*) FROM receipt_extraction_attempts a WHERE a.intake_id=i.id) AS attempts,
+            (SELECT count(*) FROM receipt_extraction_attempts a WHERE a.intake_id=i.id AND a.state='failed') AS failed_attempts,
+            (SELECT count(*) FROM receipt_drafts d WHERE d.id=i.draft_id AND d.household_id=i.household_id) AS drafts
+       FROM receipt_intakes i
+      WHERE i.household_id=$1 AND i.client_intake_id=$2`,
+    [access.householdId, "cloudflare-retry-intake-001"],
+  );
+  assert.deepEqual(
+    Object.fromEntries(Object.entries(failed.rows[0] ?? {}).map(([key, value]) => [
+      key,
+      key === "state" || key === "last_error" ? value : Number(value),
+    ])),
+    {
+      state: "failed",
+      attempt_count: 1,
+      last_error: "temporary inference gateway timeout",
+      attempts: 1,
+      failed_attempts: 1,
+      drafts: 0,
+    },
+  );
+
+  await redeliver("grocehouse-receipt-extraction-pilot-dlq");
+  assert.equal(acknowledged, 1, "successful redelivery must acknowledge the original queue message");
+  assert.deepEqual(explicitRetries, []);
+  assert.equal(extractionCalls, 2);
+
+  await redeliver("grocehouse-receipt-extraction-pilot-dlq");
+  assert.equal(acknowledged, 2, "duplicate delivery after completion must be acknowledged");
+  assert.deepEqual(explicitRetries, []);
+  assert.equal(extractionCalls, 2, "duplicate delivery must not invoke inference again");
+
+  const completed = await db.query<{
+    state: string;
+    attempt_count: number | string;
+    attempts: number | string;
+    failed_attempts: number | string;
+    completed_attempts: number | string;
+    drafts: number | string;
+  } & Record<string, unknown>>(
+    `SELECT i.state, i.attempt_count,
+            (SELECT count(*) FROM receipt_extraction_attempts a WHERE a.intake_id=i.id) AS attempts,
+            (SELECT count(*) FROM receipt_extraction_attempts a WHERE a.intake_id=i.id AND a.state='failed') AS failed_attempts,
+            (SELECT count(*) FROM receipt_extraction_attempts a WHERE a.intake_id=i.id AND a.state='completed') AS completed_attempts,
+            (SELECT count(*) FROM receipt_drafts d WHERE d.id=i.draft_id AND d.household_id=i.household_id) AS drafts
+       FROM receipt_intakes i
+      WHERE i.household_id=$1 AND i.client_intake_id=$2`,
+    [access.householdId, "cloudflare-retry-intake-001"],
+  );
+  assert.deepEqual(
+    Object.fromEntries(Object.entries(completed.rows[0] ?? {}).map(([key, value]) => [
+      key,
+      key === "state" ? value : Number(value),
+    ])),
+    {
+      state: "completed",
+      attempt_count: 2,
+      attempts: 2,
+      failed_attempts: 1,
+      completed_attempts: 1,
+      drafts: 1,
     },
   );
 });
@@ -450,7 +624,7 @@ test("Cloudflare Worker builds remote receipt extraction from environment bindin
   assert.equal(queuedMessages.length, 1);
 
   let acknowledged = false;
-  await worker.queue({ messages: [{
+  await worker.queue({ queue: "grocehouse-receipt-extraction-pilot", messages: [{
     body: queuedMessages[0],
     ack: () => { acknowledged = true; },
     retry: () => { assert.fail("Successful remote extraction must not retry"); },
@@ -900,6 +1074,15 @@ test("Cloudflare Worker rejects an invalid remote inference timeout", async (con
     /RECEIPT_INFERENCE_TIMEOUT_MS must be a positive integer/,
   );
   assert.equal(closeCalls, 1);
+
+  await assert.rejects(
+    worker.fetch(new Request("https://worker.example/health"), {
+      ...env,
+      RECEIPT_INFERENCE_TIMEOUT_MS: String(RECEIPT_EXTRACTION_MAX_INFERENCE_TIMEOUT_MS + 1),
+    }),
+    /RECEIPT_INFERENCE_TIMEOUT_MS must not exceed 300000/,
+  );
+  assert.equal(closeCalls, 2);
 });
 
 test("Cloudflare Worker leaves receipt routes disabled until a Worker-safe extractor is configured", async (context) => {

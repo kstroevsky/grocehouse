@@ -31,7 +31,18 @@
       {
         "queue": "grocehouse-receipt-extraction-pilot",
         "max_batch_size": 1,
-        "max_batch_timeout": 1
+        "max_batch_timeout": 1,
+        "max_retries": 3,
+        "retry_delay": 60,
+        "dead_letter_queue": "grocehouse-receipt-extraction-pilot-dlq"
+      },
+      {
+        "queue": "grocehouse-receipt-extraction-pilot-dlq",
+        "max_batch_size": 1,
+        "max_batch_timeout": 1,
+        "max_retries": 3,
+        "retry_delay": 60,
+        "dead_letter_queue": "grocehouse-receipt-extraction-recovery-dlq"
       }
     ]
   }

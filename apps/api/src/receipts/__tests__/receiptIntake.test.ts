@@ -15,6 +15,7 @@ import { registerP1Routes, type ReceiptExtractionStrategy } from "../../p1.js";
 import { createNodeP1RouteDependencies } from "../../p1NodeDependencies.js";
 import { pngUploadBytes } from "../../testing/receiptImageFixtures.js";
 import { createLocalReceiptMediaStore } from "../receiptMediaStore.js";
+import { RECEIPT_EXTRACTION_STALE_AFTER_MS } from "../receiptExtraction.js";
 
 type ReceiptExtractor = (image: Buffer, draftId: string) => Promise<ReceiptDraft>;
 
@@ -601,7 +602,7 @@ test("late receipt extraction converges after a replacement owner completes", as
     await firstEnteredPromise;
     await db.query(
       `UPDATE receipt_intakes SET processing_started_at=$1 WHERE client_intake_id=$2`,
-      [new Date(Date.now() - 120_000).toISOString(), "superseded-intake-completed"],
+      [new Date(Date.now() - RECEIPT_EXTRACTION_STALE_AFTER_MS - 1_000).toISOString(), "superseded-intake-completed"],
     );
 
     const replacement = await uploadImage(secondApp, "superseded-intake-completed", bytes);
@@ -685,7 +686,7 @@ test("late receipt extraction stays retryable while a replacement owner is proce
     await firstEnteredPromise;
     await db.query(
       `UPDATE receipt_intakes SET processing_started_at=$1 WHERE client_intake_id=$2`,
-      [new Date(Date.now() - 120_000).toISOString(), "superseded-intake-processing"],
+      [new Date(Date.now() - RECEIPT_EXTRACTION_STALE_AFTER_MS - 1_000).toISOString(), "superseded-intake-processing"],
     );
 
     secondResponse = uploadImage(secondApp, "superseded-intake-processing", bytes);
@@ -861,7 +862,7 @@ test("retry recovers an interrupted processing attempt after server restart", as
 
       await db.query(
         `UPDATE receipt_intakes SET processing_started_at=$1 WHERE client_intake_id=$2`,
-        [new Date(Date.now() - 120_000).toISOString(), "restart-intake-001"],
+        [new Date(Date.now() - RECEIPT_EXTRACTION_STALE_AFTER_MS - 1_000).toISOString(), "restart-intake-001"],
       );
       const recovered = await restartedApp.inject({ method: "POST", url: "/receipt-intakes/restart-intake-001/retry" });
       assert.equal(recovered.statusCode, 200, recovered.body);

@@ -17,6 +17,7 @@ import {
   type R2HouseholdTransferBucket,
 } from "./household/householdTransferR2Store.js";
 import {
+  RECEIPT_EXTRACTION_MAX_INFERENCE_TIMEOUT_MS,
   RECEIPT_EXTRACTION_STALE_AFTER_MS,
   type ReceiptExtractionStrategy,
 } from "./receipts/receiptExtraction.js";
@@ -52,6 +53,7 @@ export interface ReceiptExtractionQueue {
 }
 
 export interface ReceiptExtractionQueueBatch {
+  queue: string;
   messages: Array<{
     body: unknown;
     ack(): void;
@@ -122,11 +124,14 @@ export interface CloudflareWorkerDependencies {
   createProcessingOwner?: () => string;
 }
 
-function optionalPositiveInteger(value: string | undefined, name: string): number | undefined {
+function optionalPositiveInteger(value: string | undefined, name: string, maximum?: number): number | undefined {
   if (value === undefined || value.trim() === "") return undefined;
   const parsed = Number(value);
   if (!Number.isInteger(parsed) || parsed <= 0) {
     throw new Error(`${name} must be a positive integer`);
+  }
+  if (maximum !== undefined && parsed > maximum) {
+    throw new Error(`${name} must not exceed ${maximum}`);
   }
   return parsed;
 }
@@ -163,6 +168,7 @@ function receiptStrategiesFromEnv(
   const timeoutMs = optionalPositiveInteger(
     env.RECEIPT_INFERENCE_TIMEOUT_MS,
     "RECEIPT_INFERENCE_TIMEOUT_MS",
+    RECEIPT_EXTRACTION_MAX_INFERENCE_TIMEOUT_MS,
   );
   if (!endpoint || !provider || !parserVersion) {
     throw new Error("Cloudflare receipt inference configuration is incomplete");
