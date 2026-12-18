@@ -2,7 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { ReceiptDraft } from "@groceries/domain";
 import { edekaReceipt } from "@groceries/testing";
-import { createRemoteReceiptExtractionStrategy } from "../remoteReceiptExtractor.js";
+import {
+  createRemoteReceiptExtractionStrategy,
+  resolveRemoteReceiptExtractionOptions,
+} from "../remoteReceiptExtractor.js";
+import { RECEIPT_EXTRACTION_MAX_INFERENCE_TIMEOUT_MS } from "../receiptExtraction.js";
 
 function remoteDraft(draftId: string): ReceiptDraft {
   return {
@@ -12,6 +16,63 @@ function remoteDraft(draftId: string): ReceiptDraft {
     lines: edekaReceipt.lines.map((line) => ({ ...line })),
   };
 }
+
+test("remote receipt inference configuration preserves provider and parser provenance", () => {
+  assert.equal(resolveRemoteReceiptExtractionOptions({}), undefined);
+  assert.deepEqual(resolveRemoteReceiptExtractionOptions({
+    RECEIPT_INFERENCE_ENDPOINT: " https://inference.example/receipts/extract ",
+    RECEIPT_INFERENCE_TOKEN: " test-token ",
+    RECEIPT_INFERENCE_PROVIDER: " remote-receipt-test ",
+    RECEIPT_INFERENCE_MODEL: " vision-model-test ",
+    RECEIPT_INFERENCE_PARSER_VERSION: " remote-parser-v1 ",
+    RECEIPT_INFERENCE_TIMEOUT_MS: "45000",
+  }), {
+    endpoint: "https://inference.example/receipts/extract",
+    bearerToken: "test-token",
+    identity: {
+      provider: "remote-receipt-test",
+      model: "vision-model-test",
+      parserVersion: "remote-parser-v1",
+    },
+    timeoutMs: 45_000,
+  });
+});
+
+test("remote receipt inference configuration rejects incomplete and unsafe timeouts", () => {
+  assert.throws(
+    () => resolveRemoteReceiptExtractionOptions({
+      RECEIPT_INFERENCE_ENDPOINT: "https://inference.example/receipts/extract",
+    }),
+    /configuration is incomplete/,
+  );
+  const complete = {
+    RECEIPT_INFERENCE_ENDPOINT: "https://inference.example/receipts/extract",
+    RECEIPT_INFERENCE_PROVIDER: "remote-receipt-test",
+    RECEIPT_INFERENCE_PARSER_VERSION: "remote-parser-v1",
+  };
+  assert.throws(
+    () => resolveRemoteReceiptExtractionOptions({ ...complete, RECEIPT_INFERENCE_TIMEOUT_MS: "0" }),
+    /RECEIPT_INFERENCE_TIMEOUT_MS must be a positive integer/,
+  );
+  assert.throws(
+    () => resolveRemoteReceiptExtractionOptions({
+      ...complete,
+      RECEIPT_INFERENCE_TIMEOUT_MS: String(RECEIPT_EXTRACTION_MAX_INFERENCE_TIMEOUT_MS + 1),
+    }),
+    /RECEIPT_INFERENCE_TIMEOUT_MS must not exceed 300000/,
+  );
+  assert.throws(
+    () => resolveRemoteReceiptExtractionOptions({ ...complete, RECEIPT_INFERENCE_ENDPOINT: "not-a-url" }),
+    /must be an absolute HTTP or HTTPS URL/,
+  );
+  assert.throws(
+    () => resolveRemoteReceiptExtractionOptions({
+      ...complete,
+      RECEIPT_INFERENCE_ENDPOINT: "https://user:password@inference.example/receipts/extract",
+    }),
+    /without embedded credentials/,
+  );
+});
 
 test("remote receipt extraction sends bounded binary input and validates the returned draft", async () => {
   const image = Buffer.from("remote receipt image");
@@ -104,6 +165,29 @@ test("remote receipt extraction rejects inconsistent draft and parser identities
   await assert.rejects(wrongParser.extractor(Buffer.from("image"), draftId), /parser identity/);
 });
 
+test("remote receipt extraction aborts requests after the configured timeout", async () => {
+  const strategy = createRemoteReceiptExtractionStrategy({
+    endpoint: "https://inference.example/receipts/extract",
+    identity: { provider: "remote-receipt-test", parserVersion: "remote-parser-v1" },
+    timeoutMs: 15,
+    async fetcher(_input, init) {
+      assert.ok(init?.signal);
+      return new Promise<Response>((_resolve, reject) => {
+        init.signal!.addEventListener("abort", () => reject(init.signal!.reason), { once: true });
+      });
+    },
+  });
+
+  await assert.rejects(
+    strategy.extractor(Buffer.from("image"), "draft:remote-test-timeout"),
+    (error: unknown) => {
+      if (!(error instanceof Error) || error.message !== "Remote receipt extraction request failed") return false;
+      const cause = (error as Error & { cause?: unknown }).cause;
+      return cause instanceof Error && cause.name === "TimeoutError";
+    },
+  );
+});
+
 test("remote receipt extraction maps upstream failures and enforces the response size limit", async () => {
   const upstreamFailure = new Error("provider timed out");
   upstreamFailure.name = "TimeoutError";
@@ -124,28 +208,48 @@ test("remote receipt extraction maps upstream failures and enforces the response
     ),
   );
 
+  let unavailableBodyCancelled = false;
   const unavailable = createRemoteReceiptExtractionStrategy({
     endpoint: "https://inference.example/receipts/extract",
     identity: { provider: "remote-receipt-test", parserVersion: "remote-parser-v1" },
     async fetcher() {
-      return new Response("unavailable", { status: 503 });
+      const body = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          controller.enqueue(new TextEncoder().encode("unavailable"));
+        },
+        cancel() {
+          unavailableBodyCancelled = true;
+        },
+      });
+      return new Response(body, { status: 503 });
     },
   });
   await assert.rejects(
     unavailable.extractor(Buffer.from("image"), "draft:remote-test-004"),
     /HTTP 503/,
   );
+  assert.equal(unavailableBodyCancelled, true);
 
+  let streamCancelled = false;
   const oversized = createRemoteReceiptExtractionStrategy({
     endpoint: "https://inference.example/receipts/extract",
     identity: { provider: "remote-receipt-test", parserVersion: "remote-parser-v1" },
     maxResponseBytes: 16,
     async fetcher() {
-      return new Response(JSON.stringify(remoteDraft("draft:remote-test-004")), { status: 200 });
+      const body = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          controller.enqueue(new Uint8Array(12));
+        },
+        cancel() {
+          streamCancelled = true;
+        },
+      });
+      return new Response(body, { status: 200 });
     },
   });
   await assert.rejects(
     oversized.extractor(Buffer.from("image"), "draft:remote-test-004"),
     /response exceeded 16 bytes/,
   );
+  assert.equal(streamCancelled, true);
 });

@@ -1035,7 +1035,7 @@ test("Cloudflare Worker rejects partial remote inference configuration", async (
 
   await assert.rejects(
     worker.fetch(new Request("https://worker.example/health"), env),
-    /receipt inference configuration is incomplete/,
+    /receipt inference configuration is incomplete/i,
   );
   assert.equal(closeCalls, 1);
 });

@@ -10,7 +10,7 @@ The product is **our own application**. Comparator projects are sources of ideas
 
 ## 1. System shape
 
-**Now.** The Expo/React Native app uses device SQLite and a Fastify/Node API. The API owns durable commands and membership checks, with PostgreSQL as the production data model, PGlite for local development, and a shared retained media root for processes using one database. Default receipt OCR uses Apple Vision on macOS.
+**Now.** The Expo/React Native app uses device SQLite and a Fastify/Node API. The API owns durable commands and membership checks, with PostgreSQL as the production data model, PGlite for local development, and a shared retained media root for processes using one database. Receipt extraction uses Apple Vision first on macOS with configured remote inference as fallback. Linux and Windows use configured remote inference as their primary extractor, and automatic extraction remains disabled when it is not configured.
 
 **Target.** The diagram shows the intended independent household deployment. Authenticated session plumbing now exists in the API and mobile app. The release mobile boundary now requires secure remote transport, with Android cleartext denied by default and the isolated QA escape hatch verified on the Mi A3. Worker hosting, the deployed HTTPS endpoint, independent retained-media backing, independent inference, and the full set of household workflows remain delivery work. Evaluate on-phone OCR against the existing quality and review-effort criteria. Use it when it can provide usable proposals. [Detailed system shape](own-app-architecture.md#1-system-shape)
 

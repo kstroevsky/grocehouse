@@ -63,12 +63,12 @@ Tracked native sources currently cover Android. The mobile package exposes both 
 | `PORT` | API | Defaults to `4310`. |
 | `GROCERIES_TRUSTED_NETWORK` | API | Required as `true` or `1` before binding `HOST` to a non-loopback address. Non-loopback mode requires explicit household/member headers and disables the headerless legacy fallback. Use this only for bounded trusted-network pre-beta testing. Independent shared deployment uses authenticated sessions over HTTPS. |
 | `GROCERIES_RECEIPT_MEDIA_DIR` | API | Overrides the durable retained-receipt media root. API processes that share a database must use the same media root. |
-| `RECEIPT_INFERENCE_ENDPOINT` | Cloudflare Worker | Optional receipt extraction endpoint. The Worker sends the retained image bytes as `application/octet-stream` and expects a receipt-draft JSON response. Configure it with the provider and parser-version values. |
-| `RECEIPT_INFERENCE_PROVIDER` | Cloudflare Worker | Provider identity stored with each extraction attempt. Required when the receipt inference endpoint is configured. |
-| `RECEIPT_INFERENCE_MODEL` | Cloudflare Worker | Optional model identifier stored with each extraction attempt. |
-| `RECEIPT_INFERENCE_PARSER_VERSION` | Cloudflare Worker | Parser version stored with each extraction attempt. Required when the receipt inference endpoint is configured. |
-| `RECEIPT_INFERENCE_TIMEOUT_MS` | Cloudflare Worker | Optional positive request timeout. Defaults to 30 seconds and is capped at 300 seconds. A processing claim becomes recoverable after 360 seconds. |
-| `RECEIPT_INFERENCE_TOKEN` | Cloudflare Worker | Optional bearer credential for the receipt inference endpoint. |
+| `RECEIPT_INFERENCE_ENDPOINT` | API / Cloudflare Worker | Optional receipt extraction endpoint. On macOS, local Vision OCR runs first and remote inference is the fallback. On other Node platforms, remote inference is primary. Both runtimes send retained image bytes as `application/octet-stream`, cap response bodies at 1 MiB and validate the receipt-draft JSON response. Configure it with the provider and parser-version values. |
+| `RECEIPT_INFERENCE_PROVIDER` | API / Cloudflare Worker | Provider identity stored with each extraction attempt. Required when the receipt inference endpoint is configured. |
+| `RECEIPT_INFERENCE_MODEL` | API / Cloudflare Worker | Optional model identifier stored with each extraction attempt. |
+| `RECEIPT_INFERENCE_PARSER_VERSION` | API / Cloudflare Worker | Parser version stored with each extraction attempt. Required when the receipt inference endpoint is configured. |
+| `RECEIPT_INFERENCE_TIMEOUT_MS` | API / Cloudflare Worker | Optional positive request timeout. Defaults to 30 seconds and is capped at 300 seconds. A processing claim becomes recoverable after 360 seconds. |
+| `RECEIPT_INFERENCE_TOKEN` | API / Cloudflare Worker | Optional bearer credential for the receipt inference endpoint. |
 | `STOCKTAKE_VLLM_CHAT_COMPLETIONS_ENDPOINT` | API / Cloudflare Worker | Optional OpenAI-compatible chat-completions endpoint for stocktake multi-view analysis. The Node API also shares it with grouped receipt-recovery photo detection. Configure it together with `STOCKTAKE_VLLM_MODEL`. |
 | `STOCKTAKE_VLLM_MODEL` | API / Cloudflare Worker | Model identifier sent to the configured stocktake photo-inference endpoint. The Node API also uses it for grouped recovery-photo detection. |
 | `STOCKTAKE_VLLM_REQUEST_TIMEOUT_MS` | API / Cloudflare Worker | Optional positive request timeout for stocktake photo inference. The Node API also applies it to grouped recovery-photo detection. Both analyzers default to 120 seconds. |

@@ -20,11 +20,13 @@ flowchart LR
     ACCESS --> COMMAND[Reviewed commands and read models]
     COMMAND --> DATA[(PostgreSQL or local PGlite)]
     COMMAND --> MEDIA[(Retained upload media)]
-    COMMAND --> OCR[Default macOS Apple Vision OCR]
+    COMMAND --> OCR[macOS Apple Vision and configured remote inference]
     COMMAND --> CATALOG[Catalog and public-price adapters]
 ```
 
 The API composes registered feature routes under `createApiApp`. The mobile app composes feature workflows and AppState under `App.tsx`. Shared runtime request schemas live in `packages/contracts`. Mobile wire response types are maintained manually, so verify contract changes at the real producer and consumer boundary. Use the dependency guard on changes to shared boundaries. [Runtime owners](../../README.md#runtime-ownership) · [API and sync](../API_AND_SYNC.md)
+
+The Node API uses Apple Vision as its primary extractor on macOS and can use configured remote inference as a fallback. Linux and Windows use configured remote inference as the primary extractor, and automatic extraction stays disabled when no provider is configured. The shared configuration requires an HTTP or HTTPS endpoint and provider/parser identity. Remote requests default to 30 seconds and are capped at 300 seconds. Responses are limited to 1 MiB and validated against the shared receipt-draft contract. Durable extraction attempts retain each provider, model and parser version, while interrupted claims become recoverable after 360 seconds. See the [receipt inference environment settings](../../README.md#environment-configuration).
 
 ### Target household system
 
