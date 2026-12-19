@@ -38,19 +38,21 @@ function renderIdentitySection(
   onBarcodeLookup = jest.fn(async () => {}),
   identityLine: ReceiptLineCandidate = line,
   products: ProductOption[] = [],
+  onMatch = jest.fn(),
+  picking = true,
 ) {
   render(
     <ProductIdentitySection
       lines={[identityLine]}
       products={products}
-      matchingLineId={identityLine.id}
+      matchingLineId={picking ? identityLine.id : null}
       search=""
       disabled={false}
       onSearch={jest.fn()}
       onToggleMatch={jest.fn()}
       onCreate={jest.fn()}
       onCreateGeneric={jest.fn()}
-      onMatch={jest.fn()}
+      onMatch={onMatch}
       onReject={jest.fn()}
       onBarcodeLookup={onBarcodeLookup}
       onSearchExternal={jest.fn(async () => [])}
@@ -557,4 +559,20 @@ test("review rejects blank and inexact prices and preserves explicit zero and ne
     fireEvent.press(button());
     expect(save).toHaveBeenLastCalledWith(line, minor, minor === 199 ? 0 : value.length);
   }
+});
+
+test("retailer label suggestions require a deliberate product match", () => {
+  const product: ProductOption = { id: "milk", kind: "packaged", displayName: "Whole milk" };
+  const pending = { ...line, rawText: "Whole mi lk", productId: "ocr:pending", suggestedProductId: product.id };
+  const match = jest.fn();
+  renderIdentitySection(undefined, pending, [product], match, false);
+  expect(screen.getByText("New label · identity not saved")).toBeTruthy();
+  expect(match).not.toHaveBeenCalled();
+  fireEvent.press(screen.getByRole("button", { name: "Match with Whole milk" }));
+  expect(match).toHaveBeenCalledWith(pending, product);
+});
+
+test("suggestions do not expose unavailable catalog entries", () => {
+  renderIdentitySection(undefined, { ...line, suggestedProductId: "unavailable" }, [], jest.fn(), false);
+  expect(screen.queryByText(/Similar label at this retailer/)).toBeNull();
 });

@@ -520,12 +520,26 @@ export function ProductIdentitySection(props: {
         const unresolved = isUnresolvedProductId(line.productId);
         const selectedProduct = props.products.find((product) => product.id === line.productId);
         const isPicking = props.matchingLineId === line.id;
+        const suggested = unresolved && line.suggestedProductId
+          ? props.products.find((product) => product.id === line.suggestedProductId)
+          : undefined;
         return (
           <View style={styles.identityCard} key={line.id}>
             <Text style={styles.strong}>{line.rawText}</Text>
             <Text style={styles.note}>
               {unresolved ? "New label · identity not saved" : `Matched to ${selectedProduct?.displayName ?? line.rawText}`}
             </Text>
+            {suggested && !isPicking ? (
+              <>
+                <Text style={styles.note}>Similar label at this retailer. Check the product and pack size.</Text>
+                <Button
+                  label={`Match with ${suggested.displayName}`}
+                  secondary
+                  disabled={props.disabled}
+                  onPress={() => props.onMatch(line, suggested)}
+                />
+              </>
+            ) : null}
             <View style={styles.actionRow}>
               {unresolved ? (
                 <SmallButton

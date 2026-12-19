@@ -203,3 +203,24 @@ observe a remote revocation while disconnected. The expiry check applies at
 startup, not as a timer for a running app. Keep this option limited to QA
 until that access window is accepted. Server requests still require current
 membership and a valid token, including when queued operations replay.
+
+## Android receipt review hints
+
+A pending native stock line can carry an optional `suggestedProductId` on
+read. This is a review hint only. The existing `productId` remains
+provisional and unchanged until the user explicitly chooses a product.
+The app displays the hint only for a product available in the local catalog
+and uses the existing guarded product-match operation. Confidence, amount
+review and confirmation requirements are unchanged.
+
+Suggestions use household and retailer scoped aliases with the same package
+signature. They require at least eight normalized non-space characters,
+an identical suffix starting at the first digit, and at most one letter
+edit after spaces are removed. A relevant rejection, competing product,
+already exact mapping or more than 500 alias and rejection records suppresses
+the hint. No new table or change to automatic alias resolution is required.
+
+The Android v6 parser rejects a suspected repeated footer total that doubles
+the basket when the printed total is unverified. The native API also keeps
+suspected deposit entries corroborated by another deposit price in manual
+recovery. Previously completed attempts still return the stored review.

@@ -307,3 +307,63 @@ export async function learnProductAliases(
     );
   }
 }
+
+// Suggestions are displayed for explicit review only. Never use this
+// comparison to resolve an alias, derive a product ID or change a price.
+function similarLabel(left: string, right: string): boolean {
+  const a = left.replaceAll(" ", "");
+  const b = right.replaceAll(" ", "");
+  if (Math.min(a.length, b.length) < 8 || Math.abs(a.length - b.length) > 1) return false;
+  // Preserve all numbers, decimal boundaries and any following units.
+  if (left.match(/\d.*/)?.[0] !== right.match(/\d.*/)?.[0]) return false;
+  if (a === b) return true;
+  let i = 0;
+  while (a[i] === b[i]) i++;
+  // Exactly one substitution, insertion or deletion, with no edit matrix.
+  return a.slice(i + Number(a.length >= b.length)) === b.slice(i + Number(b.length >= a.length));
+}
+
+export async function suggestReceiptAliases(
+  db: DatabaseSession,
+  householdId: string,
+  storeName: string,
+  lines: ReceiptLineCandidate[],
+): Promise<void> {
+  const store = normalizeRetailerScope(storeName);
+  const pending = lines.filter((line) => line.role === "stock" && line.confirmationState !== "confirmed"
+    && line.productId?.startsWith("ocr:") && !/^pf.*artikel$/iu.test(line.rawText.replace(/\s+/g, ""))
+    && normalizeProductAliasLabel(line.rawText).replaceAll(" ", "").length >= 8);
+  if (!store || !pending.length) return;
+
+  // Fetch one bounded retailer slice per draft. A partial slice could hide
+  // a conflicting match or rejection, so skip suggestions on overflow.
+  const mappings = await db.query<{
+    normalized_label: string; product_id: string; package_signature: string; rejected: boolean;
+  } & Record<string, unknown>>(
+    `SELECT a.normalized_label, a.product_id, a.package_signature, false AS rejected
+       FROM product_aliases a JOIN products p ON p.id=a.product_id
+      WHERE a.household_id=$1 AND a.normalized_store_name=$2 AND a.normalized_label IS NOT NULL
+        AND (p.owner_household_id IS NULL OR p.owner_household_id=$1)
+      UNION ALL
+     SELECT normalized_label, product_id, package_signature, true AS rejected
+       FROM product_alias_rejections
+      WHERE household_id=$1 AND normalized_store_name=$2
+      LIMIT 501`, [householdId, store],
+  );
+  if (mappings.rows.length > 500) return;
+  for (const line of pending) {
+    const label = normalizeProductAliasLabel(line.rawText);
+    const signature = productPackageSignature(line.packageQuantity);
+    const matches = new Set<string>();
+    for (const entry of mappings.rows) {
+      if (entry.package_signature !== signature || !similarLabel(label, entry.normalized_label)) continue;
+      if (entry.rejected || entry.normalized_label === label || isProvisionalProductId(entry.product_id)) {
+        matches.clear();
+        break;
+      }
+      matches.add(entry.product_id);
+      if (matches.size > 1) break;
+    }
+    if (matches.size === 1) line.suggestedProductId = [...matches][0];
+  }
+}

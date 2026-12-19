@@ -8,6 +8,7 @@ import {
   productPackageSignature,
   provisionalProductId,
   resolveProductAliases,
+  suggestReceiptAliases,
   normalizeProductAliasLabel,
   normalizeRetailerScope,
 } from "../productAliases.js";
@@ -357,4 +358,44 @@ test("explicit retailer-scoped rejection suppresses a learned match until the pr
     await app.close();
     await db.close();
   }
+});
+
+test("similar retailer labels are unselected hints scoped to household, pack, and rejection history", async () => {
+  const db = await createTestDatabase();
+  try {
+    await db.query("INSERT INTO products(id,kind,display_name) VALUES('bean','packaged','Beans'),('other','packaged','Other')");
+    async function addAlias(label: string, product: string) {
+      await db.query(
+        `INSERT INTO product_aliases(id, household_scope, household_id, store_name, normalized_store_name,
+          raw_label, normalized_label, product_id, confirmed_at, package_signature)
+          VALUES($1,'household:legacy','household:legacy','Market','market',$1,$1,$2,now(),'mass:200')`,
+        [label, product],
+      );
+    }
+    await addAlias("mungobohnen 200g", "bean");
+    async function hint(rawText: string, household = "household:legacy", store = "Market", grams = 200) {
+      const row = candidate({ rawText, productId: "ocr:pending", packageQuantity: { value: grams, unit: "g" } });
+      await suggestReceiptAliases(db, household, store, [row]);
+      assert.equal(row.productId, "ocr:pending");
+      assert.equal(row.productResolution, undefined);
+      return row.suggestedProductId;
+    }
+    const label = "Mungobahnen 200g";
+    assert.equal(await hint(label), "bean");
+    assert.equal(await hint("Mungob ohnen 200g"), "bean");
+    assert.equal(await hint("Mungoboh nen 300g"), undefined);
+    assert.equal(await hint("Mungobohnen 201g"), undefined);
+    assert.equal(await hint("Mungobohnen 200l"), undefined);
+    assert.equal(await hint(label, "other-household"), undefined);
+    assert.equal(await hint(label, undefined, "Other"), undefined);
+    assert.equal(await hint(label, undefined, undefined, 250), undefined);
+    await addAlias("mungobehnen 200g", "other");
+    assert.equal(await hint(label), undefined);
+    await db.query("DELETE FROM product_aliases WHERE product_id='other'");
+    await db.query(`INSERT INTO product_alias_rejections(id,household_scope,household_id,store_name,
+      normalized_store_name,raw_label,normalized_label,product_id,rejected_at,package_signature)
+      VALUES('reject','household:legacy','household:legacy','Market','market',$1,$1,'bean',now(),'mass:200')`,
+      [normalizeProductAliasLabel(label)]);
+    assert.equal(await hint(label), undefined);
+  } finally { await db.close(); }
 });

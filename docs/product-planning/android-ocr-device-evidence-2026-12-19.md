@@ -384,3 +384,24 @@ respectively while USB-connected. No energy conclusion follows.
 Keep full resolution. No reduced size preserved the baseline across the
 three receipts. The temporary builds and tunnels were removed. The
 private observations are in `device-evidence/layout/three/resolution/`.
+
+## Similar retailer labels on the S22 Ultra
+
+The isolated release APK SHA-256 was
+`bf9753badc2b70789db9e006882b8764332cf19bef26cd263ffce6cc1c121183`.
+The measurement harness had been removed. The test used a disposable
+household with a seeded EDEKA alias for Mungobohnen. A synthetic PNG
+contained MUNGOBAHNEN and BROT. The retained image hash matched the source.
+The first line showed an optional match. Database inspection showed no
+selected catalog product before the tap. Match linked only that line.
+Wrong removed the mapping and the suggestion stayed absent when the
+picker closed. The ordinary catalog remained available. Both confidence
+values remained 0.2 and no purchase was recorded.
+
+A separate string-only experiment used the full-size Samsung development
+previews and simulated a complete alias catalog from the annotations.
+Of 48 stock labels, 36 already matched after existing normalization. Eight
+of the other twelve had a unique same-label suggestion. Four had no hint.
+This deliberately optimistic comparison assumed matching package signatures
+and used the same purchase labels as the catalog. It does not measure
+real repeat-trip usefulness or eligible automatic selection accuracy.

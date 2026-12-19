@@ -141,6 +141,24 @@ test("native observation receipt persists once, replays a lost reply and never a
     assert.equal(accepted.json().draft.lines[0].paidAmount.minor, 100);
     assert.equal((await send(legacy)).statusCode, 422);
     assert.equal((await send(tagged)).json().draft.id, accepted.json().draft.id);
+    await db.query("INSERT INTO products(id,kind,display_name) VALUES('suggest-milk','packaged','Whole Milk')");
+    await db.query(`INSERT INTO product_aliases(id, household_scope, household_id, store_name,
+      normalized_store_name, raw_label, normalized_label, product_id, confirmed_at, package_signature)
+      VALUES('suggest-milk-alias','household:legacy','household:legacy','EDEKA',
+      'edeka','Vollmilch','vollmilch','suggest-milk',now(),'')`);
+    const typo = structuredClone(submission({ version: 2, intakeId: "native-hint-001" }));
+    typo.lines[1]!.text = typo.normalized.observations[1]!.text = "VolImilch";
+    typo.observationSha256 = sha(Buffer.from(canonicalNormalizedReceiptOcrJson(typo.normalized)));
+    const proposed = await send(typo);
+    assert.equal(proposed.statusCode, 200, proposed.body);
+    const proposedLine = proposed.json().draft.lines[0];
+    assert.equal(proposedLine.suggestedProductId, "suggest-milk");
+    assert.match(proposedLine.productId, /^ocr:/);
+    assert.equal(proposedLine.productResolution, undefined);
+    assert.ok(proposedLine.confidence <= 0.2);
+    const persisted = await db.query("SELECT product_id FROM receipt_line_candidates WHERE id=$1", [proposedLine.id]);
+    assert.equal(persisted.rows[0]?.product_id, proposedLine.productId);
+
     const changed = await send(submission({ purchasedAt: "2026-12-18T08:00:00.000Z" }));
     assert.equal(changed.statusCode, 409, changed.body);
     const changedAttempt = await send(submission({ attemptId: "native-attempt-002" }));
