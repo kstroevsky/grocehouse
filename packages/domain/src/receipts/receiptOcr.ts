@@ -20,11 +20,11 @@ export interface NormalizedReceiptOcrResult {
   observations: NormalizedReceiptOcrObservation[];
 }
 
-export const RECEIPT_OCR_PARSER_VERSION = "p1-ordered-columns-v4";
+export const RECEIPT_OCR_PARSER_VERSION = "p1-ordered-columns-v5";
 
 interface ParsedCharge {
   minor?: number;
-  confidence: number;
+  confidence?: number;
   incomplete: boolean;
 }
 
@@ -34,6 +34,7 @@ interface ParsedLine {
   role: ReceiptLineRole;
   charge: ParsedCharge;
   explicitCount?: number;
+  countConfidence?: number;
 }
 
 function middleY(observation: NormalizedReceiptOcrObservation): number {
@@ -52,12 +53,12 @@ function normalizeOcrNumber(text: string): string {
 function parseSingleMoney(text: string): ParsedCharge {
   const normalized = normalizeOcrNumber(text);
   if (/^[,.]\d{2}/.test(normalized)) {
-    return { confidence: 0.25, incomplete: true };
+    return { incomplete: true };
   }
   const match = normalized.match(/(-?)(\d+)[,.](\d{2})/);
-  if (!match) return { confidence: 0, incomplete: true };
+  if (!match) return { incomplete: true };
   const value = Number(match[2]) * 100 + Number(match[3]);
-  return { minor: match[1] === "-" ? -value : value, confidence: 0.95, incomplete: false };
+  return { minor: match[1] === "-" ? -value : value, incomplete: false };
 }
 
 function parseChargeGroup(observations: NormalizedReceiptOcrObservation[]): ParsedCharge {
@@ -81,9 +82,7 @@ function parseChargeGroup(observations: NormalizedReceiptOcrObservation[]): Pars
         .filter((confidence): confidence is number => confidence !== undefined);
       return {
         minor: sign * (Math.abs(euros) * 100 + cents),
-        confidence: observedConfidences.length > 0
-          ? Math.min(0.88, Math.min(...observedConfidences) + 0.25)
-          : 0.88,
+        confidence: observedConfidences.length > 0 ? Math.min(...observedConfidences) : undefined,
         incomplete: false,
       };
     }
@@ -93,7 +92,7 @@ function parseChargeGroup(observations: NormalizedReceiptOcrObservation[]): Pars
   if (parsed.minor === undefined) return parsed;
   return {
     ...parsed,
-    confidence: Math.min(parsed.confidence, firstNumeric.observation.confidence || parsed.confidence),
+    confidence: firstNumeric.observation.confidence,
   };
 }
 
@@ -256,7 +255,7 @@ function findReceiptTotalLabel(observations: NormalizedReceiptOcrObservation[]):
 function extractMoneyBesideLabel(
   observations: NormalizedReceiptOcrObservation[],
   labelPattern: RegExp,
-): { minor: number; confidence: number } | null {
+): { minor: number; confidence?: number } | null {
   const label = observations.find((observation) => labelPattern.test(observation.text.trim()));
   if (!label) return null;
   const labelY = middleY(label);
@@ -273,7 +272,7 @@ function extractMoneyBesideLabel(
   return { minor: direct.parsed.minor, confidence: direct.parsed.confidence };
 }
 
-function extractPrintedTotal(observations: NormalizedReceiptOcrObservation[]): { minor: number; confidence: number } | null {
+function extractPrintedTotal(observations: NormalizedReceiptOcrObservation[]): { minor: number; confidence?: number } | null {
   const totalLabel = findReceiptTotalLabel(observations);
   if (!totalLabel) throw new Error("OCR could not locate the receipt total label");
   if (!totalLabel.exact) return null;
@@ -337,27 +336,25 @@ function extractPrintedTotal(observations: NormalizedReceiptOcrObservation[]): {
   const cashTender = extractMoneyBesideLabel(observations, /^euro$/i);
   const change = extractMoneyBesideLabel(observations, /^r(?:ü|ue)ckgeld$/i);
   if (cashTender && change && cashTender.minor > change.minor) {
+    const observedConfidences = [cashTender.confidence, change.confidence]
+      .filter((confidence): confidence is number => confidence !== undefined);
     return {
       minor: cashTender.minor - change.minor,
-      confidence: Math.min(cashTender.confidence, change.confidence, 0.7),
+      confidence: observedConfidences.length > 0 ? Math.min(...observedConfidences, 0.7) : undefined,
     };
   }
   return null;
 }
 
-function multiplierBetween(
-  observations: NormalizedReceiptOcrObservation[],
-  current: NormalizedReceiptOcrObservation,
-  next: NormalizedReceiptOcrObservation | undefined,
-): number | undefined {
-  const currentY = middleY(current);
-  const nextY = next ? middleY(next) : -Infinity;
-  const multiplier = observations.find((observation) => {
-    const y = middleY(observation);
-    return y < currentY && y > nextY && observation.x < 0.55 && /^\s*\d+\s*[*xX]\s*/.test(observation.text);
-  });
-  const match = multiplier?.text.match(/(\d+)\s*[*xX]/);
-  return match ? Number(match[1]) : undefined;
+function parseMultiplier(observation: NormalizedReceiptOcrObservation): { count: number; totalMinor: number } | null {
+  const match = observation.text.trim().match(/^(\d+)\s*[*xX#]\s*(\d+)[,.](\d{2})(?:\s|$)/);
+  if (!match) return null;
+  const count = Number(match[1]);
+  const unitMinor = Number(match[2]) * 100 + Number(match[3]);
+  const totalMinor = count * unitMinor;
+  return count > 1 && count < 100 && Number.isSafeInteger(totalMinor)
+    ? { count, totalMinor }
+    : null;
 }
 
 function splitRowCount(
@@ -380,7 +377,7 @@ function splitRowCount(
   return count > 1 && count < 100 ? count : undefined;
 }
 
-function parseReceiptLines(observations: NormalizedReceiptOcrObservation[], printedTotalMinor: number | null): ParsedLine[] {
+function parseReceiptLines(observations: NormalizedReceiptOcrObservation[]): ParsedLine[] {
   const totalLabel = findReceiptTotalLabel(observations);
   if (!totalLabel) throw new Error("OCR could not locate the receipt total label");
   const sum = totalLabel.observation;
@@ -414,13 +411,29 @@ function parseReceiptLines(observations: NormalizedReceiptOcrObservation[], prin
   const logicalLabels: NormalizedReceiptOcrObservation[] = [];
   for (const label of labels) {
     const previous = logicalLabels.at(-1);
-    if (previous && /^Preis\s*\/\s*Rabatt$/i.test(label.text.trim()) && /^App$/i.test(previous.text.trim())) {
-      previous.text = `${previous.text} ${label.text}`;
-      if (previous.confidence === undefined || label.confidence === undefined) {
-        delete previous.confidence;
-      } else {
-        previous.confidence = Math.min(previous.confidence, label.confidence);
-      }
+    const [left, right] = previous && previous.x <= label.x ? [previous, label] : [label, previous];
+    const horizontalGap = right ? right.x - (left.x + left.width) : Infinity;
+    const samePrintedRow = previous && right
+      && (previous.page ?? 0) === (label.page ?? 0)
+      && Math.abs(middleY(previous) - middleY(label)) <= 0.0075
+      && right.x >= left.x + left.width * 0.6
+      && horizontalGap >= -Math.min(left.height, right.height) / 2
+      && horizontalGap <= 0.02;
+    if (previous && right && samePrintedRow) {
+      const bottom = Math.min(left.y, right.y);
+      const top = Math.max(left.y + left.height, right.y + right.height);
+      const rightEdge = Math.max(left.x + left.width, right.x + right.width);
+      const confidence = left.confidence === undefined || right.confidence === undefined
+        ? undefined
+        : Math.min(left.confidence, right.confidence);
+      Object.assign(previous, {
+        text: `${left.text.trim()} ${right.text.trim()}`,
+        x: left.x,
+        y: bottom,
+        width: rightEdge - left.x,
+        height: top - bottom,
+        confidence,
+      });
       continue;
     }
     logicalLabels.push({ ...label });
@@ -440,8 +453,19 @@ function parseReceiptLines(observations: NormalizedReceiptOcrObservation[], prin
     }
   }
 
-  if (chargeGroups.length < logicalLabels.length) {
-    throw new Error(`OCR found ${logicalLabels.length} receipt labels but only ${chargeGroups.length} charge rows`);
+  // The printed total can be fragmented into a trailing numeric group just
+  // below the last product. Discard only that independently located group.
+  if (chargeGroups.length > logicalLabels.length && totalAmount && logicalLabels.length > 0) {
+    const lastGroup = chargeGroups.at(-1);
+    const lastLabel = logicalLabels.at(-1);
+    if (lastGroup && lastLabel && lastGroup.includes(totalAmount)
+      && lastGroup.reduce((sumValue, item) => sumValue + middleY(item), 0) / lastGroup.length < middleY(lastLabel)) {
+      chargeGroups.pop();
+    }
+  }
+
+  if (chargeGroups.length !== logicalLabels.length) {
+    throw new Error(`OCR found ${logicalLabels.length} receipt labels and ${chargeGroups.length} charge rows`);
   }
 
   const lines: ParsedLine[] = logicalLabels.map((label, index) => {
@@ -449,25 +473,70 @@ function parseReceiptLines(observations: NormalizedReceiptOcrObservation[], prin
     const role = lineRole(rawText);
     const chargeGroup = chargeGroups[index];
     if (!chargeGroup) throw new Error(`OCR has no charge row for ${rawText}`);
+    if (chargeGroup.some((observation) => (observation.page ?? 0) !== (label.page ?? 0))) {
+      throw new Error(`OCR cannot pair a charge from another page with ${rawText}`);
+    }
+    const numericCharges = chargeGroup.filter((observation) => /\d/.test(normalizeOcrNumber(observation.text)));
+    if (numericCharges.length > 1 && parseSingleMoney(numericCharges[0]!.text).minor !== undefined) {
+      throw new Error(`OCR found competing numeric observations for ${rawText}`);
+    }
     const charge = parseChargeGroup(chargeGroup);
     if (charge.minor !== undefined && role === "discount" && charge.minor > 0) charge.minor *= -1;
     const inlineCount = rawText.match(/[: ](\d+)\s*$/)?.[1];
     const explicitCount = inlineCount
       ? Number(inlineCount)
-      : multiplierBetween(body, label, logicalLabels[index + 1])
-        ?? splitRowCount(body, label, logicalLabels[index + 1], chargeGroup);
+      : splitRowCount(body, label, logicalLabels[index + 1], chargeGroup);
     return { label, rawText, role, charge, explicitCount };
   });
 
-  const missing = lines.filter((line) => line.charge.minor === undefined);
-  if (missing.length === 1 && printedTotalMinor !== null) {
-    const known = lines.reduce((sumValue, line) => sumValue + (line.charge.minor ?? 0), 0);
-    const residual = printedTotalMinor - known;
-    const missingLine = missing[0];
-    if (missingLine && Math.abs(residual) <= 10_000) {
-      missingLine.charge = { minor: residual, confidence: 0.3, incomplete: true };
+  // OCR often prints an N * unit-price continuation above or below the item
+  // name. Associate it with a nearby charge only when the arithmetic agrees.
+  const matchedCounts = new Map<number, { count: number; confidence?: number }>();
+  const uncertainCounts = new Map<number, { count: number }>();
+  for (const observation of body) {
+    const multiplier = parseMultiplier(observation);
+    if (!multiplier) continue;
+    const candidates = lines.flatMap((line, index) => (
+      line.charge.minor === multiplier.totalMinor
+      && Math.abs(middleY(line.label) - middleY(observation)) <= 0.024
+        ? [index]
+        : []
+    ));
+    if (candidates.length === 1) {
+      const index = candidates[0]!;
+      const existing = matchedCounts.get(index);
+      if (existing && existing.count !== multiplier.count) {
+        uncertainCounts.set(index, { count: multiplier.count });
+      } else {
+        matchedCounts.set(index, { count: multiplier.count, confidence: observation.confidence });
+      }
+      continue;
+    }
+    // An OCR error in the unit price can still leave the count legible. Keep
+    // the local positional interpretation, but require a human review.
+    const index = lines.findIndex((line, position) => (
+      middleY(observation) < middleY(line.label)
+      && middleY(observation) > (lines[position + 1] ? middleY(lines[position + 1]!.label) : -Infinity)
+    ));
+    if (index < 0) throw new Error(`OCR could not associate multiplier ${observation.text}`);
+    uncertainCounts.set(index, { count: multiplier.count });
+  }
+  for (const [index, line] of lines.entries()) {
+    const matched = matchedCounts.get(index);
+    const uncertain = uncertainCounts.get(index);
+    if (matched) {
+      if (line.explicitCount !== undefined && line.explicitCount !== matched.count) {
+        line.countConfidence = 0.2;
+      } else {
+        line.countConfidence = uncertain ? 0.2 : matched.confidence;
+      }
+      line.explicitCount = matched.count;
+    } else if (uncertain) {
+      line.explicitCount = uncertain.count;
+      line.countConfidence = 0.2;
     }
   }
+
   return lines;
 }
 
@@ -476,19 +545,14 @@ export function buildReceiptDraftFromOcrResult(result: NormalizedReceiptOcrResul
     throw new Error(`Unsupported receipt OCR coordinate system: ${String(result.coordinateSystem)}`);
   }
   const printedTotal = extractPrintedTotal(result.observations);
-  const parsedLines = parseReceiptLines(
-    result.observations.filter((observation) => !observation.totalRecovery),
-    printedTotal?.minor ?? null,
-  );
+  const parsedLines = parseReceiptLines(result.observations.filter((observation) => !observation.totalRecovery));
   const storeName = detectStore(result.observations);
 
   const lines: ReceiptLineCandidate[] = parsedLines.map((line, sequence) => {
     if (line.charge.minor === undefined) throw new Error(`OCR could not determine the amount for ${line.rawText}`);
-    const confidence = line.label.confidence === undefined ? undefined : Math.min(
-      line.charge.incomplete ? 0.35 : 0.98,
-      Math.max(0.3, line.label.confidence),
-      Math.max(0.3, line.charge.confidence),
-    );
+    const observedConfidences = [line.label.confidence, line.charge.confidence, line.countConfidence]
+      .filter((value): value is number => value !== undefined);
+    const confidence = observedConfidences.length > 0 ? Math.min(...observedConfidences) : undefined;
     const productId = line.role === "stock" ? provisionalProductId(storeName, line.rawText) : undefined;
     const amount = { minor: line.charge.minor, currency: "EUR" as const };
     return {
