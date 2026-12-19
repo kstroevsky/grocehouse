@@ -35,7 +35,7 @@ test("tilted footer preview preserves independent charges and never rewrites sub
   const native = tiltedReceipt();
   const before = structuredClone(native);
   const preview = previewNativeReceipt(native, "test");
-  assert.match(preview.interpretation, /experimental tilted total 2,00.*manual recovery/);
+  assert.match(preview.interpretation, /experimental tilted total 2,00.*server review/);
   assert.equal(preview.rows.length, 3);
   assert.match(preview.rows[0]!, /Milch.*1,50/);
   assert.match(preview.rows[1]!, /Pfandartikel.*deposit.*0,25/);
@@ -122,7 +122,7 @@ test("one deposit check adds evidence without replacing the label, price or orig
   });
   assert.deepEqual(calls, [[150, 625, 250, 615, 250, 655, 150, 665]]);
   assert.match(preview.rows[2]!, /Pfarıdartikel.*check possible deposit.*0,25.*Crop reads Pfandartikel/);
-  assert.match(preview.interpretation, /manual recovery/);
+  assert.match(preview.interpretation, /server review required/);
   assert.equal(preview.rows.length, 3);
   assert.deepEqual(native, original);
 });
@@ -148,4 +148,38 @@ test("skip crop on missing corners, ambiguous labels, unsupported geometry or no
     await previewWithDepositCheck(native, "test", async () => { calls++; return "Pfandartikel"; });
   }
   assert.equal(calls, 0);
+});
+
+test("only a corroborated clipped transaction reference can be separated from a tilted card receipt", () => {
+  const native = tiltedReceipt();
+  const reference = {
+    ...line("reference", "TA-Nr 123456", 200, 980),
+    bounds: null,
+    corners: null,
+    elements: [{ ...line("tag", "TA-Nr", 180, 980), bounds: null }, line("digits", "123456", 330, 980)],
+  };
+  native.lines.push(line("tax", "Steuer", 200, 850), reference);
+  assert.match(previewNativeReceipt(native, "test").interpretation, /server review required/);
+  const check = (changed: NativeReceiptOcrResult) => {
+    const preview = previewNativeReceipt(changed, "test");
+    assert.ok(!preview.rows.length || preview.interpretation.includes("manual recovery"));
+  };
+  check({ ...native, lines: native.lines.filter((l) => l.id !== "tax") });
+  check({ ...native, lines: [...native.lines, { ...line("price-2", "1,50", 800, 990), bounds: null }] });
+  reference.elements[1]!.bounds = line("moved", "123456", 200, 480).bounds;
+  check(native);
+});
+
+test("a stray vertical glyph cannot suppress a decimal price or horizontal numeric evidence", () => {
+  const native = tiltedReceipt();
+  native.imageWidth = 1400;
+  const noise = line("background", "0P", 1200, 550, 170);
+  noise.corners = [{ x: 1180, y: 465 }, { x: 1200, y: 635 }, { x: 1220, y: 635 }, { x: 1200, y: 465 }];
+  native.lines.push(noise);
+  assert.equal(previewNativeReceipt(native, "test").rows.length, 3);
+  noise.text = "0,50";
+  assert.deepEqual(previewNativeReceipt(native, "test").rows, []);
+  noise.text = "0P";
+  noise.corners = null;
+  assert.deepEqual(previewNativeReceipt(native, "test").rows, []);
 });

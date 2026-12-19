@@ -529,3 +529,44 @@ The final isolated release was rebundled after the shared validation
 change. APK SHA-256 was
 `7fcb1515494e983773f88a18f6ccfca5fd25bb71806680081fb99f3ee65c6365`.
 The bundle contains the QA API loopback address but no fixture endpoint.
+
+## November Kaufland authoritative review
+
+The S22 Ultra opened the November review using a temporary isolated
+fixture input (APK SHA-256
+`0f844be6440efd977fddeaeebfd92aab1f6a32b559083082d1f0ffe8cc39c297`).
+This was the development implementation before the version 5 gate. The
+final version 5 release used the Mi A3 gallery picker with no input
+substitution (APK SHA-256
+`b48cb673a8e505eead8e10d0dda2878681da54c49633ce531aa001b25c0998ee`).
+Both retained the original November JPEG hash from the first report.
+Each ran against a separate disposable API with no external extractor.
+
+Each phone made one upload. After force-stop and Resume review the same
+37 rows totaled €56.66. All 37 amounts stayed held. There were eight
+deposits, one unclassified line, and 18 unknown stock quantities.
+No purchase or lot was created. Both temporary installations and USB
+tunnels were removed.
+
+The version 5 parser requires independent geometric support for both
+the total and payment. It keeps the original evidence intact. This
+case also had a clipped transaction reference with a fully located
+numeric element, a vertical background glyph, a repeated savings notice
+with a misread letter, and a space inside one price. These rules were
+developed against the same three purchases and are not held-out results.
+
+| Final API replay, two captures per purchase | Rows | Signed prices matching by order | Total | Held |
+| --- | ---: | ---: | ---: | ---: |
+| November Kaufland | 37 | 37 | €56.66 | 37 |
+| E-Center | 11 | 11 | €20.15 | 11 |
+| September Kaufland | 21 | 21 | €61.75 | 21 |
+
+Both full confirmation forms returned 409 on all unreviewed drafts.
+Six requests produced three sources, three attempts, three drafts and
+zero purchases or lots. Separately, replaying the column fallback on the
+96 saved resolution observations matched row counts, signed prices and
+totals on all 24 full-size observations. It rejected the other 72,
+including the four doubled baskets. That comparison exercised the
+fallback only. It does not establish label accuracy, inferred quantities,
+or an acceptance rate on new receipts. Private records are under
+`device-evidence/layout/three/column/`.

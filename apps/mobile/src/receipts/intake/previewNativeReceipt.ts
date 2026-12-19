@@ -3,61 +3,6 @@ import { previewReceiptPriceColumn, buildReceiptDraftFromOcrResult, isSuspectedR
 import type { NativeReceiptOcrResult } from "../../../modules/receipt-ocr";
 import { euro, quantity } from "../../ui/displayFormatting";
 
-function median(values: number[]) {
-  return values.sort((a, b) => a - b)[Math.floor(values.length / 2)]!;
-}
-
-// Diagnostic only. In a tilted photograph a large total can sit level with
-// the last product. Test the local price-column slope against both footer
-// labels before separating that total from the item rows.
-function tiltedCardTotal(native: NativeReceiptOcrResult) {
-  const located = native.lines.flatMap((line) => {
-    const b = line.bounds;
-    if (!b || b.left < 0 || b.top < 0 || b.right > native.imageWidth || b.bottom > native.imageHeight
-      || b.right <= b.left || b.bottom <= b.top) return [];
-    return [{ line, text: line.text.trim(), left: b.left, x: (b.left + b.right) / 2, y: (b.top + b.bottom) / 2,
-      height: b.bottom - b.top, right: b.right }];
-  });
-  const sums = located.filter(({ text }) => /^su(?:mm|m|n)e$/i.test(text));
-  const sum = sums[0];
-  if (sums.length !== 1 || !sum) return;
-  const cards = located.filter((p) => /^kartenzahlung$/i.test(p.text)
-    && p.y > sum.y && Math.abs(p.left - sum.left) < sum.height / 2);
-  const card = cards[0];
-  if (cards.length !== 1 || !card) return;
-
-  const prices = located.filter(({ text, y, x }) =>
-    /^\d+[,.]\d{2}\s*[AB]$/i.test(text) && y < sum.y && x > sum.right
-  ).sort((a, b) => b.y - a.y).slice(0, 5);
-  const slopes = prices.flatMap(({ line }) => {
-    const [left, right] = line.corners ?? [];
-    if (!left || !right || right.x <= left.x) return [];
-    return [(right.y - left.y) / (right.x - left.x)];
-  });
-  if (slopes.length < 3) return;
-  const height = median(prices.map((p) => p.height));
-  const edge = median(prices.map((p) => p.right));
-  const slope = median(slopes);
-  if (Math.abs(slope) > 0.4 || prices.some((p) => Math.abs(p.right - edge) > height)) return;
-
-  // Compare heights at a common x without moving any source boxes.
-  const row = (p: typeof sum) => p.y - slope * p.x;
-  const gap = row(card) - row(sum);
-  if (gap < height * 0.75 || gap > height * 2 || row(prices[0]!) >= row(sum) - height / 2) return;
-  const beside = (label: typeof sum) => located.filter((p) =>
-    p.x > label.right && Math.abs(p.right - edge) <= height &&
-    Math.abs(row(p) - row(label)) < height / 3 && /\d/.test(p.text)
-  );
-  const totals = beside(sum);
-  const payments = beside(card);
-  const total = totals[0];
-  const payment = payments[0];
-  if (totals.length !== 1 || payments.length !== 1 || !total || !payment
-    || total.text !== payment.text || !/^\d{1,5}[,.]\d{2}$/.test(total.text)
-    || total.y >= sum.y - height / 2 || total.height <= payment.height) return;
-  return { line: total.line, minor: Number(total.text.replace(/[,.]/, "")) };
-}
-
 export function previewNativeReceipt(native: NativeReceiptOcrResult, sessionId: string) {
   const interpreted = normalizeNativeReceiptOcr(native);
   const summary = `${interpreted.result.observations.length} positioned parser observations · ${interpreted.issues.length} unresolved geometry/amount issues`;
@@ -68,22 +13,16 @@ export function previewNativeReceipt(native: NativeReceiptOcrResult, sessionId: 
     lines = parse(interpreted.result).lines;
   } catch (error) {
     const failure = { interpretation: `${summary} · parser cannot reconcile receipt · ${error instanceof Error ? error.message : "manual review required"}`, rows: [] };
-    const total = tiltedCardTotal(native);
     try {
-      if (total) {
-        const remaining = native.lines.filter((line) => line !== total.line);
-        lines = parse(normalizeNativeReceiptOcr({ ...native, lines: remaining }).result).lines;
-        if (lines.reduce((sum, line) => sum + line.paidAmount.minor, 0) !== total.minor) return failure;
-        status = `experimental tilted total ${euro(total.minor)} · manual recovery still required`;
-      } else {
-        const column = reconstructAndroidPriceColumn(native);
-        if (!column) return failure;
-        const proposed = previewReceiptPriceColumn(column.result, column.priceColumn);
-        lines = proposed.lines;
-        const needsRecovery = !column.reviewable || lines.filter((line) => isSuspectedReceiptDeposit(line, lines)).length > 1;
-        status = `experimental price column · total ${euro(proposed.printedTotal.minor)} · ${needsRecovery
-          ? "manual recovery still required" : "server review required"}`;
-      }
+      const column = reconstructAndroidPriceColumn(native);
+      if (!column) return failure;
+      const proposed = previewReceiptPriceColumn(column.result, column.priceColumn);
+      if (column.tiltedTotal !== undefined && proposed.printedTotal.minor !== column.tiltedTotal) return failure;
+      lines = proposed.lines;
+      const needsRecovery = !column.reviewable || lines.filter((line) => isSuspectedReceiptDeposit(line, lines)).length > 1;
+      const method = column.tiltedTotal === undefined ? "price column · total" : "tilted total";
+      status = `experimental ${method} ${euro(proposed.printedTotal.minor)} · ${needsRecovery
+        ? "manual recovery still required" : "server review required"}`;
     } catch {
       return failure;
     }

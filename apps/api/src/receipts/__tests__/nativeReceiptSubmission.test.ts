@@ -397,3 +397,71 @@ test("cash footer recovery requires explicit scoped deposit or stock classificat
   const effects = await db.query("SELECT (SELECT count(*)::int FROM purchases) purchases, (SELECT count(*)::int FROM stock_lots) lots");
   assert.deepEqual(effects.rows[0], { purchases: 0, lots: 0 });
 });
+
+test("v5 independently verifies a tilted card total and keeps the clipped reference out of stock", async (t) => {
+  const db = await createTestDatabase();
+  const root = await mkdtemp(join(tmpdir(), "groceries-tilted-"));
+  const app = Fastify();
+  t.after(async () => { await app.close(); await db.close(); await rm(root, { recursive: true, force: true }); });
+  await app.register(multipart);
+  registerP1Routes(app, db, createNodeP1RouteDependencies({ receiptMediaStore: createLocalReceiptMediaStore(root) }, {}, "linux"));
+  await app.ready();
+
+  type Lines = ReturnType<typeof submission>["lines"];
+  function box(text: string, x: number, y: number, h = 50): Lines[number] {
+    const left = x - 50, top = y - h / 2, right = x + 50, bottom = y + h / 2;
+    return {
+      id: `test-${x}-${y}`, text, confidence: 0.5, elements: [], bounds: { left, top, right, bottom },
+      corners: [{ x: left, y: top + 10 }, { x: right, y: top }, { x: right, y: bottom - 10 }, { x: left, y: bottom }],
+    };
+  }
+  const lines: Lines = [
+    box("Kaufland", 200, 80), box("Preis EUR", 800, 200),
+    box("Milch", 200, 420), box("1, 50 A", 800, 360),
+    box("Pfandartikel", 200, 500), box("0,25 A", 800, 440),
+    box("Pfardartikel", 200, 580), box("0,25 A", 800, 520),
+    box("Sume", 200, 660), box("2,00", 800, 600, 80),
+    box("Kartenzahlung", 200, 720), box("2,00", 800, 660),
+    box("Steuer", 200, 790),
+    { id: "reference", text: "TA-Nr 123456", bounds: null, confidence: null, elements: [
+      { id: "tag", text: "TA-Nr", confidence: null, bounds: null },
+      { id: "number", text: "123456", confidence: null, bounds: { left: 300, top: 880, right: 450, bottom: 950 } },
+    ] },
+  ];
+  async function send(intakeId: string, version: 4 | 5, input = lines) {
+    const { result, issues } = normalizeNativeReceiptOcr({
+      coordinateSystem: "mlkit-image-pixels", imageWidth: 1000, imageHeight: 1000, rotationDegrees: 0, lines: input,
+    });
+    const data = submission({ version, intakeId, lines: input, issues,
+      normalized: { ...result, provider: "android-mlkit-latin", capturedAt: undefined },
+      observationSha256: sha(Buffer.from(canonicalNormalizedReceiptOcrJson(result))) });
+    const part = form(data);
+    return app.inject({ method: "POST", url: "/receipt-drafts/from-observations",
+      headers: { "content-type": part.contentType }, payload: part.body });
+  }
+  assert.equal((await send("tilt-legacy", 4)).statusCode, 422);
+  const mismatch = structuredClone(lines);
+  mismatch[11]!.text = "3,00";
+  assert.equal((await send("tilt-mismatch", 5, mismatch)).statusCode, 422);
+  const extra = { ...box("1,50", 700, 900), bounds: null, corners: null };
+  assert.equal((await send("tilt-missing", 5, [...lines, extra])).statusCode, 422);
+  assert.equal((await send("tilt-duplicate", 5, [...lines, box("2,00", 795, 607)])).statusCode, 422);
+  const response = await send("tilt-review", 5);
+  assert.equal(response.statusCode, 200, response.body);
+  const { draft } = response.json();
+  assert.equal(draft.parser.version, "android-tilted-review-v9");
+  assert.equal(draft.printedTotal.minor, 200);
+  assert.equal(draft.lines.length, 3);
+  assert.equal(draft.lines[2].role, "other");
+  const url = `/receipt-drafts/${encodeURIComponent(draft.id)}`;
+  const blocked = await app.inject({ method: "POST", url: `${url}/confirm`, payload: {
+    operationId: "tilt-confirm", reviewRevision: draft.reviewRevision, productMatchRevision: draft.productMatchRevision,
+  } });
+  assert.equal(blocked.statusCode, 409);
+  const edit = await app.inject({ method: "PATCH", url: `${url}/lines/${encodeURIComponent(draft.lines[2].id)}`,
+    payload: { operationId: "tilt-deposit", reviewRevision: draft.reviewRevision, paidMinor: 25, reviewedRole: "deposit" } });
+  assert.equal(edit.statusCode, 200, edit.body);
+  assert.equal((await send("tilt-review", 5)).json().draft.lines[2].role, "deposit");
+  const saved = await db.query("SELECT result_json->'submission'->'lines' AS evidence FROM receipt_extraction_attempts WHERE state='completed'");
+  assert.deepEqual(saved.rows, [{ evidence: lines }]);
+});

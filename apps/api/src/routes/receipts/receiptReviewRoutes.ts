@@ -7,7 +7,7 @@ import {
   updateDraftPurchaseDateRequestSchema,
   updateDraftPrintedTotalRequestSchema,
 } from "@groceries/contracts";
-import { ANDROID_ROLE_REVIEW_VERSION, quantityDimension, type PriceBasis, type ReceiptDraft } from "@groceries/domain";
+import { allowsReceiptRoleReview, quantityDimension, type PriceBasis, type ReceiptDraft } from "@groceries/domain";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { operationStorageId, type AccessContext } from "../../household/accessContext.js";
 import type { Database, DatabaseSession } from "../../db/client.js";
@@ -249,7 +249,7 @@ export function registerReceiptReviewRoutes(
       if (line.rows[0].confirmation_state === "confirmed") {
         throw apiError(409, "Confirmed receipt lines cannot be edited");
       }
-      const needsRole = line.rows[0].role === "other" && draft.rows[0].parser_version === ANDROID_ROLE_REVIEW_VERSION;
+      const needsRole = line.rows[0].role === "other" && allowsReceiptRoleReview(draft.rows[0].parser_version);
       if (needsRole !== Boolean(body.reviewedRole) || (needsRole && !guarded)) {
         throw apiError(409, "Choose deposit or stock for an unresolved receipt role using the current review revision.");
       }

@@ -1,3 +1,4 @@
+import { alignCardFooter } from "./androidCardFooter.js";
 import { normalizeNativeReceiptOcr, type NativeReceiptOcrResult } from "./receiptOcr.js";
 
 type NativeReceiptOcrLine = NativeReceiptOcrResult["lines"][number];
@@ -97,47 +98,61 @@ function cashFooter(lines: NativeReceiptOcrLine[], sum: NativeReceiptOcrLine, he
   return tax?.bounds?.top;
 }
 
-export function reconstructAndroidPriceColumn(native: NativeReceiptOcrResult, version: 3 | 4 = 4) {
-  const headers = native.lines.filter((l) => /^(?:pre[ij]s\s+)?EUR$/i.test(l.text.trim()) && l.bounds && l.bounds.left > native.imageWidth / 2);
-  const sums = native.lines.filter((l) => /^summee?$/i.test(l.text.trim()) && l.bounds);
+export function reconstructAndroidPriceColumn(native: NativeReceiptOcrResult, version: 3 | 4 | 5 = 5) {
+  const tilted = version === 5 ? alignCardFooter(native) : undefined;
+  const source = tilted?.lines ?? native.lines;
+  const headers = source.filter((l) => /^(?:pre[ij]s\s+)?EUR$/i.test(l.text.trim()) && l.bounds && l.bounds.left > native.imageWidth / 2);
+  const sums = tilted ? [tilted.sum] : source.filter((l) => /^summee?$/i.test(l.text.trim()) && l.bounds);
   if (sums.length !== 1) return;
   const above = headers.filter((l) => l.bounds!.bottom < sums[0]!.bounds!.top);
   if (above.length !== 1) return;
   const header = above[0]!;
   const sum = sums[0]!;
-  const prices = native.lines.flatMap(({ text, bounds }) => bounds
+  const prices = source.flatMap(({ text, bounds }) => bounds
     && bounds.top > header.bounds!.bottom && bounds.bottom < sum.bounds!.top
-    && bounds.left > native.imageWidth / 2 && /^-?\d+[.,]\d{2}/.test(text) ? [bounds] : []);
+    && bounds.left > native.imageWidth / 2 && (/^-?\d+[.,]\d{2}/.test(text) || (tilted && /^\d+[.,] \d{2} [AB]$/i.test(text)))
+    ? [bounds] : []);
   if (prices.length < 3) return;
   // A stray number between columns must not redefine the price column.
   const heights = prices.map((b) => b.bottom - b.top).sort((a, b) => a - b);
   const height = heights[Math.floor(heights.length / 2)]!;
   const edge = Math.min(...prices.map((b) => b.left));
-  if (prices.some((b) => b.left - edge > 2 * height)) return;
-  if (!/^summe$/i.test(sum.text)) {
+  if (prices.some((b) => b.left - edge > (tilted ? 3 : 2) * height)) return;
+  if (!tilted && !/^summe$/i.test(sum.text)) {
     // A duplicated final letter is only a possible total. Require a second
     // equal payment in the footer and a card label on the same margin.
-    const footer = native.lines.filter(({ bounds }) => bounds && bounds.top >= sum.bounds!.top
+    const footer = source.filter(({ bounds }) => bounds && bounds.top >= sum.bounds!.top
       && bounds.top < sum.bounds!.bottom + 2 * height);
     const amounts = footer.filter((l) => l.bounds!.left > sum.bounds!.right && /^\d+[,.] *\d{2}$/.test(l.text));
     if (amounts.length !== 2 || amounts[0]!.text !== amounts[1]!.text
       || !footer.some((l) => /^(?:Visa|Kartenzahlung)$/i.test(l.text)
         && Math.abs(l.bounds!.left - sum.bounds!.left) < height)) return;
   }
-  const lines = joinCounts(native.lines, edge).flatMap((line) => {
+  const lines = joinCounts(source, edge).flatMap((line) => {
     if (line === header) return [{ ...line, text: "EUR", elements: [] }];
     if (line === sum) return [{ ...line, text: "SUMME", elements: [] }];
     return splitContinuation(line);
   });
   const { result, issues } = normalizeNativeReceiptOcr({ ...native, lines });
+  if (tilted) {
+    // Normalize only the derived price text. Keep the original token
+    // membership, confidence and submitted digest untouched.
+    for (const observation of result.observations) {
+      if (observation.x >= edge / native.imageWidth) {
+        observation.text = observation.text.replace(/^(\d+[,.]) (?=\d{2} [AB]$)/i, "$1");
+      }
+    }
+  }
   // An unexplained mixed price or missing location stays in recovery. A
   // decimal volume in a label and a tax suffix on one price can be reviewed.
-  const footerStart = version === 4 ? cashFooter(native.lines, sum, height) : undefined;
-  const reviewable = native.lines.every((line) => line.bounds && (line.bounds.top > sum.bounds!.bottom || !line.elements.length
+  const footerStart = version >= 4 ? cashFooter(source, sum, height) : undefined;
+  const reviewable = source.every((line) => line.bounds && (line.bounds.top > sum.bounds!.bottom || !line.elements.length
     || line.elements.map((e) => e.text.trim()).join(" ") === line.text.trim()))
     && issues.every((issue) => {
       const line = lines.find((l) => l.id === issue.lineId);
       if (!line?.bounds || issue.reason !== "ambiguous-amount") return false;
+      if (tilted?.taxTop !== undefined && line.bounds.top >= tilted.taxTop
+        && /^[AB] \d{1,2}[,.]\d{2}%?$/.test(line.text)) return true;
       if (footerStart !== undefined && line.bounds.top >= footerStart) {
         // A reconciled tender is not permission to discard arbitrary prices.
         const text = line.text.trim();
@@ -148,5 +163,8 @@ export function reconstructAndroidPriceColumn(native: NativeReceiptOcrResult, ve
       if (line.bounds.left >= edge) return /^-?\d+[,.]\d{2} [AB][#W]?$/i.test(line.text);
       return /^[^,.]*\d+[,.]\d{2}(?:ml|kg|l|g|\.)$/i.test(line.text);
     });
-  return { result, priceColumn: edge / native.imageWidth, reviewable };
+  return {
+    result, priceColumn: edge / native.imageWidth, reviewable,
+    tiltedTotal: tilted?.totalMinor, footerReferenceId: tilted?.referenceId,
+  };
 }
