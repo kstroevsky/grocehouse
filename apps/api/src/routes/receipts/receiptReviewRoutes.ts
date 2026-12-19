@@ -7,7 +7,7 @@ import {
   updateDraftPurchaseDateRequestSchema,
   updateDraftPrintedTotalRequestSchema,
 } from "@groceries/contracts";
-import { quantityDimension, type PriceBasis, type ReceiptDraft } from "@groceries/domain";
+import { ANDROID_ROLE_REVIEW_VERSION, quantityDimension, type PriceBasis, type ReceiptDraft } from "@groceries/domain";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { operationStorageId, type AccessContext } from "../../household/accessContext.js";
 import type { Database, DatabaseSession } from "../../db/client.js";
@@ -212,6 +212,7 @@ export function registerReceiptReviewRoutes(
           draftId: request.params.draftId,
           lineId: request.params.lineId,
           paidMinor: body.paidMinor,
+          ...(body.reviewedRole ? { reviewedRole: body.reviewedRole } : {}),
           ...(body.textEntryCharacters !== undefined ? { textEntryCharacters: body.textEntryCharacters } : {}),
           reviewRevision: body.reviewRevision,
           eventAt: body.eventAt ?? null,
@@ -223,8 +224,8 @@ export function registerReceiptReviewRoutes(
         const prior = await readExistingOperation(tx, access.householdId, body.operationId!, hash!);
         if (prior) return prior;
       }
-      const draft = await tx.query<{ status: string; review_revision: number | string } & Record<string, unknown>>(
-        `SELECT status, review_revision FROM receipt_drafts WHERE id=$1 AND household_id=$2 FOR UPDATE`,
+      const draft = await tx.query<{ status: string; parser_version: string; review_revision: number | string } & Record<string, unknown>>(
+        `SELECT status, parser_version, review_revision FROM receipt_drafts WHERE id=$1 AND household_id=$2 FOR UPDATE`,
         [request.params.draftId, access.householdId],
       );
       if (!draft.rows[0]) throw apiError(404, `Receipt draft ${request.params.draftId} was not found`);
@@ -240,17 +241,21 @@ export function registerReceiptReviewRoutes(
         );
       }
       if (draft.rows[0].status === "confirmed") throw apiError(409, "Confirmed receipt lines cannot be edited");
-      const line = await tx.query<{ confirmation_state: "pending" | "confirmed" } & Record<string, unknown>>(
-        `SELECT confirmation_state FROM receipt_line_candidates WHERE id=$1 AND draft_id=$2`,
+      const line = await tx.query<{ role: string; confirmation_state: "pending" | "confirmed" } & Record<string, unknown>>(
+        `SELECT role, confirmation_state FROM receipt_line_candidates WHERE id=$1 AND draft_id=$2`,
         [request.params.lineId, request.params.draftId],
       );
       if (!line.rows[0]) throw apiError(404, `Receipt line ${request.params.lineId} was not found`);
       if (line.rows[0].confirmation_state === "confirmed") {
         throw apiError(409, "Confirmed receipt lines cannot be edited");
       }
+      const needsRole = line.rows[0].role === "other" && draft.rows[0].parser_version === ANDROID_ROLE_REVIEW_VERSION;
+      if (needsRole !== Boolean(body.reviewedRole) || (needsRole && !guarded)) {
+        throw apiError(409, "Choose deposit or stock for an unresolved receipt role using the current review revision.");
+      }
       const updated = await tx.query<{ id: string } & Record<string, unknown>>(
         `UPDATE receipt_line_candidates
-            SET paid_minor=$1,
+            SET paid_minor=$1, role=coalesce($4,role),
                 confidence=1,
                 price_basis_json=CASE
                   WHEN price_basis_json IS NULL THEN NULL
@@ -258,12 +263,12 @@ export function registerReceiptReviewRoutes(
                 END
           WHERE id=$2 AND draft_id=$3
           RETURNING id`,
-        [body.paidMinor, request.params.lineId, request.params.draftId],
+        [body.paidMinor, request.params.lineId, request.params.draftId, body.reviewedRole ?? null],
       );
       if (!updated.rows[0]) throw apiError(404, `Receipt line ${request.params.lineId} was not found`);
       await tx.query(
-        `UPDATE receipt_drafts SET review_revision=review_revision+1 WHERE id=$1 AND household_id=$2`,
-        [request.params.draftId, access.householdId],
+        `UPDATE receipt_drafts SET review_revision=review_revision+1, product_match_revision=product_match_revision+$3 WHERE id=$1 AND household_id=$2`,
+        [request.params.draftId, access.householdId, needsRole ? 1 : 0],
       );
       const result = {
         draft: await loadDraft(tx, request.params.draftId, access.householdId),

@@ -2,6 +2,7 @@ import {
   createManualReceiptDraftRequestSchema,
   parsePreparationCommand,
   parseShoppingCommand,
+  type ReviewedReceiptRole,
   type ShoppingCommand,
   type PreparationCommand,
   receiptReviewControlPressActionSchema,
@@ -169,6 +170,7 @@ export interface ReceiptDuplicateReviewPayload {
 }
 
 export interface ReceiptLineAmountPayload {
+  reviewedRole?: ReviewedReceiptRole;
   draftId: string;
   lineId: string;
   paidMinor: number;
@@ -590,7 +592,12 @@ export async function dispatchOutboxOperation(
       throw new InvalidOutboxOperationError(`Outbox operation ${row.operation_id} has invalid paidMinor`);
     }
     const textEntryCharacters = optionalTextEntryCharacters(payload, row.operation_id);
+    const { reviewedRole } = payload;
+    if (reviewedRole !== undefined && reviewedRole !== "deposit" && reviewedRole !== "stock") {
+      throw new InvalidOutboxOperationError("Invalid receipt role choice");
+    }
     const command: ReceiptLineAmountPayload = {
+      ...(reviewedRole ? { reviewedRole } : {}),
       draftId: requiredString(payload, "draftId", row.operation_id),
       lineId: requiredString(payload, "lineId", row.operation_id),
       paidMinor,

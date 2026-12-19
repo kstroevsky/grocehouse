@@ -1726,8 +1726,8 @@ function HouseholdApp(props: {
       onRejectRecoveryEvidence={(photo, candidate) => receiptReviewActions
         ? receiptReviewActions.rejectRecoveryEvidence(photo, candidate)
         : Promise.resolve(false)}
-      onSaveReviewedAmount={(line, paidMinor, textEntryCharacters) => receiptReviewActions
-        ? receiptReviewActions.saveReviewedAmount(line, paidMinor, textEntryCharacters)
+      onSaveReviewedAmount={(line, paidMinor, textEntryCharacters, reviewedRole) => receiptReviewActions
+        ? receiptReviewActions.saveReviewedAmount(line, paidMinor, textEntryCharacters, reviewedRole)
         : Promise.resolve()}
       onSaveReviewedQuantity={(line, correction, reviewRevision) => receiptReviewActions
         ? receiptReviewActions.saveReviewedQuantity(line, correction, reviewRevision)

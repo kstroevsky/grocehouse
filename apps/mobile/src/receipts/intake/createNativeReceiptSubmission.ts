@@ -41,7 +41,7 @@ export function createNativeReceiptSubmission(args: {
   const normalized = normalizeNativeReceiptOcr({ ...args.native, lines });
   const observationSha256 = bytesToHex(sha256(new TextEncoder().encode(canonicalNormalizedReceiptOcrJson(normalized.result))));
   const raw = {
-    version: 3,
+    version: 4,
     intakeId: args.intakeId,
     attemptId: `native:${args.intakeId}`,
     engine: args.native.engine,

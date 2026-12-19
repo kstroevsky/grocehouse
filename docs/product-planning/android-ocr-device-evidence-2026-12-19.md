@@ -498,3 +498,34 @@ release APK without the input substitution built successfully (SHA-256
 The physical demonstration predates the final stricter checks. The final
 build's gallery path and physical confirmation remain unverified. The
 ordinary producer stays disabled pending broader evaluation.
+
+## Version 4 cash receipt and uncertain deposit
+
+The isolated S22 Ultra release harness (APK SHA-256
+`a58779a4a83e92a88fbe58f984d62989a810dc18d78f96e1cab9a4e6a568032a`)
+used the September Kaufland development photo through a private USB
+fixture input. The retained source matched SHA-256
+`0c7824a5eee5f55ac2e55abc87c42228d64ce23ee26db7fe3760d5becd3a392a`.
+The original was unchanged. No remote inference was configured.
+
+The app opened an authoritative €61.75 review with 21 held amounts,
+eight unknown stock quantities, three deposits and one unclassified
+€0.50 line. After checking the development annotation, the tester chose
+Save as deposit. The API accepted one line PATCH. After force-stop and
+Resume review, the same draft had four deposits, zero unclassified lines,
+20 held amounts and eight unknown quantities. The database still held
+one source, one attempt, one draft, zero purchases and zero lots.
+
+The final distinct-amount check was added after the handset run.
+Replaying both captures per purchase with the original images accepted
+E-Center and September Kaufland. All 32 signed prices matched by row and
+all 32 rows were held. November Kaufland stayed in manual recovery.
+The six requests left three sources, three attempts, two drafts and no
+purchases or lots. Synthetic tests exercised both role choices, invalid
+and stale edits, changed-intent conflicts, and replay. No real purchase
+was confirmed. The fixture build and tunnels were removed.
+
+The final isolated release was rebundled after the shared validation
+change. APK SHA-256 was
+`7fcb1515494e983773f88a18f6ccfca5fd25bb71806680081fb99f3ee65c6365`.
+The bundle contains the QA API loopback address but no fixture endpoint.

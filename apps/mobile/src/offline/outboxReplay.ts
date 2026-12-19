@@ -256,7 +256,7 @@ export function createMobileReplayTransport(
     },
     resolveDuplicateReview: ({ draftId, action, reviewRevision, operationId, eventAt }) =>
       resolveDuplicateReview({ id: draftId, reviewRevision }, action, operationId, eventAt),
-    updateDraftLineAmount: ({ draftId, lineId, paidMinor, textEntryCharacters, reviewRevision, operationId, eventAt }) =>
+    updateDraftLineAmount: ({ draftId, lineId, paidMinor, textEntryCharacters, reviewedRole, reviewRevision, operationId, eventAt }) =>
       updateDraftLineAmount(
         { id: draftId, reviewRevision },
         lineId,
@@ -264,6 +264,7 @@ export function createMobileReplayTransport(
         operationId,
         eventAt,
         textEntryCharacters,
+        reviewedRole,
       ),
     updateDraftLineQuantity: async (args) => {
       await (overrides.updateDraftLineQuantity ?? updateDraftLineQuantity)(args);

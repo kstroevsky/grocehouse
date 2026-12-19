@@ -80,7 +80,7 @@ export function previewNativeReceipt(native: NativeReceiptOcrResult, sessionId: 
         if (!column) return failure;
         const proposed = previewReceiptPriceColumn(column.result, column.priceColumn);
         lines = proposed.lines;
-        const needsRecovery = !column.reviewable || lines.some((line) => isSuspectedReceiptDeposit(line, lines));
+        const needsRecovery = !column.reviewable || lines.filter((line) => isSuspectedReceiptDeposit(line, lines)).length > 1;
         status = `experimental price column · total ${euro(proposed.printedTotal.minor)} · ${needsRecovery
           ? "manual recovery still required" : "server review required"}`;
       }

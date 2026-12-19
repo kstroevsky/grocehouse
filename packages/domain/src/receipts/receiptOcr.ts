@@ -627,6 +627,8 @@ export function buildReceiptDraftFromOcrResult(
   return buildOcrDraft(result, draftId, confirmedPurchasedAt);
 }
 
+export const ANDROID_ROLE_REVIEW_VERSION = "android-role-review-v8";
+
 export const ANDROID_COLUMN_REVIEW_VERSION = "android-column-review-v7";
 
 export function buildAndroidColumnReview(

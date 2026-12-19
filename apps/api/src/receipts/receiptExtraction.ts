@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { buildAndroidColumnReview, buildReceiptDraftFromOcrResult, evaluateReceiptIntegrity, isSuspectedReceiptDeposit, type ReceiptDraft } from "@groceries/domain";
+import { ANDROID_ROLE_REVIEW_VERSION, buildAndroidColumnReview, buildReceiptDraftFromOcrResult, evaluateReceiptIntegrity, isSuspectedReceiptDeposit, type ReceiptDraft } from "@groceries/domain";
 import { reconstructAndroidPriceColumn, canonicalNormalizedReceiptOcrJson, type AndroidReceiptObservationSubmission } from "@groceries/contracts";
 import type { AccessContext } from "../household/accessContext.js";
 import { householdScopedId } from "../household/accessContext.js";
@@ -682,11 +682,24 @@ export function createReceiptExtractionService({
         // Fall through to guarded reconstruction or retained manual recovery.
       }
     }
-    if (!interpreted && submission.version === 3 && !submission.issues.some((issue) => issue.reason === "missing-bounds")) {
+    if (!interpreted && (submission.version === 3 || submission.version === 4) && !submission.issues.some((issue) => issue.reason === "missing-bounds")) {
       try {
-        const column = reconstructAndroidPriceColumn({ ...submission, coordinateSystem: "mlkit-image-pixels" });
+        const column = reconstructAndroidPriceColumn({ ...submission, coordinateSystem: "mlkit-image-pixels" }, submission.version);
         if (column?.reviewable) {
           interpreted = buildAndroidColumnReview(column.result, column.priceColumn, draftId, submission.purchasedAt);
+          if (submission.version === 4) {
+            const lines = interpreted.lines;
+            const suspects = lines.filter((line) => isSuspectedReceiptDeposit(line, lines));
+            if (suspects.length === 1) {
+              // No product, alias, quantity or stock effect until explicit classification.
+              const suspect = suspects[0]!;
+              interpreted.parser.version = ANDROID_ROLE_REVIEW_VERSION;
+              interpreted.lines = lines.map((line) => line !== suspect ? line : {
+                id: line.id, sequence: line.sequence, rawText: line.rawText, role: "other",
+                paidAmount: line.paidAmount, sourceRegion: line.sourceRegion, confidence: 0,
+              });
+            }
+          }
         }
       } catch {
         // Inconsistent columns, quantities or totals require manual recovery.

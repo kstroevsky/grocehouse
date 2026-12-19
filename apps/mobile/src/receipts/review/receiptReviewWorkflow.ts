@@ -1,5 +1,5 @@
 import type { ReceiptLineCandidate } from "@groceries/domain";
-import type { ReceiptLineQuantityCorrection, ReceiptReviewControlPressAction } from "@groceries/contracts";
+import type { ReviewedReceiptRole, ReceiptLineQuantityCorrection, ReceiptReviewControlPressAction } from "@groceries/contracts";
 import type {
   ExternalProductCandidate,
   ProductDetail,
@@ -117,6 +117,7 @@ export function createReceiptReviewWorkflow(runtime: ReceiptReviewWorkflowRuntim
     line: ReceiptLineCandidate,
     paidMinor: number,
     textEntryCharacters: number,
+    reviewedRole?: ReviewedReceiptRole,
   ): Promise<void> {
     const context = activeContext(runtime);
     if (!context) return;
@@ -124,6 +125,7 @@ export function createReceiptReviewWorkflow(runtime: ReceiptReviewWorkflowRuntim
       draftId: context.draftId,
       lineId: line.id,
       paidMinor,
+      ...(reviewedRole ? { reviewedRole } : {}),
       textEntryCharacters,
       reviewRevision: context.draft.reviewRevision,
     });

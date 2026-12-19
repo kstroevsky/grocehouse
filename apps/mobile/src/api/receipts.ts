@@ -1,4 +1,4 @@
-import type { CreateManualReceiptDraftRequest, ReceiptLineQuantityCommand, ReceiptReviewControlPressAction } from "@groceries/contracts";
+import type { ReviewedReceiptRole, CreateManualReceiptDraftRequest, ReceiptLineQuantityCommand, ReceiptReviewControlPressAction } from "@groceries/contracts";
 import { mobileRequestHeaders } from "../household/requestIdentity";
 import { API_BASE, requestJson, requestMobileResponseJson } from "./request";
 import type { ConfirmDraftResult, ExternalProductCandidate, ProductDetail, RecoveryPhoto, ReviewDraft } from "./types";
@@ -263,6 +263,7 @@ export async function updateDraftLineAmount(
   operationId?: string,
   eventAt?: string,
   textEntryCharacters?: number,
+  reviewedRole?: ReviewedReceiptRole,
 ): Promise<ReviewDraft> {
   const result = await requestJson<{ draft: ReviewDraft }>(
     `/receipt-drafts/${encodeURIComponent(draft.id)}/lines/${encodeURIComponent(lineId)}`,
@@ -270,6 +271,7 @@ export async function updateDraftLineAmount(
       method: "PATCH",
       body: JSON.stringify({
         paidMinor,
+        ...(reviewedRole ? { reviewedRole } : {}),
         ...(textEntryCharacters !== undefined ? { textEntryCharacters } : {}),
         ...(operationId ? { operationId, reviewRevision: draft.reviewRevision, ...(eventAt ? { eventAt } : {}) } : {}),
       }),

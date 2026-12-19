@@ -576,3 +576,18 @@ test("suggestions do not expose unavailable catalog entries", () => {
   renderIdentitySection(undefined, { ...line, suggestedProductId: "unavailable" }, [], jest.fn(), false);
   expect(screen.queryByText(/Similar label at this retailer/)).toBeNull();
 });
+
+test.each(["deposit", "stock"] as const)("uncertain deposit requires an explicit %s decision and valid price", (role) => {
+  const unknown: ReceiptLineCandidate = { ...line, role: "other", rawText: "Pfardartikel", confidence: 0 };
+  const save = jest.fn(async () => {});
+  render(<ReviewSection title="Review" allowRoleChoice lines={[unknown]} onSaveAmount={save} />);
+  expect(screen.queryByRole("button", { name: "Save Pfardartikel amount" })).toBeNull();
+  const amount = screen.getByLabelText("Amount for Pfardartikel");
+  fireEvent.changeText(amount, "");
+  expect(screen.getByRole("button", { name: "Save as deposit" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Save as stock item" })).toBeDisabled();
+  fireEvent.changeText(amount, "0,50");
+  expect(save).not.toHaveBeenCalled();
+  fireEvent.press(screen.getByRole("button", { name: role === "deposit" ? "Save as deposit" : "Save as stock item" }));
+  expect(save).toHaveBeenCalledWith(unknown, 50, 4, role);
+});

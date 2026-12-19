@@ -726,6 +726,7 @@ test("receipt review replay preserves operation identity, event time, and revisi
     draftId: "draft-1",
     lineId: "line-1",
     paidMinor: 199,
+    reviewedRole: "deposit",
     textEntryCharacters: 5,
     reviewRevision: 5,
   });
@@ -735,6 +736,12 @@ test("receipt review replay preserves operation identity, event time, and revisi
     payload_json: amount.payloadJson,
     payload_hash: amount.payloadHash,
   }), transport);
+
+  const invalid = serializeOutboxPayload({ draftId: "draft-1", lineId: "line-1", paidMinor: 199,
+    reviewRevision: 5, reviewedRole: "discount" });
+  await assert.rejects(dispatchOutboxOperation(row({
+    kind: "receipt_line_amount", payload_json: invalid.payloadJson, payload_hash: invalid.payloadHash,
+  }), transport), /Invalid receipt role/);
 
   const product = serializeOutboxPayload({
     draftId: "draft-1",
@@ -778,6 +785,7 @@ test("receipt review replay preserves operation identity, event time, and revisi
       draftId: "draft-1",
       lineId: "line-1",
       paidMinor: 199,
+      reviewedRole: "deposit",
       textEntryCharacters: 5,
       reviewRevision: 5,
       operationId: "line-amount-operation-1",

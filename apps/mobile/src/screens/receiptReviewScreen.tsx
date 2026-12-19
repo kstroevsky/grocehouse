@@ -2,8 +2,8 @@ import { parseEuroMinorInput } from "../receipts/receiptAmount";
 import { StatusBar } from "expo-status-bar";
 import { useEffect, useRef, useState } from "react";
 import { AppState, Image, ScrollView, Text, TextInput, View } from "react-native";
-import { ANDROID_COLUMN_REVIEW_VERSION, type ReceiptLineCandidate } from "@groceries/domain";
-import type { ReceiptLineQuantityCorrection } from "@groceries/contracts";
+import { ANDROID_ROLE_REVIEW_VERSION, ANDROID_COLUMN_REVIEW_VERSION, type ReceiptLineCandidate } from "@groceries/domain";
+import type { ReviewedReceiptRole, ReceiptLineQuantityCorrection } from "@groceries/contracts";
 import type {
   ExternalProductCandidate,
   ProductDetail,
@@ -65,7 +65,7 @@ export function ReceiptReviewScreen(props: {
     productId: string;
   }) => Promise<boolean>;
   onRejectRecoveryEvidence: (photo: RecoveryPhoto, candidate: RecoveryCandidate) => Promise<boolean>;
-  onSaveReviewedAmount: (line: ReceiptLineCandidate, paidMinor: number, textEntryCharacters: number) => Promise<void>;
+  onSaveReviewedAmount: (line: ReceiptLineCandidate, paidMinor: number, textEntryCharacters: number, reviewedRole?: ReviewedReceiptRole) => Promise<void>;
   onSaveReviewedQuantity: (line: ReceiptLineCandidate, correction: ReceiptLineQuantityCorrection, reviewRevision: number) => Promise<boolean>;
   onSavePrintedTotal: (printedTotalMinor: number, textEntryCharacters: number) => Promise<void>;
   onSavePurchaseDate: (purchasedAt: string) => Promise<void>;
@@ -145,7 +145,7 @@ export function ReceiptReviewScreen(props: {
       <StatusBar style="dark" />
       <ScrollView testID="receipt-review-scroll" style={{ flex: 1 }} contentContainerStyle={styles.content}>
         <Text accessibilityRole="header" style={styles.title}>{props.draft.parser.provider === "manual-entry" ? "Review manual purchase" : "Review receipt"}</Text>
-        {props.draft.parser.version === ANDROID_COLUMN_REVIEW_VERSION ? (
+        {[ANDROID_COLUMN_REVIEW_VERSION, ANDROID_ROLE_REVIEW_VERSION].includes(props.draft.parser.version) ? (
           <Text style={styles.warningText}>
             Check each row against the receipt image. Save each amount, including deposits and discounts. Enter any unknown quantities before approving those items.
           </Text>
@@ -294,6 +294,7 @@ export function ReceiptReviewScreen(props: {
         <ReviewSection
           title="Needs review"
           lines={model.needsReview}
+          allowRoleChoice={props.draft.parser.version === ANDROID_ROLE_REVIEW_VERSION}
           onSaveAmount={props.onSaveReviewedAmount}
           reviewRevision={props.draft.reviewRevision} onSaveQuantity={props.onSaveReviewedQuantity}
           disabled={readOnly}

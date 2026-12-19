@@ -68,7 +68,36 @@ function joinCounts(lines: NativeReceiptOcrLine[], edge: number) {
   return [...lines.filter((line) => !consumed.has(line)), ...groups];
 }
 
-export function reconstructAndroidPriceColumn(native: NativeReceiptOcrResult) {
+// Tax breakdowns and terminal text can resemble prices. Only separate
+// the footer after a unique cash tender and change independently reconcile.
+function cashFooter(lines: NativeReceiptOcrLine[], sum: NativeReceiptOcrLine, height: number) {
+  const box = sum.bounds!;
+  const center = (b: NonNullable<NativeReceiptOcrLine["bounds"]>) => (b.top + b.bottom) / 2;
+  const nearby = lines.filter((l) => l.bounds && center(l.bounds) >= center(box)
+    && center(l.bounds) < center(box) + 4 * height);
+  const marker = (pattern: RegExp) => {
+    const matches = nearby.filter((l) => pattern.test(l.text.trim()) && Math.abs(l.bounds!.left - box.left) < height);
+    return matches.length === 1 ? matches[0]!.bounds : null;
+  };
+  const tender = marker(/^euro$/i);
+  const change = marker(/^rückgeld$/i);
+  if (!tender || !change || center(tender) <= center(box) || center(change) <= center(tender)) return;
+  const read = (label: typeof box) => {
+    const matches = lines.filter((l) => l.bounds && l.bounds.left > box.right
+      && Math.abs(center(l.bounds) - center(label)) < height / 2 && /\d/.test(l.text));
+    const match = matches[0];
+    if (matches.length !== 1 || !match || !/^\d{1,5}[,.]\d{2}$/.test(match.text.trim())) return;
+    return { minor: Number(match.text.trim().replace(/[,.]/, "")), y: center(match.bounds!) };
+  };
+  const amount = read(box), paid = read(tender), returned = read(change);
+  if (!amount || !paid || !returned || amount.minor <= 0 || paid.minor - returned.minor !== amount.minor
+    || amount.y >= paid.y || paid.y >= returned.y) return;
+  const tax = lines.find(({ text, bounds }) => /^steuer(?:\s*%)?$/i.test(text.trim()) && bounds
+    && bounds.top >= change.bottom && bounds.top <= change.bottom + 2 * height);
+  return tax?.bounds?.top;
+}
+
+export function reconstructAndroidPriceColumn(native: NativeReceiptOcrResult, version: 3 | 4 = 4) {
   const headers = native.lines.filter((l) => /^(?:pre[ij]s\s+)?EUR$/i.test(l.text.trim()) && l.bounds && l.bounds.left > native.imageWidth / 2);
   const sums = native.lines.filter((l) => /^summee?$/i.test(l.text.trim()) && l.bounds);
   if (sums.length !== 1) return;
@@ -103,11 +132,19 @@ export function reconstructAndroidPriceColumn(native: NativeReceiptOcrResult) {
   const { result, issues } = normalizeNativeReceiptOcr({ ...native, lines });
   // An unexplained mixed price or missing location stays in recovery. A
   // decimal volume in a label and a tax suffix on one price can be reviewed.
+  const footerStart = version === 4 ? cashFooter(native.lines, sum, height) : undefined;
   const reviewable = native.lines.every((line) => line.bounds && (line.bounds.top > sum.bounds!.bottom || !line.elements.length
     || line.elements.map((e) => e.text.trim()).join(" ") === line.text.trim()))
     && issues.every((issue) => {
       const line = lines.find((l) => l.id === issue.lineId);
       if (!line?.bounds || issue.reason !== "ambiguous-amount") return false;
+      if (footerStart !== undefined && line.bounds.top >= footerStart) {
+        // A reconciled tender is not permission to discard arbitrary prices.
+        const text = line.text.trim();
+        return /^[AB]\s*\d+[,.]\d{2}%$/i.test(text)
+          || /^Datum:\s*\d{2}\.\d{2}\.\d{2,4}\s+Zeit:\s*\d{2}:\d{2}:\d{2}\s+Bon:\s*\d+$/i.test(text)
+          || /^\d+[,.]\d{2}\s+EUR\s+gespart\.?$/i.test(text);
+      }
       if (line.bounds.left >= edge) return /^-?\d+[,.]\d{2} [AB][#W]?$/i.test(line.text);
       return /^[^,.]*\d+[,.]\d{2}(?:ml|kg|l|g|\.)$/i.test(line.text);
     });

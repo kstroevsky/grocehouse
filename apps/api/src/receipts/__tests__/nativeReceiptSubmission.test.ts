@@ -316,3 +316,84 @@ test("v3 column recovery holds every amount and unknown quantities across replay
   const effects = await db.query("SELECT (SELECT count(*)::int FROM purchases) purchases, (SELECT count(*)::int FROM stock_lots) lots, (SELECT count(*)::int FROM receipt_drafts) drafts");
   assert.deepEqual(effects.rows[0], { purchases: 1, lots: 2, drafts: 1 });
 });
+
+test("cash footer recovery requires explicit scoped deposit or stock classification before approval", async (t) => {
+  const db = await createTestDatabase();
+  const root = await mkdtemp(join(tmpdir(), "groceries-cash-"));
+  const app = Fastify();
+  t.after(async () => { await app.close(); await db.close(); await rm(root, { recursive: true, force: true }); });
+  await app.register(multipart);
+  registerP1Routes(app, db, createNodeP1RouteDependencies({ receiptMediaStore: createLocalReceiptMediaStore(root) }, {}, "linux"));
+  await app.ready();
+
+  function token(text: string, left: number, top: number) {
+    return { id: `box-${left}-${top}`, text, confidence: 1, elements: [],
+      bounds: { left, top, right: left + 110, bottom: top + 36 } };
+  }
+  async function send(intakeId: string, version: 3 | 4, change = "0,50", footer = "A 19,00%") {
+    const lines = [
+      token("Markt", 100, 40), token("EUR", 750, 150),
+      token("Pfardartikel", 100, 250), token("0,25", 750, 250),
+      token("Pfand", 100, 380), token("0,25", 750, 380),
+      token("Brot", 100, 500), token("2,00", 750, 500),
+      token("SUMME", 100, 600), token("2,50", 750, 600),
+      token("Euro", 100, 650), token("3,00", 750, 650),
+      token("Rückgeld", 100, 700), token(change, 750, 700),
+      token("Steuer %", 100, 750), token(footer, 100, 800),
+    ];
+    const { result, issues } = normalizeNativeReceiptOcr({
+      coordinateSystem: "mlkit-image-pixels", imageWidth: 1000, imageHeight: 1000, rotationDegrees: 0, lines,
+    });
+    const data = submission({ version, intakeId, lines, issues,
+      normalized: { ...result, provider: "android-mlkit-latin", capturedAt: undefined },
+      observationSha256: sha(Buffer.from(canonicalNormalizedReceiptOcrJson(result))) });
+    const part = form(data);
+    return app.inject({ method: "POST", url: "/receipt-drafts/from-observations",
+      headers: { "content-type": part.contentType }, payload: part.body });
+  }
+  assert.equal((await send("cash-legacy", 3)).statusCode, 422);
+  assert.equal((await send("cash-conflict", 4, "0,51")).statusCode, 422);
+  assert.equal((await send("cash-extra-price", 4, "0,50", "A 19,00")).statusCode, 422);
+  for (const reviewedRole of ["deposit", "stock"] as const) {
+    const id = "cash-review-" + reviewedRole;
+    const created = await send(id, 4);
+    assert.equal(created.statusCode, 200, created.body);
+    const draft = created.json().draft;
+    const [unknown, deposit] = draft.lines;
+    assert.equal(unknown.role, "other");
+    assert.equal(unknown.productId, undefined);
+    assert.equal(unknown.acquisitionQuantity, undefined);
+    const url = `/receipt-drafts/${encodeURIComponent(draft.id)}`;
+    const edit = (lineId: string, payload: Record<string, unknown>) => app.inject({
+      method: "PATCH", url: `${url}/lines/${encodeURIComponent(lineId)}`, payload: { paidMinor: 25, ...payload },
+    });
+    const guard = { reviewRevision: draft.reviewRevision, operationId: "resolve-" + id };
+    assert.equal((await edit(unknown.id, {})).statusCode, 409);
+    assert.equal((await edit(unknown.id, guard)).statusCode, 409);
+    assert.equal((await edit(unknown.id, { reviewedRole })).statusCode, 409);
+    assert.equal((await edit(deposit.id, { ...guard, reviewedRole })).statusCode, 409);
+    assert.equal((await edit(unknown.id, { ...guard, reviewedRole: "discount" })).statusCode, 400);
+    assert.equal((await edit(unknown.id, { ...guard, reviewedRole, reviewRevision: draft.reviewRevision + 1 })).statusCode, 409);
+    const result = await edit(unknown.id, { ...guard, reviewedRole });
+    assert.equal(result.statusCode, 200, result.body);
+    assert.deepEqual((await edit(unknown.id, { ...guard, reviewedRole })).json(), result.json());
+    const changed = reviewedRole === "deposit" ? "stock" : "deposit";
+    assert.equal((await edit(unknown.id, { ...guard, reviewedRole: changed })).statusCode, 409);
+    const restored = (await send(id, 4)).json().draft;
+    assert.equal(restored.lines[0].role, reviewedRole);
+    assert.equal((await edit(unknown.id, { operationId: "second-" + id, reviewRevision: restored.reviewRevision,
+      reviewedRole: changed })).statusCode, 409);
+    assert.equal(restored.productMatchRevision, draft.productMatchRevision + 1);
+    assert.equal(restored.lines[0].productId, undefined);
+    assert.equal(restored.lines[0].acquisitionQuantity, undefined);
+    if (reviewedRole === "stock") {
+      const unsafe = await app.inject({ method: "POST", url: `${url}/confirm`, payload: {
+        operationId: "unsafe-cash-stock", reviewRevision: restored.reviewRevision,
+        productMatchRevision: restored.productMatchRevision, lineIds: [unknown.id],
+      } });
+      assert.equal(unsafe.statusCode, 409);
+    }
+  }
+  const effects = await db.query("SELECT (SELECT count(*)::int FROM purchases) purchases, (SELECT count(*)::int FROM stock_lots) lots");
+  assert.deepEqual(effects.rows[0], { purchases: 0, lots: 0 });
+});

@@ -133,6 +133,7 @@ export const resolveDuplicateReviewRequestSchema = z.object({
 export type ResolveDuplicateReviewRequest = z.infer<typeof resolveDuplicateReviewRequestSchema>;
 
 export const updateDraftLineRequestSchema = z.object({
+  reviewedRole: z.enum(["stock", "deposit"]).optional(),
   paidMinor: z.number().int(),
   textEntryCharacters: z.number().int().nonnegative().max(64).optional(),
   ...receiptReviewMutationGuardShape,
@@ -141,6 +142,7 @@ export const updateDraftLineRequestSchema = z.object({
   { message: "operationId and reviewRevision must be provided together", path: ["operationId"] },
 );
 
+export type ReviewedReceiptRole = NonNullable<z.infer<typeof updateDraftLineRequestSchema>["reviewedRole"]>;
 export type UpdateDraftLineRequest = z.infer<typeof updateDraftLineRequestSchema>;
 
 const correctedReceiptQuantitySchema = quantitySchema.refine(({ value, unit }) =>

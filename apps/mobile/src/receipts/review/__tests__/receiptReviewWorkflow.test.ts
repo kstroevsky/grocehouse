@@ -604,3 +604,13 @@ test("quantity correction rejects a stale editor revision before queueing", asyn
   assert.equal(h.updatedDrafts.length, 1);
   assert.deepEqual(h.messages, ["Corrected quantity for MILK"]);
 });
+
+test("the pending amount edit keeps the explicit deposit decision and revision", async () => {
+  const h = harness();
+  await createReceiptReviewWorkflow(h.runtime).saveReviewedAmount({ ...line(), role: "other" }, 50, 0, "deposit");
+  assert.deepEqual(h.reviewCalls, [{
+    kind: "receipt_line_amount",
+    payload: { draftId: "draft-a", lineId: "line-a", paidMinor: 50, textEntryCharacters: 0,
+      reviewRevision: 2, reviewedRole: "deposit" },
+  }]);
+});
