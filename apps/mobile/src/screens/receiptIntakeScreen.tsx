@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { StatusBar } from "expo-status-bar";
 import { Image, ScrollView, Text, View } from "react-native";
 import type { ManualReceiptEvidence } from "../offline/outbox";
@@ -7,6 +7,9 @@ import { ManualPurchaseForm } from "../receipts/intake/manualPurchaseForm";
 import type { ReceiptSessionRow } from "../localDb";
 import { Button } from "../ui/appControls";
 import { styles } from "../ui/appStyles";
+import type { NativeReceiptOcrResult } from "../../modules/receipt-ocr";
+import { normalizeNativeReceiptOcr } from "../receipts/intake/normalizeNativeReceiptOcr";
+import { buildReceiptDraftFromOcrResult } from "@groceries/domain";
 
 export function ReceiptIntakeScreen(props: {
   session: ReceiptSessionRow | null;
@@ -23,15 +26,75 @@ export function ReceiptIntakeScreen(props: {
   onChooseImage: () => void;
   onRestoreSource: () => void;
   onBack: () => void;
+  showLocalOcrQa?: boolean;
+  onPreviewLocalOcr?: (uri: string) => Promise<NativeReceiptOcrResult>;
 }) {
   const [manualOpen, setManualOpen] = useState(false);
   const [recoveryFormSession, setRecoveryFormSession] = useState<string | null>(null);
+  const [localOcrPreview, setLocalOcrPreview] = useState<{
+    result: NativeReceiptOcrResult;
+    interpretation: string;
+  } | null>(null);
+  const [localOcrError, setLocalOcrError] = useState<string | null>(null);
+  const [localOcrBusy, setLocalOcrBusy] = useState(false);
+  const localOcrGeneration = useRef(0);
   const sourceIdentity = props.session?.status === "selected"
     ? JSON.stringify([props.session.id, props.session.source_uri, props.session.source_name])
     : null;
   const recoveryOpen = sourceIdentity !== null && recoveryFormSession === sourceIdentity;
   const pendingRecovery = props.session?.status === "selected" && Boolean(props.session.pending_manual_recovery);
   const manualSession = props.session && isManualReceiptSource(props.session.source_uri);
+
+  useEffect(() => {
+    localOcrGeneration.current += 1;
+    setLocalOcrPreview(null);
+    setLocalOcrError(null);
+    setLocalOcrBusy(false);
+  }, [sourceIdentity]);
+
+  useEffect(() => () => {
+    localOcrGeneration.current += 1;
+  }, []);
+
+  async function previewLocalOcr(): Promise<void> {
+    const session = props.session;
+    if (!session || !props.onPreviewLocalOcr || !props.sourceAvailable || localOcrBusy) return;
+    const generation = ++localOcrGeneration.current;
+    setLocalOcrBusy(true);
+    setLocalOcrPreview(null);
+    setLocalOcrError(null);
+    try {
+      const result = await props.onPreviewLocalOcr(session.source_uri);
+      if (generation === localOcrGeneration.current) {
+        let interpretation: string;
+        try {
+          const interpreted = normalizeNativeReceiptOcr(result);
+          const summary = `${interpreted.result.observations.length} positioned parser observations · ${interpreted.issues.length} unresolved geometry/amount issues`;
+          if (interpreted.issues.length > 0) {
+            interpretation = `${summary} · manual review required`;
+          } else {
+            try {
+              // Diagnostic parse only. This never saves a draft or changes stock.
+              const candidate = buildReceiptDraftFromOcrResult(interpreted.result, `qa:${session.id}`);
+              interpretation = `${summary} · ${candidate.lines.length} provisional purchase lines · explicit review required`;
+            } catch (error) {
+              interpretation = `${summary} · parser cannot reconcile receipt · ${error instanceof Error ? error.message : 'manual review required'}`;
+            }
+          }
+        } catch (error) {
+          interpretation = `Parser evidence unavailable · ${error instanceof Error ? error.message : 'invalid geometry'}`;
+        }
+        if (generation === localOcrGeneration.current) setLocalOcrPreview({ result, interpretation });
+      }
+    } catch (error) {
+      if (generation === localOcrGeneration.current) {
+        setLocalOcrError(error instanceof Error ? error.message : "Local OCR preview failed");
+      }
+    } finally {
+      if (generation === localOcrGeneration.current) setLocalOcrBusy(false);
+    }
+  }
+
   return (
     <View style={styles.screen}>
       <StatusBar style="dark" />
@@ -62,7 +125,48 @@ export function ReceiptIntakeScreen(props: {
             )}
             <Text style={styles.subtitle}>{props.session.source_name}</Text>
             <Text style={styles.note}>Local receipt OCR with explicit review before purchase confirmation</Text>
-            <Button label={props.busy ? "Analyzing receipt…" : "Analyze receipt"} onPress={props.onAnalyze} disabled={props.busy || !props.sourceAvailable} />
+            <Button label={props.busy ? "Analyzing receipt…" : "Analyze receipt"} onPress={props.onAnalyze} disabled={props.busy || localOcrBusy || !props.sourceAvailable} />
+            {props.showLocalOcrQa && props.onPreviewLocalOcr ? (
+              <Button
+                label={localOcrBusy ? "Recognizing locally…" : "Preview local OCR (QA)"}
+                secondary
+                onPress={() => void previewLocalOcr()}
+                disabled={props.busy || localOcrBusy || !props.sourceAvailable}
+              />
+            ) : null}
+            {props.showLocalOcrQa && (localOcrBusy || localOcrError || localOcrPreview) ? (
+              <View style={styles.card}>
+                <Text style={styles.strong}>Local OCR preview (QA only)</Text>
+                <Text style={styles.note}>This local preview is read-only. It does not create a receipt draft or change stock.</Text>
+                {localOcrBusy ? <Text style={styles.note}>Recognizing the retained image on this device…</Text> : null}
+                {localOcrError ? <Text accessibilityRole="alert" style={styles.error}>{localOcrError}</Text> : null}
+                {localOcrPreview ? (
+                  <>
+                    <Text style={styles.note}>
+                      {localOcrPreview.result.engine} · {localOcrPreview.result.imageWidth} × {localOcrPreview.result.imageHeight} px · rotation {localOcrPreview.result.rotationDegrees}° · {localOcrPreview.result.lines.length} lines
+                    </Text>
+                    <Text style={styles.note}>{localOcrPreview.interpretation}</Text>
+                    {localOcrPreview.result.lines.map((line) => (
+                      <View key={line.id}>
+                        <Text style={styles.strong}>{line.text || "(empty line)"}</Text>
+                        <Text style={styles.note}>
+                          Line box {line.bounds
+                            ? `${line.bounds.left}, ${line.bounds.top}, ${line.bounds.right}, ${line.bounds.bottom}`
+                            : "unavailable"} · confidence {line.confidence === null ? "unknown" : line.confidence.toFixed(2)}
+                        </Text>
+                        {line.elements.map((element) => (
+                          <Text key={element.id} style={styles.note}>
+                            ↳ {element.text} · box {element.bounds
+                              ? `${element.bounds.left}, ${element.bounds.top}, ${element.bounds.right}, ${element.bounds.bottom}`
+                              : "unavailable"} · confidence {element.confidence === null ? "unknown" : element.confidence.toFixed(2)}
+                          </Text>
+                        ))}
+                      </View>
+                    ))}
+                  </>
+                ) : null}
+              </View>
+            ) : null}
             {props.session.status === "selected" && props.onCheckManualRecovery ? (
               <Button label="Enter failed receipt manually" secondary disabled={props.busy || !props.databaseReady} onPress={async () => {
                 if (sourceIdentity && await props.onCheckManualRecovery?.()) setRecoveryFormSession(sourceIdentity);
@@ -80,8 +184,8 @@ export function ReceiptIntakeScreen(props: {
         )}
         {props.session && !manualSession && !pendingRecovery && !recoveryOpen ? (
           <>
-            <Button label="Take another receipt photo" secondary onPress={props.onTakePhoto} disabled={props.busy || !props.databaseReady} />
-            <Button label="Choose another receipt image" secondary onPress={props.onChooseImage} disabled={props.busy || !props.databaseReady} />
+              <Button label="Take another receipt photo" secondary onPress={props.onTakePhoto} disabled={props.busy || localOcrBusy || !props.databaseReady} />
+              <Button label="Choose another receipt image" secondary onPress={props.onChooseImage} disabled={props.busy || localOcrBusy || !props.databaseReady} />
           </>
         ) : null}
         <Button label="Back to Kitchen" secondary onPress={props.onBack} />

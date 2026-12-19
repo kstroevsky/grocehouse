@@ -4475,6 +4475,176 @@ test("receipt intake offers source recovery and blocks analysis when retained me
   expect(onAnalyze).not.toHaveBeenCalled();
 });
 
+test("receipt intake keeps the local OCR preview hidden by default", () => {
+  render(
+    <ReceiptIntakeScreen
+      onSubmitManual={jest.fn()}
+      onRetryManual={jest.fn()}
+      session={receiptSessionForRender()}
+      sourceAvailable
+      busy={false}
+      databaseReady
+      message={null}
+      error={null}
+      onAnalyze={jest.fn()}
+      onTakePhoto={jest.fn()}
+      onChooseImage={jest.fn()}
+      onRestoreSource={jest.fn()}
+      onBack={jest.fn()}
+      onPreviewLocalOcr={jest.fn()}
+    />,
+  );
+
+  expect(screen.queryByRole("button", { name: "Preview local OCR (QA)" })).toBeNull();
+});
+
+test("receipt intake QA preview shows native text and geometry without submitting a purchase", async () => {
+  const session = receiptSessionForRender();
+  const onAnalyze = jest.fn();
+  const onPreviewLocalOcr = jest.fn(async () => ({
+    engine: "mlkit-latin-bundled" as const,
+    imageWidth: 1200,
+    imageHeight: 1800,
+    rotationDegrees: 0,
+    coordinateSystem: "mlkit-image-pixels" as const,
+    lines: [{
+      id: "line-1",
+      text: "Bio Äpfel",
+      bounds: { left: 100, top: 120, right: 310, bottom: 150 },
+      corners: null,
+      confidence: 0.91,
+      elements: [{
+        id: "line-1-element-1",
+        text: "Bio",
+        bounds: { left: 100, top: 120, right: 160, bottom: 150 },
+        corners: null,
+        confidence: 0.94,
+      }],
+    }],
+  }));
+
+  render(
+    <ReceiptIntakeScreen
+      onSubmitManual={jest.fn()}
+      onRetryManual={jest.fn()}
+      session={session}
+      sourceAvailable
+      busy={false}
+      databaseReady
+      message={null}
+      error={null}
+      onAnalyze={onAnalyze}
+      onTakePhoto={jest.fn()}
+      onChooseImage={jest.fn()}
+      onRestoreSource={jest.fn()}
+      onBack={jest.fn()}
+      showLocalOcrQa
+      onPreviewLocalOcr={onPreviewLocalOcr}
+    />,
+  );
+
+  await act(async () => {
+    fireEvent.press(screen.getByRole("button", { name: "Preview local OCR (QA)" }));
+  });
+
+  expect(onPreviewLocalOcr).toHaveBeenCalledWith(session.source_uri);
+  expect(screen.getByText("Local OCR preview (QA only)")).toBeTruthy();
+  expect(screen.getByText("This local preview is read-only. It does not create a receipt draft or change stock.")).toBeTruthy();
+  expect(screen.getByText("Bio Äpfel")).toBeTruthy();
+  expect(screen.getByText("Line box 100, 120, 310, 150 · confidence 0.91")).toBeTruthy();
+  expect(screen.getByText(/1 positioned parser observations · 0 unresolved geometry\/amount issues · parser cannot reconcile receipt/)).toBeTruthy();
+  expect(screen.getByText("↳ Bio · box 100, 120, 160, 150 · confidence 0.94")).toBeTruthy();
+  expect(onAnalyze).not.toHaveBeenCalled();
+});
+
+test("receipt intake keeps parser status with a full native OCR result", async () => {
+  const nativeLines = Array.from({ length: 130 }, (_, index) => ({
+    id: `native-${index}`,
+    text: `Unmatched receipt line ${index}`,
+    bounds: { left: 20, top: index * 10, right: 700, bottom: index * 10 + 9 },
+    corners: null,
+    confidence: null,
+    elements: [],
+  }));
+  const onPreviewLocalOcr = jest.fn(async () => ({
+    engine: "mlkit-latin-bundled" as const,
+    coordinateSystem: "mlkit-image-pixels" as const,
+    imageWidth: 1200,
+    imageHeight: 1800,
+    rotationDegrees: 0,
+    lines: nativeLines,
+  }));
+  render(<ReceiptIntakeScreen
+    session={receiptSessionForRender()}
+    sourceAvailable
+    busy={false}
+    databaseReady
+    message={null}
+    error={null}
+    onAnalyze={jest.fn()}
+    onSubmitManual={jest.fn()}
+    onRetryManual={jest.fn()}
+    onTakePhoto={jest.fn()}
+    onChooseImage={jest.fn()}
+    onRestoreSource={jest.fn()}
+    onBack={jest.fn()}
+    showLocalOcrQa
+    onPreviewLocalOcr={onPreviewLocalOcr}
+  />);
+
+  await act(async () => fireEvent.press(screen.getByRole("button", { name: "Preview local OCR (QA)" })));
+  expect(screen.getByText(/mlkit-latin-bundled · 1200 × 1800 px · rotation 0° · 130 lines/)).toBeTruthy();
+  expect(screen.getByText(/130 positioned parser observations · 0 unresolved geometry\/amount issues/)).toBeTruthy();
+  expect(screen.getByText("Unmatched receipt line 129")).toBeTruthy();
+});
+
+test("receipt intake ignores a local OCR result after its source changes", async () => {
+  const session = receiptSessionForRender();
+  const result = {
+    engine: "mlkit-latin-bundled" as const,
+    imageWidth: 1200,
+    imageHeight: 1800,
+    rotationDegrees: 0,
+    coordinateSystem: "mlkit-image-pixels" as const,
+    lines: [],
+  };
+  let resolvePreview: ((value: typeof result) => void) | undefined;
+  const onPreviewLocalOcr = jest.fn(() => new Promise<typeof result>((resolve) => {
+    resolvePreview = resolve;
+  }));
+  const props = {
+    onSubmitManual: jest.fn(),
+    onRetryManual: jest.fn(),
+    sourceAvailable: true,
+    busy: false,
+    databaseReady: true,
+    message: null,
+    error: null,
+    onAnalyze: jest.fn(),
+    onTakePhoto: jest.fn(),
+    onChooseImage: jest.fn(),
+    onRestoreSource: jest.fn(),
+    onBack: jest.fn(),
+    showLocalOcrQa: true,
+    onPreviewLocalOcr,
+  };
+  const view = render(<ReceiptIntakeScreen {...props} session={session} />);
+
+  fireEvent.press(screen.getByRole("button", { name: "Preview local OCR (QA)" }));
+  await waitFor(() => expect(onPreviewLocalOcr).toHaveBeenCalledWith(session.source_uri));
+
+  const replacement = {
+    ...session,
+    source_uri: `${session.source_uri}.replacement`,
+    source_name: "replacement-receipt.jpg",
+  };
+  view.rerender(<ReceiptIntakeScreen {...props} session={replacement} />);
+  await act(async () => resolvePreview?.(result));
+
+  expect(screen.queryByText("Local OCR preview (QA only)")).toBeNull();
+  expect(screen.queryByText("Recognizing the retained image on this device…")).toBeNull();
+});
+
 test("failed receipt manual entry follows preflight and stays bound to its retained source", async () => {
   const session = receiptSessionForRender();
   const check = jest.fn(async () => false);
