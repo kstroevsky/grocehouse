@@ -169,3 +169,36 @@ revocation observed online before the next offline startup. An offline
 device cannot learn of a new revocation until it reconnects. Expired and
 malformed records were exercised in software. Offline restoration remains
 disabled by default.
+
+## Mi A3 to S22 Ultra transfer and repeat shop
+
+The S22 Ultra (SM-S908E) received the Mi A3 V5 archive identified above
+(`5936375d…e8f04c`). The SHA-256 matched after the copy. A fresh isolated
+`ocrbytesqa` installation used the same PNG-preservation APK identified above
+(`18c0eed8…6d1c4c`). A new disposable PGlite database on port 4399 used
+legacy QA access, with no external inference configured.
+
+One import chunk restored the pending receipt. After restart the destination
+submitted the original JPEG evidence once. The server dropped the successful
+reply. A second restart fetched intake status and the authoritative draft
+without repeating the upload. The destination JPEG digest matched the
+archive. This part exercised replay of Mi A3 observations on Samsung.
+
+The tester explicitly selected New for MILCH and BROT. Both prices remained
+held. The following counts were observed on the destination.
+
+| Checkpoint | Purchases | Lots | Movements | Prices | Aliases |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Both product identities selected | 0 | 0 | 0 | 0 | 0 |
+| MILCH €1.00 reviewed and approved | 1 | 1 | 1 | 1 | 1 |
+| Restart, BROT €2.00 reviewed and approved | 1 | 2 | 2 | 2 | 2 |
+| Final restart | 1 | 2 | 2 | 2 | 2 |
+
+The Samsung then recognized a new synthetic EDEKA PNG with the same labels
+and changed prices. Its 28,422 bytes matched server media, SHA-256
+`78f09b14d90468adb9c7c055156ebcb3daa5b84038decbb00dc7008649da6191`.
+The two labels matched their saved products without manual selection.
+MILCH €1.10 and BROT €2.20 reconciled at €3.30. Both amounts still required
+review. The second draft left ledger and alias counts unchanged. These
+related synthetic inputs cannot establish accuracy or effort on real trips.
+Private artifacts are under `submitqa/transfer/s22transfer/`.
