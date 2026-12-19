@@ -85,3 +85,46 @@ checks ran in software. The prior S22 Ultra results cover local preview only.
 The next device check is a pending transfer with interrupted import and a
 lost successful reply. Keep ordinary native submission disabled pending
 those checks, real receipt evaluation and independent household scoring.
+
+## Interrupted V5 transfer and lost OCR response on Mi A3
+
+Two isolated release installations on the same handset used independent
+PGlite databases and media stores. Both builds used the prior submission
+bundle with the Android producer enabled and USB loopback port 4397. The
+source and destination servers listened on ports 4398 and 4399 respectively.
+The source app was stopped before switching the tunnel. This exercised
+application isolation on one phone, with legacy test access and no extractor.
+
+| Package suffix | APK SHA-256 |
+| --- | --- |
+| ocrsourceqa | `9fe3fbc8c20ea0ce28df593f13bc289d94676cd12cc43d0ef5edd2725a95ae77` |
+| ocrtargetqa | `e07907e48d0dfe07673f9facd9571a669e94f4d51418217910246922164677a6` |
+
+The source queued the synthetic receipt offline. A V5 export held one
+`receipt_native_create` with seven native lines, zero normalization issues
+and a 57,032-byte JPEG. The archive was 84,749 bytes with SHA-256
+`5936375db654bd2b64c7b1081b4f2ab35a013a72feaabd07ce7a30cfc1e8f04c`.
+The original archive and its Downloads copy matched. The embedded media,
+command image digest and destination media matched the retained JPEG above.
+
+The test server dropped three successful import-finalization responses.
+After force-stop and relaunch, Resume import reused the staged upload.
+The server received one chunk PUT overall. The fourth finalization returned
+three existing records and zero new records. The app restored the pending
+receipt. After an intake lookup returned 404, the server accepted the native
+submission and dropped its successful reply. The phone showed a queued
+retry. After another force-stop and launch, the app looked up the accepted
+intake and reopened review. Only one observation POST reached the server.
+
+| Destination after each step | Drafts | Attempts | Purchases | Lots | Movements | Price observations |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Interrupted import | 0 | 0 | 0 | 0 | 0 | 0 |
+| Lost OCR reply | 1 | 1 | 0 | 0 | 0 | 0 |
+| Reviewed and approved MILCH | 1 | 1 | 1 | 1 | 1 | 1 |
+| Restarted, approved BROT and restarted again | 1 | 1 | 1 | 2 | 2 | 2 |
+
+The source ledger remained empty. Both products were provisional, so the
+zero alias rows do not establish learning for resolved products. Cross-phone
+transfer, authenticated offline startup and real shop accuracy remain open.
+Private evidence is under `submitqa/transfer/`. This test preceded the
+change to preserve supported picker bytes.
