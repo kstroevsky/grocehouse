@@ -1,5 +1,5 @@
 import { normalizeNativeReceiptOcr } from "@groceries/contracts";
-import { buildReceiptDraftFromOcrResult, type ReceiptLineCandidate } from "@groceries/domain";
+import { buildReceiptDraftFromOcrResult, isSuspectedReceiptDeposit, type ReceiptLineCandidate } from "@groceries/domain";
 import type { NativeReceiptOcrResult } from "../../../modules/receipt-ocr";
 import { previewPriceColumn } from "./previewPriceColumn";
 import { euro, quantity } from "../../ui/displayFormatting";
@@ -87,8 +87,7 @@ export function previewNativeReceipt(native: NativeReceiptOcrResult, sessionId: 
     }
   }
   const rows = lines.map((line) => {
-    const possibleDeposit = line.role === "stock" && /^pf.*artikel$/i.test(line.rawText)
-      && lines.some((other) => other.role === "deposit" && other.paidAmount.minor * (line.acquisitionQuantity?.value ?? 1) === line.paidAmount.minor);
+    const possibleDeposit = isSuspectedReceiptDeposit(line, lines);
     const acquired = line.acquisitionQuantity;
     const role = possibleDeposit ? "check possible deposit" : line.role;
     return `${line.sequence}. ${line.rawText} · ${role}${acquired && !possibleDeposit ? " · " + quantity(acquired.value, acquired.unit) : ""} · ${euro(line.paidAmount.minor)}`;

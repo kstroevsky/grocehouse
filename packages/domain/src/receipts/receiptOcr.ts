@@ -103,6 +103,16 @@ function lineRole(rawText: string): ReceiptLineRole {
   return "stock";
 }
 
+type DepositEvidence = Pick<ReceiptLineCandidate, "role" | "rawText" | "paidAmount" | "acquisitionQuantity">;
+
+// Corroboration is a reason to stop for review, never a product assignment.
+export function isSuspectedReceiptDeposit(line: DepositEvidence, lines: readonly DepositEvidence[]): boolean {
+  if (line.role !== "stock" || !/^pf.*artikel$/iu.test(line.rawText.replace(/\s+/g, ""))) return false;
+  const count = line.acquisitionQuantity?.value ?? 1;
+  return lines.some((other) => other.role === "deposit" && other.paidAmount.minor > 0
+    && other.paidAmount.minor * count === line.paidAmount.minor);
+}
+
 function sourceRegion(observation: NormalizedReceiptOcrObservation): SourceRegion {
   return {
     page: observation.page ?? 0,
@@ -591,6 +601,19 @@ export function buildReceiptDraftFromOcrResult(
   });
 
   const computed = lines.reduce((sumValue, line) => sumValue + line.paidAmount.minor, 0);
+  // On tilted Android scans the total can align with the last label.
+  // Never subtract a suspected total or invent a replacement price.
+  const last = lines.at(-1);
+  if (result.provider === "android-mlkit-latin" && !printedTotal && last
+    && last.paidAmount.minor > 0 && computed === 2 * last.paidAmount.minor) {
+    const footer = findReceiptTotalLabel(result.observations);
+    const repeated = footer && result.observations.filter((o) =>
+      o.x > footer.observation.x + footer.observation.width
+      && Math.abs(middleY(o) - middleY(footer.observation)) <= 0.03
+      && /^\d+[,.] *\d{2}$/.test(o.text.trim())
+      && parseSingleMoney(o.text).minor === last.paidAmount.minor);
+    if (repeated && repeated.length >= 2) throw new Error("Possible printed total in the final item row");
+  }
   if (printedTotal && computed !== printedTotal.minor) {
     throw new Error(`OCR lines total ${computed} cents but printed total is ${printedTotal.minor} cents`);
   }
@@ -601,7 +624,10 @@ export function buildReceiptDraftFromOcrResult(
     purchasedAt: confirmedPurchasedAt ?? printedPurchaseTime(result.observations) ?? parsedCaptureTime(result.capturedAt),
     currency: "EUR",
     printedTotal: printedTotal ? { minor: printedTotal.minor, currency: "EUR" } : null,
-    parser: { provider: result.provider, version: RECEIPT_OCR_PARSER_VERSION },
+    parser: {
+      provider: result.provider,
+      version: result.provider === "android-mlkit-latin" ? "android-ordered-columns-v6" : RECEIPT_OCR_PARSER_VERSION,
+    },
     lines,
   };
 }

@@ -252,3 +252,23 @@ test("price-column diagnostics require independent total evidence and cannot ret
     ...result, observations: [...result.observations, { ...result.observations[2]!, text: "3,50" }],
   }, 0.7), /requires a printed total/);
 });
+
+test("Android rejects a doubled basket when a repeated footer amount is paired as an item", () => {
+  const box = (text: string, x: number, y: number) => ({ text, x, y, width: 0.1, height: 0.01, confidence: 0.5 });
+  const result = {
+    provider: "android-mlkit-latin", coordinateSystem: "normalized-bottom-left" as const,
+    observations: [
+      box("EUR", 0.7, 0.8), box("Milk", 0.1, 0.6), box("1,50 A", 0.7, 0.6),
+      box("Bag", 0.1, 0.23), box("1,50", 0.7, 0.22),
+      box("Sume", 0.1, 0.2), box("1,50", 0.7, 0.19), box("Kartenzahlung", 0.1, 0.17),
+    ],
+  };
+  assert.throws(() => buildReceiptDraftFromOcrResult(result, "draft"), /printed total in the final item/);
+  const control = structuredClone(result);
+  control.observations[4]!.text = "1,50 B";
+  control.observations[6]!.text = "3,00";
+  const draft = buildReceiptDraftFromOcrResult(control, "draft");
+  assert.equal(draft.lines.length, 2);
+  assert.equal(draft.parser.version, "android-ordered-columns-v6");
+  assert.equal(draft.printedTotal, null);
+});

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { buildReceiptDraftFromOcrResult, evaluateReceiptIntegrity, type ReceiptDraft } from "@groceries/domain";
+import { buildReceiptDraftFromOcrResult, evaluateReceiptIntegrity, isSuspectedReceiptDeposit, type ReceiptDraft } from "@groceries/domain";
 import { canonicalNormalizedReceiptOcrJson, type AndroidReceiptObservationSubmission } from "@groceries/contracts";
 import type { AccessContext } from "../household/accessContext.js";
 import { householdScopedId } from "../household/accessContext.js";
@@ -683,7 +683,8 @@ export function createReceiptExtractionService({
         interpreted.lines = interpreted.lines.map((line) => ({
           ...line, confidence: Math.min(line.confidence ?? 0, 0.2),
         }));
-        if (interpreted.lines.length === 0) interpreted = undefined;
+        const lines = interpreted.lines;
+        if (!lines.length || lines.some((line) => isSuspectedReceiptDeposit(line, lines))) interpreted = undefined;
       } catch {
         // A disputed total or unresolved amount is retained for manual recovery.
       }

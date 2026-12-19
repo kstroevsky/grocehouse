@@ -73,6 +73,29 @@ test("native observation receipt persists once, replays a lost reply and never a
               (SELECT count(*)::int FROM purchases) AS purchases`,
     );
     assert.deepEqual(counts.rows[0], { sources: 1, drafts: 1, attempts: 1, purchases: 0 });
+    const disputed = structuredClone(submission({ version: 2, intakeId: "native-deposit-001" }));
+    disputed.lines[1]!.text = "Pfardartikel";
+    disputed.normalized.observations[1]!.text = "Pfardartikel";
+    disputed.lines[4]!.text = "2,00";
+    disputed.normalized.observations[4]!.text = "2,00";
+    for (const index of [1, 2]) {
+      const row = structuredClone(disputed.lines[index]!);
+      const obs = structuredClone(disputed.normalized.observations[index]!);
+      row.id += "-extra";
+      if (index === 1) row.text = obs.text = "Pfandartikel";
+      row.bounds!.top = 470;
+      row.bounds!.bottom = 500;
+      obs.y = 0.5;
+      disputed.lines.push(row);
+      disputed.normalized.observations.push(obs);
+    }
+    disputed.observationSha256 = sha(Buffer.from(canonicalNormalizedReceiptOcrJson(disputed.normalized)));
+    const held = await send(disputed);
+    assert.equal(held.statusCode, 422, held.body);
+    assert.match(held.body, /manual recovery/);
+    const heldStatus = await app.inject({ method: "GET", url: `/receipt-intakes/${disputed.intakeId}` });
+    assert.equal(heldStatus.json().intake.state, "failed");
+    assert.equal(heldStatus.json().intake.draftId, undefined);
     const url = `/receipt-drafts/${encodeURIComponent(draft.id)}`;
     const review = first.json().draft;
     const line = review.lines[0];

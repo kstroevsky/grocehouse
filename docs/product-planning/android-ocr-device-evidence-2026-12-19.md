@@ -346,3 +346,41 @@ manual recovery. The experiment uses development inputs inspected during
 implementation and cannot establish generalization or safe automatic
 matching. Neither the submission envelope nor ordinary draft creation
 uses the experimental column boundary.
+
+## Resolution benchmark on both phones
+
+A temporary isolated release (`ocrscaleqa`, APK SHA-256
+`e2862774311d7965ee995ddaa6f557ebbea85b9f4b7b554ab23901bc33987999`)
+processed the three development JPEGs on both phones. All 96 runs matched
+the original file hashes before resizing. Four passes per receipt rotated
+the order of the four sizes. Full resolution used the current file decoder.
+The smaller variants used Android ImageDecoder with a software bitmap and
+a target long edge. Differences may reflect the decoder as well as scale.
+No processing copy replaced an original.
+
+| Long edge | Mi A3 median ms | S22 Ultra median ms | Mi A3 correct row counts | S22 correct row counts |
+| --- | ---: | ---: | ---: | ---: |
+| 4000 | 1462.5 | 623.5 | 12/12 | 12/12 |
+| 3200 | 1098 | 404.5 | 0/12 | 0/12 |
+| 2560 | 1029 | 353.5 | 0/12 | 0/12 |
+| 2048 | 973.5 | 328.5 | 4/12 | 0/12 |
+
+Medians include decoding, recognition and native result construction.
+They exclude download, input hashing, JS interpretation and UI. Counts
+refer to the experimental read-only preview. They include failures in
+the denominator, with only three distinct purchases per phone. The 2048
+Mi A3 variant produced the correct 21 September rows, no E-Center rows and
+38 November rows instead of 37. The latter counted the €56.66 total as
+an extra charge, giving €113.32. No purchase took place. All four erroneous
+previews were suppressed when replayed with the new guard.
+
+Process PSS sampled after recognition did not demonstrate a memory saving.
+The median at 4000 versus 2048 was 223 versus 242.5 MiB on Mi A3 and
+279 versus 319 MiB on Samsung. Process reuse and allocation history limit
+these observations. These samples do not measure peak memory. Battery
+temperature readings went from 26.4 to 27.0 °C and 25.2 to 25.8 °C
+respectively while USB-connected. No energy conclusion follows.
+
+Keep full resolution. No reduced size preserved the baseline across the
+three receipts. The temporary builds and tunnels were removed. The
+private observations are in `device-evidence/layout/three/resolution/`.
