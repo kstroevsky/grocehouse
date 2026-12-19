@@ -2,7 +2,7 @@ import { createNativeReceiptSubmission } from "../../receipts/intake/createNativ
 import { serializeOutboxPayload } from "../../offline/outbox";
 import { Buffer } from "node:buffer";
 import { createHash } from "node:crypto";
-import { matchesAcceptedReceiptSource } from "../../receipts/intake/receiptSource";
+import { matchesAcceptedReceiptSource, normalizeReceiptImageSource } from "../../receipts/intake/receiptSource";
 import * as ExpoFileSystem from "expo-file-system";
 import { NativeModules } from "react-native";
 import {
@@ -1440,4 +1440,15 @@ test("accepted receipt provenance checks real bytes across chunk boundaries", ()
   expect(matchesAcceptedReceiptSource(uri, source)).toBe(false);
   fileSystem.__files.delete(uri);
   expect(matchesAcceptedReceiptSource(uri, source)).toBe(false);
+});
+
+test.each([
+  ["png", [137, 80, 78, 71, 13, 10, 26, 10]],
+  ["jpg", [255, 216, 255, 224]],
+] as const)("native intake preserves %s bytes based on signature", async (_, signature) => {
+  const source = { uri: "file:///picked", originalName: "receipt.bin" };
+  const bytes = Uint8Array.from([...signature, ...new Array(64).fill(0)]);
+  fileSystem.__files.set(source.uri, bytes);
+  await expect(normalizeReceiptImageSource(source, true)).resolves.toEqual(source);
+  expect(fileSystem.__files.get(source.uri)).toEqual(bytes);
 });

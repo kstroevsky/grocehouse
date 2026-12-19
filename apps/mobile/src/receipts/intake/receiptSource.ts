@@ -70,7 +70,11 @@ function receiptImageHeader(uri: string): Uint8Array {
 export async function normalizeReceiptImageSource(source: {
   uri: string;
   originalName: string;
-}): Promise<{ uri: string; originalName: string }> {
+}, preserveSupportedBytes = false): Promise<{ uri: string; originalName: string }> {
+  if (preserveSupportedBytes) {
+    const format = detectReceiptImageFormat(receiptImageHeader(source.uri));
+    if (format === "jpeg" || format === "png") return source;
+  }
   return {
     uri: await normalizeImageSourceToJpeg(source.uri),
     originalName: jpegReceiptFileName(source.originalName),

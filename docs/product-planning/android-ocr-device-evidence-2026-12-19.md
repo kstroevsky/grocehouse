@@ -128,3 +128,15 @@ zero alias rows do not establish learning for resolved products. Cross-phone
 transfer, authenticated offline startup and real shop accuracy remain open.
 Private evidence is under `submitqa/transfer/`. This test preceded the
 change to preserve supported picker bytes.
+
+## Selected PNG preservation on Mi A3
+
+The follow-up release `com.kstroevsky.groceries.ocrbytesqa` (APK SHA-256
+`18c0eed8ba83b785416ab4dae356c26a4b156c730780f3af28de52f0c76d1c4c`)
+skipped application JPEG conversion for supported native input. The gallery
+selection and server media both matched the synthetic PNG above. A byte
+comparison against the original 28,508-byte file passed. One observation
+POST produced one review with MILCH €1.00 and BROT €2.00, total €3.00.
+Both lines required review and all purchase, lot, movement and price counts
+remained zero. This verifies the gallery PNG route only. The interrupted
+transfer test used the earlier JPEG-producing build.

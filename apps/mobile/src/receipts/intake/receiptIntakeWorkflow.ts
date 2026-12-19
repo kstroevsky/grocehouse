@@ -65,7 +65,7 @@ export interface ReceiptIntakeWorkflowRuntime {
   createManualSession(evidence: ManualReceiptEvidence): Promise<ReceiptSessionRow>;
   createSession(source: { uri: string; name: string }): Promise<ReceiptSessionRow>;
   replaceSessionSource(sessionId: string, source: { uri: string; name: string }): Promise<ReceiptSessionRow>;
-  normalizeReceiptImage(source: { uri: string; originalName: string }): Promise<{ uri: string; originalName: string }>;
+  normalizeReceiptImage(source: { uri: string; originalName: string }, preserveSupportedBytes?: boolean): Promise<{ uri: string; originalName: string }>;
   recognizeReceiptImage?(uri: string): Promise<NativeReceiptOcrResult>;
   digestReceiptSource?(uri: string): { sha256: string; sizeBytes: number; contentType: "image/png" | "image/jpeg" };
   releaseNormalizedReceiptImage(uri: string): void;
@@ -106,11 +106,11 @@ export function createReceiptIntakeWorkflow(runtime: ReceiptIntakeWorkflowRuntim
     const normalized = await runtime.normalizeReceiptImage({
       uri: asset.uri,
       originalName: asset.fileName ?? fallbackName,
-    });
+    }, Boolean(runtime.recognizeReceiptImage));
     try {
       return runtime.retainReceiptSource({ uri: normalized.uri, name: normalized.originalName });
     } finally {
-      runtime.releaseNormalizedReceiptImage(normalized.uri);
+      if (normalized.uri !== asset.uri) runtime.releaseNormalizedReceiptImage(normalized.uri);
     }
   }
 

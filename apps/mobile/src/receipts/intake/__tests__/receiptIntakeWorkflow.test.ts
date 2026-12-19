@@ -947,3 +947,15 @@ test("manual recovery cannot replace a sending or missing image command after ch
     assert.deepEqual(h.calls.enqueued, []);
   }
 });
+
+test("native intake copies the selected file without releasing the picker URI", async () => {
+  const h = harness();
+  h.runtime.recognizeReceiptImage = async () => nativeReceiptResult();
+  h.runtime.normalizeReceiptImage = async (source, preserveSupportedBytes) => {
+    assert.equal(preserveSupportedBytes, true);
+    return source;
+  };
+  await createReceiptIntakeWorkflow(h.runtime).startReceiptSession({ uri: "file:///picked.png", fileName: "picked.png" });
+  assert.deepEqual(h.calls.retainedReceiptSources, [{ uri: "file:///picked.png", name: "picked.png" }]);
+  assert.deepEqual(h.calls.releasedNormalizedReceiptSources, []);
+});

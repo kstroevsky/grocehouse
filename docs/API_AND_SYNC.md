@@ -171,6 +171,8 @@ Primary references: https://spec.openapis.org/oas/ · https://api-security.owasp
 
 ## Native Android receipt submissions
 
+With native submission enabled, receipt intake checks the selected file signature and copies recognized JPEG and PNG files into private storage without re-encoding. The source digest identifies the bytes returned by the picker. Other formats and unreadable signatures still use the existing JPEG conversion path, so only the derivative is retained there. Image-only intake and recovery photos keep their existing behavior.
+
 `POST /receipt-drafts/from-observations` accepts one multipart `metadata` string (version 1, up to 256 KiB UTF-8) followed by one `file` (JPEG or PNG, up to 25 MiB). The API verifies MIME, signature, end marker, byte count and SHA-256. These checks do not decode pixels or prove the OCR text. The observation digest covers normalized observations in schema order. The attempt fingerprint includes both digests, the original hierarchy, issues, engine and confirmed date. Local URIs and transport attempts stay outside it.
 
 The API retains ambiguous evidence for manual recovery and returns 422. A successful response opens review. Every native stock line starts below the approval threshold until its amount is reviewed. The same intake cannot initiate a second recognition attempt. The original submission remains in the extraction attempt’s `result_json`, with the fingerprint in `provider_model`. A status lookup exposes the optional fingerprint only within the authenticated household.
