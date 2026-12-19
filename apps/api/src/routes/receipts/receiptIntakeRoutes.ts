@@ -9,7 +9,7 @@ import type { ReceiptDraft } from "@groceries/domain";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { AccessContext } from "../../household/accessContext.js";
 import type { ReceiptIntakeService } from "../../receipts/receiptExtraction.js";
-import { validateReceiptImageUpload } from "./receiptImageUpload.js";
+import { hasReceiptImageEnd, validateReceiptImageUpload } from "./receiptImageUpload.js";
 
 type ApiError = (statusCode: number, message: string) => Error & { statusCode: number };
 type FixtureDraftCreator = (
@@ -159,6 +159,7 @@ export function registerReceiptIntakeRoutes(
           throw apiError(400, "Receipt image must follow the metadata field");
         }
         const buffer = await part.toBuffer();
+        if (part.file.truncated) throw apiError(413, "Native receipt exceeds image size limit");
         image = { buffer, filename: part.filename, mimetype: part.mimetype };
       }
     }
@@ -169,8 +170,7 @@ export function registerReceiptIntakeRoutes(
     if (imageValidation !== "valid" || parsed.data.imageContentType !== image.mimetype) {
       throw apiError(415, "Native receipt requires matching PNG or JPEG bytes");
     }
-    const trailer = Buffer.from(image.mimetype === "image/png" ? "0000000049454e44ae426082" : "ffd9", "hex");
-    if (!image.buffer.subarray(-trailer.length).equals(trailer)) {
+    if (!hasReceiptImageEnd(image.mimetype, image.buffer)) {
       throw apiError(422, "Native receipt image is incomplete");
     }
     return { draft: await nativeSubmit(access, {
