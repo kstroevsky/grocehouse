@@ -165,16 +165,14 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
     throw new Error("Recovery photo detector and identity must be configured together");
   }
   const processingOwner = dependencies.processingOwner;
-  const receiptExtraction = receiptExtractionStrategies.length > 0
-    ? createReceiptExtractionService({
-        db,
-        mediaStore: receiptMediaStore,
-        strategies: receiptExtractionStrategies,
-        processingOwner,
-        loadDraft,
-        persistExtractedDraft: persistExtractedImageDraft,
-      })
-    : undefined;
+  const receiptExtraction = createReceiptExtractionService({
+    db,
+    mediaStore: receiptMediaStore,
+    strategies: receiptExtractionStrategies,
+    processingOwner,
+    loadDraft,
+    persistExtractedDraft: persistExtractedImageDraft,
+  });
   const receiptRecovery = createReceiptRecoveryService({
     db,
     mediaStore: receiptMediaStore,
@@ -209,24 +207,23 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
   });
 
   const fixtureReceipts = dependencies.fixtureReceipts;
-  if (receiptExtraction) {
-    registerReceiptIntakeRoutes(app, {
-      accessFor,
-      apiError,
-      receiptExtraction,
-      dispatchReceiptExtraction: dependencies.receiptExtractionDispatcher,
-      ...(fixtureReceipts
-        ? {
-            createFixtureDraft: (access, body) => createDeterministicFixtureDraft(
-              db,
-              access,
-              fixtureReceipts,
-              body,
-            ),
-          }
-        : {}),
-    });
-  }
+  registerReceiptIntakeRoutes(app, {
+    accessFor,
+    apiError,
+    receiptExtraction,
+    enableImageIntake: receiptExtractionStrategies.length > 0,
+    dispatchReceiptExtraction: dependencies.receiptExtractionDispatcher,
+    ...(fixtureReceipts
+      ? {
+          createFixtureDraft: (access, body) => createDeterministicFixtureDraft(
+            db,
+            access,
+            fixtureReceipts,
+            body,
+          ),
+        }
+      : {}),
+  });
 
   registerReceiptRecoveryRoutes(app, {
     db,

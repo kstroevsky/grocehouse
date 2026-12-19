@@ -57,6 +57,7 @@ The current mobile durable replay transport applies a 20-second client request d
 
 | Durable mutation | Client deadline | Server replay identity | Conflict policy |
 | --- | --- | --- | --- |
+| `receipt_native_create` | 20 seconds | Household, intake and SHA-256 of validated Android submission JSON in schema order, UTF-8 encoded. | On retry compare the authenticated intake’s `nativeFingerprint` and source digest, then reopen its draft. Upload again only on missing intake. Changed intent conflicts. |
 | `receipt_draft_create` | 20 seconds | Household plus stable receipt `intakeId`. The server binds the intake to the retained source SHA-256. | Replaying the same intake and source is safe. Reusing the intake for different bytes or retained media returns `409`. |
 | `confirm_purchase` | 20 seconds | Household plus `operationId` and payload fingerprint. The fingerprint includes the guarded receipt state and selected line subset. | A committed matching operation replays its stored result. Reusing the operation ID with a changed fingerprint returns `409`; receipt revision, subset and state guards can also return `409`. |
 | `receipt_duplicate_review` | 20 seconds | Household plus `operationId` and payload fingerprint. | Matching committed replay returns the stored result. Reusing the operation ID with a changed fingerprint returns `409`; duplicate-review revision/state guards can also return `409`. |
@@ -167,3 +168,11 @@ Backend often deploys before mobile, but rolling backend instances, previously r
 Run actual backend contract and mobile consumer tests, and check generated-code drift if tooling exists. No generated schema/test/check is implied by this document. More operational cases: `ADVANCED_REFERENCE.md`.
 
 Primary references: https://spec.openapis.org/oas/ · https://api-security.owasp.org/editions/2023/en/0x11-t10/ · https://docs.expo.dev/guides/authentication/ · https://reactnative.dev/docs/security
+
+## Native Android receipt submissions
+
+`POST /receipt-drafts/from-observations` accepts one multipart `metadata` string (version 1, up to 256 KiB UTF-8) followed by one `file` (JPEG or PNG, up to 25 MiB). The API verifies MIME, signature, end marker, byte count and SHA-256. These checks do not decode pixels or prove the OCR text. The observation digest covers normalized observations in schema order. The attempt fingerprint includes both digests, the original hierarchy, issues, engine and confirmed date. Local URIs and transport attempts stay outside it.
+
+The API retains ambiguous evidence for manual recovery and returns 422. A successful response opens review. Every native stock line starts below the approval threshold until its amount is reviewed. The same intake cannot initiate a second recognition attempt. The original submission remains in the extraction attempt’s `result_json`, with the fingerprint in `provider_model`. A status lookup exposes the optional fingerprint only within the authenticated household.
+
+Ship the API and compatible V5 readers before enabling `EXPO_PUBLIC_RECEIPT_OCR_SUBMISSION=1` on Android. Leave it unset for normal builds during qualification. Disabling creation keeps existing native commands replayable. Older readers cannot dispatch the distinct native kind as an image upload. Keep pending evidence on a compatible reader through rollback. No database migration is needed.

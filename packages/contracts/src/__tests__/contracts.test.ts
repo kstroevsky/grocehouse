@@ -44,8 +44,10 @@ test("package root preserves every runtime schema export", () => {
   assert.deepEqual(Object.keys(contracts).sort(), [
     "addRecipeShoppingRequestSchema",
     "addStocktakeFoundItemRequestSchema",
+    "androidReceiptObservationSubmissionSchema",
     "applyStocktakeRequestSchema",
     "barcodeLookupRequestSchema",
+    "canonicalNormalizedReceiptOcrJson",
     "confirmDraftRequestSchema",
     "confirmPurchaseRequestSchema",
     "conversionProvenanceSchema",
@@ -64,7 +66,9 @@ test("package root preserves every runtime schema export", () => {
     "manualProductFieldRequestSchema",
     "minimumStockRuleRequestSchema",
     "moneySchema",
+    "nativeReceiptCommandSchema",
     "normalizeGtin",
+    "normalizeNativeReceiptOcr",
     "normalizedReceiptOcrObservationSchema",
     "normalizedReceiptOcrResultSchema",
     "openLotRequestSchema",
@@ -129,8 +133,10 @@ test("package root preserves every runtime schema export", () => {
     "usdaMapRequestSchema",
     "usdaSearchRequestSchema",
   ]);
-  const { normalizeGtin, parsePreparationCommand, parseShoppingCommand, ...schemas } = contracts;
+  const { normalizeNativeReceiptOcr, normalizeGtin, parsePreparationCommand, parseShoppingCommand, canonicalNormalizedReceiptOcrJson, ...schemas } = contracts;
+  assert.equal(typeof normalizeNativeReceiptOcr, "function");
   assert.equal(typeof normalizeGtin, "function");
+  assert.equal(typeof canonicalNormalizedReceiptOcrJson, "function");
   assert.equal(typeof parsePreparationCommand, "function");
   assert.equal(typeof parseShoppingCommand, "function");
   for (const schema of Object.values(schemas)) {

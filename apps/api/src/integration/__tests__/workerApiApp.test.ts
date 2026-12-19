@@ -1,3 +1,4 @@
+import { nativeReceiptBytes, nativeReceiptSubmission } from "../../testing/nativeReceiptFixture.js";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
@@ -408,7 +409,7 @@ test("Worker API exposes the normal authenticated session and pantry routes", as
   assert.deepEqual(await pantry.json(), { pantry: [] });
 });
 
-test("Worker API keeps receipt intake unavailable until an extractor is configured", async (context) => {
+test("Worker accepts authenticated native observations without an extractor", async (context) => {
   const { db, authorization } = await authenticatedHarness();
   context.after(() => db.close());
   const app = createWorkerApiApp(db, {
@@ -421,6 +422,19 @@ test("Worker API keeps receipt intake unavailable until an extractor is configur
     { headers: { authorization } },
   ));
   assert.equal(response.status, 404);
+  const request = (auth?: string) => {
+    const body = new FormData();
+    body.append("metadata", JSON.stringify(nativeReceiptSubmission()));
+    body.append("file", new Blob([new Uint8Array(nativeReceiptBytes)], { type: "image/png" }), "receipt.png");
+    return new Request("https://worker.example/receipt-drafts/from-observations", {
+      method: "POST", headers: auth ? { authorization: auth } : {}, body,
+    });
+  };
+  assert.equal((await app.fetch(request())).status, 401);
+  const accepted = await app.fetch(request(authorization));
+  const result = await accepted.text();
+  assert.equal(accepted.status, 200, result);
+  assert.equal(JSON.parse(result).draft.parser.provider, "android-mlkit-latin");
 });
 
 test("Worker API allows authenticated manual purchase without an extractor", async (context) => {

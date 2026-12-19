@@ -167,3 +167,9 @@ Generated code, data fixtures, translations and native build files do not have a
 Use only configured tools and test commands; do not fabricate executed checks. Evaluate agent-facing changes by repeated representative tasks, independently verified acceptance, regressions, time, total cost/tokens (including retries and cached tokens), and unnecessary file visits—not file count.
 
 Additional edge cases are in `ADVANCED_REFERENCE.md`; public contracts/session/offline policy is in `API_AND_SYNC.md`. Neither is an instruction to build optional infrastructure preemptively.
+
+## Android receipt evidence
+
+The Expo module owns private image decoding and bundled recognition. The contracts package validates the single-page hierarchy and derives the same normalized observations on mobile and API. The domain parser accepts an explicit purchase timestamp for deterministic replay. The mobile app represents the chosen day at noon UTC. The existing receipt session and SQLite outbox own retained bytes and pending intent. V5 rewrites the local URI and outbox checksum while preserving the evidence.
+
+The API stores media outside SQL and commits the intake, attempt and optional review draft together. The native operation bypasses inference and queues. Receipt edits and confirmation retain their existing transaction owners. See [API and sync](API_AND_SYNC.md#native-android-receipt-submissions).

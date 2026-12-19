@@ -215,3 +215,17 @@ test("shared OCR parser rejects an unsupported coordinate convention", () => {
     /Unsupported receipt OCR coordinate system/,
   );
 });
+
+test("confirmed Android purchase day is stable across replay dates", (context) => {
+  const result = {
+    provider: "android-mlkit-latin",
+    coordinateSystem: "normalized-bottom-left" as const,
+    observations: receiptObservations(true).map((observation) => ({ ...observation, page: 0 })),
+  };
+  context.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2026, 11, 18) });
+  const parse = () => buildReceiptDraftFromOcrResult(result, "draft:android", "2026-11-15T12:00:00.000Z");
+  const original = parse();
+  assert.equal(original.purchasedAt, "2026-11-15T12:00:00.000Z");
+  context.mock.timers.tick(86_400_000);
+  assert.deepEqual(parse(), original);
+});

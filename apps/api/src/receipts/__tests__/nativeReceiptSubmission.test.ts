@@ -1,0 +1,158 @@
+import { androidReceiptObservationSubmissionSchema } from "@groceries/contracts";
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import multipart from "@fastify/multipart";
+import Fastify from "fastify";
+import { createTestDatabase } from "../../db/testDatabase.js";
+import { registerP1Routes } from "../../p1.js";
+import { createNodeP1RouteDependencies } from "../../p1NodeDependencies.js";
+import { createLocalReceiptMediaStore } from "../receiptMediaStore.js";
+import { nativeReceiptBytes as bytes, nativeReceiptSubmission as submission } from "../../testing/nativeReceiptFixture.js";
+
+const sha = (value: Buffer) => createHash("sha256").update(value).digest("hex");
+
+function form(value: unknown, image: Buffer = bytes, fields?: string[]) {
+  const boundary = "----groceries-native-receipt-test";
+  const metadata = JSON.stringify(value);
+  const parts = fields ?? [metadata];
+  return {
+    contentType: `multipart/form-data; boundary=${boundary}`,
+    body: Buffer.concat([
+      ...parts.flatMap((field) => [
+        Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="metadata"\r\n\r\n${field}\r\n`),
+      ]),
+      Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="receipt.png"\r\nContent-Type: image/png\r\n\r\n`),
+      image,
+      Buffer.from(`\r\n--${boundary}--\r\n`),
+    ]),
+  };
+}
+
+test("native observation receipt persists once, replays a lost reply and never auto-approves stock", async () => {
+  const db = await createTestDatabase();
+  const root = await mkdtemp(join(tmpdir(), "groceries-native-receipt-"));
+  const app = Fastify();
+  await app.register(multipart, { limits: { files: 1, fileSize: 1024 * 1024 } });
+  registerP1Routes(app, db, createNodeP1RouteDependencies({
+    receiptMediaStore: createLocalReceiptMediaStore(root),
+  }, {}, "linux"));
+  await app.ready();
+
+  async function send(value: unknown, image?: Buffer, fields?: string[]) {
+    const body = form(value, image, fields);
+    return app.inject({
+      method: "POST",
+      url: "/receipt-drafts/from-observations",
+      headers: { "content-type": body.contentType },
+      payload: body.body,
+    });
+  }
+
+  try {
+    const metadata = submission();
+    const [first, concurrent] = await Promise.all([send(metadata), send(metadata)]);
+    assert.equal(first.statusCode, 200, first.body);
+    assert.equal(concurrent.statusCode, 200, concurrent.body);
+    const draft = first.json<{ draft: { id: string; purchasedAt: string; lines: Array<{ confidence?: number }> } }>().draft;
+    assert.equal(draft.purchasedAt, metadata.purchasedAt);
+    assert.ok(draft.lines.length > 0);
+    assert.ok(draft.lines.every((line) => (line.confidence ?? 0) <= 0.2));
+    assert.equal(concurrent.json<{ draft: { id: string } }>().draft.id, draft.id);
+    assert.equal((await send(metadata)).statusCode, 200);
+
+    const status = await app.inject({ method: "GET", url: `/receipt-intakes/${metadata.intakeId}` });
+    assert.equal(status.json().intake.nativeFingerprint, sha(Buffer.from(JSON.stringify(androidReceiptObservationSubmissionSchema.parse(metadata)))));
+    const counts = await db.query<{ sources: number; drafts: number; attempts: number; purchases: number } & Record<string, unknown>>(
+      `SELECT (SELECT count(*)::int FROM receipt_sources) AS sources,
+              (SELECT count(*)::int FROM receipt_drafts) AS drafts,
+              (SELECT count(*)::int FROM receipt_extraction_attempts) AS attempts,
+              (SELECT count(*)::int FROM purchases) AS purchases`,
+    );
+    assert.deepEqual(counts.rows[0], { sources: 1, drafts: 1, attempts: 1, purchases: 0 });
+    const url = `/receipt-drafts/${encodeURIComponent(draft.id)}`;
+    const review = first.json().draft;
+    const line = review.lines[0];
+    const confirm = (current: typeof review, operationId: string) => app.inject({
+      method: "POST", url: `${url}/confirm`,
+      payload: { operationId, reviewRevision: current.reviewRevision, productMatchRevision: current.productMatchRevision },
+    });
+    const unsafe = await confirm(review, "native-before-review");
+    assert.equal(unsafe.statusCode, 409, unsafe.body);
+    assert.match(unsafe.body, /requires_review/);
+    const edited = await app.inject({
+      method: "PATCH", url: `${url}/lines/${encodeURIComponent(line.id)}`,
+      payload: { paidMinor: 100, operationId: "native-checked-price", reviewRevision: review.reviewRevision },
+    });
+    assert.equal(edited.statusCode, 200, edited.body);
+    const reread = (await send(metadata)).json().draft;
+    assert.equal(reread.lines[0].confidence, 1);
+    const approved = await confirm(reread, "native-approve-purchase");
+    assert.equal(approved.statusCode, 200, approved.body);
+    assert.deepEqual((await confirm(reread, "native-approve-purchase")).json(), approved.json());
+    const effects = await db.query("SELECT (SELECT count(*)::int FROM purchases) AS purchases, (SELECT count(*)::int FROM stock_lots) AS lots");
+    assert.deepEqual(effects.rows[0], { purchases: 1, lots: 1 });
+    const changed = await send(submission({ purchasedAt: "2026-12-18T08:00:00.000Z" }));
+    assert.equal(changed.statusCode, 409, changed.body);
+    const changedAttempt = await send(submission({ attemptId: "native-attempt-002" }));
+    assert.equal(changedAttempt.statusCode, 409, changedAttempt.body);
+    const truncated = bytes.subarray(0, -1);
+    assert.equal((await send(submission({ imageSha256: sha(truncated), imageSizeBytes: truncated.length }), truncated)).statusCode, 422);
+    const wrongSource = await send(submission({ imageSha256: "f".repeat(64) }));
+    assert.equal(wrongSource.statusCode, 422, wrongSource.body);
+    const wrongOcr = await send(submission({ observationSha256: "f".repeat(64) }));
+    assert.equal(wrongOcr.statusCode, 422, wrongOcr.body);
+    const forged = structuredClone(metadata);
+    forged.lines[1]!.text = "OTHER";
+    assert.equal((await send(forged)).statusCode, 400);
+    assert.equal((await send(metadata, bytes, [JSON.stringify(metadata).padEnd(270000)])).statusCode, 413);
+    const duplicateField = await send(metadata, bytes, [JSON.stringify(metadata), JSON.stringify(metadata)]);
+    assert.ok(duplicateField.statusCode >= 400, duplicateField.body);
+  } finally {
+    await app.close();
+    await db.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("unresolved native observations retain the image for manual recovery and reject conflicting attempts", async () => {
+  const db = await createTestDatabase();
+  const root = await mkdtemp(join(tmpdir(), "groceries-native-failed-"));
+  const app = Fastify();
+  await app.register(multipart, { limits: { files: 1, fileSize: 1024 * 1024 } });
+  registerP1Routes(app, db, createNodeP1RouteDependencies({ receiptMediaStore: createLocalReceiptMediaStore(root) }, {}, "linux"));
+  await app.ready();
+  const unresolved = submission({
+    lines: [...submission().lines, { id: "missing", text: "Unknown", bounds: null, confidence: null, elements: [] }],
+    issues: [{ lineId: "missing", reason: "missing-bounds" }],
+  });
+  const upload = form(unresolved);
+  try {
+    const first = await app.inject({
+      method: "POST", url: "/receipt-drafts/from-observations",
+      headers: { "content-type": upload.contentType }, payload: upload.body,
+    });
+    assert.equal(first.statusCode, 422, first.body);
+    const status = await app.inject({ method: "GET", url: "/receipt-intakes/native-intake-001" });
+    assert.equal(status.statusCode, 200, status.body);
+    assert.equal(status.json<{ intake: { state: string; source: { sha256: string } } }>().intake.state, "failed");
+    assert.equal(status.json<{ intake: { source: { sha256: string } } }>().intake.source.sha256, sha(bytes));
+    const pending = await db.query<{ attempts: number; drafts: number } & Record<string, unknown>>(
+      `SELECT (SELECT count(*)::int FROM receipt_extraction_attempts) AS attempts,
+              (SELECT count(*)::int FROM receipt_drafts) AS drafts`,
+    );
+    assert.deepEqual(pending.rows[0], { attempts: 1, drafts: 0 });
+    const retry = await app.inject({
+      method: "POST", url: "/receipt-drafts/from-observations",
+      headers: { "content-type": upload.contentType }, payload: upload.body,
+    });
+    assert.equal(retry.statusCode, 422, retry.body);
+  } finally {
+    await app.close();
+    await db.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});

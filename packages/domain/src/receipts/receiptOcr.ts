@@ -540,7 +540,11 @@ function parseReceiptLines(observations: NormalizedReceiptOcrObservation[]): Par
   return lines;
 }
 
-export function buildReceiptDraftFromOcrResult(result: NormalizedReceiptOcrResult, draftId: string): ReceiptDraft {
+export function buildReceiptDraftFromOcrResult(
+  result: NormalizedReceiptOcrResult,
+  draftId: string,
+  confirmedPurchasedAt?: string,
+): ReceiptDraft {
   if (result.coordinateSystem !== "normalized-bottom-left") {
     throw new Error(`Unsupported receipt OCR coordinate system: ${String(result.coordinateSystem)}`);
   }
@@ -579,7 +583,7 @@ export function buildReceiptDraftFromOcrResult(result: NormalizedReceiptOcrResul
   return {
     id: draftId,
     storeName,
-    purchasedAt: printedPurchaseTime(result.observations) ?? parsedCaptureTime(result.capturedAt),
+    purchasedAt: confirmedPurchasedAt ?? printedPurchaseTime(result.observations) ?? parsedCaptureTime(result.capturedAt),
     currency: "EUR",
     printedTotal: printedTotal ? { minor: printedTotal.minor, currency: "EUR" } : null,
     parser: { provider: result.provider, version: RECEIPT_OCR_PARSER_VERSION },

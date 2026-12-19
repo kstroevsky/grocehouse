@@ -62,7 +62,7 @@ export interface HouseholdTransferMediaObject {
   bytesBase64: string | StagedRetainedMediaPayload;
 }
 
-export type HouseholdTransferPendingMediaKind = "receipt_draft_create" | "receipt_manual_intake_recover" | "receipt_recovery_photo_upload";
+export type HouseholdTransferPendingMediaKind = "receipt_native_create" | "receipt_draft_create" | "receipt_manual_intake_recover" | "receipt_recovery_photo_upload";
 
 export interface HouseholdTransferPendingMediaObject {
   operationId: string;
@@ -533,7 +533,7 @@ function decodeMediaObjects(media: Record<string, unknown>): HouseholdTransferMe
 }
 
 function pendingMediaKind(value: string): value is HouseholdTransferPendingMediaKind {
-  return value === "receipt_draft_create" || value === "receipt_manual_intake_recover" || value === "receipt_recovery_photo_upload";
+  return value === "receipt_draft_create" || value === "receipt_native_create" || value === "receipt_manual_intake_recover" || value === "receipt_recovery_photo_upload";
 }
 
 export function decodeHouseholdTransferPendingMediaObjects(
@@ -565,6 +565,13 @@ export function decodeHouseholdTransferPendingMediaObjects(
     }
     if (typeof object.sizeBytes !== "number" || !Number.isSafeInteger(object.sizeBytes) || object.sizeBytes <= 0) {
       throw transferError(`${label}.sizeBytes must be a positive safe integer`);
+    }
+    if (object.kind === "receipt_native_create") {
+      const operation = pendingState.operations.find((entry) => entry.operationId === object.operationId);
+      const submission = operation && JSON.parse(operation.payloadJson).nativeSubmission;
+      if (submission?.imageSha256 !== object.sha256 || submission.imageSizeBytes !== object.sizeBytes) {
+        throw transferError(`${label} does not match native receipt evidence`);
+      }
     }
     const bytesBase64 = object.bytesBase64;
     verifyMediaPayload(bytesBase64, label, object.sha256, object.sizeBytes);

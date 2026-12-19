@@ -7,10 +7,13 @@ import { join } from "node:path";
 import test from "node:test";
 import type { Database, DatabaseCursor, DatabaseCursorOptions, DatabaseSession } from "../../db/client.js";
 import { createLocalReceiptMediaStore, type ReceiptMediaStore } from "../../receipts/receiptMediaStore.js";
+import { canonicalJson } from "../../canonicalJson.js";
+import { nativeReceiptSubmission, nativeReceiptBytes } from "../../testing/nativeReceiptFixture.js";
 import { createTestServer } from "../../testing/testServer.js";
 import { importHouseholdTransferBackup } from "../householdBackupImport.js";
 import {
   decodeHouseholdTransferBackup,
+  decodeHouseholdTransferPendingMediaObjects,
   exportHouseholdTransferBackup,
   streamHouseholdTransferBackup,
   householdTransferPendingMedia,
@@ -1473,4 +1476,28 @@ test("transfer preserves a failed intake with a reserved draft and pending manua
   for (const table of ["purchases", "stock_lots", "stock_movements", "price_observations"]) {
     assert.equal((await replay.db.query(`SELECT id FROM ${table} WHERE household_id=$1`, [householdId])).rows.length, 0, table);
   }
+});
+
+test("V5 binds the pending native command to the original bytes and rejects downgraded payloads", () => {
+  const nativeSubmission = nativeReceiptSubmission();
+  const sessionId = nativeSubmission.intakeId;
+  const payloadJson = canonicalJson({ sessionId, originalName: "receipt.png", uri: "file:///source.png", nativeSubmission });
+  const operation = {
+    operationId: `receipt-draft:${sessionId}`, kind: "receipt_native_create", payloadJson,
+    payloadHash: pendingPayloadDigest(payloadJson), eventAt: "2026-12-19T08:00:00.000Z",
+    state: "pending" as const, attempts: 1, lastError: null, createdAt: "2026-12-19T08:00:00.000Z",
+  };
+  const pending = createHouseholdTransferPendingState(memberId, [operation]);
+  const media = {
+    operationId: operation.operationId, kind: operation.kind, sha256: sha256(nativeReceiptBytes),
+    sizeBytes: nativeReceiptBytes.length, bytesBase64: nativeReceiptBytes.toString("base64"),
+  };
+  assert.deepEqual(decodeHouseholdTransferPendingMediaObjects([media], pending), [media]);
+  const other = Buffer.from("another receipt");
+  assert.throws(() => decodeHouseholdTransferPendingMediaObjects([{
+    ...media, sha256: sha256(other), sizeBytes: other.length, bytesBase64: other.toString("base64"),
+  }], pending), /native receipt evidence/);
+  assert.throws(() => createHouseholdTransferPendingState(memberId, [
+    { ...operation, kind: "receipt_draft_create" },
+  ]), /Image-only/);
 });
