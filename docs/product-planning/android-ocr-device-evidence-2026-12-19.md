@@ -39,3 +39,49 @@ non-receipt background establish the immediate need for a conservative
 review/recovery path. Receipt-region extraction and any perspective or
 illumination correction must be evaluated against independently labeled
 product/price pairs before being enabled.
+
+## Mi A3 isolated purchase rehearsal
+
+On 19 December the release APK built with native submission and QA preview
+enabled used package `com.kstroevsky.groceries.ocrsubmitqa` and loopback port
+4397. APK SHA-256 was
+`a6c2819e1f01f281dbe424d33b98a77962f02959842e8aa9085ec93b875f54b9`.
+The build included the changes committed as 57fcfe9 and 77431ad, bundled
+Latin ML Kit 16.0.1 and parser p1-ordered-columns-v5.
+
+The test used one synthetic 1200 × 1400 EDEKA image with two rows and a
+printed total. The gallery path at quality 1 delivered a JPEG. The PNG and
+retained JPEG had the same dimensions and different bytes.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Synthetic PNG | `9bc12f8fad3a6a2a106d84769e5111a1d34dde19b17258e340590e2244570652` |
+| Retained JPEG from the disposable API | `7b23f8f947f33c9b63120bfaf6285df23ad331d08bc6c2445e8e73c3a55df287` |
+
+Airplane mode was already enabled before first launch. Android reported no
+active default network. Analyze queued local evidence. After force-stop and
+offline relaunch, Kitchen offered Continue receipt. After connecting the USB
+reverse tunnel, relaunching and pressing Analyze again, the intake lookup
+returned 404, followed by one successful observation upload. The disposable
+Fastify/PGlite instance ran without extraction strategies in legacy test scope.
+
+| Observed checkpoint | Attempts | Drafts | Purchases | Lots |
+| --- | ---: | ---: | ---: | ---: |
+| Review opened with both prices held | 1 | 1 | 0 | 0 |
+| MILCH €1.00 reviewed and approved | 1 | 1 | 1 | 1 |
+| After restart, BROT €2.00 reviewed and approved | 1 | 1 | 1 | 2 |
+| Final force-stop and relaunch | 1 | 1 | 1 | 2 |
+
+The displayed total was €3.00. Both labels and prices matched, with no
+extra rows. Both amounts required an explicit save. The displayed 1× values
+were not independently printed counts. The suggested day was used because
+the fixture has no date. No recovery photos were used. Private test artifacts
+and the synthetic fixture generator are in the device evidence directory
+under `submitqa/`. The tunnel and disposable server were stopped after testing.
+
+This run did not simulate a lost response, transfer between phones, measure
+peak memory or verify signed-in startup. The lost-response and transfer
+checks ran in software. The prior S22 Ultra results cover local preview only.
+The next device check is a pending transfer with interrupted import and a
+lost successful reply. Keep ordinary native submission disabled pending
+those checks, real receipt evaluation and independent household scoring.
