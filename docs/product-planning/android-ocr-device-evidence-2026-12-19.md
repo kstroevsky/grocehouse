@@ -272,3 +272,35 @@ observation POST returned 422 and the intake lookup returned 200. Enter
 failed receipt manually opened the item entry form. The retained image
 matched the original SHA-256, with one source and one failed attempt.
 Draft, purchase and lot counts stayed zero. No manual purchase was submitted.
+
+## Samsung tilted-footer preview
+
+The read-only QA preview was tested on the S22 Ultra using the November
+development receipt and the same gallery copy identified above. The
+isolated APK SHA-256 was
+`04b53f08965ef232e6d9fb2f3df3ebe5613e1a84b63d9d452affa4b0bcb42d3f`.
+The app was offline from the test API. No upload or approval was requested.
+
+The large printed total sits at the same image height as the last item
+label. The following card payment repeats that amount. The experiment
+uses the median slope of up to five nearby tax-tagged prices and checks
+the right edge of the price column. It requires separate, uniquely aligned
+total and card-payment amounts and a matching sum of parsed charges. Only
+the diagnostic reparse omits the projected total. The original observation
+hierarchy and the API's interpretation are unchanged.
+
+The handset displayed 130 native lines, 125 positioned observations,
+four unresolved issues and 37 provisional rows totaling €56.66. A check
+of all rendered rows against the development annotation by sequence found
+37/37 matching signed amounts, 23/37 exact labels and 36/37 matching roles.
+One misread deposit was marked for inspection rather than displayed as
+stock. Replaying the four saved hierarchies gave the same results and
+26/26 matching displayed acquisition quantities on annotated stock rows.
+These are correlated checks on one receipt. Price agreement by position
+cannot verify the product identity of a misread label. The observed
+205,542 KiB PSS was one post-preview sample, not a peak measurement.
+
+The experiment is restricted to the QA preview. It must not be used to
+approve stock. Test additional independent tilted receipts, especially
+ones with repeated item prices, conflicting tender amounts and missing
+geometry, before considering changes to shared interpretation.

@@ -8,8 +8,7 @@ import type { ReceiptSessionRow } from "../localDb";
 import { Button } from "../ui/appControls";
 import { styles } from "../ui/appStyles";
 import type { NativeReceiptOcrResult } from "../../modules/receipt-ocr";
-import { normalizeNativeReceiptOcr } from "@groceries/contracts";
-import { buildReceiptDraftFromOcrResult } from "@groceries/domain";
+import { previewNativeReceipt } from "../receipts/intake/previewNativeReceipt";
 
 export function ReceiptIntakeScreen(props: {
   session: ReceiptSessionRow | null;
@@ -35,6 +34,7 @@ export function ReceiptIntakeScreen(props: {
   const [localOcrPreview, setLocalOcrPreview] = useState<{
     result: NativeReceiptOcrResult;
     interpretation: string;
+    rows: string[];
   } | null>(null);
   const [localOcrError, setLocalOcrError] = useState<string | null>(null);
   const [localOcrBusy, setLocalOcrBusy] = useState(false);
@@ -77,25 +77,7 @@ export function ReceiptIntakeScreen(props: {
     try {
       const result = await props.onPreviewLocalOcr(session.source_uri);
       if (generation === localOcrGeneration.current) {
-        let interpretation: string;
-        try {
-          const interpreted = normalizeNativeReceiptOcr(result);
-          const summary = `${interpreted.result.observations.length} positioned parser observations · ${interpreted.issues.length} unresolved geometry/amount issues`;
-          if (interpreted.issues.length > 0) {
-            interpretation = `${summary} · manual review required`;
-          } else {
-            try {
-              // Diagnostic parse only. This never saves a draft or changes stock.
-              const candidate = buildReceiptDraftFromOcrResult(interpreted.result, `qa:${session.id}`);
-              interpretation = `${summary} · ${candidate.lines.length} provisional purchase lines · explicit review required`;
-            } catch (error) {
-              interpretation = `${summary} · parser cannot reconcile receipt · ${error instanceof Error ? error.message : 'manual review required'}`;
-            }
-          }
-        } catch (error) {
-          interpretation = `Parser evidence unavailable · ${error instanceof Error ? error.message : 'invalid geometry'}`;
-        }
-        if (generation === localOcrGeneration.current) setLocalOcrPreview({ result, interpretation });
+        setLocalOcrPreview({ result, ...previewNativeReceipt(result, session.id) });
       }
     } catch (error) {
       if (generation === localOcrGeneration.current) {
@@ -172,6 +154,7 @@ export function ReceiptIntakeScreen(props: {
                       {localOcrPreview.result.engine} · {localOcrPreview.result.imageWidth} × {localOcrPreview.result.imageHeight} px · rotation {localOcrPreview.result.rotationDegrees}° · {localOcrPreview.result.lines.length} lines
                     </Text>
                     <Text style={styles.note}>{localOcrPreview.interpretation}</Text>
+                    {localOcrPreview.rows.map((row) => <Text key={row} style={styles.note}>{row}</Text>)}
                     {localOcrPreview.result.lines.map((line) => (
                       <View key={line.id}>
                         <Text style={styles.strong}>{line.text || "(empty line)"}</Text>
