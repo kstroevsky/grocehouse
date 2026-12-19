@@ -304,3 +304,45 @@ The experiment is restricted to the QA preview. It must not be used to
 approve stock. Test additional independent tilted receipts, especially
 ones with repeated item prices, conflicting tender amounts and missing
 geometry, before considering changes to shared interpretation.
+
+## Samsung price-column experiment on three development receipts
+
+All three source hashes matched the development manifest. The test read
+the selected files from Mi A3 storage and copied them through a private
+USB connection into the isolated S22 Ultra application's cache. A temporary
+release entry point ran bundled recognition twice per image and collected
+the read-only preview. It removed cached images after each pair of runs.
+The temporary installation and tunnel were removed. The test exercised
+neither gallery selection nor submission. Private evidence is under
+`device-evidence/layout/three/`.
+
+The baseline test APK was
+`6da435a70af1adfacfa7012818587009715ed54a835e101e52ce14c1a2ac3a23`.
+It returned 37 provisional rows for November Kaufland and none for either
+other input. The experiment APK was
+`73bd0cf54daa841ce7258e45b6f1fd7b03805a29c80294df983ae18b4c227afa`.
+Both passes agreed on the following results. Each purchase counts once.
+
+| Receipt | Recognition ms, first / repeat | Total | Signed amounts by row | Exact labels | Roles | Displayed stock quantities |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| E-Center | 658 / 583 | €20.15 | 11/11 | 9/11 | 11/11 | 7/7 |
+| September Kaufland | 657 / 612 | €61.75 | 21/21 | 14/21 | 20/21 | 15/15 |
+| November Kaufland | 751 / 711 | €56.66 | 37/37 | 23/37 | 36/37 | 26/26 |
+| Combined | | | 69/69 | 46/69 | 67/69 | 48/48 |
+
+The first call per receipt follows the order in the table in a single
+process. Timing covers the recognition call only. There were no extra or
+missing rows by count. The two role misses were suspected deposits shown
+for inspection. Ten label mismatches disappear under a case-insensitive
+comparison retaining only letters and digits. They remain exact-label
+misses. Displayed quantity matches do not establish that each quantity was
+explicitly recognized or that package sizes were correct.
+
+The QA fallback uses repeated right-column prices, separate unit-price
+calculations and a printed total. It checks a duplicated final letter in
+the total label against an equal card-payment amount. The original issue
+counts remain seven, three and four respectively. All three still require
+manual recovery. The experiment uses development inputs inspected during
+implementation and cannot establish generalization or safe automatic
+matching. Neither the submission envelope nor ordinary draft creation
+uses the experimental column boundary.

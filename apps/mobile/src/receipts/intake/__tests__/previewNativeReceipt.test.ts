@@ -61,3 +61,53 @@ test("footer projection needs consistent price edges, geometry, two unique match
     assert.match(preview.interpretation, /cannot reconcile/);
   }
 });
+
+function columnReceipt(): NativeReceiptOcrResult {
+  const kiwi = line("kiwi", "Kiwi 5 * 0,79", 380, 450);
+  kiwi.elements = ["Kiwi", "5", "*", "0,79"].map((text, index) =>
+    line("k" + index, text, 200 + index * 120, 450));
+  const pastry = line("pastry", "Gebäck 2,29 € x", 380, 700);
+  pastry.elements = ["Gebäck", "2,29", "€", "x"].map((text, index) =>
+    line("p" + index, text, 200 + index * 120, 700));
+  return {
+    ...tiltedReceipt(),
+    lines: [
+      line("store", "Market", 200, 150), line("header", "Prejs EUR", 840, 330),
+      kiwi, line("kiwi-price", "3,95 B", 840, 450),
+      line("fruit", "Mangos", 200, 570), line("unit", "1,00", 450, 570),
+      line("times", "X", 560, 570), line("count", "4", 680, 570), line("fruit-price", "4,00 A", 840, 570),
+      pastry, line("pieces", "2", 680, 700), line("pastry-price", "4,58 B", 840, 700),
+      line("sum", "SUMMEe", 200, 850), line("total", "12,53", 840, 850),
+      line("card", "Visa", 200, 920), line("payment", "12,53", 840, 920),
+    ],
+  };
+}
+
+test("column preview separates unit calculations from charges without changing source evidence", () => {
+  const native = columnReceipt();
+  const original = structuredClone(native);
+  const preview = previewNativeReceipt(native, "test");
+  assert.match(preview.interpretation, /experimental price column.*12,53.*manual recovery/);
+  assert.equal(preview.rows.length, 3);
+  assert.match(preview.rows[0]!, /Kiwi · stock · 5× · 3,95/);
+  assert.match(preview.rows[1]!, /Mangos · stock · 4× · 4,00/);
+  assert.match(preview.rows[2]!, /Gebäck · stock · 2× · 4,58/);
+  assert.deepEqual(native, original);
+  assert.throws(() => buildReceiptDraftFromOcrResult(normalizeNativeReceiptOcr(native).result, "test"));
+});
+
+test("column preview rejects ambiguous or unmatched evidence, including balanced totals", () => {
+  for (const change of [
+    (lines: NativeReceiptOcrLine[]) => { lines.push(line("extra", "3", 690, 570)); },
+    (lines: NativeReceiptOcrLine[]) => { lines.push(line("extra", "1,00", 450, 605)); },
+    (lines: NativeReceiptOcrLine[]) => { lines[7]!.text = "3"; },
+    (lines: NativeReceiptOcrLine[]) => { lines[2]!.elements[1]!.bounds = null; },
+    (lines: NativeReceiptOcrLine[]) => { lines[15]!.text = "12,54"; },
+    (lines: NativeReceiptOcrLine[]) => { lines[14]!.text = "unknown"; },
+    (lines: NativeReceiptOcrLine[]) => { lines[8]!.text = "5,00 B"; },
+  ]) {
+    const native = columnReceipt();
+    change(native.lines);
+    assert.deepEqual(previewNativeReceipt(native, "test").rows, []);
+  }
+});

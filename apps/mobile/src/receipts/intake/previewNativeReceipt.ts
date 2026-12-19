@@ -1,6 +1,7 @@
 import { normalizeNativeReceiptOcr } from "@groceries/contracts";
 import { buildReceiptDraftFromOcrResult, type ReceiptLineCandidate } from "@groceries/domain";
 import type { NativeReceiptOcrResult } from "../../../modules/receipt-ocr";
+import { previewPriceColumn } from "./previewPriceColumn";
 import { euro, quantity } from "../../ui/displayFormatting";
 
 function median(values: number[]) {
@@ -62,26 +63,32 @@ export function previewNativeReceipt(native: NativeReceiptOcrResult, sessionId: 
   const interpreted = normalizeNativeReceiptOcr(native);
   const summary = `${interpreted.result.observations.length} positioned parser observations · ${interpreted.issues.length} unresolved geometry/amount issues`;
   const parse = (result: typeof interpreted.result) => buildReceiptDraftFromOcrResult(result, `qa:${sessionId}`);
-  let lines: ReceiptLineCandidate[];
+  let lines: Pick<ReceiptLineCandidate, "sequence" | "rawText" | "role" | "paidAmount" | "acquisitionQuantity">[];
   let status = interpreted.issues.length ? "manual recovery required" : "explicit review required";
   try {
     lines = parse(interpreted.result).lines;
   } catch (error) {
     const failure = { interpretation: `${summary} · parser cannot reconcile receipt · ${error instanceof Error ? error.message : "manual review required"}`, rows: [] };
     const total = tiltedCardTotal(native);
-    if (!total) return failure;
-    const remaining = native.lines.filter((line) => line !== total.line);
     try {
-      lines = parse(normalizeNativeReceiptOcr({ ...native, lines: remaining }).result).lines;
+      if (total) {
+        const remaining = native.lines.filter((line) => line !== total.line);
+        lines = parse(normalizeNativeReceiptOcr({ ...native, lines: remaining }).result).lines;
+        if (lines.reduce((sum, line) => sum + line.paidAmount.minor, 0) !== total.minor) return failure;
+        status = `experimental tilted total ${euro(total.minor)} · manual recovery still required`;
+      } else {
+        const proposed = previewPriceColumn(native);
+        if (!proposed) return failure;
+        lines = proposed.lines;
+        status = `experimental price column · total ${euro(proposed.printedTotal.minor)} · manual recovery still required`;
+      }
     } catch {
       return failure;
     }
-    if (lines.reduce((sum, line) => sum + line.paidAmount.minor, 0) !== total.minor) return failure;
-    status = `experimental tilted total ${euro(total.minor)} · manual recovery still required`;
   }
   const rows = lines.map((line) => {
     const possibleDeposit = line.role === "stock" && /^pf.*artikel$/i.test(line.rawText)
-      && lines.some((other) => other.role === "deposit" && other.paidAmount.minor === line.paidAmount.minor);
+      && lines.some((other) => other.role === "deposit" && other.paidAmount.minor * (line.acquisitionQuantity?.value ?? 1) === line.paidAmount.minor);
     const acquired = line.acquisitionQuantity;
     const role = possibleDeposit ? "check possible deposit" : line.role;
     return `${line.sequence}. ${line.rawText} · ${role}${acquired && !possibleDeposit ? " · " + quantity(acquired.value, acquired.unit) : ""} · ${euro(line.paidAmount.minor)}`;

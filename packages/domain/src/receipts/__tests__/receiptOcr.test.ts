@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   buildReceiptDraftFromOcrResult,
+  previewReceiptPriceColumn,
   RECEIPT_OCR_PARSER_VERSION,
   type NormalizedReceiptOcrObservation,
 } from "../receiptOcr.js";
@@ -228,4 +229,26 @@ test("confirmed Android purchase day is stable across replay dates", (context) =
   assert.equal(original.purchasedAt, "2026-11-15T12:00:00.000Z");
   context.mock.timers.tick(86_400_000);
   assert.deepEqual(parse(), original);
+});
+
+test("price-column diagnostics require independent total evidence and cannot return an approvable draft", () => {
+  const result = {
+    provider: "android-mlkit-latin",
+    coordinateSystem: "normalized-bottom-left" as const,
+    observations: receiptObservations(true).map((entry) => ({ ...entry, page: 0 })),
+  };
+  const preview = previewReceiptPriceColumn(result, 0.7);
+  assert.equal(preview.lines[0]?.paidAmount.minor, 349);
+  assert.equal("id" in preview, false);
+  assert.equal("productId" in preview.lines[0]!, false);
+  assert.throws(() => previewReceiptPriceColumn(result, Number.NaN), /Invalid receipt price column/);
+  const lastItemAboveTotal = result.observations.map((entry) =>
+    entry.y === 0.5 ? { ...entry, y: 0.215 } : entry);
+  assert.throws(() => previewReceiptPriceColumn({
+    ...result,
+    observations: lastItemAboveTotal.filter((entry) => entry.text !== "3,49" || entry.y !== 0.2),
+  }, 0.7), /requires a printed total/);
+  assert.throws(() => previewReceiptPriceColumn({
+    ...result, observations: [...result.observations, { ...result.observations[2]!, text: "3,50" }],
+  }, 0.7), /requires a printed total/);
 });
