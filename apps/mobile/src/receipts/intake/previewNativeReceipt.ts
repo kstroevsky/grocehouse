@@ -86,11 +86,38 @@ export function previewNativeReceipt(native: NativeReceiptOcrResult, sessionId: 
       return failure;
     }
   }
-  const rows = lines.map((line) => {
+  const suspects: { index: number; text: string }[] = [];
+  const rows = lines.map((line, index) => {
     const possibleDeposit = isSuspectedReceiptDeposit(line, lines);
+    if (possibleDeposit) suspects.push({ index, text: line.rawText });
     const acquired = line.acquisitionQuantity;
     const role = possibleDeposit ? "check possible deposit" : line.role;
     return `${line.sequence}. ${line.rawText} · ${role}${acquired && !possibleDeposit ? " · " + quantity(acquired.value, acquired.unit) : ""} · ${euro(line.paidAmount.minor)}`;
   });
-  return { interpretation: `${summary} · ${rows.length} provisional purchase lines · ${status}`, rows };
+  return { interpretation: `${summary} · ${rows.length} provisional purchase lines · ${status}`, rows, suspect: suspects.length === 1 ? suspects[0] : undefined };
+}
+
+// One read-only second opinion. Never feed crop text or crop geometry back
+// into the original observations, the purchase parser or the outbox.
+export async function previewWithDepositCheck(
+  native: NativeReceiptOcrResult,
+  sessionId: string,
+  check?: (region: number[]) => Promise<string | null>,
+) {
+  const preview = previewNativeReceipt(native, sessionId);
+  if (!check || !("suspect" in preview) || !preview.suspect) return preview;
+  const { index, text } = preview.suspect;
+  const matches = native.lines.filter((line) => line.text.trim() === text);
+  const corners = matches[0]?.corners;
+  if (matches.length !== 1 || corners?.length !== 4) return preview;
+  const [a, b, , d] = corners;
+  if (!a || !b || !d || b.x <= a.x || d.y <= a.y) return preview;
+  if (corners.some(({ x, y }) => !Number.isSafeInteger(x) || !Number.isSafeInteger(y)
+    || x < 0 || y < 0 || x > native.imageWidth || y > native.imageHeight)) return preview;
+  const region = corners.flatMap(({ x, y }) => [x, y]);
+  const label = await check(region).catch(() => null);
+  const hint = label?.trim().toLowerCase() === "pfandartikel"
+    ? "Crop reads Pfandartikel. Verify against the image."
+    : "Crop inconclusive. Verify against the image.";
+  return { ...preview, rows: preview.rows.map((row, i) => i === index ? `${row} · ${hint}` : row) };
 }

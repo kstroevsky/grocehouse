@@ -405,3 +405,65 @@ of the other twelve had a unique same-label suggestion. Four had no hint.
 This deliberately optimistic comparison assumed matching package signatures
 and used the same purchase labels as the catalog. It does not measure
 real repeat-trip usefulness or eligible automatic selection accuracy.
+
+## Targeted label trials on the S22 Ultra
+
+The isolated benchmark (APK SHA-256
+`f1700fcbfcceadfa1a14df67b940556cf61cd4f2713f0239e8eef9f1a06ec563`)
+matched the three original development hashes, recognized the full images
+and then ran 207 label crops through bundled ML Kit. All 69 rows were
+included as controls. The harness matched preview labels to native line
+prefixes in vertical order. It estimated the label width proportionally for
+lines with trailing calculations. The same decoded image and recognizer
+were reused within a receipt. Each crop had a white margin. Median crop
+times exclude full-image decoding and transfer. They are not integrated
+latency estimates.
+
+| Crop treatment | Exact labels | Fixed / regressed | Exact stock labels | Stock fixed / regressed | Median ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Full-image baseline | 46/69 | | 33/48 | | |
+| Horizontal strip | 43/69 | 7 / 10 | 25/48 | 1 / 9 | 53 |
+| Deskewed strip | 48/69 | 11 / 9 | 33/48 | 6 / 6 | 32 |
+| Deskewed, 1.5× scale and contrast gain | 48/69 | 10 / 8 | 28/48 | 3 / 8 | 47 |
+
+A higher confidence score did not reliably identify improvements. For
+example, among the six stock labels regressed by deskewing, two incorrect
+readings scored higher than the original. Do not replace stock labels or
+infer prices from these crops. The two suspected deposits both produced
+Pfandartikel with the enhanced treatment, motivating a bounded QA check.
+The measurements are development evidence for these inputs only. Private
+captures are under `device-evidence/layout/three/retry/`.
+
+### Integrated deposit check
+
+Only the local QA preview may request a single second reading, and only
+for a unique suspect label corroborated by another deposit price. The
+ordinary submission, original observations, role and price remain unchanged.
+Missing support, an ambiguous location or any inconclusive reading leaves
+the original warning in place. The cropped text is never submitted.
+
+The initial upright-only implementation skipped both Kaufland JPEGs
+because they use EXIF orientation 6. The region decoder now inverts EXIF
+before decoding, then renders the private crop upright. A synthetic
+off-center label was recognized in all eight EXIF orientations on both
+phones. This checks region mapping, not full-scene OCR accuracy.
+
+With bounded JPEG decoding, the horizontal crop recovered September
+but missed November on both phones. Enhanced deskewing did the reverse.
+The final experiment used deskewing only when vertical drift across
+the top edge was at least one quarter of the text height. This threshold
+was chosen on the same two examples and is not qualified for release.
+
+| Input | S22 Ultra added time | Mi A3 added time | Result on both |
+| --- | ---: | ---: | --- |
+| E-Center | 0 ms | 0 ms | No crop requested |
+| September Kaufland | 90 ms | 129 ms | Pfandartikel from plain crop |
+| November Kaufland | 99 ms | 150 ms | Pfandartikel from enhanced crop |
+
+Times are single measurements from JS through the native call and back.
+The release test harness APK SHA-256 was
+`6f0cc51481bcb1152bc1440bda77ee8df29b12d0a317876ea2389462bbe369c7`.
+The six full-image source hashes matched. The generated preview strings
+matched the baseline after removing the added crop notes. Both installations,
+the temporary collector and USB tunnels were removed. The three
+development receipts remain in manual recovery for authoritative intake.

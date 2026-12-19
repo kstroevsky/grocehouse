@@ -8,7 +8,7 @@ import type { ReceiptSessionRow } from "../localDb";
 import { Button } from "../ui/appControls";
 import { styles } from "../ui/appStyles";
 import type { NativeReceiptOcrResult } from "../../modules/receipt-ocr";
-import { previewNativeReceipt } from "../receipts/intake/previewNativeReceipt";
+import { previewWithDepositCheck } from "../receipts/intake/previewNativeReceipt";
 
 export function ReceiptIntakeScreen(props: {
   session: ReceiptSessionRow | null;
@@ -27,6 +27,7 @@ export function ReceiptIntakeScreen(props: {
   onBack: () => void;
   showLocalOcrQa?: boolean;
   onPreviewLocalOcr?: (uri: string) => Promise<NativeReceiptOcrResult>;
+  onCheckLocalLabel?: (uri: string, region: number[]) => Promise<string | null>;
   requiresPurchaseDate?: boolean;
 }) {
   const [manualOpen, setManualOpen] = useState(false);
@@ -76,9 +77,11 @@ export function ReceiptIntakeScreen(props: {
     setLocalOcrError(null);
     try {
       const result = await props.onPreviewLocalOcr(session.source_uri);
-      if (generation === localOcrGeneration.current) {
-        setLocalOcrPreview({ result, ...previewNativeReceipt(result, session.id) });
-      }
+      if (generation !== localOcrGeneration.current) return;
+      const check = props.onCheckLocalLabel;
+      const preview = await previewWithDepositCheck(result, session.id,
+        check ? (region) => check(session.source_uri, region) : undefined);
+      if (generation === localOcrGeneration.current) setLocalOcrPreview({ result, ...preview });
     } catch (error) {
       if (generation === localOcrGeneration.current) {
         setLocalOcrError(error instanceof Error ? error.message : "Local OCR preview failed");

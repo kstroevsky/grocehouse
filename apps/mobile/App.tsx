@@ -114,7 +114,7 @@ import {
   retainedRecoveryPhotoSourceAvailable,
 } from "./src/receipts/intake/recoveryMedia";
 import { ReceiptIntakeScreen } from "./src/screens/receiptIntakeScreen";
-import { recognizePrivateReceiptImage } from "./modules/receipt-ocr";
+import { recognizePrivateReceiptImage, recognizePrivateReceiptLabel } from "./modules/receipt-ocr";
 import { ReceiptReviewScreen } from "./src/screens/receiptReviewScreen";
 import { useReceiptReviewUiState } from "./src/receipts/review/receiptReviewUiState";
 import {
@@ -1765,6 +1765,7 @@ function HouseholdApp(props: {
       onBack={() => setScreen("kitchen")}
       showLocalOcrQa={process.env.EXPO_PUBLIC_RECEIPT_OCR_QA === "1"}
       onPreviewLocalOcr={recognizePrivateReceiptImage}
+      onCheckLocalLabel={recognizePrivateReceiptLabel}
       requiresPurchaseDate={nativeReceiptSubmissionEnabled}
     />;
   }

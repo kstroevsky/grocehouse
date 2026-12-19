@@ -5795,3 +5795,39 @@ test("quantity editor preserves its revision and input through unsuccessful save
   rerender(<ReceiptQuantityEditor {...props} line={{ ...line, role: "deposit" }} />);
   expect(screen.queryByLabelText("Correct quantity for Whole milk")).toBeNull();
 });
+
+test("a late deposit crop cannot annotate a replacement receipt", async () => {
+  const session = receiptSessionForRender();
+  const observation = (text: string, left: number, top: number) => ({
+    id: `${left}-${top}`, text, confidence: 1, elements: [],
+    bounds: { left, top, right: left + 150, bottom: top + 40 },
+    corners: [{ x: left, y: top }, { x: left + 150, y: top },
+      { x: left + 150, y: top + 40 }, { x: left, y: top + 40 }],
+  });
+  const result = {
+    engine: "mlkit-latin-bundled" as const, imageWidth: 1000, imageHeight: 1600,
+    rotationDegrees: 0, coordinateSystem: "mlkit-image-pixels" as const,
+    lines: [
+      observation("EUR", 750, 300),
+      observation("Pfandartikel", 100, 400), observation("0,25", 750, 400),
+      observation("Pfardartikel", 100, 500), observation("0,25", 750, 500),
+      observation("SUMME", 100, 700), observation("0,50", 750, 700),
+    ],
+  };
+  let finish!: (value: string) => void;
+  const check = jest.fn(() => new Promise<string>((resolve) => { finish = resolve; }));
+  const props = {
+    onSubmitManual: jest.fn(), onRetryManual: jest.fn(), sourceAvailable: true,
+    busy: false, databaseReady: true, message: null, error: null, onAnalyze: jest.fn(),
+    onTakePhoto: jest.fn(), onChooseImage: jest.fn(), onRestoreSource: jest.fn(), onBack: jest.fn(),
+    showLocalOcrQa: true, onPreviewLocalOcr: async () => result, onCheckLocalLabel: check,
+  };
+  const view = render(<ReceiptIntakeScreen {...props} session={session} />);
+  fireEvent.press(screen.getByRole("button", { name: "Preview local OCR (QA)" }));
+  await waitFor(() => expect(check).toHaveBeenCalledWith(session.source_uri, expect.any(Array)));
+  view.rerender(<ReceiptIntakeScreen {...props} session={{ ...session, source_uri: "file:///replacement.jpg" }} />);
+  await act(async () => finish("Pfandartikel"));
+  expect(screen.queryByText(/Crop reads/)).toBeNull();
+  expect(screen.queryByText(/provisional purchase lines/)).toBeNull();
+  expect(props.onAnalyze).not.toHaveBeenCalled();
+});

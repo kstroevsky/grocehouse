@@ -3,7 +3,7 @@ import test from "node:test";
 import { normalizeNativeReceiptOcr } from "@groceries/contracts";
 import { buildReceiptDraftFromOcrResult } from "@groceries/domain";
 import type { NativeReceiptOcrLine, NativeReceiptOcrResult } from "../../../../modules/receipt-ocr";
-import { previewNativeReceipt } from "../previewNativeReceipt";
+import { previewNativeReceipt, previewWithDepositCheck } from "../previewNativeReceipt";
 
 function line(id: string, text: string, x: number, y: number, height = 50): NativeReceiptOcrLine {
   const left = x - 50;
@@ -110,4 +110,42 @@ test("column preview rejects ambiguous or unmatched evidence, including balanced
     change(native.lines);
     assert.deepEqual(previewNativeReceipt(native, "test").rows, []);
   }
+});
+
+test("one deposit check adds evidence without replacing the label, price or original scan", async () => {
+  const native = tiltedReceipt();
+  const original = structuredClone(native);
+  const calls: number[][] = [];
+  const preview = await previewWithDepositCheck(native, "test", async (region) => {
+    calls.push(region);
+    return "Pfandartikel";
+  });
+  assert.deepEqual(calls, [[150, 625, 250, 615, 250, 655, 150, 665]]);
+  assert.match(preview.rows[2]!, /Pfarıdartikel.*check possible deposit.*0,25.*Crop reads Pfandartikel/);
+  assert.match(preview.interpretation, /manual recovery/);
+  assert.equal(preview.rows.length, 3);
+  assert.deepEqual(native, original);
+});
+
+test("inconclusive crops never turn into replacement items", async () => {
+  for (const check of [async () => null, async () => "MILCH", async () => { throw new Error("unavailable"); }]) {
+    const preview = await previewWithDepositCheck(tiltedReceipt(), "test", check);
+    assert.match(preview.rows[2]!, /Pfarıdartikel.*0,25.*Crop inconclusive/);
+    assert.doesNotMatch(preview.rows[2]!, /MILCH/);
+  }
+});
+
+test("skip crop on missing corners, ambiguous labels, unsupported geometry or no deposit warning", async () => {
+  let calls = 0;
+  for (const change of [
+    (native: NativeReceiptOcrResult) => { native.lines[6]!.corners = null; },
+    (native: NativeReceiptOcrResult) => { native.lines[6]!.corners![0]!.x = -500; },
+    (native: NativeReceiptOcrResult) => { native.lines.push(line("copy", "Pfarıdartikel", 200, 1250)); },
+    (native: NativeReceiptOcrResult) => { native.lines[6]!.text = "Apfel"; },
+  ]) {
+    const native = tiltedReceipt();
+    change(native);
+    await previewWithDepositCheck(native, "test", async () => { calls++; return "Pfandartikel"; });
+  }
+  assert.equal(calls, 0);
 });
