@@ -95,7 +95,7 @@ async function authenticatedHarness() {
     access.memberId,
   ]);
   const session = await issueHouseholdSession(db, access, new Date(Date.now() + 60_000));
-  return { db, authorization: `Bearer ${session.token}` };
+  return { db, authorization: `Bearer ${session.token}`, expiresAt: session.expiresAt };
 }
 
 function receiptRequest(url: string, authorization: string, bytes: Buffer) {
@@ -386,7 +386,7 @@ test("Worker readiness stays privacy-safe when the database is unavailable", asy
 });
 
 test("Worker API exposes the normal authenticated session and pantry routes", async (context) => {
-  const { db, authorization } = await authenticatedHarness();
+  const { db, authorization, expiresAt } = await authenticatedHarness();
   context.after(() => db.close());
   const app = createWorkerApiApp(db, {
     requiredMigrationNames,
@@ -400,7 +400,7 @@ test("Worker API exposes the normal authenticated session and pantry routes", as
     headers: { authorization },
   }));
   assert.equal(session.status, 200);
-  assert.deepEqual(await session.json(), access);
+  assert.deepEqual(await session.json(), { ...access, expiresAt });
 
   const pantry = await app.fetch(new Request("https://worker.example/pantry", {
     headers: { authorization },
