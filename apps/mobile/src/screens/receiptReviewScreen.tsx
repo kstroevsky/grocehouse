@@ -1,3 +1,4 @@
+import { parseEuroMinorInput } from "../receipts/receiptAmount";
 import { StatusBar } from "expo-status-bar";
 import { useEffect, useRef, useState } from "react";
 import { AppState, Image, ScrollView, Text, TextInput, View } from "react-native";
@@ -395,13 +396,4 @@ function EditablePrintedTotal(props: {
       </View>
     </View>
   );
-}
-
-function parseEuroMinorInput(value: string): number | undefined {
-  const match = /^(\d+)(?:[.,](\d{1,2}))?$/.exec(value.trim());
-  if (!match) return undefined;
-  const major = Number(match[1]);
-  const cents = Number((match[2] ?? "").padEnd(2, "0"));
-  const minor = major * 100 + cents;
-  return Number.isSafeInteger(minor) ? minor : undefined;
 }

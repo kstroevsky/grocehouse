@@ -202,3 +202,21 @@ MILCH €1.10 and BROT €2.20 reconciled at €3.30. Both amounts still require
 review. The second draft left ledger and alias counts unchanged. These
 related synthetic inputs cannot establish accuracy or effort on real trips.
 Private artifacts are under `submitqa/transfer/s22transfer/`.
+
+### Review upgrade at 200% font scale
+
+The first Samsung build clipped line and printed-total save labels. A
+release upgrade in place (APK SHA-256
+`cc1a473b0465462c7a9fac4df6326176c084a1e2ebcc7b1de751fbb9727f8d5c`)
+preserved the pending €3.30 review. The operating system font scale stayed
+at 2.0. All three save buttons wrapped below their input and remained fully
+visible. Clearing the MILCH amount disabled Save. Entering `1.10` enabled
+it again. Saving both amounts left the first purchase's ledger unchanged
+until the tester approved both lines together.
+
+After approval and again after restart the destination held two purchases,
+two drafts, two extraction attempts, four lots, four movements, four price
+observations and two aliases. The repeated labels required zero product
+selections on the second receipt versus two on the first. Both receipts
+still required two price saves each. The physical result covers this
+synthetic pair only.

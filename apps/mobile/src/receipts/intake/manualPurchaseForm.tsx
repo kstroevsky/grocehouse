@@ -1,3 +1,4 @@
+import { parseEuroMinorInput } from "../receiptAmount";
 import { useState } from "react";
 import { Text, TextInput, View } from "react-native";
 import { createManualReceiptDraftRequestSchema } from "@groceries/contracts";
@@ -12,13 +13,6 @@ const units: Unit[] = ["piece", "g", "kg", "ml", "l"];
 
 function emptyLine(id: number): Entry {
   return { id, label: "", quantity: "1", unit: "piece", paid: "" };
-}
-
-function parseMinor(input: string): number | undefined {
-  const match = /^(\d+)(?:[.,](\d{1,2}))?$/.exec(input.trim());
-  if (!match) return undefined;
-  const minor = Number(match[1]) * 100 + Number((match[2] ?? "").padEnd(2, "0"));
-  return Number.isSafeInteger(minor) ? minor : undefined;
 }
 
 function parseQuantity(input: string): number | undefined {
@@ -52,11 +46,11 @@ export function ManualPurchaseForm(props: {
     const result = createManualReceiptDraftRequestSchema.omit({ operationId: true }).safeParse({
       storeName,
       purchasedAt: date,
-      printedTotalMinor: printedTotal.trim() === "" ? null : parseMinor(printedTotal),
+      printedTotalMinor: printedTotal.trim() === "" ? null : parseEuroMinorInput(printedTotal),
       lines: lines.map((line) => ({
         label: line.label,
         quantity: { value: parseQuantity(line.quantity), unit: line.unit },
-        paidMinor: parseMinor(line.paid),
+        paidMinor: parseEuroMinorInput(line.paid),
       })),
     });
     if (!result.success) {

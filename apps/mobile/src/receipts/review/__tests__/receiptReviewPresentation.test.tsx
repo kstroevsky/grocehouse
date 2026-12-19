@@ -4,7 +4,7 @@ import { eur, type ReceiptLineCandidate } from "@groceries/domain";
 import { useCameraPermissions } from "expo-camera";
 import { BackHandler } from "react-native";
 import type { ExternalProductCandidate, ProductOption, RecoveryPhoto } from "../../../api";
-import { ProductIdentitySection, RecoveryEvidenceSection } from "../receiptReviewPresentation";
+import { ProductIdentitySection, RecoveryEvidenceSection, ReviewSection } from "../receiptReviewPresentation";
 
 jest.mock("expo-camera", () => {
   const React = require("react");
@@ -540,4 +540,21 @@ test("grouped recovery ignores an imported product when the user changes receipt
   expect(screen.queryByRole("button", { name: "Select product Imported oat" })).toBeNull();
   expect(screen.getByRole("button", { name: "Select detected product Whole milk" }).props.accessibilityState?.selected).toBe(true);
   expect(onImportExternalProduct).toHaveBeenCalledWith(external);
+});
+
+test("review rejects blank and inexact prices and preserves explicit zero and negative cents", () => {
+  const save = jest.fn(async () => {});
+  render(<ReviewSection title="Review" lines={[line]} onSaveAmount={save} />);
+  const input = screen.getByLabelText("Amount for Whole milk");
+  const button = () => screen.getByRole("button", { name: "Save Whole milk amount" });
+  for (const invalid of ["", "  ", "1,005", "1e2", "1.", "9007199254740992"]) {
+    fireEvent.changeText(input, invalid);
+    expect(button()).toBeDisabled();
+  }
+  expect(save).not.toHaveBeenCalled();
+  for (const [value, minor] of [["0", 0], ["-0,09", -9], ["1.99", 199]] as const) {
+    fireEvent.changeText(input, value);
+    fireEvent.press(button());
+    expect(save).toHaveBeenLastCalledWith(line, minor, minor === 199 ? 0 : value.length);
+  }
 });

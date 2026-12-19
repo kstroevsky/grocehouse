@@ -1,3 +1,4 @@
+import { parseEuroMinorInput } from "../receiptAmount";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Image, Pressable, Text, TextInput, View } from "react-native";
 import type { ReceiptLineCandidate } from "@groceries/domain";
@@ -681,8 +682,7 @@ function EditableReviewLine(props: {
   disabled?: boolean;
 }) {
   const [value, setValue] = useState((props.line.paidAmount.minor / 100).toFixed(2).replace(".", ","));
-  const parsed = Number(value.trim().replace(",", "."));
-  const paidMinor = Number.isFinite(parsed) ? Math.round(parsed * 100) : undefined;
+  const paidMinor = parseEuroMinorInput(value, true);
   return (
     <View style={[styles.reviewLine, styles.reviewLineWarning]}>
       <View style={styles.itemText}>
