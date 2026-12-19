@@ -6,7 +6,7 @@ import {
 } from '@groceries/contracts';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
-import type { NativeReceiptOcrResult } from '../../../modules/receipt-ocr/src/ReceiptOcr.types';
+import type { NativeReceiptOcrElement, NativeReceiptOcrResult } from '../../../modules/receipt-ocr/src/ReceiptOcr.types';
 
 /** The user supplies a calendar day. Noon UTC preserves the chosen day across
  * German DST transitions. It is an explicit date-only convention, never an
@@ -28,10 +28,20 @@ export function createNativeReceiptSubmission(args: {
   sourceSizeBytes: number;
   native: NativeReceiptOcrResult;
 }): AndroidReceiptObservationSubmission {
-  const normalized = normalizeNativeReceiptOcr(args.native);
+  const { imageWidth, imageHeight } = args.native;
+  // ML Kit may project corners beyond the frame. Never invent positions by
+  // clamping them. Keep the text and let missing geometry trigger recovery.
+  function token({ id, text, bounds, corners, confidence }: NativeReceiptOcrElement) {
+    const crossesEdge = bounds && (bounds.left < 0 || bounds.top < 0
+      || bounds.right > imageWidth || bounds.bottom > imageHeight);
+    const outside = corners?.some(({ x, y }) => x < 0 || y < 0 || x > imageWidth || y > imageHeight);
+    return { id, text, bounds: crossesEdge ? null : bounds, corners: outside ? null : corners, confidence };
+  }
+  const lines = args.native.lines.map((line) => ({ ...token(line), elements: line.elements.map(token) }));
+  const normalized = normalizeNativeReceiptOcr({ ...args.native, lines });
   const observationSha256 = bytesToHex(sha256(new TextEncoder().encode(canonicalNormalizedReceiptOcrJson(normalized.result))));
   const raw = {
-    version: 1,
+    version: 2,
     intakeId: args.intakeId,
     attemptId: `native:${args.intakeId}`,
     engine: args.native.engine,
@@ -47,20 +57,7 @@ export function createNativeReceiptSubmission(args: {
     purchaseDateProvenance: 'user-entered-day',
     normalized: normalized.result,
     observationSha256,
-    lines: args.native.lines.map((line) => ({
-      id: line.id,
-      text: line.text,
-      bounds: line.bounds,
-      corners: line.corners,
-      confidence: line.confidence,
-      elements: line.elements.map((element) => ({
-        id: element.id,
-        text: element.text,
-        bounds: element.bounds,
-        corners: element.corners,
-        confidence: element.confidence,
-      })),
-    })),
+    lines,
     issues: normalized.issues,
   };
   const metadataBytes = new TextEncoder().encode(JSON.stringify(raw));

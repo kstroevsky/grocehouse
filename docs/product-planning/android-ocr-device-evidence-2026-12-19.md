@@ -220,3 +220,55 @@ observations and two aliases. The repeated labels required zero product
 selections on the second receipt versus two on the first. Both receipts
 still required two price saves each. The physical result covers this
 synthetic pair only.
+
+## Real Kaufland hierarchy and normalization replay
+
+The same November development receipt was selected from the Mi A3 and
+S22 Ultra galleries using the two hashes in the initial evidence above.
+A temporary isolated release (`ocrlayoutqa`, APK SHA-256
+`aed7a6fe9f75b4d9b750f55fdd46cd4c9c643c9ce53b049813c04687fe91d38b`)
+sent the QA preview hierarchy to a private USB loopback collector. The
+instrumentation was removed and both temporary installations uninstalled.
+The measurements cover the native recognition call through JS resolution,
+excluding selection, normalization, network and review.
+
+| Device | First call | Repeat | Native lines | v1 issues | v2 issues on replay |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Mi A3 | 2443 ms | 1847 ms | 130 | 42 | 4 |
+| Samsung S22 Ultra | 803 ms | 755 ms | 130 | 42 | 4 |
+
+The four hierarchies matched exactly, including coordinates and confidence.
+These are repeated observations of one purchase. The earlier Samsung
+134-line summary was a separate run. No cause for that difference was
+established. Private captures and local probes are under `device-evidence/layout/`.
+
+The 42 v1 flags comprised 35 ordinary amounts with separate A/B tax
+letters, five savings notices, one tax summary and one box extending
+two pixels below the image. A second tax summary was split as if A were
+a product label. A diagnostic parse bypassing the issue gate produced 38
+rows instead of 37 and €113.32 of charges. The first 37 amounts matched
+by index, yet an accented savings notice shifted labels, and the bag
+received €56.66. This unsafe diagnostic result was never approved.
+
+Version 2 replay retained 125 positioned observations. Four complete
+savings notices were excluded from the purchase rows. Two tax summaries,
+one corrupted notice and one unavailable box still required recovery.
+The parser independently rejected 37 labels versus 38 charge groups.
+The lower flag count is a diagnostic improvement only. Automatic
+interpretation of this purchase remains unresolved.
+
+The original 3,268,775-byte JPEG has 220 bytes of Samsung metadata after
+its primary end marker. The previous upload check rejected the image
+before persistence. Replaying all four captures against the updated
+disposable API with that original image returned 422 for manual recovery
+each time. The retained hash matched and there was one source, one failed
+attempt, zero drafts, zero purchases and zero lots. Each v2 envelope
+used 105,463 bytes before transport.
+
+The Mi A3 then ran the normal version 2 QA release (APK SHA-256
+`f1002d3e7e2542fdcbbe45435232959065bca2d1c216f891051504a91bfdc852`)
+with the November gallery JPEG and manually entered 2026-11-12. The
+observation POST returned 422 and the intake lookup returned 200. Enter
+failed receipt manually opened the item entry form. The retained image
+matched the original SHA-256, with one source and one failed attempt.
+Draft, purchase and lot counts stayed zero. No manual purchase was submitted.

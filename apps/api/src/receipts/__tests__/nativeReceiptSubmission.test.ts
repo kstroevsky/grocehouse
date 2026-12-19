@@ -1,4 +1,4 @@
-import { androidReceiptObservationSubmissionSchema } from "@groceries/contracts";
+import { androidReceiptObservationSubmissionSchema, canonicalNormalizedReceiptOcrJson } from "@groceries/contracts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -95,6 +95,29 @@ test("native observation receipt persists once, replays a lost reply and never a
     assert.deepEqual((await confirm(reread, "native-approve-purchase")).json(), approved.json());
     const effects = await db.query("SELECT (SELECT count(*)::int FROM purchases) AS purchases, (SELECT count(*)::int FROM stock_lots) AS lots");
     assert.deepEqual(effects.rows[0], { purchases: 1, lots: 1 });
+    // A v1 receipt with a separately recognized tax letter remains disputed.
+    // Replaying the same hierarchy as v2 must not silently change its intent.
+    const tagged = submission({ intakeId: "native-tax-v2", version: 2 });
+    const price = tagged.lines[2]!;
+    price.text = "1,00 A";
+    price.elements = [
+      { id: "amount", text: "1,00", bounds: price.bounds, confidence: 1 },
+      { id: "tax", text: "A", bounds: { left: 860, top: 270, right: 880, bottom: 300 }, confidence: 1 },
+    ];
+    tagged.normalized = structuredClone(tagged.normalized);
+    tagged.normalized.observations[2]!.text = price.text;
+    tagged.observationSha256 = sha(Buffer.from(canonicalNormalizedReceiptOcrJson(tagged.normalized)));
+    const legacy = { ...tagged, version: 1, intakeId: "native-tax-v1",
+      issues: [{ lineId: price.id, reason: "ambiguous-amount" }] };
+    assert.equal((await send(legacy)).statusCode, 422);
+    assert.equal((await send({ ...tagged, intakeId: legacy.intakeId })).statusCode, 409);
+    assert.equal((await send({ ...tagged, version: 1 })).statusCode, 400);
+    const accepted = await send(tagged);
+    assert.equal(accepted.statusCode, 200, accepted.body);
+    assert.equal(accepted.json().draft.lines.length, 1);
+    assert.equal(accepted.json().draft.lines[0].paidAmount.minor, 100);
+    assert.equal((await send(legacy)).statusCode, 422);
+    assert.equal((await send(tagged)).json().draft.id, accepted.json().draft.id);
     const changed = await send(submission({ purchasedAt: "2026-12-18T08:00:00.000Z" }));
     assert.equal(changed.statusCode, 409, changed.body);
     const changedAttempt = await send(submission({ attemptId: "native-attempt-002" }));

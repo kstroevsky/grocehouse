@@ -59,7 +59,7 @@ const nativeTokenSchema = z.object({
 }).strict();
 
 export const androidReceiptObservationSubmissionSchema = z.object({
-  version: z.literal(1),
+  version: z.union([z.literal(1), z.literal(2)]),
   intakeId: z.string().trim().min(8).max(200),
   attemptId: z.string().min(8).max(200),
   engine: z.literal("mlkit-latin-bundled"),
@@ -98,7 +98,7 @@ export const androidReceiptObservationSubmissionSchema = z.object({
     return;
   }
   try {
-    const derived = normalizeNativeReceiptOcr({ ...value, coordinateSystem: "mlkit-image-pixels" });
+    const derived = normalizeNativeReceiptOcr({ ...value, coordinateSystem: "mlkit-image-pixels" }, value.version);
     if (JSON.stringify(derived.result) !== JSON.stringify(value.normalized)
       || JSON.stringify(derived.issues) !== JSON.stringify(value.issues)) {
       context.addIssue({ code: "custom", message: "Native observations disagree with source lines" });
@@ -200,7 +200,10 @@ function confidence(values: Array<number | null>): number | undefined {
  * Each native line contributes one observation, except an unambiguous separately
  * boxed trailing amount. Elements are never emitted again as independent rows.
  */
-export function normalizeNativeReceiptOcr(native: NativeReceiptOcrResult): NativeReceiptOcrNormalization {
+export function normalizeNativeReceiptOcr(
+  native: NativeReceiptOcrResult,
+  version: 1 | 2 = 2,
+): NativeReceiptOcrNormalization {
   const { imageWidth, imageHeight } = native;
   if (native.coordinateSystem !== 'mlkit-image-pixels' || native.rotationDegrees !== 0
     || !Number.isSafeInteger(imageWidth) || !Number.isSafeInteger(imageHeight)
@@ -214,18 +217,38 @@ export function normalizeNativeReceiptOcr(native: NativeReceiptOcrResult): Nativ
   for (const line of native.lines) {
     if (!line.text.trim()) continue;
     const elements = line.elements;
+    const matchesParent = line.text.trim() === elements.map((element) => element.text.trim()).join(" ");
+    // Keep the entire line in raw evidence. A complete German savings notice
+    // describes an existing discount and must never consume a product price.
+    if (version === 2 && matchesParent && /^Sie\s+sparen\s+\d{1,3}%\s+oder\s+\d{1,5}[,.]\d{2}\s+EUR!$/i
+      .test(line.text.normalize("NFD").replace(/\p{M}/gu, "").trim())) continue;
+
+    // A standalone price followed by a tax letter is one charge. The
+    // reverse order can be a tax summary, not an item named "A" or "B".
+    const taggedPrice = version === 2 && matchesParent
+      && /^[-+]?\d{1,5}[,.] ?\d{2} [AB]$/i.test(line.text.trim())
+      && /^[AB]$/i.test(elements.at(-1)?.text.trim() ?? "");
+    const taxSummary = version === 2 && /^[AB]\s+\d+[,.]\d{2}%?$/i.test(line.text.trim());
     const priceElements = elements.filter((element) => amount.test(element.text.trim()));
     const lastElement = elements.at(-1);
-    const canSplit = elements.length >= 2 && lastElement != null
+    const inconsistentPrice = version === 2 && !matchesParent && priceElements.length > 0;
+    const canSplit = !inconsistentPrice && !taxSummary && elements.length >= 2 && lastElement != null
       && amount.test(lastElement.text.trim()) && priceElements.length === 1
       && elements.slice(0, -1).some((element) => /[\p{L}]/u.test(element.text));
 
+    const parentConfidence = version === 2 ? line.confidence : null;
     const parts = canSplit
       ? [
-        { text: elements.slice(0, -1).map((element) => element.text).join(' ').trim(), bounds: unionBoxes(elements.slice(0, -1)), confidence: confidence(elements.slice(0, -1).map((element) => element.confidence)) },
-        { text: lastElement.text.trim(), bounds: lastElement.bounds, confidence: confidence([lastElement.confidence]) },
+        { text: elements.slice(0, -1).map((element) => element.text).join(' ').trim(), bounds: unionBoxes(elements.slice(0, -1)), confidence: confidence([parentConfidence, ...elements.slice(0, -1).map((element) => element.confidence)]) },
+        { text: lastElement.text.trim(), bounds: lastElement.bounds, confidence: confidence([parentConfidence, lastElement.confidence]) },
       ]
-      : [{ text: line.text.trim(), bounds: line.bounds ?? unionBoxes(elements), confidence: confidence([line.confidence]) }];
+      : [{
+        text: line.text.trim(),
+        bounds: line.bounds ?? unionBoxes(elements),
+        confidence: confidence(taggedPrice
+          ? [line.confidence, ...elements.slice(0, -1).map((element) => element.confidence)]
+          : [line.confidence]),
+      }];
 
     const converted: NormalizedReceiptOcrObservation[] = [];
     let missingBounds = false;
@@ -241,8 +264,9 @@ export function normalizeNativeReceiptOcr(native: NativeReceiptOcrResult): Nativ
     // Both halves of a split belong to one purchase row. Retain neither if
     // either half has lost its position, to avoid attaching a price elsewhere.
     if (!missingBounds) observations.push(...converted);
-    if (!canSplit && elements.length >= 2 && anyAmount.test(line.text)
-      && /[\p{L}]/u.test(line.text)) {
+    const mixedAmount = elements.length >= 2 && /[\p{L}]/u.test(line.text)
+      && (anyAmount.test(line.text) || (version === 2 && /\d+[,.]\s+\d{2}/.test(line.text)));
+    if (!taggedPrice && !canSplit && (taxSummary || inconsistentPrice || mixedAmount)) {
       issues.push({ lineId: line.id, reason: 'ambiguous-amount' });
     }
   }

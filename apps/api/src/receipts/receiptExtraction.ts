@@ -739,7 +739,7 @@ export function createReceiptExtractionService({
           `${row.id}:attempt:1`, access.householdId, row.id, access.memberId,
           successful ? "completed" : "failed", fingerprint,
           interpreted?.parser.version ?? null,
-          JSON.stringify({ kind: "android-receipt-observations-v1", submission }),
+          JSON.stringify({ kind: `android-receipt-observations-v${submission.version}`, submission }),
           interpreted ? JSON.stringify(evaluateReceiptIntegrity(interpreted)) : null,
           successful ? null : "Native OCR requires manual recovery", now,
         ],
