@@ -41,7 +41,7 @@ export async function requireAccessFromHeaders(
   if (sessionToken) {
     const sessionAccess = await resolveHouseholdSession(db, sessionToken);
     if (!sessionAccess) throw apiError(401, "Authenticated session is invalid or expired");
-    return sessionAccess;
+    return { householdId: sessionAccess.householdId, memberId: sessionAccess.memberId };
   }
   if (options.requireAuthenticatedSession) {
     throw apiError(401, authorization ? "Authenticated session is invalid" : "Authenticated session is required");

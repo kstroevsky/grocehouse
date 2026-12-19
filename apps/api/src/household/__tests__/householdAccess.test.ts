@@ -349,6 +349,7 @@ test("authenticated session mode derives access from bearer session state", asyn
   });
   assert.equal(sessionIdentity.statusCode, 200, sessionIdentity.body);
   assert.deepEqual(sessionIdentity.json(), {
+    expiresAt: expiresAt.toISOString(),
     householdId: householdOne,
     memberId: memberA,
   });

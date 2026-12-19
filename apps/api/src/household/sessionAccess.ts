@@ -52,12 +52,13 @@ export async function revokeHouseholdSession(db: DatabaseSession, token: string)
 export async function resolveHouseholdSession(
   db: DatabaseSession,
   token: string,
-): Promise<AccessContext | undefined> {
+): Promise<(AccessContext & { expiresAt?: string }) | undefined> {
   const result = await db.query<{
     household_id: string;
     member_id: string;
+    expires_at: Date | string | null;
   } & Record<string, unknown>>(
-    `SELECT session.household_id, session.member_id
+    `SELECT session.household_id, session.member_id, session.expires_at
        FROM household_sessions session
        JOIN household_memberships membership
          ON membership.household_id=session.household_id
@@ -70,5 +71,9 @@ export async function resolveHouseholdSession(
   );
   const row = result.rows[0];
   if (!row) return undefined;
-  return { householdId: row.household_id, memberId: row.member_id };
+  return {
+    householdId: row.household_id,
+    memberId: row.member_id,
+    ...(row.expires_at ? { expiresAt: new Date(row.expires_at).toISOString() } : {}),
+  };
 }

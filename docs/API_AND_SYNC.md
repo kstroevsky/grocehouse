@@ -178,3 +178,24 @@ With native submission enabled, receipt intake checks the selected file signatur
 The API retains ambiguous evidence for manual recovery and returns 422. A successful response opens review. Every native stock line starts below the approval threshold until its amount is reviewed. The same intake cannot initiate a second recognition attempt. The original submission remains in the extraction attempt’s `result_json`, with the fingerprint in `provider_model`. A status lookup exposes the optional fingerprint only within the authenticated household.
 
 Ship the API and compatible V5 readers before enabling `EXPO_PUBLIC_RECEIPT_OCR_SUBMISSION=1` on Android. Leave it unset for normal builds during qualification. Disabling creation keeps existing native commands replayable. Older readers cannot dispatch the distinct native kind as an image upload. Keep pending evidence on a compatible reader through rollback. No database migration is needed.
+
+## Signed-in Android startup while offline
+
+`GET /session` returns the authenticated household and member plus an additive
+`expiresAt` UTC timestamp when the session has a finite expiry. Successful
+validation stores that deadline and the API base with the identity in
+SecureStore. Older records must validate online to gain offline access.
+
+The experimental Android build option
+`EXPO_PUBLIC_GROCERIES_OFFLINE_SESSION=1` allows local startup after a
+network failure or timeout only with a previously validated session for
+the same API base and an unexpired deadline according to the device clock.
+This setting is independent of native OCR submission and off by default.
+Initial sign-in requires a server response. HTTP failures do not enable
+cached startup. A 401 clears the stored session.
+
+Offline startup exposes the signed-in member's local data. The device cannot
+observe a remote revocation while disconnected. The expiry check applies at
+startup, not as a timer for a running app. Keep this option limited to QA
+until that access window is accepted. Server requests still require current
+membership and a valid token, including when queued operations replay.

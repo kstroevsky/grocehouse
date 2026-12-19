@@ -176,7 +176,7 @@ export default function App() {
   useEffect(() => {
     if (!requireAuthenticatedSessions) return;
     let active = true;
-    void loadMobileSession()
+    void loadMobileSession(Platform.OS === "android" && process.env.EXPO_PUBLIC_GROCERIES_OFFLINE_SESSION === "1")
       .then((session) => {
         if (!active) return;
         if (!session) {

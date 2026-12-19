@@ -140,3 +140,32 @@ POST produced one review with MILCH €1.00 and BROT €2.00, total €3.00.
 Both lines required review and all purchase, lot, movement and price counts
 remained zero. This verifies the gallery PNG route only. The interrupted
 transfer test used the earlier JPEG-producing build.
+
+## Authenticated offline startup on Mi A3
+
+Release `com.kstroevsky.groceries.ocrauthqa`, APK SHA-256
+`76301dab594006d3b201679037f3c92a3c978f65854237178484a9ec81e8a6f3`,
+enabled authenticated sessions, experimental offline session restoration
+and native OCR submission. The API used a disposable household with legacy
+access disabled and a 30-minute test session. Airplane mode remained on.
+
+1. With the USB tunnel connected, first sign-in returned 200 from both
+   the session and household snapshot endpoints.
+2. With the tunnel removed and no active default network, force-stop and
+   relaunch opened Kitchen. The snapshot request displayed a network error.
+   Selecting the synthetic PNG and pressing Analyze queued the receipt.
+   A second offline restart showed Continue receipt.
+3. After restoring the tunnel and restarting, session validation and
+   snapshot loading succeeded. The pending receipt still showed Continue
+   receipt. Pressing Analyze performed one intake lookup (404) and one
+   successful observation upload. The original PNG digest matched on the
+   server. The review reconciled at €3.00. No purchase was confirmed.
+4. After test-session revocation, online restart returned 401 and displayed
+   Connect household. Removing the tunnel and restarting again also showed
+   Connect household.
+
+Private evidence is under `submitqa/transfer/auth/`. This test covers
+revocation observed online before the next offline startup. An offline
+device cannot learn of a new revocation until it reconnects. Expired and
+malformed records were exercised in software. Offline restoration remains
+disabled by default.
