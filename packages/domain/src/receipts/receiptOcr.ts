@@ -419,9 +419,19 @@ function parseReceiptLines(observations: NormalizedReceiptOcrObservation[], pric
   const topY = Math.min(...headers.map(middleY), 0.86) + 0.006;
   const body = observations.filter((observation) => middleY(observation) > sumY + 0.005 && middleY(observation) < topY);
 
-  if (priceColumn !== undefined && body.some((o) => o.x < priceColumn
-    && /^[-+]?\d+(?:[.,] *\d+)?(?:\s*[AB])?$/i.test(o.text.trim()))) {
-    throw new Error("Unassigned numeric evidence in column preview");
+  if (priceColumn !== undefined) {
+    for (const observation of body) {
+      if (observation.x >= priceColumn) continue;
+      const text = observation.text.trim();
+      if (/^\d+\s*[*xX#]/.test(text)) {
+        if (!/^\d+\s*[*xX#]\s*\d+[.,]\d{2}$/.test(text) || !parseMultiplier(observation)) {
+          throw new Error("Unverified unit calculation in price column");
+        }
+      } else if (/^[-+]?\d+(?:\s*[AB])?$/i.test(text)
+        || (/\d+[.,]\d{2}/.test(text) && !/^[^,.]*\d+[,.]\d{2}(?:ml|kg|l|g|\.)$/i.test(text))) {
+        throw new Error("Unassigned numeric evidence in price column");
+      }
+    }
   }
   const labels = body
     .filter((observation) => (
@@ -478,7 +488,7 @@ function parseReceiptLines(observations: NormalizedReceiptOcrObservation[], pric
 
   // The printed total can be fragmented into a trailing numeric group just
   // below the last product. Discard only that independently located group.
-  if (chargeGroups.length > logicalLabels.length && totalAmount && logicalLabels.length > 0) {
+  if (priceColumn === undefined && chargeGroups.length > logicalLabels.length && totalAmount && logicalLabels.length > 0) {
     const lastGroup = chargeGroups.at(-1);
     const lastLabel = logicalLabels.at(-1);
     if (lastGroup && lastLabel && lastGroup.includes(totalAmount)
@@ -499,6 +509,18 @@ function parseReceiptLines(observations: NormalizedReceiptOcrObservation[], pric
     if (chargeGroup.some((observation) => (observation.page ?? 0) !== (label.page ?? 0))) {
       throw new Error(`OCR cannot pair a charge from another page with ${rawText}`);
     }
+    if (priceColumn !== undefined) {
+      const amount = chargeGroup[0]!;
+      const chargeText = amount.text.trim();
+      // Keep adjacent rows separate. A stray number is not a second half
+      // of a price in the Android column path.
+      if (chargeGroup.length !== 1 || label.x + label.width > amount.x
+        || Math.abs(middleY(label) - middleY(amount)) > Math.max(label.height, amount.height) * 1.5
+        || !/^-?\d+[,.]\d{2}(?: [AB][W#]?| \d|\*\d)?$/i.test(chargeText)
+        || (/\*\d$/.test(chargeText) && role !== "deposit")) {
+        throw new Error("Ambiguous price column evidence");
+      }
+    }
     const numericCharges = chargeGroup.filter((observation) => /\d/.test(normalizeOcrNumber(observation.text)));
     if (numericCharges.length > 1 && parseSingleMoney(numericCharges[0]!.text).minor !== undefined) {
       throw new Error(`OCR found competing numeric observations for ${rawText}`);
@@ -506,7 +528,7 @@ function parseReceiptLines(observations: NormalizedReceiptOcrObservation[], pric
     const charge = parseChargeGroup(chargeGroup);
     if (charge.minor !== undefined && role === "discount" && charge.minor > 0) charge.minor *= -1;
     const inlineCount = rawText.match(/[: ](\d+)\s*$/)?.[1];
-    const explicitCount = inlineCount
+    const explicitCount = priceColumn !== undefined ? undefined : inlineCount
       ? Number(inlineCount)
       : splitRowCount(body, label, logicalLabels[index + 1], chargeGroup);
     return { label, rawText, role, charge, explicitCount };
@@ -514,6 +536,7 @@ function parseReceiptLines(observations: NormalizedReceiptOcrObservation[], pric
 
   // OCR often prints an N * unit-price continuation above or below the item
   // name. Associate it with a nearby charge only when the arithmetic agrees.
+  const rowAnchors = [...logicalLabels];
   const matchedCounts = new Map<number, { count: number; confidence?: number }>();
   const uncertainCounts = new Map<number, { count: number }>();
   for (const observation of body) {
@@ -527,6 +550,15 @@ function parseReceiptLines(observations: NormalizedReceiptOcrObservation[], pric
     ));
     if (candidates.length === 1) {
       const index = candidates[0]!;
+      // A verified multiplier printed beneath a label can carry that
+      // item's paid price on its own row. Never cross the next label.
+      const label = logicalLabels[index]!;
+      const next = logicalLabels[index + 1];
+      if (priceColumn !== undefined && observation.x < label.x + label.width
+        && middleY(observation) < middleY(label) - label.height / 2
+        && (!next || middleY(observation) > middleY(next))) {
+        rowAnchors[index] = observation;
+      }
       const existing = matchedCounts.get(index);
       if (priceColumn !== undefined && existing) throw new Error("Repeated multiplier in column preview");
       if (existing && existing.count !== multiplier.count) {
@@ -546,8 +578,30 @@ function parseReceiptLines(observations: NormalizedReceiptOcrObservation[], pric
     if (index < 0) throw new Error(`OCR could not associate multiplier ${observation.text}`);
     uncertainCounts.set(index, { count: multiplier.count });
   }
+  // Estimate local displacement because perspective changes along a long receipt.
+  // An equal count alone cannot justify pairing a charge to the wrong row.
+  if (priceColumn !== undefined) {
+    const offsets = rowAnchors.map((label, index) => middleY(chargeGroups[index]![0]!) - middleY(label));
+    for (const [index, label] of rowAnchors.entries()) {
+      const start = Math.max(0, Math.min(index - 2, offsets.length - 5));
+      const local = offsets.slice(start, start + 5).sort((a, b) => a - b);
+      const offset = local[Math.floor(local.length / 2)]!;
+      const expected = middleY(label) + offset;
+      const distance = Math.abs(middleY(chargeGroups[index]![0]!) - expected);
+      for (const neighbour of [index - 1, index + 1]) {
+        const adjacent = chargeGroups[neighbour]?.[0];
+        if (adjacent && Math.abs(middleY(adjacent) - expected) <= distance) {
+          throw new Error("Competing rows in price column");
+        }
+      }
+    }
+  }
+
   for (const [index, line] of lines.entries()) {
     const matched = matchedCounts.get(index);
+    if (priceColumn !== undefined && !matched && / \d$/.test(chargeGroups[index]![0]!.text.trim())) {
+      throw new Error("Unverified numeric price suffix");
+    }
     const uncertain = uncertainCounts.get(index);
     if (matched) {
       if (line.explicitCount !== undefined && line.explicitCount !== matched.count) {
@@ -570,11 +624,30 @@ export function buildReceiptDraftFromOcrResult(
   draftId: string,
   confirmedPurchasedAt?: string,
 ): ReceiptDraft {
+  return buildOcrDraft(result, draftId, confirmedPurchasedAt);
+}
+
+export const ANDROID_COLUMN_REVIEW_VERSION = "android-column-review-v7";
+
+export function buildAndroidColumnReview(
+  result: NormalizedReceiptOcrResult, priceColumn: number, draftId: string, purchasedAt: string,
+): ReceiptDraft {
+  if (result.provider !== "android-mlkit-latin" || !(priceColumn > 0 && priceColumn < 1)) {
+    throw new Error("Invalid Android price column");
+  }
+  return buildOcrDraft(result, draftId, purchasedAt, priceColumn);
+}
+
+function buildOcrDraft(
+  result: NormalizedReceiptOcrResult, draftId: string, confirmedPurchasedAt?: string, priceColumn?: number,
+): ReceiptDraft {
   if (result.coordinateSystem !== "normalized-bottom-left") {
     throw new Error(`Unsupported receipt OCR coordinate system: ${String(result.coordinateSystem)}`);
   }
-  const printedTotal = extractPrintedTotal(result.observations);
-  const parsedLines = parseReceiptLines(result.observations.filter((observation) => !observation.totalRecovery));
+  const columnReview = priceColumn !== undefined;
+  const printedTotal = extractPrintedTotal(result.observations, columnReview);
+  if (columnReview && !printedTotal) throw new Error("Column review requires a printed total");
+  const parsedLines = parseReceiptLines(result.observations.filter((observation) => !observation.totalRecovery), priceColumn);
   const storeName = detectStore(result.observations);
 
   const lines: ReceiptLineCandidate[] = parsedLines.map((line, sequence) => {
@@ -590,12 +663,13 @@ export function buildReceiptDraftFromOcrResult(
       rawText: line.rawText,
       role: line.role,
       paidAmount: amount,
-      acquisitionQuantity: line.role === "stock" ? { value: line.explicitCount ?? 1, unit: "piece" } : undefined,
+      acquisitionQuantity: line.role === "stock" && (!columnReview || line.explicitCount !== undefined)
+        ? { value: line.explicitCount ?? 1, unit: "piece" } : undefined,
       packageQuantity: line.role === "stock" ? packageQuantity(line.rawText) : undefined,
       explicitCount: line.explicitCount,
       productId,
       priceBasis: line.role === "stock" ? { kind: "line", paid: amount } : undefined,
-      confidence,
+      confidence: columnReview ? Math.min(confidence ?? 0, 0.2) : confidence,
       sourceRegion: sourceRegion(line.label),
     };
   });
@@ -626,7 +700,7 @@ export function buildReceiptDraftFromOcrResult(
     printedTotal: printedTotal ? { minor: printedTotal.minor, currency: "EUR" } : null,
     parser: {
       provider: result.provider,
-      version: result.provider === "android-mlkit-latin" ? "android-ordered-columns-v6" : RECEIPT_OCR_PARSER_VERSION,
+      version: columnReview ? ANDROID_COLUMN_REVIEW_VERSION : result.provider === "android-mlkit-latin" ? "android-ordered-columns-v6" : RECEIPT_OCR_PARSER_VERSION,
     },
     lines,
   };
@@ -644,7 +718,8 @@ export function previewReceiptPriceColumn(result: NormalizedReceiptOcrResult, pr
       rawText: line.rawText,
       role: line.role,
       paidAmount: { minor: line.charge.minor, currency: "EUR" as const },
-      acquisitionQuantity: line.role === "stock" ? { value: line.explicitCount ?? 1, unit: "piece" as const } : undefined,
+      acquisitionQuantity: line.role === "stock" && line.explicitCount !== undefined
+        ? { value: line.explicitCount, unit: "piece" as const } : undefined,
     };
   });
   if (lines.reduce((sum, line) => sum + line.paidAmount.minor, 0) !== printedTotal.minor) {

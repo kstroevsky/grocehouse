@@ -59,7 +59,7 @@ const nativeTokenSchema = z.object({
 }).strict();
 
 export const androidReceiptObservationSubmissionSchema = z.object({
-  version: z.union([z.literal(1), z.literal(2)]),
+  version: z.union([z.literal(1), z.literal(2), z.literal(3)]),
   intakeId: z.string().trim().min(8).max(200),
   attemptId: z.string().min(8).max(200),
   engine: z.literal("mlkit-latin-bundled"),
@@ -98,7 +98,7 @@ export const androidReceiptObservationSubmissionSchema = z.object({
     return;
   }
   try {
-    const derived = normalizeNativeReceiptOcr({ ...value, coordinateSystem: "mlkit-image-pixels" }, value.version);
+    const derived = normalizeNativeReceiptOcr({ ...value, coordinateSystem: "mlkit-image-pixels" }, value.version === 1 ? 1 : 2);
     if (JSON.stringify(derived.result) !== JSON.stringify(value.normalized)
       || JSON.stringify(derived.issues) !== JSON.stringify(value.issues)) {
       context.addIssue({ code: "custom", message: "Native observations disagree with source lines" });
@@ -140,7 +140,7 @@ export const nativeReceiptCommandSchema = z.object({
 
 type NativeReceiptOcrBounds = z.infer<typeof nativeBoxSchema>;
 type NativeReceiptOcrElement = z.infer<typeof nativeTokenSchema>;
-interface NativeReceiptOcrResult {
+export interface NativeReceiptOcrResult {
   imageWidth: number;
   imageHeight: number;
   rotationDegrees: number;

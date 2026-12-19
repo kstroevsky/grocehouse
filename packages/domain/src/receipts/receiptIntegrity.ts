@@ -1,3 +1,4 @@
+import { ANDROID_COLUMN_REVIEW_VERSION } from "./receiptOcr.js";
 import type {
   ReceiptDraft,
   ReceiptIntegrityCheck,
@@ -407,6 +408,7 @@ export function receiptLineApprovalState(
 
   const checks = evaluateReceiptIntegrity(draft);
   if (receiptIntegrityReviewLineIds(checks).includes(line.id)) return "requires_review";
+  if (draft.parser.version === ANDROID_COLUMN_REVIEW_VERSION && line.confidence !== 1) return "requires_review";
   if (line.role === "stock" && line.confidence !== undefined && line.confidence < 0.4) {
     return "requires_review";
   }

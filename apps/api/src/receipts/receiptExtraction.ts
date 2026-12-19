@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { buildReceiptDraftFromOcrResult, evaluateReceiptIntegrity, isSuspectedReceiptDeposit, type ReceiptDraft } from "@groceries/domain";
-import { canonicalNormalizedReceiptOcrJson, type AndroidReceiptObservationSubmission } from "@groceries/contracts";
+import { buildAndroidColumnReview, buildReceiptDraftFromOcrResult, evaluateReceiptIntegrity, isSuspectedReceiptDeposit, type ReceiptDraft } from "@groceries/domain";
+import { reconstructAndroidPriceColumn, canonicalNormalizedReceiptOcrJson, type AndroidReceiptObservationSubmission } from "@groceries/contracts";
 import type { AccessContext } from "../household/accessContext.js";
 import { householdScopedId } from "../household/accessContext.js";
 import type { Database, DatabaseSession } from "../db/client.js";
@@ -675,19 +675,30 @@ export function createReceiptExtractionService({
 
     const draftId = householdScopedId("draft", access.householdId, input.intakeId);
     let interpreted: ReceiptDraft | undefined;
-    if (submission.issues.length === 0) {
+    if (!submission.issues.length) {
       try {
         interpreted = buildReceiptDraftFromOcrResult(submission.normalized, draftId, submission.purchasedAt);
-        // Client OCR confidence is evidence only. A server-authoritative review
-        // must explicitly resolve each stock row before confirmation.
-        interpreted.lines = interpreted.lines.map((line) => ({
-          ...line, confidence: Math.min(line.confidence ?? 0, 0.2),
-        }));
-        const lines = interpreted.lines;
-        if (!lines.length || lines.some((line) => isSuspectedReceiptDeposit(line, lines))) interpreted = undefined;
       } catch {
-        // A disputed total or unresolved amount is retained for manual recovery.
+        // Fall through to guarded reconstruction or retained manual recovery.
       }
+    }
+    if (!interpreted && submission.version === 3 && !submission.issues.some((issue) => issue.reason === "missing-bounds")) {
+      try {
+        const column = reconstructAndroidPriceColumn({ ...submission, coordinateSystem: "mlkit-image-pixels" });
+        if (column?.reviewable) {
+          interpreted = buildAndroidColumnReview(column.result, column.priceColumn, draftId, submission.purchasedAt);
+        }
+      } catch {
+        // Inconsistent columns, quantities or totals require manual recovery.
+      }
+    }
+    if (interpreted) {
+      // Client confidence alone never authorizes stock.
+      interpreted.lines = interpreted.lines.map((line) => ({
+        ...line, confidence: Math.min(line.confidence ?? 0, 0.2),
+      }));
+      const lines = interpreted.lines;
+      if (!lines.length || lines.some((line) => isSuspectedReceiptDeposit(line, lines))) interpreted = undefined;
     }
 
     const accepted = await acceptReceiptImageIntake(db, mediaStore, access, input, async (tx) => {

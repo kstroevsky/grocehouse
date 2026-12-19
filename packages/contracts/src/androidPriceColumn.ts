@@ -1,6 +1,7 @@
-import { normalizeNativeReceiptOcr } from "@groceries/contracts";
-import { previewReceiptPriceColumn } from "@groceries/domain";
-import type { NativeReceiptOcrElement, NativeReceiptOcrLine, NativeReceiptOcrResult } from "../../../modules/receipt-ocr";
+import { normalizeNativeReceiptOcr, type NativeReceiptOcrResult } from "./receiptOcr.js";
+
+type NativeReceiptOcrLine = NativeReceiptOcrResult["lines"][number];
+type NativeReceiptOcrElement = NativeReceiptOcrLine["elements"][number];
 
 function group(parts: NativeReceiptOcrElement[], text: string): NativeReceiptOcrLine {
   const boxes = parts.map((part) => {
@@ -50,7 +51,7 @@ function joinCounts(lines: NativeReceiptOcrLine[], edge: number) {
       : [parts[parts.length - 3]!];
     const unit = units[0];
     const count = counts[0];
-    if (!unit || units.length !== 1 || !count || counts.length !== 1 || consumed.has(count)) {
+    if (!unit || !count || Number(count.text) < 2 || units.length !== 1 || counts.length !== 1 || consumed.has(count)) {
       throw new Error("Ambiguous unit calculation");
     }
     if (standalone) {
@@ -67,7 +68,7 @@ function joinCounts(lines: NativeReceiptOcrLine[], edge: number) {
   return [...lines.filter((line) => !consumed.has(line)), ...groups];
 }
 
-export function previewPriceColumn(native: NativeReceiptOcrResult) {
+export function reconstructAndroidPriceColumn(native: NativeReceiptOcrResult) {
   const headers = native.lines.filter((l) => /^(?:pre[ij]s\s+)?EUR$/i.test(l.text.trim()) && l.bounds && l.bounds.left > native.imageWidth / 2);
   const sums = native.lines.filter((l) => /^summee?$/i.test(l.text.trim()) && l.bounds);
   if (sums.length !== 1) return;
@@ -99,6 +100,16 @@ export function previewPriceColumn(native: NativeReceiptOcrResult) {
     if (line === sum) return [{ ...line, text: "SUMME", elements: [] }];
     return splitContinuation(line);
   });
-  const { result } = normalizeNativeReceiptOcr({ ...native, lines });
-  return previewReceiptPriceColumn(result, edge / native.imageWidth);
+  const { result, issues } = normalizeNativeReceiptOcr({ ...native, lines });
+  // An unexplained mixed price or missing location stays in recovery. A
+  // decimal volume in a label and a tax suffix on one price can be reviewed.
+  const reviewable = native.lines.every((line) => line.bounds && (line.bounds.top > sum.bounds!.bottom || !line.elements.length
+    || line.elements.map((e) => e.text.trim()).join(" ") === line.text.trim()))
+    && issues.every((issue) => {
+      const line = lines.find((l) => l.id === issue.lineId);
+      if (!line?.bounds || issue.reason !== "ambiguous-amount") return false;
+      if (line.bounds.left >= edge) return /^-?\d+[,.]\d{2} [AB][#W]?$/i.test(line.text);
+      return /^[^,.]*\d+[,.]\d{2}(?:ml|kg|l|g|\.)$/i.test(line.text);
+    });
+  return { result, priceColumn: edge / native.imageWidth, reviewable };
 }

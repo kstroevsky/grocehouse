@@ -1,4 +1,4 @@
-import { androidReceiptObservationSubmissionSchema, canonicalNormalizedReceiptOcrJson } from "@groceries/contracts";
+import { androidReceiptObservationSubmissionSchema, canonicalNormalizedReceiptOcrJson, normalizeNativeReceiptOcr } from "@groceries/contracts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -219,4 +219,100 @@ test("unresolved native observations retain the image for manual recovery and re
     await db.close();
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("v3 column recovery holds every amount and unknown quantities across replay and partial confirmation", async (t) => {
+  const db = await createTestDatabase();
+  const root = await mkdtemp(join(tmpdir(), "groceries-column-"));
+  const app = Fastify();
+  t.after(async () => { await app.close(); await db.close(); await rm(root, { recursive: true, force: true }); });
+  await app.register(multipart);
+  registerP1Routes(app, db, createNodeP1RouteDependencies({ receiptMediaStore: createLocalReceiptMediaStore(root) }, {}, "linux"));
+  await app.ready();
+
+  function token(text: string, left: number, top: number) {
+    return { id: `box-${left}-${top}`, text, confidence: 1, elements: [],
+      bounds: { left, top, right: left + 110, bottom: top + 36 } };
+  }
+  const lines = [
+    token("EDEKA", 100, 40), token("EUR", 750, 150),
+    token("Apfel", 100, 250), token("1,00", 750, 250),
+    token("Pfand", 100, 380), token("0,25", 750, 380),
+    token("Brot", 100, 500), token("2,00", 750, 500),
+    token("SUMMEe", 100, 680), token("3,25", 750, 680),
+    token("Visa", 100, 750), token("3,25", 750, 750),
+  ];
+  async function send(intakeId: string, version: 2 | 3, input: ReturnType<typeof submission>["lines"] = lines) {
+    const { result, issues } = normalizeNativeReceiptOcr({
+      coordinateSystem: "mlkit-image-pixels", imageWidth: 1000, imageHeight: 1000, rotationDegrees: 0, lines: input,
+    });
+    const data = submission({ version, intakeId, lines: input, issues,
+      normalized: { ...result, provider: "android-mlkit-latin", capturedAt: undefined },
+      observationSha256: sha(Buffer.from(canonicalNormalizedReceiptOcrJson(result))) });
+    const multipartBody = form(data);
+    return app.inject({ method: "POST", url: "/receipt-drafts/from-observations",
+      headers: { "content-type": multipartBody.contentType }, payload: multipartBody.body });
+  }
+  const id = "column-review-001";
+  const created = await send(id, 3);
+  assert.equal(created.statusCode, 200, created.body);
+  let draft = created.json().draft;
+  assert.equal(draft.parser.version, "android-column-review-v7");
+  assert.equal(draft.printedTotal.minor, 325);
+  assert.equal(draft.lines.length, 3);
+  assert.equal(draft.lines[0].acquisitionQuantity, undefined);
+  const url = `/receipt-drafts/${encodeURIComponent(draft.id)}`;
+  const [apple, deposit] = draft.lines;
+  const confirm = (operationId: string, lineIds?: string[]) => app.inject({
+    method: "POST", url: `${url}/confirm`, payload: { operationId, lineIds,
+      reviewRevision: draft.reviewRevision, productMatchRevision: draft.productMatchRevision },
+  });
+  const edit = async (lineId: string, patch: object, suffix = "") => {
+    const response = await app.inject({ method: "PATCH", url: `${url}/lines/${encodeURIComponent(lineId)}${suffix}`,
+      payload: { operationId: `column-edit-${draft.reviewRevision}`, reviewRevision: draft.reviewRevision, ...patch } });
+    assert.equal(response.statusCode, 200, response.body);
+    draft = response.json().draft;
+  };
+  assert.equal((await confirm("unsafe-whole")).statusCode, 409);
+  assert.equal((await confirm("unsafe-all", draft.lines.map((l: { id: string }) => l.id))).statusCode, 409);
+  assert.equal((await confirm("unsafe-deposit", [deposit.id])).statusCode, 409);
+  await edit(apple.id, { paidMinor: 100 });
+  draft = (await send(id, 3)).json().draft;
+  assert.equal(draft.lines[0].confidence, 1);
+  assert.equal((await confirm("unknown-count", [apple.id])).statusCode, 409);
+  await edit(apple.id, { acquisitionQuantity: { value: 2, unit: "piece" }, packageQuantity: null }, "/quantity");
+  const approved = await confirm("safe-subset", [apple.id]);
+  assert.equal(approved.statusCode, 200, approved.body);
+  assert.deepEqual((await confirm("safe-subset", [apple.id])).json(), approved.json());
+  const after = (await send(id, 3)).json().draft;
+  assert.equal(after.lines[0].confirmationState, "confirmed");
+  assert.equal(after.lines[1].confirmationState, "pending");
+  draft = after;
+  const bread = draft.lines[2];
+  await edit(bread.id, { acquisitionQuantity: { value: 1, unit: "piece" }, packageQuantity: null }, "/quantity");
+  assert.equal((await confirm("quantity-only", [bread.id])).statusCode, 409);
+  await edit(bread.id, { paidMinor: 200 });
+  assert.equal((await confirm("deposit-still-held", [deposit.id, bread.id])).statusCode, 409);
+  await edit(deposit.id, { paidMinor: 25 });
+  const remaining = [deposit.id, bread.id];
+  const final = await confirm("safe-final", remaining);
+  assert.equal(final.statusCode, 200, final.body);
+  assert.deepEqual((await confirm("safe-final", remaining)).json(), final.json());
+  assert.equal((await send(id, 3)).json().draft.status, "confirmed");
+  assert.equal((await send(id, 2)).statusCode, 409);
+  assert.equal((await send("invalid-multiplier", 3, [...lines, token("1 * 1,00", 400, 250)])).statusCode, 422);
+  assert.equal((await send("hidden-money", 3, [...lines, token("2 * 0,50 1,99", 400, 250)])).statusCode, 422);
+  const displaced = structuredClone(lines);
+  displaced[5] = token("0,25", 750, 280);
+  assert.equal((await send("competing-row", 3, displaced)).statusCode, 422);
+  const missing = [...lines, { ...token("1,25", 780, 560), bounds: null }];
+  assert.equal((await send("missing-box", 3, missing)).statusCode, 422);
+  assert.equal((await send("column-legacy-001", 2)).statusCode, 422);
+  const conflicting = structuredClone(lines);
+  conflicting[9]!.text = "4,25";
+  assert.equal((await send("column-dispute-001", 3, conflicting)).statusCode, 422);
+  const extra = [...lines, token("9,99", 780, 560)];
+  assert.equal((await send("column-extra-001", 3, extra)).statusCode, 422);
+  const effects = await db.query("SELECT (SELECT count(*)::int FROM purchases) purchases, (SELECT count(*)::int FROM stock_lots) lots, (SELECT count(*)::int FROM receipt_drafts) drafts");
+  assert.deepEqual(effects.rows[0], { purchases: 1, lots: 2, drafts: 1 });
 });

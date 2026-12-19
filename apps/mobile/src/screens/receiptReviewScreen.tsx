@@ -2,7 +2,7 @@ import { parseEuroMinorInput } from "../receipts/receiptAmount";
 import { StatusBar } from "expo-status-bar";
 import { useEffect, useRef, useState } from "react";
 import { AppState, Image, ScrollView, Text, TextInput, View } from "react-native";
-import type { ReceiptLineCandidate } from "@groceries/domain";
+import { ANDROID_COLUMN_REVIEW_VERSION, type ReceiptLineCandidate } from "@groceries/domain";
 import type { ReceiptLineQuantityCorrection } from "@groceries/contracts";
 import type {
   ExternalProductCandidate,
@@ -145,6 +145,11 @@ export function ReceiptReviewScreen(props: {
       <StatusBar style="dark" />
       <ScrollView testID="receipt-review-scroll" style={{ flex: 1 }} contentContainerStyle={styles.content}>
         <Text accessibilityRole="header" style={styles.title}>{props.draft.parser.provider === "manual-entry" ? "Review manual purchase" : "Review receipt"}</Text>
+        {props.draft.parser.version === ANDROID_COLUMN_REVIEW_VERSION ? (
+          <Text style={styles.warningText}>
+            Check each row against the receipt image. Save each amount, including deposits and discounts. Enter any unknown quantities before approving those items.
+          </Text>
+        ) : null}
         {props.savedOffline ? (
           <View style={styles.card}>
             <Text accessibilityRole="alert" style={styles.warningText}>

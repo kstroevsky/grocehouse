@@ -331,3 +331,21 @@ test("item sums detect aggregate overflow without rounding minor units", () => {
   assert.equal(check?.state, "fail");
   assert.equal(check?.evidence?.computedMinorExact, (BigInt(Number.MAX_SAFE_INTEGER) * 2n).toString());
 });
+
+test("column review holds non-stock amounts and does not infer a stock quantity from a saved price", () => {
+  const draft = structuredClone(basicReceipt);
+  const [stock, deposit] = [draft.lines[0]!, draft.lines[1]!];
+  assert.equal(receiptLineApprovalState(draft, deposit), "ready");
+  draft.parser = { provider: "android-mlkit-latin", version: "android-column-review-v7" };
+  assert.equal(receiptLineApprovalState(draft, deposit), "requires_review");
+  deposit.confidence = 0.99;
+  assert.equal(receiptLineApprovalState(draft, deposit), "requires_review");
+  deposit.confidence = 1;
+  assert.equal(receiptLineApprovalState(draft, deposit), "ready");
+  stock.confidence = 1;
+  stock.productId = "generic:product-a";
+  stock.priceBasis = { kind: "line", paid: stock.paidAmount };
+  assert.equal(receiptLineApprovalState(draft, stock), "unresolved_evidence");
+  stock.acquisitionQuantity = { value: 1, unit: "piece" };
+  assert.equal(receiptLineApprovalState(draft, stock), "ready");
+});

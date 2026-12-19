@@ -87,7 +87,7 @@ test("column preview separates unit calculations from charges without changing s
   const native = columnReceipt();
   const original = structuredClone(native);
   const preview = previewNativeReceipt(native, "test");
-  assert.match(preview.interpretation, /experimental price column.*12,53.*manual recovery/);
+  assert.match(preview.interpretation, /experimental price column.*12,53.*server review/);
   assert.equal(preview.rows.length, 3);
   assert.match(preview.rows[0]!, /Kiwi · stock · 5× · 3,95/);
   assert.match(preview.rows[1]!, /Mangos · stock · 4× · 4,00/);

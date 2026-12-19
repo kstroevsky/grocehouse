@@ -102,6 +102,7 @@ test("package root preserves every runtime schema export", () => {
     "recipeIngredientRequestSchema",
     "recipePreviewRequestSchema",
     "recipeProductSubstitutionRequestSchema",
+    "reconstructAndroidPriceColumn",
     "recordFreshnessAssessmentRequestSchema",
     "recordPrintedExpiryRequestSchema",
     "refreshMinimumStockRequestSchema",
@@ -133,7 +134,8 @@ test("package root preserves every runtime schema export", () => {
     "usdaMapRequestSchema",
     "usdaSearchRequestSchema",
   ]);
-  const { normalizeNativeReceiptOcr, normalizeGtin, parsePreparationCommand, parseShoppingCommand, canonicalNormalizedReceiptOcrJson, ...schemas } = contracts;
+  const { reconstructAndroidPriceColumn, normalizeNativeReceiptOcr, normalizeGtin, parsePreparationCommand, parseShoppingCommand, canonicalNormalizedReceiptOcrJson, ...schemas } = contracts;
+  assert.equal(typeof reconstructAndroidPriceColumn, "function");
   assert.equal(typeof normalizeNativeReceiptOcr, "function");
   assert.equal(typeof normalizeGtin, "function");
   assert.equal(typeof canonicalNormalizedReceiptOcrJson, "function");

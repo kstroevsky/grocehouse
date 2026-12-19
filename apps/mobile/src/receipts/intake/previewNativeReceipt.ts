@@ -1,7 +1,6 @@
-import { normalizeNativeReceiptOcr } from "@groceries/contracts";
-import { buildReceiptDraftFromOcrResult, isSuspectedReceiptDeposit, type ReceiptLineCandidate } from "@groceries/domain";
+import { normalizeNativeReceiptOcr, reconstructAndroidPriceColumn } from "@groceries/contracts";
+import { previewReceiptPriceColumn, buildReceiptDraftFromOcrResult, isSuspectedReceiptDeposit, type ReceiptLineCandidate } from "@groceries/domain";
 import type { NativeReceiptOcrResult } from "../../../modules/receipt-ocr";
-import { previewPriceColumn } from "./previewPriceColumn";
 import { euro, quantity } from "../../ui/displayFormatting";
 
 function median(values: number[]) {
@@ -77,10 +76,13 @@ export function previewNativeReceipt(native: NativeReceiptOcrResult, sessionId: 
         if (lines.reduce((sum, line) => sum + line.paidAmount.minor, 0) !== total.minor) return failure;
         status = `experimental tilted total ${euro(total.minor)} · manual recovery still required`;
       } else {
-        const proposed = previewPriceColumn(native);
-        if (!proposed) return failure;
+        const column = reconstructAndroidPriceColumn(native);
+        if (!column) return failure;
+        const proposed = previewReceiptPriceColumn(column.result, column.priceColumn);
         lines = proposed.lines;
-        status = `experimental price column · total ${euro(proposed.printedTotal.minor)} · manual recovery still required`;
+        const needsRecovery = !column.reviewable || lines.some((line) => isSuspectedReceiptDeposit(line, lines));
+        status = `experimental price column · total ${euro(proposed.printedTotal.minor)} · ${needsRecovery
+          ? "manual recovery still required" : "server review required"}`;
       }
     } catch {
       return failure;
@@ -92,7 +94,8 @@ export function previewNativeReceipt(native: NativeReceiptOcrResult, sessionId: 
     if (possibleDeposit) suspects.push({ index, text: line.rawText });
     const acquired = line.acquisitionQuantity;
     const role = possibleDeposit ? "check possible deposit" : line.role;
-    return `${line.sequence}. ${line.rawText} · ${role}${acquired && !possibleDeposit ? " · " + quantity(acquired.value, acquired.unit) : ""} · ${euro(line.paidAmount.minor)}`;
+    const amount = role !== "stock" ? "" : acquired ? quantity(acquired.value, acquired.unit) : "quantity unknown";
+    return `${line.sequence}. ${line.rawText} · ${role}${amount ? " · " + amount : ""} · ${euro(line.paidAmount.minor)}`;
   });
   return { interpretation: `${summary} · ${rows.length} provisional purchase lines · ${status}`, rows, suspect: suspects.length === 1 ? suspects[0] : undefined };
 }

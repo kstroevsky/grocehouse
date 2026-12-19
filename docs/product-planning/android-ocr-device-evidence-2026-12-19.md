@@ -467,3 +467,34 @@ The six full-image source hashes matched. The generated preview strings
 matched the baseline after removing the added crop notes. Both installations,
 the temporary collector and USB tunnels were removed. The three
 development receipts remain in manual recovery for authoritative intake.
+
+## Version 3 price-column review
+
+The S22 Ultra opened an authoritative E-Center review with 11 rows totaling
+€20.15. The isolated release harness (APK SHA-256
+`2ab6b10b3a1fb25e61fbfacc7753720fd7ddafe1f73cb2a0c6a9895580a250e0`)
+substituted the frozen JPEG for gallery selection through a private USB
+connection. The purchase day was entered as 2026-11-12. Recognition,
+outbox submission, review and restart used the app workflow against a
+disposable Fastify/PGlite server. The server's retained bytes matched
+the original. Before and after force-stop and Resume review the database
+held one source, one attempt, one draft, 11 held amounts, five unknown
+stock quantities, zero purchases and zero lots.
+
+After tightening the competing-row and unmatched-number checks, both
+saved Samsung captures of each development receipt were replayed with
+the original images against the updated API. The E-Center draft had
+11/11 signed prices correct by row. Full confirmation with omitted IDs
+and explicit selection of every row both returned 409. November and
+September Kaufland both returned 422 for manual recovery. Six submissions
+left three sources, three attempts, one draft, zero purchases and zero lots.
+No real purchase was confirmed.
+
+A separate synthetic integration test verified held deposits, the quantity
+and amount checks in both orders, partial approval, final approval and
+idempotent replay. It finished with one purchase and two lots. The clean
+release APK without the input substitution built successfully (SHA-256
+`2c9f4650aac34b9277a23c31b61fc334057e6672e91b462091dca927ce45c703`).
+The physical demonstration predates the final stricter checks. The final
+build's gallery path and physical confirmation remain unverified. The
+ordinary producer stays disabled pending broader evaluation.

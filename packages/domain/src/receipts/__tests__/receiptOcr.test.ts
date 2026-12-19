@@ -272,3 +272,21 @@ test("Android rejects a doubled basket when a repeated footer amount is paired a
   assert.equal(draft.parser.version, "android-ordered-columns-v6");
   assert.equal(draft.printedTotal, null);
 });
+
+test("balanced column prices still reject a charge nearer the adjacent row", () => {
+  const observation = (text: string, x: number, y: number) => ({
+    text, x, y, width: 0.1, height: 0.04, page: 0,
+  });
+  const result = {
+    provider: "android-mlkit-latin",
+    coordinateSystem: "normalized-bottom-left" as const,
+    observations: [
+      observation("EUR", 0.7, 0.80),
+      observation("A", 0.1, 0.70), observation("1,00", 0.7, 0.70),
+      observation("B", 0.1, 0.56), observation("2,00", 0.7, 0.615),
+      observation("C", 0.1, 0.51), observation("3,00", 0.7, 0.51),
+      observation("SUMME", 0.1, 0.2), observation("6,00", 0.7, 0.2),
+    ],
+  };
+  assert.throws(() => previewReceiptPriceColumn(result, 0.65), /Competing rows/);
+});
