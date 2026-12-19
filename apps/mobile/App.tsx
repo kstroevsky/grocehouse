@@ -1,7 +1,7 @@
 import { isManualReceiptSource } from "./src/localDb/receiptSessionSource";
 import * as ImagePicker from "expo-image-picker";
 import { useEffect, useRef, useState } from "react";
-import { AppState, BackHandler } from "react-native";
+import { AppState, BackHandler, Platform } from "react-native";
 import type * as SQLite from "expo-sqlite";
 import type { AddStocktakeFoundItemRequest, ShoppingCommand, PreparationCommand, StocktakePhotoAnalysis } from "@groceries/contracts";
 import type { RecipeBatchIngredientOverride, RecipeDefinition, StocktakeSession, Unit } from "@groceries/domain";
@@ -123,6 +123,7 @@ import {
   releaseNormalizedReceiptImageSource,
   releaseReceiptSource,
   retainReceiptSource,
+  digestRetainedReceiptSource,
   retainedReceiptSourceAvailable,
 } from "./src/receipts/intake/receiptSource";
 import { StocktakeScreen } from "./src/screens/stocktakeScreen";
@@ -232,6 +233,9 @@ export default function App() {
     }}
   />;
 }
+
+const nativeReceiptSubmissionEnabled = Platform.OS === "android"
+  && process.env.EXPO_PUBLIC_RECEIPT_OCR_SUBMISSION === "1";
 
 function HouseholdApp(props: {
   identity: MobileRequestIdentity;
@@ -609,6 +613,8 @@ function HouseholdApp(props: {
     releaseReceiptSource,
     retainRecoveryPhotoSource,
     releaseRecoveryPhotoSource,
+    recognizeReceiptImage: nativeReceiptSubmissionEnabled ? recognizePrivateReceiptImage : undefined,
+    digestReceiptSource: digestRetainedReceiptSource,
     nextOperationId: operationId,
     runBusy: actionFeedback.runBusy,
     reportError: actionFeedback.reportError,
@@ -1749,7 +1755,7 @@ function HouseholdApp(props: {
       databaseReady={Boolean(db)}
       message={actionFeedback.message}
       error={actionFeedback.error}
-      onAnalyze={() => receiptMediaActions?.analyzeReceipt()}
+      onAnalyze={(purchaseDay) => receiptMediaActions?.analyzeReceipt(purchaseDay)}
       onSubmitManual={(evidence) => receiptMediaActions?.submitManualPurchase(evidence)}
       onCheckManualRecovery={() => receiptMediaActions?.checkManualRecovery() ?? Promise.resolve(false)}
       onRetryManual={() => receiptState.session?.server_draft_id ? receiptReviewActions?.resumeReview() : receiptMediaActions?.retryManualPurchase()}
@@ -1759,6 +1765,7 @@ function HouseholdApp(props: {
       onBack={() => setScreen("kitchen")}
       showLocalOcrQa={process.env.EXPO_PUBLIC_RECEIPT_OCR_QA === "1"}
       onPreviewLocalOcr={recognizePrivateReceiptImage}
+      requiresPurchaseDate={nativeReceiptSubmissionEnabled}
     />;
   }
 

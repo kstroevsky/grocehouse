@@ -1,3 +1,5 @@
+import { sha256 } from "@noble/hashes/sha2.js";
+import { bytesToHex } from "@noble/hashes/utils.js";
 import {
   ApiRequestError,
   createShoppingIntent,
@@ -25,9 +27,11 @@ import {
   chooseDraftLineSearchProduct,
   correctStock,
   createImageDraft,
+  createNativeImageDraft,
   createManualReceiptDraft,
   fetchDraft,
   fetchRecoveryPhotos,
+  ReceiptIntakePendingError,
   fetchReceiptIntakeStatus,
   recoverFailedReceiptIntake,
   createStocktake,
@@ -85,6 +89,7 @@ interface MobileReplayTransportDependencies {
   receiptSourceAvailable(uri: string): boolean;
   retryAcceptedReceiptIntake(sessionId: string): Promise<unknown | null>;
   createImageDraft(args: Parameters<typeof createImageDraft>[0]): Promise<unknown>;
+  createNativeImageDraft(args: Parameters<typeof createNativeImageDraft>[0]): Promise<unknown>;
   createManualReceiptDraft: typeof createManualReceiptDraft;
   fetchDraft: typeof fetchDraft;
   fetchRecoveryPhotos: typeof fetchRecoveryPhotos;
@@ -118,6 +123,7 @@ export function createMobileReplayTransport(
   const receiptSourceAvailable = overrides.receiptSourceAvailable ?? (() => true);
   const retryAcceptedIntake = overrides.retryAcceptedReceiptIntake ?? retryAcceptedReceiptIntake;
   const createReceiptDraft = overrides.createImageDraft ?? createImageDraft;
+  const createNativeReceiptDraft = overrides.createNativeImageDraft ?? createNativeImageDraft;
   const uploadReceiptRecoveryPhoto = overrides.uploadRecoveryPhoto ?? uploadRecoveryPhoto;
 
   return {
@@ -203,13 +209,38 @@ export function createMobileReplayTransport(
     },
     confirmPurchase: ({ draftId, reviewRevision, productMatchRevision, lineIds, operationId, eventAt }) =>
       confirmDraft({ id: draftId, reviewRevision, productMatchRevision }, operationId, lineIds, eventAt),
-    createReceiptDraft: async ({ sessionId, uri, originalName, operationId, attempts }) => {
-      if (attempts > 0) {
+    createReceiptDraft: async ({ sessionId, uri, originalName, nativeSubmission, operationId, attempts }) => {
+      if (attempts > 0 && nativeSubmission) {
+        const intake = await (overrides.fetchReceiptIntakeStatus ?? fetchReceiptIntakeStatus)(sessionId)
+          .catch((error: unknown) => {
+            if (error instanceof ApiRequestError && error.status === 404) return null;
+            throw error;
+          });
+        if (intake) {
+          // Dispatch parsed the immutable envelope in schema order before transport.
+          const fingerprint = bytesToHex(sha256(new TextEncoder().encode(JSON.stringify(nativeSubmission))));
+          if (intake.intakeId !== sessionId || intake.nativeFingerprint !== fingerprint
+            || intake.source?.sha256 !== nativeSubmission.imageSha256) {
+            throw new InvalidOutboxOperationError("Accepted receipt differs from queued native evidence");
+          }
+          if (intake.state === "failed") throw new InvalidOutboxOperationError("Native receipt needs manual recovery");
+          if (intake.state !== "completed" || !intake.draftId) throw new ReceiptIntakePendingError(intake);
+          const draft = await (overrides.fetchDraft ?? fetchDraft)(intake.draftId);
+          if (draft.id !== intake.draftId) throw new Error("Native receipt review identity changed");
+          return draft;
+        }
+      }
+      if (attempts > 0 && !nativeSubmission) {
         const acceptedDraft = await retryAcceptedIntake(sessionId);
         if (acceptedDraft) return acceptedDraft;
       }
       if (!receiptSourceAvailable(uri)) {
         throw new InvalidOutboxOperationError(`Retained media for queued operation ${operationId} is no longer available`);
+      }
+      if (nativeSubmission) {
+        // The server fingerprints this immutable envelope, so an unknown
+        // successful response is retried using exactly the saved evidence.
+        return createNativeReceiptDraft({ uri, originalName, submission: nativeSubmission });
       }
       const prepared = await prepareUpload({ uri, originalName });
       try {

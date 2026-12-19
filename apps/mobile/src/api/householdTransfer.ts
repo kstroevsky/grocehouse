@@ -44,7 +44,7 @@ export interface HouseholdTransferPendingState {
   operations: HouseholdTransferPendingOperation[];
 }
 
-export type HouseholdTransferPendingMediaKind = "receipt_draft_create" | "receipt_manual_intake_recover" | "receipt_recovery_photo_upload";
+export type HouseholdTransferPendingMediaKind = "receipt_native_create" | "receipt_draft_create" | "receipt_manual_intake_recover" | "receipt_recovery_photo_upload";
 
 export interface HouseholdTransferPendingMediaObject {
   operationId: string;

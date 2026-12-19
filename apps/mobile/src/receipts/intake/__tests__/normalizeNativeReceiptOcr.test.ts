@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { NativeReceiptOcrLine, NativeReceiptOcrResult } from '../../../../modules/receipt-ocr/src/ReceiptOcr.types';
-import { normalizeNativeReceiptOcr } from '../normalizeNativeReceiptOcr.js';
+import { normalizeNativeReceiptOcr } from "@groceries/contracts";
 
 const box = (left: number, top: number, right: number, bottom: number) => ({ left, top, right, bottom });
 
@@ -33,6 +33,7 @@ test('upright ML Kit lines normalize once to bottom-left parser coordinates', ()
     text: 'SUMME', page: 0, x: 0.1, y: 0.1, width: 0.3, height: 0.05,
   }]);
   assert.equal(converted.result.coordinateSystem, 'normalized-bottom-left');
+  assert.equal(converted.result.provider, 'android-mlkit-latin');
 });
 
 test('a single ML Kit line with separate amount geometry produces exactly two parser rows', () => {

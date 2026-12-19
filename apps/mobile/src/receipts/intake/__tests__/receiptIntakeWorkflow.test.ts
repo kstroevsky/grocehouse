@@ -3,11 +3,13 @@ import test from "node:test";
 import { ReceiptIntakePendingError, type ReviewDraft } from "../../../api";
 import { canonicalPayloadJson, type OutboxRecord, type ReplayDispatchResult } from "../../../offline/outbox";
 import type { ReceiptSessionRow } from "../../../localDb";
+import type { NativeReceiptOcrResult } from "../../../../modules/receipt-ocr/src/ReceiptOcr.types";
 import {
   createReceiptIntakeWorkflow,
   type PendingRecoveryUpload,
   type ReceiptIntakeWorkflowRuntime,
 } from "../receiptIntakeWorkflow";
+import { createNativeReceiptSubmission } from "../createNativeReceiptSubmission";
 
 function receiptSession(
   id = "session-a",
@@ -28,6 +30,24 @@ function receiptSession(
 
 function reviewDraft(id = "draft-a"): ReviewDraft {
   return { id } as ReviewDraft;
+}
+
+function nativeReceiptResult(): NativeReceiptOcrResult {
+  return {
+    engine: "mlkit-latin-bundled",
+    imageWidth: 1000,
+    imageHeight: 2000,
+    rotationDegrees: 0,
+    coordinateSystem: "mlkit-image-pixels",
+    lines: [{
+      id: "line-1",
+      text: "SUMME",
+      bounds: { left: 100, top: 1700, right: 400, bottom: 1800 },
+      corners: null,
+      confidence: 0.9,
+      elements: [],
+    }],
+  };
 }
 
 function outboxRow(
@@ -711,6 +731,98 @@ test("receipt analysis completion keeps durable state but does not reopen review
   assert.equal(h.runtime.activeDraftId(), nextDraft.id);
   assert.deepEqual(h.calls.replayed, ["receipt-draft:session-a"]);
   assert.deepEqual(h.calls.screens, []);
+});
+
+test("Android receipt analysis persists native evidence before replaying the immutable outbox operation", async () => {
+  const h = harness();
+  const order: string[] = [];
+  h.runtime.recognizeReceiptImage = async (uri) => {
+    order.push("recognize");
+    assert.equal(uri, "file://receipt.jpg");
+    return nativeReceiptResult();
+  };
+  h.runtime.digestReceiptSource = (uri) => {
+    order.push("digest");
+    assert.equal(uri, "file://receipt.jpg");
+    return { sha256: "b".repeat(64), sizeBytes: 123, contentType: "image/jpeg" };
+  };
+  h.runtime.enqueueOperation = async (queued) => {
+    order.push("enqueue");
+    h.calls.enqueued.push(queued);
+    const row = outboxRow(queued.operationId, queued.kind, "pending", canonicalPayloadJson(queued.payload));
+    h.setOperation(row);
+    return row;
+  };
+  h.runtime.replayThroughOperation = async (operationId) => {
+    order.push("replay");
+    h.calls.replayed.push(operationId);
+    return null;
+  };
+
+  await createReceiptIntakeWorkflow(h.runtime).analyzeReceipt("2026-11-22");
+
+  assert.deepEqual(order, ["recognize", "digest", "enqueue", "replay"]);
+  assert.equal(h.calls.enqueued.length, 1);
+  const queued = h.calls.enqueued[0]?.payload as { nativeSubmission?: { purchasedAt: string; imageSha256: string } };
+  assert.equal(queued.nativeSubmission?.purchasedAt, "2026-11-22T12:00:00.000Z");
+  assert.equal(queued.nativeSubmission?.imageSha256, "b".repeat(64));
+  assert.equal(h.calls.enqueued[0]?.operationId, "receipt-draft:session-a");
+  assert.deepEqual(h.calls.replayed, ["receipt-draft:session-a"]);
+});
+
+test("retry reuses saved native observations and date without running recognition again", async () => {
+  const h = harness();
+  const nativeSubmission = createNativeReceiptSubmission({
+    intakeId: "session-a",
+    purchaseDay: "2026-11-22",
+    sourceSha256: "b".repeat(64),
+    sourceContentType: "image/jpeg",
+    sourceSizeBytes: 123,
+    native: nativeReceiptResult(),
+  });
+  const payload = {
+    sessionId: "session-a",
+    uri: "file://receipt.jpg",
+    originalName: "receipt.jpg",
+    nativeSubmission,
+  };
+  h.setOperation(outboxRow("receipt-draft:session-a", "receipt_native_create", "failed", canonicalPayloadJson(payload)));
+  h.runtime.recognizeReceiptImage = async () => {
+    throw new Error("Saved evidence must be replayed without recognition");
+  };
+  h.runtime.digestReceiptSource = () => ({ sha256: "b".repeat(64), sizeBytes: 123, contentType: "image/jpeg" });
+  h.runtime.enqueueOperation = async (queued) => {
+    h.calls.enqueued.push(queued);
+    return outboxRow(queued.operationId, queued.kind, "pending", canonicalPayloadJson(queued.payload));
+  };
+  h.runtime.replayThroughOperation = async (operationId) => {
+    h.calls.replayed.push(operationId);
+    return null;
+  };
+
+  await createReceiptIntakeWorkflow(h.runtime).analyzeReceipt("2026-12-01");
+
+  assert.equal(h.calls.enqueued.length, 1);
+  assert.deepEqual(h.calls.enqueued[0]?.payload, payload);
+  assert.deepEqual(h.calls.replayed, ["receipt-draft:session-a"]);
+  assert.ok(h.calls.messages.some((message) => message.includes("original purchase date, 2026-11-22")));
+});
+
+test("invalid purchase dates are rejected before native recognition", async () => {
+  const h = harness();
+  let recognized = false;
+  h.runtime.recognizeReceiptImage = async () => {
+    recognized = true;
+    return nativeReceiptResult();
+  };
+  h.runtime.digestReceiptSource = () => ({ sha256: "b".repeat(64), sizeBytes: 123, contentType: "image/jpeg" });
+
+  await assert.rejects(
+    createReceiptIntakeWorkflow(h.runtime).analyzeReceipt("2026-02-30"),
+    /valid calendar purchase day/,
+  );
+  assert.equal(recognized, false);
+  assert.deepEqual(h.calls.enqueued, []);
 });
 
 

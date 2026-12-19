@@ -12,7 +12,7 @@ interface ReceiptMediaIntake {
   restoreReceiptSource(asset: ReceiptImageAsset): Promise<void>;
   enqueueRecoveryUpload(asset: ReceiptImageAsset): Promise<void>;
   submitRecoveryUpload(upload: PendingRecoveryUpload): Promise<void>;
-  analyzeReceipt(): Promise<void>;
+  analyzeReceipt(purchaseDay?: string): Promise<void>;
   submitManualPurchase(evidence: ManualReceiptEvidence): Promise<void>;
   retryManualPurchase(): Promise<void>;
   checkManualRecovery(): Promise<boolean>;
@@ -78,8 +78,8 @@ export function createReceiptMediaActions(runtime: ReceiptMediaActionsRuntime) {
     });
   }
 
-  async function analyzeReceipt(): Promise<boolean> {
-    return runtime.runBusy(() => runtime.intake.analyzeReceipt());
+  async function analyzeReceipt(purchaseDay?: string): Promise<boolean> {
+    return runtime.runBusy(() => runtime.intake.analyzeReceipt(purchaseDay));
   }
 
   return {

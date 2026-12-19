@@ -32,7 +32,7 @@ export interface MobileQueuedChangesState {
 }
 
 function retainedMediaUri(row: OutboxRow): string | null {
-  if (row.kind !== "receipt_draft_create" && row.kind !== "receipt_recovery_photo_upload") return null;
+  if ((row.kind !== "receipt_draft_create" && row.kind !== "receipt_native_create") && row.kind !== "receipt_recovery_photo_upload") return null;
   try {
     const payload = JSON.parse(row.payload_json) as Record<string, unknown>;
     return typeof payload.uri === "string" ? payload.uri : null;
@@ -55,7 +55,7 @@ export function createMobileQueuedChangesActionsFromBindings(
     cleanupDiscardedOperation: async (row) => {
       const uri = retainedMediaUri(row);
       if (!uri) return;
-      if (row.kind === "receipt_draft_create") {
+      if (row.kind === "receipt_draft_create" || row.kind === "receipt_native_create") {
         if (!(await data.receiptSourceOwned(uri))) state.releaseReceiptSource(uri);
       } else {
         state.releaseRecoveryPhotoSource(uri);

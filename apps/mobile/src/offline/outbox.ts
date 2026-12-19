@@ -14,6 +14,8 @@ import {
   type ReceiptReviewControlPressAction,
   type ReceiptLineQuantityCommand,
   type ReceiptPurchaseDateCommand,
+  type AndroidReceiptObservationSubmission,
+  nativeReceiptCommandSchema,
 } from "@groceries/contracts";
 import { manualReceiptOperationId, manualReceiptRecoveryOperationId, isManualReceiptSource } from "../localDb/receiptSessionSource";
 import type { StocktakeSession } from "@groceries/domain";
@@ -52,6 +54,7 @@ export interface ReceiptDraftCreatePayload {
   sessionId: string;
   uri: string;
   originalName: string;
+  nativeSubmission?: AndroidReceiptObservationSubmission;
 }
 
 export type ManualReceiptEvidence = Omit<CreateManualReceiptDraftRequest, "operationId">;
@@ -245,6 +248,7 @@ export interface ReceiptReviewControlPressPayload {
 
 const RECEIPT_WORK_OUTBOX_KINDS = new Set([
   "receipt_draft_create",
+  "receipt_native_create",
   "receipt_manual_draft_create",
   "receipt_manual_intake_recover",
   "confirm_purchase",
@@ -518,12 +522,25 @@ export async function dispatchOutboxOperation(
     const result = await transport.recoverFailedReceiptIntake(command.sessionId, { ...command.evidence, operationId: row.operation_id });
     return { kind: "receipt_manual_intake_recover", result, payload: command };
   }
-  if (row.kind === "receipt_draft_create") {
+  if (row.kind === "receipt_draft_create" || row.kind === "receipt_native_create") {
     const command: ReceiptDraftCreatePayload = {
       sessionId: requiredString(payload, "sessionId", row.operation_id),
       uri: requiredString(payload, "uri", row.operation_id),
       originalName: requiredString(payload, "originalName", row.operation_id),
     };
+    if ((row.kind === "receipt_native_create") !== Object.prototype.hasOwnProperty.call(payload, "nativeSubmission")) {
+      throw new InvalidOutboxOperationError("Receipt operation type does not match native OCR evidence");
+    }
+    if (row.kind === "receipt_native_create") {
+      const parsed = nativeReceiptCommandSchema.safeParse(payload);
+      if (!parsed.success || row.operation_id !== `receipt-draft:${command.sessionId}`) {
+        throw new InvalidOutboxOperationError(`Outbox operation ${row.operation_id} has invalid native OCR evidence`);
+      }
+      command.nativeSubmission = parsed.data.nativeSubmission;
+    }
+    if (Object.keys(payload).some((key) => !["sessionId", "uri", "originalName", "nativeSubmission"].includes(key))) {
+      throw new InvalidOutboxOperationError(`Outbox operation ${row.operation_id} has unexpected receipt fields`);
+    }
     const result = await transport.createReceiptDraft({
       ...command,
       operationId: row.operation_id,

@@ -4475,6 +4475,33 @@ test("receipt intake offers source recovery and blocks analysis when retained me
   expect(onAnalyze).not.toHaveBeenCalled();
 });
 
+test("receipt intake submits the explicitly edited Android purchase date", () => {
+  const onAnalyze = jest.fn();
+  render(
+    <ReceiptIntakeScreen
+      onSubmitManual={jest.fn()}
+      onRetryManual={jest.fn()}
+      session={receiptSessionForRender()}
+      sourceAvailable
+      requiresPurchaseDate
+      busy={false}
+      databaseReady
+      message={null}
+      error={null}
+      onAnalyze={onAnalyze}
+      onTakePhoto={jest.fn()}
+      onChooseImage={jest.fn()}
+      onRestoreSource={jest.fn()}
+      onBack={jest.fn()}
+    />,
+  );
+
+  expect(screen.getByText(/Check the printed receipt date/)).toBeTruthy();
+  fireEvent.changeText(screen.getByLabelText("Purchase date"), "2026-11-12");
+  fireEvent.press(screen.getByRole("button", { name: "Analyze receipt" }));
+  expect(onAnalyze).toHaveBeenCalledWith("2026-11-12");
+});
+
 test("receipt intake keeps the local OCR preview hidden by default", () => {
   render(
     <ReceiptIntakeScreen

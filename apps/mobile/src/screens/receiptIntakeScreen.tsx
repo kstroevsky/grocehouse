@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { StatusBar } from "expo-status-bar";
-import { Image, ScrollView, Text, View } from "react-native";
+import { Image, ScrollView, Text, TextInput, View } from "react-native";
 import type { ManualReceiptEvidence } from "../offline/outbox";
 import { isManualReceiptSource } from "../localDb/receiptSessionSource";
 import { ManualPurchaseForm } from "../receipts/intake/manualPurchaseForm";
@@ -8,7 +8,7 @@ import type { ReceiptSessionRow } from "../localDb";
 import { Button } from "../ui/appControls";
 import { styles } from "../ui/appStyles";
 import type { NativeReceiptOcrResult } from "../../modules/receipt-ocr";
-import { normalizeNativeReceiptOcr } from "../receipts/intake/normalizeNativeReceiptOcr";
+import { normalizeNativeReceiptOcr } from "@groceries/contracts";
 import { buildReceiptDraftFromOcrResult } from "@groceries/domain";
 
 export function ReceiptIntakeScreen(props: {
@@ -18,7 +18,7 @@ export function ReceiptIntakeScreen(props: {
   databaseReady: boolean;
   message: string | null;
   error: string | null;
-  onAnalyze: () => void;
+  onAnalyze: (purchaseDay?: string) => void;
   onSubmitManual: (evidence: ManualReceiptEvidence) => void;
   onRetryManual: () => void;
   onCheckManualRecovery?: () => Promise<boolean>;
@@ -28,6 +28,7 @@ export function ReceiptIntakeScreen(props: {
   onBack: () => void;
   showLocalOcrQa?: boolean;
   onPreviewLocalOcr?: (uri: string) => Promise<NativeReceiptOcrResult>;
+  requiresPurchaseDate?: boolean;
 }) {
   const [manualOpen, setManualOpen] = useState(false);
   const [recoveryFormSession, setRecoveryFormSession] = useState<string | null>(null);
@@ -37,6 +38,7 @@ export function ReceiptIntakeScreen(props: {
   } | null>(null);
   const [localOcrError, setLocalOcrError] = useState<string | null>(null);
   const [localOcrBusy, setLocalOcrBusy] = useState(false);
+  const [purchaseDay, setPurchaseDay] = useState("");
   const localOcrGeneration = useRef(0);
   const sourceIdentity = props.session?.status === "selected"
     ? JSON.stringify([props.session.id, props.session.source_uri, props.session.source_name])
@@ -50,6 +52,15 @@ export function ReceiptIntakeScreen(props: {
     setLocalOcrPreview(null);
     setLocalOcrError(null);
     setLocalOcrBusy(false);
+    if (props.session) {
+      const suggested = new Date(props.session.updated_at);
+      const pad = (value: number) => String(value).padStart(2, "0");
+      setPurchaseDay(Number.isFinite(suggested.getTime())
+        ? `${suggested.getFullYear()}-${pad(suggested.getMonth() + 1)}-${pad(suggested.getDate())}`
+        : "");
+    } else {
+      setPurchaseDay("");
+    }
   }, [sourceIdentity]);
 
   useEffect(() => () => {
@@ -125,7 +136,22 @@ export function ReceiptIntakeScreen(props: {
             )}
             <Text style={styles.subtitle}>{props.session.source_name}</Text>
             <Text style={styles.note}>Local receipt OCR with explicit review before purchase confirmation</Text>
-            <Button label={props.busy ? "Analyzing receipt…" : "Analyze receipt"} onPress={props.onAnalyze} disabled={props.busy || localOcrBusy || !props.sourceAvailable} />
+            {props.requiresPurchaseDate ? (
+              <View style={styles.card}>
+                <Text style={styles.label}>Purchase date</Text>
+                <Text style={styles.note}>Suggested from when this image was added. Check the printed receipt date and edit if needed.</Text>
+                <TextInput
+                  accessibilityLabel="Purchase date"
+                  style={styles.amountInput}
+                  keyboardType="numbers-and-punctuation"
+                  placeholder="YYYY-MM-DD"
+                  value={purchaseDay}
+                  onChangeText={setPurchaseDay}
+                  editable={!props.busy}
+                />
+              </View>
+            ) : null}
+            <Button label={props.busy ? "Analyzing receipt…" : "Analyze receipt"} onPress={() => props.onAnalyze(purchaseDay)} disabled={props.busy || localOcrBusy || !props.sourceAvailable} />
             {props.showLocalOcrQa && props.onPreviewLocalOcr ? (
               <Button
                 label={localOcrBusy ? "Recognizing locally…" : "Preview local OCR (QA)"}

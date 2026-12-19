@@ -1,3 +1,5 @@
+import { createNativeReceiptSubmission } from "../../receipts/intake/createNativeReceiptSubmission";
+import { serializeOutboxPayload } from "../../offline/outbox";
 import { Buffer } from "node:buffer";
 import { createHash } from "node:crypto";
 import { matchesAcceptedReceiptSource } from "../../receipts/intake/receiptSource";
@@ -331,7 +333,7 @@ function mediaTransferPendingState() {
 
 function mediaObject(
   operationId: string,
-  kind: "receipt_draft_create" | "receipt_recovery_photo_upload" | "receipt_manual_intake_recover",
+  kind: "receipt_native_create" | "receipt_draft_create" | "receipt_recovery_photo_upload" | "receipt_manual_intake_recover",
   bytesBase64: string,
 ) {
   const bytes = Buffer.from(bytesBase64, "base64");
@@ -746,10 +748,16 @@ test("pending manual purchase transfers its exact evidence without requiring rec
   expect([...fileSystem.__files.keys()].some(uri => uri.includes("receipt-sources"))).toBe(false);
 });
 
-test("pending manual recovery transfers its evidence and retained source into the destination receipt directory", async () => {
+test.each(["receipt_manual_intake_recover", "receipt_native_create"] as const)(
+  "%s transfers its evidence and retained source into the destination receipt directory", async (kind) => {
   const stagedInput = prepareStagedExport();
   const sessionId = "receipt-session-transfer";
-  const operationId = `receipt-manual-recovery:${sessionId}`;
+  const sourceHash = createHash("sha256").update(Buffer.from([7, 8, 9])).digest("hex");
+  // The staged archive uses the harness digest. Its nested receipt has real bytes.
+  jest.mocked(createSha256Digest)
+    .mockReturnValueOnce({ update: jest.fn(), hex: () => digest })
+    .mockReturnValueOnce({ update: jest.fn(), hex: () => sourceHash });
+  const operationId = kind === "receipt_native_create" ? `receipt-draft:${sessionId}` : `receipt-manual-recovery:${sessionId}`;
   const uri = "file:///documents/receipt-sources/manual-recovery-source.jpg";
   const evidence = {
     lines: [{ label: "Apple", paidMinor: 199, quantity: { unit: "piece", value: 1 } }],
@@ -757,19 +765,31 @@ test("pending manual recovery transfers its evidence and retained source into th
     purchasedAt: "2026-11-26T01:10:00.000Z",
     storeName: "Market",
   };
-  const payload = { evidence, originalName: "receipt.jpg", sessionId, uri };
-  const payloadJson = JSON.stringify(payload);
+  const payload = {
+    originalName: "receipt.jpg", sessionId, uri,
+    ...(kind === "receipt_native_create" ? { nativeSubmission: createNativeReceiptSubmission({
+      intakeId: sessionId, purchaseDay: "2026-11-26", sourceSha256: sourceHash,
+      sourceSizeBytes: 3, sourceContentType: "image/jpeg",
+      native: {
+        engine: "mlkit-latin-bundled", imageWidth: 100, imageHeight: 100,
+        rotationDegrees: 0, coordinateSystem: "mlkit-image-pixels",
+        lines: [{ id: "one", text: "Apple", confidence: 0, corners: null,
+          bounds: { left: 0, top: 10, right: 40, bottom: 20 }, elements: [] }],
+      },
+    }) } : { evidence }),
+  };
+  const { payloadJson } = serializeOutboxPayload(payload);
   const pendingState = {
     ...transferPendingState(),
     operations: [{
       ...transferPendingState().operations[0]!,
       operationId,
-      kind: "receipt_manual_intake_recover",
+      kind,
       payloadJson,
       payloadHash: pendingPayloadDigest(payloadJson),
     }],
   };
-  const media = mediaObject(operationId, "receipt_manual_intake_recover", "BwgJ");
+  const media = { ...mediaObject(operationId, kind, "BwgJ"), sha256: sourceHash };
   fileSystem.__files.set(uri, Uint8Array.from([7, 8, 9]));
   pickDirectory.mockResolvedValueOnce(new ExpoFileSystem.Directory("file:///exports"));
   finalizeExportInput.mockResolvedValueOnce({
@@ -795,7 +815,7 @@ test("pending manual recovery transfers its evidence and retained source into th
   const restore = jest.fn(async () => {});
   await importHouseholdTransferArchive(attempt, jest.fn(async () => {}), restore);
   const destinationUri = `file:///documents/receipt-sources/transfer-${encodeURIComponent(operationId)}-${pendingMedia[0]!.sha256}.jpg`;
-  const destinationPayloadJson = JSON.stringify({ ...payload, uri: destinationUri });
+  const destinationPayloadJson = serializeOutboxPayload({ ...payload, uri: destinationUri }).payloadJson;
   expect(restore).toHaveBeenCalledWith({
     ...pendingState,
     operations: [{ ...pendingState.operations[0], payloadJson: destinationPayloadJson, payloadHash: pendingPayloadDigest(destinationPayloadJson) }],

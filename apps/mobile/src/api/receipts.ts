@@ -4,6 +4,7 @@ import { API_BASE, requestJson, requestMobileResponseJson } from "./request";
 import type { ConfirmDraftResult, ExternalProductCandidate, ProductDetail, RecoveryPhoto, ReviewDraft } from "./types";
 
 export interface ReceiptIntakeStatus {
+  nativeFingerprint?: string;
   intakeId: string;
   state: "pending" | "processing" | "failed" | "completed";
   draftId?: string;
@@ -50,6 +51,21 @@ export async function createImageDraft(args: {
     method: "POST",
     body: form,
     },
+  );
+  return reviewDraftFromResponse(result);
+}
+
+export async function createNativeImageDraft(args: {
+  uri: string;
+  originalName: string;
+  submission: import('@groceries/contracts').AndroidReceiptObservationSubmission;
+}): Promise<ReviewDraft> {
+  const form = new FormData();
+  form.append('metadata', JSON.stringify(args.submission));
+  const type = args.submission.imageContentType;
+  form.append('file', { uri: args.uri, name: args.originalName, type } as unknown as Blob);
+  const result = await requestMobileResponseJson<ReceiptDraftResponse>(
+    `${API_BASE}/receipt-drafts/from-observations`, { method: 'POST', body: form },
   );
   return reviewDraftFromResponse(result);
 }

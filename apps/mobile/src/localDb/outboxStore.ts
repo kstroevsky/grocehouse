@@ -1,4 +1,4 @@
-import { parseShoppingCommand, parsePreparationCommand, receiptLineQuantityCommandSchema, receiptPurchaseDateCommandSchema } from "@groceries/contracts";
+import { nativeReceiptCommandSchema, parseShoppingCommand, parsePreparationCommand, receiptLineQuantityCommandSchema, receiptPurchaseDateCommandSchema } from "@groceries/contracts";
 import type { SQLiteDatabase } from "expo-sqlite";
 import type { AccessContext } from "../household/accessContext";
 import {
@@ -42,6 +42,7 @@ const TRANSFERABLE_OUTBOX_KINDS = new Set([
   "preparation_command",
   "shopping_command",
   "receipt_draft_create",
+  "receipt_native_create",
   "receipt_manual_draft_create",
   "receipt_manual_intake_recover",
   "confirm_purchase",
@@ -93,6 +94,15 @@ function validateTransferOperation(operation: HouseholdTransferPendingOperation)
   } catch {
     throw new Error(`Pending operation ${operation.operationId} has invalid payload JSON`);
   }
+  if (operation.kind === "receipt_native_create") {
+    const command = nativeReceiptCommandSchema.safeParse(parsed);
+    if (!command.success || operation.operationId !== `receipt-draft:${command.data.sessionId}`) {
+      throw new Error("Invalid pending native receipt evidence");
+    }
+  }
+  if (operation.kind === "receipt_draft_create" && parsed && Object.hasOwn(parsed, "nativeSubmission")) {
+    throw new Error("Image-only receipt cannot contain native evidence");
+  }
   if (operation.kind === "receipt_line_quantity" && !receiptLineQuantityCommandSchema.safeParse(parsed).success) {
     throw new Error(`Pending operation ${operation.operationId} has invalid quantity correction`);
   }
@@ -140,7 +150,7 @@ function transferredReceiptSession(operation: HouseholdTransferPendingOperation)
     return { operationId: operation.operationId, sessionId: payload.sessionId, uri: payload.uri,
       originalName: payload.originalName, updatedAt: operation.createdAt };
   }
-  if (operation.kind !== "receipt_draft_create") return null;
+  if (operation.kind !== "receipt_draft_create" && operation.kind !== "receipt_native_create") return null;
   const payload = JSON.parse(operation.payloadJson) as Partial<ReceiptDraftCreatePayload>;
   if (
     typeof payload.sessionId !== "string"
@@ -375,7 +385,7 @@ export async function enqueueOperation(
     `INSERT INTO outbox_items(
       household_id,member_id,operation_id,kind,payload_json,payload_hash,event_at,state,attempts,last_error,created_at
     ) SELECT ?,?,?,?,?,?,?,'pending',0,NULL,?
-       WHERE (? <> 'receipt_draft_create' OR (
+       WHERE (? NOT IN ('receipt_draft_create','receipt_native_create') OR (
          NOT EXISTS (SELECT 1 FROM outbox_items WHERE household_id=? AND member_id=? AND operation_id='receipt-manual-recovery:' || substr(?, 15))
          AND NOT EXISTS (SELECT 1 FROM receipt_sessions WHERE household_id=? AND member_id=? AND id=substr(?, 15) AND server_draft_id IS NOT NULL)
        ))${confirmationGuard}${commandGuard}`,

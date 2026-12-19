@@ -1,4 +1,5 @@
 import type { SQLiteDatabase } from "expo-sqlite";
+import { androidReceiptObservationSubmissionSchema } from "@groceries/contracts";
 import type { AccessContext } from "../household/accessContext";
 import { activeReceiptSessionKey } from "./keys";
 import { enqueueOperation, outboxOperation } from "./outboxStore";
@@ -78,7 +79,7 @@ export async function createManualReceiptSession(
     }
     const unresolvedIntake = await transaction.getFirstAsync<{ operation_id: string }>(
       `SELECT operation_id FROM outbox_items WHERE household_id=? AND member_id=?
-        AND kind IN ('receipt_draft_create','receipt_manual_draft_create','receipt_manual_intake_recover') LIMIT 1`,
+        AND kind IN ('receipt_native_create','receipt_draft_create','receipt_manual_draft_create','receipt_manual_intake_recover') LIMIT 1`,
       access.householdId, access.memberId,
     );
     if (unresolvedIntake) throw new Error("Resolve the queued receipt before starting a manual purchase.");
@@ -125,18 +126,38 @@ export async function queueManualReceiptRecovery(
     }
     const imageId = `receipt-draft:${sessionId}`;
     const image = await outboxOperation(transaction, access, imageId);
-    if (!image || image.kind !== "receipt_draft_create" || image.state === "sending") {
+    if (!image || (image.kind !== "receipt_draft_create" && image.kind !== "receipt_native_create") || image.state === "sending") {
       throw new Error("Receipt analysis must finish before manual recovery can be queued.");
     }
-    const original = serializeOutboxPayload({ sessionId, uri: session.source_uri, originalName: session.source_name });
-    if (image.payload_json !== original.payloadJson || image.payload_hash !== original.payloadHash) {
+    let originalPayload: unknown;
+    try {
+      originalPayload = JSON.parse(image.payload_json) as unknown;
+    } catch {
+      throw new Error("The selected receipt image differs from the original analysis source. Retry the original analysis before manual recovery.");
+    }
+    if (!originalPayload || typeof originalPayload !== "object" || Array.isArray(originalPayload)) {
+      throw new Error("The selected receipt image differs from the original analysis source. Retry the original analysis before manual recovery.");
+    }
+    const originalRecord = originalPayload as Record<string, unknown>;
+    const hasNativeSubmission = Object.prototype.hasOwnProperty.call(originalRecord, "nativeSubmission");
+    const nativeSubmission = hasNativeSubmission
+      ? androidReceiptObservationSubmissionSchema.safeParse(originalRecord.nativeSubmission)
+      : null;
+    const imageFields = { ...originalRecord };
+    delete imageFields.nativeSubmission;
+    const original = serializeOutboxPayload(imageFields);
+    const expectedOriginal = serializeOutboxPayload({ sessionId, uri: session.source_uri, originalName: session.source_name });
+    if (hasNativeSubmission !== (image.kind === "receipt_native_create")
+      || original.payloadJson !== expectedOriginal.payloadJson
+      || original.payloadHash !== expectedOriginal.payloadHash
+      || (hasNativeSubmission && (!nativeSubmission?.success || nativeSubmission.data.intakeId !== sessionId))) {
       throw new Error("The selected receipt image differs from the original analysis source. Retry the original analysis before manual recovery.");
     }
     // Replace the command in place so later queued work cannot overtake the recovery.
     const updated = await transaction.runAsync(
       `UPDATE outbox_items SET operation_id=?, kind='receipt_manual_intake_recover', payload_json=?, payload_hash=?,
         event_at=?, state='pending', attempts=0, last_error=NULL, next_retry_at=NULL
-        WHERE household_id=? AND member_id=? AND operation_id=? AND kind='receipt_draft_create' AND state IN ('pending','failed')`,
+        WHERE household_id=? AND member_id=? AND operation_id=? AND kind IN ('receipt_draft_create','receipt_native_create') AND state IN ('pending','failed')`,
       operationId, serialized.payloadJson, serialized.payloadHash, new Date().toISOString(), access.householdId, access.memberId, imageId,
     );
     if (updated.changes !== 1) throw new Error("Receipt analysis changed during manual recovery.");
@@ -232,7 +253,7 @@ export async function reconcileReceiptDraftSession(
     const cleared = await transaction.runAsync(
       `DELETE FROM outbox_items
         WHERE household_id=? AND member_id=? AND operation_id=?
-          AND kind='receipt_draft_create' AND state IN ('pending','failed')
+          AND kind IN ('receipt_draft_create','receipt_native_create') AND state IN ('pending','failed')
           AND payload_json=? AND payload_hash=?`,
       access.householdId,
       access.memberId,
