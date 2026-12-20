@@ -315,6 +315,30 @@ test("v3 column recovery holds every amount and unknown quantities across replay
   assert.equal((await send("column-extra-001", 3, extra)).statusCode, 422);
   const effects = await db.query("SELECT (SELECT count(*)::int FROM purchases) purchases, (SELECT count(*)::int FROM stock_lots) lots, (SELECT count(*)::int FROM receipt_drafts) drafts");
   assert.deepEqual(effects.rows[0], { purchases: 1, lots: 2, drafts: 1 });
+
+  const single = (await send("single-review", 3)).json().draft;
+  const [item, fee] = single.lines;
+  const quick = (lineId: string, patch: Record<string, unknown> = {}) => app.inject({
+    method: "PATCH",
+    url: `/receipt-drafts/${encodeURIComponent(single.id)}/lines/${encodeURIComponent(lineId)}/quantity`,
+    payload: { operationId: "single-count-price", reviewRevision: single.reviewRevision,
+      acquisitionQuantity: { value: 1, unit: "piece" }, packageQuantity: null, verifiedPaidMinor: 100, ...patch },
+  });
+  assert.equal((await quick(fee.id)).statusCode, 400);
+  assert.equal((await quick(item.id, { verifiedPaidMinor: 101 })).statusCode, 409);
+  assert.equal((await quick(item.id, { reviewRevision: single.reviewRevision + 1 })).statusCode, 409);
+  const saved = await quick(item.id);
+  assert.equal(saved.statusCode, 200, saved.body);
+  const reviewed = saved.json().draft;
+  assert.equal(reviewed.reviewRevision, single.reviewRevision + 1);
+  assert.equal(reviewed.lines[0].confidence, 1);
+  assert.equal(reviewed.lines[0].paidAmount.minor, 100);
+  assert.deepEqual(reviewed.lines[0].acquisitionQuantity, { value: 1, unit: "piece" });
+  assert.equal(reviewed.lines[1].confidence, fee.confidence);
+  assert.deepEqual((await quick(item.id)).json(), saved.json());
+  assert.equal((await quick(item.id, { verifiedPaidMinor: undefined })).statusCode, 409);
+  assert.equal((await quick(item.id, { operationId: "another-single", reviewRevision: reviewed.reviewRevision })).statusCode, 409);
+  assert.equal((await db.query("SELECT count(*)::int AS lots FROM stock_lots")).rows[0]?.lots, 2);
 });
 
 test("cash footer recovery requires explicit scoped deposit or stock classification before approval", async (t) => {

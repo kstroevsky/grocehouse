@@ -614,3 +614,16 @@ test("the pending amount edit keeps the explicit deposit decision and revision",
       reviewRevision: 2, reviewedRole: "deposit" },
   }]);
 });
+
+test("one-item review queues a single revision-bound command and preserves the verified price", async () => {
+  const h = harness();
+  const workflow = createReceiptReviewWorkflow(h.runtime);
+  const correction = { acquisitionQuantity: { value: 1, unit: "piece" as const }, packageQuantity: null, verifiedPaidMinor: 169 };
+  await assert.rejects(workflow.saveReviewedQuantity(line(), correction, 1), /Receipt changed while editing/);
+  await workflow.saveReviewedQuantity(line(), correction, 2);
+  assert.deepEqual(h.reviewCalls, [{
+    kind: "receipt_line_quantity",
+    payload: { draftId: "draft-a", lineId: "line-a", ...correction, reviewRevision: 2 },
+  }]);
+  assert.deepEqual(h.messages, ["Reviewed one item and amount for MILK"]);
+});

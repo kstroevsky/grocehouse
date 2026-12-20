@@ -1341,4 +1341,12 @@ test("quantity correction replay preserves the durable identity and refuses inva
   assert.deepEqual(observed, Array(2).fill({ ...command, operationId: pending.operation_id, eventAt: pending.event_at }));
   await assert.rejects(dispatchOutboxOperation(persisted({ ...command, acquisitionQuantity: { value: 2, unit: "kg" } }), transport), /invalid quantity correction/);
   assert.equal(observed.length, 2);
+
+  const single = { ...command, acquisitionQuantity: { value: 1, unit: "piece" }, packageQuantity: null, verifiedPaidMinor: 169 };
+  const retry = { ...persisted(single), operation_id: "one-item-review", attempts: 2 };
+  await dispatchOutboxOperation(retry, transport);
+  assert.deepEqual(observed[2], { ...single, operationId: retry.operation_id, eventAt: retry.event_at });
+  await assert.rejects(dispatchOutboxOperation(persisted({ ...command, verifiedPaidMinor: 169 }), transport),
+    /invalid quantity correction/);
+  assert.equal(observed.length, 3);
 });

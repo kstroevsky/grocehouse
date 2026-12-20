@@ -293,6 +293,7 @@ export function ReceiptReviewScreen(props: {
 
         <ReviewSection
           title="Needs review"
+          parserVersion={props.draft.parser.version}
           lines={model.needsReview}
           allowRoleChoice={allowsReceiptRoleReview(props.draft.parser.version)}
           onSaveAmount={props.onSaveReviewedAmount}

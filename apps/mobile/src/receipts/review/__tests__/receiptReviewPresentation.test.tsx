@@ -591,3 +591,30 @@ test.each(["deposit", "stock"] as const)("uncertain deposit requires an explicit
   fireEvent.press(screen.getByRole("button", { name: role === "deposit" ? "Save as deposit" : "Save as stock item" }));
   expect(save).toHaveBeenCalledWith(unknown, 50, 4, role);
 });
+
+test("one-item review verifies the unchanged price and count in a single guarded request", () => {
+  const pending = { ...line, acquisitionQuantity: undefined, confidence: 0.2 };
+  const save = jest.fn(async () => true);
+  const amount = jest.fn(async () => {});
+  render(<ReviewSection title="Review" parserVersion="android-tilted-review-v9" lines={[pending]}
+    reviewRevision={7} onSaveQuantity={save} onSaveAmount={amount} />);
+  const button = () => screen.queryByRole("button", { name: /Save 1 item at 1,99/ });
+  expect(button()).toBeTruthy();
+  fireEvent.changeText(screen.getByLabelText("Amount for Whole milk"), "1,50");
+  expect(button()).toBeNull();
+  fireEvent.changeText(screen.getByLabelText("Amount for Whole milk"), "1,99");
+  fireEvent.press(button()!);
+  expect(save).toHaveBeenCalledWith(pending, {
+    acquisitionQuantity: { value: 1, unit: "piece" }, packageQuantity: null, verifiedPaidMinor: 199,
+  }, 7);
+  expect(amount).not.toHaveBeenCalled();
+  fireEvent.press(screen.getByRole("button", { name: "Correct quantity for Whole milk" }));
+  expect(button()).toBeNull();
+});
+
+test.each(["Apfel KG", "Milch 500ml", "Lose Birnen", "2 x Brot"])("no shortcut for %s", (rawText) => {
+  render(<ReviewSection title="Review" parserVersion="android-column-review-v7"
+    lines={[{ ...line, rawText, confidence: 0.2, acquisitionQuantity: undefined }]}
+    reviewRevision={7} onSaveQuantity={jest.fn()} onSaveAmount={jest.fn()} />);
+  expect(screen.queryByRole("button", { name: /Save 1 item/ })).toBeNull();
+});

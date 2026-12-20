@@ -204,3 +204,21 @@ test("quantity corrections distinguish counted packages and measured totals at e
   assert.equal(updateDraftLineQuantityRequestSchema.safeParse({ ...valid[0], operationId, reviewRevision: -1 }).success, false);
   assert.ok(updateDraftLineRequestSchema.safeParse({ paidMinor: 129 }).success);
 });
+
+test("combined verification only accepts one piece with an explicit positive price and no package evidence", () => {
+  const valid = { acquisitionQuantity: { value: 1, unit: "piece" }, packageQuantity: null, verifiedPaidMinor: 120 };
+  const command = { ...valid, draftId: "draft", lineId: "line", reviewRevision: 3 };
+  assert.deepEqual(receiptLineQuantityCommandSchema.parse(command), command);
+  for (const invalid of [
+    { verifiedPaidMinor: 0 }, { verifiedPaidMinor: 1.5 },
+    { acquisitionQuantity: { value: 2, unit: "piece" } },
+    { acquisitionQuantity: { value: 1, unit: "kg" } },
+    { packageQuantity: { value: 500, unit: "ml" } },
+  ]) {
+    assert.equal(receiptLineQuantityCorrectionSchema.safeParse({ ...valid, ...invalid }).success, false);
+    assert.equal(receiptLineQuantityCommandSchema.safeParse({ ...command, ...invalid }).success, false);
+    assert.equal(updateDraftLineQuantityRequestSchema.safeParse({
+      ...valid, ...invalid, operationId: "review-single", reviewRevision: 3,
+    }).success, false);
+  }
+});

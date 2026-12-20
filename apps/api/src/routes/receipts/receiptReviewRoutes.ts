@@ -7,7 +7,7 @@ import {
   updateDraftPurchaseDateRequestSchema,
   updateDraftPrintedTotalRequestSchema,
 } from "@groceries/contracts";
-import { allowsReceiptRoleReview, quantityDimension, type PriceBasis, type ReceiptDraft } from "@groceries/domain";
+import { allowsReceiptRoleReview, canVerifySingleReceiptItem, quantityDimension, type PriceBasis, type ReceiptDraft } from "@groceries/domain";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { operationStorageId, type AccessContext } from "../../household/accessContext.js";
 import type { Database, DatabaseSession } from "../../db/client.js";
@@ -291,10 +291,11 @@ export function registerReceiptReviewRoutes(
     const parsed = updateDraftLineQuantityRequestSchema.safeParse(request.body);
     if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "Invalid receipt quantity correction");
     const { draftId, lineId } = request.params;
-    const { acquisitionQuantity, packageQuantity, operationId, reviewRevision, eventAt } = parsed.data;
+    const { acquisitionQuantity, packageQuantity, verifiedPaidMinor, operationId, reviewRevision, eventAt } = parsed.data;
     const storageOperationId = operationStorageId(access.householdId, operationId);
     const hash = payloadHash({
       kind: "receipt-line-quantity", draftId, lineId, acquisitionQuantity, packageQuantity,
+      ...(verifiedPaidMinor !== undefined ? { verifiedPaidMinor } : {}),
       reviewRevision, eventAt: eventAt ?? null,
     });
     return db.transaction(async (tx) => {
@@ -315,6 +316,11 @@ export function registerReceiptReviewRoutes(
       if (!line) throw apiError(404, `Receipt line ${lineId} was not found`);
       if (line.confirmationState === "confirmed") throw apiError(409, "Confirmed receipt lines cannot be edited");
       if (line.role !== "stock") throw apiError(400, "Only stock lines can have acquisition quantities corrected");
+
+      if (verifiedPaidMinor !== undefined && (!canVerifySingleReceiptItem(draft.parser.version, line)
+        || verifiedPaidMinor !== line.paidAmount.minor)) {
+        throw apiError(409, "Check the current receipt amount and quantity before saving one item.");
+      }
 
       const dimension = quantityDimension(acquisitionQuantity.unit);
       const paid = line.paidAmount;
@@ -346,12 +352,13 @@ export function registerReceiptReviewRoutes(
               SET acquisition_quantity=$1, acquisition_unit=$2,
                   package_quantity=$3, package_unit=$4, explicit_count=$5,
                   price_basis_json=$6::jsonb,
+                  confidence=CASE WHEN $10 THEN 1 ELSE confidence END,
                   product_id=CASE WHEN $7 THEN NULL ELSE product_id END,
                   product_resolution=CASE WHEN $7 THEN NULL ELSE product_resolution END
             WHERE id=$8 AND draft_id=$9`,
           [acquisitionQuantity.value, acquisitionQuantity.unit, packageQuantity?.value ?? null,
             packageQuantity?.unit ?? null, dimension === "count" ? acquisitionQuantity.value : null,
-            JSON.stringify(priceBasis), Boolean(invalidateMatch), lineId, draftId],
+            JSON.stringify(priceBasis), Boolean(invalidateMatch), lineId, draftId, verifiedPaidMinor !== undefined],
         );
         await tx.query(
           `UPDATE receipt_drafts SET review_revision=review_revision+1, product_match_revision=product_match_revision+1

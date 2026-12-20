@@ -400,6 +400,17 @@ export function receiptIntegrityAllowsCompletion(checks: readonly ReceiptIntegri
   ));
 }
 
+// The reviewer must explicitly choose a count. Keep the full editor for
+// measured goods, package evidence and lines with number or unit hints.
+export function canVerifySingleReceiptItem(parserVersion: string, line: ReceiptLineCandidate): boolean {
+  return (parserVersion === ANDROID_COLUMN_REVIEW_VERSION || allowsReceiptRoleReview(parserVersion))
+    && line.role === "stock" && line.confirmationState !== "confirmed"
+    && !line.acquisitionQuantity && !line.packageQuantity && line.explicitCount === undefined
+    && line.confidence !== 1 && line.paidAmount.minor > 0
+    && line.priceBasis?.kind === "line"
+    && !/[0-9*/×]|\b(?:kg|g|mg|ml|cl|l|liter|gramm|gewicht|lose|stück|stk|st|x)\b/iu.test(line.rawText);
+}
+
 export function receiptLineApprovalState(
   draft: ReceiptDraft,
   line: ReceiptLineCandidate,

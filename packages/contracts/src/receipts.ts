@@ -150,6 +150,7 @@ const correctedReceiptQuantitySchema = quantitySchema.refine(({ value, unit }) =
   "Quantity must be bounded and pieces must be whole numbers");
 
 const receiptLineQuantityCorrectionObject = z.object({
+  verifiedPaidMinor: z.number().int().positive().optional(),
   acquisitionQuantity: correctedReceiptQuantitySchema,
   packageQuantity: correctedReceiptQuantitySchema.nullable(),
 }).strict();
@@ -158,14 +159,18 @@ const validPackageQuantity = ({ acquisitionQuantity, packageQuantity }: z.infer<
   acquisitionQuantity.unit === "piece" || packageQuantity === null;
 const packageQuantityIssue = { message: "A measured total cannot also specify a package size", path: ["packageQuantity"] };
 
-export const receiptLineQuantityCorrectionSchema = receiptLineQuantityCorrectionObject.refine(validPackageQuantity, packageQuantityIssue);
+const validSingleItem = ({ verifiedPaidMinor, acquisitionQuantity, packageQuantity }: z.infer<typeof receiptLineQuantityCorrectionObject>) =>
+  verifiedPaidMinor === undefined || (acquisitionQuantity.unit === "piece" && acquisitionQuantity.value === 1 && packageQuantity === null);
+const singleItemIssue = { message: "Price verification requires one item without a package size", path: ["verifiedPaidMinor"] };
+
+export const receiptLineQuantityCorrectionSchema = receiptLineQuantityCorrectionObject.refine(validPackageQuantity, packageQuantityIssue).refine(validSingleItem, singleItemIssue);
 export type ReceiptLineQuantityCorrection = z.infer<typeof receiptLineQuantityCorrectionSchema>;
 
 export const receiptLineQuantityCommandSchema = receiptLineQuantityCorrectionObject.extend({
   draftId: z.string().min(1),
   lineId: z.string().min(1),
   reviewRevision: z.number().int().nonnegative(),
-}).refine(validPackageQuantity, packageQuantityIssue);
+}).refine(validPackageQuantity, packageQuantityIssue).refine(validSingleItem, singleItemIssue);
 
 export type ReceiptLineQuantityCommand = z.infer<typeof receiptLineQuantityCommandSchema>;
 
@@ -173,7 +178,7 @@ export const updateDraftLineQuantityRequestSchema = receiptLineQuantityCorrectio
   operationId: z.string().min(8),
   reviewRevision: z.number().int().nonnegative(),
   eventAt: z.string().datetime().optional(),
-}).refine(validPackageQuantity, packageQuantityIssue);
+}).refine(validPackageQuantity, packageQuantityIssue).refine(validSingleItem, singleItemIssue);
 
 export const updateDraftPrintedTotalRequestSchema = z.object({
   printedTotalMinor: z.number().int().nonnegative(),

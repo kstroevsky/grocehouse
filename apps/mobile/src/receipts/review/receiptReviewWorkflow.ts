@@ -147,7 +147,9 @@ export function createReceiptReviewWorkflow(runtime: ReceiptReviewWorkflowRuntim
     });
     if (!updated || !runtime.isCurrentDraft(context.sessionId, context.draftId)) return;
     runtime.updateActiveDraft(updated);
-    runtime.setMessage(`Corrected quantity for ${line.rawText}`);
+    runtime.setMessage(correction.verifiedPaidMinor !== undefined
+      ? `Reviewed one item and amount for ${line.rawText}`
+      : `Corrected quantity for ${line.rawText}`);
   }
 
   async function rememberProductIdentity(

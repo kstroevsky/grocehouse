@@ -570,3 +570,25 @@ including the four doubled baskets. That comparison exercised the
 fallback only. It does not establish label accuracy, inferred quantities,
 or an acceptance rate on new receipts. Private records are under
 `device-evidence/layout/three/column/`.
+
+## One-item review on Mi A3
+
+The isolated release APK SHA-256 was
+`3d13cee7488b873e7356cb1677924ecde31b970ae1d17d7bc205c2bb6a245cfa`.
+The original November JPEG was selected through the Android gallery
+and submitted to a disposable local API. The first row matched the
+development annotation for one piece at €1.69. Tapping the one-item
+action produced one quantity PATCH and one control-press event.
+The number of held amounts fell from 37 to 36 and unknown stock
+quantities from 18 to 17. After force-stop and Resume review the same
+row still had one piece at €1.69. The 37 rows still totaled €56.66.
+There were no purchases or stock lots. The tunnel and QA installation
+were removed.
+
+On the saved full-size development observations, the shared eligibility
+rule offered the shortcut on 15 of 18 unknown stock quantities for
+November Kaufland, 1 of 5 for E-Center and 6 of 8 for September Kaufland.
+The 22 eligible rows agreed with the single-piece count and price in the
+annotations by row position. Eligibility does not select a count. Only
+the November example above was tapped on the phone. This check does not
+measure time saved, accidental selections or coverage on new purchases.

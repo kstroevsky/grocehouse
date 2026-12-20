@@ -4,7 +4,7 @@ import { receiptLineQuantityCorrectionSchema, type ReceiptLineQuantityCorrection
 import type { Quantity, ReceiptLineCandidate, Unit } from "@groceries/domain";
 import { Button, SmallButton } from "../../ui/appControls";
 import { styles } from "../../ui/appStyles";
-import { quantity } from "../../ui/displayFormatting";
+import { euro, quantity } from "../../ui/displayFormatting";
 
 const units: Unit[] = ["piece", "g", "kg", "ml", "l"];
 
@@ -40,6 +40,7 @@ export function ReceiptQuantityEditor(props: {
   line: ReceiptLineCandidate;
   disabled?: boolean;
   reviewRevision?: number;
+  allowSingle?: boolean;
   onSave?: (line: ReceiptLineCandidate, correction: ReceiptLineQuantityCorrection, reviewRevision: number) => Promise<boolean>;
 }) {
   const { line } = props;
@@ -75,6 +76,16 @@ export function ReceiptQuantityEditor(props: {
       <Text style={styles.note}>Acquired: {line.acquisitionQuantity
         ? quantity(line.acquisitionQuantity.value, line.acquisitionQuantity.unit) : "Unknown"}
         {line.packageQuantity ? ` · Package size: ${quantity(line.packageQuantity.value, line.packageQuantity.unit)}` : ""}</Text>
+      {editable && !editing && props.allowSingle ? (
+        <Button label={`Save 1 item at ${euro(line.paidAmount.minor)}`} disabled={props.disabled}
+          onPress={() => {
+            if (props.reviewRevision === undefined || !props.onSave) return;
+            void props.onSave(line, {
+              acquisitionQuantity: { value: 1, unit: "piece" }, packageQuantity: null,
+              verifiedPaidMinor: line.paidAmount.minor,
+            }, props.reviewRevision);
+          }} />
+      ) : null}
       {editable && !editing ? (
         <SmallButton label={`Correct quantity for ${line.rawText}`} text="Correct quantity" disabled={props.disabled} onPress={beginEdit} />
       ) : null}

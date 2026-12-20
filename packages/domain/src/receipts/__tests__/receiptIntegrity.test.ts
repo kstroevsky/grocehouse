@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { ReceiptDraft } from "../../shared/model.js";
 import {
+  canVerifySingleReceiptItem,
   evaluateReceiptIntegrity,
   receiptIntegrityAllowsCompletion,
   receiptIntegrityReviewLineIds,
@@ -348,4 +349,22 @@ test("column review holds non-stock amounts and does not infer a stock quantity 
   assert.equal(receiptLineApprovalState(draft, stock), "unresolved_evidence");
   stock.acquisitionQuantity = { value: 1, unit: "piece" };
   assert.equal(receiptLineApprovalState(draft, stock), "ready");
+});
+
+test("one-item review is limited to positive unmeasured pending Android stock with an unknown count", () => {
+  const version = "android-column-review-v7";
+  const stock = basicReceipt.lines[0]!;
+  const pending = { ...stock, confidence: 0.2, priceBasis: { kind: "line" as const, paid: stock.paidAmount } };
+  assert.equal(canVerifySingleReceiptItem(version, pending), true);
+  assert.equal(canVerifySingleReceiptItem("android-role-review-v8", pending), true);
+  assert.equal(canVerifySingleReceiptItem("android-tilted-review-v9", pending), true);
+  assert.equal(canVerifySingleReceiptItem("manual-entry", pending), false);
+  const excluded: Partial<typeof stock>[] = [
+    { role: "other" }, { role: "deposit" }, { confidence: 1 }, { confirmationState: "confirmed" },
+    { priceBasis: undefined }, { paidAmount: { currency: "EUR", minor: 0 } },
+    { packageQuantity: { value: 500, unit: "g" } }, { explicitCount: 2 },
+    { acquisitionQuantity: { value: 1, unit: "piece" } }, { rawText: "Käse / kg" },
+    { rawText: "Lose Ware" }, { rawText: "Angebot 2x" },
+  ];
+  for (const fields of excluded) assert.equal(canVerifySingleReceiptItem(version, { ...pending, ...fields }), false);
 });
