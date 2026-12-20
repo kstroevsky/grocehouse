@@ -1,4 +1,4 @@
-import { nativeReceiptCommandSchema, parseShoppingCommand, parsePreparationCommand, receiptLineQuantityCommandSchema, receiptPurchaseDateCommandSchema } from "@groceries/contracts";
+import { receiptPriceCheckCommandSchema, nativeReceiptCommandSchema, parseShoppingCommand, parsePreparationCommand, receiptLineQuantityCommandSchema, receiptPurchaseDateCommandSchema } from "@groceries/contracts";
 import type { SQLiteDatabase } from "expo-sqlite";
 import type { AccessContext } from "../household/accessContext";
 import {
@@ -48,6 +48,7 @@ const TRANSFERABLE_OUTBOX_KINDS = new Set([
   "confirm_purchase",
   "receipt_duplicate_review",
   "receipt_line_amount",
+  "receipt_price_check",
   "receipt_line_quantity",
   "receipt_printed_total",
   "receipt_purchase_date",
@@ -102,6 +103,9 @@ function validateTransferOperation(operation: HouseholdTransferPendingOperation)
   }
   if (operation.kind === "receipt_draft_create" && parsed && Object.hasOwn(parsed, "nativeSubmission")) {
     throw new Error("Image-only receipt cannot contain native evidence");
+  }
+  if (operation.kind === "receipt_price_check" && !receiptPriceCheckCommandSchema.safeParse(parsed).success) {
+    throw new Error("Invalid pending receipt price check");
   }
   if (operation.kind === "receipt_line_quantity" && !receiptLineQuantityCommandSchema.safeParse(parsed).success) {
     throw new Error(`Pending operation ${operation.operationId} has invalid quantity correction`);
@@ -374,7 +378,7 @@ export async function enqueueOperation(
     AND NOT EXISTS (
       SELECT 1 FROM outbox_items
        WHERE household_id=? AND member_id=?
-         AND kind IN ('receipt_duplicate_review', 'receipt_line_amount', 'receipt_line_quantity',
+         AND kind IN ('receipt_duplicate_review', 'receipt_line_amount', 'receipt_price_check', 'receipt_line_quantity',
            'receipt_printed_total', 'receipt_product_resolution', 'receipt_barcode_lookup',
            'receipt_external_product_choose', 'receipt_recovery_assignment', 'receipt_recovery_rejection',
            'receipt_recovery_photo_upload')

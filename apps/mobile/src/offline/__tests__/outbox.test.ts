@@ -46,6 +46,7 @@ const unexpectedFreshnessTransport = {
   resolveDuplicateReview: async () => { throw new Error("unexpected duplicate review"); },
   updateDraftPrintedTotal: async () => { throw new Error("unexpected printed total edit"); },
   updateDraftPurchaseDate: async () => { throw new Error("unexpected purchase date edit"); },
+  verifyReceiptPrices: async () => { throw new Error("unexpected receipt price checks"); },
   updateDraftLineAmount: async () => { throw new Error("unexpected receipt amount edit"); },
   updateDraftLineQuantity: async () => { throw new Error("unexpected receipt quantity edit"); },
   resolveDraftLineProduct: async () => { throw new Error("unexpected product resolution"); },
@@ -64,7 +65,7 @@ const unexpectedFreshnessTransport = {
   recordPrintedExpiry: async () => { throw new Error("unexpected printed expiry"); },
   recordFreshnessAssessment: async () => { throw new Error("unexpected freshness assessment"); },
 } satisfies Pick<ReplayTransport,
-  "createReceiptDraft" | "createManualReceiptDraft" | "recoverFailedReceiptIntake" | "resolveDuplicateReview" | "updateDraftPrintedTotal" | "updateDraftPurchaseDate" | "updateDraftLineAmount" | "updateDraftLineQuantity"
+  "createReceiptDraft" | "createManualReceiptDraft" | "recoverFailedReceiptIntake" | "resolveDuplicateReview" | "updateDraftPrintedTotal" | "updateDraftPurchaseDate" | "verifyReceiptPrices" | "updateDraftLineAmount" | "updateDraftLineQuantity"
   | "resolveDraftLineProduct"
   | "lookupDraftLineBarcode" | "chooseDraftLineSearchProduct" | "uploadRecoveryPhoto"
   | "assignRecoveryCandidate" | "rejectRecoveryCandidate" | "recordReceiptRetryAction" | "recordReceiptReviewControlPress"
@@ -1349,4 +1350,31 @@ test("quantity correction replay preserves the durable identity and refuses inva
   await assert.rejects(dispatchOutboxOperation(persisted({ ...command, verifiedPaidMinor: 169 }), transport),
     /invalid quantity correction/);
   assert.equal(observed.length, 3);
+});
+
+test("price check replay preserves the durable identity and refuses invalid evidence", async () => {
+  const observed: unknown[] = [];
+  const transport: ReplayTransport = {
+    shoppingCommand: async () => { throw new Error("unexpected shopping command"); },
+    preparationCommand: async () => { throw new Error("unexpected preparation command"); },
+    ...unexpectedFreshnessTransport,
+    confirmPurchase: async () => { throw new Error("unexpected confirmation"); },
+    stockAction: async () => { throw new Error("unexpected stock action"); },
+    correctStock: async () => { throw new Error("unexpected stock correction"); },
+    undoMovement: async () => { throw new Error("unexpected undo"); },
+    verifyReceiptPrices: async (args) => { observed.push(args); return { id: args.draftId }; },
+  };
+  const command = { draftId: "draft-1", reviewRevision: 5, role: "stock", paidMinor: 100, lineIds: ["one", "three"] };
+  function persisted(payload: object) {
+    const serialized = serializeOutboxPayload(payload);
+    return row({ operation_id: "price-check-1", kind: "receipt_price_check", payload_json: serialized.payloadJson, payload_hash: serialized.payloadHash });
+  }
+  const pending = persisted(command);
+  const first = await dispatchOutboxOperation(pending, transport);
+  assert.deepEqual(await dispatchOutboxOperation({ ...pending, attempts: 2 }, transport), first);
+  assert.deepEqual(observed, Array(2).fill({ ...command, operationId: pending.operation_id, eventAt: pending.event_at }));
+  for (const invalid of [{ lineIds: ["one", "one"] }, { paidMinor: 0 }, { verifiedPaidMinor: 100 }]) {
+    await assert.rejects(dispatchOutboxOperation(persisted({ ...command, ...invalid }), transport), /invalid receipt price check/i);
+  }
+  assert.equal(observed.length, 2);
 });

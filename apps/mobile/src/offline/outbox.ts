@@ -13,6 +13,8 @@ import {
   type StockActionEvidence,
   type CreateManualReceiptDraftRequest,
   type ReceiptReviewControlPressAction,
+  receiptPriceCheckCommandSchema,
+  type ReceiptPriceCheckCommand,
   type ReceiptLineQuantityCommand,
   type ReceiptPurchaseDateCommand,
   type AndroidReceiptObservationSubmission,
@@ -255,6 +257,7 @@ const RECEIPT_WORK_OUTBOX_KINDS = new Set([
   "receipt_manual_intake_recover",
   "confirm_purchase",
   "receipt_duplicate_review",
+  "receipt_price_check",
   "receipt_line_amount",
   "receipt_line_quantity",
   "receipt_printed_total",
@@ -280,6 +283,7 @@ export type ReplayDispatchResult =
   | { kind: "receipt_manual_draft_create"; result: unknown; payload: ManualReceiptDraftCreatePayload }
   | { kind: "receipt_manual_intake_recover"; result: unknown; payload: ManualReceiptRecoveryPayload }
   | { kind: "receipt_duplicate_review"; result: unknown; payload: ReceiptDuplicateReviewPayload }
+  | { kind: "receipt_price_check"; result: unknown; payload: ReceiptPriceCheckCommand }
   | { kind: "receipt_line_amount"; result: unknown; payload: ReceiptLineAmountPayload }
   | { kind: "receipt_line_quantity"; result: unknown; payload: ReceiptLineQuantityCommand }
   | { kind: "receipt_printed_total"; result: unknown; payload: ReceiptPrintedTotalPayload }
@@ -314,6 +318,7 @@ export interface ReplayTransport {
   createManualReceiptDraft(args: CreateManualReceiptDraftRequest): Promise<unknown>;
   recoverFailedReceiptIntake(intakeId: string, args: CreateManualReceiptDraftRequest): Promise<unknown>;
   resolveDuplicateReview(args: ReceiptDuplicateReviewPayload & { operationId: string; eventAt: string }): Promise<unknown>;
+  verifyReceiptPrices(args: ReceiptPriceCheckCommand & { operationId: string; eventAt: string }): Promise<unknown>;
   updateDraftLineAmount(args: ReceiptLineAmountPayload & { operationId: string; eventAt: string }): Promise<unknown>;
   updateDraftLineQuantity(args: ReceiptLineQuantityCommand & { operationId: string; eventAt: string }): Promise<unknown>;
   updateDraftPrintedTotal(args: ReceiptPrintedTotalPayload & { operationId: string; eventAt: string }): Promise<unknown>;
@@ -584,6 +589,13 @@ export async function dispatchOutboxOperation(
     };
     const result = await transport.resolveDuplicateReview({ ...command, operationId: row.operation_id, eventAt: row.event_at });
     return { kind: "receipt_duplicate_review", result, payload: command };
+  }
+
+  if (row.kind === "receipt_price_check") {
+    const parsed = receiptPriceCheckCommandSchema.safeParse(payload);
+    if (!parsed.success) throw new InvalidOutboxOperationError("Invalid receipt price check");
+    const result = await transport.verifyReceiptPrices({ ...parsed.data, operationId: row.operation_id, eventAt: row.event_at });
+    return { kind: "receipt_price_check", result, payload: parsed.data };
   }
 
   if (row.kind === "receipt_line_amount") {

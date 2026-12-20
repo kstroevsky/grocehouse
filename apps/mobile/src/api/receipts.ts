@@ -1,4 +1,4 @@
-import type { ReviewedReceiptRole, CreateManualReceiptDraftRequest, ReceiptLineQuantityCommand, ReceiptReviewControlPressAction } from "@groceries/contracts";
+import type { ReceiptPriceCheckCommand, ReviewedReceiptRole, CreateManualReceiptDraftRequest, ReceiptLineQuantityCommand, ReceiptReviewControlPressAction } from "@groceries/contracts";
 import { mobileRequestHeaders } from "../household/requestIdentity";
 import { API_BASE, requestJson, requestMobileResponseJson } from "./request";
 import type { ConfirmDraftResult, ExternalProductCandidate, ProductDetail, RecoveryPhoto, ReviewDraft } from "./types";
@@ -252,6 +252,15 @@ export async function resolveDuplicateReview(
         ...(operationId ? { operationId, reviewRevision: draft.reviewRevision, ...(eventAt ? { eventAt } : {}) } : {}),
       }),
     },
+  );
+  return result.draft;
+}
+
+export async function verifyReceiptPrices(command: ReceiptPriceCheckCommand & { operationId: string; eventAt: string }) {
+  const { draftId, ...body } = command;
+  const result = await requestJson<{ draft: ReviewDraft }>(
+    `/receipt-drafts/${encodeURIComponent(draftId)}/verified-prices`,
+    { method: "PATCH", body: JSON.stringify(body) },
   );
   return result.draft;
 }

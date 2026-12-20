@@ -88,6 +88,8 @@ test("package root preserves every runtime schema export", () => {
     "receiptLineQuantityCommandSchema",
     "receiptLineQuantityCorrectionSchema",
     "receiptLineRoleSchema",
+    "receiptPriceCheckCommandSchema",
+    "receiptPriceCheckRequestSchema",
     "receiptPurchaseDateCommandSchema",
     "receiptRecoveryAssignmentRequestSchema",
     "receiptRecoveryCandidateRequestSchema",

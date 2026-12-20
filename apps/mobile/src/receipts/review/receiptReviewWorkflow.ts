@@ -1,5 +1,5 @@
 import type { ReceiptLineCandidate } from "@groceries/domain";
-import type { ReviewedReceiptRole, ReceiptLineQuantityCorrection, ReceiptReviewControlPressAction } from "@groceries/contracts";
+import type { ReceiptPriceCheckCommand, ReviewedReceiptRole, ReceiptLineQuantityCorrection, ReceiptReviewControlPressAction } from "@groceries/contracts";
 import type {
   ExternalProductCandidate,
   ProductDetail,
@@ -111,6 +111,17 @@ export function createReceiptReviewWorkflow(runtime: ReceiptReviewWorkflowRuntim
     if (!updated || !runtime.isCurrentDraft(context.sessionId, context.draftId)) return;
     runtime.updateActiveDraft(updated);
     runtime.setMessage("Updated purchase date");
+  }
+
+  async function verifyPrices(command: ReceiptPriceCheckCommand): Promise<void> {
+    const context = activeContext(runtime);
+    if (!context || context.draftId !== command.draftId || context.draft.reviewRevision !== command.reviewRevision) {
+      throw new Error("Receipt changed. Check the prices again.");
+    }
+    const updated = await runtime.queue.queueReviewEdit("receipt_price_check", command);
+    if (!updated || !runtime.isCurrentDraft(context.sessionId, context.draftId)) return;
+    runtime.updateActiveDraft(updated);
+    runtime.setMessage(`Verified ${command.lineIds.length} prices`);
   }
 
   async function saveReviewedAmount(
@@ -386,6 +397,7 @@ export function createReceiptReviewWorkflow(runtime: ReceiptReviewWorkflowRuntim
     recordControlPress,
     savePrintedTotal,
     savePurchaseDate,
+    verifyPrices,
     saveReviewedAmount,
     saveReviewedQuantity,
     rememberProductIdentity,

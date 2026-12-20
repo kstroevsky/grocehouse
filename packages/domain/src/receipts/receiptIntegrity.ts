@@ -411,6 +411,30 @@ export function canVerifySingleReceiptItem(parserVersion: string, line: ReceiptL
     && !/[0-9*/×]|\b(?:kg|g|mg|ml|cl|l|liter|gramm|gewicht|lose|stück|stk|st|x)\b/iu.test(line.rawText);
 }
 
+// Only unchanged, independently located prices awaiting a human check
+// may share a save. Other review reasons keep their individual controls.
+export function repeatPriceCandidates(draft: ReceiptDraft): ReceiptLineCandidate[] {
+  if (draft.parser.provider !== "android-mlkit-latin"
+    || !(draft.parser.version === ANDROID_COLUMN_REVIEW_VERSION || allowsReceiptRoleReview(draft.parser.version))
+    || (draft.duplicateReview && draft.duplicateReview.state !== "clear" && draft.duplicateReview.state !== "distinct_purchase")) return [];
+  const checks = evaluateReceiptIntegrity(draft);
+  if (!receiptIntegrityAllowsCompletion(checks)) return [];
+  const disputed = new Set(receiptIntegrityReviewLineIds(checks));
+  const locations = new Map<string, number>();
+  function priceLocation(line: ReceiptLineCandidate) {
+    const box = line.sourceRegion?.price;
+    return box && box.page === 0 ? [box.x, box.y, box.width, box.height].join(",") : "";
+  }
+  for (const line of draft.lines) {
+    const key = priceLocation(line);
+    if (key) locations.set(key, (locations.get(key) ?? 0) + 1);
+  }
+  return draft.lines.filter((line) => (line.role === "stock" || line.role === "deposit")
+    && line.confirmationState !== "confirmed" && line.paidAmount.minor > 0
+    && line.confidence !== undefined && line.confidence < 0.4 && !disputed.has(line.id)
+    && line.sourceRegion?.page === 0 && locations.get(priceLocation(line)) === 1);
+}
+
 export function receiptLineApprovalState(
   draft: ReceiptDraft,
   line: ReceiptLineCandidate,

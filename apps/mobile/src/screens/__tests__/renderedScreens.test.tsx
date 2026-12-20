@@ -5869,3 +5869,81 @@ test("a late deposit crop cannot annotate a replacement receipt", async () => {
   expect(screen.queryByText(/provisional purchase lines/)).toBeNull();
   expect(props.onAnalyze).not.toHaveBeenCalled();
 });
+
+test("repeated prices require distinct loaded evidence and explicit checks on the current draft", async () => {
+  const size = jest.spyOn(Image, "getSize").mockImplementation(async () => ({ width: 1000, height: 1600 }));
+  const draft = readyReceiptDraft();
+  draft.parser = { provider: "android-mlkit-latin", version: "android-column-review-v7" };
+  draft.lines = ["Milk", "Bread", "Jam", "Deposit", "Tea"].map((rawText, i) => {
+    const box = { page: 0, x: 0.1, y: 0.2 + i * 0.1, width: 0.3, height: 0.02 };
+    return { ...draft.lines[0]!, id: rawText, rawText, sequence: i + 1,
+      role: i === 3 ? "deposit" : "stock", confidence: i === 4 ? 1 : 0.2,
+      sourceRegion: { ...box, price: { ...box, x: 0.7, width: 0.1 } } };
+  });
+  draft.printedTotal = eur(995);
+  const props = { ...reviewScreenProps(), draft, onVerifyPrices: jest.fn(async () => true) };
+  const button = (name: string | RegExp) => screen.getByRole("button", { name });
+  const compare = "Compare repeated prices";
+  const view = render(<ReceiptReviewScreen {...props} sourceAvailable={false} />);
+  try {
+    expect(screen.queryByText(compare)).toBeNull();
+    view.rerender(<ReceiptReviewScreen {...props} savedOffline />);
+    expect(screen.queryByText(compare)).toBeNull();
+    const shared = draft.lines.map((line) => ({ ...line, sourceRegion: draft.lines[0]!.sourceRegion }));
+    view.rerender(<ReceiptReviewScreen {...props} draft={{ ...draft, lines: shared }} />);
+    expect(screen.queryByText(compare)).toBeNull();
+    await act(async () => view.rerender(<ReceiptReviewScreen {...props} />));
+    fireEvent.changeText(screen.getByLabelText("Amount for Milk"), "2,00");
+    expect(screen.queryByText(compare)).toBeNull();
+    fireEvent.changeText(screen.getByLabelText("Amount for Milk"), "1,99");
+    fireEvent.press(button("Correct quantity for Tea"));
+    expect(screen.queryByText(compare)).toBeNull();
+    fireEvent.press(button("Cancel quantity correction"));
+    async function openPrices() {
+      await act(async () => fireEvent.press(button(compare)));
+      expect(screen.queryByText("Back to prices")).toBeNull();
+      for (const label of screen.getAllByText("Loading receipt image…")) {
+        fireEvent(label, "layout", { nativeEvent: { layout: { width: 310 } } });
+      }
+      const boxes = screen.getAllByRole("checkbox");
+      expect(boxes).toHaveLength(3);
+      for (const box of boxes) expect(box.props.accessibilityState).toMatchObject({ checked: false, disabled: true });
+      for (const image of screen.getAllByLabelText(/Receipt image for row/)) fireEvent(image, "load");
+      return boxes;
+    }
+    const boxes = await openPrices();
+    fireEvent.press(boxes[0]!);
+    expect(button("Verify 1 selected prices")).toBeDisabled();
+    fireEvent.press(boxes[1]!);
+    fireEvent(screen.getByLabelText("Receipt image for row 2, Bread"), "error");
+    expect(button("Verify 1 selected prices")).toBeDisabled();
+    expect(boxes[1]).toBeDisabled();
+    await act(async () => view.rerender(<ReceiptReviewScreen {...props} draft={{ ...draft, reviewRevision: 2 }} />));
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    const fresh = await openPrices();
+    fireEvent.press(fresh[2]!);
+    fireEvent.press(fresh[1]!);
+    fireEvent.press(fresh[1]!);
+    fireEvent.press(fresh[0]!);
+    expect(props.onVerifyPrices).not.toHaveBeenCalled();
+    fireEvent.press(button("Verify 2 selected prices"));
+    expect(props.onVerifyPrices).toHaveBeenCalledTimes(1);
+    expect(props.onVerifyPrices).toHaveBeenCalledWith({
+      draftId: draft.id, reviewRevision: 2, role: "stock", paidMinor: 199, lineIds: ["Milk", "Jam"],
+    });
+    expect(props.onConfirmPurchase).not.toHaveBeenCalled();
+    expect(props.onSaveReviewedQuantity).not.toHaveBeenCalled();
+
+    const secondDeposit = { ...draft.lines[3]!, id: "another-deposit", sequence: 6,
+      sourceRegion: { ...draft.lines[3]!.sourceRegion!, price: { ...draft.lines[3]!.sourceRegion!.price!, y: 0.8 } } };
+    const multiple = { ...draft, reviewRevision: 3, printedTotal: eur(1194), lines: [...draft.lines, secondDeposit] };
+    await act(async () => view.rerender(<ReceiptReviewScreen {...props} draft={multiple} />));
+    fireEvent.press(button(compare));
+    expect(button(/1,99.*3 items/)).toBeTruthy();
+    await act(async () => fireEvent.press(button(/1,99.*2 deposits/)));
+    expect(screen.getAllByRole("checkbox")).toHaveLength(2);
+    fireEvent.press(button("Back to prices"));
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    expect(props.onVerifyPrices).toHaveBeenCalledTimes(1);
+  } finally { size.mockRestore(); }
+});

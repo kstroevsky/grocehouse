@@ -627,3 +627,15 @@ test("one-item review queues a single revision-bound command and preserves the v
   }]);
   assert.deepEqual(h.messages, ["Reviewed one item and amount for MILK"]);
 });
+
+test("price checks require the same active draft and revision before queueing", async () => {
+  const h = harness();
+  const workflow = createReceiptReviewWorkflow(h.runtime);
+  const command = { draftId: "draft-a", reviewRevision: 2, role: "stock" as const, paidMinor: 100, lineIds: ["one", "three"] };
+  await assert.rejects(workflow.verifyPrices({ ...command, draftId: "other" }), /Receipt changed/);
+  await assert.rejects(workflow.verifyPrices({ ...command, reviewRevision: 1 }), /Receipt changed/);
+  assert.deepEqual(h.reviewCalls, []);
+  await workflow.verifyPrices(command);
+  assert.deepEqual(h.reviewCalls, [{ kind: "receipt_price_check", payload: command }]);
+  assert.equal(h.updatedDrafts[0]?.reviewRevision, 3);
+});

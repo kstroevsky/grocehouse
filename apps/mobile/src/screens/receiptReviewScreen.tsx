@@ -1,9 +1,9 @@
 import { parseEuroMinorInput } from "../receipts/receiptAmount";
 import { StatusBar } from "expo-status-bar";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AppState, Image, ScrollView, Text, TextInput, View } from "react-native";
 import { allowsReceiptRoleReview, ANDROID_COLUMN_REVIEW_VERSION, type ReceiptLineCandidate } from "@groceries/domain";
-import type { ReviewedReceiptRole, ReceiptLineQuantityCorrection } from "@groceries/contracts";
+import type { ReceiptPriceCheckCommand, ReviewedReceiptRole, ReceiptLineQuantityCorrection } from "@groceries/contracts";
 import type {
   ExternalProductCandidate,
   ProductDetail,
@@ -12,6 +12,7 @@ import type {
   RecoveryPhoto,
   ReviewDraft,
 } from "../api";
+import { RepeatedPriceChecks } from "../receipts/review/RepeatedPriceChecks";
 import { ReceiptPriceStrip } from "../receipts/review/ReceiptPriceStrip";
 import { Button } from "../ui/appControls";
 import { styles } from "../ui/appStyles";
@@ -66,6 +67,7 @@ export function ReceiptReviewScreen(props: {
     productId: string;
   }) => Promise<boolean>;
   onRejectRecoveryEvidence: (photo: RecoveryPhoto, candidate: RecoveryCandidate) => Promise<boolean>;
+  onVerifyPrices?: (command: ReceiptPriceCheckCommand) => Promise<boolean>;
   onSaveReviewedAmount: (line: ReceiptLineCandidate, paidMinor: number, textEntryCharacters: number, reviewedRole?: ReviewedReceiptRole) => Promise<void>;
   onSaveReviewedQuantity: (line: ReceiptLineCandidate, correction: ReceiptLineQuantityCorrection, reviewRevision: number) => Promise<boolean>;
   onSavePrintedTotal: (printedTotalMinor: number, textEntryCharacters: number) => Promise<void>;
@@ -80,6 +82,10 @@ export function ReceiptReviewScreen(props: {
   const model = receiptReviewScreenModel(props.draft);
   const scroll = useRef<ScrollView>(null);
   const reviewTop = useRef(0);
+  const [editing, setEditing] = useState<string[]>([]);
+  const onEditing = useCallback((key: string, active: boolean) => {
+    setEditing((keys) => active ? [...keys, key] : keys.filter((id) => id !== key));
+  }, []);
   const nextPrice = props.sourceAvailable && props.draft.parser.provider === "android-mlkit-latin"
     ? model.needsReview[0] : undefined;
   const readOnly = props.busy || props.savedOffline;
@@ -161,6 +167,10 @@ export function ReceiptReviewScreen(props: {
             secondary disabled={props.busy}
             onPress={() => scroll.current?.scrollTo({ y: Math.max(0, reviewTop.current - 16), animated: true })}
           />
+        ) : null}
+        {props.sourceAvailable && props.onVerifyPrices && !readOnly && !editing.length && !props.confirmationNeedsRecovery ? (
+          <RepeatedPriceChecks key={JSON.stringify([props.draft.id, props.draft.reviewRevision, props.sourceUri])}
+            draft={props.draft} uri={props.sourceUri} disabled={readOnly} onVerify={props.onVerifyPrices} />
         ) : null}
         {props.savedOffline ? (
           <View style={styles.card}>
@@ -315,6 +325,7 @@ export function ReceiptReviewScreen(props: {
             ) : null}
             <ReviewSection
               title="Needs review"
+              onEditing={onEditing}
               parserVersion={props.draft.parser.version}
               lines={model.needsReview}
               allowRoleChoice={allowsReceiptRoleReview(props.draft.parser.version)}
@@ -324,8 +335,8 @@ export function ReceiptReviewScreen(props: {
             />
           </View>
         ) : null}
-        <ReviewSection title="Ready to approve" lines={model.readyForConfirmation} reviewRevision={props.draft.reviewRevision} onSaveQuantity={props.onSaveReviewedQuantity} disabled={readOnly} />
-        <ReviewSection title="Pending · unresolved evidence" lines={model.unresolvedEvidence} reviewRevision={props.draft.reviewRevision} onSaveQuantity={props.onSaveReviewedQuantity} disabled={readOnly} />
+        <ReviewSection onEditing={onEditing} title="Ready to approve" lines={model.readyForConfirmation} reviewRevision={props.draft.reviewRevision} onSaveQuantity={props.onSaveReviewedQuantity} disabled={readOnly} />
+        <ReviewSection onEditing={onEditing} title="Pending · unresolved evidence" lines={model.unresolvedEvidence} reviewRevision={props.draft.reviewRevision} onSaveQuantity={props.onSaveReviewedQuantity} disabled={readOnly} />
         <ReviewSection title="Confirmed" lines={model.confirmedLines} />
 
         {props.confirmationNeedsRecovery ? (

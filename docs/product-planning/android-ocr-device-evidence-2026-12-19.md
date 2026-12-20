@@ -616,3 +616,27 @@ The separate release build without the fixture substitution succeeded.
 Its SHA-256 was
 `6f6a171167224ba8e9087cd669ae380376603da2f642ef836e338ab7134f9fce`.
 The physical strip check used the harness described above.
+
+## Repeated-price review follow-up, December 20
+
+The isolated arm64 Android QA release build succeeded with SHA-256
+`7666c8a6e6bdc743eb1bec14f6f0794c2ae5dd850e194652c144f5ee68956bd2`.
+Neither handset was connected for this follow-up. The new comparison
+screen and lost-response recovery still need a physical check.
+
+Replaying two saved OCR outputs from the same 11-line E-Center development
+receipt through the version 5 column reconstruction and review rules
+identified the two €1.00 stock rows at positions 6 and 11 in both runs.
+Both matched the recorded roles and amounts. Simulating those two price
+checks left nine prices to review and five missing quantities. These are
+two observations of one receipt. They add no new receipts to the corpus.
+
+The component test exercised separate item and deposit groups, image
+failure, deselection and a revision change. A synthetic API test checked
+concurrent identical requests, foreign-household access, stale revisions
+and a rejected purchase. A separate mobile replay test simulated a lost
+response and a newer draft. For physical verification, check both strips
+before selecting either row, interrupt the successful reply, restart the
+isolated app and verify a single revision increment, an unchanged €20.15
+total, nine remaining price holds, five missing quantities and zero
+purchases or lots.

@@ -1,4 +1,4 @@
-import { nativeReceiptCommandSchema, parseShoppingCommand, parsePreparationCommand, createManualReceiptDraftRequestSchema, receiptLineQuantityCommandSchema, receiptPurchaseDateCommandSchema } from "@groceries/contracts";
+import { receiptPriceCheckCommandSchema, nativeReceiptCommandSchema, parseShoppingCommand, parsePreparationCommand, createManualReceiptDraftRequestSchema, receiptLineQuantityCommandSchema, receiptPurchaseDateCommandSchema } from "@groceries/contracts";
 import { canonicalJson } from "../canonicalJson.js";
 
 export const HOUSEHOLD_TRANSFER_PENDING_STATE_CONTENT = "mobile_outbox_v1";
@@ -31,6 +31,7 @@ const SUPPORTED_PENDING_KINDS = new Set([
   "confirm_purchase",
   "receipt_duplicate_review",
   "receipt_line_amount",
+  "receipt_price_check",
   "receipt_line_quantity",
   "receipt_printed_total",
   "receipt_purchase_date",
@@ -98,6 +99,9 @@ function decodePendingOperation(value: unknown, index: number): HouseholdTransfe
   }
   if (kind === "receipt_draft_create" && parsedPayload && Object.hasOwn(parsedPayload, "nativeSubmission")) {
     throw new Error("Image-only receipt cannot contain native evidence");
+  }
+  if (kind === "receipt_price_check" && !receiptPriceCheckCommandSchema.safeParse(parsedPayload).success) {
+    throw new Error("Invalid pending receipt price check");
   }
   if (kind === "receipt_line_quantity" && !receiptLineQuantityCommandSchema.safeParse(parsedPayload).success) {
     throw new Error(`${label} has invalid receipt quantity correction data`);

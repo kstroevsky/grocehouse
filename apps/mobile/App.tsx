@@ -1726,6 +1726,7 @@ function HouseholdApp(props: {
       onRejectRecoveryEvidence={(photo, candidate) => receiptReviewActions
         ? receiptReviewActions.rejectRecoveryEvidence(photo, candidate)
         : Promise.resolve(false)}
+      onVerifyPrices={receiptReviewActions?.verifyPrices}
       onSaveReviewedAmount={(line, paidMinor, textEntryCharacters, reviewedRole) => receiptReviewActions
         ? receiptReviewActions.saveReviewedAmount(line, paidMinor, textEntryCharacters, reviewedRole)
         : Promise.resolve()}

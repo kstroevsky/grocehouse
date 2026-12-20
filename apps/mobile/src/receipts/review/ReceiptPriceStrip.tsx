@@ -4,7 +4,7 @@ import type { ReceiptLineCandidate } from "@groceries/domain";
 import { styles } from "../../ui/appStyles";
 import { receiptPriceLayout } from "../intake/recoveryCrop";
 
-export function ReceiptPriceStrip({ uri, line }: { uri: string; line: ReceiptLineCandidate }) {
+export function ReceiptPriceStrip({ uri, line, onReady }: { uri: string; line: ReceiptLineCandidate; onReady?(ready: boolean): void }) {
   const [width, setWidth] = useState(0);
   const [size, setSize] = useState<{ width: number; height: number }>();
   const [failed, setFailed] = useState(false);
@@ -28,7 +28,8 @@ export function ReceiptPriceStrip({ uri, line }: { uri: string; line: ReceiptLin
           <Image
             accessibilityLabel={`Receipt image for row ${line.sequence}, ${line.rawText}`}
             source={{ uri }} resizeMode="stretch" resizeMethod="resize"
-            onError={() => setFailed(true)}
+            onLoad={() => onReady?.(true)}
+            onError={() => { setFailed(true); onReady?.(false); }}
             style={{
               position: "absolute", left: layout.crop.imageLeft, top: layout.crop.imageTop,
               width: layout.crop.imageWidth, height: layout.crop.imageHeight,

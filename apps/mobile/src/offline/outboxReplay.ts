@@ -48,6 +48,7 @@ import {
   stockAction,
   relocateLot,
   undoMovement,
+  verifyReceiptPrices,
   updateDraftLineAmount,
   updateDraftLineQuantity,
   updateDraftPrintedTotal,
@@ -93,6 +94,7 @@ interface MobileReplayTransportDependencies {
   createManualReceiptDraft: typeof createManualReceiptDraft;
   fetchDraft: typeof fetchDraft;
   fetchRecoveryPhotos: typeof fetchRecoveryPhotos;
+  verifyReceiptPrices: typeof verifyReceiptPrices;
   updateDraftLineQuantity: typeof updateDraftLineQuantity;
   fetchReceiptIntakeStatus: typeof fetchReceiptIntakeStatus;
   recoverFailedReceiptIntake: typeof recoverFailedReceiptIntake;
@@ -256,6 +258,19 @@ export function createMobileReplayTransport(
     },
     resolveDuplicateReview: ({ draftId, action, reviewRevision, operationId, eventAt }) =>
       resolveDuplicateReview({ id: draftId, reviewRevision }, action, operationId, eventAt),
+    verifyReceiptPrices: async (args) => {
+      await (overrides.verifyReceiptPrices ?? verifyReceiptPrices)(args);
+      try {
+        // A replayed PATCH can return the snapshot from before a later edit.
+        const current = await (overrides.fetchDraft ?? fetchDraft)(args.draftId);
+        if (current.id !== args.draftId || current.reviewRevision <= args.reviewRevision) {
+          throw new Error("Receipt review has not caught up");
+        }
+        return current;
+      } catch (reason) {
+        throw new Error("Prices saved on server. Current review could not be loaded", { cause: reason });
+      }
+    },
     updateDraftLineAmount: ({ draftId, lineId, paidMinor, textEntryCharacters, reviewedRole, reviewRevision, operationId, eventAt }) =>
       updateDraftLineAmount(
         { id: draftId, reviewRevision },

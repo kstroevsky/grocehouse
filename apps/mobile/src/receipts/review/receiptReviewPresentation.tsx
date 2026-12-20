@@ -23,6 +23,7 @@ export function ReviewSection(props: {
   title: string;
   lines: ReceiptLineCandidate[];
   allowRoleChoice?: boolean;
+  onEditing?: (key: string, active: boolean) => void;
   parserVersion?: string;
   onSaveAmount?: (line: ReceiptLineCandidate, paidMinor: number, textEntryCharacters: number, reviewedRole?: ReviewedReceiptRole) => Promise<void>;
   reviewRevision?: number;
@@ -38,7 +39,7 @@ export function ReviewSection(props: {
           {props.onSaveAmount ? (
             <EditableReviewLine
               needsRole={Boolean(props.allowRoleChoice && line.role === "other")}
-              line={line} onSave={props.onSaveAmount} disabled={props.disabled}
+              line={line} onEditing={props.onEditing} onSave={props.onSaveAmount} disabled={props.disabled}
               allowSingle={canVerifySingleReceiptItem(props.parserVersion ?? "", line)}
               reviewRevision={props.reviewRevision} onSaveQuantity={props.onSaveQuantity}
             />
@@ -51,7 +52,7 @@ export function ReviewSection(props: {
                 </View>
                 <Text>{euro(line.paidAmount.minor)}</Text>
               </View>
-              <ReceiptQuantityEditor line={line} reviewRevision={props.reviewRevision} onSave={props.onSaveQuantity} disabled={props.disabled} />
+              <ReceiptQuantityEditor line={line} onEditing={props.onEditing} reviewRevision={props.reviewRevision} onSave={props.onSaveQuantity} disabled={props.disabled} />
             </>
           )}
         </View>
@@ -701,6 +702,7 @@ export function ProductIdentitySection(props: {
 
 function EditableReviewLine(props: {
   needsRole: boolean;
+  onEditing?: (key: string, active: boolean) => void;
   allowSingle: boolean;
   reviewRevision?: number;
   onSaveQuantity?: (line: ReceiptLineCandidate, correction: ReceiptLineQuantityCorrection, reviewRevision: number) => Promise<boolean>;
@@ -711,7 +713,14 @@ function EditableReviewLine(props: {
   const [value, setValue] = useState((props.line.paidAmount.minor / 100).toFixed(2).replace(".", ","));
   const paidMinor = parseEuroMinorInput(value, true);
   const characters = paidMinor === props.line.paidAmount.minor ? 0 : value.trim().length;
-  const { needsRole } = props;
+  const { needsRole, onEditing } = props;
+  const dirty = paidMinor !== props.line.paidAmount.minor;
+  useEffect(() => {
+    if (!dirty || !onEditing) return;
+    const key = "price-" + props.line.id;
+    onEditing(key, true);
+    return () => onEditing(key, false);
+  }, [dirty, onEditing, props.line.id]);
   return (
     <>
       <View style={[styles.reviewLine, styles.reviewLineWarning]}>
@@ -746,7 +755,7 @@ function EditableReviewLine(props: {
         </View>
       </View>
       <ReceiptQuantityEditor line={props.line} reviewRevision={props.reviewRevision} onSave={props.onSaveQuantity}
-        disabled={props.disabled} allowSingle={props.allowSingle && paidMinor === props.line.paidAmount.minor} />
+        disabled={props.disabled} onEditing={onEditing} allowSingle={props.allowSingle && paidMinor === props.line.paidAmount.minor} />
     </>
   );
 }

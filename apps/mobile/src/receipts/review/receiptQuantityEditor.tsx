@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Text, TextInput, View } from "react-native";
 import { receiptLineQuantityCorrectionSchema, type ReceiptLineQuantityCorrection } from "@groceries/contracts";
 import type { Quantity, ReceiptLineCandidate, Unit } from "@groceries/domain";
@@ -41,11 +41,19 @@ export function ReceiptQuantityEditor(props: {
   disabled?: boolean;
   reviewRevision?: number;
   allowSingle?: boolean;
+  onEditing?: (key: string, active: boolean) => void;
   onSave?: (line: ReceiptLineCandidate, correction: ReceiptLineQuantityCorrection, reviewRevision: number) => Promise<boolean>;
 }) {
   const { line } = props;
   const [editingRevision, setEditingRevision] = useState<number | null>(null);
   const editing = editingRevision !== null;
+  const { onEditing } = props;
+  useEffect(() => {
+    if (!editing || !onEditing) return;
+    const key = "quantity-" + line.id;
+    onEditing(key, true);
+    return () => onEditing(key, false);
+  }, [editing, line.id, onEditing]);
   const [value, setValue] = useState("");
   const [unit, setUnit] = useState<Unit>("piece");
   const [hasPackage, setHasPackage] = useState(false);

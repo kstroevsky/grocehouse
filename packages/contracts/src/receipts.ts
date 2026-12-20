@@ -141,6 +141,22 @@ export const resolveDuplicateReviewRequestSchema = z.object({
 
 export type ResolveDuplicateReviewRequest = z.infer<typeof resolveDuplicateReviewRequestSchema>;
 
+export const receiptPriceCheckCommandSchema = z.object({
+  draftId: z.string().min(1),
+  reviewRevision: z.number().int().nonnegative(),
+  role: z.enum(["stock", "deposit"]),
+  paidMinor: z.number().int().positive(),
+  lineIds: z.array(z.string().min(1)).min(2).max(6)
+    .refine((ids) => new Set(ids).size === ids.length, "Duplicate receipt row"),
+}).strict();
+
+export type ReceiptPriceCheckCommand = z.infer<typeof receiptPriceCheckCommandSchema>;
+
+export const receiptPriceCheckRequestSchema = receiptPriceCheckCommandSchema.omit({ draftId: true }).extend({
+  operationId: z.string().min(8),
+  eventAt: z.string().datetime().optional(),
+});
+
 export const updateDraftLineRequestSchema = z.object({
   reviewedRole: z.enum(["stock", "deposit"]).optional(),
   paidMinor: z.number().int(),

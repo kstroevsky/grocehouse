@@ -2884,42 +2884,46 @@ test("separate production replay coordinators share the active SQLite queue drai
   }
 });
 
-test("unresolved same-draft quantity correction prevents enqueuing a new confirmation", async () => {
-  const temporary = temporaryDatabasePath();
-  const { database, close } = await openMigratedDatabase(temporary.filename);
-  try {
-    const quantityId = "quantity-before-confirmation";
-    const draftId = "quantity-draft";
-    await enqueueOperation(database, access, {
-      operationId: quantityId,
-      kind: "receipt_line_quantity",
-      payload: { draftId, lineId: "line", reviewRevision: 0, acquisitionQuantity: { value: 750, unit: "g" }, packageQuantity: null },
-    });
-    const confirmation = {
-      operationId: "confirm-quantity-draft",
-      kind: "confirm_purchase",
-      payload: { sessionId: "session", draftId, reviewRevision: 0, productMatchRevision: 0, lineIds: ["line"] },
-    };
-    const assertBlocked = async () => {
-      await assert.rejects(enqueueOperation(database, access, confirmation), /Resolve queued receipt review changes/);
-      assert.equal(await outboxOperation(database, access, confirmation.operationId), null);
-    };
-    await assertBlocked();
-    assert.equal(await markOperationSending(database, access, quantityId), true);
-    await assertBlocked();
-    await markOperationFailed(database, access, quantityId, "stale review");
-    await assertBlocked();
-    assert.deepEqual(await pendingOutbox(database, access), []);
-    await discardFailedOperation(database, access, quantityId);
-    assert.deepEqual(await pendingOutbox(database, access), []);
-    const queued = await enqueueOperation(database, access, confirmation);
-    assert.equal(queued.operation_id, confirmation.operationId);
-    assert.deepEqual(await enqueueOperation(database, access, confirmation), queued);
-  } finally {
-    close();
-    temporary.cleanup();
-  }
-});
+for (const kind of ["receipt_line_quantity", "receipt_price_check"] as const) {
+  test(`unresolved same-draft ${kind} prevents enqueuing a new confirmation`, async () => {
+    const temporary = temporaryDatabasePath();
+    const { database, close } = await openMigratedDatabase(temporary.filename);
+    try {
+      const editId = "quantity-before-confirmation";
+      const draftId = "quantity-draft";
+      await enqueueOperation(database, access, {
+        operationId: editId,
+        kind,
+        payload: kind === "receipt_price_check"
+          ? { draftId, reviewRevision: 0, lineIds: ["line", "second"], role: "stock", paidMinor: 100 }
+          : { draftId, lineId: "line", reviewRevision: 0, acquisitionQuantity: { value: 750, unit: "g" }, packageQuantity: null },
+      });
+      const confirmation = {
+        operationId: "confirm-quantity-draft",
+        kind: "confirm_purchase",
+        payload: { sessionId: "session", draftId, reviewRevision: 0, productMatchRevision: 0, lineIds: ["line"] },
+      };
+      const assertBlocked = async () => {
+        await assert.rejects(enqueueOperation(database, access, confirmation), /Resolve queued receipt review changes/);
+        assert.equal(await outboxOperation(database, access, confirmation.operationId), null);
+      };
+      await assertBlocked();
+      assert.equal(await markOperationSending(database, access, editId), true);
+      await assertBlocked();
+      await markOperationFailed(database, access, editId, "stale review");
+      await assertBlocked();
+      assert.deepEqual(await pendingOutbox(database, access), []);
+      await discardFailedOperation(database, access, editId);
+      assert.deepEqual(await pendingOutbox(database, access), []);
+      const queued = await enqueueOperation(database, access, confirmation);
+      assert.equal(queued.operation_id, confirmation.operationId);
+      assert.deepEqual(await enqueueOperation(database, access, confirmation), queued);
+    } finally {
+      close();
+      temporary.cleanup();
+    }
+  });
+}
 
 test("background review replay persists before clearance and survives restart after a SQLite write failure", async () => {
   const path = temporaryDatabasePath();

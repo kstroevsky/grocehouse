@@ -664,6 +664,7 @@ beforeEach(() => {
       rejectRecoveryEvidence: jest.fn(async () => false),
       savePrintedTotal: jest.fn(),
       savePurchaseDate: jest.fn(),
+      verifyPrices: jest.fn(),
       saveReviewedAmount: jest.fn(),
       saveReviewedQuantity: jest.fn(async () => true),
       rememberProductIdentity: jest.fn(),

@@ -492,3 +492,79 @@ test("v5 independently verifies a tilted card total and keeps the clipped refere
   const saved = await db.query("SELECT result_json->'submission'->'lines' AS evidence FROM receipt_extraction_attempts WHERE state='completed'");
   assert.deepEqual(saved.rows, [{ evidence: lines }]);
 });
+
+test("repeated price verification is scoped, atomic, replayable and never supplies a quantity or purchase", async (t) => {
+  const db = await createTestDatabase();
+  const root = await mkdtemp(join(tmpdir(), "groceries-repeated-"));
+  const app = Fastify();
+  t.after(async () => { await app.close(); await db.close(); await rm(root, { recursive: true, force: true }); });
+  await app.register(multipart);
+  registerP1Routes(app, db, createNodeP1RouteDependencies({ receiptMediaStore: createLocalReceiptMediaStore(root) }, {}, "linux"));
+  function token(text: string, left: number, top: number) {
+    return { id: `row-${left}-${top}`, text, confidence: 1, elements: [],
+      bounds: { left, top, right: left + 110, bottom: top + 36 } };
+  }
+  const lines = [
+    token("EDEKA", 100, 40), token("EUR", 750, 150),
+    token("Brot", 100, 220), token("1,00", 750, 220),
+    token("Pfand", 100, 300), token("1,00", 750, 300),
+    token("Apfel", 100, 380), token("1,00", 750, 380),
+    token("Milch", 100, 460), token("2,00", 750, 460),
+    token("Brot", 100, 540), token("1,00", 750, 540),
+    token("SUMMEe", 100, 680), token("6,00", 750, 680),
+    token("Visa", 100, 750), token("6,00", 750, 750),
+  ];
+  const { result, issues } = normalizeNativeReceiptOcr({
+    coordinateSystem: "mlkit-image-pixels", imageWidth: 1000, imageHeight: 1000, rotationDegrees: 0, lines,
+  });
+  const part = form(submission({ version: 5, intakeId: "group-receipt", lines, issues,
+    normalized: { ...result, provider: "android-mlkit-latin", capturedAt: undefined },
+    observationSha256: sha(Buffer.from(canonicalNormalizedReceiptOcrJson(result))) }));
+  const created = await app.inject({ method: "POST", url: "/receipt-drafts/from-observations",
+    headers: { "content-type": part.contentType }, payload: part.body });
+  assert.equal(created.statusCode, 200, created.body);
+  const draft = created.json().draft;
+  const [first, deposit, skipped, different, last] = draft.lines;
+  const url = `/receipt-drafts/${encodeURIComponent(draft.id)}`;
+  const request = { operationId: "repeated-price-operation", reviewRevision: draft.reviewRevision,
+    lineIds: [first.id, last.id], paidMinor: 100, role: "stock" };
+  const save = (patch: Record<string, unknown> = {}) => app.inject({
+    method: "PATCH", url: url + "/verified-prices", payload: { ...request, ...patch },
+  });
+  for (const ids of [[first.id], [first.id, first.id], Array.from({ length: 7 }, (_, i) => String(i))]) {
+    assert.equal((await save({ lineIds: ids })).statusCode, 400);
+  }
+  for (const line of [deposit.id, different.id, "foreign-row"]) {
+    assert.equal((await save({ lineIds: [first.id, line] })).statusCode, 409);
+  }
+  assert.equal((await save({ paidMinor: 200 })).statusCode, 409);
+  assert.equal((await save({ reviewRevision: draft.reviewRevision + 1 })).statusCode, 409);
+  assert.deepEqual((await app.inject({ method: "GET", url })).json().draft, draft);
+  await db.query("INSERT INTO households(id,display_name) VALUES('household:foreign-prices','Foreign')");
+  await db.query("INSERT INTO members(id,display_name) VALUES('member:foreign-prices','Foreign')");
+  await db.query("INSERT INTO household_memberships(household_id,member_id) VALUES('household:foreign-prices','member:foreign-prices')");
+  const foreign = () => app.inject({ method: "PATCH", url: url + "/verified-prices", payload: request,
+    headers: { "x-groceries-household-id": "household:foreign-prices", "x-groceries-member-id": "member:foreign-prices" } });
+  assert.equal((await foreign()).statusCode, 404);
+  const [saved, concurrent] = await Promise.all([save(), save()]);
+  assert.equal(saved.statusCode, 200, saved.body);
+  assert.deepEqual(concurrent.json(), saved.json());
+  assert.equal((await foreign()).statusCode, 404);
+  const updated = saved.json().draft;
+  assert.equal(updated.reviewRevision, draft.reviewRevision + 1);
+  assert.equal(updated.productMatchRevision, draft.productMatchRevision);
+  assert.deepEqual(updated.lines, draft.lines.map((l: { id: string }) =>
+    request.lineIds.includes(l.id) ? { ...l, confidence: 1 } : l));
+  assert.deepEqual((await save()).json(), saved.json());
+  assert.equal((await app.inject({ method: "GET", url })).json().draft.reviewRevision, updated.reviewRevision);
+  assert.equal((await save({ lineIds: [first.id, skipped.id], operationId: "stale-price-check" })).statusCode, 409);
+  assert.equal((await save({ lineIds: [first.id, skipped.id] })).statusCode, 409);
+  assert.equal((await save({ operationId: "another-price-check", reviewRevision: updated.reviewRevision })).statusCode, 409);
+  const confirm = await app.inject({ method: "POST", url: url + "/confirm", payload: {
+    operationId: "missing-quantity", reviewRevision: updated.reviewRevision,
+    productMatchRevision: updated.productMatchRevision, lineIds: [first.id, last.id],
+  } });
+  assert.equal(confirm.statusCode, 409);
+  const effects = await db.query("SELECT (SELECT count(*)::int FROM purchases) purchases, (SELECT count(*)::int FROM stock_lots) lots");
+  assert.deepEqual(effects.rows[0], { purchases: 0, lots: 0 });
+});

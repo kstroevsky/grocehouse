@@ -1,4 +1,5 @@
 import {
+  receiptPriceCheckRequestSchema,
   receiptReviewControlPressRequestSchema,
   receiptRetryActionRequestSchema,
   resolveDuplicateReviewRequestSchema,
@@ -7,7 +8,7 @@ import {
   updateDraftPurchaseDateRequestSchema,
   updateDraftPrintedTotalRequestSchema,
 } from "@groceries/contracts";
-import { allowsReceiptRoleReview, canVerifySingleReceiptItem, quantityDimension, type PriceBasis, type ReceiptDraft } from "@groceries/domain";
+import { repeatPriceCandidates, allowsReceiptRoleReview, canVerifySingleReceiptItem, quantityDimension, type PriceBasis, type ReceiptDraft } from "@groceries/domain";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { operationStorageId, type AccessContext } from "../../household/accessContext.js";
 import type { Database, DatabaseSession } from "../../db/client.js";
@@ -195,6 +196,49 @@ export function registerReceiptReviewRoutes(
           [storageOperationId, access.householdId, JSON.stringify(result)],
         );
       }
+      return result;
+    });
+  });
+
+  app.patch<{ Params: { draftId: string } }>("/receipt-drafts/:draftId/verified-prices", async (request) => {
+    const access = accessFor(request);
+    const parsed = receiptPriceCheckRequestSchema.safeParse(request.body);
+    if (!parsed.success) throw apiError(400, "Invalid receipt price check");
+    const { draftId } = request.params;
+    const { operationId, lineIds, paidMinor, role, reviewRevision, eventAt } = parsed.data;
+    const storageId = operationStorageId(access.householdId, operationId);
+    const hash = payloadHash({ kind: "receipt_price_check", draftId, lineIds, role, paidMinor, reviewRevision, eventAt: eventAt ?? null });
+    return db.transaction(async (tx) => {
+      await lockOperationKey(tx, storageId);
+      const prior = await readExistingOperation(tx, access.householdId, operationId, hash);
+      if (prior) return prior;
+      const locked = await tx.query<{ id: string }>(
+        "SELECT id FROM receipt_drafts WHERE id=$1 AND household_id=$2 FOR UPDATE", [draftId, access.householdId],
+      );
+      if (!locked.rows.length) throw apiError(404, "Receipt draft was not found");
+      const draft = await loadDraft(tx, draftId, access.householdId);
+      if (draft.status === "confirmed" || draft.reviewRevision !== reviewRevision) {
+        throw apiError(409, "Receipt changed. Check the prices again.");
+      }
+      const eligible = repeatPriceCandidates(draft).filter((line) => line.role === role
+        && line.paidAmount.minor === paidMinor && lineIds.includes(line.id));
+      if (eligible.length !== lineIds.length) throw apiError(409, "Selected prices no longer match the receipt");
+      const updated = await tx.query<{ id: string }>(
+        `UPDATE receipt_line_candidates SET confidence=1
+           WHERE draft_id=$1 AND id=ANY($2::text[]) AND paid_minor=$3 AND role=$4
+             AND confirmation_state='pending' AND confidence < 0.4 RETURNING id`,
+        [draftId, lineIds, paidMinor, role],
+      );
+      if (updated.rows.length !== lineIds.length) throw apiError(409, "Receipt rows changed during verification");
+      await tx.query("UPDATE receipt_drafts SET review_revision=review_revision+1 WHERE id=$1 AND household_id=$2",
+        [draftId, access.householdId]);
+      const result = { draft: await loadDraft(tx, draftId, access.householdId), verifiedLineIds: lineIds };
+      await tx.query(
+        `INSERT INTO operation_intents
+          (id,household_id,client_operation_id,kind,payload_hash,state,original_event_at,result_json)
+         VALUES($1,$2,$3,'receipt_price_check',$4,'committed',$5,$6::jsonb)`,
+        [storageId, access.householdId, operationId, hash, eventAt ?? new Date().toISOString(), JSON.stringify(result)],
+      );
       return result;
     });
   });
