@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react-native";
 import { eur, type ReceiptLineCandidate, type RecipeDefinition, type StocktakeSession } from "@groceries/domain";
-import { AppState, ScrollView, SectionList, View } from "react-native";
+import { AppState, Image, ScrollView, SectionList, View } from "react-native";
 import type { MovementItem, PantryItem, PreparedDishDetail, PreparedDishSummary, PriceHistoryItem, ProductDetail, RecipePreview, ReviewDraft, ShoppingIntent } from "../../api";
 import type { OutboxRow, ReceiptSessionRow } from "../../localDb";
 import type { OutboxRecord } from "../../offline/outbox";
@@ -4991,6 +4991,89 @@ test("receipt review offers source recovery instead of rendering a broken retain
   expect(onRestoreSource).toHaveBeenCalledTimes(1);
 });
 
+function reviewScreenProps() {
+  return {
+    draft: readyReceiptDraft(),
+    sourceUri: "file:///receipt.jpg",
+    sourceAvailable: true,
+    busy: false,
+    savedOffline: false,
+    error: null,
+    productOptions: [],
+    showProductMatching: false,
+    matchingLineId: null,
+    productSearch: "",
+    productDetail: null,
+    recoveryPhotos: [],
+    recoveryUpload: null,
+    confirmationNeedsRecovery: false,
+    onToggleProductMatching: jest.fn(),
+    onProductSearchChange: jest.fn(),
+    onToggleMatch: jest.fn(),
+    onCreateProduct: jest.fn(),
+    onCreateGenericProduct: jest.fn(),
+    onMatchProduct: jest.fn(),
+    onRejectProduct: jest.fn(),
+    onBarcodeLookup: jest.fn(async () => {}),
+    onSearchExternal: jest.fn(async () => []),
+    onChooseExternal: jest.fn(),
+    onImportExternalForRecovery: jest.fn(async () => null),
+    onOpenProductDetail: jest.fn(),
+    onChooseRecoveryPhoto: jest.fn(),
+    onTakeRecoveryPhoto: jest.fn(),
+    onRetryRecoveryUpload: jest.fn(async () => true),
+    onRefreshRecoveryEvidence: jest.fn(async () => true),
+    onPollRecoveryEvidence: jest.fn(async () => true),
+    onRetryRecoveryDetection: jest.fn(async () => true),
+    onAssignRecoveryEvidence: jest.fn(async () => true),
+    onRejectRecoveryEvidence: jest.fn(async () => true),
+    onSaveReviewedAmount: jest.fn(async () => {}),
+    onSaveReviewedQuantity: jest.fn(async () => true),
+    onSavePrintedTotal: jest.fn(async () => {}),
+    onSavePurchaseDate: jest.fn(async () => {}),
+    onDecideDuplicate: jest.fn(),
+    onRecoverConfirmation: jest.fn(),
+    onConfirmPurchase: jest.fn(),
+    onRefreshReview: jest.fn(),
+    onRestoreSource: jest.fn(),
+    onBack: jest.fn(),
+  };
+}
+
+test("price evidence follows the first held row only after server reconciliation", async () => {
+  const size = jest.spyOn(Image, "getSize").mockImplementation(async () => ({ width: 1000, height: 1600 }));
+  const draft = readyReceiptDraft();
+  draft.parser = { provider: "android-mlkit-latin", version: "android-column-review-v7" };
+  const milk = { ...draft.lines[0]!, confidence: 0.2 };
+  const bread = { ...milk, sequence: 2, id: "bread", rawText: "Bread" };
+  draft.printedTotal = eur(398);
+  draft.lines = [milk, bread];
+  const props = { ...reviewScreenProps(), draft };
+  const view = render(<ReceiptReviewScreen {...props} />);
+  try {
+    expect(screen.queryByText(/Check prices/)).toBeNull();
+    expect(size).not.toHaveBeenCalled();
+    const box = { page: 0, x: 0.1, y: 0.4, width: 0.3, height: 0.02 };
+    const sourceRegion = { ...box, price: { ...box, x: 0.7, width: 0.1 } };
+    const withBoxes = { ...draft, lines: [{ ...milk, sourceRegion }, { ...bread, sourceRegion }] };
+    await act(async () => view.rerender(<ReceiptReviewScreen {...props} draft={withBoxes} />));
+    expect(screen.getByText("Row 1 · 2 left to check")).toBeTruthy();
+    fireEvent.press(screen.getByRole("button", { name: "Check prices · 2 left" }));
+    expect(props.onSaveReviewedAmount).not.toHaveBeenCalled();
+    fireEvent.press(screen.getByRole("button", { name: "Save Whole milk amount" }));
+    expect(props.onSaveReviewedAmount).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("Row 1 · 2 left to check")).toBeTruthy();
+    const next = { ...withBoxes, reviewRevision: 2,
+      lines: [{ ...withBoxes.lines[0]!, confidence: 1 }, withBoxes.lines[1]!] };
+    view.rerender(<ReceiptReviewScreen {...props} draft={next} />);
+    expect(screen.getByText("Row 2 · 1 left to check")).toBeTruthy();
+    expect(size).toHaveBeenCalledTimes(1);
+    view.rerender(<ReceiptReviewScreen {...props} draft={next} sourceAvailable={false} />);
+    expect(screen.queryByText(/Check prices/)).toBeNull();
+    expect(props.onConfirmPurchase).not.toHaveBeenCalled();
+  } finally { size.mockRestore(); }
+});
+
 test("receipt review polls while visible, pauses in background, and stops on completion or unmount", async () => {
   jest.useFakeTimers({
     doNotFake: ["setImmediate", "clearImmediate", "queueMicrotask", "nextTick", "performance", "requestAnimationFrame", "cancelAnimationFrame"],
@@ -5010,52 +5093,7 @@ test("receipt review polls while visible, pauses in background, and stops on com
     detection: { state: "in_progress" as const },
     candidates: [],
   };
-  const props = {
-    draft: readyReceiptDraft(),
-    sourceUri: "file:///receipt.jpg",
-    sourceAvailable: true,
-    busy: false,
-    savedOffline: false,
-    error: null,
-    productOptions: [],
-    showProductMatching: false,
-    matchingLineId: null,
-    productSearch: "",
-    productDetail: null,
-    recoveryPhotos: [pendingPhoto],
-    recoveryUpload: null,
-    confirmationNeedsRecovery: false,
-    onToggleProductMatching: jest.fn(),
-    onProductSearchChange: jest.fn(),
-    onToggleMatch: jest.fn(),
-    onCreateProduct: jest.fn(),
-    onCreateGenericProduct: jest.fn(),
-    onMatchProduct: jest.fn(),
-    onRejectProduct: jest.fn(),
-    onBarcodeLookup: jest.fn(async () => {}),
-    onSearchExternal: jest.fn(async () => []),
-    onChooseExternal: jest.fn(),
-    onImportExternalForRecovery: jest.fn(async () => null),
-    onOpenProductDetail: jest.fn(),
-    onChooseRecoveryPhoto: jest.fn(),
-    onTakeRecoveryPhoto: jest.fn(),
-    onRetryRecoveryUpload: jest.fn(async () => true),
-    onRefreshRecoveryEvidence: jest.fn(async () => true),
-    onPollRecoveryEvidence,
-    onRetryRecoveryDetection: jest.fn(async () => true),
-    onAssignRecoveryEvidence: jest.fn(async () => true),
-    onRejectRecoveryEvidence: jest.fn(async () => true),
-    onSaveReviewedAmount: jest.fn(async () => {}),
-    onSaveReviewedQuantity: jest.fn(async () => true),
-    onSavePrintedTotal: jest.fn(async () => {}),
-    onSavePurchaseDate: jest.fn(async () => {}),
-    onDecideDuplicate: jest.fn(),
-    onRecoverConfirmation: jest.fn(),
-    onConfirmPurchase: jest.fn(),
-    onRefreshReview: jest.fn(),
-    onRestoreSource: jest.fn(),
-    onBack: jest.fn(),
-  };
+  const props = { ...reviewScreenProps(), recoveryPhotos: [pendingPhoto], onPollRecoveryEvidence };
   let mounted: ReturnType<typeof render> | undefined;
   let pendingView: ReturnType<typeof render> | undefined;
   try {

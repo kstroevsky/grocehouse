@@ -57,3 +57,34 @@ export function recoveryCropLayout(
     imageTop: -top * scale,
   };
 }
+
+// Keep the label and paired charge visible together, even on a tilted
+// receipt. The boxes already use display coordinates, with y from the top.
+export function receiptPriceLayout(
+  image: { width: number; height: number },
+  label: RecoveryCropRegion,
+  price: RecoveryCropRegion,
+  width: number,
+) {
+  if (![label, price].every((box) => box.x >= 0 && box.y >= 0 && box.width > 0 && box.height > 0
+    && box.x + box.width <= 1.000001 && box.y + box.height <= 1.000001)) return;
+  const left = Math.min(label.x, price.x);
+  const top = Math.min(label.y, price.y);
+  const right = Math.max(label.x + label.width, price.x + price.width);
+  const bottom = Math.max(label.y + label.height, price.y + price.height);
+  const pad = Math.max(label.height, price.height) * 0.6;
+  const horizontal = pad * image.height / image.width;
+  const crop = recoveryCropLayout(image, {
+    x: left - horizontal, y: top - pad,
+    width: right - left + 2 * horizontal, height: bottom - top + 2 * pad,
+  }, { width, height: 158 });
+  // Reject extreme zoom on malformed or tiny boxes.
+  if (!crop || crop.imageWidth > 2400 || crop.imageHeight > 3600) return;
+  const highlight = {
+    left: crop.imageLeft + price.x * crop.imageWidth - 3,
+    top: crop.imageTop + price.y * crop.imageHeight - 3,
+    width: price.width * crop.imageWidth + 6,
+    height: price.height * crop.imageHeight + 6,
+  };
+  return { crop, highlight };
+}

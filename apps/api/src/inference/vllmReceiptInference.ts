@@ -22,6 +22,7 @@ export interface VllmReceiptInferenceOptions {
 const DEFAULT_TIMEOUT_MS = 25_000;
 const DEFAULT_MAX_RESPONSE_BYTES = 1024 * 1024;
 const modelReceiptLineSchema = receiptLineCandidateSchema.omit({
+  sourceRegion: true,
   id: true,
   sequence: true,
   productId: true,

@@ -222,3 +222,15 @@ test("combined verification only accepts one piece with an explicit positive pri
     }).success, false);
   }
 });
+
+test("receipt review accepts an optional price box and preserves legacy label-only regions", () => {
+  const label = { page: 0, x: 0.1, y: 0.2, width: 0.3, height: 0.02 };
+  const price = { page: 0, x: 0.7, y: 0.18, width: 0.1, height: 0.02 };
+  const line = receiptDraft.lines[0]!;
+  for (const sourceRegion of [label, { ...label, price }]) {
+    assert.deepEqual(receiptLineCandidateSchema.parse({ ...line, sourceRegion }).sourceRegion, sourceRegion);
+  }
+  assert.equal(receiptLineCandidateSchema.safeParse({
+    ...line, sourceRegion: { ...label, price: { ...price, width: -1 } },
+  }).success, false);
+});

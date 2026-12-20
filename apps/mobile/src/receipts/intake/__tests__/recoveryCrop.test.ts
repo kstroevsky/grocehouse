@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { recoveryCropLayout } from "../recoveryCrop.js";
+import { recoveryCropLayout, receiptPriceLayout } from "../recoveryCrop.js";
 
 test("recovery crop maps a detector region onto the retained image", () => {
   const layout = recoveryCropLayout(
@@ -76,4 +76,25 @@ test("recovery crop rejects non-finite coordinates and invalid viewports", () =>
     ),
     undefined,
   );
+});
+
+test("the receipt strip includes the label and the paired amount at different heights", () => {
+  const size = { width: 2252, height: 4000 };
+  const label = { x: 0.23, y: 0.16, width: 0.19, height: 0.016 };
+  const price = { x: 0.61, y: 0.14, width: 0.06, height: 0.015 };
+  const layout = receiptPriceLayout(size, label, price, 320)!;
+  assert.ok(layout);
+  const { crop, highlight } = layout;
+  assert.ok(crop.viewportWidth <= 320.001 && crop.viewportHeight <= 158);
+  for (const box of [label, price]) {
+    assert.ok(crop.imageLeft + box.x * crop.imageWidth >= 0);
+    assert.ok(crop.imageTop + box.y * crop.imageHeight >= 0);
+    assert.ok(crop.imageLeft + (box.x + box.width) * crop.imageWidth <= crop.viewportWidth);
+    assert.ok(crop.imageTop + (box.y + box.height) * crop.imageHeight <= crop.viewportHeight);
+  }
+  assert.equal(highlight.left + 3, crop.imageLeft + price.x * crop.imageWidth);
+  assert.equal(highlight.top + 3, crop.imageTop + price.y * crop.imageHeight);
+  assert.equal(receiptPriceLayout(size, label, { ...price, x: 0.98 }, 320), undefined);
+  assert.equal(receiptPriceLayout(size, label, { ...price, y: NaN }, 320), undefined);
+  assert.equal(receiptPriceLayout(size, label, price, 0), undefined);
 });

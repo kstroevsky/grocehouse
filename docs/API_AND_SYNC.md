@@ -199,6 +199,12 @@ The API retains ambiguous evidence for manual recovery and returns 422. A succes
 
 Ship the API and compatible V5 readers before enabling `EXPO_PUBLIC_RECEIPT_OCR_SUBMISSION=1` on Android. Leave it unset for normal builds during qualification. Disabling creation keeps existing native commands replayable. Older readers cannot dispatch the distinct native kind as an image upload. Keep pending evidence on a compatible reader through rollback. No database migration is needed.
 
+### Comparing a price with the retained image
+
+New Android reviews include optional `sourceRegion.price` when the parser paired a single price box with the label. Both boxes use normalized top-left display coordinates on the original page. They are stored together in the existing candidate JSON. Older label-only rows and split charge groups still use the full image. The model extraction request does not ask an inference service to generate these coordinates.
+
+The review screen can jump to the first held row. Its image strip highlights the OCR pairing for visual comparison. The strip changes when the reviewed draft changes, without saving an edit, selecting a product or confirming a purchase. It is a display aid only. Check the original receipt if the highlighted price looks wrong.
+
 ## Signed-in Android startup while offline
 
 `GET /session` returns the authenticated household and member plus an additive

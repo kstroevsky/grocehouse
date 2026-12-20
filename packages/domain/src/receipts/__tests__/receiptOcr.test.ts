@@ -290,3 +290,17 @@ test("balanced column prices still reject a charge nearer the adjacent row", () 
   };
   assert.throws(() => previewReceiptPriceColumn(result, 0.65), /Competing rows/);
 });
+
+test("Android retains the exact paired price region in display coordinates without changing Vision regions", () => {
+  const observations = receiptObservations(true).map((entry) => ({ ...entry, page: 0 }));
+  const charge = observations[4]!;
+  charge.y += 0.01;
+  const parse = (provider: string) => buildReceiptDraftFromOcrResult({
+    provider, observations, coordinateSystem: "normalized-bottom-left",
+  }, "draft:paired-regions").lines[0]!.sourceRegion!;
+  const label = parse("android-mlkit-latin");
+  assert.equal(label.y, 0.48);
+  assert.deepEqual(label.price, { page: 0, x: charge.x, y: 1 - charge.y - charge.height,
+    width: charge.width, height: charge.height });
+  assert.equal(parse("vision-macos").price, undefined);
+});

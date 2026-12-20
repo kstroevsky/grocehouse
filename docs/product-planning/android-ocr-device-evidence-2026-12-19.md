@@ -592,3 +592,27 @@ The 22 eligible rows agreed with the single-piece count and price in the
 annotations by row position. Eligibility does not select a count. Only
 the November example above was tapped on the phone. This check does not
 measure time saved, accidental selections or coverage on new purchases.
+
+## Inline price comparison on Mi A3
+
+The release harness (APK SHA-256
+`993c52de6ff4dae466982aa951bc7956f7f3e829d309154d2db67e124c292241`)
+provided the November development photo through a private fixture input
+with the real recognition and review workflow. A disposable API generated
+the review. Check prices jumped to the first of 37 pending rows. Visual
+inspection confirmed the strip showed the first label and highlighted
+€1.69 on the tilted image. One explicit single-item save generated one
+quantity PATCH. The strip advanced to row 2 and highlighted €0.25 beside
+the deposit. The database held 36 unchecked amounts and 17 unknown stock
+quantities. The €56.66 total did not change. There were no purchases or
+lots. No approval action was exercised through this shortcut.
+
+This run checked the first two displayed rows only. It does not establish
+a time saving, validate every OCR association or prove correct placement
+for all input orientations. The temporary package and USB tunnels were
+removed.
+
+The separate release build without the fixture substitution succeeded.
+Its SHA-256 was
+`6f6a171167224ba8e9087cd669ae380376603da2f642ef836e338ab7134f9fce`.
+The physical strip check used the harness described above.

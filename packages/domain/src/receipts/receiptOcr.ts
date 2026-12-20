@@ -33,6 +33,7 @@ interface ParsedLine {
   rawText: string;
   role: ReceiptLineRole;
   charge: ParsedCharge;
+  priceBox?: NormalizedReceiptOcrObservation;
   explicitCount?: number;
   countConfidence?: number;
 }
@@ -531,7 +532,7 @@ function parseReceiptLines(observations: NormalizedReceiptOcrObservation[], pric
     const explicitCount = priceColumn !== undefined ? undefined : inlineCount
       ? Number(inlineCount)
       : splitRowCount(body, label, logicalLabels[index + 1], chargeGroup);
-    return { label, rawText, role, charge, explicitCount };
+    return { label, rawText, role, charge, explicitCount, priceBox: chargeGroup.length === 1 ? chargeGroup[0] : undefined };
   });
 
   // OCR often prints an N * unit-price continuation above or below the item
@@ -677,7 +678,11 @@ function buildOcrDraft(
       productId,
       priceBasis: line.role === "stock" ? { kind: "line", paid: amount } : undefined,
       confidence: columnReview ? Math.min(confidence ?? 0, 0.2) : confidence,
-      sourceRegion: sourceRegion(line.label),
+      sourceRegion: {
+        ...sourceRegion(line.label),
+        ...(result.provider === "android-mlkit-latin" && line.priceBox
+          ? { price: sourceRegion(line.priceBox) } : {}),
+      },
     };
   });
 

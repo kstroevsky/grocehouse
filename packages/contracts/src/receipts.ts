@@ -14,6 +14,14 @@ export const priceBasisSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("volume"), paid: moneySchema, quantity: quantitySchema }),
 ]);
 
+const sourceRegionSchema = z.object({
+  page: z.number().int().nonnegative(),
+  x: z.number().min(0).max(1),
+  y: z.number().min(0).max(1),
+  width: z.number().positive().max(1),
+  height: z.number().positive().max(1),
+});
+
 export const receiptLineCandidateSchema = z.object({
   id: z.string().min(1),
   sequence: z.number().int().nonnegative(),
@@ -24,6 +32,7 @@ export const receiptLineCandidateSchema = z.object({
   packageQuantity: quantitySchema.optional(),
   explicitCount: z.number().positive().optional(),
   priceBasis: priceBasisSchema.optional(),
+  sourceRegion: sourceRegionSchema.extend({ price: sourceRegionSchema.optional() }).optional(),
   productId: z.string().min(1).optional(),
   productResolution: z.enum([
     "retailer_alias",
@@ -280,13 +289,7 @@ export const receiptRecoveryCandidateRequestSchema = z.object({
   barcode: z.string().trim().min(1).max(64).optional(),
   packQuantity: quantitySchema.optional(),
   productId: z.string().min(1).optional(),
-  sourceRegion: z.object({
-    page: z.number().int().nonnegative(),
-    x: z.number().min(0).max(1),
-    y: z.number().min(0).max(1),
-    width: z.number().positive().max(1),
-    height: z.number().positive().max(1),
-  }).optional(),
+  sourceRegion: sourceRegionSchema.optional(),
   confidence: z.number().min(0).max(1).optional(),
 });
 

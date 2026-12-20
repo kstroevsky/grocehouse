@@ -474,6 +474,9 @@ test("v5 independently verifies a tilted card total and keeps the clipped refere
   assert.equal(response.statusCode, 200, response.body);
   const { draft } = response.json();
   assert.equal(draft.parser.version, "android-tilted-review-v9");
+  assert.equal(draft.lines[2].sourceRegion.x, 0.15);
+  assert.equal(draft.lines[2].sourceRegion.price.x, 0.75);
+  assert.equal(draft.lines[2].sourceRegion.price.y, 1 - (1000 - 545) / 1000 - 0.05);
   assert.equal(draft.printedTotal.minor, 200);
   assert.equal(draft.lines.length, 3);
   assert.equal(draft.lines[2].role, "other");
