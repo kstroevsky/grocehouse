@@ -223,7 +223,7 @@ test("split VAT heading permits one sideways divider mark only above a fully rec
   assert.equal(reconstructAndroidPriceColumn(native, 10), undefined);
 });
 
-test("Italian guide checks every signed charge and omits the discounted product and its adjustment", () => {
+test("Italian guide keeps a single net amount and both source rows for each item discount", () => {
   const native = page(
     box("DESCRIZIONE", 100, 100), box("IVA", 100, 560), box("PREZZO", 100, 770),
     box("Latte", 180, 100), box("*VI", 181, 560), box("1,45", 184, 770),
@@ -235,7 +235,7 @@ test("Italian guide checks every signed charge and omits the discounted product 
   );
   const before = structuredClone(native);
   const pairs = readAndroidItemPairs(native);
-  assert.deepEqual(pairs.map(p => [p.name.text, p.minor]), [["Latte", 145], ["Farina", 100]]);
+  assert.deepEqual(pairs.map(p => [p.name.text, p.minor]), [["Latte", 145], ["Melagrana", 99], ["Farina", 100]]);
   assert.equal(reconstructAndroidPriceColumn(native), undefined);
   assert.deepEqual(native, before);
   for (const [index, text] of [[1, "IVA EXTRA"], [9, "Discount"], [10, "1,00"], [10, "-0,99"],
@@ -271,4 +271,63 @@ test("a standalone inline total cannot turn tax lines into purchase hints", () =
   native.lines[4]!.elements = [box("SUMA", 460, 100), box("PLN", 460, 270), box("64,46", 460, 780)];
   assert.equal(readAndroidReceiptTotal(native, "preview")?.minor, 6446);
   assert.deepEqual(readAndroidItemPairs(native), []);
+});
+
+test("item reductions require separate signed charges, matching payment and one adjacent product", () => {
+  const receipt = () => page(
+    box("EUR", 100, 750),
+    box("Pesto", 180, 100), box("1,99 AW", 185, 750),
+    box("App Preis / Rabatt", 230, 100), box("-0,30", 234, 730),
+    box("Pesto", 300, 100), box("1,99 AW", 303, 750),
+    box("App Preis / Rabatt", 350, 100), box("-0,30", 353, 730),
+    box("SUMME €", 450, 100), box("3,38", 454, 750),
+    box("EC-Cash", 550, 100), box("3,38", 552, 750),
+  );
+  const input = receipt();
+  const original = structuredClone(input);
+  const pairs = readAndroidItemPairs(input);
+  assert.deepEqual(pairs.map(p => [p.minor, p.price.text, p.adjustment?.minor, p.adjustment?.price.bounds.top]),
+    [[169, "1,99 AW", -30, 234], [169, "1,99 AW", -30, 353]]);
+  assert.deepEqual(input, original);
+  assert.equal(reconstructAndroidPriceColumn(input), undefined);
+  for (const [i, text] of [[4, "0,30"], [10, "3,39"], [12, "3,39"], [0, "USD"], [4, "-0,3O"]] as const) {
+    const changed = receipt();
+    changed.lines[i]!.text = text;
+    assert.equal(readAndroidItemPairs(changed).some(p => p.adjustment), false, text);
+  }
+  for (const text of ["Basket Discounts:", "TOTAL SAVINGS", "MULTIBUY SAVINGS", "Alennus 20%"]) {
+    const changed = receipt();
+    changed.lines[3]!.text = text;
+    assert.deepEqual(readAndroidItemPairs(changed).filter(p => p.adjustment).map(p => p.price.bounds.top), [303]);
+  }
+  const extra = receipt();
+  extra.lines.push(box("Other label", 184, 310));
+  assert.deepEqual(readAndroidItemPairs(extra).filter(p => p.adjustment).map(p => p.price.bounds.top), [303]);
+});
+
+test("Finnish percentage corroborates a printed discount and stacked reductions stay unresolved", () => {
+  const receipt = page(
+    box("EUR", 100, 750),
+    box("Fruit", 200, 100), box("0,69", 202, 750),
+    box("Alennus 20%", 250, 140), box("-0,14", 252, 740),
+    box("Tea", 380, 100), box("2,00 B", 382, 750),
+    box("YHTEENSÄ", 500, 100), box("2,55", 505, 750),
+    box("Korttimaksu", 600, 100), box("2,55", 603, 750),
+  );
+  assert.equal(readAndroidItemPairs(receipt).find(p => p.adjustment)?.minor, 55);
+  receipt.lines.push(box("Lidl Plus Rabatt", 300, 140), box("-0,10", 304, 740));
+  receipt.lines[8]!.text = receipt.lines[10]!.text = "2,45";
+  assert.ok(!readAndroidItemPairs(receipt).some(p => p.name.text === "Fruit"));
+});
+
+test("a reconciled subtotal, deposit or tax row cannot receive an item discount", () => {
+  for (const text of ["Subtotal", "Zwischensumme", "VAT", "Pfand", "Deposit", "Basket savings"]) {
+    const native = page(
+      box("EUR", 100, 750), box(text, 200, 100), box("5,00", 200, 750),
+      box("Preisvorteil", 250, 100), box("-1,00", 250, 740),
+      box("Zu zahlen", 400, 100), box("4,00", 400, 750),
+      box("Karte", 500, 100), box("4,00", 500, 750),
+    );
+    assert.equal(readAndroidItemPairs(native).length, 0, text);
+  }
 });

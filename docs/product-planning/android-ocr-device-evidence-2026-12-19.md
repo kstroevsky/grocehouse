@@ -1303,3 +1303,63 @@ The arm64 harness APK SHA-256 was
 The ordinary-entry QA release built successfully with SHA-256
 `f065dee0e29c4f625654679d4d6a6148989213705bd5410d73854bce4e566ff1`
 and was not installed.
+
+## Item-level promotions in manual recovery, December 23
+
+The mixed-resolution comparison used 248 Open Prices development images
+from 66 countries. It combined the 145 German images with the 103
+higher-resolution international inputs, one image per proof. The 14
+countries without a suitable photo remain outside the test. The changes
+affect the guide and diagnostic preview only.
+
+Visual inspection and replay supported 15 item adjustments on three
+photos. Repeated purchases were kept separate.
+
+- Germany, eight adjustments. Six 1.99 charges each had a 0.30 reduction.
+  Two 0.79 charges each had a 0.10 reduction. The item amounts after the
+  discounts were 1.69 and 0.69 respectively.
+- Germany, two adjustments. The guide linked 5.99 less 0.70 and 1.19
+  less 0.20. It withheld a different item with stacked reductions.
+- Italy, five adjustments. Three separate 1.99 charges each had a 1.00
+  reduction. The remaining two calculations were 3.60 less 1.10 and
+  4.90 less 2.92. All five were previously omitted from the guide.
+
+The guide suppressed three other possible gross amounts without replacing
+them. The total candidate count changed from 211 to 221. The simulated
+manual workflow for 233 failed intakes provided 202 suggestions across
+26 receipts. Every suggested product and linked discount had usable
+strip geometry at width 310. The Irish multibuy summary and Singapore
+basket promotion produced no item allocations. Only Germany and Italy
+had positive real-photo matches. Finnish percentage corroboration was
+tested synthetically. These examples do not establish recall or precision
+across retailers or countries.
+
+The two overlapping API replays used the 248-image earlier set and the
+103 international originals. The before and after API outcome records
+matched exactly in each replay. No purchases or lots were created.
+Those replays are separate comparisons, not 351 independent receipts.
+
+### Device and regression checks
+
+The S22 Ultra reran 16 images across ten country groups. Replaying the
+fresh observations through the final guide reproduced all 15 links.
+The initial diagnostic preview omitted the arithmetic when preliminary
+rows were already visible. The final preview labels those calculations
+as checks to avoid double subtraction.
+
+A separate isolated arm64 release harness opened the eight-discount
+receipt through private fixture selection. After the failed intake, both
+the gross charge and its negative adjustment were visible. Enlarging the
+discount showed the minus sign. Moving to the second identical item reset
+the enlargement. Copying its name left quantity and paid amount blank.
+No manual submission or approval was exercised. Both test installations
+and USB tunnels were removed.
+
+A subsequent synthetic subtotal case exposed a false attachment even
+with a balanced total. The final exclusion for non-product labels passed
+the regression suite and host replay of the captured observations. The
+physical runs preceded that last exclusion.
+
+- Recognition harness SHA-256 `e891f1c7a340cead1f7c50ad5a33f04e8e63f2fb2a2006126987fe831b9a2c83`
+- Guide harness SHA-256 `bf02c557157503b2134dcc0a760412d5bfbcedfa741ddea2278dcc766524f93a`
+- Final ordinary-entry arm64 QA release SHA-256 `502e95c8aa25f836d9a2257ce3e9793729d8f6004ddf6ded7d12015f41df5cf9` (built, not installed)

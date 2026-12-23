@@ -6032,3 +6032,40 @@ test("failed receipt shows one photo match at a time and copies only a deliberat
     expect(props.onAnalyze).not.toHaveBeenCalled();
   } finally { size.mockRestore(); }
 });
+
+test("discounted recovery shows both printed rows before copying the name and never fills in money", async () => {
+  const size = jest.spyOn(Image, "getSize").mockImplementation(async () => ({ width: 1000, height: 1600 }));
+  const strip = (rawText: string, y: number) => {
+    const box = { page: 0, x: 0.1, y, width: 0.32, height: 0.035 };
+    return { rawText, sequence: 1, sourceRegion: { ...box, price: { ...box, x: 0.7, width: 0.1 } } };
+  };
+  const rows = [{ ...strip("Pesto", 0.2), unclearPrice: false, discount: strip("App Preis / Rabatt", 0.26) }];
+  const submit = jest.fn();
+  try {
+    render(<ReceiptIntakeScreen session={receiptSessionForRender()} sourceAvailable busy={false} databaseReady
+      message={null} error={null} onAnalyze={jest.fn()} onChooseImage={jest.fn()} onTakePhoto={jest.fn()}
+      onSubmitManual={submit} onRetryManual={jest.fn()} onRestoreSource={jest.fn()} onBack={jest.fn()}
+      onCheckManualRecovery={async () => ({ rows })} />);
+    await act(async () => fireEvent.press(screen.getByText("Enter failed receipt manually")));
+    expect(screen.getByText("Price before discount")).toBeTruthy();
+    expect(screen.getByText("Item discount")).toBeTruthy();
+    for (const label of screen.getAllByText("Loading receipt image…")) {
+      fireEvent(label, "layout", { nativeEvent: { layout: { width: 310 } } });
+    }
+    fireEvent(screen.getByLabelText("Receipt image for row 1, Pesto"), "load");
+    expect(screen.queryByText(/Use name/)).toBeNull();
+    const discount = screen.getByLabelText("Receipt image for row 1, App Preis / Rabatt");
+    fireEvent(discount, "load");
+    fireEvent.press(screen.getByLabelText("Enlarge discount for row 1"));
+    expect(screen.getByLabelText("Enlarged discount for row 1")).toBeTruthy();
+    fireEvent.press(screen.getByText("Use name “Pesto”"));
+    expect(screen.getByLabelText("Item 1 name")).toHaveProp("value", "Pesto");
+    for (const field of ["Item 1 quantity", "Item 1 paid amount", "Paid total"]) {
+      expect(screen.getByLabelText(field)).toHaveProp("value", "");
+    }
+    fireEvent.changeText(screen.getByLabelText("Item 1 name"), "");
+    fireEvent(discount, "error");
+    expect(screen.queryByText(/Use name/)).toBeNull();
+    expect(submit).not.toHaveBeenCalled();
+  } finally { size.mockRestore(); }
+});

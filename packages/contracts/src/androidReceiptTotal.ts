@@ -200,6 +200,71 @@ function alignedPrice(name: Located, price: Located) {
     && Math.abs(center(price) - center(name) - shift) < scale * 0.5;
 }
 
+type GuidePair = {
+  name: Located;
+  price: Located;
+  minor: number;
+  adjustment?: { name: Located; price: Located; minor: number };
+};
+
+const promotion = /^(?:APP PREIS \/ RABATT|LIDL PLUS[ -]RABATT|PREISVORTEIL|ALENNUS ([1-9]\d?)%)$/;
+const signedCharge = /^-?\d{1,5}[.,]\d{2}(?: [AB]W?)?$/i;
+
+// Only a single, separately printed reduction may reduce a guide amount.
+// Keep both original boxes. Never infer an amount from a percentage.
+function discountedPair(item: GuidePair, name: Located, price: Located, minor: number): GuidePair | undefined {
+  // Even an exact sum can include a summary row instead of a product.
+  if (/\b(?:subtotal|subtotale|total|totale|zwischensumme|summe|pfand|deposit|leergut|tax|vat|iva|mwst|steuer|coupon|bonus|savings|rabatt|discount)\b/i.test(item.name.text)) return;
+  const discount = -minor;
+  if (discount <= 0 || discount >= item.minor || item.adjustment
+    || center(name) <= center(item.name) || center(price) <= center(item.price)
+    || center(name) - center(item.name) > 1.8 * Math.max(height(name), height(item.name))) return;
+  const percent = promotion.exec(labelText(name))?.[1];
+  if (percent && Math.abs(item.minor * Number(percent) - discount * 100) >= 50) return;
+  return { ...item, minor: item.minor - discount, adjustment: { name, price, minor } };
+}
+
+// These layouts put the negative adjustment immediately under the product.
+// A basket total, an intervening label or two stacked reductions cannot
+// establish which product received the saving.
+function promotionRows(lines: Located[], width: number, total: NonNullable<ReturnType<typeof readAndroidReceiptTotal>>) {
+  const before = lines.filter(l => center(l) < total.label.bounds.top && l !== total.amount);
+  const headers = before.filter(l => l.bounds.left > width / 2 && labelText(l) === "EUR");
+  if (headers.length !== 1 || !before.some(l => promotion.test(labelText(l)))
+    || (total.currency && total.currency !== "EUR")) return [];
+  const tenders = lines.filter(l => center(l) > center(total.label)
+    && /^(?:EC-CASH|KARTE|KREDITKARTE|KORTTIMAKSU)$/.test(labelText(l)));
+  const payment = tenders.length === 1 && rightAmount(tenders[0]!, lines);
+  if (!payment || payment === total.amount || !/^€?\d+[.,] ?\d{2}$/.test(payment.text) || priceDigits(payment) !== total.minor) return [];
+  const body = before.filter(l => center(l) > center(headers[0]!)).sort((a, b) => center(a) - center(b));
+  const names = body.filter(l => l.bounds.left < width / 2);
+  const column = body.filter(l => l.bounds.left > width / 2 && /\d/.test(l.text));
+  const amounts: number[] = [];
+  for (const charge of column) {
+    if (!signedCharge.test(charge.text) || !consistent(charge)) return [];
+    amounts.push(Number(charge.text.split(" ")[0]!.replace(/[.,]/, "")));
+  }
+  if (amounts.reduce((sum, n) => sum + n, 0) !== total.minor) return [];
+  const aligned = (charge: Located) => names.filter(n => n.bounds.right < charge.bounds.left && sameRow(n, charge));
+  const matches: GuidePair[] = [];
+  for (const [i, price] of column.entries()) {
+    if (i === 0 || amounts[i]! >= 0 || (amounts[i + 1] ?? 0) < 0) continue;
+    const gross = column[i - 1]!;
+    const products = aligned(gross);
+    const labels = aligned(price);
+    const name = products[0], label = labels[0];
+    if (!name || !label || products.length !== 1 || labels.length !== 1
+      || names.indexOf(label) !== names.indexOf(name) + 1 || !consistent(name) || !consistent(label)
+      || !promotion.test(labelText(label)) || promotion.test(labelText(name))
+      || !/^\p{L}/u.test(name.text) || /\d[.,]\d|%/.test(name.text)
+      || rightAmount(name, body) !== gross || rightAmount(label, body) !== price
+      || Math.abs(price.bounds.left - gross.bounds.left) > height(gross)) continue;
+    const pair = discountedPair({ name, price: gross, minor: amounts[i - 1]! }, label, price, amounts[i]!);
+    if (pair) matches.push(pair);
+  }
+  return matches;
+}
+
 // Some tills print a tightly spaced list between a header and a total.
 // Use ordering only when every row also has a unique geometric match.
 // This path is for manual comparison only. It never creates a draft.
@@ -215,7 +280,7 @@ function orderedGuideRows(lines: Located[], width: number, total: NonNullable<Re
     if (titles.map(labelText).join(" ") !== "DESCRIZIONE IVA PREZZO") return;
     const paid = lines.filter(l => labelText(l) === "TOTALE PAGATO" && center(l) > center(total.label));
     const payment = paid.length === 1 && rightAmount(paid[0]!, lines);
-    if (!payment || priceDigits(payment) !== total.minor) return;
+    if (!payment || !/^\d+[,.]\d{2}$/.test(payment.text) || priceDigits(payment) !== total.minor) return;
   } else if (!lines.some(l => labelText(l) === "VAT ANALYSIS" && center(l) > center(total.label))) return;
 
   const body = before.filter(l => center(l) > center(header)).sort((a, b) => center(a) - center(b));
@@ -227,9 +292,8 @@ function orderedGuideRows(lines: Located[], width: number, total: NonNullable<Re
   const other = body.filter(l => !names.includes(l) && !prices.includes(l));
   if (other.some(l => !italian || !(l.text === "*VI" || (l.bounds.left > edge
     && height(l) > 4 * (l.bounds.right - l.bounds.left) && !/\d[.,]\d/.test(l.text))))) return;
-  const pairs = [];
+  const pairs: GuidePair[] = [];
   let sum = 0;
-  let previousCharge = 0;
   for (const [i, price] of prices.entries()) {
     const name = names[i]!;
     const gap = Math.abs(center(name) - center(price));
@@ -241,14 +305,13 @@ function orderedGuideRows(lines: Located[], width: number, total: NonNullable<Re
     const minor = Number(price.text.replace(/[€.,]/g, ""));
     sum += minor;
     if (italian && labelText(name) === "SCONTO ARTICOLO") {
-      if (minor >= 0 || !previousCharge || -minor > previousCharge) return;
-      // Neither the discount nor the gross price is the paid line amount.
-      pairs.pop();
-      previousCharge = 0;
+      const item = pairs.pop();
+      const net = item && discountedPair(item, name, price, minor);
+      if (!net) return;
+      pairs.push(net);
     } else {
       if (minor <= 0 || /\b(?:sconto|discount)\b/i.test(name.text)) return;
       pairs.push({ name, price, minor });
-      previousCharge = minor;
     }
   }
   return sum === total.minor ? pairs : undefined;
@@ -269,7 +332,21 @@ export function readAndroidItemPairs(native: NativeReceiptOcrResult) {
   // An extra preview label alone cannot distinguish purchases from a tax
   // table. Require complete coverage before using those additional layouts.
   if (!ordered && !readAndroidReceiptTotal(native)) return [];
-  const pairs = ordered ?? pairColumns(body, native.imageWidth, total.minor, "partial");
+  const pairs: GuidePair[] = ordered ?? [];
+  if (!ordered) {
+    const adjustments = lines.length === native.lines.length ? promotionRows(lines, native.imageWidth, total) : [];
+    pairs.push(...adjustments);
+    for (const pair of pairColumns(body, native.imageWidth, total.minor, "partial")) {
+      if (promotion.test(labelText(pair.name)) || adjustments.some(p => p.name === pair.name || p.price === pair.price)) continue;
+      // Suppress a possible gross price even when we cannot safely attach
+      // the following reduction (for instance, a stack of promotions).
+      const uncertain = body.some(l => center(l) > center(pair.price)
+        && center(l) - center(pair.price) <= 1.8 * height(pair.price)
+        && ((l.bounds.left > native.imageWidth / 2 && /^[-−]\s*\d/.test(l.text)) || promotion.test(labelText(l))));
+      if (!uncertain) pairs.push(pair);
+    }
+    pairs.sort((a, b) => center(a.name) - center(b.name));
+  }
   return pairs.map(pair => {
     const price = pair.price;
     const nearby = damaged.filter(l => Math.abs(l.bounds.left - price.bounds.left) < height(price)

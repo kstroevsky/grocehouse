@@ -35,16 +35,22 @@ function recoveryEvidence(session: ReceiptSessionRow, image: OutboxRecord, intak
     page: 0, x: box.left / saved.imageWidth, y: box.top / saved.imageHeight,
     width: (box.right - box.left) / saved.imageWidth, height: (box.bottom - box.top) / saved.imageHeight,
   });
-  const rows = readAndroidItemPairs({ ...saved, coordinateSystem: "mlkit-image-pixels" }).map(({ name, price, unclearPrice }, index) => ({
+  const rows = readAndroidItemPairs({ ...saved, coordinateSystem: "mlkit-image-pixels" }).map(({ name, price, unclearPrice, adjustment }, index) => ({
     sequence: index + 1, rawText: name.text, unclearPrice,
     sourceRegion: { ...region(name.bounds), price: region(price.bounds) },
+    ...(adjustment && { discount: {
+      sequence: index + 1, rawText: adjustment.name.text,
+      sourceRegion: { ...region(adjustment.name.bounds), price: region(adjustment.price.bounds) },
+    } }),
   }));
   return { purchaseDay: saved.purchasedAt.slice(0, 10), rows };
 }
 
+type RecoveryStrip = Pick<ReceiptLineCandidate, "sequence" | "rawText" | "sourceRegion">;
+
 export interface ManualRecoveryCheck {
   purchaseDay?: string;
-  rows: (Pick<ReceiptLineCandidate, "sequence" | "rawText" | "sourceRegion"> & { unclearPrice: boolean })[];
+  rows: (RecoveryStrip & { unclearPrice: boolean; discount?: RecoveryStrip })[];
 }
 
 export interface ReceiptImageAsset {

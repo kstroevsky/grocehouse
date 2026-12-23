@@ -35,6 +35,7 @@ function ReceiptRowGuide(props: {
   onCopyName(label: string): void;
 }) {
   const [loaded, setLoaded] = useState(false);
+  const [discountLoaded, setDiscountLoaded] = useState(false);
   const row = props.guide.rows[props.index];
   if (!row) return null;
   const name = row.rawText.trim();
@@ -44,7 +45,15 @@ function ReceiptRowGuide(props: {
       {row.unclearPrice ? (
         <Text accessibilityRole="alert" style={styles.warningText}>Nearby prices are hard to read. Check the last digit or skip this item.</Text>
       ) : null}
+      {row.discount ? <Text style={styles.label}>Price before discount</Text> : null}
       <ReceiptPriceStrip uri={props.guide.uri} line={row} onReady={setLoaded} initiallyEnlarged={row.unclearPrice} />
+      {row.discount ? (
+        <>
+          <Text style={styles.label}>Item discount</Text>
+          <ReceiptPriceStrip uri={props.guide.uri} line={row.discount} discount onReady={setDiscountLoaded} />
+          <Text style={styles.warningText}>Check both rows. Enter the amount paid after the discount. Do not add the discount as another item.</Text>
+        </>
+      ) : null}
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
         <SmallButton label="Previous receipt match" text="Previous" disabled={props.disabled || props.index === 0}
           onPress={() => props.onSelect(props.index - 1)} />
@@ -52,7 +61,7 @@ function ReceiptRowGuide(props: {
           onPress={() => props.onSelect(props.index + 1)} />
       </View>
       <Text style={styles.note}>Check the name against the photo. Enter the quantity and paid amount yourself. Skip unclear rows.</Text>
-      {loaded && props.canCopyName && name.length <= 300 ? (
+      {loaded && (!row.discount || discountLoaded) && props.canCopyName && name.length <= 300 ? (
         <Button label={`Use name “${name}”`} secondary disabled={props.disabled} onPress={() => props.onCopyName(name)} />
       ) : null}
     </View>

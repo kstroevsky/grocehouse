@@ -12,11 +12,19 @@ export function previewNativeReceipt(native: NativeReceiptOcrResult, sessionId: 
   let interpretation = preview.interpretation;
   if (total && !preview.rows.length) {
     interpretation += "\nCheck printed total: " + (total.minor / 100).toFixed(2) + " " + (total.currency ?? "(currency unknown)");
-    const pairs = readAndroidItemPairs(native);
-    if (pairs.length) {
-      interpretation += "\nPossible item prices to check (read-only)\n"
-        + pairs.map(({ name, price, unclearPrice }) => name.text + " · " + (unclearPrice ? "Check price on photo" : price.text)).join("\n");
-    }
+  }
+  const pairs = total ? readAndroidItemPairs(native).filter(p => !preview.rows.length || p.adjustment) : [];
+  if (pairs.length) {
+    interpretation += preview.rows.length
+      ? "\nDiscount checks only. Do not subtract these again.\n"
+      : "\nPossible item prices to check (read-only)\n";
+    interpretation += pairs.map(({ name, price, minor, adjustment, unclearPrice }) => {
+      if (unclearPrice) return name.text + " · Check price on photo";
+      if (!adjustment) return name.text + " · " + price.text;
+      const before = (minor - adjustment.minor) / 100;
+      return name.text + " · " + before.toFixed(2) + " − " + (-adjustment.minor / 100).toFixed(2)
+        + " = " + (minor / 100).toFixed(2) + " after discount";
+    }).join("\n");
   }
   if (checks.length) interpretation += "\nWeight calculations to check (read-only)\n" + checks.join("\n");
   return { ...preview, interpretation };

@@ -328,3 +328,21 @@ test("international summary variants only offer a read-only total with no inferr
   native.lines.push(line("other", "Total to pay", 150, 820));
   assert.doesNotMatch(previewNativeReceipt(native, "conflict").interpretation, /Check printed total/);
 });
+
+test("the guide explains an item reduction once without creating a purchase row or changing the scan", () => {
+  const native = tiltedReceipt();
+  native.lines = [
+    line("eur", "EUR", 800, 200),
+    line("product", "Pesto", 150, 350), line("price", "1,99 AW", 800, 352),
+    line("promo", "App Preis / Rabatt", 150, 420), line("off", "-0,30", 780, 424),
+    line("total", "Zu zahlen", 150, 620), line("sum", "1,69", 800, 622),
+    line("cash", "Karte", 150, 720), line("tender", "1,69", 800, 722),
+  ];
+  const original = structuredClone(native);
+  const preview = previewNativeReceipt(native, "discount");
+  assert.deepEqual(preview.rows, []);
+  assert.match(preview.interpretation, /Pesto · 1[.]99 − 0[.]30 = 1[.]69 after discount/);
+  assert.deepEqual(native, original);
+  native.lines[3]!.text = "Basket Discounts:";
+  assert.doesNotMatch(previewNativeReceipt(native, "basket").interpretation, /after discount/);
+});

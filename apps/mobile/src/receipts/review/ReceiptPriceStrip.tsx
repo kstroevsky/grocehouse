@@ -5,9 +5,10 @@ import { styles } from "../../ui/appStyles";
 import { SmallButton } from "../../ui/appControls";
 import { priceDetailLayout, receiptPriceLayout } from "../intake/recoveryCrop";
 
-export function ReceiptPriceStrip({ uri, line, onReady, initiallyEnlarged = false }: {
+export function ReceiptPriceStrip({ uri, line, onReady, discount = false, initiallyEnlarged = false }: {
   uri: string;
   line: Pick<ReceiptLineCandidate, "sequence" | "rawText" | "sourceRegion">;
+  discount?: boolean;
   initiallyEnlarged?: boolean;
   onReady?(ready: boolean): void;
 }) {
@@ -50,7 +51,7 @@ export function ReceiptPriceStrip({ uri, line, onReady, initiallyEnlarged = fals
           </View>
           {loaded && detail ? (
             <PriceDetail key={JSON.stringify([uri, line.sequence, region.price])} uri={uri}
-              sequence={line.sequence} crop={layout.crop} detail={detail} initiallyEnlarged={initiallyEnlarged} />
+              sequence={line.sequence} discount={discount} crop={layout.crop} detail={detail} initiallyEnlarged={initiallyEnlarged} />
           ) : null}
         </View>
       ) : <Text style={styles.note}>Loading receipt image…</Text>}
@@ -58,7 +59,8 @@ export function ReceiptPriceStrip({ uri, line, onReady, initiallyEnlarged = fals
   );
 }
 
-function PriceDetail({ uri, sequence, crop, detail, initiallyEnlarged }: {
+function PriceDetail({ uri, sequence, crop, detail, initiallyEnlarged, discount }: {
+  discount: boolean;
   initiallyEnlarged: boolean;
   uri: string;
   sequence: number;
@@ -67,14 +69,15 @@ function PriceDetail({ uri, sequence, crop, detail, initiallyEnlarged }: {
 }) {
   const [open, setOpen] = useState(initiallyEnlarged);
   const [failed, setFailed] = useState(false);
-  const label = open ? "Hide enlarged price" : "Enlarge price";
+  const kind = discount ? "discount" : "price";
+  const label = open ? `Hide enlarged ${kind}` : `Enlarge ${kind}`;
   if (failed) return <Text style={styles.note}>Could not enlarge this price. Check the original receipt.</Text>;
   return (
     <>
       <SmallButton label={`${label} for row ${sequence}`} text={label} onPress={() => setOpen(!open)} />
       {open ? (
         <View style={[styles.recoveryCrop, { width: detail.viewportWidth, height: detail.viewportHeight }]}>
-          <Image accessibilityLabel={`Enlarged price for row ${sequence}`}
+          <Image accessibilityLabel={`Enlarged ${kind} for row ${sequence}`}
             source={{ uri }} resizeMode="stretch" resizeMethod="resize" onError={() => setFailed(true)}
             style={{
               position: "absolute", left: detail.left, top: detail.top,
