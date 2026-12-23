@@ -70,6 +70,7 @@ function ReceiptRowGuide(props: {
 
 export function ManualPurchaseForm(props: {
   guide?: RecoveryGuide;
+  nonEuroMarker?: string;
   purchaseDay?: string;
   disabled: boolean;
   cancelDisabled?: boolean;
@@ -119,6 +120,11 @@ export function ManualPurchaseForm(props: {
       <Text style={styles.label}>Purchase date and time (YYYY-MM-DD HH:mm)</Text>
       {props.purchaseDay ? <Text style={styles.note}>Check the date you entered earlier and add the local purchase time.</Text> : null}
       <TextInput accessibilityLabel="Purchase date and time" style={styles.amountInput} value={purchasedAt} onChangeText={setPurchasedAt} editable={!props.disabled} />
+      {props.nonEuroMarker ? (
+        <Text accessibilityRole="alert" style={styles.warningText}>
+          The receipt may show {props.nonEuroMarker}. Check the original currency. This form accepts euros only and does not convert amounts.
+        </Text>
+      ) : null}
       <Text style={styles.label}>Paid total (EUR, optional for draft)</Text>
       <TextInput accessibilityLabel="Paid total" style={styles.amountInput} keyboardType="decimal-pad" value={printedTotal} onChangeText={setPrintedTotal} editable={!props.disabled} />
       <Text style={styles.note}>Enter the actual payment total if available. A total is required to complete the purchase in review.</Text>
@@ -164,6 +170,9 @@ export function ManualPurchaseForm(props: {
             ))}
           </View>
           <Text style={styles.label}>Paid amount for this item (EUR)</Text>
+          {props.nonEuroMarker ? (
+            <Text style={styles.warningText}>Only enter a verified euro amount. Do not copy a price in another currency.</Text>
+          ) : null}
           <TextInput accessibilityLabel={`Item ${index + 1} paid amount`} style={styles.amountInput} keyboardType="decimal-pad" value={line.paid} onChangeText={(paid) => updateLine(line.id, { paid })} editable={!props.disabled} />
           {lines.length > 1 ? <Button label={`Remove item ${index + 1}`} secondary disabled={props.disabled} onPress={() => setLines((current) => current.filter((entry) => entry.id !== line.id))} /> : null}
         </View>

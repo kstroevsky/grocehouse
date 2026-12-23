@@ -4674,7 +4674,7 @@ test("receipt intake ignores a local OCR result after its source changes", async
 
 test("failed receipt manual entry follows preflight and stays bound to its retained source", async () => {
   const session = receiptSessionForRender();
-  const check = jest.fn(async (): Promise<{ rows: never[] } | null> => null);
+  const check = jest.fn(async (): Promise<{ rows: never[]; nonEuroMarker?: string } | null> => null);
   const props = {
     onSubmitManual: jest.fn(), onRetryManual: jest.fn(), session,
     sourceAvailable: true, busy: false, databaseReady: true, message: null, error: null,
@@ -4687,11 +4687,15 @@ test("failed receipt manual entry follows preflight and stays bound to its retai
   });
   expect(check).toHaveBeenCalledTimes(1);
   expect(screen.queryByLabelText("Store name")).toBeNull();
-  check.mockResolvedValueOnce({ rows: [] });
+  check.mockResolvedValueOnce({ rows: [], nonEuroMarker: "SEK" });
   await act(async () => {
     fireEvent.press(screen.getByRole("button", { name: "Enter failed receipt manually" }));
   });
   expect(screen.getByLabelText("Store name")).toBeTruthy();
+  expect(screen.getByText(/The receipt may show SEK.*does not convert amounts/)).toBeTruthy();
+  expect(screen.getByText(/Only enter a verified euro amount/)).toBeTruthy();
+  expect(screen.getByLabelText("Paid total")).toHaveProp("value", "");
+  expect(screen.getByLabelText("Item 1 paid amount")).toHaveProp("value", "");
   expect(screen.getByLabelText("Selected receipt image").props.source).toEqual({ uri: session.source_uri });
   expect(screen.queryByRole("button", { name: "Choose another receipt image" })).toBeNull();
 
@@ -4709,6 +4713,7 @@ test("failed receipt manual entry follows preflight and stays bound to its retai
     fireEvent.press(screen.getByRole("button", { name: "Enter failed receipt manually" }));
   });
   expect(screen.getByLabelText("Store name")).toBeTruthy();
+  expect(screen.queryByText(/The receipt may show/)).toBeNull();
   view.rerender(<ReceiptIntakeScreen {...props} session={{ ...session, source_uri: "file:///replacement.jpg", source_name: "replacement.jpg" }} />);
   expect(screen.queryByLabelText("Store name")).toBeNull();
   expect(screen.getByText("replacement.jpg")).toBeTruthy();

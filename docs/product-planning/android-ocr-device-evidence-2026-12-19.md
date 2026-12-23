@@ -1443,3 +1443,29 @@ pending.
 
 The ordinary-entry ARM64 QA build succeeded with SHA-256
 `4115c4aa58037e151a73ef7c31033ac9e58e047dc23adf66bae9eda2c5f7b635`. It was not installed.
+
+## Currency warnings during manual recovery
+
+A Swedish photo had seven usable item matches under a SEK heading.
+The entry fields accept euros. The manual form now flags possible
+currency mismatches beside the total and reminds the user to enter
+verified euro amounts for each item. It leaves the amounts empty.
+The warning is advisory and never converts a price or changes the
+review and confirmation steps.
+
+Replayed all 237 failed intakes from the 252-input comparison using
+their original source hashes and saved observations. Fifteen triggered
+a warning, including the Swedish example and fourteen without item
+matches. Visual inspection found the corresponding marker in each of
+the fifteen photos. One dataset country label conflicted with the
+printed PLN marker. The app uses receipt evidence alone. The comparison
+of per-image row counts and crop availability was unchanged.
+
+This checks the warnings that appeared. Other layouts can still be
+missed, including dollar signs detached from prices beside product
+names. Product codes containing PLN and OCR substitutions of a dollar
+sign for a letter are covered by negative tests. The S22 Ultra was
+disconnected, so physical verification of the warning remains open.
+
+The ordinary-entry ARM64 QA build succeeded with SHA-256
+`630914a1235501a9fef5855d7092e123716ff06b49f772628004357581a1286f`. It was not installed.

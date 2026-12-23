@@ -14,6 +14,24 @@ import type { ReceiptSessionRow, reconcileReceiptDraftSession } from "../../loca
 import { isManualReceiptSource, manualReceiptOperationId, manualReceiptRecoveryOperationId } from "../../localDb/receiptSessionSource";
 import { createNativeReceiptSubmission, nativeReceiptFingerprint, verifiedPurchaseDay } from "./createNativeReceiptSubmission";
 
+// A marker is a prompt to check the original, never a currency assignment.
+// Product names can contain codes ("BIO PLN") or OCR errors ("$PAR").
+function nonEuroMarker(lines: readonly { text: string }[]) {
+  for (const { text } of lines) {
+    const value = text.trim();
+    const header = /(?:^|\s)(?:VAT|TOTAL|PAGAR)\s+(R\$|£|\$)$/.exec(value);
+    if (header) return header[1];
+    const symbol = /(?:^|[\s:@/(-])([£$])\s*\d+[.,]\d{2}\b/.exec(value);
+    if (symbol) return symbol[1];
+    const code = /\b(GBP|PLN|SEK|DKK|NOK|CHF|USD|CAD|AUD|CZK|RON|HUF|BGN)\b/.exec(value);
+    if (!code) continue;
+    const before = value.slice(0, code.index).trim();
+    const after = value.slice(code.index + code[0].length).trim();
+    if ((!before && !after) || (/\d[.,]\d{2}$/.test(before) && /^(?:\/kg)?$/i.test(after))
+      || (/^(?:SUMA|TOTAL|BELOPP:)?$/i.test(before) && /^\d+[.,]\d{2}$/.test(after))) return code[0];
+  }
+}
+
 // Retain the user-entered calendar day, never the transport-only noon time.
 // Suggested charges, quantities and roles stay out of the manual command.
 function recoveryEvidence(session: ReceiptSessionRow, image: OutboxRecord, intake: ReceiptIntakeStatus): ManualRecoveryCheck {
@@ -46,6 +64,8 @@ function recoveryEvidence(session: ReceiptSessionRow, image: OutboxRecord, intak
   }));
   const savings = readAndroidSavings(native);
   const check: ManualRecoveryCheck = { purchaseDay: saved.purchasedAt.slice(0, 10), rows };
+  const marker = nonEuroMarker(saved.lines);
+  if (marker) check.nonEuroMarker = marker;
   if (rows.length && !readAndroidReceiptTotal(native, "preview")) check.missingTotal = true;
   if (savings) {
     const evidence = savings.kind === "basket"
@@ -67,6 +87,7 @@ type RecoveryStrip = Pick<ReceiptLineCandidate, "sequence" | "rawText" | "source
 export interface ManualRecoveryCheck {
   purchaseDay?: string;
   missingTotal?: boolean;
+  nonEuroMarker?: string;
   savings?: { kind: "basket" | "stack"; strips: RecoveryStrip[] };
   rows: (RecoveryStrip & { unclearPrice: boolean; discount?: RecoveryStrip })[];
 }

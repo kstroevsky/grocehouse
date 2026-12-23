@@ -966,11 +966,21 @@ test("failed native recovery exposes only verified names and image regions from 
 test("missing totals preserve source checks and expose only photo hints",
   () => checkSavedRecovery(true));
 
-async function checkSavedRecovery(missingTotal: boolean) {
+test("manual recovery warns on foreign price evidence without treating product text as currency", async () => {
+  for (const [text, marker] of [
+    ["SEK", "SEK"], ["SUMA PLN 64,46", "PLN"], ["1,124 kg x 149,90 DKK/kg", "DKK"],
+    ["Purchase: $ 131.09", "$"], ["-£0.25", "£"], ["GBP", "GBP"], ["117,57 PLN", "PLN"],
+    ["SUB TOTAL $", "$"], ["VALOR A PAGAR R$", "R$"], ["VAT £", "£"], ["PRE$ SADIA", undefined],
+    ["590211 BIO PLN Hülsenfr.", undefined], ["$PAR ROSMARIN", undefined], ["2,99 EUR", undefined],
+  ] as const) await checkSavedRecovery(false, text, marker);
+});
+
+async function checkSavedRecovery(missingTotal: boolean, text?: string, marker?: string) {
   const h = harness();
   const workflow = createReceiptIntakeWorkflow(h.runtime);
   const native = nativeReceiptResult();
   native.lines = [
+    ...(text ? [[text, 750, 200]] : []),
     ["Milk", 100, 400], ["1,88 A", 750, 400], ["Tea", 100, 460], ["2,49 A", 750, 460],
     ...(missingTotal ? [["EUR", 750, 300], ["Rice", 100, 520], ["2,49 A", 750, 520]] : [
       ["SUMME", 100, 1000], ["9,99", 750, 1000]]),
@@ -995,6 +1005,7 @@ async function checkSavedRecovery(missingTotal: boolean) {
   assert.equal(result?.purchaseDay, "2026-11-12");
   assert.equal(result?.rows.length, missingTotal ? 3 : 2);
   assert.equal(result?.missingTotal, missingTotal || undefined);
+  assert.equal(result?.nonEuroMarker, marker, text);
   assert.deepEqual(result?.rows[0], {
     sequence: 1, rawText: "Milk", unclearPrice: false,
     sourceRegion: { page: 0, x: 0.1, y: 0.2, width: 0.15, height: 0.025,
