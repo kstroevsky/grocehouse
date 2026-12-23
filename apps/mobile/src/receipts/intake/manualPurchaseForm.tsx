@@ -45,13 +45,18 @@ function ReceiptRowGuide(props: {
       {row.unclearPrice ? (
         <Text accessibilityRole="alert" style={styles.warningText}>Nearby prices are hard to read. Check the last digit or skip this item.</Text>
       ) : null}
+      {row.checkQuantity ? (
+        <Text style={styles.note}>Check the count × unit price below the name. The amount on the right covers all units.</Text>
+      ) : null}
       {row.discount ? <Text style={styles.label}>Price before discount</Text> : null}
       <ReceiptPriceStrip uri={props.guide.uri} line={row} onReady={setLoaded} initiallyEnlarged={row.unclearPrice} />
       {row.discount ? (
         <>
-          <Text style={styles.label}>Item discount</Text>
+          <Text style={styles.label}>{row.checkQuantity ? "Possible quantity discount" : "Item discount"}</Text>
           <ReceiptPriceStrip uri={props.guide.uri} line={row.discount} discount onReady={setDiscountLoaded} />
-          <Text style={styles.warningText}>Check both rows. Enter the amount paid after the discount. Do not add the discount as another item.</Text>
+          <Text style={styles.warningText}>{row.checkQuantity
+            ? "Check that the discount belongs to this item. Enter the amount paid for all units after the discount. Skip the match if unsure."
+            : "Check both rows. Enter the amount paid after the discount. Do not add the discount as another item."}</Text>
         </>
       ) : null}
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>

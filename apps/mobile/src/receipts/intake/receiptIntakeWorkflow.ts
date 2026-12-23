@@ -54,9 +54,10 @@ function recoveryEvidence(session: ReceiptSessionRow, image: OutboxRecord, intak
     width: (box.right - box.left) / saved.imageWidth, height: (box.bottom - box.top) / saved.imageHeight,
   });
   const native = { ...saved, coordinateSystem: "mlkit-image-pixels" as const };
-  const rows = readAndroidItemPairs(native).map(({ name, price, unclearPrice, adjustment }, index) => ({
+  const rows = readAndroidItemPairs(native).map(({ name, price, unclearPrice, quantity, adjustment = quantity?.possibleReduction }, index) => ({
     sequence: index + 1, rawText: name.text, unclearPrice,
     sourceRegion: { ...region(name.bounds), price: region(price.bounds) },
+    ...(quantity && { checkQuantity: true }),
     ...(adjustment && { discount: {
       sequence: index + 1, rawText: adjustment.name.text,
       sourceRegion: { ...region(adjustment.name.bounds), price: region(adjustment.price.bounds) },
@@ -89,7 +90,7 @@ export interface ManualRecoveryCheck {
   missingTotal?: boolean;
   nonEuroMarker?: string;
   savings?: { kind: "basket" | "stack"; strips: RecoveryStrip[] };
-  rows: (RecoveryStrip & { unclearPrice: boolean; discount?: RecoveryStrip })[];
+  rows: (RecoveryStrip & { unclearPrice: boolean; checkQuantity?: boolean; discount?: RecoveryStrip })[];
 }
 
 export interface ReceiptImageAsset {

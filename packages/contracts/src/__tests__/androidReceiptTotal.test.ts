@@ -413,3 +413,53 @@ test("missing totals allow only consecutive, independently paired photo hints", 
   const damaged = page(header, ...items, box("2,4X A", 345, 760), box("1,4X A", 392, 760));
   assert.deepEqual(readAndroidItemPairs(damaged).map(p => p.unclearPrice), [false, true, true]);
 });
+
+test("repeated count calculations locate the original strips and a single quantity reduction", () => {
+  const lines = [
+    box("EUR", 40, 760),
+    box("Oats", 100, 80), box("2 x 1,39", 145, 115), box("2,78 A", 145, 760),
+    box("Milk", 190, 80), box("1,49 A", 190, 760),
+    box("Prawns", 235, 80), box("2 X 6,49", 280, 115), box("12,98 A", 280, 750),
+    box("Lime", 325, 80), box("1,99 B", 325, 760),
+    box("Vegetables", 370, 80), box("2 X 4,49", 415, 115), box("8,98 A", 415, 760),
+    box("Mengenvorteil", 460, 115), box("-3,00", 460, 750),
+    box("Salad", 505, 80), box("1,99 A", 505, 760), box("$PAR HERBS", 550, 80),
+  ];
+  const native = page(...lines.slice().reverse());
+  const original = structuredClone(native);
+  const pairs = readAndroidItemPairs(native);
+  assert.deepEqual(pairs.map(p => [p.name.text, p.quantity?.calculation.text, p.minor]), [
+    ["Oats", "2 x 1,39", 278], ["Prawns", "2 X 6,49", 1298], ["Vegetables", "2 X 4,49", 898],
+  ]);
+  assert.equal(pairs[2]?.price, lines[13]);
+  assert.equal(pairs[2]?.quantity?.possibleReduction?.price, lines[15]);
+  assert.ok(pairs.every(p => !p.adjustment));
+  assert.equal(readAndroidReceiptTotal(native, "preview"), undefined);
+  assert.equal(reconstructAndroidPriceColumn(native), undefined);
+  assert.deepEqual(native, original);
+
+  for (const [from, to] of [
+    ["2 X 4,49", "3 X 4,49"], ["2,78 A", "2,79 A"], ["12,98 A", "12,98"],
+    ["Vegetables", "Pfand"], ["Vegetables", "Subtotal"], ["Mengenvorteil", "Basket discount"],
+    ["-3,00", "3,00"], ["-3,00", "-8,98"], ["-3,00", "-0,00"], ["$PAR HERBS", "$3.99"],
+  ] as const) {
+    const changed = lines.map(l => l.text === from ? { ...l, text: to } : l);
+    assert.deepEqual(readAndroidItemPairs(page(...changed)), [], to);
+  }
+  for (const extra of [box("Tea", 370, 260), box("4,49", 416, 560),
+    box("-0,50", 480, 750), box("Coupon", 480, 110), box("GBP", 20, 750)]) {
+    assert.deepEqual(readAndroidItemPairs(page(...lines, extra)), [], extra.text);
+  }
+  assert.deepEqual(readAndroidItemPairs(page(...lines.slice(0, 16))), []);
+
+  // Three clean calculations remain. Reject only the ambiguous fourth
+  // match even though the receipt still meets the minimum row count.
+  const more = [box("Rice", 610, 80), box("3 x 1,20", 655, 115), box("3,60 A", 655, 760),
+    box("Bread", 700, 80), box("1,50 A", 700, 760)];
+  for (const extra of [box("Tea", 370, 260), box("4,49", 416, 560),
+    box("-0,50", 480, 750), box("Coupon", 480, 110)]) {
+    const surviving = readAndroidItemPairs(page(...lines, ...more, extra));
+    assert.deepEqual(surviving.map(p => p.name.text), ["Oats", "Prawns", "Rice"]);
+    assert.ok(surviving.every(p => !p.quantity?.possibleReduction));
+  }
+});

@@ -6039,28 +6039,38 @@ test("failed receipt shows one photo match at a time and copies only a deliberat
   } finally { size.mockRestore(); }
 });
 
-test("discounted recovery shows both printed rows before copying the name and never fills in money", async () => {
+test("discounted recovery shows both printed rows before copying the name and never fills in money",
+  () => checkDiscountRecovery(false));
+test("quantity discounts require both images and leave quantity and amounts blank",
+  () => checkDiscountRecovery(true));
+
+async function checkDiscountRecovery(checkQuantity: boolean) {
   const size = jest.spyOn(Image, "getSize").mockImplementation(async () => ({ width: 1000, height: 1600 }));
   const strip = (rawText: string, y: number) => {
     const box = { page: 0, x: 0.1, y, width: 0.32, height: 0.035 };
     return { rawText, sequence: 1, sourceRegion: { ...box, price: { ...box, x: 0.7, width: 0.1 } } };
   };
-  const rows = [{ ...strip("Pesto", 0.2), unclearPrice: false, discount: strip("App Preis / Rabatt", 0.26) }];
+  const label = checkQuantity ? "Mengenvorteil" : "App Preis / Rabatt";
+  const rows = [{ ...strip("Pesto", 0.2), unclearPrice: false, checkQuantity, discount: strip(label, 0.26) }];
   const submit = jest.fn();
   try {
     render(<ReceiptIntakeScreen session={receiptSessionForRender()} sourceAvailable busy={false} databaseReady
       message={null} error={null} onAnalyze={jest.fn()} onChooseImage={jest.fn()} onTakePhoto={jest.fn()}
       onSubmitManual={submit} onRetryManual={jest.fn()} onRestoreSource={jest.fn()} onBack={jest.fn()}
-      onCheckManualRecovery={async () => ({ rows })} />);
+      onCheckManualRecovery={async () => ({ rows, missingTotal: checkQuantity })} />);
     await act(async () => fireEvent.press(screen.getByText("Enter failed receipt manually")));
     expect(screen.getByText("Price before discount")).toBeTruthy();
-    expect(screen.getByText("Item discount")).toBeTruthy();
+    expect(screen.getByText(checkQuantity ? "Possible quantity discount" : "Item discount")).toBeTruthy();
+    if (checkQuantity) {
+      expect(screen.getByText(/Check the count × unit price/)).toBeTruthy();
+      expect(screen.getByText(/No verified total/)).toBeTruthy();
+    }
     for (const label of screen.getAllByText("Loading receipt image…")) {
       fireEvent(label, "layout", { nativeEvent: { layout: { width: 310 } } });
     }
     fireEvent(screen.getByLabelText("Receipt image for row 1, Pesto"), "load");
     expect(screen.queryByText(/Use name/)).toBeNull();
-    const discount = screen.getByLabelText("Receipt image for row 1, App Preis / Rabatt");
+    const discount = screen.getByLabelText("Receipt image for row 1, " + label);
     fireEvent(discount, "load");
     fireEvent.press(screen.getByLabelText("Enlarge discount for row 1"));
     expect(screen.getByLabelText("Enlarged discount for row 1")).toBeTruthy();
@@ -6074,7 +6084,7 @@ test("discounted recovery shows both printed rows before copying the name and ne
     expect(screen.queryByText(/Use name/)).toBeNull();
     expect(submit).not.toHaveBeenCalled();
   } finally { size.mockRestore(); }
-});
+}
 
 test("basket savings remain separate from item fields and never default a product or total", async () => {
   const size = jest.spyOn(Image, "getSize").mockImplementation(async () => ({ width: 1000, height: 1600 }));

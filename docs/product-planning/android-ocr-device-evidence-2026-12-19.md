@@ -1469,3 +1469,37 @@ disconnected, so physical verification of the warning remains open.
 
 The ordinary-entry ARM64 QA build succeeded with SHA-256
 `630914a1235501a9fef5855d7092e123716ff06b49f772628004357581a1286f`. It was not installed.
+
+## Quantity calculations and a possible multibuy discount
+
+The development photos included three different placements of a count
+and unit price. On the Finnish example the price was beside the product
+and the calculation was below it. A German example had a tilted price
+column. The Austrian photo had three indented calculations with the
+line price opposite each calculation. Only that last layout gained
+matches in this change.
+
+The Austrian photo showed 2 × 1.39 beside 2.78, 2 × 6.49 beside 12.98
+and 2 × 4.49 beside 8.98. A separate Mengenvorteil of −3.00 followed
+the last calculation. The photo lacked a verifiable total. The guide
+keeps 8.98 as printed and shows the possible reduction separately.
+It never suggests a net charge. Visual inspection of the four crops
+at a calculated viewport width of 310 confirmed the printed evidence
+was visible. No new recognition pass was required.
+
+The rendered screen tests checked that copying a name requires both
+images, an image failure removes the action and all numeric fields
+stay empty. Tests with three other valid calculations checked that
+a competing label, extra price or stacked discount excludes the
+affected match independently of the minimum count.
+
+Across the original 248 images from 66 countries, 50 of the 233 failed
+intakes now had 399 matches, up from 49 with 396. All other failed
+intakes, including four additional image versions, retained the same
+matches. The temporary API replay reproduced all 252 previous outcomes
+with seven review drafts, no purchases and no stock lots. The S22 Ultra
+was disconnected. This is saved-observation and component evidence,
+with physical screen verification still pending.
+
+The ordinary-entry ARM64 QA build succeeded with SHA-256
+`06d927d1a6754a0df7c78dc4a7b28820c5579a0b8edc84e356810f79754dfb34`. It was not installed.

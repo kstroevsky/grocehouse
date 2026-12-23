@@ -204,6 +204,8 @@ type GuidePair = {
   name: Located;
   price: Located;
   minor: number;
+  // Unreconciled photo evidence never changes minor or supplies an adjustment.
+  quantity?: { calculation: Located; possibleReduction?: { name: Located; price: Located } };
   adjustment?: { name: Located; price: Located; minor: number };
 };
 
@@ -410,17 +412,77 @@ function orderedGuideRows(lines: Located[], width: number, total: NonNullable<Re
   return sum === total.minor ? pairs : undefined;
 }
 
+// Some tills put the line price beside an indented count × unit price.
+// Require repeated calculations, each bounded by separate printed rows.
+// Only manual recovery uses these strips. Never reconstruct a draft here.
+function quantityPhotoRows(body: Located[], header: Located, width: number) {
+  const result: GuidePair[] = [];
+  const left = body.filter(l => l.bounds.left < width / 2);
+  const right = body.filter(l => l.bounds.left >= width / 2);
+  const singlePrice = (label: Located) => {
+    const matches = right.filter(l => sameRow(label, l));
+    const price = matches[0];
+    if (matches.length !== 1 || !price || !consistent(price) || price.bounds.left <= label.bounds.right
+      || Math.abs(price.bounds.left - header.bounds.left) >= height(price) * 2
+      || left.some(l => l !== label && sameRow(l, price))) return;
+    return price;
+  };
+  for (const [i, calculation] of left.entries()) {
+    const parts = /^([2-9]|[1-9]\d) [xX] (\d{1,4})[.,](\d{2})$/.exec(calculation.text);
+    const name = left[i - 1], following = left[i + 1];
+    if (!parts || !name || !following || !consistent(name) || !consistent(calculation)
+      || !/^\p{L}/u.test(name.text) || /[€£$%]|\d[.,]\d|pfand|rabatt|bonus|storno|vorteil|ersparnis|coupon|deposit|discount|total|summe|leergut|savings|steuer|mwst|gutschein|\b(?:tax|vat|cash|card|eur)\b/i.test(name.text)
+      || calculation.bounds.left - name.bounds.left > 2 * height(name)
+      || calculation.bounds.left <= name.bounds.left || calculation.bounds.right >= width / 2
+      || center(calculation) - center(name) > 1.6 * height(calculation)
+      || body.some(l => l !== name && sameRow(name, l))) continue;
+    const price = singlePrice(calculation);
+    const minor = Number(parts[1]) * Number(parts[2] + parts[3]!);
+    if (!price || !minor || !taggedPrice.test(price.text) || priceDigits(price) !== minor
+      || !alignedPrice(calculation, price) || name.bounds.right >= price.bounds.left) continue;
+    const discount = labelText(following) === "MENGENVORTEIL";
+    const next = discount ? left[i + 2] : following;
+    if (!next || !consistent(next) || !/^\p{L}/u.test(next.text) || /rabatt|vorteil|ersparnis|coupon|bonus|discount/i.test(next.text)
+      || Math.abs(next.bounds.left - name.bounds.left) > height(name)
+      || center(next) - center(following) > 1.6 * height(following)
+      || center(following) - center(calculation) > 1.6 * height(calculation)) continue;
+    const nextPrice = singlePrice(next);
+    if (!nextPrice || !taggedPrice.test(nextPrice.text) || !priceDigits(nextPrice)
+      || Math.abs(nextPrice.bounds.right - price.bounds.right) > height(price)) continue;
+    const charges = right.filter(l => center(l) > center(name) && center(l) < center(nextPrice));
+    if (charges.length !== (discount ? 2 : 1) || charges[0] !== price) continue;
+    const item = { name, price, minor };
+    if (!discount) {
+      result.push({ ...item, quantity: { calculation } });
+      continue;
+    }
+    const reduction = singlePrice(following);
+    if (!consistent(following) || !reduction || charges[1] !== reduction
+      || Math.abs(following.bounds.left - calculation.bounds.left) > height(calculation)
+      || !/^-\d{1,5}[.,]\d{2}$/.test(reduction.text)) continue;
+    const saving = Number(reduction.text.slice(1).replace(/[.,]/, ""));
+    if (saving > 0 && saving < minor) {
+      result.push({ ...item, quantity: { calculation, possibleReduction: { name: following, price: reduction } } });
+    }
+  }
+  return result.length >= 3 ? result : [];
+}
+
 // A cut-off receipt can still have a clear column of item prices. This
 // path only locates photo strips for manual entry, never draft charges.
 function incompleteRows(native: NativeReceiptOcrResult, lines: Located[]) {
   if (lines.length !== native.lines.length || lines.some(l => totalLabel.test(labelText(l))
-    || previewLabel.test(labelText(l)) || /[$£]|\b(?:USD|GBP|PLN|SEK|DKK|CHF|CAD|AUD)\b/i.test(l.text))) return [];
+    || previewLabel.test(labelText(l)) || /£|\b(?:USD|GBP|PLN|SEK|DKK|CHF|CAD|AUD)\b/i.test(l.text)
+    || (l.text.includes("$") && !/^\$[A-Z]{2,} [^$]+$/.test(l.text)))) return [];
   const headers = lines.filter(l => /^(?:PREIS )?EUR$/.test(labelText(l)) && l.bounds.left > native.imageWidth / 2);
   const header = headers[0];
   if (!header || headers.length !== 1 || !consistent(header)) return [];
   const below = lines.filter(l => center(l) > center(header)).sort((a, b) => center(a) - center(b));
   const stop = below.findIndex(l => /^(?:SU[MNW]{1,2}E{1,2}|[TIL]OTAL|ZU ZAHLEN|GESAMT|ZA PLACILO|POSTEN|KARTENZAHLUNG|KREDITKARTE|STEUER|MWST|VAT|NETTO|BRUTTO|CASH|BAR|RUCKGELD)\b/i.test(labelText(l)));
   const body = stop < 0 ? below : below.slice(0, stop);
+  const quantities = quantityPhotoRows(body, header, native.imageWidth);
+  // A dollar-like letter in a product name must never enable ordinary rows.
+  if (lines.some(l => l.text.includes("$"))) return quantities;
   const pairs = pairColumns(body, native.imageWidth, undefined, "partial").filter(({ name, price }) =>
     taggedPrice.test(price.text) && Math.abs(price.bounds.left - header.bounds.left) < height(price) * 2
     && !promotion.test(labelText(name)) && !/pfand|leergut|rabatt|storno|preisänderung|neuer preis|coupon|bonus|sparen/i.test(name.text)
@@ -444,7 +506,7 @@ function incompleteRows(native: NativeReceiptOcrResult, lines: Located[]) {
     if (i - start >= 3) result.push(...pairs.slice(start, i));
     start = i;
   }
-  return result;
+  return [...result, ...quantities].sort((a, b) => center(a.name) - center(b.name));
 }
 
 // Partial matches are read-only. Require independent, reciprocal geometry
