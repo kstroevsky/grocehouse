@@ -961,13 +961,19 @@ test("native intake copies the selected file without releasing the picker URI", 
   assert.deepEqual(h.calls.releasedNormalizedReceiptSources, []);
 });
 
-test("failed native recovery exposes only verified names and image regions from the saved attempt", async () => {
+test("failed native recovery exposes only verified names and image regions from the saved attempt",
+  () => checkSavedRecovery(false));
+test("missing totals preserve source checks and expose only photo hints",
+  () => checkSavedRecovery(true));
+
+async function checkSavedRecovery(missingTotal: boolean) {
   const h = harness();
   const workflow = createReceiptIntakeWorkflow(h.runtime);
   const native = nativeReceiptResult();
   native.lines = [
-    ["Milk", 100, 400], ["1,88 A", 750, 400], ["Tea", 100, 520], ["2,49 A", 750, 520],
-    ["SUMME", 100, 1000], ["9,99", 750, 1000],
+    ["Milk", 100, 400], ["1,88 A", 750, 400], ["Tea", 100, 460], ["2,49 A", 750, 460],
+    ...(missingTotal ? [["EUR", 750, 300], ["Rice", 100, 520], ["2,49 A", 750, 520]] : [
+      ["SUMME", 100, 1000], ["9,99", 750, 1000]]),
   ].map(([text, left, top], i) => ({
     id: String(i), text: String(text), confidence: 0.6, corners: null, elements: [],
     bounds: { left: Number(left), top: Number(top), right: Number(left) + 150, bottom: Number(top) + 50 },
@@ -987,7 +993,8 @@ test("failed native recovery exposes only verified names and image regions from 
   h.setOperation(queued);
   const result = await workflow.checkManualRecovery();
   assert.equal(result?.purchaseDay, "2026-11-12");
-  assert.equal(result?.rows.length, 2);
+  assert.equal(result?.rows.length, missingTotal ? 3 : 2);
+  assert.equal(result?.missingTotal, missingTotal || undefined);
   assert.deepEqual(result?.rows[0], {
     sequence: 1, rawText: "Milk", unclearPrice: false,
     sourceRegion: { page: 0, x: 0.1, y: 0.2, width: 0.15, height: 0.025,
@@ -1011,4 +1018,4 @@ test("failed native recovery exposes only verified names and image regions from 
   assert.deepEqual(await workflow.checkManualRecovery(), { rows: [] });
   assert.deepEqual(h.calls.enqueued, []);
   assert.deepEqual(h.calls.replayed, []);
-});
+}

@@ -410,18 +410,51 @@ function orderedGuideRows(lines: Located[], width: number, total: NonNullable<Re
   return sum === total.minor ? pairs : undefined;
 }
 
+// A cut-off receipt can still have a clear column of item prices. This
+// path only locates photo strips for manual entry, never draft charges.
+function incompleteRows(native: NativeReceiptOcrResult, lines: Located[]) {
+  if (lines.length !== native.lines.length || lines.some(l => totalLabel.test(labelText(l))
+    || previewLabel.test(labelText(l)) || /[$£]|\b(?:USD|GBP|PLN|SEK|DKK|CHF|CAD|AUD)\b/i.test(l.text))) return [];
+  const headers = lines.filter(l => /^(?:PREIS )?EUR$/.test(labelText(l)) && l.bounds.left > native.imageWidth / 2);
+  const header = headers[0];
+  if (!header || headers.length !== 1 || !consistent(header)) return [];
+  const below = lines.filter(l => center(l) > center(header)).sort((a, b) => center(a) - center(b));
+  const stop = below.findIndex(l => /^(?:SU[MNW]{1,2}E{1,2}|[TIL]OTAL|ZU ZAHLEN|GESAMT|ZA PLACILO|POSTEN|KARTENZAHLUNG|KREDITKARTE|STEUER|MWST|VAT|NETTO|BRUTTO|CASH|BAR|RUCKGELD)\b/i.test(labelText(l)));
+  const body = stop < 0 ? below : below.slice(0, stop);
+  const pairs = pairColumns(body, native.imageWidth, undefined, "partial").filter(({ name, price }) =>
+    taggedPrice.test(price.text) && Math.abs(price.bounds.left - header.bounds.left) < height(price) * 2
+    && !promotion.test(labelText(name)) && !/pfand|leergut|rabatt|storno|preisänderung|neuer preis|coupon|bonus|sparen/i.test(name.text)
+    && !body.some(l => center(l) > center(price) && center(l) - center(price) < height(price) * 2
+      && (promotion.test(labelText(l)) || /^[-−]\s*\d/.test(l.text) || /preisänderung|rabatt|storno|preisvorteil/i.test(l.text))));
+  // Each hint must belong to a run of three or more independent rows.
+  const result: GuidePair[] = [];
+  let start = 0;
+  for (let i = 1; i <= pairs.length; i++) {
+    const prev = pairs[i - 1]!, next = pairs[i];
+    if (next) {
+      const scale = Math.min(height(prev.price), height(next.price));
+      const gap = center(next.price) - center(prev.price);
+      if (gap > scale * 0.6 && gap < scale * 2
+        && !body.some(l => center(l) > center(prev.price) + scale * 0.4
+          && center(l) < center(next.price) - scale * 0.4 && l !== prev.name && l !== next.name)
+        && Math.abs(prev.price.bounds.right - next.price.bounds.right) < scale
+        && Math.abs(prev.name.bounds.left - next.name.bounds.left) < scale
+        && Math.abs(gap - (center(next.name) - center(prev.name))) < scale * 0.4) continue;
+    }
+    if (i - start >= 3) result.push(...pairs.slice(start, i));
+    start = i;
+  }
+  return result;
+}
+
 // Partial matches are read-only. Require independent, reciprocal geometry
 // for each pair. A balanced sum cannot resolve a tie.
 export function readAndroidItemPairs(native: NativeReceiptOcrResult) {
   const total = readAndroidReceiptTotal(native, "preview");
-  if (!total) return [];
   const lines = native.lines.filter(located);
+  if (!total) return withPriceWarnings(incompleteRows(native, lines), lines, native.imageWidth);
   const ordered = lines.length === native.lines.length ? orderedGuideRows(lines, native.imageWidth, total) : undefined;
   const body = lines.filter(l => center(l) < total.label.bounds.top && l !== total.amount);
-  // Multiple unreadable cents in the same part of a column can also
-  // affect plausible-looking neighbours. This flag is for display only.
-  const damaged = body.filter(l => l.bounds.left > native.imageWidth / 2
-    && /^-?\d{1,5}[.,] ?\d[^\d\s.,%€] \*?[AB]$/i.test(l.text.trim()));
   // An extra preview label alone cannot distinguish purchases from a tax
   // table. Require complete coverage before using those additional layouts.
   if (!ordered && !readAndroidReceiptTotal(native)) return [];
@@ -440,6 +473,14 @@ export function readAndroidItemPairs(native: NativeReceiptOcrResult) {
     }
     pairs.sort((a, b) => center(a.name) - center(b.name));
   }
+  return withPriceWarnings(pairs, body, native.imageWidth);
+}
+
+function withPriceWarnings(pairs: GuidePair[], body: Located[], width: number) {
+  // Multiple unreadable cents in the same part of a column can also
+  // affect plausible-looking neighbours. This flag is for display only.
+  const damaged = body.filter(l => l.bounds.left > width / 2
+    && /^-?\d{1,5}[.,] ?\d[^\d\s.,%€] \*?[AB]$/i.test(l.text.trim()));
   return pairs.map(pair => {
     const price = pair.price;
     const nearby = damaged.filter(l => Math.abs(l.bounds.left - price.bounds.left) < height(price)
@@ -453,16 +494,16 @@ export function readAndroidItemPairs(native: NativeReceiptOcrResult) {
 
 // Complete blocks have an independent ordering check across every label
 // and charge. For fragments we also require agreement without projection.
-function pairColumns(body: Located[], width: number, totalMinor: number, mode: "partial" | "complete") {
+function pairColumns(body: Located[], width: number, totalMinor: number | undefined, mode: "partial" | "complete") {
   const prices = body.filter(l => {
     const minor = priceDigits(l);
-    return l.bounds.left > width / 2 && minor && minor < totalMinor;
+    return l.bounds.left > width / 2 && minor && (totalMinor === undefined || minor < totalMinor);
   });
   const left = body.filter(l => l.bounds.left < width / 2 && /\p{L}/u.test(l.text));
   const pairs = prices.flatMap(price => {
     const names = left.filter(l => l.bounds.right < price.bounds.left && alignedPrice(l, price));
     const name = names[0];
-    if (names.length !== 1 || !name || !consistent(name) || !/^\p{L}/u.test(name.text)
+    if (names.length !== 1 || !name || !consistent(name) || !(totalMinor === undefined ? /^(?:\d{4,6} )?\p{L}/u : /^\p{L}/u).test(name.text)
       || /[€£$%\[\]]|\d[.,]\d|\b(?:discount|rabatt|pfand|coupon|vat|tax|subtotal|total|summe|change|cash|card|eft|preisvorteil|posten|eur)\b/i.test(name.text)) return [];
     // A projected match can slip one row on a small, slanted image.
     // Reject it if the original boxes disagree or expose a second amount.

@@ -389,3 +389,27 @@ test("stacked price and loyalty reductions need distinct rows, matching savings 
     assert.equal(readAndroidSavings({ ...native, lines: [...native.lines, extra] }), undefined);
   }
 });
+
+test("missing totals allow only consecutive, independently paired photo hints", () => {
+  const header = box("EUR", 100, 760);
+  const items = [box("123456 Milk", 200, 80), box("1,99 A", 202, 760),
+    box("Tea", 248, 80), box("1,99 A", 250, 760), box("Bread", 296, 80), box("2,49 B", 298, 760)];
+  const native = page(header, ...items.slice().reverse());
+  const original = structuredClone(native);
+  assert.deepEqual(readAndroidItemPairs(native).map(p => [p.name.text, p.price.id]),
+    [["123456 Milk", "202-760"], ["Tea", "250-760"], ["Bread", "298-760"]]);
+  assert.equal(readAndroidReceiptTotal(native, "preview"), undefined);
+  assert.equal(reconstructAndroidPriceColumn(native), undefined);
+  assert.deepEqual(native, original);
+  for (const lines of [
+    items, [header, ...items.slice(2)], [header, ...items, box("EUR", 140, 760)],
+    [header, ...items, box("GBP", 40, 100)], [header, ...items, box("SUMME", 370, 90)],
+    [header, ...items, box("VAT", 155, 90)], [header, ...items, box("Other", 247, 230)],
+    [header, ...items, box("3,49 A", 251, 610)], [header, ...items, box("Lidl Plus Rabatt", 340, 90)],
+    [header, ...items, box("-0,20", 342, 760)],
+    ...["Pfand", "Storno", "Coupon", "Preisvorteil"].map(text =>
+      [header, ...items.slice(0, 2), box(text, 248, 80), ...items.slice(3)]),
+  ]) assert.deepEqual(readAndroidItemPairs(page(...lines)), [], lines.map(l => l.text).join(" "));
+  const damaged = page(header, ...items, box("2,4X A", 345, 760), box("1,4X A", 392, 760));
+  assert.deepEqual(readAndroidItemPairs(damaged).map(p => p.unclearPrice), [false, true, true]);
+});

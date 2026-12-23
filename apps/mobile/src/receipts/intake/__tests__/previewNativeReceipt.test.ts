@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { normalizeNativeReceiptOcr } from "@groceries/contracts";
+import { normalizeNativeReceiptOcr, readAndroidItemPairs } from "@groceries/contracts";
 import { buildReceiptDraftFromOcrResult } from "@groceries/domain";
 import type { NativeReceiptOcrLine, NativeReceiptOcrResult } from "../../../../modules/receipt-ocr";
 import { previewNativeReceipt, previewWithDepositCheck } from "../previewNativeReceipt";
@@ -345,4 +345,18 @@ test("the guide explains an item reduction once without creating a purchase row 
   assert.deepEqual(native, original);
   native.lines[3]!.text = "Basket Discounts:";
   assert.doesNotMatch(previewNativeReceipt(native, "basket").interpretation, /after discount/);
+});
+
+test("photo hints without a total never appear as provisional charges", () => {
+  const native = tiltedReceipt();
+  native.lines = [
+    line("header", "EUR", 800, 280),
+    line("a", "Milk", 200, 400), line("p1", "1,79 A", 800, 400),
+    line("b", "Tea", 200, 465), line("p2", "1,73 A", 800, 465),
+    line("c", "Tea", 200, 530), line("p3", "1,79 A", 800, 530),
+  ].map(row => ({ ...row, corners: null }));
+  assert.equal(readAndroidItemPairs(native).length, 3);
+  const preview = previewNativeReceipt(native, "test");
+  assert.deepEqual(preview.rows, []);
+  assert.doesNotMatch(preview.interpretation, /Possible item prices|1[.,]7[39]/);
 });

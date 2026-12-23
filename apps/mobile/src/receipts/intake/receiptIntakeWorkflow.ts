@@ -1,6 +1,6 @@
 import type { ReceiptLineCandidate } from "@groceries/domain";
 import { ReceiptIntakePendingError, type ReviewDraft, type ReceiptIntakeStatus } from "../../api";
-import { androidReceiptObservationSubmissionSchema, nativeReceiptCommandSchema, readAndroidItemPairs, readAndroidSavings } from "@groceries/contracts";
+import { androidReceiptObservationSubmissionSchema, nativeReceiptCommandSchema, readAndroidItemPairs, readAndroidReceiptTotal, readAndroidSavings } from "@groceries/contracts";
 import type { NativeReceiptOcrResult } from "../../../modules/receipt-ocr/src/ReceiptOcr.types";
 import type {
   ManualReceiptEvidence,
@@ -46,6 +46,7 @@ function recoveryEvidence(session: ReceiptSessionRow, image: OutboxRecord, intak
   }));
   const savings = readAndroidSavings(native);
   const check: ManualRecoveryCheck = { purchaseDay: saved.purchasedAt.slice(0, 10), rows };
+  if (rows.length && !readAndroidReceiptTotal(native, "preview")) check.missingTotal = true;
   if (savings) {
     const evidence = savings.kind === "basket"
       ? [savings.gross, ...savings.reductions, savings.paid]
@@ -65,6 +66,7 @@ type RecoveryStrip = Pick<ReceiptLineCandidate, "sequence" | "rawText" | "source
 
 export interface ManualRecoveryCheck {
   purchaseDay?: string;
+  missingTotal?: boolean;
   savings?: { kind: "basket" | "stack"; strips: RecoveryStrip[] };
   rows: (RecoveryStrip & { unclearPrice: boolean; discount?: RecoveryStrip })[];
 }

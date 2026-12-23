@@ -1411,3 +1411,35 @@ Guide APK SHA-256 was
 The ordinary-entry QA build succeeded with SHA-256
 `60879e907e2d25a7e1c54b740154946ce698da57bfe8fad1feb2227acbd8669f`.
 That separate build was not installed.
+
+## Manual photo matches without a readable total
+
+Replayed the same 248 development images from 66 countries plus four
+higher-resolution versions against a temporary API. All 252 outcomes
+matched the previous replay. Eight inputs were blocked, 237 required
+manual recovery and seven opened review. Attempts to confirm those
+unreviewed drafts were rejected. Purchases and stock lots remained zero.
+
+For the 233 failed intakes in the original set, replaying the saved
+submissions through manual recovery increased coverage from 26 images
+with 202 row matches to 49 images with 396. The 194 new matches came
+from 21 German images, one Slovenian image and one Austrian image.
+All fit the crop calculation at width 310. The four additional versions
+retained their previous ten matches in one image. Existing matches with
+a detected total were unchanged.
+
+A visual pass over the 194 new crops showed why manual checking matters.
+Some names retained product codes or misread letters. In one blurred
+row OCR reported 1.73 where the photo appeared to show 1.79. The
+guide only offers the name after the image loads. Quantities, paid
+amounts and the total start empty. These figures measure availability
+of photo hints on development inputs, not accuracy on unseen receipts.
+
+Contract, workflow, preview and rendered screen tests passed, including
+the missing-total warning, blank fields, image failure and mismatched
+evidence. The S22 Ultra was disconnected. The new guide has not been
+physically checked and cleanup of the prior isolated test app remains
+pending.
+
+The ordinary-entry ARM64 QA build succeeded with SHA-256
+`4115c4aa58037e151a73ef7c31033ac9e58e047dc23adf66bae9eda2c5f7b635`. It was not installed.

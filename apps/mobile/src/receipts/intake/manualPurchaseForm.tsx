@@ -122,6 +122,9 @@ export function ManualPurchaseForm(props: {
       <Text style={styles.label}>Paid total (EUR, optional for draft)</Text>
       <TextInput accessibilityLabel="Paid total" style={styles.amountInput} keyboardType="decimal-pad" value={printedTotal} onChangeText={setPrintedTotal} editable={!props.disabled} />
       <Text style={styles.note}>Enter the actual payment total if available. A total is required to complete the purchase in review.</Text>
+      {props.guide?.missingTotal ? (
+        <Text style={styles.warningText}>No verified total. These matches may omit items. Check each row and the total on the original receipt.</Text>
+      ) : null}
       {props.guide?.savings ? (
         <View style={styles.card}>
           <Text style={styles.strong}>{props.guide.savings.kind === "basket" ? "Basket savings" : "Two discounts on one item"}</Text>

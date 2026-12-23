@@ -5965,7 +5965,7 @@ test("failed receipt shows one photo match at a time and copies only a deliberat
     session, sourceAvailable: true, busy: false, databaseReady: true, message: null, error: null,
     onSubmitManual: jest.fn(), onRetryManual: jest.fn(), onAnalyze: jest.fn(), onTakePhoto: jest.fn(),
     onChooseImage: jest.fn(), onRestoreSource: jest.fn(), onBack: jest.fn(), onPreviewLocalOcr: jest.fn(),
-    onCheckManualRecovery: jest.fn(async () => ({ purchaseDay: "2025-01-03", rows })),
+    onCheckManualRecovery: jest.fn(async () => ({ purchaseDay: "2025-01-03", rows, missingTotal: true })),
   };
   const button = (name: string) => screen.getByRole("button", { name });
   const field = (name: string) => screen.getByLabelText(name);
@@ -5974,6 +5974,7 @@ test("failed receipt shows one photo match at a time and copies only a deliberat
   const view = render(<ReceiptIntakeScreen {...props} />);
   try {
     await act(async () => fireEvent.press(button("Enter failed receipt manually")));
+    expect(screen.getByText(/No verified total. These matches may omit items/)).toBeTruthy();
     for (const key of ["name", "quantity", "paid amount"]) expect(field("Item 1 " + key)).toHaveProp("value", "");
     expect(field("Purchase date and time")).toHaveProp("value", "2025-01-03 ");
     expect(field("Paid total")).toHaveProp("value", "");
