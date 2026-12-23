@@ -1503,3 +1503,29 @@ with physical screen verification still pending.
 
 The ordinary-entry ARM64 QA build succeeded with SHA-256
 `06d927d1a6754a0df7c78dc4a7b28820c5579a0b8edc84e356810f79754dfb34`. It was not installed.
+
+## Printed weight and price per kilogram in the manual guide
+
+Replaying the saved submissions for 237 failed intakes expanded six
+existing strips on five photos. Four German photos showed garlic,
+bananas and celeriac. A Finnish photo showed bananas at 0.466 kg ×
+€1.59/kg with a €0.74 charge and tomatoes at 0.394 kg × €3.99/kg with
+a €1.57 charge. Each expansion used the same printed charge already
+paired with the name. The counts of matches, discounts and usable
+crops on all 237 intakes were unchanged.
+
+Checked the bounds of all six names, charges and calculations at
+viewport widths 260, 310 and 380. Visual inspection of the original
+photo crops at width 310 found the highlighted charge beside the name
+and the calculation below. This checks the crop calculation on saved
+evidence. The S22 Ultra was disconnected, so actual display size and
+readability on the device remain unverified.
+
+Tests covered a mismatched rate, a competing line, a foreign rate,
+an unrelated footer without a box and an invalid crop. The rendered
+form retained the existing unit and blank quantity and paid amount
+after copying the name. No weight, rate or inferred unit entered the
+manual purchase command. The API and storage format were unchanged.
+
+The ordinary-entry ARM64 QA build succeeded with SHA-256
+`d81a5eab39f432d4633a03be80dda09beeb022ad5b0a5d93f387ad97511ff0d8`. It was not installed.

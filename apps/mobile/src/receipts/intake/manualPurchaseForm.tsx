@@ -45,6 +45,9 @@ function ReceiptRowGuide(props: {
       {row.unclearPrice ? (
         <Text accessibilityRole="alert" style={styles.warningText}>Nearby prices are hard to read. Check the last digit or skip this item.</Text>
       ) : null}
+      {row.weightRegion ? (
+        <Text style={styles.note}>Check the weight × price per kg below the name. If it belongs to this item, select kg and enter the printed weight. Check the highlighted charge separately from the price per kg.</Text>
+      ) : null}
       {row.checkQuantity ? (
         <Text style={styles.note}>Check the count × unit price below the name. The amount on the right covers all units.</Text>
       ) : null}

@@ -65,13 +65,15 @@ export function receiptPriceLayout(
   label: RecoveryCropRegion,
   price: RecoveryCropRegion,
   width: number,
+  weightRegion?: RecoveryCropRegion,
 ) {
-  if (![label, price].every((box) => box.x >= 0 && box.y >= 0 && box.width > 0 && box.height > 0
+  const boxes = weightRegion ? [label, price, weightRegion] : [label, price];
+  if (!boxes.every((box) => box.x >= 0 && box.y >= 0 && box.width > 0 && box.height > 0
     && box.x + box.width <= 1.000001 && box.y + box.height <= 1.000001)) return;
-  const left = Math.min(label.x, price.x);
-  const top = Math.min(label.y, price.y);
-  const right = Math.max(label.x + label.width, price.x + price.width);
-  const bottom = Math.max(label.y + label.height, price.y + price.height);
+  const left = Math.min(...boxes.map(box => box.x));
+  const top = Math.min(...boxes.map(box => box.y));
+  const right = Math.max(...boxes.map(box => box.x + box.width));
+  const bottom = Math.max(...boxes.map(box => box.y + box.height));
   const pad = Math.max(label.height, price.height) * 0.6;
   const horizontal = pad * image.height / image.width;
   const crop = recoveryCropLayout(image, {

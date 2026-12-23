@@ -1,6 +1,7 @@
 import type { ReceiptLineCandidate } from "@groceries/domain";
 import { ReceiptIntakePendingError, type ReviewDraft, type ReceiptIntakeStatus } from "../../api";
-import { androidReceiptObservationSubmissionSchema, nativeReceiptCommandSchema, readAndroidItemPairs, readAndroidReceiptTotal, readAndroidSavings } from "@groceries/contracts";
+import { androidReceiptObservationSubmissionSchema, nativeReceiptCommandSchema, readAndroidItemPairs, readAndroidReceiptTotal, readAndroidSavings, readKilogramRows } from "@groceries/contracts";
+import type { RecoveryCropRegion } from "./recoveryCrop";
 import type { NativeReceiptOcrResult } from "../../../modules/receipt-ocr/src/ReceiptOcr.types";
 import type {
   ManualReceiptEvidence,
@@ -54,18 +55,36 @@ function recoveryEvidence(session: ReceiptSessionRow, image: OutboxRecord, intak
     width: (box.right - box.left) / saved.imageWidth, height: (box.bottom - box.top) / saved.imageHeight,
   });
   const native = { ...saved, coordinateSystem: "mlkit-image-pixels" as const };
-  const rows = readAndroidItemPairs(native).map(({ name, price, unclearPrice, quantity, adjustment = quantity?.possibleReduction }, index) => ({
-    sequence: index + 1, rawText: name.text, unclearPrice,
-    sourceRegion: { ...region(name.bounds), price: region(price.bounds) },
-    ...(quantity && { checkQuantity: true }),
-    ...(adjustment && { discount: {
-      sequence: index + 1, rawText: adjustment.name.text,
-      sourceRegion: { ...region(adjustment.name.bounds), price: region(adjustment.price.bounds) },
-    } }),
-  }));
+  const pairs = readAndroidItemPairs(native);
+  const marker = nonEuroMarker(saved.lines);
+  const weights = pairs.length && !marker ? readKilogramRows(saved.lines) : [];
+  const rows = pairs.map(({ name, price, unclearPrice, quantity, adjustment = quantity?.possibleReduction }, index) => {
+    // Include a nearby calculation in the photo only. Never transfer OCR
+    // grams, rates or units to the editable purchase.
+    const weight = !quantity && !adjustment ? weights.find(w => w.currency === "EUR" && w.charge === price) : undefined;
+    const box = weight?.line.bounds;
+    const unit = weight?.unit?.bounds;
+    const adjacent = box && box.left >= name.bounds.left && box.left < name.bounds.right
+      && box.top >= name.bounds.top + (name.bounds.bottom - name.bounds.top) / 2
+      && !saved.lines.some(l => {
+        if (l === name || l === price || l === weight.line || l === weight.unit || !l.bounds) return false;
+        const center = (l.bounds.top + l.bounds.bottom) / 2;
+        return center > name.bounds.bottom && center < box.bottom;
+      });
+    return {
+      sequence: index + 1, rawText: name.text, unclearPrice,
+      sourceRegion: { ...region(name.bounds), price: region(price.bounds) },
+      ...(adjacent && { weightRegion: region({ ...box, right: unit?.right ?? box.right,
+        top: Math.min(box.top, unit?.top ?? box.top), bottom: Math.max(box.bottom, unit?.bottom ?? box.bottom) }) }),
+      ...(quantity && { checkQuantity: true }),
+      ...(adjustment && { discount: {
+        sequence: index + 1, rawText: adjustment.name.text,
+        sourceRegion: { ...region(adjustment.name.bounds), price: region(adjustment.price.bounds) },
+      } }),
+    };
+  });
   const savings = readAndroidSavings(native);
   const check: ManualRecoveryCheck = { purchaseDay: saved.purchasedAt.slice(0, 10), rows };
-  const marker = nonEuroMarker(saved.lines);
   if (marker) check.nonEuroMarker = marker;
   if (rows.length && !readAndroidReceiptTotal(native, "preview")) check.missingTotal = true;
   if (savings) {
@@ -90,7 +109,7 @@ export interface ManualRecoveryCheck {
   missingTotal?: boolean;
   nonEuroMarker?: string;
   savings?: { kind: "basket" | "stack"; strips: RecoveryStrip[] };
-  rows: (RecoveryStrip & { unclearPrice: boolean; checkQuantity?: boolean; discount?: RecoveryStrip })[];
+  rows: (RecoveryStrip & { unclearPrice: boolean; checkQuantity?: boolean; weightRegion?: RecoveryCropRegion; discount?: RecoveryStrip })[];
 }
 
 export interface ReceiptImageAsset {

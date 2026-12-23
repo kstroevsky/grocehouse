@@ -5963,7 +5963,8 @@ test("failed receipt shows one photo match at a time and copies only a deliberat
   const size = jest.spyOn(Image, "getSize").mockImplementation(async () => ({ width: 1000, height: 1600 }));
   const rows = ["Milk", "Tea"].map((rawText, i) => {
     const box = { page: 0, x: 0.1, y: 0.2 + i * 0.2, width: 0.3, height: 0.04 };
-    return { rawText, sequence: i + 1, unclearPrice: i === 1, sourceRegion: { ...box, price: { ...box, x: 0.7, width: 0.1 } } };
+    return { rawText, sequence: i + 1, unclearPrice: i === 1,
+      weightRegion: i === 1 ? { ...box, y: box.y + 0.05, width: 0.5 } : undefined, sourceRegion: { ...box, price: { ...box, x: 0.7, width: 0.1 } } };
   });
   const session = receiptSessionForRender();
   const props = {
@@ -5983,12 +5984,14 @@ test("failed receipt shows one photo match at a time and copies only a deliberat
     for (const key of ["name", "quantity", "paid amount"]) expect(field("Item 1 " + key)).toHaveProp("value", "");
     expect(field("Purchase date and time")).toHaveProp("value", "2025-01-03 ");
     expect(field("Paid total")).toHaveProp("value", "");
+    expect(screen.queryByText(/Check the weight × price per kg/)).toBeNull();
     expect(button("Previous receipt match")).toBeDisabled();
     layout();
     expect(screen.queryByText(/Use name/)).toBeNull();
     fireEvent(field("Receipt image for row 1, Milk"), "error");
     expect(screen.queryByText(/Use name/)).toBeNull();
     await act(async () => fireEvent.press(button("Next receipt match")));
+    expect(screen.getByText(/Check the weight × price per kg/)).toBeTruthy();
     expect(button("Next receipt match")).toBeDisabled();
     layout();
     expect(screen.queryByText(/Use name/)).toBeNull();
@@ -6008,6 +6011,7 @@ test("failed receipt shows one photo match at a time and copies only a deliberat
     fireEvent.changeText(field("Item 1 name"), "");
     fireEvent.press(button("Use name “Tea”"));
     expect(field("Item 1 name")).toHaveProp("value", "Tea");
+    expect(screen.getByText("Unit: piece")).toBeTruthy();
     expect(field("Item 1 quantity")).toHaveProp("value", "");
     expect(field("Item 1 paid amount")).toHaveProp("value", "");
     fireEvent.changeText(field("Store name"), "Market");

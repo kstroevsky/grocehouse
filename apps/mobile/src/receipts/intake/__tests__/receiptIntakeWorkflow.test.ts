@@ -975,7 +975,14 @@ test("manual recovery warns on foreign price evidence without treating product t
   ] as const) await checkSavedRecovery(false, text, marker);
 });
 
-async function checkSavedRecovery(missingTotal: boolean, text?: string, marker?: string) {
+test("manual weight checks expose the printed formula region only for an unambiguous EUR charge", async () => {
+  for (const kind of ["match", "wrong rate", "intervening row", "foreign"] as const) {
+    await checkSavedRecovery(false, undefined, undefined, kind);
+  }
+});
+
+async function checkSavedRecovery(missingTotal: boolean, text?: string, marker?: string,
+  weight?: "match" | "wrong rate" | "intervening row" | "foreign") {
   const h = harness();
   const workflow = createReceiptIntakeWorkflow(h.runtime);
   const native = nativeReceiptResult();
@@ -988,6 +995,19 @@ async function checkSavedRecovery(missingTotal: boolean, text?: string, marker?:
     id: String(i), text: String(text), confidence: 0.6, corners: null, elements: [],
     bounds: { left: Number(left), top: Number(top), right: Number(left) + 150, bottom: Number(top) + 50 },
   }));
+  if (weight) {
+    const formula = ["0,500", "kg", "x", weight === "wrong rate" ? "5,00" : "4,98", weight === "foreign" ? "SEK/kg" : "EUR/kg"];
+    const elements = formula.map((text, i) => ({
+      id: "part-" + i, text, confidence: 1, corners: null,
+      bounds: { left: 140 + i * 90, right: 220 + i * 90, top: 520, bottom: 570 },
+    }));
+    native.lines.push({ id: "formula", text: formula.join(" "), elements, confidence: 1, corners: null,
+      bounds: { left: 140, right: 580, top: 520, bottom: 570 } });
+    if (weight === "intervening row") native.lines.push({ ...native.lines[0]!, id: "extra", text: "Other",
+      bounds: { left: 80, right: 135, top: 520, bottom: 565 } });
+    native.lines.push({ ...native.lines[0]!, id: "footer", text: "Card", bounds: null });
+    if (weight === "foreign") marker = "SEK";
+  }
   const saved = createNativeReceiptSubmission({
     native, intakeId: "session-a", purchaseDay: "2026-11-12", sourceContentType: "image/jpeg",
     sourceSizeBytes: 123, sourceSha256: "a".repeat(64),
@@ -1005,6 +1025,8 @@ async function checkSavedRecovery(missingTotal: boolean, text?: string, marker?:
   assert.equal(result?.purchaseDay, "2026-11-12");
   assert.equal(result?.rows.length, missingTotal ? 3 : 2);
   assert.equal(result?.missingTotal, missingTotal || undefined);
+  assert.deepEqual(result?.rows[1]?.weightRegion, weight === "match"
+    ? { page: 0, x: 0.14, y: 0.26, width: 0.44, height: 0.025 } : undefined);
   assert.equal(result?.nonEuroMarker, marker, text);
   assert.deepEqual(result?.rows[0], {
     sequence: 1, rawText: "Milk", unclearPrice: false,

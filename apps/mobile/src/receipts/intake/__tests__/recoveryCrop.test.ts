@@ -126,3 +126,15 @@ test("price magnification centers the original digits and leaves room for a fain
     }
   }
 });
+
+test("the weight line expands the photo without moving the highlight off the charge", () => {
+  const size = { width: 1000, height: 2000 };
+  const name = { x: 0.1, y: 0.2, width: 0.3, height: 0.025 };
+  const price = { ...name, x: 0.75, width: 0.15 };
+  const weight = { ...name, x: 0.15, y: 0.23, width: 0.5 };
+  const { crop, highlight } = receiptPriceLayout(size, name, price, 310, weight)!;
+  assert.ok(crop.imageTop + (weight.y + weight.height) * crop.imageHeight <= crop.viewportHeight);
+  assert.equal(highlight.top + 3, crop.imageTop + price.y * crop.imageHeight);
+  assert.equal(highlight.left + 3, crop.imageLeft + price.x * crop.imageWidth);
+  assert.equal(receiptPriceLayout(size, name, price, 310, { ...weight, y: 1 }), undefined);
+});

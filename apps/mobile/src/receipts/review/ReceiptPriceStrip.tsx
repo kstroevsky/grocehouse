@@ -3,11 +3,11 @@ import { Image, Text, View } from "react-native";
 import type { ReceiptLineCandidate } from "@groceries/domain";
 import { styles } from "../../ui/appStyles";
 import { SmallButton } from "../../ui/appControls";
-import { priceDetailLayout, receiptPriceLayout } from "../intake/recoveryCrop";
+import { priceDetailLayout, receiptPriceLayout, type RecoveryCropRegion } from "../intake/recoveryCrop";
 
 export function ReceiptPriceStrip({ uri, line, onReady, discount = false, initiallyEnlarged = false }: {
   uri: string;
-  line: Pick<ReceiptLineCandidate, "sequence" | "rawText" | "sourceRegion">;
+  line: Pick<ReceiptLineCandidate, "sequence" | "rawText" | "sourceRegion"> & { weightRegion?: RecoveryCropRegion };
   discount?: boolean;
   initiallyEnlarged?: boolean;
   onReady?(ready: boolean): void;
@@ -26,7 +26,7 @@ export function ReceiptPriceStrip({ uri, line, onReady, discount = false, initia
 
   const region = line.sourceRegion;
   if (!region?.price || region.page !== 0 || region.price.page !== 0) return null;
-  const layout = size && width > 0 ? receiptPriceLayout(size, region, region.price, width) : undefined;
+  const layout = size && width > 0 ? receiptPriceLayout(size, region, region.price, width, line.weightRegion) : undefined;
   const detail = layout && priceDetailLayout(layout.crop, region.price, width);
   return (
     <View onLayout={(event) => setWidth(event.nativeEvent.layout.width)} style={{ marginVertical: 8 }}>
