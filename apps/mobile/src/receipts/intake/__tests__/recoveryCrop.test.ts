@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { recoveryCropLayout, receiptPriceLayout } from "../recoveryCrop.js";
+import { recoveryCropLayout, receiptPriceLayout, priceDetailLayout } from "../recoveryCrop.js";
 
 test("recovery crop maps a detector region onto the retained image", () => {
   const layout = recoveryCropLayout(
@@ -97,4 +97,32 @@ test("the receipt strip includes the label and the paired amount at different he
   assert.equal(receiptPriceLayout(size, label, { ...price, x: 0.98 }, 320), undefined);
   assert.equal(receiptPriceLayout(size, label, { ...price, y: NaN }, 320), undefined);
   assert.equal(receiptPriceLayout(size, label, price, 0), undefined);
+});
+
+test("price magnification centers the original digits and leaves room for a faint sign", () => {
+  const size = { width: 2736, height: 3648 };
+  const label = { x: 0.18, y: 0.3, width: 0.24, height: 0.018 };
+  for (const width of [240, 310, 700]) {
+    for (const price of [
+      { x: 0.7, y: 0.29, width: 0.062, height: 0.019 },
+      { x: 0.94, y: 0.31, width: 0.06, height: 0.02 },
+    ]) {
+      const { crop } = receiptPriceLayout(size, label, price, width)!;
+      const zoom = priceDetailLayout(crop, price, width)!;
+      assert.ok(zoom.scale > 1 && zoom.scale <= 5);
+      assert.ok(zoom.viewportWidth <= width + 1e-6 && zoom.viewportHeight <= 132.000001);
+      const project = (v: number, size: number, offset: number) =>
+        offset + size / 2 + (v - 0.5) * size * zoom.scale;
+      const left = project(price.x, crop.imageWidth, zoom.left);
+      const right = project(price.x + price.width, crop.imageWidth, zoom.left);
+      const top = project(price.y, crop.imageHeight, zoom.top);
+      const bottom = project(price.y + price.height, crop.imageHeight, zoom.top);
+      assert.ok(left > 0 && right < zoom.viewportWidth && top > 0 && bottom < zoom.viewportHeight);
+      assert.ok(Math.abs(left + right - zoom.viewportWidth) < 1e-6);
+      assert.ok(Math.abs(top + bottom - zoom.viewportHeight) < 1e-6);
+      assert.ok(left >= (bottom - top) / 2 - 1e-6);
+      assert.equal(priceDetailLayout(crop, price, 0), undefined);
+      assert.equal(priceDetailLayout(crop, { ...price, width: 0 }, width), undefined);
+    }
+  }
 });

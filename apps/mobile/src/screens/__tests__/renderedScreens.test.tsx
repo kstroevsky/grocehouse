@@ -5912,6 +5912,12 @@ test("repeated prices require distinct loaded evidence and explicit checks on th
       return boxes;
     }
     const boxes = await openPrices();
+    fireEvent.press(button("Enlarge price for row 2"));
+    expect(screen.getByLabelText("Enlarged price for row 2")).toBeTruthy();
+    expect(screen.getByLabelText("Receipt image for row 2, Bread")).toBeTruthy();
+    expect(button("Verify 0 selected prices")).toBeDisabled();
+    fireEvent.press(button("Hide enlarged price for row 2"));
+    expect(screen.queryByLabelText("Enlarged price for row 2")).toBeNull();
     fireEvent.press(boxes[0]!);
     expect(button("Verify 1 selected prices")).toBeDisabled();
     fireEvent.press(boxes[1]!);
@@ -5980,6 +5986,15 @@ test("failed receipt shows one photo match at a time and copies only a deliberat
     expect(button("Next receipt match")).toBeDisabled();
     layout();
     expect(screen.queryByText(/Use name/)).toBeNull();
+    expect(screen.queryByText("Enlarge price")).toBeNull();
+    fireEvent(field("Receipt image for row 2, Tea"), "load");
+    fireEvent.press(button("Enlarge price for row 2"));
+    expect(field("Enlarged price for row 2").props.source).toEqual({ uri: session.source_uri });
+    expect(field("Item 1 paid amount")).toHaveProp("value", "");
+    await act(async () => fireEvent.press(button("Previous receipt match")));
+    expect(screen.queryByLabelText("Enlarged price for row 2")).toBeNull();
+    await act(async () => fireEvent.press(button("Next receipt match")));
+    layout();
     fireEvent(field("Receipt image for row 2, Tea"), "load");
     fireEvent.changeText(field("Item 1 name"), "Edited name");
     expect(screen.queryByText(/Use name/)).toBeNull();

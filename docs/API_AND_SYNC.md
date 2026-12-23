@@ -234,6 +234,8 @@ New Android reviews include optional `sourceRegion.price` when the parser paired
 
 The review screen can jump to the first held row. Its image strip highlights the OCR pairing for visual comparison. The strip changes when the reviewed draft changes, without saving an edit, selecting a product or confirming a purchase. It is a display aid only. Check the original receipt if the highlighted price looks wrong.
 
+When a price strip has loaded and there is room to magnify it, **Enlarge price** shows a second view of the same pixels. The original row remains visible. Switching the selected row closes the enlargement. This display action never invokes recognition, changes a field, checks a price or submits a request.
+
 ## Signed-in Android startup while offline
 
 `GET /session` returns the authenticated household and member plus an additive

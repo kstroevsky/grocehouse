@@ -1121,3 +1121,27 @@ The isolated arm64 crop harness used these SHA-256 values in run order.
 
 The harness and tunnel were removed. The native change requires a new
 Android binary. It does not change submission versions or persisted data.
+
+### Enlarged price on S22 Ultra
+
+The review strip now offers an optional enlargement after its image
+loads. It uses the original price box with space around the edges for
+faint signs. The close-up is bounded to five times the strip scale and
+keeps the original row visible. It has no connection to recognition,
+price editing or approval.
+
+An isolated arm64 release harness supplied the faded original instead of
+the gallery picker. The ordinary submission and manual recovery flow
+ran with diagnostic preview disabled. On the first and second suggested
+rows, the enlarged digits matched the highlighted region. Switching
+rows closed the previous enlargement. The faded stroke remained ambiguous
+even at higher magnification. The disposable API recorded one upload,
+one attempt, no drafts, purchases or stock lots. The harness and USB
+tunnel were removed. The repeated-price checkbox behavior was tested
+in the component suite, not in this physical run.
+
+The device harness APK SHA-256 was
+`e024905d9e3e9908e011ce11fd5e5f5ce1441b458eb5768735662bd07b38fda2`.
+The ordinary-entry QA release also built successfully with SHA-256
+`e6bf8534e81eba54d0f5e7837b2d1de8b723c8ac3e7103996d6e8699c9a43be5`.
+That separate build was not installed.
