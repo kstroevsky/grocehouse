@@ -5958,7 +5958,7 @@ test("failed receipt shows one photo match at a time and copies only a deliberat
   const size = jest.spyOn(Image, "getSize").mockImplementation(async () => ({ width: 1000, height: 1600 }));
   const rows = ["Milk", "Tea"].map((rawText, i) => {
     const box = { page: 0, x: 0.1, y: 0.2 + i * 0.2, width: 0.3, height: 0.04 };
-    return { rawText, sequence: i + 1, sourceRegion: { ...box, price: { ...box, x: 0.7, width: 0.1 } } };
+    return { rawText, sequence: i + 1, unclearPrice: i === 1, sourceRegion: { ...box, price: { ...box, x: 0.7, width: 0.1 } } };
   });
   const session = receiptSessionForRender();
   const props = {
@@ -5987,8 +5987,9 @@ test("failed receipt shows one photo match at a time and copies only a deliberat
     layout();
     expect(screen.queryByText(/Use name/)).toBeNull();
     expect(screen.queryByText("Enlarge price")).toBeNull();
+    expect(screen.getByText(/Nearby prices are hard to read/)).toBeTruthy();
+    expect(screen.queryByLabelText("Enlarged price for row 2")).toBeNull();
     fireEvent(field("Receipt image for row 2, Tea"), "load");
-    fireEvent.press(button("Enlarge price for row 2"));
     expect(field("Enlarged price for row 2").props.source).toEqual({ uri: session.source_uri });
     expect(field("Item 1 paid amount")).toHaveProp("value", "");
     await act(async () => fireEvent.press(button("Previous receipt match")));

@@ -228,6 +228,8 @@ After the server reports a failed native intake, the mobile app can show a row f
 
 The guide reuses the saved observations without another recognition request. Only the name and normalized image boxes reach the row guide. After the photo strip loads, the user can explicitly copy the name into an empty field. Guided items start with empty quantities and paid amounts. The guide never fills those fields or the printed total. It does not convert currency or add a new item. Normal manual entry, validation, durable submission, server reconciliation and separate confirmation remain in effect. Missing evidence disables the guide. A mismatched local image still blocks recovery under the existing source check.
 
+When two distinct nearby amounts in the same column have an unreadable final digit before an A/B tax tag, the partial-match preview replaces the suggested number with a prompt to check the photo. The manual guide warns the user and opens the existing enlargement when the strip loads and the viewport permits it. The user can collapse it. This local warning keeps the printed order, adds no recognition call and does not change the stored evidence, draft eligibility or confirmation rules. An unflagged row still requires manual checking.
+
 ### Comparing a price with the retained image
 
 New Android reviews include optional `sourceRegion.price` when the parser paired a single price box with the label. Both boxes use normalized top-left display coordinates on the original page. They are stored together in the existing candidate JSON. Older label-only rows and split charge groups still use the full image. The model extraction request does not ask an inference service to generate these coordinates.

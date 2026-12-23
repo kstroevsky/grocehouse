@@ -154,7 +154,19 @@ export function readAndroidItemPairs(native: NativeReceiptOcrResult) {
   const total = readAndroidReceiptTotal(native);
   if (!total) return [];
   const body = native.lines.filter(located).filter(l => center(l) < total.label.bounds.top && l !== total.amount);
-  return pairColumns(body, native.imageWidth, total.minor, "partial");
+  // Multiple unreadable cents in the same part of a column can also
+  // affect plausible-looking neighbours. This flag is for display only.
+  const damaged = body.filter(l => l.bounds.left > native.imageWidth / 2
+    && /^-?\d{1,5}[.,] ?\d[^\d\s.,%€] \*?[AB]$/i.test(l.text.trim()));
+  return pairColumns(body, native.imageWidth, total.minor, "partial").map(pair => {
+    const price = pair.price;
+    const nearby = damaged.filter(l => Math.abs(l.bounds.left - price.bounds.left) < height(price)
+      && Math.abs(center(l) - center(price)) <= 4 * height(price));
+    // Duplicate detections on one printed row must not trigger the warning.
+    const unclearPrice = nearby.length >= 2 && Math.min(...nearby.map(l => l.bounds.bottom))
+      <= Math.max(...nearby.map(l => l.bounds.top));
+    return { ...pair, unclearPrice };
+  });
 }
 
 // Complete blocks have an independent ordering check across every label

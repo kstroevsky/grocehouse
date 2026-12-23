@@ -41,7 +41,10 @@ function ReceiptRowGuide(props: {
   return (
     <View>
       <Text style={styles.strong}>Possible match {props.index + 1} of {props.guide.rows.length}</Text>
-      <ReceiptPriceStrip uri={props.guide.uri} line={row} onReady={setLoaded} />
+      {row.unclearPrice ? (
+        <Text accessibilityRole="alert" style={styles.warningText}>Nearby prices are hard to read. Check the last digit or skip this item.</Text>
+      ) : null}
+      <ReceiptPriceStrip uri={props.guide.uri} line={row} onReady={setLoaded} initiallyEnlarged={row.unclearPrice} />
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
         <SmallButton label="Previous receipt match" text="Previous" disabled={props.disabled || props.index === 0}
           onPress={() => props.onSelect(props.index - 1)} />

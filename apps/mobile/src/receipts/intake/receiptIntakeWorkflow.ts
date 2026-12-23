@@ -35,8 +35,8 @@ function recoveryEvidence(session: ReceiptSessionRow, image: OutboxRecord, intak
     page: 0, x: box.left / saved.imageWidth, y: box.top / saved.imageHeight,
     width: (box.right - box.left) / saved.imageWidth, height: (box.bottom - box.top) / saved.imageHeight,
   });
-  const rows = readAndroidItemPairs({ ...saved, coordinateSystem: "mlkit-image-pixels" }).map(({ name, price }, index) => ({
-    sequence: index + 1, rawText: name.text,
+  const rows = readAndroidItemPairs({ ...saved, coordinateSystem: "mlkit-image-pixels" }).map(({ name, price, unclearPrice }, index) => ({
+    sequence: index + 1, rawText: name.text, unclearPrice,
     sourceRegion: { ...region(name.bounds), price: region(price.bounds) },
   }));
   return { purchaseDay: saved.purchasedAt.slice(0, 10), rows };
@@ -44,7 +44,7 @@ function recoveryEvidence(session: ReceiptSessionRow, image: OutboxRecord, intak
 
 export interface ManualRecoveryCheck {
   purchaseDay?: string;
-  rows: Pick<ReceiptLineCandidate, "sequence" | "rawText" | "sourceRegion">[];
+  rows: (Pick<ReceiptLineCandidate, "sequence" | "rawText" | "sourceRegion"> & { unclearPrice: boolean })[];
 }
 
 export interface ReceiptImageAsset {

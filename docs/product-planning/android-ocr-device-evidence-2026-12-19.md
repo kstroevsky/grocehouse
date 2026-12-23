@@ -1145,3 +1145,43 @@ The device harness APK SHA-256 was
 The ordinary-entry QA release also built successfully with SHA-256
 `e6bf8534e81eba54d0f5e7837b2d1de8b723c8ac3e7103996d6e8699c9a43be5`.
 That separate build was not installed.
+
+## Warning about unclear final digits, December 23
+
+In the 248-image development replay, the partial matcher returned the
+same 167 label and price pairs in the same order, with unchanged text,
+amounts and boxes. The detector looks for a nonnumeric last cent before
+an A/B tax suffix on two vertically distinct lines, each within four
+price-box heights vertically and one height horizontally of a candidate.
+This is a local cue about readability. It cannot determine the missing
+digit. The QA summary withholds the suspect price, while the original
+observation remains available for diagnostics.
+
+The five known errors on the faded German receipt all triggered the
+warning. None of the 46 clearer control prices did. A comparison rule
+using a minimum line or numeric element confidence below 0.70 would
+also have flagged the five errors and 14 controls. The 51 examples
+were selected during development. All five errors came from one
+receipt. The other 116 pairs lacked independent reference labels.
+These results do not establish precision or recall on new receipts.
+
+Reconstructing the 228 manual recoveries preserved all 150 guided
+matches on 24 images. Only the five matches on the faded receipt
+were flagged. Comparing the complete API replay records across all
+248 inputs found no changes. The disposable API retained 235 attempts
+and seven drafts, with no purchases or lots.
+
+The S22 Ultra used the faded image in an isolated app with the picker
+replaced by private fixture selection and diagnostic preview disabled.
+After one failed analysis, manual recovery opened the first enlarged
+price with a warning. Closing it and advancing to the next match
+displayed the second warning and its own enlarged price. The item
+name, quantity and amount stayed empty. The API recorded one attempt,
+zero drafts, zero purchases and zero lots. No manual submission or
+purchase approval was exercised. The package and tunnel were removed.
+
+The arm64 harness APK SHA-256 was
+`1589bc3bc57c69f375b986ff4aba4916788a0e824fc19bc09116ad3bae5d0c77`.
+The separate ordinary-entry QA release built with SHA-256
+`d058f9a714680236bc2620a96d5b67e007d5aa6669b2c5c4c92779ea215f700a`
+and was not installed.

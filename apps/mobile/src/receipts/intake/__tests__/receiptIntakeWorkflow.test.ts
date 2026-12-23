@@ -989,7 +989,7 @@ test("failed native recovery exposes only verified names and image regions from 
   assert.equal(result?.purchaseDay, "2026-11-12");
   assert.equal(result?.rows.length, 2);
   assert.deepEqual(result?.rows[0], {
-    sequence: 1, rawText: "Milk",
+    sequence: 1, rawText: "Milk", unclearPrice: false,
     sourceRegion: { page: 0, x: 0.1, y: 0.2, width: 0.15, height: 0.025,
       price: { page: 0, x: 0.75, y: 0.2, width: 0.15, height: 0.025 } },
   });

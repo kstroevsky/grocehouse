@@ -133,3 +133,27 @@ test("a balanced sum cannot rescue crossed or competing item rows", () => {
   native.lines[10]!.text = "3,76";
   assert.equal(taggedEuroColumn(native), undefined);
 });
+
+test("only distinct damaged price rows in the same local column warn about an otherwise valid price", () => {
+  const clean = [
+    box("Milk", 300, 100), box("1,88 A", 300, 750),
+    box("Tea", 650, 100), box("2,49 B", 650, 750),
+    box("Total", 760, 100), box("9,99", 760, 750),
+  ];
+  const first = box("0,9$ A", 225, 750);
+  const second = box("2,8E *B", 375, 755);
+  const input = page(...clean, first, second);
+  const original = structuredClone(input);
+  assert.deepEqual(readAndroidItemPairs(input).map(({ name, minor, unclearPrice }) =>
+    [name.text, minor, unclearPrice]), [["Milk", 188, true], ["Tea", 249, false]]);
+  assert.deepEqual(input, original);
+  for (const extra of [
+    box("2,8E A", 226, 754), // duplicate on the same row
+    box("2,8E A", 375, 580), // another column
+    box("2,8E A", 460, 750), // outside the local window
+    box("2,89 A", 375, 750), box("2,8% A", 375, 750), box("2,8€ A", 375, 750),
+  ]) {
+    const pairs = readAndroidItemPairs(page(...clean, first, extra));
+    assert.deepEqual(pairs.map(p => p.unclearPrice), [false, false]);
+  }
+});

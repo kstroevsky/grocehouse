@@ -297,3 +297,19 @@ test("partial international pairs appear as checks only and leave missing items 
   native.lines.push({ ...line("extra", "Other", 300, 405), corners: null });
   assert.doesNotMatch(previewNativeReceipt(native, "ambiguous").interpretation, /Possible item prices/);
 });
+
+test("partial preview hides suspect digits without inventing a replacement or dropping the name", () => {
+  const native = tiltedReceipt();
+  native.lines = [
+    line("a", "Milk", 150, 400), line("one", "1,88 A", 800, 400),
+    line("b", "Tea", 150, 850), line("two", "2,49 B", 800, 850),
+    line("broken", "0,9$ A", 800, 300), line("broken2", "2,8E A", 800, 510),
+    line("sum", "Total", 150, 1100), line("total", "9,99", 800, 1100),
+  ].map(row => ({ ...row, corners: null }));
+  const original = structuredClone(native);
+  const preview = previewNativeReceipt(native, "uncertain");
+  assert.match(preview.interpretation, /Milk · Check price on photo\nTea · 2,49 B/);
+  assert.doesNotMatch(preview.interpretation, /1,88|1,89/);
+  assert.deepEqual(preview.rows, []);
+  assert.deepEqual(native, original);
+});

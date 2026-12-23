@@ -15,7 +15,7 @@ export function previewNativeReceipt(native: NativeReceiptOcrResult, sessionId: 
     const pairs = readAndroidItemPairs(native);
     if (pairs.length) {
       interpretation += "\nPossible item prices to check (read-only)\n"
-        + pairs.map(({ name, price }) => name.text + " · " + price.text).join("\n");
+        + pairs.map(({ name, price, unclearPrice }) => name.text + " · " + (unclearPrice ? "Check price on photo" : price.text)).join("\n");
     }
   }
   if (checks.length) interpretation += "\nWeight calculations to check (read-only)\n" + checks.join("\n");

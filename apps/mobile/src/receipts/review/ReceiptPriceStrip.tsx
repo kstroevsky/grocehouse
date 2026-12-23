@@ -5,7 +5,12 @@ import { styles } from "../../ui/appStyles";
 import { SmallButton } from "../../ui/appControls";
 import { priceDetailLayout, receiptPriceLayout } from "../intake/recoveryCrop";
 
-export function ReceiptPriceStrip({ uri, line, onReady }: { uri: string; line: Pick<ReceiptLineCandidate, "sequence" | "rawText" | "sourceRegion">; onReady?(ready: boolean): void }) {
+export function ReceiptPriceStrip({ uri, line, onReady, initiallyEnlarged = false }: {
+  uri: string;
+  line: Pick<ReceiptLineCandidate, "sequence" | "rawText" | "sourceRegion">;
+  initiallyEnlarged?: boolean;
+  onReady?(ready: boolean): void;
+}) {
   const [width, setWidth] = useState(0);
   const [size, setSize] = useState<{ width: number; height: number }>();
   const [loaded, setLoaded] = useState(false);
@@ -45,7 +50,7 @@ export function ReceiptPriceStrip({ uri, line, onReady }: { uri: string; line: P
           </View>
           {loaded && detail ? (
             <PriceDetail key={JSON.stringify([uri, line.sequence, region.price])} uri={uri}
-              sequence={line.sequence} crop={layout.crop} detail={detail} />
+              sequence={line.sequence} crop={layout.crop} detail={detail} initiallyEnlarged={initiallyEnlarged} />
           ) : null}
         </View>
       ) : <Text style={styles.note}>Loading receipt image…</Text>}
@@ -53,13 +58,14 @@ export function ReceiptPriceStrip({ uri, line, onReady }: { uri: string; line: P
   );
 }
 
-function PriceDetail({ uri, sequence, crop, detail }: {
+function PriceDetail({ uri, sequence, crop, detail, initiallyEnlarged }: {
+  initiallyEnlarged: boolean;
   uri: string;
   sequence: number;
   crop: { imageWidth: number; imageHeight: number };
   detail: NonNullable<ReturnType<typeof priceDetailLayout>>;
 }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(initiallyEnlarged);
   const [failed, setFailed] = useState(false);
   const label = open ? "Hide enlarged price" : "Enlarge price";
   if (failed) return <Text style={styles.note}>Could not enlarge this price. Check the original receipt.</Text>;
