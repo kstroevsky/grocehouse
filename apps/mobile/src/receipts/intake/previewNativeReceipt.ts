@@ -1,4 +1,4 @@
-import { requiresTotalLayout, readAndroidReceiptTotal, isKilogramCalculation, readKilogramRows, isPieceContinuation, normalizeNativeReceiptOcr, reconstructAndroidPriceColumn } from "@groceries/contracts";
+import { requiresTaggedEuroColumn, readAndroidItemPairs, requiresTotalLayout, readAndroidReceiptTotal, isKilogramCalculation, readKilogramRows, isPieceContinuation, normalizeNativeReceiptOcr, reconstructAndroidPriceColumn } from "@groceries/contracts";
 import { previewReceiptPriceColumn, buildReceiptDraftFromOcrResult, isSuspectedReceiptDeposit, type ReceiptLineCandidate } from "@groceries/domain";
 import type { NativeReceiptOcrResult } from "../../../modules/receipt-ocr";
 import { euro, quantity } from "../../ui/displayFormatting";
@@ -12,6 +12,11 @@ export function previewNativeReceipt(native: NativeReceiptOcrResult, sessionId: 
   let interpretation = preview.interpretation;
   if (total && !preview.rows.length) {
     interpretation += "\nCheck printed total: " + (total.minor / 100).toFixed(2) + " " + (total.currency ?? "(currency unknown)");
+    const pairs = readAndroidItemPairs(native);
+    if (pairs.length) {
+      interpretation += "\nPossible item prices to check (read-only)\n"
+        + pairs.map(({ name, price }) => name.text + " · " + price.text).join("\n");
+    }
   }
   if (checks.length) interpretation += "\nWeight calculations to check (read-only)\n" + checks.join("\n");
   return { ...preview, interpretation };
@@ -24,7 +29,7 @@ function previewPurchaseRows(native: NativeReceiptOcrResult, sessionId: string) 
   let lines: Pick<ReceiptLineCandidate, "sequence" | "rawText" | "role" | "paidAmount" | "acquisitionQuantity">[];
   let status = interpreted.issues.length ? "manual recovery required" : "explicit review required";
   try {
-    if (requiresTotalLayout(native.lines)) throw new Error("Check receipt layout and currency");
+    if (requiresTotalLayout(native.lines) || requiresTaggedEuroColumn(native.lines)) throw new Error("Check receipt layout and currency");
     if (native.lines.some(isKilogramCalculation)) throw new Error("Weight requires a separate paid price and EUR review");
     if (native.lines.some(isPieceContinuation)) throw new Error("Piece calculations require a separate paid price");
     lines = parse(interpreted.result).lines;

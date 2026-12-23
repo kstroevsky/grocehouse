@@ -1,6 +1,6 @@
 import { isCountedReceiptLabel } from "@groceries/domain";
 import { isKilogramCalculation, readKilogramRows } from "./androidKilograms.js";
-import { euroTotalColumn, requiresTotalLayout } from "./androidReceiptTotal.js";
+import { euroTotalColumn, requiresTotalLayout, taggedEuroColumn } from "./androidReceiptTotal.js";
 import { alignCardFooter } from "./androidCardFooter.js";
 import { normalizeNativeReceiptOcr, type NativeReceiptOcrResult } from "./receiptOcr.js";
 
@@ -148,10 +148,21 @@ function prepareColumnAmounts(lines: NativeReceiptOcrLine[], header: NativeRecei
   return { lines: derived, formulas };
 }
 
-export function reconstructAndroidPriceColumn(native: NativeReceiptOcrResult, version: 3 | 4 | 5 | 6 | 7 | 8 = 8) {
+// Once a till layout is identified, a failed payment or pairing check
+// must not fall through to the ordinary one-piece parser.
+export function requiresTaggedEuroColumn(lines: NativeReceiptOcrLine[]) {
+  return lines.some(l => /^SUMME$/i.test(l.text.trim()))
+    && lines.some(l => /^EUR$/i.test(l.text.trim()))
+    && !lines.some(isPieceContinuation) && !lines.some(isKilogramCalculation)
+    && (lines.some(l => /^Geg\. (?:VISA|EC-CASH)$/i.test(l.text.trim()))
+      || (lines.some(l => /^Posten: \d+$/i.test(l.text.trim())) && lines.some(l => /^Bar$/i.test(l.text.trim()))));
+}
+
+export function reconstructAndroidPriceColumn(native: NativeReceiptOcrResult, version: 3 | 4 | 5 | 6 | 7 | 8 | 9 = 9) {
   if (version >= 8 && requiresTotalLayout(native.lines)) {
     return euroTotalColumn(native);
   }
+  if (version >= 9 && requiresTaggedEuroColumn(native.lines)) return taggedEuroColumn(native);
   const tilted = version >= 5 ? alignCardFooter(native) : undefined;
   const source = tilted?.lines ?? native.lines;
   const hasWeight = version >= 7 && source.some(isKilogramCalculation);

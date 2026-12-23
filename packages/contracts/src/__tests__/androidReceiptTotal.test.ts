@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { readAndroidReceiptTotal, requiresTotalLayout } from "../androidReceiptTotal.js";
+import { readAndroidItemPairs, readAndroidReceiptTotal, requiresTotalLayout, taggedEuroColumn } from "../androidReceiptTotal.js";
 import { reconstructAndroidPriceColumn } from "../androidPriceColumn.js";
 import type { NativeReceiptOcrResult } from "../receiptOcr.js";
 
@@ -78,4 +78,58 @@ test("the euro column needs all item pairs and a separate matching electronic pa
   lines[3]!.bounds.top = 245;
   lines[3]!.bounds.bottom = 281;
   assert.equal(reconstructAndroidPriceColumn(native), undefined);
+});
+
+test("partial suggestions require both projected and original rows to agree", () => {
+  const skew = {
+    ...box("Yogurt", 440, 100, 200),
+    corners: [{ x: 100, y: 448 }, { x: 300, y: 440 }],
+  };
+  const labels = [
+    box("Milk", 190, 100), box("Tea", 255, 100), box("Total", 760, 100),
+  ];
+  const prices = [box("1,00", 190, 760), box("1,00", 255, 760), box("9,00", 760, 760)];
+  const native = page(...prices.reverse(), ...labels, box("Tomato", 340, 100),
+    box("1,10", 349, 500), box("2,20", 342, 760), box("Summe [3]", 550, 100), box("8,00", 550, 760));
+  native.lines.push(skew, box("1,49", 414, 760), box("2,29", 450, 760));
+  assert.deepEqual(readAndroidItemPairs(native).map(p => [p.name.text, p.minor]), [["Milk", 100], ["Tea", 100]]);
+  assert.equal(taggedEuroColumn(native), undefined);
+  native.lines.push(box("Rival", 193, 340));
+  assert.deepEqual(readAndroidItemPairs(native), []);
+});
+
+test("cash review preserves identical rows and requires an item count and independent change", () => {
+  const native = page(box("EUR", 120, 760), box("Tea", 200, 100), box("1,99 A", 205, 760),
+    box("Tea", 270, 100), box("1.99 A", 275, 760), box("Posten: 2", 335, 100),
+    box("SUMME", 400, 100), box("3,98", 405, 760),
+    box("Bar", 450, 100), box("5,08", 451, 760), box("Rückgeld", 490, 100),
+    box("Bar", 540, 100), box("1,10", 543, 760));
+  const original = structuredClone(native);
+  assert.equal(reconstructAndroidPriceColumn(native, 8), undefined);
+  const column = reconstructAndroidPriceColumn(native, 9);
+  assert.equal(column?.reviewable, true);
+  assert.equal(column?.result.observations.filter(o => o.text === "Tea").length, 2);
+  assert.deepEqual(native, original);
+  for (const [index, text] of [[5, "Posten: 1"], [8, "Karte"], [9, "5,07"], [10, "Other"], [12, "1,11"]] as const) {
+    const changed = structuredClone(native);
+    changed.lines[index]!.text = text;
+    assert.equal(taggedEuroColumn(changed), undefined, text);
+  }
+  // An extra payment, a lost price or a second label cannot be discarded.
+  for (const extra of [box("2,50", 505, 750), box("Coupon", 315, 100), box("USD", 75, 710)]) {
+    assert.equal(taggedEuroColumn({ ...original, lines: [...original.lines, extra] }), undefined);
+  }
+});
+
+test("a balanced sum cannot rescue crossed or competing item rows", () => {
+  const native = page(box("EUR", 110, 760), box("Milk", 200, 100), box("1,25 A", 200, 760),
+    box("Tea", 265, 100), box("2,50 A", 265, 760),
+    box("SUMME", 440, 100), box("EUR", 440, 500), box("3,75", 440, 760),
+    box("Geg. VISA", 510, 100), box("EUR", 510, 500), box("3,75", 510, 760));
+  assert.equal(taggedEuroColumn(native)?.reviewable, true);
+  const moved = structuredClone(native);
+  moved.lines[4]!.bounds = { ...moved.lines[2]!.bounds! };
+  assert.equal(taggedEuroColumn(moved), undefined);
+  native.lines[10]!.text = "3,76";
+  assert.equal(taggedEuroColumn(native), undefined);
 });

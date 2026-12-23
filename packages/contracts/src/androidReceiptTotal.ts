@@ -118,3 +118,136 @@ export function euroTotalColumn(native: NativeReceiptOcrResult) {
   return { result, priceColumn: edge / native.imageWidth, reviewable: true,
     tiltedTotal: undefined, footerReferenceId: undefined };
 }
+
+const itemPrice = /^(€|£|\$)?(\d{1,5})[.,] ?(\d{2})(?: [AB])?$/i;
+const taggedPrice = /^\d{1,5}[.,] ?\d{2} [AB]$/i;
+
+function priceDigits(line: Located) {
+  const match = itemPrice.exec(line.text);
+  if (!match || !consistent(line)) return;
+  if (/[.,] /.test(line.text)) {
+    const i = line.elements.findIndex(e => /[.,]$/.test(e.text));
+    const a = line.elements[i]?.bounds;
+    const b = line.elements[i + 1]?.bounds;
+    if (!a || !b || a.left < line.bounds.left || b.right > line.bounds.right
+      || a.top < line.bounds.top || b.top < line.bounds.top || a.bottom > line.bounds.bottom || b.bottom > line.bounds.bottom
+      || b.left < a.right || b.left - a.right > height(line) / 2
+      || a.bottom <= b.top || b.bottom <= a.top) return;
+  }
+  return Number(match[2] + match[3]!);
+}
+
+// Project the label baseline only for comparing rows. Never move a source box.
+function alignedPrice(name: Located, price: Located) {
+  const scale = Math.min(height(name), height(price));
+  const [a, b] = name.corners ?? [];
+  const slope = a && b && b.x > a.x ? (b.y - a.y) / (b.x - a.x) : 0;
+  const dx = (price.bounds.left + price.bounds.right - name.bounds.left - name.bounds.right) / 2;
+  const shift = slope * dx;
+  return Math.abs(shift) <= scale * 0.75
+    && Math.abs(center(price) - center(name) - shift) < scale * 0.5;
+}
+
+// Partial matches are read-only. Require independent, reciprocal geometry
+// for each pair. A balanced sum cannot resolve a tie.
+export function readAndroidItemPairs(native: NativeReceiptOcrResult) {
+  const total = readAndroidReceiptTotal(native);
+  if (!total) return [];
+  const body = native.lines.filter(located).filter(l => center(l) < total.label.bounds.top && l !== total.amount);
+  return pairColumns(body, native.imageWidth, total.minor, "partial");
+}
+
+// Complete blocks have an independent ordering check across every label
+// and charge. For fragments we also require agreement without projection.
+function pairColumns(body: Located[], width: number, totalMinor: number, mode: "partial" | "complete") {
+  const prices = body.filter(l => {
+    const minor = priceDigits(l);
+    return l.bounds.left > width / 2 && minor && minor < totalMinor;
+  });
+  const left = body.filter(l => l.bounds.left < width / 2 && /\p{L}/u.test(l.text));
+  const pairs = prices.flatMap(price => {
+    const names = left.filter(l => l.bounds.right < price.bounds.left && alignedPrice(l, price));
+    const name = names[0];
+    if (names.length !== 1 || !name || !consistent(name) || !/^\p{L}/u.test(name.text)
+      || /[€£$%\[\]]|\d[.,]\d|\b(?:discount|rabatt|pfand|coupon|vat|tax|subtotal|total|summe|change|cash|card|eft|preisvorteil|posten|eur)\b/i.test(name.text)) return [];
+    // A projected match can slip one row on a small, slanted image.
+    // Reject it if the original boxes disagree or expose a second amount.
+    if (mode === "partial" && !sameRow(name, price)) return [];
+    const amounts = body.filter(l => l.bounds.left > name.bounds.right && /\d/.test(l.text)
+      && (alignedPrice(name, l) || (mode === "partial" && sameRow(name, l))));
+    if (amounts.length !== 1 || amounts[0] !== price) return [];
+    return [{ name, price, minor: priceDigits(price)! }];
+  });
+  return pairs.filter(({ price }) => pairs.some(other => other.price !== price
+    && Math.abs(other.price.bounds.right - price.bounds.right) < Math.min(height(price), height(other.price))))
+    .sort((a, b) => center(a.name) - center(b.name));
+}
+
+function paymentAgrees(lines: Located[], total: Located, minor: number, counted: boolean) {
+  const near = lines.filter(l => center(l) > total.bounds.bottom && center(l) < center(total) + height(total) * 5)
+    .sort((a, b) => center(a) - center(b));
+  const marker = (pattern: RegExp) => near.filter(l => pattern.test(labelText(l))
+    && Math.abs(l.bounds.left - total.bounds.left) < height(total));
+  const cards = marker(/^GEG\. (?:VISA|EC-CASH)$/);
+  const cash = marker(/^BAR$/);
+  const change = marker(/^RUCKGELD$/);
+  const value = (label: Located) => {
+    const amount = rightAmount(label, near);
+    if (!amount || !/^\d{1,5}[.,] ?\d{2}$/.test(amount.text)) return;
+    return priceDigits(amount);
+  };
+  if (cards.length === 1 && !cash.length && !change.length) {
+    const card = cards[0]!;
+    return value(card) === minor && near.filter(l => labelText(l) === "EUR" && sameRow(l, card)).length === 1
+      && near.every(l => center(l) > card.bounds.bottom || sameRow(l, card));
+  }
+  if (!counted || cards.length || cash.length !== 2 || change.length !== 1
+    || center(cash[0]!) >= center(change[0]!) || center(change[0]!) >= center(cash[1]!)) return false;
+  const given = value(cash[0]!);
+  const returned = value(cash[1]!);
+  return given !== undefined && returned !== undefined && given - returned === minor
+    && near.filter(l => center(l) <= cash[1]!.bounds.bottom && /\d/.test(l.text)).length === 2;
+}
+
+// A fully covered EUR block with independent tender evidence is eligible
+// for guarded review. Never promote a partial list or fill a missing charge.
+export function taggedEuroColumn(native: NativeReceiptOcrResult) {
+  const total = readAndroidReceiptTotal(native);
+  if (!total || labelText(total.label) !== "SUMME" || (total.currency && total.currency !== "EUR")
+    || priceDigits(total.amount) !== total.minor) return;
+  const lines = native.lines.filter(located);
+  if (lines.length !== native.lines.length || !lines.every(consistent)
+    || lines.some(l => /[$£]|\b(?:USD|GBP|PLN|SEK|DKK|CHF|CAD|AUD)\b/i.test(l.text))) return;
+  if (lines.some(l => l !== total.amount && l !== total.label && center(l) >= total.label.bounds.top
+    && center(l) <= total.label.bounds.bottom && labelText(l) !== "EUR")) return;
+  const above = lines.filter(l => center(l) < total.label.bounds.top && l !== total.amount);
+  const headers = above.filter(l => labelText(l) === "EUR" && l.bounds.left > native.imageWidth / 2);
+  if (headers.length !== 1) return;
+  const header = headers[0]!;
+  if (above.some(l => center(l) <= center(header) && /\d[.,] *\d{2}/.test(l.text))) return;
+  const body = above.filter(l => center(l) > center(header));
+  const counts = body.filter(l => /^Posten: [1-9]\d?$/i.test(l.text));
+  const pairs = pairColumns(body, native.imageWidth, total.minor, "complete");
+  if (pairs.length < 2 || counts.length > 1 || pairs.length * 2 + counts.length !== body.length
+    || pairs.some(({ name, price }) => !taggedPrice.test(price.text) || /\b(?:refund|cash|deposit|voucher|fee|balance|savings)\b/i.test(name.text))
+    || pairs.some(({ name, price }, i) => {
+      if (!i) return false;
+      const previous = pairs[i - 1]!;
+      return center(price) - center(previous.price) < Math.min(height(price), height(previous.price)) / 2
+        || center(name) - center(previous.name) < Math.min(height(name), height(previous.name)) / 2;
+    })
+    || pairs.reduce((sum, p) => sum + p.minor, 0) !== total.minor) return;
+  const last = pairs.at(-1)!;
+  if (counts.length && (Number(counts[0]!.text.split(" ")[1]) !== pairs.length
+    || center(counts[0]!) <= Math.max(center(last.name), center(last.price)))) return;
+  if (!paymentAgrees(lines, total.label, total.minor, counts.length === 1)) return;
+  const derived = [
+    ...pairs.flatMap(({ name, price }) => [name, { ...price, text: price.text.replace(/([.,]) /, "$1"), elements: [] }]),
+    total.label, { ...total.amount, text: total.amount.text.replace(" ", ""), elements: [] },
+  ];
+  const { result, issues } = normalizeNativeReceiptOcr({ ...native, lines: derived });
+  if (issues.length || result.observations.length !== derived.length) return;
+  result.observations.at(-1)!.totalRecovery = true;
+  return { result, priceColumn: Math.min(...pairs.map(p => p.price.bounds.left)) / native.imageWidth,
+    reviewable: true, tiltedTotal: undefined, footerReferenceId: undefined };
+}

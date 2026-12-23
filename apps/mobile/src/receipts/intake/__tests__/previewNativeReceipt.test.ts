@@ -278,3 +278,22 @@ test("electronic euro preview retains two held charges with no default item coun
   assert.deepEqual(conflict.rows, []);
   assert.doesNotMatch(conflict.interpretation, /Check printed total/);
 });
+
+test("partial international pairs appear as checks only and leave missing items unresolved", () => {
+  const native = tiltedReceipt();
+  native.lines = [
+    line("a", "Tea", 150, 400), line("one", "2,00", 800, 400),
+    line("b", "Coffee", 150, 485), line("two", "3,49", 800, 485),
+    line("c", "Unmatched", 150, 570),
+    line("sum", "YHTEENSÄ", 150, 720), line("total", "8,99", 800, 720),
+  ];
+  for (const row of native.lines) row.corners = null;
+  const original = structuredClone(native);
+  const preview = previewNativeReceipt(native, "partial");
+  assert.deepEqual(preview.rows, []);
+  assert.match(preview.interpretation, /read-only.*\nTea · 2,00\nCoffee · 3,49/);
+  assert.doesNotMatch(preview.interpretation, /Unmatched|€|server review required/);
+  assert.deepEqual(native, original);
+  native.lines.push({ ...line("extra", "Other", 300, 405), corners: null });
+  assert.doesNotMatch(previewNativeReceipt(native, "ambiguous").interpretation, /Possible item prices/);
+});

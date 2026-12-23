@@ -59,7 +59,7 @@ const nativeTokenSchema = z.object({
 }).strict();
 
 export const androidReceiptObservationSubmissionSchema = z.object({
-  version: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4), z.literal(5), z.literal(6), z.literal(7), z.literal(8)]),
+  version: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4), z.literal(5), z.literal(6), z.literal(7), z.literal(8), z.literal(9)]),
   intakeId: z.string().trim().min(8).max(200),
   attemptId: z.string().min(8).max(200),
   engine: z.literal("mlkit-latin-bundled"),

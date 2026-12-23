@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { ANDROID_TILTED_REVIEW_VERSION, ANDROID_ROLE_REVIEW_VERSION, buildAndroidColumnReview, buildReceiptDraftFromOcrResult, evaluateReceiptIntegrity, isSuspectedReceiptDeposit, type ReceiptDraft } from "@groceries/domain";
-import { requiresTotalLayout, isKilogramCalculation, isPieceContinuation, reconstructAndroidPriceColumn, canonicalNormalizedReceiptOcrJson, type AndroidReceiptObservationSubmission } from "@groceries/contracts";
+import { requiresTaggedEuroColumn, requiresTotalLayout, isKilogramCalculation, isPieceContinuation, reconstructAndroidPriceColumn, canonicalNormalizedReceiptOcrJson, type AndroidReceiptObservationSubmission } from "@groceries/contracts";
 import type { AccessContext } from "../household/accessContext.js";
 import { householdScopedId } from "../household/accessContext.js";
 import type { Database, DatabaseSession } from "../db/client.js";
@@ -677,7 +677,8 @@ export function createReceiptExtractionService({
     let interpreted: ReceiptDraft | undefined;
     const requiresColumn = (submission.version >= 6 && submission.lines.some(isPieceContinuation))
       || (submission.version >= 7 && submission.lines.some(isKilogramCalculation))
-      || (submission.version >= 8 && requiresTotalLayout(submission.lines));
+      || (submission.version >= 8 && requiresTotalLayout(submission.lines))
+      || (submission.version >= 9 && requiresTaggedEuroColumn(submission.lines));
     if (!submission.issues.length && !requiresColumn) {
       try {
         interpreted = buildReceiptDraftFromOcrResult(submission.normalized, draftId, submission.purchasedAt);

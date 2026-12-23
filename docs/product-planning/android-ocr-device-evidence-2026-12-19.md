@@ -938,3 +938,71 @@ The harness APK SHA-256 was
 The separate arm64 QA release with the ordinary application entry point
 built successfully and was not installed. Its APK SHA-256 was
 `c708c304986294fa7dba1a4be77eccefed3259235be90e28a4af7f1c26c04dca`.
+
+## Version 9 item and price pairing, December 23
+
+### Same-image replay
+
+The version 8 and version 9 comparison reused 248 distinct Open Prices
+development images from 66 countries. The 14 country exclusions described
+above still apply. The inputs included the 62 German originals and 186
+thumbnails. The only two changed API outcomes were a German original
+and a German thumbnail.
+
+| Outcome | Version 8 | Version 9 |
+| --- | ---: | ---: |
+| Images | 248 | 248 |
+| Blocked before submission | 13 | 13 |
+| Manual recovery at API | 230 | 228 |
+| Review drafts | 5 | 7 |
+| Purchases or lots created in replay | 0 | 0 |
+
+- The first receipt contained five grocery rows and a bag. ML Kit split
+  cents from euros on four charges. The six separate amounts were €1.99,
+  €2.49, €2.49, €1.25, €1.49 and €1.00. The printed total and card
+  payment both showed €10.71.
+- The other receipt had two tilted rows at €1.99 each. The two original
+  price boxes remained distinct. The printed count was two, the total
+  was €3.98 and €5.08 cash minus €1.10 change corroborated it.
+
+Both drafts kept all stock counts unknown and all amounts on hold.
+Before review, full and selected-row approval requests returned 409.
+The earlier three private development originals replayed twice, with
+69 of 69 amounts still matching by row in each pass.
+
+### Read-only evidence
+
+The QA preview offered 150 possible pairs across 24 images that still
+needed recovery. These included 119 on German images, nine on Finnish
+images, six on Irish images, ten on Dutch images and six on Swedish
+images. A possible pair is an aid for checking the image. No partial
+list was used to create purchases, price observations or inventory.
+
+During visual checking, a slope-only projection associated a Finnish
+label with the preceding charge, and a Spanish layout placed a unit
+price beside the paid-price column. The final partial matcher suppressed
+these cases by requiring agreement with the original boxes and rejecting
+competing amounts. Complete blocks have an additional independent check
+of printed order across every name and charge.
+
+A faded receipt exposed recognition errors even on correctly located
+rows. For example, the OCR text showed 1.88 where the photo and
+contributor data indicated 1.89. This receipt remained in recovery.
+The 150 suggestions are not an accuracy estimate or verified prices.
+
+### Device check
+
+The S22 Ultra reran 15 inputs from Germany, Spain, Finland, Ireland,
+the Netherlands and Sweden. Mobile preview and the version 9 submission
+builder ran in an isolated arm64 harness. The host verified observation
+digests and replayed the fresh results against the disposable API. The
+six expected drafts and nine manual recoveries were reproduced. No
+purchases or lots were created. The fixed-date harness used private files
+and bypassed the picker, outbox and interactive approval. It and the USB
+tunnel were removed.
+
+Harness APK SHA-256 was
+`d961eb8f6558447aa75179ca8623e04ad850ca3083188f9d8d993d902bbc8f50`.
+The ordinary-entry arm64 QA release built successfully with SHA-256
+`21afa4ac15a7aa7b2117733a461145688532e33f19b3bd8aded53b1d8409bbe7`.
+That separate build was not installed.
