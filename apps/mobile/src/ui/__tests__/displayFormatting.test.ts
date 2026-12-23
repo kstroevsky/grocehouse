@@ -22,6 +22,8 @@ test("receipt and inventory display formatting preserves existing locale and qua
   assert.equal(euro(1234), "12,34 €");
   assert.equal(quantity(2, "piece"), "2×");
   assert.equal(quantity(1.5, "kg"), "1.5 kg");
+  assert.equal(quantity(4.418, "kg"), "4.418 kg");
+  assert.equal(quantity(0.001, "kg"), "0.001 kg");
 });
 
 test("unresolved product ids preserve OCR and fixture placeholders", () => {

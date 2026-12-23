@@ -1,6 +1,7 @@
 export { moneySchema, unitSchema, quantitySchema } from "./common.js";
 export * from "./receipts.js";
 export * from "./receiptOcr.js";
+export { isKilogramCalculation, readKilogramRows } from "./androidKilograms.js";
 export * from "./inventory.js";
 export * from "./stocktake.js";
 export * from "./products.js";

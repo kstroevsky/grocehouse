@@ -1,3 +1,5 @@
+import { isCountedReceiptLabel } from "@groceries/domain";
+import { isKilogramCalculation, readKilogramRows } from "./androidKilograms.js";
 import { alignCardFooter } from "./androidCardFooter.js";
 import { normalizeNativeReceiptOcr, type NativeReceiptOcrResult } from "./receiptOcr.js";
 
@@ -105,7 +107,7 @@ export function isPieceContinuation(line: { text: string }) {
 
 // A printed piece calculation occupies a separate line below the label.
 // Preserve its box and keep its unit price out of the paid-price column.
-function pieceRows(lines: NativeReceiptOcrLine[], header: NativeReceiptOcrLine, sum: NativeReceiptOcrLine, edge: number) {
+function prepareColumnAmounts(lines: NativeReceiptOcrLine[], header: NativeReceiptOcrLine, sum: NativeReceiptOcrLine, edge: number) {
   const formulas: NativeReceiptOcrLine[] = [];
   const derived = lines.map((line) => {
     const box = line.bounds;
@@ -145,20 +147,27 @@ function pieceRows(lines: NativeReceiptOcrLine[], header: NativeReceiptOcrLine, 
   return { lines: derived, formulas };
 }
 
-export function reconstructAndroidPriceColumn(native: NativeReceiptOcrResult, version: 3 | 4 | 5 | 6 = 6) {
+export function reconstructAndroidPriceColumn(native: NativeReceiptOcrResult, version: 3 | 4 | 5 | 6 | 7 = 7) {
   const tilted = version >= 5 ? alignCardFooter(native) : undefined;
   const source = tilted?.lines ?? native.lines;
+  const hasWeight = version >= 7 && source.some(isKilogramCalculation);
+  const weights = hasWeight ? readKilogramRows(source) : [];
+  if (hasWeight && (!weights.length || weights.some(row => row.currency !== "EUR")
+    || source.some(l => isKilogramCalculation(l) && !weights.some(w => w.line === l || w.unit === l))
+    || source.some(l => /^(?:DKK|SEK|USD|GBP|CHF|PLN|TRY|CAD|AUD)$/i.test(l.text.trim())))) return;
+  const counted = /^su(?:mm|nn)e \[([1-9]\d?)\]$/i;
   const headers = source.filter((l) => /^(?:pre[ij]s\s+)?EUR$/i.test(l.text.trim()) && l.bounds && l.bounds.left > native.imageWidth / 2);
-  const sums = tilted ? [tilted.sum] : source.filter((l) => /^summee?$/i.test(l.text.trim()) && l.bounds);
+  const sums = tilted ? [tilted.sum] : source.filter((l) => (/^summee?$/i.test(l.text.trim()) || (hasWeight && counted.test(l.text))) && l.bounds);
   if (sums.length !== 1) return;
   const above = headers.filter((l) => l.bounds!.bottom < sums[0]!.bounds!.top);
   if (above.length !== 1) return;
   const header = above[0]!;
   const sum = sums[0]!;
+  const stockCount = counted.exec(sum.text)?.[1];
   const hasPieces = version >= 6 && source.some(isPieceContinuation);
   const prices = source.flatMap(({ text, bounds }) => bounds
     && bounds.top > header.bounds!.bottom && bounds.bottom < sum.bounds!.top
-    && bounds.left > native.imageWidth / 2 && (/^-?\d+[.,]\d{2}/.test(text) || ((tilted || hasPieces) && /^\d+[.,] \d{2} [AB]$/i.test(text)))
+    && bounds.left > native.imageWidth / 2 && (/^-?\d+[.,]\d{2}/.test(text) || ((tilted || hasPieces || hasWeight) && /^\d+[.,] \d{2} [AB]$/i.test(text)))
     ? [bounds] : []);
   if (prices.length < 3) return;
   // A stray number between columns must not redefine the price column.
@@ -166,7 +175,8 @@ export function reconstructAndroidPriceColumn(native: NativeReceiptOcrResult, ve
   const height = heights[Math.floor(heights.length / 2)]!;
   const edge = Math.min(...prices.map((b) => b.left));
   if (prices.some((b) => b.left - edge > (tilted ? 3 : 2) * height)) return;
-  if (!tilted && !/^summe$/i.test(sum.text)) {
+  if (stockCount && (sum.bounds!.right >= edge || source.some(l => l.bounds && l.bounds.top > sum.bounds!.bottom && /\d/.test(l.text)))) return;
+  if (!stockCount && !tilted && !/^summe$/i.test(sum.text)) {
     // A duplicated final letter is only a possible total. Require a second
     // equal payment in the footer and a card label on the same margin.
     const footer = source.filter(({ bounds }) => bounds && bounds.top >= sum.bounds!.top
@@ -176,15 +186,31 @@ export function reconstructAndroidPriceColumn(native: NativeReceiptOcrResult, ve
       || !footer.some((l) => /^(?:Visa|Kartenzahlung)$/i.test(l.text)
         && Math.abs(l.bounds!.left - sum.bounds!.left) < height)) return;
   }
-  const pieces = hasPieces
-    ? pieceRows(source, header, sum, edge) : undefined;
-  const lines = joinCounts(pieces?.lines ?? source, edge).flatMap((line) => {
+  const body = weights.length ? source.filter(l => !weights.some(w => l === w.unit)) : source;
+  const prepared = hasPieces || hasWeight ? prepareColumnAmounts(body, header, sum, edge) : undefined;
+  const lines = joinCounts(prepared?.lines ?? body, edge).flatMap((line) => {
+    if (weights.some(w => w.line === line)) return [{ ...line, elements: [] }];
     if (line === header) return [{ ...line, text: "EUR", elements: [] }];
     if (line === sum) return [{ ...line, text: "SUMME", elements: [] }];
     return splitContinuation(line);
   });
   const { result, issues } = normalizeNativeReceiptOcr({ ...native, lines });
-  for (const formula of pieces?.formulas ?? []) {
+  if (stockCount) {
+    const totals = result.observations.filter(o => /\bsumme\b/i.test(o.text));
+    if (totals.length !== 1 || totals[0]!.text !== "SUMME") return;
+    totals[0]!.printedStockCount = Number(stockCount);
+  }
+  for (const w of weights) {
+    const box = w.line.bounds!;
+    if (box.top <= header.bounds!.bottom || (box.top + box.bottom) / 2 >= sum.bounds!.top
+      || (w.unit?.bounds?.right ?? box.right) >= edge || w.charge.bounds!.left < edge) return;
+    const matches = result.observations.filter(o => o.text === w.line.text && o.x === box.left / native.imageWidth
+      && o.y === (native.imageHeight - box.bottom) / native.imageHeight);
+    if (matches.length !== 1) return;
+    matches[0]!.weighed = { grams: w.grams, paidMinor: w.paidMinor,
+      priceY: (native.imageHeight - w.charge.bounds!.bottom) / native.imageHeight };
+  }
+  for (const formula of prepared?.formulas ?? []) {
     const matches = result.observations.filter(o => o.text === formula.text && o.x === formula.bounds!.left / native.imageWidth
       && o.y === (native.imageHeight - formula.bounds!.bottom) / native.imageHeight);
     if (matches.length !== 1) throw new Error("Missing piece calculation");
@@ -216,6 +242,8 @@ export function reconstructAndroidPriceColumn(native: NativeReceiptOcrResult, ve
           || /^Datum:\s*\d{2}\.\d{2}\.\d{2,4}\s+Zeit:\s*\d{2}:\d{2}:\d{2}\s+Bon:\s*\d+$/i.test(text)
           || /^\d+[,.]\d{2}\s+EUR\s+gespart\.?$/i.test(text);
       }
+      if (stockCount && line.bounds.left < edge && line.bounds.top > header.bounds!.bottom && line.bounds.bottom < sum.bounds!.top
+        && isCountedReceiptLabel(line.text)) return true;
       if (line.bounds.left >= edge) return /^-?\d+[,.]\d{2} [AB][#W]?$/i.test(line.text);
       return /^[^,.]*\d+[,.]\d{2}(?:ml|kg|l|g|\.)$/i.test(line.text);
     });

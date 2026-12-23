@@ -5,7 +5,7 @@ export function euro(minor: number): string {
 }
 
 export function quantity(value: number, unit: string): string {
-  const shown = Number.isInteger(value) ? String(value) : value.toFixed(2).replace(/0+$/, "").replace(/\.$/, "");
+  const shown = Number.isInteger(value) ? String(value) : value.toFixed(unit === "kg" ? 3 : 2).replace(/0+$/, "").replace(/\.$/, "");
   return unit === "piece" ? `${shown}×` : `${shown} ${unit}`;
 }
 

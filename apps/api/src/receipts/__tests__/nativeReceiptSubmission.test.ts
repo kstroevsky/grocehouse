@@ -569,6 +569,15 @@ test("repeated price verification is scoped, atomic, replayable and never suppli
   assert.deepEqual(effects.rows[0], { purchases: 0, lots: 0 });
 });
 
+function calculationToken(text: string, top: number, left: number) {
+  const id = "row-" + top + "-" + left;
+  const elements = text.split(" ").map((word, i) => ({
+    id: id + "-" + i, text: word, confidence: 1,
+    bounds: { left: left + 40 * i, right: left + 40 * i + 34, top, bottom: top + 36 },
+  }));
+  return { id, text, confidence: 1, elements, bounds: { left, top, right: elements.at(-1)!.bounds.right, bottom: top + 36 } };
+}
+
 test("v6 checks a Stk unit calculation against the preceding stock row without approving any amount", async (t) => {
   const db = await createTestDatabase();
   const root = await mkdtemp(join(tmpdir(), "groceries-pieces-"));
@@ -576,23 +585,15 @@ test("v6 checks a Stk unit calculation against the preceding stock row without a
   t.after(async () => { await app.close(); await db.close(); await rm(root, { recursive: true, force: true }); });
   await app.register(multipart);
   registerP1Routes(app, db, createNodeP1RouteDependencies({ receiptMediaStore: createLocalReceiptMediaStore(root) }, {}, "linux"));
-  function token(text: string, top: number, left: number) {
-    const id = "row-" + top + "-" + left;
-    const elements = text.split(" ").map((word, i) => ({
-      id: id + "-" + i, text: word, confidence: 1,
-      bounds: { left: left + 40 * i, right: left + 40 * i + 34, top, bottom: top + 36 },
-    }));
-    return { id, text, confidence: 1, elements, bounds: { left, top, right: elements.at(-1)!.bounds.right, bottom: top + 36 } };
-  }
   async function send(intakeId: string, options: { version?: 5 | 6; formula?: string; top?: number; label?: string; sum?: string; duplicate?: boolean } = {}) {
     const lines = [
-      token("EUR", 150, 750),
-      token(options.label ?? "Quark", 230, 100), token("4, 76 B", 238, 750),
-      token(options.formula ?? "4 Stk x 1, 19", options.top ?? 270, 130),
-      ...(options.duplicate ? [token("4 Stk x 1,19", 278, 130)] : []),
-      token("Brot", 320, 100), token("1,30 B", 328, 750),
-      token("Tee", 405, 100), token("1,49 B", 413, 750),
-      token("SUMME", 510, 100), token(options.sum ?? "7,55", 518, 750),
+      calculationToken("EUR", 150, 750),
+      calculationToken(options.label ?? "Quark", 230, 100), calculationToken("4, 76 B", 238, 750),
+      calculationToken(options.formula ?? "4 Stk x 1, 19", options.top ?? 270, 130),
+      ...(options.duplicate ? [calculationToken("4 Stk x 1,19", 278, 130)] : []),
+      calculationToken("Brot", 320, 100), calculationToken("1,30 B", 328, 750),
+      calculationToken("Tee", 405, 100), calculationToken("1,49 B", 413, 750),
+      calculationToken("SUMME", 510, 100), calculationToken(options.sum ?? "7,55", 518, 750),
     ];
     const { result, issues } = normalizeNativeReceiptOcr({
       coordinateSystem: "mlkit-image-pixels", imageWidth: 1000, imageHeight: 1000, rotationDegrees: 0, lines,
@@ -628,4 +629,83 @@ test("v6 checks a Stk unit calculation against the preceding stock row without a
   }
   const effects = await db.query("SELECT (SELECT count(*)::int FROM purchases) purchases, (SELECT count(*)::int FROM stock_lots) lots");
   assert.deepEqual(effects.rows[0], { purchases: 0, lots: 0 });
+});
+
+test("v7 verifies a weighed purchase, retains its mass and blocks unreviewed confirmation", async (t) => {
+  const db = await createTestDatabase();
+  const root = await mkdtemp(join(tmpdir(), "groceries-weight-"));
+  const app = Fastify();
+  t.after(async () => { await app.close(); await db.close(); await rm(root, { recursive: true, force: true }); });
+  await app.register(multipart);
+  registerP1Routes(app, db, createNodeP1RouteDependencies({ receiptMediaStore: createLocalReceiptMediaStore(root) }, {}, "linux"));
+  async function send(id: string, options: {
+    version?: 6 | 7; formula?: string; label?: string; top?: number; sum?: string; footer?: string; deposit?: string;
+  } = {}) {
+    const lines = [
+      calculationToken("EUR", 150, 750),
+      calculationToken("Soda 0,33L. DS", 230, 100), calculationToken("1,00 A", 235, 750),
+      calculationToken("EV-Pfand 0,25 EUR", 315, 100), calculationToken(options.deposit ?? "0,25*A", 320, 750),
+      calculationToken(options.label ?? "Melon", 400, 100), calculationToken("6,58 B", 405, 750),
+      calculationToken(options.formula ?? "4.418 kg x 1,49 EUR/Kg", options.top ?? 440, 130),
+      calculationToken(options.footer ?? "SUNNE [2]", 530, 100), calculationToken(options.sum ?? "7,83", 534, 750),
+    ];
+    const { result, issues } = normalizeNativeReceiptOcr({
+      coordinateSystem: "mlkit-image-pixels", imageWidth: 1000, imageHeight: 1000, rotationDegrees: 0, lines,
+    });
+    const part = form(submission({ version: options.version ?? 7, intakeId: "weight-" + id, lines, issues,
+      normalized: { ...result, provider: "android-mlkit-latin", capturedAt: undefined },
+      observationSha256: sha(Buffer.from(canonicalNormalizedReceiptOcrJson(result))) }));
+    return app.inject({ method: "POST", url: "/receipt-drafts/from-observations",
+      headers: { "content-type": part.contentType }, payload: part.body });
+  }
+  for (const [id, options] of Object.entries({
+    old: { version: 6 as const }, changed: { formula: "4.418 kg x 1,50 EUR/Kg" },
+    foreign: { formula: "4.418 kg x 1,49 DKK/kg" }, missing: { formula: "4.418 kg x 1,49" },
+    package: { label: "Melon 1kg" }, misplaced: { top: 350 }, other: { label: "Pfand" },
+    wrongCount: { footer: "SUNNE [3]" }, wrongTotal: { sum: "7,82" },
+    wrongDeposit: { deposit: "0,24*A", sum: "7,82" },
+  })) {
+    const rejected = await send(id, options);
+    assert.equal(rejected.statusCode, 422, id + rejected.body);
+  }
+  const created = await send("ok");
+  assert.equal(created.statusCode, 200, created.body);
+  const draft = created.json().draft;
+  assert.deepEqual((await send("ok")).json().draft, draft);
+  const [bottle, deposit, melon] = draft.lines;
+  assert.equal(draft.lines.length, 3);
+  assert.equal(bottle.acquisitionQuantity, undefined);
+  assert.equal(deposit.role, "deposit");
+  assert.deepEqual(melon.acquisitionQuantity, { value: 4.418, unit: "kg" });
+  assert.equal(melon.packageQuantity, undefined);
+  assert.equal(melon.paidAmount.minor, 658);
+  assert.deepEqual(melon.priceBasis, { kind: "mass", paid: melon.paidAmount, quantity: melon.acquisitionQuantity });
+  const url = "/receipt-drafts/" + encodeURIComponent(draft.id);
+  const replace = await app.inject({ method: "PATCH", url: url + "/lines/" + encodeURIComponent(melon.id) + "/quantity",
+    payload: { operationId: "weight-to-single", reviewRevision: draft.reviewRevision, verifiedPaidMinor: 658,
+      acquisitionQuantity: { value: 1, unit: "piece" }, packageQuantity: null } });
+  assert.equal(replace.statusCode, 409);
+  for (const lineIds of [undefined, [melon.id]]) {
+    const blocked = await app.inject({ method: "POST", url: url + "/confirm", payload: {
+      operationId: "weight-confirm-" + (lineIds?.length ?? 0), reviewRevision: draft.reviewRevision,
+      productMatchRevision: draft.productMatchRevision, lineIds,
+    } });
+    assert.equal(blocked.statusCode, 409);
+  }
+  const effects = await db.query("SELECT (SELECT count(*)::int FROM purchases) purchases, (SELECT count(*)::int FROM stock_lots) lots");
+  assert.deepEqual(effects.rows[0], { purchases: 0, lots: 0 });
+
+  const reviewed = await app.inject({ method: "PATCH", url: url + "/lines/" + encodeURIComponent(melon.id),
+    payload: { operationId: "weight-review", reviewRevision: draft.reviewRevision, paidMinor: 658 } });
+  assert.equal(reviewed.statusCode, 200, reviewed.body);
+  const approve = () => app.inject({ method: "POST", url: url + "/confirm", payload: {
+    operationId: "weight-explicit-approval", reviewRevision: reviewed.json().draft.reviewRevision,
+    productMatchRevision: draft.productMatchRevision, lineIds: [melon.id],
+  } });
+  const approved = await approve();
+  assert.equal(approved.statusCode, 200, approved.body);
+  assert.deepEqual((await approve()).json(), approved.json());
+  const lots = await db.query(`SELECT acquired_quantity::int AS grams, normalized_unit, p.paid_minor, p.basis_json
+    FROM stock_lots l JOIN price_observations p ON p.purchase_line_id=l.purchase_line_id`);
+  assert.deepEqual(lots.rows, [{ grams: 4418, normalized_unit: "g", paid_minor: 658, basis_json: melon.priceBasis }]);
 });

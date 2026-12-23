@@ -1,15 +1,25 @@
-import { isPieceContinuation, normalizeNativeReceiptOcr, reconstructAndroidPriceColumn } from "@groceries/contracts";
+import { isKilogramCalculation, readKilogramRows, isPieceContinuation, normalizeNativeReceiptOcr, reconstructAndroidPriceColumn } from "@groceries/contracts";
 import { previewReceiptPriceColumn, buildReceiptDraftFromOcrResult, isSuspectedReceiptDeposit, type ReceiptLineCandidate } from "@groceries/domain";
 import type { NativeReceiptOcrResult } from "../../../modules/receipt-ocr";
 import { euro, quantity } from "../../ui/displayFormatting";
 
 export function previewNativeReceipt(native: NativeReceiptOcrResult, sessionId: string) {
+  const checks = readKilogramRows(native.lines).map(({ grams, rateMinor, paidMinor, currency }) =>
+    (grams / 1000).toFixed(3) + " kg × " + (rateMinor / 100).toFixed(2) + " " + currency + "/kg ≈ "
+      + (paidMinor / 100).toFixed(2) + " " + currency);
+  const preview = previewPurchaseRows(native, sessionId);
+  return checks.length ? { ...preview, interpretation: preview.interpretation
+    + "\nWeight calculations to check (read-only)\n" + checks.join("\n") } : preview;
+}
+
+function previewPurchaseRows(native: NativeReceiptOcrResult, sessionId: string) {
   const interpreted = normalizeNativeReceiptOcr(native);
   const summary = `${interpreted.result.observations.length} positioned parser observations · ${interpreted.issues.length} unresolved geometry/amount issues`;
   const parse = (result: typeof interpreted.result) => buildReceiptDraftFromOcrResult(result, `qa:${sessionId}`);
   let lines: Pick<ReceiptLineCandidate, "sequence" | "rawText" | "role" | "paidAmount" | "acquisitionQuantity">[];
   let status = interpreted.issues.length ? "manual recovery required" : "explicit review required";
   try {
+    if (native.lines.some(isKilogramCalculation)) throw new Error("Weight requires a separate paid price and EUR review");
     if (native.lines.some(isPieceContinuation)) throw new Error("Piece calculations require a separate paid price");
     lines = parse(interpreted.result).lines;
   } catch (error) {

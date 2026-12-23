@@ -618,3 +618,24 @@ test.each(["Apfel KG", "Milch 500ml", "Lose Birnen", "2 x Brot"])("no shortcut f
     reviewRevision={7} onSaveQuantity={jest.fn()} onSaveAmount={jest.fn()} />);
   expect(screen.queryByRole("button", { name: /Save 1 item/ })).toBeNull();
 });
+
+test("weighed review keeps gram precision and cannot use the single-item shortcut", async () => {
+  const mass = { value: 4.418, unit: "kg" as const };
+  const melon: ReceiptLineCandidate = {
+    ...line, rawText: "Melon", confidence: 0.2, paidAmount: eur(658), acquisitionQuantity: mass,
+    priceBasis: { kind: "mass", paid: eur(658), quantity: mass },
+  };
+  const amount = jest.fn(async () => {});
+  const correction = jest.fn(async () => true);
+  render(<ReviewSection title="Review" parserVersion="android-column-review-v7" lines={[melon]}
+    reviewRevision={3} onSaveAmount={amount} onSaveQuantity={correction} />);
+  expect(screen.getByText("Acquired: 4.418 kg")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /Save 1 item/ })).toBeNull();
+  fireEvent.press(screen.getByLabelText("Correct quantity for Melon"));
+  const value = screen.getByLabelText("Acquired quantity for Melon");
+  expect(value).toHaveProp("value", "4.418");
+  fireEvent.changeText(value, "4,417");
+  await act(async () => fireEvent.press(screen.getByLabelText("Save quantity for Melon")));
+  expect(correction).toHaveBeenCalledWith(melon, { acquisitionQuantity: { value: 4.417, unit: "kg" }, packageQuantity: null }, 3);
+  expect(amount).not.toHaveBeenCalled();
+});

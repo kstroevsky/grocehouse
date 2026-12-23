@@ -801,3 +801,80 @@ The separate release QA build with the ordinary application entry point
 also succeeded (arm64 APK SHA-256
 `21fbcecdd6979e5be1979135bc98588479ecc0b7b07b2e999deca147454185f9`).
 Only the isolated harness was run on the phone for this change.
+
+## Version 7 weighed items and international photos, December 23
+
+### Scope and selection
+
+The initial 186-photo Open Prices development set was extended by 62
+thumbnails from previously unrepresented countries. The first pass ranked
+remaining candidates using portrait shape, color, center brightness and
+visible margins. Up to three per missing country were visually screened.
+A second pass examined the remaining files for countries still missing.
+Screenshots, apparent scans, non-receipt images and uncertain crops were
+excluded. Some photos are of screens showing receipts. The screen was
+conservative and did not verify provenance for every file.
+
+The 248 distinct tested file hashes cover 66 of the 80 countries in the
+local candidate list. Of these images, 103 were from outside Germany.
+The sample includes 62 German originals and 186 thumbnails. The 14 country
+codes without a retained photo were AE, GE, HT, IS, KH, LK, LT, LV, LY,
+MR, MY, NZ, PY and SK. The sample is neither balanced nor held out.
+Country metadata was used for reporting only. No raw photos, individual
+identifiers or recognition output were committed.
+
+### Matched weights and paired replay
+
+The same S22 Ultra native observations were used in both submission
+versions. Flags for possible kilogram evidence appeared in 55 images.
+After checking the tokens, their placement, the currency, the arithmetic
+and the separate printed price, 21 calculations remained on 16 images.
+The breakdown was 19 EUR, one DKK and one SEK. A Danish calculation
+matched 0.240 kg at 70.00 DKK/kg to 16.80 DKK. A Swedish calculation
+matched 0.080 kg at 79.90 SEK/kg to 6.39 SEK with the currency suffix in a
+separate box. Both stayed read-only. These counts describe the parser's
+output. No independent denominator of all weighed items was available.
+
+| Outcome | Version 6 | Version 7 |
+| --- | ---: | ---: |
+| Input images | 248 | 248 |
+| Blocked before submission | 13 | 13 |
+| Manual recovery at API | 232 | 231 |
+| Review drafts | 3 | 4 |
+| Purchases or lots in photo replay | 0 | 0 |
+
+Nine of the blocked inputs had no OCR lines, two lacked a usable purchase
+day and two failed submission validation. There were 235 retained attempts
+per disposable API run. All four drafts were German. One German original
+changed outcome, bringing the original-only result from 2/62 to 3/62.
+The other accepted thumbnail was already reviewable in version 6.
+No photo from another country produced a purchase draft.
+
+The newly reviewable receipt showed 4.418 kg of watermelon at €1.49/kg
+with a separate €6.58 charge. All seven paid amounts matched by position,
+including the €0.25 deposit. The six stock rows agreed with the bracketed
+count, and the total was €13.78. The five other stock quantities remained
+unknown. Full and selected-row confirmation were rejected before review.
+A separate synthetic integration test explicitly reviewed and approved
+only the weighed row. Repeating approval produced a single lot of 4,418 g
+and a €6.58 price observation retaining the mass basis. A separate replay
+of the earlier three development originals still matched 69/69 amounts
+per pass with no purchases or lots.
+
+### Device check
+
+The S22 Ultra reran 11 selected inputs from Austria, Bulgaria, Denmark,
+Finland, Germany, Spain, Sweden and Türkiye. The arm64 harness used the
+bundled recognizer, mobile preview and version 7 submission builder. It
+returned the full 4.418 kg in preview and the DKK and SEK checks without
+purchase rows. The host verified the observation digests and replayed the
+fresh observations against a disposable API. Two drafts and nine manual
+recoveries matched the expected results. No purchases or lots were created.
+
+The harness used app-private inputs, a fixed test date and a USB tunnel.
+It bypassed the picker, outbox and interactive approval. It was removed
+along with the tunnel. Its APK SHA-256 was
+`ad8ead1a8b599e58c56404810231e9afd7da6029497deae67a4f5f5d6b3a44e2`.
+The separate arm64 QA release with the ordinary entry point built with
+SHA-256 `acb0b848b45ac9b0ff058925f616a3a83f1ddb7cd936f20eec9926c344510d32`.
+That build was not installed.

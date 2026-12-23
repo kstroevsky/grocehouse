@@ -210,3 +210,32 @@ test("piece preview uses the paid charge and leaves neighbouring quantities unkn
   calculation.text = "4 Stk x 1, 20";
   assert.deepEqual(previewNativeReceipt(native, "mismatch").rows, []);
 });
+
+test("foreign per-kilo evidence stays read-only even under an apparent euro header", () => {
+  const native = tiltedReceipt();
+  const calculation = line("weight", "0,080 kg X 79,90", 300, 455);
+  calculation.elements = calculation.text.split(" ").map((text, i) => ({
+    id: "weight-" + i, text, confidence: 1, corners: null,
+    bounds: { left: 250 + i * 20, right: 268 + i * 20, top: 433, bottom: 477 },
+  }));
+  const unit = line("unit", "SEK/kg", 420, 455);
+  unit.elements = [{ id: "suffix", text: unit.text, bounds: unit.bounds, corners: null, confidence: 1 }];
+  native.lines = [
+    line("header", "EUR", 800, 280),
+    line("first", "Ginger", 200, 400), line("first-price", "6,39 B", 800, 405),
+    calculation, unit,
+    line("second", "Tea", 200, 530), line("second-price", "1,30 B", 800, 535),
+    line("third", "Bread", 200, 620), line("third-price", "1,49 B", 800, 625),
+    line("total", "SUMME", 200, 720), line("amount", "9,18", 800, 725),
+  ];
+  const original = structuredClone(native);
+  const preview = previewNativeReceipt(native, "foreign");
+  assert.match(preview.interpretation, /0.080 kg × 79.90 SEK\/kg ≈ 6.39 SEK/);
+  assert.deepEqual(preview.rows, []);
+  assert.deepEqual(native, original);
+  unit.text = "EUR/kg";
+  unit.elements[0]!.text = unit.text;
+  const euro = previewNativeReceipt(native, "euro");
+  assert.match(euro.rows[0]!, /Ginger.*0[.]08 kg.*6,39/);
+  assert.match(euro.rows[1]!, /Tea.*quantity unknown/);
+});
