@@ -1,5 +1,6 @@
 import { isCountedReceiptLabel } from "@groceries/domain";
 import { isKilogramCalculation, readKilogramRows } from "./androidKilograms.js";
+import { euroTotalColumn, requiresTotalLayout } from "./androidReceiptTotal.js";
 import { alignCardFooter } from "./androidCardFooter.js";
 import { normalizeNativeReceiptOcr, type NativeReceiptOcrResult } from "./receiptOcr.js";
 
@@ -147,7 +148,10 @@ function prepareColumnAmounts(lines: NativeReceiptOcrLine[], header: NativeRecei
   return { lines: derived, formulas };
 }
 
-export function reconstructAndroidPriceColumn(native: NativeReceiptOcrResult, version: 3 | 4 | 5 | 6 | 7 = 7) {
+export function reconstructAndroidPriceColumn(native: NativeReceiptOcrResult, version: 3 | 4 | 5 | 6 | 7 | 8 = 8) {
+  if (version >= 8 && requiresTotalLayout(native.lines)) {
+    return euroTotalColumn(native);
+  }
   const tilted = version >= 5 ? alignCardFooter(native) : undefined;
   const source = tilted?.lines ?? native.lines;
   const hasWeight = version >= 7 && source.some(isKilogramCalculation);

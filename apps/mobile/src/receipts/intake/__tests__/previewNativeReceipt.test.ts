@@ -239,3 +239,42 @@ test("foreign per-kilo evidence stays read-only even under an apparent euro head
   assert.match(euro.rows[0]!, /Ginger.*0[.]08 kg.*6,39/);
   assert.match(euro.rows[1]!, /Tea.*quantity unknown/);
 });
+
+test("foreign totals stay read-only and a competing coupon total suppresses the hint", () => {
+  const native = tiltedReceipt();
+  native.lines = [
+    line("a", "Eggs", 120, 330), line("p", "2,15", 800, 330),
+    line("sum", "SUMA PLN", 120, 700), line("total", "117,57", 800, 702),
+  ];
+  const preview = previewNativeReceipt(native, "polish");
+  assert.deepEqual(preview.rows, []);
+  assert.match(preview.interpretation, /Check printed total: 117.57 PLN/);
+  assert.doesNotMatch(preview.interpretation, /€/);
+  native.lines[2]!.text = "YHTEENSÄ";
+  assert.match(previewNativeReceipt(native, "finnish").interpretation, /117.57 \(currency unknown\)/);
+  native.lines.push(line("second", "SUMME €", 120, 820));
+  assert.doesNotMatch(previewNativeReceipt(native, "competing").interpretation, /Check printed total/);
+});
+
+test("electronic euro preview retains two held charges with no default item counts", () => {
+  const native = tiltedReceipt();
+  native.lines = [
+    line("vat", "VAT: AB123", 150, 200),
+    line("first", "Eggs", 150, 400), line("one", "€6.59", 800, 400),
+    line("second", "Hummus", 150, 485), line("two", "€0.64", 800, 485),
+    line("sum", "Total:", 150, 600), line("total", "E7.23", 800, 590),
+    line("analysis", "VAT ANALYSIS", 350, 720), line("tax", "7.23", 550, 830),
+    line("paid", "Paid by:", 150, 970), line("eft", "EFT", 450, 965), line("tender", "€7.23", 800, 963),
+  ];
+  const original = structuredClone(native);
+  const preview = previewNativeReceipt(native, "euro");
+  assert.match(preview.interpretation, /total 7,23.*server review required/);
+  assert.equal(preview.rows.length, 2);
+  assert.match(preview.rows[0]!, /Eggs.*quantity unknown.*6,59/);
+  assert.match(preview.rows[1]!, /Hummus.*quantity unknown.*0,64/);
+  assert.deepEqual(native, original);
+  native.lines.at(-1)!.text = "€7.24";
+  const conflict = previewNativeReceipt(native, "disagree");
+  assert.deepEqual(conflict.rows, []);
+  assert.doesNotMatch(conflict.interpretation, /Check printed total/);
+});

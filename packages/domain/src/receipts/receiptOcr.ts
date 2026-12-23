@@ -296,7 +296,7 @@ function extractPrintedTotal(observations: NormalizedReceiptOcrObservation[], se
   const sumY = middleY(sum);
   const nearby = observations.filter((observation) => (
     observation.x > sum.x + sum.width
-    && middleY(observation) < sumY + (separateBody ? 0.005 : 0.03)
+    && middleY(observation) < sumY + (separateBody && !observation.totalRecovery ? 0.005 : 0.03)
     && middleY(observation) > sumY - 0.07
     && /\d/.test(observation.text)
   ));
@@ -774,7 +774,7 @@ export function previewReceiptPriceColumn(result: NormalizedReceiptOcrResult, pr
   if (!(priceColumn > 0 && priceColumn < 1)) throw new Error("Invalid receipt price column");
   const printedTotal = extractPrintedTotal(result.observations, true);
   if (!printedTotal) throw new Error("Column preview requires a printed total");
-  const lines = parseReceiptLines(result.observations, priceColumn).map((line, index) => {
+  const lines = parseReceiptLines(result.observations.filter(o => !o.totalRecovery), priceColumn).map((line, index) => {
     if (line.charge.minor === undefined) throw new Error("Missing price in column preview");
     return {
       sequence: index + 1,

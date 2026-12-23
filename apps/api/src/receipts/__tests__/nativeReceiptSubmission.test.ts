@@ -709,3 +709,55 @@ test("v7 verifies a weighed purchase, retains its mass and blocks unreviewed con
     FROM stock_lots l JOIN price_observations p ON p.purchase_line_id=l.purchase_line_id`);
   assert.deepEqual(lots.rows, [{ grams: 4418, normalized_unit: "g", paid_minor: 658, basis_json: melon.priceBasis }]);
 });
+
+test("v8 reconciles a euro Total and EFT without trusting a total hint or approving stock", async (t) => {
+  const db = await createTestDatabase();
+  const root = await mkdtemp(join(tmpdir(), "groceries-euro-total-"));
+  const app = Fastify();
+  t.after(async () => { await app.close(); await db.close(); await rm(root, { recursive: true, force: true }); });
+  await app.register(multipart);
+  registerP1Routes(app, db, createNodeP1RouteDependencies({ receiptMediaStore: createLocalReceiptMediaStore(root) }, {}, "linux"));
+
+  async function send(id: string, version: 7 | 8, label = "Total:", paid = "€7.23", price = "€0.64") {
+    const lines = [
+      calculationToken("VAT: AB123", 160, 100),
+      calculationToken("Eggs", 250, 100), calculationToken("€6.59", 250, 790),
+      calculationToken("Hummus", 310, 100), calculationToken(price, 310, 790),
+      calculationToken(label, 410, 100), calculationToken("E7.23", 400, 790),
+      calculationToken("VAT ANALYSIS", 480, 100), calculationToken("7.23", 560, 430),
+      calculationToken("Paid by:", 650, 100), calculationToken("EFT", 650, 400), calculationToken(paid, 650, 790),
+    ];
+    const { result, issues } = normalizeNativeReceiptOcr({
+      coordinateSystem: "mlkit-image-pixels", imageWidth: 1000, imageHeight: 1000, rotationDegrees: 0, lines,
+    });
+    const part = form(submission({ version, intakeId: "euro-layout-" + id, lines, issues,
+      normalized: { ...result, provider: "android-mlkit-latin", capturedAt: undefined },
+      observationSha256: sha(Buffer.from(canonicalNormalizedReceiptOcrJson(result))) }));
+    return app.inject({ method: "POST", url: "/receipt-drafts/from-observations",
+      headers: { "content-type": part.contentType }, payload: part.body });
+  }
+  assert.equal((await send("old", 7)).statusCode, 422);
+  assert.equal((await send("foreign", 8, "SUMA PLN")).statusCode, 422);
+  assert.equal((await send("tax", 8, "Total TVA")).statusCode, 422);
+  assert.equal((await send("wrong-tender", 8, "Total:", "€7.24")).statusCode, 422);
+  assert.equal((await send("wrong-items", 8, "Total:", "€7.23", "€0.65")).statusCode, 422);
+  const created = await send("ok", 8);
+  assert.equal(created.statusCode, 200, created.body);
+  const draft = created.json().draft;
+  assert.deepEqual((await send("ok", 8)).json().draft, draft);
+  assert.equal(draft.parser.version, "android-column-review-v7");
+  assert.equal(draft.printedTotal.minor, 723);
+  assert.deepEqual(draft.lines.map((l: { paidAmount: { minor: number }; acquisitionQuantity?: unknown }) =>
+    [l.paidAmount.minor, l.acquisitionQuantity]), [[659, undefined], [64, undefined]]);
+  assert.equal(draft.lines[0].sourceRegion.price.x, 0.79);
+  const url = "/receipt-drafts/" + encodeURIComponent(draft.id);
+  for (const lineIds of [undefined, [draft.lines[0].id]]) {
+    const blocked = await app.inject({ method: "POST", url: url + "/confirm", payload: {
+      operationId: "euro-confirm-" + (lineIds?.length ?? 0), reviewRevision: draft.reviewRevision,
+      productMatchRevision: draft.productMatchRevision, lineIds,
+    } });
+    assert.equal(blocked.statusCode, 409);
+  }
+  const effects = await db.query("SELECT (SELECT count(*)::int FROM purchases) purchases, (SELECT count(*)::int FROM stock_lots) lots");
+  assert.deepEqual(effects.rows[0], { purchases: 0, lots: 0 });
+});

@@ -878,3 +878,63 @@ along with the tunnel. Its APK SHA-256 was
 The separate arm64 QA release with the ordinary entry point built with
 SHA-256 `acb0b848b45ac9b0ff058925f616a3a83f1ddb7cd936f20eec9926c344510d32`.
 That build was not installed.
+
+## Version 8 multilingual totals and euro item columns, December 23
+
+### Same-image replay
+
+The comparator reused all 248 distinct inputs in the version 7 sample,
+including 103 outside Germany. Of 80 country codes in the download, 66
+had eligible photos. The 14 exclusions above still apply. The test did
+not infer currency from country. For example, a photo filed under UZ
+showed a Polish `SUMA PLN` label. The preview kept PLN.
+
+A total requires a supported label with a single aligned amount. The
+read-only check recognized 51 candidates in 11 country groups, including
+12 outside Germany. Examples include Finnish `YHTEENSÄ`, Swedish
+`ATT BETALA`, Dutch `TOTAAL`, Polish `SUMA PLN` and English and Spanish
+`TOTAL` layouts. Of the 51, 29 carried EUR evidence, two carried PLN
+evidence and 20 had no verified currency marker. The amount alone
+cannot create a purchase or fill in a manual entry.
+
+Visual inspection during development caught a coupon receipt with a
+pre-discount `Summe` and a later `SUMME €`. The final check rejects both
+when they compete. It also withheld a number on a payment row without
+a matching total amount. Of 64 photos with a contributor-supplied total,
+17 had a detected candidate. All 17 matched the contributor amount.
+The other 47 had no candidate. These partial annotations and the visual
+checks used for development do not establish held-out accuracy.
+
+| Outcome | Version 7 | Version 8 |
+| --- | ---: | ---: |
+| Images | 248 | 248 |
+| Blocked before submission | 13 | 13 |
+| Manual recovery at API | 231 | 230 |
+| Review drafts | 4 | 5 |
+| Purchases or lots created in replay | 0 | 0 |
+
+Only the Irish two-item receipt changed outcome. The total appeared as
+`E7.23` in OCR. The photo showed €7.23, a separate EFT payment showed
+€7.23, and the €6.59 and €0.64 charges summed to €7.23. The two retained
+price regions belonged to the item column. The VAT summary, total and
+payment produced no items. Both quantities were unknown and both prices
+remained held. Full and selected-row approval requests were rejected
+before review. The earlier three private development originals also
+replayed twice with all 69 paid amounts matching by row on each pass.
+
+### S22 Ultra check
+
+An isolated arm64 harness ran recognition, local preview and the version
+8 submission builder on 18 selected photos from 12 country groups. This
+included the Irish receipt, the coupon example and the 12 non-German
+total candidates. The host checked the fresh observation digests and
+replayed all 18 against a disposable API. There were three drafts, 15
+manual recoveries and zero purchases or lots. The harness used private
+files and a fixed test date. It bypassed the picker, outbox and interactive
+approval. The test package and USB tunnel were removed.
+
+The harness APK SHA-256 was
+`09d08f3f7ee1e892d6545e03dfccafb14136c6fefd12f2448dff7abcd12a5d6a`.
+The separate arm64 QA release with the ordinary application entry point
+built successfully and was not installed. Its APK SHA-256 was
+`c708c304986294fa7dba1a4be77eccefed3259235be90e28a4af7f1c26c04dca`.

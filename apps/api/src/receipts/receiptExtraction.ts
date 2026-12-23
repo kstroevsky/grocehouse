@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { ANDROID_TILTED_REVIEW_VERSION, ANDROID_ROLE_REVIEW_VERSION, buildAndroidColumnReview, buildReceiptDraftFromOcrResult, evaluateReceiptIntegrity, isSuspectedReceiptDeposit, type ReceiptDraft } from "@groceries/domain";
-import { isKilogramCalculation, isPieceContinuation, reconstructAndroidPriceColumn, canonicalNormalizedReceiptOcrJson, type AndroidReceiptObservationSubmission } from "@groceries/contracts";
+import { requiresTotalLayout, isKilogramCalculation, isPieceContinuation, reconstructAndroidPriceColumn, canonicalNormalizedReceiptOcrJson, type AndroidReceiptObservationSubmission } from "@groceries/contracts";
 import type { AccessContext } from "../household/accessContext.js";
 import { householdScopedId } from "../household/accessContext.js";
 import type { Database, DatabaseSession } from "../db/client.js";
@@ -676,7 +676,8 @@ export function createReceiptExtractionService({
     const draftId = householdScopedId("draft", access.householdId, input.intakeId);
     let interpreted: ReceiptDraft | undefined;
     const requiresColumn = (submission.version >= 6 && submission.lines.some(isPieceContinuation))
-      || (submission.version >= 7 && submission.lines.some(isKilogramCalculation));
+      || (submission.version >= 7 && submission.lines.some(isKilogramCalculation))
+      || (submission.version >= 8 && requiresTotalLayout(submission.lines));
     if (!submission.issues.length && !requiresColumn) {
       try {
         interpreted = buildReceiptDraftFromOcrResult(submission.normalized, draftId, submission.purchasedAt);
@@ -684,7 +685,7 @@ export function createReceiptExtractionService({
         // Fall through to guarded reconstruction or retained manual recovery.
       }
     }
-    if (!interpreted && (submission.version === 3 || submission.version === 4 || submission.version === 5 || submission.version === 6 || submission.version === 7)) {
+    if (!interpreted && (submission.version !== 1 && submission.version !== 2)) {
       try {
         const column = reconstructAndroidPriceColumn({ ...submission, coordinateSystem: "mlkit-image-pixels" }, submission.version);
         if (column?.reviewable && submission.issues.every((issue) =>
