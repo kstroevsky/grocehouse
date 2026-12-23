@@ -718,13 +718,15 @@ test("v8 reconciles a euro Total and EFT without trusting a total hint or approv
   await app.register(multipart);
   registerP1Routes(app, db, createNodeP1RouteDependencies({ receiptMediaStore: createLocalReceiptMediaStore(root) }, {}, "linux"));
 
-  async function send(id: string, version: 7 | 8, label = "Total:", paid = "€7.23", price = "€0.64") {
+  async function send(id: string, version: 7 | 8 | 9 | 10, label = "Total:", paid = "€7.23", price = "€0.64", split = false) {
     const lines = [
       calculationToken("VAT: AB123", 160, 100),
       calculationToken("Eggs", 250, 100), calculationToken("€6.59", 250, 790),
       calculationToken("Hummus", 310, 100), calculationToken(price, 310, 790),
-      calculationToken(label, 410, 100), calculationToken("E7.23", 400, 790),
-      calculationToken("VAT ANALYSIS", 480, 100), calculationToken("7.23", 560, 430),
+      calculationToken(label, 410, 100), calculationToken(split ? "€7.23" : "E7.23", 400, 790),
+      ...(split ? [calculationToken("VAT", 482, 100), calculationToken("ANALYSIS", 480, 166)]
+        : [calculationToken("VAT ANALYSIS", 480, 100)]),
+      calculationToken("7.23", 560, 430),
       calculationToken("Paid by:", 650, 100), calculationToken("EFT", 650, 400), calculationToken(paid, 650, 790),
     ];
     const { result, issues } = normalizeNativeReceiptOcr({
@@ -758,6 +760,18 @@ test("v8 reconciles a euro Total and EFT without trusting a total hint or approv
     } });
     assert.equal(blocked.statusCode, 409);
   }
+  assert.equal((await send("split-old", 9, "Total:", "€7.23", "€0.64", true)).statusCode, 422);
+  assert.equal((await send("split-conflict", 10, "Total:", "€7.24", "€0.64", true)).statusCode, 422);
+  const split = await send("split", 10, "Total:", "€7.23", "€0.64", true);
+  assert.equal(split.statusCode, 200, split.body);
+  const recovered = split.json().draft;
+  assert.equal(recovered.printedTotal.minor, 723);
+  assert.equal(recovered.lines.length, 2);
+  for (const row of recovered.lines) {
+    assert.equal(row.acquisitionQuantity, undefined);
+    assert.ok(row.confidence <= 0.2);
+  }
+  assert.deepEqual((await send("split", 10, "Total:", "€7.23", "€0.64", true)).json().draft, recovered);
   const effects = await db.query("SELECT (SELECT count(*)::int FROM purchases) purchases, (SELECT count(*)::int FROM stock_lots) lots");
   assert.deepEqual(effects.rows[0], { purchases: 0, lots: 0 });
 });

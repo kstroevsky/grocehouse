@@ -8,7 +8,7 @@ export function previewNativeReceipt(native: NativeReceiptOcrResult, sessionId: 
     (grams / 1000).toFixed(3) + " kg × " + (rateMinor / 100).toFixed(2) + " " + currency + "/kg ≈ "
       + (paidMinor / 100).toFixed(2) + " " + currency);
   const preview = previewPurchaseRows(native, sessionId);
-  const total = readAndroidReceiptTotal(native);
+  const total = readAndroidReceiptTotal(native, "preview");
   let interpretation = preview.interpretation;
   if (total && !preview.rows.length) {
     interpretation += "\nCheck printed total: " + (total.minor / 100).toFixed(2) + " " + (total.currency ?? "(currency unknown)");

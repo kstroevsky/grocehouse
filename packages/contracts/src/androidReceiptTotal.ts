@@ -14,6 +14,8 @@ const sameRow = (a: Located, b: Located) =>
 const consistent = (line: Line) => !line.elements.length || line.elements.map(e => e.text).join(" ") === line.text;
 const labelText = (line: Line) => line.text.trim().normalize("NFD").replace(/\p{M}/gu, "").toUpperCase();
 const totalLabel = /^(?:TOTAL(?: \(\)| B\/)?|TOTALE|TOTAAL|SUMA PLN|YHTEENSA|ATT BETALA|A PAYER|TOTAL A PAGAR|SUMME|GESAMTBETRAG|ZU ZAHLEN)(?: (?:EUR|€))?:?$/;
+// Additional summary labels are only used by the read-only preview.
+const previewLabel = /^(?:TOTAL\.{1,3}|TOTAL \(E\)|TOTAL AMOUNT:?|TOTAL NETO|TOTAL TO PAY|TOTALE COMPLESSIVO|NET TTC|ATT BETALA \( *\d+ ARTIKLAR *\)|TOTALT(?: \( *\d+ ARTIKKEL *\))?)$/;
 const money = /^(€|E|£|\$)?(\d{1,5})[.,] ?(\d{2})(?: (EUR|PLN|SEK|DKK))?$/;
 const euroPrice = /^€(\d{1,5})[.,](\d{2})$/;
 
@@ -29,16 +31,36 @@ export function requiresTotalLayout(lines: readonly Line[]) {
   return anchors.length > 1 || anchors.some(l => !/^SUMME\b/.test(labelText(l)));
 }
 
+// ML Kit can return a label and its amount as one line on the original
+// and as separate lines on a thumbnail. Split only at a visible gap.
+function previewParts(line: Line): Line[] {
+  const words = line.elements.slice(0, -1);
+  const last = line.elements.at(-1);
+  const text = words.map(w => w.text).join(" ");
+  if (!last?.bounds || !located(line) || !consistent(line) || !totalLabel.test(text.toUpperCase())
+    || !money.test(last.text) || !words.every(w => w.bounds && w.bounds.right <= last.bounds!.left - height(line)
+      && w.bounds.bottom > last.bounds!.top && w.bounds.top < last.bounds!.bottom)) return [line];
+  const right = Math.max(...words.map(w => w.bounds!.right));
+  if (right <= line.bounds.left || last.bounds.right > line.bounds.right) return [line];
+  return [
+    { ...line, text, bounds: { ...line.bounds, right }, elements: words },
+    { ...last, elements: [] },
+  ];
+}
+
 // A total hint never supplies a currency from locale or country metadata.
 // Keep tax, subtotal, change and payment labels out of the candidate set.
-export function readAndroidReceiptTotal(native: NativeReceiptOcrResult) {
-  const lines = native.lines.filter(located);
-  const labels = native.lines.filter(l => totalLabel.test(labelText(l)));
+export function readAndroidReceiptTotal(native: NativeReceiptOcrResult, mode: "review" | "preview" = "review") {
+  const source = mode === "preview" ? native.lines.flatMap(previewParts) : native.lines;
+  const lines = source.filter(located);
+  const labels = source.filter(l => totalLabel.test(labelText(l))
+    || (mode === "preview" && previewLabel.test(labelText(l))));
   const label = labels[0];
   if (labels.length !== 1 || !label || !located(label) || !consistent(label) || center(label) < native.imageHeight * 0.3) return;
   const amount = rightAmount(label, lines);
   if (!amount || amount.bounds.left < native.imageWidth / 2) return;
-  const parsed = money.exec(amount.text.trim());
+  const text = amount.text.trim();
+  const parsed = money.exec(mode === "preview" ? text.replace(/ ?€$/, " EUR") : text);
   if (!parsed || (parsed[1] && parsed[4])) return;
   const minor = Number(parsed[2] + parsed[3]!);
   if (!minor) return;
@@ -61,9 +83,22 @@ export function readAndroidReceiptTotal(native: NativeReceiptOcrResult) {
   return { label, amount, minor, currency: symbols[0], matchedEft };
 }
 
+// A larger image can separate a single VAT heading into two words.
+// Use the first box as the boundary without moving the original geometry.
+function splitVatHeading(lines: Located[], total: Located) {
+  const words = lines.filter(l => labelText(l) === "ANALYSIS" && center(l) > center(total));
+  const word = words[0];
+  if (words.length !== 1 || !word) return [];
+  const left = lines.filter(l => sameRow(l, word) && l !== word);
+  const vat = left[0];
+  if (left.length !== 1 || !vat || labelText(vat) !== "VAT" || vat.bounds.right >= word.bounds.left
+    || word.bounds.left - vat.bounds.right > 2 * height(vat)) return [];
+  return [center(vat) < center(word) ? vat : word];
+}
+
 // Only a complete, explicitly euro-denominated item block can enter the
 // existing guarded column parser. The payment is corroboration, never a row.
-export function euroTotalColumn(native: NativeReceiptOcrResult) {
+export function euroTotalColumn(native: NativeReceiptOcrResult, allowSplitHeading = false) {
   const total = readAndroidReceiptTotal(native);
   if (!total || total.currency !== "EUR" || !total.matchedEft || !/^TOTAL:?$/.test(labelText(total.label))) return;
   const lines = native.lines.filter(located);
@@ -72,6 +107,8 @@ export function euroTotalColumn(native: NativeReceiptOcrResult) {
     || lines.some(l => /[$£]|\b(?:USD|GBP|PLN|SEK|DKK|CHF|CAD|AUD)\b/i.test(l.text))) return;
   const headers = lines.filter(l => /^VAT: [A-Z0-9]+$/i.test(l.text) && center(l) < center(total.label));
   const analysis = lines.filter(l => labelText(l) === "VAT ANALYSIS");
+  const split = allowSplitHeading && total.amount.text.startsWith("€") && !analysis.length;
+  if (split) analysis.push(...splitVatHeading(lines, total.label));
   if (headers.length !== 1 || analysis.length !== 1 || center(analysis[0]!) <= center(total.label)) return;
   const tender = lines.filter(l => labelText(l) === "EFT");
   const paidBy = lines.filter(l => labelText(l) === "PAID BY:");
@@ -86,6 +123,21 @@ export function euroTotalColumn(native: NativeReceiptOcrResult) {
     || (center(l) >= end && center(l) < center(analysis[0]!) && l !== total.label && l !== total.amount))) return;
   const body = lines.filter(l => center(l) > start && center(l) < end && l !== total.amount);
   const charges = body.filter(l => euroPrice.test(l.text));
+  if (split && charges.length && body.length === charges.length * 2 + 1) {
+    // A horizontal divider can yield one tiny sideways glyph above the
+    // first item. Never remove digits, money or anything within the rows.
+    const first = Math.min(...charges.map(l => l.bounds.top));
+    const smallest = Math.min(...charges.map(height));
+    const candidate = body.find(l => l.bounds.bottom < first);
+    const [a, b] = candidate?.corners ?? [];
+    if (candidate && candidate.text === "i" && candidate.elements.length === 1
+      && candidate.bounds.top > headers[0]!.bounds.bottom && height(candidate) < smallest / 4
+      && candidate.bounds.right - candidate.bounds.left > height(candidate) * 2
+      && a && b && Math.abs(a.y - b.y) > 2 * Math.abs(a.x - b.x)
+      && body.every(l => l === candidate || l.bounds.top > candidate.bounds.bottom)) {
+      body.splice(body.indexOf(candidate), 1);
+    }
+  }
   if (charges.length < 2 || body.length !== charges.length * 2) return;
   const edge = Math.min(...charges.map(l => l.bounds.left));
   if (edge < native.imageWidth / 2) return;

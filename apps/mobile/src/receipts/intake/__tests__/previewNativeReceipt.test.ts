@@ -313,3 +313,18 @@ test("partial preview hides suspect digits without inventing a replacement or dr
   assert.deepEqual(preview.rows, []);
   assert.deepEqual(native, original);
 });
+
+test("international summary variants only offer a read-only total with no inferred currency", () => {
+  const native = tiltedReceipt();
+  native.lines = [
+    line("subtotal", "TOTAL TAX", 150, 500), line("tax", "2.00", 800, 500),
+    line("sum", "Total Amount:", 150, 710), line("total", "35. 22", 800, 710),
+  ];
+  const original = structuredClone(native);
+  const preview = previewNativeReceipt(native, "amount");
+  assert.match(preview.interpretation, /Check printed total: 35[.]22 \(currency unknown\)/);
+  assert.deepEqual(preview.rows, []);
+  assert.deepEqual(native, original);
+  native.lines.push(line("other", "Total to pay", 150, 820));
+  assert.doesNotMatch(previewNativeReceipt(native, "conflict").interpretation, /Check printed total/);
+});

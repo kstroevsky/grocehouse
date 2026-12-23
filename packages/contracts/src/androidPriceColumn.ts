@@ -158,9 +158,9 @@ export function requiresTaggedEuroColumn(lines: NativeReceiptOcrLine[]) {
       || (lines.some(l => /^Posten: \d+$/i.test(l.text.trim())) && lines.some(l => /^Bar$/i.test(l.text.trim()))));
 }
 
-export function reconstructAndroidPriceColumn(native: NativeReceiptOcrResult, version: 3 | 4 | 5 | 6 | 7 | 8 | 9 = 9) {
+export function reconstructAndroidPriceColumn(native: NativeReceiptOcrResult, version: 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 = 10) {
   if (version >= 8 && requiresTotalLayout(native.lines)) {
-    return euroTotalColumn(native);
+    return euroTotalColumn(native, version >= 10);
   }
   if (version >= 9 && requiresTaggedEuroColumn(native.lines)) return taggedEuroColumn(native);
   const tilted = version >= 5 ? alignCardFooter(native) : undefined;

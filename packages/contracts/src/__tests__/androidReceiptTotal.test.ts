@@ -157,3 +157,68 @@ test("only distinct damaged price rows in the same local column warn about an ot
     assert.deepEqual(pairs.map(p => p.unclearPrice), [false, false]);
   }
 });
+
+test("international total hints stay independent of the authoritative layout", () => {
+  for (const [label, amount, minor] of [
+    ["Total Amount:", "35. 22", 3522], ["TOTAL...", "20.66", 2066],
+    ["TOTALE COMPLESSIVO", "19,35", 1935], ["Total Neto", "718.02", 71802],
+    ["Totalt (1 Artikkel )", "105.00", 10500], ["ATT BETALA ( 13 ARTIKLAR )", "400,23", 40023],
+    ["NET TTC", "71,67 €", 7167], ["TOTAL (E)", "82,04", 8204],
+  ] as const) {
+    const native = page(box(label, 600, 100), box(amount, 610, 700));
+    assert.equal(readAndroidReceiptTotal(native), undefined);
+    const hint = readAndroidReceiptTotal(native, "preview");
+    assert.equal(hint?.minor, minor, label);
+    assert.equal(hint?.currency, amount.endsWith("€") ? "EUR" : undefined);
+    assert.equal(reconstructAndroidPriceColumn(native, 10), undefined);
+    native.lines.push(box("TOTAL", 720, 100), box("1,00", 720, 700));
+    assert.equal(readAndroidReceiptTotal(native, "preview"), undefined);
+  }
+  for (const label of ["TOTAL TAX", "TOTAL SAVINGS", "TOTAL TVA", "Total Qty:", "TOTAL HT", "TOTAL UNITATS14"]) {
+    assert.equal(readAndroidReceiptTotal(page(box(label, 600, 100), box("8.22", 605, 700)), "preview"), undefined);
+  }
+});
+
+test("inline PLN total requires separated element boxes and does not change the evidence", () => {
+  const native = page(box("SUMA PLN 64,46", 510, 100, 800));
+  const line = native.lines[0]!;
+  line.elements = [box("SUMA", 510, 100), box("PLN", 510, 270), box("64,46", 510, 780)];
+  const before = structuredClone(native);
+  const hint = readAndroidReceiptTotal(native, "preview");
+  assert.equal(hint?.minor, 6446);
+  assert.equal(hint?.currency, "PLN");
+  assert.equal(readAndroidReceiptTotal(native), undefined);
+  assert.deepEqual(native, before);
+  line.elements[2]!.bounds!.left = 400;
+  assert.equal(readAndroidReceiptTotal(native, "preview"), undefined);
+  line.elements[2]!.bounds!.left = 780;
+  line.elements[2]!.text = "54,46";
+  assert.equal(readAndroidReceiptTotal(native, "preview"), undefined);
+});
+
+test("split VAT heading permits one sideways divider mark only above a fully reconciled euro item block", () => {
+  const native = page(box("VAT: AB123", 120, 100),
+    box("Eggs", 245, 100), box("€6.59", 245, 760),
+    box("Hummus", 310, 100), box("€0.64", 310, 760), box("Total:", 390, 100), box("€7.23", 380, 760),
+    box("VAT", 466, 100), box("ANALYSIS", 460, 243), box("Paid by:", 720, 100),
+    box("EFT", 718, 420), box("€7.23", 716, 760));
+  const bounds = { left: 150, top: 200, right: 175, bottom: 207 };
+  native.lines.push({ id: "mark", text: "i", bounds, confidence: 0.4,
+    corners: [{ x: 150, y: 207 }, { x: 150, y: 200 }, { x: 175, y: 200 }, { x: 175, y: 207 }],
+    elements: [{ id: "mark-token", text: "i", bounds, confidence: 0.4 }] });
+  const original = structuredClone(native);
+  assert.equal(reconstructAndroidPriceColumn(native, 9), undefined);
+  assert.equal(reconstructAndroidPriceColumn(native, 10)?.reviewable, true);
+  assert.deepEqual(native, original);
+  for (const [i, text] of [[2, "€6.58"], [6, "E7.23"], [8, "SAVINGS"], [11, "€7.24"], [12, "1"]] as const) {
+    const altered = structuredClone(native);
+    altered.lines[i]!.text = text;
+    if (i === 12) altered.lines[i]!.elements[0]!.text = text;
+    assert.equal(reconstructAndroidPriceColumn(altered, 10), undefined, text);
+  }
+  const between = structuredClone(native);
+  between.lines.at(-1)!.bounds = { ...bounds, top: 290, bottom: 297 };
+  assert.equal(reconstructAndroidPriceColumn(between, 10), undefined);
+  native.lines.at(-1)!.corners = null;
+  assert.equal(reconstructAndroidPriceColumn(native, 10), undefined);
+});

@@ -1185,3 +1185,80 @@ The arm64 harness APK SHA-256 was
 The separate ordinary-entry QA release built with SHA-256
 `d058f9a714680236bc2620a96d5b67e007d5aa6669b2c5c4c92779ea215f700a`
 and was not installed.
+
+## Version 10 international originals, December 23
+
+### Same receipts at two resolutions
+
+The earlier 248-image sample included 103 thumbnails from 65 countries
+outside Germany. All 103 corresponding originals were retrieved from
+the source URLs in the local [Open Prices](https://openfoodfacts.github.io/open-prices/guides/data/)
+manifest. Each matched its recorded MD5. The paired report records
+SHA-256 digests of the source and tested files. The source files,
+OCR observations and individual results stay outside Git.
+
+The S22 Ultra recognized 103 distinct higher-resolution inputs with the
+same bundled Latin ML Kit harness used for the thumbnails. Preparation
+converted WebP and oversized sources to JPEG quality 95, respecting EXIF
+orientation. Of the 47 prepared images, 37 exceeded the 12-megapixel
+budget and were bounded to 3400 × 3400. The other 56 kept their bytes.
+The median native call took 307 ms and p95 was 410 ms. These timings
+exclude transfer, preparation, parsing and review.
+
+| Metric | Thumbnails | Higher-resolution inputs |
+| --- | ---: | ---: |
+| Images | 103 | 103 |
+| Nonempty OCR text | 100 | 103 |
+| At least one price-like token | 84 | 98 |
+| Version 9 total candidates | 12 | 8 |
+| Updated preview total candidates | 12 | 17 |
+| Possible item and charge pairs | 31 | 57 |
+| Images with possible pairs | 5 | 6 |
+| Matched weight calculations | 2 | 6 |
+| Version 9 review drafts | 1 | 0 |
+| Version 10 review drafts | 1 | 1 |
+
+Eight updated totals appeared at both resolutions and agreed in all
+eight cases. Nine appeared only on higher-resolution inputs and four
+only on thumbnails. The 17 higher-resolution total candidates came from
+13 country groups. I visually checked the candidate amounts against the
+images. Of 19 originals with contributor-supplied totals, three produced
+a candidate and all three matched. This is a development sample with
+partial annotations. It does not establish accuracy on unseen receipts.
+The 57 pairs include 31 from one Dutch receipt. They are possible
+associations, not verified prices or new stock.
+
+### Why the Irish draft disappeared at higher resolution
+
+The original showed the same €6.59 and €0.64 charges, €7.23 printed
+total and €7.23 electronic payment as the thumbnail. On the original,
+ML Kit separated the VAT analysis heading and read a horizontal divider
+as a small sideways letter. The guarded version 10 path described in
+[API and sync](../API_AND_SYNC.md) recovered the two original item
+regions, leaving their quantities unknown and both amounts on hold.
+Unreviewed full and partial purchase requests returned 409.
+
+The disposable API retained 102 attempts. One input lacked a valid
+purchase day and was blocked before submission. Version 10 returned
+one draft and 101 manual recoveries, with no purchases or lots. Replaying
+the separate earlier 248-image set preserved all seven drafts and every
+previous API status. Two additional German preview totals with trailing
+euro signs agreed with the images. Both passes over the three private
+development receipts retained 69 of 69 amounts in order.
+
+### Physical coverage
+
+The original paired run used harness APK SHA-256
+`d0a455d353077cc1ff9b31422dc5e107b4daa1b04b4c5eee902482e9ac365770`.
+The version 10 S22 Ultra harness reran 17 of the originals across
+14 country groups using app-private inputs and a fixed test date.
+Fresh mobile preview and submission digests were checked against host
+replay with the source dates. There was one review draft and 16 manual
+recoveries. The picker, outbox and interactive approval were outside
+this run. Both temporary installations and USB tunnels were removed.
+
+Version 10 harness APK SHA-256 was
+`32ca26e5833a747424c2f44b28f7de41abcdba4bb32d636962376bafc9714981`.
+The separate ordinary-entry arm64 QA release built successfully with
+SHA-256 `08e03c484e70bfdf5d49883c2d96c544d6454b74ca0ffb78bf966cb16b889fc2`.
+It was not installed.
