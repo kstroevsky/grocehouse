@@ -1,3 +1,5 @@
+import { ReceiptPriceStrip } from "../review/ReceiptPriceStrip";
+import type { ManualRecoveryCheck } from "./receiptIntakeWorkflow";
 import { parseEuroMinorInput } from "../receiptAmount";
 import { useState } from "react";
 import { Text, TextInput, View } from "react-native";
@@ -11,8 +13,8 @@ type Unit = ManualReceiptEvidence["lines"][number]["quantity"]["unit"];
 type Entry = { id: number; label: string; quantity: string; unit: Unit; paid: string };
 const units: Unit[] = ["piece", "g", "kg", "ml", "l"];
 
-function emptyLine(id: number): Entry {
-  return { id, label: "", quantity: "1", unit: "piece", paid: "" };
+function emptyLine(id: number, guided: boolean): Entry {
+  return { id, label: "", quantity: guided ? "" : "1", unit: "piece", paid: "" };
 }
 
 function parseQuantity(input: string): number | undefined {
@@ -22,16 +24,52 @@ function parseQuantity(input: string): number | undefined {
   return Number.isFinite(amount) && amount > 0 ? amount : undefined;
 }
 
+type RecoveryGuide = ManualRecoveryCheck & { uri: string };
+
+function ReceiptRowGuide(props: {
+  guide: RecoveryGuide;
+  index: number;
+  disabled: boolean;
+  canCopyName: boolean;
+  onSelect(index: number): void;
+  onCopyName(label: string): void;
+}) {
+  const [loaded, setLoaded] = useState(false);
+  const row = props.guide.rows[props.index];
+  if (!row) return null;
+  const name = row.rawText.trim();
+  return (
+    <View>
+      <Text style={styles.strong}>Possible match {props.index + 1} of {props.guide.rows.length}</Text>
+      <ReceiptPriceStrip uri={props.guide.uri} line={row} onReady={setLoaded} />
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+        <SmallButton label="Previous receipt match" text="Previous" disabled={props.disabled || props.index === 0}
+          onPress={() => props.onSelect(props.index - 1)} />
+        <SmallButton label="Next receipt match" text="Next" disabled={props.disabled || props.index + 1 === props.guide.rows.length}
+          onPress={() => props.onSelect(props.index + 1)} />
+      </View>
+      <Text style={styles.note}>Check the name against the photo. Enter the quantity and paid amount yourself. Skip unclear rows.</Text>
+      {loaded && props.canCopyName && name.length <= 300 ? (
+        <Button label={`Use name “${name}”`} secondary disabled={props.disabled} onPress={() => props.onCopyName(name)} />
+      ) : null}
+    </View>
+  );
+}
+
 export function ManualPurchaseForm(props: {
+  guide?: RecoveryGuide;
+  purchaseDay?: string;
   disabled: boolean;
   cancelDisabled?: boolean;
   onSubmit(evidence: ManualReceiptEvidence): void;
   onCancel(): void;
 }) {
   const [storeName, setStoreName] = useState("");
-  const [purchasedAt, setPurchasedAt] = useState(() => localPurchaseDateTime(new Date()));
+  const [purchasedAt, setPurchasedAt] = useState(() => props.purchaseDay ? props.purchaseDay + " " : localPurchaseDateTime(new Date()));
   const [printedTotal, setPrintedTotal] = useState("");
-  const [lines, setLines] = useState<Entry[]>([emptyLine(0)]);
+  const [lines, setLines] = useState<Entry[]>(() => [emptyLine(0, !!props.guide)]);
+  const [guideItem, setGuideItem] = useState<number | null>(0);
+  const [matchIndex, setMatchIndex] = useState(0);
   const [nextId, setNextId] = useState(1);
   const [error, setError] = useState<string | null>(null);
   function updateLine(id: number, patch: Partial<Entry>) {
@@ -66,6 +104,7 @@ export function ManualPurchaseForm(props: {
       <Text style={styles.label}>Store</Text>
       <TextInput accessibilityLabel="Store name" style={styles.amountInput} value={storeName} onChangeText={setStoreName} editable={!props.disabled} maxLength={200} />
       <Text style={styles.label}>Purchase date and time (YYYY-MM-DD HH:mm)</Text>
+      {props.purchaseDay ? <Text style={styles.note}>Check the date you entered earlier and add the local purchase time.</Text> : null}
       <TextInput accessibilityLabel="Purchase date and time" style={styles.amountInput} value={purchasedAt} onChangeText={setPurchasedAt} editable={!props.disabled} />
       <Text style={styles.label}>Paid total (EUR, optional for draft)</Text>
       <TextInput accessibilityLabel="Paid total" style={styles.amountInput} keyboardType="decimal-pad" value={printedTotal} onChangeText={setPrintedTotal} editable={!props.disabled} />
@@ -73,6 +112,18 @@ export function ManualPurchaseForm(props: {
       {lines.map((line, index) => (
         <View key={line.id} style={styles.card}>
           <Text style={styles.strong}>Item {index + 1}</Text>
+          {props.guide ? (
+            <>
+              <SmallButton label={`${guideItem === line.id ? "Hide" : "Show"} receipt matches for item ${index + 1}`}
+                text={guideItem === line.id ? "Hide receipt matches" : "Show receipt matches"}
+                disabled={props.disabled} onPress={() => setGuideItem(guideItem === line.id ? null : line.id)} />
+              {guideItem === line.id ? (
+                <ReceiptRowGuide key={matchIndex} guide={props.guide} index={matchIndex}
+                  disabled={props.disabled} canCopyName={line.label === ""} onSelect={setMatchIndex}
+                  onCopyName={label => { if (!line.label && !props.disabled) updateLine(line.id, { label }); }} />
+              ) : null}
+            </>
+          ) : null}
           <Text style={styles.label}>Product name</Text>
           <TextInput accessibilityLabel={`Item ${index + 1} name`} style={styles.amountInput} value={line.label} onChangeText={(label) => updateLine(line.id, { label })} editable={!props.disabled} maxLength={300} />
           <Text style={styles.label}>Quantity</Text>
@@ -88,7 +139,7 @@ export function ManualPurchaseForm(props: {
           {lines.length > 1 ? <Button label={`Remove item ${index + 1}`} secondary disabled={props.disabled} onPress={() => setLines((current) => current.filter((entry) => entry.id !== line.id))} /> : null}
         </View>
       ))}
-      <Button label="Add item" secondary disabled={props.disabled || lines.length >= 100} onPress={() => { setLines((current) => [...current, emptyLine(nextId)]); setNextId((id) => id + 1); }} />
+      <Button label="Add item" secondary disabled={props.disabled || lines.length >= 100} onPress={() => { setLines((current) => [...current, emptyLine(nextId, !!props.guide)]); setNextId((id) => id + 1); }} />
       {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
       <Button label="Review manual purchase" disabled={props.disabled} onPress={submit} />
       <Button label="Cancel manual entry" secondary disabled={props.cancelDisabled ?? props.disabled} onPress={props.onCancel} />

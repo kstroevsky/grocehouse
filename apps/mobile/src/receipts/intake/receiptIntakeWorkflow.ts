@@ -1,5 +1,6 @@
+import type { ReceiptLineCandidate } from "@groceries/domain";
 import { ReceiptIntakePendingError, type ReviewDraft, type ReceiptIntakeStatus } from "../../api";
-import { androidReceiptObservationSubmissionSchema } from "@groceries/contracts";
+import { androidReceiptObservationSubmissionSchema, nativeReceiptCommandSchema, readAndroidItemPairs } from "@groceries/contracts";
 import type { NativeReceiptOcrResult } from "../../../modules/receipt-ocr/src/ReceiptOcr.types";
 import type {
   ManualReceiptEvidence,
@@ -11,7 +12,40 @@ import type {
 import { canonicalPayloadJson } from "../../offline/outbox";
 import type { ReceiptSessionRow, reconcileReceiptDraftSession } from "../../localDb";
 import { isManualReceiptSource, manualReceiptOperationId, manualReceiptRecoveryOperationId } from "../../localDb/receiptSessionSource";
-import { createNativeReceiptSubmission, verifiedPurchaseDay } from "./createNativeReceiptSubmission";
+import { createNativeReceiptSubmission, nativeReceiptFingerprint, verifiedPurchaseDay } from "./createNativeReceiptSubmission";
+
+// Retain the user-entered calendar day, never the transport-only noon time.
+// Suggested charges, quantities and roles stay out of the manual command.
+function recoveryEvidence(session: ReceiptSessionRow, image: OutboxRecord, intake: ReceiptIntakeStatus): ManualRecoveryCheck {
+  if (image.kind !== "receipt_native_create" || !intake.nativeFingerprint
+    || image.operation_id !== `receipt-draft:${session.id}`) return { rows: [] };
+  let payload: unknown;
+  try {
+    payload = JSON.parse(image.payload_json);
+  } catch {
+    return { rows: [] };
+  }
+  const parsed = nativeReceiptCommandSchema.safeParse(payload);
+  if (!parsed.success || parsed.data.sessionId !== session.id || parsed.data.uri !== session.source_uri
+    || parsed.data.originalName !== session.source_name) return { rows: [] };
+  const saved = parsed.data.nativeSubmission;
+  if (saved.imageSha256 !== intake.source?.sha256 || saved.imageSizeBytes !== intake.source.sizeBytes
+    || nativeReceiptFingerprint(saved) !== intake.nativeFingerprint) return { rows: [] };
+  const region = (box: { left: number; top: number; right: number; bottom: number }) => ({
+    page: 0, x: box.left / saved.imageWidth, y: box.top / saved.imageHeight,
+    width: (box.right - box.left) / saved.imageWidth, height: (box.bottom - box.top) / saved.imageHeight,
+  });
+  const rows = readAndroidItemPairs({ ...saved, coordinateSystem: "mlkit-image-pixels" }).map(({ name, price }, index) => ({
+    sequence: index + 1, rawText: name.text,
+    sourceRegion: { ...region(name.bounds), price: region(price.bounds) },
+  }));
+  return { purchaseDay: saved.purchasedAt.slice(0, 10), rows };
+}
+
+export interface ManualRecoveryCheck {
+  purchaseDay?: string;
+  rows: Pick<ReceiptLineCandidate, "sequence" | "rawText" | "sourceRegion">[];
+}
 
 export interface ReceiptImageAsset {
   uri: string;
@@ -305,7 +339,7 @@ export function createReceiptIntakeWorkflow(runtime: ReceiptIntakeWorkflowRuntim
     }
   }
 
-  async function checkManualRecovery(): Promise<boolean> {
+  async function checkManualRecovery(): Promise<ManualRecoveryCheck | null> {
     const session = runtime.currentSession();
     if (!session || isManualReceiptSource(session.source_uri) || session.status !== "selected" || session.server_draft_id) {
       throw new Error("Select a receipt image before recovering its failed analysis.");
@@ -337,16 +371,17 @@ export function createReceiptIntakeWorkflow(runtime: ReceiptIntakeWorkflowRuntim
       if (draft.status !== "confirmed" && runtime.activeSessionId() === session.id) {
         runtime.setMessage("Receipt analysis completed on the server. Review its lines before confirming.");
       }
-      return false;
+      return null;
     }
     if (image.kind === "receipt_draft_create" && image.payload_json !== canonicalPayloadJson({ sessionId: session.id, uri: session.source_uri, originalName: session.source_name })) {
       throw new Error("The selected receipt image differs from the original analysis source. Retry the original analysis before manual recovery.");
     }
     // The recovery endpoint verifies the retained server media. Verify the local copy too when it still exists.
-    if (runtime.receiptSourceAvailable(session.source_uri) && !runtime.matchesAcceptedReceiptSource(session.source_uri, intake.source)) {
+    const local = runtime.receiptSourceAvailable(session.source_uri);
+    if (local && !runtime.matchesAcceptedReceiptSource(session.source_uri, intake.source)) {
       throw new Error("The retained image could not be verified against the receipt accepted by the server. Restore the accepted image before manual recovery.");
     }
-    return true;
+    return local ? recoveryEvidence(session, image, intake) : { rows: [] };
   }
 
   async function submitManualPurchase(evidence: ManualReceiptEvidence): Promise<void> {

@@ -4,7 +4,7 @@ import type { ReceiptLineCandidate } from "@groceries/domain";
 import { styles } from "../../ui/appStyles";
 import { receiptPriceLayout } from "../intake/recoveryCrop";
 
-export function ReceiptPriceStrip({ uri, line, onReady }: { uri: string; line: ReceiptLineCandidate; onReady?(ready: boolean): void }) {
+export function ReceiptPriceStrip({ uri, line, onReady }: { uri: string; line: Pick<ReceiptLineCandidate, "sequence" | "rawText" | "sourceRegion">; onReady?(ready: boolean): void }) {
   const [width, setWidth] = useState(0);
   const [size, setSize] = useState<{ width: number; height: number }>();
   const [failed, setFailed] = useState(false);

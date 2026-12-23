@@ -1758,7 +1758,7 @@ function HouseholdApp(props: {
       error={actionFeedback.error}
       onAnalyze={(purchaseDay) => receiptMediaActions?.analyzeReceipt(purchaseDay)}
       onSubmitManual={(evidence) => receiptMediaActions?.submitManualPurchase(evidence)}
-      onCheckManualRecovery={() => receiptMediaActions?.checkManualRecovery() ?? Promise.resolve(false)}
+      onCheckManualRecovery={() => receiptMediaActions?.checkManualRecovery() ?? Promise.resolve(null)}
       onRetryManual={() => receiptState.session?.server_draft_id ? receiptReviewActions?.resumeReview() : receiptMediaActions?.retryManualPurchase()}
       onTakePhoto={() => receiptMediaActions?.takeReceipt()}
       onChooseImage={() => receiptMediaActions?.chooseReceipt()}

@@ -4674,7 +4674,7 @@ test("receipt intake ignores a local OCR result after its source changes", async
 
 test("failed receipt manual entry follows preflight and stays bound to its retained source", async () => {
   const session = receiptSessionForRender();
-  const check = jest.fn(async () => false);
+  const check = jest.fn(async (): Promise<{ rows: never[] } | null> => null);
   const props = {
     onSubmitManual: jest.fn(), onRetryManual: jest.fn(), session,
     sourceAvailable: true, busy: false, databaseReady: true, message: null, error: null,
@@ -4687,7 +4687,7 @@ test("failed receipt manual entry follows preflight and stays bound to its retai
   });
   expect(check).toHaveBeenCalledTimes(1);
   expect(screen.queryByLabelText("Store name")).toBeNull();
-  check.mockResolvedValueOnce(true);
+  check.mockResolvedValueOnce({ rows: [] });
   await act(async () => {
     fireEvent.press(screen.getByRole("button", { name: "Enter failed receipt manually" }));
   });
@@ -4704,7 +4704,7 @@ test("failed receipt manual entry follows preflight and stays bound to its retai
   expect(screen.getByRole("button", { name: "Restore receipt image" })).toBeEnabled();
 
   view.rerender(<ReceiptIntakeScreen {...props} />);
-  check.mockResolvedValueOnce(true);
+  check.mockResolvedValueOnce({ rows: [] });
   await act(async () => {
     fireEvent.press(screen.getByRole("button", { name: "Enter failed receipt manually" }));
   });
@@ -5945,5 +5945,74 @@ test("repeated prices require distinct loaded evidence and explicit checks on th
     fireEvent.press(button("Back to prices"));
     expect(screen.queryByRole("checkbox")).toBeNull();
     expect(props.onVerifyPrices).toHaveBeenCalledTimes(1);
+  } finally { size.mockRestore(); }
+});
+
+test("failed receipt shows one photo match at a time and copies only a deliberately chosen name", async () => {
+  const size = jest.spyOn(Image, "getSize").mockImplementation(async () => ({ width: 1000, height: 1600 }));
+  const rows = ["Milk", "Tea"].map((rawText, i) => {
+    const box = { page: 0, x: 0.1, y: 0.2 + i * 0.2, width: 0.3, height: 0.04 };
+    return { rawText, sequence: i + 1, sourceRegion: { ...box, price: { ...box, x: 0.7, width: 0.1 } } };
+  });
+  const session = receiptSessionForRender();
+  const props = {
+    session, sourceAvailable: true, busy: false, databaseReady: true, message: null, error: null,
+    onSubmitManual: jest.fn(), onRetryManual: jest.fn(), onAnalyze: jest.fn(), onTakePhoto: jest.fn(),
+    onChooseImage: jest.fn(), onRestoreSource: jest.fn(), onBack: jest.fn(), onPreviewLocalOcr: jest.fn(),
+    onCheckManualRecovery: jest.fn(async () => ({ purchaseDay: "2025-01-03", rows })),
+  };
+  const button = (name: string) => screen.getByRole("button", { name });
+  const field = (name: string) => screen.getByLabelText(name);
+  const layout = () => fireEvent(screen.getByText("Loading receipt image…"), "layout",
+    { nativeEvent: { layout: { width: 310 } } });
+  const view = render(<ReceiptIntakeScreen {...props} />);
+  try {
+    await act(async () => fireEvent.press(button("Enter failed receipt manually")));
+    for (const key of ["name", "quantity", "paid amount"]) expect(field("Item 1 " + key)).toHaveProp("value", "");
+    expect(field("Purchase date and time")).toHaveProp("value", "2025-01-03 ");
+    expect(field("Paid total")).toHaveProp("value", "");
+    expect(button("Previous receipt match")).toBeDisabled();
+    layout();
+    expect(screen.queryByText(/Use name/)).toBeNull();
+    fireEvent(field("Receipt image for row 1, Milk"), "error");
+    expect(screen.queryByText(/Use name/)).toBeNull();
+    await act(async () => fireEvent.press(button("Next receipt match")));
+    expect(button("Next receipt match")).toBeDisabled();
+    layout();
+    expect(screen.queryByText(/Use name/)).toBeNull();
+    fireEvent(field("Receipt image for row 2, Tea"), "load");
+    fireEvent.changeText(field("Item 1 name"), "Edited name");
+    expect(screen.queryByText(/Use name/)).toBeNull();
+    fireEvent.changeText(field("Item 1 name"), "");
+    fireEvent.press(button("Use name “Tea”"));
+    expect(field("Item 1 name")).toHaveProp("value", "Tea");
+    expect(field("Item 1 quantity")).toHaveProp("value", "");
+    expect(field("Item 1 paid amount")).toHaveProp("value", "");
+    fireEvent.changeText(field("Store name"), "Market");
+    fireEvent.changeText(field("Item 1 paid amount"), "1,89");
+    fireEvent.press(button("Review manual purchase"));
+    expect(props.onSubmitManual).not.toHaveBeenCalled();
+    expect(screen.getByText(/Enter a valid local purchase date/)).toBeTruthy();
+    fireEvent.changeText(field("Purchase date and time"), "2025-01-03 14:55");
+    fireEvent.press(button("Review manual purchase"));
+    expect(props.onSubmitManual).not.toHaveBeenCalled();
+    expect(screen.getByText(/positive quantity and paid amount/)).toBeTruthy();
+    fireEvent.changeText(field("Item 1 quantity"), "2");
+    fireEvent.press(button("Add item"));
+    expect(field("Item 2 quantity")).toHaveProp("value", "");
+    await act(async () => fireEvent.press(button("Show receipt matches for item 2")));
+    expect(screen.queryByLabelText("Receipt image for row 2, Tea")).toBeNull();
+    expect(screen.queryByText(/Use name/)).toBeNull();
+    fireEvent.press(button("Remove item 2"));
+    view.rerender(<ReceiptIntakeScreen {...props} sourceAvailable={false} />);
+    expect(screen.queryByText(/receipt matches/)).toBeNull();
+    fireEvent.press(button("Review manual purchase"));
+    expect(props.onSubmitManual).toHaveBeenCalledTimes(1);
+    expect(props.onSubmitManual).toHaveBeenCalledWith({
+      storeName: "Market", purchasedAt: new Date("2025-01-03T14:55").toISOString(), printedTotalMinor: null,
+      lines: [{ label: "Tea", quantity: { value: 2, unit: "piece" }, paidMinor: 189 }],
+    });
+    expect(props.onPreviewLocalOcr).not.toHaveBeenCalled();
+    expect(props.onAnalyze).not.toHaveBeenCalled();
   } finally { size.mockRestore(); }
 });

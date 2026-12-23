@@ -1,5 +1,4 @@
-import { sha256 } from "@noble/hashes/sha2.js";
-import { bytesToHex } from "@noble/hashes/utils.js";
+import { nativeReceiptFingerprint } from "../receipts/intake/createNativeReceiptSubmission";
 import {
   ApiRequestError,
   createShoppingIntent,
@@ -219,8 +218,7 @@ export function createMobileReplayTransport(
             throw error;
           });
         if (intake) {
-          // Dispatch parsed the immutable envelope in schema order before transport.
-          const fingerprint = bytesToHex(sha256(new TextEncoder().encode(JSON.stringify(nativeSubmission))));
+          const fingerprint = nativeReceiptFingerprint(nativeSubmission);
           if (intake.intakeId !== sessionId || intake.nativeFingerprint !== fingerprint
             || intake.source?.sha256 !== nativeSubmission.imageSha256) {
             throw new InvalidOutboxOperationError("Accepted receipt differs from queued native evidence");

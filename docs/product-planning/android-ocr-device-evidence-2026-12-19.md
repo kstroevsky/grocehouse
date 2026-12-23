@@ -1006,3 +1006,50 @@ Harness APK SHA-256 was
 The ordinary-entry arm64 QA release built successfully with SHA-256
 `21afa4ac15a7aa7b2117733a461145688532e33f19b3bd8aded53b1d8409bbe7`.
 That separate build was not installed.
+
+## Manual recovery with the original receipt image, December 23
+
+### Development replay
+
+Reconstructed the failed outbox payloads for all 228 version 9 manual
+recoveries from the same 248-image sample. The harness recomputed each
+input hash and simulated the matching failed status and local availability.
+The mobile workflow recovered 150 possible rows from 24 receipts in
+Germany, Ireland, Finland, Sweden and the Netherlands. All 150 produced
+valid strip geometry at a test width of 310 layout units. This checks
+geometry only. It does not establish correct recognition, rendering on
+every phone, or savings in manual entry time.
+
+The remaining 204 receipts offered no suggested names. The row data
+contained only a sequence number, label text and source boxes. The
+workflow tests also rejected suggestions after a changed fingerprint,
+session, source name, URI, size, hash or malformed saved command.
+Component tests covered a failed image load, navigation between rows,
+a name edited by hand, missing input, switching items and the exact
+manual command submitted.
+
+### S22 Ultra
+
+An isolated arm64 release harness replaced only the gallery selection
+with an app-private copy of the faded German development receipt.
+The diagnostic preview flag was off. The purchase day entered was
+January 3, 2025. Bundled recognition and the disposable API produced a
+single failed intake. After a force-stop and restart, manual recovery
+offered five matches. The second strip showed the printed product name
+and highlighted the faded charge. Explicitly copying the name left
+quantity and paid amount blank.
+
+The first run also exposed the current date and time in the recovery
+form. After updating the isolated package in place, the same saved
+intake reopened with the original purchase day and no invented time.
+Submitting the incomplete form showed a date and time validation error.
+Across the two runs the server saw one observation upload, one source,
+one attempt, zero drafts, zero purchases and zero lots. There was no
+second analysis or successful manual submission in this device check.
+The temporary package and USB tunnel were removed.
+
+The final harness APK SHA-256 was
+`d86c304e923cf534f12474b0322772b80f2f0ca2edd0367509ee706ce1b13e2e`.
+The separate arm64 QA release with the normal gallery path built with
+SHA-256 `010743c8223180d3bf8706c728c3a03bbef006a92834d202085edabc5884cde7`.
+The latter was not installed.

@@ -222,6 +222,12 @@ The API retains ambiguous evidence for manual recovery and returns 422. A succes
 
 Ship the API and compatible V9 readers before enabling `EXPO_PUBLIC_RECEIPT_OCR_SUBMISSION=1` on Android. Leave it unset for normal builds during qualification. Disabling creation keeps existing native commands replayable. Older readers cannot dispatch the distinct native kind as an image upload. Keep pending evidence on a compatible reader through rollback. No database migration is needed.
 
+### Checking the original image during manual recovery
+
+After the server reports a failed native intake, the mobile app can show a row from the retained image beside a manual item. It validates the saved command and matches the session, source identity, byte count, SHA-256 and submission fingerprint. It uses the original user-entered calendar day, leaving the local time for the user to enter. The noon timestamp used to transport a calendar day is never presented as the purchase time.
+
+The guide reuses the saved observations without another recognition request. Only the name and normalized image boxes reach the row guide. After the photo strip loads, the user can explicitly copy the name into an empty field. Guided items start with empty quantities and paid amounts. The guide never fills those fields or the printed total. It does not convert currency or add a new item. Normal manual entry, validation, durable submission, server reconciliation and separate confirmation remain in effect. Missing evidence disables the guide. A mismatched local image still blocks recovery under the existing source check.
+
 ### Comparing a price with the retained image
 
 New Android reviews include optional `sourceRegion.price` when the parser paired a single price box with the label. Both boxes use normalized top-left display coordinates on the original page. They are stored together in the existing candidate JSON. Older label-only rows and split charge groups still use the full image. The model extraction request does not ask an inference service to generate these coordinates.
