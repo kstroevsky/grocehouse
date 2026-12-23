@@ -265,6 +265,99 @@ function promotionRows(lines: Located[], width: number, total: NonNullable<Retur
   return matches;
 }
 
+type SavingsRow = { name: Located; price: Located; minor: number };
+
+// Read-only evidence. A basket saving must never be allocated to the last
+// product or appended to the item list as another negative charge.
+export function readAndroidSavings(native: NativeReceiptOcrResult) {
+  const lines = native.lines.filter(located);
+  if (lines.length !== native.lines.length) return;
+  if (lines.some(l => /[$£]|\b(?:USD|GBP|PLN|SEK|DKK|CHF|CAD|AUD)\b/i.test(l.text))) return;
+  const ordered = [...lines].sort((a, b) => center(a) - center(b));
+  function row(pattern: RegExp): SavingsRow | undefined {
+    const labels = ordered.filter(l => pattern.test(labelText(l)));
+    const name = labels[0];
+    if (!name || labels.length !== 1 || !consistent(name)) return;
+    const price = rightAmount(name, ordered);
+    if (!price || price.bounds.left <= native.imageWidth / 2 || !/^(?:EUR)?-?\d{1,5}[.,]\d{2}$/.test(price.text)) return;
+    return { name, price, minor: Number(price.text.replace(/^EUR/, "").replace(/[.,]/, "")) };
+  }
+
+  const savings = row(/^TOTAL SAVINGS$/);
+  if (savings) {
+    const heading = ordered.filter(l => labelText(l) === "MULTIBUY SAVINGS");
+    const gross = row(/^TOTAL$/);
+    const paid = row(/^TOTAL TO PAY$/);
+    const card = row(/^DEBIT MASTERCARD$/);
+    if (!gross || !paid || !card || !gross.price.text.startsWith("EUR")
+      || heading.length !== 1 || center(heading[0]!) <= center(gross.name) || center(heading[0]!) >= center(savings.name)
+      || new Set([gross.price, savings.price, paid.price, card.price]).size !== 4
+      || savings.minor >= 0 || paid.minor <= 0 || gross.minor + savings.minor !== paid.minor
+      || card.minor !== paid.minor || center(savings.name) >= center(paid.name)
+      || [gross, savings, card].some(r => Math.abs(r.price.bounds.right - paid.price.bounds.right) > height(paid.price))
+      || center(paid.name) >= center(card.name)) return;
+    const details = ordered.filter(l => center(l) > center(savings.price) && center(l) < center(paid.price)
+      && l.bounds.left > native.imageWidth / 2 && /\d/.test(l.text));
+    if (details.length && (details.some(l => !consistent(l) || !/^-\d{1,5}[.,]\d{2}$/.test(l.text))
+      || details.reduce((sum, l) => sum + Number(l.text.replace(/[.,]/, "")), 0) !== savings.minor)) return;
+    return { kind: "basket" as const, gross, reductions: [savings], paidMinor: paid.minor, paid };
+  }
+
+  const summary = row(/^GESAMTER PREISVORTEIL$/);
+  if (!summary || summary.minor <= 0) return;
+  const total = row(/^ZU ZAHLEN$/);
+  const card = row(/^KREDITKARTE$/);
+  const headers = ordered.filter(l => labelText(l) === "EUR" && l.bounds.left > native.imageWidth / 2);
+  if (!total || !card || headers.length !== 1 || total.minor <= 0 || total.minor !== card.minor
+    || card.price === total.price || center(total.name) >= center(card.name) || center(card.name) >= center(summary.name)) return;
+  const body = ordered.filter(l => center(l) > center(headers[0]!) && center(l) < total.name.bounds.top);
+  const column = body.filter(l => l.bounds.right > headers[0]!.bounds.left && /\d/.test(l.text));
+  if (body.some(l => /^[-−]/.test(l.text) && !column.includes(l))) return;
+  const amounts: number[] = [];
+  for (const l of column) {
+    if (!consistent(l)) return;
+    // OCR can group a word in the margin with a tagged charge. Only
+    // use its separate price token for reconciliation, never for a link.
+    const [prefix, amount, tag] = l.elements;
+    if (signedCharge.test(l.text)) {
+      amounts.push(Number(l.text.split(" ")[0]!.replace(/[.,]/, "")));
+    } else if (l.elements.length === 3 && prefix?.bounds && amount?.bounds && tag?.bounds
+      && /^\p{L}+$/u.test(prefix.text) && /^\d{1,5}[.,]\d{2}$/.test(amount.text) && /^[AB]$/.test(tag.text)
+      && prefix.bounds.right < amount.bounds.left && amount.bounds.right < tag.bounds.left
+      && Math.abs(amount.bounds.left - headers[0]!.bounds.left) < height(l)) {
+      amounts.push(Number(amount.text.replace(/[.,]/, "")));
+    } else return;
+  }
+  if (amounts.reduce((sum, n) => sum + n, 0) !== total.minor
+    || amounts.reduce((sum, n) => sum + Math.min(n, 0), 0) !== -summary.minor) return;
+
+  const left = body.filter(l => l.bounds.left < native.imageWidth / 2);
+  const names = column.map(price => left.filter(name => sameRow(name, price) && name.bounds.right < price.bounds.left));
+  const stacks = [];
+  for (let i = 0; i + 2 < column.length; i++) {
+    if (amounts[i]! <= 0 || amounts[i + 1]! >= 0 || amounts[i + 2]! >= 0 || (amounts[i + 3] ?? 0) < 0) continue;
+    const candidates = names.slice(i, i + 3);
+    if (candidates.some(labels => labels.length !== 1)) continue;
+    const group = candidates.map((labels, offset) => ({
+      name: labels[0]!, price: column[i + offset]!, minor: amounts[i + offset]!,
+    }));
+    if (group.some(({ name, price }) => !consistent(name) || rightAmount(name, body) !== price || !signedCharge.test(price.text))) continue;
+    const [gross, first, second] = group;
+    if (!gross || !first || !second || !/^\p{L}/u.test(gross.name.text)
+      || /[€%]|\d[.,]\d/.test(gross.name.text) || !/^\d+[.,]\d{2} [AB]$/i.test(gross.price.text)
+      || [first, second].some(r => Math.abs(r.price.bounds.left - gross.price.bounds.left) > height(gross.price))
+      || labelText(first.name) !== "PREISVORTEIL"
+      || labelText(second.name) !== "LIDL PLUS RABATT" || second.name.bounds.left <= first.name.bounds.left
+      || left.indexOf(first.name) !== left.indexOf(gross.name) + 1
+      || left.indexOf(second.name) !== left.indexOf(first.name) + 1
+      || center(second.name) - center(first.name) > 1.8 * height(first.name)
+      || !discountedPair(gross, first.name, first.price, first.minor)) continue;
+    const paidMinor = gross.minor + first.minor + second.minor;
+    if (paidMinor > 0) stacks.push({ kind: "stack" as const, gross, reductions: [first, second], paidMinor });
+  }
+  return stacks.length === 1 ? stacks[0] : undefined;
+}
+
 // Some tills print a tightly spaced list between a header and a total.
 // Use ordering only when every row also has a unique geometric match.
 // This path is for manual comparison only. It never creates a draft.

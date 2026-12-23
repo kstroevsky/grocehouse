@@ -1363,3 +1363,51 @@ physical runs preceded that last exclusion.
 - Recognition harness SHA-256 `e891f1c7a340cead1f7c50ad5a33f04e8e63f2fb2a2006126987fe831b9a2c83`
 - Guide harness SHA-256 `bf02c557157503b2134dcc0a760412d5bfbcedfa741ddea2278dcc766524f93a`
 - Final ordinary-entry arm64 QA release SHA-256 `502e95c8aa25f836d9a2257ce3e9793729d8f6004ddf6ded7d12015f41df5cf9` (built, not installed)
+
+## Stacked promotions and basket savings, December 23
+
+The comparison retained the 248-image development set from 66 countries
+and added the higher-resolution originals for four previously screened
+German thumbnails. These were 252 image inputs for 248 proofs. The
+originals were checked against the supplied source digests and their
+prepared bytes were verified on the S22 Ultra. Each original had its
+own intake identity. An initial run reusing the thumbnail identifiers
+correctly rejected the changed bytes. The paired run with separate
+identities produced 244 accepted attempts, seven review drafts, 237
+manual recoveries and eight inputs blocked before submission. All 248
+prior API statuses were unchanged. There were no purchases or stock lots.
+
+Replaying the saved evidence for the 237 failed intakes reproduced the
+15 previous item discounts and two separate read-only savings checks.
+
+- German stacked reductions. The full photo resolved two labels that
+  could not be verified on the thumbnail. The item was €1.19 less €0.04
+  and €0.12, leaving €1.03. The five reductions together matched the
+  €1.45 savings summary. The signed charges and card payment both came
+  to €16.84. Neither reduction was applied to a different item.
+- Irish basket savings. The gross amount of €18.33 less €1.25 matched
+  the €17.08 total to pay and debit payment. The breakdown repeated the
+  €1.25 reduction. It was checked against the summary and counted once.
+  No product received a share of the basket discount.
+
+These are two development examples. There is no independent estimate
+of general savings detection accuracy. Synthetic checks covered wrong
+signs, mismatched totals, duplicate rows, inconsistent breakdowns,
+conflicting currency and unrelated labels.
+
+### Device coverage
+
+The S22 Ultra displayed the German gross price and two distinct
+highlighted reductions in manual recovery. The name and quantity
+remained empty. The disposable API recorded a single attempt with no
+draft, purchase or lot. The harness substituted a private fixture for
+gallery selection. It did not submit the form or approve a purchase.
+The Irish screen was checked through component tests and captured-data
+replay. The phone disconnected before the isolated guide package
+could be removed. The local test API was no longer listening.
+
+Guide APK SHA-256 was
+`1ba98ad679731959b3365eaa46948860b82fd8a6da5d1ae8b6449c03d1d82d0b`.
+The ordinary-entry QA build succeeded with SHA-256
+`60879e907e2d25a7e1c54b740154946ce698da57bfe8fad1feb2227acbd8669f`.
+That separate build was not installed.

@@ -86,6 +86,7 @@ test("package root preserves every runtime schema export", () => {
     "quantitySchema",
     "readAndroidItemPairs",
     "readAndroidReceiptTotal",
+    "readAndroidSavings",
     "readKilogramRows",
     "receiptDraftSchema",
     "receiptIntegrityCheckSchema",
@@ -143,10 +144,11 @@ test("package root preserves every runtime schema export", () => {
     "usdaMapRequestSchema",
     "usdaSearchRequestSchema",
   ]);
-  const { requiresTaggedEuroColumn, readAndroidItemPairs, requiresTotalLayout, readAndroidReceiptTotal, isKilogramCalculation, readKilogramRows, isPieceContinuation, reconstructAndroidPriceColumn, normalizeNativeReceiptOcr, normalizeGtin, parsePreparationCommand, parseShoppingCommand, canonicalNormalizedReceiptOcrJson, ...schemas } = contracts;
+  const { readAndroidSavings, requiresTaggedEuroColumn, readAndroidItemPairs, requiresTotalLayout, readAndroidReceiptTotal, isKilogramCalculation, readKilogramRows, isPieceContinuation, reconstructAndroidPriceColumn, normalizeNativeReceiptOcr, normalizeGtin, parsePreparationCommand, parseShoppingCommand, canonicalNormalizedReceiptOcrJson, ...schemas } = contracts;
   assert.equal(typeof requiresTaggedEuroColumn, "function");
   assert.equal(typeof readAndroidItemPairs, "function");
   assert.equal(typeof requiresTotalLayout, "function");
+  assert.equal(typeof readAndroidSavings, "function");
   assert.equal(typeof readAndroidReceiptTotal, "function");
   assert.equal(typeof isKilogramCalculation, "function");
   assert.equal(typeof readKilogramRows, "function");

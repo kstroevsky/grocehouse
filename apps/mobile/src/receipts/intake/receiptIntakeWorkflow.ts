@@ -1,6 +1,6 @@
 import type { ReceiptLineCandidate } from "@groceries/domain";
 import { ReceiptIntakePendingError, type ReviewDraft, type ReceiptIntakeStatus } from "../../api";
-import { androidReceiptObservationSubmissionSchema, nativeReceiptCommandSchema, readAndroidItemPairs } from "@groceries/contracts";
+import { androidReceiptObservationSubmissionSchema, nativeReceiptCommandSchema, readAndroidItemPairs, readAndroidSavings } from "@groceries/contracts";
 import type { NativeReceiptOcrResult } from "../../../modules/receipt-ocr/src/ReceiptOcr.types";
 import type {
   ManualReceiptEvidence,
@@ -35,7 +35,8 @@ function recoveryEvidence(session: ReceiptSessionRow, image: OutboxRecord, intak
     page: 0, x: box.left / saved.imageWidth, y: box.top / saved.imageHeight,
     width: (box.right - box.left) / saved.imageWidth, height: (box.bottom - box.top) / saved.imageHeight,
   });
-  const rows = readAndroidItemPairs({ ...saved, coordinateSystem: "mlkit-image-pixels" }).map(({ name, price, unclearPrice, adjustment }, index) => ({
+  const native = { ...saved, coordinateSystem: "mlkit-image-pixels" as const };
+  const rows = readAndroidItemPairs(native).map(({ name, price, unclearPrice, adjustment }, index) => ({
     sequence: index + 1, rawText: name.text, unclearPrice,
     sourceRegion: { ...region(name.bounds), price: region(price.bounds) },
     ...(adjustment && { discount: {
@@ -43,13 +44,28 @@ function recoveryEvidence(session: ReceiptSessionRow, image: OutboxRecord, intak
       sourceRegion: { ...region(adjustment.name.bounds), price: region(adjustment.price.bounds) },
     } }),
   }));
-  return { purchaseDay: saved.purchasedAt.slice(0, 10), rows };
+  const savings = readAndroidSavings(native);
+  const check: ManualRecoveryCheck = { purchaseDay: saved.purchasedAt.slice(0, 10), rows };
+  if (savings) {
+    const evidence = savings.kind === "basket"
+      ? [savings.gross, ...savings.reductions, savings.paid]
+      : [savings.gross, ...savings.reductions];
+    check.savings = {
+      kind: savings.kind,
+      strips: evidence.map(({ name, price }, index) => ({
+        sequence: index + 1, rawText: name.text,
+        sourceRegion: { ...region(name.bounds), price: region(price.bounds) },
+      })),
+    };
+  }
+  return check;
 }
 
 type RecoveryStrip = Pick<ReceiptLineCandidate, "sequence" | "rawText" | "sourceRegion">;
 
 export interface ManualRecoveryCheck {
   purchaseDay?: string;
+  savings?: { kind: "basket" | "stack"; strips: RecoveryStrip[] };
   rows: (RecoveryStrip & { unclearPrice: boolean; discount?: RecoveryStrip })[];
 }
 

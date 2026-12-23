@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { readAndroidItemPairs, readAndroidReceiptTotal, requiresTotalLayout, taggedEuroColumn } from "../androidReceiptTotal.js";
+import { readAndroidSavings, readAndroidItemPairs, readAndroidReceiptTotal, requiresTotalLayout, taggedEuroColumn } from "../androidReceiptTotal.js";
 import { reconstructAndroidPriceColumn } from "../androidPriceColumn.js";
 import type { NativeReceiptOcrResult } from "../receiptOcr.js";
 
@@ -329,5 +329,63 @@ test("a reconciled subtotal, deposit or tax row cannot receive an item discount"
       box("Karte", 500, 100), box("4,00", 500, 750),
     );
     assert.equal(readAndroidItemPairs(native).length, 0, text);
+  }
+});
+
+test("multibuy summary counts the saving once and never allocates the breakdown to a product", () => {
+  const native = page(
+    box("TOTAL", 350, 100), box("EUR18.33", 352, 740),
+    box("MULTIBUY SAVINGS", 410, 100),
+    box("TOTAL SAVINGS", 470, 100), box("-1.25", 474, 740),
+    box("CC Spread", 530, 100), box("-1.25", 532, 740),
+    box("TOTAL TO PAY", 600, 100), box("17.08", 605, 740),
+    box("Debit Mastercard", 670, 100), box("17.08", 676, 740),
+  );
+  const before = structuredClone(native);
+  const check = readAndroidSavings(native);
+  assert.equal(check?.kind, "basket");
+  assert.equal(check?.paidMinor, 1708);
+  assert.deepEqual(check?.reductions.map(r => r.minor), [-125]);
+  assert.deepEqual(readAndroidItemPairs(native), []);
+  assert.equal(reconstructAndroidPriceColumn(native), undefined);
+  assert.deepEqual(native, before);
+  for (const [i, text] of [[1, "18.33"], [2, "Discount"], [4, "1.25"], [6, "-1.26"],
+    [8, "15.83"], [10, "17.09"], [10, "USD17.08"]] as const) {
+    const changed = structuredClone(native);
+    changed.lines[i]!.text = text;
+    assert.equal(readAndroidSavings(changed), undefined, text);
+  }
+  native.lines.push(box("TOTAL SAVINGS", 720, 100));
+  assert.equal(readAndroidSavings(native), undefined);
+});
+
+test("stacked price and loyalty reductions need distinct rows, matching savings and card totals", () => {
+  const native = page(
+    box("EUR", 100, 740),
+    box("Spread", 180, 100), box("1,19 A", 182, 740),
+    box("Preisvorteil", 240, 100), box("-0,04", 242, 740),
+    box("Lidl Plus Rabatt", 300, 180), box("-0,12", 302, 740),
+    box("Tea", 380, 100), box("1,00 B", 382, 740),
+    box("Zu zahlen", 470, 100), box("2,03", 472, 740),
+    box("Kreditkarte", 530, 100), box("2,03", 532, 740),
+    box("Gesamter Preisvorteil", 610, 100), box("0,16", 612, 740),
+  );
+  const before = structuredClone(native);
+  const check = readAndroidSavings(native);
+  assert.equal(check?.kind, "stack");
+  assert.equal(check?.gross.name.text, "Spread");
+  assert.equal(check?.paidMinor, 103);
+  assert.deepEqual(check?.reductions.map(r => r.minor), [-4, -12]);
+  assert.ok(!readAndroidItemPairs(native).some(p => p.name.text === "Spread"));
+  assert.equal(reconstructAndroidPriceColumn(native), undefined);
+  assert.deepEqual(native, before);
+  for (const [i, text] of [[0, "USD"], [1, "Subtotal"], [1, "Pfand"], [3, "Coupon"], [4, "0,04"],
+    [5, "Preisvorteil"], [6, "-0,1Z"], [8, "1,01 B"], [10, "2,04"], [12, "2,04"], [14, "0,15"]] as const) {
+    const changed = structuredClone(native);
+    changed.lines[i]!.text = text;
+    assert.equal(readAndroidSavings(changed), undefined, text);
+  }
+  for (const extra of [box("Another item", 187, 300), box("0,04", 242, 600), box("Intervening", 270, 100)]) {
+    assert.equal(readAndroidSavings({ ...native, lines: [...native.lines, extra] }), undefined);
   }
 });

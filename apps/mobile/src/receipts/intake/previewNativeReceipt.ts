@@ -1,4 +1,4 @@
-import { requiresTaggedEuroColumn, readAndroidItemPairs, requiresTotalLayout, readAndroidReceiptTotal, isKilogramCalculation, readKilogramRows, isPieceContinuation, normalizeNativeReceiptOcr, reconstructAndroidPriceColumn } from "@groceries/contracts";
+import { readAndroidSavings, requiresTaggedEuroColumn, readAndroidItemPairs, requiresTotalLayout, readAndroidReceiptTotal, isKilogramCalculation, readKilogramRows, isPieceContinuation, normalizeNativeReceiptOcr, reconstructAndroidPriceColumn } from "@groceries/contracts";
 import { previewReceiptPriceColumn, buildReceiptDraftFromOcrResult, isSuspectedReceiptDeposit, type ReceiptLineCandidate } from "@groceries/domain";
 import type { NativeReceiptOcrResult } from "../../../modules/receipt-ocr";
 import { euro, quantity } from "../../ui/displayFormatting";
@@ -12,6 +12,13 @@ export function previewNativeReceipt(native: NativeReceiptOcrResult, sessionId: 
   let interpretation = preview.interpretation;
   if (total && !preview.rows.length) {
     interpretation += "\nCheck printed total: " + (total.minor / 100).toFixed(2) + " " + (total.currency ?? "(currency unknown)");
+  }
+  const savings = readAndroidSavings(native);
+  if (savings) {
+    const amounts = [savings.gross, ...savings.reductions].map(row => (Math.abs(row.minor) / 100).toFixed(2));
+    const label = savings.kind === "basket" ? "Basket total after savings" : savings.gross.name.text + " after both discounts";
+    interpretation += "\n" + label + " · " + amounts.join(" − ") + " = " + (savings.paidMinor / 100).toFixed(2)
+      + " EUR (read-only). Do not subtract these again.";
   }
   const pairs = total ? readAndroidItemPairs(native).filter(p => !preview.rows.length || p.adjustment) : [];
   if (pairs.length) {

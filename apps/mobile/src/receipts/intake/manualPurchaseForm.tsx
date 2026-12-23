@@ -80,6 +80,7 @@ export function ManualPurchaseForm(props: {
   const [purchasedAt, setPurchasedAt] = useState(() => props.purchaseDay ? props.purchaseDay + " " : localPurchaseDateTime(new Date()));
   const [printedTotal, setPrintedTotal] = useState("");
   const [lines, setLines] = useState<Entry[]>(() => [emptyLine(0, !!props.guide)]);
+  const [showSavings, setShowSavings] = useState(false);
   const [guideItem, setGuideItem] = useState<number | null>(0);
   const [matchIndex, setMatchIndex] = useState(0);
   const [nextId, setNextId] = useState(1);
@@ -121,10 +122,23 @@ export function ManualPurchaseForm(props: {
       <Text style={styles.label}>Paid total (EUR, optional for draft)</Text>
       <TextInput accessibilityLabel="Paid total" style={styles.amountInput} keyboardType="decimal-pad" value={printedTotal} onChangeText={setPrintedTotal} editable={!props.disabled} />
       <Text style={styles.note}>Enter the actual payment total if available. A total is required to complete the purchase in review.</Text>
+      {props.guide?.savings ? (
+        <View style={styles.card}>
+          <Text style={styles.strong}>{props.guide.savings.kind === "basket" ? "Basket savings" : "Two discounts on one item"}</Text>
+          <Text style={styles.warningText}>{props.guide.savings.kind === "basket"
+            ? "The total to pay already includes the savings. Do not assign them to one item or subtract the breakdown again."
+            : "Check the original price and both discounts. Enter only the final amount paid for this item."}</Text>
+          <Button secondary label={showSavings ? "Hide savings rows" : "Check savings rows"} onPress={() => setShowSavings(!showSavings)} />
+          {showSavings ? props.guide.savings.strips.map((strip, i) => (
+            <ReceiptPriceStrip key={strip.sequence} uri={props.guide!.uri} line={strip}
+              discount={i === 1 || (i === 2 && props.guide!.savings!.kind === "stack")} />
+          )) : null}
+        </View>
+      ) : null}
       {lines.map((line, index) => (
         <View key={line.id} style={styles.card}>
           <Text style={styles.strong}>Item {index + 1}</Text>
-          {props.guide ? (
+          {props.guide?.rows.length ? (
             <>
               <SmallButton label={`${guideItem === line.id ? "Hide" : "Show"} receipt matches for item ${index + 1}`}
                 text={guideItem === line.id ? "Hide receipt matches" : "Show receipt matches"}

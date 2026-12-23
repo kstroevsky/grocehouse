@@ -240,6 +240,10 @@ A recognized, separately printed item discount must follow a single eligible pro
 
 The diagnostic preview can show the subtraction in hundredths. The manual guide shows both original strips and waits for both images to load before offering name copying. Only the original labels and image locations are added to the guide. The user enters the amount paid after the reduction. No discount is inserted as another purchase item. The guide cannot supply a quantity, price, currency conversion or approval. These changes do not alter submission version 10 or the authoritative parser.
 
+The separate **Check savings rows** guide can show three original strips for a supported savings summary. A euro multibuy summary must reconcile the gross total, one negative savings total, the total to pay and an independent card payment. A printed breakdown must add up to the savings and is never subtracted again. The guide does not distribute basket savings among products.
+
+For the supported German layout, the two consecutive reductions must be a printed price advantage followed by an indented loyalty discount. The signed column must reconcile with the total and card payment, and all reductions must agree with the separate savings summary. Only a single unambiguous stack with a positive remaining amount is shown. Both checks are read-only. The manual form receives image regions and labels only, with no price, quantity or approval. These checks do not change the ordinary single-discount rules or the submission format.
+
 ### Comparing a price with the retained image
 
 New Android reviews include optional `sourceRegion.price` when the parser paired a single price box with the label. Both boxes use normalized top-left display coordinates on the original page. They are stored together in the existing candidate JSON. Older label-only rows and split charge groups still use the full image. The model extraction request does not ask an inference service to generate these coordinates.
