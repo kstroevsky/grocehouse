@@ -10,4 +10,4 @@ export * from "./shopping.js";
 export * from "./preparationCommands.js";
 
 export * from "./shoppingCommands.js";
-export { reconstructAndroidPriceColumn } from "./androidPriceColumn.js";
+export { isPieceContinuation, reconstructAndroidPriceColumn } from "./androidPriceColumn.js";

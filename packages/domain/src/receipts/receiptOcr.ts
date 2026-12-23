@@ -6,6 +6,8 @@ export interface NormalizedReceiptOcrObservation {
   alternatives?: string[];
   confidence?: number;
   totalRecovery?: boolean;
+  // Derived locally during column reconstruction, never accepted on the wire.
+  pieceContinuation?: boolean;
   page?: number;
   x: number;
   y: number;
@@ -421,6 +423,7 @@ function parseReceiptLines(observations: NormalizedReceiptOcrObservation[], pric
   const body = observations.filter((observation) => middleY(observation) > sumY + 0.005 && middleY(observation) < topY);
 
   if (priceColumn !== undefined) {
+    if (observations.some(o => o.pieceContinuation && !body.includes(o))) throw new Error("Piece calculation outside purchase rows");
     for (const observation of body) {
       if (observation.x >= priceColumn) continue;
       const text = observation.text.trim();
@@ -543,6 +546,23 @@ function parseReceiptLines(observations: NormalizedReceiptOcrObservation[], pric
   for (const observation of body) {
     const multiplier = parseMultiplier(observation);
     if (!multiplier) continue;
+    if (priceColumn !== undefined && observation.pieceContinuation) {
+      const below = lines.findIndex(line => middleY(line.label) <= middleY(observation));
+      const index = (below < 0 ? lines.length : below) - 1;
+      const line = lines[index];
+      const next = lines[index + 1];
+      if (!line || line.role !== "stock" || matchedCounts.has(index)
+        || observation.x < line.label.x || observation.x + observation.width >= priceColumn
+        || middleY(line.label) - middleY(observation) < line.label.height / 2
+        || middleY(line.label) - middleY(observation) > line.label.height * 1.5
+        || (next && middleY(observation) - middleY(next.label) < next.label.height / 2)
+        || !line.priceBox || Math.abs(middleY(line.label) - middleY(line.priceBox)) > line.label.height / 2
+        || multiplier.totalMinor <= 0 || line.charge.minor !== multiplier.totalMinor) {
+        throw new Error("Unverified piece continuation");
+      }
+      matchedCounts.set(index, { count: multiplier.count, confidence: observation.confidence });
+      continue;
+    }
     const candidates = lines.flatMap((line, index) => (
       line.charge.minor === multiplier.totalMinor
       && Math.abs(middleY(line.label) - middleY(observation)) <= 0.024

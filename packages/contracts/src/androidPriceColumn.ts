@@ -98,8 +98,55 @@ function cashFooter(lines: NativeReceiptOcrLine[], sum: NativeReceiptOcrLine, he
   return tax?.bounds?.top;
 }
 
-export function reconstructAndroidPriceColumn(native: NativeReceiptOcrResult, version: 3 | 4 | 5 = 5) {
-  const tilted = version === 5 ? alignCardFooter(native) : undefined;
+// Don't let the ordinary line splitter treat the last unit price as a paid charge.
+export function isPieceContinuation(line: { text: string }) {
+  return /^\d+\s+Stk\s+[xX](?:\s|$)/i.test(line.text.trim());
+}
+
+// A printed piece calculation occupies a separate line below the label.
+// Preserve its box and keep its unit price out of the paid-price column.
+function pieceRows(lines: NativeReceiptOcrLine[], header: NativeReceiptOcrLine, sum: NativeReceiptOcrLine, edge: number) {
+  const formulas: NativeReceiptOcrLine[] = [];
+  const derived = lines.map((line) => {
+    const box = line.bounds;
+    if (!box || box.top <= header.bounds!.bottom || box.bottom >= sum.bounds!.top) {
+      if (isPieceContinuation(line)) throw new Error("Piece calculation outside purchase rows");
+      return line;
+    }
+    const piece = line.text.match(/^([2-9]|[1-9]\d) Stk [xX] (\d{1,5}[,.] ?\d{2})$/);
+    const charge = /^\d{1,5}[,.] \d{2} [AB]$/.test(line.text);
+    if (!piece && !charge) {
+      if (isPieceContinuation(line)) throw new Error("Incomplete piece calculation");
+      return line;
+    }
+    if (piece ? box.right >= edge : box.left < edge) throw new Error("Unclear piece price column");
+    const parts = line.elements;
+    if (parts.map(p => p.text).join(" ") !== line.text || parts.some((p, index) => {
+      const b = p.bounds;
+      const previous = parts[index - 1]?.bounds;
+      return !b || b.left < box.left || b.right > box.right || b.top < box.top || b.bottom > box.bottom
+        || (previous && (previous.right > b.left || previous.bottom <= b.top || previous.top >= b.bottom));
+    })) throw new Error("Unverified piece calculation geometry");
+    if (parts.map(p => p.text).some(text => /\s/.test(text))
+      || Math.max(...parts.map(p => p.bounds!.top)) >= Math.min(...parts.map(p => p.bounds!.bottom))) {
+      throw new Error("Piece calculation tokens must share a row");
+    }
+    const decimal = parts.findIndex(p => /[,.]$/.test(p.text));
+    if (decimal >= 0) {
+      const left = parts[decimal]!.bounds!;
+      const right = parts[decimal + 1]?.bounds;
+      if (!right || right.left - left.right > (left.bottom - left.top) / 2) throw new Error("Disconnected price digits");
+    }
+    const text = piece ? piece[1] + " * " + piece[2]!.replace(" ", "") : line.text.replace(/([,.]) /, "$1");
+    const joined = { ...line, text, elements: [] };
+    if (piece) formulas.push(joined);
+    return joined;
+  });
+  return { lines: derived, formulas };
+}
+
+export function reconstructAndroidPriceColumn(native: NativeReceiptOcrResult, version: 3 | 4 | 5 | 6 = 6) {
+  const tilted = version >= 5 ? alignCardFooter(native) : undefined;
   const source = tilted?.lines ?? native.lines;
   const headers = source.filter((l) => /^(?:pre[ij]s\s+)?EUR$/i.test(l.text.trim()) && l.bounds && l.bounds.left > native.imageWidth / 2);
   const sums = tilted ? [tilted.sum] : source.filter((l) => /^summee?$/i.test(l.text.trim()) && l.bounds);
@@ -108,9 +155,10 @@ export function reconstructAndroidPriceColumn(native: NativeReceiptOcrResult, ve
   if (above.length !== 1) return;
   const header = above[0]!;
   const sum = sums[0]!;
+  const hasPieces = version >= 6 && source.some(isPieceContinuation);
   const prices = source.flatMap(({ text, bounds }) => bounds
     && bounds.top > header.bounds!.bottom && bounds.bottom < sum.bounds!.top
-    && bounds.left > native.imageWidth / 2 && (/^-?\d+[.,]\d{2}/.test(text) || (tilted && /^\d+[.,] \d{2} [AB]$/i.test(text)))
+    && bounds.left > native.imageWidth / 2 && (/^-?\d+[.,]\d{2}/.test(text) || ((tilted || hasPieces) && /^\d+[.,] \d{2} [AB]$/i.test(text)))
     ? [bounds] : []);
   if (prices.length < 3) return;
   // A stray number between columns must not redefine the price column.
@@ -128,12 +176,20 @@ export function reconstructAndroidPriceColumn(native: NativeReceiptOcrResult, ve
       || !footer.some((l) => /^(?:Visa|Kartenzahlung)$/i.test(l.text)
         && Math.abs(l.bounds!.left - sum.bounds!.left) < height)) return;
   }
-  const lines = joinCounts(source, edge).flatMap((line) => {
+  const pieces = hasPieces
+    ? pieceRows(source, header, sum, edge) : undefined;
+  const lines = joinCounts(pieces?.lines ?? source, edge).flatMap((line) => {
     if (line === header) return [{ ...line, text: "EUR", elements: [] }];
     if (line === sum) return [{ ...line, text: "SUMME", elements: [] }];
     return splitContinuation(line);
   });
   const { result, issues } = normalizeNativeReceiptOcr({ ...native, lines });
+  for (const formula of pieces?.formulas ?? []) {
+    const matches = result.observations.filter(o => o.text === formula.text && o.x === formula.bounds!.left / native.imageWidth
+      && o.y === (native.imageHeight - formula.bounds!.bottom) / native.imageHeight);
+    if (matches.length !== 1) throw new Error("Missing piece calculation");
+    matches[0]!.pieceContinuation = true;
+  }
   if (tilted) {
     // Normalize only the derived price text. Keep the original token
     // membership, confidence and submitted digest untouched.

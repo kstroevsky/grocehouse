@@ -183,3 +183,30 @@ test("a stray vertical glyph cannot suppress a decimal price or horizontal numer
   noise.corners = null;
   assert.deepEqual(previewNativeReceipt(native, "test").rows, []);
 });
+
+test("piece preview uses the paid charge and leaves neighbouring quantities unknown", () => {
+  const native = tiltedReceipt();
+  const calculation = line("pieces", "4 Stk x 1, 19", 300, 455);
+  calculation.elements = calculation.text.split(" ").map((text, i) => ({
+    id: "piece-" + i, text, confidence: 1, corners: null,
+    bounds: { left: 250 + i * 20, right: 268 + i * 20, top: 433, bottom: 477 },
+  }));
+  native.lines = [
+    line("header", "EUR", 800, 280),
+    line("first", "Quark", 200, 400), line("first-price", "4,76 B", 800, 405),
+    calculation,
+    line("second", "Brot", 200, 530), line("second-price", "1,30 B", 800, 535),
+    line("third", "Tee", 200, 620), line("third-price", "1,49 B", 800, 625),
+    line("total", "SUMME", 200, 720), line("amount", "7,55", 800, 725),
+  ];
+  const original = structuredClone(native);
+  const preview = previewNativeReceipt(native, "pieces");
+  assert.match(preview.interpretation, /server review required/);
+  assert.equal(preview.rows.length, 3);
+  assert.match(preview.rows[0]!, /Quark.*4×.*4,76/);
+  assert.match(preview.rows[1]!, /Brot.*quantity unknown.*1,30/);
+  assert.deepEqual(native, original);
+  calculation.elements[4]!.text = "20";
+  calculation.text = "4 Stk x 1, 20";
+  assert.deepEqual(previewNativeReceipt(native, "mismatch").rows, []);
+});

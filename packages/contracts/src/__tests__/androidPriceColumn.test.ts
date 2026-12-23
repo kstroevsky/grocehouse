@@ -43,3 +43,31 @@ test("one amount cannot stand for both the sum and cash paid on a zero-change re
   source.lines.splice(10, 1);
   assert.equal(reconstructAndroidPriceColumn(source, 4)?.reviewable, false);
 });
+
+test("v6 derives a piece calculation only from aligned tokens and keeps the original evidence", () => {
+  const source = receipt();
+  const bounds = { left: 140, top: 245, right: 410, bottom: 279 };
+  const formula = {
+    id: "pieces", bounds, text: "2 Stk x 0, 50", confidence: 1,
+    elements: ["2", "Stk", "x", "0,", "50"].map((text, i) => ({
+      id: "piece-" + i, text, confidence: 1, bounds: { ...bounds, left: 140 + i * 54, right: 184 + i * 54 },
+    })),
+  };
+  source.lines.push(formula);
+  const original = structuredClone(source);
+  assert.equal(reconstructAndroidPriceColumn(source, 5)?.reviewable, false);
+  const column = reconstructAndroidPriceColumn(source, 6);
+  assert.equal(column?.reviewable, true);
+  assert.deepEqual(column?.result.observations.filter(o => o.pieceContinuation).map(o => o.text), ["2 * 0,50"]);
+  assert.deepEqual(source, original);
+
+  formula.elements[4]!.bounds.left += 10;
+  assert.throws(() => reconstructAndroidPriceColumn(source), /Disconnected price digits/);
+  formula.elements[4]!.bounds.left -= 10;
+  formula.elements[3]!.text = "9,";
+  assert.throws(() => reconstructAndroidPriceColumn(source), /geometry/);
+  formula.elements[3]!.text = "0,";
+  formula.bounds.top = 550;
+  formula.bounds.bottom = 584;
+  assert.throws(() => reconstructAndroidPriceColumn(source), /outside purchase rows/);
+});

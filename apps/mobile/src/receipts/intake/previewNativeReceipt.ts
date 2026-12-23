@@ -1,4 +1,4 @@
-import { normalizeNativeReceiptOcr, reconstructAndroidPriceColumn } from "@groceries/contracts";
+import { isPieceContinuation, normalizeNativeReceiptOcr, reconstructAndroidPriceColumn } from "@groceries/contracts";
 import { previewReceiptPriceColumn, buildReceiptDraftFromOcrResult, isSuspectedReceiptDeposit, type ReceiptLineCandidate } from "@groceries/domain";
 import type { NativeReceiptOcrResult } from "../../../modules/receipt-ocr";
 import { euro, quantity } from "../../ui/displayFormatting";
@@ -10,6 +10,7 @@ export function previewNativeReceipt(native: NativeReceiptOcrResult, sessionId: 
   let lines: Pick<ReceiptLineCandidate, "sequence" | "rawText" | "role" | "paidAmount" | "acquisitionQuantity">[];
   let status = interpreted.issues.length ? "manual recovery required" : "explicit review required";
   try {
+    if (native.lines.some(isPieceContinuation)) throw new Error("Piece calculations require a separate paid price");
     lines = parse(interpreted.result).lines;
   } catch (error) {
     const failure = { interpretation: `${summary} · parser cannot reconcile receipt · ${error instanceof Error ? error.message : "manual review required"}`, rows: [] };

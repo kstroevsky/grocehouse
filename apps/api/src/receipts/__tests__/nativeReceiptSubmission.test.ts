@@ -568,3 +568,64 @@ test("repeated price verification is scoped, atomic, replayable and never suppli
   const effects = await db.query("SELECT (SELECT count(*)::int FROM purchases) purchases, (SELECT count(*)::int FROM stock_lots) lots");
   assert.deepEqual(effects.rows[0], { purchases: 0, lots: 0 });
 });
+
+test("v6 checks a Stk unit calculation against the preceding stock row without approving any amount", async (t) => {
+  const db = await createTestDatabase();
+  const root = await mkdtemp(join(tmpdir(), "groceries-pieces-"));
+  const app = Fastify();
+  t.after(async () => { await app.close(); await db.close(); await rm(root, { recursive: true, force: true }); });
+  await app.register(multipart);
+  registerP1Routes(app, db, createNodeP1RouteDependencies({ receiptMediaStore: createLocalReceiptMediaStore(root) }, {}, "linux"));
+  function token(text: string, top: number, left: number) {
+    const id = "row-" + top + "-" + left;
+    const elements = text.split(" ").map((word, i) => ({
+      id: id + "-" + i, text: word, confidence: 1,
+      bounds: { left: left + 40 * i, right: left + 40 * i + 34, top, bottom: top + 36 },
+    }));
+    return { id, text, confidence: 1, elements, bounds: { left, top, right: elements.at(-1)!.bounds.right, bottom: top + 36 } };
+  }
+  async function send(intakeId: string, options: { version?: 5 | 6; formula?: string; top?: number; label?: string; sum?: string; duplicate?: boolean } = {}) {
+    const lines = [
+      token("EUR", 150, 750),
+      token(options.label ?? "Quark", 230, 100), token("4, 76 B", 238, 750),
+      token(options.formula ?? "4 Stk x 1, 19", options.top ?? 270, 130),
+      ...(options.duplicate ? [token("4 Stk x 1,19", 278, 130)] : []),
+      token("Brot", 320, 100), token("1,30 B", 328, 750),
+      token("Tee", 405, 100), token("1,49 B", 413, 750),
+      token("SUMME", 510, 100), token(options.sum ?? "7,55", 518, 750),
+    ];
+    const { result, issues } = normalizeNativeReceiptOcr({
+      coordinateSystem: "mlkit-image-pixels", imageWidth: 1000, imageHeight: 1000, rotationDegrees: 0, lines,
+    });
+    const part = form(submission({ version: options.version ?? 6, intakeId, lines, issues,
+      normalized: { ...result, provider: "android-mlkit-latin", capturedAt: undefined },
+      observationSha256: sha(Buffer.from(canonicalNormalizedReceiptOcrJson(result))) }));
+    return app.inject({ method: "POST", url: "/receipt-drafts/from-observations",
+      headers: { "content-type": part.contentType }, payload: part.body });
+  }
+  for (const [id, options] of Object.entries({
+    old: { version: 5 as const }, mismatch: { formula: "4 Stk x 1,20" },
+    neighbour: { formula: "2 Stk x 0,65" }, misplaced: { top: 360 },
+    duplicate: { duplicate: true }, incomplete: { formula: "4 Stk x" },
+    deposit: { label: "Pfand" }, total: { sum: "7,56" }, single: { formula: "1 Stk x 4,76" },
+  })) {
+    const rejected = await send("pieces-" + id, options);
+    assert.equal(rejected.statusCode, 422, id + rejected.body);
+  }
+  const created = await send("pieces-ok");
+  assert.equal(created.statusCode, 200, created.body);
+  const draft = created.json().draft;
+  assert.equal(draft.parser.version, "android-column-review-v7");
+  assert.deepEqual(draft.lines.map((l: { paidAmount: { minor: number }; acquisitionQuantity?: unknown }) =>
+    [l.paidAmount.minor, l.acquisitionQuantity]), [[476, { value: 4, unit: "piece" }], [130, undefined], [149, undefined]]);
+  assert.ok(draft.lines[0].sourceRegion.price.x >= 0.75);
+  assert.deepEqual((await send("pieces-ok")).json().draft, draft);
+  for (const lineIds of [undefined, [draft.lines[0].id]]) {
+    const response = await app.inject({ method: "POST", url: "/receipt-drafts/" + encodeURIComponent(draft.id) + "/confirm",
+      payload: { operationId: "pieces-confirm-" + (lineIds?.length ?? 0), reviewRevision: draft.reviewRevision,
+        productMatchRevision: draft.productMatchRevision, lineIds } });
+    assert.equal(response.statusCode, 409);
+  }
+  const effects = await db.query("SELECT (SELECT count(*)::int FROM purchases) purchases, (SELECT count(*)::int FROM stock_lots) lots");
+  assert.deepEqual(effects.rows[0], { purchases: 0, lots: 0 });
+});

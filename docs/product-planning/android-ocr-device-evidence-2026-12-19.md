@@ -752,3 +752,52 @@ Require a unique label and charge association and exact reconciliation
 before considering any new draft. Preserve manual recovery on disagreement.
 Neither the new comparison nor the recognition harness was installed over
 a regular app. Both temporary packages and their USB tunnels were removed.
+
+## Version 6 piece calculations, December 23
+
+On the development REWE photo, the paid column and the indented
+calculations were printed on different lines. A visual check found four
+pieces at €1.19 for €4.76 and two at €0.65 for €1.30. The first unit price
+and three tax-tagged paid prices had spaces after the separator in ML Kit
+output. A standalone calculation must now pass the version 6 geometry,
+adjacency and arithmetic checks in [API and sync](../API_AND_SYNC.md).
+Weight-based calculations and separate incomplete count or price fragments
+were outside this change.
+
+Replaying the same 62 retained German inputs with the mobile submission
+builder and disposable API gave the following outcomes.
+
+| Outcome | Version 5 | Version 6 |
+| --- | ---: | ---: |
+| Review drafts | 1 | 2 |
+| Manual recovery | 61 | 60 |
+| Purchases or lots created | 0 | 0 |
+
+Only the REWE result changed. All 12 signed charges matched the photo by
+position and summed to €34.64. Only rows 1 and 8 received piece counts.
+Ten quantities stayed unknown. The previously accepted four-line receipt
+remained reviewable. Both drafts rejected full and first-row confirmation
+before review. The earlier three private development receipts also
+replayed twice with 69 of 69 amounts matching by position per pass,
+three stored attempts and no purchases or lots.
+
+The S22 Ultra ran five selected inputs again in an isolated arm64 release
+harness with APK SHA-256
+`5ce56f517e8b0246159cb008d6558993dbc6bab63bc6c0d44f6252d6df4f5404`.
+It used app-private inputs, bundled recognition, mobile preview and the
+version 6 submission builder. The device preview returned the two
+counts, their paid prices and the 12-row total. Fresh observations were
+replayed on the host with the dataset dates. All five normalized digests
+matched those computed on the phone. The disposable API reproduced both
+drafts and three recoveries. Full and partial approval requests were
+rejected before review. No purchase or stock was created.
+
+The harness used a fixed test day and bypassed the picker, outbox and
+interactive approval. These five inputs overlap the development sample.
+This run does not measure held-out accuracy or establish the safety of
+other receipt formats. The harness and USB tunnel were removed.
+
+The separate release QA build with the ordinary application entry point
+also succeeded (arm64 APK SHA-256
+`21fbcecdd6979e5be1979135bc98588479ecc0b7b07b2e999deca147454185f9`).
+Only the isolated harness was run on the phone for this change.

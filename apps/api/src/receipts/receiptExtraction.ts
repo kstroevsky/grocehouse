@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { ANDROID_TILTED_REVIEW_VERSION, ANDROID_ROLE_REVIEW_VERSION, buildAndroidColumnReview, buildReceiptDraftFromOcrResult, evaluateReceiptIntegrity, isSuspectedReceiptDeposit, type ReceiptDraft } from "@groceries/domain";
-import { reconstructAndroidPriceColumn, canonicalNormalizedReceiptOcrJson, type AndroidReceiptObservationSubmission } from "@groceries/contracts";
+import { isPieceContinuation, reconstructAndroidPriceColumn, canonicalNormalizedReceiptOcrJson, type AndroidReceiptObservationSubmission } from "@groceries/contracts";
 import type { AccessContext } from "../household/accessContext.js";
 import { householdScopedId } from "../household/accessContext.js";
 import type { Database, DatabaseSession } from "../db/client.js";
@@ -675,14 +675,14 @@ export function createReceiptExtractionService({
 
     const draftId = householdScopedId("draft", access.householdId, input.intakeId);
     let interpreted: ReceiptDraft | undefined;
-    if (!submission.issues.length) {
+    if (!submission.issues.length && !(submission.version >= 6 && submission.lines.some(isPieceContinuation))) {
       try {
         interpreted = buildReceiptDraftFromOcrResult(submission.normalized, draftId, submission.purchasedAt);
       } catch {
         // Fall through to guarded reconstruction or retained manual recovery.
       }
     }
-    if (!interpreted && (submission.version === 3 || submission.version === 4 || submission.version === 5)) {
+    if (!interpreted && (submission.version === 3 || submission.version === 4 || submission.version === 5 || submission.version === 6)) {
       try {
         const column = reconstructAndroidPriceColumn({ ...submission, coordinateSystem: "mlkit-image-pixels" }, submission.version);
         if (column?.reviewable && submission.issues.every((issue) =>

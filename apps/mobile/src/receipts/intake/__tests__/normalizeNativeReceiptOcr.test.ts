@@ -146,7 +146,13 @@ test('edge-crossing native geometry becomes unavailable evidence without admitti
     sourceSizeBytes: 123, sourceSha256: 'a'.repeat(64),
     native: nativeResult([raw, nativeLine('SUMME', box(100, 1500, 350, 1550))]),
   });
-  assert.equal(submission.version, 5);
+  assert.equal(submission.version, 6);
+  assert.equal(androidReceiptObservationSubmissionSchema.safeParse({
+    ...submission, normalized: {
+      ...submission.normalized,
+      observations: submission.normalized.observations.map(o => ({ ...o, pieceContinuation: true })),
+    },
+  }).success, false);
   assert.deepEqual(submission.lines[0], { ...raw, bounds: null, corners: null });
   assert.deepEqual(submission.issues, [{ lineId: 'footer', reason: 'missing-bounds' }]);
   assert.equal(androidReceiptObservationSubmissionSchema.safeParse({
