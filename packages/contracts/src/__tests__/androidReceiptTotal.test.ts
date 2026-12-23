@@ -222,3 +222,53 @@ test("split VAT heading permits one sideways divider mark only above a fully rec
   native.lines.at(-1)!.corners = null;
   assert.equal(reconstructAndroidPriceColumn(native, 10), undefined);
 });
+
+test("Italian guide checks every signed charge and omits the discounted product and its adjustment", () => {
+  const native = page(
+    box("DESCRIZIONE", 100, 100), box("IVA", 100, 560), box("PREZZO", 100, 770),
+    box("Latte", 180, 100), box("*VI", 181, 560), box("1,45", 184, 770),
+    box("Melagrana", 240, 100), box("*VI", 241, 560), box("1,99", 244, 770),
+    box("Sconto Articolo", 300, 160), box("-1,00", 304, 760, 130),
+    box("Farina", 360, 100), box("1,00", 364, 770),
+    box("TOTALE COMPLESSIVO", 460, 100), box("3,44", 466, 770),
+    box("Totale Pagato", 590, 100), box("3,44", 598, 770),
+  );
+  const before = structuredClone(native);
+  const pairs = readAndroidItemPairs(native);
+  assert.deepEqual(pairs.map(p => [p.name.text, p.minor]), [["Latte", 145], ["Farina", 100]]);
+  assert.equal(reconstructAndroidPriceColumn(native), undefined);
+  assert.deepEqual(native, before);
+  for (const [index, text] of [[1, "IVA EXTRA"], [9, "Discount"], [10, "1,00"], [10, "-0,99"],
+    [14, "3,45"], [16, "4,44"]] as const) {
+    const changed = structuredClone(native);
+    changed.lines[index]!.text = text;
+    assert.deepEqual(readAndroidItemPairs(changed), [], text);
+  }
+  const competing = structuredClone(native);
+  competing.lines[12]!.bounds = { ...competing.lines[8]!.bounds! };
+  assert.deepEqual(readAndroidItemPairs(competing), []);
+  native.lines.push(box("0,35", 345, 560));
+  assert.deepEqual(readAndroidItemPairs(native), []);
+});
+
+test("repeated euro rows remain distinct manual hints when the payment is missing", () => {
+  const native = page(box("TEL: 123 456", 100, 100),
+    box("4 SV MILK", 200, 100), box("€3.55", 196, 750),
+    box("SV MILK", 260, 100), box("€3.55", 256, 750),
+    box("Tea", 340, 100), box("€1.69", 336, 750),
+    box("Total:", 440, 100), box("€8.79", 435, 750), box("VAT ANALYSIS", 510, 100));
+  const pairs = readAndroidItemPairs(native);
+  assert.deepEqual(pairs.map(p => p.minor), [355, 355, 169]);
+  assert.equal(new Set(pairs.map(p => p.price.id)).size, 3);
+  assert.equal(reconstructAndroidPriceColumn(native), undefined);
+  native.lines[8]!.text = "€8.78";
+  assert.ok(!readAndroidItemPairs(native).some(p => p.name.text === "4 SV MILK"));
+});
+
+test("a standalone inline total cannot turn tax lines into purchase hints", () => {
+  const native = page(box("Sprzed. opod. PTU", 250, 100), box("15,99", 250, 760),
+    box("Podatek PTU", 350, 100), box("5,55", 350, 760), box("SUMA PLN 64,46", 460, 100, 800));
+  native.lines[4]!.elements = [box("SUMA", 460, 100), box("PLN", 460, 270), box("64,46", 460, 780)];
+  assert.equal(readAndroidReceiptTotal(native, "preview")?.minor, 6446);
+  assert.deepEqual(readAndroidItemPairs(native), []);
+});

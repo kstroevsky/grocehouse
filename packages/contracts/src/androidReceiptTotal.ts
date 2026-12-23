@@ -200,17 +200,77 @@ function alignedPrice(name: Located, price: Located) {
     && Math.abs(center(price) - center(name) - shift) < scale * 0.5;
 }
 
+// Some tills print a tightly spaced list between a header and a total.
+// Use ordering only when every row also has a unique geometric match.
+// This path is for manual comparison only. It never creates a draft.
+function orderedGuideRows(lines: Located[], width: number, total: NonNullable<ReturnType<typeof readAndroidReceiptTotal>>) {
+  const italian = labelText(total.label) === "TOTALE COMPLESSIVO";
+  if (!italian && !(labelText(total.label) === "TOTAL:" && total.amount.text.startsWith("€"))) return;
+  const before = lines.filter(l => center(l) < total.label.bounds.top && l !== total.amount);
+  const headers = before.filter(l => italian ? labelText(l) === "PREZZO" : /^TEL: [\d ]+$/i.test(l.text));
+  const header = headers[0];
+  if (!header || headers.length !== 1) return;
+  if (italian) {
+    const titles = before.filter(l => sameRow(header, l)).sort((a, b) => a.bounds.left - b.bounds.left);
+    if (titles.map(labelText).join(" ") !== "DESCRIZIONE IVA PREZZO") return;
+    const paid = lines.filter(l => labelText(l) === "TOTALE PAGATO" && center(l) > center(total.label));
+    const payment = paid.length === 1 && rightAmount(paid[0]!, lines);
+    if (!payment || priceDigits(payment) !== total.minor) return;
+  } else if (!lines.some(l => labelText(l) === "VAT ANALYSIS" && center(l) > center(total.label))) return;
+
+  const body = before.filter(l => center(l) > center(header)).sort((a, b) => center(a) - center(b));
+  const names = body.filter(l => l.bounds.left < width / 2);
+  const prices = body.filter(l => l.bounds.left > width / 2
+    && (italian ? /^-?\d{1,5},\d{2}$/.test(l.text) : euroPrice.test(l.text)));
+  if (names.length !== prices.length || prices.length < 2 || !body.every(consistent)) return;
+  const edge = Math.max(...prices.map(l => l.bounds.right));
+  const other = body.filter(l => !names.includes(l) && !prices.includes(l));
+  if (other.some(l => !italian || !(l.text === "*VI" || (l.bounds.left > edge
+    && height(l) > 4 * (l.bounds.right - l.bounds.left) && !/\d[.,]\d/.test(l.text))))) return;
+  const pairs = [];
+  let sum = 0;
+  let previousCharge = 0;
+  for (const [i, price] of prices.entries()) {
+    const name = names[i]!;
+    const gap = Math.abs(center(name) - center(price));
+    if (gap > Math.min(height(name), height(price)) * 0.55 || edge - price.bounds.right > height(price)
+      || name.bounds.right >= price.bounds.left
+      || prices.some(p => p !== price && Math.abs(center(p) - center(name)) <= gap)
+      || names.some(n => n !== name && Math.abs(center(n) - center(price)) <= gap)
+      || !/\p{L}/u.test(name.text) || /[€£$%]|\d[.,]\d|\b(?:subtotal|total|coupon|deposit|refund|voucher|savings)\b/i.test(name.text)) return;
+    const minor = Number(price.text.replace(/[€.,]/g, ""));
+    sum += minor;
+    if (italian && labelText(name) === "SCONTO ARTICOLO") {
+      if (minor >= 0 || !previousCharge || -minor > previousCharge) return;
+      // Neither the discount nor the gross price is the paid line amount.
+      pairs.pop();
+      previousCharge = 0;
+    } else {
+      if (minor <= 0 || /\b(?:sconto|discount)\b/i.test(name.text)) return;
+      pairs.push({ name, price, minor });
+      previousCharge = minor;
+    }
+  }
+  return sum === total.minor ? pairs : undefined;
+}
+
 // Partial matches are read-only. Require independent, reciprocal geometry
 // for each pair. A balanced sum cannot resolve a tie.
 export function readAndroidItemPairs(native: NativeReceiptOcrResult) {
-  const total = readAndroidReceiptTotal(native);
+  const total = readAndroidReceiptTotal(native, "preview");
   if (!total) return [];
-  const body = native.lines.filter(located).filter(l => center(l) < total.label.bounds.top && l !== total.amount);
+  const lines = native.lines.filter(located);
+  const ordered = lines.length === native.lines.length ? orderedGuideRows(lines, native.imageWidth, total) : undefined;
+  const body = lines.filter(l => center(l) < total.label.bounds.top && l !== total.amount);
   // Multiple unreadable cents in the same part of a column can also
   // affect plausible-looking neighbours. This flag is for display only.
   const damaged = body.filter(l => l.bounds.left > native.imageWidth / 2
     && /^-?\d{1,5}[.,] ?\d[^\d\s.,%€] \*?[AB]$/i.test(l.text.trim()));
-  return pairColumns(body, native.imageWidth, total.minor, "partial").map(pair => {
+  // An extra preview label alone cannot distinguish purchases from a tax
+  // table. Require complete coverage before using those additional layouts.
+  if (!ordered && !readAndroidReceiptTotal(native)) return [];
+  const pairs = ordered ?? pairColumns(body, native.imageWidth, total.minor, "partial");
+  return pairs.map(pair => {
     const price = pair.price;
     const nearby = damaged.filter(l => Math.abs(l.bounds.left - price.bounds.left) < height(price)
       && Math.abs(center(l) - center(price)) <= 4 * height(price));

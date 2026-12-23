@@ -1262,3 +1262,44 @@ Version 10 harness APK SHA-256 was
 The separate ordinary-entry arm64 QA release built successfully with
 SHA-256 `08e03c484e70bfdf5d49883c2d96c544d6454b74ca0ffb78bf966cb16b889fc2`.
 It was not installed.
+
+## Ordered rows in international manual recovery, December 23
+
+This follow-up used the same 103 higher-resolution files as the version
+10 comparison. Only two images changed their suggested rows. The number
+of possible item-price pairs rose from 57 to 75. Two pairs belonged to
+the already reviewable receipt. Reconstructing the other 101 failed
+intakes in the manual workflow yielded 73 possible rows across six photos
+in Finland, Ireland, Italy, the Netherlands, Spain and Sweden. All 73
+had valid strip geometry at width 310. The earlier 248-image set
+retained the same pairs, order and price warnings.
+
+- The Irish original improved from five to 15 pairs. Two identical
+  milk charges remained separate. The 15 amounts summed to €66.96.
+  OCR sometimes read a leading symbol as a 4. The raw name remains
+  editable and the guide never derives a quantity from it.
+- The Italian original improved from zero to eight suggested rows.
+  The signed sum of 13 charges and five discounts agreed with the
+  printed total and the amount paid, both 19.35. Neither the five
+  discount rows nor their preceding gross charges were offered.
+  The guide did not assign a currency.
+
+The amounts and positions on those 23 suggestions were checked against
+the photos. Name recognition still had errors. These two examples
+were used for development and do not establish held-out accuracy.
+The 103 API outcome records remained identical. There was one review
+draft, 101 manual recoveries, one blocked submission and no purchases
+or lots. Neither newly supported layout became eligible for approval.
+
+The S22 Ultra reran nine original images through the isolated mobile
+preview and submission builder. The device returned all 15 and eight
+suggestions respectively. The host verified the fresh observation
+digests and replayed one draft and eight recoveries with no purchases
+or lots. The harness bypassed the picker and interactive manual form.
+It and the temporary USB tunnel were removed.
+
+The arm64 harness APK SHA-256 was
+`87e94d2589f97a3fa4481d54d63cbc426439f0a7c5ea6754ab67071bd1f56146`.
+The ordinary-entry QA release built successfully with SHA-256
+`f065dee0e29c4f625654679d4d6a6148989213705bd5410d73854bce4e566ff1`
+and was not installed.
