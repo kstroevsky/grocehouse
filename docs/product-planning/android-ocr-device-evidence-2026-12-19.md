@@ -1053,3 +1053,71 @@ The final harness APK SHA-256 was
 The separate arm64 QA release with the normal gallery path built with
 SHA-256 `010743c8223180d3bf8706c728c3a03bbef006a92834d202085edabc5884cde7`.
 The latter was not installed.
+
+## Faded price experiment, December 23
+
+### JPEG crop handling
+
+The S22 Ultra harness replayed 167 price locations from 28 Open Prices
+development images. These were the available detector pairs, including
+pairs from already reviewable receipts. They covered 14 German originals
+and 14 thumbnails from Germany, Finland, Ireland, Sweden and the
+Netherlands. The harness verified the file digest and used the corners
+from the previous full-image observations. It called the existing
+single-label recognizer experimentally. The app does not run this second
+pass on prices.
+
+| Harness build | Completed calls | Input errors | Recognition errors | Busy |
+| --- | ---: | ---: | ---: | ---: |
+| Baseline | 10 | 157 | 0 | 0 |
+| Undefined orientation uses stored pixels | 94 | 10 | 57 | 6 |
+| Minimum 32-pixel canvas, paced calls | 157 | 10 | 0 | 0 |
+
+Only the two JPEGs with explicit normal orientation completed at baseline.
+The native crop reader now handles undefined orientation like normal
+orientation. It still applies the existing transforms for rotated and
+mirrored images. The final build also adds white margin to very small
+working images without stretching the region or adding pixels from a
+neighboring price. The harness waited 60 ms before each call in this
+last trial, so the change in busy responses is not attributable to
+padding alone. No production retry or timing policy changed. The ten
+input errors came from the single PNG, outside the JPEG-only label path.
+The ordinary full-image reader still accepts PNG.
+
+Of 157 completed JPEG calls, 136 returned nonempty strings. A deliberately
+strict reading of one decimal number with optional euro prefix or A/B
+suffix yielded 94 parseable amounts. Of these, 93 agreed with the original
+pass. The remaining crop turned a visibly correct 0.69 into 0.59. Median
+time for a completed crop call in the paced run was 93 ms.
+
+### Why automatic correction was rejected
+
+The comparison used five faded amounts from one receipt and 46 clearer
+control amounts from nine other images. The reference was selected by
+visual inspection and checked against available contributor and quantity
+evidence. The alternatives were the bundled recognizer on the phone
+and a local macOS Vision comparison on individually padded crops. The
+Vision run used accurate recognition without language correction. It did
+not duplicate Android deskewing. Missing or ambiguous readings were
+counted as misses.
+
+| Method | Faded amounts correct | Control amounts correct |
+| --- | ---: | ---: |
+| Original full-image ML Kit | 0/5 | 46/46 |
+| Final S22 Ultra crop | 0/5 | 27/46 |
+| macOS Vision crop | 0/5 | 29/46 |
+
+These are selected examples, not population accuracy. The original ML Kit
+read and its crop both returned 2.25 for an amount whose weight and rate
+support 2.29. The crop also returned a string with an extra leading digit
+on another line. Agreement between reads is insufficient evidence to
+change a price. Keep the original data and require human review.
+
+The isolated arm64 crop harness used these SHA-256 values in run order.
+
+- `ba26257f78ab6677cf183a5949a9db1dfb0641479e6cf76b07d5eee5a247469c`
+- `669641991516681514d3f5f48f3842129b794de4080a5d1c36a7decfbfa1e78b`
+- `d4c09adb1c365cf45a7e42b923d9ac7fa65a6ee294ed48892b8912cf31a6ecd2`
+
+The harness and tunnel were removed. The native change requires a new
+Android binary. It does not change submission versions or persisted data.
