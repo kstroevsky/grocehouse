@@ -640,3 +640,115 @@ before selecting either row, interrupt the successful reply, restart the
 isolated app and verify a single revision increment, an unchanged €20.15
 total, nine remaining price holds, five missing quantities and zero
 purchases or lots.
+
+## Repeated-price recovery on Mi A3, December 23
+
+At `176a7b1` the isolated arm64 build recorded above was installed on the
+Mi A3. The gallery supplied the E-Center development original. After entering
+November 12 as the purchase day and running native recognition, review
+showed 11 unchecked prices. The only group opened directly. Both strips
+showed distinct €1.00 amounts for rows 6 and 11. The original shows the
+price column tilts downward relative to the labels. Both boxes were
+unchecked initially. Save stayed disabled after the first check and
+enabled after the second.
+
+A loopback Fastify/PGlite test server dropped the successful PATCH reply.
+The device still showed 11 prices. The server had one committed check at
+revision 1 and nine remaining price holds. After force-stop, restoring
+responses and relaunching, the app retried the PATCH and fetched the draft.
+Resume review showed nine prices left and no repeated-price shortcut.
+The database still had one operation at revision 1. Only rows 6 and 11
+had confidence 1. Five stock quantities remained missing, the total stayed
+€20.15, and there were zero purchases and lots. Purchase approval was
+never pressed. This exercise covers the Mi A3 only.
+
+## Open Prices photo benchmark on S22 Ultra, December 23
+
+### Input and limits
+
+The local [Open Prices](https://openfoodfacts.github.io/open-prices/guides/data/)
+snapshot contained 100 German originals and 9,332 downloaded worldwide
+thumbnails. The supplied metadata identifies the data license as ODbL.
+All images, individual identifiers, raw outputs and source URLs remain
+outside Git. Use these as development inputs only. They are unsuitable
+for measuring the household pilot or the held-out release target.
+
+The review covered all 100 originals, the first 100 thumbnails in the
+local candidate order, and 93 more German thumbnails. For the latter,
+a screen for portrait shape, variation in color and brightness, and
+a brighter center than the margins shortlisted 803 of the other 9,232
+thumbnails. All 93 German candidates from that shortlist received visual
+review. This procedure favors visible backgrounds and can miss genuine
+photos. Review looked for physical paper, perspective, shadows, folds or
+surrounding objects. It excluded digital receipts, apparent scans,
+non-receipt images, ambiguous crops and some similar shots. Of 293
+reviewed inputs, 192 went through the device. A second visual pass removed
+five originals and one thumbnail with uncertain provenance from the
+reported photo set. No OCR success threshold was used. The remaining
+9,139 inputs were outside the review sample. They have no scan labels.
+
+There were 186 different file hashes in the final set. Several pictures
+may represent the same purchase. The two resolution groups are different
+samples and cannot establish the effect of resizing. The local manifest
+records the original and tested SHA-256 values, source URL, preprocessing,
+time, line count and German API outcome for each retained image.
+
+### Device and replay
+
+An isolated arm64 release harness at `176a7b1` called the production
+`recognizePrivateReceiptImage` sequentially using app-private files on the
+S22 Ultra. APK SHA-256 was
+`d0a455d353077cc1ff9b31422dc5e107b4daa1b04b4c5eee902482e9ac365770`.
+The harness used a local USB reverse tunnel and checked each input digest.
+It bypassed the picker. For 37 originals and 34 thumbnails, external
+preparation applied EXIF orientation and JPEG quality 95 to WebP or
+over-budget inputs, bounding oversized images to 3400 × 3400. Other
+inputs kept their bytes. This does not demonstrate native WebP support.
+
+| Retained sample | Nonempty text | Price-like token | Median native call | p95 native call |
+| --- | ---: | ---: | ---: | ---: |
+| 62 German originals | 62 | 62 | 297 ms | 432 ms |
+| 124 thumbnails from 35 countries | 117 | 103 | 162 ms | 217 ms |
+
+These are single calls per image including the first call, timed around
+native recognition only. The token check looks for one to five digits,
+comma or period, and two adjacent decimal digits. A matching token could
+be a tax, tender or unrelated number. For 29 German photos with a
+contributor total, 26 had that value somewhere in the text, rising to
+28 when permitting spaces after the separator. Neither measure establishes
+correct total identification. Thermal status was 0 at two spot checks.
+Process PSS was about 204 and 174 MB during and after the batch. Battery
+level was 79% on USB at both endpoints. These samples cannot establish
+peak memory or battery cost.
+
+The disposable API received all 67 first-pass German inputs using the
+version 5 mobile submission builder and metadata dates. There were 67
+retained sources and attempts, one draft, zero purchases and zero lots.
+The five subsequently excluded originals all required recovery.
+Thumbnails were tested for text only.
+
+### Why 61 of 62 German photos needed recovery
+
+- 52 had ambiguous amounts during normalization. Six of these also had
+  missing bounds. Of those 52, 37 had at least one flagged line matching
+  a rough unit or multiplication pattern. These overlapping diagnostics
+  do not prove which lines represent valid charges.
+- Of the ten with no normalization flags, four lacked a recognized total
+  label, three failed label-to-charge alignment, and two failed total
+  reconciliation. One returned a four-row review draft with a matching
+  declared total. Its rows remained unconfirmed.
+- The column diagnostic returned eight candidates, none reviewable.
+  Another input raised an ambiguous unit calculation. No fallback
+  produced an additional draft.
+- In an offline experiment, 18 photos contained standalone split amounts
+  eligible for a decimal-spacing join. Editing line text alone increased
+  normalization flags from 265 to 339. Joining adjacent aligned elements
+  consistently kept 265 flags. Both yielded the same single parse.
+  Production evidence and recognition rules were left untouched.
+
+The next useful experiment is to label the ambiguous quantity and unit
+lines against the photos, separating unit prices from paid row amounts.
+Require a unique label and charge association and exact reconciliation
+before considering any new draft. Preserve manual recovery on disagreement.
+Neither the new comparison nor the recognition harness was installed over
+a regular app. Both temporary packages and their USB tunnels were removed.
