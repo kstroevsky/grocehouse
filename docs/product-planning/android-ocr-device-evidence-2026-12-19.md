@@ -2027,3 +2027,53 @@ Device harness APK SHA-256 was
 
 The final ordinary-entry ARM64 QA build passed with SHA-256
 `03ecaaeb2c1c9994834f09465d68d1626d7a45a9a2d1ffc6a72b7fd4edad8a0c`. It was not installed.
+
+## Unit counts and leading VAT codes, December 25
+
+Replayed the same 798 image variants from 521 development proof
+records covering 66 countries. Reserved evaluation files were excluded.
+The version 14 replay preserved the previous outcomes. Only the two
+larger French photos below changed. Both thumbnails continued to
+require manual recovery.
+
+| Submission | Review drafts | Manual recovery | Blocked before submission |
+| --- | ---: | ---: | ---: |
+| Version 14 | 14 | 757 | 27 |
+| Version 15 | 16 | 755 | 27 |
+
+- **Lidl, €2.48.** The photo showed a unit price, integer count and
+  tagged charge on each row. €0.99 and €1.49 each appeared beside a
+  printed count of one. Package sizes of 25 g and 500 g stayed separate
+  from those counts. The two charges reconciled with the amount due,
+  card payment, €2.35 net and €0.13 VAT.
+- **Meal voucher, €7.61.** The printed leading 5 was a VAT class on
+  four products, once in a separate box. The €1.69, €0.97, €1.46 and
+  €3.49 charges matched the printed count, voucher payment and eligible
+  total. The €7.21 net and €0.40 VAT matched the tax summary. The
+  printed class never supplied a quantity. The app retained “Unknown
+  store” and some imperfect OCR labels, including an ambiguous package
+  marking. No amount was inferred from the product description.
+
+The API rejected unreviewed confirmation for omitted, single and full
+selections on the new examples. Tests covered mismatched counts,
+unreconciled unit prices, a shifted charge with an unchanged total,
+incorrect tax classes, missing evidence and a forged quantity marker.
+The wire schema rejected the forged marker. Retrying the successful
+synthetic submission returned the same draft.
+
+### Mi A3, Android 11
+
+Both JPEGs were supplied to the isolated harness in place of gallery
+selection. The Mi A3 ran native recognition. Both retained digests
+matched the selected inputs. The phone showed the six printed prices,
+the two explicit counts and four unknown quantities. All six prices
+remained on hold. The disposable API recorded two sources, two
+attempts, two drafts and no purchases or stock lots. No row or purchase
+was approved on the device. The test package and USB forwarding rule
+were removed and the API stopped. These examples do not establish
+accuracy on unseen receipts or verify normal camera and gallery access.
+
+The device harness APK SHA-256 was
+`41ad8a850d6335395c3d6127f5b52f64724b281291d1d216ca434ce0a940d8f9`.
+The ordinary-entry ARM64 QA build passed with SHA-256
+`d52d85562bd3cc1d2ed12e84d0f1ba3d76af0b8ff51deb8a08fd5785610fa8f8`. It was not installed.

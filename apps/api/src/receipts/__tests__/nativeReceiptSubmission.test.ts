@@ -1027,3 +1027,62 @@ test("v13 and v14 hold international item prices and keep a basket reduction out
   const effects = await db.query("SELECT (SELECT count(*)::int FROM purchases) purchases, (SELECT count(*)::int FROM stock_lots) lots");
   assert.deepEqual(effects.rows[0], { purchases: 0, lots: 0 });
 });
+
+test("v15 derives unit counts on the server and still blocks every unreviewed selection", async (t) => {
+  const db = await createTestDatabase();
+  const root = await mkdtemp(join(tmpdir(), "groceries-unit-column-"));
+  const app = Fastify();
+  t.after(async () => { await app.close(); await db.close(); await rm(root, { recursive: true, force: true }); });
+  await app.register(multipart);
+  registerP1Routes(app, db, createNodeP1RouteDependencies({ receiptMediaStore: createLocalReceiptMediaStore(root) }, {}, "linux"));
+
+  async function send(id: string, version: 14 | 15, count = "2", paid = "2,48", forged = false) {
+    const row = (y: number, cells: [number, string][]) =>
+      cells.map(([x, text]) => calculationToken(text, y, x));
+    const lines = [
+      ...row(150, [[100, "Article"], [460, "P.U.EUR Qté"], [820, "EUR"]]),
+      ...row(220, [[100, "Milk 500 g"], [460, "0,99"], [500, count], [740, "1,98 A T"]]),
+      ...row(290, [[100, "Tea"], [460, "0,50"], [500, "1"], [740, "0,50 A T"]]),
+      ...row(360, [[100, "Nombre de lignes: 2"]]),
+      ...row(430, [[100, "A payer"], [820, "2,48"]]),
+      ...row(500, [[740, "2,35 HT"]]),
+      ...row(570, [[100, "Total éligible TR (T):"], [820, "2,48"]]),
+      ...row(640, [[100, "Carte"], [820, paid]]),
+      ...row(710, [[100, "TVA Taux MONT.TTC MONT.TVA"], [740, "TOTAL HT"]]),
+      ...row(780, [[100, "A 5,5%"], [460, "2,48 0,13"], [820, "2,35"]]),
+    ];
+    const { result, issues } = normalizeNativeReceiptOcr({
+      coordinateSystem: "mlkit-image-pixels", imageWidth: 1000, imageHeight: 1000, rotationDegrees: 0, lines,
+    });
+    const data = submission({ version, intakeId: "unit-column-" + id, lines, issues,
+      normalized: { ...result, provider: "android-mlkit-latin", capturedAt: undefined },
+      observationSha256: sha(Buffer.from(canonicalNormalizedReceiptOcrJson(result))) });
+    if (forged) Object.assign(data.normalized.observations[3]!, { unitColumn: { count: 99, unitMinor: 2, priceY: 0.5 } });
+    const part = form(data);
+    return app.inject({ method: "POST", url: "/receipt-drafts/from-observations",
+      headers: { "content-type": part.contentType }, payload: part.body });
+  }
+  assert.equal((await send("old", 14)).statusCode, 422);
+  assert.equal((await send("count", 15, "3")).statusCode, 422);
+  assert.equal((await send("payment", 15, "2", "2,47")).statusCode, 422);
+  assert.equal((await send("forged", 15, "2", "2,48", true)).statusCode, 400);
+  const created = await send("ok", 15);
+  assert.equal(created.statusCode, 200, created.body);
+  const draft = created.json().draft;
+  assert.deepEqual((await send("ok", 15)).json().draft, draft);
+  assert.deepEqual(draft.lines.map((l: { acquisitionQuantity: { value: number }; paidAmount: { minor: number } }) =>
+    [l.acquisitionQuantity.value, l.paidAmount.minor]), [[2, 198], [1, 50]]);
+  for (const item of draft.lines) {
+    assert.equal(item.sourceRegion.price.x, 0.74);
+    assert.ok(item.confidence <= 0.2);
+    assert.notEqual(item.confirmationState, "confirmed");
+  }
+  for (const lineIds of [undefined, [draft.lines[0].id], draft.lines.map((l: { id: string }) => l.id)]) {
+    const response = await app.inject({ method: "POST", url: "/receipt-drafts/" + encodeURIComponent(draft.id) + "/confirm",
+      payload: { operationId: "unit-check-" + (lineIds?.length ?? 0), reviewRevision: draft.reviewRevision,
+        productMatchRevision: draft.productMatchRevision, lineIds } });
+    assert.equal(response.statusCode, 409);
+  }
+  const effects = await db.query("SELECT (SELECT count(*)::int FROM purchases) purchases, (SELECT count(*)::int FROM stock_lots) lots");
+  assert.deepEqual(effects.rows[0], { purchases: 0, lots: 0 });
+});

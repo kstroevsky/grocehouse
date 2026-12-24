@@ -9,6 +9,7 @@ export interface NormalizedReceiptOcrObservation {
   // Derived locally during column reconstruction, never accepted on the wire.
   pieceContinuation?: boolean;
   basketDiscount?: boolean;
+  unitColumn?: { count: number; unitMinor: number; priceY: number };
   weighed?: { grams: number; paidMinor: number; priceY: number };
   printedStockCount?: number;
   page?: number;
@@ -552,7 +553,13 @@ function parseReceiptLines(observations: NormalizedReceiptOcrObservation[], pric
     }
     if (charge.minor !== undefined && role === "discount" && charge.minor > 0) charge.minor *= -1;
     const inlineCount = rawText.match(/[: ](\d+)\s*$/)?.[1];
-    const explicitCount = priceColumn !== undefined ? undefined : inlineCount
+    const units = priceColumn !== undefined ? label.unitColumn : undefined;
+    if (units && (role !== "stock" || !Number.isSafeInteger(units.count) || units.count <= 0
+      || !Number.isSafeInteger(units.unitMinor) || units.unitMinor <= 0
+      || units.priceY !== chargeGroup[0]!.y || units.count * units.unitMinor !== charge.minor)) {
+      throw new Error("Conflicting unit and paid price columns");
+    }
+    const explicitCount = priceColumn !== undefined ? units?.count : inlineCount
       ? Number(inlineCount)
       : splitRowCount(body, label, logicalLabels[index + 1], chargeGroup);
     return { label, rawText, role, charge, explicitCount, priceBox: chargeGroup.length === 1 ? chargeGroup[0] : undefined };
