@@ -1570,3 +1570,85 @@ The previous isolated test package was verified and removed before
 installation. After testing, the isolated package and USB forwarding
 rule were removed and the temporary API was stopped. No ordinary
 installation was changed.
+
+## Expanded Open Prices development benchmark, December 24
+
+### Inventory and reserved data
+
+All 9,432 local files decoded. There were 9,431 unique byte digests.
+The conservative similarity screen flagged 1,684 files for inspection.
+Similar layouts can belong to different purchases. No files were deleted.
+
+The private inventory was grouped by proof, location, original digest,
+identical downloaded bytes and visual similarity, including transitive
+connections. The split excluded groups containing 418 previously
+screened inputs from the reserve. A second check of the earlier
+country review removed three additional candidate files from the
+initial 1,160 before any evaluation. The final **1,157 reserved files**
+cover 476 locations in 34 countries. They still need photo screening,
+purchase-level duplicate checks and independent ground truth. This
+reserve is separate from the household acceptance set.
+
+Run the inventory tool locally with Pillow and NumPy. Use the same
+ordered inventory and prior review list to reproduce the frozen file.
+The output contains private proof identifiers and must stay outside Git.
+
+```sh
+python3 work/ocr-benchmark/split_photos.py inventory.json reviewed-ids.json frozen.json
+python3 -B -m unittest discover -s work/ocr-benchmark/__tests__
+```
+
+The independent regeneration matched every file digest, similarity
+flag and reserved assignment. Frozen manifest SHA-256 was
+`e11d800e4dd6721ff666edd709b440ac5d1dac9662ae168986dd4a2f8eaf174a`.
+
+### Device run and quality checks
+
+From the earlier 803 portrait candidates, 528 remained after excluding
+prior screening, flagged similarity and reserved groups. Visual review
+selected 273 likely paper receipt photos across 19 countries. The
+other 255 were withheld for reasons including digital images, shelf
+labels, possible repeats and uncertain crops. They are not all scans.
+France accounts for 177 selections. This is a deliberately selected
+development sample with substantial geographic imbalance.
+
+Before observing the new OCR outcomes, the shuffled selection supplied
+up to two originals per country and up to twelve from France. All 43
+originals matched their source digests. The S22 Ultra ran the previously
+recorded isolated Latin recognition harness on 273 thumbnails and the
+43 corresponding higher-resolution versions. All 316 tested digests
+matched. The benchmark app and USB forwarding rule were removed.
+
+| Input | Text found | Native median / p95 | Total hints | Images with item hints |
+| --- | ---: | ---: | ---: | ---: |
+| 273 thumbnails | 254 | 155 / 227 ms | 21 | 4 |
+| 43 paired thumbnails within those 273 | 41 | 159 / 244 ms | 3 | 1 |
+| 43 corresponding higher-resolution images | 43 | 313 / 463 ms | 9 | 2 |
+
+Hint counts use host replay after the empty-box repair below. Timings
+exclude preparation, transfer and parsing. All nine higher-resolution
+total hints agreed with a visual check of the printed total rows.
+Three of the 21 thumbnail hints were visibly wrong. Checks against
+the source images confirmed 77.26 read as 11.26, 43.27 as 13.27 and
+29.69 as 9.69. Another ambiguous thumbnail was correct at 146.91.
+Only one of the nine higher-resolution hints had a declared total
+in the metadata. These checks cover emitted hints only. They do not
+measure omitted totals, validate product associations or constitute
+independent ground truth.
+
+### Empty detector boxes
+
+Before repair, 19 thumbnails had no lines and 22 others failed
+submission validation because 29 word boxes had zero width. The
+mobile submission now represents zero-area rectangles as unavailable
+geometry. It retains the text and explicit zero confidence. A split
+with one missing box withholds both halves. The wire schema still
+rejects invalid coordinates.
+
+Replay sent all 22 affected cases to manual recovery. The 19 empty
+results remained blocked. All 254 nonempty thumbnails and 43 larger
+versions required manual recovery. Neither temporary database created
+drafts, purchases or stock lots. The prior 252-input regression replay
+was byte-identical. Device recognition preceded the repair. The
+ordinary-entry ARM64 QA build passed but was not installed. Its SHA-256
+was `cb40f18f3319567fe10e9263d43f7ad47aee1a43333ac5723c3e7dff380fb6f9`.

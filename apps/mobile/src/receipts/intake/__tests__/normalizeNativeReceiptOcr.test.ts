@@ -170,3 +170,29 @@ test('v2 checks the parent before splitting label and price and retains a zero p
   assert.equal(disputed.issues[0]?.reason, 'ambiguous-amount');
   assert.deepEqual(disputed.result.observations.map((part) => part.text), ['Produkt 2,59']);
 });
+
+test('empty native boxes retain evidence without inventing a charge location', () => {
+  for (const empty of [box(730, 100, 730, 150), box(730, 100, 900, 100)]) {
+    const native = nativeResult([
+      nativeLine('Milk 2,49', box(100, 100, 900, 150), [
+        element('Milk', box(100, 100, 320, 150)), element('2,49', empty, 0),
+      ]),
+      nativeLine('Tea', box(100, 200, 320, 250)),
+      nativeLine('Footer', empty),
+    ]);
+    const before = structuredClone(native);
+    const submission = createNativeReceiptSubmission({
+      intakeId: 'native-empty', purchaseDay: '2026-11-12', sourceContentType: 'image/jpeg',
+      sourceSizeBytes: 123, sourceSha256: 'a'.repeat(64), native,
+    });
+    const price = submission.lines[0]!.elements[1]!;
+    assert.equal(price.bounds, null);
+    assert.equal(price.text, '2,49');
+    assert.equal(price.confidence, 0);
+    assert.equal(submission.lines[2]!.bounds, null);
+    assert.deepEqual(submission.normalized.observations.map(o => o.text), ['Tea']);
+    assert.deepEqual(submission.issues.map(i => i.reason), ['missing-bounds', 'missing-bounds']);
+    assert.equal(androidReceiptObservationSubmissionSchema.safeParse({ ...submission, lines: native.lines }).success, false);
+    assert.deepEqual(native, before);
+  }
+});

@@ -34,13 +34,14 @@ export function createNativeReceiptSubmission(args: {
   native: NativeReceiptOcrResult;
 }): AndroidReceiptObservationSubmission {
   const { imageWidth, imageHeight } = args.native;
-  // ML Kit may project corners beyond the frame. Never invent positions by
-  // clamping them. Keep the text and let missing geometry trigger recovery.
+  // ML Kit can return empty rectangles on small images or project boxes
+  // outside the frame. Preserve the text without inventing pixel locations.
   function token({ id, text, bounds, corners, confidence }: NativeReceiptOcrElement) {
-    const crossesEdge = bounds && (bounds.left < 0 || bounds.top < 0
+    const unavailable = bounds && (bounds.left === bounds.right || bounds.top === bounds.bottom
+      || bounds.left < 0 || bounds.top < 0
       || bounds.right > imageWidth || bounds.bottom > imageHeight);
     const outside = corners?.some(({ x, y }) => x < 0 || y < 0 || x > imageWidth || y > imageHeight);
-    return { id, text, bounds: crossesEdge ? null : bounds, corners: outside ? null : corners, confidence };
+    return { id, text, bounds: unavailable ? null : bounds, corners: outside ? null : corners, confidence };
   }
   const lines = args.native.lines.map((line) => ({ ...token(line), elements: line.elements.map(token) }));
   const normalized = normalizeNativeReceiptOcr({ ...args.native, lines });
