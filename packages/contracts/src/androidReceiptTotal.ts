@@ -35,9 +35,16 @@ export function requiresCountedEuroColumn(lines: readonly Line[]) {
   return lines.some(l => amountDue.test(labelText(l)));
 }
 
+export function euroTableLayout(lines: readonly Line[]) {
+  if (lines.some(l => labelText(l) === "PREZZO IVA")) return "italian";
+  if (lines.some(l => labelText(l) === "MONTANT €")
+    && lines.some(l => labelText(l) === "DESIGNATION")) return "french";
+}
+
 // Only the existing German parser can read a lone SUMME. Other explicit
 // totals must not be interpreted by its generic amount or tender fallback.
-export function requiresTotalLayout(lines: readonly Line[], version = 11) {
+export function requiresTotalLayout(lines: readonly Line[], version = 13) {
+  if (version >= 13 && euroTableLayout(lines)) return true;
   if (version >= 11 && requiresCountedEuroColumn(lines)) return true;
   const anchors = lines.filter(l => totalLabel.test(labelText(l)));
   return anchors.length > 1 || anchors.some(l => !/^SUMME\b/.test(labelText(l)));
@@ -764,7 +771,14 @@ export function taggedEuroColumn(native: NativeReceiptOcrResult) {
   return normalizedTaggedColumn(native, derived, pairs);
 }
 
-function normalizedTaggedColumn(native: NativeReceiptOcrResult, derived: Located[], pairs: GuidePair[]) {
+// Preserve the original boxes and the weakest recorded confidence,
+// including explicit zero. Only the derived parser text drops suffixes.
+export function derivedToken(line: Located, text = line.text): Located {
+  const scores = [line.confidence, ...line.elements.map(e => e.confidence)].filter(n => n !== null);
+  return { ...line, text, elements: [], confidence: scores.length ? Math.min(...scores) : null };
+}
+
+export function normalizedTaggedColumn(native: NativeReceiptOcrResult, derived: Located[], pairs: Pick<GuidePair, "price">[]) {
   const { result, issues } = normalizeNativeReceiptOcr({ ...native, lines: derived });
   if (issues.length || result.observations.length !== derived.length) return;
   result.observations.at(-1)!.totalRecovery = true;
@@ -835,12 +849,6 @@ export function countedEuroColumn(native: NativeReceiptOcrResult) {
       || Math.abs(price.bounds.right - amount.bounds.right) > height(price)
       || Math.max(name.bounds.bottom, price.bounds.bottom) >= Math.min(label.bounds.top, amount.bounds.top)
       || (i > 0 && center(pairs[i - 1]!.price) >= center(price)))) return;
-  // Preserve the original boxes and the weakest recorded confidence,
-  // including explicit zero. Only the derived parser text drops suffixes.
-  function derivedToken(line: Located, text = line.text): Located {
-    const scores = [line.confidence, ...line.elements.map(e => e.confidence)].filter(n => n !== null);
-    return { ...line, text, elements: [], confidence: scores.length ? Math.min(...scores) : null };
-  }
   const derived = [
     ...pairs.flatMap(({ name, price }) => [derivedToken(name), derivedToken(price, price.text.split(" ")[0]!)]),
     derivedToken(label, "SUMME"), derivedToken(amount, amount.text.slice(0, -4)),

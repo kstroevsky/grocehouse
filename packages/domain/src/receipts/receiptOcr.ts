@@ -8,6 +8,7 @@ export interface NormalizedReceiptOcrObservation {
   totalRecovery?: boolean;
   // Derived locally during column reconstruction, never accepted on the wire.
   pieceContinuation?: boolean;
+  basketDiscount?: boolean;
   weighed?: { grams: number; paidMinor: number; priceY: number };
   printedStockCount?: number;
   page?: number;
@@ -517,7 +518,7 @@ function parseReceiptLines(observations: NormalizedReceiptOcrObservation[], pric
 
   const lines: ParsedLine[] = logicalLabels.map((label, index) => {
     const rawText = label.text.trim();
-    const role = lineRole(rawText);
+    const role = priceColumn !== undefined && label.basketDiscount ? "discount" : lineRole(rawText);
     const chargeGroup = chargeGroups[index];
     if (!chargeGroup) throw new Error(`OCR has no charge row for ${rawText}`);
     if (chargeGroup.some((observation) => (observation.page ?? 0) !== (label.page ?? 0))) {
@@ -546,6 +547,9 @@ function parseReceiptLines(observations: NormalizedReceiptOcrObservation[], pric
       throw new Error(`OCR found competing numeric observations for ${rawText}`);
     }
     const charge = parseChargeGroup(chargeGroup);
+    if (label.basketDiscount && (charge.minor === undefined || charge.minor >= 0)) {
+      throw new Error("Unverified basket reduction");
+    }
     if (charge.minor !== undefined && role === "discount" && charge.minor > 0) charge.minor *= -1;
     const inlineCount = rawText.match(/[: ](\d+)\s*$/)?.[1];
     const explicitCount = priceColumn !== undefined ? undefined : inlineCount

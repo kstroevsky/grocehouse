@@ -1,6 +1,7 @@
 import { isCountedReceiptLabel } from "@groceries/domain";
 import { isKilogramCalculation, readKilogramRows } from "./androidKilograms.js";
-import { countedEuroColumn, requiresCountedEuroColumn, euroTotalColumn, requiresTotalLayout, taggedEuroColumn } from "./androidReceiptTotal.js";
+import { internationalEuroColumn } from "./androidEuroTables.js";
+import { euroTableLayout, countedEuroColumn, requiresCountedEuroColumn, euroTotalColumn, requiresTotalLayout, taggedEuroColumn } from "./androidReceiptTotal.js";
 import { hasSplitPieceCount, prepareSplitPieces } from "./androidSplitPieces.js";
 import { alignCardFooter } from "./androidCardFooter.js";
 import { normalizeNativeReceiptOcr, type NativeReceiptOcrResult } from "./receiptOcr.js";
@@ -159,7 +160,9 @@ export function requiresTaggedEuroColumn(lines: NativeReceiptOcrLine[]) {
       || (lines.some(l => /^Posten: \d+$/i.test(l.text.trim())) && lines.some(l => /^Bar$/i.test(l.text.trim()))));
 }
 
-export function reconstructAndroidPriceColumn(native: NativeReceiptOcrResult, version: 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 = 12) {
+export function reconstructAndroidPriceColumn(native: NativeReceiptOcrResult, version: 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 = 13) {
+  const layout = version >= 13 && euroTableLayout(native.lines);
+  if (layout) return internationalEuroColumn(native, layout);
   if (version >= 11 && requiresCountedEuroColumn(native.lines)) return countedEuroColumn(native);
   const split = version >= 12 && hasSplitPieceCount(native.lines);
   const pieces = split ? prepareSplitPieces(native) : undefined;

@@ -1915,3 +1915,58 @@ Device harness APK SHA-256 was
 The ordinary-entry ARM64 QA build passed with SHA-256
 `289652d9369085793410af7318784fcf2094e05d39e29f9ff5837f4ad5bc7a0a`.
 It was not installed.
+
+## Italian VAT and French basket discount layouts
+
+Version 13 added two independently checked EUR layouts. The comparison
+reused the same 798 image variants of 521 development proof records
+from 66 countries. Reserved evaluation files were excluded.
+
+| Submission | Review drafts | Manual recovery | Blocked before submission |
+| --- | ---: | ---: | ---: |
+| Version 12 replay | 10 | 761 | 27 |
+| Version 13 replay | 12 | 759 | 27 |
+
+Only two larger photos entered review. Their thumbnails still required
+manual recovery. The version 12 replay matched the earlier outcome
+records. One example per new layout is development evidence only.
+
+- **Italy, Eurospar.** The photo showed three articles priced €1.65,
+  €0.79 and €1.49. The €3.93 total, electronic payment and amount paid
+  matched, with zero change. OCR read the M in COMPLESSIVO as W and
+  omitted the VAT decimal separator. The parser accepts that specific
+  heading variation only within the complete table. It checks the
+  printed VAT digits against the independent calculation by class and
+  never derives an item charge from the VAT row.
+- **France, Bio C' Bon.** Two €1.95 products remained separate. The
+  printed 3% reduction of −€0.12 reconciled with the €3.78 total,
+  matching card payment and tax breakdown. The discount remained a
+  separate non-stock line without a product or acquisition quantity.
+  Its role came from server-side reconstruction. Client-supplied
+  discount flags are rejected by the observation schema.
+
+Tests covered missing and shifted rows, conflicting payments, altered
+counts, invalid discounts and mismatched tax evidence. The API rejected
+attempts to confirm without review with no line selection, one line
+and all lines. Replaying a successful submission returned its original
+draft. A Spanish example with an ambiguous total label and conflicting
+terminal text remained in manual recovery.
+
+### Physical verification
+
+An isolated ARM64 harness supplied each JPEG in place of gallery
+selection on the S22 Ultra. Both retained digests matched the selected
+files. The phone showed the three Italian product charges with unknown
+quantities and separately displayed the two French prices and negative
+discount. The repeated-price view began with neither row selected and
+the verification button disabled. The disposable API recorded two
+attempts, two drafts, six held lines, five stock quantities unknown,
+zero purchases and zero stock lots. The phone test ended before any
+approval. The test package and USB forwarding rule were removed and
+the temporary API was stopped.
+
+Device harness APK SHA-256 was
+`1427288846887c97936af4d88cd96ef57637e1ddec3994f5c9db51ff8c859052`.
+
+The ordinary-entry ARM64 QA build passed with SHA-256
+`ed417fa5812c85ca47553a55701244b72df71ac4016d02b0ba4e846baa718859`. It was not installed.

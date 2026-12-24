@@ -943,3 +943,67 @@ test("v12 checks split piece calculations against the card payment and tax table
   const effects = await db.query("SELECT (SELECT count(*)::int FROM purchases) purchases, (SELECT count(*)::int FROM stock_lots) lots");
   assert.deepEqual(effects.rows[0], { purchases: 0, lots: 0 });
 });
+
+test("v13 holds international item prices and keeps a basket reduction out of stock", async (t) => {
+  const db = await createTestDatabase();
+  const root = await mkdtemp(join(tmpdir(), "groceries-euro-table-"));
+  const app = Fastify();
+  t.after(async () => { await app.close(); await db.close(); await rm(root, { recursive: true, force: true }); });
+  await app.register(multipart);
+  registerP1Routes(app, db, createNodeP1RouteDependencies({ receiptMediaStore: createLocalReceiptMediaStore(root) }, {}, "linux"));
+  async function send(id: string, version: 12 | 13, rows: string[][]) {
+    const lines = rows.flatMap((cells, i) => cells.map((text, j) => {
+      // The Italian tax tag takes one token width in the right-aligned column.
+      const priceLeft = /^\d+,\d{2} [CD]$/.test(text) ? 700 : 740;
+      return calculationToken(text, 155 + i * 65, j === 0 ? 100 : j === cells.length - 1 ? priceLeft : 460);
+    }));
+    const { result, issues } = normalizeNativeReceiptOcr({
+      coordinateSystem: "mlkit-image-pixels", imageWidth: 1000, imageHeight: 1000, rotationDegrees: 0, lines,
+    });
+    const data = form(submission({ version, intakeId: "euro-table-" + id, lines, issues,
+      normalized: { ...result, provider: "android-mlkit-latin", capturedAt: undefined },
+      observationSha256: sha(Buffer.from(canonicalNormalizedReceiptOcrJson(result))) }));
+    return app.inject({ method: "POST", url: "/receipt-drafts/from-observations",
+      headers: { "content-type": data.contentType }, payload: data.body });
+  }
+  const french = [
+    ["Designation", "MONTANT €"], ["Vendeur 2 GERANT"], ["#Milk", "1.95"], ["#Milk", "1.95"],
+    ["AVANTAGE PRIX D'AMI 3%", "-0.12"], ["TOTAL", "3.78"], ["CARTE CREDIT", "3.78"],
+    ["Tva 1 5.50%", "3.58", "0.20"], ["Total Tva", "0.20"],
+  ];
+  const italian = [
+    ["DESCRIZIONE", "PREZZO IVA"], ["++Chocolate", "1,65 C"], ["Latte", "0,79 D"], ["Cola", "1,49 D"],
+    ["ARTICOLI", "3"], ["TOTALE COWPLESSIVO €", "3,93"], ["DI CUI IVA", "056"],
+    ["PAGAMENTO ELETTRONICO", "3,93"], ["RESTO", "0,00"], ["IMPORTO PAGATO", "3,93"],
+    ["C: IVA 10,00%"], ["D: IVA 22,00%"],
+  ];
+  for (const [id, rows, expected] of [["fr", french, [195, 195, -12]], ["it", italian, [165, 79, 149]]] as const) {
+    assert.equal((await send(id + "-old", 12, rows)).statusCode, 422);
+    const wrongPayment = structuredClone(rows);
+    wrongPayment[id === "fr" ? 6 : 7]![1] = "3.77";
+    assert.equal((await send(id + "-mismatch", 13, wrongPayment)).statusCode, 422);
+    const created = await send(id, 13, rows);
+    assert.equal(created.statusCode, 200, created.body);
+    const draft = created.json().draft;
+    assert.deepEqual((await send(id, 13, rows)).json().draft, draft);
+    assert.equal(draft.lines.length, 3);
+    assert.equal(draft.printedTotal.minor, id === "fr" ? 378 : 393);
+    for (const [index, item] of draft.lines.entries()) {
+      assert.equal(item.paidAmount.minor, expected[index]);
+      assert.equal(item.role, expected[index]! < 0 ? "discount" : "stock");
+      if (item.role === "discount") assert.equal(item.productId, undefined);
+      assert.equal(item.acquisitionQuantity, undefined);
+      assert.equal(item.sourceRegion.price.x, id === "fr" ? 0.74 : 0.70);
+      assert.ok(item.confidence <= 0.2);
+      assert.notEqual(item.confirmationState, "confirmed");
+    }
+    for (const lineIds of [undefined, [draft.lines[0].id], draft.lines.map((l: { id: string }) => l.id)]) {
+      const response = await app.inject({ method: "POST", url: "/receipt-drafts/" + encodeURIComponent(draft.id) + "/confirm",
+        payload: { operationId: "held-" + id + "-" + (lineIds?.length ?? 0), reviewRevision: draft.reviewRevision,
+          productMatchRevision: draft.productMatchRevision, lineIds } });
+      assert.equal(response.statusCode, 409);
+    }
+  }
+  const effects = await db.query("SELECT (SELECT count(*)::int FROM purchases) purchases, (SELECT count(*)::int FROM stock_lots) lots");
+  assert.deepEqual(effects.rows[0], { purchases: 0, lots: 0 });
+});
