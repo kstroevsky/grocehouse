@@ -1529,3 +1529,44 @@ manual purchase command. The API and storage format were unchanged.
 
 The ordinary-entry ARM64 QA build succeeded with SHA-256
 `d81a5eab39f432d4633a03be80dda09beeb022ad5b0a5d93f387ad97511ff0d8`. It was not installed.
+
+## S22 Ultra manual recovery checks, December 24
+
+Tested commit `c36c8ba` on a physical Samsung Galaxy S22 Ultra
+(SM-S908E). The isolated ARM64 test app used the normal receipt
+intake flow with one substitution. Choosing a photo fetched the
+selected development JPEG from a private loopback endpoint. The phone
+ran native recognition on the photo. The test did not inject OCR
+text or bypass the failed-intake source checks.
+
+- **Austria** — The screen warned that no total was verified. The
+  third of three matches showed 2 × 4.49 and highlighted 8.98, with
+  a separate highlighted −3.00 quantity discount. Copying the name
+  filled only the product name. Quantity, item amount and total stayed
+  blank. The purchase day remained March 2, 2024, with no time filled.
+- **Finland** — The third and eighth matches showed 0.466 kg × 1.59/kg
+  and 0.394 kg × 3.99/kg. The charge highlights stayed on 0.74 and
+  1.57. The weights and rates were visible together with the names.
+  The unit remained piece and quantity and paid amount stayed empty.
+- **Sweden** — The seven-match guide warned about SEK above the
+  blank EUR total. The item field repeated the euro-only warning.
+  No conversion or amount entry occurred.
+- **Ireland** — Expanding basket savings showed the three printed
+  amounts 18.33, −1.25 and 17.08. The screen warned against assigning
+  the saving to one item or deducting it again. The manual total and
+  first item fields stayed empty.
+
+All four retained images matched the original SHA-256 digests. Each
+native submission returned 422 and each failed-intake status check
+returned 200. The isolated database contained four sources and four
+attempts, with zero drafts, candidate lines, purchases or stock lots.
+The tests stopped before manual submission. These observations cover
+the recovery UI on four selected photos. They do not measure general
+OCR accuracy, camera capture, gallery access or purchase confirmation.
+
+Test APK SHA-256 was
+`30d9720f7a4ffa83315219b166161f37664fb265a3ba12f623edf8ccb802cdc4`.
+The previous isolated test package was verified and removed before
+installation. After testing, the isolated package and USB forwarding
+rule were removed and the temporary API was stopped. No ordinary
+installation was changed.
