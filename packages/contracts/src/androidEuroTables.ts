@@ -1,3 +1,4 @@
+import { countedTable } from "./androidCountedTables.js";
 import { alignedTokens } from "./androidKilograms.js";
 import {
   alignedPrice, center, derivedToken, height, located, nonProductLabel, normalizedTaggedColumn, sameRow,
@@ -159,9 +160,10 @@ function french(native: NativeReceiptOcrResult, lines: Line[]) {
   return { ...column, storeName: branded ? "Bio C' Bon" : "Unknown store" };
 }
 
-export function internationalEuroColumn(native: NativeReceiptOcrResult, layout: "italian" | "french") {
+export function internationalEuroColumn(native: NativeReceiptOcrResult, layout: "italian" | "french" | "dutch" | "departments") {
   const lines = native.lines.filter(located).sort((a, b) => center(a) - center(b) || byLeft(a, b));
   if (lines.length !== native.lines.length || lines.some(l => /[$£]|\b(?:USD|CHF|GBP|PLN|SEK|DKK|CAD|AUD)\b/i.test(l.text)
     || l.elements.map(e => e.text).join(" ") !== l.text)) return;
+  if (layout === "dutch" || layout === "departments") return countedTable(native, lines, layout);
   return layout === "italian" ? italian(native, lines) : french(native, lines);
 }

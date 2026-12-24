@@ -35,16 +35,19 @@ export function requiresCountedEuroColumn(lines: readonly Line[]) {
   return lines.some(l => amountDue.test(labelText(l)));
 }
 
-export function euroTableLayout(lines: readonly Line[]) {
+export function euroTableLayout(lines: readonly Line[], version = 14) {
   if (lines.some(l => labelText(l) === "PREZZO IVA")) return "italian";
   if (lines.some(l => labelText(l) === "MONTANT €")
     && lines.some(l => labelText(l) === "DESIGNATION")) return "french";
+  if (version >= 14 && lines.some(l => labelText(l) === "OMSCHRIJVING")) return "dutch";
+  if (version >= 14 && lines.some(l => labelText(l) === "OPERATION: VENTE")
+    && lines.some(l => labelText(l) === "RESTE A PAYER")) return "departments";
 }
 
 // Only the existing German parser can read a lone SUMME. Other explicit
 // totals must not be interpreted by its generic amount or tender fallback.
-export function requiresTotalLayout(lines: readonly Line[], version = 13) {
-  if (version >= 13 && euroTableLayout(lines)) return true;
+export function requiresTotalLayout(lines: readonly Line[], version = 14) {
+  if (version >= 13 && euroTableLayout(lines, version)) return true;
   if (version >= 11 && requiresCountedEuroColumn(lines)) return true;
   const anchors = lines.filter(l => totalLabel.test(labelText(l)));
   return anchors.length > 1 || anchors.some(l => !/^SUMME\b/.test(labelText(l)));

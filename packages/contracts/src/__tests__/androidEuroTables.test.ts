@@ -105,3 +105,90 @@ test("a balanced amount cannot resolve a shifted, duplicated or incomplete table
     }
   }
 });
+
+const dutch = [
+  ["LIDL"], ["OMSCHRIJVING", "EUR"], ["Pears", "10,00 B"], ["Lidl Plus korting", "-0,80"],
+  ["Juice", "5,99 C"], ["Oil", "10,35 B"], ["Aantal", "3 art."], ["Totaal", "25,54"],
+  ["Bankpas", "25,54"], ["Kopie Kaarthouder"], ["Kaartbetaling", "Totaal EUR 25,54"],
+  ["Betaling gelukt"], ["Bedr.Excl", "BTW", "Bedr.Incl"], ["B9", "17,94", "1,61", "19,55"],
+  ["C 21", "4,95", "1,04", "5,99"], ["Jouw totale besparing is"], ["0,80 EUR"],
+];
+const departments = [
+  ["MONOPRIX"], ["OPERATION: VENTE"], ["EPICERIE/BOISSONS.."],
+  ["T RIZ", "2.39 EUR"], ["T GRISSINI", "2.89 EUR"], ["T BRIOCHE", "2.55 EUR"],
+  ["FRUITS/LEGUMES..."], ["J BETTERAVE", "2.29 EUR"],
+  ["TOTAL HORS PROMOTION:", "10.12 EUR"], ["NOMBRE D'ARTICLES", "4"],
+  ["RESTE A PAYER", "10.12 EUR"], ["PAIEMENT"], ["TR Eligible(10.12 EUR)"],
+  ["CARTE", "10.12 EUR"], ["NOMBRE D'ARTICLES : 4"], ["VENTILATION PAR TAUX TVA"],
+  ["CODE TAUX TOT.HT", "T.V.A T.T.C"], ["6", "5.50%", "9.5924 0.5276 10.12"],
+  ["TOTAL TVA", "9.5924 0.5276 10.12"],
+];
+
+function counted(rows: string[][], tilt = false): NativeReceiptOcrResult {
+  return { ...table([]), imageHeight: 1600,
+    lines: rows.flatMap((cells, i) => cells.map((text, j) => {
+      const left = cells.length === 4 ? [90, 300, 550, 740][j]! : j === 0 ? 90 : j === cells.length - 1 ? 740 : 430;
+      return line(text, 230 + i * 65 + (tilt && j === 1 && i <= 8 ? 20 : 0), left);
+    })) };
+}
+
+test("v14 recovers a tilted Dutch discount as a separate held row and checks VAT classes", () => {
+  const native = counted(dutch, true);
+  native.lines.reverse();
+  const original = structuredClone(native);
+  assert.equal(reconstructAndroidPriceColumn(native, 13), undefined);
+  const column = reconstructAndroidPriceColumn(native, 14);
+  assert.ok(column?.reviewable && "storeName" in column);
+  assert.equal(column.storeName, "Lidl");
+  const draft = buildAndroidColumnReview(column.result, column.priceColumn, "test", "2026-01-01T12:00:00Z");
+  assert.deepEqual(draft.lines.map(l => [l.rawText, l.role, l.paidAmount.minor]),
+    [["Pears", "stock", 1000], ["Lidl Plus korting", "discount", -80], ["Juice", "stock", 599], ["Oil", "stock", 1035]]);
+  assert.equal(draft.lines[1]!.productId, undefined);
+  assert.equal(draft.printedTotal?.minor, 2554);
+  assert.deepEqual(native, original);
+  for (const [i, j, text] of [
+    [1, 1, "GBP"], [2, 1, "10,00 C"], [3, 1, "0,80"], [6, 1, "4 art."], [8, 1, "25,55"],
+    [10, 1, "Totaal EUR 25,53"], [11, 0, "Betaling mislukt"], [13, 0, "B8"],
+    [14, 2, "1,03"], [16, 0, "0,79 EUR"], [5, 0, "Statiegeld"],
+  ] as const) {
+    const changed = structuredClone(dutch);
+    changed[i]![j] = text;
+    assert.equal(reconstructAndroidPriceColumn(counted(changed, true)), undefined, text);
+  }
+});
+
+test("v14 requires both French counts, the balance, payment and four-decimal VAT reconciliation", () => {
+  const native = counted(departments);
+  assert.equal(reconstructAndroidPriceColumn(native, 13), undefined);
+  const column = reconstructAndroidPriceColumn(native);
+  assert.ok(column?.reviewable && "storeName" in column);
+  assert.equal(column.storeName, "Monoprix");
+  const draft = buildAndroidColumnReview(column.result, column.priceColumn, "test", "2026-01-01T12:00:00Z");
+  assert.equal(draft.printedTotal?.minor, 1012);
+  assert.deepEqual(draft.lines.map(l => l.paidAmount.minor), [239, 289, 255, 229]);
+  assert.ok(draft.lines.every(l => l.sourceRegion?.price?.x === 0.74 && l.acquisitionQuantity === undefined));
+  for (const [i, j, text] of [
+    [3, 0, "T REMISE"], [4, 1, "2.89 USD"], [8, 1, "10.13 EUR"], [9, 1, "3"],
+    [10, 1, "10.11 EUR"], [12, 0, "TR Eligible(9.12 EUR)"], [13, 1, "9.12 EUR"],
+    [14, 0, "NOMBRE D'ARTICLES : 5"], [17, 1, "5.51%"], [17, 2, "9.5923 0.5276 10.12"],
+    [18, 1, "9.5924 0.5277 10.12"],
+  ] as const) {
+    const changed = structuredClone(departments);
+    changed[i]![j] = text;
+    assert.equal(reconstructAndroidPriceColumn(counted(changed)), undefined, text);
+  }
+});
+
+test("counted tables reject shifts and extra evidence even if the printed sum still balances", () => {
+  for (const [rows, price] of [[dutch, "5,99 C"], [departments, "2.89 EUR"]] as const) {
+    const native = counted(rows, rows === dutch);
+    const charge = native.lines.find(l => l.text === price)!;
+    for (const offset of [-65, -32, 32, 65]) {
+      const moved = line(price, charge.bounds!.top + offset, 740);
+      assert.equal(reconstructAndroidPriceColumn({ ...native, lines: native.lines.map(l => l === charge ? moved : l) }), undefined);
+    }
+    const extra = line("0,50", charge.bounds!.top, 450);
+    assert.equal(reconstructAndroidPriceColumn({ ...native, lines: [...native.lines, extra] }), undefined);
+    assert.equal(reconstructAndroidPriceColumn({ ...native, lines: native.lines.filter(l => l !== charge) }), undefined);
+  }
+});

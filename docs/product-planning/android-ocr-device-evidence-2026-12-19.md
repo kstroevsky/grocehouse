@@ -1970,3 +1970,60 @@ Device harness APK SHA-256 was
 
 The ordinary-entry ARM64 QA build passed with SHA-256
 `ed417fa5812c85ca47553a55701244b72df71ac4016d02b0ba4e846baa718859`. It was not installed.
+
+## Dutch and French counted tables, December 25
+
+Replayed the same 798 S22 Ultra image variants of 521 development
+proof records across 66 countries. Reserved evaluation files were
+excluded. The version 13 comparison reproduced all prior outcomes.
+
+| Submission | Review drafts | Manual recovery | Blocked before submission |
+| --- | ---: | ---: | ---: |
+| Version 13 | 12 | 759 | 27 |
+| Version 14 | 14 | 757 | 27 |
+
+Two higher-resolution inputs changed. Their thumbnails still required
+manual recovery. The results describe these examples only.
+
+- **Netherlands, Lidl.** Six products and one separate loyalty discount
+  of −€0.80 reconciled to €25.54. The printed count, bank payment,
+  terminal copy, VAT class totals and printed savings agreed. The
+  tilted column required the same unique pairing using the displacement
+  measured at both the heading and total. Neither label nor price boxes
+  were moved.
+- **France, Monoprix.** Four products in two departments totaled €10.12.
+  Both counts, the amount before promotions, the balance and the card
+  payment agreed. The printed net of 9.5924 and VAT of 0.5276 added to
+  10.1200. A second example with conflicting or incomplete evidence
+  remained in manual recovery.
+
+A level synthetic layout exposed a case where the last product price
+could be mistaken for a summary amount preceding its label. The final
+parser requires that amount to share the summary row. Tests also
+covered shifted charges with an unchanged sum, extra prices, altered
+counts, mismatched VAT classes, wrong payment and conflicting savings.
+The API rejected unreviewed confirmation for omitted, single and full
+line selections. Retrying successful submissions returned their drafts.
+
+### Mi A3, Android 11
+
+The isolated ARM64 harness supplied the same two JPEGs instead of
+opening the gallery. The Mi A3 performed native recognition. The
+retained SHA-256 digests matched both inputs. The Dutch review showed
+two distinct €2.49 prices with separate photo highlights and neither
+row selected. The French review showed the 500 g package size without
+assigning a purchased quantity. Some OCR labels still contained reading
+errors, including a zero in place of the first letter of a Dutch item.
+
+The temporary API recorded two sources, two attempts, two drafts,
+eleven held prices, ten unknown stock quantities, zero purchases and
+zero lots. No price, quantity or purchase was approved. The test
+package, USB forwarding and temporary server were removed. The phone
+run used the harness prepared before the level-row correction. Both
+real layouts were also replayed with the final code.
+
+Device harness APK SHA-256 was
+`059981213d9d1b359cc14990df559df62c06754c969c4fa2588563de591258e9`.
+
+The final ordinary-entry ARM64 QA build passed with SHA-256
+`03ecaaeb2c1c9994834f09465d68d1626d7a45a9a2d1ffc6a72b7fd4edad8a0c`. It was not installed.

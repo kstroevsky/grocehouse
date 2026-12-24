@@ -944,23 +944,25 @@ test("v12 checks split piece calculations against the card payment and tax table
   assert.deepEqual(effects.rows[0], { purchases: 0, lots: 0 });
 });
 
-test("v13 holds international item prices and keeps a basket reduction out of stock", async (t) => {
+test("v13 and v14 hold international item prices and keep a basket reduction out of stock", async (t) => {
   const db = await createTestDatabase();
   const root = await mkdtemp(join(tmpdir(), "groceries-euro-table-"));
   const app = Fastify();
   t.after(async () => { await app.close(); await db.close(); await rm(root, { recursive: true, force: true }); });
   await app.register(multipart);
   registerP1Routes(app, db, createNodeP1RouteDependencies({ receiptMediaStore: createLocalReceiptMediaStore(root) }, {}, "linux"));
-  async function send(id: string, version: 12 | 13, rows: string[][]) {
+  async function send(id: string, version: 12 | 13 | 14, rows: string[][]) {
+    const imageHeight = rows.length > 12 ? 1600 : 1000;
     const lines = rows.flatMap((cells, i) => cells.map((text, j) => {
       // The Italian tax tag takes one token width in the right-aligned column.
-      const priceLeft = /^\d+,\d{2} [CD]$/.test(text) ? 700 : 740;
-      return calculationToken(text, 155 + i * 65, j === 0 ? 100 : j === cells.length - 1 ? priceLeft : 460);
+      const priceLeft = rows[0]?.[0] === "DESCRIZIONE" && /^\d+,\d{2} [CD]$/.test(text) ? 700 : 740;
+      const left = cells.length === 4 ? [100, 300, 540, 740][j]! : j === 0 ? 100 : j === cells.length - 1 ? priceLeft : 460;
+      return calculationToken(text, imageHeight * 0.15 + i * 65, left);
     }));
     const { result, issues } = normalizeNativeReceiptOcr({
-      coordinateSystem: "mlkit-image-pixels", imageWidth: 1000, imageHeight: 1000, rotationDegrees: 0, lines,
+      coordinateSystem: "mlkit-image-pixels", imageWidth: 1000, imageHeight, rotationDegrees: 0, lines,
     });
-    const data = form(submission({ version, intakeId: "euro-table-" + id, lines, issues,
+    const data = form(submission({ version, imageHeight, intakeId: "euro-table-" + id, lines, issues,
       normalized: { ...result, provider: "android-mlkit-latin", capturedAt: undefined },
       observationSha256: sha(Buffer.from(canonicalNormalizedReceiptOcrJson(result))) }));
     return app.inject({ method: "POST", url: "/receipt-drafts/from-observations",
@@ -977,23 +979,41 @@ test("v13 holds international item prices and keeps a basket reduction out of st
     ["PAGAMENTO ELETTRONICO", "3,93"], ["RESTO", "0,00"], ["IMPORTO PAGATO", "3,93"],
     ["C: IVA 10,00%"], ["D: IVA 22,00%"],
   ];
-  for (const [id, rows, expected] of [["fr", french, [195, 195, -12]], ["it", italian, [165, 79, 149]]] as const) {
-    assert.equal((await send(id + "-old", 12, rows)).statusCode, 422);
+  const dutch = [
+    ["LIDL"], ["OMSCHRIJVING", "EUR"], ["Pears", "10,00 B"], ["Lidl Plus korting", "-0,80"],
+    ["Juice", "5,99 C"], ["Oil", "10,35 B"], ["Aantal", "3 art."], ["Totaal", "25,54"],
+    ["Bankpas", "25,54"], ["Kopie Kaarthouder"], ["Kaartbetaling", "Totaal EUR 25,54"],
+    ["Betaling gelukt"], ["Bedr.Excl", "BTW", "Bedr.Incl"], ["B9", "17,94", "1,61", "19,55"],
+    ["C 21", "4,95", "1,04", "5,99"], ["Jouw totale besparing is"], ["0,80 EUR"],
+  ];
+  const departments = [
+    ["MONOPRIX"], ["OPERATION: VENTE"], ["FRUITS/LEGUMES..."], ["T Apples", "3.00 EUR"],
+    ["T Pears", "4.00 EUR"], ["T Oranges", "3.12 EUR"], ["TOTAL HORS PROMOTION:", "10.12 EUR"],
+    ["NOMBRE D'ARTICLES", "3"], ["RESTE A PAYER", "10.12 EUR"], ["PAIEMENT"], ["CARTE", "10.12 EUR"],
+    ["NOMBRE D'ARTICLES : 3"], ["VENTILATION PAR TAUX TVA"], ["CODE TAUX TOT.HT", "T.V.A T.T.C"],
+    ["6", "5.50%", "9.5924 0.5276 10.12"], ["TOTAL TVA", "9.5924 0.5276 10.12"],
+  ];
+  for (const [id, rows, expected, version, payment, total] of [
+    ["fr", french, [195, 195, -12], 13, 6, 378], ["it", italian, [165, 79, 149], 13, 7, 393],
+    ["nl", dutch, [1000, -80, 599, 1035], 14, 8, 2554],
+    ["departments", departments, [300, 400, 312], 14, 10, 1012],
+  ] as const) {
+    assert.equal((await send(id + "-old", version === 13 ? 12 : 13, rows)).statusCode, 422);
     const wrongPayment = structuredClone(rows);
-    wrongPayment[id === "fr" ? 6 : 7]![1] = "3.77";
-    assert.equal((await send(id + "-mismatch", 13, wrongPayment)).statusCode, 422);
-    const created = await send(id, 13, rows);
+    wrongPayment[payment]![1] = "3.77";
+    assert.equal((await send(id + "-mismatch", version, wrongPayment)).statusCode, 422);
+    const created = await send(id, version, rows);
     assert.equal(created.statusCode, 200, created.body);
     const draft = created.json().draft;
-    assert.deepEqual((await send(id, 13, rows)).json().draft, draft);
-    assert.equal(draft.lines.length, 3);
-    assert.equal(draft.printedTotal.minor, id === "fr" ? 378 : 393);
+    assert.deepEqual((await send(id, version, rows)).json().draft, draft);
+    assert.equal(draft.lines.length, expected.length);
+    assert.equal(draft.printedTotal.minor, total);
     for (const [index, item] of draft.lines.entries()) {
       assert.equal(item.paidAmount.minor, expected[index]);
       assert.equal(item.role, expected[index]! < 0 ? "discount" : "stock");
       if (item.role === "discount") assert.equal(item.productId, undefined);
       assert.equal(item.acquisitionQuantity, undefined);
-      assert.equal(item.sourceRegion.price.x, id === "fr" ? 0.74 : 0.70);
+      assert.equal(item.sourceRegion.price.x, id === "it" ? 0.70 : 0.74);
       assert.ok(item.confidence <= 0.2);
       assert.notEqual(item.confirmationState, "confirmed");
     }
