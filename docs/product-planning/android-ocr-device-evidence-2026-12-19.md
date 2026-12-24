@@ -1652,3 +1652,71 @@ drafts, purchases or stock lots. The prior 252-input regression replay
 was byte-identical. Device recognition preceded the repair. The
 ordinary-entry ARM64 QA build passed but was not installed. Its SHA-256
 was `cb40f18f3319567fe10e9263d43f7ad47aee1a43333ac5723c3e7dff380fb6f9`.
+
+## Full paired resolution comparison on S22 Ultra, December 24
+
+The remaining 230 development photos now have higher-resolution
+recognition results. Together with the previous 43, these cover the
+same 273 proof IDs from 19 countries as the thumbnail run. This adds
+resolution variants, not 230 new purchases. The 1,157 reserved files
+were excluded. The same isolated Latin recognition APK processed the
+new images on the S22 Ultra. Each original matched its source digest,
+and each tested file matched the SHA-256 returned by the phone. The
+test package and USB forwarding rule were removed after capture.
+
+The following figures use the parser at `6ade849` before adjusting
+French preview labels. The 273 higher-resolution images include the
+earlier JPEG preparation for WebP and oversized inputs.
+
+| Measure | Thumbnails | Higher resolution |
+| --- | ---: | ---: |
+| Images with text | 254 | 273 |
+| Native call median | 154.5 ms | 319.2 ms |
+| Native call p95 | 227.2 ms | 446.6 ms |
+| Read-only total hints | 21 | 44 |
+| Images with item hints | 4 | 5 |
+| Item hints | 18 | 35 |
+| Review drafts | 0 | 0 |
+
+Fifteen pairs had total hints at both resolutions, with three different
+values. Only the larger image yielded a total on 29 pairs, and only the
+thumbnail did on six. Two pairs had item hints at both resolutions.
+Higher resolution recovered missing text, but does not guarantee correct
+amounts or item associations.
+
+Run the paired comparison against the private frozen inventory and
+the saved pre-change replay directories. It rejects missing or repeated
+proofs, mismatched source digests, ineligible inputs and inconsistent
+capture counts or timings.
+
+```sh
+python3 work/ocr-benchmark/compare_photos.py frozen.json thumbnails originals-43 originals-230
+```
+
+### Where extraction stopped
+
+Of the 273 larger inputs, 241 carried normalization issues that blocked
+the generic draft parser. They included 238 with ambiguous amounts and
+45 with missing geometry, with overlap. Of the 32 left, 29 reached
+the generic parser but lacked its supported total label and three
+required column reconstruction directly. None produced a supported
+reconstruction. All 273 reached manual recovery in the disposable API.
+
+| Retailer metadata | Photos | Normalization issues | Total hints | Photos with item hints |
+| --- | ---: | ---: | ---: | ---: |
+| Lidl | 25 | 24 | 8 | 0 |
+| Monoprix | 20 | 20 | 0 | 0 |
+| Bio C' Bon | 18 | 18 | 15 | 0 |
+| Intermarché | 17 | 17 | 0 | 0 |
+| Biocoop | 16 | 16 | 0 | 0 |
+| Delhaize | 13 | 12 | 2 | 2 |
+| E.Leclerc | 12 | 12 | 0 | 0 |
+| Carrefour Market | 11 | 5 | 0 | 0 |
+
+A diagnostic text screen found ambiguous lines starting with an
+amount and a suffix on 104 photos, weight or multiplication patterns
+on 97 and tax or percentage patterns on 74. These categories overlap
+across photos and are not ground-truth roles. The next comparison
+should distinguish a currency or tax tag attached to a charge from
+a tax table, price per unit or tender. Removing the ambiguity check
+would not establish correct item pairing.
