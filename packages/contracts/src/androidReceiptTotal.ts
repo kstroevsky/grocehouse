@@ -4,13 +4,13 @@ import { normalizeNativeReceiptOcr, type NativeReceiptOcrResult } from "./receip
 type Line = NativeReceiptOcrResult["lines"][number];
 type Located = Line & { bounds: NonNullable<Line["bounds"]> };
 
-function located(line: Line): line is Located {
+export function located(line: Line): line is Located {
   return !!line.bounds && line.bounds.right > line.bounds.left && line.bounds.bottom > line.bounds.top;
 }
 
-const center = (line: Located) => (line.bounds.top + line.bounds.bottom) / 2;
-const height = (line: Located) => line.bounds.bottom - line.bounds.top;
-const sameRow = (a: Located, b: Located) =>
+export const center = (line: Located) => (line.bounds.top + line.bounds.bottom) / 2;
+export const height = (line: Located) => line.bounds.bottom - line.bounds.top;
+export const sameRow = (a: Located, b: Located) =>
   Math.abs(center(a) - center(b)) <= Math.min(height(a), height(b)) * 0.65;
 const consistent = (line: Line) => !line.elements.length || line.elements.map(e => e.text).join(" ") === line.text;
 const labelText = (line: Line) => line.text.trim().normalize("NFD").replace(/\p{M}/gu, "").toUpperCase();
@@ -232,7 +232,7 @@ export function euroTotalColumn(native: NativeReceiptOcrResult, allowSplitHeadin
 const itemPrice = /^(€|£|\$)?(\d{1,5})[.,] ?(\d{2})(?: [AB])?$/i;
 const taggedPrice = /^\d{1,5}[.,] ?\d{2} [AB]$/i;
 
-function priceDigits(line: Located) {
+export function priceDigits(line: Located) {
   const match = itemPrice.exec(line.text);
   if (!match || !consistent(line)) return;
   if (/[.,] /.test(line.text)) {
@@ -248,7 +248,7 @@ function priceDigits(line: Located) {
 }
 
 // Project the label baseline only for comparing rows. Never move a source box.
-function alignedPrice(name: Located, price: Located) {
+export function alignedPrice(name: Located, price: Located) {
   const scale = Math.min(height(name), height(price));
   const [a, b] = name.corners ?? [];
   const slope = a && b && b.x > a.x ? (b.y - a.y) / (b.x - a.x) : 0;
@@ -569,7 +569,7 @@ function incompleteRows(native: NativeReceiptOcrResult, lines: Located[]) {
 
 // Exclude non-product labels before pairing, even when they have a perfectly
 // aligned amount. A package size in a name is not a multiplication row.
-function nonProductLabel(line: Located) {
+export function nonProductLabel(line: Located) {
   const raw = labelText(line);
   const text = raw.replace(/^(?:1|\d{4,6}) /, "");
   const taxOrSummary = /^(?:TAX(?:ABLE)?|TVA|IVA|PDV|MWST|BTW|NETTO|BRUTTO|TOTAL|TOTAAL|SUBTOTAL|SUBTOTAAL|SUMME|ZA PLATITI|A PAYER|MONTANT|AMOUNT DUE|BALANCE|INCL\.HEF\.SUP)\b/;

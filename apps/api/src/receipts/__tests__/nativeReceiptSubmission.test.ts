@@ -883,3 +883,63 @@ test("v11 counted EUR purchases replay as held drafts and cannot confirm by sele
   const effects = await db.query("SELECT (SELECT count(*)::int FROM purchases) purchases, (SELECT count(*)::int FROM stock_lots) lots");
   assert.deepEqual(effects.rows[0], { purchases: 0, lots: 0 });
 });
+
+test("v12 checks split piece calculations against the card payment and tax table before review", async (t) => {
+  const db = await createTestDatabase();
+  const root = await mkdtemp(join(tmpdir(), "groceries-split-pieces-"));
+  const app = Fastify();
+  t.after(async () => { await app.close(); await db.close(); await rm(root, { recursive: true, force: true }); });
+  await app.register(multipart);
+  registerP1Routes(app, db, createNodeP1RouteDependencies({ receiptMediaStore: createLocalReceiptMediaStore(root) }, {}, "linux"));
+  async function send(id: string, version: 11 | 12, unit = "1,79", paid = "8,16", secondTop = 365) {
+    const row = (top: number, ...cells: string[]) =>
+      cells.map((text, i) => calculationToken(text, top, [90, 320, 520, 750][i]!));
+    const lines = [
+      calculationToken("EUR", 140, 750),
+      calculationToken("Dark chocolate", 200, 90), calculationToken("3,58 B", 202, 750),
+      calculationToken("2 Stk x", 245, 160), calculationToken(unit, 244, 340),
+      calculationToken("Milk chocolate", 320, 90), calculationToken("3,58 B", 322, 750),
+      calculationToken("2 Stk x", secondTop, 160), calculationToken("1,79", 365, 340),
+      calculationToken("Oats", 425, 90), calculationToken("1,00 B", 427, 750),
+      calculationToken("SUMME", 510, 90), calculationToken("EUR", 510, 520), calculationToken("8,16", 510, 750),
+      calculationToken("Geg. VISA", 590, 90), calculationToken("EUR", 590, 520), calculationToken(paid, 590, 750),
+      ...row(680, "Steuer %", "Netto", "Steuer", "Brutto"),
+      ...row(750, "B= 7,0%", "7,63", "0,53", "8,16"),
+      ...row(820, "Gesamtbetrag", "7,63", "0,53", "8,16"),
+    ];
+    const { result, issues } = normalizeNativeReceiptOcr({
+      coordinateSystem: "mlkit-image-pixels", imageWidth: 1000, imageHeight: 1000, rotationDegrees: 0, lines,
+    });
+    const data = form(submission({ version, intakeId: "split-pieces-" + id, lines, issues,
+      normalized: { ...result, provider: "android-mlkit-latin", capturedAt: undefined },
+      observationSha256: sha(Buffer.from(canonicalNormalizedReceiptOcrJson(result))) }));
+    return app.inject({ method: "POST", url: "/receipt-drafts/from-observations",
+      headers: { "content-type": data.contentType }, payload: data.body });
+  }
+  assert.equal((await send("previous", 11)).statusCode, 422);
+  assert.equal((await send("wrong-unit", 12, "1,78")).statusCode, 422);
+  assert.equal((await send("wrong-card", 12, "1,79", "8,15")).statusCode, 422);
+  assert.equal((await send("shift", 12, "1,79", "8,16", 246)).statusCode, 422);
+  const created = await send("ok", 12);
+  assert.equal(created.statusCode, 200, created.body);
+  const draft = created.json().draft;
+  assert.deepEqual((await send("ok", 12)).json().draft, draft);
+  assert.equal(draft.printedTotal.minor, 816);
+  assert.equal(draft.storeName, "Unknown store");
+  assert.deepEqual(draft.lines.map((l: { rawText: string; acquisitionQuantity?: { value: number }; paidAmount: { minor: number } }) =>
+    [l.rawText, l.acquisitionQuantity?.value, l.paidAmount.minor]),
+  [["Dark chocolate", 2, 358], ["Milk chocolate", 2, 358], ["Oats", undefined, 100]]);
+  for (const line of draft.lines) {
+    assert.equal(line.sourceRegion.price.x, 0.75);
+    assert.ok(line.confidence <= 0.2);
+    assert.notEqual(line.confirmationState, "confirmed");
+  }
+  for (const lineIds of [undefined, [draft.lines[0].id], draft.lines.map((l: { id: string }) => l.id)]) {
+    const response = await app.inject({ method: "POST", url: "/receipt-drafts/" + encodeURIComponent(draft.id) + "/confirm",
+      payload: { operationId: "split-not-reviewed-" + (lineIds?.length ?? 0), reviewRevision: draft.reviewRevision,
+        productMatchRevision: draft.productMatchRevision, lineIds } });
+    assert.equal(response.statusCode, 409);
+  }
+  const effects = await db.query("SELECT (SELECT count(*)::int FROM purchases) purchases, (SELECT count(*)::int FROM stock_lots) lots");
+  assert.deepEqual(effects.rows[0], { purchases: 0, lots: 0 });
+});

@@ -1857,3 +1857,61 @@ Device harness APK SHA-256 was
 
 The ordinary-entry ARM64 QA build passed with SHA-256
 `458b45c37617ec3a9d8a6e780c2120e36e065b2d9b63756c075b4203cf435256`. It was not installed.
+
+## Split piece calculations on cash and card receipts, December 24
+
+Two German development photos showed a count and multiplication sign
+in one OCR box and the unit price in another. The existing piece parser
+could read the calculation when presented together. The separate EUR
+marker beside the printed total also looked like a new column header.
+Version 12 checks the complete item block, payment and tax table before
+passing the joined calculations and the purchase rows to the existing
+column parser. The submitted evidence remains unchanged.
+
+| Submission | Review drafts | Manual recovery | Blocked before submission |
+| --- | ---: | ---: | ---: |
+| Version 11 replay | 8 | 763 | 27 |
+| Version 12 replay | 10 | 761 | 27 |
+
+The comparison used the same 798 variants of 521 development proofs
+across 66 countries. Only the two larger German images changed outcome.
+The version 11 replay preserved all previous outcomes. The separately
+reserved files were excluded. These two examples do not establish
+generalization to other layouts.
+
+- The cash receipt had four items totaling €21.94. Cash of €52.00 less
+  €30.06 change agreed. The two printed counts each represented two
+  pieces. The store remained unknown because the photo lacked a
+  recognizable merchant heading.
+- The REWE card receipt had five items totaling €11.83. Two chocolate
+  products each cost €3.58. Both showed their own 2 × €1.79 calculation.
+  The printed 50% and 80% stayed in the names. The gross amounts by
+  tax class were €1.69 and €10.14.
+
+Reversing the supplied OCR line order preserved both drafts. Deleting
+a product, charge, separated unit price, required payment or tax entry
+prevented admission. Removing the entire optional one-line formula on
+the cash example left that quantity unknown. Tests also rejected shifted
+calculations, contradictory tax classes with an unchanged grand total
+and mismatched change. The API rejected confirmation without review
+for omitted, partial and complete selections. Replaying a successful
+submission returned its original draft.
+
+### S22 Ultra check
+
+The isolated ARM64 harness supplied the two original files in place of
+gallery selection. Both retained image digests matched. Each physical
+recognition produced one review draft. The phone showed the correct
+prices and counts. The repeated-price view showed distinct highlights
+for the two chocolate products, zero selected rows and a disabled
+verification button. The temporary database contained two attempts,
+two drafts, nine held lines, five unknown quantities, zero purchases
+and zero stock lots. No prices or quantities were approved on the
+phone. The test package and USB forwarding rule were removed and the
+temporary API stopped.
+
+Device harness APK SHA-256 was
+`8d3222cf24bd95e4830445166244de0cf6fa4a15884f82a893955c243699ea9a`.
+The ordinary-entry ARM64 QA build passed with SHA-256
+`289652d9369085793410af7318784fcf2094e05d39e29f9ff5837f4ad5bc7a0a`.
+It was not installed.
