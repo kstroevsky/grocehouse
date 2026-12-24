@@ -14,6 +14,9 @@ const sameRow = (a: Located, b: Located) =>
 const consistent = (line: Line) => !line.elements.length || line.elements.map(e => e.text).join(" ") === line.text;
 const labelText = (line: Line) => line.text.trim().normalize("NFD").replace(/\p{M}/gu, "").toUpperCase();
 const totalLabel = /^(?:TOTAL(?: \(\)| B\/)?|TOTALE|TOTAAL|SUMA PLN|YHTEENSA|ATT BETALA|A PAYER|TOTAL A PAGAR|SUMME|GESAMTBETRAG|ZU ZAHLEN)(?: (?:EUR|€))?:?$/;
+// These labels also appear on receipts where the previous product or
+// following payment can be closer than the total. Use only a tight row.
+const frenchSummary = /^(?:MONTANT DU|TOTAL A PAYER(?: \(EUR\))?|TOTAL [1-9]\d? ARTICLE(?:S|\(S\))):?$/;
 // Additional summary labels are only used by the read-only preview.
 const previewLabel = /^(?:TOTAL\.{1,3}|TOTAL \(E\)|TOTAL AMOUNT:?|TOTAL NETO|TOTAL TO PAY|TOTALE COMPLESSIVO|NET TTC|ATT BETALA \( *\d+ ARTIKLAR *\)|TOTALT(?: \( *\d+ ARTIKKEL *\))?)$/;
 const money = /^(€|E|£|\$)?(\d{1,5})[.,] ?(\d{2})(?: (EUR|PLN|SEK|DKK))?$/;
@@ -48,32 +51,78 @@ function previewParts(line: Line): Line[] {
   ];
 }
 
+// A slanted tax breakdown can put the pre-tax amount opposite À PAYER.
+// Withhold a competing price or a conflicting card payment. Never replace
+// the printed total with a payment or a calculated value.
+function conflictsWithPayable(lines: Located[], label: Located, amount: Located, minor: number) {
+  if (lines.some(l => l !== amount && center(l) < center(amount)
+    && center(amount) - center(l) < 1.5 * height(amount)
+    && Math.abs(l.bounds.right - amount.bounds.right) < height(amount)
+    && money.test(l.text.replace(/ ?€$/, " EUR")))) return true;
+
+  const payments = lines.filter(l => center(l) > center(label)
+    && center(l) - center(label) < 8 * height(label)
+    && /^(?:CARTE|TITRES RESTAURANT)$/.test(labelText(l)));
+  if (!payments.some(l => labelText(l) === "CARTE")) return false;
+  if (new Set(payments.map(labelText)).size !== payments.length) return true;
+  const seen = new Set<Located>();
+  let sum = 0;
+  for (const payment of payments) {
+    const value = rightAmount(payment, lines);
+    // Meal vouchers may be printed as deductions before a card balance.
+    const text = labelText(payment) === "TITRES RESTAURANT" ? value?.text.replace(/^-/, "") : value?.text;
+    if (!value || value === amount || seen.has(value) || !consistent(payment)
+      || !text || !/^\d+[.,] ?\d{2}$/.test(text)) return true;
+    seen.add(value);
+    sum += Number(text.replace(/[., ]/g, ""));
+  }
+  return sum !== minor;
+}
+
 // A total hint never supplies a currency from locale or country metadata.
 // Keep tax, subtotal, change and payment labels out of the candidate set.
 export function readAndroidReceiptTotal(native: NativeReceiptOcrResult, mode: "review" | "preview" = "review") {
   const source = mode === "preview" ? native.lines.flatMap(previewParts) : native.lines;
   const lines = source.filter(located);
   const labels = source.filter(l => totalLabel.test(labelText(l))
-    || (mode === "preview" && previewLabel.test(labelText(l))));
+    || (mode === "preview" && (previewLabel.test(labelText(l)) || frenchSummary.test(labelText(l)))));
   const label = labels[0];
   if (labels.length !== 1 || !label || !located(label) || !consistent(label) || center(label) < native.imageHeight * 0.3) return;
   const amount = rightAmount(label, lines);
   if (!amount || amount.bounds.left < native.imageWidth / 2) return;
+  const french = frenchSummary.test(labelText(label));
+  if (french && (
+    Math.abs(center(amount) - center(label)) > Math.min(height(amount), height(label)) * 0.45
+    || lines.some(l => l !== label && l.bounds.right < amount.bounds.left && sameRow(l, amount)
+      && !/^\d+ ARTICLE(?:S|\(S\))$/.test(labelText(l))))) return;
   const text = amount.text.trim();
   const parsed = money.exec(mode === "preview" ? text.replace(/ ?€$/, " EUR") : text);
   if (!parsed || (parsed[1] && parsed[4])) return;
   const minor = Number(parsed[2] + parsed[3]!);
   if (!minor) return;
+  if (mode === "preview" && (french || /^A PAYER:?$/.test(labelText(label)))
+    && conflictsWithPayable(lines, label, amount, minor)) return;
   const marker = parsed[1] ?? parsed[4];
   const currency = marker === "€" ? "EUR" : marker === "£" ? "GBP" : marker;
   const between = lines.filter(l => l.bounds.left >= label.bounds.right && l.bounds.right <= amount.bounds.left
     && sameRow(l, label));
   if (between.length > 1 || between.some(l => !/^(?:EUR|€|PLN|SEK|DKK)$/i.test(l.text))) return;
-  const named = labelText(label).match(/ (EUR|€|PLN):?$/)?.[1];
+  const named = labelText(label).match(/ (EUR|€|PLN):?$/)?.[1]
+    ?? (/ \(EUR\):?$/.test(labelText(label)) ? "EUR" : undefined);
   const symbols = [currency, named, between[0]?.text.toUpperCase()]
     .filter((code): code is string => !!code)
     .map(code => code === "€" || code === "E" ? "EUR" : code);
   if (new Set(symbols).size > 1) return;
+  // A legible-looking amount due can lose a leading digit. Require a
+  // separate matching electronic payment. Never use cash or change.
+  if (/^MONTANT DU:?$/.test(labelText(label))) {
+    const payments = lines.filter(l => center(l) > center(label)
+      && /^(?:CB EMV|CB SANS CONTACT|TRD EDENRED)$/.test(labelText(l)));
+    const payment = payments[0];
+    const value = payment && rightAmount(payment, lines);
+    if (payments.length !== 1 || !payment || !consistent(payment) || !value || value === amount
+      || center(value) <= center(amount) || !/^\d{1,5}[.,]\d{2} EUR$/.test(text) || value.text !== text) return;
+  }
   const eft = lines.filter(l => labelText(l) === "EFT" && center(l) > center(label));
   const paid = eft.length === 1 ? rightAmount(eft[0]!, lines) : undefined;
   const payment = paid && euroPrice.exec(paid.text);
@@ -515,6 +564,7 @@ export function readAndroidItemPairs(native: NativeReceiptOcrResult) {
   const total = readAndroidReceiptTotal(native, "preview");
   const lines = native.lines.filter(located);
   if (!total) return withPriceWarnings(incompleteRows(native, lines), lines, native.imageWidth);
+  if (frenchSummary.test(labelText(total.label))) return [];
   const ordered = lines.length === native.lines.length ? orderedGuideRows(lines, native.imageWidth, total) : undefined;
   const body = lines.filter(l => center(l) < total.label.bounds.top && l !== total.amount);
   // An extra preview label alone cannot distinguish purchases from a tax

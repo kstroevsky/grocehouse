@@ -1720,3 +1720,30 @@ across photos and are not ground-truth roles. The next comparison
 should distinguish a currency or tax tag attached to a charge from
 a tax table, price per unit or tender. Removing the ambiguity check
 would not establish correct item pairing.
+
+### French total hints after the paired baseline
+
+Visual review of the 44 larger-image total crops found two wrong
+hints. One read 6.69 where the receipt and card payment showed 5.69.
+The other selected the pre-tax 19.10 beside a tilted amount-payable
+label instead of 20.39. Both are now withheld. A separate receipt
+showed 23.83, read as 2.83 on the thumbnail and 28.83 on the larger
+photo. Neither satisfies the independent payment requirement for
+`MONTANT DÛ`. The printed payment is never used to repair a digit.
+
+The revised preview added 17 larger-image hints and withheld those
+two, giving 59 of 273. All 59 agreed with visual checks of the
+printed rows. The thumbnail preview gained two hints, reaching 23.
+This is development evidence on the same examples used to adjust the
+rules. It does not measure held-out accuracy or validate the items.
+
+Before and after the change, all 546 input variants had the same
+submission and API outcomes, issue counts, item guide counts, weight
+checks and discount counts. The 19 empty thumbnails stayed blocked.
+Replaying 876 valid saved submissions including earlier sets also
+preserved the review-mode total and item pairs. The new rules were
+tested by host replay of phone observations. The device was used for
+recognition, not for checking the revised preview UI.
+
+The ordinary-entry ARM64 QA build passed with SHA-256
+`4dc713f4798f4118d9d9642509218c30c611a18f0bea6555e99575ae61cba9f7`. It was not installed.

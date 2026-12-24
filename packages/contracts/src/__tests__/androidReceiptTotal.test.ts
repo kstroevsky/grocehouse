@@ -463,3 +463,67 @@ test("repeated count calculations locate the original strips and a single quanti
     assert.ok(surviving.every(p => !p.quantity?.possibleReduction));
   }
 });
+
+test("French article counts and amounts payable are preview-only and need an isolated price", () => {
+  for (const [label, amount, minor, currency] of [
+    ["TOTAL À PAYER", "38.95€", 3895, "EUR"],
+    ["TOTAL A PAYER (EUR)", "12.10", 1210, "EUR"],
+    ["Total 9 articles", "12.10", 1210, undefined],
+    ["TOTAL 10 Article(s)", "30,76 €", 3076, "EUR"],
+  ] as const) {
+    const native = page(box(label, 600, 100, 310), box(amount, 610, 700));
+    const original = structuredClone(native);
+    const hint = readAndroidReceiptTotal(native, "preview");
+    assert.equal(hint?.minor, minor);
+    assert.equal(hint?.currency, currency);
+    assert.equal(readAndroidReceiptTotal(native), undefined);
+    assert.equal(requiresTotalLayout(native.lines), false);
+    assert.equal(reconstructAndroidPriceColumn(native), undefined);
+    assert.deepEqual(readAndroidItemPairs(native), []);
+    assert.deepEqual(native, original);
+    for (const extra of [box("Milk", 609, 430), box("1,49", 609, 550), box("TOTAL", 800, 100)]) {
+      assert.equal(readAndroidReceiptTotal({ ...native, lines: [...native.lines, extra] }, "preview"), undefined);
+    }
+  }
+  const hint = (...lines: ReturnType<typeof box>[]) => readAndroidReceiptTotal(page(...lines), "preview");
+  assert.equal(hint(box("11 ARTICLE(S)", 600, 40), box("TOTAL A PAYER", 600, 350), box("38.95€", 601, 700))?.minor, 3895);
+  assert.equal(hint(box("TOTAL A PAYER (EUR)", 600, 100), box("£12.10", 600, 700)), undefined);
+  assert.equal(hint(box("TOTAL 16 ARTICLES", 600, 100), box("1.49", 580, 700), box("39.26", 640, 700)), undefined);
+  assert.equal(hint(box("TOTAL 10 Article(s)", 600, 100), box("3076 €", 600, 700)), undefined);
+});
+
+test("Montant dû requires an independent agreeing payment without inferring digits from tender", () => {
+  const hint = (price: string, ...payment: ReturnType<typeof box>[]) =>
+    readAndroidReceiptTotal(page(box("Montant dû", 550, 100), box(price, 551, 730), ...payment), "preview");
+  const card = box("CB SANS CONTACT", 630, 100), paid = box("23,83 EUR", 630, 730);
+  assert.equal(hint("23,83 EUR", card, paid)?.minor, 2383);
+  assert.equal(hint("23,83 EUR", card), undefined);
+  for (const text of ["2,83 EUR", "28,83 EUR", "23,83"]) assert.equal(hint(text, card, paid), undefined);
+  assert.equal(hint("23,83 EUR", box("ESPECES", 630, 100), paid), undefined);
+  assert.equal(hint("23,83 EUR", card, paid, box("CB EMV", 710, 100)), undefined);
+  assert.equal(hint("23,83 EUR", card, paid, box("1,00 EUR", 630, 510)), undefined);
+  assert.equal(hint("23,83 EUR", box("CB EMV", 520, 100), box("23,83 EUR", 520, 730)), undefined);
+});
+
+test("French preview withholds a conflicting tender or a shifted pre-tax price without substituting a value", () => {
+  const hint = (...lines: ReturnType<typeof box>[]) =>
+    readAndroidReceiptTotal(page(box("À payer", 500, 100), ...lines), "preview");
+  const price = box("6,69", 501, 740);
+  const card = box("Carte", 650, 100);
+  assert.equal(hint(price, card, box("5,69", 651, 740)), undefined);
+  assert.equal(hint(price, card, box("6,69", 651, 740))?.minor, 669);
+  assert.equal(hint(price, card, box("-6,69", 651, 740)), undefined);
+  assert.equal(hint(box("20,39 €", 459, 740), box("19,10 €", 491, 740), box("Total HT", 540, 100)), undefined);
+  for (const voucher of ["-9,29", "9,29"]) {
+    const split = [box("Titres Restaurant", 600, 100), box(voucher, 601, 740), card, box("2,13", 651, 740)];
+    assert.equal(hint(box("11,42", 500, 740), ...split)?.minor, 1142);
+    assert.equal(hint(box("11,43", 500, 740), ...split), undefined);
+  }
+});
+
+test("a conflicting card amount also blocks a newly supported French total", () => {
+  const receipt = page(box("Total à payer", 500, 60), box("6,69", 501, 730),
+    box("Carte", 650, 100), box("5,69", 651, 730));
+  assert.equal(readAndroidReceiptTotal(receipt, "preview"), undefined);
+  assert.equal(readAndroidReceiptTotal(receipt), undefined);
+});
