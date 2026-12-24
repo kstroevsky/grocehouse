@@ -677,7 +677,7 @@ export function createReceiptExtractionService({
     let interpreted: ReceiptDraft | undefined;
     const requiresColumn = (submission.version >= 6 && submission.lines.some(isPieceContinuation))
       || (submission.version >= 7 && submission.lines.some(isKilogramCalculation))
-      || (submission.version >= 8 && requiresTotalLayout(submission.lines))
+      || (submission.version >= 8 && requiresTotalLayout(submission.lines, submission.version))
       || (submission.version >= 9 && requiresTaggedEuroColumn(submission.lines));
     if (!submission.issues.length && !requiresColumn) {
       try {
@@ -691,7 +691,8 @@ export function createReceiptExtractionService({
         const column = reconstructAndroidPriceColumn({ ...submission, coordinateSystem: "mlkit-image-pixels" }, submission.version);
         if (column?.reviewable && submission.issues.every((issue) =>
           issue.reason !== "missing-bounds" || issue.lineId === column.footerReferenceId)) {
-          const candidate = buildAndroidColumnReview(column.result, column.priceColumn, draftId, submission.purchasedAt);
+          const candidate = buildAndroidColumnReview(column.result, column.priceColumn, draftId, submission.purchasedAt,
+            "storeName" in column && typeof column.storeName === "string" ? column.storeName : undefined);
           if (column.tiltedTotal !== undefined && candidate.printedTotal?.minor !== column.tiltedTotal) {
             throw new Error("Projected total differs from the card payment");
           }

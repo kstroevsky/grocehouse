@@ -688,15 +688,17 @@ export function allowsReceiptRoleReview(version: string): boolean {
 
 export function buildAndroidColumnReview(
   result: NormalizedReceiptOcrResult, priceColumn: number, draftId: string, purchasedAt: string,
+  columnStoreName?: string,
 ): ReceiptDraft {
   if (result.provider !== "android-mlkit-latin" || !(priceColumn > 0 && priceColumn < 1)) {
     throw new Error("Invalid Android price column");
   }
-  return buildOcrDraft(result, draftId, purchasedAt, priceColumn);
+  return buildOcrDraft(result, draftId, purchasedAt, priceColumn, columnStoreName);
 }
 
 function buildOcrDraft(
   result: NormalizedReceiptOcrResult, draftId: string, confirmedPurchasedAt?: string, priceColumn?: number,
+  columnStoreName?: string,
 ): ReceiptDraft {
   if (result.coordinateSystem !== "normalized-bottom-left") {
     throw new Error(`Unsupported receipt OCR coordinate system: ${String(result.coordinateSystem)}`);
@@ -705,7 +707,7 @@ function buildOcrDraft(
   const printedTotal = extractPrintedTotal(result.observations, columnReview);
   if (columnReview && !printedTotal) throw new Error("Column review requires a printed total");
   const parsedLines = parseReceiptLines(result.observations.filter((observation) => !observation.totalRecovery), priceColumn);
-  const storeName = detectStore(result.observations);
+  const storeName = columnStoreName ?? detectStore(result.observations);
 
   const lines: ReceiptLineCandidate[] = parsedLines.map((line, sequence) => {
     if (line.charge.minor === undefined) throw new Error(`OCR could not determine the amount for ${line.rawText}`);

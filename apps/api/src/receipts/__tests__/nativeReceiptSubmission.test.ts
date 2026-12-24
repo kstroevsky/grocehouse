@@ -828,3 +828,58 @@ test("v9 recovers separate tagged charges without using the sum to decide row ow
   const effects = await db.query("SELECT (SELECT count(*)::int FROM purchases) purchases, (SELECT count(*)::int FROM stock_lots) lots");
   assert.deepEqual(effects.rows[0], { purchases: 0, lots: 0 });
 });
+
+test("v11 counted EUR purchases replay as held drafts and cannot confirm by selecting every row", async (t) => {
+  const db = await createTestDatabase();
+  const root = await mkdtemp(join(tmpdir(), "groceries-counted-eur-"));
+  const app = Fastify();
+  t.after(async () => { await app.close(); await db.close(); await rm(root, { recursive: true, force: true }); });
+  await app.register(multipart);
+  registerP1Routes(app, db, createNodeP1RouteDependencies({ receiptMediaStore: createLocalReceiptMediaStore(root) }, {}, "linux"));
+  async function send(id: string, version: 10 | 11, payment = "5,80 EUR", secondTop = 280, count = 3) {
+    const lines = [
+      calculationToken("Shop", 40, 100),
+      calculationToken("Oil", 210, 100), calculationToken("2,44 EUR A", 212, 740),
+      calculationToken("Spread", 280, 100), calculationToken("2,07 EUR B", secondTop, 740),
+      calculationToken("Fruit", 350, 100), calculationToken("1,29 EUR A", 352, 740),
+      calculationToken("MONTANT DU", 450, 100), calculationToken("5,80 EUR", 452, 765),
+      calculationToken("CB SANS CONTACT", 510, 100), calculationToken(payment, 512, 765),
+      calculationToken("Nombre d'articles vendus= " + count, 580, 100),
+    ];
+    const { result, issues } = normalizeNativeReceiptOcr({
+      coordinateSystem: "mlkit-image-pixels", imageWidth: 1000, imageHeight: 1000, rotationDegrees: 0, lines,
+    });
+    const data = form(submission({ version, intakeId: "counted-eur-" + id, lines, issues,
+      normalized: { ...result, provider: "android-mlkit-latin", capturedAt: undefined },
+      observationSha256: sha(Buffer.from(canonicalNormalizedReceiptOcrJson(result))) }));
+    return app.inject({ method: "POST", url: "/receipt-drafts/from-observations",
+      headers: { "content-type": data.contentType }, payload: data.body });
+  }
+  assert.equal((await send("previous", 10)).statusCode, 422);
+  assert.equal((await send("payment", 11, "5,81 EUR")).statusCode, 422);
+  assert.equal((await send("shift", 11, "5,80 EUR", 213)).statusCode, 422);
+  assert.equal((await send("count", 11, "5,80 EUR", 280, 4)).statusCode, 422);
+  const created = await send("ok", 11);
+  assert.equal(created.statusCode, 200, created.body);
+  const draft = created.json().draft;
+  assert.deepEqual((await send("ok", 11)).json().draft, draft);
+  assert.equal(draft.parser.version, "android-column-review-v7");
+  assert.equal(draft.storeName, "Unknown store");
+  assert.equal(draft.printedTotal.minor, 580);
+  assert.deepEqual(draft.lines.map((l: { rawText: string; paidAmount: { minor: number } }) =>
+    [l.rawText, l.paidAmount.minor]), [["Oil", 244], ["Spread", 207], ["Fruit", 129]]);
+  for (const row of draft.lines) {
+    assert.equal(row.acquisitionQuantity, undefined);
+    assert.ok(row.confidence <= 0.2);
+    assert.notEqual(row.confirmationState, "confirmed");
+    assert.equal(row.sourceRegion.price.x, 0.74);
+  }
+  for (const lineIds of [undefined, [draft.lines[0].id], draft.lines.map((l: { id: string }) => l.id)]) {
+    const response = await app.inject({ method: "POST", url: "/receipt-drafts/" + encodeURIComponent(draft.id) + "/confirm",
+      payload: { operationId: "counted-not-reviewed-" + (lineIds?.length ?? 0), reviewRevision: draft.reviewRevision,
+        productMatchRevision: draft.productMatchRevision, lineIds } });
+    assert.equal(response.statusCode, 409);
+  }
+  const effects = await db.query("SELECT (SELECT count(*)::int FROM purchases) purchases, (SELECT count(*)::int FROM stock_lots) lots");
+  assert.deepEqual(effects.rows[0], { purchases: 0, lots: 0 });
+});

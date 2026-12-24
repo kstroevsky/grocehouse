@@ -583,3 +583,67 @@ test("tax, tender, unit calculations and savings cannot become products in a val
     assert.deepEqual(readAndroidItemPairs(page(...lines.slice(1)), "recovery"), []);
   }
 });
+
+test("v11 requires a complete counted euro block, independent payment and unambiguous original rows", () => {
+  const token = (text: string, top: number, left: number) => {
+    const words = text.split(" ");
+    return { ...box(text, top, left, words.length * 40), elements: words.map((word, i) => box(word, top, left + i * 40, 35)) };
+  };
+  const lines = [
+    token("Shop", 40, 100),
+    token("Oil", 160, 100), token("2,44 EUR A", 162, 740),
+    token("Hummus", 220, 100), token("2,07 EUR B", 222, 740),
+    token("Fruit", 280, 100), token("1,29 EUR A", 282, 740),
+    token("MONTANT DÛ", 350, 100), token("5,80 EUR", 352, 770),
+    token("TRD EDENRED", 410, 100), token("5,80 EUR", 412, 770),
+    token("Nombre d'articles vendus= 3", 475, 100),
+    token("TOTAL ELIGIBLE TRD", 540, 100), token("5,80 EUR", 542, 770),
+    token("A RENDRE", 600, 100), token("0,00 EUR", 602, 770),
+    token("ESPECES", 660, 100), token("0,00 EUR", 662, 770),
+    token("RECAPITULATIF TVA", 750, 100),
+  ];
+  lines[2]!.elements[0]!.confidence = 0;
+  const native = page(...lines.slice().reverse());
+  const before = structuredClone(native);
+  assert.equal(requiresTotalLayout(native.lines, 10), false);
+  assert.equal(requiresTotalLayout(native.lines, 11), true);
+  assert.equal(reconstructAndroidPriceColumn(native, 10), undefined);
+  const review = reconstructAndroidPriceColumn(native, 11);
+  assert.equal(review?.reviewable, true);
+  assert.deepEqual(review?.result.observations.map(o => o.text),
+    ["Oil", "2,44", "Hummus", "2,07", "Fruit", "1,29", "SUMME", "5,80"]);
+  assert.ok(review && "storeName" in review);
+  assert.equal(review.storeName, "Unknown store");
+  const branded = reconstructAndroidPriceColumn(page(token("Intermarché", 10, 100),
+    token("INTERMARCHE CENTRE", 60, 100), ...lines.slice(1)));
+  assert.ok(branded && "storeName" in branded);
+  assert.equal(branded.storeName, "Intermarché");
+  assert.equal(review?.result.observations[1]?.confidence, 0);
+  assert.equal(review?.result.observations.at(-1)?.totalRecovery, true);
+  assert.deepEqual(native, before);
+  for (const [index, text] of [
+    [1, "TVA"], [1, "Remise"], [1, "Consigne"], [1, "Oil 2 x 3"], [1, "CARTE"],
+    [2, "2,44 EUR HT"], [2, "2,44 GBP A"], [2, "2,43 EUR A"], [6, "1,29"],
+    [8, "5,79 EUR"], [9, "TOTAL ELIGIBLE TRD"], [10, "5,79 EUR"], [11, "Nombre d'articles vendus= 2"],
+    [13, "5,70 EUR"], [15, "1,00 EUR"], [17, "5,80 EUR"],
+  ] as const) {
+    const changed = lines.slice();
+    const b = lines[index]!.bounds;
+    changed[index] = token(text, b.top, b.left);
+    assert.equal(reconstructAndroidPriceColumn(page(...changed)), undefined, text);
+  }
+  for (const extra of [token("Missing", 130, 120), token("1,00 EUR A", 40, 730),
+    token("2 x 1,22", 196, 160), token("0,100 kg", 270, 350), token("-0,50", 320, 740),
+    token("SUMME", 800, 100), token("CB EMV", 800, 100), token("1,00 EUR A", 820, 740)]) {
+    assert.equal(reconstructAndroidPriceColumn(page(...lines, extra)), undefined, extra.text);
+  }
+  for (const index of [1, 2, 7, 8, 9, 10, 11]) {
+    assert.equal(reconstructAndroidPriceColumn(page(...lines.filter((_, i) => i !== index))), undefined);
+  }
+  const tied = lines.slice();
+  tied[4] = token("2,07 EUR B", 163, 740);
+  assert.equal(reconstructAndroidPriceColumn(page(...tied)), undefined);
+  const conflicting = structuredClone(lines);
+  conflicting[4]!.elements[0]!.text = "2,44";
+  assert.equal(reconstructAndroidPriceColumn(page(...conflicting)), undefined);
+});

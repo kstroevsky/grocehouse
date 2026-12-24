@@ -28,9 +28,17 @@ function rightAmount(anchor: Located, lines: Located[]) {
   return values.length === 1 && consistent(values[0]!) ? values[0] : undefined;
 }
 
+const amountDue = /^MONTANT DU:?$/;
+const euroTaggedPrice = /^(\d{1,5})[.,](\d{2}) EUR [AB]$/;
+
+export function requiresCountedEuroColumn(lines: readonly Line[]) {
+  return lines.some(l => amountDue.test(labelText(l)));
+}
+
 // Only the existing German parser can read a lone SUMME. Other explicit
 // totals must not be interpreted by its generic amount or tender fallback.
-export function requiresTotalLayout(lines: readonly Line[]) {
+export function requiresTotalLayout(lines: readonly Line[], version = 11) {
+  if (version >= 11 && requiresCountedEuroColumn(lines)) return true;
   const anchors = lines.filter(l => totalLabel.test(labelText(l)));
   return anchors.length > 1 || anchors.some(l => !/^SUMME\b/.test(labelText(l)));
 }
@@ -116,7 +124,7 @@ export function readAndroidReceiptTotal(native: NativeReceiptOcrResult, mode: "r
   if (new Set(symbols).size > 1) return;
   // A legible-looking amount due can lose a leading digit. Require a
   // separate matching electronic payment. Never use cash or change.
-  if (/^MONTANT DU:?$/.test(labelText(label))) {
+  if (amountDue.test(labelText(label))) {
     const payments = lines.filter(l => center(l) > center(label)
       && /^(?:CB EMV|CB SANS CONTACT|TRD EDENRED)$/.test(labelText(l)));
     const payment = payments[0];
@@ -596,7 +604,7 @@ function taggedGuideRows(lines: Located[], width: number) {
   if (lines.some(l => /\$|\b(?:USD|CHF|DKK|SEK|PLN|CAD|AUD)\b/.test(labelText(l))
     || (pounds ? /€|\bEUR\b/.test(labelText(l)) : /£|\bGBP\b/.test(labelText(l))))) return [];
   const items = header ? body.filter(l => center(l) > center(header)) : body;
-  const prices = inlineEuro ? /^(\d{1,5})[.,](\d{2}) EUR [AB]$/ : /^(\d{1,5})[.,](\d{2}) [ABC]$/;
+  const prices = inlineEuro ? euroTaggedPrice : /^(\d{1,5})[.,](\d{2}) [ABC]$/;
   const pairs = pairColumns(items, width, limit, "partial", prices).filter(({ name, price }) =>
     !items.some(l => l !== price && l !== name && center(l) > center(price)
       && center(l) - center(price) < 1.8 * height(price)
@@ -753,9 +761,95 @@ export function taggedEuroColumn(native: NativeReceiptOcrResult) {
     ...pairs.flatMap(({ name, price }) => [name, { ...price, text: price.text.replace(/([.,]) /, "$1"), elements: [] }]),
     total.label, { ...total.amount, text: total.amount.text.replace(" ", ""), elements: [] },
   ];
+  return normalizedTaggedColumn(native, derived, pairs);
+}
+
+function normalizedTaggedColumn(native: NativeReceiptOcrResult, derived: Located[], pairs: GuidePair[]) {
   const { result, issues } = normalizeNativeReceiptOcr({ ...native, lines: derived });
   if (issues.length || result.observations.length !== derived.length) return;
   result.observations.at(-1)!.totalRecovery = true;
   return { result, priceColumn: Math.min(...pairs.map(p => p.price.bounds.left)) / native.imageWidth,
     reviewable: true, tiltedTotal: undefined, footerReferenceId: undefined };
+}
+
+// A printed count bounds the whole item block, not a selection of guide
+// matches. Check payment and count independently before deriving any rows.
+export function countedEuroColumn(native: NativeReceiptOcrResult) {
+  const lines = native.lines.filter(located).sort((a, b) => center(a) - center(b));
+  if (lines.length !== native.lines.length || !lines.every(consistent)
+    || lines.some(l => /[$£]|\b(?:USD|GBP|PLN|SEK|DKK|CHF|CAD|AUD)\b/i.test(l.text)
+      || totalLabel.test(labelText(l)) || previewLabel.test(labelText(l))
+      || (frenchSummary.test(labelText(l)) && !amountDue.test(labelText(l))))) return;
+  const labels = lines.filter(l => amountDue.test(labelText(l)));
+  const counts = lines.filter(l => /^NOMBRE D['’]ARTICLES VENDUS\s*=\s*[1-9]\d?$/.test(labelText(l)));
+  const payments = lines.filter(l => /^(?:CB EMV|CB SANS CONTACT|TRD EDENRED)$/.test(labelText(l)));
+  const label = labels[0], count = counts[0], payment = payments[0];
+  if (!label || !count || !payment || labels.length !== 1 || counts.length !== 1 || payments.length !== 1) return;
+  const amount = rightAmount(label, lines), paid = rightAmount(payment, lines);
+  if (!amount || !paid || amount === paid || label.bounds.left >= native.imageWidth / 2
+    || amount.bounds.left <= native.imageWidth / 2 || paid.bounds.left <= native.imageWidth / 2
+    || !/^\d{1,5}[.,]\d{2} EUR$/.test(amount.text)
+    || amount.text !== paid.text || Math.abs(amount.bounds.right - paid.bounds.right) > height(amount)
+    || ![label, amount, payment, paid, count].every(alignedTokens)) return;
+
+  const start = Math.min(lines.indexOf(label), lines.indexOf(amount));
+  if (lines.indexOf(count) !== start + 4
+    || !lines.slice(start, start + 2).every(l => l === label || l === amount)
+    || !lines.slice(start + 2, start + 4).every(l => l === payment || l === paid)
+    || Math.min(payment.bounds.top, paid.bounds.top) <= Math.max(label.bounds.bottom, amount.bounds.bottom)
+    || count.bounds.top <= Math.max(payment.bounds.bottom, paid.bounds.bottom)) return;
+
+  const size = Number(count.text.split("=").at(-1));
+  if (size < 3 || start < size * 2) return;
+  const header = lines.slice(0, start - size * 2);
+  const body = lines.slice(header.length, start);
+  const first = body[0]!;
+  if (header.some(l => l.bounds.bottom + height(first) > first.bounds.top
+    || /€|\bEUR\b|(?:^|\s)[-+]?\d+[.,] ?\d{2}(?:\s|$)/i.test(l.text)
+    || (l.bounds.left > native.imageWidth / 2 && /\d/.test(l.text))
+    || /^(?:SOUS TOTAL|SUBTOTAL|REMISE|AVOIR|ESPECES|A RENDRE|CARTE|CB)\b/.test(labelText(l)))) return;
+
+  // Only a matching eligibility summary and zero cash/change can occur
+  // between the count and the VAT breakdown. Neither is another tender.
+  const tail = lines.slice(start + 5);
+  const vat = tail.findIndex(l => labelText(l) === "RECAPITULATIF TVA");
+  const extra = vat < 0 ? tail : tail.slice(0, vat);
+  if (extra.length % 2 || (vat >= 0 && tail.slice(vat).some(l =>
+    /€|\b(?:EUR|ESPECES|REMISE|AVOIR|CARTE|CB|RENDU)\b|^[-−]|^\d+[.,]\d{2} [AB]$/i.test(labelText(l))))) return;
+  const seen = new Set<string>();
+  for (let i = 0; i < extra.length; i += 2) {
+    const [left, right] = extra.slice(i, i + 2).sort((a, b) => a.bounds.left - b.bounds.left);
+    if (!left || !right || !alignedTokens(left) || !alignedTokens(right) || rightAmount(left, extra) !== right) return;
+    const text = labelText(left);
+    if (seen.has(text) || !/^(?:TOTAL ELIGIBLE TRD|A RENDRE(?: I)?|ESPECES)$/.test(text)
+      || right.text !== (text === "TOTAL ELIGIBLE TRD" ? amount.text : "0,00 EUR")) return;
+    seen.add(text);
+  }
+
+  const minor = Number(amount.text.slice(0, -4).replace(/[.,]/, ""));
+  const pairs = pairColumns(body, native.imageWidth, minor, "partial", euroTaggedPrice);
+  if (pairs.length !== size || pairs.reduce((sum, p) => sum + p.minor, 0) !== minor
+    || pairs.some(({ name, price }, i) => !alignedTokens(name) || !/^\p{L}/u.test(name.text)
+      || /[-−+]\s*\d|\d\s*[x×*@]\s*\d/i.test(name.text)
+      || /\b(?:CONSIGNE|RETOUR|AVOIR|FIDELITE|AVANTAGE|PROMO|FRAIS|REMISE|BON|REDUCTION|REFUND|FEE)\b/.test(labelText(name))
+      || Math.abs(price.bounds.right - amount.bounds.right) > height(price)
+      || Math.max(name.bounds.bottom, price.bounds.bottom) >= Math.min(label.bounds.top, amount.bounds.top)
+      || (i > 0 && center(pairs[i - 1]!.price) >= center(price)))) return;
+  // Preserve the original boxes and the weakest recorded confidence,
+  // including explicit zero. Only the derived parser text drops suffixes.
+  function derivedToken(line: Located, text = line.text): Located {
+    const scores = [line.confidence, ...line.elements.map(e => e.confidence)].filter(n => n !== null);
+    return { ...line, text, elements: [], confidence: scores.length ? Math.min(...scores) : null };
+  }
+  const derived = [
+    ...pairs.flatMap(({ name, price }) => [derivedToken(name), derivedToken(price, price.text.split(" ")[0]!)]),
+    derivedToken(label, "SUMME"), derivedToken(amount, amount.text.slice(0, -4)),
+  ];
+  const column = normalizedTaggedColumn(native, derived, pairs);
+  if (!column) return;
+  // The derived observations begin with a product. Do not let a product
+  // or an arbitrary line from the original header become the merchant.
+  const storeName = header.filter(l => /^INTERMARCHE(?: |$)/.test(labelText(l))).length >= 2
+    ? "Intermarché" : "Unknown store";
+  return { ...column, storeName };
 }

@@ -1799,3 +1799,61 @@ temporary package and USB forwarding rule were removed.
 
 Test APK SHA-256 was
 `44f46935187a71d52d963ffd9d293b4f5a843c089c844eaa912acf35b892bc51`.
+
+## Counted euro columns entering review, December 24
+
+### Admission and comparison
+
+Version 11 adds an independent check for a complete column with a
+French amount-due label, tagged EUR prices, a separate electronic
+payment and a printed article count. It requires a one-to-one pairing
+of at least three products and charges before comparing the sum in
+cents. The guide's partial matches cannot authorize a draft. The
+existing server-side column parser still checks the derived rows.
+
+Replayed the 252 earlier image variants and 546 paired variants across
+66 countries. These are 798 inputs from 521 development proof records.
+The separately reserved evaluation files were excluded.
+
+| Submission | Review drafts | Manual recovery | Blocked before submission |
+| --- | ---: | ---: | ---: |
+| Version 10 replay | 7 | 764 | 27 |
+| Version 11 replay | 8 | 763 | 27 |
+
+The only changed outcome was the larger French photo previously used
+to check the three manual strips. Prices 2.44, 2.07 and 1.29 matched
+the original rows. They summed to the printed 5.80 and the separate
+5.80 payment. The printed count was three. The subsequent eligibility
+summary and zero cash and change did not become items. The smaller
+version did not qualify. This is a development result for a single
+new example, with no estimate of accuracy on unseen receipts.
+
+The API returned 409 for attempts to confirm the new draft without
+review using no line selection, one line or all lines. Repeated delivery
+of the same synthetic submission returned the original draft. Tests
+covered shifted charges with an unchanged sum, missing rows, conflicting
+counts or tenders, extra charges, zero confidence and ambiguous
+adjustments. No replay created a purchase or stock lot.
+
+### S22 Ultra check
+
+The isolated ARM64 harness supplied the original JPEG instead of
+opening the gallery. The S22 Ultra performed recognition and the
+temporary API verified the source. The first run exposed a product
+name in the store title because the derived column began with the
+first item. The server now checks the header separately for this
+layout and falls back to an unknown store without sufficient evidence.
+
+After the fix, a fresh run showed Intermarché and €5.80 with three
+prices left to check. All three printed prices were present and all
+quantities were unknown. The retained image digest matched. The
+database contained one source, one attempt, one draft, three held
+lines, zero purchases and zero stock lots. No price, quantity or
+purchase was approved on the device. The test package and USB
+forwarding rule were removed and the API stopped.
+
+Device harness APK SHA-256 was
+`5a1415321ac231bfa7b8fd24b20abf524bb167132df9d6dababaab4766b54b83`.
+
+The ordinary-entry ARM64 QA build passed with SHA-256
+`458b45c37617ec3a9d8a6e780c2120e36e065b2d9b63756c075b4203cf435256`. It was not installed.
