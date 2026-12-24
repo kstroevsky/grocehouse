@@ -981,10 +981,56 @@ test("manual weight checks expose the printed formula region only for an unambig
   }
 });
 
-async function checkSavedRecovery(missingTotal: boolean, text?: string, marker?: string,
-  weight?: "match" | "wrong rate" | "intervening row" | "foreign") {
+function savedRecovery(native: NativeReceiptOcrResult) {
   const h = harness();
   const workflow = createReceiptIntakeWorkflow(h.runtime);
+  const saved = createNativeReceiptSubmission({
+    native, intakeId: "session-a", purchaseDay: "2026-11-12", sourceContentType: "image/jpeg",
+    sourceSizeBytes: 123, sourceSha256: "a".repeat(64),
+  });
+  const fingerprint = createHash("sha256").update(JSON.stringify(saved)).digest("hex");
+  const source = { originalName: "receipt.jpg", sha256: saved.imageSha256, sizeBytes: saved.imageSizeBytes };
+  const intake = { intakeId: "session-a", state: "failed" as const, nativeFingerprint: fingerprint, source };
+  h.runtime.fetchIntakeStatus = async () => intake;
+  h.runtime.matchesAcceptedReceiptSource = () => true;
+  h.runtime.recognizeReceiptImage = async () => { throw new Error("Must not re-recognize the image"); };
+  const payload = { sessionId: intake.intakeId, originalName: source.originalName, uri: "file://receipt.jpg", nativeSubmission: saved };
+  const queued = outboxRow("receipt-draft:session-a", "receipt_native_create", "failed", canonicalPayloadJson(payload));
+  h.setOperation(queued);
+  return { h, workflow, saved, intake, source, payload, queued };
+}
+
+test("tax-tagged recovery keeps the currency warning and exposes no numeric purchase fields", async () => {
+  const native = nativeReceiptResult();
+  native.lines = [
+    ["GBP", 750, 300],
+    ["Milk", 100, 400], ["1.65 A", 750, 400],
+    ["Tea", 100, 470], ["2.50 B", 750, 470],
+    ["Rice", 100, 540], ["1.65 A", 750, 540],
+    ["Subtotal", 100, 620], ["5.80", 750, 620],
+    ["Card", 100, 700], ["5.80", 750, 700],
+  ].map(([label, x, y], i) => {
+    const text = String(label), left = Number(x), top = Number(y);
+    const token = { id: String(i), text, corners: null, confidence: 1,
+      bounds: { left, top, right: left + 150, bottom: top + 50 } };
+    const elements = text.split(" ").map((word, j) => ({ ...token, text: word, id: i + "-" + j,
+      bounds: { ...token.bounds, left: left + 75 * j, right: left + 75 * j + 70 } }));
+    return { ...token, elements };
+  });
+  const { h, workflow } = savedRecovery(native);
+  const check = await workflow.checkManualRecovery();
+  assert.equal(check?.nonEuroMarker, "GBP");
+  assert.equal(check?.missingTotal, true);
+  assert.deepEqual(check?.rows.map(r => r.rawText), ["Milk", "Tea", "Rice"]);
+  for (const row of check!.rows) {
+    assert.deepEqual(Object.keys(row).sort(), ["rawText", "sequence", "sourceRegion", "unclearPrice"]);
+  }
+  assert.deepEqual(h.calls.enqueued, []);
+  assert.deepEqual(h.calls.replayed, []);
+});
+
+async function checkSavedRecovery(missingTotal: boolean, text?: string, marker?: string,
+  weight?: "match" | "wrong rate" | "intervening row" | "foreign") {
   const native = nativeReceiptResult();
   native.lines = [
     ...(text ? [[text, 750, 200]] : []),
@@ -1008,19 +1054,7 @@ async function checkSavedRecovery(missingTotal: boolean, text?: string, marker?:
     native.lines.push({ ...native.lines[0]!, id: "footer", text: "Card", bounds: null });
     if (weight === "foreign") marker = "SEK";
   }
-  const saved = createNativeReceiptSubmission({
-    native, intakeId: "session-a", purchaseDay: "2026-11-12", sourceContentType: "image/jpeg",
-    sourceSizeBytes: 123, sourceSha256: "a".repeat(64),
-  });
-  const fingerprint = createHash("sha256").update(JSON.stringify(saved)).digest("hex");
-  const source = { originalName: "receipt.jpg", sha256: saved.imageSha256, sizeBytes: saved.imageSizeBytes };
-  const intake = { intakeId: "session-a", state: "failed" as const, nativeFingerprint: fingerprint, source };
-  h.runtime.fetchIntakeStatus = async () => intake;
-  h.runtime.matchesAcceptedReceiptSource = () => true;
-  h.runtime.recognizeReceiptImage = async () => { throw new Error("Must not re-recognize the image"); };
-  const payload = { sessionId: intake.intakeId, originalName: source.originalName, uri: "file://receipt.jpg", nativeSubmission: saved };
-  const queued = outboxRow("receipt-draft:session-a", "receipt_native_create", "failed", canonicalPayloadJson(payload));
-  h.setOperation(queued);
+  const { h, workflow, saved, intake, source, payload, queued } = savedRecovery(native);
   const result = await workflow.checkManualRecovery();
   assert.equal(result?.purchaseDay, "2026-11-12");
   assert.equal(result?.rows.length, missingTotal ? 3 : 2);

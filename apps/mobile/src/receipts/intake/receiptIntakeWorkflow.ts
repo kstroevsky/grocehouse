@@ -55,7 +55,7 @@ function recoveryEvidence(session: ReceiptSessionRow, image: OutboxRecord, intak
     width: (box.right - box.left) / saved.imageWidth, height: (box.bottom - box.top) / saved.imageHeight,
   });
   const native = { ...saved, coordinateSystem: "mlkit-image-pixels" as const };
-  const pairs = readAndroidItemPairs(native);
+  const pairs = readAndroidItemPairs(native, "recovery");
   const marker = nonEuroMarker(saved.lines);
   const weights = pairs.length && !marker ? readKilogramRows(saved.lines) : [];
   const rows = pairs.map(({ name, price, unclearPrice, quantity, adjustment = quantity?.possibleReduction }, index) => {

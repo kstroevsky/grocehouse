@@ -9,7 +9,7 @@ export function isKilogramCalculation(line: { text: string }) {
   return /(?:^\d+[.,] ?\d{3}\s*kg\b|\d\s*kg\s*[x×*@]|\/\s*kg\b)/i.test(line.text);
 }
 
-function alignedTokens(line: Line) {
+export function alignedTokens(line: Line) {
   const box = line.bounds;
   const parts = line.elements;
   if (!box || !parts.length || parts.map(p => p.text).join(" ") !== line.text) return false;

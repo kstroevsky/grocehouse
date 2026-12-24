@@ -9,7 +9,7 @@ function box(text: string, top: number, left: number, width = 120) {
     bounds: { left, top, right: left + width, bottom: top + 36 } };
 }
 
-function page(...lines: ReturnType<typeof box>[]): NativeReceiptOcrResult {
+function page(...lines: NativeReceiptOcrResult["lines"]): NativeReceiptOcrResult {
   return { imageWidth: 1000, imageHeight: 1000, coordinateSystem: "mlkit-image-pixels", rotationDegrees: 0, lines };
 }
 
@@ -526,4 +526,60 @@ test("a conflicting card amount also blocks a newly supported French total", () 
     box("Carte", 650, 100), box("5,69", 651, 730));
   assert.equal(readAndroidReceiptTotal(receipt, "preview"), undefined);
   assert.equal(readAndroidReceiptTotal(receipt), undefined);
+});
+
+function taggedCharge(text: string, top: number) {
+  const price = box(text, top, 720, 210);
+  return { ...price, elements: text.split(" ").map((word, i) => box(word, top, 720 + i * 70, 65)) };
+}
+
+test("recovery treats repeated currency and tax suffixes as one charge only within the product column", () => {
+  const lines = [
+    box("Mayonnaise", 180, 90), taggedCharge("2,44 EUR A", 182),
+    box("Hummus", 240, 90), taggedCharge("2,07 EUR A", 242),
+    box("Banane 5 fruits", 300, 90), taggedCharge("1,29 EUR B", 302),
+    box("MONTANT DU", 550, 90), box("5,80 EUR", 552, 730),
+    box("CB EMV", 610, 90), box("5,80 EUR", 612, 730),
+    box("TVA", 670, 90), taggedCharge("0,25 EUR A", 672),
+  ];
+  const native = page(...lines.slice().reverse());
+  const before = structuredClone(native);
+  const pairs = readAndroidItemPairs(native, "recovery");
+  assert.deepEqual(pairs.map(p => [p.name.text, p.minor]), [["Mayonnaise", 244], ["Hummus", 207], ["Banane 5 fruits", 129]]);
+  assert.equal(pairs[0]?.price, lines[1]);
+  assert.deepEqual(readAndroidItemPairs(native), []);
+  assert.equal(reconstructAndroidPriceColumn(native), undefined);
+  assert.deepEqual(native, before);
+  for (const extra of [box("Tea", 240, 230), box("2,07", 240, 500), box("EUR", 155, 730),
+    box("USD", 130, 130), box("REMISE", 347, 100), box("-0,10", 350, 720)]) {
+    assert.deepEqual(readAndroidItemPairs(page(...lines, extra), "recovery"), [], extra.text);
+  }
+  for (const price of ["2,07 EUR HT", "2,07 EUR/kg", "2,07 EUR A 5%", "2,07 GBP A", "2,08 EUR A"]) {
+    const changed = [...lines];
+    changed[3] = taggedCharge(price, 242);
+    assert.deepEqual(readAndroidItemPairs(page(...changed), "recovery"), [], price);
+  }
+  const shifted = structuredClone(native);
+  shifted.lines.find(l => l.text === "2,07 EUR A")!.elements[2]!.bounds = box("A", 302, 860).bounds;
+  assert.deepEqual(readAndroidItemPairs(shifted, "recovery"), []);
+});
+
+test("tax, tender, unit calculations and savings cannot become products in a valid tagged column", () => {
+  for (const [currency, end] of [["GBP", "Subtotal"], ["€", "Za platiti"]] as const) {
+    const lines = [
+      box(currency, 100, 740), box("416770 MILK", 200, 80), taggedCharge("1.65 A", 200),
+      box("1 Mineral Water 6x330ml", 260, 80), taggedCharge("2.50 B", 260),
+      box("Carrots 500g", 320, 80), taggedCharge("1.65 C", 320),
+      box(end, 650, 90), box("9.00", 650, 740),
+      box("Milk", 740, 80), taggedCharge("1.65 A", 740),
+    ];
+    const expected = ["416770 MILK", "1 Mineral Water 6x330ml", "Carrots 500g"];
+    for (const label of ["VAT", "PDV", "UW VOORDEEL", "INCL.HEF.SUP", "1 Carte", "BANKPAS",
+      "CASH", "Paid", "POPUST", "Unit price", "1 x 1,20", "0,500 kg x 2,40", currency + "/kg", "1 KG X"]) {
+      const pairs = readAndroidItemPairs(page(...lines, box(label, 470, 80), taggedCharge("1.20 A", 470)), "recovery");
+      assert.deepEqual(pairs.map(p => p.name.text), expected, label);
+    }
+    assert.deepEqual(readAndroidItemPairs(page(...lines, box("Total HT", 470, 80), taggedCharge("1.20 A", 470)), "recovery"), []);
+    assert.deepEqual(readAndroidItemPairs(page(...lines.slice(1)), "recovery"), []);
+  }
 });

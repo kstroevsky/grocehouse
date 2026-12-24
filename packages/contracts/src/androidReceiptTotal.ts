@@ -1,3 +1,4 @@
+import { alignedTokens, isKilogramCalculation } from "./androidKilograms.js";
 import { normalizeNativeReceiptOcr, type NativeReceiptOcrResult } from "./receiptOcr.js";
 
 type Line = NativeReceiptOcrResult["lines"][number];
@@ -558,13 +559,63 @@ function incompleteRows(native: NativeReceiptOcrResult, lines: Located[]) {
   return [...result, ...quantities].sort((a, b) => center(a.name) - center(b.name));
 }
 
+// Exclude non-product labels before pairing, even when they have a perfectly
+// aligned amount. A package size in a name is not a multiplication row.
+function nonProductLabel(line: Located) {
+  const raw = labelText(line);
+  const text = raw.replace(/^(?:1|\d{4,6}) /, "");
+  const taxOrSummary = /^(?:TAX(?:ABLE)?|TVA|IVA|PDV|MWST|BTW|NETTO|BRUTTO|TOTAL|TOTAAL|SUBTOTAL|SUBTOTAAL|SUMME|ZA PLATITI|A PAYER|MONTANT|AMOUNT DUE|BALANCE|INCL\.HEF\.SUP)\b/;
+  const payment = /^(?:CARTE|CB|ESPECES|RENDU|BANKPAS|CARD|DEBIT|CREDIT|CASH|CHANGE|PAYMENT|TENDER|PAID|TRD|VISA|MASTERCARD|KARTENZAHLUNG|RUCKGELD|BETAALD)\b/;
+  const adjustment = /^(?:SAVINGS|DEPOSIT|KORTING|POPUST|REMISE|REDUCTION|VOUCHER|BONUS|FIDELITE|UW VOORDEEL)\b/;
+  return taxOrSummary.test(text) || payment.test(text) || adjustment.test(text)
+    || isKilogramCalculation(line) || /^(?:UNIT PRICE|PRICE PER|PRIX UNITAIRE|KG|LB|STK|QTY|QUANTITY|QUANTITE)\b/.test(text)
+    || /^(?:\d+(?:[.,]\d+)?\s*(?:KG|G|LB|STK)?\s*[X×*@](?:\s|\d|$)|[X×*@]\s*\d)/.test(raw)
+    || /\/\s*LB\b/.test(text);
+}
+
+// The suffix is evidence only inside a repeated, bounded price column.
+// These matches never participate in draft reconstruction.
+function taggedGuideRows(lines: Located[], width: number) {
+  const ends = lines.filter(l => /^(?:MONTANT DU|ZA PLATITI|SUBTOTAL|TOTAAL)$/.test(labelText(l)));
+  const end = ends[0];
+  if (!end || ends.length !== 1 || !consistent(end) || end.bounds.left >= width / 2) return [];
+  const sum = rightAmount(end, lines);
+  if (!sum || sum.bounds.left <= width / 2 || !/^\d{1,5}[.,]\d{2}(?: EUR)?$/.test(sum.text)) return [];
+  const limit = Number(sum.text.replace(/ EUR$/, "").replace(/[.,]/, ""));
+  if (!limit) return [];
+  const body = lines.filter(l => l !== sum && center(l) < end.bounds.top);
+  if (body.some(l => totalLabel.test(labelText(l)) || previewLabel.test(labelText(l))
+    || /^(?:SUBTOTAAL|AMOUNT DUE|BALANCE|TOTAL HT|NET A PAYER)$/.test(labelText(l)))) return [];
+  const inlineEuro = labelText(end) === "MONTANT DU";
+  const headers = body.filter(l => l.bounds.left > width / 2 && /^(?:€|EUR|GBP)$/.test(labelText(l)));
+  const header = headers[0];
+  if (inlineEuro) {
+    if (!sum.text.endsWith(" EUR") || headers.length) return [];
+  } else if (!header || headers.length !== 1 || !consistent(header)) return [];
+  const pounds = header && labelText(header) === "GBP";
+  if (lines.some(l => /\$|\b(?:USD|CHF|DKK|SEK|PLN|CAD|AUD)\b/.test(labelText(l))
+    || (pounds ? /€|\bEUR\b/.test(labelText(l)) : /£|\bGBP\b/.test(labelText(l))))) return [];
+  const items = header ? body.filter(l => center(l) > center(header)) : body;
+  const prices = inlineEuro ? /^(\d{1,5})[.,](\d{2}) EUR [AB]$/ : /^(\d{1,5})[.,](\d{2}) [ABC]$/;
+  const pairs = pairColumns(items, width, limit, "partial", prices).filter(({ name, price }) =>
+    !items.some(l => l !== price && l !== name && center(l) > center(price)
+      && center(l) - center(price) < 1.8 * height(price)
+      && (/^[-−]|\d[.,]\d{2}-/.test(l.text) || /\b(?:POPUST|KORTING|REMISE|RABATT|DISCOUNT|COUPON|REDUCTION)\b/.test(labelText(l)))));
+  if (pairs.length < 3 || pairs.reduce((sum, p) => sum + p.minor, 0) > limit) return [];
+  const edge = Math.max(...pairs.map(p => p.price.bounds.right));
+  return pairs.every(p => edge - p.price.bounds.right < 1.5 * height(p.price)) ? pairs : [];
+}
+
 // Partial matches are read-only. Require independent, reciprocal geometry
 // for each pair. A balanced sum cannot resolve a tie.
-export function readAndroidItemPairs(native: NativeReceiptOcrResult) {
+export function readAndroidItemPairs(native: NativeReceiptOcrResult, mode: "preview" | "recovery" = "preview") {
   const total = readAndroidReceiptTotal(native, "preview");
   const lines = native.lines.filter(located);
-  if (!total) return withPriceWarnings(incompleteRows(native, lines), lines, native.imageWidth);
-  if (frenchSummary.test(labelText(total.label))) return [];
+  const tagged = () => mode === "recovery" && lines.length === native.lines.length ? taggedGuideRows(lines, native.imageWidth) : [];
+  if (!total || frenchSummary.test(labelText(total.label))) {
+    const hints = total ? [] : incompleteRows(native, lines);
+    return withPriceWarnings(hints.length ? hints : tagged(), lines, native.imageWidth);
+  }
   const ordered = lines.length === native.lines.length ? orderedGuideRows(lines, native.imageWidth, total) : undefined;
   const body = lines.filter(l => center(l) < total.label.bounds.top && l !== total.amount);
   // An extra preview label alone cannot distinguish purchases from a tax
@@ -585,7 +636,7 @@ export function readAndroidItemPairs(native: NativeReceiptOcrResult) {
     }
     pairs.sort((a, b) => center(a.name) - center(b.name));
   }
-  return withPriceWarnings(pairs, body, native.imageWidth);
+  return withPriceWarnings(pairs.length ? pairs : tagged(), body, native.imageWidth);
 }
 
 function withPriceWarnings(pairs: GuidePair[], body: Located[], width: number) {
@@ -606,16 +657,26 @@ function withPriceWarnings(pairs: GuidePair[], body: Located[], width: number) {
 
 // Complete blocks have an independent ordering check across every label
 // and charge. For fragments we also require agreement without projection.
-function pairColumns(body: Located[], width: number, totalMinor: number | undefined, mode: "partial" | "complete") {
-  const prices = body.filter(l => {
-    const minor = priceDigits(l);
-    return l.bounds.left > width / 2 && minor && (totalMinor === undefined || minor < totalMinor);
+function pairColumns(body: Located[], width: number, totalMinor: number | undefined, mode: "partial" | "complete", tags?: RegExp) {
+  const product = tags ? /^(?:(?:1|\d{4,6}) )?\p{L}/u
+    : totalMinor === undefined ? /^(?:\d{4,6} )?\p{L}/u : /^\p{L}/u;
+  const amount = (line: Located) => {
+    if (!tags) return priceDigits(line);
+    const match = tags.exec(line.text);
+    return match && alignedTokens(line) ? Number(match[1] + match[2]!) : undefined;
+  };
+  const prices = body.flatMap(price => {
+    const minor = amount(price);
+    if (price.bounds.left <= width / 2 || !minor || (totalMinor !== undefined && minor >= totalMinor)) return [];
+    return [{ price, minor }];
   });
   const left = body.filter(l => l.bounds.left < width / 2 && /\p{L}/u.test(l.text));
-  const pairs = prices.flatMap(price => {
+  const pairs = prices.flatMap(({ price, minor }) => {
     const names = left.filter(l => l.bounds.right < price.bounds.left && alignedPrice(l, price));
     const name = names[0];
-    if (names.length !== 1 || !name || !consistent(name) || !(totalMinor === undefined ? /^(?:\d{4,6} )?\p{L}/u : /^\p{L}/u).test(name.text)
+    if (names.length !== 1 || !name || !consistent(name) || (mode === "partial" && nonProductLabel(name))
+      || (tags && body.some(l => l !== name && l !== price && sameRow(l, price)))
+      || !product.test(name.text)
       || /[€£$%\[\]]|\d[.,]\d|\b(?:discount|rabatt|pfand|coupon|vat|tax|subtotal|total|summe|change|cash|card|eft|preisvorteil|posten|eur)\b/i.test(name.text)) return [];
     // A projected match can slip one row on a small, slanted image.
     // Reject it if the original boxes disagree or expose a second amount.
@@ -623,7 +684,7 @@ function pairColumns(body: Located[], width: number, totalMinor: number | undefi
     const amounts = body.filter(l => l.bounds.left > name.bounds.right && /\d/.test(l.text)
       && (alignedPrice(name, l) || (mode === "partial" && sameRow(name, l))));
     if (amounts.length !== 1 || amounts[0] !== price) return [];
-    return [{ name, price, minor: priceDigits(price)! }];
+    return [{ name, price, minor }];
   });
   return pairs.filter(({ price }) => pairs.some(other => other.price !== price
     && Math.abs(other.price.bounds.right - price.bounds.right) < Math.min(height(price), height(other.price))))

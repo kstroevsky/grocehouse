@@ -1747,3 +1747,55 @@ recognition, not for checking the revised preview UI.
 
 The ordinary-entry ARM64 QA build passed with SHA-256
 `4dc713f4798f4118d9d9642509218c30c611a18f0bea6555e99575ae61cba9f7`. It was not installed.
+
+## Separating product charges from other amounts
+
+The comparison covered 794 recognition results across 66 countries,
+including the earlier 248 development inputs and both resolutions of
+the 273 paired photos. This is 521 proof records. No reserved proof
+was added. Among 760 failed submissions, the manual guide increased
+from 452 matches on 59 images to 540 on 66 images.
+
+| Country | Photos gaining matches | Additional product strips |
+| --- | ---: | ---: |
+| United Kingdom | 1 | 40 |
+| Croatia | 2 | 30 |
+| France | 4 | 22 |
+
+Visual inspection covered the additional strips and four removed
+Dutch matches. The latter showed two separate one-cent surcharge
+lines, a subtotal and the basket saving. Package sizes such as
+6 × 330 ml stayed in product descriptions. Price per kilogram,
+multiplication, payment and tax rows did not become separate products
+in the checked examples. These counts measure available photo hints,
+not automatic extraction accuracy. One UK photo accounts for 40 of
+the 92 additions. All three tested widths (260, 310 and 380) yielded
+usable layouts for the new strips.
+
+All new matches require the existing source and fingerprint checks.
+Only names and image locations reach the guide, along with display
+flags. The extra matches do not populate the diagnostic price list.
+The GBP receipt retained its currency warning. No changes were made
+to draft admission, normalized observations or confirmation rules.
+
+The API replay included the same 794 variants plus the four previous
+higher-resolution German checks. All 798 outcome records were identical
+to baseline. Of these, 27 stopped before submission, 764 required manual
+recovery and seven opened review. Attempts to confirm those drafts
+without review returned 409. No purchase or stock lot was created.
+These results do not increase automatic draft coverage.
+
+### Physical check
+
+On the S22 Ultra, the isolated ARM64 harness supplied one original
+French JPEG in place of gallery selection. Native recognition produced
+a failed intake with the expected source digest. The guide showed three
+separate products priced 2.44, 2.07 and 1.29 with EUR and the printed A
+suffix. Neither the 5.80 amount due nor its matching payment appeared
+as an item. Choosing the banana name left quantity and paid amount
+blank. The temporary API recorded one source, one attempt and zero
+drafts, purchases or stock lots. The form was not submitted. The
+temporary package and USB forwarding rule were removed.
+
+Test APK SHA-256 was
+`44f46935187a71d52d963ffd9d293b4f5a843c089c844eaa912acf35b892bc51`.
