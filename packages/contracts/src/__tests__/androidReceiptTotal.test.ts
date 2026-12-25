@@ -679,3 +679,111 @@ test("payment rows must be unique, compatible and agree with any separate amount
     assert.equal(readAndroidPaymentEvidence(page(...receipt.lines, extra)), undefined);
   }
 });
+
+test("split and misread headings require independent payment evidence for display only", () => {
+  for (const [label, amount, card, paid, currency] of [
+    ["TO TA L", "17.16", "Credi t/Debi t", "$ 17.16", "$"],
+    ["TOTALE COMPLESSIV0", "17,16", "Pagamento elettronico", "17,16", undefined],
+    ["SUNNE [4]", "17,16", "Kartenzah lung EUR", "17.16", "EUR"],
+    ["Sumne", "17,16", "Kartenzahlung", "17,16", undefined],
+    ["Total CHF", "17.16", "Visa", "17,16", "CHF"],
+  ] as const) {
+    const native = page(box(label, 520, 80), box(amount, 520, 750), box(card, 630, 80), box(paid, 630, 750));
+    const original = structuredClone(native);
+    const hint = readAndroidReceiptTotal(native, "preview");
+    assert.equal(hint?.minor, 1716, label);
+    assert.equal(hint?.currency, currency);
+    assert.equal(hint?.amount, native.lines[1]);
+    assert.equal(readAndroidReceiptTotal(native), undefined);
+    assert.equal(reconstructAndroidPriceColumn(native, 20), undefined);
+    assert.deepEqual(readAndroidItemPairs(native, "recovery"), []);
+    assert.deepEqual(native, original);
+    for (const extra of [box("17,16", 521, 430), box("TOTAL", 720, 80), box("CASH", 705, 80)]) {
+      assert.equal(readAndroidReceiptTotal(page(...native.lines, extra), "preview"), undefined);
+    }
+    native.lines[3] = box("17.15", 630, 750);
+    assert.equal(readAndroidReceiptTotal(native, "preview"), undefined);
+    native.lines.pop();
+    assert.equal(readAndroidReceiptTotal(native, "preview"), undefined);
+  }
+});
+
+test("zero returned cash can accompany a card payment but never cover a difference", () => {
+  const native = page(box("Tota1", 410, 80), box("4,50€", 410, 750),
+    box("RESTE A PAYER", 510, 80), box("4,50€", 510, 750),
+    box("CB EMV", 610, 80), box("4,50€", 610, 750), box("Rendu (ESPECES)", 680, 80), box("0,00€", 680, 750));
+  assert.equal(readAndroidReceiptTotal(native, "preview")?.minor, 450);
+  assert.equal(readAndroidPaymentEvidence(native), undefined);
+  for (const [index, cell] of [[1, box("4,51€", 410, 750)], [5, box("$ 4.50", 610, 750)],
+    [7, box("0,10€", 680, 750)], [7, box("0,00 CHF", 680, 750)]] as const) {
+    const changed = structuredClone(native);
+    changed.lines[index] = cell;
+    assert.equal(readAndroidReceiptTotal(changed, "preview"), undefined);
+  }
+});
+
+test("a bilingual total is a single photo hint with no inferred currency", () => {
+  const native = page(box("TOTA(A)L", 600, 80), box("73,94", 609, 750));
+  assert.equal(readAndroidReceiptTotal(native), undefined);
+  assert.equal(readAndroidReceiptTotal(native, "preview")?.minor, 7394);
+  assert.equal(readAndroidReceiptTotal(native, "preview")?.currency, undefined);
+  assert.equal(readAndroidPaymentEvidence(native, "preview")?.length, 1);
+  assert.equal(readAndroidPaymentEvidence(native), undefined);
+  for (const extra of [box("ARRONDI", 700, 80), box("74,00", 710, 750), box("TOTA(A)L", 400, 80),
+    box("4,00", 604, 470), box("Total", 460, 80)]) {
+    assert.equal(readAndroidReceiptTotal(page(...native.lines, extra), "preview"), undefined);
+  }
+});
+
+test("the repeated final euro amount must agree with the tax breakdown and card payment", () => {
+  for (const cells of [[box("15.83 0.87 16.70", 440, 420, 470)],
+    [box("15.83 0.87", 440, 420), box("16,70", 440, 740)]]) {
+    const native = page(box("TOTAL", 440, 80), ...cells, box("CARTE BLEUE", 540, 80),
+      box("16.70", 540, 750), box("TOTAL (Euro)", 650, 80), box("16,70", 650, 750));
+    const hint = readAndroidReceiptTotal(native, "preview");
+    assert.equal(hint?.minor, 1670);
+    assert.equal(hint?.currency, "EUR");
+    assert.equal(hint?.label, native.lines.at(-2));
+    assert.equal(readAndroidReceiptTotal(native), undefined);
+    assert.equal(readAndroidPaymentEvidence(native, "preview")?.length, 2);
+    for (const [index, text] of [[1, "15.84 0.87 16.70"], [1, "15.83 0.87 16.71"],
+      [native.lines.length - 3, "16.71"], [native.lines.length - 1, "16.71"]] as const) {
+      const changed = structuredClone(native);
+      changed.lines[index]!.text = text;
+      assert.equal(readAndroidReceiptTotal(changed, "preview"), undefined);
+    }
+  }
+});
+
+test("only a clipped, positioned transaction reference can be skipped for a payment hint", () => {
+  const ref = "01/02/26 12:34 Ref /Seq # 123456";
+  const footer = {
+    ...box(ref, 920, 60), bounds: null,
+    elements: ref.split(" ").map((word, i) => ({
+      ...box(word, 920, 60 + i * 130), bounds: i === 5 ? null : box(word, 920, 60 + i * 130).bounds,
+    })),
+  };
+  const native = page(box("AMOUNT DUE", 410, 80), box("17.16", 410, 750),
+    box("TOTALL", 510, 80), box("17.16", 510, 750),
+    box("Credi t/Debi t", 620, 80), box("$ 17.16", 620, 750), footer);
+  const original = structuredClone(native);
+  assert.equal(readAndroidReceiptTotal(native, "preview")?.minor, 1716);
+  assert.equal(readAndroidPaymentEvidence(native, "preview")?.length, 2);
+  assert.equal(readAndroidReceiptTotal(native), undefined);
+  assert.equal(readAndroidPaymentEvidence(native), undefined);
+  assert.equal(reconstructAndroidPriceColumn(native, 20), undefined);
+  assert.deepEqual(native, original);
+  for (const index of [0, 1, 2, 3, 4, 5]) {
+    const changed = structuredClone(native);
+    changed.lines[index]!.bounds = null;
+    assert.equal(readAndroidReceiptTotal(changed, "preview"), undefined);
+  }
+  for (const text of ["Milk", "TOTAL", "17.16", ref + " 1.00"]) {
+    const changed = structuredClone(native);
+    changed.lines[6]!.text = text;
+    changed.lines[6]!.elements = [];
+    assert.equal(readAndroidReceiptTotal(changed, "preview"), undefined);
+  }
+  footer.elements[0]!.bounds = box("01/02/26", 510, 80).bounds;
+  assert.equal(readAndroidPaymentEvidence(native, "preview"), undefined);
+});

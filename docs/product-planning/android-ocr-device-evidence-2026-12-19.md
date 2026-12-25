@@ -2352,3 +2352,68 @@ The device harness APK SHA-256 was
 The ordinary-entry ARM64 QA build passed with SHA-256
 `43f69f523575865d9d548d8012186b29958baa76997e3cfbb268d34b54836d0d`.
 It was not installed.
+
+## Multilingual printed totals in manual recovery, December 25
+
+Replayed all 798 development variants from 66 countries with version 20.
+The 1,157 reserved files stayed outside development. The number of
+manual variants with at least two price-like lines but no preview total
+fell from 546 to 518. The 28 new hints covered 25 distinct development
+record IDs. Three records gained hints on both a larger image and a
+thumbnail. The results describe this development set only.
+
+| Country | Previously missing | New hints | Still missing |
+| --- | ---: | ---: | ---: |
+| Belgium | 34 | 3 | 31 |
+| France | 249 | 11 | 238 |
+| Germany | 89 | 3 | 86 |
+| Italy | 22 | 1 | 21 |
+| Switzerland | 8 | 3 | 5 |
+| United States | 27 | 7 | 20 |
+| Other 60 countries | 117 | 0 | 117 |
+| All | 546 | 28 | 518 |
+
+Visual inspection of the newly detected rows confirmed the printed
+amounts. The Swiss examples retained the CHF total despite a separate
+euro equivalent. The Belgian headings supplied no currency. On French
+receipts with a final total below the card row, the net plus tax, gross,
+card and printed euro total agreed. One already reviewable variant also
+gained a preview total. It is excluded from the 28 manual recoveries.
+
+The original product pairings, review-mode totals, payment evidence for
+draft reconstruction and reconstructed columns were identical before
+and after the change. The API replay preserved 23 drafts, 748 manual
+recoveries and 27 blocked submissions. Unreviewed confirmation stayed
+blocked. No replay created purchases or stock lots.
+
+The Mi A3 first showed the Belgian total as a single photo strip with
+empty manual fields. On the US photo, a transaction reference at the
+bottom ran five pixels beyond the frame. The saved submission correctly
+removed its invalid bounds. This initially prevented the payment
+comparison even though it worked on raw recognition output. A preview
+may now skip exactly one clipped date, time and sequence reference if
+the five prefix elements lie in the bottom tenth below the payment and
+only the final reference number lacks a box. A missing price, unknown
+row or second missing box still blocks that comparison. No box is
+invented or written back. The authoritative payment check still
+requires all rows to be positioned.
+
+Rebuilding all 771 accepted submissions through mobile normalization
+and comparing them with the previous reader increased preview totals
+from 140 to 169, including the one draft. Review-mode totals, payment
+checks and recovery product pairs stayed unchanged.
+
+After the fix the Mi A3 displayed the separate US total and card photo
+strips for $17.16 and the currency warning. The manual total, product
+name and quantity stayed blank. Both the Belgian and US source hashes
+matched the original photos. Neither case created a draft, purchase or
+stock lot. Both tests used the USB picker substitute and a disposable
+database. The temporary app, forwarding rule and test server were removed.
+
+The initial device harness APK SHA-256 was
+`258cbd73f1668763311b7766df2a1a3b26f3d1a4a434b52c98c34e05047158c9`.
+The corrected harness APK SHA-256 was
+`094d700b6b614ec634fd1ddd46c0fb13e6f744e916b83659fd73c588d99a6e20`.
+The ordinary-entry ARM64 QA build passed with SHA-256
+`8ff30d1ea87aef2477ae390ab06ebf8090de545cb17673fdca9b896340390c81`.
+It was not installed.

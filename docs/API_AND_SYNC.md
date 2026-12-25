@@ -242,6 +242,8 @@ Version 20 combines separated fixed prices and decimal calculation rows in the E
 
 For failed native intakes, the mobile app can show a pair of photo strips for a printed total and a separate matching electronic payment. This works even without product guides. The device checks the retained source and submission fingerprint first. It derives the strips locally, without writing OCR amounts into manual entry or selecting a currency from the dataset. A CHF total can appear alongside a separate euro equivalent. The original-currency warning remains visible.
 
+The multilingual preview also checks a printed total against a separately positioned payment when the heading is split or partly misread. It keeps the printed digits and uses only explicit currency evidence. A repeated euro total below the card row must agree with the card amount and a separate net, tax and gross breakdown. An isolated bilingual `TOTA(A)L` can show one photo strip with the currency unknown. These display checks are excluded from product pairing, draft reconstruction and the version 20 submission fingerprint.
+
 OCR package hints omit nonpositive or nonfinite sizes and merged digit-unit-digit fragments. The original label is retained. Even malformed package evidence still blocks assigning a conflicting weight to the product.
 
 The read-only QA preview also recognizes additional international total labels, a trailing euro sign and a label with an amount in the same OCR line when its elements have a clear gap. The hint is withheld for competing labels. These preview-only rules cannot generate authoritative rows or establish a currency from the dataset location.

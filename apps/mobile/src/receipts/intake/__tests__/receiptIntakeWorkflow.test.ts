@@ -1106,3 +1106,21 @@ test("payment evidence exposes only original photo regions after a matching fail
   intake.nativeFingerprint = "b".repeat(64);
   assert.equal((await workflow.checkManualRecovery())?.payment, undefined);
 });
+
+test("bilingual total recovery exposes one original strip without an editable amount", async () => {
+  const native = nativeReceiptResult();
+  native.lines = ["TOTA(A)L", "69,10"].map((text, i) => {
+    const left = i ? 760 : 100;
+    return { id: String(i), text, confidence: 1, corners: null, elements: [],
+      bounds: { left, top: 1350, right: left + 150, bottom: 1400 } };
+  });
+  const { workflow, intake } = savedRecovery(native);
+  const check = await workflow.checkManualRecovery();
+  assert.deepEqual(check?.rows, []);
+  assert.equal(check?.payment?.length, 1);
+  assert.equal(check?.payment?.[0]?.rawText, "TOTA(A)L");
+  assert.equal(check?.payment?.[0]?.sourceRegion?.price?.x, 0.76);
+  assert.equal(JSON.stringify(check).includes("69,10"), false);
+  intake.nativeFingerprint = "b".repeat(64);
+  assert.equal((await workflow.checkManualRecovery())?.payment, undefined);
+});

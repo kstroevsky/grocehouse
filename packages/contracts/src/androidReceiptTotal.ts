@@ -33,10 +33,24 @@ function rightAmount(anchor: Located, lines: Located[]) {
 const paymentLabel = /^(?:DEBIT CARD|CREDIT\/DEBIT|VISA|EFT|CARD|CARTE(?: CREDIT| BANCAIRE| BLEUE)?|CB(?: EMV| SANS CONTACT(?: VX)?)?|KARTE|KREDITKARTE|KARTENZAHLUNG(?: EUR)?|PAGAMENTO ELETTRONICO|TARJETAS|KORTTIMAKSU|KORTKOP|BANKPAS)$/;
 const summaryLabel = /^(?:AMOUNT DUE|RESTE A PAYER|TOTAL CHF|TOTALE COMPLESSIV[O0]|TOTAL(?: A PAYER)?|ZU ZAHLEN|SUMME|TOTAAL|YHTEENSA|ATT BETALA)$/;
 
-export function readAndroidPaymentEvidence(native: NativeReceiptOcrResult): { name: Located; price: Located }[] | undefined {
+// Normalize only isolated heading variants, never amount digits. A
+// normalized heading still needs an independent electronic payment.
+function previewHeading(text: string) {
+  if (/^(?:TOTALL|TOTA1)$/.test(text)) return "TOTAL";
+  if (/^SU(?:M|MM|MN|NN)E(?: \[[1-9]\d?\])?$/.test(text)) return "SUMME";
+  if (/^KARTENZAH LUNG(?: EUR)?$/.test(text)) return text.replace(" ", "");
+  if (text.replace(/ /g, "") === "CREDIT/DEBIT") return "CREDIT/DEBIT";
+  return text;
+}
+
+function paymentRows(native: NativeReceiptOcrResult, preview: boolean) {
   const lines = native.lines.filter(located);
-  if (lines.length !== native.lines.length) return;
-  const heading = (l: Located) => labelText(l).replace(/:$/, "").replace(/^T *O *T *A *L$/, "TOTAL");
+  const missing = native.lines.length - lines.length;
+  if (missing && (!preview || missing !== 1)) return;
+  const heading = (l: Located) => {
+    const text = labelText(l).replace(/:$/, "").replace(/^T *O *T *A *L$/, "TOTAL");
+    return preview ? previewHeading(text) : text;
+  };
   const summaries = lines.filter(l => summaryLabel.test(heading(l))).sort((a, b) => center(a) - center(b));
   const payments = lines.filter(l => paymentLabel.test(heading(l)));
   const label = summaries.at(-1), card = payments[0];
@@ -46,8 +60,13 @@ export function readAndroidPaymentEvidence(native: NativeReceiptOcrResult): { na
   const markers = new Set<string>();
   function row(name: Located) {
     if (!consistent(name) || name.bounds.left >= native.imageWidth / 2) return;
-    const values = lines.filter(l => l.bounds.left > name.bounds.right && /\d/.test(l.text)
+    const nearby = lines.filter(l => l.bounds.left > name.bounds.right && /\d/.test(l.text)
       && Math.abs(center(l) - center(name)) < Math.min(height(l), height(name)));
+    // A neighbouring tax or amount-due row can enter the wider search
+    // band. Keep only a unique same-row value, never the closest price.
+    const values = preview && nearby.length > 1 ? nearby.filter(l => sameRow(l, name)) : nearby;
+    if (nearby.some(l => !values.includes(l) && !lines.some(other => other !== name && other !== l
+      && other.bounds.right < l.bounds.left && /\p{L}/u.test(other.text) && sameRow(l, other)))) return;
     const price = values[0];
     if (values.length !== 1 || !price || price.bounds.left <= native.imageWidth / 2 || !consistent(price)
       || lines.some(l => l !== name && l !== price && sameRow(l, price))) return;
@@ -59,8 +78,20 @@ export function readAndroidPaymentEvidence(native: NativeReceiptOcrResult): { na
   }
   const total = row(label), paid = row(card);
   if (!total?.minor || !paid || total.minor !== paid.minor || center(paid.price) <= total.price.bounds.bottom
-    || Math.abs(total.price.bounds.right - paid.price.bounds.right) > 2 * height(total.price)
+    || (Math.abs(total.price.bounds.right - paid.price.bounds.right) > 2 * height(total.price)
+      && !(preview && summaries.length === 2 && Math.abs(total.price.bounds.left - paid.price.bounds.left) < height(total.price)))
     || Math.abs(total.shift - paid.shift) > Math.min(height(total.price), height(paid.price)) / 2) return;
+  // Android drops out-of-frame boxes when saving. Only the display
+  // path may skip one clipped, non-monetary transaction reference.
+  if (missing) {
+    const ref = native.lines.find(l => !located(l));
+    if (!ref || ref.bounds !== null || !consistent(ref) || ref.elements.length !== 6
+      || !/^\d{2}\/\d{2}\/\d{2} \d{2}:\d{2} Ref \/Seq # \d+$/.test(ref.text)
+      || ref.elements[5]!.bounds !== null
+      || !ref.elements.slice(0, 5).every(e => e.bounds
+        && e.bounds.top > Math.max(card.bounds.bottom, paid.price.bounds.bottom)
+        && e.bounds.top > native.imageHeight * 0.9)) return;
+  }
   if (summaries.length === 2) {
     const first = row(summaries[0]!);
     if (!first || first.minor !== total.minor || first.price === total.price
@@ -69,9 +100,25 @@ export function readAndroidPaymentEvidence(native: NativeReceiptOcrResult): { na
   if (heading(label) === "TOTAL CHF") markers.add("CHF");
   if (heading(card).endsWith(" EUR")) markers.add("EUR");
   if (lines.some(l => !summaries.includes(l) && (totalLabel.test(labelText(l)) || previewLabel.test(labelText(l))))) return;
-  if (markers.size > 1 || lines.some(l => /^(?:CASH|CHANGE|REFUND|CREDIT NOTE|VOUCHER|REMISE|RENDU|RUECKGELD)\b/.test(heading(l))
-    && center(l) >= center(label))) return;
-  return [{ name: label, price: total.price }, { name: card, price: paid.price }];
+  if (markers.size > 1 || (preview && lines.some(l => (frenchSummary.test(labelText(l)) && !summaries.includes(l))
+    || /^(?:TOTA\(A\)L|TOTAL \(EURO?\))$/.test(labelText(l))))) return;
+  const currency = markers.values().next().value;
+  for (const line of lines) {
+    if (center(line) < center(label)) continue;
+    if (preview && heading(line) === "RENDU (ESPECES)" && center(line) > center(card)) {
+      const change = row(line);
+      if (!change || change.minor !== 0 || markers.size > 1) return;
+      continue;
+    }
+    if (/^(?:CASH|CHANGE|REFUND|CREDIT NOTE|VOUCHER|REMISE|RENDU|RUECKGELD)\b/.test(heading(line))) return;
+  }
+  return { total, paid, currency };
+}
+
+export function readAndroidPaymentEvidence(native: NativeReceiptOcrResult, mode: "review" | "preview" = "review") {
+  const match = paymentRows(native, false) ?? (mode === "preview" ? paymentRows(native, true) : undefined);
+  if (!match) return mode === "preview" ? receiptFooterHint(native)?.strips : undefined;
+  return [match.total, match.paid].map(({ name, price }) => ({ name, price }));
 }
 
 const amountDue = /^MONTANT DU:?$/;
@@ -154,6 +201,62 @@ function conflictsWithPayable(lines: Located[], label: Located, amount: Located,
 // A total hint never supplies a currency from locale or country metadata.
 // Keep tax, subtotal, change and payment labels out of the candidate set.
 export function readAndroidReceiptTotal(native: NativeReceiptOcrResult, mode: "review" | "preview" = "review") {
+  const primary = primaryTotal(native, mode);
+  if (primary || mode === "review") return primary;
+  const match = paymentRows(native, true);
+  if (!match) return receiptFooterHint(native)?.hint;
+  const { name: label, price: amount, minor } = match.total;
+  return { label, amount, minor, currency: match.currency, matchedEft: false };
+}
+
+// Some tills repeat the final total *below* the card row. The earlier
+// TOTAL is a tax summary. Verify all three amounts before using the
+// currency-bearing label. Never read a net or tax column as the total.
+function receiptFooterHint(native: NativeReceiptOcrResult) {
+  const lines = native.lines.filter(located);
+  if (lines.length !== native.lines.length) return;
+  const labels = lines.filter(l => /^(?:TOTA\(A\)L|TOTAL \(EURO?\))$/.test(labelText(l)));
+  const label = labels[0];
+  if (!label || labels.length !== 1 || !consistent(label) || center(label) < native.imageHeight * 0.3) return;
+  const amount = rightAmount(label, lines);
+  if (!amount || amount.bounds.left <= native.imageWidth / 2 || !/^\d{1,5}[.,]\d{2}$/.test(amount.text)
+    || lines.some(l => l !== label && l !== amount && sameRow(label, l))) return;
+  const minor = priceDigits(amount);
+  if (!minor) return;
+  const others = lines.filter(l => totalLabel.test(labelText(l)) || previewLabel.test(labelText(l))
+    || frenchSummary.test(labelText(l)) || summaryLabel.test(labelText(l)));
+  const strips = [{ name: label, price: amount }];
+  if (labelText(label) === "TOTA(A)L") {
+    // French/Dutch bilingual heading. A rounding, tender or refund
+    // underneath can change the amount actually due.
+    if (others.length || lines.some(l => center(l) > center(label) && l !== amount
+      && /\d[.,]\s?\d|^(?:TOTA|ARRONDI|CASH|REFUND|BON VIDANGE)/i.test(l.text))) return;
+    return { hint: { label, amount, minor, currency: undefined, matchedEft: false }, strips };
+  }
+  const summary = others[0];
+  const cards = lines.filter(l => paymentLabel.test(labelText(l)));
+  const card = cards[0];
+  if (!summary || others.length !== 1 || labelText(summary) !== "TOTAL" || !card || cards.length !== 1
+    || !consistent(summary) || !consistent(card) || center(summary) >= card.bounds.top
+    || center(card) >= label.bounds.top || center(label) - center(summary) > 10 * height(label)) return;
+  const paid = rightAmount(card, lines);
+  if (!paid || paid === amount || paid.bounds.left <= native.imageWidth / 2
+    || lines.some(l => l !== card && l !== paid && sameRow(l, paid)) || !/^\d{1,5}[.,]\d{2}$/.test(paid.text) || priceDigits(paid) !== minor
+    || Math.abs(paid.bounds.right - amount.bounds.right) > height(amount)) return;
+  const cells = lines.filter(l => l.bounds.left > summary.bounds.right && sameRow(summary, l))
+    .sort((a, b) => a.bounds.left - b.bounds.left);
+  const values = cells.flatMap(l => l.text.split(" "));
+  if (values.length !== 3 || !values.every(v => /^\d{1,5}[.,]\d{2}$/.test(v))
+    || cells.some((l, i) => !consistent(l) || (i > 0 && cells[i - 1]!.bounds.right >= l.bounds.left))
+    || lines.some(l => center(l) > center(summary) && center(l) < center(label)
+      && !cells.includes(l) && l !== card && l !== paid && l !== amount)) return;
+  const [net, tax, gross] = values.map(v => Number(v.replace(/[.,]/, "")));
+  if (!net || !tax || net + tax !== minor || gross !== minor) return;
+  strips.push({ name: card, price: paid });
+  return { hint: { label, amount, minor, currency: "EUR", matchedEft: false }, strips };
+}
+
+function primaryTotal(native: NativeReceiptOcrResult, mode: "review" | "preview") {
   const source = mode === "preview" ? native.lines.flatMap(previewParts) : native.lines;
   const lines = source.filter(located);
   const labels = source.filter(l => totalLabel.test(labelText(l))
@@ -680,7 +783,8 @@ function taggedGuideRows(lines: Located[], width: number) {
 // Partial matches are read-only. Require independent, reciprocal geometry
 // for each pair. A balanced sum cannot resolve a tie.
 export function readAndroidItemPairs(native: NativeReceiptOcrResult, mode: "preview" | "recovery" = "preview") {
-  const total = readAndroidReceiptTotal(native, "preview");
+  // Payment-backed display hints cannot change product-row ownership.
+  const total = primaryTotal(native, "preview");
   const lines = native.lines.filter(located);
   const tagged = () => mode === "recovery" && lines.length === native.lines.length ? taggedGuideRows(lines, native.imageWidth) : [];
   if (!total || frenchSummary.test(labelText(total.label))) {

@@ -87,7 +87,7 @@ function recoveryEvidence(session: ReceiptSessionRow, image: OutboxRecord, intak
   const savings = readAndroidSavings(native);
   const check: ManualRecoveryCheck = { purchaseDay: saved.purchasedAt.slice(0, 10), rows };
   if (marker) check.nonEuroMarker = marker;
-  const payment = readAndroidPaymentEvidence(native);
+  const payment = readAndroidPaymentEvidence(native, "preview");
   if (payment) {
     check.payment = payment.map(({ name, price }, index) => ({
       sequence: index + 1, rawText: name.text,

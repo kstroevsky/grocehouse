@@ -90,6 +90,7 @@ export function ManualPurchaseForm(props: {
   const [printedTotal, setPrintedTotal] = useState("");
   const [lines, setLines] = useState<Entry[]>(() => [emptyLine(0, !!props.guide)]);
   const [showPayment, setShowPayment] = useState(false);
+  const totalOnly = props.guide?.payment?.length === 1;
   const [showSavings, setShowSavings] = useState(false);
   const [guideItem, setGuideItem] = useState<number | null>(0);
   const [matchIndex, setMatchIndex] = useState(0);
@@ -139,7 +140,9 @@ export function ManualPurchaseForm(props: {
       <Text style={styles.note}>Enter the actual payment total if available. A total is required to complete the purchase in review.</Text>
       {props.guide?.payment ? (
         <View>
-          <Button secondary label={showPayment ? "Hide payment rows" : "Compare total and payment"}
+          <Button secondary label={totalOnly
+            ? (showPayment ? "Hide printed total" : "Check printed total")
+            : (showPayment ? "Hide payment rows" : "Compare total and payment")}
             onPress={() => setShowPayment(!showPayment)} />
           {showPayment ? props.guide.payment.map(strip => (
             <ReceiptPriceStrip key={strip.sequence} uri={props.guide!.uri} line={strip} />

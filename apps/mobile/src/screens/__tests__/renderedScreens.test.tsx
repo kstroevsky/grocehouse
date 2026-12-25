@@ -6158,3 +6158,24 @@ test("payment comparison works without product matches and leaves manual entry b
     expect(submit).not.toHaveBeenCalled();
   } finally { size.mockRestore(); }
 });
+
+test("a single total strip does not imply a matching payment or prefill the purchase", async () => {
+  const size = jest.spyOn(Image, "getSize").mockImplementation(async () => ({ width: 1000, height: 1600 }));
+  const box = { page: 0, x: 0.1, y: 0.6, width: 0.32, height: 0.03 };
+  const payment = [{ rawText: "TOTA(A)L", sequence: 1, sourceRegion: { ...box, price: { ...box, x: 0.75, width: 0.12 } } }];
+  const submit = jest.fn();
+  try {
+    render(<ReceiptIntakeScreen session={receiptSessionForRender()} sourceAvailable busy={false} databaseReady
+      message={null} error={null} onAnalyze={jest.fn()} onChooseImage={jest.fn()} onTakePhoto={jest.fn()}
+      onSubmitManual={submit} onRetryManual={jest.fn()} onRestoreSource={jest.fn()} onBack={jest.fn()}
+      onCheckManualRecovery={async () => ({ rows: [], payment })} />);
+    await act(async () => fireEvent.press(screen.getByText("Enter failed receipt manually")));
+    expect(screen.queryByText("Compare total and payment")).toBeNull();
+    await act(async () => fireEvent.press(screen.getByText("Check printed total")));
+    fireEvent(screen.getByText("Loading receipt image…"), "layout", { nativeEvent: { layout: { width: 310 } } });
+    fireEvent(screen.getByLabelText("Receipt image for row 1, TOTA(A)L"), "load");
+    fireEvent.press(screen.getByText("Hide printed total"));
+    expect(screen.getByLabelText("Paid total")).toHaveProp("value", "");
+    expect(submit).not.toHaveBeenCalled();
+  } finally { size.mockRestore(); }
+});
