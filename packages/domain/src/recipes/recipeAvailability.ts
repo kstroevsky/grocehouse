@@ -39,6 +39,8 @@ export interface RecipeDemandAvailability {
   ingredientStatus?: ConversionStatus;
   status: ConversionStatus;
   candidateLots: RecipeAvailabilityCandidateLot[];
+  // Original balances in a second demand unit, for reallocation after linking prior use.
+  reviewLots?: RecipeAvailabilityCandidateLot[];
   conversionGapLotIds: string[];
 }
 
@@ -91,11 +93,12 @@ export function deriveRecipeAvailability(input: DeriveRecipeAvailabilityInput): 
   }
   const availability: RecipeDemandAvailability[] = [];
   let overallStatus = input.demand.status;
+  const unitsByProduct = new Map<string, Set<Quantity["unit"]>>();
 
   for (const demand of input.demand.demands) {
     const required = demand.conversion.output ?? demand.requested;
     const edges = [...(input.conversionEdgesForProduct?.(demand.productId) ?? [])];
-    const candidates = [...remainingByLot.values()]
+    const candidatesFor = (lots: readonly RecipeAvailabilityLot[]) => orderLots(lots
       .filter((lot) => lot.productId === demand.productId && lot.remaining.value > EPSILON)
       .map<RecipeAvailabilityCandidateLot>((lot) => ({
         lotId: lot.lotId,
@@ -109,8 +112,12 @@ export function deriveRecipeAvailability(input: DeriveRecipeAvailabilityInput): 
           required.unit,
           edges,
         ),
-      }));
-    orderLots(candidates);
+      })));
+    const candidates = candidatesFor([...remainingByLot.values()]);
+    const units = unitsByProduct.get(demand.productId) ?? new Set<Quantity["unit"]>();
+    const reviewLots = units.size && !units.has(required.unit) ? candidatesFor(input.lots) : undefined;
+    units.add(required.unit);
+    unitsByProduct.set(demand.productId, units);
 
     const convertible = candidates.filter((candidate) => !candidate.checkDate && candidate.conversion.output !== undefined);
     const conversionGapLotIds = candidates
@@ -152,6 +159,7 @@ export function deriveRecipeAvailability(input: DeriveRecipeAvailabilityInput): 
       status,
       ingredientStatus: demand.status,
       candidateLots: candidates,
+      ...(reviewLots ? { reviewLots } : {}),
       conversionGapLotIds,
     });
     overallStatus = combineStatus(overallStatus, status);

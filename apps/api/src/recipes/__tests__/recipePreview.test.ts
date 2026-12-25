@@ -351,3 +351,32 @@ test("recipe preview rejects a selected private product from another household",
   });
   assert.equal(response.statusCode, 404, response.body);
 });
+
+test("mixed-unit review can reallocate a reserved lot without increasing availability or Shopping coverage", async context => {
+  const { app, db } = await createTestServer();
+  context.after(() => app.close());
+  await seed(db);
+  const productId = "product:preview-milk";
+  await addLot(db, { id: "milk", productId, remaining: 100, unit: "ml" });
+  await saveRecipe(app, "mixed", {
+    name: "Mixed units", servings: 1,
+    ingredients: [
+      { id: "first", kind: "product", productId, quantity: { value: 100, unit: "ml" } },
+      { id: "second", kind: "product", productId, quantity: { value: 0.1, unit: "l" } },
+    ],
+  });
+  const result = await app.inject({
+    method: "POST", url: "/recipes/mixed/versions/1/preview", headers: headers(), payload: { servings: 1 },
+  });
+  assert.equal(result.statusCode, 200, result.body);
+  const preview = result.json().preview;
+  const [first, second] = preview.availability.demands;
+  assert.equal(first.reviewLots, undefined);
+  assert.deepEqual(second.candidateLots, []);
+  assert.equal(second.available.value, 0);
+  assert.deepEqual(second.reviewLots[0].conversion.output, { value: 0.1, unit: "l" });
+  assert.equal(second.reviewLots[0].evidence, first.candidateLots[0].evidence);
+  const [requirement] = preview.shopping.requirements;
+  assert.deepEqual(requirement.quantity, { value: 0.1, unit: "l" });
+  assert.equal(requirement.contributions[0].availability.reviewLots, undefined);
+});

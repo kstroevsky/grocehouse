@@ -138,7 +138,7 @@ interface CookScreenProps {
   onFreezePreparedDish(dish: PreparedDishSummary): void;
   onRelocatePreparedDishLot?(lot: PantryItem, location: string | null): void;
   onViewPreparedDishHistory?(dish: PreparedDishSummary): void;
-  onRefreshCook?(): void;
+  onRefreshCook?(overrides?: RecipeBatchIngredientOverride[]): void;
   onBack(): void;
 }
 
@@ -543,6 +543,9 @@ export function CookScreen(props: CookScreenProps) {
   const focused = focus ? suggestions.filter(item => reviews.get(item)?.inputs?.some(input =>
     "lotId" in input && (props.focusLotId ? input.lotId === props.focusLotId
       : pantryByLot.get(input.lotId)?.productId === props.focusProductId))) : [];
+  const alternativeOnly = props.focusLotId && !focused.length && suggestions.some(item =>
+    item.availability.demands.some(demand => demand.candidateLots.some(candidate =>
+      candidate.lotId === props.focusLotId && !candidate.checkDate && candidate.conversion.output)));
   const recipeSuggestions = rankRecipeSuggestions(focused.length ? focused : suggestions, reviews);
   const recipeSearchQuery = savedRecipeSearch.trim().toLocaleLowerCase();
   const availableSavedRecipes = props.recipes.filter((recipe) => recipe.id !== editingRecipe?.id);
@@ -651,7 +654,7 @@ export function CookScreen(props: CookScreenProps) {
     ? reviewStock(props.preview, props.pantry, props.movements, linkedMovementByPath, Date.now(), props.pantryPending)
     : null;
   const cookInputs = review?.inputs;
-  const hasShoppingRequirements = Object.keys(linkedMovementByPath).length === 0 && !props.pantryPending && props.preview?.availability.demands.some(
+  const hasShoppingRequirements = Object.keys(linkedMovementByPath).length === 0 && !review?.refreshRequired && props.preview?.availability.demands.some(
     (demand) => demand.missing === null || demand.missing.value > EPSILON,
   );
   const pantryLotsById = new Map(props.pantry.map((lot) => [lot.lotId, lot]));
@@ -701,7 +704,7 @@ export function CookScreen(props: CookScreenProps) {
         {props.onRefreshCook ? (
           <Button label="Refresh dishes" secondary disabled={props.busy} onPress={() => {
             setCompletedDishesVisible(5);
-            props.onRefreshCook?.();
+            props.onRefreshCook?.(reviewedOverrides);
           }} />
         ) : null}
 
@@ -1123,7 +1126,7 @@ export function CookScreen(props: CookScreenProps) {
           <View>
             <Text style={styles.note}>{props.busy ? `Looking for recipes with ${focus.displayName}`
               : focused.length ? `Uses ${focus.displayName}${props.focusLotId ? " from this lot" : ""}`
-              : `No proposed draw for ${focus.displayName}. Showing all recipes. You can create one below.`}</Text>
+              : `No proposed draw for ${focus.displayName}. ${alternativeOnly ? "This lot is an alternative only. " : ""}Showing all recipes. You can create one below.`}</Text>
             <SmallButton label="Show all recipes" text="Clear selection" onPress={() => props.onClearFocus?.()} />
           </View>
         )}
@@ -1319,7 +1322,9 @@ export function CookScreen(props: CookScreenProps) {
                 <View style={styles.card} key={demand.ingredientPath.join("/")}>
                   <Text style={styles.strong}>{displayName}</Text>
                   <Text style={styles.note}>
-                    Required {quantity(demand.required.value, demand.required.unit)} · available {quantity(demand.available.value, demand.available.unit)}
+                    Required {quantity(demand.required.value, demand.required.unit)}
+                    {!review?.refreshRequired && !Object.keys(linkedMovementByPath).length
+                      ? ` · available ${quantity(demand.available.value, demand.available.unit)}` : ""}
                   </Text>
                   <View style={styles.correctionRow}>
                     <Text style={styles.label}>Actual amount used</Text>
@@ -1347,17 +1352,11 @@ export function CookScreen(props: CookScreenProps) {
                     <Text style={styles.label}>{demand.required.unit}</Text>
                   </View>
                   <Text style={missing !== "Enough stock" ? styles.warningText : styles.note}>{missing}</Text>
-                  {demand.candidateLots.map((candidate) => {
-                    const converted = candidate.conversion.output;
-                    return candidate.conversion.status === "estimated" && converted ? (
-                      <Text style={styles.warningText} key={`conversion-estimate:${candidate.lotId}`}>
-                        Estimated stock conversion · {quantity(candidate.conversion.input.value, candidate.conversion.input.unit)} ≈ {quantity(converted.value, converted.unit)}
-                      </Text>
-                    ) : null;
-                  })}
-                  {demand.status === "estimated" && !demand.candidateLots.some(
-                    (candidate) => candidate.conversion.status === "estimated" && candidate.conversion.output,
-                  ) ? (
+                  {review?.checkedLots[index]?.map((note, i) => <Text style={styles.note} key={i}>{note}</Text>)}
+                  {review?.estimates[index]?.map((conversion, i) => (
+                    <Text style={styles.warningText} key={i}>Estimated stock conversion · {conversion}</Text>
+                  ))}
+                  {demand.ingredientStatus === "estimated" ? (
                     <Text style={styles.warningText}>Estimated quantity conversion is used for this ingredient.</Text>
                   ) : null}
                   {demand.conversionGapLotIds.length > 0 ? (
@@ -1392,29 +1391,36 @@ export function CookScreen(props: CookScreenProps) {
                             && selectedIngredientChoice.substitutionId === substitution.id;
                           const substituteName = pantryNameByProduct.get(substitution.productId) ?? substitution.productId;
                           return (
-                            <SmallButton
-                              key={substitution.id}
-                              label={`Substitute · ${substituteName} · ${substitution.status}${selected ? " ✓" : ""}`}
-                              text={`Substitute · ${substituteName} · ${substitution.status}${selected ? " ✓" : ""}`}
-                              disabled={props.busy}
-                              onPress={() => {
-                                const nextSelections = {
-                                  ...reviewedSelectionByPath,
-                                  [pathKey]: { kind: "substitution" as const, substitutionId: substitution.id },
-                                };
-                                setReviewedIngredientAmounts((current) => ({
-                                  preview: props.preview,
-                                  byPath: Object.fromEntries(reviewedDemandAmounts.map((entry) => [
-                                    entry.pathKey,
-                                    entry.pathKey === pathKey ? String(entry.demand.required.value) : entry.input,
-                                  ])),
-                                  selectionByPath: nextSelections,
-                                  appliedOverrides: current.appliedOverrides,
-                                }));
-                                setLinkedMovementSelection({ preview: props.preview, byPath: {} });
-                                props.onReviewedIngredientAmountsChange?.();
-                              }}
-                            />
+                            <View key={substitution.id}>
+                              <Text style={styles.note}>
+                                Saved amount · {quantity(substitution.quantity.value, substitution.quantity.unit)}
+                                {" · "}{substitution.provenance.kind.replace(/_/g, " ")}
+                                {substitution.provenance.reference ? ` · ${substitution.provenance.reference}` : ""}
+                                {substitution.provenance.note ? ` · ${substitution.provenance.note}` : ""}
+                              </Text>
+                              <SmallButton
+                                label={`Substitute · ${substituteName} · ${substitution.status}${selected ? " ✓" : ""}`}
+                                text={`Substitute · ${substituteName} · ${substitution.status}${selected ? " ✓" : ""}`}
+                                disabled={props.busy}
+                                onPress={() => {
+                                  const nextSelections = {
+                                    ...reviewedSelectionByPath,
+                                    [pathKey]: { kind: "substitution" as const, substitutionId: substitution.id },
+                                  };
+                                  setReviewedIngredientAmounts((current) => ({
+                                    preview: props.preview,
+                                    byPath: Object.fromEntries(reviewedDemandAmounts.map((entry) => [
+                                      entry.pathKey,
+                                      entry.pathKey === pathKey ? String(entry.demand.required.value) : entry.input,
+                                    ])),
+                                    selectionByPath: nextSelections,
+                                    appliedOverrides: current.appliedOverrides,
+                                  }));
+                                  setLinkedMovementSelection({ preview: props.preview, byPath: {} });
+                                  props.onReviewedIngredientAmountsChange?.();
+                                }}
+                              />
+                            </View>
                           );
                         })}
                       </View>

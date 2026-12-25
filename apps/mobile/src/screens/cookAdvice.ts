@@ -48,12 +48,16 @@ export function reviewStock(
   const byLot = new Map(pantry.map(item => [item.lotId, item]));
   const names = new Map(pantry.map(item => [item.productId, item.displayName]));
   const linked = new Set<string>();
+  const reallocated = new Set<string>();
   const inputs: RecipeCookInput[] = [];
   const drawn = new Map<string, number>();
   // A prior use can free a lot exhausted by the original preview on an earlier path.
   const pools = new Map<string, RecipePreview["availability"]["demands"][number]["candidateLots"]>();
   const today = kitchenDay(new Date(preparationTime));
   const messages: string[] = [];
+  const checkedLots: string[][] = [];
+  const estimates: string[][] = [];
+  let refreshRequired = pending;
   const prioritized: string[] = [];
   let blocked = pending || preview.availability.issues.length > 0;
   let check = blocked;
@@ -62,6 +66,10 @@ export function reviewStock(
 
   const details = preview.availability.demands.map(demand => {
     const { required, ingredientPath, productId } = demand;
+    const checks: string[] = [];
+    checkedLots.push(checks);
+    const conversions: string[] = [];
+    estimates.push(conversions);
     const name = names.get(productId) ?? productId;
     const show = (value: number) => quantity(value, required.unit);
     let needed = required.value;
@@ -80,14 +88,15 @@ export function reviewStock(
       if (!prior || linked.has(link)) stale = true;
       else {
         linked.add(link);
+        reallocated.add(productId);
         inputs.push({ ingredientPath: [...ingredientPath], linkedMovementId: link });
         needed -= prior.quantity;
       }
     }
     const outstanding = needed;
     const key = JSON.stringify([productId, required.unit]);
-    if (!pools.has(key)) pools.set(key, demand.candidateLots);
-    const candidates = linked.size ? pools.get(key)! : demand.candidateLots;
+    if (!pools.has(key)) pools.set(key, demand.reviewLots ?? demand.candidateLots);
+    const candidates = reallocated.has(productId) ? pools.get(key)! : demand.candidateLots;
     for (const candidate of candidates) {
       if (needed <= EPSILON) break;
       const { lotId, conversion, remaining } = candidate;
@@ -95,7 +104,8 @@ export function reviewStock(
       const used = drawn.get(lotId) ?? 0;
       if (!item || item.productId !== productId || item.unit !== remaining.unit ||
           (Math.abs(remaining.value - item.remaining) > EPSILON && Math.abs(remaining.value + used - item.remaining) > EPSILON) ||
-          item.freshnessAssessment?.assessment === "spoiled") {
+          item.freshnessAssessment?.assessment === "spoiled" ||
+          (candidate.evidence && !!candidate.useSoon !== (item.freshnessAssessment?.assessment === "use_soon"))) {
         stale = true;
         continue;
       }
@@ -109,10 +119,19 @@ export function reviewStock(
       const balance = item.remaining - used;
       if (candidate.checkDate || needsDateCheck(item, today)) {
         flagged += balance * factor;
+        const printed = item.printedExpiry?.date;
+        const date = printed && printed < today ? `printed ${printed} · confirm label type`
+          : item.effectiveExpiry?.basis.includes("opened_shelf_life")
+            ? `opening estimate ${item.effectiveExpiry.date} · reassess` : "verify date";
+        checks.push(`${quantity(balance, item.unit)} · ${item.location ?? "location unknown"} · ${date}`);
         continue;
       }
       const take = Math.min(needed / factor, balance);
       if (take <= EPSILON) continue;
+      if (conversion.status === "estimated") {
+        const basis = conversion.path.map(step => step.provenance.reference ?? step.provenance.kind.replace(/_/g, " "));
+        conversions.push(`${quantity(take, item.unit)} ≈ ${show(take * factor)}${basis.length ? " · " + basis.join(" → ") : ""}`);
+      }
       estimated ||= conversion.status !== "exact";
       drawn.set(lotId, used + take);
       inputs.push({ ingredientPath: [...ingredientPath], lotId, expectedRemaining: item.remaining,
@@ -125,6 +144,7 @@ export function reviewStock(
     let label = "Enough stock";
     if (pending || stale || (needed > EPSILON && !flagged && !unknown && demand.missing?.value === 0)) {
       blocked = check = true;
+      refreshRequired = true;
       label = "Refresh Kitchen and preview again";
       messages.push(`${name} · ${label}`);
     } else if (needed > EPSILON) {
@@ -138,7 +158,7 @@ export function reviewStock(
         label = "Missing amount unresolved";
         messages.push("Needs recipe or stock conversion evidence");
       } else {
-        label = `${estimated ? "Possible shortage" : "Missing"} ${show(linked.size ? needed : demand.missing!.value)}`;
+        label = `${estimated ? "Possible shortage" : "Missing"} ${show(reallocated.has(productId) ? needed : demand.missing!.value)}`;
         messages.push(`${label} ${name}`);
       }
     }
@@ -150,7 +170,7 @@ export function reviewStock(
     return label;
   });
   const ready = !blocked && inputs.length > 0;
-  return { details, check, prioritized: [...new Set(prioritized)],
+  return { details, checkedLots, estimates, refreshRequired, check, prioritized: [...new Set(prioritized)],
     summary: [...new Set(messages)].join(" · ") || (ready ? "Enough stock" : "Check recipe ingredients"),
     inputs: ready ? inputs : null };
 }

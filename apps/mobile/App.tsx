@@ -822,11 +822,11 @@ function HouseholdApp(props: {
     loadCookScreen(false);
   }
 
-  function refreshCookScreen(): void {
-    loadCookScreen(true);
+  function refreshCookScreen(overrides?: RecipeBatchIngredientOverride[]): void {
+    loadCookScreen(true, overrides);
   }
 
-  function loadCookScreen(preserveRecipeDraft: boolean): void {
+  function loadCookScreen(preserveRecipeDraft: boolean, overrides?: RecipeBatchIngredientOverride[]): void {
     const loadId = ++cookScreenLoadId.current;
     preparedDishHistoryRequestId.current += 1;
     const completedRequestId = ++completedDishesPageRequestId.current;
@@ -852,7 +852,7 @@ function HouseholdApp(props: {
         if (loadId !== cookScreenLoadId.current) return;
         if (generation !== preparationReadGeneration.current) continue;
         const needsRecovery = queued.some((row) => row.kind === "preparation_command");
-        setPantryPending(queued.some(row => ["consume", "discard", "correction", "relocate_lot",
+        setPantryPending(queued.some(row => ["consume", "discard", "correction", "relocate_lot", "undo_movement",
           "open_lot", "printed_expiry", "freshness_assessment", "stocktake_apply", "confirm_purchase", "preparation_command"].includes(row.kind)));
         setPreparationRecoveryNeeded(needsRecovery);
         await checkShoppingRecovery();
@@ -891,20 +891,31 @@ function HouseholdApp(props: {
           setCompletedDishesPageError(completedPageResult.error);
         }
         setHouseholdMembers(nextHouseholdMembers);
-        const suggestions = await previewSavedRecipes(nextRecipes);
+        const selected = preserveRecipeDraft && recipePreview && nextRecipes.some(item =>
+          item.id === recipePreview.recipe.id && item.version === recipePreview.recipe.version) ? recipePreview : null;
+        const custom = selected && (overrides?.length || nextRecipes.some(item =>
+          item.id === selected.recipe.id && item.servings !== selected.servings));
+        const [suggestions, batch] = await Promise.all([
+          previewSavedRecipes(nextRecipes),
+          selected && custom
+            ? previewRecipeVersion(selected.recipe.id, selected.recipe.version, selected.servings, overrides)
+                .catch(() => null)
+            : null,
+        ]);
         if (loadId !== cookScreenLoadId.current) return;
         if (generation !== preparationReadGeneration.current) continue;
         setRecipeSuggestions(suggestions);
         if (preserveRecipeDraft) {
-          setRecipePreview(current => {
-            if (!current) return null;
-            // Keep the selected saved version, but never replace a custom batch with default amounts.
-            if (!recipeSuggestions.includes(current)) return null;
-            return suggestions.find(item => item.recipe.id === current.recipe.id
-              && item.recipe.version === current.recipe.version && item.servings === current.servings) ?? null;
-          });
+          if (custom && !batch) actionFeedback.setMessage("Could not refresh this batch. Review the recipe again.");
+          setRecipePreview(custom ? batch : suggestions.find(item => item.recipe.id === selected?.recipe.id
+            && item.recipe.version === selected.recipe.version && item.servings === selected.servings) ?? null);
         }
         return;
+      }
+    }).then(loaded => {
+      if (!loaded && loadId === cookScreenLoadId.current) {
+        setRecipeSuggestions([]);
+        setRecipePreview(null);
       }
     });
   }
@@ -1245,13 +1256,20 @@ function HouseholdApp(props: {
   function previewSavedRecipe(recipe: RecipeSummary, overrides?: RecipeBatchIngredientOverride[]): void {
     void actionFeedback.runBusy(async () => {
       const generation = preparationReadGeneration.current;
-      const [definitions, preview] = await Promise.all([
+      const result = await Promise.all([
         fetchRecipeVersionGraph(recipe.id, recipe.version),
         overrides
           ? previewRecipeVersion(recipe.id, recipe.version, recipe.servings, overrides)
           : previewRecipeVersion(recipe.id, recipe.version, recipe.servings),
-      ]);
-      if (generation !== preparationReadGeneration.current) return;
+      ]).catch((error: unknown) => {
+        if (generation !== preparationReadGeneration.current) return null;
+        setRecipePreview(null);
+        if (!overrides) setRecipeSuggestions(current => current.filter(item => item.recipe.id !== recipe.id));
+        actionFeedback.reportError(error);
+        return null;
+      });
+      if (!result || generation !== preparationReadGeneration.current) return;
+      const [definitions, preview] = result;
       setRecipeDefinition(definitions[0] ?? null);
       setNestedRecipeDefinitions(definitions.slice(1));
       setRecipePreview(preview);

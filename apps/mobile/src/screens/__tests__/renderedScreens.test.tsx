@@ -1077,7 +1077,7 @@ test("Cook prioritizes only drawn use-soon lots and falls back when a spare lot 
   mounted.rerender(view("lot-2"));
   expect(screen.queryByRole("button", { name: "Preview Apple" })).toBeNull();
   mounted.rerender(view("spare"));
-  expect(screen.getByText(/No proposed draw for Pantry item 2/)).toBeTruthy();
+  expect(screen.getByText(/No proposed draw for Pantry item 2.*alternative only/)).toBeTruthy();
   expect(screen.getByRole("button", { name: "Preview Apple" })).toBeTruthy();
   fireEvent.press(screen.getByRole("button", { name: "Show all recipes" }));
   expect(clear).toHaveBeenCalledTimes(1);
@@ -2125,7 +2125,7 @@ test("cook makes estimated stock conversions visible before committing", () => {
     />,
   );
 
-  expect(screen.getByText("Estimated stock conversion · 2× ≈ 200 g")).toBeTruthy();
+  expect(screen.getByText("Estimated stock conversion · 1× ≈ 100 g · package label")).toBeTruthy();
 });
 
 test("cook re-previews and commits reviewed amounts for multiple ingredients", () => {
@@ -2377,6 +2377,7 @@ test("cook re-previews stored substitutions before committing batch-specific ing
     screen.getByLabelText("Actual amount used for Pantry item 1 (ingredient-1)"),
     "1.5",
   );
+  expect(screen.getByText("Saved amount · 0.5× · package label")).toBeTruthy();
   fireEvent.press(screen.getByRole("button", { name: "Substitute · Pantry item 2 · estimated" }));
   expect(screen.getByRole("button", { name: "Cook Substitution bowl" })).toBeDisabled();
   fireEvent.press(screen.getByRole("button", { name: "Update preview with ingredient choices" }));

@@ -12,6 +12,8 @@ This document merges the earlier **already implemented**, **planned**, **rejecte
 
 Kitchen opens saved recipes by product or selected lot. Cook distinguishes exact coverage, uncertain evidence and shortfalls, prioritizes actual use-soon draws within exact options and retains successful previews when others fail. Shopping explains separate recipe contributions without combining their stock pools. See [review and replay rules](../API_AND_SYNC.md#kitchen-evidence-and-cooking-retries).
 
+Cook refreshes the selected serving count and applied ingredient overrides separately from the saved recipe when they differ. A failed preview removes obsolete advice and leaves the recipe editor available. Estimated draws show the proposed amount and conversion basis. A failed stock precondition requires a fresh review.
+
 The two-member dinner, real shelf corrections, effort comparison and household acceptance remain open. Combined meal planning, typed date corrections and automatic substitutions are deferred.
 
 ## Status rules

@@ -870,6 +870,44 @@ test("Cook carries the selected lot and pending stock, then clears focus without
   expect(previewRecipeVersion).toHaveBeenCalledTimes(2);
 });
 
+test("a failed individual preview removes its obsolete advice without dropping other recipes", async () => {
+  render(<App />);
+  const button = await screen.findByRole("button", { name: "Cook from pantry" });
+  await waitFor(() => expect(button).toBeEnabled());
+  fireEvent.press(button);
+  const preview = await screen.findByRole("button", { name: "Preview Pantry bowl" });
+  await waitFor(() => expect(preview).toBeEnabled());
+  fireEvent.press(preview);
+  const selected = await screen.findByRole("button", { name: "Previewing Pantry bowl" });
+  await waitFor(() => expect(selected).toBeEnabled());
+  jest.mocked(previewRecipeVersion).mockRejectedValueOnce(new Error("offline"));
+  fireEvent.press(selected);
+  expect(await screen.findByText(/Preview unavailable for Pantry bowl/)).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Previewing Pantry bowl" })).toBeNull();
+  expect(screen.UNSAFE_getByType(CookScreen).props.recipeSuggestions).toHaveLength(1);
+});
+
+test("refresh rechecks a scaled batch with its actual ingredient amounts", async () => {
+  render(<App />);
+  const button = await screen.findByRole("button", { name: "Cook from pantry" });
+  await waitFor(() => expect(button).toBeEnabled());
+  fireEvent.press(button);
+  await waitFor(() => expect(previewRecipeVersion).toHaveBeenCalledTimes(2));
+  fireEvent.press(screen.getByRole("button", { name: "Preview Pantry bowl" }));
+  fireEvent.changeText(await screen.findByLabelText("Servings to cook"), "2");
+  const amount = "Actual amount used for Whole milk (ingredient-1)";
+  fireEvent.changeText(screen.getByLabelText(amount), "1.5");
+  fireEvent.press(screen.getByRole("button", { name: "Update recipe preview" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Cook Pantry bowl" })).toBeEnabled());
+  fireEvent.press(screen.getByRole("button", { name: "Refresh dishes" }));
+  await waitFor(() => expect(previewRecipeVersion).toHaveBeenCalledTimes(7));
+  expect(previewRecipeVersion).toHaveBeenLastCalledWith("recipe-app", 1, 2, [{
+    ingredientPath: ["ingredient-1"], quantity: { value: 1.5, unit: "piece" },
+  }]);
+  expect(screen.getByLabelText("Servings to cook").props.value).toBe("2");
+  expect(screen.getByLabelText(amount).props.value).toBe("1.5");
+});
+
 test("Cook keeps successful suggestions and unsaved edits through failed, stale and empty refreshes", async () => {
   const preview = jest.mocked(previewRecipeVersion);
   const original = preview.getMockImplementation()!;

@@ -1,3 +1,4 @@
+import { deriveRecipeAvailability } from "@groceries/domain";
 import test from "node:test";
 import assert from "node:assert/strict";
 import type { PantryItem, RecipePreview } from "../../api";
@@ -24,6 +25,9 @@ test("past, missing and changed lots cannot make a meal look ready", () => {
   const checked = reviewStock(preview(), [lot, dated]);
   assert.match(checked.summary, /100 ml unflagged.*100 ml.*check/i);
   assert.equal(checked.inputs, null);
+  const oldLabel = reviewStock(preview(), [lot, { ...dated, location: "door",
+    printedExpiry: { date: "2001-01-01", source: "package_print", observedAt: "2000-12-31T12:00Z" } }]);
+  assert.match(oldLabel.checkedLots[0]![0]!, /100 ml · door · printed 2001-01-01 · confirm label type/);
   for (const other of [[], [{ ...b, remaining: 120 }], [{ ...b, productId: "other" }]]) {
     assert.equal(reviewStock(preview(), [lot, ...other]).inputs, null);
   }
@@ -55,5 +59,26 @@ test("a linked use frees the original lot for another path and preserves its rev
     { ingredientPath: ["milk"], linkedMovementId: "prior" },
     { ingredientPath: ["milk"], lotId: "a", expectedRemaining: 100, expectedEvidence: "reviewed", quantity: 100, unit: "ml" },
     { ingredientPath: ["sauce"], lotId: "b", expectedRemaining: 100, quantity: 100, unit: "ml" },
+  ]);
+});
+
+test("a previous use releases stock for a nested ingredient in a different unit", () => {
+  const p = preview();
+  const amount = { value: 100, unit: "ml" as const };
+  const small = { value: 0.1, unit: "l" as const };
+  p.availability = deriveRecipeAvailability({
+    demand: { issues: [], status: "exact", demands: [amount, small].map((q, i) => ({
+      productId: "milk", ingredientPath: i ? ["sauce", "milk"] : ["milk"], requested: q,
+      conversion: { input: q, output: q, status: "exact", path: [] }, status: "exact", selection: "recipe",
+    })) },
+    lots: [{ lotId: "a", productId: "milk", remaining: { ...amount, dimension: "volume" }, evidence: "a-token" }],
+  });
+  assert.equal(p.availability.demands[1]!.missing?.value, 0.1);
+  assert.equal(reviewStock(p, [lot]).inputs, null);
+  const review = reviewStock(p, [lot], [{ ...lot, id: "prior", kind: "consume", operationId: "op",
+    quantity: 100, occurredAt: "2025-01-01T00:00Z" }], { '["milk"]': "prior" });
+  assert.deepEqual(review.inputs, [
+    { ingredientPath: ["milk"], linkedMovementId: "prior" },
+    { ingredientPath: ["sauce", "milk"], lotId: "a", expectedRemaining: 100, expectedEvidence: "a-token", quantity: 100, unit: "ml" },
   ]);
 });
