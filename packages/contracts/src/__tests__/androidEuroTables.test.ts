@@ -246,3 +246,55 @@ test("v16 rejects unpaired promotion flags, ambiguous savings and altered eviden
   balanced[5]![1] = "1.99";
   assert.equal(reconstructAndroidPriceColumn(table(balanced)), undefined);
 });
+
+const multibuy = [
+  ["TESCO"], ["SPREAD", "EUR1.50"], ["BEANS", "EURO.62"], ["BEANS", "EURO. 62"],
+  ["TOTAL", "EUR2.74"], ["MULTIBUY SAVINGS"], ["TOTAL SAVINGS", "-0.25"],
+  ["CC Spread", "-0.25"], ["TOTAL TO PAY", "2.49"], ["Debit Mastercard", "2.49"],
+  ["CHANGE DUE", "EURO.00"], ["Qualifying Spend", "2.49"],
+];
+
+test("v17 keeps repeated euro prices separate and counts the multibuy reduction once", () => {
+  const native = table(multibuy);
+  native.lines.reverse();
+  const original = structuredClone(native);
+  assert.equal(reconstructAndroidPriceColumn(native, 16), undefined);
+  const c = reconstructAndroidPriceColumn(native, 17);
+  assert.ok(c?.reviewable && "storeName" in c);
+  const draft = buildAndroidColumnReview(c.result, c.priceColumn, "test", "2026-01-01T12:00:00Z", c.storeName);
+  assert.equal(draft.storeName, "Tesco");
+  assert.equal(draft.printedTotal?.minor, 249);
+  assert.deepEqual(draft.lines.map(l => [l.rawText, l.role, l.paidAmount.minor]), [
+    ["SPREAD", "stock", 150], ["BEANS", "stock", 62], ["BEANS", "stock", 62],
+    ["TOTAL SAVINGS", "discount", -25],
+  ]);
+  assert.equal(draft.lines[3]!.productId, undefined);
+  assert.equal(draft.lines[1]!.confidence, 0);
+  assert.equal(draft.lines[2]!.confidence, 0);
+  assert.notEqual(draft.lines[1]!.sourceRegion?.price?.y, draft.lines[2]!.sourceRegion?.price?.y);
+  assert.ok(draft.lines.every(l => l.acquisitionQuantity === undefined));
+  assert.deepEqual(native, original);
+});
+
+test("v17 rejects unsupported fractional amounts, competing rows and inconsistent multibuy summaries", () => {
+  for (const [i, j, text] of [
+    [0, 0, "Other"], [1, 1, "EUR1.51"], [2, 0, "PEAS"], [2, 1, "EUR.62"],
+    [2, 1, "EURO.63"], [2, 1, "EUR0.62"], [3, 1, "EURO. 6Z"], [4, 1, "EUR2.75"],
+    [6, 1, "0.25"], [7, 0, "CC Other"], [7, 1, "-0.26"], [8, 1, "2.48"],
+    [9, 1, "2.48"], [10, 1, "EUR0.01"], [11, 1, "2.50"],
+  ] as const) {
+    const changed = structuredClone(multibuy);
+    changed[i]![j] = text;
+    assert.equal(reconstructAndroidPriceColumn(table(changed)), undefined, text);
+  }
+  const native = table(multibuy);
+  for (const l of native.lines) {
+    assert.equal(reconstructAndroidPriceColumn({ ...native, lines: native.lines.filter(other => other !== l) }), undefined, l.text);
+  }
+  for (const extra of [line("EUR1.20", 281, 620), line("CASH", 975, 100), line("1.00", 990, 740)]) {
+    assert.equal(reconstructAndroidPriceColumn({ ...native, lines: [...native.lines, extra] }), undefined, extra.text);
+  }
+  const moved = structuredClone(native);
+  moved.lines[4] = line("EURO.62", 345, 740);
+  assert.equal(reconstructAndroidPriceColumn(moved), undefined);
+});

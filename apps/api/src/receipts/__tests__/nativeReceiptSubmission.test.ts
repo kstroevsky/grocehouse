@@ -951,7 +951,7 @@ test("international tables hold item prices and keep a basket reduction out of s
   t.after(async () => { await app.close(); await db.close(); await rm(root, { recursive: true, force: true }); });
   await app.register(multipart);
   registerP1Routes(app, db, createNodeP1RouteDependencies({ receiptMediaStore: createLocalReceiptMediaStore(root) }, {}, "linux"));
-  async function send(id: string, version: 12 | 13 | 14 | 15 | 16, rows: string[][]) {
+  async function send(id: string, version: 12 | 13 | 14 | 15 | 16 | 17, rows: string[][]) {
     const imageHeight = rows.length > 12 ? 1600 : 1000;
     const lines = rows.flatMap((cells, i) => cells.map((text, j) => {
       // The Italian tax tag takes one token width in the right-aligned column.
@@ -1000,13 +1000,26 @@ test("international tables hold item prices and keep a basket reduction out of s
     ["TOTAL", "12.10"], ["CARTE CREDIT", "12.10"],
     ["Tva 1 5.50%", "11.47", "0.63"], ["Total Tva", "0.63"],
   ];
+  const multibuy = [
+    ["TESCO"], ["SPREAD", "EUR1.50"], ["BEANS", "EURO.62"], ["BEANS", "EURO.62"],
+    ["TOTAL", "EUR2.74"], ["MULTIBUY SAVINGS"], ["TOTAL SAVINGS", "-0.25"],
+    ["CC Spread", "-0.25"], ["TOTAL TO PAY", "2.49"], ["Debit Mastercard", "2.49"],
+    ["CHANGE DUE", "EUR0.00"], ["Qualifying Spend", "2.49"],
+  ];
+  await db.query("INSERT INTO products(id,kind,display_name) VALUES('saved-beans','packaged','Beans')");
+  await db.query(`INSERT INTO product_aliases(id, household_scope, household_id, store_name,
+    normalized_store_name, raw_label, normalized_label, product_id, confirmed_at, package_signature)
+    VALUES('saved-beans-alias','household:legacy','household:legacy','Tesco',
+      'tesco','BEANS','beans','saved-beans',now(),'')`);
+  const previous = { 13: 12, 14: 13, 16: 15, 17: 16 } as const;
   for (const [id, rows, expected, version, payment, total] of [
     ["fr", french, [195, 195, -12], 13, 6, 378], ["it", italian, [165, 79, 149], 13, 7, 393],
     ["nl", dutch, [1000, -80, 599, 1035], 14, 8, 2554],
     ["departments", departments, [300, 400, 312], 14, 10, 1012],
     ["promotion", promotion, [499, 125, 439, 179, -32], 16, 9, 1210],
+    ["multibuy", multibuy, [150, 62, 62, -25], 17, 9, 249],
   ] as const) {
-    assert.equal((await send(id + "-old", version === 13 ? 12 : version === 14 ? 13 : 15, rows)).statusCode, 422);
+    assert.equal((await send(id + "-old", previous[version], rows)).statusCode, 422);
     const wrongPayment = structuredClone(rows);
     wrongPayment[payment]![1] = "3.77";
     assert.equal((await send(id + "-mismatch", version, wrongPayment)).statusCode, 422);
@@ -1015,6 +1028,13 @@ test("international tables hold item prices and keep a basket reduction out of s
     const draft = created.json().draft;
     assert.deepEqual((await send(id, version, rows)).json().draft, draft);
     assert.equal(draft.lines.length, expected.length);
+    if (id === "multibuy") {
+      for (const line of draft.lines.slice(1, 3)) {
+        assert.equal(line.productId, "saved-beans");
+        assert.equal(line.confidence, 0);
+        assert.equal(line.acquisitionQuantity, undefined);
+      }
+    }
     assert.equal(draft.printedTotal.minor, total);
     for (const [index, item] of draft.lines.entries()) {
       assert.equal(item.paidAmount.minor, expected[index]);

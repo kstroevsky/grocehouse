@@ -2125,3 +2125,59 @@ The device harness APK SHA-256 was
 `5b11138b93f06cc177c8a80c28326f7d772d37b9f2f56ad7ca38a4fa93536e02`.
 The ordinary-entry ARM64 QA build passed with SHA-256
 `0b739307fac57c4e14eb486b8f202cc652e2f04b67f3b82a04573b80cac43b73`. It was not installed.
+
+## Irish multibuy review, December 25
+
+Replayed the same 798 variants of 521 development proof records
+across 66 countries. Reserved evaluation files were excluded.
+Version 16 reproduced the previous records. Only the larger Irish
+Tesco photo changed outcome with version 17.
+
+| Submission | Review drafts | Manual recovery | Blocked before submission |
+| --- | ---: | ---: | ---: |
+| Version 16 | 17 | 754 | 27 |
+| Version 17 | 18 | 753 | 27 |
+
+Visual inspection confirmed 15 product rows totaling €18.33. The
+−€1.25 savings summary and its breakdown refer to the same reduction.
+Counting it once gives €17.08, which also appeared as the amount to
+pay, debit card payment and qualifying spend. Change was zero.
+The existing read-only savings check supplied the summary evidence.
+The new path additionally requires the entire product table, distinct
+row geometry and matching payment evidence.
+
+Four pairs of adjacent products showed €0.62, €0.39, €0.30 and €0.29.
+OCR read the zero in the EUR-prefixed amounts as O. The original
+tokens remain unchanged. The derived amounts require matching
+labels and fractional digits on adjacent rows, and carry zero
+confidence. No price came from a residual. One-pixel vertical label
+rounding is checked only on a copy of the label box. The original
+boxes remain available and monetary tokens retain strict geometry.
+
+Tests rejected missing or shifted rows, conflicting repeats, extra
+amounts, inconsistent savings, wrong payment, nonzero change and a
+different qualifying spend. In a separate API test both matching
+rows reused a confirmed household product for that retailer. They
+kept zero confidence and unknown quantities. Confirmation without
+review failed with omitted, partial and full selections.
+
+### Mi A3, Android 11
+
+The isolated ARM64 harness supplied the PNG to the native recognizer
+in place of gallery selection. The retained digest matched the source.
+The review showed Tesco, €17.08 and 16 prices left to check. The
+repeated-price screen showed four groups and distinct photo highlights
+for the two €0.62 rows, with neither selected. The last row was
+−€1.25. The temporary database contained one source, one attempt, one
+draft, 16 held lines, 15 unknown stock quantities, zero purchases and
+zero stock lots. The phone test stopped before approval. The test
+package, forwarding rule and temporary server were removed.
+
+This is one development example. Other layouts, including a Monaco
+receipt with an incomplete VAT code and uncertain geometry, stayed
+in manual recovery. A matching sum cannot establish row ownership.
+
+The device harness APK SHA-256 was
+`a1b11089b120614e9a511b7b1726e985e972a578063bac9e6766ca5acb05061f`.
+The ordinary-entry ARM64 QA build passed with SHA-256
+`5e2db248a5acf2aed88cfc22ef5873d9a90973730163638238d55d91bff82953`. It was not installed.

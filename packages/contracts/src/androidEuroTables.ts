@@ -2,7 +2,7 @@ import { itemTable } from "./androidItemTables.js";
 import { countedTable } from "./androidCountedTables.js";
 import { alignedTokens } from "./androidKilograms.js";
 import {
-  alignedPrice, center, derivedToken, height, located, nonProductLabel, normalizedTaggedColumn, sameRow,
+  alignedPrice, center, derivedToken, height, located, nonProductLabel, normalizedTaggedColumn, readAndroidSavings, sameRow,
 } from "./androidReceiptTotal.js";
 import type { NativeReceiptOcrResult } from "./receiptOcr.js";
 
@@ -13,17 +13,19 @@ const cents = (text: string) => Number(text.replace(/[.,]/, ""));
 
 // Pair the entire table in print order. Require agreement with both the
 // original boxes and projected baselines before consulting any totals.
-function rowsOfTwo(lines: Line[], width: number, cardLabel?: Line) {
-  // A tilted card label can extend one pixel past its line box. Check
-  // containment on a copy only for this non-monetary label.
-  if (!lines.length || lines.length % 2 || !lines.every(l => l === cardLabel && l.text === "CARTE CREDIT"
-    ? alignedTokens({ ...l, bounds: { ...l.bounds, bottom: l.bounds.bottom + 1 } })
-    : alignedTokens(l))) return;
+function rowsOfTwo(lines: Line[], width: number, rounding?: "card" | "products") {
+  if (!lines.length || lines.length % 2) return;
   const rows: { name: Line; price: Line }[] = [];
   for (let i = 0; i < lines.length; i += 2) {
     const [name, price] = lines.slice(i, i + 2).sort(byLeft);
     if (!name || !price || name.bounds.left >= width / 2 || name.bounds.right >= price.bounds.left || price.bounds.left <= width / 2
       || !sameRow(name, price) || !alignedPrice(name, price)) return;
+    // ML Kit may round the vertical edge of a tilted label by one pixel.
+    // Never adjust the stored box or relax checks on monetary tokens.
+    const labelBox = rounding === "products" ? { ...name.bounds, top: name.bounds.top - 1, bottom: name.bounds.bottom + 1 }
+      : rounding === "card" && name === lines[2] && name.text === "CARTE CREDIT"
+        ? { ...name.bounds, bottom: name.bounds.bottom + 1 } : name.bounds;
+    if (!alignedTokens({ ...name, bounds: labelBox }) || !alignedTokens(price)) return;
     rows.push({ name, price });
   }
   for (const { name, price } of rows) {
@@ -120,7 +122,7 @@ function french(native: NativeReceiptOcrResult, lines: Line[], allowPromotion: b
   const body = lines.slice(start + 3, end);
   const note = allowPromotion ? body.find(l => /^\(Prix Promot ?ion\)$/i.test(l.text)) : undefined;
   const items = rowsOfTwo(body.filter(l => l !== note), native.imageWidth);
-  const footer = rowsOfTwo(lines.slice(end, end + 4), native.imageWidth, note ? lines[end + 2] : undefined);
+  const footer = rowsOfTwo(lines.slice(end, end + 4), native.imageWidth, note ? "card" : undefined);
   if (!items || !footer || footer.length !== 2) return;
   const total = footer[0]!, card = footer[1]!;
   if (total.name.text !== "TOTAL" || card.name.text !== "CARTE CREDIT"
@@ -188,10 +190,77 @@ function french(native: NativeReceiptOcrResult, lines: Line[], allowPromotion: b
   return { ...column, storeName: branded ? "Bio C' Bon" : "Unknown store" };
 }
 
-export function internationalEuroColumn(native: NativeReceiptOcrResult, layout: "italian" | "french" | "dutch" | "departments" | "units" | "taxCode", version: number) {
+// The gross, savings, amount due and debit payment must be distinct rows.
+// Keep the signed savings summary once, never the repeated breakdown.
+function multibuy(native: NativeReceiptOcrResult, lines: Line[]) {
+  const savings = readAndroidSavings(native);
+  if (savings?.kind !== "basket" || lines[0]?.text !== "TESCO") return;
+  const { gross, paid } = savings;
+  const reduction = savings.reductions[0]!;
+  const end = Math.min(lines.indexOf(gross.name), lines.indexOf(gross.price));
+  const firstPrice = lines.findIndex(l => /^EUR/.test(l.text));
+  if (firstPrice < 1 || firstPrice >= end) return;
+  const start = sameRow(lines[firstPrice - 1]!, lines[firstPrice]!) ? firstPrice - 1 : firstPrice;
+  if (!start || !cleanHeader(lines.slice(0, start))
+    || lines.slice(0, start).some(l => /\d/.test(l.text) || l.bounds.left > native.imageWidth / 2)) return;
+  const rows = rowsOfTwo(lines.slice(start, end), native.imageWidth, "products");
+  if (!rows || rows.length < 3 || !rows.some(r => /^EUR[1-9]/.test(r.price.text))
+    || !/^EUR\d{1,5}\.\d{2}$/.test(gross.price.text)) return;
+  const items: { name: Line; price: Line }[] = [];
+  let sum = 0;
+  for (const [index, { name, price }] of rows.entries()) {
+    if (!product(name) || Math.abs(price.bounds.right - gross.price.bounds.right) > height(price)) return;
+    const match = /^EUR(\d{1,5}|O)\. ?(\d{2})$/.exec(price.text);
+    if (!match) return;
+    // The zero in EUR0.xx can look like O. Require another independent
+    // occurrence of the same label and digits. Never fill a residual.
+    const uncertain = match[1] === "O";
+    if (uncertain && ![rows[index - 1], rows[index + 1]].some(other => other?.name.text === name.text
+      && other.price.text.replace(" ", "") === price.text.replace(" ", ""))) return;
+    const text = (uncertain ? "0" : match[1]) + "." + match[2];
+    if (!cents(text)) return;
+    sum += cents(text);
+    const charge = derivedToken(price, text);
+    if (uncertain) charge.confidence = 0;
+    items.push({ name, price: charge });
+  }
+  if (sum !== gross.minor || !alignedTokens(gross.price) || !alignedTokens(gross.name)
+    || !alignedPrice(gross.name, gross.price)
+    || !lines.slice(end, end + 2).every(l => l === gross.name || l === gross.price)
+    || lines[end + 2]?.text !== "MULTIBUY SAVINGS" || !alignedTokens(lines[end + 2]!)) return;
+  const footer = rowsOfTwo(lines.slice(end + 3, end + 11), native.imageWidth);
+  if (footer?.length !== 4 || footer[0]!.price !== reduction.price
+    || !/^CC [\p{L} ]+$/u.test(footer[1]!.name.text) || footer[1]!.price.text !== reduction.price.text
+    || !rows.some(r => r.name.text.toUpperCase() === footer[1]!.name.text.slice(3).toUpperCase())
+    || footer[2]!.price !== paid.price || footer[3]!.name.text.toUpperCase() !== "DEBIT MASTERCARD"
+    || footer[3]!.price.text !== paid.price.text) return;
+
+  const tail = lines.slice(end + 11);
+  if (tail.filter(l => l.text === "CHANGE DUE").length !== 1
+    || tail.filter(l => l.text === "Qualifying Spend").length !== 1) return;
+  if (tail.some(l => /^(?:CASH|REFUND|TOTAL|CARD|DEBIT|PAYMENT|BALANCE|DISCOUNT|VOUCHER)\b/i.test(l.text))) return;
+  const amounts = tail.filter(l => /€|EUR|\d[.,] ?\d{2}/i.test(l.text));
+  const [change, spend] = amounts;
+  if (amounts.length !== 2 || !change || !spend || !/^EUR[0O]\.00$/.test(change.text)
+    || spend.text !== paid.price.text || !amounts.every(alignedTokens)
+    || !tail.some(l => l.text === "CHANGE DUE" && l.bounds.right < change.bounds.left && sameRow(l, change))
+    || !tail.some(l => l.text === "Qualifying Spend" && l.bounds.right < spend.bounds.left && sameRow(l, spend))) return;
+  const derived = [
+    ...items.flatMap(({ name, price }) => [derivedToken(name), price]),
+    derivedToken(reduction.name), derivedToken(reduction.price),
+    derivedToken(paid.name, "SUMME"), derivedToken(paid.price),
+  ];
+  const column = normalizedTaggedColumn(native, derived, [...items, reduction]);
+  if (!column) return;
+  column.result.observations[2 * items.length]!.basketDiscount = true;
+  return { ...column, storeName: "Tesco" };
+}
+
+export function internationalEuroColumn(native: NativeReceiptOcrResult, layout: "italian" | "french" | "dutch" | "departments" | "units" | "taxCode" | "multibuy", version: number) {
   const lines = native.lines.filter(located).sort((a, b) => center(a) - center(b) || byLeft(a, b));
   if (lines.length !== native.lines.length || lines.some(l => /[$£]|\b(?:USD|CHF|GBP|PLN|SEK|DKK|CAD|AUD)\b/i.test(l.text)
     || l.elements.map(e => e.text).join(" ") !== l.text)) return;
+  if (layout === "multibuy") return multibuy(native, lines);
   if (layout === "units" || layout === "taxCode") return itemTable(native, lines, layout);
   if (layout === "dutch" || layout === "departments") return countedTable(native, lines, layout);
   return layout === "italian" ? italian(native, lines) : french(native, lines, version >= 16);
