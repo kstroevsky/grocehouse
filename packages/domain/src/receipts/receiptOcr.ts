@@ -131,7 +131,7 @@ function sourceRegion(observation: NormalizedReceiptOcrObservation): SourceRegio
   };
 }
 
-function packageQuantity(rawText: string): ReceiptLineCandidate["packageQuantity"] {
+function packageEvidence(rawText: string): ReceiptLineCandidate["packageQuantity"] {
   const multipack = rawText.match(/(\d+)\s*[xX]\s*(\d+(?:[,.]\d+)?)\s*(ml|l|g|kg)\b/i);
   if (multipack) {
     const countText = multipack[1];
@@ -152,6 +152,14 @@ function packageQuantity(rawText: string): ReceiptLineCandidate["packageQuantity
     value: Number(quantityText.replace(",", ".")),
     unit: unitText.toLowerCase() as "ml" | "l" | "g" | "kg",
   };
+}
+
+// Keep even malformed package evidence in the weight-conflict check above
+// the draft layer. Never publish a trailing fragment such as "0G" in "850G0G".
+function packageQuantity(rawText: string): ReceiptLineCandidate["packageQuantity"] {
+  if (/\d(?:ml|kg|l|g)\d/i.test(rawText)) return;
+  const pack = packageEvidence(rawText);
+  return pack && Number.isFinite(pack.value) && pack.value > 0 ? pack : undefined;
 }
 
 function parsedCaptureTime(value?: string): string {
@@ -592,7 +600,7 @@ function parseReceiptLines(observations: NormalizedReceiptOcrObservation[], pric
         throw new Error("Unverified quantity continuation");
       }
       if (weight) {
-        if (line.priceBox.y !== weight.priceY || packageQuantity(line.rawText)) {
+        if (line.priceBox.y !== weight.priceY || packageEvidence(line.rawText)) {
           throw new Error("Conflicting weight or paid row");
         }
         line.grams = weight.grams;

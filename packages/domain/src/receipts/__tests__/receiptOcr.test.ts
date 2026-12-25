@@ -304,3 +304,21 @@ test("Android retains the exact paired price region in display coordinates witho
     width: charge.width, height: charge.height });
   assert.equal(parse("vision-macos").price, undefined);
 });
+
+test("package hints reject collapsed unit fragments without changing the product or its charge", () => {
+  for (const [label, expected] of [
+    ["Yogurt 850G0G", undefined], ["Yogurt 850G10G", undefined], ["Milk 0L", undefined],
+    ["Milk 0 x 250ml", undefined], ["Milk 3 x 0ml", undefined],
+    ["Yogurt 850G", { value: 850, unit: "g" }], ["Yogurt 0,85kg", { value: 0.85, unit: "kg" }],
+    ["Milk 3 x 250ml", { value: 750, unit: "ml" }],
+  ] as const) {
+    const observations = receiptObservations(true);
+    observations[3]!.text = label;
+    const draft = buildReceiptDraftFromOcrResult({
+      provider: "android-mlkit-latin", coordinateSystem: "normalized-bottom-left", observations,
+    }, "draft:package");
+    assert.equal(draft.lines[0]!.rawText, label);
+    assert.deepEqual(draft.lines[0]!.packageQuantity, expected, label);
+    assert.equal(draft.lines[0]!.paidAmount.minor, 349);
+  }
+});
