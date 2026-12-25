@@ -2235,3 +2235,47 @@ The device harness APK SHA-256 was
 `56b43669991658083c713c89ad4e44eb86a2a01e61e832a59b8232730b5b322e`.
 The ordinary-entry ARM64 QA build passed with SHA-256
 `483a539c65d171ae45208776ee16f29ec9e0afba55ac6d8be5f0b7c4d04ab2d2`. It was not installed.
+
+## French loyalty tables with decimal calculations, December 25
+
+The version 18 replay matched the previous results for 798 variants of
+521 development records across 66 countries. Reserved photos remained
+excluded. These counts measure draft availability on development images.
+They do not estimate accuracy on unseen receipts.
+
+| Submission | Review drafts | Manual recovery | Blocked before submission |
+| --- | ---: | ---: | ---: |
+| Version 18 | 20 | 751 | 27 |
+| Version 19 | 22 | 749 | 27 |
+
+Two larger French photos changed outcome. Visual inspection confirmed
+the product charges and the separate 3% loyalty reduction on each.
+
+- Two calculations gave €0.88 and €3.79. The €0.14 reduction left €4.53,
+  also printed as the card payment. Net €4.29 plus VAT €0.24 agreed.
+  The store name stayed unknown because OCR misread the heading.
+- One fixed price of €9.99 shared a recognition line with the label.
+  A second product had a calculated charge of €1.75. After €0.35 off,
+  both total and card payment were €11.39. Net €10.80 plus VAT €0.59
+  agreed. The two printed tax amounts followed the same tilt.
+
+Neither multiplication printed a unit. The draft keeps the raw label
+including a leading zero misread in both onion names. The calculation
+serves only to check a charge. An equal basket sum after swapping two
+prices, an exact half-cent tie, a conflicting card amount and a displaced
+tax row all failed the automated checks. The API rejected unreviewed
+confirmation with omitted, single and full selections.
+
+On a physical Mi A3, the isolated QA build substituted the file picker
+with a USB fixture and ran native recognition against both photos. Both
+retained image hashes matched. The review screen showed all six amounts
+and four unknown product quantities. The disposable database contained
+two drafts, six held lines, zero purchases and zero stock lots. Testing
+stopped before approval. The test package and USB forwarding rule were
+removed and the local API stopped.
+
+The device harness APK SHA-256 was
+`f597b170b52fadcc5f073ce267b1b40922aec6239fafe595f8024e502f5ff22f`.
+The ordinary-entry ARM64 QA build passed with SHA-256
+`f57d58b79ef25226c04e6ef4828b44cf32c61460f581b4ae2358a61955e3217e`.
+It was not installed.

@@ -111,18 +111,84 @@ function italian(native: NativeReceiptOcrResult, lines: Line[]) {
   return { ...column, storeName: branded ? "Eurospar" : "Unknown store" };
 }
 
+// Some labels have a second line with an unlabelled decimal multiplier.
+// Use it only to verify the printed charge. It supplies no unit or quantity.
+function calculatedRows(body: Line[], width: number) {
+  const discount = rowsOfTwo(body.slice(-2), width)?.[0];
+  if (!discount || !body.every(alignedTokens)) return;
+  const items: { name: Line; price: Line }[] = [];
+  let calculations = 0;
+  for (let i = 0; i < body.length - 2;) {
+    const label = body[i++]!;
+    const last = label.elements.at(-1);
+    const previous = items.at(-1);
+    if (!label.text.startsWith("#") || label.bounds.left >= width / 2
+      || (previous && (center(label) <= previous.price.bounds.bottom || center(label) <= previous.name.bounds.bottom))) return;
+    if (last?.bounds && /^\d{1,5}[.,]\d{2}$/.test(last.text)) {
+      // A joined fixed-price row needs an isolated final OCR element.
+      const prev = label.elements.at(-2)?.bounds;
+      if (!prev || last.bounds.left <= width / 2 || last.bounds.left - prev.right < height(label)) return;
+      const name = { ...derivedToken(label, label.text.slice(0, -last.text.length - 1)),
+        bounds: { ...label.bounds, right: prev.right } };
+      const price = { ...derivedToken(label, last.text), bounds: last.bounds };
+      const next = body[i]!;
+      if (!sameRow(name, price) || !alignedPrice(name, price) || center(price) >= next.bounds.top
+        || center(name) >= next.bounds.top || sameRow(next, price)) return;
+      items.push({ name, price });
+      continue;
+    }
+
+    const first = body[i];
+    if (!first) return;
+    const size = / X$/.test(first.text) ? 3 : 2;
+    const cells = body.slice(i, i + size).sort(byLeft);
+    i += size;
+    const next = body[i];
+    const price = cells.pop();
+    const factor = cells[0];
+    const match = /^(\d[.,]\d{2,3}) X (\d{1,5}[.,]\d{2})$/.exec(cells.map(c => c.text).join(" "));
+    if (!next || !price || !factor || !match || i > body.length - 2
+      || !/^\d{1,5}[.,]\d{2}$/.test(price.text) || price.bounds.left <= width / 2
+      || factor.bounds.left <= label.bounds.left || label.bounds.right >= price.bounds.left
+      || center(factor) - center(label) > 1.75 * height(label)
+      || cells.some((cell, j) => cell.bounds.right >= (cells[j + 1] ?? price).bounds.left
+        || !sameRow(cell, price) || !alignedPrice(cell, price))
+      || [...cells, price].some(c => center(c) <= label.bounds.bottom || center(c) >= next.bounds.top
+        || sameRow(label, c) || sameRow(next, c))) return;
+    const scale = 10 ** (match[1]!.length - 2);
+    if (Math.abs(cents(match[1]!) * cents(match[2]!) - scale * cents(price.text)) >= scale / 2) return;
+    // Keep the entire two-line source region and its weakest confidence.
+    const name = derivedToken({ ...label, elements: [label, ...cells].flatMap(c => c.elements) });
+    for (const cell of cells) {
+      if (cell.confidence !== null) name.confidence = Math.min(name.confidence ?? 1, cell.confidence);
+    }
+    name.bounds = { ...label.bounds, right: Math.max(label.bounds.right, cells.at(-1)!.bounds.right),
+      bottom: Math.max(...cells.map(c => c.bounds.bottom)) };
+    items.push({ name, price });
+    calculations++;
+  }
+  if (!calculations || items.length < 2) return;
+  return [...items, discount];
+}
+
 // A loyalty reduction is one negative basket row. Never allocate it to
 // either of two identical items, or infer its amount from the percentage.
-function french(native: NativeReceiptOcrResult, lines: Line[], allowPromotion: boolean) {
-  const start = lines.findIndex(l => /^D[EÉ]SIGNATION$/i.test(l.text));
-  const end = lines.findIndex(l => l.text === "TOTAL");
-  if (start < 0 || end < start + 9 || !cleanHeader(lines.slice(0, start))) return;
+function french(native: NativeReceiptOcrResult, lines: Line[], version: number) {
+  const title = lines.findIndex(l => /^D[EÉ]SIGNATION$/i.test(l.text));
+  const calculated = version >= 19 && lines.some(l => /^\d[.,]\d{2,3} X(?: |$)/.test(l.text));
+  const start = calculated && lines[title - 1]?.text === "MONTANT €" ? title - 1 : title;
+  const marker = lines.findIndex(l => l.text === "TOTAL");
+  const reversed = calculated && marker > 0 && sameRow(lines[marker - 1]!, lines[marker]!);
+  const end = reversed ? marker - 1 : marker;
+  if (start < 0 || end < start + (calculated ? 8 : 9) || !cleanHeader(lines.slice(0, start))) return;
   const titles = lines.slice(start, start + 2).sort(byLeft);
   if (titles[1]?.text !== "MONTANT €" || titles[0]!.bounds.right >= titles[1].bounds.left || !sameRow(titles[0]!, titles[1])
     || !titles.every(alignedTokens) || !/^Vendeur \d+ \p{L}+$/iu.test(lines[start + 2]!.text)) return;
   const body = lines.slice(start + 3, end);
-  const note = allowPromotion ? body.find(l => /^\(Prix Promot ?ion\)$/i.test(l.text)) : undefined;
-  const items = rowsOfTwo(body.filter(l => l !== note), native.imageWidth);
+  const note = version >= 16 ? body.find(l => /^\(Prix Promot ?ion\)$/i.test(l.text)) : undefined;
+  if (calculated && note) return;
+  const items = calculated ? calculatedRows(body, native.imageWidth)
+    : rowsOfTwo(body.filter(l => l !== note), native.imageWidth);
   const footer = rowsOfTwo(lines.slice(end, end + 4), native.imageWidth, note ? "card" : undefined);
   if (!items || !footer || footer.length !== 2) return;
   const total = footer[0]!, card = footer[1]!;
@@ -149,7 +215,10 @@ function french(native: NativeReceiptOcrResult, lines: Line[], allowPromotion: b
   for (const item of items.slice(0, -1)) {
     const { name, price } = item;
     const label = item === promo ? derivedToken(name, name.text.replace(/^#\*{1,2}/, "#")) : name;
-    if (!label.text.startsWith("#") || !product(label) || !/^\d{1,5}[.,]\d{2}$/.test(price.text)
+    // A leading zero can occur in an OCR label. Validate the remainder
+    // against payment and tax terms, keeping the original text for review.
+    const check = calculated ? derivedToken(label, label.text.replace(/^#0(?=[A-Z])/, "#")) : label;
+    if (!label.text.startsWith("#") || !product(check) || !/^\d{1,5}[.,]\d{2}$/.test(price.text)
       || !cents(price.text)) return;
     gross += cents(price.text);
     if (item !== promo) eligibleGross += cents(price.text);
@@ -168,15 +237,26 @@ function french(native: NativeReceiptOcrResult, lines: Line[], allowPromotion: b
     tail.shift();
   }
   const [vat, net, tax] = tail.slice(0, 3).sort(byLeft);
-  const summary = rowsOfTwo(tail.slice(3, 5), native.imageWidth)?.[0];
+  const summaryCells = tail.slice(3, 5).sort(byLeft);
+  const [caption, repeated] = summaryCells;
+  // A tilted tax table may straddle the row boundary by a pixel. Both
+  // rows must share a displacement, with two distinct, non-overlapping tax boxes.
+  const projected = calculated && vat && net && tax && caption && repeated
+    && caption.bounds.right < repeated.bounds.left && summaryCells.every(alignedTokens)
+    && tax.bounds.bottom < repeated.bounds.top && vat.bounds.bottom < caption.bounds.top
+    && sameRow(net, tax) && alignedPrice(vat, tax) && Math.abs(center(caption) - center(repeated) - (center(vat) - center(tax))) < height(tax) / 8
+    && Math.abs(repeated.bounds.right - tax.bounds.right) < height(tax) / 2
+    && ([[vat, tax], [caption, repeated]] as const).every(([a, b]) =>
+      Math.abs(center(a) - center(b)) <= Math.min(height(a), height(b)) * 0.65 + 1);
+  const summary = projected ? { name: caption, price: repeated } : rowsOfTwo(summaryCells, native.imageWidth)?.[0];
   const percent = vat && /^TVA \d+ (\d{1,2}[.,]\d{2})%[A-Z]?$/i.exec(vat.text);
   if (!vat || !net || !tax || !percent || !cents(percent[1]!) || vat.bounds.right >= net.bounds.left || net.bounds.right >= tax.bounds.left
-    || !sameRow(vat, net) || !sameRow(vat, tax) || ![vat, net, tax].every(alignedTokens)
+    || !sameRow(vat, net) || (!projected && !sameRow(vat, tax)) || ![vat, net, tax].every(alignedTokens)
     || ![net, tax].every(l => /^\d{1,5}[.,]\d{2}$/.test(l.text))
     || cents(net.text) + cents(tax.text) !== due || summary?.name.text.toUpperCase() !== "TOTAL TVA"
     || Math.abs(cents(net.text) * cents(percent[1]!) - cents(tax.text) * 10000) >= 5000
     || tax.text !== summary.price.text || tail.slice(5).some(l =>
-      !(note && /^Ticket:\d+\.\d+ Le \d{2}\/\d{2}\/\d{4} \d{2}h\d{2} B[a-z0-9]+$/i.test(l.text))
+      !((note || calculated) && /^Ticket:\d+\.\d+ Le \d{2}\/\d{2}\/\d{4} \d{2}h\d{2} B[a-z0-9]+$/i.test(l.text))
       && !/^Ticket:\d+\. ?\d+ Le \d{2}\/\d{2}\/\d{4} \d{2}h\d{2} B\d+$/.test(l.text)
       && /€|\d[.,] ?\d{2}|\b(?:TOTAL|CARTE|TVA|EUR|REMISE|AVOIR)\b/i.test(l.text))) return;
 
@@ -265,5 +345,5 @@ export function internationalEuroColumn(native: NativeReceiptOcrResult, layout: 
   if (layout === "multibuy") return multibuy(native, lines);
   if (layout === "units" || layout === "taxCode") return itemTable(native, lines, layout);
   if (layout === "dutch" || layout === "departments") return countedTable(native, lines, layout);
-  return layout === "italian" ? italian(native, lines) : french(native, lines, version >= 16);
+  return layout === "italian" ? italian(native, lines) : french(native, lines, version);
 }

@@ -951,7 +951,7 @@ test("international tables hold item prices and keep a basket reduction out of s
   t.after(async () => { await app.close(); await db.close(); await rm(root, { recursive: true, force: true }); });
   await app.register(multipart);
   registerP1Routes(app, db, createNodeP1RouteDependencies({ receiptMediaStore: createLocalReceiptMediaStore(root) }, {}, "linux"));
-  async function send(id: string, version: 12 | 13 | 14 | 15 | 16 | 17 | 18, rows: string[][]) {
+  async function send(id: string, version: 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19, rows: string[][]) {
     const imageHeight = rows.length > 12 ? 1600 : 1000;
     const lines = rows.flatMap((cells, i) => cells.map((text, j) => {
       // Align the tagged item charges with their respective payment columns.
@@ -959,7 +959,9 @@ test("international tables hold item prices and keep a basket reduction out of s
         || (rows[0]?.[0] === "MARCHE U" && /^\d+\.\d{2} [e€] \d+$/.test(text));
       const priceLeft = tagged ? 700 : 740;
       const left = cells.length === 4 ? [100, 300, 540, 740][j]! : j === 0 ? 100 : j === cells.length - 1 ? priceLeft : 460;
-      return calculationToken(text, imageHeight * 0.15 + i * 65, left);
+      const factor = /^0[.]\d+ X/.test(text);
+      return calculationToken(text, imageHeight * 0.15 + i * (rows.some(row => row[0] === "0.500 X") ? 60 : 65),
+        factor ? 300 : left);
     }));
     const { result, issues } = normalizeNativeReceiptOcr({
       coordinateSystem: "mlkit-image-pixels", imageWidth: 1000, imageHeight, rotationDegrees: 0, lines,
@@ -1026,7 +1028,11 @@ test("international tables hold item prices and keep a basket reduction out of s
     ["CB EMV", "10,09e"], ["Rendu (ESPECES)", "0,00€"], ["Vente à emporter"], ["TVA", "H.T. T.V.A."],
     ["TVA 5.50 5,5%", "9,56", "0,53", "10,09"], ["Total TVA", "9,56 0,53", "10,09"], ["4 Article(s)"],
   ];
-  const previous = { 13: 12, 14: 13, 16: 15, 17: 16, 18: 17 } as const;
+  const decimal = [
+    ...french.slice(0, 2), ["#Pears"], ["0.500 X", "2.00", "1.00"], ["#Apples"], ["0.58 X 5.00", "2.90"],
+    ...french.slice(4),
+  ];
+  const previous = { 13: 12, 14: 13, 16: 15, 17: 16, 18: 17, 19: 18 } as const;
   for (const [id, rows, expected, version, payment, total] of [
     ["fr", french, [195, 195, -12], 13, 6, 378], ["it", italian, [165, 79, 149], 13, 7, 393],
     ["nl", dutch, [1000, -80, 599, 1035], 14, 8, 2554],
@@ -1034,6 +1040,7 @@ test("international tables hold item prices and keep a basket reduction out of s
     ["promotion", promotion, [499, 125, 439, 179, -32], 16, 9, 1210],
     ["multibuy", multibuy, [150, 62, 62, -25], 17, 9, 249],
     ["codes", codes, [105, 106, 120], 18, 5, 331],
+    ["decimal", decimal, [100, 290, -12], 19, 8, 378],
     ["balance", balance, [280, 269, 245, 215], 18, 11, 1009],
   ] as const) {
     assert.equal((await send(id + "-old", previous[version], rows)).statusCode, 422);

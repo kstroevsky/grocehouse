@@ -298,3 +298,76 @@ test("v17 rejects unsupported fractional amounts, competing rows and inconsisten
   moved.lines[4] = line("EURO.62", 345, 740);
   assert.equal(reconstructAndroidPriceColumn(moved), undefined);
 });
+
+function decimalTable() {
+  const native = table(french);
+  native.lines = [
+    ...native.lines.slice(0, 3),
+    line("#0RANGE", 280, 100), line("0.500 X", 340, 300), line("2.00", 340, 460), line("1.00", 340, 740),
+    line("#Pears", 400, 100), line("0.58 X 5.00", 460, 300), line("2.90", 460, 740),
+    ...table([...french.slice(0, 4), [], [], ...french.slice(4)]).lines.slice(7),
+  ];
+  return native;
+}
+
+test("decimal continuations check each price without inventing a weight or losing zero confidence", () => {
+  const native = decimalTable();
+  native.lines[5]!.elements[0]!.confidence = 0;
+  native.lines.reverse();
+  const original = structuredClone(native);
+  assert.equal(reconstructAndroidPriceColumn(native, 18), undefined);
+  const column = reconstructAndroidPriceColumn(native, 19);
+  assert.ok(column?.reviewable);
+  const draft = buildAndroidColumnReview(column.result, column.priceColumn, "test", "2026-01-01T12:00:00Z");
+  assert.deepEqual(draft.lines.map(l => [l.rawText, l.paidAmount.minor, l.acquisitionQuantity]), [
+    ["#0RANGE", 100, undefined], ["#Pears", 290, undefined], ["AVANTAGE PRIX D'AMI 3%", -12, undefined],
+  ]);
+  assert.equal(draft.lines[0]!.confidence, 0);
+  assert.equal(draft.lines[2]!.role, "discount");
+  assert.deepEqual(native, original);
+});
+
+test("a balanced basket cannot excuse swapped charges, ambiguous formulas, payment labels or tax errors", () => {
+  for (const changes of [
+    [[6, "2.90"], [9, "1.00"]], [[5, "2.01"]], [[4, "0.500 kg X"]],
+    [[5, "2.10"]], [[8, "0.581 X 5.00"]], [[3, "#0CARTE"]], [[7, "#TVA"]], [[11, "-0.11"]],
+    [[15, "3.79"]], [[17, "3.59"]], [[20, "0.21"]],
+  ] as const) {
+    const native = decimalTable();
+    for (const [index, text] of changes) {
+      const box = native.lines[index]!.bounds!;
+      native.lines[index] = line(text, box.top, box.left);
+    }
+    assert.equal(reconstructAndroidPriceColumn(native), undefined, JSON.stringify(changes));
+  }
+  for (const extra of [line("1.00", 345, 790), line("#Extra", 305, 120), line("TOTAL", 575, 100)]) {
+    const native = decimalTable();
+    native.lines.push(extra);
+    assert.equal(reconstructAndroidPriceColumn(native), undefined);
+  }
+});
+
+test("joined fixed prices need a distinct element and tilted VAT rows need matching displacement", () => {
+  const native = decimalTable();
+  const fixed = line("#Oil 75CL 1.00", 280, 100);
+  fixed.elements[2]!.bounds = { ...fixed.bounds, left: 740, right: 772 };
+  fixed.bounds.right = 772;
+  native.lines.splice(3, 4, fixed);
+  const vat = native.lines.find(l => l.text.startsWith("Tva 1"))!;
+  const { top } = vat.bounds!;
+  vat.corners = [{ x: 100, y: top + 4 }, { x: 204, y: top }];
+  for (const cell of native.lines.filter(l => l.text === "0.20")) {
+    Object.assign(cell, line(cell.text, cell.bounds!.top - 24, 740));
+  }
+  native.lines[native.lines.indexOf(vat) + 1] = line("3.58", top - 8, 460);
+  const column = reconstructAndroidPriceColumn(native);
+  assert.ok(column?.reviewable);
+  const draft = buildAndroidColumnReview(column.result, column.priceColumn, "test", "2026-01-01T12:00:00Z");
+  assert.equal(draft.lines[0]!.rawText, "#Oil 75CL");
+  assert.equal(draft.lines[0]!.sourceRegion?.price?.x, 0.74);
+  const crowded = structuredClone(native);
+  crowded.lines[3]!.elements[2]!.bounds!.left = 175;
+  assert.equal(reconstructAndroidPriceColumn(crowded), undefined);
+  vat.corners = null;
+  assert.equal(reconstructAndroidPriceColumn(native), undefined);
+});
