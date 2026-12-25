@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { readAndroidSavings, readAndroidItemPairs, readAndroidReceiptTotal, requiresTotalLayout, taggedEuroColumn } from "../androidReceiptTotal.js";
+import { readAndroidPaymentEvidence, readAndroidSavings, readAndroidItemPairs, readAndroidReceiptTotal, requiresTotalLayout, taggedEuroColumn } from "../androidReceiptTotal.js";
 import { reconstructAndroidPriceColumn } from "../androidPriceColumn.js";
 import type { NativeReceiptOcrResult } from "../receiptOcr.js";
 
@@ -646,4 +646,36 @@ test("v11 requires a complete counted euro block, independent payment and unambi
   const conflicting = structuredClone(lines);
   conflicting[4]!.elements[0]!.text = "2,44";
   assert.equal(reconstructAndroidPriceColumn(page(...conflicting)), undefined);
+});
+
+test("payment comparison returns photo rows across languages without creating a column", () => {
+  for (const [label, tender] of [
+    ["YHTEENSÄ", "Korttimaksu"], ["Total CHF", "Visa"], ["Total", "Tarjetas"],
+    ["TOTALE COMPLESSIV0", "Pagamento elettronico"], ["Zu zahlen", "Kreditkarte"],
+    ["RESTE A PAYER", "CARTE"], ["TO TA L", "Debit Card"],
+  ]) {
+    const native = page(box(label!, 540, 80), box("14,00", 565, 750), box(tender!, 650, 80), box("14.00", 674, 750));
+    const original = structuredClone(native);
+    const evidence = readAndroidPaymentEvidence(native);
+    assert.deepEqual(evidence?.map(p => [p.name.text, p.price.text]), [[label, "14,00"], [tender, "14.00"]]);
+    assert.equal(reconstructAndroidPriceColumn(native, 20), undefined);
+    assert.deepEqual(native, original);
+  }
+});
+
+test("payment rows must be unique, compatible and agree with any separate amount due", () => {
+  const receipt = page(box("AMOUNT DUE", 420, 80), box("2.50", 420, 750), box("TOT AL", 510, 80),
+    box("2.50", 510, 750), box("Debit Card", 630, 80), box("$ 2.50", 630, 750));
+  assert.equal(readAndroidPaymentEvidence(receipt)?.length, 2);
+  for (const [index, cell] of [
+    [1, box("2.49", 420, 750)], [3, box("€2.50", 510, 750)], [3, box("2.50", 540, 750)],
+    [4, box("CASH", 630, 80)], [5, box("$ 2.51", 630, 750)], [5, box("2.50", 630, 340)],
+  ] as const) {
+    const changed = structuredClone(receipt);
+    changed.lines[index] = cell;
+    assert.equal(readAndroidPaymentEvidence(changed), undefined);
+  }
+  for (const extra of [box("2.50", 625, 520), box("TOTAL", 720, 80), box("CHANGE", 720, 80), box("Visa", 880, 80)]) {
+    assert.equal(readAndroidPaymentEvidence(page(...receipt.lines, extra)), undefined);
+  }
 });

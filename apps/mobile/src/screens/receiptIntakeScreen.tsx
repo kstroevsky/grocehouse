@@ -111,7 +111,7 @@ export function ReceiptIntakeScreen(props: {
             ) : <Text style={styles.warningText}>The local image is unavailable. Manual recovery will use the retained server copy if it is still available.</Text>}
             <ManualPurchaseForm disabled={props.busy || !props.databaseReady} cancelDisabled={props.busy}
               purchaseDay={recovery.purchaseDay} nonEuroMarker={recovery.nonEuroMarker}
-              guide={props.sourceAvailable && (recovery.rows.length || recovery.savings) ? { uri: props.session.source_uri, ...recovery } : undefined}
+              guide={props.sourceAvailable && (recovery.rows.length || recovery.savings || recovery.payment) ? { uri: props.session.source_uri, ...recovery } : undefined}
               onSubmit={props.onSubmitManual} onCancel={() => setRecovery(null)} />
           </>
         ) : props.session ? (

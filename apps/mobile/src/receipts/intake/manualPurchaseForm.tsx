@@ -89,6 +89,7 @@ export function ManualPurchaseForm(props: {
   const [purchasedAt, setPurchasedAt] = useState(() => props.purchaseDay ? props.purchaseDay + " " : localPurchaseDateTime(new Date()));
   const [printedTotal, setPrintedTotal] = useState("");
   const [lines, setLines] = useState<Entry[]>(() => [emptyLine(0, !!props.guide)]);
+  const [showPayment, setShowPayment] = useState(false);
   const [showSavings, setShowSavings] = useState(false);
   const [guideItem, setGuideItem] = useState<number | null>(0);
   const [matchIndex, setMatchIndex] = useState(0);
@@ -136,6 +137,15 @@ export function ManualPurchaseForm(props: {
       <Text style={styles.label}>Paid total (EUR, optional for draft)</Text>
       <TextInput accessibilityLabel="Paid total" style={styles.amountInput} keyboardType="decimal-pad" value={printedTotal} onChangeText={setPrintedTotal} editable={!props.disabled} />
       <Text style={styles.note}>Enter the actual payment total if available. A total is required to complete the purchase in review.</Text>
+      {props.guide?.payment ? (
+        <View>
+          <Button secondary label={showPayment ? "Hide payment rows" : "Compare total and payment"}
+            onPress={() => setShowPayment(!showPayment)} />
+          {showPayment ? props.guide.payment.map(strip => (
+            <ReceiptPriceStrip key={strip.sequence} uri={props.guide!.uri} line={strip} />
+          )) : null}
+        </View>
+      ) : null}
       {props.guide?.missingTotal ? (
         <Text style={styles.warningText}>No verified total. These matches may omit items. Check each row and the total on the original receipt.</Text>
       ) : null}

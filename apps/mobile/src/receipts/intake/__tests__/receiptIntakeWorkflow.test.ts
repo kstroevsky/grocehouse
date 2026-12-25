@@ -1086,3 +1086,23 @@ async function checkSavedRecovery(missingTotal: boolean, text?: string, marker?:
   assert.deepEqual(h.calls.enqueued, []);
   assert.deepEqual(h.calls.replayed, []);
 }
+
+test("payment evidence exposes only original photo regions after a matching failed intake", async () => {
+  const native = nativeReceiptResult();
+  native.lines = ["Total CHF", "44.80", "Visa", "44,80", "Total en EUR", "49.78"].map((text, i) => {
+    const left = i % 2 ? 750 : 100, top = 1200 + Math.floor(i / 2) * 90;
+    return { id: String(i), text, confidence: 1, corners: null, elements: [],
+      bounds: { left, top, right: left + 150, bottom: top + 50 } };
+  });
+  const { workflow, intake } = savedRecovery(native);
+  const result = await workflow.checkManualRecovery();
+  assert.equal(result?.nonEuroMarker, "CHF");
+  assert.deepEqual(result?.rows, []);
+  assert.deepEqual(result?.payment?.map(strip => strip.rawText), ["Total CHF", "Visa"]);
+  for (const strip of result?.payment ?? []) {
+    assert.deepEqual(Object.keys(strip).sort(), ["rawText", "sequence", "sourceRegion"]);
+    assert.equal(strip.sourceRegion?.price?.x, 0.75);
+  }
+  intake.nativeFingerprint = "b".repeat(64);
+  assert.equal((await workflow.checkManualRecovery())?.payment, undefined);
+});

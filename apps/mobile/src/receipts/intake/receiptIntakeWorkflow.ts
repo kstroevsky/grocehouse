@@ -1,6 +1,6 @@
 import type { ReceiptLineCandidate } from "@groceries/domain";
 import { ReceiptIntakePendingError, type ReviewDraft, type ReceiptIntakeStatus } from "../../api";
-import { androidReceiptObservationSubmissionSchema, nativeReceiptCommandSchema, readAndroidItemPairs, readAndroidReceiptTotal, readAndroidSavings, readKilogramRows } from "@groceries/contracts";
+import { androidReceiptObservationSubmissionSchema, nativeReceiptCommandSchema, readAndroidItemPairs, readAndroidPaymentEvidence, readAndroidReceiptTotal, readAndroidSavings, readKilogramRows } from "@groceries/contracts";
 import type { RecoveryCropRegion } from "./recoveryCrop";
 import type { NativeReceiptOcrResult } from "../../../modules/receipt-ocr/src/ReceiptOcr.types";
 import type {
@@ -24,6 +24,7 @@ function nonEuroMarker(lines: readonly { text: string }[]) {
     if (header) return header[1];
     const symbol = /(?:^|[\s:@/(-])([£$])\s*\d+[.,]\d{2}\b/.exec(value);
     if (symbol) return symbol[1];
+    if (/^TOTAL CHF:?$/i.test(value)) return "CHF";
     const code = /\b(GBP|PLN|SEK|DKK|NOK|CHF|USD|CAD|AUD|CZK|RON|HUF|BGN)\b/.exec(value);
     if (!code) continue;
     const before = value.slice(0, code.index).trim();
@@ -86,7 +87,13 @@ function recoveryEvidence(session: ReceiptSessionRow, image: OutboxRecord, intak
   const savings = readAndroidSavings(native);
   const check: ManualRecoveryCheck = { purchaseDay: saved.purchasedAt.slice(0, 10), rows };
   if (marker) check.nonEuroMarker = marker;
-  if (rows.length && !readAndroidReceiptTotal(native, "preview")) check.missingTotal = true;
+  const payment = readAndroidPaymentEvidence(native);
+  if (payment) {
+    check.payment = payment.map(({ name, price }, index) => ({
+      sequence: index + 1, rawText: name.text,
+      sourceRegion: { ...region(name.bounds), price: region(price.bounds) },
+    }));
+  } else if (rows.length && !readAndroidReceiptTotal(native, "preview")) check.missingTotal = true;
   if (savings) {
     const evidence = savings.kind === "basket"
       ? [savings.gross, ...savings.reductions, savings.paid]
@@ -107,6 +114,7 @@ type RecoveryStrip = Pick<ReceiptLineCandidate, "sequence" | "rawText" | "source
 export interface ManualRecoveryCheck {
   purchaseDay?: string;
   missingTotal?: boolean;
+  payment?: RecoveryStrip[];
   nonEuroMarker?: string;
   savings?: { kind: "basket" | "stack"; strips: RecoveryStrip[] };
   rows: (RecoveryStrip & { unclearPrice: boolean; checkQuantity?: boolean; weightRegion?: RecoveryCropRegion; discount?: RecoveryStrip })[];

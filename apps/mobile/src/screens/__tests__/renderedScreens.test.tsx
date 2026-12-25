@@ -6129,3 +6129,32 @@ test("basket savings remain separate from item fields and never default a produc
     expect(submit).not.toHaveBeenCalled();
   } finally { size.mockRestore(); }
 });
+
+test("payment comparison works without product matches and leaves manual entry blank", async () => {
+  const size = jest.spyOn(Image, "getSize").mockImplementation(async () => ({ width: 1000, height: 1600 }));
+  const payment = ["Total CHF", "Visa"].map((rawText, i) => {
+    const box = { page: 0, x: 0.1, y: 0.5 + i * 0.12, width: 0.32, height: 0.03 };
+    return { rawText, sequence: i + 1, sourceRegion: { ...box, price: { ...box, x: 0.75, width: 0.12 } } };
+  });
+  const submit = jest.fn();
+  try {
+    render(<ReceiptIntakeScreen session={receiptSessionForRender()} sourceAvailable busy={false} databaseReady
+      message={null} error={null} onAnalyze={jest.fn()} onChooseImage={jest.fn()} onTakePhoto={jest.fn()}
+      onSubmitManual={submit} onRetryManual={jest.fn()} onRestoreSource={jest.fn()} onBack={jest.fn()}
+      onCheckManualRecovery={async () => ({ rows: [], nonEuroMarker: "CHF", payment })} />);
+    await act(async () => fireEvent.press(screen.getByText("Enter failed receipt manually")));
+    await act(async () => fireEvent.press(screen.getByText("Compare total and payment")));
+    expect(screen.getByText(/receipt may show CHF/)).toBeTruthy();
+    for (const image of screen.getAllByText("Loading receipt image…")) {
+      fireEvent(image, "layout", { nativeEvent: { layout: { width: 310 } } });
+    }
+    for (const strip of payment) {
+      fireEvent(screen.getByLabelText(`Receipt image for row ${strip.sequence}, ${strip.rawText}`), "load");
+    }
+    fireEvent.press(screen.getByText("Hide payment rows"));
+    for (const field of ["Item 1 name", "Item 1 quantity", "Item 1 paid amount", "Paid total"]) {
+      expect(screen.getByLabelText(field)).toHaveProp("value", "");
+    }
+    expect(submit).not.toHaveBeenCalled();
+  } finally { size.mockRestore(); }
+});

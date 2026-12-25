@@ -28,6 +28,52 @@ function rightAmount(anchor: Located, lines: Located[]) {
   return values.length === 1 && consistent(values[0]!) ? values[0] : undefined;
 }
 
+// Source regions only. These rows can help a person locate the total even
+// when the item block is incomplete. Never use them as a draft or currency.
+const paymentLabel = /^(?:DEBIT CARD|CREDIT\/DEBIT|VISA|EFT|CARD|CARTE(?: CREDIT| BANCAIRE| BLEUE)?|CB(?: EMV| SANS CONTACT(?: VX)?)?|KARTE|KREDITKARTE|KARTENZAHLUNG(?: EUR)?|PAGAMENTO ELETTRONICO|TARJETAS|KORTTIMAKSU|KORTKOP|BANKPAS)$/;
+const summaryLabel = /^(?:AMOUNT DUE|RESTE A PAYER|TOTAL CHF|TOTALE COMPLESSIV[O0]|TOTAL(?: A PAYER)?|ZU ZAHLEN|SUMME|TOTAAL|YHTEENSA|ATT BETALA)$/;
+
+export function readAndroidPaymentEvidence(native: NativeReceiptOcrResult): { name: Located; price: Located }[] | undefined {
+  const lines = native.lines.filter(located);
+  if (lines.length !== native.lines.length) return;
+  const heading = (l: Located) => labelText(l).replace(/:$/, "").replace(/^T *O *T *A *L$/, "TOTAL");
+  const summaries = lines.filter(l => summaryLabel.test(heading(l))).sort((a, b) => center(a) - center(b));
+  const payments = lines.filter(l => paymentLabel.test(heading(l)));
+  const label = summaries.at(-1), card = payments[0];
+  if (!label || !card || payments.length !== 1 || summaries.length > 2
+    || center(summaries[0]!) < native.imageHeight * 0.3 || center(card) <= label.bounds.bottom
+    || center(card) - center(label) > 8 * Math.max(height(label), height(card))) return;
+  const markers = new Set<string>();
+  function row(name: Located) {
+    if (!consistent(name) || name.bounds.left >= native.imageWidth / 2) return;
+    const values = lines.filter(l => l.bounds.left > name.bounds.right && /\d/.test(l.text)
+      && Math.abs(center(l) - center(name)) < Math.min(height(l), height(name)));
+    const price = values[0];
+    if (values.length !== 1 || !price || price.bounds.left <= native.imageWidth / 2 || !consistent(price)
+      || lines.some(l => l !== name && l !== price && sameRow(l, price))) return;
+    const match = /^(?:([€£$]) ?)?(\d{1,5})[.,](\d{2})(?: ?(€|EUR|CHF))?$/.exec(price.text);
+    if (!match || (match[1] && match[4])) return;
+    const marker = match[1] ?? match[4];
+    if (marker) markers.add(marker === "€" ? "EUR" : marker);
+    return { name, price, minor: Number(match[2] + match[3]!), shift: center(price) - center(name) };
+  }
+  const total = row(label), paid = row(card);
+  if (!total?.minor || !paid || total.minor !== paid.minor || center(paid.price) <= total.price.bounds.bottom
+    || Math.abs(total.price.bounds.right - paid.price.bounds.right) > 2 * height(total.price)
+    || Math.abs(total.shift - paid.shift) > Math.min(height(total.price), height(paid.price)) / 2) return;
+  if (summaries.length === 2) {
+    const first = row(summaries[0]!);
+    if (!first || first.minor !== total.minor || first.price === total.price
+      || !/^(?:AMOUNT DUE TOTAL|TOTAL RESTE A PAYER)$/.test(heading(first.name) + " " + heading(label))) return;
+  }
+  if (heading(label) === "TOTAL CHF") markers.add("CHF");
+  if (heading(card).endsWith(" EUR")) markers.add("EUR");
+  if (lines.some(l => !summaries.includes(l) && (totalLabel.test(labelText(l)) || previewLabel.test(labelText(l))))) return;
+  if (markers.size > 1 || lines.some(l => /^(?:CASH|CHANGE|REFUND|CREDIT NOTE|VOUCHER|REMISE|RENDU|RUECKGELD)\b/.test(heading(l))
+    && center(l) >= center(label))) return;
+  return [{ name: label, price: total.price }, { name: card, price: paid.price }];
+}
+
 const amountDue = /^MONTANT DU:?$/;
 const euroTaggedPrice = /^(\d{1,5})[.,](\d{2}) EUR [AB]$/;
 
