@@ -1,3 +1,5 @@
+import { kitchenDay, needsDateCheck } from "@groceries/domain";
+import { useKitchenDay } from "../inventory/useKitchenDay";
 import { useEffect, useRef, useState } from "react";
 import { normalizeGtin } from "@groceries/contracts";
 import type { Unit } from "@groceries/domain";
@@ -33,15 +35,9 @@ interface PantryBalance {
   expiringSoonLots: number;
 }
 
-function localDateKey(date: Date): string {
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
-}
-
-function recordedPantryBalances(pantry: readonly PantryItem[]): Map<string, PantryBalance> {
+function recordedPantryBalances(pantry: readonly PantryItem[], localToday: string): Map<string, PantryBalance> {
   const balances = new Map<string, PantryBalance>();
-  const now = new Date();
-  const localToday = localDateKey(now);
-  const expirySoonLimit = localDateKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() + 7));
+  const expirySoonLimit = kitchenDay(new Date(localToday + "T12:00:00Z"), 7);
 
   for (const item of pantry) {
     if (!Number.isFinite(item.remaining) || item.remaining <= 0) continue;
@@ -57,7 +53,7 @@ function recordedPantryBalances(pantry: readonly PantryItem[]): Map<string, Pant
     balance.totals[item.unit] = next;
     if (item.freshnessAssessment?.assessment === "spoiled") {
       balance.spoiledLots += 1;
-    } else if (item.effectiveExpiry?.date && item.effectiveExpiry.date < localToday) {
+    } else if (needsDateCheck(item, localToday)) {
       balance.pastExpiryLots += 1;
     } else {
       if (item.effectiveExpiry?.date && item.effectiveExpiry.date <= expirySoonLimit) {
@@ -71,7 +67,8 @@ function recordedPantryBalances(pantry: readonly PantryItem[]): Map<string, Pant
 }
 
 function pantryCoverage(intent: ShoppingIntent, balance?: PantryBalance): { label: string; sufficient: boolean } | null {
-  if (!balance || !intent.quantity || intent.quantityStatus === "incomplete") return null;
+  // A recipe request already represents the gap after applying the recorded stock.
+  if (intent.origin.kind === "recipe" || !balance || !intent.quantity || intent.quantityStatus === "incomplete") return null;
 
   const { value, unit } = intent.quantity;
   const baseUnit: PantryItem["unit"] = unit === "kg" ? "g" : unit === "l" ? "ml" : unit;
@@ -160,6 +157,65 @@ function shoppingOriginLabel(kind: ShoppingIntent["origin"]["kind"]): string {
   if (kind === "recipe") return "Recipe plan";
   if (kind === "minimum_stock") return "Minimum stock";
   return "Stock depletion";
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isPositive(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0;
+}
+
+function isAmount(value: unknown): value is NonNullable<ShoppingIntent["quantity"]> {
+  return isRecord(value) && isPositive(value.value) && shoppingUnits.some((unit) => unit === value.unit);
+}
+
+function isQuantityStatus(value: unknown): value is ShoppingIntent["quantityStatus"] {
+  return value === "exact" || value === "estimated" || value === "incomplete";
+}
+
+function recipeContributionLabel(entry: unknown, intent: ShoppingIntent): string | null {
+  if (!isRecord(entry) || entry.productId !== intent.productId) return null;
+  const { recipe, servings, scale, ingredientPath, availability, shoppingConversion } = entry;
+  if (!isRecord(recipe) || typeof recipe.id !== "string" || !recipe.id.trim()
+    || !isPositive(recipe.version) || !Number.isInteger(recipe.version)
+    || !isPositive(servings) || !isPositive(scale)
+    || !Array.isArray(ingredientPath) || !ingredientPath.length
+    || !ingredientPath.every((part) => typeof part === "string" && part.trim())
+    || !isRecord(availability) || !isQuantityStatus(availability.status)) return null;
+
+  const source = `${recipe.id} v${recipe.version} · ${servings} serving${servings === 1 ? "" : "s"} · ${scale}× · ${ingredientPath.join(" › ")}`;
+  const missing = availability.missing;
+  if (missing === null && shoppingConversion === null) return `${source} · Shortage unknown · incomplete`;
+  if (!isAmount(missing) || !isRecord(shoppingConversion) || !isQuantityStatus(shoppingConversion.status)) return null;
+
+  const { output, status } = shoppingConversion;
+  const gap = quantity(missing.value, missing.unit);
+  if (output == null && status === "incomplete") return `${source} · ${gap} · incomplete`;
+  if (!isAmount(output) || output.unit !== intent.unit) return null;
+  const converted = output.unit === missing.unit ? "" : ` → ${quantity(output.value, output.unit)}`;
+  const uncertainty = [availability.status, status].includes("incomplete") ? " · incomplete"
+    : [availability.status, status].includes("estimated") ? " · estimated" : "";
+  return `${source} · ${gap}${converted}${uncertainty}`;
+}
+
+function RecipeShortages({ intent }: { intent: ShoppingIntent }) {
+  const { contributions } = intent.origin;
+  if (!Array.isArray(contributions) || !contributions.length) return null;
+  const labels = contributions.map((entry) => recipeContributionLabel(entry, intent));
+  if (labels.includes(null)) return null;
+  return (
+    <>
+      {labels.length > 1 ? (
+        <>
+          <Text style={styles.strong}>Sum of separately added shortages</Text>
+          <Text style={styles.note}>Recipes can share the same stock. Cooking them together may require more.</Text>
+        </>
+      ) : null}
+      {labels.map((label, index) => <Text key={index} style={styles.note}>{label}</Text>)}
+    </>
+  );
 }
 
 function resolvedShoppingLabel(resolution: ShoppingIntent["resolution"]): string {
@@ -437,6 +493,7 @@ function ShoppingIntentCard(props: {
       {coverage ? <Text style={styles.note}>{coverage.label}</Text> : null}
       {manualGap ? <Text style={styles.note}>{manualGap}</Text> : null}
       <Text style={styles.note}>Source · {shoppingOriginLabel(intent.origin.kind)}</Text>
+      {intent.origin.kind === "recipe" ? <RecipeShortages intent={intent} /> : null}
       {props.lastPaid ? (
         <Text style={styles.note}>
           Last receipt-paid · {euro(props.lastPaid.paidMinor)} for {priceBasisLabel(props.lastPaid)}
@@ -710,7 +767,7 @@ export function RestockScreen(props: {
   const normalizedSearch = newProductName.toLocaleLowerCase();
   const isFullBarcode = /^(?:\d{8}|\d{12,14})$/.test(newProductName);
   const normalizedListFilter = listFilter.trim().toLocaleLowerCase();
-  const pantryBalances = recordedPantryBalances(props.pantry);
+  const pantryBalances = recordedPantryBalances(props.pantry, useKitchenDay());
   const filteredIntents = props.intents.filter((intent) => (
     (listSource === "all" || (intent.origin.kind === "explicit_user") === (listSource === "manual"))
     && (!withoutRecordedStock || !pantryBalances.has(intent.productId))

@@ -1730,6 +1730,63 @@ test("Shopping identifies pantry lots expiring in seven local calendar days with
   expect(props.onAddProduct).not.toHaveBeenCalled();
 });
 
+test("Shopping explains separate recipe shortages without recalculating their sum or counting paths as meals", () => {
+  const props = baseProps();
+  const milk = {
+    productId: intent.productId, recipe: { id: "pancakes", version: 2 }, servings: 3, scale: 1.5,
+    ingredientPath: ["batter", "milk"],
+    availability: { status: "exact", missing: { value: 100, unit: "ml" } },
+    shoppingConversion: { status: "exact", output: { value: 0.1, unit: "l" } },
+  };
+  const request: ShoppingIntent = {
+    ...intent, quantity: { value: 0.2, unit: "l" }, unit: "l", quantityStatus: "estimated",
+    origin: { kind: "recipe", contributions: [
+      milk,
+      { ...milk, ingredientPath: ["sauce", "milk"], availability: { ...milk.availability, status: "estimated" } },
+    ] },
+  };
+  const stock: PantryItem[] = [{ ...pantry[0]!, remaining: 200, acquired: 200, unit: "ml" }];
+  const view = render(<RestockScreen {...props} intents={[request]} pantry={stock} />);
+  expect(screen.getByText("Need 0.2 l")).toBeTruthy();
+  expect(screen.getByText("Sum of separately added shortages")).toBeTruthy();
+  expect(screen.queryByText(/^Potential coverage/)).toBeNull();
+  expect(screen.getByText(/recipes can share the same stock/i)).toBeTruthy();
+  expect(screen.getByText("pancakes v2 · 3 servings · 1.5× · batter › milk · 100 ml → 0.1 l")).toBeTruthy();
+  expect(screen.getByText("pancakes v2 · 3 servings · 1.5× · sauce › milk · 100 ml → 0.1 l · estimated")).toBeTruthy();
+  expect(screen.getByText("Quantity status · estimated")).toBeTruthy();
+  expect(screen.queryByText(/2 (meals|recipes)/i)).toBeNull();
+
+  const soup = { ...milk, recipe: { id: "soup", version: 1 }, ingredientPath: ["milk"] };
+  view.rerender(<RestockScreen {...props} intents={[{
+    ...request, origin: { kind: "recipe", contributions: [milk, soup] },
+  }]} />);
+  expect(screen.getByText(/soup v1 · 3 servings/)).toBeTruthy();
+  expect(screen.getByText(/pancakes v2 · 3 servings/)).toBeTruthy();
+  expect(screen.getByText("Need 0.2 l")).toBeTruthy();
+  expect(props.onResolve).not.toHaveBeenCalled();
+  expect(props.onEdit).not.toHaveBeenCalled();
+});
+
+test("Shopping shows an incomplete single recipe gap and falls back to the recorded row for malformed detail", () => {
+  const props = baseProps();
+  const gap = {
+    productId: intent.productId, recipe: { id: "cake", version: 1 }, servings: 1, scale: 1,
+    ingredientPath: ["milk"], availability: { status: "exact", missing: { value: 1, unit: "piece" } },
+    shoppingConversion: { status: "incomplete", output: null },
+  };
+  const view = render(<RestockScreen {...props} intents={[{
+    ...intent, quantity: null, unit: "l", quantityStatus: "incomplete", origin: { kind: "recipe", contributions: [gap] },
+  }]} />);
+  expect(screen.getByText("cake v1 · 1 serving · 1× · milk · 1× · incomplete")).toBeTruthy();
+  expect(screen.queryByText("Sum of separately added shortages")).toBeNull();
+  for (const contributions of [null, {}, [null], [gap, { ...gap, ingredientPath: [{}] }], [{ ...gap, productId: "other" }]]) {
+    view.rerender(<RestockScreen {...props} intents={[{ ...intent, origin: { kind: "recipe", contributions } }]} />);
+    expect(screen.getByText("Need 3×")).toBeTruthy();
+    expect(screen.getByText("Source · Recipe plan")).toBeTruthy();
+    expect(screen.queryByText(/cake v1|Sum of separately added shortages/)).toBeNull();
+  }
+});
+
 test("Shopping compares deliberate exact requests with compatible recorded stock without rewriting derived needs", () => {
   const props = baseProps();
   const flour: ShoppingIntent = {
@@ -1747,7 +1804,8 @@ test("Shopping compares deliberate exact requests with compatible recorded stock
   const view = render(<RestockScreen {...props} intents={[flour, recipe]} pantry={stock} />);
 
   expect(screen.getByText("Recorded gap · 750 g not covered by unflagged pantry stock · verify quantity and freshness")).toBeTruthy();
-  expect(screen.getAllByText(/Potential coverage · 500 g unflagged/)).toHaveLength(2);
+  // The recipe amount is already a shortage. Comparing it with the same stock counts it twice.
+  expect(screen.getAllByText(/Potential coverage · 500 g unflagged/)).toHaveLength(1);
 
   view.rerender(<RestockScreen {...props} intents={[flour, recipe]} pantry={[
     ...stock, { ...stock[0]!, lotId: "unconverted-flour-pieces", unit: "piece", remaining: 1 },

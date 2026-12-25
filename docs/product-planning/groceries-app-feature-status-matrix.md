@@ -8,6 +8,12 @@ Implementation status recheck · 2026-11-27 · repository baseline `138c55b`. [R
 
 This document merges the earlier **already implemented**, **planned**, **rejected**, and **not decided yet** lists into one shared taxonomy. Every status uses the same macro-feature categories so a feature can be located by product area first and implementation status second.
 
+### Kitchen implementation update · 2026-12-25
+
+Kitchen opens saved recipes by product or selected lot. Cook distinguishes exact coverage, uncertain evidence and shortfalls, prioritizes actual use-soon draws within exact options and retains successful previews when others fail. Shopping explains separate recipe contributions without combining their stock pools. See [review and replay rules](../API_AND_SYNC.md#kitchen-evidence-and-cooking-retries).
+
+The two-member dinner, real shelf corrections, effort comparison and household acceptance remain open. Combined meal planning, typed date corrections and automatic substitutions are deferred.
+
 ## Status rules
 
 - **Already implemented** records an observed implementation layer. **Mobile + API** identifies a wired app path. **API foundation** identifies behavior available through the server without a complete mobile workflow. **Partial** identifies a shipped slice with a remaining requirement. Device, provider and household acceptance are separate evidence.
