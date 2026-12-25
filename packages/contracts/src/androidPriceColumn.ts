@@ -160,9 +160,9 @@ export function requiresTaggedEuroColumn(lines: NativeReceiptOcrLine[]) {
       || (lines.some(l => /^Posten: \d+$/i.test(l.text.trim())) && lines.some(l => /^Bar$/i.test(l.text.trim()))));
 }
 
-export function reconstructAndroidPriceColumn(native: NativeReceiptOcrResult, version: 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 = 15) {
+export function reconstructAndroidPriceColumn(native: NativeReceiptOcrResult, version: 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 = 16) {
   const layout = version >= 13 && euroTableLayout(native.lines, version);
-  if (layout) return internationalEuroColumn(native, layout);
+  if (layout) return internationalEuroColumn(native, layout, version);
   if (version >= 11 && requiresCountedEuroColumn(native.lines)) return countedEuroColumn(native);
   const split = version >= 12 && hasSplitPieceCount(native.lines);
   const pieces = split ? prepareSplitPieces(native) : undefined;

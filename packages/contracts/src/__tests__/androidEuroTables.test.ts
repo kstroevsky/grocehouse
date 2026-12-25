@@ -192,3 +192,57 @@ test("counted tables reject shifts and extra evidence even if the printed sum st
     assert.equal(reconstructAndroidPriceColumn({ ...native, lines: native.lines.filter(l => l !== charge) }), undefined);
   }
 });
+
+const promotional = [
+  ["Designation", "MONTANT €"], ["Vendeur 6 GERANT"],
+  ["#Granola 375G", "4.99"], ["#Tomatoes", "1.25"], ["#Chocolate", "4.39"],
+  ["#**Milk 1L", "1.79"], ["(Prix Promot ion)"], ["AVANTAGE PRIX D'AMI 3%", "-0.32"],
+  ["TOTAL", "12.10"], ["CARTE CREDIT", "12.10"], ["(Payab le en titre restaurant 12.10)"],
+  ["Tva 1 5.50%", "11.47", "0.63"], ["Total Tva", "0.63"],
+  ["Ticket:1.1234 Le 20/02/2026 16h30 B123a"],
+];
+
+test("v16 includes the promoted charge once and excludes it from the loyalty base", () => {
+  const native = table(promotional);
+  const card = native.lines.find(l => l.text === "CARTE CREDIT")!;
+  card.elements[1]!.bounds!.bottom += 1;
+  native.lines.reverse();
+  const original = structuredClone(native);
+  assert.equal(reconstructAndroidPriceColumn(native, 15), undefined);
+  const column = reconstructAndroidPriceColumn(native, 16);
+  assert.ok(column?.reviewable && "storeName" in column);
+  assert.equal(column.storeName, "Unknown store");
+  const draft = buildAndroidColumnReview(column.result, column.priceColumn, "test", "2026-01-01T12:00:00Z");
+  assert.deepEqual(draft.lines.map(l => [l.role, l.paidAmount.minor]),
+    [["stock", 499], ["stock", 125], ["stock", 439], ["stock", 179], ["discount", -32]]);
+  assert.equal(draft.lines[3]!.rawText, "#**Milk 1L");
+  assert.equal(draft.lines[4]!.productId, undefined);
+  assert.equal(draft.printedTotal?.minor, 1210);
+  assert.deepEqual(native, original);
+  card.elements[1]!.bounds!.bottom += 1;
+  assert.equal(reconstructAndroidPriceColumn(native), undefined);
+  const price = table(promotional);
+  price.lines.find(l => l.text === "1.79")!.elements[0]!.bounds!.bottom += 1;
+  assert.equal(reconstructAndroidPriceColumn(price), undefined);
+});
+
+test("v16 rejects unpaired promotion flags, ambiguous savings and altered evidence", () => {
+  for (const [from, to] of [
+    ["#**Milk 1L", "#Milk 1L"], ["#Tomatoes", "#*Tomatoes"], ["#**Milk 1L", "#**Consigne"],
+    ["(Prix Promot ion)", "(Prix Promotion 0.30)"], ["AVANTAGE PRIX D'AMI 3%", "AVANTAGE PRIX D'AMI 4%"],
+    ["-0.32", "0.32"], ["0.63", "0.64"], ["(Payab le en titre restaurant 12.10)", "(Payable en titre restaurant 12.42)"],
+  ]) {
+    const changed = table(promotional.map(row => row.map(word => word === from ? to! : word)));
+    assert.equal(reconstructAndroidPriceColumn(changed), undefined, from);
+  }
+  const moved = structuredClone(promotional);
+  moved.splice(4, 0, ...moved.splice(6, 1));
+  assert.equal(reconstructAndroidPriceColumn(table(moved)), undefined);
+  assert.equal(reconstructAndroidPriceColumn(table(promotional.filter((_, i) => i !== 6))), undefined);
+  // All totals and payment still balance, but 3% of the eligible €10.43
+  // would be €0.31. Do not locate the promotion by matching the grand total.
+  const balanced = structuredClone(promotional);
+  balanced[4]![1] = "4.19";
+  balanced[5]![1] = "1.99";
+  assert.equal(reconstructAndroidPriceColumn(table(balanced)), undefined);
+});

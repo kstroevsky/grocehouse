@@ -2077,3 +2077,51 @@ The device harness APK SHA-256 was
 `41ad8a850d6335395c3d6127f5b52f64724b281291d1d216ca434ce0a940d8f9`.
 The ordinary-entry ARM64 QA build passed with SHA-256
 `d52d85562bd3cc1d2ed12e84d0f1ba3d76af0b8ff51deb8a08fd5785610fa8f8`. It was not installed.
+
+## Loyalty discount excluding a promotional product, December 25
+
+Replayed the same 798 variants of 521 development proof records
+across 66 countries. Reserved evaluation files were excluded.
+Version 15 reproduced all baseline records. Version 16 changed one
+higher-resolution French photo. Its thumbnail stayed in manual recovery.
+
+| Submission | Review drafts | Manual recovery | Blocked before submission |
+| --- | ---: | ---: | ---: |
+| Version 15 | 16 | 755 | 27 |
+| Version 16 | 17 | 754 | 27 |
+
+The photo showed €4.99, €1.25, €4.39 and €1.79. The last product had
+a promotion marker and a separate unpriced note. The printed 3%
+reduction of €0.32 matched the eligible €10.63. Applying it to the full
+€12.42 would have given €0.37. The signed charges totaled €12.10,
+matching the card payment and €11.47 net plus €0.63 VAT.
+
+The OCR split words in the note and voucher eligibility label. One
+word in the non-monetary card label extended one pixel below its
+parent. Tests verified that this tolerance does not apply to a price
+or a two-pixel overflow. A moved or missing note, multiple markers,
+a changed eligibility amount and a balanced basket with the wrong
+percentage base all failed. The API rejected unreviewed confirmation
+for omitted, partial and complete selections.
+
+### Mi A3, Android 11
+
+The isolated harness supplied the same JPEG instead of opening the
+gallery. The phone recognized the four product prices and a separate
+−€0.32 discount. The source digest matched. The temporary API recorded
+one draft, five held prices, four unknown purchase quantities, no
+purchases and no stock lots. The store remained unknown and the OCR
+labels included abbreviations and promotion marks.
+
+On the phone, Match exposed saved products, barcode lookup and the
+Open Food Facts search field. No receipt text was sent to an external
+provider. The unknown-store warning was added after the device check
+and tested in the rendered screen suite. Separate API tests covered
+retailer matching and rejection history, barcode validation, catalog
+search and exact web enrichment with controlled provider responses.
+The test package, temporary API and forwarding rule were removed.
+
+The device harness APK SHA-256 was
+`5b11138b93f06cc177c8a80c28326f7d772d37b9f2f56ad7ca38a4fa93536e02`.
+The ordinary-entry ARM64 QA build passed with SHA-256
+`0b739307fac57c4e14eb486b8f202cc652e2f04b67f3b82a04573b80cac43b73`. It was not installed.

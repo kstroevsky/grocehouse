@@ -13,8 +13,12 @@ const cents = (text: string) => Number(text.replace(/[.,]/, ""));
 
 // Pair the entire table in print order. Require agreement with both the
 // original boxes and projected baselines before consulting any totals.
-function rowsOfTwo(lines: Line[], width: number) {
-  if (!lines.length || lines.length % 2 || !lines.every(alignedTokens)) return;
+function rowsOfTwo(lines: Line[], width: number, cardLabel?: Line) {
+  // A tilted card label can extend one pixel past its line box. Check
+  // containment on a copy only for this non-monetary label.
+  if (!lines.length || lines.length % 2 || !lines.every(l => l === cardLabel && l.text === "CARTE CREDIT"
+    ? alignedTokens({ ...l, bounds: { ...l.bounds, bottom: l.bounds.bottom + 1 } })
+    : alignedTokens(l))) return;
   const rows: { name: Line; price: Line }[] = [];
   for (let i = 0; i < lines.length; i += 2) {
     const [name, price] = lines.slice(i, i + 2).sort(byLeft);
@@ -106,15 +110,17 @@ function italian(native: NativeReceiptOcrResult, lines: Line[]) {
 
 // A loyalty reduction is one negative basket row. Never allocate it to
 // either of two identical items, or infer its amount from the percentage.
-function french(native: NativeReceiptOcrResult, lines: Line[]) {
+function french(native: NativeReceiptOcrResult, lines: Line[], allowPromotion: boolean) {
   const start = lines.findIndex(l => /^D[EÉ]SIGNATION$/i.test(l.text));
   const end = lines.findIndex(l => l.text === "TOTAL");
   if (start < 0 || end < start + 9 || !cleanHeader(lines.slice(0, start))) return;
   const titles = lines.slice(start, start + 2).sort(byLeft);
   if (titles[1]?.text !== "MONTANT €" || titles[0]!.bounds.right >= titles[1].bounds.left || !sameRow(titles[0]!, titles[1])
     || !titles.every(alignedTokens) || !/^Vendeur \d+ \p{L}+$/iu.test(lines[start + 2]!.text)) return;
-  const items = rowsOfTwo(lines.slice(start + 3, end), native.imageWidth);
-  const footer = rowsOfTwo(lines.slice(end, end + 4), native.imageWidth);
+  const body = lines.slice(start + 3, end);
+  const note = allowPromotion ? body.find(l => /^\(Prix Promot ?ion\)$/i.test(l.text)) : undefined;
+  const items = rowsOfTwo(body.filter(l => l !== note), native.imageWidth);
+  const footer = rowsOfTwo(lines.slice(end, end + 4), native.imageWidth, note ? lines[end + 2] : undefined);
   if (!items || !footer || footer.length !== 2) return;
   const total = footer[0]!, card = footer[1]!;
   if (total.name.text !== "TOTAL" || card.name.text !== "CARTE CREDIT"
@@ -123,17 +129,37 @@ function french(native: NativeReceiptOcrResult, lines: Line[]) {
   const discount = items.at(-1)!;
   const rate = /^AVANTAGE PRIX D['’] ?AMI ([1-9]\d?)%$/.exec(discount.name.text);
   if (!rate || !/^-\d{1,5}[.,]\d{2}$/.test(discount.price.text)) return;
-  let gross = 0;
-  for (const { name, price } of items.slice(0, -1)) {
-    if (!name.text.startsWith("#") || !product(name) || !/^\d{1,5}[.,]\d{2}$/.test(price.text)
+  // A marked product and its unpriced note must agree. Keep the product
+  // charge in the basket but exclude it from the loyalty percentage base.
+  const marked = items.filter(({ name }) => /^#\*{1,2}\p{L}/u.test(name.text));
+  if (marked.length !== (note ? 1 : 0)) return;
+  const promo = marked[0];
+  if (note && promo) {
+    const next = items[items.indexOf(promo) + 1];
+    if (!next || !alignedTokens(note) || note.bounds.right >= native.imageWidth / 2
+      || Math.abs(note.bounds.left - promo.name.bounds.left) > height(note)
+      || center(note) <= Math.max(promo.name.bounds.bottom, promo.price.bounds.bottom)
+      || center(note) >= Math.min(next.name.bounds.top, next.price.bounds.top)
+      || center(note) - center(promo.name) > 2 * height(note)) return;
+  }
+  let gross = 0, eligibleGross = 0;
+  for (const item of items.slice(0, -1)) {
+    const { name, price } = item;
+    const label = item === promo ? derivedToken(name, name.text.replace(/^#\*{1,2}/, "#")) : name;
+    if (!label.text.startsWith("#") || !product(label) || !/^\d{1,5}[.,]\d{2}$/.test(price.text)
       || !cents(price.text)) return;
     gross += cents(price.text);
+    if (item !== promo) eligibleGross += cents(price.text);
   }
   const saving = -cents(discount.price.text), due = cents(total.price.text);
-  if (saving <= 0 || due <= 0 || gross - saving !== due || Math.abs(gross * Number(rate[1]) - saving * 100) >= 50) return;
+  if (saving <= 0 || due <= 0 || gross - saving !== due
+    || Math.abs(eligibleGross * Number(rate[1]) - saving * 100) >= 50
+    || (promo && Math.abs(gross * Number(rate[1]) - saving * 100) <= 50)) return;
 
   const tail = lines.slice(end + 4);
-  const eligible = /^\(Payable en titre restaurant (\d+[.,]\d{2})\)$/i.exec(tail[0]?.text ?? "");
+  const eligibilityText = tail[0]?.text ?? "";
+  const eligible = /^\(Payable en titre restaurant (\d+[.,]\d{2})\)$/i.exec(
+    note ? eligibilityText.replace("Payab le", "Payable") : eligibilityText);
   if (eligible) {
     if (!alignedTokens(tail[0]!) || cents(eligible[1]!) !== due) return;
     tail.shift();
@@ -147,7 +173,8 @@ function french(native: NativeReceiptOcrResult, lines: Line[]) {
     || cents(net.text) + cents(tax.text) !== due || summary?.name.text.toUpperCase() !== "TOTAL TVA"
     || Math.abs(cents(net.text) * cents(percent[1]!) - cents(tax.text) * 10000) >= 5000
     || tax.text !== summary.price.text || tail.slice(5).some(l =>
-      !/^Ticket:\d+\. ?\d+ Le \d{2}\/\d{2}\/\d{4} \d{2}h\d{2} B\d+$/.test(l.text)
+      !(note && /^Ticket:\d+\.\d+ Le \d{2}\/\d{2}\/\d{4} \d{2}h\d{2} B[a-z0-9]+$/i.test(l.text))
+      && !/^Ticket:\d+\. ?\d+ Le \d{2}\/\d{2}\/\d{4} \d{2}h\d{2} B\d+$/.test(l.text)
       && /€|\d[.,] ?\d{2}|\b(?:TOTAL|CARTE|TVA|EUR|REMISE|AVOIR)\b/i.test(l.text))) return;
 
   const derived = [
@@ -161,11 +188,11 @@ function french(native: NativeReceiptOcrResult, lines: Line[]) {
   return { ...column, storeName: branded ? "Bio C' Bon" : "Unknown store" };
 }
 
-export function internationalEuroColumn(native: NativeReceiptOcrResult, layout: "italian" | "french" | "dutch" | "departments" | "units" | "taxCode") {
+export function internationalEuroColumn(native: NativeReceiptOcrResult, layout: "italian" | "french" | "dutch" | "departments" | "units" | "taxCode", version: number) {
   const lines = native.lines.filter(located).sort((a, b) => center(a) - center(b) || byLeft(a, b));
   if (lines.length !== native.lines.length || lines.some(l => /[$£]|\b(?:USD|CHF|GBP|PLN|SEK|DKK|CAD|AUD)\b/i.test(l.text)
     || l.elements.map(e => e.text).join(" ") !== l.text)) return;
   if (layout === "units" || layout === "taxCode") return itemTable(native, lines, layout);
   if (layout === "dutch" || layout === "departments") return countedTable(native, lines, layout);
-  return layout === "italian" ? italian(native, lines) : french(native, lines);
+  return layout === "italian" ? italian(native, lines) : french(native, lines, version >= 16);
 }

@@ -944,14 +944,14 @@ test("v12 checks split piece calculations against the card payment and tax table
   assert.deepEqual(effects.rows[0], { purchases: 0, lots: 0 });
 });
 
-test("v13 and v14 hold international item prices and keep a basket reduction out of stock", async (t) => {
+test("international tables hold item prices and keep a basket reduction out of stock", async (t) => {
   const db = await createTestDatabase();
   const root = await mkdtemp(join(tmpdir(), "groceries-euro-table-"));
   const app = Fastify();
   t.after(async () => { await app.close(); await db.close(); await rm(root, { recursive: true, force: true }); });
   await app.register(multipart);
   registerP1Routes(app, db, createNodeP1RouteDependencies({ receiptMediaStore: createLocalReceiptMediaStore(root) }, {}, "linux"));
-  async function send(id: string, version: 12 | 13 | 14, rows: string[][]) {
+  async function send(id: string, version: 12 | 13 | 14 | 15 | 16, rows: string[][]) {
     const imageHeight = rows.length > 12 ? 1600 : 1000;
     const lines = rows.flatMap((cells, i) => cells.map((text, j) => {
       // The Italian tax tag takes one token width in the right-aligned column.
@@ -993,12 +993,20 @@ test("v13 and v14 hold international item prices and keep a basket reduction out
     ["NOMBRE D'ARTICLES : 3"], ["VENTILATION PAR TAUX TVA"], ["CODE TAUX TOT.HT", "T.V.A T.T.C"],
     ["6", "5.50%", "9.5924 0.5276 10.12"], ["TOTAL TVA", "9.5924 0.5276 10.12"],
   ];
+  const promotion = [
+    ["Designation", "MONTANT €"], ["Vendeur 6 GERANT"],
+    ["#Granola", "4.99"], ["#Tomatoes", "1.25"], ["#Chocolate", "4.39"],
+    ["#*Milk", "1.79"], ["(Prix Promotion)"], ["AVANTAGE PRIX D'AMI 3%", "-0.32"],
+    ["TOTAL", "12.10"], ["CARTE CREDIT", "12.10"],
+    ["Tva 1 5.50%", "11.47", "0.63"], ["Total Tva", "0.63"],
+  ];
   for (const [id, rows, expected, version, payment, total] of [
     ["fr", french, [195, 195, -12], 13, 6, 378], ["it", italian, [165, 79, 149], 13, 7, 393],
     ["nl", dutch, [1000, -80, 599, 1035], 14, 8, 2554],
     ["departments", departments, [300, 400, 312], 14, 10, 1012],
+    ["promotion", promotion, [499, 125, 439, 179, -32], 16, 9, 1210],
   ] as const) {
-    assert.equal((await send(id + "-old", version === 13 ? 12 : 13, rows)).statusCode, 422);
+    assert.equal((await send(id + "-old", version === 13 ? 12 : version === 14 ? 13 : 15, rows)).statusCode, 422);
     const wrongPayment = structuredClone(rows);
     wrongPayment[payment]![1] = "3.77";
     assert.equal((await send(id + "-mismatch", version, wrongPayment)).statusCode, 422);
