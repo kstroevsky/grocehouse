@@ -2181,3 +2181,57 @@ The device harness APK SHA-256 was
 `a1b11089b120614e9a511b7b1726e985e972a578063bac9e6766ca5acb05061f`.
 The ordinary-entry ARM64 QA build passed with SHA-256
 `5e2db248a5acf2aed88cfc22ef5873d9a90973730163638238d55d91bff82953`. It was not installed.
+
+## Repeated article counts and reconciled VAT tables, December 25
+
+The same 798 variants of 521 development proof records from 66
+countries were replayed. The reserved files were excluded. The
+version 17 replay reproduced the previous records. Only the two
+larger images below changed outcome.
+
+| Submission | Review drafts | Manual recovery | Blocked before submission |
+| --- | ---: | ---: | ---: |
+| Version 17 | 18 | 753 | 27 |
+| Version 18 | 20 | 751 | 27 |
+
+- **Monaco, Marché U.** Both printed counts were 17. Each product
+  had a unique charge under both the raw and summary-offset geometry
+  checks. The sum and card payment were €48.52. Net amounts of €39.00
+  and €6.15 plus taxes of €2.14 and €1.23 reconciled to class totals
+  of €41.14 and €7.38. The €2.58 row had a clipped code. Its prefix
+  and independently printed price agreed with the single outstanding
+  group. No price digit was supplied from the group balance.
+- **France, Naturalia.** Four products totaled €10.09. The amount
+  before benefits, total, balance due and payment agreed, with zero
+  change. The net of €9.56 and VAT of €0.53 also agreed. The last
+  charge had an unclear currency suffix but visible digits for €2.15.
+  Its thumbnail stayed in manual recovery.
+
+Both uncertain rows carried zero confidence. Tests covered conflicting
+VAT groups, shifted or missing charges, a balanced swap across VAT
+classes, unequal payments, extra unclear suffixes and inconsistent
+counts. For both examples, the API rejected confirmation before review
+for omitted, partial and complete selections. The result is development
+evidence for two examples and does not estimate unseen receipt accuracy.
+
+### Mi A3, Android 11
+
+The isolated ARM64 harness supplied the original JPEGs instead of
+opening the gallery. Native recognition ran on the phone. The retained
+digests matched the inputs. The first run exposed an invalid package
+hint. OCR had read the yogurt label as `850G0G` and the draft showed
+zero grams. A fresh run against the corrected server kept the raw
+label, omitted the invalid size, retained €3.39 and still showed 200 g
+for the next product. The device harness was unchanged for the rerun.
+Other OCR spelling errors can remain.
+
+The temporary API recorded two sources, two attempts, two drafts,
+21 held prices and 21 unknown purchase quantities. No purchases or
+stock lots were created. The phone test stopped before approval. The
+temporary package and USB forwarding rule were removed and the API
+stopped.
+
+The device harness APK SHA-256 was
+`56b43669991658083c713c89ad4e44eb86a2a01e61e832a59b8232730b5b322e`.
+The ordinary-entry ARM64 QA build passed with SHA-256
+`483a539c65d171ae45208776ee16f29ec9e0afba55ac6d8be5f0b7c4d04ab2d2`. It was not installed.

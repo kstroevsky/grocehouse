@@ -661,7 +661,7 @@ test("v7 verifies a weighed purchase, retains its mass and blocks unreviewed con
   for (const [id, options] of Object.entries({
     old: { version: 6 as const }, changed: { formula: "4.418 kg x 1,50 EUR/Kg" },
     foreign: { formula: "4.418 kg x 1,49 DKK/kg" }, missing: { formula: "4.418 kg x 1,49" },
-    package: { label: "Melon 1kg" }, misplaced: { top: 350 }, other: { label: "Pfand" },
+    package: { label: "Melon 1kg" }, malformedPack: { label: "Melon 850G0G" }, misplaced: { top: 350 }, other: { label: "Pfand" },
     wrongCount: { footer: "SUNNE [3]" }, wrongTotal: { sum: "7,82" },
     wrongDeposit: { deposit: "0,24*A", sum: "7,82" },
   })) {
@@ -951,11 +951,13 @@ test("international tables hold item prices and keep a basket reduction out of s
   t.after(async () => { await app.close(); await db.close(); await rm(root, { recursive: true, force: true }); });
   await app.register(multipart);
   registerP1Routes(app, db, createNodeP1RouteDependencies({ receiptMediaStore: createLocalReceiptMediaStore(root) }, {}, "linux"));
-  async function send(id: string, version: 12 | 13 | 14 | 15 | 16 | 17, rows: string[][]) {
+  async function send(id: string, version: 12 | 13 | 14 | 15 | 16 | 17 | 18, rows: string[][]) {
     const imageHeight = rows.length > 12 ? 1600 : 1000;
     const lines = rows.flatMap((cells, i) => cells.map((text, j) => {
-      // The Italian tax tag takes one token width in the right-aligned column.
-      const priceLeft = rows[0]?.[0] === "DESCRIZIONE" && /^\d+,\d{2} [CD]$/.test(text) ? 700 : 740;
+      // Align the tagged item charges with their respective payment columns.
+      const tagged = (rows[0]?.[0] === "DESCRIZIONE" && /^\d+,\d{2} [CD]$/.test(text))
+        || (rows[0]?.[0] === "MARCHE U" && /^\d+\.\d{2} [e€] \d+$/.test(text));
+      const priceLeft = tagged ? 700 : 740;
       const left = cells.length === 4 ? [100, 300, 540, 740][j]! : j === 0 ? 100 : j === cells.length - 1 ? priceLeft : 460;
       return calculationToken(text, imageHeight * 0.15 + i * 65, left);
     }));
@@ -1011,17 +1013,33 @@ test("international tables hold item prices and keep a basket reduction out of s
     normalized_store_name, raw_label, normalized_label, product_id, confirmed_at, package_signature)
     VALUES('saved-beans-alias','household:legacy','household:legacy','Tesco',
       'tesco','BEANS','beans','saved-beans',now(),'')`);
-  const previous = { 13: 12, 14: 13, 16: 15, 17: 16 } as const;
+  const codes = [
+    ["MARCHE U"], ["Apples", "1.05 € 11"], ["Pears", "1.06 e 1"], ["Soap", "1.20 € 13"],
+    ["TOTAL", "3 Article(s)", "3.31 e"], ["CB SANS CONTACT VX", "EUR", "3.31 €"],
+    ["11 / 5.50", "2.00 €", "0.11 €", "2.11 €"], ["13 / 20.00", "1.00 €", "0.20 €", "1.20 €"],
+    ["TOTAL TVA", "3.00 €", "0.31 €", "3.31 €"], ["Nbre de lignes de vente ticket: 3"],
+  ];
+  const balance = [
+    ["NATURALIA"], ["Vous avez été servi(e) par Marie"], ["Beer", "2,80€"], ["Juice", "2,69€"],
+    ["Chips", "2,45€"], ["Biscuits", "2, 15#"], ["TOTAL HORS AVANTAGES", "10,09€"],
+    ["NOMBRE D' ARTICLES:", "4"], ["Total", "10,09€"], ["RESTE A PAYER", "10,09€"], ["PAIEMENT"],
+    ["CB EMV", "10,09e"], ["Rendu (ESPECES)", "0,00€"], ["Vente à emporter"], ["TVA", "H.T. T.V.A."],
+    ["TVA 5.50 5,5%", "9,56", "0,53", "10,09"], ["Total TVA", "9,56 0,53", "10,09"], ["4 Article(s)"],
+  ];
+  const previous = { 13: 12, 14: 13, 16: 15, 17: 16, 18: 17 } as const;
   for (const [id, rows, expected, version, payment, total] of [
     ["fr", french, [195, 195, -12], 13, 6, 378], ["it", italian, [165, 79, 149], 13, 7, 393],
     ["nl", dutch, [1000, -80, 599, 1035], 14, 8, 2554],
     ["departments", departments, [300, 400, 312], 14, 10, 1012],
     ["promotion", promotion, [499, 125, 439, 179, -32], 16, 9, 1210],
     ["multibuy", multibuy, [150, 62, 62, -25], 17, 9, 249],
+    ["codes", codes, [105, 106, 120], 18, 5, 331],
+    ["balance", balance, [280, 269, 245, 215], 18, 11, 1009],
   ] as const) {
     assert.equal((await send(id + "-old", previous[version], rows)).statusCode, 422);
     const wrongPayment = structuredClone(rows);
-    wrongPayment[payment]![1] = "3.77";
+    const tender = wrongPayment[payment]!;
+    tender[tender.length - 1] = id === "codes" ? "3.30 €" : id === "balance" ? "10,08e" : "3.77";
     assert.equal((await send(id + "-mismatch", version, wrongPayment)).statusCode, 422);
     const created = await send(id, version, rows);
     assert.equal(created.statusCode, 200, created.body);
@@ -1041,7 +1059,7 @@ test("international tables hold item prices and keep a basket reduction out of s
       assert.equal(item.role, expected[index]! < 0 ? "discount" : "stock");
       if (item.role === "discount") assert.equal(item.productId, undefined);
       assert.equal(item.acquisitionQuantity, undefined);
-      assert.equal(item.sourceRegion.price.x, id === "it" ? 0.70 : 0.74);
+      assert.equal(item.sourceRegion.price.x, id === "it" || id === "codes" ? 0.70 : 0.74);
       assert.ok(item.confidence <= 0.2);
       assert.notEqual(item.confirmationState, "confirmed");
     }

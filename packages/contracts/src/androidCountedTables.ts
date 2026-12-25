@@ -11,7 +11,7 @@ const digits = (text: string) => Number(text.replace(/[.,]/, ""));
 
 // Measure the vertical displacement at the heading and total independently.
 // Both must give each price the same unique owner in the printed order.
-function matchItems(body: Line[], width: number, shifts: number[]) {
+export function matchItems(body: Line[], width: number, shifts: number[]) {
   const names = body.filter(l => l.bounds.left < width / 2);
   const prices = body.filter(l => l.bounds.left > width / 2);
   if (names.length < 3 || names.length !== prices.length || body.length !== names.length * 2) return;
@@ -36,7 +36,7 @@ function matchItems(body: Line[], width: number, shifts: number[]) {
   return rows;
 }
 
-function product(line: Line) {
+export function product(line: Line) {
   const text = line.text.replace(/^[A-Z] /, "");
   return !nonProductLabel({ ...line, text }) && /\p{L}{2}/u.test(text)
     && !/[€%*]|\d[.,]\d|\d\s*[x×@]\s*\d|\b(?:korting|statiegeld|retour|remise|avoir|frais|rabatt|pfand|discount|coupon|promo|avantage|bag|EUR|artikel|artikelen|articles)\b/i.test(line.text);

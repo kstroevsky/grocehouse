@@ -1,3 +1,4 @@
+import { vatTable } from "./androidVatTables.js";
 import { itemTable } from "./androidItemTables.js";
 import { countedTable } from "./androidCountedTables.js";
 import { alignedTokens } from "./androidKilograms.js";
@@ -256,10 +257,11 @@ function multibuy(native: NativeReceiptOcrResult, lines: Line[]) {
   return { ...column, storeName: "Tesco" };
 }
 
-export function internationalEuroColumn(native: NativeReceiptOcrResult, layout: "italian" | "french" | "dutch" | "departments" | "units" | "taxCode" | "multibuy", version: number) {
+export function internationalEuroColumn(native: NativeReceiptOcrResult, layout: "italian" | "french" | "dutch" | "departments" | "units" | "taxCode" | "multibuy" | "vatCodes" | "vatBalance", version: number) {
   const lines = native.lines.filter(located).sort((a, b) => center(a) - center(b) || byLeft(a, b));
   if (lines.length !== native.lines.length || lines.some(l => /[$£]|\b(?:USD|CHF|GBP|PLN|SEK|DKK|CAD|AUD)\b/i.test(l.text)
     || l.elements.map(e => e.text).join(" ") !== l.text)) return;
+  if (layout === "vatCodes" || layout === "vatBalance") return vatTable(native, lines, layout);
   if (layout === "multibuy") return multibuy(native, lines);
   if (layout === "units" || layout === "taxCode") return itemTable(native, lines, layout);
   if (layout === "dutch" || layout === "departments") return countedTable(native, lines, layout);
