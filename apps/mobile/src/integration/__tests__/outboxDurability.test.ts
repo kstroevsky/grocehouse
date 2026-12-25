@@ -3377,9 +3377,17 @@ test("preparation commands survive lost responses, SQLite restarts and pending t
     return current.preparations[0]!;
   }
   try {
+    const preview = await app.inject({
+      method: "POST", url: `${recipeUrl}/preview`,
+      headers: accessHeaders, payload: { servings: 2 },
+    });
+    assert.equal(preview.statusCode, 200, preview.body);
+    const expectedEvidence = preview.json<{ preview: import("../../api").RecipePreview }>()
+      .preview.availability.demands[0]!.candidateLots[0]!.evidence;
+    assert.equal(typeof expectedEvidence, "string");
     const cooked = await exercise({ action: "cook", recipeId, recipeVersion: 1, request: {
       operationId: "durable-preparation-cook", eventAt: "2026-11-21T12:00:00.000Z", servings: 2,
-      inputs: [{ ingredientPath: ["flour"], lotId: "lot:durable-flour", expectedRemaining: 100, quantity: 100, unit: "g" }],
+      inputs: [{ ingredientPath: ["flour"], lotId: "lot:durable-flour", expectedRemaining: 100, expectedEvidence, quantity: 100, unit: "g" }],
       output: { displayName: "Two pancakes", quantity: 2, unit: "piece", location: "fridge" },
     } }, "response", true);
     assert.equal(cooked.remaining, 2);

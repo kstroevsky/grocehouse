@@ -1,3 +1,4 @@
+import { kitchenDay } from "@groceries/domain";
 import type { PantryItem } from "../api";
 import { relocateLotRequestSchema } from "@groceries/contracts";
 import { payloadDigest, type OutboxRecord } from "../offline/outbox";
@@ -218,18 +219,11 @@ function pendingPayload(row: OutboxRecord): Record<string, unknown> | null {
   }
 }
 
-function addUtcDays(value: string, days: number): string | undefined {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return undefined;
-  date.setUTCDate(date.getUTCDate() + days);
-  return date.toISOString().slice(0, 10);
-}
-
 function projectedEffectiveExpiry(item: PantryItem): PantryItem["effectiveExpiry"] {
   const candidates: Array<{ date: string; basis: "printed_expiry" | "opened_shelf_life" }> = [];
   if (item.printedExpiry) candidates.push({ date: item.printedExpiry.date, basis: "printed_expiry" });
   if (item.openedAt && item.openedShelfLife) {
-    const openedExpiry = addUtcDays(item.openedAt, item.openedShelfLife.days);
+    const openedExpiry = Number.isFinite(Date.parse(item.openedAt)) ? kitchenDay(new Date(item.openedAt), item.openedShelfLife.days) : undefined;
     if (openedExpiry) candidates.push({ date: openedExpiry, basis: "opened_shelf_life" });
   }
   if (candidates.length === 0) return undefined;

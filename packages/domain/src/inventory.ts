@@ -46,3 +46,28 @@ export function reverseMovement(args: {
     reversesMovementId: args.movement.id,
   };
 }
+
+// German household pilot. Compare label days independently of the device or server zone.
+const pilotCalendar = new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Berlin" });
+
+export function kitchenDay(at = new Date(), days = 0): string {
+  const day = pilotCalendar.format(at);
+  if (!days) return day;
+  const calendar = new Date(day + "T00:00:00Z");
+  calendar.setUTCDate(calendar.getUTCDate() + days);
+  return calendar.toISOString().slice(0, 10);
+}
+
+export function needsDateCheck(item: {
+  printedExpiry?: { date: string };
+  effectiveExpiry?: { date: string; basis: readonly string[] };
+  freshnessAssessment?: { assessment: string; assessedAt: string };
+}, today: string): boolean {
+  if (item.printedExpiry && item.printedExpiry.date < today) return true;
+  const expiry = item.effectiveExpiry;
+  if (!expiry || expiry.date >= today) return false;
+  const review = item.freshnessAssessment;
+  return !expiry.basis.includes("opened_shelf_life") || expiry.basis.includes("printed_expiry")
+    || !review || !["fresh", "use_soon"].includes(review.assessment)
+    || !Number.isFinite(Date.parse(review.assessedAt)) || kitchenDay(new Date(review.assessedAt)) <= expiry.date;
+}

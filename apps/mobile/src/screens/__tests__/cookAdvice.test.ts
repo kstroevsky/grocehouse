@@ -39,3 +39,21 @@ test("estimates stay visible and a spare estimate cannot demote sufficient exact
   demand.required.value = 100;
   assert.equal(reviewStock(p, pantry).summary, "Enough stock");
 });
+
+test("a linked use frees the original lot for another path and preserves its review token", () => {
+  const p = preview();
+  const first = p.availability.demands[0]!;
+  first.candidateLots[0]!.useSoon = true;
+  first.candidateLots[0]!.evidence = "reviewed";
+  p.availability.demands.push({ ...first, ingredientPath: ["sauce"], required: { value: 100, unit: "ml" },
+    candidateLots: [], missing: { value: 100, unit: "ml" } });
+  const result = reviewStock(p, [{ ...lot, freshnessAssessment: { assessment: "use_soon", assessedAt: "2026-01-01T00:00Z" } },
+    { ...lot, lotId: "b" }], [{ ...lot, id: "prior", kind: "consume", operationId: "op", quantity: 100,
+    occurredAt: "2025-01-01T00:00Z" }], { '["milk"]': "prior" });
+  assert.deepEqual(result.prioritized, ["Milk"]);
+  assert.deepEqual(result.inputs, [
+    { ingredientPath: ["milk"], linkedMovementId: "prior" },
+    { ingredientPath: ["milk"], lotId: "a", expectedRemaining: 100, expectedEvidence: "reviewed", quantity: 100, unit: "ml" },
+    { ingredientPath: ["sauce"], lotId: "b", expectedRemaining: 100, quantity: 100, unit: "ml" },
+  ]);
+});

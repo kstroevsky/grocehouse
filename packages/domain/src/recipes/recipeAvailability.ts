@@ -10,13 +10,21 @@ import type { RecipeDemandIssue, RecipeDemandResult } from "./recipe.js";
 
 const EPSILON = 1e-9;
 
-export interface RecipeAvailabilityLot {
+interface LotEvidence {
+  useSoon?: boolean;
+  checkDate?: boolean;
+  evidence?: string;
+  // Only dates with an explicit meaning can influence order.
+  priorityDate?: { kind: "use_by" | "best_before"; date: string };
+}
+
+export interface RecipeAvailabilityLot extends LotEvidence {
   lotId: string;
   productId: string;
   remaining: NormalizedQuantity;
 }
 
-export interface RecipeAvailabilityCandidateLot {
+export interface RecipeAvailabilityCandidateLot extends LotEvidence {
   lotId: string;
   remaining: NormalizedQuantity;
   conversion: QuantityConversionResult;
@@ -28,6 +36,7 @@ export interface RecipeDemandAvailability {
   required: Quantity;
   available: Quantity;
   missing: Quantity | null;
+  ingredientStatus?: ConversionStatus;
   status: ConversionStatus;
   candidateLots: RecipeAvailabilityCandidateLot[];
   conversionGapLotIds: string[];
@@ -57,6 +66,23 @@ function candidateRank(candidate: RecipeAvailabilityCandidateLot): number {
   return 2;
 }
 
+function orderLots(lots: RecipeAvailabilityCandidateLot[]) {
+  // Date comparison must be transitive even when the group mixes date kinds.
+  const group = (lot: RecipeAvailabilityCandidateLot) => candidateRank(lot) * 2 + (lot.useSoon ? 0 : 1);
+  const kinds = new Map<number, Set<string>>();
+  for (const lot of lots) {
+    if (lot.checkDate || !lot.priorityDate) continue;
+    const set = kinds.get(group(lot)) ?? new Set<string>();
+    set.add(lot.priorityDate.kind);
+    kinds.set(group(lot), set);
+  }
+  return lots.sort((a, b) => Number(!!a.checkDate) - Number(!!b.checkDate)
+    || group(a) - group(b)
+    || (kinds.get(group(a))?.size === 1
+      ? (a.priorityDate?.date ?? "9999-12-32").localeCompare(b.priorityDate?.date ?? "9999-12-32") : 0)
+    || a.lotId.localeCompare(b.lotId));
+}
+
 export function deriveRecipeAvailability(input: DeriveRecipeAvailabilityInput): RecipeAvailabilityResult {
   const remainingByLot = new Map<string, RecipeAvailabilityLot>();
   for (const lot of input.lots) {
@@ -73,16 +99,20 @@ export function deriveRecipeAvailability(input: DeriveRecipeAvailabilityInput): 
       .filter((lot) => lot.productId === demand.productId && lot.remaining.value > EPSILON)
       .map<RecipeAvailabilityCandidateLot>((lot) => ({
         lotId: lot.lotId,
+        ...(lot.checkDate ? { checkDate: true } : {}),
+        ...(lot.useSoon ? { useSoon: true } : {}),
+        ...(lot.priorityDate ? { priorityDate: lot.priorityDate } : {}),
+        ...(lot.evidence ? { evidence: lot.evidence } : {}),
         remaining: { ...lot.remaining },
         conversion: convertQuantity(
           { value: lot.remaining.value, unit: lot.remaining.unit },
           required.unit,
           edges,
         ),
-      }))
-      .sort((a, b) => candidateRank(a) - candidateRank(b) || a.lotId.localeCompare(b.lotId));
+      }));
+    orderLots(candidates);
 
-    const convertible = candidates.filter((candidate) => candidate.conversion.output !== undefined);
+    const convertible = candidates.filter((candidate) => !candidate.checkDate && candidate.conversion.output !== undefined);
     const conversionGapLotIds = candidates
       .filter((candidate) => candidate.conversion.status === "incomplete")
       .map((candidate) => candidate.lotId);
@@ -93,12 +123,11 @@ export function deriveRecipeAvailability(input: DeriveRecipeAvailabilityInput): 
     const knownShortfall = Math.max(0, required.value - availableValue);
     const missing = knownShortfall <= EPSILON
       ? { value: 0, unit: required.unit }
-      : conversionGapLotIds.length > 0
+      : conversionGapLotIds.length > 0 || candidates.some(candidate => candidate.checkDate)
         ? null
         : { value: knownShortfall, unit: required.unit };
 
     let status = demand.status;
-    for (const candidate of convertible) status = combineStatus(status, candidate.conversion.status);
     if (missing === null) status = "incomplete";
 
     let needed = required.value;
@@ -107,6 +136,7 @@ export function deriveRecipeAvailability(input: DeriveRecipeAvailabilityInput): 
       const current = remainingByLot.get(candidate.lotId);
       const output = candidate.conversion.output;
       if (!current || !output || output.value <= EPSILON) continue;
+      status = combineStatus(status, candidate.conversion.status);
       const allocatedOutput = Math.min(needed, output.value);
       const factor = output.value / current.remaining.value;
       current.remaining.value = Math.max(0, current.remaining.value - allocatedOutput / factor);
@@ -120,6 +150,7 @@ export function deriveRecipeAvailability(input: DeriveRecipeAvailabilityInput): 
       available: { value: availableValue, unit: required.unit },
       missing,
       status,
+      ingredientStatus: demand.status,
       candidateLots: candidates,
       conversionGapLotIds,
     });

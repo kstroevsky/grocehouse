@@ -1,3 +1,4 @@
+import { kitchenDay, needsDateCheck } from "@groceries/domain";
 import type { MovementItem, PantryItem, RecipeCookInput, RecipePreview } from "../api";
 import { quantity } from "../ui/displayFormatting";
 
@@ -49,8 +50,9 @@ export function reviewStock(
   const linked = new Set<string>();
   const inputs: RecipeCookInput[] = [];
   const drawn = new Map<string, number>();
-  const seen = new Set<string>();
-  const today = new Date(preparationTime).toLocaleDateString("sv-SE", { timeZone: "Europe/Berlin" });
+  // A prior use can free a lot exhausted by the original preview on an earlier path.
+  const pools = new Map<string, RecipePreview["availability"]["demands"][number]["candidateLots"]>();
+  const today = kitchenDay(new Date(preparationTime));
   const messages: string[] = [];
   const prioritized: string[] = [];
   let blocked = pending || preview.availability.issues.length > 0;
@@ -64,7 +66,12 @@ export function reviewStock(
     const show = (value: number) => quantity(value, required.unit);
     let needed = required.value;
     let stale = false;
-    let estimated = demand.status === "estimated";
+    let estimated = (demand.ingredientStatus ?? demand.status) === "estimated";
+    if (demand.ingredientStatus === "incomplete") {
+      blocked = check = true;
+      messages.push(`${name} · Check ingredient conversion`);
+      return "Check ingredient conversion";
+    }
     let flagged = 0;
     const unknown = demand.missing === null;
     const link = linkedMovementByPath[ingredientPathKey(ingredientPath)];
@@ -78,28 +85,29 @@ export function reviewStock(
       }
     }
     const outstanding = needed;
-    for (const candidate of demand.candidateLots) {
+    const key = JSON.stringify([productId, required.unit]);
+    if (!pools.has(key)) pools.set(key, demand.candidateLots);
+    const candidates = linked.size ? pools.get(key)! : demand.candidateLots;
+    for (const candidate of candidates) {
       if (needed <= EPSILON) break;
       const { lotId, conversion, remaining } = candidate;
       const item = byLot.get(lotId);
-      // Later ingredient paths see only the remainder of an earlier reservation.
+      const used = drawn.get(lotId) ?? 0;
       if (!item || item.productId !== productId || item.unit !== remaining.unit ||
-          (!seen.has(lotId) && Math.abs(remaining.value - item.remaining) > EPSILON) ||
+          (Math.abs(remaining.value - item.remaining) > EPSILON && Math.abs(remaining.value + used - item.remaining) > EPSILON) ||
           item.freshnessAssessment?.assessment === "spoiled") {
         stale = true;
         continue;
       }
-      seen.add(lotId);
+      if (item.remaining - used <= EPSILON) continue;
       const output = conversion.output;
       if (!output || output.value <= EPSILON || remaining.value <= EPSILON || output.unit !== required.unit) {
         if (!unknown) stale = true;
         continue;
       }
       const factor = output.value / remaining.value;
-      const used = drawn.get(lotId) ?? 0;
       const balance = item.remaining - used;
-      const expiry = item.effectiveExpiry?.date ?? item.printedExpiry?.date;
-      if (expiry && expiry < today) {
+      if (candidate.checkDate || needsDateCheck(item, today)) {
         flagged += balance * factor;
         continue;
       }
@@ -108,8 +116,9 @@ export function reviewStock(
       estimated ||= conversion.status !== "exact";
       drawn.set(lotId, used + take);
       inputs.push({ ingredientPath: [...ingredientPath], lotId, expectedRemaining: item.remaining,
+        ...(candidate.evidence ? { expectedEvidence: candidate.evidence } : {}),
         quantity: take, unit: item.unit });
-      if (item.freshnessAssessment?.assessment === "use_soon") prioritized.push(item.displayName);
+      if (candidate.useSoon && item.freshnessAssessment?.assessment === "use_soon") prioritized.push(item.displayName);
       needed -= take * factor;
     }
 
@@ -129,7 +138,7 @@ export function reviewStock(
         label = "Missing amount unresolved";
         messages.push("Needs recipe or stock conversion evidence");
       } else {
-        label = `Missing ${show(link ? needed : demand.missing!.value)}`;
+        label = `${estimated ? "Possible shortage" : "Missing"} ${show(linked.size ? needed : demand.missing!.value)}`;
         messages.push(`${label} ${name}`);
       }
     }

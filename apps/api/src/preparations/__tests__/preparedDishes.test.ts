@@ -286,6 +286,9 @@ test("prepared dishes record assigned meals and closure on the stock ledger with
   await addNutrition(db);
   const cooked = await cookPreparedDish(app);
 
+  const queuedClose = {
+    operationId: "prepared-offline-close-0001", expectedRemaining: 2, eventAt: "2026-11-21T12:55:00.000Z",
+  };
   const mealPayload = {
     operationId: "prepared-dish-meal-0001",
     expectedRemaining: 2,
@@ -435,6 +438,16 @@ test("prepared dishes record assigned meals and closure on the stock ledger with
     ],
   });
 
+  // Another device reconnects with a closure reviewed before the meal.
+  const rejected = await app.inject({
+    method: "POST",
+    url: `/preparations/${encodeURIComponent(cooked.preparationId)}/close`,
+    headers: headers(assignedMemberId),
+    payload: queuedClose,
+  });
+  assert.equal(rejected.statusCode, 409, rejected.body);
+  assert.equal((await db.query("SELECT id FROM recipe_preparation_closures WHERE preparation_id=$1",
+    [cooked.preparationId])).rows.length, 0);
   const closePayload = {
     operationId: "prepared-dish-close-0001",
     expectedRemaining: 1,
