@@ -297,6 +297,20 @@ membership and a valid token, including when queued operations replay.
 
 ## Android receipt review hints
 
+For a known retailer, the server first checks confirmed household aliases
+by normalized label and package size. If there is no alias it checks
+confirmed purchase history for the same store. Only a unique eligible
+product can replace a provisional ID. Rejected mappings are excluded.
+The “Unknown store” placeholder cannot identify a retailer. It disables
+alias resolution, history matching, suggestions and learning for that
+receipt. Existing mappings remain stored.
+
+Reviewers can still choose Match to search the saved product list,
+look up an exact barcode or explicitly search Open Food Facts. The
+separate Refresh web product facts action needs a packaged product
+with a verified barcode. None of these operations verifies a price or
+confirms the purchase.
+
 A pending native stock line can carry an optional `suggestedProductId` on
 read. This is a review hint only. The existing `productId` remains
 provisional and unchanged until the user explicitly chooses a product.

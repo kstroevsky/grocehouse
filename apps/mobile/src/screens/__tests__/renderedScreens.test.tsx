@@ -5045,6 +5045,15 @@ function reviewScreenProps() {
   };
 }
 
+test("receipt review explains when a retailer match cannot be learned", () => {
+  const props = reviewScreenProps();
+  const view = render(<ReceiptReviewScreen {...props} draft={{ ...props.draft, storeName: "Unknown store" }} />);
+  expect(screen.getByText(/The store is unknown.*search saved products or Open Food Facts/)).toBeTruthy();
+  view.rerender(<ReceiptReviewScreen {...props} draft={{ ...props.draft, storeName: "Market" }} />);
+  expect(screen.getByText(/reuse confirmed matches from this retailer/)).toBeTruthy();
+  expect(screen.queryByText(/The store is unknown/)).toBeNull();
+});
+
 test("price evidence follows the first held row only after server reconciliation", async () => {
   const size = jest.spyOn(Image, "getSize").mockImplementation(async () => ({ width: 1000, height: 1600 }));
   const draft = readyReceiptDraft();

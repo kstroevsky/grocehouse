@@ -5,7 +5,9 @@ import type { ReceiptLineCandidate } from "@groceries/domain";
 import { registerTestP1Routes } from "../../testing/testRoutes.js";
 import { createTestDatabase } from "../../db/testDatabase.js";
 import {
+  learnProductAliases,
   productPackageSignature,
+  resolveProductAliasesWithStats,
   provisionalProductId,
   resolveProductAliases,
   suggestReceiptAliases,
@@ -397,5 +399,30 @@ test("similar retailer labels are unselected hints scoped to household, pack, an
       VALUES('reject','household:legacy','household:legacy','Market','market',$1,$1,'bean',now(),'mass:200')`,
       [normalizeProductAliasLabel(label)]);
     assert.equal(await hint(label), undefined);
+  } finally { await db.close(); }
+});
+
+test("the unknown-store placeholder neither learns nor reuses retailer product mappings", async () => {
+  const db = await createTestDatabase();
+  try {
+    await db.query("INSERT INTO products(id,kind,display_name) VALUES('bean','packaged','Beans')");
+    const line = candidate({ rawText: "Green beans", productId: "bean" });
+    const purchase = { ...line, purchaseId: "purchase-test", sourceLineId: line.id };
+    await learnProductAliases(db, "Unknown store", [purchase], new Date().toISOString());
+    assert.equal((await db.query("SELECT id FROM product_aliases")).rows.length, 0);
+
+    // Keep an old mapping intact, but never offer it on a new unknown receipt.
+    await db.query(`INSERT INTO product_aliases(id, household_scope, household_id, store_name, normalized_store_name,
+      raw_label, normalized_label, product_id, confirmed_at, package_signature)
+      VALUES('old','household:legacy','household:legacy','Unknown store','unknown store',
+        'Green beans','green beans','bean',now(),'')`);
+    const exact = candidate({ rawText: "Green beans", productId: "ocr:pending" });
+    const result = await resolveProductAliasesWithStats(db, " UNKNOWN STORE ", [exact]);
+    assert.deepEqual(result, { lines: [exact], eligibleCount: 0, hitCount: 0 });
+    assert.equal(result.lines[0]!.productId, "ocr:pending");
+    const near = candidate({ rawText: "Green beons", productId: "ocr:pending" });
+    await suggestReceiptAliases(db, "household:legacy", "Unknown store", [near]);
+    assert.equal(near.suggestedProductId, undefined);
+    assert.equal((await db.query("SELECT id FROM product_aliases WHERE id='old'")).rows.length, 1);
   } finally { await db.close(); }
 });

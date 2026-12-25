@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { normalizeProductAliasLabel, normalizeRetailerScope } from "@groceries/domain";
+import { normalizeProductAliasLabel, normalizeRetailerScope, productAliasScope } from "@groceries/domain";
 import type { PurchaseLine, Quantity, ReceiptLineCandidate } from "@groceries/domain";
 import { LEGACY_HOUSEHOLD_ID } from "../household/accessContext.js";
 import type { DatabaseSession } from "../db/client.js";
@@ -92,7 +92,7 @@ export async function resolveProductAliasesWithStats(
   lines: ReceiptLineCandidate[],
   householdId = LEGACY_HOUSEHOLD_ID,
 ): Promise<ProductAliasResolution> {
-  const normalizedStoreName = normalizeRetailerScope(storeName);
+  const normalizedStoreName = productAliasScope(storeName);
   const stockLines = lines.filter(
     (line) => line.role === "stock" && line.productId && isProvisionalProductId(line.productId),
   );
@@ -195,7 +195,7 @@ export async function recordProductAliasRejection(
   sourceDraftId: string,
   householdId = LEGACY_HOUSEHOLD_ID,
 ): Promise<void> {
-  const normalizedStoreName = normalizeRetailerScope(storeName);
+  const normalizedStoreName = productAliasScope(storeName);
   const normalizedLabel = normalizeProductAliasLabel(line.rawText);
   if (!normalizedStoreName || !normalizedLabel || isProvisionalProductId(productId)) return;
 
@@ -244,7 +244,7 @@ export async function learnProductAliases(
   confirmedAt: string,
   householdId = LEGACY_HOUSEHOLD_ID,
 ): Promise<void> {
-  const normalizedStoreName = normalizeRetailerScope(storeName);
+  const normalizedStoreName = productAliasScope(storeName);
   if (!normalizedStoreName) return;
 
   const confirmedMappings = new Map<string, { line: PurchaseLine; productIds: Set<string>; signature: string; label: string }>();
@@ -329,7 +329,7 @@ export async function suggestReceiptAliases(
   storeName: string,
   lines: ReceiptLineCandidate[],
 ): Promise<void> {
-  const store = normalizeRetailerScope(storeName);
+  const store = productAliasScope(storeName);
   const pending = lines.filter((line) => line.role === "stock" && line.confirmationState !== "confirmed"
     && line.productId?.startsWith("ocr:") && !/^pf.*artikel$/iu.test(line.rawText.replace(/\s+/g, ""))
     && normalizeProductAliasLabel(line.rawText).replaceAll(" ", "").length >= 8);
