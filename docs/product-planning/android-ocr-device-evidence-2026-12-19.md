@@ -2279,3 +2279,76 @@ The device harness APK SHA-256 was
 The ordinary-entry ARM64 QA build passed with SHA-256
 `f57d58b79ef25226c04e6ef4828b44cf32c61460f581b4ae2358a61955e3217e`.
 It was not installed.
+
+## International payment evidence and mixed baskets, December 25
+
+The same 798 variants of 521 development records across 66 countries
+were replayed through the API. Version 19 reproduced all previous outcome
+records. Version 20 changed one manual recovery into a held review draft.
+The 1,157 reserved files stayed out of this analysis.
+
+| Submission | Review drafts | Manual recovery | Blocked before submission |
+| --- | ---: | ---: | ---: |
+| Version 19 | 22 | 749 | 27 |
+| Version 20 | 23 | 748 | 27 |
+
+### First visible obstacle by image variant
+
+These diagnostic groups are mutually exclusive. They classify available
+OCR evidence, not the physical cause of every recognition error. Apply
+the checks in order after removing drafts. A price-like line contains
+a digit, a comma or period, an optional space and two digits. Use located
+lines, the preview total reader and the recovery item pairs. Compare the
+sum of the suggested net charges with the printed amount in minor units.
+The diagnostic never selects an item by the residual amount.
+
+| First obstacle | v19 | v20 |
+| --- | ---: | ---: |
+| Empty recognition | 19 | 19 |
+| Submission rejected before API intake | 8 | 8 |
+| Fewer than two price-like lines | 79 | 79 |
+| No usable preview total | 546 | 546 |
+| Preview total but no item pairs | 88 | 87 |
+| Suggested item amounts do not reconcile | 34 | 34 |
+| Sum matches but independent evidence is incomplete | 2 | 2 |
+
+The preview total gap spans 54 countries. Of the 546 variants, 174
+are thumbnails. A separate text screen found 282 without a familiar
+total keyword, 153 with a keyword but no standard label, 91 with one
+standard label and 20 with competing labels. This language-dependent
+screen cannot establish whether a total actually appeared in the photo.
+The two balanced guides still require recovery. The Irish photo ends
+partway through the VAT table without a matching payment. The Italian
+table lacks an explicit euro marker.
+
+### Independent checks and device results
+
+For 28 remaining manual variants across Germany, Romania, Finland,
+Spain, Switzerland, the US, France, the UK and Italy, the new comparison
+found a total and a separate matching payment. Of those, 12 had no
+previous preview total. All 28 pairs of source crops were inspected.
+The strips are read-only and do not change the preview metric or count
+as drafts. Two of these variants were thumbnails of larger examples.
+
+On a French photo two decimal calculations gave €2.11 and €0.48.
+Five fixed charges were €1.99, €3.75, €3.49, €10.99 and €1.39. The last
+charge carried a promotion note. The signed 3% reduction on €22.81
+was €0.68, leaving €23.52. Net €22.29 plus tax €1.23 matched the total
+and card payment. The API rejected unreviewed confirmation for omitted,
+single and full line selections. No replay created purchases or stock.
+
+A physical Mi A3 ran native recognition in the isolated USB picker
+harness. The French draft showed eight prices awaiting review with
+seven unknown product quantities. The Swiss photo stayed in manual
+recovery. The app showed the CHF warning and the original Total CHF and
+Visa rows for 44.80, leaving the total and product fields empty. The
+separate 49.78 euro equivalent was not selected. Both stored hashes
+matched the input files. The disposable database had two attempts, one
+draft and no purchases or stock lots. The harness was removed, USB
+forwarding removed and the API stopped. No approval was made.
+
+The device harness APK SHA-256 was
+`c9ee97f01191d1bd6c73b9640c5c3bc179b337da50a8987a6f7427ea7dfbd1ed`.
+The ordinary-entry ARM64 QA build passed with SHA-256
+`43f69f523575865d9d548d8012186b29958baa76997e3cfbb268d34b54836d0d`.
+It was not installed.

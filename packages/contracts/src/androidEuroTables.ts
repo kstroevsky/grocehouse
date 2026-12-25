@@ -3,7 +3,7 @@ import { itemTable } from "./androidItemTables.js";
 import { countedTable } from "./androidCountedTables.js";
 import { alignedTokens } from "./androidKilograms.js";
 import {
-  alignedPrice, center, derivedToken, height, located, nonProductLabel, normalizedTaggedColumn, readAndroidSavings, sameRow,
+  alignedPrice, center, derivedToken, height, located, nonProductLabel, normalizedTaggedColumn, readAndroidPaymentEvidence, readAndroidSavings, sameRow,
 } from "./androidReceiptTotal.js";
 import type { NativeReceiptOcrResult } from "./receiptOcr.js";
 
@@ -113,9 +113,9 @@ function italian(native: NativeReceiptOcrResult, lines: Line[]) {
 
 // Some labels have a second line with an unlabelled decimal multiplier.
 // Use it only to verify the printed charge. It supplies no unit or quantity.
-function calculatedRows(body: Line[], width: number) {
+function calculatedRows(body: Line[], width: number, mixed: boolean) {
   const discount = rowsOfTwo(body.slice(-2), width)?.[0];
-  if (!discount || !body.every(alignedTokens)) return;
+  if (!discount || (!mixed && !body.every(alignedTokens))) return;
   const items: { name: Line; price: Line }[] = [];
   let calculations = 0;
   for (let i = 0; i < body.length - 2;) {
@@ -124,6 +124,16 @@ function calculatedRows(body: Line[], width: number) {
     const previous = items.at(-1);
     if (!label.text.startsWith("#") || label.bounds.left >= width / 2
       || (previous && (center(label) <= previous.price.bounds.bottom || center(label) <= previous.name.bounds.bottom))) return;
+    if (mixed && body[i] && sameRow(label, body[i]!)) {
+      const pair = rowsOfTwo([label, body[i++]!], width, "products")?.[0];
+      if (!pair || pair.name !== label || center(pair.price) >= body[i]!.bounds.top
+        || body.some(other => other !== label && other !== pair.price
+          && (sameRow(other, pair.price) || (other.text.startsWith("#") && alignedPrice(other, pair.price))
+            || (other.bounds.left > width / 2 && alignedPrice(label, other))))) return;
+      items.push(pair);
+      continue;
+    }
+    if (!alignedTokens(label)) return;
     if (last?.bounds && /^\d{1,5}[.,]\d{2}$/.test(last.text)) {
       // A joined fixed-price row needs an isolated final OCR element.
       const prev = label.elements.at(-2)?.bounds;
@@ -147,7 +157,7 @@ function calculatedRows(body: Line[], width: number) {
     const price = cells.pop();
     const factor = cells[0];
     const match = /^(\d[.,]\d{2,3}) X (\d{1,5}[.,]\d{2})$/.exec(cells.map(c => c.text).join(" "));
-    if (!next || !price || !factor || !match || i > body.length - 2
+    if (!next || !price || !factor || !match || !alignedTokens(price) || !cells.every(alignedTokens) || i > body.length - 2
       || !/^\d{1,5}[.,]\d{2}$/.test(price.text) || price.bounds.left <= width / 2
       || factor.bounds.left <= label.bounds.left || label.bounds.right >= price.bounds.left
       || center(factor) - center(label) > 1.75 * height(label)
@@ -182,16 +192,22 @@ function french(native: NativeReceiptOcrResult, lines: Line[], version: number) 
   const end = reversed ? marker - 1 : marker;
   if (start < 0 || end < start + (calculated ? 8 : 9) || !cleanHeader(lines.slice(0, start))) return;
   const titles = lines.slice(start, start + 2).sort(byLeft);
-  if (titles[1]?.text !== "MONTANT €" || titles[0]!.bounds.right >= titles[1].bounds.left || !sameRow(titles[0]!, titles[1])
+  const payment = calculated && version >= 20 ? readAndroidPaymentEvidence(native) : undefined;
+  const mixed = !!payment && payment[0]?.name === lines[marker];
+  const [left, right] = titles;
+  if (!left || !right || right.text !== "MONTANT €" || left.bounds.right >= right.bounds.left
+    || (!sameRow(left, right) && !(mixed && left.bounds.bottom > right.bounds.top && right.bounds.bottom > left.bounds.top
+      && center(right) < lines[start + 2]!.bounds.top))
     || !titles.every(alignedTokens) || !/^Vendeur \d+ \p{L}+$/iu.test(lines[start + 2]!.text)) return;
   const body = lines.slice(start + 3, end);
   const note = version >= 16 ? body.find(l => /^\(Prix Promot ?ion\)$/i.test(l.text)) : undefined;
-  if (calculated && note) return;
-  const items = calculated ? calculatedRows(body, native.imageWidth)
+  if (calculated && note && !mixed) return;
+  const items = calculated ? calculatedRows(body.filter(l => l !== note), native.imageWidth, mixed)
     : rowsOfTwo(body.filter(l => l !== note), native.imageWidth);
   const footer = rowsOfTwo(lines.slice(end, end + 4), native.imageWidth, note ? "card" : undefined);
   if (!items || !footer || footer.length !== 2) return;
   const total = footer[0]!, card = footer[1]!;
+  if (mixed && (payment[0]!.price !== total.price || payment[1]?.name !== card.name || payment[1].price !== card.price)) return;
   if (total.name.text !== "TOTAL" || card.name.text !== "CARTE CREDIT"
     || !/^\d{1,5}[.,]\d{2}$/.test(total.price.text) || total.price.text !== card.price.text) return;
   if (items.some(({ price }) => Math.abs(price.bounds.right - total.price.bounds.right) > height(price))) return;
@@ -256,7 +272,8 @@ function french(native: NativeReceiptOcrResult, lines: Line[], version: number) 
     || cents(net.text) + cents(tax.text) !== due || summary?.name.text.toUpperCase() !== "TOTAL TVA"
     || Math.abs(cents(net.text) * cents(percent[1]!) - cents(tax.text) * 10000) >= 5000
     || tax.text !== summary.price.text || tail.slice(5).some(l =>
-      !((note || calculated) && /^Ticket:\d+\.\d+ Le \d{2}\/\d{2}\/\d{4} \d{2}h\d{2} B[a-z0-9]+$/i.test(l.text))
+      !(mixed && /^Ticket :\d+\.\d+ Le \d{2}\/\d{2}\/\d{4} \d{2}h\d{2} [a-z0-9]+$/i.test(l.text))
+      && !((note || calculated) && /^Ticket:\d+\.\d+ Le \d{2}\/\d{2}\/\d{4} \d{2}h\d{2} B[a-z0-9]+$/i.test(l.text))
       && !/^Ticket:\d+\. ?\d+ Le \d{2}\/\d{2}\/\d{4} \d{2}h\d{2} B\d+$/.test(l.text)
       && /€|\d[.,] ?\d{2}|\b(?:TOTAL|CARTE|TVA|EUR|REMISE|AVOIR)\b/i.test(l.text))) return;
 

@@ -371,3 +371,27 @@ test("joined fixed prices need a distinct element and tilted VAT rows need match
   vat.corners = null;
   assert.equal(reconstructAndroidPriceColumn(native), undefined);
 });
+
+test("mixed calculations and fixed promotions require independent row, discount and payment evidence", () => {
+  const native = decimalTable();
+  native.lines.splice(7, 3, line("#*Pears", 400, 100), line("2.90", 400, 740), line("(Prix Promotion)", 460, 100));
+  for (const cell of native.lines) {
+    const replacement = new Map([["-0.12", "-0.03"], ["3.78", "3.87"], ["3.58", "3.67"]]).get(cell.text);
+    if (replacement) Object.assign(cell, line(replacement, cell.bounds!.top, cell.bounds!.left));
+  }
+  assert.equal(reconstructAndroidPriceColumn(native, 19), undefined);
+  const column = reconstructAndroidPriceColumn(native, 20);
+  assert.ok(column?.reviewable);
+  const draft = buildAndroidColumnReview(column.result, column.priceColumn, "test", "2026-01-01T12:00:00Z");
+  assert.deepEqual(draft.lines.map(l => [l.role, l.paidAmount.minor, l.acquisitionQuantity]), [
+    ["stock", 100, undefined], ["stock", 290, undefined], ["discount", -3, undefined],
+  ]);
+  for (const [index, cell] of [
+    [7, line("#Pears", 400, 100)], [8, line("2.90", 352, 740)], [9, line("(Prix Promotion)", 340, 100)],
+    [15, line("3.86", 670, 740)], [5, line("2.01", 340, 460)],
+  ] as const) {
+    const changed = structuredClone(native);
+    changed.lines[index] = cell;
+    assert.equal(reconstructAndroidPriceColumn(changed, 20), undefined);
+  }
+});
