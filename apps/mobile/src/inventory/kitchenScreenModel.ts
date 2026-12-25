@@ -79,10 +79,6 @@ export function pantryPriorityDate(item: PantryItem) {
   return item.effectiveExpiry?.date ?? item.printedExpiry?.date;
 }
 
-export function localCalendarDate(now: Date): string {
-  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
-}
-
 export function pantryExpiryCountdown(item: PantryItem, today: string): string | null {
   const expiry = pantryPriorityDate(item);
   if (!expiry || !isCalendarDate(expiry) || !isCalendarDate(today)) return null;

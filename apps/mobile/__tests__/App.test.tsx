@@ -4,6 +4,7 @@ import { useCameraPermissions } from "expo-camera";
 import { useState } from "react";
 import { BackHandler } from "react-native";
 import App from "../App";
+import { CookScreen } from "../src/screens/cookScreen";
 import * as productsApi from "../src/api/products";
 import {
   closePreparedDish,
@@ -848,6 +849,61 @@ test("App entry flow wires navigation through every rendered mobile screen", asy
   expect(invalidateProductRequests).toHaveBeenCalledTimes(1);
   expect(screen.getByRole("header", { name: "Kitchen" })).toBeTruthy();
 }, 20_000);
+
+test("Cook carries the selected lot and pending stock, then clears focus without reloading", async () => {
+  jest.mocked(unresolvedOutbox).mockResolvedValue([{
+    operation_id: "pending-use", kind: "consume", state: "pending", attempts: 0,
+    payload_json: "{}", payload_hash: "test", event_at: "2026-01-01T00:00:00Z",
+    last_error: null, next_retry_at: null,
+  }]);
+  render(<App />);
+  const button = await screen.findByRole("button", { name: "Cook with this lot of Whole milk" });
+  await waitFor(() => expect(button).toBeEnabled());
+  fireEvent.press(button);
+  const cook = () => screen.UNSAFE_getByType(CookScreen).props;
+  await waitFor(() => expect(cook().recipeSuggestions).toHaveLength(2));
+  expect(cook().focusLotId).toBe(pantryItem.lotId);
+  expect(cook().pantryPending).toBe(true);
+  act(() => cook().onClearFocus());
+  expect(cook().focusLotId).toBeUndefined();
+  expect(fetchRecipes).toHaveBeenCalledTimes(1);
+  expect(previewRecipeVersion).toHaveBeenCalledTimes(2);
+});
+
+test("Cook keeps successful suggestions and unsaved edits through failed, stale and empty refreshes", async () => {
+  const preview = jest.mocked(previewRecipeVersion);
+  const original = preview.getMockImplementation()!;
+  preview.mockRejectedValueOnce(new Error("first unavailable"));
+  render(<App />);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Cook from pantry" })).toBeEnabled());
+  fireEvent.press(screen.getByRole("button", { name: "Cook from pantry" }));
+  const cook = () => screen.UNSAFE_getByType(CookScreen).props;
+  const refresh = () => fireEvent.press(screen.getByRole("button", { name: "Refresh dishes" }));
+  await waitFor(() => expect(cook().failedRecipeIds).toEqual(["mobile:Pantry recipe"]));
+  expect(cook().recipeSuggestions).toMatchObject([{ recipe: { id: "recipe-app" } }]);
+  fireEvent.changeText(screen.getByLabelText("Recipe name"), "Unfinished soup");
+
+  let release!: () => void;
+  const delay = new Promise<void>((resolve) => { release = resolve; });
+  preview.mockImplementationOnce(async (...args) => { await delay; return original(...args); });
+  refresh();
+  await waitFor(() => expect(preview).toHaveBeenCalledTimes(4));
+  preview.mockImplementationOnce(original).mockRejectedValueOnce(new Error("second unavailable"));
+  refresh();
+  await waitFor(() => expect(cook().failedRecipeIds).toEqual(["recipe-app"]));
+  await act(async () => { release(); await delay; });
+  expect(cook().recipeSuggestions).toMatchObject([{ recipe: { id: "mobile:Pantry recipe" } }]);
+  expect(cook().failedRecipeIds).toEqual(["recipe-app"]);
+
+  jest.mocked(fetchRecipes).mockResolvedValueOnce([]);
+  refresh();
+  await waitFor(() => expect(cook().recipes).toEqual([]));
+  expect(cook().recipeSuggestions).toEqual([]);
+  expect(cook().failedRecipeIds).toEqual([]);
+  expect(screen.getByLabelText("Recipe name").props.value).toBe("Unfinished soup");
+  expect(preview).toHaveBeenCalledTimes(6);
+  expect(fetchRecipes).toHaveBeenCalledTimes(4);
+});
 
 test("Cook edits an existing recipe under a new name while retaining its identity and earlier version", async () => {
   render(<App />);

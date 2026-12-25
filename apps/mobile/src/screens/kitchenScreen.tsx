@@ -1,8 +1,9 @@
+import { useKitchenDay } from "../inventory/useKitchenDay";
 import { isManualReceiptSource } from "../localDb/receiptSessionSource";
 import { useEffect, useState } from "react";
 import { StatusBar } from "expo-status-bar";
 import type { StocktakeSession } from "@groceries/domain";
-import { AppState, Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import { Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { Button, SmallButton } from "../ui/appControls";
 import { styles } from "../ui/appStyles";
 import type { PantryItem } from "../api";
@@ -18,7 +19,6 @@ import {
   expiryInputState,
   freshnessLabel,
   kitchenRecoveryAction,
-  localCalendarDate,
   matchingPantryLots,
   pantryExpiryCountdown,
   pantryLotsByExpiry,
@@ -61,6 +61,8 @@ interface KitchenScreenProps {
   onShowTransfer(): void;
   onLogOut?(): void;
   onShowCook(): void;
+  onShowCookForLot?(item: PantryItem): void;
+  onShowCookForProduct?(item: PantryItem): void;
   onShowRestock(): void;
   onAddPurchase(): void;
   onTakeReceipt(): void;
@@ -98,29 +100,7 @@ export function KitchenScreen(props: KitchenScreenProps) {
   const [visiblePantryCount, setVisiblePantryCount] = useState(5);
   const [sortPantryByExpiry, setSortPantryByExpiry] = useState(false);
   const [attentionOnly, setAttentionOnly] = useState(false);
-  const [localToday, setLocalToday] = useState(() => localCalendarDate(new Date()));
-  useEffect(() => {
-    let midnightTimer: ReturnType<typeof setTimeout>;
-    const scheduleMidnight = () => {
-      const now = new Date();
-      const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
-      midnightTimer = setTimeout(() => {
-        setLocalToday(localCalendarDate(new Date()));
-        scheduleMidnight();
-      }, Math.max(100, tomorrow.getTime() - now.getTime() + 100));
-    };
-    scheduleMidnight();
-    const subscription = AppState.addEventListener("change", (state) => {
-      if (state !== "active") return;
-      clearTimeout(midnightTimer);
-      setLocalToday(localCalendarDate(new Date()));
-      scheduleMidnight();
-    });
-    return () => {
-      clearTimeout(midnightTimer);
-      subscription?.remove();
-    };
-  }, []);
+  const localToday = useKitchenDay();
   const productGroups = pantryProductGroups(props.pantry);
   const locationCounts = new Map<string | null, number>();
   const locationAttentionCounts = new Map<string | null, number>();
@@ -495,6 +475,18 @@ export function KitchenScreen(props: KitchenScreenProps) {
                 />
               </View>
               <View style={[styles.actionRow, { flexWrap: "wrap" }]}>
+                {props.onShowCookForLot && <SmallButton
+                  label={`Cook with this lot of ${item.displayName}`}
+                  text="Cook with lot"
+                  disabled={props.busy || !props.databaseReady}
+                  onPress={() => props.onShowCookForLot?.(item)}
+                />}
+                {props.onShowCookForProduct && <SmallButton
+                  label={`Find recipes for ${item.displayName}`}
+                  text="Recipes"
+                  disabled={props.busy || !props.databaseReady}
+                  onPress={() => props.onShowCookForProduct?.(item)}
+                />}
                 <SmallButton
                   label={`View product details for ${item.displayName}`}
                   text="Details"

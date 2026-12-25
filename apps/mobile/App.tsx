@@ -152,10 +152,11 @@ function mobileRecipeId(name: string): string {
   return `mobile:${name.trim().slice(0, 193)}`;
 }
 
-function previewSavedRecipes(recipes: readonly RecipeSummary[]): Promise<RecipePreview[]> {
-  return Promise.all(
-    recipes.map((recipe) => previewRecipeVersion(recipe.id, recipe.version, recipe.servings)),
+async function previewSavedRecipes(recipes: readonly RecipeSummary[]): Promise<RecipePreview[]> {
+  const previews = await Promise.allSettled(
+    recipes.map(async recipe => previewRecipeVersion(recipe.id, recipe.version, recipe.servings)),
   );
+  return previews.flatMap(result => result.status === "fulfilled" ? [result.value] : []);
 }
 
 function sessionErrorMessage(reason: unknown): string {
@@ -297,6 +298,8 @@ function HouseholdApp(props: {
     analysis: StocktakePhotoAnalysis;
   } | null>(null);
   const [recipes, setRecipes] = useState<RecipeSummary[]>([]);
+  const [cookFocus, setCookFocus] = useState<{ lotId?: string; productId?: string }>({});
+  const [pantryPending, setPantryPending] = useState(false);
   const [recipeSuggestions, setRecipeSuggestions] = useState<RecipePreview[]>([]);
   const [preparedDishes, setPreparedDishes] = useState<PreparedDishSummary[]>([]);
   const [completedDishesNextCursor, setCompletedDishesNextCursor] = useState<string | null>(null);
@@ -812,7 +815,8 @@ function HouseholdApp(props: {
     });
   }
 
-  function openCookScreen(): void {
+  function openCookScreen(focus: typeof cookFocus = {}): void {
+    setCookFocus(focus);
     completedDishesSearchRef.current = "";
     setCompletedDishesSearch("");
     loadCookScreen(false);
@@ -848,11 +852,18 @@ function HouseholdApp(props: {
         if (loadId !== cookScreenLoadId.current) return;
         if (generation !== preparationReadGeneration.current) continue;
         const needsRecovery = queued.some((row) => row.kind === "preparation_command");
+        setPantryPending(queued.some(row => ["consume", "discard", "correction", "relocate_lot",
+          "open_lot", "printed_expiry", "freshness_assessment", "stocktake_apply", "confirm_purchase", "preparation_command"].includes(row.kind)));
         setPreparationRecoveryNeeded(needsRecovery);
         await checkShoppingRecovery();
         if (loadId !== cookScreenLoadId.current) return;
         if (generation !== preparationReadGeneration.current) continue;
         if (needsRecovery) return;
+        if (preserveRecipeDraft) {
+          await household?.refreshRemote();
+          if (loadId !== cookScreenLoadId.current) return;
+          if (generation !== preparationReadGeneration.current) continue;
+        }
         const [nextRecipes, nextActiveDishes, nextHouseholdMembers, completedPageResult] = await Promise.all([
           fetchRecipes(),
           fetchPreparedDishes("active"),
@@ -884,6 +895,15 @@ function HouseholdApp(props: {
         if (loadId !== cookScreenLoadId.current) return;
         if (generation !== preparationReadGeneration.current) continue;
         setRecipeSuggestions(suggestions);
+        if (preserveRecipeDraft) {
+          setRecipePreview(current => {
+            if (!current) return null;
+            // Keep the selected saved version, but never replace a custom batch with default amounts.
+            if (!recipeSuggestions.includes(current)) return null;
+            return suggestions.find(item => item.recipe.id === current.recipe.id
+              && item.recipe.version === current.recipe.version && item.servings === current.servings) ?? null;
+          });
+        }
         return;
       }
     });
@@ -1236,11 +1256,7 @@ function HouseholdApp(props: {
       setNestedRecipeDefinitions(definitions.slice(1));
       setRecipePreview(preview);
       if (!overrides) {
-        setRecipeSuggestions((current) => current.map((suggestion) =>
-          suggestion.recipe.id === preview.recipe.id && suggestion.recipe.version === preview.recipe.version
-            ? preview
-            : suggestion
-        ));
+        setRecipeSuggestions(current => [...current.filter(item => item.recipe.id !== preview.recipe.id), preview]);
       }
     });
   }
@@ -1320,6 +1336,7 @@ function HouseholdApp(props: {
       let suggestionsRefreshed = true;
       try {
         const suggestions = await previewSavedRecipes(nextRecipes);
+        suggestionsRefreshed = suggestions.length === nextRecipes.length;
         if (generation === preparationReadGeneration.current) setRecipeSuggestions(suggestions);
         else suggestionsRefreshed = false;
       } catch {
@@ -1376,7 +1393,7 @@ function HouseholdApp(props: {
       const suggestions = await previewSavedRecipes(recipes);
       if (generation !== preparationReadGeneration.current) return false;
       setRecipeSuggestions(suggestions);
-      return true;
+      return suggestions.length === recipes.length;
     } catch {
       if (generation === preparationReadGeneration.current) setRecipeSuggestions([]);
       return false;
@@ -1577,6 +1594,12 @@ function HouseholdApp(props: {
       onLoadOlderRecordedUse={loadOlderHouseholdMovements}
       recipes={recipes}
       recipeSuggestions={recipeSuggestions}
+      pantryPending={pantryPending}
+      focusLotId={cookFocus.lotId}
+      focusProductId={cookFocus.productId}
+      onClearFocus={() => setCookFocus({})}
+      failedRecipeIds={recipes.filter(recipe => !recipeSuggestions.some(item =>
+        item.recipe.id === recipe.id && item.recipe.version === recipe.version)).map(recipe => recipe.id)}
       preparedDishes={preparedDishes}
       completedDishesHasMore={completedDishesNextCursor !== null}
       completedDishesLoading={completedDishesPageLoading}
@@ -1935,7 +1958,9 @@ function HouseholdApp(props: {
     onShowStatistics={openStatisticsScreen}
     onShowTransfer={() => setScreen("transfer")}
     onLogOut={props.identity.kind === "session" ? () => void logOut() : undefined}
-    onShowCook={openCookScreen}
+    onShowCook={() => openCookScreen()}
+    onShowCookForLot={item => openCookScreen({ lotId: item.lotId })}
+    onShowCookForProduct={item => openCookScreen({ productId: item.productId })}
     onShowRestock={() => {
       setShoppingReady(false);
       setScreen("restock");

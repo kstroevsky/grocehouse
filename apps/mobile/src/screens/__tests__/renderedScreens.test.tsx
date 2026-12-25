@@ -1003,9 +1003,9 @@ test("cook ranks stock-aware saved recipe suggestions and previews a selection",
 
   expect(rankRecipeSuggestions(suggestions).map((preview) => preview.recipe.id)).toEqual([
     "recipe-ready",
+    "recipe-unresolved",
     "recipe-small-gap",
     "recipe-large-gap",
-    "recipe-unresolved",
   ]);
 
   render(
@@ -1045,6 +1045,42 @@ test("cook ranks stock-aware saved recipe suggestions and previews a selection",
     name: "Small gap",
     servings: 1,
   });
+});
+
+test("Cook prioritizes only drawn use-soon lots and falls back when a spare lot is selected", () => {
+  const ordinary = recipeSuggestionPreview("a", "Apple", 0);
+  const preferred = recipeSuggestionPreview("z", "Zucchini", 0);
+  const needed = preferred.availability.demands[0]!;
+  needed.productId = "product-2";
+  const first = needed.candidateLots[0]!;
+  first.lotId = "lot-2";
+  first.useSoon = true;
+  needed.candidateLots.push({ ...first, lotId: "spare", useSoon: false });
+  const marked = { ...pantryItem(2), remaining: 2, freshnessAssessment: {
+    assessment: "use_soon" as const, assessedAt: "2026-01-01T10:00:00Z",
+  } };
+  const previews = [ordinary, preferred];
+  const clear = jest.fn();
+  const view = (focusLotId?: string) => <CookScreen
+    pantry={[pantryItem(1), marked, { ...marked, lotId: "spare", freshnessAssessment: undefined }]}
+    movements={[]} recipes={previews.map(item => ({ ...item.recipe, servings: 1 }))}
+    recipeSuggestions={previews} focusLotId={focusLotId} onClearFocus={clear}
+    preparedDishes={[]} preview={null} selectedRecipeId={null} busy={false} message={null} error={null}
+    onSaveRecipe={jest.fn()} onPreviewRecipe={jest.fn()} onAddMissingToShopping={jest.fn()}
+    onCookRecipe={jest.fn()} onEatPreparedDish={jest.fn()} onClosePreparedDish={jest.fn()}
+    onFreezePreparedDish={jest.fn()} onBack={jest.fn()}
+  />;
+  const mounted = render(view());
+  expect(screen.getAllByRole("button", { name: /^Preview / })[0]).toBe(
+    screen.getByRole("button", { name: "Preview Zucchini" }));
+  expect(screen.getByText("Uses Pantry item 2 marked use soon")).toBeTruthy();
+  mounted.rerender(view("lot-2"));
+  expect(screen.queryByRole("button", { name: "Preview Apple" })).toBeNull();
+  mounted.rerender(view("spare"));
+  expect(screen.getByText(/No proposed draw for Pantry item 2/)).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Preview Apple" })).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Show all recipes" }));
+  expect(clear).toHaveBeenCalledTimes(1);
 });
 
 test("cook searches saved recipes across suggested and fallback previews", () => {
@@ -3097,7 +3133,7 @@ test("kitchen opens movement history for the selected lot without changing stock
 test("kitchen refreshes its attention count when the app resumes after midnight", () => {
   // Keep React Native's timers real. Only the calendar clock needs to advance.
   jest.useFakeTimers({
-    now: new Date(2027, 0, 1, 23, 58),
+    now: new Date("2027-01-01T22:58:00Z"),
     doNotFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "setImmediate", "clearImmediate", "requestAnimationFrame", "cancelAnimationFrame", "queueMicrotask", "nextTick", "performance"],
   });
   const listenerSpy = jest.spyOn(AppState, "addEventListener");
@@ -3110,7 +3146,7 @@ test("kitchen refreshes its attention count when the app resumes after midnight"
     expect(screen.getByText("0 of 1 pantry lots need attention")).toBeTruthy();
     const onChange = listenerSpy.mock.calls.find(([event]) => event === "change")?.[1];
     expect(onChange).toBeDefined();
-    jest.setSystemTime(new Date(2027, 0, 2, 0, 1));
+    jest.setSystemTime(new Date("2027-01-01T23:01:00Z"));
     act(() => { onChange?.("active"); });
     expect(screen.getByText("1 of 1 pantry lots need attention")).toBeTruthy();
   } finally {
