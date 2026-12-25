@@ -1,3 +1,5 @@
+import { eligiblePriorUseMovements, reviewStock } from "./cookAdvice";
+export { deriveCookInputs, eligiblePriorUseMovements } from "./cookAdvice";
 import { useEffect, useRef, useState } from "react";
 import { ScrollView, Text, TextInput, View } from "react-native";
 import { StatusBar } from "expo-status-bar";
@@ -87,6 +89,7 @@ interface CookScreenProps {
   onLoadOlderRecordedUse?(): void;
   recipes: RecipeSummary[];
   recipeSuggestions?: RecipePreview[];
+  pantryPending?: boolean;
   preparedDishes: PreparedDishSummary[];
   completedDishesHasMore?: boolean;
   completedDishesLoading?: boolean;
@@ -240,95 +243,6 @@ function normalizedEventAt(value: string): string | null | undefined {
   if (!trimmed) return undefined;
   const parsed = new Date(trimmed);
   return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString();
-}
-
-function reversedMovementIds(movements: readonly MovementItem[]): Set<string> {
-  return new Set(
-    movements
-      .map((movement) => movement.reversesMovementId)
-      .filter((movementId): movementId is string => Boolean(movementId)),
-  );
-}
-
-export function eligiblePriorUseMovements(
-  demand: RecipePreview["availability"]["demands"][number],
-  movements: readonly MovementItem[],
-  preparationTime = Date.now(),
-): MovementItem[] {
-  const reversed = reversedMovementIds(movements);
-  return movements.filter((movement) =>
-    movement.kind === "consume" &&
-    movement.reason !== "prepared_dish_meal" &&
-    !movement.isReversed &&
-    !movement.linkedPreparationId &&
-    movement.productId === demand.productId &&
-    movement.unit === demand.required.unit &&
-    movement.quantity > EPSILON &&
-    movement.quantity - demand.required.value <= EPSILON &&
-    Number.isFinite(Date.parse(movement.occurredAt)) &&
-    Date.parse(movement.occurredAt) <= preparationTime &&
-    !reversed.has(movement.id)
-  );
-}
-
-export function deriveCookInputs(
-  preview: RecipePreview,
-  pantry: PantryItem[],
-  movements: readonly MovementItem[] = [],
-  linkedMovementByPath: Readonly<Record<string, string>> = {},
-  preparationTime = Date.now(),
-): RecipeCookInput[] | null {
-  if (preview.availability.issues.length > 0) return null;
-  const pantryByLot = new Map(pantry.map((item) => [item.lotId, item]));
-  const movementById = new Map(movements.map((movement) => [movement.id, movement]));
-  const linkedMovementIds = new Set<string>();
-  const deductionsByLot = new Map<string, number>();
-  const inputs: RecipeCookInput[] = [];
-
-  for (const demand of preview.availability.demands) {
-    let needed = demand.required.value;
-    const linkedMovementId = linkedMovementByPath[ingredientPathKey(demand.ingredientPath)];
-    if (linkedMovementId) {
-      const movement = movementById.get(linkedMovementId);
-      if (
-        !movement ||
-        !eligiblePriorUseMovements(demand, movements, preparationTime).some((candidate) => candidate.id === movement.id) ||
-        linkedMovementIds.has(movement.id)
-      ) return null;
-      linkedMovementIds.add(movement.id);
-      inputs.push({
-        ingredientPath: [...demand.ingredientPath],
-        linkedMovementId: movement.id,
-      });
-      needed -= movement.quantity;
-    }
-
-    for (const candidate of demand.candidateLots) {
-      if (needed <= EPSILON) break;
-      const pantryItem = pantryByLot.get(candidate.lotId);
-      const converted = candidate.conversion.output;
-      if (!pantryItem || !converted || converted.value <= EPSILON || candidate.remaining.value <= EPSILON) continue;
-      if (pantryItem.unit !== candidate.remaining.unit || converted.unit !== demand.required.unit) return null;
-
-      const allocatedOutput = Math.min(needed, converted.value);
-      const inputQuantity = allocatedOutput * candidate.remaining.value / converted.value;
-      const lotDeduction = (deductionsByLot.get(candidate.lotId) ?? 0) + inputQuantity;
-      if (lotDeduction - pantryItem.remaining > EPSILON) return null;
-      deductionsByLot.set(candidate.lotId, lotDeduction);
-      inputs.push({
-        ingredientPath: [...demand.ingredientPath],
-        lotId: candidate.lotId,
-        expectedRemaining: pantryItem.remaining,
-        quantity: inputQuantity,
-        unit: pantryItem.unit,
-      });
-      needed -= allocatedOutput;
-    }
-
-    if (needed > EPSILON) return null;
-  }
-
-  return inputs.length > 0 ? inputs : null;
 }
 
 export function CookScreen(props: CookScreenProps) {
@@ -717,9 +631,10 @@ export function CookScreen(props: CookScreenProps) {
     })
     ? reviewedIngredientAmounts.appliedOverrides
     : undefined;
-  const cookInputs = props.preview
-    ? deriveCookInputs(props.preview, props.pantry, props.movements, linkedMovementByPath)
+  const review = props.preview
+    ? reviewStock(props.preview, props.pantry, props.movements, linkedMovementByPath, Date.now(), props.pantryPending)
     : null;
+  const cookInputs = review?.inputs;
   const hasShoppingRequirements = props.preview?.availability.demands.some(
     (demand) => demand.missing === null || demand.missing.value > EPSILON,
   ) ?? false;
@@ -1306,19 +1221,7 @@ export function CookScreen(props: CookScreenProps) {
           />
         )) : null}
         {matchingRecipeSuggestions.map((suggestion) => {
-          const unresolved = suggestion.availability.issues.length > 0
-            || suggestion.availability.demands.some((demand) => demand.missing === null);
-          const missing = suggestion.availability.demands.filter(
-            (demand) => demand.missing !== null && demand.missing.value > EPSILON,
-          );
-          const availability = unresolved
-            ? "Needs recipe or stock conversion evidence"
-            : missing.length === 0
-              ? "Enough stock"
-              : missing.map((demand) => {
-                const displayName = pantryNameByProduct.get(demand.productId) ?? demand.productId;
-                return `Missing ${quantity(demand.missing!.value, demand.missing!.unit)} ${displayName}`;
-              }).join(" · ");
+          const advice = reviewStock(suggestion, props.pantry, [], {}, Date.now(), props.pantryPending);
           const recipe = {
             ...suggestion.recipe,
             servings: suggestion.servings,
@@ -1326,7 +1229,7 @@ export function CookScreen(props: CookScreenProps) {
           return (
             <View style={styles.card} key={`${recipe.id}@${recipe.version}`}>
               <Text style={styles.strong}>{recipe.name}</Text>
-              <Text style={unresolved ? styles.warningText : styles.note}>{availability}</Text>
+              <Text style={advice.check ? styles.warningText : styles.note}>{advice.summary}</Text>
               <Button
                 label={`${props.selectedRecipeId === recipe.id ? "Previewing" : "Preview"} ${recipe.name}`}
                 secondary
@@ -1367,7 +1270,7 @@ export function CookScreen(props: CookScreenProps) {
                 Unresolved recipe evidence · {issue.kind.replace(/_/g, " ")} · {issue.ingredientPath.join(" / ") || "recipe root"}
               </Text>
             ))}
-            {props.preview.availability.demands.map((demand) => {
+            {props.preview.availability.demands.map((demand, index) => {
               const displayName = pantryNameByProduct.get(demand.productId) ?? demand.productId;
               const pathKey = ingredientPathKey(demand.ingredientPath);
               const recipeIngredient = productIngredientByPath.get(pathKey);
@@ -1375,11 +1278,7 @@ export function CookScreen(props: CookScreenProps) {
               const reviewedAmount = reviewedDemandAmounts.find((entry) => entry.pathKey === pathKey)!;
               const selectedLinkedMovementId = linkedMovementByPath[pathKey];
               const priorUseMovements = eligiblePriorUseMovements(demand, props.movements);
-              const missing = demand.missing === null
-                ? "Missing amount unresolved"
-                : demand.missing.value > 0
-                  ? `Missing ${quantity(demand.missing.value, demand.missing.unit)}`
-                  : "Enough stock";
+              const missing = review!.details[index];
               return (
                 <View style={styles.card} key={demand.ingredientPath.join("/")}>
                   <Text style={styles.strong}>{displayName}</Text>
@@ -1411,7 +1310,7 @@ export function CookScreen(props: CookScreenProps) {
                     />
                     <Text style={styles.label}>{demand.required.unit}</Text>
                   </View>
-                  <Text style={demand.missing === null ? styles.warningText : styles.note}>{missing}</Text>
+                  <Text style={missing !== "Enough stock" ? styles.warningText : styles.note}>{missing}</Text>
                   {demand.candidateLots.map((candidate) => {
                     const converted = candidate.conversion.output;
                     return candidate.conversion.status === "estimated" && converted ? (
@@ -1617,6 +1516,10 @@ export function CookScreen(props: CookScreenProps) {
                   return (
                     <Text style={styles.note} key={`${input.ingredientPath.join("/")}:${input.lotId}`}>
                       Use {quantity(input.quantity, input.unit)} from {pantryItem?.displayName ?? input.lotId}
+                      {pantryItem?.location ? ` · ${pantryItem.location}` : ""}
+                      {pantryItem?.openedAt ? " · opened" : ""}
+                      {pantryItem?.effectiveExpiry ? ` · date ${pantryItem.effectiveExpiry.date}` : ""}
+                      {pantryItem?.freshnessAssessment?.assessment === "use_soon" ? " · use soon" : ""}
                     </Text>
                   );
                 })}

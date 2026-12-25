@@ -136,7 +136,11 @@ function recipeSuggestionPreview(
         available: { value: missing === null ? 0 : 2 - missing, unit: "piece" },
         missing: missing === null ? null : { value: missing, unit: "piece" },
         status: missing === null ? "incomplete" : "exact",
-        candidateLots: [],
+        candidateLots: missing === 0 ? [{
+          lotId: "lot-1",
+          remaining: { value: 2, unit: "piece", dimension: "count" },
+          conversion: { status: "exact", input: { value: 2, unit: "piece" }, output: { value: 2, unit: "piece" }, path: [] },
+        }] : [],
         conversionGapLotIds: missing === null ? ["lot-unresolved"] : [],
       }],
     },
@@ -422,7 +426,11 @@ test("cook saves a pantry recipe and renders stock-aware preview evidence", () =
               available: { value: 2, unit: "piece" },
               missing: { value: 0, unit: "piece" },
               status: "exact",
-              candidateLots: [],
+              candidateLots: [{
+                lotId: "lot-1",
+                remaining: { value: 2, unit: "piece", dimension: "count" },
+                conversion: { status: "exact", input: { value: 2, unit: "piece" }, output: { value: 2, unit: "piece" }, path: [] },
+              }],
               conversionGapLotIds: [],
             },
             {
