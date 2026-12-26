@@ -1,3 +1,4 @@
+import { LotReviewControls, type LotReviewActions } from "./lotReviewControls";
 import { useKitchenDay } from "../inventory/useKitchenDay";
 import { isManualReceiptSource } from "../localDb/receiptSessionSource";
 import { useEffect, useState } from "react";
@@ -13,7 +14,6 @@ import type { OutboxRow, ReceiptSessionRow } from "../localDb";
 import { queuedChangeLabel } from "../offline/queuedChangesWorkflow";
 import {
   calendarDateLabel,
-  correctionInputState,
   consumptionInputState,
   expiryBasisLabel,
   expiryInputState,
@@ -40,7 +40,7 @@ function quickUseQuantity(amount: number, unit: PantryItem["unit"]): string {
   return `${approximate ? "≈" : ""}${quantity(amount, unit)}`;
 }
 
-interface KitchenScreenProps {
+interface KitchenScreenProps extends LotReviewActions {
   databaseReady: boolean;
   busy: boolean;
   session: ReceiptSessionRow | null;
@@ -77,13 +77,7 @@ interface KitchenScreenProps {
   onMarkOpened(item: PantryItem): void;
   onExpiryInputChange(lotId: string, value: string): void;
   onSavePrintedExpiry(item: PantryItem, date: string): void;
-  onAssessFreshness(
-    item: PantryItem,
-    assessment: NonNullable<PantryItem["freshnessAssessment"]>["assessment"],
-    note?: string,
-  ): void;
   onCorrectionInputChange(lotId: string, value: string): void;
-  onApplyCorrection(item: PantryItem, correctedRemaining: number): void;
   onUndoLast(): void;
   onRetryQueuedChanges(): void;
   onSyncHousehold(): void;
@@ -380,12 +374,10 @@ export function KitchenScreen(props: KitchenScreenProps) {
           </View>
         ) : null}
         {matchingLots.slice(0, visiblePantryCount).map((item) => {
-          const correction = correctionInputState(props.correctionInputs[item.lotId], item.remaining);
           const useAmount = consumptionInputState(useAmountInputs[item.lotId], item.remaining);
           const expiry = expiryInputState(props.expiryInputs[item.lotId]);
           const expiryBasis = expiryBasisLabel(item.effectiveExpiry?.basis);
           const expiryCountdown = pantryExpiryCountdown(item, localToday);
-          const freshnessNote = freshnessNoteInputs[item.lotId]?.trim() || undefined;
           const useReason = selectedReasons[`consume:${item.lotId}`];
           const discardReason = selectedReasons[`discard:${item.lotId}`];
           const locationInput = locationInputs[item.lotId];
@@ -578,51 +570,16 @@ export function KitchenScreen(props: KitchenScreenProps) {
                   />
                 </View>
               ) : null}
-              <TextInput
-                accessibilityLabel={`Freshness note for ${item.displayName}`}
-                placeholder="Optional freshness note"
-                maxLength={500}
-                value={freshnessNoteInputs[item.lotId] ?? ""}
-                onChangeText={(text) => setFreshnessNoteInputs((current) => ({ ...current, [item.lotId]: text }))}
-                style={styles.productSearch}
+              <LotReviewControls
+                item={item}
+                busy={props.busy}
+                note={freshnessNoteInputs[item.lotId] ?? ""}
+                onNoteChange={text => setFreshnessNoteInputs(current => ({ ...current, [item.lotId]: text }))}
+                amount={props.correctionInputs[item.lotId]}
+                onAmountChange={value => props.onCorrectionInputChange(item.lotId, value)}
+                onApplyCorrection={props.onApplyCorrection}
+                onAssessFreshness={props.onAssessFreshness}
               />
-              <View style={styles.actionRow}>
-                <SmallButton
-                  label={`Mark ${item.displayName} as fresh`}
-                  text="Fresh"
-                  disabled={props.busy}
-                  onPress={() => props.onAssessFreshness(item, "fresh", freshnessNote)}
-                />
-                <SmallButton
-                  label={`Mark ${item.displayName} to use soon`}
-                  text="Use soon"
-                  disabled={props.busy}
-                  onPress={() => props.onAssessFreshness(item, "use_soon", freshnessNote)}
-                />
-                <SmallButton
-                  label={`Mark ${item.displayName} as spoiled`}
-                  text="Spoiled"
-                  disabled={props.busy}
-                  onPress={() => props.onAssessFreshness(item, "spoiled", freshnessNote)}
-                />
-              </View>
-              <View style={styles.correctionRow}>
-                <Text style={styles.note}>Actual</Text>
-                <TextInput
-                  accessibilityLabel={`Actual remaining quantity for ${item.displayName}`}
-                  keyboardType="decimal-pad"
-                  value={correction.value}
-                  onChangeText={(value) => props.onCorrectionInputChange(item.lotId, value)}
-                  style={styles.correctionInput}
-                />
-                <Text style={styles.note}>{item.unit === "piece" ? "×" : item.unit}</Text>
-                <SmallButton
-                  label={`Set actual remaining quantity for ${item.displayName}`}
-                  text="Set"
-                  disabled={props.busy || !correction.canSubmit}
-                  onPress={() => props.onApplyCorrection(item, correction.correctedRemaining)}
-                />
-              </View>
             </View>
           );
         })}

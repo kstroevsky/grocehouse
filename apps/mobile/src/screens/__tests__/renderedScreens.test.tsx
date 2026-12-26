@@ -1047,6 +1047,49 @@ test("cook ranks stock-aware saved recipe suggestions and previews a selection",
   });
 });
 
+test("Kitchen review targets the selected lot, cancels cleanly and refreshes without cooking", () => {
+  const preview = recipeSuggestionPreview("meal", "Dinner", 0);
+  const first = { ...pantryItem(1), location: "Fridge" };
+  const second = { ...first, lotId: "other", location: "Door" };
+  const demand = preview.availability.demands[0]!;
+  demand.candidateLots.push({ ...demand.candidateLots[0]!, lotId: second.lotId, checkDate: true });
+  const lotReview = { onApplyCorrection: jest.fn(), onAssessFreshness: jest.fn() };
+  const onRefreshCook = jest.fn();
+  const onCookRecipe = jest.fn();
+  const props = {
+    pantry: [first, second], movements: [], recipes: [], preparedDishes: [], preview,
+    selectedRecipeId: "meal", busy: false, message: null, error: null, lotReview, onRefreshCook,
+    onSaveRecipe: jest.fn(), onPreviewRecipe: jest.fn(), onAddMissingToShopping: jest.fn(),
+    onCookRecipe, onEatPreparedDish: jest.fn(), onClosePreparedDish: jest.fn(),
+    onFreezePreparedDish: jest.fn(), onBack: jest.fn(),
+  };
+  const view = render(<CookScreen {...props} />);
+  const button = (name: RegExp) => screen.getByRole("button", { name });
+  const check = () => button(/Check Pantry item 1 in Kitchen · Door/);
+  fireEvent.changeText(screen.getByLabelText("Recipe name"), "Unfinished stew");
+  fireEvent.press(check());
+  fireEvent.changeText(screen.getByLabelText("Actual remaining quantity for Pantry item 1"), "0");
+  fireEvent.press(button(/Cancel and return/));
+  expect(lotReview.onApplyCorrection).not.toHaveBeenCalled();
+  expect(onRefreshCook).not.toHaveBeenCalled();
+  fireEvent.press(check());
+  const set = button(/Set actual remaining/);
+  expect(set).toBeDisabled();
+  fireEvent.changeText(screen.getByLabelText("Actual remaining quantity for Pantry item 1"), "0");
+  fireEvent.press(set);
+  expect(lotReview.onApplyCorrection).toHaveBeenCalledWith(second, 0);
+  view.rerender(<CookScreen {...props} pantry={[first]} />);
+  fireEvent.press(button(/Return and refresh/));
+  expect(onRefreshCook).toHaveBeenCalledTimes(1);
+  expect(onCookRecipe).not.toHaveBeenCalled();
+  expect(screen.getByLabelText("Recipe name").props.value).toBe("Unfinished stew");
+  view.rerender(<CookScreen {...props} pantryPending />);
+  expect(check()).toBeDisabled();
+  expect(screen.getByText("Resolve queued changes in Kitchen")).toBeTruthy();
+  fireEvent.press(button(/Review queued changes in Kitchen/));
+  expect(props.onBack).toHaveBeenCalledTimes(1);
+});
+
 test("Cook prioritizes only drawn use-soon lots and falls back when a spare lot is selected", () => {
   const ordinary = recipeSuggestionPreview("a", "Apple", 0);
   const preferred = recipeSuggestionPreview("z", "Zucchini", 0);
@@ -2352,6 +2395,8 @@ test("cook re-previews stored substitutions before committing batch-specific ing
     quantity: { value: 0.75, unit: "piece" as const },
   };
   const baseProps = {
+    lotReview: { onApplyCorrection: jest.fn(), onAssessFreshness: jest.fn() },
+    onRefreshCook: jest.fn(),
     pantry,
     movements: [],
     recipes: [{ id: recipeDefinition.id, version: recipeDefinition.version, name: recipeDefinition.name, servings: 1 }],
@@ -2391,6 +2436,11 @@ test("cook re-previews stored substitutions before committing batch-specific ing
   view.rerender(<CookScreen {...baseProps} preview={substitutedPreview} />);
   expect(screen.getByRole("button", { name: "Substitute · Pantry item 2 · estimated ✓" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "Cook Substitution bowl" })).toBeEnabled();
+  fireEvent.press(screen.getByRole("button", { name: /Check Pantry item 2 in Kitchen/ }));
+  fireEvent.press(screen.getByRole("button", { name: "Mark Pantry item 2 to use soon" }));
+  expect(baseProps.lotReview.onAssessFreshness).toHaveBeenCalledWith(pantry[1], "use_soon", undefined);
+  fireEvent.press(screen.getByRole("button", { name: "Return and refresh recipe" }));
+  expect(baseProps.onRefreshCook).toHaveBeenCalledWith([selectionOverride]);
 
   fireEvent.changeText(
     screen.getByLabelText("Actual amount used for Pantry item 2 (ingredient-1)"),

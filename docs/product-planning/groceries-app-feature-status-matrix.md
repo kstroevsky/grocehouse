@@ -8,11 +8,17 @@ Implementation status recheck · 2026-11-27 · repository baseline `138c55b`. [R
 
 This document merges the earlier **already implemented**, **planned**, **rejected**, and **not decided yet** lists into one shared taxonomy. Every status uses the same macro-feature categories so a feature can be located by product area first and implementation status second.
 
-### Kitchen implementation update · 2026-12-25
+### Kitchen implementation update · 2026-12-26
 
 Kitchen opens saved recipes by product or selected lot. Cook distinguishes exact coverage, uncertain evidence and shortfalls, prioritizes actual use-soon draws within exact options and retains successful previews when others fail. Shopping explains separate recipe contributions without combining their stock pools. See [review and replay rules](../API_AND_SYNC.md#kitchen-evidence-and-cooking-retries).
 
 Cook refreshes the selected serving count and applied ingredient overrides separately from the saved recipe when they differ. A failed preview removes obsolete advice and leaves the recipe editor available. Estimated draws show the proposed amount and conversion basis. A failed stock precondition requires a fresh review.
+
+Cook can open the selected Kitchen lot to correct its remaining amount or record freshness. Cancel keeps the draft intact. After a submitted change, returning refreshes the batch and clears previous movement selections. Conflicting writes require explicit recovery in Kitchen.
+
+An isolated Android test on the Mi A3 and S22 Ultra used two authenticated members and a disposable local API. The Mi A3 corrected the door lot from 100 to 150 ml. The S22's competing 170 ml count based on the old 100 ml balance was rejected. The Mi A3 prepared one portion using 150 ml plus 100 ml. The S22 recorded half eaten. Both members saw half remaining, and the ledger attributed the single meal to the second member. This covers the local two-phone workflow only. Independent HTTPS deployment remains open.
+
+On cold restart, the default authenticated build required connectivity. The Android QA offline option reopened a previously validated session and displayed the cached half portion. After revocation, the S22 returned to sign-in at the next connected request and stayed signed out on another offline launch. The Mi A3 retained access. Offline startup remains opt-in because a disconnected phone cannot observe revocation immediately.
 
 The two-member dinner, real shelf corrections, effort comparison and household acceptance remain open. Combined meal planning, typed date corrections and automatic substitutions are deferred.
 
@@ -161,4 +167,4 @@ The second-pass findings that were most likely to disappear in a simpler feature
 
 ## Device constraint
 
-No active validation or testing in this work uses the S22 Ultra. Device-specific remaining P2 validation is assigned to the Mi A3.
+Remaining P2 validation is assigned to the Mi A3. The separately authorized two-phone Kitchen test did not change the P2 device scope.

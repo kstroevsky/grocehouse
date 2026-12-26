@@ -2,7 +2,8 @@ import { useKitchenDay } from "../inventory/useKitchenDay";
 import { eligiblePriorUseMovements, reviewStock } from "./cookAdvice";
 export { deriveCookInputs, eligiblePriorUseMovements } from "./cookAdvice";
 import { useEffect, useRef, useState } from "react";
-import { ScrollView, Text, TextInput, View } from "react-native";
+import { LotReviewControls, type LotReviewActions } from "./lotReviewControls";
+import { Modal, ScrollView, Text, TextInput, View } from "react-native";
 import { StatusBar } from "expo-status-bar";
 import type {
   RecipeBatchIngredientOverride,
@@ -91,6 +92,7 @@ interface CookScreenProps {
   recipes: RecipeSummary[];
   recipeSuggestions?: RecipePreview[];
   pantryPending?: boolean;
+  lotReview?: LotReviewActions;
   focusLotId?: string;
   focusProductId?: string;
   failedRecipeIds?: string[];
@@ -252,6 +254,13 @@ function normalizedEventAt(value: string): string | null | undefined {
 }
 
 export function CookScreen(props: CookScreenProps) {
+  // Keep the reviewed balance for the correction precondition, even if a sync arrives while editing.
+  const [lotCheck, setLotCheck] = useState<{
+    item: PantryItem;
+    note: string;
+    amount?: string;
+    attempted?: boolean;
+  } | null>(null);
   const currentMemberId = props.currentMemberId ?? "";
   const householdMembers = props.householdMembers ?? [];
   const pantryProducts = [...new Map(props.pantry.map((item) => [item.productId, item])).values()];
@@ -650,6 +659,14 @@ export function CookScreen(props: CookScreenProps) {
     })
     ? reviewedIngredientAmounts.appliedOverrides
     : undefined;
+  const finishLotCheck = () => {
+    if (props.busy) return;
+    setLotCheck(null);
+    if (lotCheck?.attempted) {
+      setLinkedMovementSelection({ preview: null, byPath: {} });
+      props.onRefreshCook?.(reviewedOverrides);
+    }
+  };
   const review = props.preview
     ? reviewStock(props.preview, props.pantry, props.movements, linkedMovementByPath, Date.now(), props.pantryPending)
     : null;
@@ -699,6 +716,40 @@ export function CookScreen(props: CookScreenProps) {
     <View style={styles.screen}>
       <StatusBar style="dark" />
       <ScrollView contentContainerStyle={styles.content}>
+        {lotCheck && props.lotReview && (
+          <Modal visible onRequestClose={finishLotCheck}>
+            <ScrollView style={styles.screen} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+              <Text accessibilityRole="header" style={styles.title}>Check in Kitchen</Text>
+              <Text style={styles.itemName}>{lotCheck.item.displayName} · {lotCheck.item.location ?? "No location"}</Text>
+              <Text style={styles.note}>Recorded {quantity(lotCheck.item.remaining, lotCheck.item.unit)}</Text>
+              {lotCheck.item.printedExpiry && <Text style={styles.note}>
+                Printed date {lotCheck.item.printedExpiry.date} · A freshness check cannot clear a passed printed date.
+              </Text>}
+              {!lotCheck.attempted ? (
+                <LotReviewControls
+                  item={lotCheck.item} busy={props.busy}
+                  amount={lotCheck.amount} note={lotCheck.note}
+                  onAmountChange={amount => setLotCheck({ ...lotCheck, amount })}
+                  onNoteChange={note => setLotCheck({ ...lotCheck, note })}
+                  onApplyCorrection={(item, amount) => {
+                    setLotCheck({ ...lotCheck, attempted: true });
+                    props.lotReview!.onApplyCorrection(item, amount);
+                  }}
+                  onAssessFreshness={(item, assessment, note) => {
+                    setLotCheck({ ...lotCheck, attempted: true });
+                    props.lotReview!.onAssessFreshness(item, assessment, note);
+                  }}
+                />
+              ) : (
+                <Text style={styles.note}>
+                  {props.busy ? "Saving Kitchen change…" : props.error ?? props.message ?? "Refresh the recipe to check current stock."}
+                </Text>
+              )}
+              <Button label={lotCheck.attempted ? "Return and refresh recipe" : "Cancel and return to recipe"}
+                disabled={props.busy} onPress={finishLotCheck} />
+            </ScrollView>
+          </Modal>
+        )}
         <Text accessibilityRole="header" style={styles.title}>Cook</Text>
         <Text style={styles.subtitle}>Save a recipe and preview it against current pantry stock.</Text>
         {props.onRefreshCook ? (
@@ -1353,6 +1404,18 @@ export function CookScreen(props: CookScreenProps) {
                   </View>
                   <Text style={missing !== "Enough stock" ? styles.warningText : styles.note}>{missing}</Text>
                   {review?.checkedLots[index]?.map((note, i) => <Text style={styles.note} key={i}>{note}</Text>)}
+                  {props.lotReview && props.onRefreshCook && demand.candidateLots.map(({ lotId }) => {
+                    const item = pantryByLot.get(lotId);
+                    if (!item || item.productId !== demand.productId) return null;
+                    const detail = [item.location ?? "No location", quantity(item.remaining, item.unit),
+                      item.openedAt && "opened", item.effectiveExpiry?.date].filter(Boolean).join(" · ");
+                    return <SmallButton key={lotId}
+                      label={`Check ${item.displayName} in Kitchen · ${detail}`}
+                      text={`Check in Kitchen · ${detail}`}
+                      disabled={props.busy || props.pantryPending || reviewedPreviewDirty || reviewedServingsDirty}
+                      onPress={() => setLotCheck({ item, note: "" })}
+                    />;
+                  })}
                   {review?.estimates[index]?.map((conversion, i) => (
                     <Text style={styles.warningText} key={i}>Estimated stock conversion · {conversion}</Text>
                   ))}
@@ -1577,6 +1640,8 @@ export function CookScreen(props: CookScreenProps) {
                     : props.onCookRecipe(props.preview!, cookInputs)}
                 />
               </View>
+            ) : props.pantryPending ? (
+              <Button label="Review queued changes in Kitchen" secondary disabled={props.busy} onPress={props.onBack} />
             ) : (
               <Text style={styles.warningText}>Cooking needs complete recipe evidence and enough convertible stock.</Text>
             )}

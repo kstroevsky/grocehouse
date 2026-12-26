@@ -1613,6 +1613,10 @@ function HouseholdApp(props: {
       recipes={recipes}
       recipeSuggestions={recipeSuggestions}
       pantryPending={pantryPending}
+      lotReview={inventoryActions ? {
+        onApplyCorrection: inventoryActions.applyStockCorrection,
+        onAssessFreshness: inventoryActions.assessLotFreshness,
+      } : undefined}
       focusLotId={cookFocus.lotId}
       focusProductId={cookFocus.productId}
       onClearFocus={() => setCookFocus({})}

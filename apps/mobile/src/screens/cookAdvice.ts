@@ -145,7 +145,7 @@ export function reviewStock(
     if (pending || stale || (needed > EPSILON && !flagged && !unknown && demand.missing?.value === 0)) {
       blocked = check = true;
       refreshRequired = true;
-      label = "Refresh Kitchen and preview again";
+      label = pending ? "Resolve queued changes in Kitchen" : "Refresh Kitchen and preview again";
       messages.push(`${name} · ${label}`);
     } else if (needed > EPSILON) {
       blocked = true;
