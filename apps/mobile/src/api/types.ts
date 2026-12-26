@@ -364,6 +364,9 @@ export interface RecoveryPhoto {
 }
 
 export interface ProductField {
+  decision?: "accepted" | "override" | "unknown" | "conflict" | "superseded";
+  language?: string;
+  sourceDate?: string;
   stale?: boolean;
   fieldName: string;
   value: unknown;

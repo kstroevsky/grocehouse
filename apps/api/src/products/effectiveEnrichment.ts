@@ -21,7 +21,7 @@ export const visibleProductEvidenceSql = `f.provider <> 'keenable' AND (
 
 // Every accepted exact catalog snapshot contains a name. Keep omitted
 // evidence inspectable, but do not carry it forward into a newer snapshot.
-export const staleProductEvidenceSql = `(f.provider='openfoodfacts' AND NOT f.user_override AND EXISTS (
+export const staleProductEvidenceSql = `(f.provider='openfoodfacts' AND f.field_name <> 'last_catalog_change' AND NOT f.user_override AND EXISTS (
   SELECT 1 FROM enrichment_fields latest
    WHERE latest.product_id=f.product_id AND latest.provider=f.provider
      AND latest.provider_record_id=f.provider_record_id AND latest.field_name='product_name'

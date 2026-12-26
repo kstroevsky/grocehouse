@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { LEGACY_HOUSEHOLD_ID } from "../../household/accessContext.js";
+import { persistHouseholdProductOverride } from "../manualProductFields.js";
 import { loadNutrition } from "../nutritionEvidence.js";
 import { createTestDatabase } from "../../db/testDatabase.js";
 import {
@@ -549,4 +550,48 @@ test("catalog omissions keep prior evidence inspectable without reviving it on a
   assert.equal(detail.fields.find(f => f.fieldName === "nutriments")?.stale, true);
   assert.equal(detail.fields.find(f => f.fieldName === "ingredients")?.stale, true);
   assert.equal((await loadNutrition(db, LEGACY_HOUSEHOLD_ID, [item.id])).has(item.id), false);
+});
+
+test("catalog changes flag known differences without claiming reformulation or changing manual evidence", async context => {
+  const db = await createTestDatabase();
+  context.after(() => db.close());
+  const original = openFoodFactsProduct({
+    ingredients: "Oats, Milk", ingredientLanguage: "en", allergens: "Milk", traces: "May contain nuts",
+    labelClaims: "Organic", lastModified: "2026-01-01T00:00:00Z",
+    quantityText: "6 × 90 g", packageQuantity: { value: 540, unit: "g" },
+    nutriments: { nutrition_data_per: "100g", proteins_100g: 5, fat_100g: 0 },
+  });
+  const save = (product: OpenFoodFactsProduct, day: number) => db.transaction(tx =>
+    persistOpenFoodFactsProduct(tx, product, `2026-01-0${day}T00:00:00Z`));
+  const { id } = await save(original, 1);
+  const fields = async () => (await loadProductDetail(db, LEGACY_HOUSEHOLD_ID, id))!.fields;
+  const notice = async () => (await fields()).find(f => f.fieldName === "last_catalog_change");
+  assert.equal(await notice(), undefined);
+  const same = { ...original, ingredients: " OATS,  milk ", packageQuantity: { value: 0.54, unit: "kg" as const } };
+  await save(same, 2);
+  assert.equal(await notice(), undefined);
+  const changed = { ...original, ingredients: "Oats, Milk, Sugar", quantityText: "3 × 180 g",
+    nutriments: { ...original.nutriments, fat_100g: 2 }, lastModified: "2026-01-03T00:00:00Z" };
+  await persistHouseholdProductOverride(db, LEGACY_HOUSEHOLD_ID, id, "ingredients", "Reviewed local ingredients");
+  await save(changed, 3);
+  assert.deepEqual((await notice())?.value, ["package", "ingredients", "nutrition"]);
+  await save(changed, 4);
+  await save(original, 5);
+  assert.equal((await notice())?.fetchedAt, "2026-01-03T00:00:00.000Z");
+  assert.equal((await notice())?.stale, undefined);
+  const manual = (await fields()).find(f => f.fieldName === "ingredients" && f.userOverride);
+  assert.equal(manual?.value, "Reviewed local ingredients");
+  assert.equal(manual?.decision, "override");
+  const ingredients = (await fields()).find(f => f.fieldName === "ingredients" && !f.userOverride);
+  assert.equal(ingredients?.decision, "superseded");
+  assert.equal(ingredients?.language, "en");
+  assert.equal(ingredients?.sourceDate, changed.lastModified);
+  assert.equal(ingredients?.value, changed.ingredients);
+  await persistProductEnrichmentField(db, LEGACY_HOUSEHOLD_ID, id, {
+    fieldName: "allergens", provider: "stocktake_label", value: "Soy", providerRecordId: "label", fetchedAt: "2026-01-04T00:00:00Z",
+  });
+  assert.deepEqual((await fields()).filter(f => f.fieldName === "allergens").map(f => f.decision), ["conflict", "conflict"]);
+  assert.equal((await fields()).find(f => f.fieldName === "traces")?.decision, "accepted");
+  assert.equal((await fields()).find(f => f.fieldName === "label_claims")?.value, "Organic");
+  assert.equal((await loadProductDetail(db, "other", id))?.fields.find(f => f.fieldName === "allergens")?.decision, "accepted");
 });

@@ -44,6 +44,10 @@ export interface OpenFoodFactsProduct {
   quantityText?: string;
   packageQuantity?: Quantity;
   ingredients?: string;
+  ingredientLanguage?: string;
+  traces?: string;
+  traceTags?: string[];
+  labelClaims?: string;
   allergens?: string;
   allergenTags?: string[];
   nutriments?: Record<string, unknown>;
@@ -122,6 +126,16 @@ function objectValue(value: unknown): Record<string, unknown> | undefined {
 
 function stringValue(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() ? value.trim() : undefined;
+}
+
+export function labelText(value: unknown): string | undefined {
+  const text = stringValue(value);
+  return text && !/^(?:[a-z]{2}:)?(?:unknown|unbekannt|inconnu|n\/a)$/i.test(text) ? text : undefined;
+}
+
+function labelTags(value: unknown): string[] | undefined {
+  const tags = stringArray(value)?.filter(tag => labelText(tag));
+  return tags?.length ? tags : undefined;
 }
 
 function numberValue(value: unknown): number | undefined {
@@ -388,6 +402,9 @@ function mapOpenFoodFactsProduct(product: Record<string, unknown>, requestedBarc
     ? new Date(lastModifiedSeconds * 1000).toISOString()
     : stringValue(product.last_modified);
   const novaGroup = numberValue(product.nova_group);
+  const german = labelText(product.ingredients_text_de);
+  const ingredients = german ?? labelText(product.ingredients_text);
+  const language = stringValue(product.lang);
 
   return {
     barcode: requestedBarcode,
@@ -396,9 +413,13 @@ function mapOpenFoodFactsProduct(product: Record<string, unknown>, requestedBarc
     marketTags: stringArray(product.countries_tags),
     quantityText: stringValue(product.quantity),
     packageQuantity,
-    ingredients: stringValue(product.ingredients_text_de) ?? stringValue(product.ingredients_text),
-    allergens: stringValue(product.allergens),
-    allergenTags: stringArray(product.allergens_tags),
+    ingredients,
+    ingredientLanguage: german ? "de" : ingredients && language && /^[a-z]{2}$/.test(language) ? language : undefined,
+    allergens: labelText(product.allergens),
+    allergenTags: labelTags(product.allergens_tags),
+    traces: labelText(product.traces),
+    traceTags: labelTags(product.traces_tags),
+    labelClaims: labelText(product.labels),
     nutriments: nutriments && { ...nutriments, nutrition_data_per: stringValue(product.nutrition_data_per) },
     imageUrl: stringValue(product.image_front_url) ?? stringValue(product.image_url),
     categories: stringArray(product.categories_tags),
@@ -420,6 +441,10 @@ const PRODUCT_FIELDS = [
   "product_quantity_unit",
   "ingredients_text",
   "ingredients_text_de",
+  "lang",
+  "traces",
+  "traces_tags",
+  "labels",
   "allergens",
   "allergens_tags",
   "nutriments",

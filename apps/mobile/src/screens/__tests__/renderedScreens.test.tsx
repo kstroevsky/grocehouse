@@ -4291,6 +4291,24 @@ test("product detail separates net content, drained weight and servings from the
   view.rerender(<ProductDetailScreen {...props} detail={changed} />);
   expect(screen.getByText("Package quantity · Check label")).toBeTruthy();
   expect(screen.getByText("Pack count · Check label")).toBeTruthy();
+
+  const label = detail("400 g");
+  const base = label.fields[0]!;
+  label.fields.push(
+    { ...base, fieldName: "ingredients", value: "Hafer", language: "de", sourceDate: "2026-11-29T12:00:00Z", decision: "accepted" },
+    { ...base, fieldName: "allergens", value: "en:unknown", decision: "unknown" },
+    { ...base, fieldName: "traces", value: "May contain nuts", decision: "accepted" },
+    { ...base, fieldName: "label_claims", value: "Gluten-free, Organic", decision: "accepted" },
+    { ...base, fieldName: "last_catalog_change", value: ["package", "ingredients"] },
+  );
+  view.rerender(<ProductDetailScreen {...props} detail={label} />);
+  expect(screen.getByText("Check your package")).toBeTruthy();
+  expect(screen.getByText(/catalog changed for package size or count, ingredients/)).toBeTruthy();
+  expect(screen.getByText(/Language de · Source updated/)).toBeTruthy();
+  expect(screen.getByText("Allergens · Unknown")).toBeTruthy();
+  expect(screen.getByText("Precautionary traces · Known")).toBeTruthy();
+  expect(screen.getByText("Label claims")).toBeTruthy();
+  expect(screen.getByText(/does not establish that a product is allergen-free/)).toBeTruthy();
 });
 
 test("product detail surfaces saved package and nutrition facts with their source", () => {
@@ -4440,7 +4458,7 @@ test("product fact coverage suppresses conflicting provider values and honors ma
             userOverride: false,
           },
           {
-            fieldName: "ingredients",
+            fieldName: "ingredients", decision: "superseded",
             value: "Milk",
             provider: "openfoodfacts",
             providerRecordId: "4006381333931",
@@ -4448,7 +4466,7 @@ test("product fact coverage suppresses conflicting provider values and honors ma
             userOverride: false,
           },
           {
-            fieldName: "ingredients",
+            fieldName: "ingredients", decision: "override",
             value: "Oats",
             provider: "manual",
             providerRecordId: "household:legacy",
@@ -4456,7 +4474,7 @@ test("product fact coverage suppresses conflicting provider values and honors ma
             userOverride: true,
           },
           {
-            fieldName: "allergens",
+            fieldName: "allergens", decision: "accepted",
             value: "Milk",
             provider: "openfoodfacts",
             providerRecordId: "4006381333931",

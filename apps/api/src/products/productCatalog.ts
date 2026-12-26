@@ -1,10 +1,12 @@
 import { createHash } from "node:crypto";
 import type { Database, DatabaseSession } from "../db/client.js";
 import { manualFieldRevision } from "./manualProductFields.js";
+import { catalogChanges, resolveLabelEvidence } from "./catalogEvidence.js";
 import { resolveNutrition } from "./nutritionEvidence.js";
 import { staleProductEvidenceSql, visibleProductEvidenceSql, type EffectiveEnrichmentFieldRow } from "./effectiveEnrichment.js";
 import { householdScopedId, type AccessContext } from "../household/accessContext.js";
 import {
+  labelText,
   lookupOpenFoodFactsProduct,
   globalGtin,
   ProductIdentityError,
@@ -214,8 +216,8 @@ export async function persistOpenFoodFactsProduct(
   // The field primary key contains the existing product ID. Keep its original
   // provider key too, even when this lookup used an equivalent shorter code.
   const providerKey = row.barcode;
-  const previous = await tx.query<{ fetched_at: Date | string; modified: string | null }>(
-    `SELECT max(fetched_at) AS fetched_at,
+  const previous = await tx.query<{ fetched_at: Date | string | null; modified: string | null; facts: Record<string, unknown> | null }>(
+    `SELECT max(fetched_at) AS fetched_at, jsonb_object_agg(field_name, value_json) AS facts,
             max(value_json #>> '{}') FILTER (WHERE field_name='provider_last_modified') AS modified
        FROM enrichment_fields WHERE product_id=$1 AND provider='openfoodfacts'
         AND provider_record_id=$2 AND household_id IS NULL AND NOT user_override`, [row.id, providerKey]);
@@ -224,7 +226,9 @@ export async function persistOpenFoodFactsProduct(
     || (last.modified && product.lastModified && Date.parse(last.modified) > Date.parse(product.lastModified)))) {
     return { id: row.id, kind: row.kind, displayName: row.display_name, barcode: row.barcode };
   }
+  const changes = catalogChanges(last?.facts ?? {}, product);
   const fields: Array<{ name: string; value: unknown }> = [
+    { name: "last_catalog_change", value: changes.length ? changes : undefined },
     { name: "product_name", value: product.displayName },
     { name: "barcode", value: providerKey },
     { name: "brand", value: product.brand },
@@ -232,7 +236,11 @@ export async function persistOpenFoodFactsProduct(
     { name: "quantity_text", value: product.quantityText },
     { name: "package_quantity", value: product.packageQuantity },
     { name: "ingredients", value: product.ingredients },
-    { name: "allergens", value: product.allergens },
+    { name: "ingredient_language", value: product.ingredientLanguage },
+    { name: "traces", value: product.traces },
+    { name: "trace_tags", value: product.traceTags },
+    { name: "label_claims", value: product.labelClaims },
+    { name: "allergens", value: labelText(product.allergens) },
     { name: "allergen_tags", value: product.allergenTags },
     { name: "nutriments", value: product.nutriments },
     { name: "image_url", value: product.imageUrl },
@@ -319,7 +327,7 @@ export async function fetchCatalogCandidate(db: Database, rawBarcode: string) {
 }
 
 async function readCatalogCandidate(db: Database, barcode: string) {
-  const provider = "openfoodfacts_exact_v5";
+  const provider = "openfoodfacts_exact_v6";
   const cached = await readLookupCache<OpenFoodFactsProduct | null>(db, provider, barcode);
   if (cached) {
     const product = cached.status === "found" ? cached.response : null;
@@ -530,6 +538,7 @@ export async function loadProductDetail(db: DatabaseSession, householdId: string
     fieldsResult.rows.find(f => f.provider === "manual" && f.provider_record_id === householdId && f.field_name === name));
   const fields = fieldsResult.rows.filter(f => !(f.provider === "manual" && f.value_json
     && typeof f.value_json === "object" && !Object.keys(f.value_json).length));
+  const labelDecisions = resolveLabelEvidence(fields);
   return {
     manualRevisions: {
       ingredients: manualRevision("ingredients"), allergens: manualRevision("allergens"), nutriments: manualRevision("nutriments"),
@@ -543,8 +552,9 @@ export async function loadProductDetail(db: DatabaseSession, householdId: string
     nutrition: resolveNutrition(fields.filter(row => !row.stale && row.field_name === "nutriments")),
     fields: fields.map((field) => ({
       fieldName: field.field_name,
+      ...labelDecisions.get(field.id),
       ...(field.stale ? { stale: true } : {}),
-      value: field.field_name === "barcode" ? String(field.value_json)
+      value: field.field_name === "barcode" || labelDecisions.get(field.id)?.decision ? String(field.value_json)
         : field.provider === "manual" ? field.value_json : jsonValue(field.value_json),
       provider: field.provider,
       providerRecordId: field.provider_record_id,

@@ -15,7 +15,9 @@ const PRODUCT_FACT_LABELS: Record<string, string> = {
   package_quantity: "Parsed package quantity",
   pack_count: "Pack count",
   ingredients: "Ingredients",
-  allergens: "Allergens",
+  allergens: "Allergen information",
+  traces: "Precautionary traces",
+  label_claims: "Label claims",
   nutriments: "Nutrition",
 };
 
@@ -41,8 +43,29 @@ function usableFactValue(detail: ProductDetail, fieldName: string): unknown {
   return values.every((value) => canonicalFactValue(value) === firstValue) ? values[0] : undefined;
 }
 
-function hasUsableFact(detail: ProductDetail, fieldNames: readonly string[]): boolean {
-  return fieldNames.some((fieldName) => usableFactValue(detail, fieldName) !== undefined);
+function labelStatus(detail: ProductDetail, name: string) {
+  const sources = detail.fields.filter(field => field.fieldName === name && !field.stale
+    && field.provider !== "keenable" && field.provider !== "usda_fooddata_central");
+  if (sources.some(field => field.decision === "conflict")) return "Sources disagree";
+  return sources.some(field => field.decision === "accepted" || field.decision === "override") ? "Known" : "Unknown";
+}
+
+function CatalogNotice({ detail }: { detail: ProductDetail }) {
+  const change = detail.fields.find(f => f.fieldName === "last_catalog_change" && f.provider === "openfoodfacts" && !f.stale);
+  if (!change || !Array.isArray(change.value)) return null;
+  const labels = change.value.flatMap(key => {
+    if (key === "package") return ["package size or count"];
+    if (key === "nutrition") return ["nutrition"];
+    return typeof key === "string" && Object.hasOwn(PRODUCT_FACT_LABELS, key) ? [PRODUCT_FACT_LABELS[key]!.toLowerCase()] : [];
+  });
+  if (!labels.length) return null;
+  return (
+    <View style={styles.card}>
+      <Text style={styles.strong}>Check your package</Text>
+      <Text style={styles.note}>Open Food Facts · {new Date(change.fetchedAt).toLocaleDateString("de-DE")}</Text>
+      <Text style={styles.note}>The catalog changed for {labels.join(", ")}. Compare the label on your item before using these details.</Text>
+    </View>
+  );
 }
 
 function NutritionDecisions({ panel }: { panel: ProductNutrition }) {
@@ -81,8 +104,9 @@ function PackageNotes({ label }: { label: string }) {
 function productFactCoverage(detail: ProductDetail, nutrition?: ProductNutrition): Array<{ label: string; status: string }> {
   const known = nutrition?.components.filter(component => component.per100 !== null).length ?? 0;
   const coverage = [
-    { label: "Ingredients", status: hasUsableFact(detail, ["ingredients"]) ? "Known" : "Unknown" },
-    { label: "Allergens", status: hasUsableFact(detail, ["allergens"]) ? "Known" : "Unknown" },
+    { label: "Ingredients", status: labelStatus(detail, "ingredients") },
+    { label: "Allergens", status: labelStatus(detail, "allergens") },
+    { label: "Precautionary traces", status: labelStatus(detail, "traces") },
     { label: nutrition?.basisUnit ? `Nutrition per 100 ${nutrition.basisUnit}` : "Nutrition coverage",
       status: known === 0 ? "Unknown" : known === 4 ? "Known" : `Partial · ${known}/4 core fields` },
   ];
@@ -122,7 +146,7 @@ export function ProductDetailScreen(props: {
   const product = props.detail.product;
   const sources = props.detail.fields.filter(field => field.provider !== "keenable");
   const reference = sources.find(field => field.provider === "usda_fooddata_central" && field.fieldName === "usda_description");
-  const savedProductFacts = sources.filter(field => !field.stale && field.provider !== "usda_fooddata_central" && PRODUCT_FACT_LABELS[field.fieldName]);
+  const savedProductFacts = sources.filter(field => !field.stale && field.decision !== "unknown" && field.decision !== "superseded" && field.provider !== "usda_fooddata_central" && PRODUCT_FACT_LABELS[field.fieldName]);
   const nutrition = productNutritionSchema.safeParse(props.detail.nutrition).data;
   const factCoverage = productFactCoverage(props.detail, nutrition);
   return (
@@ -177,11 +201,13 @@ export function ProductDetailScreen(props: {
           )}
         </View>
 
+        <CatalogNotice detail={props.detail} />
         <Text style={styles.sectionTitle}>Product fact coverage</Text>
         <View style={styles.card}>
           {factCoverage.map((fact) => (
             <Text key={fact.label} style={styles.note}>{fact.label} · {fact.status}</Text>
           ))}
+          <Text style={styles.note}>Missing allergen or trace information does not establish that a product is allergen-free.</Text>
           <Text style={styles.note}>Unknown means no usable saved evidence is available for that fact.</Text>
         </View>
 
@@ -194,6 +220,8 @@ export function ProductDetailScreen(props: {
             {field.fieldName === "quantity_text" && typeof field.value === "string"
               ? <PackageNotes label={field.value} /> : null}
             <Text style={styles.note}>
+              {field.language ? `Language ${field.language} · ` : ""}
+              {field.sourceDate && Number.isFinite(Date.parse(field.sourceDate)) ? `Source updated ${new Date(field.sourceDate).toLocaleDateString("de-DE")} · ` : ""}
               {field.provider} · {new Date(field.fetchedAt).toLocaleDateString("de-DE")}
               {field.confidence !== undefined ? ` · confidence ${Math.round(field.confidence * 100)}%` : ""}
               {field.userOverride ? " · user override" : ""}

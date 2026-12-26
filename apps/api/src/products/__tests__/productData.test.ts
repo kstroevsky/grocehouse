@@ -462,3 +462,22 @@ test("catalog keeps an explicit net amount separate from drained and serving dec
   assert.equal((await lookup("4 servings", 4))?.packageQuantity, undefined);
   assert.equal((await lookup("240 g drained", 240))?.packageQuantity, undefined);
 });
+
+test("exact lookup keeps ingredient language, allergen text, trace warnings and label claims separate", async () => {
+  const product = await lookupOpenFoodFactsProduct(validBarcode, async input => {
+    const fields = new URL(input).searchParams.get("fields")?.split(",");
+    for (const field of ["traces", "traces_tags", "labels", "lang"]) assert.ok(fields?.includes(field));
+    return jsonResponse({ status: "success", product: {
+      code: validBarcode, product_name: "Breakfast bar", lang: "en", ingredients_text: "Oats",
+      ingredients_text_de: "Hafer", allergens: "en:unknown", allergens_tags: ["en:unknown"],
+      traces: "May contain nuts", traces_tags: ["en:nuts"], labels: "Gluten-free, Organic",
+    } });
+  });
+  assert.equal(product?.ingredients, "Hafer");
+  assert.equal(product?.ingredientLanguage, "de");
+  assert.equal(product?.allergens, undefined);
+  assert.equal(product?.allergenTags, undefined);
+  assert.equal(product?.traces, "May contain nuts");
+  assert.deepEqual(product?.traceTags, ["en:nuts"]);
+  assert.equal(product?.labelClaims, "Gluten-free, Organic");
+});

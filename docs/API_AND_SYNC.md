@@ -40,7 +40,11 @@ Send only changed per-100-g components in the nutrition value. A number sets the
 
 Upgrade the API and mobile app together for manual corrections. Older unguarded writes receive HTTP 409 with update guidance. The new editor disables writes when a server omits revision tokens. Product reads remain compatible.
 
+Ingredient text, allergen information, precautionary traces and label claims remain separate fields. Product Detail reports a decision for each current text source. An override supersedes competing evidence for that field alone. Missing values and provider placeholders such as `en:unknown` cannot establish absence. Provider tags remain in provenance. Ingredient language and the provider modification date are attached only to a matching source record and fetch. See the [Open Food Facts field reference](https://openfoodfacts.github.io/search-a-licious/users/how-to-upgrade-from-1-4/) for the distinction between labels, allergens and traces.
+
 For complete Open Food Facts snapshots, the required product name marks the latest accepted fetch. Older omitted fields stay in provenance as `stale` and are excluded from calculations. An earlier fetch or earlier known provider modification date cannot replace a newer snapshot.
+
+The `last_catalog_change` field records the latest observed differences in comparable package size or count, ingredient text, allergen information, traces, claims or core nutrition. The date is when the app observed the difference. It remains visible through identical refreshes and asks for comparison with the physical package. A catalog change alone does not establish a reformulation or identify the lot affected. A first observation or a missing value does not create a change notice.
 
 USDA FoodData Central selections are household references for generic products. The exact FDC ID must match the response. A new selection replaces that household’s reference fields together, including omissions. Cached references retain the original fetch time. These records do not supply pantry or cooking nutrition. Package-photo label evidence is household-scoped. Public catalog facts remain shared. Unreviewed web results can supply links for inspection only. They neither provide nor veto operational facts.
 
