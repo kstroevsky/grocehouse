@@ -1,3 +1,5 @@
+import { PrintedLabel, labelNames, type SavePrintedLabel } from "./printedLabel";
+import { dateReview } from "@groceries/domain";
 import { useKitchenDay } from "../inventory/useKitchenDay";
 import { eligiblePriorUseMovements, reviewStock } from "./cookAdvice";
 export { deriveCookInputs, eligiblePriorUseMovements } from "./cookAdvice";
@@ -92,7 +94,7 @@ interface CookScreenProps {
   recipes: RecipeSummary[];
   recipeSuggestions?: RecipePreview[];
   pantryPending?: boolean;
-  lotReview?: LotReviewActions;
+  lotReview?: LotReviewActions & { onSavePrintedExpiry?: SavePrintedLabel };
   focusLotId?: string;
   focusProductId?: string;
   failedRecipeIds?: string[];
@@ -542,7 +544,7 @@ export function CookScreen(props: CookScreenProps) {
   const pantryNameByProduct = new Map(pantryProducts.map((item) => [item.productId, item.displayName]));
   const pantryByLot = new Map(props.pantry.map((item) => [item.lotId, item]));
   const movementById = new Map(props.movements.map((movement) => [movement.id, movement]));
-  useKitchenDay();
+  const today = useKitchenDay();
   const suggestions = props.recipeSuggestions ?? [];
   const now = Date.now();
   const reviews = new Map(suggestions.map(item =>
@@ -722,11 +724,16 @@ export function CookScreen(props: CookScreenProps) {
               <Text accessibilityRole="header" style={styles.title}>Check in Kitchen</Text>
               <Text style={styles.itemName}>{lotCheck.item.displayName} · {lotCheck.item.location ?? "No location"}</Text>
               <Text style={styles.note}>Recorded {quantity(lotCheck.item.remaining, lotCheck.item.unit)}</Text>
-              {lotCheck.item.printedExpiry && <Text style={styles.note}>
-                Printed date {lotCheck.item.printedExpiry.date} · A freshness check cannot clear a passed printed date.
-              </Text>}
+              {!lotCheck.attempted && lotCheck.item.printedExpiry && props.lotReview.onSavePrintedExpiry && (
+                <PrintedLabel item={lotCheck.item} today={today} busy={props.busy}
+                  onSave={(item, date, type) => {
+                    setLotCheck({ ...lotCheck, attempted: true });
+                    props.lotReview!.onSavePrintedExpiry!(item, date, type);
+                  }} />
+              )}
               {!lotCheck.attempted ? (
                 <LotReviewControls
+                  pastUseBy={dateReview(lotCheck.item, today) === "past_use_by"}
                   item={lotCheck.item} busy={props.busy}
                   amount={lotCheck.amount} note={lotCheck.note}
                   onAmountChange={amount => setLotCheck({ ...lotCheck, amount })}
@@ -879,6 +886,8 @@ export function CookScreen(props: CookScreenProps) {
                 Recorded check · {outputLot.freshnessAssessment.assessment.replace("_", " ")}
               </Text>}
               {outputLot?.effectiveExpiry && <Text style={styles.note}>Check date · {outputLot.effectiveExpiry.date}</Text>}
+              {outputLot && dateReview(outputLot, today) === "past_use_by" &&
+                <Text style={styles.warningText}>Use-by date passed. Do not eat. Record only what was already eaten.</Text>}
               {outputLot && props.onRelocatePreparedDishLot ? (
                 <View style={styles.correctionRow}>
                   <TextInput
@@ -1624,7 +1633,7 @@ export function CookScreen(props: CookScreenProps) {
                       Use {quantity(input.quantity, input.unit)} from {pantryItem?.displayName ?? input.lotId}
                       {pantryItem?.location ? ` · ${pantryItem.location}` : ""}
                       {pantryItem?.openedAt ? " · opened" : ""}
-                      {pantryItem?.printedExpiry ? ` · printed ${pantryItem.printedExpiry.date} (${pantryItem.printedExpiry.source})` : ""}
+                      {pantryItem?.printedExpiry ? ` · ${pantryItem.printedExpiry.labelType ? labelNames[pantryItem.printedExpiry.labelType] : "printed"} ${pantryItem.printedExpiry.date} (${pantryItem.printedExpiry.source})` : ""}
                       {pantryItem?.effectiveExpiry?.basis.includes("opened_shelf_life")
                         ? ` · opening estimate ${pantryItem.effectiveExpiry.date}` : ""}
                       {pantryItem?.freshnessAssessment?.assessment === "use_soon" ? " · use soon" : ""}

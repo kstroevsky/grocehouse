@@ -16,6 +16,7 @@ export interface LotReviewActions {
 export function LotReviewControls(props: LotReviewActions & {
   item: PantryItem;
   busy: boolean;
+  pastUseBy: boolean;
   note: string;
   amount?: string;
   onNoteChange(text: string): void;
@@ -35,18 +36,22 @@ export function LotReviewControls(props: LotReviewActions & {
         style={styles.productSearch}
       />
       <View style={[styles.actionRow, { flexWrap: "wrap" }]}>
-        <SmallButton
-          label={`Mark ${item.displayName} as fresh`}
-          text="Fresh"
-          disabled={props.busy}
-          onPress={() => props.onAssessFreshness(item, "fresh", freshnessNote)}
-        />
-        <SmallButton
-          label={`Mark ${item.displayName} to use soon`}
-          text="Use soon"
-          disabled={props.busy}
-          onPress={() => props.onAssessFreshness(item, "use_soon", freshnessNote)}
-        />
+        {!props.pastUseBy && (
+          <>
+            <SmallButton
+              label={`Mark ${item.displayName} as fresh`}
+              text="Fresh"
+              disabled={props.busy}
+              onPress={() => props.onAssessFreshness(item, "fresh", freshnessNote)}
+            />
+            <SmallButton
+              label={`Mark ${item.displayName} to use soon`}
+              text="Use soon"
+              disabled={props.busy}
+              onPress={() => props.onAssessFreshness(item, "use_soon", freshnessNote)}
+            />
+          </>
+        )}
         <SmallButton
           label={`Mark ${item.displayName} as spoiled`}
           text="Spoiled"

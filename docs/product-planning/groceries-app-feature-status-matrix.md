@@ -20,7 +20,11 @@ An isolated Android test on the Mi A3 and S22 Ultra used two authenticated membe
 
 On cold restart, the default authenticated build required connectivity. The Android QA offline option reopened a previously validated session and displayed the cached half portion. After revocation, the S22 returned to sign-in at the next connected request and stayed signed out on another offline launch. The Mi A3 retained access. Offline startup remains opt-in because a disconnected phone cannot observe revocation immediately.
 
-The two-member dinner, real shelf corrections, effort comparison and household acceptance remain open. Combined meal planning, typed date corrections and automatic substitutions are deferred.
+Kitchen accepts explicit package wording and preserves date-only entries as unknown. Reviewed corrections append history and reject stale edits. A passed use-by date excludes the lot from cooking. A passed best-before date needs a current quality check. See [the rollout and evidence rules](../API_AND_SYNC.md#kitchen-evidence-and-cooking-retries).
+
+The isolated Mi A3 date check used a 150 ml recipe with two 100 ml lots. An untyped passed date left 100 ml available and the shortage unresolved. Confirming best-before still required a new quality assessment. Reclassifying the same package as use-by excluded it despite its use-soon assessment. An explicit Shopping action added 50 ml. A cold restart retained the label and the warning appeared before the stock actions. These were synthetic observations.
+
+The two-member dinner, real shelf corrections, effort comparison and household acceptance remain open. Combined meal planning and automatic substitutions are deferred.
 
 ## Status rules
 

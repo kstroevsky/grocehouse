@@ -3919,3 +3919,50 @@ test("Shopping V5 native archive restores SQLite and replays a lost committed ru
     sourceLocal.close(); destination.close(); sourcePath.cleanup(); targetPath.cleanup();
   }
 });
+
+test("printed label survives transfer, restart and response loss without a second observation", async context => {
+  const server = await createApiTestServer();
+  context.after(() => server.app.close());
+  const lot = await createConfirmedLot(server, "label-transfer");
+  const source = temporaryDatabasePath();
+  const destination = temporaryDatabasePath();
+  const from = await openMigratedDatabase(source.filename);
+  let to = await openMigratedDatabase(destination.filename);
+  const eventAt = "2026-11-26T02:05:00.000Z";
+  const operationId = "review-printed-label";
+  const payload = { lotId: lot.lotId, labelType: "use_by", date: "2030-12-01", expected: null };
+  try {
+    await enqueueOperation(from.database, access, { operationId, eventAt, kind: "printed_label", payload });
+    const operations = await snapshotHouseholdTransferPendingOutbox(from.database, access);
+    const decoder = await import(new URL("../../../../api/src/household/householdTransferPendingState.ts", import.meta.url).href);
+    assert.deepEqual(decoder.decodeHouseholdTransferPendingOperations(operations), operations);
+    const bad = serializeOutboxPayload({ ...payload, labelType: "guessed" });
+    assert.throws(() => decoder.decodeHouseholdTransferPendingOperations([{ ...operations[0]!, ...bad }]), /printed label/);
+    await restoreHouseholdTransferPendingOutbox(to.database, access, {
+      content: "mobile_outbox_v1", memberId: access.memberId, operations,
+    });
+    to.close();
+    to = await openMigratedDatabase(destination.filename);
+    const row = (await pendingOutbox(to.database, access))[0]!;
+    const transport = createMobileReplayTransport();
+    transport.recordPrintedExpiry = async args => {
+      const { lotId, operationId: id, eventAt: time, ...review } = args;
+      assert.deepEqual({ lotId, ...review }, payload);
+      assert.equal(id, operationId);
+      assert.equal(time, eventAt);
+      const response = await server.app.inject({ method: "POST", url: `/lots/${encodeURIComponent(lotId)}/printed-label`,
+        headers: accessHeaders, payload: { operationId: id, eventAt: time, review } });
+      assert.equal(response.statusCode, 200, response.body);
+      return response.json();
+    };
+    const first = await dispatchOutboxOperation(row, transport);
+    assert.equal(first.kind, "printed_label");
+    assert.deepEqual(await dispatchOutboxOperation(row, transport), first);
+    assert.equal((await server.db.query("SELECT id FROM stock_lot_evidence WHERE lot_id=$1", [lot.lotId])).rows.length, 1);
+  } finally {
+    from.close();
+    to.close();
+    source.cleanup();
+    destination.cleanup();
+  }
+});

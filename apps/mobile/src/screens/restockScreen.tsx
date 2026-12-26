@@ -32,6 +32,7 @@ interface PantryBalance {
   unflaggedTotals: Record<PantryItem["unit"], number>;
   spoiledLots: number;
   pastExpiryLots: number;
+  pendingLabels: number;
   expiringSoonLots: number;
 }
 
@@ -46,6 +47,7 @@ function recordedPantryBalances(pantry: readonly PantryItem[], localToday: strin
       unflaggedTotals: { piece: 0, g: 0, ml: 0 },
       spoiledLots: 0,
       pastExpiryLots: 0,
+      pendingLabels: 0,
       expiringSoonLots: 0,
     };
     const next = balance.totals[item.unit] + item.remaining;
@@ -53,10 +55,12 @@ function recordedPantryBalances(pantry: readonly PantryItem[], localToday: strin
     balance.totals[item.unit] = next;
     if (item.freshnessAssessment?.assessment === "spoiled") {
       balance.spoiledLots += 1;
+    } else if (item.pendingLabel) {
+      balance.pendingLabels += 1;
     } else if (needsDateCheck(item, localToday)) {
       balance.pastExpiryLots += 1;
     } else {
-      if (item.effectiveExpiry?.date && item.effectiveExpiry.date <= expirySoonLimit) {
+      if (item.effectiveExpiry?.date && item.effectiveExpiry.date >= localToday && item.effectiveExpiry.date <= expirySoonLimit) {
         balance.expiringSoonLots += 1;
       }
       balance.unflaggedTotals[item.unit] += item.remaining;
@@ -475,6 +479,8 @@ function ShoppingIntentCard(props: {
       {pantryQuantities.length > 0 ? (
         <Text style={styles.note}>Recorded in pantry · {pantryQuantities.join(", ")}</Text>
       ) : null}
+      {props.pantryBalance && props.pantryBalance.pendingLabels > 0 &&
+        <Text style={styles.note}>Printed label awaiting sync · verify stock in Kitchen</Text>}
       {props.pantryBalance && (props.pantryBalance.spoiledLots > 0 || props.pantryBalance.pastExpiryLots > 0) ? (
         <Text style={styles.note}>
           Check freshness · {[
@@ -774,6 +780,7 @@ export function RestockScreen(props: {
     && (!potentialCoverageOnly || pantryCoverage(intent, pantryBalances.get(intent.productId))?.sufficient === true)
     && (!recordedGapOnly || recordedManualGap(intent, pantryBalances.get(intent.productId)) !== null)
     && (!freshnessReviewOnly || ((pantryBalances.get(intent.productId)?.spoiledLots ?? 0) > 0
+      || (pantryBalances.get(intent.productId)?.pendingLabels ?? 0) > 0
       || (pantryBalances.get(intent.productId)?.pastExpiryLots ?? 0) > 0))
     && (!expiringSoonOnly || (pantryBalances.get(intent.productId)?.expiringSoonLots ?? 0) > 0)
     && (!normalizedListFilter

@@ -1,9 +1,10 @@
+import { PrintedLabel, type SavePrintedLabel } from "./printedLabel";
 import { LotReviewControls, type LotReviewActions } from "./lotReviewControls";
 import { useKitchenDay } from "../inventory/useKitchenDay";
 import { isManualReceiptSource } from "../localDb/receiptSessionSource";
 import { useEffect, useState } from "react";
 import { StatusBar } from "expo-status-bar";
-import type { StocktakeSession } from "@groceries/domain";
+import { dateReview, type StocktakeSession } from "@groceries/domain";
 import { Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { Button, SmallButton } from "../ui/appControls";
 import { styles } from "../ui/appStyles";
@@ -16,7 +17,6 @@ import {
   calendarDateLabel,
   consumptionInputState,
   expiryBasisLabel,
-  expiryInputState,
   freshnessLabel,
   kitchenRecoveryAction,
   matchingPantryLots,
@@ -76,7 +76,7 @@ interface KitchenScreenProps extends LotReviewActions {
   onRelocateLot(item: PantryItem, location: string | null): void;
   onMarkOpened(item: PantryItem): void;
   onExpiryInputChange(lotId: string, value: string): void;
-  onSavePrintedExpiry(item: PantryItem, date: string): void;
+  onSavePrintedExpiry: SavePrintedLabel;
   onCorrectionInputChange(lotId: string, value: string): void;
   onUndoLast(): void;
   onRetryQueuedChanges(): void;
@@ -375,9 +375,15 @@ export function KitchenScreen(props: KitchenScreenProps) {
         ) : null}
         {matchingLots.slice(0, visiblePantryCount).map((item) => {
           const useAmount = consumptionInputState(useAmountInputs[item.lotId], item.remaining);
-          const expiry = expiryInputState(props.expiryInputs[item.lotId]);
           const expiryBasis = expiryBasisLabel(item.effectiveExpiry?.basis);
           const expiryCountdown = pantryExpiryCountdown(item, localToday);
+          const pastUseBy = dateReview(item, localToday) === "past_use_by";
+          const labelControl = (
+            <PrintedLabel key={item.printedExpiry?.revision ?? item.printedExpiry?.date ?? "new"}
+                item={item} today={localToday} busy={props.busy} initialDate={props.expiryInputs[item.lotId]}
+                onInput={item.printedExpiry ? undefined : value => props.onExpiryInputChange(item.lotId, value)}
+                onSave={props.onSavePrintedExpiry} />
+          );
           const useReason = selectedReasons[`consume:${item.lotId}`];
           const discardReason = selectedReasons[`discard:${item.lotId}`];
           const locationInput = locationInputs[item.lotId];
@@ -403,6 +409,7 @@ export function KitchenScreen(props: KitchenScreenProps) {
                 </View>
                 <Text style={styles.quantity}>{quantity(item.remaining, item.unit)}</Text>
               </View>
+              {item.printedExpiry && labelControl}
               <Text style={styles.note}>Stored in · {item.location || "Unassigned"}</Text>
               <View style={[styles.actionRow, { flexWrap: "wrap" }]}>
                 <TextInput
@@ -424,11 +431,6 @@ export function KitchenScreen(props: KitchenScreenProps) {
               {(item.openedAt || item.printedExpiry || item.openedShelfLife || item.effectiveExpiry || item.freshnessAssessment) ? (
                 <View style={styles.freshnessInfo}>
                   {item.openedAt ? <Text style={styles.note}>Opened · {new Date(item.openedAt).toLocaleDateString("de-DE")}</Text> : null}
-                  {item.printedExpiry ? (
-                    <Text style={styles.note}>
-                      Printed expiry · {calendarDateLabel(item.printedExpiry.date)} · {item.printedExpiry.source.replace(/_/g, " ")}
-                    </Text>
-                  ) : null}
                   {item.openedShelfLife ? (
                     <Text style={styles.note}>
                       After opening · {item.openedShelfLife.days} days · {item.openedShelfLife.provider}
@@ -440,17 +442,19 @@ export function KitchenScreen(props: KitchenScreenProps) {
                     </Text>
                   ) : null}
                   {expiryCountdown ? <Text style={styles.strong}>{expiryCountdown}</Text> : null}
-                  {item.freshnessAssessment ? (
+                  {item.freshnessAssessment && !pastUseBy ? (
                     <Text style={styles.note}>
                       Latest check · {freshnessLabel(item.freshnessAssessment.assessment)} · {new Date(item.freshnessAssessment.assessedAt).toLocaleDateString("de-DE")}
                     </Text>
                   ) : null}
-                  {item.freshnessAssessment?.note ? (
+                  {item.freshnessAssessment?.note && !pastUseBy ? (
                     <Text style={styles.note}>Freshness note · {item.freshnessAssessment.note}</Text>
                   ) : null}
                 </View>
               ) : null}
-              <Text style={styles.note}>Quick use fractions are based on this lot’s remaining quantity.</Text>
+              {pastUseBy
+                ? <Text style={styles.warningText}>Record only past use, a correction or a discard.</Text>
+                : <Text style={styles.note}>Quick use fractions are based on this lot’s remaining quantity.</Text>}
               <Text style={styles.note}>Optional movement reasons. Tap to change before recording.</Text>
               <View style={[styles.actionRow, { flexWrap: "wrap" }]}>
                 <SmallButton
@@ -467,13 +471,14 @@ export function KitchenScreen(props: KitchenScreenProps) {
                 />
               </View>
               <View style={[styles.actionRow, { flexWrap: "wrap" }]}>
-                {props.onShowCookForLot && <SmallButton
+                {props.onShowCookForLot && !pastUseBy
+                  && item.freshnessAssessment?.assessment !== "spoiled" && <SmallButton
                   label={`Cook with this lot of ${item.displayName}`}
                   text="Cook with lot"
                   disabled={props.busy || !props.databaseReady}
                   onPress={() => props.onShowCookForLot?.(item)}
                 />}
-                {props.onShowCookForProduct && <SmallButton
+                {props.onShowCookForProduct && !pastUseBy && <SmallButton
                   label={`Find recipes for ${item.displayName}`}
                   text="Recipes"
                   disabled={props.busy || !props.databaseReady}
@@ -552,25 +557,9 @@ export function KitchenScreen(props: KitchenScreenProps) {
                   />
                 </View>
               ) : null}
-              {!item.printedExpiry ? (
-                <View style={styles.correctionRow}>
-                  <TextInput
-                    accessibilityLabel={`Printed expiry date for ${item.displayName}`}
-                    autoCapitalize="none"
-                    placeholder="YYYY-MM-DD"
-                    value={expiry.value}
-                    onChangeText={(value) => props.onExpiryInputChange(item.lotId, value)}
-                    style={styles.expiryInput}
-                  />
-                  <SmallButton
-                    label={`Save printed expiry date for ${item.displayName}`}
-                    text="Save expiry"
-                    disabled={props.busy || !expiry.valid}
-                    onPress={() => props.onSavePrintedExpiry(item, expiry.value.trim())}
-                  />
-                </View>
-              ) : null}
+              {!item.printedExpiry && labelControl}
               <LotReviewControls
+                pastUseBy={pastUseBy}
                 item={item}
                 busy={props.busy}
                 note={freshnessNoteInputs[item.lotId] ?? ""}

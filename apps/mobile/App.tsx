@@ -853,7 +853,7 @@ function HouseholdApp(props: {
         if (generation !== preparationReadGeneration.current) continue;
         const needsRecovery = queued.some((row) => row.kind === "preparation_command");
         setPantryPending(queued.some(row => ["consume", "discard", "correction", "relocate_lot", "undo_movement",
-          "open_lot", "printed_expiry", "freshness_assessment", "stocktake_apply", "confirm_purchase", "preparation_command"].includes(row.kind)));
+          "open_lot", "printed_expiry", "printed_label", "freshness_assessment", "stocktake_apply", "confirm_purchase", "preparation_command"].includes(row.kind)));
         setPreparationRecoveryNeeded(needsRecovery);
         await checkShoppingRecovery();
         if (loadId !== cookScreenLoadId.current) return;
@@ -1614,6 +1614,7 @@ function HouseholdApp(props: {
       recipeSuggestions={recipeSuggestions}
       pantryPending={pantryPending}
       lotReview={inventoryActions ? {
+        onSavePrintedExpiry: inventoryActions.savePrintedExpiry,
         onApplyCorrection: inventoryActions.applyStockCorrection,
         onAssessFreshness: inventoryActions.assessLotFreshness,
       } : undefined}
@@ -2000,7 +2001,7 @@ function HouseholdApp(props: {
     onRelocateLot={(item, location) => void inventoryActions?.relocateLot(item, location)}
     onMarkOpened={(item) => void inventoryActions?.markLotOpened(item)}
     onExpiryInputChange={inventoryUiState.updateExpiryInput}
-    onSavePrintedExpiry={(item, date) => void inventoryActions?.savePrintedExpiry(item, date)}
+    onSavePrintedExpiry={(item, date, labelType) => void inventoryActions?.savePrintedExpiry(item, date, labelType)}
     onAssessFreshness={(item, assessment, note) => void inventoryActions?.assessLotFreshness(item, assessment, note)}
     onCorrectionInputChange={inventoryUiState.updateCorrectionInput}
     onApplyCorrection={(item, correctedRemaining) => void inventoryActions?.applyStockCorrection(item, correctedRemaining)}

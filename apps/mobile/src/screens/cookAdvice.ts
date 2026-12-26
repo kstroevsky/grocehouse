@@ -1,4 +1,4 @@
-import { kitchenDay, needsDateCheck } from "@groceries/domain";
+import { kitchenDay, dateReview } from "@groceries/domain";
 import type { MovementItem, PantryItem, RecipeCookInput, RecipePreview } from "../api";
 import { quantity } from "../ui/displayFormatting";
 
@@ -117,10 +117,14 @@ export function reviewStock(
       }
       const factor = output.value / remaining.value;
       const balance = item.remaining - used;
-      if (candidate.checkDate || needsDateCheck(item, today)) {
+      const restriction = dateReview(item, today);
+      if (candidate.checkDate || restriction || item.pendingLabel) {
         flagged += balance * factor;
         const printed = item.printedExpiry?.date;
-        const date = printed && printed < today ? `printed ${printed} · confirm label type`
+        const date = item.pendingLabel ? "sync printed label first"
+          : restriction === "past_use_by" ? `use by ${printed} · do not use`
+          : restriction === "quality_check" ? `best before ${printed} · check quality today`
+          : printed && printed < today ? `printed ${printed} · confirm label type`
           : item.effectiveExpiry?.basis.includes("opened_shelf_life")
             ? `opening estimate ${item.effectiveExpiry.date} · reassess` : "verify date";
         checks.push(`${quantity(balance, item.unit)} · ${item.location ?? "location unknown"} · ${date}`);

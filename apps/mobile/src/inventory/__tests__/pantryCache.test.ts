@@ -245,3 +245,18 @@ test("pending relocation projects location without changing lot quantity or purc
   assert.deepEqual(parseCachedPantryItem(JSON.stringify({ ...original, location: "fridge" })), { ...original, location: "fridge" });
   assert.equal(parseCachedPantryItem(JSON.stringify({ ...original, location: 42 })), null);
 });
+
+test("a pending label review does not erase the confirmed use-by date", () => {
+  const cached = { ...apple, printedExpiry: { date: "2020-01-01", source: "package_print",
+    labelType: "use_by" as const, revision: 1, observedAt: "2019-12-01T10:00:00Z" } };
+  assert.deepEqual(parseCachedPantryItem(JSON.stringify(cached)), cached);
+  const review = { lotId: apple.lotId, date: "2030-01-01", labelType: "best_before",
+    expected: { revision: 1, date: "2020-01-01" } };
+  const [projected] = projectPendingPantryMutations([cached], [
+    row({ operationId: "label-review", kind: "printed_label", payload: review }),
+  ]);
+  assert.deepEqual(projected?.printedExpiry, cached.printedExpiry);
+  assert.deepEqual(projected?.pendingLabel, { date: review.date, labelType: review.labelType });
+  assert.equal(parseCachedPantryItem(JSON.stringify({ ...cached,
+    printedExpiry: { ...cached.printedExpiry, labelType: "guessed" } })), null);
+});

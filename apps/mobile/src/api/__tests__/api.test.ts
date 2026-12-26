@@ -41,6 +41,7 @@ import {
   fetchPantry,
   fetchProductDetail,
   fetchRecoveryPhotos,
+  recordPrintedExpiry,
   refreshWebProductFacts,
   previewRecipeVersion,
   recoveryPhotoMediaSource,
@@ -1493,4 +1494,21 @@ test("recovery upload rejects a successful response without retained photo evide
       originalName: "Photo.jpg",
     }), /without retained evidence/);
   }));
+});
+
+test("typed package reviews use a distinct endpoint and preserve their revision precondition", async () => {
+  await withFetch(() => jsonResponse({ pantry: [] }), async requests => {
+    const common = { lotId: "lot:one", operationId: "review-a", date: "2030-01-03", eventAt: "2026-01-01T10:00:00Z" };
+    const expected = { date: "2030-01-02", revision: 1 };
+    await recordPrintedExpiry({ ...common, labelType: "best_before", expected });
+    await recordPrintedExpiry({ ...common, operationId: "legacy-b", source: "manual_entry" });
+    assert.match(String(requests[0]!.input), /lots\/lot%3Aone\/printed-label$/);
+    assert.deepEqual(JSON.parse(String(requests[0]!.init?.body)), {
+      operationId: common.operationId, eventAt: common.eventAt, review: { date: common.date, labelType: "best_before", expected },
+    });
+    assert.match(String(requests[1]!.input), /lots\/lot%3Aone\/printed-expiry$/);
+    assert.deepEqual(JSON.parse(String(requests[1]!.init?.body)), {
+      operationId: "legacy-b", eventAt: common.eventAt, date: common.date, source: "manual_entry",
+    });
+  });
 });

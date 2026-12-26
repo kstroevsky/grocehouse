@@ -6274,3 +6274,28 @@ test("a single total strip does not imply a matching payment or prefill the purc
     expect(submit).not.toHaveBeenCalled();
   } finally { size.mockRestore(); }
 });
+
+test("Kitchen clarifies a printed date only after explicit package review", () => {
+  const item = { ...pantryItem(1), printedExpiry: { date: "2020-05-01", source: "manual_entry", observedAt: "2019-01-01T00:00Z" } };
+  const props = kitchenProps({ pantry: [item] });
+  const view = render(<KitchenScreen {...props} />);
+  const button = (name: RegExp) => screen.getByRole("button", { name });
+  expect(screen.getByText(/type unknown/)).toBeTruthy();
+  fireEvent.press(button(/Review printed label/));
+  expect(button(/Save printed expiry/)).toBeDisabled();
+  fireEvent.press(button(/Mindestens haltbar bis/));
+  fireEvent.press(button(/Cancel label review/));
+  expect(props.onSavePrintedExpiry).not.toHaveBeenCalled();
+  fireEvent.press(button(/Review printed label/));
+  fireEvent.press(button(/Zu verbrauchen bis/));
+  fireEvent.press(button(/Save printed expiry/));
+  expect(props.onSavePrintedExpiry).toHaveBeenCalledWith(item, "2020-05-01", "use_by");
+  view.rerender(<KitchenScreen {...props} pantry={[{ ...item,
+    printedExpiry: { ...item.printedExpiry, labelType: "use_by", revision: 1 },
+    freshnessAssessment: { assessment: "fresh", assessedAt: new Date().toISOString() },
+  }]} />);
+  expect(screen.getByText(/Do not eat or cook/)).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /Mark Pantry item 1 to use soon/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: /Mark Pantry item 1 as fresh/ })).toBeNull();
+  expect(screen.getByRole("button", { name: /Mark Pantry item 1 as spoiled/ })).toBeTruthy();
+});

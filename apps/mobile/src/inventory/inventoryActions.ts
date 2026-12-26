@@ -1,3 +1,4 @@
+import type { PrintedLabelCommand } from "@groceries/contracts";
 import type { MovementItem, PantryItem } from "../api";
 import type { StockActionEvidence } from "@groceries/contracts";
 import { quantity } from "../ui/displayFormatting";
@@ -19,7 +20,7 @@ interface InventoryActionWorkflow {
   ): Promise<InventoryMutationOutcome>;
   relocateLot(item: PantryItem, location: string | null, onApplied?: () => void): Promise<InventoryMutationOutcome>;
   markLotOpened(item: PantryItem, onApplied?: () => void): Promise<InventoryMutationOutcome>;
-  savePrintedExpiry(item: PantryItem, date: string, onApplied?: () => void): Promise<InventoryMutationOutcome>;
+  savePrintedExpiry(item: PantryItem, date: string, onApplied?: () => void, labelType?: PrintedLabelCommand["labelType"]): Promise<InventoryMutationOutcome>;
   assessLotFreshness(
     item: PantryItem,
     assessment: NonNullable<PantryItem["freshnessAssessment"]>["assessment"],
@@ -94,13 +95,13 @@ export function createInventoryActions(runtime: InventoryActionsRuntime) {
     });
   }
 
-  async function savePrintedExpiry(item: PantryItem, date: string): Promise<void> {
-    if (item.printedExpiry || !isCalendarDate(date)) return;
+  async function savePrintedExpiry(item: PantryItem, date: string, labelType?: PrintedLabelCommand["labelType"]): Promise<void> {
+    if (item.pendingLabel || (item.printedExpiry && !labelType) || !isCalendarDate(date)) return;
     await runtime.runBusy(async () => {
       const outcome = await runtime.workflow.savePrintedExpiry(item, date, () => {
         runtime.clearExpiryInput(item.lotId);
         runtime.setMessage(`Saved printed expiry for ${item.displayName}`);
-      });
+      }, labelType);
       if (outcome.status !== "applied") {
         runtime.setMessage(outcome.status === "needs_review"
           ? `${item.displayName} printed expiry needs review`

@@ -1,4 +1,4 @@
-import { receiptPriceCheckCommandSchema, nativeReceiptCommandSchema, parseShoppingCommand, parsePreparationCommand, receiptLineQuantityCommandSchema, receiptPurchaseDateCommandSchema } from "@groceries/contracts";
+import { printedLabelCommandSchema, receiptPriceCheckCommandSchema, nativeReceiptCommandSchema, parseShoppingCommand, parsePreparationCommand, receiptLineQuantityCommandSchema, receiptPurchaseDateCommandSchema } from "@groceries/contracts";
 import type { SQLiteDatabase } from "expo-sqlite";
 import type { AccessContext } from "../household/accessContext";
 import {
@@ -70,6 +70,7 @@ const TRANSFERABLE_OUTBOX_KINDS = new Set([
   "undo_movement",
   "open_lot",
   "printed_expiry",
+  "printed_label",
   "freshness_assessment",
 ]);
 
@@ -94,6 +95,9 @@ function validateTransferOperation(operation: HouseholdTransferPendingOperation)
     parsed = JSON.parse(operation.payloadJson);
   } catch {
     throw new Error(`Pending operation ${operation.operationId} has invalid payload JSON`);
+  }
+  if (operation.kind === "printed_label" && !printedLabelCommandSchema.safeParse(parsed).success) {
+    throw new Error("Invalid pending printed label review");
   }
   if (operation.kind === "receipt_native_create") {
     const command = nativeReceiptCommandSchema.safeParse(parsed);
@@ -359,6 +363,9 @@ export async function enqueueOperation(
   const serialized = serializeOutboxPayload(args.payload);
   const createdAt = new Date().toISOString();
   const now = args.eventAt ?? createdAt;
+  if (args.kind === "printed_label" && !printedLabelCommandSchema.safeParse(args.payload).success) {
+    throw new Error("Invalid printed label review");
+  }
   if (args.kind === "preparation_command" && !parsePreparationCommand(args.payload, args.operationId, now)) {
     throw new Error("Invalid preparation command");
   }

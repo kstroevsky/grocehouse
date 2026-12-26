@@ -14,7 +14,10 @@ export interface PantryItem {
   purchasedAt?: string;
   paidMinor?: number;
   openedAt?: string;
+  pendingLabel?: { date: string; labelType: "use_by" | "best_before" };
   printedExpiry?: {
+    labelType?: "use_by" | "best_before";
+    revision?: number;
     date: string;
     source: string;
     observedAt: string;

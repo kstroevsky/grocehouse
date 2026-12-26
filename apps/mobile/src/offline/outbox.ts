@@ -19,6 +19,8 @@ import {
   type ReceiptPurchaseDateCommand,
   type AndroidReceiptObservationSubmission,
   nativeReceiptCommandSchema,
+  printedLabelCommandSchema,
+  type PrintedLabelCommand,
 } from "@groceries/contracts";
 import { manualReceiptOperationId, manualReceiptRecoveryOperationId, isManualReceiptSource } from "../localDb/receiptSessionSource";
 import type { StocktakeSession } from "@groceries/domain";
@@ -305,6 +307,7 @@ export type ReplayDispatchResult =
   | { kind: "lot_relocation"; result: unknown; payload: RelocateLotPayload }
   | { kind: "undo_movement"; result: unknown; payload: UndoMovementPayload }
   | { kind: "open_lot"; result: unknown; payload: OpenLotPayload }
+  | { kind: "printed_label"; result: unknown; payload: PrintedLabelCommand }
   | { kind: "printed_expiry"; result: unknown; payload: PrintedExpiryPayload }
   | { kind: "freshness_assessment"; result: unknown; payload: FreshnessAssessmentPayload };
 
@@ -340,7 +343,7 @@ export interface ReplayTransport {
   relocateLot?(args: RelocateLotPayload & { operationId: string; eventAt: string }): Promise<unknown>;
   undoMovement(args: UndoMovementPayload & { operationId: string; eventAt: string }): Promise<unknown>;
   openLot(args: OpenLotPayload & { operationId: string; eventAt: string }): Promise<unknown>;
-  recordPrintedExpiry(args: PrintedExpiryPayload & { operationId: string; eventAt: string }): Promise<unknown>;
+  recordPrintedExpiry(args: (PrintedExpiryPayload | PrintedLabelCommand) & { operationId: string; eventAt: string }): Promise<unknown>;
   recordFreshnessAssessment(
     args: FreshnessAssessmentPayload & { operationId: string; eventAt: string },
   ): Promise<unknown>;
@@ -958,6 +961,15 @@ export async function dispatchOutboxOperation(
       eventAt: row.event_at,
     });
     return { kind: "open_lot", result, payload: command };
+  }
+
+  if (row.kind === "printed_label") {
+    const command = printedLabelCommandSchema.safeParse(payload);
+    if (!command.success) throw new InvalidOutboxOperationError("Invalid printed label review");
+    const result = await transport.recordPrintedExpiry({
+      ...command.data, operationId: row.operation_id, eventAt: row.event_at,
+    });
+    return { kind: "printed_label", result, payload: command.data };
   }
 
   if (row.kind === "printed_expiry") {

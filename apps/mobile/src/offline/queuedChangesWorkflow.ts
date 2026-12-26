@@ -28,6 +28,7 @@ export function queuedChangeLabel(kind: string): string {
   if (kind === "correction") return "stock correction";
   if (kind === "undo_movement") return "movement undo";
   if (kind === "open_lot") return "opened-state change";
+  if (kind === "printed_label") return "printed label review";
   if (kind === "printed_expiry") return "printed-expiry change";
   if (kind === "freshness_assessment") return "freshness assessment";
   return kind.replaceAll("_", " ");
