@@ -4310,12 +4310,12 @@ test("product detail surfaces saved package and nutrition facts with their sourc
     />,
   );
 
-  expect(screen.getByText("Package quantity")).toBeTruthy();
+  expect(screen.getByText(/Unverified web suggestion/)).toBeTruthy();
   expect(screen.getAllByText("500 ml").length).toBeGreaterThan(0);
   expect(screen.getByText("Pack count")).toBeTruthy();
   expect(screen.getAllByText("2").length).toBeGreaterThan(0);
   expect(screen.getByText("Nutrition")).toBeTruthy();
-  expect(screen.getByText("Package quantity · Known")).toBeTruthy();
+  expect(screen.getByText("Package quantity · Unknown")).toBeTruthy();
   expect(screen.getByText("Pack count · Known")).toBeTruthy();
   expect(screen.getByText("Ingredients · Unknown")).toBeTruthy();
   expect(screen.getByText("Allergens · Unknown")).toBeTruthy();

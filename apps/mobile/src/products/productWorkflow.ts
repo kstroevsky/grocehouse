@@ -152,9 +152,11 @@ export function useProductWorkflow<ReturnTarget>(args: {
       );
       if (!result.current) return;
       dispatch({ type: "replace_detail", detail: result.value.detail, expectedProductId: productId });
-      args.setMessage(result.value.matchedSources > 0
-        ? `Web product facts refreshed from ${result.value.matchedSources} exact source${result.value.matchedSources === 1 ? "" : "s"}`
-        : "No exact web product source found");
+      const references = result.value.references ?? [];
+      args.setMessage(references.length
+        ? "Unverified web references. Check the package before entering facts.\n" +
+          references.map(ref => ref.url + (ref.sourceDate ? " · " + ref.sourceDate : "")).join("\n")
+        : "No matching web reference found");
     });
   }
 

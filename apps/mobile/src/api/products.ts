@@ -79,6 +79,7 @@ export async function refreshOpenPrices(productId: string): Promise<ProductDetai
 export async function refreshWebProductFacts(productId: string): Promise<{
   detail: ProductDetail;
   matchedSources: number;
+  references?: { url: string; sourceDate?: string }[];
   fieldsPersisted: number;
 }> {
   return requestJson(

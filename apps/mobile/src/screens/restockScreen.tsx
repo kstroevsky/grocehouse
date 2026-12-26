@@ -1,7 +1,7 @@
 import { kitchenDay, needsDateCheck } from "@groceries/domain";
 import { useKitchenDay } from "../inventory/useKitchenDay";
 import { useEffect, useRef, useState } from "react";
-import { normalizeGtin } from "@groceries/contracts";
+import { globalGtin } from "@groceries/contracts";
 import type { Unit } from "@groceries/domain";
 import { Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import type {
@@ -18,6 +18,14 @@ import { Button, SmallButton } from "../ui/appControls";
 import { styles } from "../ui/appStyles";
 import { BarcodeScanner } from "../ui/barcodeScanner";
 import { euro, isUnresolvedProductId, priceBasisLabel, quantity } from "../ui/displayFormatting";
+
+function catalogCode(value?: string) {
+  try {
+    return value ? globalGtin(value) : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 interface RestockEditor {
   key: string;
@@ -771,7 +779,8 @@ export function RestockScreen(props: {
     }
   };
   const normalizedSearch = newProductName.toLocaleLowerCase();
-  const isFullBarcode = /^(?:\d{8}|\d{12,14})$/.test(newProductName);
+  const isFullBarcode = /^(?:\d{8}|\d{12,14})$/.test(newProductName.replace(/[\s-]/g, ""));
+  const searchCode = isFullBarcode ? catalogCode(newProductName) : undefined;
   const normalizedListFilter = listFilter.trim().toLocaleLowerCase();
   const pantryBalances = recordedPantryBalances(props.pantry, useKitchenDay());
   const filteredIntents = props.intents.filter((intent) => (
@@ -839,7 +848,7 @@ export function RestockScreen(props: {
   const matchingProducts = normalizedSearch
     ? [...props.products]
         .filter((product) => isFullBarcode
-          ? product.barcode === newProductName
+          ? !!searchCode && catalogCode(product.barcode) === searchCode
           : product.displayName.toLocaleLowerCase().includes(normalizedSearch)
             || product.barcode?.includes(newProductName))
         .sort((left, right) => left.displayName.localeCompare(right.displayName) || left.id.localeCompare(right.id))
@@ -1246,7 +1255,7 @@ export function RestockScreen(props: {
             onClose={() => setScannerOpen(false)}
             onScanned={({ value, barcodeType }) => {
               try {
-                const barcode = normalizeGtin(value, barcodeType);
+                const barcode = globalGtin(value, barcodeType);
                 invalidateExternalSearch();
                 setProductSearch(barcode);
                 setVisibleProductCount(8);
@@ -1329,10 +1338,11 @@ export function RestockScreen(props: {
         {!normalizedSearch ? <Text style={styles.empty}>Search known household products to add one.</Text> : null}
         {normalizedSearch && matchingProducts.length === 0 ? (
           <Text style={styles.empty}>{isFullBarcode
-            ? "No matching household barcode. Search Open Food Facts or enter a product name."
+            ? searchCode ? "No matching household barcode. Search Open Food Facts or enter a product name."
+              : "Invalid or retailer-local barcode. Enter the product name instead."
             : "No matching household product."}</Text>
         ) : null}
-        {isFullBarcode && matchingProducts.length === 0 ? (
+        {searchCode && matchingProducts.length === 0 ? (
           <>
             <Button
               label={`Find and add barcode ${newProductName}`}
@@ -1409,7 +1419,7 @@ export function RestockScreen(props: {
           <Text style={styles.sectionTitle}>Open Food Facts matches</Text>
         ) : null}
         {externalSearch?.query === newProductName ? externalSearch.products.slice(0, visibleExternalCount).map((candidate) => {
-          const knownProduct = props.products.find((product) => product.barcode === candidate.barcode);
+          const knownProduct = props.products.find((product) => catalogCode(product.barcode) === candidate.barcode);
           const alreadyAdded = knownProduct ? activeProductIds.has(knownProduct.id) : false;
           return (
             <View style={styles.card} key={candidate.barcode}>

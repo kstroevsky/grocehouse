@@ -1164,17 +1164,17 @@ test("Shopping finds existing packaged products by barcode without creating nume
   expect(screen.queryByRole("button", { name: /Create household product/i })).toBeNull();
   expect(screen.queryByRole("button", { name: /Create and add/i })).toBeNull();
 
-  fireEvent.changeText(screen.getByLabelText("Shopping product search"), "4006381333932");
+  fireEvent.changeText(screen.getByLabelText("Shopping product search"), "8711327624511");
   expect(screen.getByText("No matching household barcode. Search Open Food Facts or enter a product name.")).toBeTruthy();
-  fireEvent.press(screen.getByRole("button", { name: "Find product by barcode 4006381333932" }));
-  expect(props.onFindBarcode).toHaveBeenCalledWith("4006381333932");
-  fireEvent.press(screen.getByRole("button", { name: "Find and add barcode 4006381333932" }));
-  expect(props.onFindAndAddBarcode).toHaveBeenCalledWith("4006381333932", undefined, undefined);
+  fireEvent.press(screen.getByRole("button", { name: "Find product by barcode 8711327624511" }));
+  expect(props.onFindBarcode).toHaveBeenCalledWith("8711327624511");
+  fireEvent.press(screen.getByRole("button", { name: "Find and add barcode 8711327624511" }));
+  expect(props.onFindAndAddBarcode).toHaveBeenCalledWith("8711327624511", undefined, undefined);
   expect(screen.queryByRole("button", { name: /Create household product/i })).toBeNull();
   expect(screen.queryByRole("button", { name: /Create and add/i })).toBeNull();
 });
 
-test("full barcodes require exact catalog barcodes even if a product name or longer barcode contains the digits", () => {
+test("a zero-padded GTIN matches the same product but a numeric name does not", () => {
   const props = baseProps();
   render(<RestockScreen {...props} intents={[]} products={[
     { id: "legacy-numeric", kind: "generic", displayName: "4006381333931" },
@@ -1182,8 +1182,8 @@ test("full barcodes require exact catalog barcodes even if a product name or lon
   ]} />);
 
   fireEvent.changeText(screen.getByLabelText("Shopping product search"), "4006381333931");
-  expect(screen.getByRole("button", { name: "Find product by barcode 4006381333931" })).toBeEnabled();
-  expect(screen.queryByRole("button", { name: "Add Long code" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Find product by barcode 4006381333931" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Add Long code" })).toBeEnabled();
   expect(screen.queryByRole("button", { name: "Add 4006381333931" })).toBeNull();
 });
 
@@ -2076,4 +2076,15 @@ test("restock editor clears the removed persisted minimum", () => {
   view.rerender(<RestockScreen {...props} rules={[]} />);
 
   expect(screen.getByLabelText("Minimum stock for Whole milk").props.value).toBe("");
+});
+
+test("invalid and restricted identifiers cannot drive automatic Shopping matches", () => {
+  render(<RestockScreen {...baseProps()} intents={[]} products={[
+    { id: "local", kind: "packaged", displayName: "Local pack", barcode: "22160195" },
+  ]} />);
+  for (const code of ["22160195", "4006381333932", "0000022160195"]) {
+    fireEvent.changeText(screen.getByLabelText("Shopping product search"), code);
+    expect(screen.getByText(/retailer-local barcode/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Find and add barcode|Add Local pack/ })).toBeNull();
+  }
 });

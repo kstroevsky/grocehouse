@@ -37,6 +37,7 @@ function usableFactValue(detail: ProductDetail, fieldName: string): unknown {
   const fields = detail.fields.filter((field) => field.fieldName === fieldName);
   const override = fields.find((field) => field.userOverride);
   if (override) return override.value;
+  if (!fields.some(field => field.provider !== "keenable" && field.value != null)) return undefined;
 
   const values = fields
     .map((field) => field.value)
@@ -148,7 +149,7 @@ export function ProductDetailScreen(props: {
   onBack: () => void;
 }) {
   const product = props.detail.product;
-  const savedProductFacts = props.detail.fields.filter((field) => PRODUCT_FACT_LABELS[field.fieldName]);
+  const savedProductFacts = props.detail.fields.filter((field) => field.provider !== "keenable" && PRODUCT_FACT_LABELS[field.fieldName]);
   const factCoverage = productFactCoverage(props.detail);
   const initialNutriments = manualNutrimentsValue(props.detail);
   const [ingredients, setIngredients] = useState(() => manualTextValue(props.detail, "ingredients"));
@@ -324,7 +325,7 @@ export function ProductDetailScreen(props: {
             <Text style={styles.strong}>{field.fieldName.replace(/_/g, " ")}</Text>
             <Text selectable style={styles.fieldValue}>{formatProductValue(field.value)}</Text>
             <Text style={styles.note}>
-              {field.provider} · record {field.providerRecordId ?? "not supplied"} · {new Date(field.fetchedAt).toLocaleDateString("de-DE")}
+              {field.provider === "keenable" ? "Unverified web suggestion · " : ""}{field.provider} · record {field.providerRecordId ?? "not supplied"} · {new Date(field.fetchedAt).toLocaleDateString("de-DE")}
               {field.confidence !== undefined ? ` · confidence ${Math.round(field.confidence * 100)}%` : ""}
               {field.userOverride ? " · user override" : ""}
             </Text>

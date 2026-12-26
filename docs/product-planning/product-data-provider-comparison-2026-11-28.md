@@ -1,5 +1,8 @@
 # Product data provider comparison — 2026-11-28
 
+> Historical comparison. The [current product identity rules](../API_AND_SYNC.md#product-identity-and-public-source-checks) supersede the November cache names and web persistence behavior. Web discovery now returns unverified references only.
+
+
 This checkpoint compares the current Grocehouse product-data routes against exact household products and records the field provenance, cache, conflict, and storage rules that follow from the evidence. It is a bounded engineering benchmark. It does not establish corpus-wide provider coverage.
 
 ## Current provider roles
