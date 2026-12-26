@@ -248,7 +248,7 @@ test("transient barcode provider failures do not create a negative cache entry a
   let providerCalls = 0;
   globalThis.fetch = (async () => {
     providerCalls += 1;
-    if (providerCalls === 1) return jsonResponse({ message: "temporarily unavailable" }, 503);
+    if (providerCalls <= 2) return jsonResponse({ message: "temporarily unavailable" }, 503);
     return jsonResponse({
       status: "success",
       product: { code: barcode, product_name: "Retry tea", brands: "Example" },
@@ -259,23 +259,24 @@ test("transient barcode provider failures do not create a negative cache entry a
     const { draft, line } = await createKauflandDraft(app, "barcode-transient-retry");
     const url = `/receipt-drafts/${draft.id}/lines/${line.id}/products/barcode`;
     const failed = await app.inject({ method: "POST", url, payload: { barcode } });
+    assert.equal(providerCalls, 2);
     assert.equal(failed.statusCode, 502, failed.body);
     assert.match(failed.json<{ message: string }>().message, /HTTP 503/);
 
     const cacheAfterFailure = await db.query<{ result_status: string }>(
       "SELECT result_status FROM external_lookup_cache WHERE provider=$1 AND lookup_key=$2",
-      ["openfoodfacts_exact_v2", barcode],
+      ["openfoodfacts_exact_v3", barcode],
     );
     assert.equal(cacheAfterFailure.rows.length, 0);
 
     const retried = await app.inject({ method: "POST", url, payload: { barcode } });
     assert.equal(retried.statusCode, 200, retried.body);
     assert.equal(retried.json<{ cacheHit: boolean }>().cacheHit, false);
-    assert.equal(providerCalls, 2);
+    assert.equal(providerCalls, 3);
 
     const cacheAfterSuccess = await db.query<{ result_status: string }>(
       "SELECT result_status FROM external_lookup_cache WHERE provider=$1 AND lookup_key=$2",
-      ["openfoodfacts_exact_v2", barcode],
+      ["openfoodfacts_exact_v3", barcode],
     );
     assert.deepEqual(cacheAfterSuccess.rows.map((row) => row.result_status), ["found"]);
   } finally {
@@ -487,7 +488,7 @@ test("external product search is limited to unresolved receipt lines and selecti
     const positiveSearchCache = await db.query<{ ttl_seconds: number } & Record<string, unknown>>(
       `SELECT EXTRACT(EPOCH FROM (expires_at - fetched_at))::integer AS ttl_seconds
          FROM external_lookup_cache
-        WHERE provider='openfoodfacts_search_v3' AND lookup_key='lipton strawberry'`,
+        WHERE provider='openfoodfacts_search_v4' AND lookup_key='lipton strawberry'`,
     );
     assert.equal(Number(positiveSearchCache.rows[0]?.ttl_seconds), 24 * 60 * 60);
 
@@ -570,7 +571,7 @@ test("external product search caches empty results for the shorter negative TTL"
     const negativeSearchCache = await db.query<{ ttl_seconds: number } & Record<string, unknown>>(
       `SELECT EXTRACT(EPOCH FROM (expires_at - fetched_at))::integer AS ttl_seconds
          FROM external_lookup_cache
-        WHERE provider='openfoodfacts_search_v3' AND lookup_key='no matching product'`,
+        WHERE provider='openfoodfacts_search_v4' AND lookup_key='no matching product'`,
     );
     assert.equal(Number(negativeSearchCache.rows[0]?.ttl_seconds), 6 * 60 * 60);
   } finally {
@@ -1121,7 +1122,7 @@ test("local codes and conflicting package evidence never select a shared receipt
   globalThis.fetch = async () => {
     calls++;
     return jsonResponse({ status: "success", product: { code: barcode, product_name: "Small pack",
-      quantity: "250 g", countries_tags: ["en:france"] } });
+      quantity: "5 × 50 g", countries_tags: ["en:france"] } });
   };
   const { draft, line } = await createKauflandDraft(app, "package-guard");
   const url = `/receipt-drafts/${draft.id}/lines/${line.id}/products/barcode`;
@@ -1132,6 +1133,9 @@ test("local codes and conflicting package evidence never select a shared receipt
   await db.query("UPDATE receipt_line_candidates SET package_quantity=500, package_unit='g' WHERE id=$1", [line.id]);
   assert.match((await scan(barcode)).body, /package differs/);
   await db.query("UPDATE receipt_line_candidates SET package_quantity=250 WHERE id=$1", [line.id]);
+  await db.query("UPDATE receipt_line_candidates SET raw_text='Waffles 2 x 125 g' WHERE id=$1", [line.id]);
+  assert.match((await scan(barcode)).body, /package differs/);
+  await db.query("UPDATE receipt_line_candidates SET raw_text='Waffles 5 x 50 g' WHERE id=$1", [line.id]);
   assert.match((await scan(barcode)).body, /market unconfirmed/);
   assert.equal(calls, 1);
   assert.equal((await db.query("SELECT 1 FROM products WHERE barcode=$1", [barcode])).rows.length, 0);

@@ -9,12 +9,11 @@ import { operationStorageId, type AccessContext } from "../../household/accessCo
 import type { Database, DatabaseSession } from "../../db/client.js";
 import { lockOperationKey, payloadHash, readExistingOperation } from "../../operationIntents.js";
 import { provisionalProductId, recordProductAliasRejection } from "../../products/productAliases.js";
-import { searchOpenFoodFactsProducts, type OpenFoodFactsProduct } from "../../products/productData.js";
+import { OPEN_FOOD_FACTS_SEARCH_CACHE_PROVIDER, searchOpenFoodFactsProducts, type OpenFoodFactsProduct } from "../../products/productData.js";
 import { readLookupCache, writeLookupCache } from "../../products/productCatalog.js";
 
 const SEARCH_FOUND_LOOKUP_TTL_MS = 24 * 60 * 60 * 1000;
 const SEARCH_NOT_FOUND_LOOKUP_TTL_MS = 6 * 60 * 60 * 1000;
-const OPEN_FOOD_FACTS_SEARCH_CACHE_PROVIDER = "openfoodfacts_search_v3";
 
 type ApiError = (statusCode: number, message: string) => Error & { statusCode: number };
 type DraftReader = (

@@ -1,11 +1,12 @@
 import { globalGtin } from "@groceries/contracts";
-import { normalizeQuantity, type Quantity } from "@groceries/domain";
+import { normalizeQuantity, parsePackageLabel, type Quantity } from "@groceries/domain";
 
 export { globalGtin, normalizeGtin } from "@groceries/contracts";
 export type { BarcodeType } from "@groceries/contracts";
 
 type Fetcher = (input: string | URL, init?: RequestInit) => Promise<Response>;
 
+export const OPEN_FOOD_FACTS_SEARCH_CACHE_PROVIDER = "openfoodfacts_search_v4";
 const OPEN_FOOD_FACTS_BASE = "https://world.openfoodfacts.org";
 const OPEN_FOOD_FACTS_SEARCH_BASE = "https://search.openfoodfacts.org";
 const OPEN_PRICES_BASE = "https://prices.openfoodfacts.org/api/v1";
@@ -342,27 +343,33 @@ function matchesSearchTokens(product: OpenFoodFactsProduct, tokens: string[]): b
   )));
 }
 
-// null means the provider contradicts itself. undefined means no usable amount.
-function parsePackageQuantity(product: Record<string, unknown>): Quantity | null | undefined {
+// Conflicting evidence blocks selection. Missing evidence leaves the amount unknown.
+function parsePackageQuantity(product: Record<string, unknown>): Quantity | ProductIdentityError | undefined {
   const value = numberValue(product.product_quantity);
   const unit = stringValue(product.product_quantity_unit)?.toLowerCase();
   const structured = value && value > 0 && unit && ["piece", "g", "kg", "ml", "l"].includes(unit)
     ? { value, unit: unit as Quantity["unit"] } : undefined;
   const text = stringValue(product.quantity);
   if (!text) return structured;
-  const pack = text.match(/^(\d+)\s*[x×]\s*(\d+(?:[,.]\d+)?)\s*(kg|g|ml|l)$/i);
-  const each = pack ? packageQuantityFromText(pack[2] + " " + pack[3]) : packageQuantityFromText(text);
-  if (!each) return structured;
-  const count = pack ? Number(pack[1]) : 1;
-  const total = { value: count * each.value, unit: each.unit };
-  if (!Number.isSafeInteger(count) || count < 1 || !Number.isFinite(total.value)) return null;
+  const parsed = parsePackageLabel(text);
+  // Never substitute a structured amount for ambiguous text (range, serving,
+  // drained weight, or nested multiplier).
+  if (!parsed) return undefined;
+  const { total } = parsed;
   if (!structured) return total;
   const a = normalizeQuantity(structured);
   const b = normalizeQuantity(total);
-  return a.unit === b.unit && a.value.toPrecision(12) === b.value.toPrecision(12) ? structured : null;
+  if (a.unit === b.unit && a.value.toPrecision(12) === b.value.toPrecision(12)) return structured;
+  const each = parsed.each && normalizeQuantity(parsed.each);
+  const question = each && each.unit === a.unit && each.value.toPrecision(12) === a.value.toPrecision(12)
+    ? "Is the smaller amount for one item? Check the package before selecting manually."
+    : "Check the package before selecting manually.";
+  return new ProductIdentityError(
+    `Package label totals ${total.value} ${total.unit}, but the catalog lists ${structured.value} ${structured.unit}. ${question}`,
+  );
 }
 
-function mapOpenFoodFactsProduct(product: Record<string, unknown>, requestedBarcode: string): OpenFoodFactsProduct | null {
+function mapOpenFoodFactsProduct(product: Record<string, unknown>, requestedBarcode: string): OpenFoodFactsProduct | ProductIdentityError | null {
   const returnedBarcode = stringValue(product.code);
   if (!returnedBarcode || !sameTradeItem(returnedBarcode, requestedBarcode)) return null;
   const displayName = stringValue(product.product_name_de)
@@ -371,7 +378,7 @@ function mapOpenFoodFactsProduct(product: Record<string, unknown>, requestedBarc
   if (!displayName) return null;
 
   const packageQuantity = parsePackageQuantity(product);
-  if (packageQuantity === null) return null;
+  if (packageQuantity instanceof ProductIdentityError) return packageQuantity;
   const nutriments = objectValue(product.nutriments);
   const lastModifiedSeconds = numberValue(product.last_modified_t);
   const lastModified = lastModifiedSeconds
@@ -449,6 +456,7 @@ export async function lookupOpenFoodFactsProduct(
   const found = body.status === 1 || body.status === "success" || body.result?.id === "product_found";
   if (!found && body.result?.id === "product_not_found") return null;
   const product = found && body.product && mapOpenFoodFactsProduct(body.product, barcode);
+  if (product instanceof ProductIdentityError) throw product;
   if (!product || (body.code !== undefined && !sameTradeItem(body.code, barcode))) {
     throw new ProductIdentityError("Open Food Facts returned unverified product data. Check the package or select manually.");
   }
@@ -491,7 +499,7 @@ export async function searchOpenFoodFactsProducts(
     }
     const mapped = mapOpenFoodFactsProduct(candidate, barcode);
     if (
-      mapped
+      mapped && !(mapped instanceof ProductIdentityError)
       && matchesSearchTokens(mapped, tokens)
       && !products.some((product) => product.barcode === mapped.barcode)
     ) {

@@ -435,12 +435,14 @@ test("packaged product totals must agree with the text before lookup or search c
     product_quantity: 90, product_quantity_unit: "g" };
   const lookup = (fields: Record<string, unknown>) => lookupOpenFoodFactsProduct(validBarcode,
     async () => jsonResponse({ status: "success", product: { ...product, ...fields } }));
-  await assert.rejects(lookup({}), /package/i);
+  await assert.rejects(lookup({}), /540 g.*90 g.*one item/i);
   assert.deepEqual(await searchOpenFoodFactsProducts("Waffles", async () => jsonResponse({ hits: [product] })), []);
   assert.deepEqual((await lookup({ product_quantity: 540 }))?.packageQuantity, { value: 540, unit: "g" });
   assert.deepEqual((await lookup({ product_quantity: 0.54, product_quantity_unit: "kg" }))?.packageQuantity,
     { value: 0.54, unit: "kg" });
   assert.deepEqual((await lookup({ product_quantity: undefined }))?.packageQuantity, { value: 540, unit: "g" });
   await assert.rejects(lookup({ product_quantity: 540, product_quantity_unit: "ml" }), /package/i);
-  assert.equal((await lookup({ quantity: "300–500 g", product_quantity: undefined }))?.packageQuantity, undefined);
+  for (const quantity of ["300–500 g", "2x3x90 g", "90 g per serving", "400 g drained 240 g", "0 g", "3%", "90 oz"]) {
+    assert.equal((await lookup({ quantity }))?.packageQuantity, undefined, quantity);
+  }
 });

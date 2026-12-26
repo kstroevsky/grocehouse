@@ -14,6 +14,7 @@ import {
   fetchOpenPrices,
   fetchUsdaFoodDetails,
   globalGtin,
+  OPEN_FOOD_FACTS_SEARCH_CACHE_PROVIDER,
   ProductIdentityError,
   searchOpenFoodFactsProducts,
   type OpenFoodFactsProduct,
@@ -35,7 +36,6 @@ import {
 const OPEN_PRICES_LOOKUP_TTL_MS = 12 * 60 * 60 * 1000;
 const USDA_FOUND_LOOKUP_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const USDA_NOT_FOUND_LOOKUP_TTL_MS = 24 * 60 * 60 * 1000;
-const OPEN_FOOD_FACTS_SEARCH_CACHE_PROVIDER = "openfoodfacts_search_v3";
 const SEARCH_FOUND_LOOKUP_TTL_MS = 24 * 60 * 60 * 1000;
 const SEARCH_NOT_FOUND_LOOKUP_TTL_MS = 6 * 60 * 60 * 1000;
 

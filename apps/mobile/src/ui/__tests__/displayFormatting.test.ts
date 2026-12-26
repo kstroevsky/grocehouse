@@ -255,3 +255,11 @@ test("historical price changes distinguish unchanged and sub-tenth-percent diffe
   assert.match(labels.get("equal") ?? "", /unchanged$/);
   assert.match(labels.get("slightly-higher") ?? "", /less than 0\.1% higher$/);
 });
+
+test("a measured multipack total gives the same paid unit price in grams and kilograms", () => {
+  const paid = { minor: 486, currency: "EUR" as const };
+  for (const amount of [{ value: 1080, unit: "g" }, { value: 1.08, unit: "kg" }] as const) {
+    const item = { ...priceWithBasis({ kind: "mass", paid, quantity: amount }), paidMinor: 486 };
+    assert.deepEqual(paidUnitPrice(item), { minorPerUnit: 450, unit: "kg" });
+  }
+});

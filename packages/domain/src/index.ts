@@ -11,3 +11,4 @@ export * from "./receipts/confirmation.js";
 export * from "./receipts/receiptOcr.js";
 export * from "./inventory.js";
 export * from "./receipts/receiptIntegrity.js";
+export * from "./products/packageQuantity.js";

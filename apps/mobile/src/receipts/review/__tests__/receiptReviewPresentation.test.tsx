@@ -639,3 +639,19 @@ test("weighed review keeps gram precision and cannot use the single-item shortcu
   expect(correction).toHaveBeenCalledWith(melon, { acquisitionQuantity: { value: 4.417, unit: "kg" }, packageQuantity: null }, 3);
   expect(amount).not.toHaveBeenCalled();
 });
+
+test("using a pack total previews the new basis and requires a separate guarded save", async () => {
+  const waffles: ReceiptLineCandidate = {
+    ...line, rawText: "Waffles 6 × 90 g", paidAmount: eur(486),
+    acquisitionQuantity: { value: 2, unit: "piece" }, packageQuantity: { value: 540, unit: "g" },
+    priceBasis: { kind: "package", paid: eur(486), packages: 2 },
+  };
+  const save = jest.fn(async () => true);
+  render(<ReviewSection title="Review" lines={[waffles]} reviewRevision={9} onSaveQuantity={save} onSaveAmount={jest.fn()} />);
+  fireEvent.press(screen.getByLabelText(`Correct quantity for ${waffles.rawText}`));
+  fireEvent.press(screen.getByLabelText("Use total 1080 g"));
+  expect(save).not.toHaveBeenCalled();
+  expect(screen.queryByLabelText("Use total 1080 g")).toBeNull();
+  await act(async () => fireEvent.press(screen.getByLabelText(`Save quantity for ${waffles.rawText}`)));
+  expect(save).toHaveBeenCalledWith(waffles, { acquisitionQuantity: { value: 1080, unit: "g" }, packageQuantity: null }, 9);
+});

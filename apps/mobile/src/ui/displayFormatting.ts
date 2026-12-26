@@ -40,10 +40,10 @@ export function paidUnitPrice(item: PriceHistoryItem): { minorPerUnit: number; u
     baseQuantity = basis.pieces;
     unit = "piece";
   } else if (basis.kind === "mass" && ["g", "kg"].includes(basis.quantity.unit)) {
-    baseQuantity = basis.quantity.unit === "g" ? basis.quantity.value / 1000 : basis.quantity.value;
+    baseQuantity = basis.quantity.unit === "g" ? basis.quantity.value : basis.quantity.value * 1000;
     unit = "kg";
   } else if (basis.kind === "volume" && ["ml", "l"].includes(basis.quantity.unit)) {
-    baseQuantity = basis.quantity.unit === "ml" ? basis.quantity.value / 1000 : basis.quantity.value;
+    baseQuantity = basis.quantity.unit === "ml" ? basis.quantity.value : basis.quantity.value * 1000;
     unit = "l";
   } else {
     // A receipt-line total or a package count without verified package size
@@ -52,7 +52,7 @@ export function paidUnitPrice(item: PriceHistoryItem): { minorPerUnit: number; u
   }
 
   if (!Number.isFinite(baseQuantity) || baseQuantity <= 0) return null;
-  const minorPerUnit = item.paidMinor / baseQuantity;
+  const minorPerUnit = item.paidMinor * (unit === "piece" ? 1 : 1000) / baseQuantity;
   if (!Number.isFinite(minorPerUnit)) return null;
   return { minorPerUnit, unit };
 }

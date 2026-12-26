@@ -1,5 +1,5 @@
 import { productPackageSignature } from "../products/productAliases.js";
-import type { Quantity, ReceiptDraft } from "@groceries/domain";
+import { parsePackageLabel, type Quantity, type ReceiptDraft } from "@groceries/domain";
 import { operationStorageId } from "../household/accessContext.js";
 import type { Database, DatabaseSession } from "../db/client.js";
 import { lockOperationKey, payloadHash, readExistingOperation } from "../operationIntents.js";
@@ -20,6 +20,7 @@ interface UnresolvedProductLineRow extends Record<string, unknown> {
   status: string;
   confirmation_state: "pending" | "confirmed";
   store_name: string;
+  raw_text: string;
   role: string;
   product_id: string | null;
   package_quantity: number | string | null;
@@ -44,7 +45,7 @@ export async function requireUnresolvedProductLine(
   if (draft.rows[0].status === "confirmed") throw apiError(409, "Confirmed receipt lines cannot be changed");
 
   const result = await tx.query<UnresolvedProductLineRow>(
-    `SELECT l.id, d.status, l.confirmation_state, d.store_name, l.role, l.product_id, l.package_quantity, l.package_unit
+    `SELECT l.id, d.status, l.confirmation_state, d.store_name, l.raw_text, l.role, l.product_id, l.package_quantity, l.package_unit
        FROM receipt_line_candidates l
        JOIN receipt_drafts d ON d.id=l.draft_id
       WHERE d.id=$1 AND d.household_id=$2 AND l.id=$3`,
@@ -193,7 +194,13 @@ export async function resolveDraftLineWithBarcode(
       const expected = line.package_unit && line.package_quantity != null
         ? productPackageSignature({ value: Number(line.package_quantity), unit: line.package_unit }) : "";
       const actual = productPackageSignature(lookup.product.packageQuantity);
-      if (expected && actual && expected !== actual) {
+      const receiptPack = parsePackageLabel(line.raw_text, "receipt");
+      const catalogPack = parsePackageLabel(lookup.product.quantityText ?? "");
+      // A corrected total supersedes printed evidence. A plain total alone
+      // does not establish that the package contains exactly one item.
+      const conflictingCounts = receiptPack?.count && catalogPack?.count
+        && productPackageSignature(receiptPack.total) === expected && receiptPack.count !== catalogPack.count;
+      if (expected && actual && (expected !== actual || conflictingCounts)) {
         throw apiError(409, "The catalog package differs from the receipt. Check the quantity or select a product manually.");
       }
       const markets = lookup.product.marketTags;
