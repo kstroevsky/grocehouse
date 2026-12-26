@@ -15,6 +15,7 @@ const { build } = requireWrangler("esbuild");
 const { outputFiles } = await build({
   stdin: {
     contents: `
+      import { createHash } from 'node:crypto';
       import { createR2HouseholdTransferStore } from './src/household/householdTransferR2Store.ts';
       import { HouseholdTransferSessionConflictError } from './src/household/householdTransferStoreShared.ts';
       import { readHouseholdTransferJson, streamStagedRetainedMedia } from './src/household/householdTransferImportJson.ts';
@@ -34,7 +35,17 @@ const { outputFiles } = await build({
             case 'import': return Response.json(await store.createImport(owner, body.identity));
             case 'write': return Response.json(await store.writeImportChunk(owner, body.id, body.index, Buffer.from(body.bytes, 'base64')));
             case 'status': return Response.json(await store.importStatus(owner, body.id));
-            case 'finalize': return Response.json((await store.readCompleteImport(owner, body.id)).toString('base64'));
+            case 'finalize': {
+              const archive = await store.openImport(owner, body.id);
+              const hash = createHash('sha256');
+              let sizeBytes = 0;
+              // The reader verifies the staged digest only when exhausted.
+              for await (const chunk of archive.chunks) {
+                hash.update(chunk);
+                sizeBytes += chunk.length;
+              }
+              return Response.json({ sizeBytes, sha256: hash.digest('hex') });
+            }
             case 'persistMedia': {
               const archive = await store.openImport(owner, body.id);
               const backup = await readHouseholdTransferJson(archive);
@@ -115,12 +126,17 @@ try {
   await call({ action: "write", id: imported.sessionId, index: 0, bytes: base64(winner) });
   const status = await call({ action: "status", id: imported.sessionId });
   assert.equal(status.complete, true);
-  if (winner.equals(first)) assert.equal(await call({ action: "finalize", id: imported.sessionId }), base64(archive));
-  else await call({ action: "finalize", id: imported.sessionId }, 400);
+  if (winner.equals(first)) assert.deepEqual(await call({ action: "finalize", id: imported.sessionId }), identity);
+  else assert.match((await call({ action: "finalize", id: imported.sessionId }, 400)).error, /SHA-256/);
   const exact = await call({ action: "import", identity });
   await call({ action: "write", id: exact.sessionId, index: 0, bytes: base64(first) });
   await call({ action: "write", id: exact.sessionId, index: 1, bytes: base64(tail) });
-  assert.equal(await call({ action: "finalize", id: exact.sessionId }), base64(archive));
+  assert.deepEqual(await call({ action: "finalize", id: exact.sessionId }), identity);
+  // Exercise a bad digest even when the valid chunk won the race.
+  const corrupt = await call({ action: "import", identity });
+  await call({ action: "write", id: corrupt.sessionId, index: 0, bytes: base64(other) });
+  await call({ action: "write", id: corrupt.sessionId, index: 1, bytes: base64(tail) });
+  assert.match((await call({ action: "finalize", id: corrupt.sessionId }, 400)).error, /SHA-256/);
   const mediaBytes = Buffer.alloc(512 * 1024 + 17, 0x7d);
   const mediaSha256 = createHash("sha256").update(mediaBytes).digest("hex");
   const mediaArchive = Buffer.from(JSON.stringify({ media: { objects: [{ bytesBase64: base64(mediaBytes) }] } }));
