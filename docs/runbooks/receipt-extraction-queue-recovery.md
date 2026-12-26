@@ -72,6 +72,15 @@ curl --fail-with-body --silent --show-error \
 
 Confirm the API response reports `success: true`. Then monitor the primary queue and inspect the intake until it reaches `completed`. Verify that the draft exists for the same household. Only after completion is confirmed should the original terminal message be acknowledged in the dashboard. If replay fails again, leave the new terminal message in quarantine and investigate before another replay.
 
+## Local rehearsal
+
+Run `pnpm worker:rehearse` from the repository root with Docker running. It uses disposable PostgreSQL, emulated R2 and queues, and a local inference stub. It reads the queue chain and retry counts from `apps/api/wrangler.jsonc`. With the current configuration, expect both outcomes below.
+
+- **Short outage.** The primary queue exhausts four attempts. The first dead-letter delivery succeeds on attempt five. The intake and draft agree, and no message reaches quarantine.
+- **Extended outage.** Eight failed attempts across both consumers yield one quarantine message. The intake already has a reserved draft ID, so the rehearsal checks that no corresponding draft row exists. Restoring the stub and replaying that message through the primary queue creates the draft on attempt nine. Repeating the upload returns the same draft without another inference call. A different household cannot read it, and pantry stock stays unchanged.
+
+The rehearsal shortens retry delays to zero and attaches a test-only observer to the terminal queue. Never deploy that observer. This verifies recovery logic locally. Real scheduling, message retention, alert delivery and provider behavior require a hosted check.
+
 ## Release acceptance
 
 The local Wrangler dry run validates the configuration syntax and Worker bundle. Before release, verify the deployed consumers for both the primary queue and first DLQ, exercise a temporary inference failure, confirm retry exhaustion routes to each configured DLQ, and demonstrate successful recovery from the first DLQ. Confirm the terminal queue retention setting and alerting with the target Cloudflare account. No production deployment or remote queue mutation is implied by this runbook.

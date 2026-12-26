@@ -11,6 +11,8 @@ import { fileURLToPath } from "node:url";
 import { openDatabase } from "../apps/api/src/db/client.ts";
 import { runMigrations } from "../apps/api/src/db/migrationRunner.ts";
 import { issueHouseholdSession, revokeHouseholdSession } from "../apps/api/src/household/sessionAccess.ts";
+import { edekaReceipt } from "../packages/testing/src/receipts.ts";
+import { pngUploadBytes } from "../apps/api/src/testing/receiptImageFixtures.ts";
 import { nativeReceiptBytes, nativeReceiptSubmission } from "../apps/api/src/testing/nativeReceiptFixture.ts";
 
 const api = fileURLToPath(new URL("../apps/api/", import.meta.url));
@@ -51,12 +53,15 @@ try {
   const first = await session("member:legacy");
   const second = await session("second");
   const outside = await session("outside", "other");
-  const start = () => new Miniflare(convertV4MiniflareOptions({
-    modules: true, script, compatibilityFlags: config.compatibility_flags,
-    // Same ceiling as the R2 rehearsal with the pinned workerd binary.
-    compatibilityDate: "2026-11-17",
-    hyperdrives: { HYPERDRIVE: url },
-    r2Buckets: Object.fromEntries(config.r2_buckets.map(b => [b.binding, b.bucket_name])),
+  // Same ceiling as the R2 rehearsal with the pinned workerd binary.
+  const compatibilityDate = "2026-11-17";
+  const start = (options = {}, observers = []) => new Miniflare(convertV4MiniflareOptions({
+    workers: [{
+      name: config.name, modules: true, script, compatibilityDate, compatibilityFlags: config.compatibility_flags,
+      hyperdrives: { HYPERDRIVE: url },
+      r2Buckets: Object.fromEntries(config.r2_buckets.map(b => [b.binding, b.bucket_name])),
+      ...options,
+    }, ...observers],
     resourcePersistencePath: join(root, "storage"),
   }));
   runtime = start();
@@ -169,6 +174,109 @@ try {
   await send("/pantry", { token: second, status: 401 });
   assert.deepEqual(await send("/pantry"), remaining);
   console.log("PASS persistent R2 export, digest, member revocation and surviving access");
+
+  await runtime.dispose();
+  const producer = config.queues.producers.find(item => item.binding === "RECEIPT_EXTRACTION_QUEUE");
+  assert.ok(producer, "Missing receipt producer");
+  const primary = config.queues.consumers.find(item => item.queue === producer.queue);
+  assert.ok(primary?.dead_letter_queue, "Missing first dead-letter queue");
+  const recovery = config.queues.consumers.find(item => item.queue === primary.dead_letter_queue);
+  assert.ok(recovery?.dead_letter_queue, "Missing terminal quarantine queue");
+  assert.ok(!config.queues.consumers.some(item => item.queue === recovery.dead_letter_queue),
+    "Terminal quarantine must have no deployed consumer");
+  const quarantine = [];
+  const calls = new Map();
+  let restored = false;
+  const inferenceUrl = "https://inference.invalid/extract";
+  runtime = start({
+    bindings: {
+      RECEIPT_INFERENCE_ENDPOINT: inferenceUrl,
+      RECEIPT_INFERENCE_PROVIDER: "local-qa",
+      RECEIPT_INFERENCE_PARSER_VERSION: "local-qa-v1",
+    },
+    queueProducers: { [producer.binding]: producer.queue },
+    queueConsumers: Object.fromEntries([primary, recovery].map(consumer => [consumer.queue, {
+      maxBatchSize: consumer.max_batch_size,
+      maxBatchTimeout: consumer.max_batch_timeout,
+      maxRetries: consumer.max_retries,
+      deadLetterQueue: consumer.dead_letter_queue,
+      retryDelay: 0, // Exercise the configured attempt counts without production delays.
+    }])),
+    outboundService: async request => {
+      assert.equal(request.url, inferenceUrl);
+      const bytes = Buffer.from(await request.arrayBuffer());
+      const id = bytes.equals(pngUploadBytes("queue-recovery")) ? "queue-recovery" : "queue-quarantine";
+      assert.deepEqual(bytes, pngUploadBytes(id));
+      const count = (calls.get(id) ?? 0) + 1;
+      calls.set(id, count);
+      if (!restored && (id === "queue-quarantine" || count <= primary.max_retries + 1)) {
+        return new Response("Temporary failure", { status: 503 });
+      }
+      return Response.json({
+        ...edekaReceipt, id: request.headers.get("x-grocehouse-receipt-draft-id"),
+        parser: { provider: "local-qa", version: "local-qa-v1" },
+      });
+    },
+  }, [{
+    // This observer exists only in Miniflare. The real terminal queue must have no consumer.
+    name: "observe-quarantine", modules: true, compatibilityDate,
+    queueConsumers: { [recovery.dead_letter_queue]: { maxBatchSize: 1 } },
+    script: `export default { async queue(batch) {
+      await fetch("https://observer.invalid", { method: "POST", body: JSON.stringify(batch.messages[0].body) });
+    } };`,
+    outboundService: async request => {
+      quarantine.push(await request.json());
+      return new Response(null);
+    },
+  }]);
+
+  async function uploadImage(id, status = 202) {
+    const body = new FormData();
+    body.append("file", new Blob([pngUploadBytes(id)], { type: "image/png" }), "receipt.png");
+    return send("/receipt-drafts/from-image?intakeId=" + id, { body, status });
+  }
+  async function checkIntake(id, state, attempts) {
+    for (let i = 0; i < 100; i++) {
+      const { rows: [row] } = await db.query(
+        // An intake reserves its draft ID before any extraction. Check the actual draft.
+        `SELECT i.state, i.attempt_count, d.id AS draft_id FROM receipt_intakes i
+           LEFT JOIN receipt_drafts d ON d.household_id=i.household_id AND d.id=i.draft_id
+          WHERE i.household_id=$1 AND i.client_intake_id=$2`,
+        ["household:legacy", id],
+      );
+      assert.ok(row, `Missing intake ${id}`);
+      if (row.state === state && Number(row.attempt_count) === attempts &&
+          (state !== "failed" || quarantine.length > 0)) {
+        assert.equal(calls.get(id), attempts);
+        assert.equal(Boolean(row.draft_id), state === "completed");
+        const { intake } = await send("/receipt-intakes/" + id);
+        assert.equal(intake.state, state);
+        assert.equal(intake.attempts, attempts);
+        assert.equal(intake.draftId, row.draft_id ?? undefined);
+        return intake.draftId;
+      }
+      await sleep(100);
+    }
+    assert.fail(`${id} did not reach ${state} after ${attempts} attempts. Observed ${calls.get(id)} calls.`);
+  }
+  await uploadImage("queue-recovery");
+  await checkIntake("queue-recovery", "completed", primary.max_retries + 2);
+  assert.equal(quarantine.length, 0);
+  console.log(`PASS automatic recovery on attempt ${primary.max_retries + 2}`);
+
+  const exhausted = primary.max_retries + recovery.max_retries + 2;
+  await uploadImage("queue-quarantine");
+  await checkIntake("queue-quarantine", "failed", exhausted);
+  assert.deepEqual(quarantine, [{ householdId: "household:legacy", memberId: "member:legacy", intakeId: "queue-quarantine" }]);
+  restored = true;
+  const queue = await runtime.getQueueProducer(producer.binding, config.name);
+  await queue.send(quarantine[0]);
+  const recoveredId = await checkIntake("queue-quarantine", "completed", exhausted + 1);
+  assert.equal((await uploadImage("queue-quarantine", 200)).draft.id, recoveredId);
+  assert.equal(calls.get("queue-quarantine"), exhausted + 1);
+  await send("/receipt-intakes/queue-quarantine", { token: outside, status: 404 });
+  assert.deepEqual(await send("/pantry"), remaining);
+  console.log(`PASS quarantine after ${exhausted} failures, replay and duplicate upload without new stock`);
 } finally {
   try {
     await runtime?.dispose();
