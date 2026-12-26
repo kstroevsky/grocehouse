@@ -1,3 +1,5 @@
+import { quantitySchema } from "@groceries/contracts";
+import { normalizeQuantity, packageDeclarations } from "@groceries/domain";
 import { StatusBar } from "expo-status-bar";
 import { useState } from "react";
 import { ScrollView, Text, TextInput, View } from "react-native";
@@ -66,6 +68,19 @@ function nutritionCoverageLabel(detail: ProductDetail): string {
   return "Known";
 }
 
+function PackageNotes({ label }: { label: string }) {
+  const { net, drained, servings, review } = packageDeclarations(label);
+  if (review) return <Text style={styles.note}>Check the package label before using this quantity.</Text>;
+  return (
+    <>
+      {net?.each ? <Text style={styles.note}>{net.count} items × {net.each.value} {net.each.unit}</Text> : null}
+      {net ? <Text style={styles.note}>Net content · {net.total.value} {net.total.unit}</Text> : null}
+      {drained ? <Text style={styles.note}>Drained weight · {drained.value} {drained.unit}</Text> : null}
+      {servings ? <Text style={styles.note}>Declared servings · {servings}</Text> : null}
+    </>
+  );
+}
+
 function productFactCoverage(detail: ProductDetail): Array<{ label: string; status: string }> {
   const coverage = [
     { label: "Ingredients", status: hasUsableFact(detail, ["ingredients"]) ? "Known" : "Unknown" },
@@ -73,9 +88,18 @@ function productFactCoverage(detail: ProductDetail): Array<{ label: string; stat
     { label: "Nutrition per 100 g", status: nutritionCoverageLabel(detail) },
   ];
   if (detail.product.kind === "packaged") {
+    const label = usableFactValue(detail, "quantity_text");
+    const pack = typeof label === "string" ? packageDeclarations(label).net : undefined;
+    const saved = quantitySchema.safeParse(usableFactValue(detail, "package_quantity"));
+    const amount = saved.success ? normalizeQuantity(saved.data) : undefined;
+    const total = pack && normalizeQuantity(pack.total);
+    const count = usableFactValue(detail, "pack_count");
+    const checkAmount = amount && typeof label === "string" && (!total || total.unit !== amount.unit
+      || total.value.toPrecision(12) !== amount.value.toPrecision(12));
+    const checkCount = pack?.count && count !== undefined && count !== pack.count;
     coverage.unshift(
-      { label: "Package quantity", status: hasUsableFact(detail, ["quantity_text", "package_quantity"]) ? "Known" : "Unknown" },
-      { label: "Pack count", status: hasUsableFact(detail, ["pack_count"]) ? "Known" : "Unknown" },
+      { label: "Package quantity", status: checkAmount ? "Check label" : total || amount ? "Known" : "Unknown" },
+      { label: "Pack count", status: checkCount ? "Check label" : pack?.count || count !== undefined ? "Known" : "Unknown" },
     );
   }
   return coverage;
@@ -223,6 +247,8 @@ export function ProductDetailScreen(props: {
           <View style={styles.card} key={`${field.fieldName}:${field.provider}:${field.providerRecordId ?? ""}`}>
             <Text style={styles.strong}>{PRODUCT_FACT_LABELS[field.fieldName]}</Text>
             <Text selectable style={styles.fieldValue}>{formatProductValue(field.value)}</Text>
+            {field.fieldName === "quantity_text" && typeof field.value === "string"
+              ? <PackageNotes label={field.value} /> : null}
             <Text style={styles.note}>
               {field.provider} · {new Date(field.fetchedAt).toLocaleDateString("de-DE")}
               {field.confidence !== undefined ? ` · confidence ${Math.round(field.confidence * 100)}%` : ""}

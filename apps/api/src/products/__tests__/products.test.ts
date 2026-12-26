@@ -265,7 +265,7 @@ test("transient barcode provider failures do not create a negative cache entry a
 
     const cacheAfterFailure = await db.query<{ result_status: string }>(
       "SELECT result_status FROM external_lookup_cache WHERE provider=$1 AND lookup_key=$2",
-      ["openfoodfacts_exact_v3", barcode],
+      ["openfoodfacts_exact_v4", barcode],
     );
     assert.equal(cacheAfterFailure.rows.length, 0);
 
@@ -276,7 +276,7 @@ test("transient barcode provider failures do not create a negative cache entry a
 
     const cacheAfterSuccess = await db.query<{ result_status: string }>(
       "SELECT result_status FROM external_lookup_cache WHERE provider=$1 AND lookup_key=$2",
-      ["openfoodfacts_exact_v3", barcode],
+      ["openfoodfacts_exact_v4", barcode],
     );
     assert.deepEqual(cacheAfterSuccess.rows.map((row) => row.result_status), ["found"]);
   } finally {
@@ -488,7 +488,7 @@ test("external product search is limited to unresolved receipt lines and selecti
     const positiveSearchCache = await db.query<{ ttl_seconds: number } & Record<string, unknown>>(
       `SELECT EXTRACT(EPOCH FROM (expires_at - fetched_at))::integer AS ttl_seconds
          FROM external_lookup_cache
-        WHERE provider='openfoodfacts_search_v4' AND lookup_key='lipton strawberry'`,
+        WHERE provider='openfoodfacts_search_v5' AND lookup_key='lipton strawberry'`,
     );
     assert.equal(Number(positiveSearchCache.rows[0]?.ttl_seconds), 24 * 60 * 60);
 
@@ -571,7 +571,7 @@ test("external product search caches empty results for the shorter negative TTL"
     const negativeSearchCache = await db.query<{ ttl_seconds: number } & Record<string, unknown>>(
       `SELECT EXTRACT(EPOCH FROM (expires_at - fetched_at))::integer AS ttl_seconds
          FROM external_lookup_cache
-        WHERE provider='openfoodfacts_search_v4' AND lookup_key='no matching product'`,
+        WHERE provider='openfoodfacts_search_v5' AND lookup_key='no matching product'`,
     );
     assert.equal(Number(negativeSearchCache.rows[0]?.ttl_seconds), 6 * 60 * 60);
   } finally {

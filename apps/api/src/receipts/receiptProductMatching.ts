@@ -1,5 +1,5 @@
 import { productPackageSignature } from "../products/productAliases.js";
-import { parsePackageLabel, type Quantity, type ReceiptDraft } from "@groceries/domain";
+import { packageDeclarations, parsePackageLabel, type Quantity, type ReceiptDraft } from "@groceries/domain";
 import { operationStorageId } from "../household/accessContext.js";
 import type { Database, DatabaseSession } from "../db/client.js";
 import { lockOperationKey, payloadHash, readExistingOperation } from "../operationIntents.js";
@@ -195,7 +195,7 @@ export async function resolveDraftLineWithBarcode(
         ? productPackageSignature({ value: Number(line.package_quantity), unit: line.package_unit }) : "";
       const actual = productPackageSignature(lookup.product.packageQuantity);
       const receiptPack = parsePackageLabel(line.raw_text, "receipt");
-      const catalogPack = parsePackageLabel(lookup.product.quantityText ?? "");
+      const catalogPack = packageDeclarations(lookup.product.quantityText ?? "").net;
       // A corrected total supersedes printed evidence. A plain total alone
       // does not establish that the package contains exactly one item.
       const conflictingCounts = receiptPack?.count && catalogPack?.count

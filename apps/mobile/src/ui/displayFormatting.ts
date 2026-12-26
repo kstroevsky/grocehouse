@@ -31,7 +31,7 @@ export function priceBasisLabel(item: PriceHistoryItem): string {
 /** Price per comparable base unit, only where the saved basis supplies that unit. */
 export function paidUnitPrice(item: PriceHistoryItem): { minorPerUnit: number; unit: "piece" | "kg" | "l" } | null {
   const basis = item.basis;
-  if (!Number.isFinite(item.paidMinor) || item.paidMinor < 0
+  if (item.currency !== "EUR" || !Number.isSafeInteger(item.paidMinor) || item.paidMinor < 0
     || basis.paid.currency !== item.currency || basis.paid.minor !== item.paidMinor) return null;
 
   let baseQuantity: number;

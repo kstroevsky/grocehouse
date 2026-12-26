@@ -327,7 +327,7 @@ export async function fetchCatalogCandidate(db: Database, rawBarcode: string) {
 }
 
 async function readCatalogCandidate(db: Database, barcode: string) {
-  const provider = "openfoodfacts_exact_v3";
+  const provider = "openfoodfacts_exact_v4";
   const cached = await readLookupCache<OpenFoodFactsProduct | null>(db, provider, barcode);
   if (cached) {
     const product = cached.status === "found" ? cached.response : null;

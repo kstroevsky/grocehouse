@@ -4261,6 +4261,38 @@ test("product detail keeps barcode-dependent refresh disabled and exposes error 
   expect(onBack).toHaveBeenCalledTimes(1);
 });
 
+test("product detail separates net content, drained weight and servings from the number of packs", () => {
+  const props = {
+    busy: false, usdaQuery: "", usdaCandidates: [], message: null, error: null,
+    onRefreshPrices: jest.fn(), onRefreshWebFacts: jest.fn(), onSaveManualField: jest.fn(),
+    onUsdaQueryChange: jest.fn(), onSearchGenericFood: jest.fn(), onSelectGenericFood: jest.fn(), onBack: jest.fn(),
+  };
+  const detail = (value: string): ProductDetail => ({
+    ...packagedProductDetail(),
+    fields: [{ fieldName: "quantity_text", value, provider: "openfoodfacts", providerRecordId: "4006381333931",
+      fetchedAt: "2026-11-30T12:00:00.000Z", userOverride: false }],
+  });
+  const view = render(<ProductDetailScreen {...props} detail={detail("400 g; Abtropfgewicht 240 g; 3 Portionen")} />);
+  expect(screen.getByText("Net content · 400 g")).toBeTruthy();
+  expect(screen.getByText("Drained weight · 240 g")).toBeTruthy();
+  expect(screen.getByText("Declared servings · 3")).toBeTruthy();
+  expect(screen.getByText("Pack count · Unknown")).toBeTruthy();
+  view.rerender(<ProductDetailScreen {...props} detail={detail("4 servings")} />);
+  expect(screen.getByText("Package quantity · Unknown")).toBeTruthy();
+  expect(screen.getByText("Declared servings · 4")).toBeTruthy();
+  view.rerender(<ProductDetailScreen {...props} detail={detail("6 × 90 g")} />);
+  expect(screen.getByText("Pack count · Known")).toBeTruthy();
+  expect(screen.getByText("Net content · 540 g")).toBeTruthy();
+  const changed = detail("6 × 90 g");
+  changed.fields.push(
+    { ...changed.fields[0]!, fieldName: "package_quantity", value: { value: 90, unit: "g" } },
+    { ...changed.fields[0]!, fieldName: "pack_count", value: 3 },
+  );
+  view.rerender(<ProductDetailScreen {...props} detail={changed} />);
+  expect(screen.getByText("Package quantity · Check label")).toBeTruthy();
+  expect(screen.getByText("Pack count · Check label")).toBeTruthy();
+});
+
 test("product detail surfaces saved package and nutrition facts with their source", () => {
   render(
     <ProductDetailScreen

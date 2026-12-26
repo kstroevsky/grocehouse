@@ -1,12 +1,12 @@
 import { globalGtin } from "@groceries/contracts";
-import { normalizeQuantity, parsePackageLabel, type Quantity } from "@groceries/domain";
+import { normalizeQuantity, packageDeclarations, type Quantity } from "@groceries/domain";
 
 export { globalGtin, normalizeGtin } from "@groceries/contracts";
 export type { BarcodeType } from "@groceries/contracts";
 
 type Fetcher = (input: string | URL, init?: RequestInit) => Promise<Response>;
 
-export const OPEN_FOOD_FACTS_SEARCH_CACHE_PROVIDER = "openfoodfacts_search_v4";
+export const OPEN_FOOD_FACTS_SEARCH_CACHE_PROVIDER = "openfoodfacts_search_v5";
 const OPEN_FOOD_FACTS_BASE = "https://world.openfoodfacts.org";
 const OPEN_FOOD_FACTS_SEARCH_BASE = "https://search.openfoodfacts.org";
 const OPEN_PRICES_BASE = "https://prices.openfoodfacts.org/api/v1";
@@ -351,7 +351,10 @@ function parsePackageQuantity(product: Record<string, unknown>): Quantity | Prod
     ? { value, unit: unit as Quantity["unit"] } : undefined;
   const text = stringValue(product.quantity);
   if (!text) return structured;
-  const parsed = parsePackageLabel(text);
+  const { net: parsed, review } = packageDeclarations(text);
+  if (review === "drained_exceeds_net") {
+    return new ProductIdentityError("Drained weight exceeds the net package weight. Check the label before selecting manually.");
+  }
   // Never substitute a structured amount for ambiguous text (range, serving,
   // drained weight, or nested multiplier).
   if (!parsed) return undefined;

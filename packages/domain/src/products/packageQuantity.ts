@@ -30,3 +30,38 @@ export function purchasedPackTotal(acquired: Quantity, pack: Quantity): Quantity
   if (!Number.isFinite(value) || value <= 0) return;
   return { value, unit: normalized.unit };
 }
+
+// Interpret only explicitly separated declarations. The original source label
+// stays authoritative and can be shown even when a quantity needs review.
+export function packageDeclarations(text: string) {
+  const unknown = { net: undefined, drained: undefined, servings: undefined, review: "ambiguous" as const };
+  if (!text.trim() || text.length > 512) return unknown;
+  let net: ReturnType<typeof parsePackageLabel>;
+  let drained: Quantity | undefined;
+  let servings: number | undefined;
+  const parts = text.trim().replace(/\s*\(([^()]*)\)$/, ";$1").split(/;|,\s+|\n/);
+  for (const part of parts) {
+    const label = part.trim();
+    const count = label.match(/^(\d{1,4})\s*(?:servings?|portion(?:en)?)$/i);
+    if (count) {
+      if (servings || !Number(count[1])) return unknown;
+      servings = Number(count[1]);
+      continue;
+    }
+    const weight = label.match(/^(?:drained(?: weight)?|abtropfgewicht)\s*:?\s*(.+)$/i)
+      ?? label.match(/^(.+?)\s+drained$/i);
+    if (weight) {
+      const amount = parsePackageLabel(weight[1]!);
+      if (drained || !amount || amount.dimension !== "mass" || amount.count) return unknown;
+      drained = amount.total;
+      continue;
+    }
+    if (net) return unknown;
+    net = parsePackageLabel(label.replace(/^(?:net(?: weight)?|netto(?:gewicht)?)\s*:?\s*(?=\d)/i, ""));
+    if (!net) return unknown;
+  }
+  if (drained && net?.dimension === "mass" && normalizeQuantity(drained).value > normalizeQuantity(net.total).value) {
+    return { ...unknown, review: "drained_exceeds_net" as const };
+  }
+  return { net, drained, servings, review: undefined };
+}

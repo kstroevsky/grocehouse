@@ -446,3 +446,17 @@ test("packaged product totals must agree with the text before lookup or search c
     assert.equal((await lookup({ quantity }))?.packageQuantity, undefined, quantity);
   }
 });
+
+test("catalog keeps an explicit net amount separate from drained and serving declarations", async () => {
+  const lookup = (quantity: string, grams: number) => lookupOpenFoodFactsProduct(validBarcode,
+    async () => jsonResponse({ status: "success", product: { code: validBarcode, product_name: "Beans",
+      quantity, product_quantity: grams, product_quantity_unit: "g" } }));
+  const label = "Net 400 g; drained 240 g; 4 servings";
+  const product = await lookup(label, 400);
+  assert.equal(product?.quantityText, label);
+  assert.deepEqual(product?.packageQuantity, { value: 400, unit: "g" });
+  await assert.rejects(lookup(label, 240), /400 g.*240 g/);
+  await assert.rejects(lookup("400 g (500 g drained)", 400), /exceeds/);
+  assert.equal((await lookup("4 servings", 4))?.packageQuantity, undefined);
+  assert.equal((await lookup("240 g drained", 240))?.packageQuantity, undefined);
+});
