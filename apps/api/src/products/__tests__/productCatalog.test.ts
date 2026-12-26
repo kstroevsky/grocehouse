@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { LEGACY_HOUSEHOLD_ID } from "../../household/accessContext.js";
+import { loadEffectiveEnrichmentFields } from "../effectiveEnrichment.js";
 import { createTestDatabase } from "../../db/testDatabase.js";
 import {
   loadProductDetail,
   loadProducts,
   persistOpenFoodFactsProduct,
+  persistProductEnrichmentField,
   persistOpenPrices,
   readLookupCache,
   requireAccessibleProduct,
@@ -421,4 +423,72 @@ test("public product detail preserves numeric and nullable price behavior for ex
   assert.equal(price.pricePer, null);
   assert.equal("receiptQuantity" in price, false);
   assert.equal(price.storeName, null);
+});
+
+test("equivalent retail codes share one product and a price cannot migrate to a different product", async context => {
+  const db = await createTestDatabase();
+  context.after(() => db.close());
+  const save = (code: string) => db.transaction(tx => persistOpenFoodFactsProduct(tx, { barcode: code, displayName: "Example" }));
+  const a = await save("0036000291452");
+  const b = await save("036000291452");
+  assert.equal(a.id, b.id);
+  await assert.rejects(save("22160195"), /retailer|local/i);
+  const c = await save(barcode);
+  const price = { id: "public-a", price: 2, currency: "EUR" };
+  await persistOpenPrices(db, a.id, "036000291452", [price, { ...price, id: "public-b", productCode: "036000291452" }]);
+  await persistOpenPrices(db, c.id, barcode, [{ ...price, id: "public-b", productCode: barcode }]);
+  assert.equal((await loadProductDetail(db, LEGACY_HOUSEHOLD_ID, a.id))?.publicPrices.length, 1);
+  assert.equal((await loadProductDetail(db, LEGACY_HOUSEHOLD_ID, c.id))?.publicPrices.length, 0);
+});
+
+test("private barcode collisions cannot leak product details or receive shared enrichment", async context => {
+  const db = await createTestDatabase();
+  context.after(() => db.close());
+  await db.query(
+    "INSERT INTO products(id,kind,display_name,barcode,owner_household_id) VALUES('private','packaged','Private', $1,$2)",
+    [barcode, LEGACY_HOUSEHOLD_ID],
+  );
+  await assert.rejects(db.transaction(tx => persistOpenFoodFactsProduct(tx, openFoodFactsProduct())),
+    /Conflicting catalog identity/);
+  assert.equal((await db.query("SELECT 1 FROM enrichment_fields WHERE product_id='private'")).rows.length, 0);
+});
+
+test("global imports refuse to guess between two pre-existing barcode representations", async context => {
+  const db = await createTestDatabase();
+  context.after(() => db.close());
+  await db.query(`INSERT INTO products(id,kind,display_name,barcode) VALUES
+    ('first','packaged','First','036000291452'),('second','packaged','Second','0036000291452')`);
+  await assert.rejects(db.transaction(tx => persistOpenFoodFactsProduct(tx,
+    openFoodFactsProduct({ barcode: "036000291452" }))), /Conflicting catalog identity/);
+  assert.equal((await db.query("SELECT id FROM products")).rows.length, 2);
+});
+
+test("historical web-only facts cannot supply operational nutrition", async context => {
+  const db = await createTestDatabase();
+  context.after(() => db.close());
+  const product = await db.transaction(tx => persistOpenFoodFactsProduct(tx,
+    openFoodFactsProduct({ nutriments: undefined })));
+  await persistProductEnrichmentField(db, product.id, {
+    fieldName: "nutriments", value: { proteins_100g: 5 }, provider: "keenable",
+    providerRecordId: "https://example.test/other", fetchedAt: "2026-01-03T00:00:00Z",
+  });
+  const result = await loadEffectiveEnrichmentFields(db, LEGACY_HOUSEHOLD_ID, [product.id], "nutriments");
+  assert.equal(result.has(product.id), false);
+});
+
+test("refreshing an older padded catalog row retains its provider identity and history", async context => {
+  const db = await createTestDatabase();
+  context.after(() => db.close());
+  const padded = "0036000291452";
+  const id = "gtin:" + padded;
+  await db.query("INSERT INTO products(id,kind,display_name,barcode) VALUES($1,'packaged','Existing',$2)", [id, padded]);
+  await db.query(`INSERT INTO enrichment_fields
+    (id,product_id,field_name,value_json,provider,provider_record_id,fetched_at,user_override)
+    VALUES($1,$2,'brand','"Before"'::jsonb,'openfoodfacts',$3,'2020-01-01',false)`,
+    [`enrichment:off:${id}:brand`, id, padded]);
+  const result = await db.transaction(tx => persistOpenFoodFactsProduct(tx,
+    openFoodFactsProduct({ barcode: "036000291452", brand: "After" })));
+  assert.equal(result.id, id);
+  const fields = await db.query("SELECT provider_record_id, value_json FROM enrichment_fields WHERE field_name='brand'");
+  assert.deepEqual(fields.rows, [{ provider_record_id: padded, value_json: "After" }]);
 });

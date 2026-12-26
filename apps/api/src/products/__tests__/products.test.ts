@@ -264,7 +264,7 @@ test("transient barcode provider failures do not create a negative cache entry a
 
     const cacheAfterFailure = await db.query<{ result_status: string }>(
       "SELECT result_status FROM external_lookup_cache WHERE provider=$1 AND lookup_key=$2",
-      ["openfoodfacts", barcode],
+      ["openfoodfacts_exact_v2", barcode],
     );
     assert.equal(cacheAfterFailure.rows.length, 0);
 
@@ -275,7 +275,7 @@ test("transient barcode provider failures do not create a negative cache entry a
 
     const cacheAfterSuccess = await db.query<{ result_status: string }>(
       "SELECT result_status FROM external_lookup_cache WHERE provider=$1 AND lookup_key=$2",
-      ["openfoodfacts", barcode],
+      ["openfoodfacts_exact_v2", barcode],
     );
     assert.deepEqual(cacheAfterSuccess.rows.map((row) => row.result_status), ["found"]);
   } finally {
@@ -371,7 +371,7 @@ test("guarded negative barcode lookup replays without repeating scan telemetry",
   let providerCalls = 0;
   globalThis.fetch = (async () => {
     providerCalls += 1;
-    return jsonResponse({ status: "failure" });
+    return jsonResponse({ status: "failure", result: { id: "product_not_found" } });
   }) as typeof fetch;
 
   try {
@@ -409,7 +409,7 @@ test("guarded negative barcode lookup replays without repeating scan telemetry",
   }
 });
 
-test("mismatched provider barcode stays unresolved and negative results are cached", async () => {
+test("mismatched provider barcode leaves the draft unchanged and a corrected response can retry", async () => {
   const { app, db } = await createHarness();
   const originalFetch = globalThis.fetch;
   let providerCalls = 0;
@@ -417,7 +417,7 @@ test("mismatched provider barcode stays unresolved and negative results are cach
     providerCalls += 1;
     return jsonResponse({
       status: "success",
-      product: { code: "8711327624528", product_name: "Different product" },
+      product: { code: providerCalls === 1 ? "8711327624528" : barcode, product_name: "Different product" },
     });
   }) as typeof fetch;
 
@@ -429,12 +429,18 @@ test("mismatched provider barcode stays unresolved and negative results are cach
         url: `/receipt-drafts/${draft.id}/lines/${line.id}/products/barcode`,
         payload: { barcode },
       });
-      assert.equal(response.statusCode, 200, response.body);
-      const result = response.json<{ draft: { lines: Array<{ id: string; productId?: string }> }; cacheHit: boolean }>();
-      assert.notEqual(result.draft.lines.find((candidate) => candidate.id === line.id)?.productId, `gtin:${barcode}`);
-      assert.equal(result.cacheHit, attempt === 1);
+      if (attempt === 0) {
+        assert.equal(response.statusCode, 422, response.body);
+        assert.match(response.body, /unverified product data/);
+        assert.equal((await db.query("SELECT 1 FROM external_lookup_cache")).rows.length, 0);
+        const row = await db.query("SELECT product_id FROM receipt_line_candidates WHERE id=$1", [line.id]);
+        assert.notEqual(row.rows[0]?.product_id, `gtin:${barcode}`);
+      } else {
+        assert.equal(response.statusCode, 200, response.body);
+        assert.equal(response.json().product.product.barcode, barcode);
+      }
     }
-    assert.equal(providerCalls, 1);
+    assert.equal(providerCalls, 2);
   } finally {
     globalThis.fetch = originalFetch;
     await app.close();
@@ -481,7 +487,7 @@ test("external product search is limited to unresolved receipt lines and selecti
     const positiveSearchCache = await db.query<{ ttl_seconds: number } & Record<string, unknown>>(
       `SELECT EXTRACT(EPOCH FROM (expires_at - fetched_at))::integer AS ttl_seconds
          FROM external_lookup_cache
-        WHERE provider='openfoodfacts_search_v2' AND lookup_key='lipton strawberry'`,
+        WHERE provider='openfoodfacts_search_v3' AND lookup_key='lipton strawberry'`,
     );
     assert.equal(Number(positiveSearchCache.rows[0]?.ttl_seconds), 24 * 60 * 60);
 
@@ -564,7 +570,7 @@ test("external product search caches empty results for the shorter negative TTL"
     const negativeSearchCache = await db.query<{ ttl_seconds: number } & Record<string, unknown>>(
       `SELECT EXTRACT(EPOCH FROM (expires_at - fetched_at))::integer AS ttl_seconds
          FROM external_lookup_cache
-        WHERE provider='openfoodfacts_search_v2' AND lookup_key='no matching product'`,
+        WHERE provider='openfoodfacts_search_v3' AND lookup_key='no matching product'`,
     );
     assert.equal(Number(negativeSearchCache.rows[0]?.ttl_seconds), 6 * 60 * 60);
   } finally {
@@ -692,7 +698,7 @@ test("Open Prices and USDA enrichment persist provider provenance on the product
   }
 });
 
-test("web product enrichment persists only exact-GTIN page facts with source provenance", async () => {
+test("web refresh returns only candidate references and never persists page facts", async () => {
   const { app, db } = await createHarness();
   const originalFetch = globalThis.fetch;
   let exactPage = false;
@@ -749,15 +755,14 @@ test("web product enrichment persists only exact-GTIN page facts with source pro
     const body = accepted.json<{
       matchedSources: number;
       fieldsPersisted: number;
-      detail: { fields: Array<{ fieldName: string; value: unknown; provider: string; providerRecordId: string }> };
+      references: { url: string; sourceDate: string }[];
+      detail: { fields: { provider: string }[] };
     }>();
     assert.equal(body.matchedSources, 1);
-    assert.equal(body.fieldsPersisted, 6);
-    assert.equal(body.detail.fields.find((field) => field.fieldName === "brand" && field.provider === "keenable")?.value, "Exact Tea");
-    assert.deepEqual(body.detail.fields.find((field) => field.fieldName === "package_quantity" && field.provider === "keenable")?.value, { value: 500, unit: "ml" });
-    assert.equal(body.detail.fields.find((field) => field.fieldName === "source_url")?.value, "https://example.test/product");
-    assert.equal(body.detail.fields.find((field) => field.fieldName === "source_date")?.value, "2026-11-20");
-    assert.ok(body.detail.fields.filter((field) => field.provider === "keenable").every((field) => field.providerRecordId === "https://example.test/product"));
+    assert.equal(body.fieldsPersisted, 0);
+    assert.deepEqual(body.references, [{ url: "https://example.test/product", sourceDate: "2026-11-20" }]);
+    assert.ok(body.detail.fields.every(field => field.provider !== "keenable"));
+    assert.doesNotMatch(accepted.body, /Exact Tea/);
   } finally {
     globalThis.fetch = originalFetch;
     await app.close();
@@ -1106,4 +1111,48 @@ test("external product data routes enforce product eligibility and map provider 
     await app.close();
     await db.close();
   }
+});
+
+test("local codes and conflicting package evidence never select a shared receipt product", async context => {
+  const { app, db } = await createHarness();
+  const original = globalThis.fetch;
+  context.after(async () => { globalThis.fetch = original; await app.close(); await db.close(); });
+  let calls = 0;
+  globalThis.fetch = async () => {
+    calls++;
+    return jsonResponse({ status: "success", product: { code: barcode, product_name: "Small pack",
+      quantity: "250 g", countries_tags: ["en:france"] } });
+  };
+  const { draft, line } = await createKauflandDraft(app, "package-guard");
+  const url = `/receipt-drafts/${draft.id}/lines/${line.id}/products/barcode`;
+  const scan = (barcode: string) => app.inject({ method: "POST", url, payload: { barcode } });
+  assert.equal((await scan("22160195")).statusCode, 422);
+  assert.equal(calls, 0);
+  assert.equal((await db.query("SELECT 1 FROM external_lookup_cache")).rows.length, 0);
+  await db.query("UPDATE receipt_line_candidates SET package_quantity=500, package_unit='g' WHERE id=$1", [line.id]);
+  assert.match((await scan(barcode)).body, /package differs/);
+  await db.query("UPDATE receipt_line_candidates SET package_quantity=250 WHERE id=$1", [line.id]);
+  assert.match((await scan(barcode)).body, /market unconfirmed/);
+  assert.equal(calls, 1);
+  assert.equal((await db.query("SELECT 1 FROM products WHERE barcode=$1", [barcode])).rows.length, 0);
+  assert.equal((await db.query("SELECT 1 FROM stock_movements")).rows.length, 0);
+});
+
+test("a draft edit during provider lookup prevents shared catalog persistence", async context => {
+  const { app, db } = await createHarness();
+  const original = globalThis.fetch;
+  context.after(async () => { globalThis.fetch = original; await app.close(); await db.close(); });
+  const { draft, line } = await createKauflandDraft(app, "late-barcode-provider");
+  globalThis.fetch = async () => {
+    await db.query("UPDATE receipt_drafts SET review_revision=review_revision+1 WHERE id=$1", [draft.id]);
+    return jsonResponse({ status: "success", product: { code: barcode, product_name: "Unreviewed" } });
+  };
+  const response = await app.inject({
+    method: "POST", url: `/receipt-drafts/${draft.id}/lines/${line.id}/products/barcode`,
+    payload: { barcode, operationId: "late-provider-response", reviewRevision: draft.reviewRevision,
+      productMatchRevision: draft.productMatchRevision, eventAt: "2026-11-21T16:21:00.000Z" },
+  });
+  assert.equal(response.statusCode, 409, response.body);
+  assert.equal((await db.query("SELECT 1 FROM products WHERE barcode=$1", [barcode])).rows.length, 0);
+  assert.equal((await db.query("SELECT 1 FROM operation_intents WHERE client_operation_id='late-provider-response'")).rows.length, 0);
 });

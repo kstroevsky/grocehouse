@@ -26,6 +26,7 @@ export async function loadEffectiveEnrichmentFields(
             field.fetched_at, field.confidence, field.user_override
        FROM enrichment_fields field
       WHERE field.field_name=$1
+        AND field.provider <> 'keenable'
         AND field.product_id=ANY($3::text[])
         AND (
           (

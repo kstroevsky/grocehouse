@@ -32,7 +32,7 @@ import {
   lookupExactOpenFoodFactsProduct,
   persistProductEnrichmentField,
 } from "../../products/productCatalog.js";
-import { normalizeGtin } from "../../products/productData.js";
+import { globalGtin } from "../../products/productData.js";
 
 type ApiError = (statusCode: number, message: string) => Error & { statusCode: number };
 type StocktakeReader = (db: DatabaseSession, householdId: string, clientSessionId: string) => Promise<StocktakeSession>;
@@ -646,7 +646,7 @@ export function registerStocktakeRoutes(
         const analysis = await enrichStocktakePhotoAnalysisProducts(
           analysisInput,
           validatedAnalysis,
-          async (barcode) => (await lookupExactOpenFoodFactsProduct(db, barcode)).persistedProduct?.id,
+          async (barcode) => (await lookupExactOpenFoodFactsProduct(db, globalGtin(barcode))).persistedProduct?.id,
         );
         const labelEnrichments = collectStocktakePhotoLabelEnrichments(
           analysisInput,
@@ -756,7 +756,7 @@ export function registerStocktakeRoutes(
 
       let barcode: string;
       try {
-        barcode = normalizeGtin(parsed.data.barcode, parsed.data.barcodeType);
+        barcode = globalGtin(parsed.data.barcode, parsed.data.barcodeType);
       } catch (error) {
         throw apiError(400, error instanceof Error ? error.message : "Invalid barcode");
       }

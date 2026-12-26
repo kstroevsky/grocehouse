@@ -6,6 +6,7 @@ import {
   externalProductSearchRequestSchema,
   externalProductImportRequestSchema,
   manualProductFieldRequestSchema,
+  globalGtin,
   normalizeGtin,
   productConversionEdgeRequestSchema,
   productUnitPreferencesRequestSchema,
@@ -117,4 +118,16 @@ test("unit preferences preserve explicit null and product searches normalize inp
   assert.deepEqual(usdaSearchRequestSchema.parse({ query: "  rolled oats  " }), { query: "rolled oats" });
   assert.deepEqual(usdaMapRequestSchema.parse({ fdcId: 123 }), { fdcId: 123 });
   assert.equal(usdaMapRequestSchema.safeParse({ fdcId: 0 }).success, false);
+});
+
+test("global barcode comparison respects carrier, restricted scope, padding and case indicators", () => {
+  assert.equal(globalGtin("04252614", "upc_e"), "042100005264");
+  assert.throws(() => globalGtin("04252614"), /check digit/);
+  assert.throws(() => globalGtin("https://example.test/036000291452"), /barcode/);
+  assert.equal(globalGtin("00036000291452"), "036000291452");
+  assert.equal(globalGtin("20000000000004"), "20000000000004");
+  for (const local of ["2000000000008", "0200000000004", "0400000000008", "200000000004", "22160195"]) {
+    assert.throws(() => globalGtin(local), /retailer-local/);
+    assert.throws(() => globalGtin(local.padStart(14, "0")), /retailer-local/);
+  }
 });

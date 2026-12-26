@@ -59,6 +59,20 @@ export function normalizeGtin(rawValue: string, barcodeType?: BarcodeType): stri
   return value;
 }
 
+// Compare equivalent GTIN representations only after checking the carrier.
+// Restricted-circulation numbers can be valid check-digit strings in different stores.
+export function globalGtin(rawValue: string, barcodeType?: BarcodeType): string {
+  const digits = normalizeGtin(rawValue, barcodeType);
+  const padded = digits.padStart(14, "0");
+  if (padded[0] !== "0") return digits; // A packaging indicator is significant.
+  const ean = padded.slice(1);
+  const short = ean.startsWith("00000") ? ean.slice(5) : undefined;
+  if (/^(02|04|2)/.test(ean) || (short && /^[02]/.test(short))) {
+    throw new Error("This may be a retailer-local barcode. Choose a product manually or enter its name.");
+  }
+  return short ?? (ean.startsWith("0") ? ean.slice(1) : ean);
+}
+
 export const createManualProductRequestSchema = z.object({
   displayName: z.string()
     .transform((value) => value.trim().replace(/\s+/g, " "))
