@@ -29,6 +29,7 @@ import {
   persistHouseholdProductOverride,
   persistOpenPrices,
   persistUsdaFoodMapping,
+  usdaReferenceRevision,
   readLookupCache,
   writeLookupCache,
 } from "../../products/productCatalog.js";
@@ -248,18 +249,21 @@ export function registerExternalProductDataRoutes(
     const apiKey = process.env.USDA_FDC_API_KEY?.trim();
     if (!apiKey) throw apiError(503, "USDA_FDC_API_KEY is not configured");
 
+    const revision = await usdaReferenceRevision(db, access.householdId, product.id);
     const lookupKey = `fdc:${parsed.data.fdcId}`;
     const cached = await readLookupCache<Record<string, unknown>>(db, "usda_fooddata_central_detail", lookupKey);
     let food = cached?.status === "found" ? cached.response : undefined;
+    const fetchedAt = food && cached ? cached.fetchedAt : new Date().toISOString();
     if (!food) {
       try {
         food = await fetchUsdaFoodDetails(parsed.data.fdcId, apiKey);
       } catch (error) {
         throw apiError(502, error instanceof Error ? error.message : "USDA food details lookup failed");
       }
-      await writeLookupCache(db, "usda_fooddata_central_detail", lookupKey, "found", food, USDA_FOUND_LOOKUP_TTL_MS);
+      if (food.fdcId !== parsed.data.fdcId) throw apiError(502, "USDA returned a different food identifier.");
+      await writeLookupCache(db, "usda_fooddata_central_detail", lookupKey, "found", food, USDA_FOUND_LOOKUP_TTL_MS, new Date(fetchedAt));
     }
-    await persistUsdaFoodMapping(db, product.id, parsed.data.fdcId, food);
+    await persistUsdaFoodMapping(db, access, product.id, parsed.data.fdcId, food, fetchedAt, revision);
     return { detail: await loadProductDetail(db, access.householdId, product.id), cacheHit: Boolean(cached) };
   });
 }

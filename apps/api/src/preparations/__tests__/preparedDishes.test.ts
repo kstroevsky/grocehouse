@@ -799,11 +799,11 @@ test("available pantry nutrition keeps exact, estimated, and missing ordinary-lo
   });
   await db.query(
     `INSERT INTO enrichment_fields(
-       id, product_id, field_name, value_json, provider, provider_record_id, fetched_at, confidence, user_override
+       id, product_id, field_name, value_json, provider, provider_record_id, fetched_at, confidence, user_override, household_id
      ) VALUES
-       ('enrichment:prepared-estimated:nutriments','product:prepared-estimated','nutriments',$1::jsonb,'manual','estimated','2026-11-27T12:00:00.000Z',1,false),
-       ('enrichment:prepared-missing:nutriments','product:prepared-missing','nutriments',$1::jsonb,'manual','missing','2026-11-27T12:00:00.000Z',1,false)`,
-    [nutriments],
+       ('enrichment:prepared-estimated:nutriments','product:prepared-estimated','nutriments',$1::jsonb,'manual',$2,'2026-11-27T12:00:00.000Z',1,true,$2),
+       ('enrichment:prepared-missing:nutriments','product:prepared-missing','nutriments',$1::jsonb,'manual',$2,'2026-11-27T12:00:00.000Z',1,true,$2)`,
+    [nutriments, householdId],
   );
   await db.query(
     `INSERT INTO product_conversion_edges(

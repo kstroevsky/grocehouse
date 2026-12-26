@@ -469,12 +469,23 @@ test("historical web-only facts cannot supply operational nutrition", async cont
   context.after(() => db.close());
   const product = await db.transaction(tx => persistOpenFoodFactsProduct(tx,
     openFoodFactsProduct({ nutriments: undefined })));
-  await persistProductEnrichmentField(db, product.id, {
+  await assert.rejects(persistProductEnrichmentField(db, LEGACY_HOUSEHOLD_ID, product.id, {
     fieldName: "nutriments", value: { proteins_100g: 5 }, provider: "keenable",
     providerRecordId: "https://example.test/other", fetchedAt: "2026-01-03T00:00:00Z",
-  });
+  }), /stocktake label/);
+  await db.query(`INSERT INTO enrichment_fields(id,product_id,field_name,value_json,provider,fetched_at)
+    VALUES('historical-web',$1,'nutriments','{"proteins_100g":5}','keenable',now())`, [product.id]);
   const result = await loadEffectiveEnrichmentFields(db, LEGACY_HOUSEHOLD_ID, [product.id], "nutriments");
   assert.equal(result.has(product.id), false);
+  await persistProductEnrichmentField(db, LEGACY_HOUSEHOLD_ID, product.id, {
+    fieldName: "nutriments", value: { proteins_100g: 7 }, provider: "stocktake_label",
+    providerRecordId: "label", fetchedAt: "2026-01-03T00:00:00Z",
+  });
+  const own = await loadEffectiveEnrichmentFields(db, LEGACY_HOUSEHOLD_ID, [product.id], "nutriments");
+  assert.deepEqual(own.get(product.id)?.value_json, { proteins_100g: 7 });
+  const other = await loadEffectiveEnrichmentFields(db, "other", [product.id], "nutriments");
+  assert.equal(other.has(product.id), false);
+  assert.ok((await loadProductDetail(db, "other", product.id))?.fields.every(field => field.fieldName !== "nutriments"));
 });
 
 test("refreshing an older padded catalog row retains its provider identity and history", async context => {

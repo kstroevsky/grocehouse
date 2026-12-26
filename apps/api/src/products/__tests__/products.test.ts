@@ -689,7 +689,44 @@ test("Open Prices and USDA enrichment persist provider provenance on the product
     });
     assert.equal(cachedMapping.statusCode, 200, cachedMapping.body);
     assert.equal(cachedMapping.json<{ cacheHit: boolean }>().cacheHit, true);
+    assert.deepEqual(cachedMapping.json().detail.fields, detail.fields);
+    const headers = { "x-groceries-household-id": "second", "x-groceries-member-id": "member-second" };
+    await db.exec(`INSERT INTO households(id,display_name) VALUES('second','Second');
+      INSERT INTO members(id,display_name) VALUES('member-second','Member');
+      INSERT INTO household_memberships(household_id,member_id) VALUES('second','member-second')`);
+    const url = `/products/${encodeURIComponent(genericProductId)}`;
+    const before = await app.inject({ method: "GET", url, headers });
+    assert.deepEqual(before.json().detail.fields, []);
+    const other = await app.inject({ method: "POST", url: url + "/usda/map", headers, payload: { fdcId: 123 } });
+    assert.equal(other.statusCode, 200, other.body);
+    assert.equal(other.json().detail.fields.length, detail.fields.length);
     assert.equal(usdaDetailsCalls, 1);
+    globalThis.fetch = async () => jsonResponse({ fdcId: 999, description: "Different food" });
+    const mismatch = await app.inject({ method: "POST", url: url + "/usda/map", headers, payload: { fdcId: 456 } });
+    assert.equal(mismatch.statusCode, 502);
+    globalThis.fetch = async () => jsonResponse({ fdcId: 456, description: "Replacement" });
+    const remap = await app.inject({ method: "POST", url: url + "/usda/map", headers, payload: { fdcId: 456 } });
+    assert.equal(remap.statusCode, 200, remap.body);
+    assert.doesNotMatch(remap.body, /Vitamin C|Foundation|Tomatoes, red/);
+    assert.deepEqual((await app.inject({ method: "GET", url })).json().detail.fields, detail.fields);
+
+    // Another writer selects the cached food while the first request waits on the provider.
+    globalThis.fetch = async () => {
+      const newer = await app.inject({ method: "POST", url: url + "/usda/map", headers, payload: { fdcId: 123 } });
+      assert.equal(newer.statusCode, 200);
+      return jsonResponse({ fdcId: 789, description: "Delayed" });
+    };
+    const delayed = await app.inject({ method: "POST", url: url + "/usda/map", headers, payload: { fdcId: 789 } });
+    assert.equal(delayed.statusCode, 409, delayed.body);
+    assert.deepEqual((await app.inject({ method: "GET", url, headers })).json().detail.fields, other.json().detail.fields);
+    globalThis.fetch = async () => {
+      await db.query("DELETE FROM household_memberships WHERE household_id='second'");
+      return jsonResponse({ fdcId: 987, description: "Revoked" });
+    };
+    const revoked = await app.inject({ method: "POST", url: url + "/usda/map", headers, payload: { fdcId: 987 } });
+    assert.equal(revoked.statusCode, 404, revoked.body);
+    const saved = await db.query("SELECT value_json FROM enrichment_fields WHERE household_id='second' AND field_name='usda_fdc_id'");
+    assert.deepEqual(saved.rows, [{ value_json: 123 }]);
   } finally {
     globalThis.fetch = originalFetch;
     if (previousApiKey === undefined) delete process.env.USDA_FDC_API_KEY;
@@ -843,6 +880,8 @@ test("manual product facts are household scoped, update in place, and override p
     assert.equal(legacyEffective.get(productId)?.provider, "manual");
     assert.equal(legacyEffective.get(productId)?.value_json, "Updated legacy ingredients");
 
+    // A restore made by the old reader retained only the manual provider ID.
+    await db.query("UPDATE enrichment_fields SET household_id=NULL WHERE product_id=$1 AND provider='manual'", [productId]);
     const secondDetail = await app.inject({
       method: "GET",
       url: `/products/${encodeURIComponent(productId)}`,
@@ -858,6 +897,9 @@ test("manual product facts are household scoped, update in place, and override p
     const secondEffectiveBeforeSave = await loadEffectiveEnrichmentFields(db, secondHouseholdId, [productId], "ingredients");
     assert.equal(secondEffectiveBeforeSave.get(productId)?.provider, "openfoodfacts");
     assert.equal(secondEffectiveBeforeSave.get(productId)?.value_json, "Provider ingredients");
+    const restored = await loadEffectiveEnrichmentFields(db, LEGACY_HOUSEHOLD_ID, [productId], "ingredients");
+    assert.equal(restored.get(productId)?.value_json, "Updated legacy ingredients");
+    await db.query("UPDATE enrichment_fields SET household_id=$2 WHERE product_id=$1 AND provider='manual'", [productId, LEGACY_HOUSEHOLD_ID]);
 
     await db.query(
       `INSERT INTO enrichment_fields

@@ -4342,8 +4342,7 @@ test("product detail surfaces saved package and nutrition facts with their sourc
     />,
   );
 
-  expect(screen.getByText(/Unverified web suggestion/)).toBeTruthy();
-  expect(screen.getAllByText("500 ml").length).toBeGreaterThan(0);
+  expect(screen.queryByText("500 ml")).toBeNull();
   expect(screen.getByText("Pack count")).toBeTruthy();
   expect(screen.getAllByText("2").length).toBeGreaterThan(0);
   expect(screen.getByText("Nutrition")).toBeTruthy();
@@ -4353,8 +4352,27 @@ test("product detail surfaces saved package and nutrition facts with their sourc
   expect(screen.getByText("Allergens · Unknown")).toBeTruthy();
   expect(screen.getByText("Nutrition per 100 g · Partial · 2/4 core fields")).toBeTruthy();
   expect(screen.getAllByText(/energy-kcal_100g/).length).toBeGreaterThan(0);
-  expect(screen.getAllByText(/keenable/).length).toBeGreaterThan(0);
+  expect(screen.queryByText(/keenable/)).toBeNull();
   expect(screen.getAllByText(/stocktake_label .* confidence 88%/).length).toBeGreaterThan(0);
+});
+
+test("generic USDA references remain separate from food facts and cached web suggestions cannot prefill corrections", () => {
+  const field = { provider: "usda_fooddata_central", fetchedAt: "2026-11-30T12:00:00.000Z", userOverride: false };
+  render(<ProductDetailScreen
+    detail={{ product: { id: "oats", kind: "generic", displayName: "Oats" }, publicPrices: [], fields: [
+      { ...field, fieldName: "usda_description", value: "Rolled oats" },
+      { ...field, fieldName: "usda_nutrients", value: [{ name: "Protein", value: 4 }] },
+      { ...field, fieldName: "ingredients", value: "Unreviewed text", provider: "keenable", userOverride: true },
+    ] }}
+    busy={false} usdaQuery="" usdaCandidates={[]} message={null} error={null}
+    onRefreshPrices={jest.fn()} onRefreshWebFacts={jest.fn()} onSaveManualField={jest.fn()}
+    onUsdaQueryChange={jest.fn()} onSearchGenericFood={jest.fn()} onSelectGenericFood={jest.fn()} onBack={jest.fn()}
+  />);
+  expect(screen.getByText("Saved reference · Rolled oats")).toBeTruthy();
+  expect(screen.getByText(/does not change pantry or recipe nutrition/)).toBeTruthy();
+  expect(screen.getByText("Nutrition per 100 g · Unknown")).toBeTruthy();
+  expect(screen.getByLabelText("Ingredients")).toHaveProp("value", "");
+  expect(screen.queryByText("Unreviewed text")).toBeNull();
 });
 
 test("product fact coverage suppresses conflicting provider values and honors manual overrides", () => {
@@ -4461,10 +4479,10 @@ test("product fact coverage suppresses conflicting provider values and honors ma
     />,
   );
 
-  expect(screen.getByText("Package quantity · Unknown")).toBeTruthy();
+  expect(screen.getByText("Package quantity · Known")).toBeTruthy();
   expect(screen.getByText("Pack count · Known")).toBeTruthy();
   expect(screen.getByText("Ingredients · Known")).toBeTruthy();
-  expect(screen.getByText("Allergens · Unknown")).toBeTruthy();
+  expect(screen.getByText("Allergens · Known")).toBeTruthy();
   expect(screen.getByText("Nutrition per 100 g · Unknown")).toBeTruthy();
   expect(screen.getByText("Unknown means no usable saved evidence is available for that fact.")).toBeTruthy();
 });

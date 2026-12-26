@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { Database, DatabaseSession } from "../db/client.js";
-import { householdScopedId } from "../household/accessContext.js";
+import { visibleProductEvidenceSql } from "./effectiveEnrichment.js";
+import { householdScopedId, type AccessContext } from "../household/accessContext.js";
 import {
   lookupOpenFoodFactsProduct,
   globalGtin,
@@ -166,7 +167,8 @@ export async function writeLookupCache(
      DO UPDATE SET result_status=EXCLUDED.result_status,
                    response_json=EXCLUDED.response_json,
                    fetched_at=EXCLUDED.fetched_at,
-                   expires_at=EXCLUDED.expires_at`,
+                   expires_at=EXCLUDED.expires_at
+     WHERE external_lookup_cache.fetched_at <= EXCLUDED.fetched_at`,
     [provider, lookupKey, status, JSON.stringify(response), fetchedAt.toISOString(), new Date(fetchedAt.getTime() + ttlMs).toISOString()],
   );
 }
@@ -252,20 +254,24 @@ export async function persistOpenFoodFactsProduct(
 
 export async function persistProductEnrichmentField(
   db: DatabaseSession,
+  householdId: string,
   productId: string,
   field: ProductEnrichmentFieldInput,
 ): Promise<void> {
+  if (field.provider !== "stocktake_label") throw apiError(422, "Only stocktake label evidence can be saved here.");
   await db.query(
     `INSERT INTO enrichment_fields
-      (id, product_id, field_name, value_json, provider, provider_record_id, fetched_at, confidence, user_override)
-     VALUES($1,$2,$3,$4::jsonb,$5,$6,$7,$8,false)
+      (id, product_id, field_name, value_json, provider, provider_record_id, fetched_at, confidence, user_override, household_id)
+     SELECT $1,p.id,$3,$4::jsonb,$5,$6,$7,$8,false,$9 FROM products p
+      WHERE p.id=$2 AND (p.owner_household_id IS NULL OR p.owner_household_id=$9)
      ON CONFLICT(product_id, field_name, provider, provider_record_id)
      DO UPDATE SET value_json=EXCLUDED.value_json,
                    fetched_at=EXCLUDED.fetched_at,
                    confidence=EXCLUDED.confidence
-     WHERE enrichment_fields.user_override=false`,
+     WHERE enrichment_fields.user_override=false AND enrichment_fields.household_id=EXCLUDED.household_id
+       AND enrichment_fields.fetched_at <= EXCLUDED.fetched_at`,
     [
-      `enrichment:${field.provider}:${productId}:${field.fieldName}:${field.providerRecordId}`,
+      householdScopedId("enrichment:label", householdId, `${productId}:${field.fieldName}:${field.providerRecordId}`),
       productId,
       field.fieldName,
       JSON.stringify(field.value),
@@ -273,6 +279,7 @@ export async function persistProductEnrichmentField(
       field.providerRecordId,
       field.fetchedAt,
       field.confidence ?? null,
+      householdId,
     ],
   );
 }
@@ -426,13 +433,26 @@ export async function persistOpenPrices(
   }
 }
 
+export async function usdaReferenceRevision(db: DatabaseSession, householdId: string, productId: string) {
+  const result = await db.query<{ revision: string }>(
+    `SELECT provider_record_id || ':' || extract(epoch FROM fetched_at)::text AS revision
+       FROM enrichment_fields
+      WHERE household_id=$1 AND product_id=$2 AND provider='usda_fooddata_central' AND field_name='usda_fdc_id'`,
+    [householdId, productId],
+  );
+  return result.rows[0]?.revision ?? null;
+}
+
 export async function persistUsdaFoodMapping(
   db: Database,
+  { householdId, memberId }: AccessContext,
   productId: string,
   fdcId: number,
   food: Record<string, unknown>,
+  fetchedAt: string,
+  expectedRevision: string | null,
 ): Promise<void> {
-  const fetchedAt = new Date().toISOString();
+  if (food.fdcId !== fdcId) throw apiError(502, "USDA returned a different food identifier.");
   const nutrients = Array.isArray(food.foodNutrients)
     ? food.foodNutrients.flatMap((entry) => {
       if (typeof entry !== "object" || entry === null) return [];
@@ -458,16 +478,27 @@ export async function persistUsdaFoodMapping(
     { name: "usda_nutrients", value: nutrients },
   ];
   await db.transaction(async (tx) => {
+    const product = await tx.query(
+      `SELECT p.id FROM products p JOIN household_memberships m ON m.household_id=$2 AND m.member_id=$3
+        WHERE p.id=$1 AND p.kind='generic' AND (p.owner_household_id IS NULL OR p.owner_household_id=$2)
+        FOR UPDATE OF p FOR SHARE OF m`, [productId, householdId, memberId]);
+    if (!product.rows.length) throw apiError(404, "Generic product is no longer available.");
+    if (await usdaReferenceRevision(tx, householdId, productId) !== expectedRevision) {
+      throw apiError(409, "The household reference changed during lookup. Review it before selecting again.");
+    }
+    // Replace this household's entire reference. A different food may omit fields.
+    await tx.query(
+      `DELETE FROM enrichment_fields WHERE product_id=$1 AND household_id=$2
+        AND provider='usda_fooddata_central' AND NOT user_override`, [productId, householdId]);
+    const record = householdScopedId("fdc", householdId, String(fdcId));
     for (const field of fields) {
       if (field.value === undefined || field.value === null) continue;
       await tx.query(
         `INSERT INTO enrichment_fields
-          (id, product_id, field_name, value_json, provider, provider_record_id, fetched_at, confidence, user_override)
-         VALUES($1,$2,$3,$4::jsonb,'usda_fooddata_central',$5,$6,NULL,false)
-         ON CONFLICT(product_id, field_name, provider, provider_record_id)
-         DO UPDATE SET value_json=EXCLUDED.value_json, fetched_at=EXCLUDED.fetched_at
-         WHERE enrichment_fields.user_override=false`,
-        [`enrichment:usda:${productId}:${field.name}`, productId, field.name, JSON.stringify(field.value), String(fdcId), fetchedAt],
+          (id, product_id, field_name, value_json, provider, provider_record_id, fetched_at, household_id)
+         VALUES($1,$2,$3,$4::jsonb,'usda_fooddata_central',$5,$6,$7)`,
+        [householdScopedId("enrichment:usda:reference", householdId, `${productId}:${field.name}`),
+          productId, field.name, JSON.stringify(field.value), record, fetchedAt, householdId],
       );
     }
   });
@@ -475,8 +506,8 @@ export async function persistUsdaFoodMapping(
 
 export async function loadProductDetail(db: DatabaseSession, householdId: string, productId: string) {
   const productResult = await db.query<ProductRow>(
-    `SELECT id, kind, display_name, barcode FROM products WHERE id=$1 LIMIT 1`,
-    [productId],
+    `SELECT id, kind, display_name, barcode FROM products WHERE id=$1 AND (owner_household_id IS NULL OR owner_household_id=$2) LIMIT 1`,
+    [productId, householdId],
   );
   const product = productResult.rows[0];
   if (!product) return undefined;
@@ -491,12 +522,11 @@ export async function loadProductDetail(db: DatabaseSession, householdId: string
     user_override: boolean;
   } & Record<string, unknown>>(
     `SELECT field_name, value_json, provider, provider_record_id, fetched_at, confidence, user_override
-       FROM enrichment_fields
-      WHERE product_id=$1
-        AND (household_id IS NULL OR household_id=$2)
+       FROM enrichment_fields f
+      WHERE product_id=$1 AND ${visibleProductEvidenceSql}
       ORDER BY field_name,
                user_override DESC,
-               CASE WHEN household_id=$2 THEN 1 ELSE 0 END DESC,
+               CASE WHEN user_override AND household_id=$2 THEN 1 ELSE 0 END DESC,
                provider,
                fetched_at DESC,
                id DESC`,

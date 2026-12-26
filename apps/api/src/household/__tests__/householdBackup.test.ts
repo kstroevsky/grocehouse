@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Database } from "../../db/client.js";
-import type { HouseholdBackupV1 } from "../householdBackup.js";
+import { persistHouseholdProductOverride, persistProductEnrichmentField, persistUsdaFoodMapping } from "../../products/productCatalog.js";
+import { openHouseholdBackupStreamSnapshot, type HouseholdBackupV1 } from "../householdBackup.js";
 import { createTestServer } from "../../testing/testServer.js";
 
 const householdOne = "household:backup-one";
@@ -560,3 +561,60 @@ test("restore holds equivalent GTINs for review without disclosing or replacing 
   assert.equal(corrected.statusCode, 200, corrected.body);
   assert.equal((await db.query("SELECT id FROM products WHERE barcode IS NOT NULL")).rows.length, 2);
 });
+
+for (const databaseUrl of [undefined, ...(postgresDatabaseUrl ? [postgresDatabaseUrl] : [])]) {
+  test(`${databaseUrl ? "PostgreSQL" : "PGlite"} logical and streamed backups isolate private product facts and restore their ownership`, async context => {
+    const { db, app } = await createTestServer(databaseUrl ? { databaseUrl, resetDatabase: true } : {});
+    context.after(() => app.close());
+    await seed(db);
+    const shared = "product:backup-shared";
+    const fetchedAt = "2026-01-03T00:00:00Z";
+    for (const owner of [householdOne, householdTwo]) {
+      await persistHouseholdProductOverride(db, owner, shared, "ingredients", owner);
+      await persistProductEnrichmentField(db, owner, shared, {
+        fieldName: "brand", value: owner, provider: "stocktake_label", providerRecordId: owner, fetchedAt,
+      });
+      await persistUsdaFoodMapping(db, { householdId: owner, memberId: owner === householdOne ? memberOne : memberTwo },
+        "product:backup-unrelated", 123, { fdcId: 123, description: owner }, fetchedAt, null);
+    }
+    await db.query(`INSERT INTO enrichment_fields(id,product_id,field_name,value_json,provider,fetched_at)
+      VALUES('web',$1,'ingredients','"historical"','keenable',now()),('old',$1,'usda_description','"unscoped"','usda_fooddata_central',now())`, [shared]);
+    await db.query("UPDATE enrichment_fields SET household_id=NULL WHERE provider='manual'");
+    const exported = await app.inject({ method: "GET", url: "/household/backup", headers: headers() });
+    assert.equal(exported.statusCode, 200, exported.body);
+    const backup = exported.json<{ backup: HouseholdBackupV1 }>().backup;
+    assert.doesNotMatch(exported.body, /backup-two|historical|unscoped/);
+    const rows = backup.tables.enrichment_fields;
+    assert.equal(rows.length, 7); // Two public facts plus five private facts.
+    await db.transaction(async tx => {
+      const snapshot = await openHouseholdBackupStreamSnapshot(tx, householdOne);
+      try {
+        const ids = [];
+        for await (const row of snapshot.tableCursors.enrichment_fields) ids.push(row.data.id);
+        assert.deepEqual(ids, rows.map(row => row.id));
+        assert.equal(snapshot.recordCounts.enrichment_fields, ids.length);
+      } finally { await snapshot.close(); }
+    });
+    const restore = (payload: HouseholdBackupV1) => app.inject({
+      method: "POST", url: "/household/backup/import", headers: headers(), payload,
+    });
+    const forged = structuredClone(backup);
+    forged.tables.enrichment_fields.find(row => row.provider === "manual")!.provider_record_id = householdTwo;
+    assert.equal((await restore(forged)).statusCode, 400);
+    const web = structuredClone(backup);
+    web.tables.enrichment_fields[0]!.provider = "keenable";
+    assert.equal((await restore(web)).statusCode, 400);
+    const replay = await restore(backup);
+    assert.equal(replay.statusCode, 200, replay.body);
+    assert.equal(replay.json().result.insertedRecords, 0);
+    await db.query("UPDATE enrichment_fields SET household_id=provider_record_id WHERE provider='manual'");
+    await db.query("DELETE FROM enrichment_fields WHERE household_id=$1", [householdOne]);
+    for (const expected of [5, 0]) {
+      const result = await restore(backup);
+      assert.equal(result.statusCode, 200, result.body);
+      assert.equal(result.json().result.insertedByTable.enrichment_fields, expected);
+    }
+    const owners = await db.query("SELECT household_id, count(*)::int AS n FROM enrichment_fields WHERE household_id IS NOT NULL GROUP BY household_id ORDER BY household_id");
+    assert.deepEqual(owners.rows, [{ household_id: householdOne, n: 5 }, { household_id: householdTwo, n: 5 }]);
+  });
+}

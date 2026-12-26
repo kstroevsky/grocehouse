@@ -656,7 +656,7 @@ export function registerStocktakeRoutes(
         if (labelEnrichments.length > 0) {
           await db.transaction(async (tx) => {
             for (const field of labelEnrichments) {
-              await persistProductEnrichmentField(tx, field.productId, {
+              await persistProductEnrichmentField(tx, access.householdId, field.productId, {
                 fieldName: field.fieldName,
                 value: field.value,
                 provider: "stocktake_label",

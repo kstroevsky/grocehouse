@@ -3,6 +3,7 @@ import { LEGACY_HOUSEHOLD_ID, LEGACY_MEMBER_ID } from "./accessContext.js";
 import type { ReceiptMediaStore } from "../receipts/receiptMediaStore.js";
 import { canonicalJson } from "../canonicalJson.js";
 import {
+  backupFieldOwner,
   HOUSEHOLD_BACKUP_TABLES,
   type HouseholdBackupRow,
   type HouseholdBackupTable,
@@ -278,13 +279,17 @@ async function existingRow(
 ): Promise<HouseholdBackupRow | undefined> {
   const schema = HOUSEHOLD_BACKUP_V1_TABLE_SCHEMAS[table];
   const where = schema.primaryKey.map((column, index) => `${quoteIdentifier(column)}=$${index + 1}`).join(" AND ");
-  const columns = schema.columns.map(quoteIdentifier).join(",");
+  const columns = (table === "enrichment_fields" ? [...schema.columns, "household_id"] : schema.columns).map(quoteIdentifier).join(",");
   const result = await db.query<{ data: HouseholdBackupRow }>(
     `SELECT to_jsonb(existing_v1) AS data
        FROM (SELECT ${columns} FROM ${quoteIdentifier(table)} WHERE ${where}) existing_v1`,
     primaryKeyValues(table, row),
   );
-  return result.rows[0]?.data;
+  const existing = result.rows[0]?.data;
+  if (table === "enrichment_fields" && existing?.provider === "manual" && existing.household_id === null) {
+    existing.household_id = existing.provider_record_id;
+  }
+  return existing;
 }
 
 async function insertRow(
@@ -293,7 +298,8 @@ async function insertRow(
   row: HouseholdBackupRow,
   liveSchema: LiveTableSchema,
 ): Promise<void> {
-  const columns = HOUSEHOLD_BACKUP_V1_TABLE_SCHEMAS[table].columns;
+  const frozen = HOUSEHOLD_BACKUP_V1_TABLE_SCHEMAS[table].columns;
+  const columns = table === "enrichment_fields" ? [...frozen, "household_id"] : frozen;
   const placeholders = columns.map((column, index) => {
     const type = liveSchema.columnTypes.get(column);
     return type === "json" || type === "jsonb"
@@ -475,12 +481,14 @@ async function importHouseholdBackupTransaction(
           throw new HouseholdBackupSchemaError(`Backup ${table} contains a duplicate primary key`);
         }
         seenPrimaryKeys.add(key);
+        const restored = table === "enrichment_fields"
+          ? { ...row, household_id: backupFieldOwner(row, backup.householdId) } : row;
         const existing = await existingRow(tx, table, row);
         if (!existing) {
-          missingRows.push(row);
+          missingRows.push(restored);
           continue;
         }
-        if (canonicalJson(existing) !== canonicalJson(row)) {
+        if (canonicalJson(existing) !== canonicalJson(restored)) {
           throw new HouseholdBackupImportConflictError(
             `Backup ${table} conflicts with existing ${primaryKeyLabel(table, row)}`,
           );
