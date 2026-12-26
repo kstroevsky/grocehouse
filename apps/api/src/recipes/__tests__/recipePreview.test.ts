@@ -135,6 +135,12 @@ test("recipe preview compares recursive demand against edible stock without doub
   });
   assert.equal(spoiled.statusCode, 200, spoiled.body);
 
+  const statements: string[] = [];
+  const query = db.query.bind(db);
+  context.mock.method(db, "query", async (sql: string, params?: unknown[]) => {
+    statements.push(sql);
+    return query(sql, params);
+  });
   const response = await app.inject({
     method: "POST",
     url: `/recipes/${encodeURIComponent("recipe:preview-main")}/versions/1/preview`,
@@ -144,6 +150,11 @@ test("recipe preview compares recursive demand against edible stock without doub
   assert.equal(response.statusCode, 200, response.body);
   const preview = response.json().preview;
 
+  // Flour and both paths to milk must share settings and access checks.
+  for (const table of ["product_conversion_edges", "product_unit_preferences", "products"]) {
+    assert.equal(statements.filter(sql => sql.includes("FROM " + table + " ") ||
+      sql.includes("FROM " + table + "\n")).length, 1, table);
+  }
   assert.equal(preview.status, undefined);
   assert.equal(preview.demand.status, "exact");
   assert.equal(preview.availability.status, "exact");
