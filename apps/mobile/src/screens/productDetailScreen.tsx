@@ -1,6 +1,7 @@
 import { productNutritionSchema, quantitySchema, type ProductNutrition } from "@groceries/contracts";
 import { normalizeQuantity, packageDeclarations } from "@groceries/domain";
 import { StatusBar } from "expo-status-bar";
+import type { capturePackagePanel } from "../products/capturePackagePanel";
 import { ManualProductEditor } from "../products/manualProductEditor";
 import { ScrollView, Text, TextInput, View } from "react-native";
 import type { ManualProductFieldEdit, ProductDetail, UsdaFoodCandidate } from "../api";
@@ -137,6 +138,7 @@ export function ProductDetailScreen(props: {
   error: string | null;
   onRefreshPrices: () => void;
   onRefreshWebFacts: () => void;
+  capturePanel?: typeof capturePackagePanel;
   onSaveManualField: (field: ManualProductFieldEdit) => Promise<boolean>;
   onUsdaQueryChange: (value: string) => void;
   onSearchGenericFood: () => void;
@@ -231,7 +233,7 @@ export function ProductDetailScreen(props: {
         {savedProductFacts.length === 0 ? <Text style={styles.empty}>No saved product facts yet.</Text> : null}
 
         <Text style={styles.sectionTitle}>Manual corrections</Text>
-        <ManualProductEditor detail={props.detail} busy={props.busy} onSaveManualField={props.onSaveManualField} />
+        <ManualProductEditor capturePanel={props.capturePanel} detail={props.detail} busy={props.busy} onSaveManualField={props.onSaveManualField} />
 
         {props.message ? <Text style={styles.success}>{props.message}</Text> : null}
         {props.error ? <Text accessibilityRole="alert" style={styles.error}>{props.error}</Text> : null}

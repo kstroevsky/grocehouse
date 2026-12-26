@@ -3,8 +3,11 @@ import { Text, TextInput, View } from "react-native";
 import type { ManualProductFieldEdit, ProductDetail } from "../api";
 import { Button, SmallButton } from "../ui/appControls";
 import { styles } from "../ui/appStyles";
+import { PackagePanelReview } from "./packagePanelReview";
+import type { capturePackagePanel } from "./capturePackagePanel";
 
 interface Props {
+  capturePanel?: typeof capturePackagePanel;
   detail: ProductDetail;
   busy: boolean;
   onSaveManualField(edit: ManualProductFieldEdit): Promise<boolean>;
@@ -53,6 +56,8 @@ type Edits = Partial<Record<Key, { text: string } | "unknown" | "clear">>;
 export function ManualProductEditor(props: Props) {
   const { busy, detail } = props;
   const revision = detail.manualRevisions?.nutriments;
+  const pack = detail.fields.find(f => f.fieldName === "quantity_text" && f.provider === "openfoodfacts" && !f.stale)?.value;
+  const identity = [detail.product.barcode, typeof pack === "string" ? pack : null].filter(Boolean).join(" · ");
   const [draft, setDraft] = useState<{ revision: string; edits: Edits }>();
   const saved = savedValue(detail, "nutriments");
   const values = saved && typeof saved === "object" ? saved as Record<string, unknown> : {};
@@ -80,7 +85,16 @@ export function ManualProductEditor(props: Props) {
       <TextCorrection {...props} fieldName="allergens" />
       <View style={styles.card}>
         <Text style={styles.strong}>Nutrition per 100 g</Text>
-        <Text style={styles.note}>Only edited values change. Mark unknown to withhold a value. Use sources removes your correction.</Text>
+        {props.capturePanel && revision && !draft && detail.product.kind === "packaged" && detail.product.barcode ? (
+          <PackagePanelReview key={JSON.stringify([detail.product.id, detail.product.displayName, identity, revision])}
+            product={detail.product.displayName} identity={identity} capture={props.capturePanel} busy={busy}
+            onUse={rows => {
+              const edits: Edits = {};
+              for (const row of rows) edits[row.key] = { text: String(row.value) };
+              setDraft({ revision, edits });
+            }} />
+        ) : null}
+        <Text style={styles.note}>Only edited values change. Choose “Mark unknown” to withhold a value or “Use sources” to remove your correction.</Text>
         {nutrients.map(([key, label]) => {
           const edit = draft?.edits[key];
           const text = typeof edit === "object" ? edit.text : !edit && typeof values[key] === "number" ? String(values[key]) : "";

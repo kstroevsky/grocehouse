@@ -108,6 +108,7 @@ import { CookScreen, type CookRecipeDraft, type PreparedDishMealDraft } from "./
 import { KitchenScreen } from "./src/screens/kitchenScreen";
 import { ProductDetailScreen } from "./src/screens/productDetailScreen";
 import { SessionScreen } from "./src/screens/sessionScreen";
+import { capturePackagePanel } from "./src/products/capturePackagePanel";
 import { useProductWorkflow } from "./src/products/productWorkflow";
 import {
   releaseRecoveryPhotoSource,
@@ -1702,6 +1703,7 @@ function HouseholdApp(props: {
       error={actionFeedback.error}
       onRefreshPrices={refreshProductPrices}
       onRefreshWebFacts={refreshProductWebFacts}
+      capturePanel={Platform.OS === "android" ? capturePackagePanel : undefined}
       onSaveManualField={saveManualProductFact}
       onUsdaQueryChange={setUsdaQuery}
       onSearchGenericFood={searchGenericFood}

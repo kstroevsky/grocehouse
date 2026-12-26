@@ -4,6 +4,7 @@ import { ImageManipulator, SaveFormat } from "expo-image-manipulator";
 export interface NormalizeImageSourceToJpegOptions {
   resize?: { width?: number | null; height?: number | null };
   compress?: number;
+  crop?: { originX: number; originY: number; width: number; height: number };
 }
 
 export async function normalizeImageSourceToJpeg(
@@ -12,6 +13,7 @@ export async function normalizeImageSourceToJpeg(
 ): Promise<string> {
   const context = ImageManipulator.manipulate(uri);
   try {
+    if (options.crop) context.crop(options.crop);
     if (options.resize) context.resize(options.resize);
     const image = await context.renderAsync();
     try {
