@@ -110,6 +110,7 @@ async function addNutrition(db: Database) {
       "enrichment:evidence-flour:nutriments",
       productId,
       JSON.stringify({
+        nutrition_data_per: "100g",
         energy_kcal_100g: 364,
         proteins_100g: 10,
         fat_100g: 1,
@@ -134,6 +135,7 @@ test("preparation nutrition stays incomplete on provider conflict until a user o
       "enrichment:evidence-flour:nutriments-conflict",
       productId,
       JSON.stringify({
+        nutrition_data_per: "100g",
         energy_kcal_100g: 400,
         proteins_100g: 12,
         fat_100g: 2,
@@ -230,6 +232,9 @@ test("cooking snapshots proportional purchase cost and nutrition, then meals sca
   assert.equal(Number(persisted.rows[0]?.cost_total_minor), 100);
   assert.equal(persisted.rows[0]?.nutrition_status, "exact");
 
+  // A later catalog revision cannot change nutrition in an already cooked batch.
+  await db.query("UPDATE enrichment_fields SET value_json=$1::jsonb WHERE product_id=$2 AND field_name='nutriments'",
+    [JSON.stringify({ nutrition_data_per: "100g", energy_kcal_100g: 999, proteins_100g: 0 }), productId]);
   const mealResponse = await app.inject({
     method: "POST",
     url: `/preparations/${encodeURIComponent(cooked.preparationId)}/eat`,

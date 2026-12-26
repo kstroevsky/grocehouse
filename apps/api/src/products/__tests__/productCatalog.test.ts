@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { LEGACY_HOUSEHOLD_ID } from "../../household/accessContext.js";
-import { loadEffectiveEnrichmentFields } from "../effectiveEnrichment.js";
+import { loadNutrition } from "../nutritionEvidence.js";
 import { createTestDatabase } from "../../db/testDatabase.js";
 import {
   fetchCatalogCandidate,
@@ -475,15 +475,15 @@ test("historical web-only facts cannot supply operational nutrition", async cont
   }), /stocktake label/);
   await db.query(`INSERT INTO enrichment_fields(id,product_id,field_name,value_json,provider,fetched_at)
     VALUES('historical-web',$1,'nutriments','{"proteins_100g":5}','keenable',now())`, [product.id]);
-  const result = await loadEffectiveEnrichmentFields(db, LEGACY_HOUSEHOLD_ID, [product.id], "nutriments");
+  const result = await loadNutrition(db, LEGACY_HOUSEHOLD_ID, [product.id]);
   assert.equal(result.has(product.id), false);
   await persistProductEnrichmentField(db, LEGACY_HOUSEHOLD_ID, product.id, {
     fieldName: "nutriments", value: { proteins_100g: 7 }, provider: "stocktake_label",
     providerRecordId: "label", fetchedAt: "2026-01-03T00:00:00Z",
   });
-  const own = await loadEffectiveEnrichmentFields(db, LEGACY_HOUSEHOLD_ID, [product.id], "nutriments");
-  assert.deepEqual(own.get(product.id)?.value_json, { proteins_100g: 7 });
-  const other = await loadEffectiveEnrichmentFields(db, "other", [product.id], "nutriments");
+  const own = await loadNutrition(db, LEGACY_HOUSEHOLD_ID, [product.id]);
+  assert.equal(own.get(product.id)?.components.find(n => n.key === "proteinG")?.per100, 7);
+  const other = await loadNutrition(db, "other", [product.id]);
   assert.equal(other.has(product.id), false);
   assert.ok((await loadProductDetail(db, "other", product.id))?.fields.every(field => field.fieldName !== "nutriments"));
 });
@@ -528,4 +528,25 @@ test("concurrent equivalent lookups share a read and recover after provider fail
   assert.equal(calls, 3);
   assert.deepEqual(await fetchCatalogCandidate(db, a.barcode), { ...a, cacheHit: true });
   assert.equal(calls, 3);
+});
+
+test("catalog omissions keep prior evidence inspectable without reviving it on a delayed response", async context => {
+  const db = await createTestDatabase();
+  context.after(() => db.close());
+  const old = "2026-01-01T00:00:00Z";
+  const recent = "2026-02-01T00:00:00Z";
+  const original = openFoodFactsProduct({ lastModified: old, nutriments: { nutrition_data_per: "100g", proteins_100g: 5 } });
+  const item = await db.transaction(tx => persistOpenFoodFactsProduct(tx, original, old));
+  const read = () => loadProductDetail(db, LEGACY_HOUSEHOLD_ID, item.id);
+  assert.equal((await read())?.nutrition.components.find(n => n.key === "proteinG")?.per100, 5);
+  await db.transaction(tx => persistOpenFoodFactsProduct(tx,
+    { ...original, lastModified: recent, nutriments: undefined, ingredients: undefined }, recent));
+  await db.transaction(tx => persistOpenFoodFactsProduct(tx, original, "2026-03-01T00:00:00Z"));
+  await db.transaction(tx => persistOpenFoodFactsProduct(tx, { ...original, lastModified: recent }, old));
+  const detail = await read();
+  assert.ok(detail);
+  assert.ok(detail.nutrition.components.every(n => n.per100 === null));
+  assert.equal(detail.fields.find(f => f.fieldName === "nutriments")?.stale, true);
+  assert.equal(detail.fields.find(f => f.fieldName === "ingredients")?.stale, true);
+  assert.equal((await loadNutrition(db, LEGACY_HOUSEHOLD_ID, [item.id])).has(item.id), false);
 });

@@ -65,6 +65,7 @@ test("Open Food Facts v3 success response resolves the exact requested barcode",
       product_quantity_unit: "l",
       ingredients_text: "Water, tea extract",
       allergens: "en:unknown",
+      nutrition_data_per: "serving",
       nutriments: { energy_kcal_100g: 19 },
     },
   }));
@@ -76,6 +77,7 @@ test("Open Food Facts v3 success response resolves the exact requested barcode",
   assert.deepEqual(product.marketTags, ["en:netherlands"]);
   assert.deepEqual(product.packageQuantity, { value: 1.5, unit: "l" });
   assert.equal(product.ingredients, "Water, tea extract");
+  assert.equal(product.nutriments?.nutrition_data_per, "serving");
 });
 
 test("Open Food Facts rejects a provider record whose returned barcode differs", async () => {

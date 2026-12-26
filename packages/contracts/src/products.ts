@@ -145,3 +145,34 @@ export const productUnitPreferencesRequestSchema = z.object({
 });
 
 export type ProductUnitPreferencesRequest = z.infer<typeof productUnitPreferencesRequestSchema>;
+
+// Current product decisions. Prepared dishes retain the evidence from cooking.
+export const productNutritionSchema = z.object({
+  basisUnit: z.enum(["g", "ml"]).nullable(),
+  components: z.array(z.object({
+    key: z.enum(["energyKcal", "proteinG", "fatG", "carbohydrateG"]),
+    unit: z.enum(["kcal", "g"]),
+    per100: z.number().finite().nonnegative().nullable(),
+    decision: z.enum(["accepted", "override", "unknown", "missing", "conflict", "unverified_basis"]),
+    sourceIds: z.array(z.string()),
+  })).length(4),
+  sources: z.array(z.object({
+    enrichmentFieldId: z.string(),
+    provider: z.string(),
+    providerRecordId: z.string().nullable(),
+    fetchedAt: z.string(),
+    confidence: z.number().nullable(),
+    userOverride: z.boolean(),
+    basis: z.object({ quantity: z.number().positive(), unit: z.enum(["g", "ml"]) }).nullable(),
+  })),
+}).refine(({ components, sources, basisUnit }) => {
+  const references = new Map(sources.map(source => [source.enrichmentFieldId, source]));
+  return new Set(components.map(n => n.key)).size === 4 && components.every(n => {
+    const usable = n.decision === "accepted" || n.decision === "override";
+    return (n.key === "energyKcal" ? n.unit === "kcal" : n.unit === "g")
+      && usable === (n.per100 !== null)
+      && (!usable || (basisUnit !== null && n.sourceIds.length > 0))
+      && n.sourceIds.every(id => references.get(id)?.basis?.unit === basisUnit);
+  });
+}, "Each nutrient needs a consistent decision, unit and source basis");
+export type ProductNutrition = z.infer<typeof productNutritionSchema>;

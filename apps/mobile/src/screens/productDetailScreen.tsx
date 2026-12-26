@@ -1,4 +1,4 @@
-import { quantitySchema } from "@groceries/contracts";
+import { productNutritionSchema, quantitySchema, type ProductNutrition } from "@groceries/contracts";
 import { normalizeQuantity, packageDeclarations } from "@groceries/domain";
 import { StatusBar } from "expo-status-bar";
 import { useState } from "react";
@@ -21,12 +21,7 @@ const PRODUCT_FACT_LABELS: Record<string, string> = {
   nutriments: "Nutrition",
 };
 
-const CORE_NUTRIMENT_FIELDS = [
-  "energy-kcal_100g",
-  "proteins_100g",
-  "fat_100g",
-  "carbohydrates_100g",
-] as const;
+const nutrientLabels = { energyKcal: "Energy", proteinG: "Protein", fatG: "Fat", carbohydrateG: "Carbohydrates" };
 
 function canonicalFactValue(value: unknown): string {
   if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "undefined";
@@ -36,7 +31,7 @@ function canonicalFactValue(value: unknown): string {
 }
 
 function usableFactValue(detail: ProductDetail, fieldName: string): unknown {
-  const fields = detail.fields.filter((field) => field.fieldName === fieldName && field.provider !== "keenable" && field.provider !== "usda_fooddata_central");
+  const fields = detail.fields.filter((field) => !field.stale && field.fieldName === fieldName && field.provider !== "keenable" && field.provider !== "usda_fooddata_central");
   const override = fields.find((field) => field.userOverride);
   if (override) return override.value;
 
@@ -52,19 +47,24 @@ function hasUsableFact(detail: ProductDetail, fieldNames: readonly string[]): bo
   return fieldNames.some((fieldName) => usableFactValue(detail, fieldName) !== undefined);
 }
 
-function nutritionCoverageLabel(detail: ProductDetail): string {
-  const value = usableFactValue(detail, "nutriments");
-  if (!value || typeof value !== "object") return "Unknown";
-  const values = value as Record<string, unknown>;
-  const knownCount = CORE_NUTRIMENT_FIELDS.filter((nutrient) => {
-    const candidate = values[nutrient];
-    return typeof candidate === "number" && Number.isFinite(candidate) && candidate >= 0;
-  }).length;
-  if (knownCount === 0) return "Unknown";
-  if (knownCount < CORE_NUTRIMENT_FIELDS.length) {
-    return `Partial · ${knownCount}/${CORE_NUTRIMENT_FIELDS.length} core fields`;
-  }
-  return "Known";
+function NutritionDecisions({ panel }: { panel: ProductNutrition }) {
+  if (!panel.sources.length) return null;
+  if (!panel.basisUnit) return <Text style={styles.note}>Check the reference amount and units on the nutrition label.</Text>;
+  return (
+    <View style={styles.card}>
+      <Text style={styles.strong}>Values used per 100 {panel.basisUnit}</Text>
+      {panel.components.map(component => {
+        const providers = panel.sources.filter(source => component.sourceIds.includes(source.enrichmentFieldId))
+          .map(source => source.provider);
+        const reason = component.decision === "conflict" ? "Sources disagree"
+          : component.decision === "unknown" ? "Marked unknown" : "Unknown";
+        const value = component.per100 === null ? reason : `${component.per100} ${component.unit}`;
+        return <Text style={styles.note} key={component.key}>
+          {nutrientLabels[component.key]} · {value}{providers.length ? ` · ${[...new Set(providers)].join(", ")}` : ""}
+        </Text>;
+      })}
+    </View>
+  );
 }
 
 function PackageNotes({ label }: { label: string }) {
@@ -80,11 +80,13 @@ function PackageNotes({ label }: { label: string }) {
   );
 }
 
-function productFactCoverage(detail: ProductDetail): Array<{ label: string; status: string }> {
+function productFactCoverage(detail: ProductDetail, nutrition?: ProductNutrition): Array<{ label: string; status: string }> {
+  const known = nutrition?.components.filter(component => component.per100 !== null).length ?? 0;
   const coverage = [
     { label: "Ingredients", status: hasUsableFact(detail, ["ingredients"]) ? "Known" : "Unknown" },
     { label: "Allergens", status: hasUsableFact(detail, ["allergens"]) ? "Known" : "Unknown" },
-    { label: "Nutrition per 100 g", status: nutritionCoverageLabel(detail) },
+    { label: nutrition?.basisUnit ? `Nutrition per 100 ${nutrition.basisUnit}` : "Nutrition coverage",
+      status: known === 0 ? "Unknown" : known === 4 ? "Known" : `Partial · ${known}/4 core fields` },
   ];
   if (detail.product.kind === "packaged") {
     const label = usableFactValue(detail, "quantity_text");
@@ -173,8 +175,9 @@ export function ProductDetailScreen(props: {
   const product = props.detail.product;
   const sources = props.detail.fields.filter(field => field.provider !== "keenable");
   const reference = sources.find(field => field.provider === "usda_fooddata_central" && field.fieldName === "usda_description");
-  const savedProductFacts = sources.filter(field => field.provider !== "usda_fooddata_central" && PRODUCT_FACT_LABELS[field.fieldName]);
-  const factCoverage = productFactCoverage(props.detail);
+  const savedProductFacts = sources.filter(field => !field.stale && field.provider !== "usda_fooddata_central" && PRODUCT_FACT_LABELS[field.fieldName]);
+  const nutrition = productNutritionSchema.safeParse(props.detail.nutrition).data;
+  const factCoverage = productFactCoverage(props.detail, nutrition);
   const initialNutriments = manualNutrimentsValue(props.detail);
   const [ingredients, setIngredients] = useState(() => manualTextValue(props.detail, "ingredients"));
   const [allergens, setAllergens] = useState(() => manualTextValue(props.detail, "allergens"));
@@ -244,6 +247,7 @@ export function ProductDetailScreen(props: {
           <Text style={styles.note}>Unknown means no usable saved evidence is available for that fact.</Text>
         </View>
 
+        {nutrition ? <NutritionDecisions panel={nutrition} /> : null}
         <Text style={styles.sectionTitle}>Saved product facts</Text>
         {savedProductFacts.map((field) => (
           <View style={styles.card} key={`${field.fieldName}:${field.provider}:${field.providerRecordId ?? ""}`}>
@@ -353,7 +357,7 @@ export function ProductDetailScreen(props: {
             <Text style={styles.strong}>{field.fieldName.replace(/_/g, " ")}</Text>
             <Text selectable style={styles.fieldValue}>{formatProductValue(field.value)}</Text>
             <Text style={styles.note}>
-              {field.provider} · record {field.providerRecordId ?? "not supplied"} · {new Date(field.fetchedAt).toLocaleDateString("de-DE")}
+              {field.stale ? "Omitted in latest refresh · " : ""}{field.provider} · record {field.providerRecordId ?? "not supplied"} · {new Date(field.fetchedAt).toLocaleDateString("de-DE")}
               {field.confidence !== undefined ? ` · confidence ${Math.round(field.confidence * 100)}%` : ""}
               {field.userOverride ? " · user override" : ""}
             </Text>

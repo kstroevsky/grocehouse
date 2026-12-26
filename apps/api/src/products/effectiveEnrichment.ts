@@ -19,11 +19,20 @@ export const visibleProductEvidenceSql = `f.provider <> 'keenable' AND (
     AND (f.provider <> 'manual' OR f.provider_record_id IN ($2, 'legacy-global')))
 )`;
 
+// Every accepted exact catalog snapshot contains a name. Keep omitted
+// evidence inspectable, but do not carry it forward into a newer snapshot.
+export const staleProductEvidenceSql = `(f.provider='openfoodfacts' AND NOT f.user_override AND EXISTS (
+  SELECT 1 FROM enrichment_fields latest
+   WHERE latest.product_id=f.product_id AND latest.provider=f.provider
+     AND latest.provider_record_id=f.provider_record_id AND latest.field_name='product_name'
+     AND latest.household_id IS NULL AND NOT latest.user_override AND latest.fetched_at>f.fetched_at
+))`;
+
 export async function loadEffectiveEnrichmentFields(
   db: DatabaseSession,
   householdId: string,
   productIds: readonly string[],
-  fieldName: string,
+  fieldName: "ingredients" | "allergens" | "opened_shelf_life_days",
 ): Promise<Map<string, EffectiveEnrichmentFieldRow>> {
   const uniqueProductIds = [...new Set(productIds)];
   if (uniqueProductIds.length === 0) return new Map();
@@ -33,7 +42,7 @@ export async function loadEffectiveEnrichmentFields(
        SELECT f.* FROM enrichment_fields f JOIN products p ON p.id=f.product_id
         WHERE f.field_name=$1 AND f.product_id=ANY($3::text[])
           AND (p.owner_household_id IS NULL OR p.owner_household_id=$2)
-          AND ${visibleProductEvidenceSql} AND f.provider <> 'usda_fooddata_central'
+          AND ${visibleProductEvidenceSql} AND NOT ${staleProductEvidenceSql} AND f.provider <> 'usda_fooddata_central'
      )
      SELECT DISTINCT ON (field.product_id)
             field.id, field.product_id, field.value_json, field.provider, field.provider_record_id,

@@ -9,6 +9,7 @@ import {
   globalGtin,
   normalizeGtin,
   productConversionEdgeRequestSchema,
+  productNutritionSchema,
   productUnitPreferencesRequestSchema,
   unitSchema,
   usdaMapRequestSchema,
@@ -129,5 +130,18 @@ test("global barcode comparison respects carrier, restricted scope, padding and 
   for (const local of ["2000000000008", "0200000000004", "0400000000008", "200000000004", "22160195"]) {
     assert.throws(() => globalGtin(local), /retailer-local/);
     assert.throws(() => globalGtin(local.padStart(14, "0")), /retailer-local/);
+  }
+});
+
+test("nutrition decisions reject duplicate keys and unsupported or unattributed values", () => {
+  const components = ["energyKcal", "proteinG", "fatG", "carbohydrateG"].map(key => ({
+    key, unit: key === "energyKcal" ? "kcal" : "g", per100: null, decision: "missing", sourceIds: [],
+  }));
+  const panel = { basisUnit: null, sources: [], components };
+  assert.equal(productNutritionSchema.safeParse(panel).success, true);
+  for (const change of [{ key: "fatG" }, { unit: "g" }, { per100: 0 }, { per100: 0, decision: "accepted" }]) {
+    assert.equal(productNutritionSchema.safeParse({
+      ...panel, components: [{ ...components[0], ...change }, ...components.slice(1)],
+    }).success, false);
   }
 });

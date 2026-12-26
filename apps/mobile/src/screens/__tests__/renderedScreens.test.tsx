@@ -4225,7 +4225,7 @@ test("product detail keeps barcode-dependent refresh disabled and exposes error 
   expect(screen.getByText("Pack count · Unknown")).toBeTruthy();
   expect(screen.getByText("Ingredients · Unknown")).toBeTruthy();
   expect(screen.getByText("Allergens · Unknown")).toBeTruthy();
-  expect(screen.getByText("Nutrition per 100 g · Unknown")).toBeTruthy();
+  expect(screen.getByText("Nutrition coverage · Unknown")).toBeTruthy();
   expect(screen.getByText("No saved product facts yet.")).toBeTruthy();
   expect(screen.getByText("No public price observations saved.")).toBeTruthy();
   expect(screen.getByText("No external product fields have been saved yet.")).toBeTruthy();
@@ -4298,6 +4298,17 @@ test("product detail surfaces saved package and nutrition facts with their sourc
     <ProductDetailScreen
       detail={{
         ...packagedProductDetail("4006381333931"),
+        nutrition: {
+          basisUnit: "g",
+          components: [
+            { key: "energyKcal", unit: "kcal", per100: 64, decision: "accepted", sourceIds: ["label"] },
+            { key: "proteinG", unit: "g", per100: 3.4, decision: "accepted", sourceIds: ["label"] },
+            { key: "fatG", unit: "g", per100: null, decision: "missing", sourceIds: [] },
+            { key: "carbohydrateG", unit: "g", per100: null, decision: "missing", sourceIds: [] },
+          ],
+          sources: [{ enrichmentFieldId: "label", provider: "stocktake_label", providerRecordId: "stocktake-1:label-1:proposal-1",
+            fetchedAt: "2026-11-30T13:00:00.000Z", confidence: 0.9, userOverride: false, basis: { quantity: 100, unit: "g" } }],
+        },
         fields: [
           {
             fieldName: "quantity_text",
@@ -4351,6 +4362,7 @@ test("product detail surfaces saved package and nutrition facts with their sourc
   expect(screen.getByText("Ingredients · Unknown")).toBeTruthy();
   expect(screen.getByText("Allergens · Unknown")).toBeTruthy();
   expect(screen.getByText("Nutrition per 100 g · Partial · 2/4 core fields")).toBeTruthy();
+  expect(screen.getByText("Protein · 3.4 g · stocktake_label")).toBeTruthy();
   expect(screen.getAllByText(/energy-kcal_100g/).length).toBeGreaterThan(0);
   expect(screen.queryByText(/keenable/)).toBeNull();
   expect(screen.getAllByText(/stocktake_label .* confidence 88%/).length).toBeGreaterThan(0);
@@ -4370,7 +4382,7 @@ test("generic USDA references remain separate from food facts and cached web sug
   />);
   expect(screen.getByText("Saved reference · Rolled oats")).toBeTruthy();
   expect(screen.getByText(/does not change pantry or recipe nutrition/)).toBeTruthy();
-  expect(screen.getByText("Nutrition per 100 g · Unknown")).toBeTruthy();
+  expect(screen.getByText("Nutrition coverage · Unknown")).toBeTruthy();
   expect(screen.getByLabelText("Ingredients")).toHaveProp("value", "");
   expect(screen.queryByText("Unreviewed text")).toBeNull();
 });
@@ -4381,6 +4393,19 @@ test("product fact coverage suppresses conflicting provider values and honors ma
     <ProductDetailScreen
       detail={{
         ...detail,
+        nutrition: {
+          basisUnit: "g",
+          components: [
+            { key: "energyKcal", unit: "kcal", per100: null, decision: "conflict", sourceIds: ["off", "label"] },
+            { key: "proteinG", unit: "g", per100: 3.4, decision: "accepted", sourceIds: ["off", "label"] },
+            { key: "fatG", unit: "g", per100: 1.5, decision: "accepted", sourceIds: ["off", "label"] },
+            { key: "carbohydrateG", unit: "g", per100: 8.2, decision: "accepted", sourceIds: ["off", "label"] },
+          ],
+          sources: ["openfoodfacts", "stocktake_label"].map((provider, i) => ({
+            enrichmentFieldId: i ? "label" : "off", provider, providerRecordId: null,
+            fetchedAt: "2026-11-30T12:00:00.000Z", confidence: null, userOverride: false, basis: { quantity: 100, unit: "g" },
+          })),
+        },
         fields: [
           {
             fieldName: "quantity_text",
@@ -4483,7 +4508,9 @@ test("product fact coverage suppresses conflicting provider values and honors ma
   expect(screen.getByText("Pack count · Known")).toBeTruthy();
   expect(screen.getByText("Ingredients · Known")).toBeTruthy();
   expect(screen.getByText("Allergens · Known")).toBeTruthy();
-  expect(screen.getByText("Nutrition per 100 g · Unknown")).toBeTruthy();
+  expect(screen.getByText("Nutrition per 100 g · Partial · 3/4 core fields")).toBeTruthy();
+  expect(screen.getByText(/Energy · Sources disagree/)).toBeTruthy();
+  expect(screen.getByText(/Protein · 3.4 g · openfoodfacts, stocktake_label/)).toBeTruthy();
   expect(screen.getByText("Unknown means no usable saved evidence is available for that fact.")).toBeTruthy();
 });
 

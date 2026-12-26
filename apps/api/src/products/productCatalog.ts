@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { Database, DatabaseSession } from "../db/client.js";
-import { visibleProductEvidenceSql } from "./effectiveEnrichment.js";
+import { resolveNutrition } from "./nutritionEvidence.js";
+import { staleProductEvidenceSql, visibleProductEvidenceSql, type EffectiveEnrichmentFieldRow } from "./effectiveEnrichment.js";
 import { householdScopedId, type AccessContext } from "../household/accessContext.js";
 import {
   lookupOpenFoodFactsProduct,
@@ -212,6 +213,16 @@ export async function persistOpenFoodFactsProduct(
   // The field primary key contains the existing product ID. Keep its original
   // provider key too, even when this lookup used an equivalent shorter code.
   const providerKey = row.barcode;
+  const previous = await tx.query<{ fetched_at: Date | string; modified: string | null }>(
+    `SELECT max(fetched_at) AS fetched_at,
+            max(value_json #>> '{}') FILTER (WHERE field_name='provider_last_modified') AS modified
+       FROM enrichment_fields WHERE product_id=$1 AND provider='openfoodfacts'
+        AND provider_record_id=$2 AND household_id IS NULL AND NOT user_override`, [row.id, providerKey]);
+  const last = previous.rows[0];
+  if (last && ((last.fetched_at && new Date(last.fetched_at).getTime() > Date.parse(fetchedAt))
+    || (last.modified && product.lastModified && Date.parse(last.modified) > Date.parse(product.lastModified)))) {
+    return { id: row.id, kind: row.kind, displayName: row.display_name, barcode: row.barcode };
+  }
   const fields: Array<{ name: string; value: unknown }> = [
     { name: "product_name", value: product.displayName },
     { name: "barcode", value: providerKey },
@@ -334,7 +345,7 @@ export async function fetchCatalogCandidate(db: Database, rawBarcode: string) {
 }
 
 async function readCatalogCandidate(db: Database, barcode: string) {
-  const provider = "openfoodfacts_exact_v4";
+  const provider = "openfoodfacts_exact_v5";
   const cached = await readLookupCache<OpenFoodFactsProduct | null>(db, provider, barcode);
   if (cached) {
     const product = cached.status === "found" ? cached.response : null;
@@ -512,16 +523,9 @@ export async function loadProductDetail(db: DatabaseSession, householdId: string
   const product = productResult.rows[0];
   if (!product) return undefined;
 
-  const fieldsResult = await db.query<{
-    field_name: string;
-    value_json: unknown;
-    provider: string;
-    provider_record_id: string | null;
-    fetched_at: string | Date;
-    confidence: number | string | null;
-    user_override: boolean;
-  } & Record<string, unknown>>(
-    `SELECT field_name, value_json, provider, provider_record_id, fetched_at, confidence, user_override
+  const fieldsResult = await db.query<EffectiveEnrichmentFieldRow & { field_name: string; stale: boolean }>(
+    `SELECT id, product_id, field_name, value_json, provider, provider_record_id, fetched_at, confidence, user_override,
+            ${staleProductEvidenceSql} AS stale
        FROM enrichment_fields f
       WHERE product_id=$1 AND ${visibleProductEvidenceSql}
       ORDER BY field_name,
@@ -555,8 +559,10 @@ export async function loadProductDetail(db: DatabaseSession, householdId: string
       displayName: product.display_name,
       barcode: product.barcode,
     },
+    nutrition: resolveNutrition(fieldsResult.rows.filter(row => !row.stale && row.field_name === "nutriments")),
     fields: fieldsResult.rows.map((field) => ({
       fieldName: field.field_name,
+      ...(field.stale ? { stale: true } : {}),
       value: field.field_name === "barcode" ? String(field.value_json) : jsonValue(field.value_json),
       provider: field.provider,
       providerRecordId: field.provider_record_id,
