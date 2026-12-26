@@ -99,7 +99,7 @@ export interface ReceiptExtractionServiceDependencies {
   db: Database;
   mediaStore: ReceiptMediaStore;
   strategies: ReceiptExtractionStrategy[];
-  processingOwner: string;
+  processingOwner: string | (() => string);
   loadDraft: LoadDraft;
   persistExtractedDraft: PersistExtractedDraft;
 }
@@ -813,7 +813,7 @@ export function createReceiptExtractionService({
       strategies,
       access,
       intakeId,
-      processingOwner,
+      typeof processingOwner === "function" ? processingOwner() : processingOwner,
       loadDraft,
       persistExtractedDraft,
     );
