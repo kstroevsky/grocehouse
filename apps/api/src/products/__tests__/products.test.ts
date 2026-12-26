@@ -837,10 +837,14 @@ test("manual product facts are household scoped, update in place, and override p
       [secondHouseholdId, secondMemberId],
     );
 
+    const ingredientGuard = async (operationId: string, headers?: Record<string, string>) => {
+      const response = await app.inject({ method: "GET", url: `/products/${encodeURIComponent(productId)}`, headers });
+      return { operationId, eventAt: "2026-12-01T10:00:00Z", expectedRevision: response.json().detail.manualRevisions.ingredients };
+    };
     const firstSave = await app.inject({
       method: "PUT",
       url: `/products/${encodeURIComponent(productId)}/manual-field`,
-      payload: { fieldName: "ingredients", value: "Legacy household ingredients" },
+      payload: { ...await ingredientGuard("legacy-first"), fieldName: "ingredients", value: "Legacy household ingredients" },
     });
     assert.equal(firstSave.statusCode, 200, firstSave.body);
     const firstManualField = firstSave
@@ -863,7 +867,7 @@ test("manual product facts are household scoped, update in place, and override p
     const repeatedSave = await app.inject({
       method: "PUT",
       url: `/products/${encodeURIComponent(productId)}/manual-field`,
-      payload: { fieldName: "ingredients", value: "Updated legacy ingredients" },
+      payload: { ...await ingredientGuard("legacy-update"), fieldName: "ingredients", value: "Updated legacy ingredients" },
     });
     assert.equal(repeatedSave.statusCode, 200, repeatedSave.body);
     const manualRows = await db.query<{ household_id: string; value_json: unknown } & Record<string, unknown>>(
@@ -919,7 +923,7 @@ test("manual product facts are household scoped, update in place, and override p
       method: "PUT",
       url: `/products/${encodeURIComponent(productId)}/manual-field`,
       headers: secondHouseholdHeaders,
-      payload: { fieldName: "ingredients", value: "Second household ingredients" },
+      payload: { ...await ingredientGuard("second-first", secondHouseholdHeaders), fieldName: "ingredients", value: "Second household ingredients" },
     });
     assert.equal(secondSave.statusCode, 200, secondSave.body);
     const secondManualFields = secondSave
@@ -1201,4 +1205,51 @@ test("a draft edit during provider lookup prevents shared catalog persistence", 
   assert.equal(response.statusCode, 409, response.body);
   assert.equal((await db.query("SELECT 1 FROM products WHERE barcode=$1", [barcode])).rows.length, 0);
   assert.equal((await db.query("SELECT 1 FROM operation_intents WHERE client_operation_id='late-provider-response'")).rows.length, 0);
+});
+
+test("guarded manual edits isolate nutrients, clear overrides and reject stale writers after replay", async context => {
+  const { app, db } = await createHarness();
+  context.after(async () => { await app.close(); await db.close(); });
+  await db.exec(`INSERT INTO products(id,kind,display_name) VALUES('beans','generic','Beans');
+    INSERT INTO enrichment_fields(id,product_id,provider,provider_record_id,field_name,value_json,fetched_at)
+      VALUES('source','beans','openfoodfacts','beans','nutriments','{"nutrition_data_per":"100g","proteins_100g":5,"fat_100g":2}',now());
+    INSERT INTO members(id,display_name) VALUES('second-person','Other member');
+    INSERT INTO household_memberships(household_id,member_id) VALUES('household:legacy','second-person')`);
+  const url = "/products/beans/manual-field";
+  const get = async () => (await app.inject({ method: "GET", url: "/products/beans" })).json().detail;
+  const put = (payload: Record<string, unknown>, second = false) => app.inject({
+    method: "PUT", url, payload, headers: second
+      ? { "x-groceries-household-id": LEGACY_HOUSEHOLD_ID, "x-groceries-member-id": "second-person" } : {},
+  });
+  const start = await get();
+  const guard = { eventAt: "2026-12-01T10:00:00Z", expectedRevision: start.manualRevisions.nutriments };
+  const edit = { ...guard, operationId: "beans-fat-1", fieldName: "nutriments", value: { fat_100g: 0 } };
+  const first = await put(edit);
+  assert.equal(first.statusCode, 200, first.body);
+  const values = (detail: { nutrition: { components: { per100: number | null }[] } }) =>
+    detail.nutrition.components.map(n => n.per100);
+  assert.deepEqual(values(first.json().detail), [null, 5, 0, null]);
+  assert.equal((await put(edit, true)).statusCode, 409);
+  assert.equal((await put({ ...edit, value: { fat_100g: 1 } })).statusCode, 409);
+  assert.equal((await put({ ...edit, operationId: "beans-stale" }, true)).statusCode, 409);
+  const text = await put({ ...edit, fieldName: "ingredients", value: "Beans",
+    operationId: "beans-text", expectedRevision: start.manualRevisions.ingredients }, true);
+  assert.equal(text.statusCode, 200, text.body);
+  assert.equal((await put({ fieldName: "ingredients", value: "Older client" })).statusCode, 409);
+  const unknown = await put({ ...edit, operationId: "beans-unknown", value: { proteins_100g: "unknown" },
+    expectedRevision: first.json().receipt.revision }, true);
+  assert.equal(unknown.statusCode, 200, unknown.body);
+  assert.deepEqual(values(unknown.json().detail), [null, null, 0, null]);
+  const clear = await put({ ...edit, operationId: "beans-clear", expectedRevision: unknown.json().receipt.revision,
+    value: { proteins_100g: "clear", fat_100g: "clear" } });
+  assert.equal(clear.statusCode, 200, clear.body);
+  assert.deepEqual(values(clear.json().detail), [null, 5, 2, null]);
+  assert.notEqual(clear.json().receipt.revision, guard.expectedRevision);
+  const replay = await put(edit);
+  assert.deepEqual(replay.json().receipt, first.json().receipt);
+  assert.deepEqual(values(replay.json().detail), [null, 5, 2, null]);
+  assert.equal((await put({ ...edit, operationId: "beans-absent" })).statusCode, 409);
+  assert.equal((await db.query("SELECT id FROM operation_intents WHERE kind='product_manual_field'")).rows.length, 4);
+  await db.query("DELETE FROM household_memberships WHERE member_id='second-person'");
+  assert.equal((await put(edit, true)).statusCode, 404);
 });

@@ -387,6 +387,7 @@ export interface PublicPriceObservation {
 }
 
 export interface ProductDetail {
+  manualRevisions?: Record<"ingredients" | "allergens" | "nutriments", string>;
   nutrition?: ProductNutrition;
   product: {
     id: string;

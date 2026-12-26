@@ -66,6 +66,7 @@ test("package root preserves every runtime schema export", () => {
     "isKilogramCalculation",
     "isPieceContinuation",
     "linkStocktakeFoundItemRequestSchema",
+    "manualProductFieldCommandSchema",
     "manualProductFieldRequestSchema",
     "minimumStockRuleRequestSchema",
     "moneySchema",

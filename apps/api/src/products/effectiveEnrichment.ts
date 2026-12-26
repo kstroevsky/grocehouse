@@ -41,6 +41,7 @@ export async function loadEffectiveEnrichmentFields(
     `WITH eligible AS (
        SELECT f.* FROM enrichment_fields f JOIN products p ON p.id=f.product_id
         WHERE f.field_name=$1 AND f.product_id=ANY($3::text[])
+          AND NOT (f.provider='manual' AND f.value_json='{}'::jsonb)
           AND (p.owner_household_id IS NULL OR p.owner_household_id=$2)
           AND ${visibleProductEvidenceSql} AND NOT ${staleProductEvidenceSql} AND f.provider <> 'usda_fooddata_central'
      )

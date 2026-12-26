@@ -1,3 +1,4 @@
+import type { ManualProductFieldCommand } from "@groceries/contracts";
 import { useReducer, useRef } from "react";
 import {
   fetchProductDetail,
@@ -6,7 +7,7 @@ import {
   refreshWebProductFacts,
   saveManualProductField,
   searchUsdaFoods,
-  type ManualProductFieldRequest,
+  type ManualProductFieldEdit,
   type ProductDetail,
   type UsdaFoodCandidate,
 } from "../api";
@@ -95,6 +96,7 @@ export async function resolveCurrentProductRequest<Result>(
 
 export function useProductWorkflow<ReturnTarget>(args: {
   initialReturnTo: ReturnTarget;
+  nextOperationId(prefix: string): string;
   runBusy(work: () => Promise<void>): Promise<boolean>;
   setMessage(message: string): void;
   isReturnTargetCurrent(returnTo: ReturnTarget): boolean;
@@ -160,21 +162,35 @@ export function useProductWorkflow<ReturnTarget>(args: {
     });
   }
 
-  async function saveManualProductFact(field: ManualProductFieldRequest) {
-    if (!state.detail) return;
+  // Keep the original key and event time across an uncertain online response.
+  const retries = useRef(new Map<string, { fingerprint: string; command: ManualProductFieldCommand }>());
+  async function saveManualProductFact(field: ManualProductFieldEdit): Promise<boolean> {
+    if (!state.detail) return false;
     const productId = state.detail.product.id;
+    const fingerprint = JSON.stringify([productId, field]);
+    const prior = retries.current.get(field.fieldName);
+    const command = prior?.fingerprint === fingerprint ? prior.command : {
+      ...field, operationId: args.nextOperationId("product-field"), eventAt: new Date().toISOString(),
+    };
+    retries.current.set(field.fieldName, { fingerprint, command });
     const request = requestTracker.begin();
-    await args.runBusy(async () => {
+    let applied = false;
+    const succeeded = await args.runBusy(async () => {
       const result = await resolveCurrentProductRequest(
-        requestTracker,
-        request,
-        () => saveManualProductField(productId, field),
+        requestTracker, request, () => saveManualProductField(productId, command),
       );
       if (!result.current) return;
-      dispatch({ type: "replace_detail", detail: result.value, expectedProductId: productId });
+      const { detail, receipt } = result.value;
+      dispatch({ type: "replace_detail", detail, expectedProductId: productId });
+      if (!receipt || receipt.revision !== detail.manualRevisions?.[field.fieldName]) {
+        throw new Error("A newer correction is available. Review it before editing again.");
+      }
+      retries.current.delete(field.fieldName);
+      applied = true;
       const label = field.fieldName === "nutriments" ? "Nutrition" : field.fieldName[0].toUpperCase() + field.fieldName.slice(1);
       args.setMessage(`${label} saved`);
     });
+    return succeeded && applied;
   }
 
   async function searchGenericFood() {
@@ -211,6 +227,7 @@ export function useProductWorkflow<ReturnTarget>(args: {
   }
 
   function invalidateProductRequests() {
+    retries.current.clear();
     requestTracker.invalidate();
   }
 

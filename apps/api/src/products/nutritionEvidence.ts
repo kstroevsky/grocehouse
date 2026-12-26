@@ -34,7 +34,9 @@ function amount(value: unknown) {
 
 // Rows are already household-filtered, with the household correction first.
 export function resolveNutrition(rows: readonly EffectiveEnrichmentFieldRow[]): ProductNutrition {
-  const panels = rows.filter(row => !["keenable", "usda_fooddata_central"].includes(row.provider)).map(row => {
+  const panels = rows.filter(row => !["keenable", "usda_fooddata_central"].includes(row.provider)
+    && !(row.provider === "manual" && row.value_json && typeof row.value_json === "object"
+      && !Object.keys(row.value_json).length)).map(row => {
     const values = row.value_json && typeof row.value_json === "object" && !Array.isArray(row.value_json)
       ? row.value_json as Record<string, unknown> : {};
     const basis = declaredBasis(row.provider, values);

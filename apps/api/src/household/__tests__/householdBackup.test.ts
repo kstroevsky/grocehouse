@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Database } from "../../db/client.js";
-import { persistHouseholdProductOverride, persistProductEnrichmentField, persistUsdaFoodMapping } from "../../products/productCatalog.js";
+import { persistHouseholdProductOverride } from "../../products/manualProductFields.js";
+import { persistProductEnrichmentField, persistUsdaFoodMapping } from "../../products/productCatalog.js";
 import { openHouseholdBackupStreamSnapshot, type HouseholdBackupV1 } from "../householdBackup.js";
 import { createTestServer } from "../../testing/testServer.js";
 

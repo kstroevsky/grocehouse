@@ -4,9 +4,11 @@ import {
   externalProductImportRequestSchema,
   externalProductSearchRequestSchema,
   manualProductFieldRequestSchema,
+  manualProductFieldCommandSchema,
   usdaMapRequestSchema,
   usdaSearchRequestSchema,
 } from "@groceries/contracts";
+import { saveManualField } from "../../products/manualProductFields.js";
 import type { AccessContext } from "../../household/accessContext.js";
 import type { Database, DatabaseSession } from "../../db/client.js";
 import {
@@ -26,7 +28,6 @@ import {
   createManualHouseholdProduct,
   loadProductDetail,
   lookupExactOpenFoodFactsProduct,
-  persistHouseholdProductOverride,
   persistOpenPrices,
   persistUsdaFoodMapping,
   usdaReferenceRevision,
@@ -80,22 +81,21 @@ export function registerProductDetailRoutes(
 
   app.put<{ Params: { productId: string } }>("/products/:productId/manual-field", async (request) => {
     const access = accessFor(request);
-    const parsed = manualProductFieldRequestSchema.safeParse(request.body);
-    if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "Invalid manual product field");
-
-    const detail = await db.transaction(async (tx) => {
-      await requireAccessibleProduct(tx, access.householdId, request.params.productId);
-      await persistHouseholdProductOverride(
-        tx,
-        access.householdId,
-        request.params.productId,
-        parsed.data.fieldName,
-        parsed.data.value,
-      );
-      return loadProductDetail(tx, access.householdId, request.params.productId);
+    const parsed = manualProductFieldCommandSchema.safeParse(request.body);
+    const productId = request.params.productId;
+    if (!parsed.success) {
+      if (manualProductFieldRequestSchema.safeParse(request.body).success) {
+        await requireAccessibleProduct(db, access.householdId, productId);
+        throw apiError(409, "Update the app and reopen this product before saving corrections.");
+      }
+      throw apiError(400, "Invalid product correction or missing revision.");
+    }
+    return db.transaction(async tx => {
+      const receipt = await saveManualField(tx, access, productId, parsed.data);
+      const detail = await loadProductDetail(tx, access.householdId, productId);
+      if (!detail) throw apiError(404, "Product unavailable");
+      return { detail, receipt };
     });
-    if (!detail) throw apiError(404, `Product ${request.params.productId} was not found`);
-    return { detail };
   });
 }
 

@@ -4514,12 +4514,13 @@ test("product fact coverage suppresses conflicting provider values and honors ma
   expect(screen.getByText("Unknown means no usable saved evidence is available for that fact.")).toBeTruthy();
 });
 
-test("product detail saves manual ingredients, allergens, and partial per-100g nutrition", () => {
-  const onSaveManualField = jest.fn();
+test("product detail saves manual ingredients, allergens, and partial per-100g nutrition", async () => {
+  const onSaveManualField = jest.fn(async () => false);
   render(
     <ProductDetailScreen
       detail={{
         ...packagedProductDetail("4006381333931"),
+        manualRevisions: { ingredients: "a".repeat(64), allergens: "b".repeat(64), nutriments: "c".repeat(64) },
         fields: [{
           fieldName: "ingredients",
           value: "Oats",
@@ -4548,25 +4549,35 @@ test("product detail saves manual ingredients, allergens, and partial per-100g n
   expect(ingredientsInput.props.value).toBe("Oats");
   fireEvent.changeText(ingredientsInput, "Oats, water");
   fireEvent.press(screen.getByRole("button", { name: "Save ingredients" }));
-  expect(onSaveManualField).toHaveBeenNthCalledWith(1, { fieldName: "ingredients", value: "Oats, water" });
+  expect(onSaveManualField).toHaveBeenNthCalledWith(1, { fieldName: "ingredients", value: "Oats, water", expectedRevision: "a".repeat(64) });
 
   expect(screen.getByRole("button", { name: "Save allergens" })).toBeDisabled();
   fireEvent.changeText(screen.getByLabelText("Allergens"), "Milk");
   fireEvent.press(screen.getByRole("button", { name: "Save allergens" }));
-  expect(onSaveManualField).toHaveBeenNthCalledWith(2, { fieldName: "allergens", value: "Milk" });
+  expect(onSaveManualField).toHaveBeenNthCalledWith(2, { fieldName: "allergens", value: "Milk", expectedRevision: "b".repeat(64) });
 
   expect(screen.getByRole("button", { name: "Save nutrition" })).toBeDisabled();
   fireEvent.changeText(screen.getByLabelText("Energy kcal per 100 g"), "42,5");
   fireEvent.changeText(screen.getByLabelText("Protein per 100 g"), "3.2");
-  fireEvent.press(screen.getByRole("button", { name: "Save nutrition" }));
+  await act(async () => fireEvent.press(screen.getByRole("button", { name: "Save nutrition" })));
   expect(onSaveManualField).toHaveBeenNthCalledWith(3, {
-    fieldName: "nutriments",
+    fieldName: "nutriments", expectedRevision: "c".repeat(64),
     value: {
       "energy-kcal_100g": 42.5,
       proteins_100g: 3.2,
-      fat_100g: null,
-      carbohydrates_100g: null,
     },
+  });
+  expect(screen.getByLabelText("Protein per 100 g")).toHaveProp("value", "3.2");
+  fireEvent.press(screen.getByLabelText("Discard nutrition changes"));
+  fireEvent.press(screen.getByLabelText("Mark Fat unknown"));
+  await act(async () => fireEvent.press(screen.getByLabelText("Save nutrition")));
+  expect(onSaveManualField).toHaveBeenLastCalledWith({
+    fieldName: "nutriments", expectedRevision: "c".repeat(64), value: { fat_100g: "unknown" },
+  });
+  fireEvent.press(screen.getByLabelText("Use sources for Fat"));
+  await act(async () => fireEvent.press(screen.getByLabelText("Save nutrition")));
+  expect(onSaveManualField).toHaveBeenLastCalledWith({
+    fieldName: "nutriments", expectedRevision: "c".repeat(64), value: { fat_100g: "clear" },
   });
 });
 

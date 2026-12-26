@@ -108,6 +108,31 @@ export const manualProductFieldRequestSchema = z.discriminatedUnion("fieldName",
 
 export type ManualProductFieldRequest = z.infer<typeof manualProductFieldRequestSchema>;
 
+const manualGuard = {
+  operationId: z.string().min(8).max(200),
+  eventAt: z.string().datetime(),
+  expectedRevision: z.string().regex(/^[a-f0-9]{64}$/),
+};
+const nutrientEdit = z.union([z.number().finite().nonnegative(), z.literal("unknown"), z.literal("clear")]);
+export const manualProductFieldCommandSchema = z.discriminatedUnion("fieldName", [
+  z.object({ ...manualGuard, fieldName: z.literal("ingredients"), value: z.string().trim().min(1).max(8000).nullable() }).strict(),
+  z.object({ ...manualGuard, fieldName: z.literal("allergens"), value: z.string().trim().min(1).max(2000).nullable() }).strict(),
+  z.object({
+    ...manualGuard, fieldName: z.literal("nutriments"),
+    value: z.object({
+      "energy-kcal_100g": nutrientEdit.optional(),
+      proteins_100g: nutrientEdit.optional(),
+      fat_100g: nutrientEdit.optional(),
+      carbohydrates_100g: nutrientEdit.optional(),
+    }).strict().refine(value => Object.values(value).some(v => v !== undefined), "Choose a nutrient to change"),
+  }).strict(),
+]);
+
+export type ManualProductFieldCommand = z.infer<typeof manualProductFieldCommandSchema>;
+export type ManualProductFieldEdit = {
+  [K in ManualProductFieldCommand["fieldName"]]: Omit<Extract<ManualProductFieldCommand, { fieldName: K }>, "eventAt" | "operationId">
+}[ManualProductFieldCommand["fieldName"]];
+
 export const usdaSearchRequestSchema = z.object({ query: z.string().trim().min(2).max(100) });
 
 export const usdaMapRequestSchema = z.object({ fdcId: z.number().int().positive() });

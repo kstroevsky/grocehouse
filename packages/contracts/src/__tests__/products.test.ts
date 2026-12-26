@@ -5,6 +5,7 @@ import {
   conversionProvenanceSchema,
   externalProductSearchRequestSchema,
   externalProductImportRequestSchema,
+  manualProductFieldCommandSchema,
   manualProductFieldRequestSchema,
   globalGtin,
   normalizeGtin,
@@ -143,5 +144,17 @@ test("nutrition decisions reject duplicate keys and unsupported or unattributed 
     assert.equal(productNutritionSchema.safeParse({
       ...panel, components: [{ ...components[0], ...change }, ...components.slice(1)],
     }).success, false);
+  }
+});
+
+test("guarded manual nutrition commands require an explicit action and keep omitted keys absent", () => {
+  const edit = { fieldName: "nutriments", eventAt: "2026-12-01T10:00:00Z", operationId: "manual-one",
+    expectedRevision: "a".repeat(64), value: { fat_100g: 0, proteins_100g: "clear", carbohydrates_100g: "unknown" } };
+  assert.deepEqual(manualProductFieldCommandSchema.parse(edit), edit);
+  for (const value of [{}, { fat_100g: null }, { protein: 5 }, { fat_100g: -1 }, { fat_100g: "0" }]) {
+    assert.equal(manualProductFieldCommandSchema.safeParse({ ...edit, value }).success, false);
+  }
+  for (const key of ["eventAt", "expectedRevision", "operationId"]) {
+    assert.equal(manualProductFieldCommandSchema.safeParse({ ...edit, [key]: undefined }).success, false);
   }
 });

@@ -704,7 +704,7 @@ beforeEach(() => {
       },
       refreshProductPrices: jest.fn(async () => {}),
       refreshProductWebFacts: jest.fn(async () => {}),
-      saveManualProductFact: jest.fn(async () => {}),
+      saveManualProductFact: jest.fn(async () => true),
       searchGenericFood: jest.fn(async () => {}),
       selectGenericFood: jest.fn(async () => {}),
     };

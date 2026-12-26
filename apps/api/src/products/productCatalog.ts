@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { Database, DatabaseSession } from "../db/client.js";
+import { manualFieldRevision } from "./manualProductFields.js";
 import { resolveNutrition } from "./nutritionEvidence.js";
 import { staleProductEvidenceSql, visibleProductEvidenceSql, type EffectiveEnrichmentFieldRow } from "./effectiveEnrichment.js";
 import { householdScopedId, type AccessContext } from "../household/accessContext.js";
@@ -295,33 +296,6 @@ export async function persistProductEnrichmentField(
   );
 }
 
-export async function persistHouseholdProductOverride(
-  db: DatabaseSession,
-  householdId: string,
-  productId: string,
-  fieldName: string,
-  value: unknown,
-): Promise<void> {
-  await db.query(
-    `INSERT INTO enrichment_fields
-      (id, product_id, field_name, value_json, provider, provider_record_id, fetched_at, confidence, user_override, household_id)
-     VALUES($1,$2,$3,$4::jsonb,'manual',$5,now(),NULL,true,$5)
-     ON CONFLICT(product_id, field_name, provider, provider_record_id)
-     DO UPDATE SET value_json=EXCLUDED.value_json,
-                   fetched_at=EXCLUDED.fetched_at,
-                   confidence=NULL,
-                   user_override=true,
-                   household_id=EXCLUDED.household_id`,
-    [
-      `enrichment:manual:${householdId}:${productId}:${fieldName}`,
-      productId,
-      fieldName,
-      JSON.stringify(value),
-      householdId,
-    ],
-  );
-}
-
 // Only share public provider reads within the same database lifetime.
 // Every caller still authorizes and commits its own selection.
 const pendingLookups = new WeakMap<Database, Map<string, ReturnType<typeof readCatalogCandidate>>>();
@@ -523,9 +497,9 @@ export async function loadProductDetail(db: DatabaseSession, householdId: string
   const product = productResult.rows[0];
   if (!product) return undefined;
 
-  const fieldsResult = await db.query<EffectiveEnrichmentFieldRow & { field_name: string; stale: boolean }>(
+  const fieldsResult = await db.query<EffectiveEnrichmentFieldRow & { field_name: string; stale: boolean; revision_time: string }>(
     `SELECT id, product_id, field_name, value_json, provider, provider_record_id, fetched_at, confidence, user_override,
-            ${staleProductEvidenceSql} AS stale
+            extract(epoch FROM fetched_at)::text AS revision_time, ${staleProductEvidenceSql} AS stale
        FROM enrichment_fields f
       WHERE product_id=$1 AND ${visibleProductEvidenceSql}
       ORDER BY field_name,
@@ -552,18 +526,26 @@ export async function loadProductDetail(db: DatabaseSession, householdId: string
     [productId],
   );
 
+  const manualRevision = (name: string) => manualFieldRevision(householdId, productId, name,
+    fieldsResult.rows.find(f => f.provider === "manual" && f.provider_record_id === householdId && f.field_name === name));
+  const fields = fieldsResult.rows.filter(f => !(f.provider === "manual" && f.value_json
+    && typeof f.value_json === "object" && !Object.keys(f.value_json).length));
   return {
+    manualRevisions: {
+      ingredients: manualRevision("ingredients"), allergens: manualRevision("allergens"), nutriments: manualRevision("nutriments"),
+    },
     product: {
       id: product.id,
       kind: product.kind,
       displayName: product.display_name,
       barcode: product.barcode,
     },
-    nutrition: resolveNutrition(fieldsResult.rows.filter(row => !row.stale && row.field_name === "nutriments")),
-    fields: fieldsResult.rows.map((field) => ({
+    nutrition: resolveNutrition(fields.filter(row => !row.stale && row.field_name === "nutriments")),
+    fields: fields.map((field) => ({
       fieldName: field.field_name,
       ...(field.stale ? { stale: true } : {}),
-      value: field.field_name === "barcode" ? String(field.value_json) : jsonValue(field.value_json),
+      value: field.field_name === "barcode" ? String(field.value_json)
+        : field.provider === "manual" ? field.value_json : jsonValue(field.value_json),
       provider: field.provider,
       providerRecordId: field.provider_record_id,
       fetchedAt: field.fetched_at instanceof Date ? field.fetched_at.toISOString() : new Date(field.fetched_at).toISOString(),

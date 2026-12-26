@@ -351,6 +351,7 @@ function HouseholdApp(props: {
     searchGenericFood,
     selectGenericFood,
   } = useProductWorkflow<Screen>({
+    nextOperationId: operationId,
     initialReturnTo: "kitchen",
     runBusy: actionFeedback.runBusy,
     setMessage: actionFeedback.setMessage,
@@ -1701,7 +1702,7 @@ function HouseholdApp(props: {
       error={actionFeedback.error}
       onRefreshPrices={refreshProductPrices}
       onRefreshWebFacts={refreshProductWebFacts}
-      onSaveManualField={(field) => void saveManualProductFact(field)}
+      onSaveManualField={saveManualProductFact}
       onUsdaQueryChange={setUsdaQuery}
       onSearchGenericFood={searchGenericFood}
       onSelectGenericFood={selectGenericFood}
