@@ -4,6 +4,7 @@ import { LEGACY_HOUSEHOLD_ID } from "../../household/accessContext.js";
 import { loadEffectiveEnrichmentFields } from "../effectiveEnrichment.js";
 import { createTestDatabase } from "../../db/testDatabase.js";
 import {
+  fetchCatalogCandidate,
   loadProductDetail,
   loadProducts,
   persistOpenFoodFactsProduct,
@@ -453,11 +454,11 @@ test("private barcode collisions cannot leak product details or receive shared e
   assert.equal((await db.query("SELECT 1 FROM enrichment_fields WHERE product_id='private'")).rows.length, 0);
 });
 
-test("global imports refuse to guess between two pre-existing barcode representations", async context => {
+test("global imports refuse to guess between a legacy barcode and a conflicting generated ID", async context => {
   const db = await createTestDatabase();
   context.after(() => db.close());
   await db.query(`INSERT INTO products(id,kind,display_name,barcode) VALUES
-    ('first','packaged','First','036000291452'),('second','packaged','Second','0036000291452')`);
+    ('first','packaged','First','036000291452'),('gtin:036000291452','packaged','Second',NULL)`);
   await assert.rejects(db.transaction(tx => persistOpenFoodFactsProduct(tx,
     openFoodFactsProduct({ barcode: "036000291452" }))), /Conflicting catalog identity/);
   assert.equal((await db.query("SELECT id FROM products")).rows.length, 2);
@@ -491,4 +492,29 @@ test("refreshing an older padded catalog row retains its provider identity and h
   assert.equal(result.id, id);
   const fields = await db.query("SELECT provider_record_id, value_json FROM enrichment_fields WHERE field_name='brand'");
   assert.deepEqual(fields.rows, [{ provider_record_id: padded, value_json: "After" }]);
+});
+
+test("concurrent equivalent lookups share a read and recover after provider failure", async context => {
+  const db = await createTestDatabase();
+  context.after(() => db.close());
+  let calls = 0;
+  context.mock.method(globalThis, "fetch", async () => {
+    calls++;
+    if (calls === 1) return new Response(null, { status: 429, headers: { "Retry-After": "60" } });
+    return new Response(null, { status: calls === 2 ? 503 : 404 });
+  });
+  const readPair = () => ["036000291452", "0036000291452"].map(code => fetchCatalogCandidate(db, code));
+  for (const result of await Promise.allSettled(readPair())) {
+    assert.equal(result.status, "rejected");
+    assert.match(result.reason.message, /HTTP 429/);
+  }
+  assert.equal(calls, 1);
+  const [a, b] = await Promise.all(readPair());
+  assert.ok(a && b);
+  assert.deepEqual(a, b);
+  assert.equal(a.product, null);
+  assert.equal(a.cacheHit, false);
+  assert.equal(calls, 3);
+  assert.deepEqual(await fetchCatalogCandidate(db, a.barcode), { ...a, cacheHit: true });
+  assert.equal(calls, 3);
 });

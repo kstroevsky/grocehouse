@@ -181,12 +181,11 @@ export async function persistOpenFoodFactsProduct(
   const id = `gtin:${barcode}`;
   // Legacy catalog rows may use the equivalent longer representation. Never
   // select a private row or guess which of two existing histories should win.
-  const representations = [8, 12, 13, 14].filter(n => n >= barcode.length).map(n => barcode.padStart(n, "0"));
   async function findExisting() {
     const { rows } = await tx.query<ProductRow & { owner_household_id: string | null }>(
       `SELECT id, kind, display_name, barcode, owner_household_id FROM products
-        WHERE barcode=ANY($1::text[]) OR id=$2 ORDER BY id FOR UPDATE`,
-      [representations, id],
+        WHERE product_global_gtin(barcode)=$1 OR id=$2 ORDER BY id FOR UPDATE`,
+      [barcode.padStart(14, "0"), id],
     );
     const row = rows[0];
     if (rows.length > 1 || row?.owner_household_id || (row && row.kind !== "packaged")
@@ -305,8 +304,29 @@ export async function persistHouseholdProductOverride(
   );
 }
 
+// Only share public provider reads within the same database lifetime.
+// Every caller still authorizes and commits its own selection.
+const pendingLookups = new WeakMap<Database, Map<string, ReturnType<typeof readCatalogCandidate>>>();
+
 export async function fetchCatalogCandidate(db: Database, rawBarcode: string) {
   const barcode = globalGtin(rawBarcode);
+  let pending = pendingLookups.get(db);
+  if (!pending) {
+    pending = new Map();
+    pendingLookups.set(db, pending);
+  }
+  const existing = pending.get(barcode);
+  if (existing) return existing;
+  const lookup = readCatalogCandidate(db, barcode);
+  pending.set(barcode, lookup);
+  try {
+    return await lookup;
+  } finally {
+    pending.delete(barcode);
+  }
+}
+
+async function readCatalogCandidate(db: Database, barcode: string) {
   const provider = "openfoodfacts_exact_v2";
   const cached = await readLookupCache<OpenFoodFactsProduct | null>(db, provider, barcode);
   if (cached) {

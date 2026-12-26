@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
+import { globalGtin } from "../../products/productData.js";
 import { openDatabase, type Database } from "../client.js";
 import { requiredMigrationNames } from "../migrationManifest.js";
 import { loadMigrationNames, MigrationApplyError, runMigrations } from "../migrationRunner.js";
@@ -81,7 +82,7 @@ test("photo proposal provenance migration preserves previously reviewed overlap 
       'upgrade-proposal','upgrade-group','Pears',2,'piece','["upgrade-photo"]'::jsonb)`,
   );
 
-  assert.deepEqual(await runMigrations(db), ["031_stocktake_photo_proposal_provenance.sql", "032_printed_label_reviews.sql"]);
+  assert.deepEqual(await runMigrations(db), ["031_stocktake_photo_proposal_provenance.sql", "032_printed_label_reviews.sql", "033_global_gtin_identity.sql"]);
   const found = await db.query<{
     overlap_group_id: string;
     counted_quantity: number | string;
@@ -201,6 +202,7 @@ test("historical household, receipt ledger, and shopping data survives the remai
     "030_stocktake_found_overlap_groups.sql",
     "031_stocktake_photo_proposal_provenance.sql",
     "032_printed_label_reviews.sql",
+    "033_global_gtin_identity.sql",
   ]);
 
   const receipt = await db.query<{ id: string; status: string }>(
@@ -269,6 +271,35 @@ test("an unmarked pre-existing schema stops with recovery guidance and preserves
 });
 
 const postgresDatabaseUrl = process.env.GROCERIES_MIGRATION_POSTGRES_URL;
+
+for (const [engine, url] of [["PGlite", "pglite:"], ["PostgreSQL", postgresDatabaseUrl]] as const) {
+  test(`${engine} rejects conflicting global GTINs without rewriting historical identities`, { skip: !url }, async context => {
+    const db = await openDatabase(url!);
+    context.after(() => db.close());
+    if (engine === "PostgreSQL") await resetPostgres(db);
+    await installHistoricalMigrationState(db, "032_printed_label_reviews.sql");
+    await db.exec(`INSERT INTO products(id,kind,display_name,barcode) VALUES
+      ('first','packaged','First','036000291452'),('second','packaged','Second','0036000291452')`);
+    await assert.rejects(runMigrations(db), MigrationApplyError);
+    assert.deepEqual((await db.query("SELECT id, barcode FROM products ORDER BY id")).rows, [
+      { id: "first", barcode: "036000291452" }, { id: "second", barcode: "0036000291452" },
+    ]);
+
+    // Simulate an explicit correction to a different packaging level, retaining both IDs.
+    await db.exec("UPDATE products SET barcode='20000000000004' WHERE id='second'");
+    assert.deepEqual(await runMigrations(db), ["033_global_gtin_identity.sql"]);
+    await assert.rejects(db.exec("UPDATE products SET barcode='00-036000291452' WHERE id='second'"),
+      /products_global_gtin_unique/);
+    const codes = ["036000291452", "0036000291452", "00-036000291452", "20000000000004",
+      "96385074", "00000096385074", "2000000000008", "0200000000004", "0400000000008",
+      "200000000004", "22160195", "00000022160195", "036000291453", "36000291452", "bad"];
+    const keys = await db.query("SELECT product_global_gtin(code) AS key FROM unnest($1::text[]) AS code", [codes]);
+    assert.deepEqual(keys.rows.map(row => row.key), codes.map(code => {
+      try { return globalGtin(code).padStart(14, "0"); } catch { return null; }
+    }));
+    assert.deepEqual(await runMigrations(db), []);
+  });
+}
 
 test("PostgreSQL rollback hides failed migration DDL from an independent session and retry succeeds", { skip: !postgresDatabaseUrl }, async (context) => {
   const directory = await migrationDirectory(context, `

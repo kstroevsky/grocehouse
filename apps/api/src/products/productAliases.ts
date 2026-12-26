@@ -134,22 +134,21 @@ export async function resolveProductAliasesWithStats(
     addMapping(aliasMappings, key, alias.product_id);
   }
 
-  const unresolvedKeys = new Set(
+  const historyKeys = new Set(
     stockLines
       .map((line) => aliasKey(storeName, line.rawText, productPackageSignature(line.packageQuantity)))
-      .filter((key) => !aliasMappings.has(key)),
+      .filter((key) => (aliasMappings.get(key)?.size ?? 0) <= 1),
   );
   const historyMappings = new Map<string, Set<string>>();
 
-  if (unresolvedKeys.size > 0) {
+  if (historyKeys.size > 0) {
     const history = await db.query<HistoricalLineRow>(
-      `SELECT p.store_name, pl.raw_text, pl.product_id, pl.package_quantity, pl.package_unit
+      `SELECT DISTINCT p.store_name, pl.raw_text, pl.product_id, pl.package_quantity, pl.package_unit
          FROM purchases p
          JOIN purchase_lines pl ON pl.purchase_id=p.id
         WHERE lower(trim(p.store_name))=lower(trim($1)) AND p.household_id=$2
           AND pl.role='stock' AND pl.product_id IS NOT NULL
-          AND pl.product_id NOT LIKE 'ocr:%' AND pl.product_id NOT LIKE 'fixture:%'
-        ORDER BY p.purchased_at DESC, p.created_at DESC, pl.sequence`,
+          AND pl.product_id NOT LIKE 'ocr:%' AND pl.product_id NOT LIKE 'fixture:%'`,
       [storeName, householdId],
     );
 
@@ -157,7 +156,7 @@ export async function resolveProductAliasesWithStats(
       if (normalizeRetailerScope(line.store_name) !== normalizedStoreName) continue;
       const key = aliasKey(line.store_name, line.raw_text, rowPackageSignature(line));
       if (rejectedMappings.get(key)?.has(line.product_id)) continue;
-      if (unresolvedKeys.has(key)) addMapping(historyMappings, key, line.product_id);
+      if (historyKeys.has(key)) addMapping(historyMappings, key, line.product_id);
     }
   }
 
@@ -166,8 +165,9 @@ export async function resolveProductAliasesWithStats(
     const key = aliasKey(storeName, line.rawText, productPackageSignature(line.packageQuantity));
     const aliasProducts = aliasMappings.get(key);
     const historicalProducts = historyMappings.get(key);
-    const matches = aliasProducts ?? historicalProducts;
-    if (!matches || matches.size !== 1) return line;
+    // Even one confirmed alias can disagree with the exact shop's history.
+    const matches = new Set([...(aliasProducts ?? []), ...(historicalProducts ?? [])]);
+    if (matches.size !== 1) return line;
     const productResolution = aliasProducts ? "retailer_alias" as const : "receipt_history" as const;
     return {
       ...line,

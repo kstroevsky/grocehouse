@@ -527,3 +527,36 @@ test("household backup import detects every conflict before inserting any missin
   );
   assert.equal(changedDraft.rows[0]?.store_name, "Changed after backup");
 });
+
+test("restore holds equivalent GTINs for review without disclosing or replacing unrelated products", async context => {
+  const { app, db } = await createTestServer();
+  context.after(() => app.close());
+  await seed(db);
+  await db.query("UPDATE products SET barcode='036000291452' WHERE id='product:backup-unrelated'");
+  const exported = await app.inject({ method: "GET", url: "/household/backup", headers: headers() });
+  const backup = exported.json<{ backup: HouseholdBackupV1 }>().backup;
+  const product = backup.tables.products.find(row => row.id === "product:backup-private-one")!;
+  product.barcode = "0036000291452";
+  await db.query("DELETE FROM products WHERE id='product:backup-private-one'");
+  const restore = () => app.inject({
+    method: "POST", url: "/household/backup/import", headers: headers(), payload: backup,
+  });
+  const response = await restore();
+  assert.equal(response.statusCode, 409, response.body);
+  assert.match(response.body, /share a barcode/);
+  assert.doesNotMatch(response.body, /backup-unrelated/);
+  assert.deepEqual((await db.query("SELECT id FROM products WHERE barcode IS NOT NULL")).rows,
+    [{ id: "product:backup-unrelated" }]);
+
+  await db.query("UPDATE products SET barcode=NULL WHERE id='product:backup-unrelated'");
+  const duplicate = { ...product, id: "product:backup-duplicate", barcode: "036000291452" };
+  backup.tables.products.push(duplicate);
+  backup.recordCounts.products += 1;
+  const internal = await restore();
+  assert.equal(internal.statusCode, 409, internal.body);
+  assert.match(internal.body, /share a barcode/);
+  duplicate.barcode = "20000000000004";
+  const corrected = await restore();
+  assert.equal(corrected.statusCode, 200, corrected.body);
+  assert.equal((await db.query("SELECT id FROM products WHERE barcode IS NOT NULL")).rows.length, 2);
+});

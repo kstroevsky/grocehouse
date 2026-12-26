@@ -422,13 +422,27 @@ const PRODUCT_FIELDS = [
   "last_modified",
 ].join(",");
 
+// One retry for transient read failures within the original timeout.
+// Leave longer or date-based Retry-After instructions to a later user request.
+async function readOpenFoodFacts(fetcher: Fetcher, url: string, options: RequestInit) {
+  const response = await fetcher(url, options);
+  if (![429, 502, 503, 504].includes(response.status)) return response;
+  const retryAfter = response.headers.get("retry-after");
+  if (retryAfter !== null && !/^[01]$/.test(retryAfter)) return response;
+  await response.body?.cancel();
+  const delay = retryAfter === "1" || response.status === 429 ? 1000 : 350;
+  await new Promise(resolve => setTimeout(resolve, delay));
+  options.signal?.throwIfAborted();
+  return fetcher(url, options);
+}
+
 export async function lookupOpenFoodFactsProduct(
   rawBarcode: string,
   fetcher: Fetcher = fetch,
 ): Promise<OpenFoodFactsProduct | null> {
   const barcode = globalGtin(rawBarcode);
   const url = `${OPEN_FOOD_FACTS_BASE}/api/v3/product/${encodeURIComponent(barcode)}.json?fields=${encodeURIComponent(PRODUCT_FIELDS)}`;
-  const response = await fetcher(url, requestOptions());
+  const response = await readOpenFoodFacts(fetcher, url, requestOptions());
   if (response.status === 404) return null;
   if (!response.ok) throw new Error(`Open Food Facts returned HTTP ${response.status}`);
   const body = await response.json() as OpenFoodFactsResponse;
@@ -450,7 +464,7 @@ export async function searchOpenFoodFactsProducts(
   if (query.length < 2 || query.length > 100) throw new Error("Enter at least two characters to search products.");
   const tokens = normalizedSearchTokens(query);
   if (tokens.length === 0) throw new Error("Enter a product name or brand to search.");
-  const response = await fetcher(`${OPEN_FOOD_FACTS_SEARCH_BASE}/search`, {
+  const response = await readOpenFoodFacts(fetcher, `${OPEN_FOOD_FACTS_SEARCH_BASE}/search`, {
     ...requestOptions(),
     method: "POST",
     headers: { ...requestOptions().headers, "content-type": "application/json" },

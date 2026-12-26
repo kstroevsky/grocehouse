@@ -490,6 +490,23 @@ async function importHouseholdBackupTransaction(
       missing.set(table, missingRows);
     }
 
+    // Check both the incoming set and other IDs already in the catalog.
+    const codes = missing.get("products")?.flatMap(row => typeof row.barcode === "string" ? [row.barcode] : []);
+    if (codes?.length) {
+      const conflicts = await tx.query(`
+        WITH incoming AS (
+          SELECT code, product_global_gtin(code) AS gtin FROM unnest($1::text[]) AS code
+        )
+        SELECT 1 FROM incoming i
+        WHERE EXISTS (SELECT 1 FROM products p WHERE p.barcode=i.code OR product_global_gtin(p.barcode)=i.gtin)
+        UNION ALL
+        SELECT 1 FROM incoming GROUP BY gtin, CASE WHEN gtin IS NULL THEN code END HAVING count(*) > 1
+        LIMIT 1`, [codes]);
+      if (conflicts.rows.length) {
+        throw new HouseholdBackupImportConflictError("Different product IDs share a barcode. Review before importing.");
+      }
+    }
+
     // Confirmed receipt candidates reference operation intents. Preserve the
     // versioned backup table order for serialization, but insert their parent first.
     const insertOrder: HouseholdBackupTable[] = HOUSEHOLD_BACKUP_TABLES.filter((table) => table !== "operation_intents");

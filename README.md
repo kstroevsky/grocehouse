@@ -112,6 +112,8 @@ Receipt and recovery images selected on mobile are copied into app document stor
 
 ## Database and backups
 
+Apply migration `033_global_gtin_identity.sql` before starting the updated API. It checks equivalent global barcode representations across product IDs. If `products_global_gtin_unique` fails, keep writers stopped and review the conflicting records against package evidence before retrying. Preserve both IDs and their histories. Never merge by name or price. Set `OPENFOODFACTS_CONTACT` to an operator contact for shared deployments.
+
 PGlite is the default local API database. For a complete PGlite recovery point, stop API writers, archive the PGlite data directory, and archive the matching retained receipt-media root.
 
 ```bash

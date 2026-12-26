@@ -223,6 +223,13 @@ test("retailer aliases are learned on confirmation and reused with package and r
     );
     assert.equal(aliasesAfterRetry.rows[0]?.count, aliasesBeforeRetry.rows[0]?.count);
 
+    await db.query("INSERT INTO products(id,kind,display_name) VALUES('other','packaged','Other')");
+    await db.query("UPDATE product_aliases SET product_id='other' WHERE product_id=$1", [selectedProductId]);
+    const conflict = candidate({ rawText: "KGold. getr. Tomaten #1", productId: "ocr:conflict" });
+    assert.deepEqual(await resolveProductAliasesWithStats(db, "Kaufland", [conflict]), {
+      lines: [conflict], eligibleCount: 1, hitCount: 0,
+    });
+
     await db.query("DELETE FROM product_aliases");
     const historyFallback = await resolveProductAliases(db, "Kaufland", [
       candidate({ rawText: "KGold. getr. Tomaten #1", productId: "ocr:history-fallback" }),
