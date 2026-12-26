@@ -45,3 +45,67 @@ test("an unreadable nutrient stays missing even when its neighbour is legible", 
   image.lines[0]!.confidence = 0.1;
   assert.equal(readPackagePanel(image), undefined);
 });
+
+// Reduced layouts from the Mi A3 run. Recognition can return column-major
+// boxes, including separate kJ and kcal lines beneath one energy label.
+function columns(...boxes: [string, number, number, number][]) {
+  const image = panel(...boxes.map(([text]) => text));
+  image.imageWidth = 400;
+  for (const [i, [, left, top, right]] of boxes.entries()) {
+    image.lines[i]!.bounds = { left, right, top, bottom: top + 24 };
+  }
+  return image;
+}
+
+test("single-column geometry joins same-row values and leaves a blank fat row blank", () => {
+  const result = readPackagePanel(columns(
+    ["Typical values per 100g", 50, 20, 350], ["Energy", 20, 60, 110], ["Fat", 20, 125, 60],
+    ["Carbohydrate", 20, 155, 190], ["Protein", 20, 185, 90],
+    ["1139 kJ", 270, 61, 350], ["268 kcal", 270, 90, 350], ["67g", 270, 156, 320], ["Og", 270, 186, 300],
+  ));
+  assert.deepEqual(result?.rows.map(r => [r.key, r.value]), [["energy-kcal_100g", 268], ["carbohydrates_100g", 67]]);
+});
+
+test("German stacked reference keeps less-than values unresolved", () => {
+  const result = readPackagePanel(columns(
+    ["Je", 312, 10, 350], ["Nährwerte", 20, 40, 160], ["100 g", 275, 40, 350],
+    ["Fett", 20, 85, 100], ["<0,5g", 280, 85, 350],
+    ["Kohlenhydrate", 20, 120, 185], ["69 g", 280, 120, 350],
+  ));
+  assert.equal(result?.heading, "Je 100 g");
+  assert.deepEqual(result?.rows.map(r => r.value), [69]);
+  assert.ok(result && result.crop.originY <= 10);
+});
+
+test("misaligned amounts, duplicate columns, inequalities and competing reference amounts stay unresolved", () => {
+  const header: [string, number, number, number] = ["Per 100g", 210, 10, 300];
+  const name: typeof header = ["Fat", 20, 60, 80];
+  const value: typeof header = ["5 g", 230, 60, 275];
+  for (const extra of [["2 g", 325, 60, 370], ["<", 210, 60, 225], ["Salt", 90, 60, 140],
+    ["per pack", 310, 10, 390], ["10 g", 330, 110, 390]] as (typeof header)[]) {
+    assert.equal(readPackagePanel(columns(header, name, value, extra)), undefined, extra[0]);
+  }
+  assert.equal(readPackagePanel(columns(header, name, ["5 g", 230, 88, 275])), undefined);
+  assert.equal(readPackagePanel(columns(header, name, ["5 g", 340, 60, 380])), undefined);
+  assert.equal(readPackagePanel(columns(header, name, ["<5 g", 230, 60, 275])), undefined);
+});
+
+test("energy needs an explicit kcal reading in the same column, never a converted kJ value", () => {
+  const base: [string, number, number, number][] = [
+    ["Per 100g", 220, 10, 300], ["Energy", 20, 60, 110], ["1139 kJ", 230, 60, 295],
+  ];
+  assert.equal(readPackagePanel(columns(...base)), undefined);
+  assert.equal(readPackagePanel(columns(...base, ["268 kcal", 315, 90, 390])), undefined);
+  assert.equal(readPackagePanel(columns(...base, ["268 kcal", 220, 160, 300])), undefined);
+  assert.equal(readPackagePanel(columns(...base, ["Fat", 20, 90, 75], ["268 kcal", 220, 90, 300])), undefined);
+  assert.equal(readPackagePanel(columns(...base, ["250 g", 330, 10, 395], ["268 kcal", 220, 90, 300])), undefined);
+});
+
+test("split rows do not turn weak evidence or a lookalike letter into a number", () => {
+  const image = columns(["Per 100g", 210, 10, 300], ["Fat", 20, 60, 80], ["0 g", 230, 60, 275],
+    ["Protein", 20, 96, 130], ["Og", 230, 96, 275]);
+  image.lines[2]!.confidence = 0.1;
+  assert.equal(readPackagePanel(image), undefined);
+  image.lines[2]!.confidence = 0.92;
+  assert.deepEqual(readPackagePanel(image)?.rows.map(row => row.value), [0]);
+});
