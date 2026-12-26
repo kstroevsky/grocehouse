@@ -1,3 +1,5 @@
+import { decodeHouseholdBackup, exportHouseholdBackup } from "../../household/householdBackup.js";
+import { importHouseholdBackup } from "../../household/householdBackupImport.js";
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Database } from "../../db/client.js";
@@ -1123,4 +1125,53 @@ test("output failure after ingredient deductions rolls back stock, movements and
   assert.equal((await db.query("SELECT 1 FROM operation_intents WHERE client_operation_id='fail-output-once'")).rows.length, 0);
   await db.exec("ALTER TABLE stock_lots DROP CONSTRAINT reject_output");
   assert.equal((await cook()).statusCode, 200);
+});
+
+test("reviewed dates survive backup, rank only eligible lots and block expired use-by draws even after reassessment", async context => {
+  const { db, app } = await createTestServer();
+  context.after(() => app.close());
+  await seed(db);
+  await saveRecipe(app);
+  for (const id of ["a", "z"]) await addLot(db, { id, productId: "product:cook-flour", remaining: 500, unit: "g" });
+  await addLot(db, { id: "milk", productId: "product:cook-milk", remaining: 300, unit: "ml" });
+  const post = (url: string, payload: Record<string, unknown>) => app.inject({ method: "POST", url, headers: headers(), payload });
+  const base = "/recipes/recipe%3Acook-main/versions/1";
+  const candidates = async () => (await post(base + "/preview", { servings: 1 })).json().preview.availability.demands[0].candidateLots;
+  const first = await post("/lots/z/printed-label", {
+    operationId: "date-label-initial", review: { date: "2099-01-01", labelType: "use_by", expected: null },
+  });
+  assert.equal(first.statusCode, 200, first.body);
+  const initial = await candidates();
+  assert.equal(initial[0].lotId, "z");
+  const correction = await post("/lots/z/printed-label", {
+    operationId: "date-label-correct", review: { date: "2001-01-02", labelType: "use_by",
+      expected: { date: "2099-01-01", revision: 0 } },
+  });
+  assert.equal(correction.statusCode, 200, correction.body);
+  const assessed = await post("/lots/z/freshness-assessment", { operationId: "still-expired", assessment: "use_soon" });
+  assert.equal(assessed.statusCode, 200, assessed.body);
+  const eligible = await candidates();
+  assert.deepEqual(eligible.map((lot: { lotId: string }) => lot.lotId), ["a"]);
+  for (const evidence of [initial[0].evidence, undefined]) {
+    const cook = await post(base + "/cook", {
+      operationId: evidence ? "new-client" : "old-client", servings: 1, output: { quantity: 1, unit: "piece" },
+      inputs: [
+        { ingredientPath: ["flour"], lotId: "z", expectedRemaining: 500, expectedEvidence: evidence, quantity: 250, unit: "g" },
+        { ingredientPath: ["milk"], lotId: "milk", expectedRemaining: 300, quantity: 150, unit: "ml" },
+      ],
+    });
+    assert.equal(cook.statusCode, 409, cook.body);
+  }
+  assert.equal((await db.query("SELECT id FROM stock_movements")).rows.length, 0);
+  const backup = decodeHouseholdBackup(JSON.parse(JSON.stringify(await exportHouseholdBackup(db, householdId))), householdId);
+  assert.equal(backup.tables.stock_lot_evidence.length, 2);
+  const target = await createTestServer();
+  context.after(() => target.app.close());
+  await importHouseholdBackup(target.db, backup);
+  const pantry = await target.app.inject({ method: "GET", url: "/pantry", headers: headers() });
+  assert.equal(pantry.statusCode, 200, pantry.body);
+  const restored = pantry.json().pantry.find((item: { lotId: string }) => item.lotId === "z");
+  assert.equal(restored.printedExpiry.date, "2001-01-02");
+  assert.equal(restored.printedExpiry.labelType, "use_by");
+  assert.equal(restored.printedExpiry.revision, 1);
 });

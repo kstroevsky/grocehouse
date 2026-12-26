@@ -81,7 +81,7 @@ test("photo proposal provenance migration preserves previously reviewed overlap 
       'upgrade-proposal','upgrade-group','Pears',2,'piece','["upgrade-photo"]'::jsonb)`,
   );
 
-  assert.deepEqual(await runMigrations(db), ["031_stocktake_photo_proposal_provenance.sql"]);
+  assert.deepEqual(await runMigrations(db), ["031_stocktake_photo_proposal_provenance.sql", "032_printed_label_reviews.sql"]);
   const found = await db.query<{
     overlap_group_id: string;
     counted_quantity: number | string;
@@ -118,7 +118,8 @@ test("historical household, receipt ledger, and shopping data survives the remai
        id,kind,payload_hash,state,original_event_at,household_id,client_operation_id
      ) VALUES
        ($1,'confirm_purchase','hash-purchase','committed',$3,'household:legacy',$1),
-       ($2,'shopping_intent_create','hash-shopping','committed',$3,'household:legacy',$2)`,
+       ($2,'shopping_intent_create','hash-shopping','committed',$3,'household:legacy',$2),
+       ('operation:history:date','record_printed_expiry','hash-date','committed',$3,'household:legacy','initial-date')`,
     ["operation:history:purchase", "operation:history:shopping", "2026-01-01T10:00:00.000Z"],
   );
   await db.query(
@@ -158,6 +159,12 @@ test("historical household, receipt ledger, and shopping data survives the remai
     ["lot:history", "product:history", "purchase-line:history"],
   );
   await db.query(
+    `INSERT INTO stock_lot_evidence(
+       id,household_id,lot_id,operation_id,kind,source_kind,value_json,observed_at,recorded_by_member_id
+     ) VALUES('history:date','household:legacy','lot:history','operation:history:date','printed_expiry',
+       'manual_entry','{"date":"2026-03-01"}'::jsonb,'2026-01-01T10:00:00Z','member:legacy')`,
+  );
+  await db.query(
     `INSERT INTO stock_movements(
        id,operation_id,kind,lot_id,purchase_line_id,quantity,normalized_unit,occurred_at,household_id
      ) VALUES($1,$2,'purchase',$3,$4,2,'piece',$5,'household:legacy')`,
@@ -193,6 +200,7 @@ test("historical household, receipt ledger, and shopping data survives the remai
     "029_stocktake_found_items.sql",
     "030_stocktake_found_overlap_groups.sql",
     "031_stocktake_photo_proposal_provenance.sql",
+    "032_printed_label_reviews.sql",
   ]);
 
   const receipt = await db.query<{ id: string; status: string }>(
@@ -209,6 +217,8 @@ test("historical household, receipt ledger, and shopping data survives the remai
   );
   assert.equal(movement.rows[0]?.id, "movement:history");
   assert.equal(Number(movement.rows[0]?.remaining_quantity), 2);
+  const oldLabel = await db.query("SELECT value_json FROM stock_lot_evidence WHERE lot_id='lot:history'");
+  assert.deepEqual(oldLabel.rows, [{ value_json: { date: "2026-03-01" } }]);
   const shopping = await db.query<{ id: string; source_movement_id: string | null }>(
     "SELECT id,source_movement_id FROM shopping_intents WHERE id=$1",
     ["shopping:history"],

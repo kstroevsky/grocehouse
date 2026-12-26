@@ -16,3 +16,17 @@ test("a later assessment can clear an opening estimate but cannot identify a pri
   assert.equal(needsDateCheck(checked, "2026-05-02"), false);
   assert.equal(needsDateCheck({ ...checked, printedExpiry: { date: "2026-05-02" } }, "2026-05-03"), true);
 });
+
+test("printed label semantics stay independent of opening estimates and require a current quality check", () => {
+  const today = "2026-06-02";
+  const label = { labelType: "best_before" as const, date: "2026-05-30", observedAt: "2026-06-02T08:00Z" };
+  const reviewed = { printedExpiry: label, freshnessAssessment: { assessment: "fresh", assessedAt: "2026-06-02T10:00Z" } };
+  assert.equal(needsDateCheck(reviewed, today), false);
+  assert.equal(needsDateCheck(reviewed, "2026-06-03"), true);
+  assert.equal(needsDateCheck({ printedExpiry: label }, today), true);
+  assert.equal(needsDateCheck({ ...reviewed, printedExpiry: { ...label, observedAt: "2026-06-02T12:00Z" } }, today), true);
+  assert.equal(needsDateCheck({ ...reviewed, printedExpiry: { ...label, labelType: "use_by" } }, today), true);
+  assert.equal(needsDateCheck({ printedExpiry: { date: today, labelType: "use_by" } }, today), false);
+  assert.equal(needsDateCheck({ printedExpiry: { date: today, labelType: "best_before" },
+    openedAt: "2026-05-16T04:00Z", openedShelfLife: { days: 5 } }, today), true);
+});

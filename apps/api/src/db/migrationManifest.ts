@@ -30,4 +30,5 @@ export const requiredMigrationNames = [
   "029_stocktake_found_items.sql",
   "030_stocktake_found_overlap_groups.sql",
   "031_stocktake_photo_proposal_provenance.sql",
+  "032_printed_label_reviews.sql",
 ] as const;

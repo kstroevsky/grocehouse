@@ -81,6 +81,7 @@ test("package root preserves every runtime schema export", () => {
     "preparedDishEatRequestSchema",
     "preparedDishFreezeRequestSchema",
     "priceBasisSchema",
+    "printedLabelCommandSchema",
     "productConversionEdgeRequestSchema",
     "productUnitPreferencesRequestSchema",
     "quantitySchema",

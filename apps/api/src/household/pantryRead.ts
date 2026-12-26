@@ -69,21 +69,8 @@ export async function loadPantry(db: DatabaseSession, householdId: string, produ
               WHERE e.household_id=l.household_id AND e.lot_id=l.id AND e.kind='opened'
               ORDER BY e.occurred_at, e.id
               LIMIT 1) AS opened_at,
-            (SELECT evidence.value_json
-               FROM stock_lot_evidence evidence
-              WHERE evidence.household_id=l.household_id AND evidence.lot_id=l.id AND evidence.kind='printed_expiry'
-              ORDER BY evidence.observed_at, evidence.id
-              LIMIT 1) AS printed_expiry_value,
-            (SELECT evidence.source_kind
-               FROM stock_lot_evidence evidence
-              WHERE evidence.household_id=l.household_id AND evidence.lot_id=l.id AND evidence.kind='printed_expiry'
-              ORDER BY evidence.observed_at, evidence.id
-              LIMIT 1) AS printed_expiry_source,
-            (SELECT evidence.observed_at
-               FROM stock_lot_evidence evidence
-              WHERE evidence.household_id=l.household_id AND evidence.lot_id=l.id AND evidence.kind='printed_expiry'
-              ORDER BY evidence.observed_at, evidence.id
-              LIMIT 1) AS printed_expiry_observed_at,
+            label.value_json AS printed_expiry_value, label.source_kind AS printed_expiry_source,
+            label.observed_at AS printed_expiry_observed_at,
             (SELECT e.occurred_at
                FROM stock_lot_events e
               WHERE e.household_id=l.household_id AND e.lot_id=l.id AND e.kind='freshness_assessment'
@@ -96,6 +83,12 @@ export async function loadPantry(db: DatabaseSession, householdId: string, produ
               LIMIT 1) AS freshness_metadata
        FROM stock_lots l
        JOIN products p ON p.id=l.product_id
+       LEFT JOIN LATERAL (
+         SELECT value_json, source_kind, observed_at
+           FROM stock_lot_evidence
+          WHERE household_id=l.household_id AND lot_id=l.id AND kind='printed_expiry'
+          ORDER BY COALESCE((value_json->>'revision')::integer, 0) DESC LIMIT 1
+       ) label ON true
        LEFT JOIN purchase_lines pl ON pl.id=l.purchase_line_id
        LEFT JOIN purchases pu ON pu.id=pl.purchase_id
       WHERE l.household_id=$1 AND l.remaining_quantity > 0
@@ -110,7 +103,7 @@ export async function loadPantry(db: DatabaseSession, householdId: string, produ
     "opened_shelf_life_days",
   );
   return result.rows.map((row) => {
-    const printedValue = jsonValue<{ date?: unknown }>(row.printed_expiry_value as { date?: unknown } | string | null);
+    const printedValue = jsonValue<{ date?: unknown; labelType?: "use_by" | "best_before"; revision?: number }>(row.printed_expiry_value as { date?: unknown } | string | null);
     const printedExpiry = typeof printedValue?.date === "string" ? printedValue.date : undefined;
     const openedAt = row.opened_at ? iso(row.opened_at) : undefined;
     const shelfLifeField = shelfLifeFields.get(row.product_id);
@@ -151,6 +144,8 @@ export async function loadPantry(db: DatabaseSession, householdId: string, produ
         ? {
             printedExpiry: {
               date: printedExpiry,
+              ...(printedValue?.labelType === "best_before" || printedValue?.labelType === "use_by"
+                ? { labelType: printedValue.labelType, revision: printedValue.revision ?? 0 } : {}),
               source: row.printed_expiry_source,
               observedAt: iso(row.printed_expiry_observed_at),
             },
