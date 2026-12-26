@@ -97,6 +97,7 @@ interface CookScreenProps {
   lotReview?: LotReviewActions & { onSavePrintedExpiry?: SavePrintedLabel };
   focusLotId?: string;
   focusProductId?: string;
+  checkingRecipes?: boolean;
   failedRecipeIds?: string[];
   onClearFocus?(): void;
   preparedDishes: PreparedDishSummary[];
@@ -263,6 +264,8 @@ export function CookScreen(props: CookScreenProps) {
     amount?: string;
     attempted?: boolean;
   } | null>(null);
+  const cookScroll = useRef<ScrollView>(null);
+  const reviewTop = useRef(0);
   const currentMemberId = props.currentMemberId ?? "";
   const householdMembers = props.householdMembers ?? [];
   const pantryProducts = [...new Map(props.pantry.map((item) => [item.productId, item])).values()];
@@ -661,6 +664,14 @@ export function CookScreen(props: CookScreenProps) {
     })
     ? reviewedIngredientAmounts.appliedOverrides
     : undefined;
+  function showRecipe(recipe: RecipeSummary) {
+    setReviewedIngredientAmounts({ preview: null, byPath: {}, selectionByPath: {} });
+    props.onReviewedIngredientAmountsChange?.();
+    props.onPreviewRecipe(recipe);
+    // Keep the selected review above incoming cards. Only a deliberate selection moves the scroll.
+    cookScroll.current?.scrollTo({ y: Math.max(0, reviewTop.current - 48), animated: true });
+  }
+
   const finishLotCheck = () => {
     if (props.busy) return;
     setLotCheck(null);
@@ -717,7 +728,7 @@ export function CookScreen(props: CookScreenProps) {
   return (
     <View style={styles.screen}>
       <StatusBar style="dark" />
-      <ScrollView contentContainerStyle={styles.content}>
+      <ScrollView ref={cookScroll} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
         {lotCheck && props.lotReview && (
           <Modal visible onRequestClose={finishLotCheck}>
             <ScrollView style={styles.screen} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
@@ -1181,16 +1192,19 @@ export function CookScreen(props: CookScreenProps) {
           />
         ) : null}
 
-        <Text style={styles.sectionTitle}>What can I cook?</Text>
+        <Text style={styles.sectionTitle} onLayout={event => { reviewTop.current = event.nativeEvent.layout.y; }}>
+          What can I cook?
+        </Text>
         {focus && (
           <View>
-            <Text style={styles.note}>{props.busy ? `Looking for recipes with ${focus.displayName}`
+            <Text style={styles.note}>{props.busy || props.checkingRecipes ? `Looking for recipes with ${focus.displayName}`
               : focused.length ? `Uses ${focus.displayName}${props.focusLotId ? " from this lot" : ""}`
               : `No proposed draw for ${focus.displayName}. ${alternativeOnly ? "This lot is an alternative only. " : ""}Showing all recipes. You can create one below.`}</Text>
             <SmallButton label="Show all recipes" text="Clear selection" onPress={() => props.onClearFocus?.()} />
           </View>
         )}
-        {props.recipes.length === 0 ? <Text style={styles.empty}>No saved recipes yet.</Text> : null}
+        {props.checkingRecipes ? <Text style={styles.note}>Checking saved recipes…</Text>
+          : props.recipes.length === 0 ? <Text style={styles.empty}>No saved recipes yet.</Text> : null}
         {props.recipes.length > 0 ? (
           <TextInput
             accessibilityLabel="Search saved recipes"
@@ -1206,143 +1220,6 @@ export function CookScreen(props: CookScreenProps) {
         {recipeSearchQuery && matchingRecipes.length === 0 && matchingRecipeSuggestions.length === 0 ? (
           <Text style={styles.empty}>No saved recipes match this search.</Text>
         ) : null}
-        {props.onLoadRecipeForEdit ? matchingRecipes.filter(recipe =>
-          !focused.length || focused.some(item => item.recipe.id === recipe.id)).map((recipe) => (
-          <View key={`edit-${recipe.id}`}>
-            <SmallButton
-              label={`Edit recipe ${recipe.name}`}
-              text={`Edit ${recipe.name} · version ${recipe.version}`}
-              disabled={formBusy}
-              onPress={() => { void beginRecipeEdit(recipe); }}
-            />
-            <SmallButton
-              label={`Copy recipe ${recipe.name}`}
-              text={`Make a copy of ${recipe.name}`}
-              disabled={formBusy}
-              onPress={() => { void beginRecipeEdit(recipe, true); }}
-            />
-            {recipe.version > 1 ? (
-              <>
-                <SmallButton
-                  label={`Browse versions of ${recipe.name}`}
-                  text={recipeHistorySelection?.recipeId === recipe.id ? "Hide earlier versions" : "Restore an earlier version"}
-                  disabled={formBusy}
-                  onPress={() => recipeHistorySelection?.recipeId === recipe.id
-                    ? closeRecipeHistory()
-                    : void showRecipeHistory(recipe)}
-                />
-                {recipeHistorySelection?.recipeId === recipe.id ? (
-                  <View style={styles.card}>
-                    <Text style={styles.note}>
-                      Latest version {recipe.version}. Choose an earlier version from 1 to {recipe.version - 1}.
-                      Saving it creates version {recipe.version + 1}.
-                    </Text>
-                    {recipeHistorySelection.loading ? (
-                      <Text style={styles.note}>Loading earlier recipe versions…</Text>
-                    ) : null}
-                    {recipeHistorySelection.error ? (
-                      <>
-                        <Text style={styles.warningText}>Could not load earlier versions. {recipeHistorySelection.error}</Text>
-                        <SmallButton
-                          label={`Retry earlier versions of ${recipe.name}`}
-                          text="Retry version list"
-                          disabled={formBusy}
-                          onPress={() => { void showRecipeHistory(recipe, recipeHistorySelection.versionInput); }}
-                        />
-                      </>
-                    ) : null}
-                    {recipeHistorySelection.versions ? (
-                      recipeHistorySelection.versions.length > 0 ? (
-                        <View style={styles.identityList}>
-                          {recipeHistorySelection.versions.map((version) => (
-                            <SmallButton
-                              key={version.version}
-                              label={`Restore version ${version.version} of ${recipe.name}`}
-                              text={`Version ${version.version} · ${version.name} · ${version.servings} servings${String(version.version) === recipeHistorySelection.versionInput ? " ✓" : ""}`}
-                              disabled={formBusy}
-                              onPress={() => setRecipeHistorySelection((current) => current?.recipeId === recipe.id
-                                ? { ...current, versionInput: String(version.version) } : current)}
-                            />
-                          ))}
-                        </View>
-                      ) : <Text style={styles.warningText}>No earlier saved versions are available.</Text>
-                    ) : null}
-                    <TextInput
-                      accessibilityLabel={`Earlier version of ${recipe.name}`}
-                      style={styles.correctionInput}
-                      value={recipeHistorySelection.versionInput}
-                      keyboardType="number-pad"
-                      editable={!formBusy}
-                      onChangeText={(versionInput) => setRecipeHistorySelection((current) => current?.recipeId === recipe.id
-                        ? { ...current, versionInput } : current)}
-                    />
-                    {recipeHistorySelection.versions && recipeHistorySelection.versionInput.trim()
-                      && !recipeHistorySelection.versions.some((version) => String(version.version) === recipeHistorySelection.versionInput.trim()) ? (
-                        <Text style={styles.warningText}>That earlier version is absent from the saved version list.</Text>
-                      ) : null}
-                    <SmallButton
-                      label={`Load earlier version of ${recipe.name}`}
-                      text="Load earlier version to edit"
-                      disabled={formBusy || recipeHistorySelection.loading
-                        || !/^[1-9]\d*$/.test(recipeHistorySelection.versionInput.trim())
-                        || !Number.isSafeInteger(Number(recipeHistorySelection.versionInput.trim()))
-                        || Number(recipeHistorySelection.versionInput.trim()) >= recipe.version
-                        || (recipeHistorySelection.versions !== null && !recipeHistorySelection.versions.some(
-                          (version) => String(version.version) === recipeHistorySelection.versionInput.trim()))}
-                      onPress={() => {
-                        const historicalVersion = Number(recipeHistorySelection.versionInput.trim());
-                        void beginRecipeEdit(recipe, false, historicalVersion);
-                      }}
-                    />
-                  </View>
-                ) : null}
-              </>
-            ) : null}
-          </View>
-        )) : null}
-        {matchingRecipes.filter(recipe => props.failedRecipeIds?.includes(recipe.id)
-          || (!props.failedRecipeIds && !matchingRecipeSuggestions.length)).map(recipe => (
-          <View key={recipe.id}>
-            {!props.busy && props.failedRecipeIds?.includes(recipe.id) &&
-              <Text style={styles.warningText}>Preview unavailable for {recipe.name}. Try again.</Text>}
-            <Button
-              label={`${props.selectedRecipeId === recipe.id ? "Previewing" : "Preview"} ${recipe.name}`}
-              secondary
-              disabled={props.busy}
-              onPress={() => {
-                setReviewedIngredientAmounts({ preview: null, byPath: {}, selectionByPath: {} });
-                props.onReviewedIngredientAmountsChange?.();
-                props.onPreviewRecipe(recipe);
-              }}
-            />
-          </View>
-        ))}
-        {matchingRecipeSuggestions.map((suggestion) => {
-          const advice = reviews.get(suggestion)!;
-          const recipe = {
-            ...suggestion.recipe,
-            servings: suggestion.servings,
-          };
-          return (
-            <View style={styles.card} key={`${recipe.id}@${recipe.version}`}>
-              <Text style={styles.strong}>{recipe.name}</Text>
-              {advice.inputs && advice.prioritized.length > 0 &&
-                <Text style={styles.note}>Uses {advice.prioritized.join(", ")} marked use soon</Text>}
-              <Text style={advice.check ? styles.warningText : styles.note}>{advice.summary}</Text>
-              <Button
-                label={`${props.selectedRecipeId === recipe.id ? "Previewing" : "Preview"} ${recipe.name}`}
-                secondary
-                disabled={props.busy}
-                onPress={() => {
-                  setReviewedIngredientAmounts({ preview: null, byPath: {}, selectionByPath: {} });
-                  props.onReviewedIngredientAmountsChange?.();
-                  props.onPreviewRecipe(recipe);
-                }}
-              />
-            </View>
-          );
-        })}
-
         {props.preview ? (
           <View style={styles.noticeCard}>
             <Text style={styles.strong}>{props.preview.recipe.name}</Text>
@@ -1657,6 +1534,136 @@ export function CookScreen(props: CookScreenProps) {
           </View>
         ) : null}
 
+
+        {matchingRecipeSuggestions.map((suggestion) => {
+          const advice = reviews.get(suggestion)!;
+          const recipe = {
+            ...suggestion.recipe,
+            servings: suggestion.servings,
+          };
+          return (
+            <View style={styles.card} key={`${recipe.id}@${recipe.version}`}>
+              <Text style={styles.strong}>{recipe.name}</Text>
+              {advice.inputs && advice.prioritized.length > 0 &&
+                <Text style={styles.note}>Uses {advice.prioritized.join(", ")} marked use soon</Text>}
+              <Text style={advice.check ? styles.warningText : styles.note}>{advice.summary}</Text>
+              <Button
+                label={`${props.selectedRecipeId === recipe.id ? "Previewing" : "Preview"} ${recipe.name}`}
+                secondary
+                disabled={props.busy}
+                onPress={() => showRecipe(recipe)}
+              />
+            </View>
+          );
+        })}
+
+        {matchingRecipes.filter(recipe => props.failedRecipeIds?.includes(recipe.id)
+          || (!props.failedRecipeIds && !matchingRecipeSuggestions.length)).map(recipe => (
+          <View key={recipe.id}>
+            {!props.busy && props.failedRecipeIds?.includes(recipe.id) &&
+              <Text style={styles.warningText}>Preview unavailable for {recipe.name}. Try again.</Text>}
+            <Button
+              label={`${props.selectedRecipeId === recipe.id ? "Previewing" : "Preview"} ${recipe.name}`}
+              secondary
+              disabled={props.busy}
+              onPress={() => showRecipe(recipe)}
+            />
+          </View>
+        ))}
+        {props.onLoadRecipeForEdit ? matchingRecipes.filter(recipe =>
+          !focused.length || focused.some(item => item.recipe.id === recipe.id)).map((recipe) => (
+          <View key={`edit-${recipe.id}`}>
+            <SmallButton
+              label={`Edit recipe ${recipe.name}`}
+              text={`Edit ${recipe.name} · version ${recipe.version}`}
+              disabled={formBusy}
+              onPress={() => { void beginRecipeEdit(recipe); }}
+            />
+            <SmallButton
+              label={`Copy recipe ${recipe.name}`}
+              text={`Make a copy of ${recipe.name}`}
+              disabled={formBusy}
+              onPress={() => { void beginRecipeEdit(recipe, true); }}
+            />
+            {recipe.version > 1 ? (
+              <>
+                <SmallButton
+                  label={`Browse versions of ${recipe.name}`}
+                  text={recipeHistorySelection?.recipeId === recipe.id ? "Hide earlier versions" : "Restore an earlier version"}
+                  disabled={formBusy}
+                  onPress={() => recipeHistorySelection?.recipeId === recipe.id
+                    ? closeRecipeHistory()
+                    : void showRecipeHistory(recipe)}
+                />
+                {recipeHistorySelection?.recipeId === recipe.id ? (
+                  <View style={styles.card}>
+                    <Text style={styles.note}>
+                      Latest version {recipe.version}. Choose an earlier version from 1 to {recipe.version - 1}.
+                      Saving it creates version {recipe.version + 1}.
+                    </Text>
+                    {recipeHistorySelection.loading ? (
+                      <Text style={styles.note}>Loading earlier recipe versions…</Text>
+                    ) : null}
+                    {recipeHistorySelection.error ? (
+                      <>
+                        <Text style={styles.warningText}>Could not load earlier versions. {recipeHistorySelection.error}</Text>
+                        <SmallButton
+                          label={`Retry earlier versions of ${recipe.name}`}
+                          text="Retry version list"
+                          disabled={formBusy}
+                          onPress={() => { void showRecipeHistory(recipe, recipeHistorySelection.versionInput); }}
+                        />
+                      </>
+                    ) : null}
+                    {recipeHistorySelection.versions ? (
+                      recipeHistorySelection.versions.length > 0 ? (
+                        <View style={styles.identityList}>
+                          {recipeHistorySelection.versions.map((version) => (
+                            <SmallButton
+                              key={version.version}
+                              label={`Restore version ${version.version} of ${recipe.name}`}
+                              text={`Version ${version.version} · ${version.name} · ${version.servings} servings${String(version.version) === recipeHistorySelection.versionInput ? " ✓" : ""}`}
+                              disabled={formBusy}
+                              onPress={() => setRecipeHistorySelection((current) => current?.recipeId === recipe.id
+                                ? { ...current, versionInput: String(version.version) } : current)}
+                            />
+                          ))}
+                        </View>
+                      ) : <Text style={styles.warningText}>No earlier saved versions are available.</Text>
+                    ) : null}
+                    <TextInput
+                      accessibilityLabel={`Earlier version of ${recipe.name}`}
+                      style={styles.correctionInput}
+                      value={recipeHistorySelection.versionInput}
+                      keyboardType="number-pad"
+                      editable={!formBusy}
+                      onChangeText={(versionInput) => setRecipeHistorySelection((current) => current?.recipeId === recipe.id
+                        ? { ...current, versionInput } : current)}
+                    />
+                    {recipeHistorySelection.versions && recipeHistorySelection.versionInput.trim()
+                      && !recipeHistorySelection.versions.some((version) => String(version.version) === recipeHistorySelection.versionInput.trim()) ? (
+                        <Text style={styles.warningText}>That earlier version is absent from the saved version list.</Text>
+                      ) : null}
+                    <SmallButton
+                      label={`Load earlier version of ${recipe.name}`}
+                      text="Load earlier version to edit"
+                      disabled={formBusy || recipeHistorySelection.loading
+                        || !/^[1-9]\d*$/.test(recipeHistorySelection.versionInput.trim())
+                        || !Number.isSafeInteger(Number(recipeHistorySelection.versionInput.trim()))
+                        || Number(recipeHistorySelection.versionInput.trim()) >= recipe.version
+                        || (recipeHistorySelection.versions !== null && !recipeHistorySelection.versions.some(
+                          (version) => String(version.version) === recipeHistorySelection.versionInput.trim()))}
+                      onPress={() => {
+                        const historicalVersion = Number(recipeHistorySelection.versionInput.trim());
+                        void beginRecipeEdit(recipe, false, historicalVersion);
+                      }}
+                    />
+                  </View>
+                ) : null}
+              </>
+            ) : null}
+          </View>
+        )) : null}
         <Text style={styles.sectionTitle}>{editingRecipe
           ? editingRecipe.restoringVersion !== undefined
             ? `Restore ${editingRecipe.name} · version ${editingRecipe.restoringVersion} into version ${editingRecipe.version + 1}`

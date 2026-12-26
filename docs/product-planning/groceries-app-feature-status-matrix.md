@@ -24,6 +24,8 @@ Kitchen accepts explicit package wording and preserves date-only entries as unkn
 
 The isolated Mi A3 date check used a 150 ml recipe with two 100 ml lots. An untyped passed date left 100 ml available and the shortage unresolved. Confirming best-before still required a new quality assessment. Reclassifying the same package as use-by excluded it despite its use-soon assessment. An explicit Shopping action added 50 ml. A cold restart retained the label and the warning appeared before the stock actions. These were synthetic observations.
 
+Cook checks up to four saved previews in parallel and shows ready options while slower ones finish. A selected batch is rechecked separately. An authenticated local benchmark with 30 generated recipes and 66 lots reduced database queries from 711 to 290 for the list and 30 previews. Across five ordinary loads, the median time until the mobile logic could publish an exact feasible suggestion fell from 196 ms to 11 ms. This excludes native rendering and household sync. A separate Mi A3 release check showed usable options during a 14-second delay and recovered a failed preview in one retry. Selecting a recipe brings the review into view above subsequent results. Real collection size, network delay and time to choose a meal still need household measurements.
+
 The two-member dinner, real shelf corrections, effort comparison and household acceptance remain open. Combined meal planning and automatic substitutions are deferred.
 
 ## Status rules

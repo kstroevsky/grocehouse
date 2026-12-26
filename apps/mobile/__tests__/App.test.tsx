@@ -908,6 +908,47 @@ test("refresh rechecks a scaled batch with its actual ingredient amounts", async
   expect(screen.getByLabelText(amount).props.value).toBe("1.5");
 });
 
+test("leaving Cook stops scheduling previews beyond the active requests", async () => {
+  const preview = jest.mocked(previewRecipeVersion);
+  const original = preview.getMockImplementation()!;
+  const recipes = Array.from({ length: 10 }, (_, i) => ({
+    id: "dish-" + i, name: "Dish " + i, version: 1, servings: 1,
+  }));
+  jest.mocked(fetchRecipes).mockResolvedValueOnce(recipes);
+  let release!: () => void;
+  const paused = new Promise<void>(resolve => { release = resolve; });
+  preview.mockImplementation(async (...args) => { await paused; return original(...args); });
+  render(<App />);
+  const open = await screen.findByRole("button", { name: "Cook from pantry" });
+  await waitFor(() => expect(open).toBeEnabled());
+  fireEvent.press(open);
+  await waitFor(() => expect(preview).toHaveBeenCalledTimes(4));
+  fireEvent.press(screen.getByRole("button", { name: "Back to Kitchen" }));
+  await act(async () => { release(); await paused; });
+  expect(preview).toHaveBeenCalledTimes(4);
+  expect(screen.getByRole("header", { name: "Kitchen" })).toBeTruthy();
+});
+
+test("a slow preview does not hold a usable recipe or replace a selection", async () => {
+  const preview = jest.mocked(previewRecipeVersion);
+  let reject!: (error: Error) => void;
+  preview.mockReturnValueOnce(new Promise((_, fail) => { reject = fail; }));
+  render(<App />);
+  const open = await screen.findByRole("button", { name: "Cook from pantry" });
+  await waitFor(() => expect(open).toBeEnabled());
+  fireEvent.press(open);
+  const ready = await screen.findByRole("button", { name: "Preview Pantry bowl" });
+  expect(ready).toBeEnabled();
+  expect(screen.queryByText(/Preview unavailable/)).toBeNull();
+  expect(screen.getByText(/Checking saved recipes/)).toBeTruthy();
+  fireEvent.press(ready);
+  await screen.findByRole("button", { name: "Previewing Pantry bowl" });
+  await act(async () => { reject(new Error("delayed failure")); });
+  expect(await screen.findByText(/Preview unavailable for Pantry recipe/)).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Previewing Pantry bowl" })).toBeEnabled();
+  expect(preview).toHaveBeenCalledTimes(3);
+});
+
 test("Cook keeps successful suggestions and unsaved edits through failed, stale and empty refreshes", async () => {
   const preview = jest.mocked(previewRecipeVersion);
   const original = preview.getMockImplementation()!;
