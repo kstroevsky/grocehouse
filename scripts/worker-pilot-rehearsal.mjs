@@ -308,6 +308,15 @@ try {
   await send("/receipt-intakes/queue-quarantine", { token: outside, status: 404 });
   assert.deepEqual(await send("/pantry"), remaining);
   console.log(`PASS quarantine after ${exhausted} failures, replay and duplicate upload without new stock`);
+
+  if (process.argv.includes("--capacity")) {
+    const { rehearseTransferCapacity } = await import("./transfer-capacity.mjs");
+    await runtime.dispose();
+    runtime = start();
+    const { token } = await issueHouseholdSession(db, { householdId: "other", memberId: "outside" },
+      new Date(Date.now() + 30 * 60_000));
+    await rehearseTransferCapacity(db, runtime, (path, options) => send(path, { ...options, token }));
+  }
 } finally {
   try {
     await runtime?.dispose();

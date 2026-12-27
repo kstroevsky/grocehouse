@@ -22,7 +22,7 @@ import {
 } from "../householdTransferBackup.js";
 import { householdScopedId } from "../accessContext.js";
 import { createHouseholdTransferPendingState } from "../householdTransferPendingState.js";
-import { HOUSEHOLD_TRANSFER_MAX_MATERIALIZED_JSON_BYTES, readHouseholdTransferJson } from "../householdTransferImportJson.js";
+import { HOUSEHOLD_TRANSFER_MAX_MATERIALIZED_JSON_BYTES, readHouseholdTransferJson, StagedRetainedMediaPayload } from "../householdTransferImportJson.js";
 import { createLocalHouseholdTransferStore } from "../householdTransferStore.js";
 import { HouseholdTransferArchiveTooLargeError, type HouseholdTransferImportReader } from "../householdTransferStoreShared.js";
 
@@ -427,6 +427,64 @@ test("full transfer backup restores retained receipt bytes into a separate insta
   assert.equal(replay.insertedRecords, 0);
   assert.equal(replay.existingByTable.stocktake_observations, 1);
   assert.equal(replay.existingRecords, Object.values(decoded.recordCounts).reduce((total, count) => total + count, 0));
+});
+
+test("oversized media is rejected before emitting any archive bytes or reading originals", async context => {
+  const source = await createTestServer();
+  context.after(() => source.app.close());
+  // Only metadata is needed. The 16 distinct originals fit as raw bytes but exceed
+  // the archive limit after encoding. A reference shared by two tables counts once.
+  await source.db.query(
+    `INSERT INTO receipt_sources(id, household_id, kind, original_name, sha256, retention_state,
+       media_storage_key, media_content_type, media_size_bytes, created_at)
+     SELECT 'large-' || n, $1, 'image', 'photo.jpg', digest, 'active', 'sha256/00/' || digest, 'image/jpeg', 6363318, now()
+       FROM (SELECT n, lpad(n::text,64,'0') AS digest FROM generate_series(1,16) n) images`,
+    [legacyHouseholdId],
+  );
+  let reads = 0;
+  const store: ReceiptMediaStore = {
+    ...createLocalReceiptMediaStore(tmpdir()),
+    async *readStream() { reads++; throw new Error("unexpected original read"); },
+  };
+  const stream = () => streamHouseholdTransferBackup(
+    source.db, store, legacyHouseholdId, emptyPendingState(legacyMemberId),
+  );
+  await assert.rejects(stream().next(), (error: unknown) =>
+    error instanceof HouseholdTransferArchiveTooLargeError && /128 MiB/.test(error.message));
+  assert.equal(reads, 0);
+
+  await source.db.exec(`DELETE FROM receipt_sources WHERE id='large-16';
+    INSERT INTO stocktake_sessions(id,household_id,client_session_id,location_scope,state,created_by_member_id)
+    VALUES('session','household:legacy','client-session','pantry','open','member:legacy');
+    INSERT INTO stocktake_observations(id,household_id,session_id,client_observation_id,view_type,media_storage_key,
+      original_name,content_type,size_bytes,sha256,captured_at,created_by_member_id)
+    SELECT 'photo',household_id,'session','client-observation','overview',media_storage_key,
+      original_name,media_content_type,media_size_bytes,sha256,now(),'member:legacy' FROM receipt_sources WHERE id='large-1'`);
+  const withinLimit = stream();
+  try {
+    assert.equal((await withinLimit.next()).done, false);
+  } finally {
+    await withinLimit.return(undefined);
+  }
+
+  // Pending bytes are stored separately even when their digest matches an original.
+  const payloadJson = JSON.stringify({
+    originalName: "pending.jpg", sessionId: "pending-session:transfer", uri: "file:///receipt-sources/pending.jpg",
+  });
+  const operationId = "pending-receipt:transfer";
+  const kind = "receipt_draft_create";
+  const time = "2026-11-26T01:50:00.000Z";
+  const pending = createHouseholdTransferPendingState(legacyMemberId, [{
+    operationId, kind, payloadJson, payloadHash: pendingPayloadDigest(payloadJson),
+    eventAt: time, state: "pending", attempts: 0, lastError: null, createdAt: time,
+  }]);
+  const digest = "1".padStart(64, "0");
+  const sizeBytes = 6_363_318;
+  const bytesBase64 = new StagedRetainedMediaPayload(0, Math.ceil(sizeBytes / 3) * 4, sizeBytes, digest);
+  const withPending = streamHouseholdTransferBackup(source.db, store, legacyHouseholdId, pending, undefined,
+    [{ operationId, kind, sha256: digest, sizeBytes, bytesBase64 }]);
+  await assert.rejects(withPending.next(), HouseholdTransferArchiveTooLargeError);
+  assert.equal(reads, 0);
 });
 
 test("streamed export rejects metadata exceeding the import budget before publishing", async (context) => {

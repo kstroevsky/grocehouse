@@ -25,7 +25,7 @@ import {
   StagedRetainedMediaPayload,
   streamStagedRetainedMedia,
 } from "./householdTransferImportJson.js";
-import type { HouseholdTransferImportReader } from "./householdTransferStoreShared.js";
+import { assertTransferSizeLimit, type HouseholdTransferImportReader } from "./householdTransferStoreShared.js";
 
 const HOUSEHOLD_TRANSFER_V2_FORMAT_VERSION = 2;
 const HOUSEHOLD_TRANSFER_V3_FORMAT_VERSION = 3;
@@ -1182,7 +1182,16 @@ export async function* streamHouseholdTransferBackup(
   });
 
   const mediaReferences = await readHouseholdTransferMediaReferences(db, householdId, budget, signal);
-  yield Buffer.from(JSON.stringify(header).slice(0, -1));
+  // Lower bound only. Retained objects are already deduplicated, while pending
+  // objects are encoded separately per operation. The stores enforce the exact
+  // limit including relational rows as they stream.
+  const prefix = Buffer.from(JSON.stringify(header).slice(0, -1));
+  let minimumBytes = prefix.length;
+  for (const objects of [mediaReferences, pendingObjects]) {
+    for (const object of objects) minimumBytes += Math.ceil(object.sizeBytes / 3) * 4;
+  }
+  assertTransferSizeLimit(minimumBytes);
+  yield prefix;
   yield Buffer.from(`,"media":{"content":${JSON.stringify(HOUSEHOLD_TRANSFER_MEDIA_CONTENT)},"objects":[`);
   let first = true;
   for await (const { reference, chunks } of streamTransferMedia(mediaReferences, mediaStore, signal)) {

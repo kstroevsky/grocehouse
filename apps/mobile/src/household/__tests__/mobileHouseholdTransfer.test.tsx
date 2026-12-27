@@ -590,6 +590,25 @@ test("failed pending export upload cleans its temporary input and preserves orig
   expect([...fileSystem.__files.keys()].some((candidate) => candidate.includes("household-transfer-exports"))).toBe(false);
 });
 
+test("a size rejection releases the stale export snapshot while keeping the pending photo", async () => {
+  const checkStaged = prepareStagedExport();
+  const operation = mediaTransferPendingState().operations[0]!;
+  const uri = JSON.parse(operation.payloadJson).uri as string;
+  const bytes = Uint8Array.from([7, 8, 9]);
+  fileSystem.__files.set(uri, bytes);
+  pickDirectory.mockResolvedValueOnce(new ExpoFileSystem.Directory("file:///exports"));
+  const onAttemptChange = jest.fn(async (_attempt: HouseholdTransferImportAttempt | null) => {});
+  const rejected = new ApiRequestError("This backup exceeds the 128 MiB transfer limit.", 413);
+  finalizeExportInput.mockRejectedValueOnce(rejected);
+
+  await expect(exportHouseholdTransferArchive([operation], { previousAttempt: null, onAttemptChange }))
+    .rejects.toBe(rejected);
+  expect(onAttemptChange).toHaveBeenLastCalledWith(null);
+  expect(checkStaged().pendingOperations).toEqual([operation]);
+  expect(fileSystem.__files.get(uri)).toEqual(bytes);
+  expect(fetchExportChunk).not.toHaveBeenCalled();
+});
+
 test("interrupted media export resumes retained input and skips already uploaded chunks", async () => {
   prepareStagedExport();
   const operation = mediaTransferPendingState().operations[0]!;

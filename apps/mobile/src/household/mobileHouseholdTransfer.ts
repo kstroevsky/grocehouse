@@ -329,7 +329,9 @@ async function stageExportWithPendingMedia(
     const write = (text: string) => {
       const bytes = encoder.encode(text);
       sizeBytes += bytes.length;
-      if (sizeBytes > MAX_EXPORT_INPUT_BYTES) throw new Error("Pending export input exceeds the transfer size limit");
+      if (sizeBytes > MAX_EXPORT_INPUT_BYTES) {
+        throw new Error("Pending changes exceed the 128 MiB transfer limit. Keep the original installation and photos.");
+      }
       handle.writeBytes(bytes);
       digest.update(bytes);
     };
@@ -411,6 +413,14 @@ async function createExportWithPendingMedia(
       }
     }
     return { transfer: await finalizeHouseholdTransferExportInput(status.sessionId), fileUri: attempt.fileUri };
+  } catch (error) {
+    // A definite size rejection needs a fresh snapshot after pending work changes.
+    // Keep the durable queue, originals and any interrupted or ambiguous attempt.
+    if (recovery && error instanceof ApiRequestError && error.status === 413) {
+      await recovery.onAttemptChange(null);
+      releaseExportInput(attempt.fileUri);
+    }
+    throw error;
   } finally {
     if (!recovery) releaseExportInput(attempt.fileUri);
   }

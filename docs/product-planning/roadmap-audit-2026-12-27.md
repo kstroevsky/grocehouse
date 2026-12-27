@@ -13,6 +13,19 @@ The [staged transfer test](../../apps/api/src/household/__tests__/householdTrans
 - Sampling workerd processes every 350 ms during the full local rehearsal observed a maximum individual process RSS of 179,232 KiB. This includes runtime overhead and other scenarios. It cannot establish isolate heap usage, the true peak or hosted capacity. The sample reused a single small image. Test realistic accumulated media on the target runtime before changing limits.
 - Upgrade the receiving API first. V2–V5 imports with sessions warn updated mobile clients about missing evidence. Only a fresh export from a source that still has the records can carry them forward. Logical V1 stays frozen. No migration is needed for the format change.
 
+## V6 capacity check
+
+The [optional local rehearsal](../../scripts/transfer-capacity.mjs) ran against the bundled Worker, PostgreSQL 18 and emulated R2. The capacity household contained synthetic receipt sources with random bytes, no pending operations and no purchases. These sizes exercise media transfer independently of OCR and household ledger growth.
+
+| Scenario | Local result |
+|---|---|
+| 15 distinct originals of 6,363,318 bytes | 95,449,770 original bytes became 127,278,061 archive bytes in 243 chunks. Export took 5.000 s. The relay verified chunk and archive digests. |
+| Restore after removing the synthetic source rows and objects | Finalization took 14.762 s. All 15 rows were inserted and every recovered object matched its original size and SHA-256. These timings exclude the relay. The mobile request timeout is 20 s per call. |
+| 16 originals | Base64 alone needs 135,750,784 bytes. The rejection and staging cleanup check took 10.607 s before the early size check and 0.535 s afterward. Both returned HTTP 413 with no extra staged keys. A regression test verifies rejection before the first byte or retained read, shared references counted once, and pending objects counted separately. |
+| Memory | At 350 ms sampling intervals, maximum observed local workerd process RSS reached 458,448 KiB during export, 561,280 KiB during restore and 661,824 KiB over the whole run. The process also runs the emulator and storage. RSS cannot isolate Worker heap usage or establish a hosted limit. |
+
+Keep the 128 MiB limit. Verify server request duration, isolate memory, accumulated household metadata and real mobile transfer on the target deployment. A household above the limit still needs the paired database and original media recovery set. An older archive or a smaller partial export cannot replace it.
+
 ## Original V5 reproduction
 
 **Fail.** I streamed a V5 archive from an isolated PGlite household and restored it into a second installation with a separate media store. The source had an open stocktake, one retained observation and two photo proposals for the same overlap group. The normal found-item route accepted a two-piece Beans count against the first proposal. No stocktake was applied.
