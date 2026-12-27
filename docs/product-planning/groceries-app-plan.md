@@ -131,6 +131,14 @@ The next engineering package closes demonstrated gaps in existing workflows befo
 
 Authenticated local Worker export/import requests returned 404 during the audit. The Worker now supplies an R2-backed transfer store, and the 8 December local workerd rehearsal verifies persistence across runtime restart, tenant isolation, concurrent conflicts, digest checks and retained-media streaming. The staged transfer implementation streams snapshot rows and media, and mobile stages pending-media uploads and restores pending media from archive ranges. The complete hosted workflow still needs realistic accumulated-history capacity and peak-memory measurements, live infrastructure and physical-device acceptance. The existing 128 MiB archive cap is a separate local constraint: sixteen 6,363,318-byte images exceed it in base64 alone. Treat hosted transfer, retention provenance, capacity and memory as one design/verification package.
 
+### Household sync and pilot readiness · 27 December 2026
+
+Explicit sync and recovery now distinguish pending or in-flight changes, failed changes and a household refresh that could not finish. An older response cannot authorize removal of a failed change. The local queue checks the reviewed operation again inside the deletion transaction. The [sync guide](../API_AND_SYNC.md) describes the client-only change. No migration or new server endpoint is required.
+
+Local verification passed on disposable data using `pnpm worker:rehearse`, `node scripts/transfer-r2-rehearsal.mjs`, `pnpm db:recovery:verify` and `pnpm db:recovery:verify:pglite`. These checks covered authenticated restart and isolation, concurrent cooking replay, stale stock rejection, session revocation, transfer digest and isolation, queue recovery and quarantine, and recovery with missing or corrupt media.
+
+The independent pilot remains open. The [Worker configuration](../../apps/api/wrangler.jsonc) still has a placeholder Hyperdrive ID. Verify a real binding with query caching disabled, the intended compatibility date, both R2 buckets and the queue chain on the authorized HTTPS deployment. Then measure accumulated-history transfer capacity and memory and complete household acceptance. The [local rehearsal](../../README.md#local-worker-rehearsal) does not establish those results.
+
 ### Technical research and decision records
 
 For each topic, inspect current code first, reuse the analyzed apps as evidence, then consult current official documentation for the relevant versions and services. Record source dates, candidate configuration, reproducible commands, raw results, cost assumptions, selected approach, rejected alternatives and reasons, compatibility/migration effects, and remaining product choices. Use actual household data with appropriate test redaction. A documented provider capability is a hypothesis until the normal app path demonstrates the required behavior. Avoid repeating the broad comparator campaign.

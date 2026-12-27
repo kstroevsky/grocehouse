@@ -14,7 +14,7 @@ import { createQueuedChangesWorkflow } from "./queuedChangesWorkflow";
 export interface MobileQueuedChangesData {
   unresolvedRows(): Promise<OutboxRow[]>;
   enqueueOperation(operation: Parameters<typeof enqueueOperation>[2]): Promise<OutboxRow>;
-  discardFailedOperation(operationId: string): Promise<void>;
+  discardFailedOperation(operationId: string, expected: OutboxRow): Promise<void>;
   receiptSourceOwned(uri: string): Promise<boolean>;
 }
 
@@ -22,11 +22,11 @@ export interface MobileQueuedChangesState {
   runBusy(work: () => Promise<void>): Promise<boolean>;
   replayQueuedOperations(): Promise<{ succeeded: number; failed: number }>;
   refreshLocal(): Promise<void>;
-  refreshRemote(): Promise<void>;
-  refreshHouseholdPantry(): Promise<void>;
+  refreshRemote(mode?: "current"): Promise<void>;
+  refreshHouseholdPantry(mode?: "current"): Promise<void>;
   releaseReceiptSource(uri: string): void;
   releaseRecoveryPhotoSource(uri: string): void;
-  synchronizeHouseholdState(): Promise<{ succeeded: number; failed: number }>;
+  synchronizeHouseholdState(mode?: "current"): Promise<{ succeeded: number; failed: number }>;
   nextOperationId(prefix: string): string;
   setMessage(message: string): void;
 }
@@ -92,7 +92,7 @@ export function createMobileQueuedChangesActions(
   return createMobileQueuedChangesActionsFromBindings({
     unresolvedRows: () => unresolvedOutbox(database, access),
     enqueueOperation: (operation) => enqueueOperation(database, access, operation),
-    discardFailedOperation: (operationId) => discardFailedOperation(database, access, operationId),
+    discardFailedOperation: (operationId, expected) => discardFailedOperation(database, access, operationId, expected),
     receiptSourceOwned: (uri) => receiptSourceOwned(database, access, uri),
   }, state);
 }

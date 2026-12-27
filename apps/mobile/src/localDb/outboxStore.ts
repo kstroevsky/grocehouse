@@ -578,10 +578,15 @@ export async function discardFailedOperation(
   db: SQLiteDatabase,
   access: AccessContext,
   operationId: string,
+  expected?: Pick<OutboxRow, "kind" | "payload_hash" | "attempts">,
 ): Promise<void> {
   await db.withExclusiveTransactionAsync(async (transaction) => {
     const row = await outboxOperation(transaction, access, operationId);
     if (!row || row.state !== "failed") throw new Error(`Failed operation ${operationId} is no longer available for recovery`);
+    if (row.kind === "confirm_purchase") throw new Error("Use receipt confirmation recovery for this change.");
+    if (expected && (row.kind !== expected.kind || row.payload_hash !== expected.payload_hash || row.attempts !== expected.attempts)) {
+      throw new Error("The queued operation was updated. Review it again before discarding.");
+    }
     if (row.kind === "receipt_manual_intake_recover") {
       // A malformed local command can be discarded, but the original intake
       // must remain recoverable in case a previous request committed remotely.

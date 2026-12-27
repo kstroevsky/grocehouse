@@ -27,11 +27,11 @@ function runtime(overrides: Partial<QueuedChangesActionsRuntime> = {}) {
     workflow: {
       retryQueuedChanges: async () => {
         calls.push("retry");
-        return { recovered: 1, failed: 0 };
+        return { recovered: 1, failed: 0, pending: 0, refreshed: true };
       },
       discardFailedQueuedChange: async () => {
         calls.push("discard");
-        return { status: "discarded", recovered: 0 };
+        return { status: "discarded", recovered: 0, failed: 0, pending: 0, refreshed: true };
       },
       syncHouseholdNow: async () => {
         calls.push("sync");
@@ -54,10 +54,10 @@ test("retry preserves recovered and failed queued-change messages", async () => 
   const failed = runtime();
   failed.runtime.workflow = {
     ...failed.runtime.workflow,
-    retryQueuedChanges: async () => ({ recovered: 2, failed: 3 }),
+    retryQueuedChanges: async () => ({ recovered: 2, failed: 3, pending: 0, refreshed: true }),
   };
   await createQueuedChangesActions(failed.runtime).retryQueuedChanges();
-  assert.deepEqual(failed.calls, ["busy", "message:Recovered 2 · 3 failed changes still need review"]);
+  assert.deepEqual(failed.calls, ["busy", "message:Recovered 2 queued changes · 3 failed changes still need review"]);
 });
 
 test("discard preserves protected failures and recovery wording", async () => {
@@ -80,7 +80,7 @@ test("discard preserves protected failures and recovery wording", async () => {
   const recovered = runtime();
   recovered.runtime.workflow = {
     ...recovered.runtime.workflow,
-    discardFailedQueuedChange: async () => ({ status: "discarded", recovered: 2 }),
+    discardFailedQueuedChange: async () => ({ status: "discarded", recovered: 2, failed: 0, pending: 0, refreshed: true }),
   };
   await createQueuedChangesActions(recovered.runtime).discardFailedQueuedChange(row("freshness_assessment"));
   assert.deepEqual(recovered.calls, [
@@ -96,7 +96,7 @@ test("manual sync preserves failed, pending, and fully-synced messages", async (
     syncHouseholdNow: async () => ({ failed: 1, pending: 4 }),
   };
   await createQueuedChangesActions(failed.runtime).syncHouseholdNow();
-  assert.deepEqual(failed.calls, ["busy", "message:Household refreshed · 1 failed change still need review"]);
+  assert.deepEqual(failed.calls, ["busy", "message:Household refreshed · 1 failed change still needs review · 4 changes still queued"]);
 
   const pending = runtime();
   pending.runtime.workflow = {

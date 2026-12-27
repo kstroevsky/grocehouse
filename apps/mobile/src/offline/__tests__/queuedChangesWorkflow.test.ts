@@ -83,8 +83,8 @@ test("retry replays first, refreshes local state, counts durable failures and to
 
   const result = await createQueuedChangesWorkflow(runtime).retryQueuedChanges();
 
-  assert.deepEqual(result, { recovered: 2, failed: 1 });
-  assert.deepEqual(events, ["replay", "refreshLocal", "unresolved", "refreshRemote"]);
+  assert.deepEqual(result, { recovered: 2, failed: 1, pending: 1, refreshed: false });
+  assert.deepEqual(events, ["replay", "refreshLocal", "refreshRemote", "unresolved"]);
 });
 
 test("receipt confirmation failures remain protected from generic discard", async () => {
@@ -109,7 +109,7 @@ test("discard refreshes authoritative pantry before removal and can recover foll
     row("consume-1", "failed", "consume"),
   );
 
-  assert.deepEqual(result, { status: "discarded", recovered: 2 });
+  assert.deepEqual(result, { status: "discarded", recovered: 2, failed: 0, pending: 0, refreshed: false });
   assert.deepEqual(events, [
     "refreshHouseholdPantry",
     "discard:consume-1",
@@ -117,6 +117,7 @@ test("discard refreshes authoritative pantry before removal and can recover foll
     "replay",
     "refreshLocal",
     "refreshRemote",
+    "unresolved",
   ]);
 });
 
@@ -132,4 +133,15 @@ test("manual sync reports durable failed and pending counts after synchronizatio
 
   assert.deepEqual(result, { failed: 2, pending: 1 });
   assert.deepEqual(events, ["synchronize", "unresolved"]);
+});
+
+test("failed or superseded pantry refresh prevents discard and all follow-up work", async () => {
+  const { events, runtime } = makeRuntime();
+  runtime.refreshHouseholdPantry = async mode => {
+    assert.equal(mode, "current");
+    events.push("refresh");
+    throw new Error("superseded");
+  };
+  await assert.rejects(createQueuedChangesWorkflow(runtime).discardFailedQueuedChange(row("discard", "failed")), /superseded/);
+  assert.deepEqual(events, ["refresh"]);
 });

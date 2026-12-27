@@ -2255,8 +2255,8 @@ test("discarding failed media operations removes durable rows before releasing r
     const actions = createMobileQueuedChangesActionsFromBindings({
       unresolvedRows: async () => [],
       enqueueOperation: async () => { throw new Error("unexpected telemetry enqueue"); },
-      discardFailedOperation: async (operationId) => {
-        await discardFailedOperation(testDatabase.database, access, operationId);
+      discardFailedOperation: async (operationId, reviewed) => {
+        await discardFailedOperation(testDatabase.database, access, operationId, reviewed);
         assert.equal(await outboxOperation(testDatabase.database, access, operationId), null);
         durableDiscards.add(operationId);
       },
@@ -2297,6 +2297,9 @@ test("discarding failed media operations removes durable rows before releasing r
 
       const releaseCountBeforeDiscard = releases.length;
       currentOperationId = media.operationId;
+      await assert.rejects(actions.discardFailedQueuedChange({ ...failed, attempts: failed.attempts - 1 }), /Review it again/);
+      assert.equal(releases.length, releaseCountBeforeDiscard);
+      assert.equal((await outboxOperation(testDatabase.database, access, media.operationId))?.state, "failed");
       await actions.discardFailedQueuedChange(failed);
       assert.equal(await outboxOperation(testDatabase.database, access, media.operationId), null);
       assert.equal(releases.length, releaseCountBeforeDiscard + 1);
