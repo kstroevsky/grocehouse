@@ -105,6 +105,14 @@ export function createHouseholdSyncWorkflow<
     return householdStateMutationGeneration(runtime.refreshTail);
   }
 
+  // Background reads yield to newer writes. A skipped read cannot authorize
+  // a discard or confirm a user-requested sync.
+  function superseded(generation: number, mode?: "current") {
+    if (generation === mutationGeneration()) return false;
+    if (mode === "current") throw new Error("Household data changed during refresh. Please try again.");
+    return true;
+  }
+
   async function requestRevision(
     readRevision: () => Promise<string | undefined>,
   ): Promise<{ generation: number; revision: string | undefined }> {
@@ -128,7 +136,7 @@ export function createHouseholdSyncWorkflow<
       runtime.setSchema(await runtime.schemaVersion());
       const queued = await runtime.unresolvedOutbox();
       const failed = queued.filter((item) => item.state === "failed");
-      runtime.setPending(queued.filter((item) => item.state === "pending").length);
+      runtime.setPending(queued.length - failed.length);
       runtime.setFailedQueued(failed.length);
       runtime.setFailedOperations(failed);
       runtime.setPantry(projectPendingPantryMutations(await runtime.readPantryCache(), queued));
@@ -174,11 +182,11 @@ export function createHouseholdSyncWorkflow<
     });
   }
 
-  async function refreshHouseholdPantry(): Promise<void> {
+  async function refreshHouseholdPantry(mode?: "current"): Promise<void> {
     const request = await requestRevision(runtime.householdSyncRevision);
     const pantrySync = await runtime.fetchHouseholdPantrySync(request.revision);
     await serialize(async () => {
-      if (request.generation !== mutationGeneration()) return;
+      if (superseded(request.generation, mode)) return;
       if (pantrySync.changed) {
         if (!pantrySync.pantry) throw new Error("Household sync response omitted changed pantry data");
         beginMutation();
@@ -189,11 +197,11 @@ export function createHouseholdSyncWorkflow<
     });
   }
 
-  async function refreshRemote(): Promise<void> {
+  async function refreshRemote(mode?: "current"): Promise<void> {
     const request = await requestRevision(runtime.householdSnapshotRevision);
     const synced = await runtime.fetchHouseholdSnapshot(request.revision);
     await serialize(async () => {
-      if (request.generation !== mutationGeneration()) return;
+      if (superseded(request.generation, mode)) return;
       let snapshot = synced.snapshot;
       if (synced.changed) {
         if (!snapshot) throw new Error("Household snapshot response omitted changed data");
@@ -219,10 +227,10 @@ export function createHouseholdSyncWorkflow<
     });
   }
 
-  async function synchronize(): Promise<{ succeeded: number; failed: number }> {
+  async function synchronize(mode?: "current"): Promise<{ succeeded: number; failed: number }> {
     const replay = await runtime.replayQueuedOperations();
     await refreshLocal();
-    await refreshRemote();
+    await refreshRemote(mode);
     return replay;
   }
 

@@ -343,6 +343,7 @@ test("Worker API preserves health and readiness payloads", async (context) => {
 
   const ready = await app.fetch(new Request("https://worker.example/ready"));
   assert.equal(ready.status, 200);
+  assert.equal(ready.headers.get("cache-control"), "no-store");
   assert.deepEqual(await ready.json(), {
     status: "ready",
     service: "groceries-api",
@@ -376,6 +377,7 @@ test("Worker readiness stays privacy-safe when the database is unavailable", asy
 
   const ready = await app.fetch(new Request("https://worker.example/ready"));
   assert.equal(ready.status, 503);
+  assert.equal(ready.headers.get("cache-control"), "no-store");
   const body = await ready.text();
   assert.deepEqual(JSON.parse(body), {
     status: "unavailable",
