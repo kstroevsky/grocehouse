@@ -66,6 +66,7 @@ export interface HouseholdTransferPendingMediaDescriptor {
 export interface HouseholdTransferImportResult {
   insertedRecords: number;
   existingRecords: number;
+  legacyStocktakeEvidenceMissing?: true;
   pendingState?: HouseholdTransferPendingState | null;
   pendingMedia?: HouseholdTransferPendingMediaDescriptor[];
 }

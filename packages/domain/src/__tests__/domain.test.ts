@@ -167,3 +167,17 @@ test("consume and undo are represented as explicit movements", () => {
   assert.equal(reversal.kind, "reversal");
   assert.equal(reversal.reversesMovementId, consumed.movement.id);
 });
+
+test("duplicate produce lines keep their own paid basis while basket discounts and deposit returns stay separate", () => {
+  const draft = structuredClone(weighted);
+  draft.lines.push({ ...draft.lines[0]!, id: "apple-2", sequence: 5 },
+    { id: "return", sequence: 6, rawText: "PFAND RETOUR", role: "deposit", paidAmount: eur(-25) });
+  draft.printedTotal = eur(534);
+  const ledger = createLedger();
+  const result = confirmPurchase({ operationId: "basket-repeat", draft }, ledger);
+  assert.deepEqual(result.prices.map(row => row.paid.minor), [149, 249, 149]);
+  assert.deepEqual(result.lots.map(lot => lot.acquired.value), [426, 1, 426]);
+  assert.equal(new Set(result.prices.map(row => row.purchaseLineId)).size, 3);
+  assert.deepEqual(result.purchase.lines.map(line => line.paidAmount.minor), [149, 249, -13, 25, 149, -25]);
+  assert.equal(confirmPurchase({ operationId: "basket-repeat", draft }, ledger), result);
+});

@@ -98,7 +98,7 @@ export interface P1RouteDependencies {
   stocktakePhotoAnalyzer?: StocktakePhotoAnalyzer;
   lookupExactOpenFoodFactsProduct?: typeof lookupExactOpenFoodFactsProduct;
   searchOpenFoodFactsProducts?: typeof import("./products/productData.js").searchOpenFoodFactsProducts;
-  processingOwner: string;
+  processingOwner: string | (() => string);
   fixtureReceipts?: Readonly<Record<"edeka" | "kaufland", ReceiptDraft>>;
 }
 

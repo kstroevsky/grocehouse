@@ -1,0 +1,102 @@
+# Grocehouse roadmap audit · 27 December 2026
+
+**Decision · continue pre-beta engineering. The V6 repair passes locally. Verify hosted capacity and target devices before relying on household transfer.** The app supports the purchase → pantry → cooking → meal → Shopping loop. The November reviewed-write milestone remains closed. The independent household pilot, measured receipt usefulness and first release remain open.
+
+Scope reviewed at `77c7dc0` on `refactor/backend-technological-shift`, plus the [CI correction](../../scripts/postgres-concurrency.sh) in `4d473f4`. At the application checkpoint the checkout was 94 commits ahead of its local tracking ref. No fresh remote comparison, hosted CI run or deployment is implied. The assessment uses the [17-area feature matrix](groceries-app-feature-status-matrix.md), [delivery gates](groceries-app-plan.md#current-delivery-and-evidence-gates), [architecture](own-app-architecture.md), [overview](own-app-architecture-review.md) and the backend remediation, Android OCR, Kitchen and Product Intelligence handoffs. Earlier dated device and benchmark reports are historical evidence. Phone, household and new OCR dataset trials remain deferred.
+
+## Follow-up · V6 local verification
+
+The [staged transfer test](../../apps/api/src/household/__tests__/householdTransferTransport.test.ts) failed against the V5 writer on both targets. The original fresh-installation reproduction now restores one open session, one photo, one reviewed find, two proposals and zero movements. Both installations reject the second overlapping count with HTTP 409.
+
+- PGlite and PostgreSQL 18 targets passed staged V6 import, including recovery after an older import, conflict rollback and repeat import. The streamed bytes matched the in-memory export. Tests include a removed historical item without a binding, a shared product referenced only by finds, an unrelated household, invalid references, inconsistent counts and conflicting group assignments. Applying twice left one movement of two pieces.
+- The [local Worker rehearsal](../../scripts/worker-pilot-rehearsal.mjs) used a disposable PostgreSQL database and emulated R2. The 724,469-byte sample spanned two chunks. A restart after chunk one preserved progress. Finalization restored 8,192 proposal bindings and one find. A second finalization inserted zero rows. The overlapping count returned 409. The separate R2 rehearsal passed digest, retry and isolation checks.
+- Sampling workerd processes every 350 ms during the full local rehearsal observed a maximum individual process RSS of 179,232 KiB. This includes runtime overhead and other scenarios. It cannot establish isolate heap usage, the true peak or hosted capacity. The sample reused a single small image. Test realistic accumulated media on the target runtime before changing limits.
+- Upgrade the receiving API first. V2–V5 imports with sessions warn updated mobile clients about missing evidence. Only a fresh export from a source that still has the records can carry them forward. Logical V1 stays frozen. No migration is needed for the format change.
+
+## Hosted readiness follow-up
+
+A read-only Wrangler check on 27 December found an authenticated session. The configured pilot Worker was absent in the connected account. The inventory returned no matching pilot buckets or queues, and the checked-in Hyperdrive ID remains a placeholder. Recheck the intended account before provisioning. The plan requires PostgreSQL and leaves the provider open.
+
+The local bundle previously returned a 500 with the disposable database name when connection establishment failed. The [Worker rehearsal](../../scripts/worker-pilot-rehearsal.mjs) now checks an unreachable database name, a protected request during the outage, bodyless HEAD responses, a missing migration and subsequent recovery. The [monitoring endpoints](../../README.md#local-worker-rehearsal) distinguish process health from database readiness. Actual hosted routing, database pooling, cache policy, R2 and queue behavior still require verification.
+
+### Transaction pooling
+
+The [optional pool rehearsal](../../scripts/worker-transaction-pool.mjs) used PostgreSQL 18 and PgBouncer 1.26.1 with two server connections. It forces [session reset after each transaction](https://www.pgbouncer.org/config.html#server_reset_query_always). A holdable cursor yielded a row inside a transaction and failed with PostgreSQL code `34000` after commit. This checks that the test can detect reliance on session state. The Worker login could neither create permanent tables in the public schema nor update migration records. Revoking its read access to migration records made readiness return 503. Restoring access returned readiness to 200.
+
+The bundled Worker passed authenticated intake, restart, concurrent cooking, V6 review transfer and replay, duplicate protection, session revocation and queue recovery under these conditions. Keep migration access separate from runtime access. Streaming export needs temporary table access. Check the same flows with the intended [Hyperdrive transaction pool](https://developers.cloudflare.com/hyperdrive/concepts/connection-pooling/) before household use. The local reset policy deliberately stresses session assumptions and does not model hosted latency, query caching or provider limits.
+
+## V6 capacity check
+
+The [optional local rehearsal](../../scripts/transfer-capacity.mjs) ran against the bundled Worker, PostgreSQL 18 and emulated R2. The capacity household contained synthetic receipt sources with random bytes, no pending operations and no purchases. These sizes exercise media transfer independently of OCR and household ledger growth.
+
+| Scenario | Local result |
+|---|---|
+| 15 distinct originals of 6,363,318 bytes | 95,449,770 original bytes became 127,278,061 archive bytes in 243 chunks. Export took 5.000 s. The relay verified chunk and archive digests. |
+| Restore after removing the synthetic source rows and objects | Finalization took 14.762 s. All 15 rows were inserted and every recovered object matched its original size and SHA-256. These timings exclude the relay. The mobile request timeout is 20 s per call. |
+| 16 originals | Base64 alone needs 135,750,784 bytes. The rejection and staging cleanup check took 10.607 s before the early size check and 0.535 s afterward. Both returned HTTP 413 with no extra staged keys. A regression test verifies rejection before the first byte or retained read, shared references counted once, and pending objects counted separately. |
+| Memory | At 350 ms sampling intervals, maximum observed local workerd process RSS reached 458,448 KiB during export, 561,280 KiB during restore and 661,824 KiB over the whole run. The process also runs the emulator and storage. RSS cannot isolate Worker heap usage or establish a hosted limit. |
+
+The pooled repeat with `pnpm worker:rehearse --pooled --capacity` transferred 127,278,057 bytes in 243 chunks and restored all 95,449,770 original bytes. Export took 2.437 s, finalization 6.476 s and the oversize rejection and cleanup check 0.590 s. The runs were independent local samples. They do not establish a performance advantage from pooling.
+
+Keep the 128 MiB limit. Verify server request duration, isolate memory, accumulated household metadata and real mobile transfer on the target deployment. A household above the limit still needs the paired database and original media recovery set. An older archive or a smaller partial export cannot replace it.
+
+## Original V5 reproduction
+
+**Fail.** I streamed a V5 archive from an isolated PGlite household and restored it into a second installation with a separate media store. The source had an open stocktake, one retained observation and two photo proposals for the same overlap group. The normal found-item route accepted a two-piece Beans count against the first proposal. No stocktake was applied.
+
+| Check | Source | Fresh restore |
+|---|---:|---:|
+| Stocktake sessions | 1 | 1 |
+| Observations | 1 | 1 |
+| Reviewed found items | 1 | 0 |
+| Proposal-to-overlap records | 2 | 0 |
+| Stock movements before the second request | 0 | 0 |
+| Submit the other proposal without a client-supplied group | HTTP 409 | HTTP 200 |
+
+This proves loss of reviewed work and different duplicate protection. It does **not** show a duplicate inventory movement. The [stocktake reader](../../apps/api/src/inventory/stocktakeRead.ts) needs found items and the [write route](../../apps/api/src/routes/inventory/stocktakeRoutes.ts) resolves overlap membership from the saved proposals. Photo bytes cannot recreate those decisions. Until repaired, retain the original installation and a verified paired database/media recovery set. Do not rely on V5 alone to move or retire a household with this evidence.
+
+I compared the 45 application tables in a migrated disposable PostgreSQL 18 database with the 39 [frozen logical V1 tables](../../apps/api/src/household/householdBackupV1Schema.ts). [V5](../../apps/api/src/household/householdTransferBackup.ts) adds stocktake observations. Of the five remaining tables, sessions and external lookup caches should stay out. Public price observations are separate from paid history and require an explicit retention/portability decision. Neither [found items](../../apps/api/db/migrations/029_stocktake_found_items.sql) nor [photo proposal bindings](../../apps/api/db/migrations/031_stocktake_photo_proposal_provenance.sql) are in the V5 archive. The extra live column on V1 tables, enrichment ownership, already has a [provider-specific restore rule](../../apps/api/src/household/householdBackup.ts). Table coverage alone cannot prove semantic fidelity.
+
+### Acceptance criteria from the audit
+
+1. Turn the reproduction into a failing integration test. Include two households, a found-only linked product, an active item, a removed item, an overlap group and an older item with no group. Test the actual streamed route and the in-memory exporter.
+2. Keep V1 frozen. Extend the versioned transfer contract for both tables, including counts, stable keys, scoped product dependencies and the original evidence links. Reject lost or foreign session, observation and product references. Preserve the [active overlap constraint](../../apps/api/db/migrations/030_stocktake_found_overlap_groups.sql). Do not reconstruct missing rows from photographs.
+3. Validate before effects. Restore atomically in dependency order, detect conflicting destination rows, make identical import a no-op, and retain prior archive readers. A legacy archive cannot establish whether these records ever existed. Make that limitation visible. Upgrade readers before writers, including mobile validation and pending replay.
+4. Check PGlite, PostgreSQL 18 and local Worker/R2. Require the same visible draft, 409 for the second proposal, zero ledger effects on import, one set of effects after explicit Apply and no duplicates on replay. Exercise interruption, resume, digest mismatch, rollback and a second import. Repeat size and memory checks with the extra rows.
+
+## Roadmap position by feature
+
+| Matrix | Current implementation and evidence | Remaining decision or verification |
+|---|---|---|
+| 1–2 · Foundation and UX | [Mobile shell](../../apps/mobile/App.tsx), scoped SQLite and Fastify services. Android is the tracked native target. | Test ordinary navigation and correction effort with both members. No iOS native acceptance. |
+| 3–5 · Intake, OCR and review | Durable intake, partial confirmation, manual recovery, retry and duplicate review. Android ML Kit observation submission is opt-in. The [writer](../../apps/mobile/src/receipts/intake/createNativeReceiptSubmission.ts) emits v20 and [readers](../../packages/contracts/src/receiptOcr.ts) accept 1–20. Node macOS Vision is a distinct host path. | Complete original-versus-derivative provenance for supported sources. Keep PDF, sharing, multipart receipt lineage and retailer ingestion separate from single-photo recovery. Do not infer native iOS Vision from macOS results. |
+| 6–8 · Product Intelligence | [Identity](../../apps/api/src/products/productAliases.ts), [migration 033](../../apps/api/db/migrations/033_global_gtin_identity.sql), package review, household USDA references, scoped label facts, [nutrient decisions](../../apps/api/src/products/nutritionEvidence.ts) and guarded corrections. Keenable results are references only. | Verify real variant, market, reformulation and provider rights. Complete wider barcode/GS1 evidence when justified. Stage 4 is experimental and Stage 5 household evaluation remains open. |
+| 9 · Accounting and prices | [History](../../apps/mobile/src/screens/historyScreen.tsx) compares paid prices with source lines, checks confirmed sums and filters comparable increases. [Statistics](../../apps/mobile/src/statistics/statisticsOverview.tsx) compares completed months. | Validate usefulness on accumulated history. Read-only checks cover selected records. Advanced coupon attribution, returns, FX and promotion analysis remain separate work. |
+| 10–11 · Inventory and freshness | Lot movements, undo, typed date clarification, location and multi-view stocktake are implemented. The [Kitchen record](groceries-app-feature-status-matrix.md#kitchen-implementation-update--2026-12-26) distinguishes local device checks from household use. | Verify V6 on the target installation. Measure drift, overlap, actual shelf changes and extra views required. |
+| 12 · Sync | [Queue recovery](../../apps/mobile/src/offline/queuedChangesWorkflow.ts) reports pending, sending and failed changes. [SQLite discard](../../apps/mobile/src/localDb/outboxStore.ts) protects confirmations and rechecks the reviewed operation. | Exercise independent network loss, access changes and client upgrades. Manual product edits are online only. |
+| 13 · Kitchen and cooking | Stock-aware previews, guarded lot draws, saved recipes, active dishes, assigned meals, closure and [batch evidence](../../apps/api/src/preparations/preparationEvidence.ts). Local recipe benchmarking used 30 generated recipes and 66 lots. | Kitchen steps 1–4 have implementation evidence. Step 5 still needs real dinner choices, corrections, time to choose and reconciliation. |
+| 14 · Shopping | Explicit, minimum, depletion and recipe origins. [Cost estimates](../../apps/mobile/src/shopping/shoppingCost.ts) explain unsupported rows. [Suggestion controls](../../apps/mobile/src/shopping/shoppingSuggestions.tsx) last for one screen visit. | Confirm household value, coverage and duplicate handling. Persistent preferences, opt-in reminders and meal-plan generation remain later decisions. |
+| 15 · Access and privacy | Bearer sessions, scoped storage and revocation. [Worker bindings](../../apps/api/src/cloudflareWorker.ts) require authenticated access. Offline cold start is an independent Android opt-in. | Hosted expiry and revocation, provider consent and original retention, operational support, onboarding and member management before friends beta. |
+| 16 · Portability and adapters | Database/media recovery and supported staged archive cases have local evidence. The V5 counterexample passes under V6 locally. | Capacity, real hosted storage and physical pending-work transfer. Grocy remains optional. |
+| 17 · Evaluation | [Corpus manifest](../../packages/testing/fixtures/p2-corpus.manifest.json) contains three development receipts. [Extraction records](../../packages/testing/fixtures/p2-extraction.runs.json) contain six entries across those three. [Matching runs](../../packages/testing/fixtures/p2-corpus.runs.json) is empty. | Zero held-out receipts and zero completed held-out runs. The gate remains 25–40 independently labelled receipts across 3–4 real retailer scopes. Neither package crops nor development extraction records count. |
+
+The [first panel run](package-panel-mi-a3-2026-12-26.md) and [second run](package-panel-mi-a3-2026-12-27.md) explain why manual entry stays primary. The later Mi A3 run offered six values on three of 223 crops. Only one value was outside development. The two-phone Product Intelligence check used authenticated shell requests. It did not exercise the camera or the two app interfaces. Keep further OCR tuning deferred until a user-effort comparison is possible.
+
+## Independent operation and release order
+
+1. **Before transfer acceptance**, use V6 on both installations and verify the restored review before Apply. Keep the 128 MiB cap visible. Sixteen 6,363,318-byte images require 135,750,784 base64 bytes before JSON, beyond 134,217,728 bytes. Test realistic accumulated history, peak memory and retained-original recovery before changing the cap.
+2. **Before a hosted household pilot**, use the [local Worker rehearsal](../../README.md#local-worker-rehearsal) as the checklist. The [Worker entry](../../apps/api/src/workerEntry.ts) shares a ready Fastify router and binds a database context per request. The [transfer producer](../../apps/api/src/household/householdTransferBackup.ts) consumes snapshot cursors in a transaction. Local emulation cannot settle actual connection pooling, CPU, peak memory or latency. The [configuration](../../apps/api/wrangler.jsonc) still has a placeholder Hyperdrive ID. Verify cache-disabled reads after writes, auth, migration readiness, both R2 buckets, [queue recovery](../runbooks/receipt-extraction-queue-recovery.md), transfer and restore on the authorized HTTPS endpoint. Test the actual deployed compatibility date.
+3. **Keep hosting, database and inference separate.** The remediation proposal chose Neon as an initial managed PostgreSQL candidate. The code requires compatible PostgreSQL, not a Neon SDK. A managed pilot still needs an origin and verified pool behavior. Track database compute/storage and connections, Worker CPU/requests, queue retries, R2 retained bytes/operations and inference calls separately. No current hosted usage or cost threshold was measured. Keep free-tier eligibility unconfirmed until measured loads can be compared with the chosen providers’ quotas. Do not buy inference or add a vector database on the basis of this audit.
+4. **When the household trial resumes**, run one real shop through review, pantry, dinner, meal and Shopping with two authenticated members. Check stock, prices and meal attribution independently after a lost response and restart. Compare recurring effort to manual entry. Keep full held-out scoring separate. Verify transfer on another installation before inviting friends.
+5. **Before sharing this branch**, review the 94-commit starting delta against fresh upstream references and isolate coherent changes while preserving author and dates. The audit did not fetch, rebase, split, push or deploy. Do not treat local passes as remote CI or release approval.
+
+## Verification ledger
+
+| Evidence | Result and boundary |
+|---|---|
+| This audit · static inspection | Checked all four planning documents, the three implementation handoffs and original remediation checklist, tracked sources, manifest counts and migration/table coverage. No scorer, phone or dataset reruns. |
+| This audit · manual correction concurrency | Reproduced a missing PostgreSQL case with a misleading zero skips. Added the dedicated target to [the CI runner](../../scripts/postgres-concurrency.sh) and made the [test](../../apps/api/src/products/__tests__/manualProductFields.test.ts) report its missing URL explicitly. With no URL, one PGlite pass and one explicit skip. All 11 distinct API test database environment keys are now exported. |
+| This audit · disposable PostgreSQL 18.7 | Used the runner's setup and a focused selection of client, Hyperdrive adapter, migration, sync and manual-edit tests. 54 passed, zero skipped. This was not the full PostgreSQL job or a live Hyperdrive connection. |
+| This audit · portable stocktake | The separate V5 PGlite round-trip assertion failed as recorded above. The passing suite did not cover this case. |
+| This audit · workspace | Recursive type checking and dependency boundaries passed. |
+| Prior local evidence | [27 December checkpoint](groceries-app-plan.md#household-sync-and-pilot-readiness--27-december-2026) records local Worker, transfer-store and paired restore rehearsals. No hosted deployment was performed. |

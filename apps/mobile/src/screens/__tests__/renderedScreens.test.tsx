@@ -136,7 +136,11 @@ function recipeSuggestionPreview(
         available: { value: missing === null ? 0 : 2 - missing, unit: "piece" },
         missing: missing === null ? null : { value: missing, unit: "piece" },
         status: missing === null ? "incomplete" : "exact",
-        candidateLots: [],
+        candidateLots: missing === 0 ? [{
+          lotId: "lot-1",
+          remaining: { value: 2, unit: "piece", dimension: "count" },
+          conversion: { status: "exact", input: { value: 2, unit: "piece" }, output: { value: 2, unit: "piece" }, path: [] },
+        }] : [],
         conversionGapLotIds: missing === null ? ["lot-unresolved"] : [],
       }],
     },
@@ -422,7 +426,11 @@ test("cook saves a pantry recipe and renders stock-aware preview evidence", () =
               available: { value: 2, unit: "piece" },
               missing: { value: 0, unit: "piece" },
               status: "exact",
-              candidateLots: [],
+              candidateLots: [{
+                lotId: "lot-1",
+                remaining: { value: 2, unit: "piece", dimension: "count" },
+                conversion: { status: "exact", input: { value: 2, unit: "piece" }, output: { value: 2, unit: "piece" }, path: [] },
+              }],
               conversionGapLotIds: [],
             },
             {
@@ -995,9 +1003,9 @@ test("cook ranks stock-aware saved recipe suggestions and previews a selection",
 
   expect(rankRecipeSuggestions(suggestions).map((preview) => preview.recipe.id)).toEqual([
     "recipe-ready",
+    "recipe-unresolved",
     "recipe-small-gap",
     "recipe-large-gap",
-    "recipe-unresolved",
   ]);
 
   render(
@@ -1037,6 +1045,85 @@ test("cook ranks stock-aware saved recipe suggestions and previews a selection",
     name: "Small gap",
     servings: 1,
   });
+});
+
+test("Kitchen review targets the selected lot, cancels cleanly and refreshes without cooking", () => {
+  const preview = recipeSuggestionPreview("meal", "Dinner", 0);
+  const first = { ...pantryItem(1), location: "Fridge" };
+  const second = { ...first, lotId: "other", location: "Door" };
+  const demand = preview.availability.demands[0]!;
+  demand.candidateLots.push({ ...demand.candidateLots[0]!, lotId: second.lotId, checkDate: true });
+  const lotReview = { onApplyCorrection: jest.fn(), onAssessFreshness: jest.fn() };
+  const onRefreshCook = jest.fn();
+  const onCookRecipe = jest.fn();
+  const props = {
+    pantry: [first, second], movements: [], recipes: [], preparedDishes: [], preview,
+    selectedRecipeId: "meal", busy: false, message: null, error: null, lotReview, onRefreshCook,
+    onSaveRecipe: jest.fn(), onPreviewRecipe: jest.fn(), onAddMissingToShopping: jest.fn(),
+    onCookRecipe, onEatPreparedDish: jest.fn(), onClosePreparedDish: jest.fn(),
+    onFreezePreparedDish: jest.fn(), onBack: jest.fn(),
+  };
+  const view = render(<CookScreen {...props} />);
+  const button = (name: RegExp) => screen.getByRole("button", { name });
+  const check = () => button(/Check Pantry item 1 in Kitchen · Door/);
+  fireEvent.changeText(screen.getByLabelText("Recipe name"), "Unfinished stew");
+  fireEvent.press(check());
+  fireEvent.changeText(screen.getByLabelText("Actual remaining quantity for Pantry item 1"), "0");
+  fireEvent.press(button(/Cancel and return/));
+  expect(lotReview.onApplyCorrection).not.toHaveBeenCalled();
+  expect(onRefreshCook).not.toHaveBeenCalled();
+  fireEvent.press(check());
+  const set = button(/Set actual remaining/);
+  expect(set).toBeDisabled();
+  fireEvent.changeText(screen.getByLabelText("Actual remaining quantity for Pantry item 1"), "0");
+  fireEvent.press(set);
+  expect(lotReview.onApplyCorrection).toHaveBeenCalledWith(second, 0);
+  view.rerender(<CookScreen {...props} pantry={[first]} />);
+  fireEvent.press(button(/Return and refresh/));
+  expect(onRefreshCook).toHaveBeenCalledTimes(1);
+  expect(onCookRecipe).not.toHaveBeenCalled();
+  expect(screen.getByLabelText("Recipe name").props.value).toBe("Unfinished stew");
+  view.rerender(<CookScreen {...props} pantryPending />);
+  expect(check()).toBeDisabled();
+  expect(screen.getByText("Resolve queued changes in Kitchen")).toBeTruthy();
+  fireEvent.press(button(/Review queued changes in Kitchen/));
+  expect(props.onBack).toHaveBeenCalledTimes(1);
+});
+
+test("Cook prioritizes only drawn use-soon lots and falls back when a spare lot is selected", () => {
+  const ordinary = recipeSuggestionPreview("a", "Apple", 0);
+  const preferred = recipeSuggestionPreview("z", "Zucchini", 0);
+  const needed = preferred.availability.demands[0]!;
+  needed.productId = "product-2";
+  const first = needed.candidateLots[0]!;
+  first.lotId = "lot-2";
+  first.useSoon = true;
+  needed.candidateLots.push({ ...first, lotId: "spare", useSoon: false });
+  const marked = { ...pantryItem(2), remaining: 2, freshnessAssessment: {
+    assessment: "use_soon" as const, assessedAt: "2026-01-01T10:00:00Z",
+  } };
+  const previews = [ordinary, preferred];
+  const clear = jest.fn();
+  const view = (focusLotId?: string) => <CookScreen
+    pantry={[pantryItem(1), marked, { ...marked, lotId: "spare", freshnessAssessment: undefined }]}
+    movements={[]} recipes={previews.map(item => ({ ...item.recipe, servings: 1 }))}
+    recipeSuggestions={previews} focusLotId={focusLotId} onClearFocus={clear}
+    preparedDishes={[]} preview={null} selectedRecipeId={null} busy={false} message={null} error={null}
+    onSaveRecipe={jest.fn()} onPreviewRecipe={jest.fn()} onAddMissingToShopping={jest.fn()}
+    onCookRecipe={jest.fn()} onEatPreparedDish={jest.fn()} onClosePreparedDish={jest.fn()}
+    onFreezePreparedDish={jest.fn()} onBack={jest.fn()}
+  />;
+  const mounted = render(view());
+  expect(screen.getAllByRole("button", { name: /^Preview / })[0]).toBe(
+    screen.getByRole("button", { name: "Preview Zucchini" }));
+  expect(screen.getByText("Uses Pantry item 2 marked use soon")).toBeTruthy();
+  mounted.rerender(view("lot-2"));
+  expect(screen.queryByRole("button", { name: "Preview Apple" })).toBeNull();
+  mounted.rerender(view("spare"));
+  expect(screen.getByText(/No proposed draw for Pantry item 2.*alternative only/)).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Preview Apple" })).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Show all recipes" }));
+  expect(clear).toHaveBeenCalledTimes(1);
 });
 
 test("cook searches saved recipes across suggested and fallback previews", () => {
@@ -2081,7 +2168,7 @@ test("cook makes estimated stock conversions visible before committing", () => {
     />,
   );
 
-  expect(screen.getByText("Estimated stock conversion · 2× ≈ 200 g")).toBeTruthy();
+  expect(screen.getByText("Estimated stock conversion · 1× ≈ 100 g · package label")).toBeTruthy();
 });
 
 test("cook re-previews and commits reviewed amounts for multiple ingredients", () => {
@@ -2308,6 +2395,8 @@ test("cook re-previews stored substitutions before committing batch-specific ing
     quantity: { value: 0.75, unit: "piece" as const },
   };
   const baseProps = {
+    lotReview: { onApplyCorrection: jest.fn(), onAssessFreshness: jest.fn() },
+    onRefreshCook: jest.fn(),
     pantry,
     movements: [],
     recipes: [{ id: recipeDefinition.id, version: recipeDefinition.version, name: recipeDefinition.name, servings: 1 }],
@@ -2333,6 +2422,7 @@ test("cook re-previews stored substitutions before committing batch-specific ing
     screen.getByLabelText("Actual amount used for Pantry item 1 (ingredient-1)"),
     "1.5",
   );
+  expect(screen.getByText("Saved amount · 0.5× · package label")).toBeTruthy();
   fireEvent.press(screen.getByRole("button", { name: "Substitute · Pantry item 2 · estimated" }));
   expect(screen.getByRole("button", { name: "Cook Substitution bowl" })).toBeDisabled();
   fireEvent.press(screen.getByRole("button", { name: "Update preview with ingredient choices" }));
@@ -2346,6 +2436,11 @@ test("cook re-previews stored substitutions before committing batch-specific ing
   view.rerender(<CookScreen {...baseProps} preview={substitutedPreview} />);
   expect(screen.getByRole("button", { name: "Substitute · Pantry item 2 · estimated ✓" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "Cook Substitution bowl" })).toBeEnabled();
+  fireEvent.press(screen.getByRole("button", { name: /Check Pantry item 2 in Kitchen/ }));
+  fireEvent.press(screen.getByRole("button", { name: "Mark Pantry item 2 to use soon" }));
+  expect(baseProps.lotReview.onAssessFreshness).toHaveBeenCalledWith(pantry[1], "use_soon", undefined);
+  fireEvent.press(screen.getByRole("button", { name: "Return and refresh recipe" }));
+  expect(baseProps.onRefreshCook).toHaveBeenCalledWith([selectionOverride]);
 
   fireEvent.changeText(
     screen.getByLabelText("Actual amount used for Pantry item 2 (ingredient-1)"),
@@ -3089,7 +3184,7 @@ test("kitchen opens movement history for the selected lot without changing stock
 test("kitchen refreshes its attention count when the app resumes after midnight", () => {
   // Keep React Native's timers real. Only the calendar clock needs to advance.
   jest.useFakeTimers({
-    now: new Date(2027, 0, 1, 23, 58),
+    now: new Date("2027-01-01T22:58:00Z"),
     doNotFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "setImmediate", "clearImmediate", "requestAnimationFrame", "cancelAnimationFrame", "queueMicrotask", "nextTick", "performance"],
   });
   const listenerSpy = jest.spyOn(AppState, "addEventListener");
@@ -3102,7 +3197,7 @@ test("kitchen refreshes its attention count when the app resumes after midnight"
     expect(screen.getByText("0 of 1 pantry lots need attention")).toBeTruthy();
     const onChange = listenerSpy.mock.calls.find(([event]) => event === "change")?.[1];
     expect(onChange).toBeDefined();
-    jest.setSystemTime(new Date(2027, 0, 2, 0, 1));
+    jest.setSystemTime(new Date("2027-01-01T23:01:00Z"));
     act(() => { onChange?.("active"); });
     expect(screen.getByText("1 of 1 pantry lots need attention")).toBeTruthy();
   } finally {
@@ -4130,7 +4225,7 @@ test("product detail keeps barcode-dependent refresh disabled and exposes error 
   expect(screen.getByText("Pack count · Unknown")).toBeTruthy();
   expect(screen.getByText("Ingredients · Unknown")).toBeTruthy();
   expect(screen.getByText("Allergens · Unknown")).toBeTruthy();
-  expect(screen.getByText("Nutrition per 100 g · Unknown")).toBeTruthy();
+  expect(screen.getByText("Nutrition coverage · Unknown")).toBeTruthy();
   expect(screen.getByText("No saved product facts yet.")).toBeTruthy();
   expect(screen.getByText("No public price observations saved.")).toBeTruthy();
   expect(screen.getByText("No external product fields have been saved yet.")).toBeTruthy();
@@ -4166,11 +4261,72 @@ test("product detail keeps barcode-dependent refresh disabled and exposes error 
   expect(onBack).toHaveBeenCalledTimes(1);
 });
 
+test("product detail separates net content, drained weight and servings from the number of packs", () => {
+  const props = {
+    busy: false, usdaQuery: "", usdaCandidates: [], message: null, error: null,
+    onRefreshPrices: jest.fn(), onRefreshWebFacts: jest.fn(), onSaveManualField: jest.fn(),
+    onUsdaQueryChange: jest.fn(), onSearchGenericFood: jest.fn(), onSelectGenericFood: jest.fn(), onBack: jest.fn(),
+  };
+  const detail = (value: string): ProductDetail => ({
+    ...packagedProductDetail(),
+    fields: [{ fieldName: "quantity_text", value, provider: "openfoodfacts", providerRecordId: "4006381333931",
+      fetchedAt: "2026-11-30T12:00:00.000Z", userOverride: false }],
+  });
+  const view = render(<ProductDetailScreen {...props} detail={detail("400 g; Abtropfgewicht 240 g; 3 Portionen")} />);
+  expect(screen.getByText("Net content · 400 g")).toBeTruthy();
+  expect(screen.getByText("Drained weight · 240 g")).toBeTruthy();
+  expect(screen.getByText("Declared servings · 3")).toBeTruthy();
+  expect(screen.getByText("Pack count · Unknown")).toBeTruthy();
+  view.rerender(<ProductDetailScreen {...props} detail={detail("4 servings")} />);
+  expect(screen.getByText("Package quantity · Unknown")).toBeTruthy();
+  expect(screen.getByText("Declared servings · 4")).toBeTruthy();
+  view.rerender(<ProductDetailScreen {...props} detail={detail("6 × 90 g")} />);
+  expect(screen.getByText("Pack count · Known")).toBeTruthy();
+  expect(screen.getByText("Net content · 540 g")).toBeTruthy();
+  const changed = detail("6 × 90 g");
+  changed.fields.push(
+    { ...changed.fields[0]!, fieldName: "package_quantity", value: { value: 90, unit: "g" } },
+    { ...changed.fields[0]!, fieldName: "pack_count", value: 3 },
+  );
+  view.rerender(<ProductDetailScreen {...props} detail={changed} />);
+  expect(screen.getByText("Package quantity · Check label")).toBeTruthy();
+  expect(screen.getByText("Pack count · Check label")).toBeTruthy();
+
+  const label = detail("400 g");
+  const base = label.fields[0]!;
+  label.fields.push(
+    { ...base, fieldName: "ingredients", value: "Hafer", language: "de", sourceDate: "2026-11-29T12:00:00Z", decision: "accepted" },
+    { ...base, fieldName: "allergens", value: "en:unknown", decision: "unknown" },
+    { ...base, fieldName: "traces", value: "May contain nuts", decision: "accepted" },
+    { ...base, fieldName: "label_claims", value: "Gluten-free, Organic", decision: "accepted" },
+    { ...base, fieldName: "last_catalog_change", value: ["package", "ingredients"] },
+  );
+  view.rerender(<ProductDetailScreen {...props} detail={label} />);
+  expect(screen.getByText("Check your package")).toBeTruthy();
+  expect(screen.getByText(/catalog changed for package size or count, ingredients/)).toBeTruthy();
+  expect(screen.getByText(/Language de · Source updated/)).toBeTruthy();
+  expect(screen.getByText("Allergens · Unknown")).toBeTruthy();
+  expect(screen.getByText("Precautionary traces · Known")).toBeTruthy();
+  expect(screen.getByText("Label claims")).toBeTruthy();
+  expect(screen.getByText(/does not establish that a product is allergen-free/)).toBeTruthy();
+});
+
 test("product detail surfaces saved package and nutrition facts with their source", () => {
   render(
     <ProductDetailScreen
       detail={{
         ...packagedProductDetail("4006381333931"),
+        nutrition: {
+          basisUnit: "g",
+          components: [
+            { key: "energyKcal", unit: "kcal", per100: 64, decision: "accepted", sourceIds: ["label"] },
+            { key: "proteinG", unit: "g", per100: 3.4, decision: "accepted", sourceIds: ["label"] },
+            { key: "fatG", unit: "g", per100: null, decision: "missing", sourceIds: [] },
+            { key: "carbohydrateG", unit: "g", per100: null, decision: "missing", sourceIds: [] },
+          ],
+          sources: [{ enrichmentFieldId: "label", provider: "stocktake_label", providerRecordId: "stocktake-1:label-1:proposal-1",
+            fetchedAt: "2026-11-30T13:00:00.000Z", confidence: 0.9, userOverride: false, basis: { quantity: 100, unit: "g" } }],
+        },
         fields: [
           {
             fieldName: "quantity_text",
@@ -4215,19 +4371,38 @@ test("product detail surfaces saved package and nutrition facts with their sourc
     />,
   );
 
-  expect(screen.getByText("Package quantity")).toBeTruthy();
-  expect(screen.getAllByText("500 ml").length).toBeGreaterThan(0);
+  expect(screen.queryByText("500 ml")).toBeNull();
   expect(screen.getByText("Pack count")).toBeTruthy();
   expect(screen.getAllByText("2").length).toBeGreaterThan(0);
   expect(screen.getByText("Nutrition")).toBeTruthy();
-  expect(screen.getByText("Package quantity · Known")).toBeTruthy();
+  expect(screen.getByText("Package quantity · Unknown")).toBeTruthy();
   expect(screen.getByText("Pack count · Known")).toBeTruthy();
   expect(screen.getByText("Ingredients · Unknown")).toBeTruthy();
   expect(screen.getByText("Allergens · Unknown")).toBeTruthy();
   expect(screen.getByText("Nutrition per 100 g · Partial · 2/4 core fields")).toBeTruthy();
+  expect(screen.getByText("Protein · 3.4 g · stocktake_label")).toBeTruthy();
   expect(screen.getAllByText(/energy-kcal_100g/).length).toBeGreaterThan(0);
-  expect(screen.getAllByText(/keenable/).length).toBeGreaterThan(0);
+  expect(screen.queryByText(/keenable/)).toBeNull();
   expect(screen.getAllByText(/stocktake_label .* confidence 88%/).length).toBeGreaterThan(0);
+});
+
+test("generic USDA references remain separate from food facts and cached web suggestions cannot prefill corrections", () => {
+  const field = { provider: "usda_fooddata_central", fetchedAt: "2026-11-30T12:00:00.000Z", userOverride: false };
+  render(<ProductDetailScreen
+    detail={{ product: { id: "oats", kind: "generic", displayName: "Oats" }, publicPrices: [], fields: [
+      { ...field, fieldName: "usda_description", value: "Rolled oats" },
+      { ...field, fieldName: "usda_nutrients", value: [{ name: "Protein", value: 4 }] },
+      { ...field, fieldName: "ingredients", value: "Unreviewed text", provider: "keenable", userOverride: true },
+    ] }}
+    busy={false} usdaQuery="" usdaCandidates={[]} message={null} error={null}
+    onRefreshPrices={jest.fn()} onRefreshWebFacts={jest.fn()} onSaveManualField={jest.fn()}
+    onUsdaQueryChange={jest.fn()} onSearchGenericFood={jest.fn()} onSelectGenericFood={jest.fn()} onBack={jest.fn()}
+  />);
+  expect(screen.getByText("Saved reference · Rolled oats")).toBeTruthy();
+  expect(screen.getByText(/does not change pantry or recipe nutrition/)).toBeTruthy();
+  expect(screen.getByText("Nutrition coverage · Unknown")).toBeTruthy();
+  expect(screen.getByLabelText("Ingredients")).toHaveProp("value", "");
+  expect(screen.queryByText("Unreviewed text")).toBeNull();
 });
 
 test("product fact coverage suppresses conflicting provider values and honors manual overrides", () => {
@@ -4236,6 +4411,19 @@ test("product fact coverage suppresses conflicting provider values and honors ma
     <ProductDetailScreen
       detail={{
         ...detail,
+        nutrition: {
+          basisUnit: "g",
+          components: [
+            { key: "energyKcal", unit: "kcal", per100: null, decision: "conflict", sourceIds: ["off", "label"] },
+            { key: "proteinG", unit: "g", per100: 3.4, decision: "accepted", sourceIds: ["off", "label"] },
+            { key: "fatG", unit: "g", per100: 1.5, decision: "accepted", sourceIds: ["off", "label"] },
+            { key: "carbohydrateG", unit: "g", per100: 8.2, decision: "accepted", sourceIds: ["off", "label"] },
+          ],
+          sources: ["openfoodfacts", "stocktake_label"].map((provider, i) => ({
+            enrichmentFieldId: i ? "label" : "off", provider, providerRecordId: null,
+            fetchedAt: "2026-11-30T12:00:00.000Z", confidence: null, userOverride: false, basis: { quantity: 100, unit: "g" },
+          })),
+        },
         fields: [
           {
             fieldName: "quantity_text",
@@ -4270,7 +4458,7 @@ test("product fact coverage suppresses conflicting provider values and honors ma
             userOverride: false,
           },
           {
-            fieldName: "ingredients",
+            fieldName: "ingredients", decision: "superseded",
             value: "Milk",
             provider: "openfoodfacts",
             providerRecordId: "4006381333931",
@@ -4278,7 +4466,7 @@ test("product fact coverage suppresses conflicting provider values and honors ma
             userOverride: false,
           },
           {
-            fieldName: "ingredients",
+            fieldName: "ingredients", decision: "override",
             value: "Oats",
             provider: "manual",
             providerRecordId: "household:legacy",
@@ -4286,7 +4474,7 @@ test("product fact coverage suppresses conflicting provider values and honors ma
             userOverride: true,
           },
           {
-            fieldName: "allergens",
+            fieldName: "allergens", decision: "accepted",
             value: "Milk",
             provider: "openfoodfacts",
             providerRecordId: "4006381333931",
@@ -4334,20 +4522,23 @@ test("product fact coverage suppresses conflicting provider values and honors ma
     />,
   );
 
-  expect(screen.getByText("Package quantity · Unknown")).toBeTruthy();
+  expect(screen.getByText("Package quantity · Known")).toBeTruthy();
   expect(screen.getByText("Pack count · Known")).toBeTruthy();
   expect(screen.getByText("Ingredients · Known")).toBeTruthy();
-  expect(screen.getByText("Allergens · Unknown")).toBeTruthy();
-  expect(screen.getByText("Nutrition per 100 g · Unknown")).toBeTruthy();
+  expect(screen.getByText("Allergens · Known")).toBeTruthy();
+  expect(screen.getByText("Nutrition per 100 g · Partial · 3/4 core fields")).toBeTruthy();
+  expect(screen.getByText(/Energy · Sources disagree/)).toBeTruthy();
+  expect(screen.getByText(/Protein · 3.4 g · openfoodfacts, stocktake_label/)).toBeTruthy();
   expect(screen.getByText("Unknown means no usable saved evidence is available for that fact.")).toBeTruthy();
 });
 
-test("product detail saves manual ingredients, allergens, and partial per-100g nutrition", () => {
-  const onSaveManualField = jest.fn();
+test("product detail saves manual ingredients, allergens, and partial per-100g nutrition", async () => {
+  const onSaveManualField = jest.fn(async () => false);
   render(
     <ProductDetailScreen
       detail={{
         ...packagedProductDetail("4006381333931"),
+        manualRevisions: { ingredients: "a".repeat(64), allergens: "b".repeat(64), nutriments: "c".repeat(64) },
         fields: [{
           fieldName: "ingredients",
           value: "Oats",
@@ -4376,25 +4567,35 @@ test("product detail saves manual ingredients, allergens, and partial per-100g n
   expect(ingredientsInput.props.value).toBe("Oats");
   fireEvent.changeText(ingredientsInput, "Oats, water");
   fireEvent.press(screen.getByRole("button", { name: "Save ingredients" }));
-  expect(onSaveManualField).toHaveBeenNthCalledWith(1, { fieldName: "ingredients", value: "Oats, water" });
+  expect(onSaveManualField).toHaveBeenNthCalledWith(1, { fieldName: "ingredients", value: "Oats, water", expectedRevision: "a".repeat(64) });
 
   expect(screen.getByRole("button", { name: "Save allergens" })).toBeDisabled();
   fireEvent.changeText(screen.getByLabelText("Allergens"), "Milk");
   fireEvent.press(screen.getByRole("button", { name: "Save allergens" }));
-  expect(onSaveManualField).toHaveBeenNthCalledWith(2, { fieldName: "allergens", value: "Milk" });
+  expect(onSaveManualField).toHaveBeenNthCalledWith(2, { fieldName: "allergens", value: "Milk", expectedRevision: "b".repeat(64) });
 
   expect(screen.getByRole("button", { name: "Save nutrition" })).toBeDisabled();
   fireEvent.changeText(screen.getByLabelText("Energy kcal per 100 g"), "42,5");
   fireEvent.changeText(screen.getByLabelText("Protein per 100 g"), "3.2");
-  fireEvent.press(screen.getByRole("button", { name: "Save nutrition" }));
+  await act(async () => fireEvent.press(screen.getByRole("button", { name: "Save nutrition" })));
   expect(onSaveManualField).toHaveBeenNthCalledWith(3, {
-    fieldName: "nutriments",
+    fieldName: "nutriments", expectedRevision: "c".repeat(64),
     value: {
       "energy-kcal_100g": 42.5,
       proteins_100g: 3.2,
-      fat_100g: null,
-      carbohydrates_100g: null,
     },
+  });
+  expect(screen.getByLabelText("Protein per 100 g")).toHaveProp("value", "3.2");
+  fireEvent.press(screen.getByLabelText("Discard nutrition changes"));
+  fireEvent.press(screen.getByLabelText("Mark Fat unknown"));
+  await act(async () => fireEvent.press(screen.getByLabelText("Save nutrition")));
+  expect(onSaveManualField).toHaveBeenLastCalledWith({
+    fieldName: "nutriments", expectedRevision: "c".repeat(64), value: { fat_100g: "unknown" },
+  });
+  fireEvent.press(screen.getByLabelText("Use sources for Fat"));
+  await act(async () => fireEvent.press(screen.getByLabelText("Save nutrition")));
+  expect(onSaveManualField).toHaveBeenLastCalledWith({
+    fieldName: "nutriments", expectedRevision: "c".repeat(64), value: { fat_100g: "clear" },
   });
 });
 
@@ -6178,4 +6379,29 @@ test("a single total strip does not imply a matching payment or prefill the purc
     expect(screen.getByLabelText("Paid total")).toHaveProp("value", "");
     expect(submit).not.toHaveBeenCalled();
   } finally { size.mockRestore(); }
+});
+
+test("Kitchen clarifies a printed date only after explicit package review", () => {
+  const item = { ...pantryItem(1), printedExpiry: { date: "2020-05-01", source: "manual_entry", observedAt: "2019-01-01T00:00Z" } };
+  const props = kitchenProps({ pantry: [item] });
+  const view = render(<KitchenScreen {...props} />);
+  const button = (name: RegExp) => screen.getByRole("button", { name });
+  expect(screen.getByText(/type unknown/)).toBeTruthy();
+  fireEvent.press(button(/Review printed label/));
+  expect(button(/Save printed expiry/)).toBeDisabled();
+  fireEvent.press(button(/Mindestens haltbar bis/));
+  fireEvent.press(button(/Cancel label review/));
+  expect(props.onSavePrintedExpiry).not.toHaveBeenCalled();
+  fireEvent.press(button(/Review printed label/));
+  fireEvent.press(button(/Zu verbrauchen bis/));
+  fireEvent.press(button(/Save printed expiry/));
+  expect(props.onSavePrintedExpiry).toHaveBeenCalledWith(item, "2020-05-01", "use_by");
+  view.rerender(<KitchenScreen {...props} pantry={[{ ...item,
+    printedExpiry: { ...item.printedExpiry, labelType: "use_by", revision: 1 },
+    freshnessAssessment: { assessment: "fresh", assessedAt: new Date().toISOString() },
+  }]} />);
+  expect(screen.getByText(/Do not eat or cook/)).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /Mark Pantry item 1 to use soon/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: /Mark Pantry item 1 as fresh/ })).toBeNull();
+  expect(screen.getByRole("button", { name: /Mark Pantry item 1 as spoiled/ })).toBeTruthy();
 });

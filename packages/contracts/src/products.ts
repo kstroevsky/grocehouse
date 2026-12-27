@@ -59,6 +59,20 @@ export function normalizeGtin(rawValue: string, barcodeType?: BarcodeType): stri
   return value;
 }
 
+// Compare equivalent GTIN representations only after checking the carrier.
+// Restricted-circulation numbers can be valid check-digit strings in different stores.
+export function globalGtin(rawValue: string, barcodeType?: BarcodeType): string {
+  const digits = normalizeGtin(rawValue, barcodeType);
+  const padded = digits.padStart(14, "0");
+  if (padded[0] !== "0") return digits; // A packaging indicator is significant.
+  const ean = padded.slice(1);
+  const short = ean.startsWith("00000") ? ean.slice(5) : undefined;
+  if (/^(02|04|2)/.test(ean) || (short && /^[02]/.test(short))) {
+    throw new Error("This may be a retailer-local barcode. Choose a product manually or enter its name.");
+  }
+  return short ?? (ean.startsWith("0") ? ean.slice(1) : ean);
+}
+
 export const createManualProductRequestSchema = z.object({
   displayName: z.string()
     .transform((value) => value.trim().replace(/\s+/g, " "))
@@ -93,6 +107,31 @@ export const manualProductFieldRequestSchema = z.discriminatedUnion("fieldName",
 ]);
 
 export type ManualProductFieldRequest = z.infer<typeof manualProductFieldRequestSchema>;
+
+const manualGuard = {
+  operationId: z.string().min(8).max(200),
+  eventAt: z.string().datetime(),
+  expectedRevision: z.string().regex(/^[a-f0-9]{64}$/),
+};
+const nutrientEdit = z.union([z.number().finite().nonnegative(), z.literal("unknown"), z.literal("clear")]);
+export const manualProductFieldCommandSchema = z.discriminatedUnion("fieldName", [
+  z.object({ ...manualGuard, fieldName: z.literal("ingredients"), value: z.string().trim().min(1).max(8000).nullable() }).strict(),
+  z.object({ ...manualGuard, fieldName: z.literal("allergens"), value: z.string().trim().min(1).max(2000).nullable() }).strict(),
+  z.object({
+    ...manualGuard, fieldName: z.literal("nutriments"),
+    value: z.object({
+      "energy-kcal_100g": nutrientEdit.optional(),
+      proteins_100g: nutrientEdit.optional(),
+      fat_100g: nutrientEdit.optional(),
+      carbohydrates_100g: nutrientEdit.optional(),
+    }).strict().refine(value => Object.values(value).some(v => v !== undefined), "Choose a nutrient to change"),
+  }).strict(),
+]);
+
+export type ManualProductFieldCommand = z.infer<typeof manualProductFieldCommandSchema>;
+export type ManualProductFieldEdit = {
+  [K in ManualProductFieldCommand["fieldName"]]: Omit<Extract<ManualProductFieldCommand, { fieldName: K }>, "eventAt" | "operationId">
+}[ManualProductFieldCommand["fieldName"]];
 
 export const usdaSearchRequestSchema = z.object({ query: z.string().trim().min(2).max(100) });
 
@@ -131,3 +170,34 @@ export const productUnitPreferencesRequestSchema = z.object({
 });
 
 export type ProductUnitPreferencesRequest = z.infer<typeof productUnitPreferencesRequestSchema>;
+
+// Current product decisions. Prepared dishes retain the evidence from cooking.
+export const productNutritionSchema = z.object({
+  basisUnit: z.enum(["g", "ml"]).nullable(),
+  components: z.array(z.object({
+    key: z.enum(["energyKcal", "proteinG", "fatG", "carbohydrateG"]),
+    unit: z.enum(["kcal", "g"]),
+    per100: z.number().finite().nonnegative().nullable(),
+    decision: z.enum(["accepted", "override", "unknown", "missing", "conflict", "unverified_basis"]),
+    sourceIds: z.array(z.string()),
+  })).length(4),
+  sources: z.array(z.object({
+    enrichmentFieldId: z.string(),
+    provider: z.string(),
+    providerRecordId: z.string().nullable(),
+    fetchedAt: z.string(),
+    confidence: z.number().nullable(),
+    userOverride: z.boolean(),
+    basis: z.object({ quantity: z.number().positive(), unit: z.enum(["g", "ml"]) }).nullable(),
+  })),
+}).refine(({ components, sources, basisUnit }) => {
+  const references = new Map(sources.map(source => [source.enrichmentFieldId, source]));
+  return new Set(components.map(n => n.key)).size === 4 && components.every(n => {
+    const usable = n.decision === "accepted" || n.decision === "override";
+    return (n.key === "energyKcal" ? n.unit === "kcal" : n.unit === "g")
+      && usable === (n.per100 !== null)
+      && (!usable || (basisUnit !== null && n.sourceIds.length > 0))
+      && n.sourceIds.every(id => references.get(id)?.basis?.unit === basisUnit);
+  });
+}, "Each nutrient needs a consistent decision, unit and source basis");
+export type ProductNutrition = z.infer<typeof productNutritionSchema>;

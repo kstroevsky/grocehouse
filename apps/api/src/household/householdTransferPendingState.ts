@@ -1,4 +1,4 @@
-import { receiptPriceCheckCommandSchema, nativeReceiptCommandSchema, parseShoppingCommand, parsePreparationCommand, createManualReceiptDraftRequestSchema, receiptLineQuantityCommandSchema, receiptPurchaseDateCommandSchema } from "@groceries/contracts";
+import { printedLabelCommandSchema, receiptPriceCheckCommandSchema, nativeReceiptCommandSchema, parseShoppingCommand, parsePreparationCommand, createManualReceiptDraftRequestSchema, receiptLineQuantityCommandSchema, receiptPurchaseDateCommandSchema } from "@groceries/contracts";
 import { canonicalJson } from "../canonicalJson.js";
 
 export const HOUSEHOLD_TRANSFER_PENDING_STATE_CONTENT = "mobile_outbox_v1";
@@ -53,6 +53,7 @@ const SUPPORTED_PENDING_KINDS = new Set([
   "undo_movement",
   "open_lot",
   "printed_expiry",
+  "printed_label",
   "freshness_assessment",
 ]);
 
@@ -91,6 +92,9 @@ function decodePendingOperation(value: unknown, index: number): HouseholdTransfe
     throw new Error(`${label}.payloadJson must contain valid JSON`);
   }
   if (canonicalJson(parsedPayload) !== payloadJson) throw new Error(`${label}.payloadJson must use canonical JSON`);
+  if (kind === "printed_label" && !printedLabelCommandSchema.safeParse(parsedPayload).success) {
+    throw new Error("Invalid pending printed label review");
+  }
   if (kind === "receipt_native_create") {
     const command = nativeReceiptCommandSchema.safeParse(parsedPayload);
     if (!command.success || operationId !== `receipt-draft:${command.data.sessionId}`) {

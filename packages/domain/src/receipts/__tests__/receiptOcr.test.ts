@@ -310,6 +310,10 @@ test("package hints reject collapsed unit fragments without changing the product
     ["Yogurt 850G0G", undefined], ["Yogurt 850G10G", undefined], ["Milk 0L", undefined],
     ["Milk 0 x 250ml", undefined], ["Milk 3 x 0ml", undefined],
     ["Yogurt 850G", { value: 850, unit: "g" }], ["Yogurt 0,85kg", { value: 0.85, unit: "kg" }],
+    ["Yogurt 6 × 90 g", { value: 540, unit: "g" }],
+    ["Juice 3x0,1 L", { value: 0.3, unit: "l" }],
+    ["Milk 2x3x250ml", undefined], ["Yogurt 300–500 g", undefined],
+    ["Beans 400 g drained 240 g", undefined], ["Butter 82% 250 g", { value: 250, unit: "g" }],
     ["Milk 3 x 250ml", { value: 750, unit: "ml" }],
   ] as const) {
     const observations = receiptObservations(true);

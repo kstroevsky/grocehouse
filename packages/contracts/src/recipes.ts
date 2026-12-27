@@ -107,6 +107,7 @@ const recipeFreshCookInputRequestSchema = z.object({
   ingredientPath: z.array(z.string().trim().min(1).max(200)).min(1).max(50),
   lotId: z.string().trim().min(1).max(500),
   expectedRemaining: z.number().nonnegative().finite(),
+  expectedEvidence: z.string().min(1).max(128).optional(),
   quantity: z.number().positive().finite(),
   unit: stockUnitSchema,
 });

@@ -1,5 +1,5 @@
 import { requestJson } from "./request";
-import type { StockActionEvidence } from "@groceries/contracts";
+import type { PrintedLabelCommand, StockActionEvidence } from "@groceries/contracts";
 import type {
   HouseholdStatistics,
   MovementItem,
@@ -138,23 +138,16 @@ export async function openLot(args: {
   return result.pantry;
 }
 
-export async function recordPrintedExpiry(args: {
-  lotId: string;
-  operationId: string;
-  date: string;
-  source: string;
-  eventAt?: string;
-}): Promise<PantryItem[]> {
+export async function recordPrintedExpiry(args: (
+  PrintedLabelCommand | { lotId: string; date: string; source: string }
+) & { operationId: string; eventAt?: string }): Promise<PantryItem[]> {
+  const { lotId, operationId, eventAt, ...fields } = args;
+  const typed = "labelType" in fields;
   const result = await requestJson<{ pantry: PantryItem[] }>(
-    `/lots/${encodeURIComponent(args.lotId)}/printed-expiry`,
+    `/lots/${encodeURIComponent(lotId)}/${typed ? "printed-label" : "printed-expiry"}`,
     {
       method: "POST",
-      body: JSON.stringify({
-        operationId: args.operationId,
-        date: args.date,
-        source: args.source,
-        ...(args.eventAt ? { eventAt: args.eventAt } : {}),
-      }),
+      body: JSON.stringify({ operationId, ...(typed ? { review: fields } : fields), eventAt }),
     },
   );
   return result.pantry;

@@ -210,53 +210,66 @@ function stocktakePhotoAnalysisFromEnv(
   };
 }
 
+// Randomness and database connections are request-time resources in workerd.
+function workerOwner(): string {
+  return `cloudflare-worker:${globalThis.crypto.randomUUID()}`;
+}
+
+export function workerRouteDependencies(
+  env: CloudflareWorkerEnv,
+  dependencies: CloudflareWorkerDependencies = {},
+  householdTransferBucket = householdTransferBucketFromEnv(env),
+): P1RouteDependencies {
+  const receiptStrategies = dependencies.receiptStrategies
+    ?? receiptStrategiesFromEnv(env, dependencies.receiptInferenceFetcher);
+  const recoveryPhotoDetection = recoveryPhotoDetectionFromEnv(
+    env,
+    dependencies.recoveryPhotoInferenceFetcher,
+  );
+  const stocktakePhotoAnalysis = stocktakePhotoAnalysisFromEnv(
+    env,
+    dependencies.stocktakePhotoInferenceFetcher,
+  );
+  const [receiptStrategy, ...receiptFallbackExtractors] = receiptStrategies;
+  if (receiptStrategy && !env.RECEIPT_EXTRACTION_QUEUE) {
+    throw new Error("Cloudflare receipt extraction queue is required when receipt extraction is configured");
+  }
+  return {
+    allowLegacyAccess: false,
+    requireAuthenticatedSession: true,
+    receiptMediaStore: createObjectReceiptMediaStore(createR2ReceiptMediaObjectStore(env.RECEIPT_MEDIA)),
+    householdTransferStore: createR2HouseholdTransferStore(householdTransferBucket),
+    processingOwner: dependencies.createProcessingOwner ?? workerOwner,
+    ...recoveryPhotoDetection,
+    ...stocktakePhotoAnalysis,
+    ...(receiptStrategy
+      ? {
+          receiptExtractor: receiptStrategy.extractor,
+          receiptExtractorIdentity: receiptStrategy.identity,
+          receiptFallbackExtractors,
+          receiptExtractionDispatcher: async (access, intakeId) => {
+            await env.RECEIPT_EXTRACTION_QUEUE!.send({
+              householdId: access.householdId,
+              memberId: access.memberId,
+              intakeId,
+            });
+          },
+        }
+      : {}),
+  };
+}
+
+// The Node integration harness uses Fastify injection. Wrangler uses workerEntry.ts.
 export function createCloudflareWorker(dependencies: CloudflareWorkerDependencies = {}) {
   const openDatabase = dependencies.openDatabase ?? openHyperdrivePostgresDatabase;
-  const createProcessingOwner = dependencies.createProcessingOwner
-    ?? (() => `cloudflare-worker:${globalThis.crypto.randomUUID()}`);
+  const createProcessingOwner = dependencies.createProcessingOwner ?? workerOwner;
 
   return {
     async fetch(request: Request, env: CloudflareWorkerEnv): Promise<Response> {
       const householdTransferBucket = householdTransferBucketFromEnv(env);
       const db = await openDatabase(env.HYPERDRIVE.connectionString);
       try {
-        const receiptStrategies = dependencies.receiptStrategies
-          ?? receiptStrategiesFromEnv(env, dependencies.receiptInferenceFetcher);
-        const recoveryPhotoDetection = recoveryPhotoDetectionFromEnv(
-          env,
-          dependencies.recoveryPhotoInferenceFetcher,
-        );
-        const stocktakePhotoAnalysis = stocktakePhotoAnalysisFromEnv(
-          env,
-          dependencies.stocktakePhotoInferenceFetcher,
-        );
-        const [receiptStrategy, ...receiptFallbackExtractors] = receiptStrategies;
-        if (receiptStrategy && !env.RECEIPT_EXTRACTION_QUEUE) {
-          throw new Error("Cloudflare receipt extraction queue is required when receipt extraction is configured");
-        }
-        const routeDependencies: P1RouteDependencies = {
-          allowLegacyAccess: false,
-          requireAuthenticatedSession: true,
-          receiptMediaStore: createObjectReceiptMediaStore(createR2ReceiptMediaObjectStore(env.RECEIPT_MEDIA)),
-          householdTransferStore: createR2HouseholdTransferStore(householdTransferBucket),
-          processingOwner: createProcessingOwner(),
-          ...recoveryPhotoDetection,
-          ...stocktakePhotoAnalysis,
-          ...(receiptStrategy
-            ? {
-                receiptExtractor: receiptStrategy.extractor,
-                receiptExtractorIdentity: receiptStrategy.identity,
-                receiptFallbackExtractors,
-                receiptExtractionDispatcher: async (access, intakeId) => {
-                  await env.RECEIPT_EXTRACTION_QUEUE!.send({
-                    householdId: access.householdId,
-                    memberId: access.memberId,
-                    intakeId,
-                  });
-                },
-              }
-            : {}),
-        };
+        const routeDependencies = workerRouteDependencies(env, dependencies, householdTransferBucket);
         return await createWorkerApiApp(db, {
           requiredMigrationNames,
           routeDependencies,

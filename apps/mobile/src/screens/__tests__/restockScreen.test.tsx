@@ -545,6 +545,11 @@ test("Shopping offers confirmed co-purchases of active items with a durable add 
 
   expect(screen.getByText("Frequently bought together")).toBeTruthy();
   expect(screen.getByText("Bought with Whole milk in 3 of 4 confirmed shopping sessions")).toBeTruthy();
+  fireEvent.press(screen.getByLabelText("Hide shopping suggestions"));
+  expect(screen.queryByText("Frequently bought together")).toBeNull();
+  expect(screen.queryByLabelText("Add Eggs from purchase history")).toBeNull();
+  fireEvent.press(screen.getByLabelText("Show all shopping suggestions"));
+  expect(props.onAddProduct).not.toHaveBeenCalled();
   expect(screen.queryByRole("button", { name: "Add Yogurt from purchase history" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Add Archived from purchase history" })).toBeNull();
   fireEvent.press(screen.getByRole("button", { name: "Set optional details" }));
@@ -1164,17 +1169,17 @@ test("Shopping finds existing packaged products by barcode without creating nume
   expect(screen.queryByRole("button", { name: /Create household product/i })).toBeNull();
   expect(screen.queryByRole("button", { name: /Create and add/i })).toBeNull();
 
-  fireEvent.changeText(screen.getByLabelText("Shopping product search"), "4006381333932");
+  fireEvent.changeText(screen.getByLabelText("Shopping product search"), "8711327624511");
   expect(screen.getByText("No matching household barcode. Search Open Food Facts or enter a product name.")).toBeTruthy();
-  fireEvent.press(screen.getByRole("button", { name: "Find product by barcode 4006381333932" }));
-  expect(props.onFindBarcode).toHaveBeenCalledWith("4006381333932");
-  fireEvent.press(screen.getByRole("button", { name: "Find and add barcode 4006381333932" }));
-  expect(props.onFindAndAddBarcode).toHaveBeenCalledWith("4006381333932", undefined, undefined);
+  fireEvent.press(screen.getByRole("button", { name: "Find product by barcode 8711327624511" }));
+  expect(props.onFindBarcode).toHaveBeenCalledWith("8711327624511");
+  fireEvent.press(screen.getByRole("button", { name: "Find and add barcode 8711327624511" }));
+  expect(props.onFindAndAddBarcode).toHaveBeenCalledWith("8711327624511", undefined, undefined);
   expect(screen.queryByRole("button", { name: /Create household product/i })).toBeNull();
   expect(screen.queryByRole("button", { name: /Create and add/i })).toBeNull();
 });
 
-test("full barcodes require exact catalog barcodes even if a product name or longer barcode contains the digits", () => {
+test("a zero-padded GTIN matches the same product but a numeric name does not", () => {
   const props = baseProps();
   render(<RestockScreen {...props} intents={[]} products={[
     { id: "legacy-numeric", kind: "generic", displayName: "4006381333931" },
@@ -1182,8 +1187,8 @@ test("full barcodes require exact catalog barcodes even if a product name or lon
   ]} />);
 
   fireEvent.changeText(screen.getByLabelText("Shopping product search"), "4006381333931");
-  expect(screen.getByRole("button", { name: "Find product by barcode 4006381333931" })).toBeEnabled();
-  expect(screen.queryByRole("button", { name: "Add Long code" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Find product by barcode 4006381333931" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Add Long code" })).toBeEnabled();
   expect(screen.queryByRole("button", { name: "Add 4006381333931" })).toBeNull();
 });
 
@@ -1730,6 +1735,63 @@ test("Shopping identifies pantry lots expiring in seven local calendar days with
   expect(props.onAddProduct).not.toHaveBeenCalled();
 });
 
+test("Shopping explains separate recipe shortages without recalculating their sum or counting paths as meals", () => {
+  const props = baseProps();
+  const milk = {
+    productId: intent.productId, recipe: { id: "pancakes", version: 2 }, servings: 3, scale: 1.5,
+    ingredientPath: ["batter", "milk"],
+    availability: { status: "exact", missing: { value: 100, unit: "ml" } },
+    shoppingConversion: { status: "exact", output: { value: 0.1, unit: "l" } },
+  };
+  const request: ShoppingIntent = {
+    ...intent, quantity: { value: 0.2, unit: "l" }, unit: "l", quantityStatus: "estimated",
+    origin: { kind: "recipe", contributions: [
+      milk,
+      { ...milk, ingredientPath: ["sauce", "milk"], availability: { ...milk.availability, status: "estimated" } },
+    ] },
+  };
+  const stock: PantryItem[] = [{ ...pantry[0]!, remaining: 200, acquired: 200, unit: "ml" }];
+  const view = render(<RestockScreen {...props} intents={[request]} pantry={stock} />);
+  expect(screen.getByText("Need 0.2 l")).toBeTruthy();
+  expect(screen.getByText("Sum of separately added shortages")).toBeTruthy();
+  expect(screen.queryByText(/^Potential coverage/)).toBeNull();
+  expect(screen.getByText(/recipes can share the same stock/i)).toBeTruthy();
+  expect(screen.getByText("pancakes v2 · 3 servings · 1.5× · batter › milk · 100 ml → 0.1 l")).toBeTruthy();
+  expect(screen.getByText("pancakes v2 · 3 servings · 1.5× · sauce › milk · 100 ml → 0.1 l · estimated")).toBeTruthy();
+  expect(screen.getByText("Quantity status · estimated")).toBeTruthy();
+  expect(screen.queryByText(/2 (meals|recipes)/i)).toBeNull();
+
+  const soup = { ...milk, recipe: { id: "soup", version: 1 }, ingredientPath: ["milk"] };
+  view.rerender(<RestockScreen {...props} intents={[{
+    ...request, origin: { kind: "recipe", contributions: [milk, soup] },
+  }]} />);
+  expect(screen.getByText(/soup v1 · 3 servings/)).toBeTruthy();
+  expect(screen.getByText(/pancakes v2 · 3 servings/)).toBeTruthy();
+  expect(screen.getByText("Need 0.2 l")).toBeTruthy();
+  expect(props.onResolve).not.toHaveBeenCalled();
+  expect(props.onEdit).not.toHaveBeenCalled();
+});
+
+test("Shopping shows an incomplete single recipe gap and falls back to the recorded row for malformed detail", () => {
+  const props = baseProps();
+  const gap = {
+    productId: intent.productId, recipe: { id: "cake", version: 1 }, servings: 1, scale: 1,
+    ingredientPath: ["milk"], availability: { status: "exact", missing: { value: 1, unit: "piece" } },
+    shoppingConversion: { status: "incomplete", output: null },
+  };
+  const view = render(<RestockScreen {...props} intents={[{
+    ...intent, quantity: null, unit: "l", quantityStatus: "incomplete", origin: { kind: "recipe", contributions: [gap] },
+  }]} />);
+  expect(screen.getByText("cake v1 · 1 serving · 1× · milk · 1× · incomplete")).toBeTruthy();
+  expect(screen.queryByText("Sum of separately added shortages")).toBeNull();
+  for (const contributions of [null, {}, [null], [gap, { ...gap, ingredientPath: [{}] }], [{ ...gap, productId: "other" }]]) {
+    view.rerender(<RestockScreen {...props} intents={[{ ...intent, origin: { kind: "recipe", contributions } }]} />);
+    expect(screen.getByText("Need 3×")).toBeTruthy();
+    expect(screen.getByText("Source · Recipe plan")).toBeTruthy();
+    expect(screen.queryByText(/cake v1|Sum of separately added shortages/)).toBeNull();
+  }
+});
+
 test("Shopping compares deliberate exact requests with compatible recorded stock without rewriting derived needs", () => {
   const props = baseProps();
   const flour: ShoppingIntent = {
@@ -1747,7 +1809,8 @@ test("Shopping compares deliberate exact requests with compatible recorded stock
   const view = render(<RestockScreen {...props} intents={[flour, recipe]} pantry={stock} />);
 
   expect(screen.getByText("Recorded gap · 750 g not covered by unflagged pantry stock · verify quantity and freshness")).toBeTruthy();
-  expect(screen.getAllByText(/Potential coverage · 500 g unflagged/)).toHaveLength(2);
+  // The recipe amount is already a shortage. Comparing it with the same stock counts it twice.
+  expect(screen.getAllByText(/Potential coverage · 500 g unflagged/)).toHaveLength(1);
 
   view.rerender(<RestockScreen {...props} intents={[flour, recipe]} pantry={[
     ...stock, { ...stock[0]!, lotId: "unconverted-flour-pieces", unit: "piece", remaining: 1 },
@@ -2018,4 +2081,77 @@ test("restock editor clears the removed persisted minimum", () => {
   view.rerender(<RestockScreen {...props} rules={[]} />);
 
   expect(screen.getByLabelText("Minimum stock for Whole milk").props.value).toBe("");
+});
+
+test("invalid and restricted identifiers cannot drive automatic Shopping matches", () => {
+  render(<RestockScreen {...baseProps()} intents={[]} products={[
+    { id: "local", kind: "packaged", displayName: "Local pack", barcode: "22160195" },
+  ]} />);
+  for (const code of ["22160195", "4006381333932", "0000022160195"]) {
+    fireEvent.changeText(screen.getByLabelText("Shopping product search"), code);
+    expect(screen.getByText(/retailer-local barcode/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Find and add barcode|Add Local pack/ })).toBeNull();
+  }
+});
+
+test("Shopping estimates the visible list from receipt prices and shows partial coverage without changing requests", () => {
+  const props = baseProps();
+  const prices = [
+    priceHistoryItem({ productId: intent.productId, paidMinor: 250,
+      basis: { kind: "piece", paid: { minor: 250, currency: "EUR" }, pieces: 2 } }),
+    priceHistoryItem({ id: "yogurt", purchaseLineId: "yogurt-line" }),
+  ];
+  const yogurt: ShoppingIntent = { ...intent, id: "yogurt", productId: "product-yogurt", productName: "Yogurt" };
+  const view = render(<RestockScreen {...props} intents={[intent, yogurt]} prices={prices} />);
+  expect(screen.queryByText(/Estimated subtotal/)).toBeNull();
+  fireEvent.press(screen.getByLabelText("Estimate shopping cost"));
+  expect(screen.getByText(/Estimated subtotal · 3,75.*€/)).toBeTruthy();
+  expect(screen.getByText(/1 of 2 visible items priced/)).toBeTruthy();
+  expect(screen.getByText(/Estimated cost · 3,75.*€/)).toBeTruthy();
+  expect(screen.getByText(/Excluded · No comparable unit price/)).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Filter shopping list" }));
+  fireEvent.changeText(screen.getByLabelText("Filter shopping list"), "yogurt");
+  expect(screen.getByText("No estimate available")).toBeTruthy();
+  expect(screen.queryByText(/Estimated subtotal/)).toBeNull();
+  fireEvent.changeText(screen.getByLabelText("Filter shopping list"), "milk");
+  expect(screen.getByText(/Estimated total · 3,75.*€/)).toBeTruthy();
+  view.rerender(<RestockScreen {...props} intents={[{ ...intent, quantity: { value: 4, unit: "piece" } }, yogurt]} prices={prices} />);
+  expect(screen.getByText(/Estimated total · 5,00.*€/)).toBeTruthy();
+  fireEvent.press(screen.getByLabelText("Hide shopping cost estimate"));
+  expect(screen.queryByText(/Estimated total/)).toBeNull();
+  expect(props.onEdit).not.toHaveBeenCalled();
+  expect(props.onResolve).not.toHaveBeenCalled();
+  expect(props.onRefresh).not.toHaveBeenCalled();
+});
+
+test("Shopping can show only due unlisted suggestions or hide assistance without changing the list", () => {
+  const props = baseProps();
+  const due: RecurringShoppingSuggestion = {
+    ...recurringSuggestion, evidence: { ...recurringSuggestion.evidence, timingStatus: "due",
+      nextExpectedAt: "2026-11-28T12:00:00Z", typicalIntervalDays: 6 },
+  };
+  const milk = { ...due, productId: intent.productId, productName: intent.productName };
+  const upcoming = { ...recurringSuggestion, productId: "product-eggs", productName: "Eggs" };
+  const flagged = { ...due, productId: "tea", productName: "Tea", activeShoppingIntentIds: ["tea-request"] };
+  const suggestions = [milk, due, upcoming, flagged];
+  const view = render(<RestockScreen {...props} recurringSuggestions={suggestions} />);
+  expect(screen.getByText("Upcoming based on purchase history")).toBeTruthy();
+  fireEvent.press(screen.getByLabelText("Show due suggestions only"));
+  expect(screen.getByRole("button", { name: "Show due suggestions only", selected: true })).toBeTruthy();
+  expect(screen.getByLabelText("Add Yogurt from recurring suggestion")).toBeTruthy();
+  expect(screen.queryByText("Upcoming based on purchase history")).toBeNull();
+  expect(screen.queryByLabelText("Tea already on shopping list")).toBeNull();
+  expect(screen.queryByLabelText("Whole milk already on shopping list")).toBeNull();
+  expect(screen.getByText(/2026-11-28.*2026-11-29/)).toBeTruthy();
+  view.rerender(<RestockScreen {...props} recurringSuggestions={[milk, upcoming, flagged]} />);
+  expect(screen.getByText("No due suggestions outside your list.")).toBeTruthy();
+  fireEvent.press(screen.getByLabelText("Hide shopping suggestions"));
+  expect(screen.queryByText("Recurring suggestions")).toBeNull();
+  expect(screen.getByLabelText("Mark Whole milk bought")).toBeTruthy();
+  expect(screen.getByText("Minimums")).toBeTruthy();
+  fireEvent.press(screen.getByLabelText("Show all shopping suggestions"));
+  expect(screen.getByText("Upcoming based on purchase history")).toBeTruthy();
+  expect(props.onAddProduct).not.toHaveBeenCalled();
+  expect(props.onResolve).not.toHaveBeenCalled();
+  expect(props.onRefresh).not.toHaveBeenCalled();
 });

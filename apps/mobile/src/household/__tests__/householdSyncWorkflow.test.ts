@@ -609,3 +609,32 @@ test("failed-operation recovery swallows refresh failure without mutating the du
   );
   assert.deepEqual(h.queued(), [failed]);
 });
+
+test("explicit recovery cannot mistake a superseded pantry or snapshot response for success", async () => {
+  const h = harness();
+  const workflow = createHouseholdSyncWorkflow(h.runtime);
+  const fetchPantry = h.runtime.fetchHouseholdPantrySync;
+  const fetchSnapshot = h.runtime.fetchHouseholdSnapshot;
+  h.runtime.fetchHouseholdPantrySync = async revision => {
+    h.runtime.refreshTail.mutationGeneration = 1;
+    return fetchPantry(revision);
+  };
+  await assert.rejects(workflow.refreshHouseholdPantry("current"), /changed during refresh/i);
+  h.runtime.fetchHouseholdSnapshot = async revision => {
+    h.runtime.refreshTail.mutationGeneration = 2;
+    return fetchSnapshot(revision);
+  };
+  await assert.rejects(workflow.synchronize("current"), /changed during refresh/i);
+  assert.deepEqual(h.snapshotCacheWrites, []);
+});
+
+test("the local queue indicator includes in-flight work and separates failed rows", async () => {
+  const h = harness();
+  h.setQueued([row("waiting", "sample"), row("flight", "sample", {}, "sending"), row("blocked", "sample", {}, "failed")]);
+  let pending = -1;
+  let failed = -1;
+  h.runtime.setPending = count => { pending = count; };
+  h.runtime.setFailedQueued = count => { failed = count; };
+  await createHouseholdSyncWorkflow(h.runtime).refreshLocal();
+  assert.deepEqual({ pending, failed }, { pending: 2, failed: 1 });
+});

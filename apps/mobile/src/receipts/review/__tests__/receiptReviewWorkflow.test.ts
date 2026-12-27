@@ -197,7 +197,7 @@ test("barcode lookup applies the replayed draft and exact product result", async
     },
   });
 
-  await createReceiptReviewWorkflow(h.runtime).lookupProductBarcode(line(), "12345670", "upc_e");
+  await createReceiptReviewWorkflow(h.runtime).lookupProductBarcode(line(), "04252614", "upc_e");
 
   assert.equal(h.updatedDrafts.length, 1);
   assert.equal(h.productDetails[0]?.product.id, "gtin-product");
@@ -638,4 +638,12 @@ test("price checks require the same active draft and revision before queueing", 
   await workflow.verifyPrices(command);
   assert.deepEqual(h.reviewCalls, [{ kind: "receipt_price_check", payload: command }]);
   assert.equal(h.updatedDrafts[0]?.reviewRevision, 3);
+});
+
+test("a retailer-local scan leaves manual review available without queuing a lookup", async () => {
+  const h = harness();
+  await assert.rejects(createReceiptReviewWorkflow(h.runtime).lookupProductBarcode(line(), "22160195"), /retailer-local/);
+  assert.deepEqual(h.lookupCalls, []);
+  assert.deepEqual(h.updatedDrafts, []);
+  assert.deepEqual(h.matchingLineIds, []);
 });

@@ -1,4 +1,4 @@
-import { receiptPriceCheckCommandSchema, nativeReceiptCommandSchema, parseShoppingCommand, parsePreparationCommand, receiptLineQuantityCommandSchema, receiptPurchaseDateCommandSchema } from "@groceries/contracts";
+import { printedLabelCommandSchema, receiptPriceCheckCommandSchema, nativeReceiptCommandSchema, parseShoppingCommand, parsePreparationCommand, receiptLineQuantityCommandSchema, receiptPurchaseDateCommandSchema } from "@groceries/contracts";
 import type { SQLiteDatabase } from "expo-sqlite";
 import type { AccessContext } from "../household/accessContext";
 import {
@@ -70,6 +70,7 @@ const TRANSFERABLE_OUTBOX_KINDS = new Set([
   "undo_movement",
   "open_lot",
   "printed_expiry",
+  "printed_label",
   "freshness_assessment",
 ]);
 
@@ -94,6 +95,9 @@ function validateTransferOperation(operation: HouseholdTransferPendingOperation)
     parsed = JSON.parse(operation.payloadJson);
   } catch {
     throw new Error(`Pending operation ${operation.operationId} has invalid payload JSON`);
+  }
+  if (operation.kind === "printed_label" && !printedLabelCommandSchema.safeParse(parsed).success) {
+    throw new Error("Invalid pending printed label review");
   }
   if (operation.kind === "receipt_native_create") {
     const command = nativeReceiptCommandSchema.safeParse(parsed);
@@ -359,6 +363,9 @@ export async function enqueueOperation(
   const serialized = serializeOutboxPayload(args.payload);
   const createdAt = new Date().toISOString();
   const now = args.eventAt ?? createdAt;
+  if (args.kind === "printed_label" && !printedLabelCommandSchema.safeParse(args.payload).success) {
+    throw new Error("Invalid printed label review");
+  }
   if (args.kind === "preparation_command" && !parsePreparationCommand(args.payload, args.operationId, now)) {
     throw new Error("Invalid preparation command");
   }
@@ -571,10 +578,15 @@ export async function discardFailedOperation(
   db: SQLiteDatabase,
   access: AccessContext,
   operationId: string,
+  expected?: Pick<OutboxRow, "kind" | "payload_hash" | "attempts">,
 ): Promise<void> {
   await db.withExclusiveTransactionAsync(async (transaction) => {
     const row = await outboxOperation(transaction, access, operationId);
     if (!row || row.state !== "failed") throw new Error(`Failed operation ${operationId} is no longer available for recovery`);
+    if (row.kind === "confirm_purchase") throw new Error("Use receipt confirmation recovery for this change.");
+    if (expected && (row.kind !== expected.kind || row.payload_hash !== expected.payload_hash || row.attempts !== expected.attempts)) {
+      throw new Error("The queued operation was updated. Review it again before discarding.");
+    }
     if (row.kind === "receipt_manual_intake_recover") {
       // A malformed local command can be discarded, but the original intake
       // must remain recoverable in case a previous request committed remotely.

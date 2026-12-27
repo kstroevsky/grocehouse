@@ -21,6 +21,7 @@
     "db:recovery:verify:pglite": "bash scripts/pglite-recovery-rehearsal.sh",
     "fixtures:write": "pnpm --filter @groceries/testing fixtures:write",
     "p0:verify": "bash scripts/p0-verify.sh",
+    "worker:rehearse": "node --import tsx scripts/worker-pilot-rehearsal.mjs",
     "device:check": "bash scripts/android-target.sh get-state"
   },
   "devDependencies": {

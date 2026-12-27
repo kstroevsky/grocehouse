@@ -1,5 +1,6 @@
+import { kitchenDay } from "@groceries/domain";
 import type { PantryItem } from "../api";
-import { relocateLotRequestSchema } from "@groceries/contracts";
+import { printedLabelCommandSchema, relocateLotRequestSchema } from "@groceries/contracts";
 import { payloadDigest, type OutboxRecord } from "../offline/outbox";
 
 function isPantryUnit(value: unknown): value is PantryItem["unit"] {
@@ -16,7 +17,10 @@ function hasValidFreshnessFields(item: Record<string, unknown>): boolean {
   if (item.printedExpiry !== undefined) {
     if (!isRecord(item.printedExpiry)) return false;
     if (
-      typeof item.printedExpiry.date !== "string"
+      (item.printedExpiry.labelType !== undefined &&
+        (item.printedExpiry.labelType !== "best_before" && item.printedExpiry.labelType !== "use_by"
+          || !Number.isSafeInteger(item.printedExpiry.revision) || Number(item.printedExpiry.revision) < 0))
+      || typeof item.printedExpiry.date !== "string"
       || typeof item.printedExpiry.source !== "string"
       || typeof item.printedExpiry.observedAt !== "string"
     ) return false;
@@ -218,18 +222,11 @@ function pendingPayload(row: OutboxRecord): Record<string, unknown> | null {
   }
 }
 
-function addUtcDays(value: string, days: number): string | undefined {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return undefined;
-  date.setUTCDate(date.getUTCDate() + days);
-  return date.toISOString().slice(0, 10);
-}
-
 function projectedEffectiveExpiry(item: PantryItem): PantryItem["effectiveExpiry"] {
   const candidates: Array<{ date: string; basis: "printed_expiry" | "opened_shelf_life" }> = [];
   if (item.printedExpiry) candidates.push({ date: item.printedExpiry.date, basis: "printed_expiry" });
   if (item.openedAt && item.openedShelfLife) {
-    const openedExpiry = addUtcDays(item.openedAt, item.openedShelfLife.days);
+    const openedExpiry = Number.isFinite(Date.parse(item.openedAt)) ? kitchenDay(new Date(item.openedAt), item.openedShelfLife.days) : undefined;
     if (openedExpiry) candidates.push({ date: openedExpiry, basis: "opened_shelf_life" });
   }
   if (candidates.length === 0) return undefined;
@@ -256,6 +253,13 @@ export function projectPendingPantryMutations(items: PantryItem[], rows: OutboxR
     if (row.kind === "open_lot") {
       if (!item.openedAt) item.openedAt = row.event_at;
       item.effectiveExpiry = projectedEffectiveExpiry(item);
+      continue;
+    }
+
+    if (row.kind === "printed_label") {
+      const review = printedLabelCommandSchema.safeParse(payload);
+      // A pending correction must never lift a confirmed restriction.
+      if (review.success) item.pendingLabel = { date: review.data.date, labelType: review.data.labelType };
       continue;
     }
 
