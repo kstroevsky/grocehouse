@@ -358,9 +358,9 @@ test("Node remote receipt inference retries a failed request and persists the co
   }
 });
 
-test("macOS Node receipt extraction falls back to remote inference when local Vision OCR fails", {
-  skip: process.platform !== "darwin",
-}, async () => {
+// The Darwin configuration is explicit below. Vision rejects invalid image bytes
+// on macOS and reports an unavailable provider elsewhere. Both must fall back.
+test("Darwin receipt configuration falls back to remote inference when local OCR fails", async () => {
   const db = await createTestDatabase();
   const mediaRoot = await mkdtemp(join(tmpdir(), "groceries-macos-receipt-fallback-test-"));
   const bytes = pngUploadBytes("image bytes that local Vision cannot decode");
