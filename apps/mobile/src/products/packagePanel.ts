@@ -18,7 +18,9 @@ function sameRow(a: NativeReceiptOcrLine, b: NativeReceiptOcrLine) {
   const x = a.bounds!;
   const y = b.bounds!;
   const overlap = Math.min(x.bottom, y.bottom) - Math.max(x.top, y.top);
-  return overlap >= 0.6 * Math.max(x.bottom - x.top, y.bottom - y.top);
+  const shorter = Math.min(x.bottom - x.top, y.bottom - y.top);
+  const taller = Math.max(x.bottom - x.top, y.bottom - y.top);
+  return taller <= shorter * 1.8 && overlap >= 0.55 * shorter;
 }
 
 function columnHeading(lines: NativeReceiptOcrLine[]) {
@@ -28,7 +30,7 @@ function columnHeading(lines: NativeReceiptOcrLine[]) {
   const box = line.bounds!;
   const text = line.text.trim();
   if (/^(?:(?:durchschnittliche\s+)?(?:nährwerte|nährwertangaben|nutrition(?: facts)?|typical values)\s*:?\s*)?(?:je|pro|per)\s*100\s*g$/i.test(text)) {
-    return { text, box, top: box.top };
+    return { text, box, top: box.top, line };
   }
   if (!/^100\s*g$/i.test(text)) return;
   const prefixes = lines.filter(other => {
@@ -38,7 +40,63 @@ function columnHeading(lines: NativeReceiptOcrLine[]) {
   });
   const prefix = prefixes[0];
   if (prefixes.length !== 1 || !prefix) return;
-  return { text: prefix.text + " " + text, box, top: prefix.bounds!.top };
+  return { text: prefix.text + " " + text, box, top: prefix.bounds!.top, line };
+}
+
+function parseRow(text: string) {
+  for (const [key, pattern] of patterns) {
+    const match = pattern.exec(text);
+    if (!match || /^0\d/.test(match[1]!)) continue;
+    const value = Number(match[1]!.replace(",", "."));
+    if (Number.isFinite(value) && value <= (key === "energy-kcal_100g" ? 900 : 100)) return { key, value, text };
+  }
+}
+
+// A second column is a cross-check only. Never copy or convert its amounts.
+// Require separate heading boxes and a complete aligned pair on each used row.
+function pairedColumnPanel(lines: NativeReceiptOcrLine[], width: number, height: number) {
+  const headers = lines.filter(l => /\b100\s*g\b/i.test(l.text));
+  const first = headers[0];
+  if (headers.length !== 1 || !first || !/^(?:per|je|pro)\s*100\s*g$/i.test(first.text.trim())
+    || !readable(first, 0.7)) return;
+  const left = first.bounds!;
+  const adjacent = lines.filter(l => l !== first && sameRow(first, l)
+    && /\d|\b(?:per|je|pro|serving|portion)\b/i.test(l.text));
+  const second = adjacent[0];
+  if (adjacent.length !== 1 || !second || second.bounds!.left <= left.right
+    || !/^(?:per|je|pro)\s+(?:serving|portion|[1-9]\d{0,2}\s*g)(?:\s+%RI\*?)?$/i.test(second.text.trim())
+    || (second.confidence ?? 0) < 0.7) return;
+  const right = second.bounds!;
+  const rows: { key: Nutrient; text: string; value: number }[] = [];
+  let bottom = Math.max(left.bottom, right.bottom);
+  for (const label of lines) {
+    const box = label.bounds!;
+    if ((box.top + box.bottom) / 2 <= left.bottom || box.right >= left.left || !readable(label, 0.65)) continue;
+    const cells = lines.filter(l => l !== label && sameRow(label, l) && !/^<?\d+%$/.test(l.text.trim()))
+      .sort((a, b) => a.bounds!.left - b.bounds!.left);
+    if (cells.length > 2) continue;
+    const [target, portion] = cells;
+    if (!target || !portion) continue;
+    // Overlap is not transitive. A box between rows can align with two
+    // different names even when the names themselves do not overlap.
+    if (lines.some(l => l !== label && l.bounds!.right < left.left
+      && (sameRow(l, target) || sameRow(l, portion)))) continue;
+    const a = target.bounds!;
+    const b = portion.bounds!;
+    if (a.left <= box.right || a.right >= b.left || !sameRow(target, portion)
+      || Math.abs(a.right - left.right) > (left.right - left.left) / 4
+      || b.left < left.right || b.right < right.left || b.right > right.right + (right.right - right.left) / 4
+      || !readable(target, 0.7)) continue;
+    const value = parseRow(label.text.trim() + " " + target.text.trim());
+    if (!value || !parseRow(label.text.trim() + " " + portion.text.trim())) continue;
+    if (rows.some(row => row.key === value.key)) return;
+    rows.push(value);
+    bottom = Math.max(bottom, box.bottom, a.bottom, b.bottom);
+  }
+  if (!rows.length) return;
+  const originY = Math.max(0, Math.min(left.top, right.top) - 12);
+  return { heading: first.text, adjacentHeading: second.text, rows,
+    crop: { originX: 0, originY, width, height: Math.min(height, bottom + 12) - originY } };
 }
 
 // ML Kit often returns entire columns in order. Never zip the columns:
@@ -50,13 +108,15 @@ export function readPackagePanel(image: NativeReceiptOcrResult) {
   if (lines.some(({ bounds: b, text }) => !b || ![b.left, b.top, b.right, b.bottom].every(Number.isSafeInteger)
     || b.left < 0 || b.top < 0 || b.right > width || b.bottom > height
     || b.left >= b.right || b.top >= b.bottom || text.length > 160
-    || /portion|serving|prepared|zubereitet|\d\s*ml\b|%|\b(?:per|je|pro)\s+(?!\s*100\s*g\b)/i.test(text))) return;
+    || /^[<>≤≥]$/.test(text.trim()) || /prepared|zubereitet|drained|abgetropft|\d\s*ml\b/i.test(text))) return;
+  if (lines.some(l => /portion|serving|%|\b(?:per|je|pro)\s+(?!\s*100\s*g\b)/i.test(l.text))) {
+    return pairedColumnPanel(lines, width, height);
+  }
   const header = columnHeading(lines);
   if (!header) return;
-  // A second heading or amount beside the reference can indicate a serving column.
-  if (lines.some(l => l.bounds !== header.box && l.bounds!.top < header.box.bottom
-    && l.bounds!.bottom > header.box.top && /\d/.test(l.text))) return;
-  const body = lines.filter(l => l.bounds!.top >= header.box.bottom).sort((a, b) => a.bounds!.top - b.bounds!.top);
+  // A second heading or amount must never slip through the single-column path.
+  if (lines.some(l => l !== header.line && sameRow(l, header.line) && /\d/.test(l.text))) return;
+  const body = lines.filter(l => (l.bounds!.top + l.bounds!.bottom) / 2 > header.box.bottom).sort((a, b) => a.bounds!.top - b.bounds!.top);
   const rows: { key: Nutrient; text: string; value: number }[] = [];
   let bottom = header.box.bottom;
   const consumed = new Set<NativeReceiptOcrLine>();
@@ -73,7 +133,8 @@ export function readPackagePanel(image: NativeReceiptOcrResult) {
     if (other) {
       const cell = other.bounds!;
       const center = (cell.left + cell.right) / 2;
-      if (cell.left <= box.right || center < header.box.left || center > header.box.right
+      const wideEnergy = /^(energy|energie|brennwert)\s*:?$/i.test(text) && cell.right >= header.box.left;
+      if (cell.left <= box.right || (center < header.box.left && !wideEnergy) || center > header.box.right
         || /\d|[<>≤≥]/.test(text)) return;
       text += " " + other.text.trim();
       bottom = Math.max(bottom, box.bottom, cell.bottom);
@@ -96,14 +157,10 @@ export function readPackagePanel(image: NativeReceiptOcrResult) {
       if (/^\d/.test(text)) return;
       if (!readable(line)) continue;
     }
-    for (const [key, pattern] of patterns) {
-      const match = pattern.exec(text);
-      if (!match) continue;
-      const value = Number(match[1]!.replace(",", "."));
-      if (!Number.isFinite(value) || value > (key === "energy-kcal_100g" ? 900 : 100)) continue;
-      if (rows.some(row => row.key === key)) return;
-      rows.push({ key, value, text });
-    }
+    const proposal = parseRow(text);
+    if (!proposal) continue;
+    if (rows.some(row => row.key === proposal.key)) return;
+    rows.push(proposal);
   }
   if (!rows.length) return;
   const originY = Math.max(0, header.top - 12);
@@ -111,4 +168,4 @@ export function readPackagePanel(image: NativeReceiptOcrResult) {
     crop: { originX: 0, originY, width, height: Math.min(height, bottom + 12) - originY } };
 }
 
-export type PackagePanel = NonNullable<ReturnType<typeof readPackagePanel>> & { uri: string; release(): void };
+export type PackagePanel = NonNullable<ReturnType<typeof readPackagePanel>> & { adjacentHeading?: string; uri: string; release(): void };

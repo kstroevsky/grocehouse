@@ -57,7 +57,7 @@ export function PackagePanelReview(props: {
   }
   if (!panel) return (
     <View>
-      <Text style={styles.note}>Photograph one per 100 g column straight on, including its heading. The image stays on this phone.</Text>
+      <Text style={styles.note}>Photograph the panel straight on. Include the per 100 g heading and nutrient names. The image stays on this phone.</Text>
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
         <SmallButton label="Photograph nutrition panel" text="Take photo" disabled={props.busy || reading} onPress={() => void capture("camera")} />
         <SmallButton label="Choose nutrition panel" text="Choose photo" disabled={props.busy || reading} onPress={() => void capture("gallery")} />
@@ -75,6 +75,9 @@ export function PackagePanelReview(props: {
       }} source={{ uri: panel.uri }} accessibilityLabel="Nutrition panel crop" resizeMode="contain"
         style={{ width: "100%", aspectRatio: panel.crop.width / panel.crop.height }} />
       <Text style={styles.note}>Read as “{panel.heading}”. Check the package, units and each decimal before selecting rows.</Text>
+      {panel.adjacentHeading ? (
+        <Text style={styles.note}>Check the left column. The “{panel.adjacentHeading}” column on the right is excluded.</Text>
+      ) : null}
       <Button label={confirmed ? "Product and package confirmed" : "Confirm this product and package"}
         disabled={!visible || confirmed || props.busy} onPress={() => setConfirmed(true)} />
       {panel.rows.map(row => {

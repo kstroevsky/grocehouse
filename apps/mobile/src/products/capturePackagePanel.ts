@@ -27,7 +27,7 @@ export async function capturePackagePanel(source: "camera" | "gallery"): Promise
       ? asset.width > asset.height ? { width: 2000 } : { height: 2000 } : undefined;
     normalized = await normalizeImageSourceToJpeg(file.uri, { resize });
     const panel = readPackagePanel(await recognizePrivateReceiptImage(normalized));
-    if (!panel) throw new Error("Include a clear per 100 g heading and just one column. Otherwise enter values manually.");
+    if (!panel) throw new Error("Include a clear per 100 g heading. Try framing just that column and the nutrient names, or enter values manually.");
     const uri = await normalizeImageSourceToJpeg(normalized, { crop: panel.crop });
     return { ...panel, uri, release: () => releaseNormalizedImageSource(uri) };
   } finally {

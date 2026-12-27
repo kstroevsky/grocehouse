@@ -19,12 +19,13 @@ function panel(): PackagePanel {
 }
 
 test("package proposals require package confirmation, row selection and a separate guarded save", async () => {
-  const photo = panel();
+  const photo = { ...panel(), adjacentHeading: "Per serving" };
   const capture = jest.fn(async () => photo);
   const save = jest.fn(async () => true);
   render(<ManualProductEditor detail={detail} busy={false} capturePanel={capture} onSaveManualField={save} />);
   await act(async () => fireEvent.press(screen.getByLabelText("Choose nutrition panel")));
   expect(capture).toHaveBeenCalledWith("gallery");
+  expect(screen.getByText(/“Per serving” column on the right is excluded/)).toBeTruthy();
   expect(screen.getByLabelText("Confirm this product and package")).toBeDisabled();
   fireEvent(screen.getByLabelText("Nutrition panel crop"), "load");
   expect(screen.getByLabelText("Select Fett 0 g")).toBeDisabled();

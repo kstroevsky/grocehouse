@@ -109,3 +109,66 @@ test("split rows do not turn weak evidence or a lookalike letter into a number",
   image.lines[2]!.confidence = 0.92;
   assert.deepEqual(readPackagePanel(image)?.rows.map(row => row.value), [0]);
 });
+
+test("the explicitly headed 100 g column stays separate from serving amounts and percentages", () => {
+  const panel = columns(
+    ["Per 100g", 142, 20, 200], ["Per serving", 261, 20, 357],
+    ["Fat", 12, 72, 60], ["4.3g", 154, 72, 198], ["0.9g", 307, 74, 354], ["1%", 365, 72, 395],
+    ["Carbohydrate", 12, 111, 130], ["7 g", 303, 111, 355],
+    ["Protein", 12, 148, 80], ["19.4 g", 148, 148, 199], ["3.9g", 310, 148, 355],
+  );
+  const result = readPackagePanel(panel);
+  assert.deepEqual(result?.rows.map(r => [r.key, r.value]), [["fat_100g", 4.3], ["proteins_100g", 19.4]]);
+  assert.equal(result?.heading, "Per 100g");
+  assert.ok(result?.rows.every(r => !r.text.includes("0.9g")));
+});
+
+test("no serving fallback for missing, qualified, displaced, doubled or low-confidence cells", () => {
+  const header: [string, number, number, number][] = [["Per 100g", 140, 20, 200], ["Per 30g", 260, 20, 350]];
+  const label: typeof header[number] = ["Fat", 10, 70, 65];
+  const cell: typeof label = ["5g", 170, 70, 199];
+  const serving: typeof label = ["1.5g", 310, 70, 350];
+  for (const extra of [
+    [], ["<0.5g", 161, 70, 202], ["0.5g", 215, 70, 252], ["05g", 167, 70, 199],
+  ] as ([] | typeof label)[]) {
+    assert.equal(readPackagePanel(columns(...header, label, ...(extra.length ? [extra] : []), serving)), undefined);
+  }
+  for (const extra of [["<", 150, 70, 164], ["5g", 125, 70, 150], ["Protein", 70, 70, 125],
+    ["per 80g", 210, 20, 255], ["as prepared", 20, 110, 110]] as typeof header) {
+    assert.equal(readPackagePanel(columns(...header, label, cell, serving, extra)), undefined);
+  }
+  const poor = columns(...header, label, cell, serving);
+  poor.lines[3]!.confidence = 0.1;
+  assert.equal(readPackagePanel(poor), undefined);
+  assert.equal(readPackagePanel(columns(...header, label, cell)), undefined);
+});
+
+test("two nutrient names cannot share a pair of amount boxes or a displaced qualifier", () => {
+  const panel = columns(
+    ["Per 100g", 140, 20, 200], ["Per 30g", 260, 20, 350],
+    ["Fat", 10, 70, 65], ["Protein", 10, 90, 90],
+    ["5g", 170, 80, 199], ["1.5g", 310, 80, 350],
+  );
+  assert.equal(readPackagePanel(panel), undefined);
+  panel.lines[3]!.text = "<";
+  assert.equal(readPackagePanel(panel), undefined);
+});
+
+test("a slightly taller value box can overlap the header margin without entering its row", () => {
+  const panel = columns(
+    ["Per 100g", 230, 20, 320], ["Energy", 20, 47, 105], ["463kJ/110kcal", 176, 43, 320],
+    ["Protein", 20, 84, 105], ["10.7g", 241, 92, 320],
+  );
+  panel.lines[2]!.bounds!.bottom = 76;
+  panel.lines[4]!.bounds!.bottom = 123;
+  assert.deepEqual(readPackagePanel(panel)?.rows.map(row => row.value), [110, 10.7]);
+});
+
+test("a detached less-than symbol remains a qualifier even when its box is too small to align", () => {
+  const panel = columns(
+    ["Per 100g", 140, 20, 200], ["Per 30g", 260, 20, 350],
+    ["Fat", 10, 70, 65], ["0.5g", 160, 70, 199], ["0.1g", 310, 70, 350], ["<", 149, 78, 159],
+  );
+  panel.lines[5]!.bounds!.bottom = 84;
+  assert.equal(readPackagePanel(panel), undefined);
+});
