@@ -293,6 +293,12 @@ export async function historyPurchaseDetail(db: DatabaseSession, householdId: st
     purchased_at: string | Date;
     printed_total_minor: number | string;
     currency: string;
+    receipt_kind: string | null;
+    parser_provider: string | null;
+    parser_version: string | null;
+    image_sha256: string | null;
+    media_content_type: string | null;
+    media_size_bytes: string | number | null;
     line_id: string | null;
     source_candidate_id: string | null;
     sequence: number | null;
@@ -312,8 +318,11 @@ export async function historyPurchaseDetail(db: DatabaseSession, householdId: st
             p.currency, pl.id AS line_id, pl.source_candidate_id, pl.sequence, pl.raw_text, pl.role, pl.paid_minor,
             pl.currency AS line_currency, pl.product_id, products.display_name AS product_name,
             pl.acquisition_quantity, pl.acquisition_unit, pl.package_quantity, pl.package_unit,
-            pl.price_basis_json
+            pl.price_basis_json, s.kind AS receipt_kind, d.parser_provider, d.parser_version,
+            s.sha256 AS image_sha256, s.media_content_type, s.media_size_bytes
        FROM purchases p
+       LEFT JOIN receipt_drafts d ON d.id=p.receipt_draft_id AND d.household_id=p.household_id
+       LEFT JOIN receipt_sources s ON s.id=d.source_id AND s.household_id=p.household_id
        LEFT JOIN purchase_lines pl ON pl.purchase_id=p.id
        LEFT JOIN products ON products.id=pl.product_id
       WHERE p.household_id=$1 AND p.id=$2 AND p.printed_total_minor IS NOT NULL
@@ -338,7 +347,22 @@ export async function historyPurchaseDetail(db: DatabaseSession, householdId: st
     ...(row.package_unit !== null ? { packageUnit: row.package_unit } : {}),
     ...(row.price_basis_json !== null ? { priceBasis: jsonValue(row.price_basis_json) } : {}),
   }));
+  // Manual and fixture hashes identify commands or fixtures, never image bytes.
+  const image = first.receipt_kind === "image-upload" || first.receipt_kind === "image";
+  const sizeBytes = Number(first.media_size_bytes);
+  const receiptEvidence = image || first.receipt_kind === "manual-entry" ? {
+    method: first.receipt_kind === "manual-entry" ? "manual"
+      : first.parser_provider === "manual-entry" ? "manual-recovery"
+      : first.parser_provider === "android-mlkit-latin" ? "android" : "image",
+    parserProvider: first.parser_provider,
+    parserVersion: first.parser_version,
+    ...(image && first.image_sha256 && /^[a-f0-9]{64}$/.test(first.image_sha256)
+      && Number.isSafeInteger(sizeBytes) && sizeBytes > 0
+      && (first.media_content_type === "image/jpeg" || first.media_content_type === "image/png")
+      ? { upload: { sha256: first.image_sha256, contentType: first.media_content_type, sizeBytes } } : {}),
+  } : undefined;
   return {
+    ...(receiptEvidence ? { receiptEvidence } : {}),
     purchase: {
       id: first.id,
       receiptDraftId: first.receipt_draft_id,

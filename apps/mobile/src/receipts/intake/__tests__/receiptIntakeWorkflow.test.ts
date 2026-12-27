@@ -231,6 +231,15 @@ test("starting a receipt retains its source, switches the active session, and re
   assert.equal(h.calls.refreshed, 1);
 });
 
+test("converted intake identifies the JPEG copy and leaves the selected file alone", async () => {
+  const h = harness();
+  h.runtime.normalizeReceiptImage = async () => ({ uri: "file://temporary.jpg", originalName: "receipt.jpg" });
+  await createReceiptIntakeWorkflow(h.runtime).startReceiptSession({ uri: "picker://receipt.heic" });
+  assert.deepEqual(h.calls.messages, ["Using a converted JPEG. Keep the original file separately."]);
+  assert.deepEqual(h.calls.releasedNormalizedReceiptSources, ["file://temporary.jpg"]);
+  assert.deepEqual(h.calls.releasedReceiptSources, []);
+});
+
 test("a failed receipt-session write restores the previous active session and draft", async () => {
   const h = harness();
   const previous = h.runtime.currentSession();
@@ -275,7 +284,7 @@ test("restoring a missing selected receipt source updates the durable session an
   assert.equal(h.runtime.currentSession()?.source_name, "replacement.jpg");
   assert.deepEqual(h.calls.releasedReceiptSources, ["file://receipt.jpg"]);
   assert.equal(h.calls.refreshed, 1);
-  assert.deepEqual(h.calls.messages, ["Receipt image restored"]);
+  assert.deepEqual(h.calls.messages, ["Receipt image restored. Using a converted JPEG. Keep the original file separately."]);
 });
 
 test("restoring a review-session source preserves its server draft", async () => {
@@ -957,6 +966,7 @@ test("native intake copies the selected file without releasing the picker URI", 
     return source;
   };
   await createReceiptIntakeWorkflow(h.runtime).startReceiptSession({ uri: "file:///picked.png", fileName: "picked.png" });
+  assert.deepEqual(h.calls.messages, []);
   assert.deepEqual(h.calls.retainedReceiptSources, [{ uri: "file:///picked.png", name: "picked.png" }]);
   assert.deepEqual(h.calls.releasedNormalizedReceiptSources, []);
 });

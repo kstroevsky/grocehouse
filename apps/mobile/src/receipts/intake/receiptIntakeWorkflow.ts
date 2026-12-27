@@ -206,16 +206,18 @@ export interface ReceiptIntakeWorkflowRuntime {
 }
 
 export function createReceiptIntakeWorkflow(runtime: ReceiptIntakeWorkflowRuntime) {
+  const conversionNotice = "Using a converted JPEG. Keep the original file separately.";
   async function normalizedReceiptSource(
     asset: ReceiptImageAsset,
     fallbackName: string,
-  ): Promise<{ uri: string; name: string }> {
+  ) {
     const normalized = await runtime.normalizeReceiptImage({
       uri: asset.uri,
       originalName: asset.fileName ?? fallbackName,
     }, Boolean(runtime.recognizeReceiptImage));
     try {
-      return runtime.retainReceiptSource({ uri: normalized.uri, name: normalized.originalName });
+      const retained = runtime.retainReceiptSource({ uri: normalized.uri, name: normalized.originalName });
+      return { retained, converted: normalized.uri !== asset.uri };
     } finally {
       if (normalized.uri !== asset.uri) runtime.releaseNormalizedReceiptImage(normalized.uri);
     }
@@ -227,7 +229,7 @@ export function createReceiptIntakeWorkflow(runtime: ReceiptIntakeWorkflowRuntim
       throw new Error("Finish the active manual purchase first.");
     }
     if (session?.pending_manual_recovery) throw new Error("Finish the queued manual recovery first.");
-    const retained = await normalizedReceiptSource(asset, `receipt-${runtime.now()}.jpg`);
+    const { retained, converted } = await normalizedReceiptSource(asset, `receipt-${runtime.now()}.jpg`);
     const previous = runtime.beginSessionTransition();
     let next: ReceiptSessionRow;
     try {
@@ -239,6 +241,7 @@ export function createReceiptIntakeWorkflow(runtime: ReceiptIntakeWorkflowRuntim
     }
     runtime.activateSession(next);
     await runtime.refreshLocal();
+    if (converted && runtime.activeSessionId() === next.id) runtime.setMessage(conversionNotice);
   }
 
   async function recoverMissingDraft(session: ReceiptSessionRow): Promise<void> {
@@ -274,7 +277,7 @@ export function createReceiptIntakeWorkflow(runtime: ReceiptIntakeWorkflowRuntim
     const session = runtime.currentSession();
     if (!session || isManualReceiptSource(session.source_uri)) return;
     if (session?.pending_manual_recovery) throw new Error("Finish the queued manual recovery first.");
-    const retained = await normalizedReceiptSource(asset, `receipt-${runtime.now()}.jpg`);
+    const { retained, converted } = await normalizedReceiptSource(asset, `receipt-${runtime.now()}.jpg`);
     let next: ReceiptSessionRow;
     try {
       next = await runtime.replaceSessionSource(session.id, retained);
@@ -285,7 +288,9 @@ export function createReceiptIntakeWorkflow(runtime: ReceiptIntakeWorkflowRuntim
     if (runtime.activeSessionId() === session.id) runtime.setActiveSession(next);
     runtime.releaseReceiptSource(session.source_uri);
     await runtime.refreshLocal();
-    runtime.setMessage("Receipt image restored");
+    if (runtime.activeSessionId() === next.id) {
+      runtime.setMessage(converted ? `Receipt image restored. ${conversionNotice}` : "Receipt image restored");
+    }
   }
 
   async function recoveryUploadForAsset(asset: ReceiptImageAsset, draftId: string): Promise<PendingRecoveryUpload> {

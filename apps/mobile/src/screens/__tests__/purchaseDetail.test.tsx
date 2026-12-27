@@ -192,3 +192,24 @@ test("unit price increase filter uses history outside search results and updates
   expect(screen.queryByText("First Market · B")).toBeNull();
   expect(fetchDetailMock).not.toHaveBeenCalled();
 });
+
+test("purchase history identifies uploaded bytes separately from manual entry", async () => {
+  fetchDetailMock.mockResolvedValueOnce({
+    ...detail("purchase-a", "APPLES"),
+    receiptEvidence: {
+      method: "manual-recovery", parserProvider: "manual-entry", parserVersion: "1",
+      upload: { contentType: "image/jpeg", sizeBytes: 12345, sha256: "a".repeat(64) },
+    },
+  }).mockResolvedValueOnce({
+    ...detail("purchase-b", "PEARS"),
+    receiptEvidence: { method: "manual", parserProvider: "manual-entry", parserVersion: "1" },
+  });
+  render(showHistory());
+  fireEvent.press(screen.getAllByRole("button", { name: "View purchase lines" })[0]);
+  expect(await screen.findByText("Entered manually after photo recovery")).toBeTruthy();
+  expect(screen.getByText("The uploaded image may be a converted copy.")).toBeTruthy();
+  expect(screen.getByText(/Uploaded JPEG · 12345 bytes · SHA-256 aaaaaaaaaaaa/)).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "View purchase lines" }));
+  expect(await screen.findByText("Entered manually without a receipt photo")).toBeTruthy();
+  expect(screen.queryByText(/Uploaded JPEG/)).toBeNull();
+});

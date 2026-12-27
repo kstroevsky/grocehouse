@@ -28,6 +28,26 @@ import { StatisticsOverview } from "../statistics/statisticsOverview";
 type HistoryItem = PurchaseItem | PriceHistoryItem | MovementItem;
 type MovementCategory = "all" | "use" | "discard" | "other";
 
+function ReceiptEvidence({ detail }: { detail: PurchaseDetail }) {
+  const evidence = detail.receiptEvidence;
+  if (!evidence) return null;
+  if (evidence.method === "manual") return <Text style={styles.note}>Entered manually without a receipt photo</Text>;
+  const label = evidence.method === "manual-recovery" ? "Entered manually after photo recovery"
+    : evidence.method === "android" ? "Scanned on Android" : "Receipt photo";
+  const upload = evidence.upload;
+  return (
+    <View>
+      <Text style={styles.note}>{label}</Text>
+      {upload ? (
+        <Text selectable style={styles.note}>
+          Uploaded {upload.contentType === "image/png" ? "PNG" : "JPEG"} · {upload.sizeBytes} bytes · SHA-256 {upload.sha256.slice(0, 12)}…
+        </Text>
+      ) : <Text style={styles.note}>Upload details unavailable</Text>}
+      <Text style={styles.note}>The uploaded image may be a converted copy.</Text>
+    </View>
+  );
+}
+
 function movementCategory(kind: string): Exclude<MovementCategory, "all"> {
   if (kind === "consume" || kind === "prepared_input") return "use";
   return kind === "discard" ? "discard" : "other";
@@ -239,6 +259,7 @@ function renderHistoryItem(
               expandedDetail.lines.length === 0
                 ? <Text style={styles.note}>No confirmed lines recorded.</Text>
                 : <>
+                    <ReceiptEvidence detail={expandedDetail} />
                     <Text style={styles.note}>{purchaseTotalCheck(expandedDetail)}</Text>
                     {expandedDetail.lines.map(renderConfirmedPurchaseLine)}
                   </>
@@ -283,6 +304,7 @@ function renderHistoryItem(
             {sourceDetail && !options.purchaseDetailLoading && !options.purchaseDetailError ? (
               <View>
                 <Text style={styles.note}>Source purchase · {sourceDetail.purchase.storeName} · {movementOccurredAtLabel(sourceDetail.purchase.purchasedAt) ?? sourceDetail.purchase.purchasedAt} · {euro(sourceDetail.purchase.printedTotalMinor)} total</Text>
+                <ReceiptEvidence detail={sourceDetail} />
                 {sourceLine ? <>
                   <Text style={styles.note}>{priceSourceCheck(item, sourceDetail, sourceLine)}</Text>
                   {renderConfirmedPurchaseLine(sourceLine)}

@@ -247,6 +247,10 @@ Primary references: https://spec.openapis.org/oas/ · https://api-security.owasp
 
 ## Native Android receipt submissions
 
+Purchase detail may include `receiptEvidence` for the confirmed draft. Both the draft and source must belong to the requested household. The method records manual entry, manual recovery, Android recognition or image intake. Optional upload metadata identifies the bytes the API received by content type, size and SHA-256. It does not certify current media availability or equality with the picker file. History displays a short fingerprint. Legacy records without reliable metadata omit upload details. The API does not expose storage keys or filenames here.
+
+Mobile selection and replacement report when normalization makes a JPEG copy. Keep the original separately in that case. Conversion status is local feedback at selection time. The historical records cannot establish whether the user selected those exact bytes.
+
 With native submission enabled, receipt intake checks the selected file signature and copies recognized JPEG and PNG files into private storage without re-encoding. The source digest identifies the bytes returned by the picker. Other formats and unreadable signatures still use the existing JPEG conversion path, so only the derivative is retained there. Image-only intake and recovery photos keep their existing behavior.
 
 `POST /receipt-drafts/from-observations` accepts one multipart `metadata` string (versions 1–20, up to 256 KiB UTF-8) followed by one `file` (JPEG or PNG, up to 25 MiB). The API verifies MIME, signature, end marker, byte count and SHA-256. These checks do not decode pixels or prove the OCR text. The observation digest covers normalized observations in schema order. The attempt fingerprint includes both digests, the original hierarchy, issues, engine and confirmed date. Local URIs and transport attempts stay outside it.
