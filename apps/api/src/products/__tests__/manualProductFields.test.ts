@@ -3,8 +3,10 @@ import test from "node:test";
 import { createTestServer } from "../../testing/testServer.js";
 
 const postgresUrl = process.env.GROCERIES_MANUAL_FIELD_POSTGRES_URL;
-for (const databaseUrl of [undefined, ...(postgresUrl ? [postgresUrl] : [])]) {
-  test(`${databaseUrl ? "PostgreSQL" : "PGlite"} serializes two household writers and retries the winning edit`, async context => {
+for (const [engine, databaseUrl] of [["PGlite", undefined], ["PostgreSQL", postgresUrl]] as const) {
+  test(`${engine} serializes two household writers and retries the winning edit`, {
+    skip: engine === "PostgreSQL" && !databaseUrl ? "requires GROCERIES_MANUAL_FIELD_POSTGRES_URL" : false,
+  }, async context => {
     const { app, db } = await createTestServer(databaseUrl ? { databaseUrl, resetDatabase: true } : {});
     context.after(() => app.close());
     await db.exec(`INSERT INTO products(id,kind,display_name) VALUES('peas','generic','Peas');
