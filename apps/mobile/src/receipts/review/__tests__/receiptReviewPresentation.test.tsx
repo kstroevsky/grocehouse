@@ -278,7 +278,10 @@ test("grouped recovery photo assigns different detections to different receipt l
     suggestedLineId: secondLine.id,
     suggestedLineScore: 0.96,
   });
-  const onAssign = jest.fn(async () => true);
+  let finishAssignment!: (success: boolean) => void;
+  const onAssign = jest.fn(() => new Promise<boolean>((resolve) => {
+    finishAssignment = resolve;
+  }));
 
   render(
     <RecoveryEvidenceSection
@@ -306,25 +309,30 @@ test("grouped recovery photo assigns different detections to different receipt l
   fireEvent.press(screen.getByRole("button", { name: "Assign detection to receipt line Whole milk" }));
   fireEvent.press(screen.getByRole("button", { name: "Assign to selected line" }));
 
-  await waitFor(() => expect(onAssign).toHaveBeenNthCalledWith(1, {
+  expect(onAssign).toHaveBeenNthCalledWith(1, {
     photo,
     candidate: photo.candidates[0],
     line,
     productId: "product-milk",
-  }));
+  });
+  expect(screen.getByRole("button", { name: "Close assignment" })).toBeVisible();
 
-  await waitFor(() => expect(screen.getAllByRole("button", { name: "Assign detection" })).toHaveLength(2));
+  await act(async () => finishAssignment(true));
+  expect(screen.getAllByRole("button", { name: "Assign detection" })).toHaveLength(2);
 
   fireEvent.press(screen.getAllByRole("button", { name: "Assign detection" })[1]!);
   fireEvent.press(screen.getByRole("button", { name: "Assign detection to receipt line Oat milk" }));
   fireEvent.press(screen.getByRole("button", { name: "Assign to selected line" }));
 
-  await waitFor(() => expect(onAssign).toHaveBeenNthCalledWith(2, {
+  expect(onAssign).toHaveBeenNthCalledWith(2, {
     photo,
     candidate: photo.candidates[1],
     line: secondLine,
     productId: "product-oat",
-  }));
+  });
+  await act(async () => finishAssignment(true));
+  expect(onAssign).toHaveBeenCalledTimes(2);
+  expect(screen.queryByRole("button", { name: "Close assignment" })).toBeNull();
 });
 
 test("recovery assignment imports an external catalogue result before the explicit line mutation", async () => {
