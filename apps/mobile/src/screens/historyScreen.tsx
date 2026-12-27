@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { StatusBar } from "expo-status-bar";
 import { SectionList, Text, TextInput, View } from "react-native";
 import type {
@@ -21,7 +21,7 @@ import type {
 import { fetchPurchaseDetail } from "../api";
 import { Button } from "../ui/appControls";
 import { styles } from "../ui/appStyles";
-import { euro, paidPriceChangeLabels, paidUnitPriceLabel, priceBasisLabel, quantity } from "../ui/displayFormatting";
+import { euro, paidPriceComparisons, paidUnitPriceLabel, priceBasisLabel, quantity } from "../ui/displayFormatting";
 import { purchaseTotalCheck, priceSourceCheck } from "../ui/historyChecks";
 import { StatisticsOverview } from "../statistics/statisticsOverview";
 
@@ -396,6 +396,8 @@ export function HistoryScreen(props: {
     return () => { active = false; };
   }, [selectedPurchaseId, purchaseDetailAttempt, props.purchaseSnapshotGeneration]);
   const [priceSearch, setPriceSearch] = useState("");
+  const [increasesOnly, setIncreasesOnly] = useState(false);
+  const { labels: previousPriceLabels, increases } = useMemo(() => paidPriceComparisons(props.prices), [props.prices]);
   const [movementSearch, setMovementSearch] = useState("");
   const [selectedMovementCategory, setSelectedMovementCategory] = useState<MovementCategory>("all");
   const normalizedPurchaseSearch = purchaseSearch.trim().toLocaleLowerCase("de-DE");
@@ -404,9 +406,10 @@ export function HistoryScreen(props: {
       .some((value) => value.toLocaleLowerCase("de-DE").includes(normalizedPurchaseSearch)))
     : props.purchases;
   const normalizedPriceSearch = priceSearch.trim().toLocaleLowerCase("de-DE");
-  const visiblePrices = normalizedPriceSearch
-    ? props.prices.filter((item) => [item.displayName, item.storeName, item.rawText]
-      .some((value) => value.toLocaleLowerCase("de-DE").includes(normalizedPriceSearch)))
+  const visiblePrices = normalizedPriceSearch || increasesOnly
+    ? props.prices.filter(item => (!increasesOnly || increases.has(item.id))
+      && (!normalizedPriceSearch || [item.displayName, item.storeName, item.rawText]
+        .some(value => value.toLocaleLowerCase("de-DE").includes(normalizedPriceSearch))))
     : props.prices;
   const personalMeals = props.statistics?.meals.members
     .find((member) => member.memberId === props.currentMemberId)?.quantities ?? [];
@@ -422,7 +425,6 @@ export function HistoryScreen(props: {
     (selectedMovementCategory === "all" || movementCategory(movement.kind) === selectedMovementCategory)
     && (!normalizedMovementSearch || [movement.displayName, movement.kind, movement.reason ?? "", movement.fromLocation ?? "", movement.toLocation ?? ""]
       .some((value) => value.toLocaleLowerCase("de-DE").includes(normalizedMovementSearch))));
-  const previousPriceLabels = paidPriceChangeLabels(props.prices);
   const sections = props.statisticsOnly ? [] : props.lotFocus
     ? [{ title: "Movements", data: lotMovements as HistoryItem[] }]
     : [
@@ -494,7 +496,17 @@ export function HistoryScreen(props: {
                 />
                 <Text style={styles.note}>{visiblePrices.length} of {props.prices.length} loaded paid prices shown. {props.prices.length > 200 ? "Older prices may remain unloaded." : "Older prices may be outside the latest 200."}</Text>
                 {priceSearch.length > 0 ? <Button label="Clear price search" secondary onPress={() => setPriceSearch("")} /> : null}
-                {normalizedPriceSearch && visiblePrices.length === 0 ? <Text style={styles.empty}>No loaded paid prices match this search.</Text> : null}
+                {props.prices.length > 0 || increasesOnly ? (
+                  <Button label={increasesOnly ? "Show all paid prices" : "Show unit price increases"}
+                    secondary onPress={() => setIncreasesOnly(!increasesOnly)} />
+                ) : null}
+                {increasesOnly ? (
+                  <Text style={styles.note}>Compares the same product, store name and unit across loaded receipts. Conflicting prices at the same time and zero baselines are excluded.</Text>
+                ) : null}
+                {increasesOnly && !visiblePrices.length && !props.initialPricesLoading ? (
+                  <Text style={styles.empty}>No matching unit price increases in loaded receipts.</Text>
+                ) : null}
+                {!increasesOnly && normalizedPriceSearch && visiblePrices.length === 0 ? <Text style={styles.empty}>No loaded paid prices match this search.</Text> : null}
                 {props.initialPricesLoading ? <Text style={styles.note}>Refreshing paid price history…</Text> : null}
                 {props.initialPricesError ? (
                   <View style={{ gap: 6 }}>

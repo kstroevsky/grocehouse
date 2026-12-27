@@ -21,6 +21,40 @@ function spendingMonthTitle(month: string): string {
   return title && year ? `${title} ${year}` : month;
 }
 
+type SpendingMonth = NonNullable<HouseholdStatistics["spending"]["monthly"]>[number];
+
+function monthIndex(month: string) {
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) return NaN;
+  return Number(month.slice(0, 4)) * 12 + Number(month.slice(5));
+}
+
+function CompletedMonthComparison({ months }: { months: SpendingMonth[] }) {
+  // The final server bucket was still in progress at snapshot time, even
+  // if the phone has since crossed a calendar boundary while offline.
+  if (months.length < 3) return null;
+  const [previous, latest, open] = months.slice(-3);
+  if (!previous || !latest || !open || monthIndex(latest.month) - monthIndex(previous.month) !== 1
+    || monthIndex(open.month) - monthIndex(latest.month) !== 1) return null;
+  if ([previous, latest].some(m => !Number.isSafeInteger(m.purchaseCount) || m.purchaseCount < 1
+    || !Number.isSafeInteger(m.receiptTotalMinor) || m.receiptTotalMinor < 0)) return null;
+
+  const change = latest.receiptTotalMinor - previous.receiptTotalMinor;
+  const percent = previous.receiptTotalMinor > 0 ? Math.abs(change) * 100 / previous.receiptTotalMinor : null;
+  const percentage = percent === null ? "" : percent < 0.05 ? " (less than 0.1%)"
+    : ` (${percent.toLocaleString("de-DE", { minimumFractionDigits: 1, maximumFractionDigits: 1 })}%)`;
+  const count = (n: number) => `${n} receipt${n === 1 ? "" : "s"}`;
+  const average = (m: SpendingMonth) => euro(Math.round(m.receiptTotalMinor / m.purchaseCount));
+  return (
+    <View style={styles.statisticOutcomeGroup}>
+      <Text style={styles.strong}>{spendingMonthTitle(latest.month)} compared with {spendingMonthTitle(previous.month)}</Text>
+      <Text style={styles.note}>{change === 0 ? "Recorded spending stayed the same."
+        : `Recorded spending ${change > 0 ? "rose" : "fell"} by ${euro(Math.abs(change))}${percentage}.`}</Text>
+      <Text style={styles.note}>{count(latest.purchaseCount)} · previously {count(previous.purchaseCount)}</Text>
+      <Text style={styles.note}>Average receipt · {average(latest)} · previously {average(previous)}</Text>
+    </View>
+  );
+}
+
 function statisticUnitTitle(unit: StatisticUnit): string {
   if (unit === "piece") return "Pieces";
   if (unit === "g") return "Grams";
@@ -219,6 +253,7 @@ export function StatisticsOverview(props: {
         <View style={styles.statisticsSummaryCard}>
           <Text style={styles.strong}>Monthly receipt spending</Text>
           <Text style={styles.note}>Last six calendar months in UTC, using purchase dates. Includes receipts with recorded printed totals.</Text>
+          {props.statistics.spending.currency === "EUR" ? <CompletedMonthComparison months={monthlySpending} /> : null}
           {monthlySpending.every((month) => month.purchaseCount === 0) ? (
             <Text style={styles.note}>No recorded receipt totals in the last six UTC calendar months.</Text>
           ) : monthlySpending.map((month) => {

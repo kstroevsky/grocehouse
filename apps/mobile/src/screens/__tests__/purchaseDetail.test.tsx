@@ -168,3 +168,27 @@ test("a paid price verifies its exact source, including the saved quantity basis
   expect(screen.getByText("1. APPLES")).toBeTruthy();
   expect(fetchDetailMock).toHaveBeenCalledTimes(1);
 });
+
+test("unit price increase filter uses history outside search results and updates on pagination", () => {
+  const make = (id: string, day: number, minor: number, grams: number): PriceHistoryItem => ({
+    ...price, id, purchaseId: id, purchaseLineId: id + "-line", rawText: id,
+    observedAt: `2026-12-0${day}T10:00:00Z`, paidMinor: minor,
+    basis: { kind: "mass", paid: { minor, currency: "EUR" }, quantity: { value: grams, unit: "g" } },
+  });
+  const older = make("A", 1, 300, 1000);
+  const latest = make("B", 2, 200, 500);
+  const cheaper = make("C", 3, 300, 1000);
+  const view = render(showPriceHistory([cheaper, latest]));
+  fireEvent.press(screen.getByRole("button", { name: "Show unit price increases" }));
+  expect(screen.getByText("No matching unit price increases in loaded receipts.")).toBeTruthy();
+  view.rerender(showPriceHistory([cheaper, latest, older]));
+  expect(screen.getByText("First Market · B")).toBeTruthy();
+  expect(screen.queryByText("First Market · A")).toBeNull();
+  expect(screen.queryByText("First Market · C")).toBeNull();
+  fireEvent.changeText(screen.getByLabelText("Search loaded paid prices"), "C");
+  expect(screen.getByText("No matching unit price increases in loaded receipts.")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Show all paid prices" }));
+  expect(screen.getByText("First Market · C")).toBeTruthy();
+  expect(screen.queryByText("First Market · B")).toBeNull();
+  expect(fetchDetailMock).not.toHaveBeenCalled();
+});

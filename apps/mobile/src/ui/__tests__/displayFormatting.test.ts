@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { PriceHistoryItem } from "../../api";
-import { euro, formatProductValue, isUnresolvedProductId, paidPriceChangeLabels, paidUnitPrice, paidUnitPriceLabel, priceBasisLabel, quantity } from "../displayFormatting";
+import { euro, formatProductValue, isUnresolvedProductId, paidPriceComparisons, paidPriceChangeLabels, paidUnitPrice, paidUnitPriceLabel, priceBasisLabel, quantity } from "../displayFormatting";
 
 function priceWithBasis(basis: PriceHistoryItem["basis"]): PriceHistoryItem {
   return {
@@ -265,4 +265,15 @@ test("a measured multipack total gives the same paid unit price in grams and kil
     const item = { ...priceWithBasis({ kind: "mass", paid, quantity: amount }), paidMinor: 486 };
     assert.deepEqual(paidUnitPrice(item), { minorPerUnit: 450, unit: "kg" });
   }
+});
+
+test("the increase filter never promotes an arbitrary tied observation or zero baseline", () => {
+  const piece = (id: string, day: number, minor: number) => historyPrice(id,
+    `2026-11-0${day}T10:00:00Z`, { kind: "piece", paid: { minor, currency: "EUR" }, pieces: 1 });
+  const latest = piece("latest", 3, 125);
+  const cheaper = piece("z", 2, 100);
+  const dearer = piece("a", 2, 200);
+  assert.deepEqual([...paidPriceComparisons([latest, cheaper, dearer, piece("start", 1, 50)]).increases], []);
+  assert.deepEqual([...paidPriceComparisons([latest, piece("free", 1, 0)]).increases], []);
+  assert.deepEqual([...paidPriceComparisons([latest, cheaper, piece("same", 2, 100)]).increases], ["latest"]);
 });

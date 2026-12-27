@@ -66,7 +66,9 @@ export function paidUnitPriceLabel(item: PriceHistoryItem): string | null {
 }
 
 /** Compare only separate dated purchases for an exact product ID, store label and unit. */
-export function paidPriceChangeLabels(prices: readonly PriceHistoryItem[]): ReadonlyMap<string, string> {
+export function paidPriceComparisons(prices: readonly PriceHistoryItem[]) {
+  const increases = new Set<string>();
+  const ambiguous = new Set<PriceHistoryItem>();
   const labels = new Map<string, string>();
   type Comparable = { item: PriceHistoryItem; time: number; minorPerUnit: number };
   const groups = new Map<string, Comparable[]>();
@@ -91,6 +93,14 @@ export function paidPriceChangeLabels(prices: readonly PriceHistoryItem[]): Read
     for (let start = 0; start < group.length;) {
       let end = start + 1;
       while (end < group.length && group[end].time === group[start].time) end++;
+      // The detail label can show a specific earlier line. A filter must
+      // not infer a trend from a tie broken solely by observation ID.
+      if (end > start + 1) {
+        const tied = group.slice(start, end);
+        if (tied.some(entry => entry.minorPerUnit !== group[start].minorPerUnit)) {
+          for (const entry of tied) ambiguous.add(entry.item);
+        }
+      }
       for (let index = start; index < end; index++) {
         const current = group[index].item;
         let previous = newest?.item.purchaseLineId === current.purchaseLineId ? secondLine : newest;
@@ -134,6 +144,8 @@ export function paidPriceChangeLabels(prices: readonly PriceHistoryItem[]): Read
       const currentPrice = paidUnitPrice(current)!;
       const percent = ((currentPrice.minorPerUnit / previous.minorPerUnit) - 1) * 100;
       if (Number.isFinite(percent)) {
+        if (percent > 0 && current.purchaseLineId.trim() && previous.item.purchaseLineId.trim()
+          && !ambiguous.has(previous.item) && !ambiguous.has(current)) increases.add(current.id);
         if (percent === 0) change = " · unchanged";
         else if (Math.abs(percent) < 0.05) change = ` · less than 0.1% ${percent > 0 ? "higher" : "lower"}`;
         else change = ` · ${percent > 0 ? "+" : "−"}${new Intl.NumberFormat("de-DE", { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(Math.abs(percent))}%`;
@@ -141,5 +153,9 @@ export function paidPriceChangeLabels(prices: readonly PriceHistoryItem[]): Read
     }
     labels.set(current.id, `Earlier with matching store name · ${previous.item.observedAt.slice(0, 10)} · ${earlierLabel}${change}`);
   }
-  return labels;
+  return { labels, increases };
+}
+
+export function paidPriceChangeLabels(prices: readonly PriceHistoryItem[]): ReadonlyMap<string, string> {
+  return paidPriceComparisons(prices).labels;
 }
