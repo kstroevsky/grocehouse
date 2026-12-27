@@ -8,6 +8,9 @@ import { edekaReceipt } from "@groceries/testing";
 import { openDatabase } from "../../db/client.js";
 import { createTestDatabase } from "../../db/testDatabase.js";
 import { createApiApp } from "../../apiApp.js";
+import { createFastifyApiApp } from "../../fastifyApiApp.js";
+import { requiredMigrationNames } from "../../db/migrationManifest.js";
+import { createNodeP1RouteDependencies } from "../../p1NodeDependencies.js";
 import { createLocalReceiptMediaStore } from "../../receipts/receiptMediaStore.js";
 import { pngUploadBytes } from "../../testing/receiptImageFixtures.js";
 
@@ -136,9 +139,29 @@ const productionRouteTree = `├── /health (GET, HEAD)
 └── /lots/:lotId/correct (POST)
 `;
 
+test("Linux without a server extractor retains native intake and excludes image and fixture routes", async () => {
+  const db = await createTestDatabase();
+  const app = await createFastifyApiApp(db, {
+    requiredMigrationNames,
+    routeDependencies: createNodeP1RouteDependencies({}, {}, "linux"),
+  });
+  try {
+    await app.ready();
+    assert.equal(app.printRoutes({ commonPrefix: false }),
+      productionRouteTree.replace("├── /receipt-drafts/from-image (POST)\n", ""));
+    assert.equal(app.hasRoute({ method: "POST", url: "/receipt-drafts/from-observations" }), true);
+    assert.equal(app.hasRoute({ method: "POST", url: "/receipt-drafts/from-image" }), false);
+    assert.equal(app.hasRoute({ method: "POST", url: "/receipt-drafts/from-fixture" }), false);
+  } finally {
+    await app.close();
+  }
+});
+
 test("production API composition preserves the route inventory and excludes fixture routes", async () => {
   const db = await createTestDatabase();
-  const app = await createApiApp(db);
+  const app = await createApiApp(db, {
+    routeDependencies: createNodeP1RouteDependencies({}, {}, "darwin"),
+  });
 
   try {
     await app.ready();
