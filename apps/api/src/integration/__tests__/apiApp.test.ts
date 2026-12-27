@@ -412,3 +412,19 @@ test("production API composition enforces the 25 MiB receipt upload boundary", a
     await rm(mediaRoot, { recursive: true, force: true });
   }
 });
+
+test("Linux without server OCR supports manual intake without exposing image or test routes", async () => {
+  const db = await createTestDatabase();
+  const app = await createFastifyApiApp(db, {
+    requiredMigrationNames,
+    routeDependencies: createNodeP1RouteDependencies({}, {}, "linux"),
+  });
+  try {
+    await app.ready();
+    assert.equal(app.hasRoute({ method: "POST", url: "/receipt-drafts/manual" }), true);
+    assert.equal(app.hasRoute({ method: "POST", url: "/receipt-drafts/from-image" }), false);
+    assert.equal(app.hasRoute({ method: "POST", url: "/receipt-drafts/from-fixture" }), false);
+  } finally {
+    await app.close();
+  }
+});

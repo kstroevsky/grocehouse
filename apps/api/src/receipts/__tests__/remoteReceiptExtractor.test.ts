@@ -171,9 +171,16 @@ test("remote receipt extraction aborts requests after the configured timeout", a
     identity: { provider: "remote-receipt-test", parserVersion: "remote-parser-v1" },
     timeoutMs: 15,
     async fetcher(_input, init) {
-      assert.ok(init?.signal);
+      const signal = init?.signal;
+      assert.ok(signal);
       return new Promise<Response>((_resolve, reject) => {
-        init.signal!.addEventListener("abort", () => reject(init.signal!.reason), { once: true });
+        // AbortSignal.timeout alone does not keep Node alive. Model a pending
+        // network request and fail with a different error if it never aborts.
+        const deadline = setTimeout(() => reject(new Error("Request did not abort")), 1000);
+        signal.addEventListener("abort", () => {
+          clearTimeout(deadline);
+          reject(signal.reason);
+        }, { once: true });
       });
     },
   });
