@@ -3,6 +3,7 @@ import { StatusBar } from "expo-status-bar";
 import { Image, ScrollView, Text, TextInput, View } from "react-native";
 import type { ManualReceiptEvidence } from "../offline/outbox";
 import { isManualReceiptSource } from "../localDb/receiptSessionSource";
+import type { ManualRecoveryCheck } from "../receipts/intake/receiptIntakeWorkflow";
 import { ManualPurchaseForm } from "../receipts/intake/manualPurchaseForm";
 import type { ReceiptSessionRow } from "../localDb";
 import { Button } from "../ui/appControls";
@@ -20,7 +21,7 @@ export function ReceiptIntakeScreen(props: {
   onAnalyze: (purchaseDay?: string) => void;
   onSubmitManual: (evidence: ManualReceiptEvidence) => void;
   onRetryManual: () => void;
-  onCheckManualRecovery?: () => Promise<boolean>;
+  onCheckManualRecovery?: () => Promise<ManualRecoveryCheck | null>;
   onTakePhoto: () => void;
   onChooseImage: () => void;
   onRestoreSource: () => void;
@@ -31,7 +32,7 @@ export function ReceiptIntakeScreen(props: {
   requiresPurchaseDate?: boolean;
 }) {
   const [manualOpen, setManualOpen] = useState(false);
-  const [recoveryFormSession, setRecoveryFormSession] = useState<string | null>(null);
+  const [recovery, setRecovery] = useState<(ManualRecoveryCheck & { identity: string }) | null>(null);
   const [localOcrPreview, setLocalOcrPreview] = useState<{
     result: NativeReceiptOcrResult;
     interpretation: string;
@@ -44,12 +45,13 @@ export function ReceiptIntakeScreen(props: {
   const sourceIdentity = props.session?.status === "selected"
     ? JSON.stringify([props.session.id, props.session.source_uri, props.session.source_name])
     : null;
-  const recoveryOpen = sourceIdentity !== null && recoveryFormSession === sourceIdentity;
+  const recoveryOpen = sourceIdentity !== null && recovery?.identity === sourceIdentity;
   const pendingRecovery = props.session?.status === "selected" && Boolean(props.session.pending_manual_recovery);
   const manualSession = props.session && isManualReceiptSource(props.session.source_uri);
 
   useEffect(() => {
     localOcrGeneration.current += 1;
+    setRecovery(null);
     setLocalOcrPreview(null);
     setLocalOcrError(null);
     setLocalOcrBusy(false);
@@ -107,7 +109,10 @@ export function ReceiptIntakeScreen(props: {
             {props.sourceAvailable ? (
               <Image accessibilityLabel="Selected receipt image" source={{ uri: props.session.source_uri }} style={styles.receiptImage} resizeMode="contain" />
             ) : <Text style={styles.warningText}>The local image is unavailable. Manual recovery will use the retained server copy if it is still available.</Text>}
-            <ManualPurchaseForm disabled={props.busy || !props.databaseReady} cancelDisabled={props.busy} onSubmit={props.onSubmitManual} onCancel={() => setRecoveryFormSession(null)} />
+            <ManualPurchaseForm disabled={props.busy || !props.databaseReady} cancelDisabled={props.busy}
+              purchaseDay={recovery.purchaseDay} nonEuroMarker={recovery.nonEuroMarker}
+              guide={props.sourceAvailable && (recovery.rows.length || recovery.savings || recovery.payment) ? { uri: props.session.source_uri, ...recovery } : undefined}
+              onSubmit={props.onSubmitManual} onCancel={() => setRecovery(null)} />
           </>
         ) : props.session ? (
           <>
@@ -181,7 +186,11 @@ export function ReceiptIntakeScreen(props: {
             ) : null}
             {props.session.status === "selected" && props.onCheckManualRecovery ? (
               <Button label="Enter failed receipt manually" secondary disabled={props.busy || !props.databaseReady} onPress={async () => {
-                if (sourceIdentity && await props.onCheckManualRecovery?.()) setRecoveryFormSession(sourceIdentity);
+                const generation = localOcrGeneration.current;
+                const checked = await props.onCheckManualRecovery?.();
+                if (sourceIdentity && checked && generation === localOcrGeneration.current) {
+                  setRecovery({ ...checked, identity: sourceIdentity });
+                }
               }} />
             ) : null}
           </>

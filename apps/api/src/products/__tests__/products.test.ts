@@ -248,7 +248,7 @@ test("transient barcode provider failures do not create a negative cache entry a
   let providerCalls = 0;
   globalThis.fetch = (async () => {
     providerCalls += 1;
-    if (providerCalls === 1) return jsonResponse({ message: "temporarily unavailable" }, 503);
+    if (providerCalls <= 2) return jsonResponse({ message: "temporarily unavailable" }, 503);
     return jsonResponse({
       status: "success",
       product: { code: barcode, product_name: "Retry tea", brands: "Example" },
@@ -259,23 +259,24 @@ test("transient barcode provider failures do not create a negative cache entry a
     const { draft, line } = await createKauflandDraft(app, "barcode-transient-retry");
     const url = `/receipt-drafts/${draft.id}/lines/${line.id}/products/barcode`;
     const failed = await app.inject({ method: "POST", url, payload: { barcode } });
+    assert.equal(providerCalls, 2);
     assert.equal(failed.statusCode, 502, failed.body);
     assert.match(failed.json<{ message: string }>().message, /HTTP 503/);
 
     const cacheAfterFailure = await db.query<{ result_status: string }>(
       "SELECT result_status FROM external_lookup_cache WHERE provider=$1 AND lookup_key=$2",
-      ["openfoodfacts", barcode],
+      ["openfoodfacts_exact_v6", barcode],
     );
     assert.equal(cacheAfterFailure.rows.length, 0);
 
     const retried = await app.inject({ method: "POST", url, payload: { barcode } });
     assert.equal(retried.statusCode, 200, retried.body);
     assert.equal(retried.json<{ cacheHit: boolean }>().cacheHit, false);
-    assert.equal(providerCalls, 2);
+    assert.equal(providerCalls, 3);
 
     const cacheAfterSuccess = await db.query<{ result_status: string }>(
       "SELECT result_status FROM external_lookup_cache WHERE provider=$1 AND lookup_key=$2",
-      ["openfoodfacts", barcode],
+      ["openfoodfacts_exact_v6", barcode],
     );
     assert.deepEqual(cacheAfterSuccess.rows.map((row) => row.result_status), ["found"]);
   } finally {
@@ -371,7 +372,7 @@ test("guarded negative barcode lookup replays without repeating scan telemetry",
   let providerCalls = 0;
   globalThis.fetch = (async () => {
     providerCalls += 1;
-    return jsonResponse({ status: "failure" });
+    return jsonResponse({ status: "failure", result: { id: "product_not_found" } });
   }) as typeof fetch;
 
   try {
@@ -409,7 +410,7 @@ test("guarded negative barcode lookup replays without repeating scan telemetry",
   }
 });
 
-test("mismatched provider barcode stays unresolved and negative results are cached", async () => {
+test("mismatched provider barcode leaves the draft unchanged and a corrected response can retry", async () => {
   const { app, db } = await createHarness();
   const originalFetch = globalThis.fetch;
   let providerCalls = 0;
@@ -417,7 +418,7 @@ test("mismatched provider barcode stays unresolved and negative results are cach
     providerCalls += 1;
     return jsonResponse({
       status: "success",
-      product: { code: "8711327624528", product_name: "Different product" },
+      product: { code: providerCalls === 1 ? "8711327624528" : barcode, product_name: "Different product" },
     });
   }) as typeof fetch;
 
@@ -429,12 +430,18 @@ test("mismatched provider barcode stays unresolved and negative results are cach
         url: `/receipt-drafts/${draft.id}/lines/${line.id}/products/barcode`,
         payload: { barcode },
       });
-      assert.equal(response.statusCode, 200, response.body);
-      const result = response.json<{ draft: { lines: Array<{ id: string; productId?: string }> }; cacheHit: boolean }>();
-      assert.notEqual(result.draft.lines.find((candidate) => candidate.id === line.id)?.productId, `gtin:${barcode}`);
-      assert.equal(result.cacheHit, attempt === 1);
+      if (attempt === 0) {
+        assert.equal(response.statusCode, 422, response.body);
+        assert.match(response.body, /unverified product data/);
+        assert.equal((await db.query("SELECT 1 FROM external_lookup_cache")).rows.length, 0);
+        const row = await db.query("SELECT product_id FROM receipt_line_candidates WHERE id=$1", [line.id]);
+        assert.notEqual(row.rows[0]?.product_id, `gtin:${barcode}`);
+      } else {
+        assert.equal(response.statusCode, 200, response.body);
+        assert.equal(response.json().product.product.barcode, barcode);
+      }
     }
-    assert.equal(providerCalls, 1);
+    assert.equal(providerCalls, 2);
   } finally {
     globalThis.fetch = originalFetch;
     await app.close();
@@ -481,7 +488,7 @@ test("external product search is limited to unresolved receipt lines and selecti
     const positiveSearchCache = await db.query<{ ttl_seconds: number } & Record<string, unknown>>(
       `SELECT EXTRACT(EPOCH FROM (expires_at - fetched_at))::integer AS ttl_seconds
          FROM external_lookup_cache
-        WHERE provider='openfoodfacts_search_v2' AND lookup_key='lipton strawberry'`,
+        WHERE provider='openfoodfacts_search_v5' AND lookup_key='lipton strawberry'`,
     );
     assert.equal(Number(positiveSearchCache.rows[0]?.ttl_seconds), 24 * 60 * 60);
 
@@ -564,7 +571,7 @@ test("external product search caches empty results for the shorter negative TTL"
     const negativeSearchCache = await db.query<{ ttl_seconds: number } & Record<string, unknown>>(
       `SELECT EXTRACT(EPOCH FROM (expires_at - fetched_at))::integer AS ttl_seconds
          FROM external_lookup_cache
-        WHERE provider='openfoodfacts_search_v2' AND lookup_key='no matching product'`,
+        WHERE provider='openfoodfacts_search_v5' AND lookup_key='no matching product'`,
     );
     assert.equal(Number(negativeSearchCache.rows[0]?.ttl_seconds), 6 * 60 * 60);
   } finally {
@@ -682,7 +689,44 @@ test("Open Prices and USDA enrichment persist provider provenance on the product
     });
     assert.equal(cachedMapping.statusCode, 200, cachedMapping.body);
     assert.equal(cachedMapping.json<{ cacheHit: boolean }>().cacheHit, true);
+    assert.deepEqual(cachedMapping.json().detail.fields, detail.fields);
+    const headers = { "x-groceries-household-id": "second", "x-groceries-member-id": "member-second" };
+    await db.exec(`INSERT INTO households(id,display_name) VALUES('second','Second');
+      INSERT INTO members(id,display_name) VALUES('member-second','Member');
+      INSERT INTO household_memberships(household_id,member_id) VALUES('second','member-second')`);
+    const url = `/products/${encodeURIComponent(genericProductId)}`;
+    const before = await app.inject({ method: "GET", url, headers });
+    assert.deepEqual(before.json().detail.fields, []);
+    const other = await app.inject({ method: "POST", url: url + "/usda/map", headers, payload: { fdcId: 123 } });
+    assert.equal(other.statusCode, 200, other.body);
+    assert.equal(other.json().detail.fields.length, detail.fields.length);
     assert.equal(usdaDetailsCalls, 1);
+    globalThis.fetch = async () => jsonResponse({ fdcId: 999, description: "Different food" });
+    const mismatch = await app.inject({ method: "POST", url: url + "/usda/map", headers, payload: { fdcId: 456 } });
+    assert.equal(mismatch.statusCode, 502);
+    globalThis.fetch = async () => jsonResponse({ fdcId: 456, description: "Replacement" });
+    const remap = await app.inject({ method: "POST", url: url + "/usda/map", headers, payload: { fdcId: 456 } });
+    assert.equal(remap.statusCode, 200, remap.body);
+    assert.doesNotMatch(remap.body, /Vitamin C|Foundation|Tomatoes, red/);
+    assert.deepEqual((await app.inject({ method: "GET", url })).json().detail.fields, detail.fields);
+
+    // Another writer selects the cached food while the first request waits on the provider.
+    globalThis.fetch = async () => {
+      const newer = await app.inject({ method: "POST", url: url + "/usda/map", headers, payload: { fdcId: 123 } });
+      assert.equal(newer.statusCode, 200);
+      return jsonResponse({ fdcId: 789, description: "Delayed" });
+    };
+    const delayed = await app.inject({ method: "POST", url: url + "/usda/map", headers, payload: { fdcId: 789 } });
+    assert.equal(delayed.statusCode, 409, delayed.body);
+    assert.deepEqual((await app.inject({ method: "GET", url, headers })).json().detail.fields, other.json().detail.fields);
+    globalThis.fetch = async () => {
+      await db.query("DELETE FROM household_memberships WHERE household_id='second'");
+      return jsonResponse({ fdcId: 987, description: "Revoked" });
+    };
+    const revoked = await app.inject({ method: "POST", url: url + "/usda/map", headers, payload: { fdcId: 987 } });
+    assert.equal(revoked.statusCode, 404, revoked.body);
+    const saved = await db.query("SELECT value_json FROM enrichment_fields WHERE household_id='second' AND field_name='usda_fdc_id'");
+    assert.deepEqual(saved.rows, [{ value_json: 123 }]);
   } finally {
     globalThis.fetch = originalFetch;
     if (previousApiKey === undefined) delete process.env.USDA_FDC_API_KEY;
@@ -692,7 +736,7 @@ test("Open Prices and USDA enrichment persist provider provenance on the product
   }
 });
 
-test("web product enrichment persists only exact-GTIN page facts with source provenance", async () => {
+test("web refresh returns only candidate references and never persists page facts", async () => {
   const { app, db } = await createHarness();
   const originalFetch = globalThis.fetch;
   let exactPage = false;
@@ -749,15 +793,14 @@ test("web product enrichment persists only exact-GTIN page facts with source pro
     const body = accepted.json<{
       matchedSources: number;
       fieldsPersisted: number;
-      detail: { fields: Array<{ fieldName: string; value: unknown; provider: string; providerRecordId: string }> };
+      references: { url: string; sourceDate: string }[];
+      detail: { fields: { provider: string }[] };
     }>();
     assert.equal(body.matchedSources, 1);
-    assert.equal(body.fieldsPersisted, 6);
-    assert.equal(body.detail.fields.find((field) => field.fieldName === "brand" && field.provider === "keenable")?.value, "Exact Tea");
-    assert.deepEqual(body.detail.fields.find((field) => field.fieldName === "package_quantity" && field.provider === "keenable")?.value, { value: 500, unit: "ml" });
-    assert.equal(body.detail.fields.find((field) => field.fieldName === "source_url")?.value, "https://example.test/product");
-    assert.equal(body.detail.fields.find((field) => field.fieldName === "source_date")?.value, "2026-11-20");
-    assert.ok(body.detail.fields.filter((field) => field.provider === "keenable").every((field) => field.providerRecordId === "https://example.test/product"));
+    assert.equal(body.fieldsPersisted, 0);
+    assert.deepEqual(body.references, [{ url: "https://example.test/product", sourceDate: "2026-11-20" }]);
+    assert.ok(body.detail.fields.every(field => field.provider !== "keenable"));
+    assert.doesNotMatch(accepted.body, /Exact Tea/);
   } finally {
     globalThis.fetch = originalFetch;
     await app.close();
@@ -794,10 +837,14 @@ test("manual product facts are household scoped, update in place, and override p
       [secondHouseholdId, secondMemberId],
     );
 
+    const ingredientGuard = async (operationId: string, headers?: Record<string, string>) => {
+      const response = await app.inject({ method: "GET", url: `/products/${encodeURIComponent(productId)}`, headers });
+      return { operationId, eventAt: "2026-12-01T10:00:00Z", expectedRevision: response.json().detail.manualRevisions.ingredients };
+    };
     const firstSave = await app.inject({
       method: "PUT",
       url: `/products/${encodeURIComponent(productId)}/manual-field`,
-      payload: { fieldName: "ingredients", value: "Legacy household ingredients" },
+      payload: { ...await ingredientGuard("legacy-first"), fieldName: "ingredients", value: "Legacy household ingredients" },
     });
     assert.equal(firstSave.statusCode, 200, firstSave.body);
     const firstManualField = firstSave
@@ -820,7 +867,7 @@ test("manual product facts are household scoped, update in place, and override p
     const repeatedSave = await app.inject({
       method: "PUT",
       url: `/products/${encodeURIComponent(productId)}/manual-field`,
-      payload: { fieldName: "ingredients", value: "Updated legacy ingredients" },
+      payload: { ...await ingredientGuard("legacy-update"), fieldName: "ingredients", value: "Updated legacy ingredients" },
     });
     assert.equal(repeatedSave.statusCode, 200, repeatedSave.body);
     const manualRows = await db.query<{ household_id: string; value_json: unknown } & Record<string, unknown>>(
@@ -837,6 +884,8 @@ test("manual product facts are household scoped, update in place, and override p
     assert.equal(legacyEffective.get(productId)?.provider, "manual");
     assert.equal(legacyEffective.get(productId)?.value_json, "Updated legacy ingredients");
 
+    // A restore made by the old reader retained only the manual provider ID.
+    await db.query("UPDATE enrichment_fields SET household_id=NULL WHERE product_id=$1 AND provider='manual'", [productId]);
     const secondDetail = await app.inject({
       method: "GET",
       url: `/products/${encodeURIComponent(productId)}`,
@@ -852,6 +901,9 @@ test("manual product facts are household scoped, update in place, and override p
     const secondEffectiveBeforeSave = await loadEffectiveEnrichmentFields(db, secondHouseholdId, [productId], "ingredients");
     assert.equal(secondEffectiveBeforeSave.get(productId)?.provider, "openfoodfacts");
     assert.equal(secondEffectiveBeforeSave.get(productId)?.value_json, "Provider ingredients");
+    const restored = await loadEffectiveEnrichmentFields(db, LEGACY_HOUSEHOLD_ID, [productId], "ingredients");
+    assert.equal(restored.get(productId)?.value_json, "Updated legacy ingredients");
+    await db.query("UPDATE enrichment_fields SET household_id=$2 WHERE product_id=$1 AND provider='manual'", [productId, LEGACY_HOUSEHOLD_ID]);
 
     await db.query(
       `INSERT INTO enrichment_fields
@@ -871,7 +923,7 @@ test("manual product facts are household scoped, update in place, and override p
       method: "PUT",
       url: `/products/${encodeURIComponent(productId)}/manual-field`,
       headers: secondHouseholdHeaders,
-      payload: { fieldName: "ingredients", value: "Second household ingredients" },
+      payload: { ...await ingredientGuard("second-first", secondHouseholdHeaders), fieldName: "ingredients", value: "Second household ingredients" },
     });
     assert.equal(secondSave.statusCode, 200, secondSave.body);
     const secondManualFields = secondSave
@@ -1106,4 +1158,98 @@ test("external product data routes enforce product eligibility and map provider 
     await app.close();
     await db.close();
   }
+});
+
+test("local codes and conflicting package evidence never select a shared receipt product", async context => {
+  const { app, db } = await createHarness();
+  const original = globalThis.fetch;
+  context.after(async () => { globalThis.fetch = original; await app.close(); await db.close(); });
+  let calls = 0;
+  globalThis.fetch = async () => {
+    calls++;
+    return jsonResponse({ status: "success", product: { code: barcode, product_name: "Small pack",
+      quantity: "5 × 50 g", countries_tags: ["en:france"] } });
+  };
+  const { draft, line } = await createKauflandDraft(app, "package-guard");
+  const url = `/receipt-drafts/${draft.id}/lines/${line.id}/products/barcode`;
+  const scan = (barcode: string) => app.inject({ method: "POST", url, payload: { barcode } });
+  assert.equal((await scan("22160195")).statusCode, 422);
+  assert.equal(calls, 0);
+  assert.equal((await db.query("SELECT 1 FROM external_lookup_cache")).rows.length, 0);
+  await db.query("UPDATE receipt_line_candidates SET package_quantity=500, package_unit='g' WHERE id=$1", [line.id]);
+  assert.match((await scan(barcode)).body, /package differs/);
+  await db.query("UPDATE receipt_line_candidates SET package_quantity=250 WHERE id=$1", [line.id]);
+  await db.query("UPDATE receipt_line_candidates SET raw_text='Waffles 2 x 125 g' WHERE id=$1", [line.id]);
+  assert.match((await scan(barcode)).body, /package differs/);
+  await db.query("UPDATE receipt_line_candidates SET raw_text='Waffles 5 x 50 g' WHERE id=$1", [line.id]);
+  assert.match((await scan(barcode)).body, /market unconfirmed/);
+  assert.equal(calls, 1);
+  assert.equal((await db.query("SELECT 1 FROM products WHERE barcode=$1", [barcode])).rows.length, 0);
+  assert.equal((await db.query("SELECT 1 FROM stock_movements")).rows.length, 0);
+});
+
+test("a draft edit during provider lookup prevents shared catalog persistence", async context => {
+  const { app, db } = await createHarness();
+  const original = globalThis.fetch;
+  context.after(async () => { globalThis.fetch = original; await app.close(); await db.close(); });
+  const { draft, line } = await createKauflandDraft(app, "late-barcode-provider");
+  globalThis.fetch = async () => {
+    await db.query("UPDATE receipt_drafts SET review_revision=review_revision+1 WHERE id=$1", [draft.id]);
+    return jsonResponse({ status: "success", product: { code: barcode, product_name: "Unreviewed" } });
+  };
+  const response = await app.inject({
+    method: "POST", url: `/receipt-drafts/${draft.id}/lines/${line.id}/products/barcode`,
+    payload: { barcode, operationId: "late-provider-response", reviewRevision: draft.reviewRevision,
+      productMatchRevision: draft.productMatchRevision, eventAt: "2026-11-21T16:21:00.000Z" },
+  });
+  assert.equal(response.statusCode, 409, response.body);
+  assert.equal((await db.query("SELECT 1 FROM products WHERE barcode=$1", [barcode])).rows.length, 0);
+  assert.equal((await db.query("SELECT 1 FROM operation_intents WHERE client_operation_id='late-provider-response'")).rows.length, 0);
+});
+
+test("guarded manual edits isolate nutrients, clear overrides and reject stale writers after replay", async context => {
+  const { app, db } = await createHarness();
+  context.after(async () => { await app.close(); await db.close(); });
+  await db.exec(`INSERT INTO products(id,kind,display_name) VALUES('beans','generic','Beans');
+    INSERT INTO enrichment_fields(id,product_id,provider,provider_record_id,field_name,value_json,fetched_at)
+      VALUES('source','beans','openfoodfacts','beans','nutriments','{"nutrition_data_per":"100g","proteins_100g":5,"fat_100g":2}',now());
+    INSERT INTO members(id,display_name) VALUES('second-person','Other member');
+    INSERT INTO household_memberships(household_id,member_id) VALUES('household:legacy','second-person')`);
+  const url = "/products/beans/manual-field";
+  const get = async () => (await app.inject({ method: "GET", url: "/products/beans" })).json().detail;
+  const put = (payload: Record<string, unknown>, second = false) => app.inject({
+    method: "PUT", url, payload, headers: second
+      ? { "x-groceries-household-id": LEGACY_HOUSEHOLD_ID, "x-groceries-member-id": "second-person" } : {},
+  });
+  const start = await get();
+  const guard = { eventAt: "2026-12-01T10:00:00Z", expectedRevision: start.manualRevisions.nutriments };
+  const edit = { ...guard, operationId: "beans-fat-1", fieldName: "nutriments", value: { fat_100g: 0 } };
+  const first = await put(edit);
+  assert.equal(first.statusCode, 200, first.body);
+  const values = (detail: { nutrition: { components: { per100: number | null }[] } }) =>
+    detail.nutrition.components.map(n => n.per100);
+  assert.deepEqual(values(first.json().detail), [null, 5, 0, null]);
+  assert.equal((await put(edit, true)).statusCode, 409);
+  assert.equal((await put({ ...edit, value: { fat_100g: 1 } })).statusCode, 409);
+  assert.equal((await put({ ...edit, operationId: "beans-stale" }, true)).statusCode, 409);
+  const text = await put({ ...edit, fieldName: "ingredients", value: "Beans",
+    operationId: "beans-text", expectedRevision: start.manualRevisions.ingredients }, true);
+  assert.equal(text.statusCode, 200, text.body);
+  assert.equal((await put({ fieldName: "ingredients", value: "Older client" })).statusCode, 409);
+  const unknown = await put({ ...edit, operationId: "beans-unknown", value: { proteins_100g: "unknown" },
+    expectedRevision: first.json().receipt.revision }, true);
+  assert.equal(unknown.statusCode, 200, unknown.body);
+  assert.deepEqual(values(unknown.json().detail), [null, null, 0, null]);
+  const clear = await put({ ...edit, operationId: "beans-clear", expectedRevision: unknown.json().receipt.revision,
+    value: { proteins_100g: "clear", fat_100g: "clear" } });
+  assert.equal(clear.statusCode, 200, clear.body);
+  assert.deepEqual(values(clear.json().detail), [null, 5, 2, null]);
+  assert.notEqual(clear.json().receipt.revision, guard.expectedRevision);
+  const replay = await put(edit);
+  assert.deepEqual(replay.json().receipt, first.json().receipt);
+  assert.deepEqual(values(replay.json().detail), [null, 5, 2, null]);
+  assert.equal((await put({ ...edit, operationId: "beans-absent" })).statusCode, 409);
+  assert.equal((await db.query("SELECT id FROM operation_intents WHERE kind='product_manual_field'")).rows.length, 4);
+  await db.query("DELETE FROM household_memberships WHERE member_id='second-person'");
+  assert.equal((await put(edit, true)).statusCode, 404);
 });

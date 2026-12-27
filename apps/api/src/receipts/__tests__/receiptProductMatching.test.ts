@@ -120,7 +120,7 @@ test("receipt product matching service matches the public guarded barcode workfl
     );
 
     await db.query(
-      "DELETE FROM external_lookup_cache WHERE provider='openfoodfacts' AND lookup_key=$1",
+      "DELETE FROM external_lookup_cache WHERE provider='openfoodfacts_exact_v6' AND lookup_key=$1",
       [barcode],
     );
 

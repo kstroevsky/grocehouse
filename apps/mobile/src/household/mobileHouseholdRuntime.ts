@@ -22,9 +22,9 @@ export interface MobileHouseholdReplay {
 
 export interface MobileHouseholdSync {
   refreshLocal(): Promise<void>;
-  refreshHouseholdPantry(): Promise<void>;
-  refreshRemote(): Promise<void>;
-  synchronize(): Promise<{ succeeded: number; failed: number }>;
+  refreshHouseholdPantry(mode?: "current"): Promise<void>;
+  refreshRemote(mode?: "current"): Promise<void>;
+  synchronize(mode?: "current"): Promise<{ succeeded: number; failed: number }>;
   refreshAfterFailedOperation(row: OutboxRow | null): Promise<void>;
 }
 

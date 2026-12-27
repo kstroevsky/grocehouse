@@ -1,5 +1,5 @@
 import type { PriceBasis, ReceiptDraft, StocktakeSession, Unit } from "@groceries/domain";
-import type { StockActionEvidence } from "@groceries/contracts";
+import type { ProductNutrition, StockActionEvidence } from "@groceries/contracts";
 
 export interface PantryItem {
   lotId: string;
@@ -14,7 +14,10 @@ export interface PantryItem {
   purchasedAt?: string;
   paidMinor?: number;
   openedAt?: string;
+  pendingLabel?: { date: string; labelType: "use_by" | "best_before" };
   printedExpiry?: {
+    labelType?: "use_by" | "best_before";
+    revision?: number;
     date: string;
     source: string;
     observedAt: string;
@@ -361,6 +364,10 @@ export interface RecoveryPhoto {
 }
 
 export interface ProductField {
+  decision?: "accepted" | "override" | "unknown" | "conflict" | "superseded";
+  language?: string;
+  sourceDate?: string;
+  stale?: boolean;
   fieldName: string;
   value: unknown;
   provider: string;
@@ -383,6 +390,8 @@ export interface PublicPriceObservation {
 }
 
 export interface ProductDetail {
+  manualRevisions?: Record<"ingredients" | "allergens" | "nutriments", string>;
+  nutrition?: ProductNutrition;
   product: {
     id: string;
     kind: "packaged" | "generic";

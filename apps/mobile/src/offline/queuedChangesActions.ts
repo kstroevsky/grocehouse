@@ -1,12 +1,15 @@
 import type { OutboxRecord } from "./outbox";
-import { queuedChangeLabel } from "./queuedChangesWorkflow";
+import { queuedChangeLabel, type createQueuedChangesWorkflow } from "./queuedChangesWorkflow";
 
-interface QueuedChangesActionWorkflow<Row extends OutboxRecord> {
-  retryQueuedChanges(): Promise<{ recovered: number; failed: number }>;
-  discardFailedQueuedChange(
-    row: Row,
-  ): Promise<{ status: "protected" } | { status: "discarded"; recovered: number }>;
-  syncHouseholdNow(): Promise<{ failed: number; pending: number }>;
+type QueuedChangesActionWorkflow<Row extends OutboxRecord> = ReturnType<typeof createQueuedChangesWorkflow<Row>>;
+
+function recoveryMessage(message: string, result: { failed: number; pending: number; refreshed?: boolean }) {
+  const { failed, pending, refreshed } = result;
+  const parts = [message];
+  if (failed) parts.push(`${failed} failed ${failed === 1 ? "change still needs" : "changes still need"} review`);
+  if (pending) parts.push(`${pending} change${pending === 1 ? "" : "s"} still queued`);
+  if (refreshed === false) parts.push("Household refresh incomplete. Sync again.");
+  return parts.join(" · ");
 }
 
 export interface QueuedChangesActionsRuntime<Row extends OutboxRecord = OutboxRecord> {
@@ -20,12 +23,9 @@ export function createQueuedChangesActions<Row extends OutboxRecord>(runtime: Qu
   async function retryQueuedChanges(): Promise<void> {
     await runtime.runBusy(async () => {
       await runtime.beforeRetryQueuedChanges?.();
-      const { recovered, failed } = await runtime.workflow.retryQueuedChanges();
-      runtime.setMessage(
-        failed === 0
-          ? `Recovered ${recovered} queued change${recovered === 1 ? "" : "s"}`
-          : `Recovered ${recovered} · ${failed} failed change${failed === 1 ? "" : "s"} still need review`,
-      );
+      const result = await runtime.workflow.retryQueuedChanges();
+      const count = result.recovered;
+      runtime.setMessage(recoveryMessage(`Recovered ${count} queued change${count === 1 ? "" : "s"}`, result));
     });
   }
 
@@ -36,24 +36,20 @@ export function createQueuedChangesActions<Row extends OutboxRecord>(runtime: Qu
       const message = row.kind === "receipt_manual_intake_recover"
         ? "Discarded failed manual receipt recovery · restored receipt analysis"
         : `Discarded failed ${queuedChangeLabel(row.kind)}`;
-      runtime.setMessage(
+      runtime.setMessage(recoveryMessage(
         result.recovered > 0
           ? `${message} · recovered ${result.recovered} queued change${result.recovered === 1 ? "" : "s"}`
           : message,
-      );
+        result,
+      ));
     });
   }
 
   async function syncHouseholdNow(): Promise<void> {
     await runtime.runBusy(async () => {
-      const { failed, pending } = await runtime.workflow.syncHouseholdNow();
-      runtime.setMessage(
-        failed > 0
-          ? `Household refreshed · ${failed} failed change${failed === 1 ? "" : "s"} still need review`
-          : pending > 0
-            ? `Household refreshed · ${pending} change${pending === 1 ? "" : "s"} still queued`
-            : "Household data synced",
-      );
+      const result = await runtime.workflow.syncHouseholdNow();
+      runtime.setMessage(result.failed || result.pending
+        ? recoveryMessage("Household refreshed", result) : "Household data synced");
     });
   }
 

@@ -1,15 +1,52 @@
-import { normalizeNativeReceiptOcr, reconstructAndroidPriceColumn } from "@groceries/contracts";
+import { readAndroidSavings, requiresTaggedEuroColumn, readAndroidItemPairs, requiresTotalLayout, readAndroidReceiptTotal, isKilogramCalculation, readKilogramRows, isPieceContinuation, normalizeNativeReceiptOcr, reconstructAndroidPriceColumn } from "@groceries/contracts";
 import { previewReceiptPriceColumn, buildReceiptDraftFromOcrResult, isSuspectedReceiptDeposit, type ReceiptLineCandidate } from "@groceries/domain";
 import type { NativeReceiptOcrResult } from "../../../modules/receipt-ocr";
 import { euro, quantity } from "../../ui/displayFormatting";
 
 export function previewNativeReceipt(native: NativeReceiptOcrResult, sessionId: string) {
+  const checks = readKilogramRows(native.lines).map(({ grams, rateMinor, paidMinor, currency }) =>
+    (grams / 1000).toFixed(3) + " kg × " + (rateMinor / 100).toFixed(2) + " " + currency + "/kg ≈ "
+      + (paidMinor / 100).toFixed(2) + " " + currency);
+  const preview = previewPurchaseRows(native, sessionId);
+  const total = readAndroidReceiptTotal(native, "preview");
+  let interpretation = preview.interpretation;
+  if (total && !preview.rows.length) {
+    interpretation += "\nCheck printed total: " + (total.minor / 100).toFixed(2) + " " + (total.currency ?? "(currency unknown)");
+  }
+  const savings = readAndroidSavings(native);
+  if (savings) {
+    const amounts = [savings.gross, ...savings.reductions].map(row => (Math.abs(row.minor) / 100).toFixed(2));
+    const label = savings.kind === "basket" ? "Basket total after savings" : savings.gross.name.text + " after both discounts";
+    interpretation += "\n" + label + " · " + amounts.join(" − ") + " = " + (savings.paidMinor / 100).toFixed(2)
+      + " EUR (read-only). Do not subtract these again.";
+  }
+  const pairs = total ? readAndroidItemPairs(native).filter(p => !preview.rows.length || p.adjustment) : [];
+  if (pairs.length) {
+    interpretation += preview.rows.length
+      ? "\nDiscount checks only. Do not subtract these again.\n"
+      : "\nPossible item prices to check (read-only)\n";
+    interpretation += pairs.map(({ name, price, minor, adjustment, unclearPrice }) => {
+      if (unclearPrice) return name.text + " · Check price on photo";
+      if (!adjustment) return name.text + " · " + price.text;
+      const before = (minor - adjustment.minor) / 100;
+      return name.text + " · " + before.toFixed(2) + " − " + (-adjustment.minor / 100).toFixed(2)
+        + " = " + (minor / 100).toFixed(2) + " after discount";
+    }).join("\n");
+  }
+  if (checks.length) interpretation += "\nWeight calculations to check (read-only)\n" + checks.join("\n");
+  return { ...preview, interpretation };
+}
+
+function previewPurchaseRows(native: NativeReceiptOcrResult, sessionId: string) {
   const interpreted = normalizeNativeReceiptOcr(native);
   const summary = `${interpreted.result.observations.length} positioned parser observations · ${interpreted.issues.length} unresolved geometry/amount issues`;
   const parse = (result: typeof interpreted.result) => buildReceiptDraftFromOcrResult(result, `qa:${sessionId}`);
   let lines: Pick<ReceiptLineCandidate, "sequence" | "rawText" | "role" | "paidAmount" | "acquisitionQuantity">[];
   let status = interpreted.issues.length ? "manual recovery required" : "explicit review required";
   try {
+    if (requiresTotalLayout(native.lines) || requiresTaggedEuroColumn(native.lines)) throw new Error("Check receipt layout and currency");
+    if (native.lines.some(isKilogramCalculation)) throw new Error("Weight requires a separate paid price and EUR review");
+    if (native.lines.some(isPieceContinuation)) throw new Error("Piece calculations require a separate paid price");
     lines = parse(interpreted.result).lines;
   } catch (error) {
     const failure = { interpretation: `${summary} · parser cannot reconcile receipt · ${error instanceof Error ? error.message : "manual review required"}`, rows: [] };

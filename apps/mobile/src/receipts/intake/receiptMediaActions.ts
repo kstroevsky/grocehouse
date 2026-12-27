@@ -1,4 +1,4 @@
-import type { PendingRecoveryUpload, ReceiptImageAsset } from "./receiptIntakeWorkflow";
+import type { ManualRecoveryCheck, PendingRecoveryUpload, ReceiptImageAsset } from "./receiptIntakeWorkflow";
 
 import type { ManualReceiptEvidence } from "../../offline/outbox";
 
@@ -15,7 +15,7 @@ interface ReceiptMediaIntake {
   analyzeReceipt(purchaseDay?: string): Promise<void>;
   submitManualPurchase(evidence: ManualReceiptEvidence): Promise<void>;
   retryManualPurchase(): Promise<void>;
-  checkManualRecovery(): Promise<boolean>;
+  checkManualRecovery(): Promise<ManualRecoveryCheck | null>;
 }
 
 export interface ReceiptMediaActionsRuntime {
@@ -92,10 +92,10 @@ export function createReceiptMediaActions(runtime: ReceiptMediaActionsRuntime) {
     analyzeReceipt,
     submitManualPurchase: (evidence: ManualReceiptEvidence) => runtime.runBusy(() => runtime.intake.submitManualPurchase(evidence)),
     retryManualPurchase: () => runtime.runBusy(() => runtime.intake.retryManualPurchase()),
-    checkManualRecovery: async () => {
-      let available = false;
+    checkManualRecovery: async (): Promise<ManualRecoveryCheck | null> => {
+      let available: ManualRecoveryCheck | null = null;
       const completed = await runtime.runBusy(async () => { available = await runtime.intake.checkManualRecovery(); });
-      return completed && available;
+      return completed ? available : null;
     },
   };
 }

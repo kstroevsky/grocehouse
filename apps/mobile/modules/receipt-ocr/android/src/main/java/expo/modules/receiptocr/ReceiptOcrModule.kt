@@ -253,7 +253,9 @@ class ReceiptOcrModule : Module() {
     val orientation = ExifInterface(file.path).getAttributeInt(ExifInterface.TAG_ORIENTATION, 1)
     val upright = Matrix().apply {
       when (orientation) {
-        ExifInterface.ORIENTATION_NORMAL -> Unit
+        // Android can report UNDEFINED for JPEGs without an orientation tag.
+        // The full-image reader uses the stored pixel order in that case.
+        ExifInterface.ORIENTATION_UNDEFINED, ExifInterface.ORIENTATION_NORMAL -> Unit
         ExifInterface.ORIENTATION_ROTATE_90 -> setRotate(90f)
         ExifInterface.ORIENTATION_ROTATE_180 -> setRotate(180f)
         ExifInterface.ORIENTATION_ROTATE_270 -> setRotate(270f)
@@ -280,8 +282,11 @@ class ReceiptOcrModule : Module() {
     } finally {
       decoder.recycle()
     }
+    // Give small label crops enough white margin for the recognizer
+    // without stretching the digits or including the adjacent line.
+    val minSide = 32
     if (!deskew) {
-      val pad = rect.height() / 3
+      val pad = maxOf(rect.height() / 3, (minSide - minOf(rect.width(), rect.height()) + 1) / 2)
       val plain = Bitmap.createBitmap(rect.width() + 2 * pad, rect.height() + 2 * pad, Bitmap.Config.ARGB_8888)
       Canvas(plain).apply {
         drawColor(Color.WHITE)
@@ -295,7 +300,11 @@ class ReceiptOcrModule : Module() {
     // Keep neighboring rows outside the deskewed strip and give ML Kit a
     // white margin. Only the small working bitmap receives contrast gain.
     val scale = 1.5f
-    val padded = Bitmap.createBitmap(((w + h) * scale).toInt(), (h * 1.8f * scale).toInt(), Bitmap.Config.ARGB_8888)
+    val padded = Bitmap.createBitmap(
+      maxOf(minSide, ((w + h) * scale).toInt()),
+      maxOf(minSide, (h * 1.8f * scale).toInt()),
+      Bitmap.Config.ARGB_8888
+    )
     val paint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
       colorFilter = ColorMatrixColorFilter(floatArrayOf(
         1.5f, 0f, 0f, 0f, -70f,

@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import {
   openLotRequestSchema,
+  printedLabelCommandSchema,
   recordFreshnessAssessmentRequestSchema,
   recordPrintedExpiryRequestSchema,
 } from "@groceries/contracts";
@@ -175,17 +176,24 @@ export function registerLotEventRoutes(
     return { result, pantry: await loadPantry(db, access.householdId) };
   });
 
-  app.post<{ Params: { lotId: string } }>("/lots/:lotId/printed-expiry", async (request) => {
+  // Separate path prevents an older server from dropping the reviewed label type.
+  const labelRequest = recordPrintedExpiryRequestSchema.omit({ date: true, source: true })
+    .extend({ review: printedLabelCommandSchema.omit({ lotId: true }) }).strict();
+  async function saveLabel(request: FastifyRequest<{ Params: { lotId: string } }>, typed: boolean) {
     const access = accessFor(request);
-    const parsed = recordPrintedExpiryRequestSchema.safeParse(request.body);
+    const parsed = typed ? labelRequest.safeParse(request.body) : recordPrintedExpiryRequestSchema.safeParse(request.body);
     if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "Invalid printed expiry request");
-    const body = parsed.data;
+    const review = "review" in parsed.data ? parsed.data.review : undefined;
+    const body = "review" in parsed.data
+      ? { ...parsed.data, date: parsed.data.review.date, source: "package_print" }
+      : parsed.data;
     const storageOperationId = operationStorageId(access.householdId, body.operationId);
     const hash = payloadHash({
       kind: "record_printed_expiry",
       lotId: request.params.lotId,
       date: body.date,
       source: body.source,
+      ...(review ? { review } : {}),
     });
     const result = await db.transaction(async (tx) => {
       await lockOperationKey(tx, storageOperationId);
@@ -204,14 +212,22 @@ export function registerLotEventRoutes(
       const existing = await tx.query<{
         source_kind: string;
         value_json: unknown;
+        revision: number;
       } & Record<string, unknown>>(
-        `SELECT source_kind, value_json
+        `SELECT source_kind, value_json, COALESCE((value_json->>'revision')::integer, 0) AS revision
            FROM stock_lot_evidence
           WHERE household_id=$1 AND lot_id=$2 AND kind='printed_expiry'
-          LIMIT 1`,
+          ORDER BY revision DESC LIMIT 1`,
         [access.householdId, request.params.lotId],
       );
-      if (existing.rows[0]) {
+      const current = existing.rows[0];
+      if (review) {
+        const previous = current && jsonValue<{ date: string }>(current.value_json as string);
+        if (review.expected === null ? !!current
+          : !current || review.expected.revision !== current.revision || review.expected.date !== previous?.date) {
+          throw apiError(409, "Printed label changed. Refresh Kitchen and check the package again.");
+        }
+      } else if (existing.rows[0]) {
         const value = jsonValue<{ date?: unknown }>(existing.rows[0].value_json as { date?: unknown } | string | null);
         const existingDate = typeof value?.date === "string" ? value.date : "unknown";
         throw apiError(
@@ -220,6 +236,7 @@ export function registerLotEventRoutes(
         );
       }
 
+      const fields = review ? { labelType: review.labelType, revision: current ? current.revision + 1 : 0 } : {};
       const eventAt = body.eventAt ?? new Date().toISOString();
       await tx.query(
         `INSERT INTO operation_intents
@@ -238,13 +255,14 @@ export function registerLotEventRoutes(
           request.params.lotId,
           storageOperationId,
           body.source,
-          JSON.stringify({ date: body.date }),
+          JSON.stringify({ date: body.date, ...fields }),
           eventAt,
           access.memberId,
         ],
       );
       const summary = {
         evidenceId,
+        ...fields,
         lotId: request.params.lotId,
         date: body.date,
         source: body.source,
@@ -259,7 +277,9 @@ export function registerLotEventRoutes(
       return summary;
     });
     return { result, pantry: await loadPantry(db, access.householdId) };
-  });
+  }
+  app.post<{ Params: { lotId: string } }>("/lots/:lotId/printed-expiry", request => saveLabel(request, false));
+  app.post<{ Params: { lotId: string } }>("/lots/:lotId/printed-label", request => saveLabel(request, true));
 
   app.post<{ Params: { lotId: string } }>("/lots/:lotId/freshness-assessment", async (request) => {
     const access = accessFor(request);

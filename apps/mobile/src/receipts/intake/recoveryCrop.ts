@@ -65,13 +65,15 @@ export function receiptPriceLayout(
   label: RecoveryCropRegion,
   price: RecoveryCropRegion,
   width: number,
+  weightRegion?: RecoveryCropRegion,
 ) {
-  if (![label, price].every((box) => box.x >= 0 && box.y >= 0 && box.width > 0 && box.height > 0
+  const boxes = weightRegion ? [label, price, weightRegion] : [label, price];
+  if (!boxes.every((box) => box.x >= 0 && box.y >= 0 && box.width > 0 && box.height > 0
     && box.x + box.width <= 1.000001 && box.y + box.height <= 1.000001)) return;
-  const left = Math.min(label.x, price.x);
-  const top = Math.min(label.y, price.y);
-  const right = Math.max(label.x + label.width, price.x + price.width);
-  const bottom = Math.max(label.y + label.height, price.y + price.height);
+  const left = Math.min(...boxes.map(box => box.x));
+  const top = Math.min(...boxes.map(box => box.y));
+  const right = Math.max(...boxes.map(box => box.x + box.width));
+  const bottom = Math.max(...boxes.map(box => box.y + box.height));
   const pad = Math.max(label.height, price.height) * 0.6;
   const horizontal = pad * image.height / image.width;
   const crop = recoveryCropLayout(image, {
@@ -87,4 +89,24 @@ export function receiptPriceLayout(
     height: price.height * crop.imageHeight + 6,
   };
   return { crop, highlight };
+}
+
+// Magnify the displayed pixels without requesting a larger full-receipt
+// bitmap. Leave room around the digit box for a faint sign or clipped edge.
+export function priceDetailLayout(crop: RecoveryCropLayout, price: RecoveryCropRegion, width: number) {
+  const boxWidth = price.width * crop.imageWidth;
+  const boxHeight = price.height * crop.imageHeight;
+  const scale = Math.min(5, width / (boxWidth + boxHeight), 132 / (boxHeight * 1.6));
+  if (!Number.isFinite(scale) || scale < 1.25 || !(boxWidth > 0 && boxHeight > 0)) return;
+  const viewportWidth = (boxWidth + boxHeight) * scale;
+  const viewportHeight = boxHeight * 1.6 * scale;
+  // React Native scales about the image center. Align the price center
+  // with the viewport center while retaining the strip's decode dimensions.
+  const centerX = (price.x + price.width / 2) * crop.imageWidth;
+  const centerY = (price.y + price.height / 2) * crop.imageHeight;
+  return {
+    viewportWidth, viewportHeight, scale,
+    left: viewportWidth / 2 - centerX * scale + crop.imageWidth * (scale - 1) / 2,
+    top: viewportHeight / 2 - centerY * scale + crop.imageHeight * (scale - 1) / 2,
+  };
 }

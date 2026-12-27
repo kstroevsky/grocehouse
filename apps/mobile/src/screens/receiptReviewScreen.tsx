@@ -2,7 +2,7 @@ import { parseEuroMinorInput } from "../receipts/receiptAmount";
 import { StatusBar } from "expo-status-bar";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AppState, Image, ScrollView, Text, TextInput, View } from "react-native";
-import { allowsReceiptRoleReview, ANDROID_COLUMN_REVIEW_VERSION, type ReceiptLineCandidate } from "@groceries/domain";
+import { productAliasScope, allowsReceiptRoleReview, ANDROID_COLUMN_REVIEW_VERSION, type ReceiptLineCandidate } from "@groceries/domain";
 import type { ReceiptPriceCheckCommand, ReviewedReceiptRole, ReceiptLineQuantityCorrection } from "@groceries/contracts";
 import type {
   ExternalProductCandidate,
@@ -254,7 +254,9 @@ export function ReceiptReviewScreen(props: {
 
         <View style={styles.card}>
           <Text style={styles.sectionTitle}>Product matching</Text>
-          <Text style={styles.note}>Confirmed matches from this retailer are applied automatically. Save new labels or link them to an existing product. Changes are learned after purchase confirmation.</Text>
+          <Text style={styles.note}>{productAliasScope(props.draft.storeName)
+            ? "Grocehouse can reuse confirmed matches from this retailer. New matches are learned when you confirm the purchase."
+            : "The store is unknown. Choose Match to search saved products or Open Food Facts. Grocehouse won’t apply or save retailer matches for this receipt."}</Text>
           <Button
             label={props.showProductMatching
               ? "Hide product matching"

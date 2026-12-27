@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { ANDROID_TILTED_REVIEW_VERSION, ANDROID_ROLE_REVIEW_VERSION, buildAndroidColumnReview, buildReceiptDraftFromOcrResult, evaluateReceiptIntegrity, isSuspectedReceiptDeposit, type ReceiptDraft } from "@groceries/domain";
-import { reconstructAndroidPriceColumn, canonicalNormalizedReceiptOcrJson, type AndroidReceiptObservationSubmission } from "@groceries/contracts";
+import { requiresTaggedEuroColumn, requiresTotalLayout, isKilogramCalculation, isPieceContinuation, reconstructAndroidPriceColumn, canonicalNormalizedReceiptOcrJson, type AndroidReceiptObservationSubmission } from "@groceries/contracts";
 import type { AccessContext } from "../household/accessContext.js";
 import { householdScopedId } from "../household/accessContext.js";
 import type { Database, DatabaseSession } from "../db/client.js";
@@ -99,7 +99,7 @@ export interface ReceiptExtractionServiceDependencies {
   db: Database;
   mediaStore: ReceiptMediaStore;
   strategies: ReceiptExtractionStrategy[];
-  processingOwner: string;
+  processingOwner: string | (() => string);
   loadDraft: LoadDraft;
   persistExtractedDraft: PersistExtractedDraft;
 }
@@ -675,19 +675,24 @@ export function createReceiptExtractionService({
 
     const draftId = householdScopedId("draft", access.householdId, input.intakeId);
     let interpreted: ReceiptDraft | undefined;
-    if (!submission.issues.length) {
+    const requiresColumn = (submission.version >= 6 && submission.lines.some(isPieceContinuation))
+      || (submission.version >= 7 && submission.lines.some(isKilogramCalculation))
+      || (submission.version >= 8 && requiresTotalLayout(submission.lines, submission.version))
+      || (submission.version >= 9 && requiresTaggedEuroColumn(submission.lines));
+    if (!submission.issues.length && !requiresColumn) {
       try {
         interpreted = buildReceiptDraftFromOcrResult(submission.normalized, draftId, submission.purchasedAt);
       } catch {
         // Fall through to guarded reconstruction or retained manual recovery.
       }
     }
-    if (!interpreted && (submission.version === 3 || submission.version === 4 || submission.version === 5)) {
+    if (!interpreted && (submission.version !== 1 && submission.version !== 2)) {
       try {
         const column = reconstructAndroidPriceColumn({ ...submission, coordinateSystem: "mlkit-image-pixels" }, submission.version);
         if (column?.reviewable && submission.issues.every((issue) =>
           issue.reason !== "missing-bounds" || issue.lineId === column.footerReferenceId)) {
-          const candidate = buildAndroidColumnReview(column.result, column.priceColumn, draftId, submission.purchasedAt);
+          const candidate = buildAndroidColumnReview(column.result, column.priceColumn, draftId, submission.purchasedAt,
+            "storeName" in column && typeof column.storeName === "string" ? column.storeName : undefined);
           if (column.tiltedTotal !== undefined && candidate.printedTotal?.minor !== column.tiltedTotal) {
             throw new Error("Projected total differs from the card payment");
           }
@@ -808,7 +813,7 @@ export function createReceiptExtractionService({
       strategies,
       access,
       intakeId,
-      processingOwner,
+      typeof processingOwner === "function" ? processingOwner() : processingOwner,
       loadDraft,
       persistExtractedDraft,
     );

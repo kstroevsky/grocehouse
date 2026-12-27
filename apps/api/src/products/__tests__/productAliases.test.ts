@@ -5,7 +5,9 @@ import type { ReceiptLineCandidate } from "@groceries/domain";
 import { registerTestP1Routes } from "../../testing/testRoutes.js";
 import { createTestDatabase } from "../../db/testDatabase.js";
 import {
+  learnProductAliases,
   productPackageSignature,
+  resolveProductAliasesWithStats,
   provisionalProductId,
   resolveProductAliases,
   suggestReceiptAliases,
@@ -221,11 +223,24 @@ test("retailer aliases are learned on confirmation and reused with package and r
     );
     assert.equal(aliasesAfterRetry.rows[0]?.count, aliasesBeforeRetry.rows[0]?.count);
 
+    await db.query("INSERT INTO products(id,kind,display_name) VALUES('other','packaged','Other')");
+    await db.query("UPDATE product_aliases SET product_id='other' WHERE product_id=$1", [selectedProductId]);
+    const conflict = candidate({ rawText: "KGold. getr. Tomaten #1", productId: "ocr:conflict" });
+    assert.deepEqual(await resolveProductAliasesWithStats(db, "Kaufland", [conflict]), {
+      lines: [conflict], eligibleCount: 1, hitCount: 0,
+    });
+
     await db.query("DELETE FROM product_aliases");
     const historyFallback = await resolveProductAliases(db, "Kaufland", [
       candidate({ rawText: "KGold. getr. Tomaten #1", productId: "ocr:history-fallback" }),
     ]);
     assert.equal(historyFallback[0]?.productId, selectedProductId);
+
+    await db.query(`UPDATE purchase_lines SET raw_text='Tomatoes 6 × 90 g', package_quantity=540, package_unit='g'
+      WHERE product_id=$1`, [selectedProductId]);
+    const pack = candidate({ rawText: "Tomatoes 6 × 90 g", productId: "ocr:pack", packageQuantity: { value: 0.54, unit: "kg" } });
+    const fromHistory = await resolveProductAliases(db, "Kaufland", [pack, { ...pack, rawText: "Tomatoes 6 90 g" }]);
+    assert.deepEqual(fromHistory.map(line => line.productId), [selectedProductId, "ocr:pack"]);
   } finally {
     await app.close();
     await db.close();
@@ -398,4 +413,53 @@ test("similar retailer labels are unselected hints scoped to household, pack, an
       [normalizeProductAliasLabel(label)]);
     assert.equal(await hint(label), undefined);
   } finally { await db.close(); }
+});
+
+test("the unknown-store placeholder neither learns nor reuses retailer product mappings", async () => {
+  const db = await createTestDatabase();
+  try {
+    await db.query("INSERT INTO products(id,kind,display_name) VALUES('bean','packaged','Beans')");
+    const line = candidate({ rawText: "Green beans", productId: "bean" });
+    const purchase = { ...line, purchaseId: "purchase-test", sourceLineId: line.id };
+    await learnProductAliases(db, "Unknown store", [purchase], new Date().toISOString());
+    assert.equal((await db.query("SELECT id FROM product_aliases")).rows.length, 0);
+
+    // Keep an old mapping intact, but never offer it on a new unknown receipt.
+    await db.query(`INSERT INTO product_aliases(id, household_scope, household_id, store_name, normalized_store_name,
+      raw_label, normalized_label, product_id, confirmed_at, package_signature)
+      VALUES('old','household:legacy','household:legacy','Unknown store','unknown store',
+        'Green beans','green beans','bean',now(),'')`);
+    const exact = candidate({ rawText: "Green beans", productId: "ocr:pending" });
+    const result = await resolveProductAliasesWithStats(db, " UNKNOWN STORE ", [exact]);
+    assert.deepEqual(result, { lines: [exact], eligibleCount: 0, hitCount: 0 });
+    assert.equal(result.lines[0]!.productId, "ocr:pending");
+    const near = candidate({ rawText: "Green beons", productId: "ocr:pending" });
+    await suggestReceiptAliases(db, "household:legacy", "Unknown store", [near]);
+    assert.equal(near.suggestedProductId, undefined);
+    assert.equal((await db.query("SELECT id FROM product_aliases WHERE id='old'")).rows.length, 1);
+  } finally { await db.close(); }
+});
+
+test("explicit multipacks require a compatible learned signature even when punctuation normalizes away", async context => {
+  const db = await createTestDatabase();
+  context.after(() => db.close());
+  await db.query("INSERT INTO products(id,kind,display_name) VALUES('waffles','packaged','Waffles')");
+  const pack = candidate({ rawText: "Waffles 6 × 90 g", productId: "ocr:pack", packageQuantity: { value: 540, unit: "g" } });
+  const unstructured = { ...pack, rawText: "Waffles 6 90 g" };
+  assert.equal(normalizeProductAliasLabel(pack.rawText), normalizeProductAliasLabel(unstructured.rawText));
+  const learn = (line: ReceiptLineCandidate) => learnProductAliases(db, "Market",
+    [{ ...line, productId: "waffles", purchaseId: "purchase", sourceLineId: line.id }], new Date().toISOString());
+  const resolve = async () => (await resolveProductAliases(db, "Market", [pack, unstructured])).map(line => line.productId);
+  await learn(unstructured);
+  assert.deepEqual(await resolve(), ["ocr:pack", "waffles"]);
+  await db.query("DELETE FROM product_aliases");
+  await learn(pack);
+  assert.deepEqual(await resolve(), ["waffles", "ocr:pack"]);
+  await db.query(`INSERT INTO product_alias_rejections(id,household_scope,household_id,store_name,
+    normalized_store_name,raw_label,normalized_label,product_id,rejected_at,package_signature)
+    VALUES('reject','household:legacy','household:legacy','Market','market',$1,$2,'waffles',now(),'mass:540')`,
+    [pack.rawText, normalizeProductAliasLabel(pack.rawText)]);
+  assert.deepEqual(await resolve(), ["ocr:pack", "ocr:pack"]);
+  await learn(pack);
+  assert.deepEqual(await resolve(), ["waffles", "ocr:pack"]);
 });

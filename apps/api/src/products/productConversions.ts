@@ -31,28 +31,31 @@ export async function loadProductConversionSettings(
   householdId: string,
   productId: string,
 ): Promise<ProductConversionSettings> {
-  const edgesResult = await db.query<EdgeRow>(
-    `SELECT id, from_unit, to_unit, factor, status,
+  const settings = await loadProductConversionsById(db, householdId, [productId]);
+  return settings.get(productId)!;
+}
+
+export async function loadProductConversionsById(
+  db: DatabaseSession,
+  householdId: string,
+  productIds: readonly string[],
+): Promise<Map<string, ProductConversionSettings>> {
+  const settings = new Map<string, ProductConversionSettings>();
+  for (const id of productIds) {
+    settings.set(id, { edges: [], preferences: { preferredUseUnit: null, preferredShoppingUnit: null } });
+  }
+  if (!settings.size) return settings;
+  const params = [householdId, [...settings.keys()]];
+  const edges = await db.query<EdgeRow & { product_id: string }>(
+    `SELECT product_id, id, from_unit, to_unit, factor, status,
             provenance_kind, provenance_reference, provenance_note
        FROM product_conversion_edges
-      WHERE household_id=$1 AND product_id=$2
-      ORDER BY id`,
-    [householdId, productId],
+      WHERE household_id=$1 AND product_id=ANY($2::text[])
+      ORDER BY product_id, id`,
+    params,
   );
-  const preferencesResult = await db.query<{
-    preferred_use_unit: Unit | null;
-    preferred_shopping_unit: Unit | null;
-  } & Record<string, unknown>>(
-    `SELECT preferred_use_unit, preferred_shopping_unit
-       FROM product_unit_preferences
-      WHERE household_id=$1 AND product_id=$2
-      LIMIT 1`,
-    [householdId, productId],
-  );
-
-  const preferenceRow = preferencesResult.rows[0];
-  return {
-    edges: edgesResult.rows.map((row) => ({
+  for (const row of edges.rows) {
+    settings.get(row.product_id)!.edges.push({
       id: row.id,
       fromUnit: row.from_unit,
       toUnit: row.to_unit,
@@ -63,12 +66,25 @@ export async function loadProductConversionSettings(
         ...(row.provenance_reference ? { reference: row.provenance_reference } : {}),
         ...(row.provenance_note ? { note: row.provenance_note } : {}),
       },
-    })),
-    preferences: {
-      preferredUseUnit: preferenceRow?.preferred_use_unit ?? null,
-      preferredShoppingUnit: preferenceRow?.preferred_shopping_unit ?? null,
-    },
-  };
+    });
+  }
+  const preferences = await db.query<{
+    product_id: string;
+    preferred_use_unit: Unit | null;
+    preferred_shopping_unit: Unit | null;
+  }>(
+    `SELECT product_id, preferred_use_unit, preferred_shopping_unit
+       FROM product_unit_preferences
+      WHERE household_id=$1 AND product_id=ANY($2::text[])`,
+    params,
+  );
+  for (const row of preferences.rows) {
+    settings.get(row.product_id)!.preferences = {
+      preferredUseUnit: row.preferred_use_unit,
+      preferredShoppingUnit: row.preferred_shopping_unit,
+    };
+  }
+  return settings;
 }
 
 export async function upsertProductConversionEdge(

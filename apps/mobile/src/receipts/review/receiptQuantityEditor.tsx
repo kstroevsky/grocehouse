@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Text, TextInput, View } from "react-native";
 import { receiptLineQuantityCorrectionSchema, type ReceiptLineQuantityCorrection } from "@groceries/contracts";
-import type { Quantity, ReceiptLineCandidate, Unit } from "@groceries/domain";
+import { purchasedPackTotal, type Quantity, type ReceiptLineCandidate, type Unit } from "@groceries/domain";
 import { Button, SmallButton } from "../../ui/appControls";
 import { styles } from "../../ui/appStyles";
 import { euro, quantity } from "../../ui/displayFormatting";
@@ -64,6 +64,8 @@ export function ReceiptQuantityEditor(props: {
     acquisitionQuantity: parseQuantity(value, unit),
     packageQuantity: showPackage ? parseQuantity(packageValue, packageUnit) : null,
   });
+  const total = correction.success && correction.data.packageQuantity
+    ? purchasedPackTotal(correction.data.acquisitionQuantity, correction.data.packageQuantity) : undefined;
   const unchanged = correction.success
     && line.acquisitionQuantity?.value === correction.data.acquisitionQuantity.value
     && line.acquisitionQuantity?.unit === correction.data.acquisitionQuantity.unit
@@ -110,6 +112,17 @@ export function ReceiptQuantityEditor(props: {
               {showPackage ? (
                 <QuantityField label={`Size of one package for ${line.rawText}`} value={packageValue} unit={packageUnit}
                   disabled={props.disabled} onChangeValue={setPackageValue} onChangeUnit={setPackageUnit} />
+              ) : null}
+              {total && total.value <= 1_000_000 ? (
+                <View>
+                  <Text style={styles.note}>If the receipt counts whole packs, you can track the total instead. Check it before saving.</Text>
+                  <SmallButton label={`Use total ${total.value} ${total.unit}`} text={`Use total ${total.value} ${total.unit}`}
+                    disabled={props.disabled} onPress={() => {
+                      setValue(String(total.value));
+                      setUnit(total.unit);
+                      setHasPackage(false);
+                    }} />
+                </View>
               ) : null}
             </>
           ) : (

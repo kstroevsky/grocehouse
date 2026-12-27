@@ -8,6 +8,11 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
 import type { NativeReceiptOcrElement, NativeReceiptOcrResult } from '../../../modules/receipt-ocr/src/ReceiptOcr.types';
 
+// Both replay and recovery fingerprint the parsed submission in schema order.
+export function nativeReceiptFingerprint(submission: AndroidReceiptObservationSubmission): string {
+  return bytesToHex(sha256(new TextEncoder().encode(JSON.stringify(submission))));
+}
+
 /** The user supplies a calendar day. Noon UTC preserves the chosen day across
  * German DST transitions. It is an explicit date-only convention, never an
  * inferred receipt time, and the basis remains in the submitted evidence. */
@@ -29,19 +34,20 @@ export function createNativeReceiptSubmission(args: {
   native: NativeReceiptOcrResult;
 }): AndroidReceiptObservationSubmission {
   const { imageWidth, imageHeight } = args.native;
-  // ML Kit may project corners beyond the frame. Never invent positions by
-  // clamping them. Keep the text and let missing geometry trigger recovery.
+  // ML Kit can return empty rectangles on small images or project boxes
+  // outside the frame. Preserve the text without inventing pixel locations.
   function token({ id, text, bounds, corners, confidence }: NativeReceiptOcrElement) {
-    const crossesEdge = bounds && (bounds.left < 0 || bounds.top < 0
+    const unavailable = bounds && (bounds.left === bounds.right || bounds.top === bounds.bottom
+      || bounds.left < 0 || bounds.top < 0
       || bounds.right > imageWidth || bounds.bottom > imageHeight);
     const outside = corners?.some(({ x, y }) => x < 0 || y < 0 || x > imageWidth || y > imageHeight);
-    return { id, text, bounds: crossesEdge ? null : bounds, corners: outside ? null : corners, confidence };
+    return { id, text, bounds: unavailable ? null : bounds, corners: outside ? null : corners, confidence };
   }
   const lines = args.native.lines.map((line) => ({ ...token(line), elements: line.elements.map(token) }));
   const normalized = normalizeNativeReceiptOcr({ ...args.native, lines });
   const observationSha256 = bytesToHex(sha256(new TextEncoder().encode(canonicalNormalizedReceiptOcrJson(normalized.result))));
   const raw = {
-    version: 5,
+    version: 20,
     intakeId: args.intakeId,
     attemptId: `native:${args.intakeId}`,
     engine: args.native.engine,

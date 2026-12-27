@@ -882,7 +882,13 @@ test("outbox persistence preserves scoped identity, retry transitions, and faile
     );
     await clearOperation(testDatabase.database, householdA, "stock-action-first");
     assert.deepEqual(await pendingOutbox(testDatabase.database, householdA), []);
-    await discardFailedOperation(testDatabase.database, householdA, "stock-action-second");
+    const reviewed = await outboxOperation(testDatabase.database, householdA, "stock-action-second");
+    assert.ok(reviewed);
+    for (const changed of [{ payload_hash: "stale" }, { kind: "discard" }, { attempts: reviewed.attempts + 1 }]) {
+      await assert.rejects(discardFailedOperation(testDatabase.database, householdA, "stock-action-second",
+        { ...reviewed, ...changed }), /Review it again/);
+    }
+    await discardFailedOperation(testDatabase.database, householdA, "stock-action-second", reviewed);
     assert.deepEqual((await pendingOutbox(testDatabase.database, householdA)).map((row) => row.operation_id), [
       "stock-action-third",
     ]);
@@ -1242,6 +1248,9 @@ test("failed receipt confirmation recovery is atomic and rotates only the review
     });
     await markOperationSending(testDatabase.database, householdA, "confirm:draft-2");
     await markOperationFailed(testDatabase.database, householdA, "confirm:draft-2", "Revision conflict");
+
+    await assert.rejects(discardFailedOperation(testDatabase.database, householdA, "confirm:draft-2"), /confirmation/i);
+    assert.equal((await outboxOperation(testDatabase.database, householdA, "confirm:draft-2"))?.state, "failed");
 
     testDatabase.failNextRunContaining("UPDATE receipt_sessions");
     await assert.rejects(

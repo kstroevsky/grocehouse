@@ -110,15 +110,20 @@ export function descriptor(metadata: HouseholdTransferSessionMetadata): Househol
   };
 }
 
+export function assertTransferSizeLimit(sizeBytes: number): void {
+  if (sizeBytes > HOUSEHOLD_TRANSFER_MAX_ARCHIVE_BYTES) {
+    const limitMiB = HOUSEHOLD_TRANSFER_MAX_ARCHIVE_BYTES / (1024 * 1024);
+    throw new HouseholdTransferArchiveTooLargeError(
+      `This backup exceeds the ${limitMiB} MiB transfer limit. Keep the original installation and its photos until you have a verified backup.`,
+    );
+  }
+}
+
 export function validateArchiveIdentity(sizeBytes: number, digest: string): void {
   if (!Number.isSafeInteger(sizeBytes) || sizeBytes <= 0) {
     throw new HouseholdTransferSessionValidationError("Transfer archive size must be a positive safe integer");
   }
-  if (sizeBytes > HOUSEHOLD_TRANSFER_MAX_ARCHIVE_BYTES) {
-    throw new HouseholdTransferArchiveTooLargeError(
-      `Transfer archive exceeds the ${HOUSEHOLD_TRANSFER_MAX_ARCHIVE_BYTES} byte staging limit`,
-    );
-  }
+  assertTransferSizeLimit(sizeBytes);
   if (!/^[a-f0-9]{64}$/.test(digest)) {
     throw new HouseholdTransferSessionValidationError("Transfer archive SHA-256 must be a lowercase digest");
   }

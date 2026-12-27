@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { ReceiptIntakePendingError, type ReviewDraft } from "../../../api";
@@ -841,11 +842,11 @@ test("manual recovery requires authoritative failure and keeps the selected inta
   h.setOperation(outboxRow("receipt-draft:session-a", "receipt_draft_create", "failed", canonicalPayloadJson({ sessionId: "session-a", uri: "file://receipt.jpg", originalName: "receipt.jpg" })));
   await assert.rejects(workflow.checkManualRecovery(), /could not be verified/);
   h.runtime.receiptSourceAvailable = () => false;
-  assert.equal(await workflow.checkManualRecovery(), true);
+  assert.deepEqual(await workflow.checkManualRecovery(), { rows: [] });
   h.runtime.receiptSourceAvailable = () => true;
   await assert.rejects(workflow.checkManualRecovery(), /could not be verified/);
   h.runtime.matchesAcceptedReceiptSource = (uri, accepted) => uri === "file://receipt.jpg" && accepted === source;
-  assert.equal(await workflow.checkManualRecovery(), true);
+  assert.deepEqual(await workflow.checkManualRecovery(), { rows: [] });
   const evidence = { storeName: "Market", purchasedAt: "2026-12-02T10:00:00.000Z", printedTotalMinor: 199,
     lines: [{ label: "Apple", quantity: { value: 1, unit: "piece" as const }, paidMinor: 199 }] };
   h.runtime.queueManualRecovery = async (sessionId, submitted, expectedSource) => {
@@ -872,7 +873,7 @@ test("manual recovery reconciles completed OCR without replacing the image comma
   const draft = reviewDraft("authoritative");
   h.runtime.fetchIntakeStatus = async () => ({ intakeId: "session-a", state: "completed", draftId: draft.id });
   h.runtime.fetchDraft = async (id) => { assert.equal(id, draft.id); return draft; };
-  assert.equal(await workflow.checkManualRecovery(), false);
+  assert.equal(await workflow.checkManualRecovery(), null);
   assert.deepEqual(h.calls.reconciledDrafts, [{ sessionId: "session-a", operationId: "receipt-draft:session-a", draftId: draft.id }]);
   assert.equal(h.runtime.currentDraft(), draft);
   assert.deepEqual(h.calls.screens, ["review"]);
@@ -886,7 +887,7 @@ test("manual recovery submission reconciles an already confirmed intake and rele
   h.setOperation(outboxRow("receipt-draft:session-a", "receipt_draft_create", "failed", payload));
   h.runtime.fetchIntakeStatus = async () => ({ intakeId: "session-a", state: "failed" });
   h.runtime.matchesAcceptedReceiptSource = () => true;
-  assert.equal(await workflow.checkManualRecovery(), true);
+  assert.deepEqual(await workflow.checkManualRecovery(), { rows: [] });
   h.runtime.fetchIntakeStatus = async () => ({ intakeId: "session-a", state: "completed", draftId: "confirmed" });
   h.runtime.fetchDraft = async () => ({ ...reviewDraft("confirmed"), status: "confirmed" });
   let cleared = 0;
@@ -958,4 +959,168 @@ test("native intake copies the selected file without releasing the picker URI", 
   await createReceiptIntakeWorkflow(h.runtime).startReceiptSession({ uri: "file:///picked.png", fileName: "picked.png" });
   assert.deepEqual(h.calls.retainedReceiptSources, [{ uri: "file:///picked.png", name: "picked.png" }]);
   assert.deepEqual(h.calls.releasedNormalizedReceiptSources, []);
+});
+
+test("failed native recovery exposes only verified names and image regions from the saved attempt",
+  () => checkSavedRecovery(false));
+test("missing totals preserve source checks and expose only photo hints",
+  () => checkSavedRecovery(true));
+
+test("manual recovery warns on foreign price evidence without treating product text as currency", async () => {
+  for (const [text, marker] of [
+    ["SEK", "SEK"], ["SUMA PLN 64,46", "PLN"], ["1,124 kg x 149,90 DKK/kg", "DKK"],
+    ["Purchase: $ 131.09", "$"], ["-£0.25", "£"], ["GBP", "GBP"], ["117,57 PLN", "PLN"],
+    ["SUB TOTAL $", "$"], ["VALOR A PAGAR R$", "R$"], ["VAT £", "£"], ["PRE$ SADIA", undefined],
+    ["590211 BIO PLN Hülsenfr.", undefined], ["$PAR ROSMARIN", undefined], ["2,99 EUR", undefined],
+  ] as const) await checkSavedRecovery(false, text, marker);
+});
+
+test("manual weight checks expose the printed formula region only for an unambiguous EUR charge", async () => {
+  for (const kind of ["match", "wrong rate", "intervening row", "foreign"] as const) {
+    await checkSavedRecovery(false, undefined, undefined, kind);
+  }
+});
+
+function savedRecovery(native: NativeReceiptOcrResult) {
+  const h = harness();
+  const workflow = createReceiptIntakeWorkflow(h.runtime);
+  const saved = createNativeReceiptSubmission({
+    native, intakeId: "session-a", purchaseDay: "2026-11-12", sourceContentType: "image/jpeg",
+    sourceSizeBytes: 123, sourceSha256: "a".repeat(64),
+  });
+  const fingerprint = createHash("sha256").update(JSON.stringify(saved)).digest("hex");
+  const source = { originalName: "receipt.jpg", sha256: saved.imageSha256, sizeBytes: saved.imageSizeBytes };
+  const intake = { intakeId: "session-a", state: "failed" as const, nativeFingerprint: fingerprint, source };
+  h.runtime.fetchIntakeStatus = async () => intake;
+  h.runtime.matchesAcceptedReceiptSource = () => true;
+  h.runtime.recognizeReceiptImage = async () => { throw new Error("Must not re-recognize the image"); };
+  const payload = { sessionId: intake.intakeId, originalName: source.originalName, uri: "file://receipt.jpg", nativeSubmission: saved };
+  const queued = outboxRow("receipt-draft:session-a", "receipt_native_create", "failed", canonicalPayloadJson(payload));
+  h.setOperation(queued);
+  return { h, workflow, saved, intake, source, payload, queued };
+}
+
+test("tax-tagged recovery keeps the currency warning and exposes no numeric purchase fields", async () => {
+  const native = nativeReceiptResult();
+  native.lines = [
+    ["GBP", 750, 300],
+    ["Milk", 100, 400], ["1.65 A", 750, 400],
+    ["Tea", 100, 470], ["2.50 B", 750, 470],
+    ["Rice", 100, 540], ["1.65 A", 750, 540],
+    ["Subtotal", 100, 620], ["5.80", 750, 620],
+    ["Card", 100, 700], ["5.80", 750, 700],
+  ].map(([label, x, y], i) => {
+    const text = String(label), left = Number(x), top = Number(y);
+    const token = { id: String(i), text, corners: null, confidence: 1,
+      bounds: { left, top, right: left + 150, bottom: top + 50 } };
+    const elements = text.split(" ").map((word, j) => ({ ...token, text: word, id: i + "-" + j,
+      bounds: { ...token.bounds, left: left + 75 * j, right: left + 75 * j + 70 } }));
+    return { ...token, elements };
+  });
+  const { h, workflow } = savedRecovery(native);
+  const check = await workflow.checkManualRecovery();
+  assert.equal(check?.nonEuroMarker, "GBP");
+  assert.equal(check?.missingTotal, true);
+  assert.deepEqual(check?.rows.map(r => r.rawText), ["Milk", "Tea", "Rice"]);
+  for (const row of check!.rows) {
+    assert.deepEqual(Object.keys(row).sort(), ["rawText", "sequence", "sourceRegion", "unclearPrice"]);
+  }
+  assert.deepEqual(h.calls.enqueued, []);
+  assert.deepEqual(h.calls.replayed, []);
+});
+
+async function checkSavedRecovery(missingTotal: boolean, text?: string, marker?: string,
+  weight?: "match" | "wrong rate" | "intervening row" | "foreign") {
+  const native = nativeReceiptResult();
+  native.lines = [
+    ...(text ? [[text, 750, 200]] : []),
+    ["Milk", 100, 400], ["1,88 A", 750, 400], ["Tea", 100, 460], ["2,49 A", 750, 460],
+    ...(missingTotal ? [["EUR", 750, 300], ["Rice", 100, 520], ["2,49 A", 750, 520]] : [
+      ["SUMME", 100, 1000], ["9,99", 750, 1000]]),
+  ].map(([text, left, top], i) => ({
+    id: String(i), text: String(text), confidence: 0.6, corners: null, elements: [],
+    bounds: { left: Number(left), top: Number(top), right: Number(left) + 150, bottom: Number(top) + 50 },
+  }));
+  if (weight) {
+    const formula = ["0,500", "kg", "x", weight === "wrong rate" ? "5,00" : "4,98", weight === "foreign" ? "SEK/kg" : "EUR/kg"];
+    const elements = formula.map((text, i) => ({
+      id: "part-" + i, text, confidence: 1, corners: null,
+      bounds: { left: 140 + i * 90, right: 220 + i * 90, top: 520, bottom: 570 },
+    }));
+    native.lines.push({ id: "formula", text: formula.join(" "), elements, confidence: 1, corners: null,
+      bounds: { left: 140, right: 580, top: 520, bottom: 570 } });
+    if (weight === "intervening row") native.lines.push({ ...native.lines[0]!, id: "extra", text: "Other",
+      bounds: { left: 80, right: 135, top: 520, bottom: 565 } });
+    native.lines.push({ ...native.lines[0]!, id: "footer", text: "Card", bounds: null });
+    if (weight === "foreign") marker = "SEK";
+  }
+  const { h, workflow, saved, intake, source, payload, queued } = savedRecovery(native);
+  const result = await workflow.checkManualRecovery();
+  assert.equal(result?.purchaseDay, "2026-11-12");
+  assert.equal(result?.rows.length, missingTotal ? 3 : 2);
+  assert.equal(result?.missingTotal, missingTotal || undefined);
+  assert.deepEqual(result?.rows[1]?.weightRegion, weight === "match"
+    ? { page: 0, x: 0.14, y: 0.26, width: 0.44, height: 0.025 } : undefined);
+  assert.equal(result?.nonEuroMarker, marker, text);
+  assert.deepEqual(result?.rows[0], {
+    sequence: 1, rawText: "Milk", unclearPrice: false,
+    sourceRegion: { page: 0, x: 0.1, y: 0.2, width: 0.15, height: 0.025,
+      price: { page: 0, x: 0.75, y: 0.2, width: 0.15, height: 0.025 } },
+  });
+  for (const patch of [{ nativeFingerprint: undefined }, { nativeFingerprint: "b".repeat(64) },
+    { source: { ...source, sha256: "c".repeat(64) } }, { source: { ...source, sizeBytes: 122 } }]) {
+    h.runtime.fetchIntakeStatus = async () => ({ ...intake, ...patch });
+    assert.deepEqual(await workflow.checkManualRecovery(), { rows: [] });
+  }
+  h.runtime.fetchIntakeStatus = async () => intake;
+  for (const patch of [{ uri: "file://other" }, { sessionId: "session-b" }, { originalName: "other.jpg" },
+    { nativeSubmission: { ...saved, attemptId: "native:other" } }, { nativeSubmission: null }]) {
+    h.setOperation({ ...queued, payload_json: canonicalPayloadJson({ ...payload, ...patch }) });
+    assert.deepEqual(await workflow.checkManualRecovery(), { rows: [] });
+  }
+  h.setOperation({ ...queued, payload_json: "{" });
+  assert.deepEqual(await workflow.checkManualRecovery(), { rows: [] });
+  h.setOperation(queued);
+  h.runtime.receiptSourceAvailable = () => false;
+  assert.deepEqual(await workflow.checkManualRecovery(), { rows: [] });
+  assert.deepEqual(h.calls.enqueued, []);
+  assert.deepEqual(h.calls.replayed, []);
+}
+
+test("payment evidence exposes only original photo regions after a matching failed intake", async () => {
+  const native = nativeReceiptResult();
+  native.lines = ["Total CHF", "44.80", "Visa", "44,80", "Total en EUR", "49.78"].map((text, i) => {
+    const left = i % 2 ? 750 : 100, top = 1200 + Math.floor(i / 2) * 90;
+    return { id: String(i), text, confidence: 1, corners: null, elements: [],
+      bounds: { left, top, right: left + 150, bottom: top + 50 } };
+  });
+  const { workflow, intake } = savedRecovery(native);
+  const result = await workflow.checkManualRecovery();
+  assert.equal(result?.nonEuroMarker, "CHF");
+  assert.deepEqual(result?.rows, []);
+  assert.deepEqual(result?.payment?.map(strip => strip.rawText), ["Total CHF", "Visa"]);
+  for (const strip of result?.payment ?? []) {
+    assert.deepEqual(Object.keys(strip).sort(), ["rawText", "sequence", "sourceRegion"]);
+    assert.equal(strip.sourceRegion?.price?.x, 0.75);
+  }
+  intake.nativeFingerprint = "b".repeat(64);
+  assert.equal((await workflow.checkManualRecovery())?.payment, undefined);
+});
+
+test("bilingual total recovery exposes one original strip without an editable amount", async () => {
+  const native = nativeReceiptResult();
+  native.lines = ["TOTA(A)L", "69,10"].map((text, i) => {
+    const left = i ? 760 : 100;
+    return { id: String(i), text, confidence: 1, corners: null, elements: [],
+      bounds: { left, top: 1350, right: left + 150, bottom: 1400 } };
+  });
+  const { workflow, intake } = savedRecovery(native);
+  const check = await workflow.checkManualRecovery();
+  assert.deepEqual(check?.rows, []);
+  assert.equal(check?.payment?.length, 1);
+  assert.equal(check?.payment?.[0]?.rawText, "TOTA(A)L");
+  assert.equal(check?.payment?.[0]?.sourceRegion?.price?.x, 0.76);
+  assert.equal(JSON.stringify(check).includes("69,10"), false);
+  intake.nativeFingerprint = "b".repeat(64);
+  assert.equal((await workflow.checkManualRecovery())?.payment, undefined);
 });

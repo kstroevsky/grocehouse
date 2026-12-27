@@ -1,8 +1,8 @@
-import type { CreateManualProductRequest, ManualProductFieldRequest } from "@groceries/contracts";
+import type { CreateManualProductRequest, ManualProductFieldCommand } from "@groceries/contracts";
 import { requestJson } from "./request";
 import type { ExternalProductCandidate, MatchingMetrics, ProductConversionEdge, ProductConversionSettings, ProductDetail, ProductOption, UsdaFoodCandidate } from "./types";
 
-export type { ManualProductFieldRequest } from "@groceries/contracts";
+export type { ManualProductFieldEdit } from "@groceries/contracts";
 
 export async function createManualProduct(displayName: CreateManualProductRequest["displayName"]): Promise<ProductOption> {
   const result = await requestJson<{ product: ProductOption }>("/products/manual", {
@@ -19,13 +19,12 @@ export async function fetchProductDetail(productId: string): Promise<ProductDeta
 
 export async function saveManualProductField(
   productId: string,
-  field: ManualProductFieldRequest,
-): Promise<ProductDetail> {
-  const result = await requestJson<{ detail: ProductDetail }>(
+  field: ManualProductFieldCommand,
+) {
+  return requestJson<{ detail: ProductDetail; receipt: { revision: string } }>(
     `/products/${encodeURIComponent(productId)}/manual-field`,
     { method: "PUT", body: JSON.stringify(field) },
   );
-  return result.detail;
 }
 
 export async function fetchProductConversionSettings(productId: string): Promise<ProductConversionSettings> {
@@ -79,6 +78,7 @@ export async function refreshOpenPrices(productId: string): Promise<ProductDetai
 export async function refreshWebProductFacts(productId: string): Promise<{
   detail: ProductDetail;
   matchedSources: number;
+  references?: { url: string; sourceDate?: string }[];
   fieldsPersisted: number;
 }> {
   return requestJson(

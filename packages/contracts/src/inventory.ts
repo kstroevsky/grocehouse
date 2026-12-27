@@ -62,6 +62,15 @@ export const recordPrintedExpiryRequestSchema = z.object({
   eventAt: z.string().datetime().optional(),
 });
 
+export const printedLabelCommandSchema = z.object({
+  lotId: z.string().min(1),
+  date: calendarDateSchema,
+  labelType: z.enum(["use_by", "best_before"]),
+  expected: z.object({ date: calendarDateSchema, revision: z.number().int().min(0).max(2147483646) }).strict().nullable(),
+}).strict();
+
+export type PrintedLabelCommand = z.infer<typeof printedLabelCommandSchema>;
+
 export const recordFreshnessAssessmentRequestSchema = z.object({
   operationId: z.string().min(8),
   assessment: z.enum(["fresh", "use_soon", "spoiled"]),

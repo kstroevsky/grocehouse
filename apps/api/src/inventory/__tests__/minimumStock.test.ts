@@ -297,6 +297,26 @@ test("minimum-stock refresh excludes spoiled lots and preserves incompatible cov
   assert.equal(eggs.quantityStatus, "incomplete");
   assert.equal(eggs.origin.coverage.lots[0].conversion.status, "incomplete");
   assert.deepEqual(eggs.origin.coverage.lots[0].remaining, { value: 100, unit: "g", dimension: "mass" });
+
+  const date = await app.inject({
+    method: "POST", url: "/lots/lot%3Aminimum-spoiled-milk/printed-expiry", headers: headers(),
+    payload: { operationId: "minimum-print-0001", source: "package_print", date: "2020-01-01" },
+  });
+  assert.equal(date.statusCode, 200, date.body);
+  const assessment = await app.inject({
+    method: "POST", url: "/lots/lot%3Aminimum-spoiled-milk/freshness-assessment", headers: headers(),
+    payload: { operationId: "minimum-fresh-0002", assessment: "fresh", eventAt: "2026-11-21T11:30:00Z" },
+  });
+  assert.equal(assessment.statusCode, 200, assessment.body);
+  const checked = await app.inject({
+    method: "POST", url: "/shopping/minimum-stock/refresh", headers: headers(),
+    payload: { operationId: "minimum-refresh-edge-0002", eventAt: "2026-11-21T13:00:00Z" },
+  });
+  assert.equal(checked.statusCode, 200, checked.body);
+  const conditional = checked.json().result.intents.find((intent: { productId: string }) =>
+    intent.productId === "product:minimum-milk");
+  assert.equal(conditional.quantity, null);
+  assert.equal(conditional.quantityStatus, "incomplete");
 });
 
 test("PostgreSQL minimum-stock refresh recreates shortage after a concurrent resolution wins", { skip: !postgresDatabaseUrl }, async (context) => {

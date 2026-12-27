@@ -1,4 +1,5 @@
 import type { ReceiptDraft, ReceiptLineCandidate, ReceiptLineRole, SourceRegion } from "../shared/model.js";
+import { parsePackageLabel } from "../products/packageQuantity.js";
 import { provisionalProductId } from "../products/productIdentity.js";
 
 export interface NormalizedReceiptOcrObservation {
@@ -6,6 +7,12 @@ export interface NormalizedReceiptOcrObservation {
   alternatives?: string[];
   confidence?: number;
   totalRecovery?: boolean;
+  // Derived locally during column reconstruction, never accepted on the wire.
+  pieceContinuation?: boolean;
+  basketDiscount?: boolean;
+  unitColumn?: { count: number; unitMinor: number; priceY: number };
+  weighed?: { grams: number; paidMinor: number; priceY: number };
+  printedStockCount?: number;
   page?: number;
   x: number;
   y: number;
@@ -35,6 +42,7 @@ interface ParsedLine {
   charge: ParsedCharge;
   priceBox?: NormalizedReceiptOcrObservation;
   explicitCount?: number;
+  grams?: number;
   countConfidence?: number;
 }
 
@@ -124,27 +132,9 @@ function sourceRegion(observation: NormalizedReceiptOcrObservation): SourceRegio
   };
 }
 
-function packageQuantity(rawText: string): ReceiptLineCandidate["packageQuantity"] {
-  const multipack = rawText.match(/(\d+)\s*[xX]\s*(\d+(?:[,.]\d+)?)\s*(ml|l|g|kg)\b/i);
-  if (multipack) {
-    const countText = multipack[1];
-    const quantityText = multipack[2];
-    const unitText = multipack[3];
-    if (!countText || !quantityText || !unitText) return undefined;
-    return {
-      value: Number(countText) * Number(quantityText.replace(",", ".")),
-      unit: unitText.toLowerCase() as "ml" | "l" | "g" | "kg",
-    };
-  }
-  const single = rawText.match(/(\d+(?:[,.]\d+)?)\s*(ml|l|g|kg)\b/i);
-  if (!single) return undefined;
-  const quantityText = single[1];
-  const unitText = single[2];
-  if (!quantityText || !unitText) return undefined;
-  return {
-    value: Number(quantityText.replace(",", ".")),
-    unit: unitText.toLowerCase() as "ml" | "l" | "g" | "kg",
-  };
+// A malformed pack can still contradict a separate weight observation.
+function hasPackageEvidence(rawText: string): boolean {
+  return /\d\s*(?:ml|l|g|kg)\b/i.test(rawText);
 }
 
 function parsedCaptureTime(value?: string): string {
@@ -291,7 +281,7 @@ function extractPrintedTotal(observations: NormalizedReceiptOcrObservation[], se
   const sumY = middleY(sum);
   const nearby = observations.filter((observation) => (
     observation.x > sum.x + sum.width
-    && middleY(observation) < sumY + (separateBody ? 0.005 : 0.03)
+    && middleY(observation) < sumY + (separateBody && !observation.totalRecovery ? 0.005 : 0.03)
     && middleY(observation) > sumY - 0.07
     && /\d/.test(observation.text)
   ));
@@ -397,6 +387,12 @@ function splitRowCount(
   return count > 1 && count < 100 ? count : undefined;
 }
 
+// On counted receipts the package volume is part of the name. A printed
+// deposit value is also checked against its own tagged charge below.
+export function isCountedReceiptLabel(text: string): boolean {
+  return /^[^,.]*\d+[,.]\d{2}L\. DS$/i.test(text) || /^EV-Pfand \d+[,.]\d{2} EUR$/i.test(text);
+}
+
 function parseReceiptLines(observations: NormalizedReceiptOcrObservation[], priceColumn?: number): ParsedLine[] {
   const totalLabel = findReceiptTotalLabel(observations);
   if (!totalLabel) throw new Error("OCR could not locate the receipt total label");
@@ -421,9 +417,11 @@ function parseReceiptLines(observations: NormalizedReceiptOcrObservation[], pric
   const body = observations.filter((observation) => middleY(observation) > sumY + 0.005 && middleY(observation) < topY);
 
   if (priceColumn !== undefined) {
+    if (observations.some(o => (o.pieceContinuation || o.weighed) && !body.includes(o))) throw new Error("Quantity calculation outside purchase rows");
     for (const observation of body) {
-      if (observation.x >= priceColumn) continue;
+      if (observation.x >= priceColumn || observation.weighed) continue;
       const text = observation.text.trim();
+      if (sum.printedStockCount && isCountedReceiptLabel(text)) continue;
       if (/^\d+\s*[*xX#]/.test(text)) {
         if (!/^\d+\s*[*xX#]\s*\d+[.,]\d{2}$/.test(text) || !parseMultiplier(observation)) {
           throw new Error("Unverified unit calculation in price column");
@@ -436,7 +434,7 @@ function parseReceiptLines(observations: NormalizedReceiptOcrObservation[], pric
   }
   const labels = body
     .filter((observation) => (
-      observation.x < columnSplitX
+      !observation.weighed && observation.x < columnSplitX
       && /[A-Za-zÄÖÜäöü]/.test(observation.text)
       && !/^(Sie sparen|Preis\s+EUR|EUR$|Posten|\d+\s*[*xX])/i.test(observation.text.trim())
     ))
@@ -504,7 +502,7 @@ function parseReceiptLines(observations: NormalizedReceiptOcrObservation[], pric
 
   const lines: ParsedLine[] = logicalLabels.map((label, index) => {
     const rawText = label.text.trim();
-    const role = lineRole(rawText);
+    const role = priceColumn !== undefined && label.basketDiscount ? "discount" : lineRole(rawText);
     const chargeGroup = chargeGroups[index];
     if (!chargeGroup) throw new Error(`OCR has no charge row for ${rawText}`);
     if (chargeGroup.some((observation) => (observation.page ?? 0) !== (label.page ?? 0))) {
@@ -515,9 +513,15 @@ function parseReceiptLines(observations: NormalizedReceiptOcrObservation[], pric
       const chargeText = amount.text.trim();
       // Keep adjacent rows separate. A stray number is not a second half
       // of a price in the Android column path.
+      const countedDeposit = sum.printedStockCount && role === "deposit"
+        && /^EV-Pfand \d+[,.]\d{2} EUR$/i.test(rawText) && /^\d+[,.]\d{2}\*A$/i.test(chargeText)
+        && parseSingleMoney(rawText.slice("EV-Pfand ".length)).minor === parseSingleMoney(chargeText).minor;
+      if (sum.printedStockCount && !(countedDeposit || (role === "stock" && /^\d+[,.]\d{2} [AB]$/i.test(chargeText)))) {
+        throw new Error("Unverified charge on counted receipt");
+      }
       if (chargeGroup.length !== 1 || label.x + label.width > amount.x
         || Math.abs(middleY(label) - middleY(amount)) > Math.max(label.height, amount.height) * 1.5
-        || !/^-?\d+[,.]\d{2}(?: [AB][W#]?| \d|\*\d)?$/i.test(chargeText)
+        || (!countedDeposit && !/^-?\d+[,.]\d{2}(?: [AB][W#]?| \d|\*\d)?$/i.test(chargeText))
         || (/\*\d$/.test(chargeText) && role !== "deposit")) {
         throw new Error("Ambiguous price column evidence");
       }
@@ -527,9 +531,18 @@ function parseReceiptLines(observations: NormalizedReceiptOcrObservation[], pric
       throw new Error(`OCR found competing numeric observations for ${rawText}`);
     }
     const charge = parseChargeGroup(chargeGroup);
+    if (label.basketDiscount && (charge.minor === undefined || charge.minor >= 0)) {
+      throw new Error("Unverified basket reduction");
+    }
     if (charge.minor !== undefined && role === "discount" && charge.minor > 0) charge.minor *= -1;
     const inlineCount = rawText.match(/[: ](\d+)\s*$/)?.[1];
-    const explicitCount = priceColumn !== undefined ? undefined : inlineCount
+    const units = priceColumn !== undefined ? label.unitColumn : undefined;
+    if (units && (role !== "stock" || !Number.isSafeInteger(units.count) || units.count <= 0
+      || !Number.isSafeInteger(units.unitMinor) || units.unitMinor <= 0
+      || units.priceY !== chargeGroup[0]!.y || units.count * units.unitMinor !== charge.minor)) {
+      throw new Error("Conflicting unit and paid price columns");
+    }
+    const explicitCount = priceColumn !== undefined ? units?.count : inlineCount
       ? Number(inlineCount)
       : splitRowCount(body, label, logicalLabels[index + 1], chargeGroup);
     return { label, rawText, role, charge, explicitCount, priceBox: chargeGroup.length === 1 ? chargeGroup[0] : undefined };
@@ -537,11 +550,40 @@ function parseReceiptLines(observations: NormalizedReceiptOcrObservation[], pric
 
   // OCR often prints an N * unit-price continuation above or below the item
   // name. Associate it with a nearby charge only when the arithmetic agrees.
+  if (sum.printedStockCount && lines.filter(l => l.role === "stock").length !== sum.printedStockCount) {
+    throw new Error("Printed item count does not reconcile");
+  }
   const rowAnchors = [...logicalLabels];
   const matchedCounts = new Map<number, { count: number; confidence?: number }>();
   const uncertainCounts = new Map<number, { count: number }>();
   for (const observation of body) {
     const multiplier = parseMultiplier(observation);
+    const weight = observation.weighed;
+    if (priceColumn !== undefined && (observation.pieceContinuation || weight)) {
+      const below = lines.findIndex(line => middleY(line.label) <= middleY(observation));
+      const index = (below < 0 ? lines.length : below) - 1;
+      const line = lines[index];
+      const next = lines[index + 1];
+      const expected = weight?.paidMinor ?? multiplier?.totalMinor;
+      if (!line || line.role !== "stock" || matchedCounts.has(index) || line.grams !== undefined
+        || observation.x < line.label.x || observation.x + observation.width >= priceColumn
+        || middleY(line.label) - middleY(observation) < line.label.height / 2
+        || middleY(line.label) - middleY(observation) > line.label.height * 1.5
+        || (next && middleY(observation) - middleY(next.label) < next.label.height / 2)
+        || !line.priceBox || Math.abs(middleY(line.label) - middleY(line.priceBox)) > line.label.height / 2
+        || !expected || line.charge.minor !== expected) {
+        throw new Error("Unverified quantity continuation");
+      }
+      if (weight) {
+        if (line.priceBox.y !== weight.priceY || hasPackageEvidence(line.rawText)) {
+          throw new Error("Conflicting weight or paid row");
+        }
+        line.grams = weight.grams;
+      } else {
+        matchedCounts.set(index, { count: multiplier!.count, confidence: observation.confidence });
+      }
+      continue;
+    }
     if (!multiplier) continue;
     const candidates = lines.flatMap((line, index) => (
       line.charge.minor === multiplier.totalMinor
@@ -600,6 +642,7 @@ function parseReceiptLines(observations: NormalizedReceiptOcrObservation[], pric
 
   for (const [index, line] of lines.entries()) {
     const matched = matchedCounts.get(index);
+    if (matched && line.grams !== undefined) throw new Error("Conflicting count and weight");
     if (priceColumn !== undefined && !matched && / \d$/.test(chargeGroups[index]![0]!.text.trim())) {
       throw new Error("Unverified numeric price suffix");
     }
@@ -639,15 +682,17 @@ export function allowsReceiptRoleReview(version: string): boolean {
 
 export function buildAndroidColumnReview(
   result: NormalizedReceiptOcrResult, priceColumn: number, draftId: string, purchasedAt: string,
+  columnStoreName?: string,
 ): ReceiptDraft {
   if (result.provider !== "android-mlkit-latin" || !(priceColumn > 0 && priceColumn < 1)) {
     throw new Error("Invalid Android price column");
   }
-  return buildOcrDraft(result, draftId, purchasedAt, priceColumn);
+  return buildOcrDraft(result, draftId, purchasedAt, priceColumn, columnStoreName);
 }
 
 function buildOcrDraft(
   result: NormalizedReceiptOcrResult, draftId: string, confirmedPurchasedAt?: string, priceColumn?: number,
+  columnStoreName?: string,
 ): ReceiptDraft {
   if (result.coordinateSystem !== "normalized-bottom-left") {
     throw new Error(`Unsupported receipt OCR coordinate system: ${String(result.coordinateSystem)}`);
@@ -656,7 +701,7 @@ function buildOcrDraft(
   const printedTotal = extractPrintedTotal(result.observations, columnReview);
   if (columnReview && !printedTotal) throw new Error("Column review requires a printed total");
   const parsedLines = parseReceiptLines(result.observations.filter((observation) => !observation.totalRecovery), priceColumn);
-  const storeName = detectStore(result.observations);
+  const storeName = columnStoreName ?? detectStore(result.observations);
 
   const lines: ReceiptLineCandidate[] = parsedLines.map((line, sequence) => {
     if (line.charge.minor === undefined) throw new Error(`OCR could not determine the amount for ${line.rawText}`);
@@ -665,18 +710,20 @@ function buildOcrDraft(
     const confidence = observedConfidences.length > 0 ? Math.min(...observedConfidences) : undefined;
     const productId = line.role === "stock" ? provisionalProductId(storeName, line.rawText) : undefined;
     const amount = { minor: line.charge.minor, currency: "EUR" as const };
+    const mass = line.grams ? { value: line.grams / 1000, unit: "kg" as const } : undefined;
     return {
       id: `line-${sequence + 1}`,
       sequence: sequence + 1,
       rawText: line.rawText,
       role: line.role,
       paidAmount: amount,
-      acquisitionQuantity: line.role === "stock" && (!columnReview || line.explicitCount !== undefined)
-        ? { value: line.explicitCount ?? 1, unit: "piece" } : undefined,
-      packageQuantity: line.role === "stock" ? packageQuantity(line.rawText) : undefined,
+      acquisitionQuantity: mass ?? (line.role === "stock" && (!columnReview || line.explicitCount !== undefined)
+        ? { value: line.explicitCount ?? 1, unit: "piece" } : undefined),
+      packageQuantity: line.role === "stock" ? parsePackageLabel(line.rawText, "receipt")?.total : undefined,
       explicitCount: line.explicitCount,
       productId,
-      priceBasis: line.role === "stock" ? { kind: "line", paid: amount } : undefined,
+      priceBasis: mass ? { kind: "mass", paid: amount, quantity: mass }
+        : line.role === "stock" ? { kind: "line", paid: amount } : undefined,
       confidence: columnReview ? Math.min(confidence ?? 0, 0.2) : confidence,
       sourceRegion: {
         ...sourceRegion(line.label),
@@ -723,14 +770,15 @@ export function previewReceiptPriceColumn(result: NormalizedReceiptOcrResult, pr
   if (!(priceColumn > 0 && priceColumn < 1)) throw new Error("Invalid receipt price column");
   const printedTotal = extractPrintedTotal(result.observations, true);
   if (!printedTotal) throw new Error("Column preview requires a printed total");
-  const lines = parseReceiptLines(result.observations, priceColumn).map((line, index) => {
+  const lines = parseReceiptLines(result.observations.filter(o => !o.totalRecovery), priceColumn).map((line, index) => {
     if (line.charge.minor === undefined) throw new Error("Missing price in column preview");
     return {
       sequence: index + 1,
       rawText: line.rawText,
       role: line.role,
       paidAmount: { minor: line.charge.minor, currency: "EUR" as const },
-      acquisitionQuantity: line.role === "stock" && line.explicitCount !== undefined
+      acquisitionQuantity: line.grams ? { value: line.grams / 1000, unit: "kg" as const }
+        : line.role === "stock" && line.explicitCount !== undefined
         ? { value: line.explicitCount, unit: "piece" as const } : undefined,
     };
   });

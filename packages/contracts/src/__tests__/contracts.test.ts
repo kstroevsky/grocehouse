@@ -62,7 +62,11 @@ test("package root preserves every runtime schema export", () => {
     "externalProductImportRequestSchema",
     "externalProductSearchRequestSchema",
     "fixtureReceiptIdSchema",
+    "globalGtin",
+    "isKilogramCalculation",
+    "isPieceContinuation",
     "linkStocktakeFoundItemRequestSchema",
+    "manualProductFieldCommandSchema",
     "manualProductFieldRequestSchema",
     "minimumStockRuleRequestSchema",
     "moneySchema",
@@ -79,9 +83,16 @@ test("package root preserves every runtime schema export", () => {
     "preparedDishEatRequestSchema",
     "preparedDishFreezeRequestSchema",
     "priceBasisSchema",
+    "printedLabelCommandSchema",
     "productConversionEdgeRequestSchema",
+    "productNutritionSchema",
     "productUnitPreferencesRequestSchema",
     "quantitySchema",
+    "readAndroidItemPairs",
+    "readAndroidPaymentEvidence",
+    "readAndroidReceiptTotal",
+    "readAndroidSavings",
+    "readKilogramRows",
     "receiptDraftSchema",
     "receiptIntegrityCheckSchema",
     "receiptLineCandidateSchema",
@@ -111,6 +122,8 @@ test("package root preserves every runtime schema export", () => {
     "relocateLotRequestSchema",
     "relocateStocktakeFoundItemRequestSchema",
     "renameStocktakeFoundItemRequestSchema",
+    "requiresTaggedEuroColumn",
+    "requiresTotalLayout",
     "resolveDraftLineProductRequestSchema",
     "resolveDuplicateReviewRequestSchema",
     "resolveShoppingIntentRequestSchema",
@@ -136,10 +149,20 @@ test("package root preserves every runtime schema export", () => {
     "usdaMapRequestSchema",
     "usdaSearchRequestSchema",
   ]);
-  const { reconstructAndroidPriceColumn, normalizeNativeReceiptOcr, normalizeGtin, parsePreparationCommand, parseShoppingCommand, canonicalNormalizedReceiptOcrJson, ...schemas } = contracts;
+  const { readAndroidSavings, requiresTaggedEuroColumn, readAndroidItemPairs, readAndroidPaymentEvidence, requiresTotalLayout, readAndroidReceiptTotal, isKilogramCalculation, readKilogramRows, isPieceContinuation, reconstructAndroidPriceColumn, normalizeNativeReceiptOcr, normalizeGtin, globalGtin, parsePreparationCommand, parseShoppingCommand, canonicalNormalizedReceiptOcrJson, ...schemas } = contracts;
+  assert.equal(typeof requiresTaggedEuroColumn, "function");
+  assert.equal(typeof readAndroidItemPairs, "function");
+  assert.equal(typeof readAndroidPaymentEvidence, "function");
+  assert.equal(typeof requiresTotalLayout, "function");
+  assert.equal(typeof readAndroidSavings, "function");
+  assert.equal(typeof readAndroidReceiptTotal, "function");
+  assert.equal(typeof isKilogramCalculation, "function");
+  assert.equal(typeof readKilogramRows, "function");
+  assert.equal(typeof isPieceContinuation, "function");
   assert.equal(typeof reconstructAndroidPriceColumn, "function");
   assert.equal(typeof normalizeNativeReceiptOcr, "function");
   assert.equal(typeof normalizeGtin, "function");
+  assert.equal(typeof globalGtin, "function");
   assert.equal(typeof canonicalNormalizedReceiptOcrJson, "function");
   assert.equal(typeof parsePreparationCommand, "function");
   assert.equal(typeof parseShoppingCommand, "function");

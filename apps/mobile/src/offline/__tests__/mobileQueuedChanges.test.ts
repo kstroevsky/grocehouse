@@ -79,8 +79,8 @@ test("mobile queued changes retry preserves replay and refresh ordering through 
     "unresolved",
     "replay",
     "refresh-local",
-    "unresolved",
     "refresh-remote",
+    "unresolved",
     "message:Recovered 1 queued change",
   ]);
 });
@@ -211,7 +211,7 @@ test("mobile queued changes manual sync reports unresolved state after the share
     "busy",
     "synchronize",
     "unresolved",
-    "message:Household refreshed · 1 failed change still need review",
+    "message:Household refreshed · 1 failed change still needs review · 1 change still queued",
   ]);
 });
 
@@ -286,4 +286,30 @@ test("queued-change telemetry failure does not block the user's retry", async ()
 
   assert.ok(events.includes("replay"));
   assert.ok(events.includes("message:Recovered 1 queued change"));
+});
+
+test("retry distinguishes durable recovery, blocked changes, in-flight work and an offline refresh", async () => {
+  const events: string[] = [];
+  const data: MobileQueuedChangesData = {
+    unresolvedRows: async () => [row("waiting"), row("in-flight", { state: "sending" }), row("blocked", { state: "failed" })],
+    enqueueOperation: async operation => row(operation.operationId),
+    discardFailedOperation: async () => undefined,
+    receiptSourceOwned: async () => false,
+  };
+  const bindings = state(events);
+  bindings.refreshRemote = async () => { throw new Error("offline"); };
+  await createMobileQueuedChangesActionsFromBindings(data, bindings).retryQueuedChanges();
+  assert.equal(events.at(-1), "message:Recovered 1 queued change · 1 failed change still needs review · 2 changes still queued · Household refresh incomplete. Sync again.");
+});
+
+test("sending alone cannot produce a fully synced message", async () => {
+  const events: string[] = [];
+  const data: MobileQueuedChangesData = {
+    unresolvedRows: async () => [row("flight", { state: "sending" })],
+    enqueueOperation: async operation => row(operation.operationId),
+    discardFailedOperation: async () => undefined,
+    receiptSourceOwned: async () => false,
+  };
+  await createMobileQueuedChangesActionsFromBindings(data, state(events)).syncHouseholdNow();
+  assert.equal(events.at(-1), "message:Household refreshed · 1 change still queued");
 });

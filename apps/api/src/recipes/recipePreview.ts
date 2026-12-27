@@ -10,7 +10,7 @@ import {
   type RecipeRef,
 } from "@groceries/domain";
 import type { DatabaseSession } from "../db/client.js";
-import { loadProductConversionSettings, type ProductConversionSettings } from "../products/productConversions.js";
+import { loadProductConversionsById } from "../products/productConversions.js";
 import { loadRecipeDefinition } from "./recipes.js";
 import { loadUsableStockLots } from "../inventory/usableStock.js";
 
@@ -75,33 +75,20 @@ function candidateProductIds(
   return [...ids].sort();
 }
 
-async function loadConversionSettings(
-  db: DatabaseSession,
-  householdId: string,
-  productIds: readonly string[],
-): Promise<Map<string, ProductConversionSettings>> {
-  const settings = new Map<string, ProductConversionSettings>();
-  for (const productId of productIds) {
-    settings.set(productId, await loadProductConversionSettings(db, householdId, productId));
-  }
-  return settings;
-}
-
 async function requireAccessibleDemandProducts(
   db: DatabaseSession,
   householdId: string,
-  productIds: Iterable<string>,
+  productIds: readonly string[],
 ): Promise<void> {
-  for (const productId of new Set(productIds)) {
-    const result = await db.query<{ id: string } & Record<string, unknown>>(
-      `SELECT id
-         FROM products
-        WHERE id=$1
-          AND (owner_household_id IS NULL OR owner_household_id=$2)
-        LIMIT 1`,
-      [productId, householdId],
-    );
-    if (!result.rows[0]) throw new RecipePreviewProductReferenceError(productId);
+  if (!productIds.length) return;
+  const result = await db.query<{ id: string }>(
+    `SELECT id FROM products
+      WHERE id=ANY($1::text[]) AND (owner_household_id IS NULL OR owner_household_id=$2)`,
+    [[...productIds], householdId],
+  );
+  const accessible = new Set(result.rows.map(row => row.id));
+  for (const id of productIds) {
+    if (!accessible.has(id)) throw new RecipePreviewProductReferenceError(id);
   }
 }
 
@@ -114,7 +101,7 @@ export async function previewRecipe(
 ): Promise<RecipePreviewResult> {
   const recipeGraph = await loadRecipeGraph(db, householdId, recipe);
   const possibleProductIds = candidateProductIds(recipeGraph.values(), overrides);
-  const settings = await loadConversionSettings(db, householdId, possibleProductIds);
+  const settings = await loadProductConversionsById(db, householdId, possibleProductIds);
   const demand = deriveRecipeDemand({
     recipe,
     servings,

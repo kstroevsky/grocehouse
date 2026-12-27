@@ -192,7 +192,9 @@ function quantityUnitPriceCheck(
   };
 }
 
-function itemSumCheck(draft: ReceiptDraft): ReceiptIntegrityCheck {
+export function receiptLineSumCheck(draft: Pick<ReceiptDraft, "currency" | "printedTotal"> & {
+  lines: readonly Pick<ReceiptLineCandidate, "id" | "role" | "paidAmount">[];
+}): ReceiptIntegrityCheck {
   const invalidLines = draft.lines
     .filter((line) => (
       !Number.isSafeInteger(line.paidAmount.minor)
@@ -354,7 +356,7 @@ export function evaluateReceiptIntegrity(draft: ReceiptDraft): ReceiptIntegrityC
   return [
     requiredPresence,
     receiptTotal,
-    itemSumCheck(draft),
+    receiptLineSumCheck(draft),
     quantityUnitPriceCheck(draft.lines, draft.currency),
   ];
 }
