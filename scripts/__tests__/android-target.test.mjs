@@ -61,3 +61,53 @@ printf '%s\\n' "$*"
   assert.equal(result.stderr, "");
   assert.equal(result.stdout, "-s test-device get-state\n");
 });
+
+test("allows the explicitly selected Samsung S22 Ultra and still validates its model", async (context) => {
+  const { adb, directory } = await createFakeAdb(`
+if [[ "$*" == "-s test-s22 shell getprop ro.product.model" ]]; then
+  printf 'SM-S908E\\r\\n'
+  exit 0
+fi
+printf '%s\\n' "$*"
+`);
+  context.after(() => rm(directory, { recursive: true, force: true }));
+
+  const result = spawnSync("bash", [androidTargetScript, "get-state"], {
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      ADB: adb,
+      TARGET_DEVICE: "s22-ultra",
+      S22_ULTRA_SERIAL: "test-s22",
+    },
+  });
+
+  assert.equal(result.status, 0);
+  assert.equal(result.stderr, "");
+  assert.equal(result.stdout, "-s test-s22 get-state\n");
+});
+
+test("rejects a mismatched model selected as Samsung S22 Ultra", async (context) => {
+  const { adb, directory } = await createFakeAdb(`
+if [[ "$*" == "-s test-s22 shell getprop ro.product.model" ]]; then
+  printf 'SM-S918B\\r\\n'
+  exit 0
+fi
+printf '%s\\n' "$*"
+`);
+  context.after(() => rm(directory, { recursive: true, force: true }));
+
+  const result = spawnSync("bash", [androidTargetScript, "get-state"], {
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      ADB: adb,
+      TARGET_DEVICE: "s22-ultra",
+      S22_ULTRA_SERIAL: "test-s22",
+    },
+  });
+
+  assert.equal(result.status, 7);
+  assert.equal(result.stdout, "");
+  assert.match(result.stderr, /expected SM-S908\*/);
+});

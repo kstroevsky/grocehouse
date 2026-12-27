@@ -7,10 +7,13 @@ import { join } from "node:path";
 import test from "node:test";
 import type { Database, DatabaseCursor, DatabaseCursorOptions, DatabaseSession } from "../../db/client.js";
 import { createLocalReceiptMediaStore, type ReceiptMediaStore } from "../../receipts/receiptMediaStore.js";
+import { canonicalJson } from "../../canonicalJson.js";
+import { nativeReceiptSubmission, nativeReceiptBytes } from "../../testing/nativeReceiptFixture.js";
 import { createTestServer } from "../../testing/testServer.js";
 import { importHouseholdTransferBackup } from "../householdBackupImport.js";
 import {
   decodeHouseholdTransferBackup,
+  decodeHouseholdTransferPendingMediaObjects,
   exportHouseholdTransferBackup,
   streamHouseholdTransferBackup,
   householdTransferPendingMedia,
@@ -19,7 +22,7 @@ import {
 } from "../householdTransferBackup.js";
 import { householdScopedId } from "../accessContext.js";
 import { createHouseholdTransferPendingState } from "../householdTransferPendingState.js";
-import { HOUSEHOLD_TRANSFER_MAX_MATERIALIZED_JSON_BYTES, readHouseholdTransferJson } from "../householdTransferImportJson.js";
+import { HOUSEHOLD_TRANSFER_MAX_MATERIALIZED_JSON_BYTES, readHouseholdTransferJson, StagedRetainedMediaPayload } from "../householdTransferImportJson.js";
 import { createLocalHouseholdTransferStore } from "../householdTransferStore.js";
 import { HouseholdTransferArchiveTooLargeError, type HouseholdTransferImportReader } from "../householdTransferStoreShared.js";
 
@@ -28,6 +31,15 @@ const memberId = "member:transfer";
 const sourceId = "source:transfer";
 const legacyHouseholdId = "household:legacy";
 const legacyMemberId = "member:legacy";
+
+function withoutReviewTables(archive: unknown) {
+  const copy = JSON.parse(JSON.stringify(archive));
+  for (const section of [copy.tables, copy.recordCounts]) {
+    delete section.stocktake_found_items;
+    delete section.stocktake_photo_proposals;
+  }
+  return copy;
+}
 
 function emptyPendingState(targetMemberId = memberId) {
   return createHouseholdTransferPendingState(targetMemberId, []);
@@ -246,7 +258,7 @@ test("full transfer backup restores retained receipt bytes into a separate insta
   )) stagedStreamParts.push(part);
   assert.deepEqual(Buffer.concat(stagedStreamParts), Buffer.from(JSON.stringify(exported), "utf8"));
 
-  assert.equal(exported.formatVersion, 5);
+  assert.equal(exported.formatVersion, 6);
   assert.deepEqual(exported.pendingState, pendingState);
   assert.deepEqual(exported.pendingMedia.objects, pendingMedia);
   assert.equal(exported.media.content, "embedded_base64");
@@ -263,7 +275,13 @@ test("full transfer backup restores retained receipt bytes into a separate insta
   assert.equal(exported.tables.stocktake_observations.length, 1);
   assert.equal(exported.recordCounts.stocktake_observations, 1);
 
-  const legacyV3WithObservation = JSON.parse(JSON.stringify(exported)) as {
+  const legacyV5 = withoutReviewTables(exported);
+  const decodedV5 = decodeHouseholdTransferBackup({ ...legacyV5, formatVersion: 5 }, householdId);
+  assert.deepEqual(householdTransferPendingMedia(decodedV5), exported.pendingMedia.objects);
+  assert.deepEqual(householdTransferPendingState(decodedV5), exported.pendingState);
+  assert.equal(householdTransferStocktakeObservations(decodedV5).length, 1);
+
+  const legacyV3WithObservation = withoutReviewTables(exported) as {
     formatVersion: number;
     pendingState?: unknown;
     pendingMedia?: unknown;
@@ -274,7 +292,7 @@ test("full transfer backup restores retained receipt bytes into a separate insta
   const decodedLegacyV3WithObservation = decodeHouseholdTransferBackup(legacyV3WithObservation, householdId);
   assert.equal(householdTransferStocktakeObservations(decodedLegacyV3WithObservation).length, 1);
 
-  const legacyV4 = JSON.parse(JSON.stringify(exported)) as {
+  const legacyV4 = withoutReviewTables(exported) as {
     formatVersion: number;
     pendingState: unknown;
     pendingMedia?: unknown;
@@ -409,6 +427,64 @@ test("full transfer backup restores retained receipt bytes into a separate insta
   assert.equal(replay.insertedRecords, 0);
   assert.equal(replay.existingByTable.stocktake_observations, 1);
   assert.equal(replay.existingRecords, Object.values(decoded.recordCounts).reduce((total, count) => total + count, 0));
+});
+
+test("oversized media is rejected before emitting any archive bytes or reading originals", async context => {
+  const source = await createTestServer();
+  context.after(() => source.app.close());
+  // Only metadata is needed. The 16 distinct originals fit as raw bytes but exceed
+  // the archive limit after encoding. A reference shared by two tables counts once.
+  await source.db.query(
+    `INSERT INTO receipt_sources(id, household_id, kind, original_name, sha256, retention_state,
+       media_storage_key, media_content_type, media_size_bytes, created_at)
+     SELECT 'large-' || n, $1, 'image', 'photo.jpg', digest, 'active', 'sha256/00/' || digest, 'image/jpeg', 6363318, now()
+       FROM (SELECT n, lpad(n::text,64,'0') AS digest FROM generate_series(1,16) n) images`,
+    [legacyHouseholdId],
+  );
+  let reads = 0;
+  const store: ReceiptMediaStore = {
+    ...createLocalReceiptMediaStore(tmpdir()),
+    async *readStream() { reads++; throw new Error("unexpected original read"); },
+  };
+  const stream = () => streamHouseholdTransferBackup(
+    source.db, store, legacyHouseholdId, emptyPendingState(legacyMemberId),
+  );
+  await assert.rejects(stream().next(), (error: unknown) =>
+    error instanceof HouseholdTransferArchiveTooLargeError && /128 MiB/.test(error.message));
+  assert.equal(reads, 0);
+
+  await source.db.exec(`DELETE FROM receipt_sources WHERE id='large-16';
+    INSERT INTO stocktake_sessions(id,household_id,client_session_id,location_scope,state,created_by_member_id)
+    VALUES('session','household:legacy','client-session','pantry','open','member:legacy');
+    INSERT INTO stocktake_observations(id,household_id,session_id,client_observation_id,view_type,media_storage_key,
+      original_name,content_type,size_bytes,sha256,captured_at,created_by_member_id)
+    SELECT 'photo',household_id,'session','client-observation','overview',media_storage_key,
+      original_name,media_content_type,media_size_bytes,sha256,now(),'member:legacy' FROM receipt_sources WHERE id='large-1'`);
+  const withinLimit = stream();
+  try {
+    assert.equal((await withinLimit.next()).done, false);
+  } finally {
+    await withinLimit.return(undefined);
+  }
+
+  // Pending bytes are stored separately even when their digest matches an original.
+  const payloadJson = JSON.stringify({
+    originalName: "pending.jpg", sessionId: "pending-session:transfer", uri: "file:///receipt-sources/pending.jpg",
+  });
+  const operationId = "pending-receipt:transfer";
+  const kind = "receipt_draft_create";
+  const time = "2026-11-26T01:50:00.000Z";
+  const pending = createHouseholdTransferPendingState(legacyMemberId, [{
+    operationId, kind, payloadJson, payloadHash: pendingPayloadDigest(payloadJson),
+    eventAt: time, state: "pending", attempts: 0, lastError: null, createdAt: time,
+  }]);
+  const digest = "1".padStart(64, "0");
+  const sizeBytes = 6_363_318;
+  const bytesBase64 = new StagedRetainedMediaPayload(0, Math.ceil(sizeBytes / 3) * 4, sizeBytes, digest);
+  const withPending = streamHouseholdTransferBackup(source.db, store, legacyHouseholdId, pending, undefined,
+    [{ operationId, kind, sha256: digest, sizeBytes, bytesBase64 }]);
+  await assert.rejects(withPending.next(), HouseholdTransferArchiveTooLargeError);
+  assert.equal(reads, 0);
 });
 
 test("streamed export rejects metadata exceeding the import budget before publishing", async (context) => {
@@ -1022,7 +1098,7 @@ test("full transfer backup keeps format-v2 archives importable", async (context)
     emptyPendingState(),
     new Date("2026-11-26T03:00:00Z"),
   );
-  const legacyV2 = JSON.parse(JSON.stringify(current)) as {
+  const legacyV2 = withoutReviewTables(current) as {
     formatVersion: number;
     pendingState?: unknown;
     pendingMedia?: unknown;
@@ -1069,7 +1145,7 @@ test("full transfer backup keeps format-v3 archives importable without pending m
     emptyPendingState(),
     new Date("2026-11-26T03:30:00Z"),
   );
-  const legacyV3 = JSON.parse(JSON.stringify(current)) as {
+  const legacyV3 = withoutReviewTables(current) as {
     formatVersion: number;
     pendingState?: unknown;
     pendingMedia?: unknown;
@@ -1473,4 +1549,28 @@ test("transfer preserves a failed intake with a reserved draft and pending manua
   for (const table of ["purchases", "stock_lots", "stock_movements", "price_observations"]) {
     assert.equal((await replay.db.query(`SELECT id FROM ${table} WHERE household_id=$1`, [householdId])).rows.length, 0, table);
   }
+});
+
+test("Transfer binds the pending native command to the original bytes and rejects downgraded payloads", () => {
+  const nativeSubmission = nativeReceiptSubmission();
+  const sessionId = nativeSubmission.intakeId;
+  const payloadJson = canonicalJson({ sessionId, originalName: "receipt.png", uri: "file:///source.png", nativeSubmission });
+  const operation = {
+    operationId: `receipt-draft:${sessionId}`, kind: "receipt_native_create", payloadJson,
+    payloadHash: pendingPayloadDigest(payloadJson), eventAt: "2026-12-19T08:00:00.000Z",
+    state: "pending" as const, attempts: 1, lastError: null, createdAt: "2026-12-19T08:00:00.000Z",
+  };
+  const pending = createHouseholdTransferPendingState(memberId, [operation]);
+  const media = {
+    operationId: operation.operationId, kind: operation.kind, sha256: sha256(nativeReceiptBytes),
+    sizeBytes: nativeReceiptBytes.length, bytesBase64: nativeReceiptBytes.toString("base64"),
+  };
+  assert.deepEqual(decodeHouseholdTransferPendingMediaObjects([media], pending), [media]);
+  const other = Buffer.from("another receipt");
+  assert.throws(() => decodeHouseholdTransferPendingMediaObjects([{
+    ...media, sha256: sha256(other), sizeBytes: other.length, bytesBase64: other.toString("base64"),
+  }], pending), /native receipt evidence/);
+  assert.throws(() => createHouseholdTransferPendingState(memberId, [
+    { ...operation, kind: "receipt_draft_create" },
+  ]), /Image-only/);
 });

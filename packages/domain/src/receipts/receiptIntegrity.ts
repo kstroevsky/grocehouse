@@ -1,3 +1,4 @@
+import { ANDROID_COLUMN_REVIEW_VERSION, allowsReceiptRoleReview } from "./receiptOcr.js";
 import type {
   ReceiptDraft,
   ReceiptIntegrityCheck,
@@ -191,7 +192,9 @@ function quantityUnitPriceCheck(
   };
 }
 
-function itemSumCheck(draft: ReceiptDraft): ReceiptIntegrityCheck {
+export function receiptLineSumCheck(draft: Pick<ReceiptDraft, "currency" | "printedTotal"> & {
+  lines: readonly Pick<ReceiptLineCandidate, "id" | "role" | "paidAmount">[];
+}): ReceiptIntegrityCheck {
   const invalidLines = draft.lines
     .filter((line) => (
       !Number.isSafeInteger(line.paidAmount.minor)
@@ -353,7 +356,7 @@ export function evaluateReceiptIntegrity(draft: ReceiptDraft): ReceiptIntegrityC
   return [
     requiredPresence,
     receiptTotal,
-    itemSumCheck(draft),
+    receiptLineSumCheck(draft),
     quantityUnitPriceCheck(draft.lines, draft.currency),
   ];
 }
@@ -399,6 +402,41 @@ export function receiptIntegrityAllowsCompletion(checks: readonly ReceiptIntegri
   ));
 }
 
+// The reviewer must explicitly choose a count. Keep the full editor for
+// measured goods, package evidence and lines with number or unit hints.
+export function canVerifySingleReceiptItem(parserVersion: string, line: ReceiptLineCandidate): boolean {
+  return (parserVersion === ANDROID_COLUMN_REVIEW_VERSION || allowsReceiptRoleReview(parserVersion))
+    && line.role === "stock" && line.confirmationState !== "confirmed"
+    && !line.acquisitionQuantity && !line.packageQuantity && line.explicitCount === undefined
+    && line.confidence !== 1 && line.paidAmount.minor > 0
+    && line.priceBasis?.kind === "line"
+    && !/[0-9*/×]|\b(?:kg|g|mg|ml|cl|l|liter|gramm|gewicht|lose|stück|stk|st|x)\b/iu.test(line.rawText);
+}
+
+// Only unchanged, independently located prices awaiting a human check
+// may share a save. Other review reasons keep their individual controls.
+export function repeatPriceCandidates(draft: ReceiptDraft): ReceiptLineCandidate[] {
+  if (draft.parser.provider !== "android-mlkit-latin"
+    || !(draft.parser.version === ANDROID_COLUMN_REVIEW_VERSION || allowsReceiptRoleReview(draft.parser.version))
+    || (draft.duplicateReview && draft.duplicateReview.state !== "clear" && draft.duplicateReview.state !== "distinct_purchase")) return [];
+  const checks = evaluateReceiptIntegrity(draft);
+  if (!receiptIntegrityAllowsCompletion(checks)) return [];
+  const disputed = new Set(receiptIntegrityReviewLineIds(checks));
+  const locations = new Map<string, number>();
+  function priceLocation(line: ReceiptLineCandidate) {
+    const box = line.sourceRegion?.price;
+    return box && box.page === 0 ? [box.x, box.y, box.width, box.height].join(",") : "";
+  }
+  for (const line of draft.lines) {
+    const key = priceLocation(line);
+    if (key) locations.set(key, (locations.get(key) ?? 0) + 1);
+  }
+  return draft.lines.filter((line) => (line.role === "stock" || line.role === "deposit")
+    && line.confirmationState !== "confirmed" && line.paidAmount.minor > 0
+    && line.confidence !== undefined && line.confidence < 0.4 && !disputed.has(line.id)
+    && line.sourceRegion?.page === 0 && locations.get(priceLocation(line)) === 1);
+}
+
 export function receiptLineApprovalState(
   draft: ReceiptDraft,
   line: ReceiptLineCandidate,
@@ -407,6 +445,8 @@ export function receiptLineApprovalState(
 
   const checks = evaluateReceiptIntegrity(draft);
   if (receiptIntegrityReviewLineIds(checks).includes(line.id)) return "requires_review";
+  if ((draft.parser.version === ANDROID_COLUMN_REVIEW_VERSION || allowsReceiptRoleReview(draft.parser.version))
+    && line.confidence !== 1) return "requires_review";
   if (line.role === "stock" && line.confidence !== undefined && line.confidence < 0.4) {
     return "requires_review";
   }

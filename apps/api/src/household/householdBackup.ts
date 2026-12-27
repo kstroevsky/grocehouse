@@ -195,10 +195,39 @@ function referencedProductIds(tables: Record<HouseholdBackupTable, HouseholdBack
   return [...ids].sort();
 }
 
+// V1 predates enrichment_fields.household_id. Private providers can only
+// be restored to the household owning the archive, never as public facts.
+export function backupFieldOwner(row: HouseholdBackupRow, householdId: string): string | null {
+  if (row.provider === "keenable") throw backupError("Unreviewed web content cannot be imported");
+  if (row.provider === "manual") {
+    if (row.provider_record_id !== householdId) throw backupError("Manual correction belongs to another household");
+    return householdId;
+  }
+  if (row.provider === "stocktake_label" || row.provider === "usda_fooddata_central") {
+    const expected = row.provider === "stocktake_label"
+      ? householdScopedId("enrichment:label", householdId, `${row.product_id}:${row.field_name}:${row.provider_record_id}`)
+      : householdScopedId("enrichment:usda:reference", householdId, `${row.product_id}:${row.field_name}`);
+    if (row.id !== expected) throw backupError("Package or USDA evidence has no verified household. Export a fresh backup.");
+    return householdId;
+  }
+  if (row.user_override) throw backupError("Product correction is missing its household");
+  return null;
+}
+
+const ownedField = `(
+  (e.household_id=$1 AND e.provider IN ('manual','stocktake_label','usda_fooddata_central'))
+  OR (e.household_id IS NULL AND e.provider='manual' AND e.provider_record_id=$1)
+)`;
+const exportableFields = `${ownedField} OR (e.household_id IS NULL AND NOT e.user_override
+  AND e.provider NOT IN ('keenable','manual','stocktake_label','usda_fooddata_central'))`;
+const foundProducts = " UNION SELECT product_id FROM stocktake_found_items WHERE household_id=$1 AND product_id IS NOT NULL";
+const householdProductFacts = `SELECT product_id FROM enrichment_fields e WHERE ${ownedField}`;
+
 export async function exportHouseholdBackupSnapshot(
   db: DatabaseSession,
   householdId: string,
   exportedAt: Date,
+  includeFoundProducts = false,
 ): Promise<HouseholdBackupV1> {
   const tables = blankTables();
   for (const query of TABLE_QUERIES) {
@@ -210,7 +239,7 @@ export async function exportHouseholdBackupSnapshot(
   const productResult = await db.query<{ data: HouseholdBackupRow }>(
     `SELECT to_jsonb(p) AS data
        FROM products p
-      WHERE p.owner_household_id=$1 OR p.id=ANY($2::text[])
+      WHERE p.owner_household_id=$1 OR (p.owner_household_id IS NULL AND (p.id=ANY($2::text[]) OR p.id IN (${householdProductFacts}${includeFoundProducts ? foundProducts : ""})))
       ORDER BY p.id`,
     [householdId, productIds],
   );
@@ -220,9 +249,9 @@ export async function exportHouseholdBackupSnapshot(
   const enrichmentResult = await db.query<{ data: HouseholdBackupRow }>(
     `SELECT to_jsonb(e) AS data
        FROM enrichment_fields e
-      WHERE e.product_id=ANY($1::text[])
+      WHERE (${exportableFields}) AND e.product_id=ANY($2::text[])
       ORDER BY e.id`,
-    [includedProductIds],
+    [householdId, includedProductIds],
   );
   tables.enrichment_fields = enrichmentResult.rows.map((row) => projectHouseholdBackupV1Row("enrichment_fields", row.data));
 
@@ -265,23 +294,23 @@ function streamingTableSql(table: HouseholdBackupTable, productReferenceTable: s
     return `SELECT to_jsonb(p) AS data
               FROM products p
              WHERE p.owner_household_id=$1
-                OR EXISTS (
+                OR (p.owner_household_id IS NULL AND EXISTS (
                      SELECT 1 FROM ${productReferenceTable} refs WHERE refs.product_id=p.id
-                   )
+                   ))
              ORDER BY p.id`;
   }
   if (table === "enrichment_fields") {
     return `SELECT to_jsonb(e) AS data
               FROM enrichment_fields e
-             WHERE EXISTS (
+             WHERE (${exportableFields}) AND EXISTS (
                      SELECT 1
                        FROM products p
                       WHERE p.id=e.product_id
                         AND (
                           p.owner_household_id=$1
-                          OR EXISTS (
+                          OR (p.owner_household_id IS NULL AND EXISTS (
                                SELECT 1 FROM ${productReferenceTable} refs WHERE refs.product_id=p.id
-                             )
+                             ))
                         )
                    )
              ORDER BY e.id`;
@@ -325,6 +354,7 @@ export async function openHouseholdBackupStreamSnapshot(
   db: DatabaseSession,
   householdId: string,
   signal?: AbortSignal,
+  includeFoundProducts = false,
 ): Promise<HouseholdBackupStreamSnapshot> {
   signal?.throwIfAborted();
   if (!db.openCursor) throw new Error("Database session does not support streaming cursors");
@@ -339,7 +369,7 @@ export async function openHouseholdBackupStreamSnapshot(
     signal?.throwIfAborted();
     await db.query(
       `INSERT INTO ${productReferenceTable}(product_id)
-       SELECT DISTINCT product_id FROM (${productReferenceSql()}) referenced_products`,
+       SELECT DISTINCT product_id FROM (${productReferenceSql()}) referenced_products UNION ${householdProductFacts}${includeFoundProducts ? foundProducts : ""}`,
       [householdId],
     );
     signal?.throwIfAborted();
@@ -624,9 +654,10 @@ function validateReferences(backup: HouseholdBackupV1): void {
     assertReference(row, "purchase_line_id", purchaseLineIds, `stock_movements[${index}]`, true);
     assertReference(row, "reverses_movement_id", movementIds, `stock_movements[${index}]`, true);
   });
-  tables.enrichment_fields.forEach((row, index) =>
-    assertReference(row, "product_id", productIds, `enrichment_fields[${index}]`),
-  );
+  tables.enrichment_fields.forEach((row, index) => {
+    assertReference(row, "product_id", productIds, `enrichment_fields[${index}]`);
+    backupFieldOwner(row, householdId);
+  });
   tables.product_alias_rejections.forEach((row, index) => {
     assertReference(row, "source_draft_id", draftIds, `product_alias_rejections[${index}]`, true);
     assertReference(row, "source_line_id", lineCandidateIds, `product_alias_rejections[${index}]`, true);

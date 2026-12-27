@@ -100,6 +100,7 @@ export async function matchingMetricsSummary(db: DatabaseSession, householdId: s
           AND state='committed'
           AND kind IN (
             'receipt_duplicate_review',
+            'receipt_price_check',
             'receipt_line_amount',
             'receipt_line_quantity',
             'receipt_printed_total',
@@ -133,6 +134,7 @@ export async function matchingMetricsSummary(db: DatabaseSession, householdId: s
               count(*) FILTER (
                 WHERE kind IN (
                   'receipt_duplicate_review',
+                  'receipt_price_check',
                   'receipt_line_amount',
                   'receipt_line_quantity',
                   'receipt_printed_total',

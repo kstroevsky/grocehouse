@@ -89,8 +89,10 @@ export interface ReceiptLineCandidate {
   explicitCount?: number;
   priceBasis?: PriceBasis;
   productId?: string;
+  /** Read-only review hint. Never a selected identity. */
+  suggestedProductId?: string;
   productResolution?: ProductResolutionMethod;
-  sourceRegion?: SourceRegion;
+  sourceRegion?: SourceRegion & { price?: SourceRegion };
   confidence?: number;
   confirmationState?: "pending" | "confirmed";
 }

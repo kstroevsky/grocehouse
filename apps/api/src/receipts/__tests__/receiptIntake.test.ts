@@ -425,7 +425,7 @@ test("Darwin receipt configuration falls back to remote inference when local OCR
       attempt.provider,
       attempt.parser_version,
     ]), [
-      [1, "failed", "vision-macos", "p1-ordered-columns-v4"],
+      [1, "failed", "vision-macos", "p1-ordered-columns-v5"],
       [2, "completed", "node-remote-receipt", "node-parser-v1"],
     ]);
 
@@ -486,51 +486,50 @@ test("draft integrity checks follow reviewed line corrections", async () => {
   }
 });
 
-test("incomplete OCR draft persists into editable review with its inferred line", async () => {
+test("incomplete OCR amount keeps the retained intake recoverable without inventing a printed price", async () => {
   const db = await createTestDatabase();
   const mediaRoot = await mkdtemp(join(tmpdir(), "groceries-receipt-media-test-"));
   const app = await createApp(db, mediaRoot, async (_imagePath, draftId) => incompleteVisionDraft(draftId));
 
   try {
+    const intakeId = "incomplete-review-intake-001";
     const created = await uploadImage(
       app,
-      "incomplete-review-intake-001",
+      intakeId,
       pngUploadBytes("receipt with one incomplete OCR amount"),
     );
-    assert.equal(created.statusCode, 200, created.body);
-    const draft = created.json<{ draft: ReceiptDraft }>().draft;
-    assert.equal(draft.printedTotal!.minor, 500);
+    assert.equal(created.statusCode, 422, created.body);
 
-    const bread = draft.lines.find((line) => line.rawText === "BROT");
-    const milk = draft.lines.find((line) => line.rawText === "MILCH");
-    assert.ok(milk);
-    assert.ok(bread);
-    assert.equal(bread.paidAmount.minor, 300);
-    assert.equal(bread.confidence, 0.3);
-    assert.equal(receiptLineApprovalState(draft, milk), "ready");
-    assert.equal(receiptLineApprovalState(draft, bread), "requires_review");
-
-    const reloaded = await app.inject({
-      method: "GET",
-      url: `/receipt-drafts/${encodeURIComponent(draft.id)}`,
-    });
-    assert.equal(reloaded.statusCode, 200, reloaded.body);
-    const persisted = reloaded.json<{ draft: ReceiptDraft }>().draft;
-    const persistedBread = persisted.lines.find((line) => line.rawText === "BROT");
-    assert.ok(persistedBread);
-    assert.equal(persistedBread.paidAmount.minor, 300);
-    assert.equal(persistedBread.confidence, 0.3);
-
-    const reviewed = await app.inject({
-      method: "PATCH",
-      url: `/receipt-drafts/${encodeURIComponent(draft.id)}/lines/${encodeURIComponent(persistedBread.id)}`,
-      payload: { paidMinor: 300 },
-    });
-    assert.equal(reviewed.statusCode, 200, reviewed.body);
-    assert.equal(
-      reviewed.json<{ draft: ReceiptDraft }>().draft.lines.find((line) => line.rawText === "BROT")?.paidAmount.minor,
-      300,
+    const failedState = await db.query<{
+      state: string;
+      attempt_count: number;
+      last_error: string | null;
+      completed_at: string | Date | null;
+      source_count: number;
+      draft_count: number;
+    } & Record<string, unknown>>(
+      `SELECT i.state, i.attempt_count, i.last_error, i.completed_at,
+              (SELECT count(*)::int FROM receipt_sources) AS source_count,
+              (SELECT count(*)::int FROM receipt_drafts) AS draft_count
+         FROM receipt_intakes i
+        WHERE i.client_intake_id=$1`,
+      [intakeId],
     );
+    assert.equal(failedState.rows[0]?.state, "failed");
+    assert.equal(Number(failedState.rows[0]?.attempt_count), 1);
+    assert.match(failedState.rows[0]?.last_error ?? "", /OCR could not determine the amount for BROT/);
+    assert.equal(failedState.rows[0]?.completed_at, null);
+    assert.equal(Number(failedState.rows[0]?.source_count), 1);
+    assert.equal(Number(failedState.rows[0]?.draft_count), 0);
+
+    const status = await app.inject({ method: "GET", url: `/receipt-intakes/${intakeId}` });
+    assert.equal(status.statusCode, 200, status.body);
+    const statusBody = status.json<{
+      intake: { state: string; attempts: number; source: { sha256: string } };
+    }>();
+    assert.equal(statusBody.intake.state, "failed");
+    assert.equal(statusBody.intake.attempts, 1);
+    assert.equal(statusBody.intake.source.sha256.length, 64);
   } finally {
     await app.close();
     await db.close();

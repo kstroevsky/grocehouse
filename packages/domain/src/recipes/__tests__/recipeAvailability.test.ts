@@ -109,3 +109,26 @@ test("unknown lot conversions keep an unresolved shortage incomplete", () => {
   assert.equal(result.demands[0]?.missing, null);
   assert.deepEqual(result.demands[0]?.conversionGapLotIds, ["lot-whole-lemon"]);
 });
+
+test("lot order is invariant across all permutations, including mixed or absent date kinds", () => {
+  const lots = ["a", "b", "c"].map(lotId => ({
+    lotId, productId: "milk", remaining: { value: 100, unit: "ml" as const, dimension: "volume" as const },
+  }));
+  const request = { status: "exact" as const, demands: [demand({ productId: "milk", path: "milk", value: 100, unit: "ml" })], issues: [] };
+  for (const kind of ["use_by", "best_before"] as const) {
+    const dated = [lots[0]!, { ...lots[1]!, priorityDate: { kind, date: "2030-01-03" } },
+      { ...lots[2]!, priorityDate: { kind: "use_by" as const, date: "2030-01-01" } }];
+    for (const order of ["012", "021", "102", "120", "201", "210"]) {
+      const result = deriveRecipeAvailability({ demand: request, lots: [...order].map(i => dated[Number(i)]!) });
+      assert.deepEqual(result.demands[0]!.candidateLots.map(lot => lot.lotId),
+        kind === "use_by" ? ["c", "b", "a"] : ["a", "b", "c"]);
+    }
+  }
+  const checked = deriveRecipeAvailability({ demand: request, lots: [
+    { ...lots[0]!, checkDate: true }, { ...lots[1]!, remaining: { ...lots[1]!.remaining, value: 25 } },
+    { ...lots[2]!, useSoon: true, remaining: { ...lots[2]!.remaining, value: 50 } },
+  ] }).demands[0]!;
+  assert.deepEqual(checked.candidateLots.map(lot => lot.lotId), ["c", "b", "a"]);
+  assert.equal(checked.available.value, 75);
+  assert.equal(checked.missing, null);
+});

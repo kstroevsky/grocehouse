@@ -253,3 +253,13 @@ test("whole-lot relocation queues its location and quantity preconditions for re
     payload: { lotId: "lot-1", expectedRemaining: 2, expectedLocation: "fridge", location: "freezer" },
   }]);
 });
+
+test("printed label review binds the original untyped date and revision", async () => {
+  const { enqueued, runtime } = makeRuntime();
+  await createInventoryMutationWorkflow(runtime).savePrintedExpiry({
+    ...pantryItem(), printedExpiry: { date: "2026-02-01", source: "manual_entry", observedAt: "2026-01-20T08:00Z" },
+  }, "2026-02-02", undefined, "use_by");
+  assert.deepEqual(enqueued[0], { operationId: "printed-label-1", kind: "printed_label", payload: {
+    lotId: "lot-1", date: "2026-02-02", labelType: "use_by", expected: { date: "2026-02-01", revision: 0 },
+  } });
+});

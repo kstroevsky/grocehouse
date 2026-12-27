@@ -1,4 +1,5 @@
 import type { ReceiptDraft, ReceiptLineCandidate, ReceiptLineRole, SourceRegion } from "../shared/model.js";
+import { parsePackageLabel } from "../products/packageQuantity.js";
 import { provisionalProductId } from "../products/productIdentity.js";
 
 export interface NormalizedReceiptOcrObservation {
@@ -6,6 +7,12 @@ export interface NormalizedReceiptOcrObservation {
   alternatives?: string[];
   confidence?: number;
   totalRecovery?: boolean;
+  // Derived locally during column reconstruction, never accepted on the wire.
+  pieceContinuation?: boolean;
+  basketDiscount?: boolean;
+  unitColumn?: { count: number; unitMinor: number; priceY: number };
+  weighed?: { grams: number; paidMinor: number; priceY: number };
+  printedStockCount?: number;
   page?: number;
   x: number;
   y: number;
@@ -20,11 +27,11 @@ export interface NormalizedReceiptOcrResult {
   observations: NormalizedReceiptOcrObservation[];
 }
 
-export const RECEIPT_OCR_PARSER_VERSION = "p1-ordered-columns-v4";
+export const RECEIPT_OCR_PARSER_VERSION = "p1-ordered-columns-v5";
 
 interface ParsedCharge {
   minor?: number;
-  confidence: number;
+  confidence?: number;
   incomplete: boolean;
 }
 
@@ -33,7 +40,10 @@ interface ParsedLine {
   rawText: string;
   role: ReceiptLineRole;
   charge: ParsedCharge;
+  priceBox?: NormalizedReceiptOcrObservation;
   explicitCount?: number;
+  grams?: number;
+  countConfidence?: number;
 }
 
 function middleY(observation: NormalizedReceiptOcrObservation): number {
@@ -52,12 +62,12 @@ function normalizeOcrNumber(text: string): string {
 function parseSingleMoney(text: string): ParsedCharge {
   const normalized = normalizeOcrNumber(text);
   if (/^[,.]\d{2}/.test(normalized)) {
-    return { confidence: 0.25, incomplete: true };
+    return { incomplete: true };
   }
   const match = normalized.match(/(-?)(\d+)[,.](\d{2})/);
-  if (!match) return { confidence: 0, incomplete: true };
+  if (!match) return { incomplete: true };
   const value = Number(match[2]) * 100 + Number(match[3]);
-  return { minor: match[1] === "-" ? -value : value, confidence: 0.95, incomplete: false };
+  return { minor: match[1] === "-" ? -value : value, incomplete: false };
 }
 
 function parseChargeGroup(observations: NormalizedReceiptOcrObservation[]): ParsedCharge {
@@ -81,9 +91,7 @@ function parseChargeGroup(observations: NormalizedReceiptOcrObservation[]): Pars
         .filter((confidence): confidence is number => confidence !== undefined);
       return {
         minor: sign * (Math.abs(euros) * 100 + cents),
-        confidence: observedConfidences.length > 0
-          ? Math.min(0.88, Math.min(...observedConfidences) + 0.25)
-          : 0.88,
+        confidence: observedConfidences.length > 0 ? Math.min(...observedConfidences) : undefined,
         incomplete: false,
       };
     }
@@ -93,7 +101,7 @@ function parseChargeGroup(observations: NormalizedReceiptOcrObservation[]): Pars
   if (parsed.minor === undefined) return parsed;
   return {
     ...parsed,
-    confidence: Math.min(parsed.confidence, firstNumeric.observation.confidence || parsed.confidence),
+    confidence: firstNumeric.observation.confidence,
   };
 }
 
@@ -102,6 +110,16 @@ function lineRole(rawText: string): ReceiptLineRole {
   if (/rabatt/i.test(rawText)) return "discount";
   if (/tasche|bag/i.test(rawText)) return "bag";
   return "stock";
+}
+
+type DepositEvidence = Pick<ReceiptLineCandidate, "role" | "rawText" | "paidAmount" | "acquisitionQuantity">;
+
+// Corroboration is a reason to stop for review, never a product assignment.
+export function isSuspectedReceiptDeposit(line: DepositEvidence, lines: readonly DepositEvidence[]): boolean {
+  if (line.role !== "stock" || !/^pf.*artikel$/iu.test(line.rawText.replace(/\s+/g, ""))) return false;
+  const count = line.acquisitionQuantity?.value ?? 1;
+  return lines.some((other) => other.role === "deposit" && other.paidAmount.minor > 0
+    && other.paidAmount.minor * count === line.paidAmount.minor);
 }
 
 function sourceRegion(observation: NormalizedReceiptOcrObservation): SourceRegion {
@@ -114,27 +132,9 @@ function sourceRegion(observation: NormalizedReceiptOcrObservation): SourceRegio
   };
 }
 
-function packageQuantity(rawText: string): ReceiptLineCandidate["packageQuantity"] {
-  const multipack = rawText.match(/(\d+)\s*[xX]\s*(\d+(?:[,.]\d+)?)\s*(ml|l|g|kg)\b/i);
-  if (multipack) {
-    const countText = multipack[1];
-    const quantityText = multipack[2];
-    const unitText = multipack[3];
-    if (!countText || !quantityText || !unitText) return undefined;
-    return {
-      value: Number(countText) * Number(quantityText.replace(",", ".")),
-      unit: unitText.toLowerCase() as "ml" | "l" | "g" | "kg",
-    };
-  }
-  const single = rawText.match(/(\d+(?:[,.]\d+)?)\s*(ml|l|g|kg)\b/i);
-  if (!single) return undefined;
-  const quantityText = single[1];
-  const unitText = single[2];
-  if (!quantityText || !unitText) return undefined;
-  return {
-    value: Number(quantityText.replace(",", ".")),
-    unit: unitText.toLowerCase() as "ml" | "l" | "g" | "kg",
-  };
+// A malformed pack can still contradict a separate weight observation.
+function hasPackageEvidence(rawText: string): boolean {
+  return /\d\s*(?:ml|l|g|kg)\b/i.test(rawText);
 }
 
 function parsedCaptureTime(value?: string): string {
@@ -256,7 +256,7 @@ function findReceiptTotalLabel(observations: NormalizedReceiptOcrObservation[]):
 function extractMoneyBesideLabel(
   observations: NormalizedReceiptOcrObservation[],
   labelPattern: RegExp,
-): { minor: number; confidence: number } | null {
+): { minor: number; confidence?: number } | null {
   const label = observations.find((observation) => labelPattern.test(observation.text.trim()));
   if (!label) return null;
   const labelY = middleY(label);
@@ -273,7 +273,7 @@ function extractMoneyBesideLabel(
   return { minor: direct.parsed.minor, confidence: direct.parsed.confidence };
 }
 
-function extractPrintedTotal(observations: NormalizedReceiptOcrObservation[]): { minor: number; confidence: number } | null {
+function extractPrintedTotal(observations: NormalizedReceiptOcrObservation[], separateBody = false): { minor: number; confidence?: number } | null {
   const totalLabel = findReceiptTotalLabel(observations);
   if (!totalLabel) throw new Error("OCR could not locate the receipt total label");
   if (!totalLabel.exact) return null;
@@ -281,7 +281,7 @@ function extractPrintedTotal(observations: NormalizedReceiptOcrObservation[]): {
   const sumY = middleY(sum);
   const nearby = observations.filter((observation) => (
     observation.x > sum.x + sum.width
-    && middleY(observation) < sumY + 0.03
+    && middleY(observation) < sumY + (separateBody && !observation.totalRecovery ? 0.005 : 0.03)
     && middleY(observation) > sumY - 0.07
     && /\d/.test(observation.text)
   ));
@@ -291,6 +291,15 @@ function extractPrintedTotal(observations: NormalizedReceiptOcrObservation[]): {
   const nearestRow = nearestY === null
     ? []
     : nearby.filter((observation) => Math.abs(middleY(observation) - nearestY) <= 0.01);
+  if (separateBody) {
+    // Diagnostic rows need one observed amount beside the total label.
+    // Never use a tender/change calculation to validate a proposed layout.
+    const direct = nearestRow[0];
+    if (!direct || nearestRow.length !== 1 || !/^\d+[,.] *\d{2}$/.test(direct.text.trim())
+      || Math.abs(middleY(direct) - sumY) > sum.height * 0.65) return null;
+    const { minor } = parseSingleMoney(direct.text);
+    return minor === undefined ? null : { minor, confidence: direct.confidence };
+  }
   const recoveredDirect = nearestRow
     .filter((observation) => observation.totalRecovery)
     .map((observation) => ({ observation, parsed: parseSingleMoney(observation.text) }))
@@ -337,27 +346,25 @@ function extractPrintedTotal(observations: NormalizedReceiptOcrObservation[]): {
   const cashTender = extractMoneyBesideLabel(observations, /^euro$/i);
   const change = extractMoneyBesideLabel(observations, /^r(?:ü|ue)ckgeld$/i);
   if (cashTender && change && cashTender.minor > change.minor) {
+    const observedConfidences = [cashTender.confidence, change.confidence]
+      .filter((confidence): confidence is number => confidence !== undefined);
     return {
       minor: cashTender.minor - change.minor,
-      confidence: Math.min(cashTender.confidence, change.confidence, 0.7),
+      confidence: observedConfidences.length > 0 ? Math.min(...observedConfidences, 0.7) : undefined,
     };
   }
   return null;
 }
 
-function multiplierBetween(
-  observations: NormalizedReceiptOcrObservation[],
-  current: NormalizedReceiptOcrObservation,
-  next: NormalizedReceiptOcrObservation | undefined,
-): number | undefined {
-  const currentY = middleY(current);
-  const nextY = next ? middleY(next) : -Infinity;
-  const multiplier = observations.find((observation) => {
-    const y = middleY(observation);
-    return y < currentY && y > nextY && observation.x < 0.55 && /^\s*\d+\s*[*xX]\s*/.test(observation.text);
-  });
-  const match = multiplier?.text.match(/(\d+)\s*[*xX]/);
-  return match ? Number(match[1]) : undefined;
+function parseMultiplier(observation: NormalizedReceiptOcrObservation): { count: number; totalMinor: number } | null {
+  const match = observation.text.trim().match(/^(\d+)\s*[*xX#]\s*(\d+)[,.](\d{2})(?:\s|$)/);
+  if (!match) return null;
+  const count = Number(match[1]);
+  const unitMinor = Number(match[2]) * 100 + Number(match[3]);
+  const totalMinor = count * unitMinor;
+  return count > 1 && count < 100 && Number.isSafeInteger(totalMinor)
+    ? { count, totalMinor }
+    : null;
 }
 
 function splitRowCount(
@@ -380,7 +387,13 @@ function splitRowCount(
   return count > 1 && count < 100 ? count : undefined;
 }
 
-function parseReceiptLines(observations: NormalizedReceiptOcrObservation[], printedTotalMinor: number | null): ParsedLine[] {
+// On counted receipts the package volume is part of the name. A printed
+// deposit value is also checked against its own tagged charge below.
+export function isCountedReceiptLabel(text: string): boolean {
+  return /^[^,.]*\d+[,.]\d{2}L\. DS$/i.test(text) || /^EV-Pfand \d+[,.]\d{2} EUR$/i.test(text);
+}
+
+function parseReceiptLines(observations: NormalizedReceiptOcrObservation[], priceColumn?: number): ParsedLine[] {
   const totalLabel = findReceiptTotalLabel(observations);
   if (!totalLabel) throw new Error("OCR could not locate the receipt total label");
   const sum = totalLabel.observation;
@@ -395,7 +408,7 @@ function parseReceiptLines(observations: NormalizedReceiptOcrObservation[], prin
       && !/^\s*\d+\s*[*xX]\s*/.test(observation.text)
     ))
     .sort((a, b) => Math.abs(middleY(a) - sumY) - Math.abs(middleY(b) - sumY))[0];
-  const columnSplitX = totalAmount ? (sumRight + totalAmount.x) / 2 : 0.52;
+  const columnSplitX = priceColumn ?? (totalAmount ? (sumRight + totalAmount.x) / 2 : 0.52);
   const headers = observations.filter((observation) => (
     middleY(observation) > sumY
     && (/^EUR$/i.test(observation.text.trim()) || /Preis\s+EUR/i.test(observation.text))
@@ -403,9 +416,25 @@ function parseReceiptLines(observations: NormalizedReceiptOcrObservation[], prin
   const topY = Math.min(...headers.map(middleY), 0.86) + 0.006;
   const body = observations.filter((observation) => middleY(observation) > sumY + 0.005 && middleY(observation) < topY);
 
+  if (priceColumn !== undefined) {
+    if (observations.some(o => (o.pieceContinuation || o.weighed) && !body.includes(o))) throw new Error("Quantity calculation outside purchase rows");
+    for (const observation of body) {
+      if (observation.x >= priceColumn || observation.weighed) continue;
+      const text = observation.text.trim();
+      if (sum.printedStockCount && isCountedReceiptLabel(text)) continue;
+      if (/^\d+\s*[*xX#]/.test(text)) {
+        if (!/^\d+\s*[*xX#]\s*\d+[.,]\d{2}$/.test(text) || !parseMultiplier(observation)) {
+          throw new Error("Unverified unit calculation in price column");
+        }
+      } else if (/^[-+]?\d+(?:\s*[AB])?$/i.test(text)
+        || (/\d+[.,]\d{2}/.test(text) && !/^[^,.]*\d+[,.]\d{2}(?:ml|kg|l|g|\.)$/i.test(text))) {
+        throw new Error("Unassigned numeric evidence in price column");
+      }
+    }
+  }
   const labels = body
     .filter((observation) => (
-      observation.x < columnSplitX
+      !observation.weighed && observation.x < columnSplitX
       && /[A-Za-zÄÖÜäöü]/.test(observation.text)
       && !/^(Sie sparen|Preis\s+EUR|EUR$|Posten|\d+\s*[*xX])/i.test(observation.text.trim())
     ))
@@ -414,13 +443,29 @@ function parseReceiptLines(observations: NormalizedReceiptOcrObservation[], prin
   const logicalLabels: NormalizedReceiptOcrObservation[] = [];
   for (const label of labels) {
     const previous = logicalLabels.at(-1);
-    if (previous && /^Preis\s*\/\s*Rabatt$/i.test(label.text.trim()) && /^App$/i.test(previous.text.trim())) {
-      previous.text = `${previous.text} ${label.text}`;
-      if (previous.confidence === undefined || label.confidence === undefined) {
-        delete previous.confidence;
-      } else {
-        previous.confidence = Math.min(previous.confidence, label.confidence);
-      }
+    const [left, right] = previous && previous.x <= label.x ? [previous, label] : [label, previous];
+    const horizontalGap = right ? right.x - (left.x + left.width) : Infinity;
+    const samePrintedRow = previous && right
+      && (previous.page ?? 0) === (label.page ?? 0)
+      && Math.abs(middleY(previous) - middleY(label)) <= 0.0075
+      && right.x >= left.x + left.width * 0.6
+      && horizontalGap >= -Math.min(left.height, right.height) / 2
+      && horizontalGap <= 0.02;
+    if (previous && right && samePrintedRow) {
+      const bottom = Math.min(left.y, right.y);
+      const top = Math.max(left.y + left.height, right.y + right.height);
+      const rightEdge = Math.max(left.x + left.width, right.x + right.width);
+      const confidence = left.confidence === undefined || right.confidence === undefined
+        ? undefined
+        : Math.min(left.confidence, right.confidence);
+      Object.assign(previous, {
+        text: `${left.text.trim()} ${right.text.trim()}`,
+        x: left.x,
+        y: bottom,
+        width: rightEdge - left.x,
+        height: top - bottom,
+        confidence,
+      });
       continue;
     }
     logicalLabels.push({ ...label });
@@ -440,74 +485,268 @@ function parseReceiptLines(observations: NormalizedReceiptOcrObservation[], prin
     }
   }
 
-  if (chargeGroups.length < logicalLabels.length) {
-    throw new Error(`OCR found ${logicalLabels.length} receipt labels but only ${chargeGroups.length} charge rows`);
+  // The printed total can be fragmented into a trailing numeric group just
+  // below the last product. Discard only that independently located group.
+  if (priceColumn === undefined && chargeGroups.length > logicalLabels.length && totalAmount && logicalLabels.length > 0) {
+    const lastGroup = chargeGroups.at(-1);
+    const lastLabel = logicalLabels.at(-1);
+    if (lastGroup && lastLabel && lastGroup.includes(totalAmount)
+      && lastGroup.reduce((sumValue, item) => sumValue + middleY(item), 0) / lastGroup.length < middleY(lastLabel)) {
+      chargeGroups.pop();
+    }
+  }
+
+  if (chargeGroups.length !== logicalLabels.length) {
+    throw new Error(`OCR found ${logicalLabels.length} receipt labels and ${chargeGroups.length} charge rows`);
   }
 
   const lines: ParsedLine[] = logicalLabels.map((label, index) => {
     const rawText = label.text.trim();
-    const role = lineRole(rawText);
+    const role = priceColumn !== undefined && label.basketDiscount ? "discount" : lineRole(rawText);
     const chargeGroup = chargeGroups[index];
     if (!chargeGroup) throw new Error(`OCR has no charge row for ${rawText}`);
+    if (chargeGroup.some((observation) => (observation.page ?? 0) !== (label.page ?? 0))) {
+      throw new Error(`OCR cannot pair a charge from another page with ${rawText}`);
+    }
+    if (priceColumn !== undefined) {
+      const amount = chargeGroup[0]!;
+      const chargeText = amount.text.trim();
+      // Keep adjacent rows separate. A stray number is not a second half
+      // of a price in the Android column path.
+      const countedDeposit = sum.printedStockCount && role === "deposit"
+        && /^EV-Pfand \d+[,.]\d{2} EUR$/i.test(rawText) && /^\d+[,.]\d{2}\*A$/i.test(chargeText)
+        && parseSingleMoney(rawText.slice("EV-Pfand ".length)).minor === parseSingleMoney(chargeText).minor;
+      if (sum.printedStockCount && !(countedDeposit || (role === "stock" && /^\d+[,.]\d{2} [AB]$/i.test(chargeText)))) {
+        throw new Error("Unverified charge on counted receipt");
+      }
+      if (chargeGroup.length !== 1 || label.x + label.width > amount.x
+        || Math.abs(middleY(label) - middleY(amount)) > Math.max(label.height, amount.height) * 1.5
+        || (!countedDeposit && !/^-?\d+[,.]\d{2}(?: [AB][W#]?| \d|\*\d)?$/i.test(chargeText))
+        || (/\*\d$/.test(chargeText) && role !== "deposit")) {
+        throw new Error("Ambiguous price column evidence");
+      }
+    }
+    const numericCharges = chargeGroup.filter((observation) => /\d/.test(normalizeOcrNumber(observation.text)));
+    if (numericCharges.length > 1 && parseSingleMoney(numericCharges[0]!.text).minor !== undefined) {
+      throw new Error(`OCR found competing numeric observations for ${rawText}`);
+    }
     const charge = parseChargeGroup(chargeGroup);
+    if (label.basketDiscount && (charge.minor === undefined || charge.minor >= 0)) {
+      throw new Error("Unverified basket reduction");
+    }
     if (charge.minor !== undefined && role === "discount" && charge.minor > 0) charge.minor *= -1;
     const inlineCount = rawText.match(/[: ](\d+)\s*$/)?.[1];
-    const explicitCount = inlineCount
+    const units = priceColumn !== undefined ? label.unitColumn : undefined;
+    if (units && (role !== "stock" || !Number.isSafeInteger(units.count) || units.count <= 0
+      || !Number.isSafeInteger(units.unitMinor) || units.unitMinor <= 0
+      || units.priceY !== chargeGroup[0]!.y || units.count * units.unitMinor !== charge.minor)) {
+      throw new Error("Conflicting unit and paid price columns");
+    }
+    const explicitCount = priceColumn !== undefined ? units?.count : inlineCount
       ? Number(inlineCount)
-      : multiplierBetween(body, label, logicalLabels[index + 1])
-        ?? splitRowCount(body, label, logicalLabels[index + 1], chargeGroup);
-    return { label, rawText, role, charge, explicitCount };
+      : splitRowCount(body, label, logicalLabels[index + 1], chargeGroup);
+    return { label, rawText, role, charge, explicitCount, priceBox: chargeGroup.length === 1 ? chargeGroup[0] : undefined };
   });
 
-  const missing = lines.filter((line) => line.charge.minor === undefined);
-  if (missing.length === 1 && printedTotalMinor !== null) {
-    const known = lines.reduce((sumValue, line) => sumValue + (line.charge.minor ?? 0), 0);
-    const residual = printedTotalMinor - known;
-    const missingLine = missing[0];
-    if (missingLine && Math.abs(residual) <= 10_000) {
-      missingLine.charge = { minor: residual, confidence: 0.3, incomplete: true };
+  // OCR often prints an N * unit-price continuation above or below the item
+  // name. Associate it with a nearby charge only when the arithmetic agrees.
+  if (sum.printedStockCount && lines.filter(l => l.role === "stock").length !== sum.printedStockCount) {
+    throw new Error("Printed item count does not reconcile");
+  }
+  const rowAnchors = [...logicalLabels];
+  const matchedCounts = new Map<number, { count: number; confidence?: number }>();
+  const uncertainCounts = new Map<number, { count: number }>();
+  for (const observation of body) {
+    const multiplier = parseMultiplier(observation);
+    const weight = observation.weighed;
+    if (priceColumn !== undefined && (observation.pieceContinuation || weight)) {
+      const below = lines.findIndex(line => middleY(line.label) <= middleY(observation));
+      const index = (below < 0 ? lines.length : below) - 1;
+      const line = lines[index];
+      const next = lines[index + 1];
+      const expected = weight?.paidMinor ?? multiplier?.totalMinor;
+      if (!line || line.role !== "stock" || matchedCounts.has(index) || line.grams !== undefined
+        || observation.x < line.label.x || observation.x + observation.width >= priceColumn
+        || middleY(line.label) - middleY(observation) < line.label.height / 2
+        || middleY(line.label) - middleY(observation) > line.label.height * 1.5
+        || (next && middleY(observation) - middleY(next.label) < next.label.height / 2)
+        || !line.priceBox || Math.abs(middleY(line.label) - middleY(line.priceBox)) > line.label.height / 2
+        || !expected || line.charge.minor !== expected) {
+        throw new Error("Unverified quantity continuation");
+      }
+      if (weight) {
+        if (line.priceBox.y !== weight.priceY || hasPackageEvidence(line.rawText)) {
+          throw new Error("Conflicting weight or paid row");
+        }
+        line.grams = weight.grams;
+      } else {
+        matchedCounts.set(index, { count: multiplier!.count, confidence: observation.confidence });
+      }
+      continue;
+    }
+    if (!multiplier) continue;
+    const candidates = lines.flatMap((line, index) => (
+      line.charge.minor === multiplier.totalMinor
+      && Math.abs(middleY(line.label) - middleY(observation)) <= 0.024
+        ? [index]
+        : []
+    ));
+    if (candidates.length === 1) {
+      const index = candidates[0]!;
+      // A verified multiplier printed beneath a label can carry that
+      // item's paid price on its own row. Never cross the next label.
+      const label = logicalLabels[index]!;
+      const next = logicalLabels[index + 1];
+      if (priceColumn !== undefined && observation.x < label.x + label.width
+        && middleY(observation) < middleY(label) - label.height / 2
+        && (!next || middleY(observation) > middleY(next))) {
+        rowAnchors[index] = observation;
+      }
+      const existing = matchedCounts.get(index);
+      if (priceColumn !== undefined && existing) throw new Error("Repeated multiplier in column preview");
+      if (existing && existing.count !== multiplier.count) {
+        uncertainCounts.set(index, { count: multiplier.count });
+      } else {
+        matchedCounts.set(index, { count: multiplier.count, confidence: observation.confidence });
+      }
+      continue;
+    }
+    if (priceColumn !== undefined) throw new Error("Unverified multiplier in column preview");
+    // An OCR error in the unit price can still leave the count legible. Keep
+    // the local positional interpretation, but require a human review.
+    const index = lines.findIndex((line, position) => (
+      middleY(observation) < middleY(line.label)
+      && middleY(observation) > (lines[position + 1] ? middleY(lines[position + 1]!.label) : -Infinity)
+    ));
+    if (index < 0) throw new Error(`OCR could not associate multiplier ${observation.text}`);
+    uncertainCounts.set(index, { count: multiplier.count });
+  }
+  // Estimate local displacement because perspective changes along a long receipt.
+  // An equal count alone cannot justify pairing a charge to the wrong row.
+  if (priceColumn !== undefined) {
+    const offsets = rowAnchors.map((label, index) => middleY(chargeGroups[index]![0]!) - middleY(label));
+    for (const [index, label] of rowAnchors.entries()) {
+      const start = Math.max(0, Math.min(index - 2, offsets.length - 5));
+      const local = offsets.slice(start, start + 5).sort((a, b) => a - b);
+      const offset = local[Math.floor(local.length / 2)]!;
+      const expected = middleY(label) + offset;
+      const distance = Math.abs(middleY(chargeGroups[index]![0]!) - expected);
+      for (const neighbour of [index - 1, index + 1]) {
+        const adjacent = chargeGroups[neighbour]?.[0];
+        if (adjacent && Math.abs(middleY(adjacent) - expected) <= distance) {
+          throw new Error("Competing rows in price column");
+        }
+      }
     }
   }
+
+  for (const [index, line] of lines.entries()) {
+    const matched = matchedCounts.get(index);
+    if (matched && line.grams !== undefined) throw new Error("Conflicting count and weight");
+    if (priceColumn !== undefined && !matched && / \d$/.test(chargeGroups[index]![0]!.text.trim())) {
+      throw new Error("Unverified numeric price suffix");
+    }
+    const uncertain = uncertainCounts.get(index);
+    if (matched) {
+      if (line.explicitCount !== undefined && line.explicitCount !== matched.count) {
+        line.countConfidence = 0.2;
+      } else {
+        line.countConfidence = uncertain ? 0.2 : matched.confidence;
+      }
+      line.explicitCount = matched.count;
+    } else if (uncertain) {
+      line.explicitCount = uncertain.count;
+      line.countConfidence = 0.2;
+    }
+  }
+
   return lines;
 }
 
-export function buildReceiptDraftFromOcrResult(result: NormalizedReceiptOcrResult, draftId: string): ReceiptDraft {
+export function buildReceiptDraftFromOcrResult(
+  result: NormalizedReceiptOcrResult,
+  draftId: string,
+  confirmedPurchasedAt?: string,
+): ReceiptDraft {
+  return buildOcrDraft(result, draftId, confirmedPurchasedAt);
+}
+
+export const ANDROID_TILTED_REVIEW_VERSION = "android-tilted-review-v9";
+export const ANDROID_ROLE_REVIEW_VERSION = "android-role-review-v8";
+
+export const ANDROID_COLUMN_REVIEW_VERSION = "android-column-review-v7";
+
+export function allowsReceiptRoleReview(version: string): boolean {
+  return version === ANDROID_ROLE_REVIEW_VERSION || version === ANDROID_TILTED_REVIEW_VERSION;
+}
+
+export function buildAndroidColumnReview(
+  result: NormalizedReceiptOcrResult, priceColumn: number, draftId: string, purchasedAt: string,
+  columnStoreName?: string,
+): ReceiptDraft {
+  if (result.provider !== "android-mlkit-latin" || !(priceColumn > 0 && priceColumn < 1)) {
+    throw new Error("Invalid Android price column");
+  }
+  return buildOcrDraft(result, draftId, purchasedAt, priceColumn, columnStoreName);
+}
+
+function buildOcrDraft(
+  result: NormalizedReceiptOcrResult, draftId: string, confirmedPurchasedAt?: string, priceColumn?: number,
+  columnStoreName?: string,
+): ReceiptDraft {
   if (result.coordinateSystem !== "normalized-bottom-left") {
     throw new Error(`Unsupported receipt OCR coordinate system: ${String(result.coordinateSystem)}`);
   }
-  const printedTotal = extractPrintedTotal(result.observations);
-  const parsedLines = parseReceiptLines(
-    result.observations.filter((observation) => !observation.totalRecovery),
-    printedTotal?.minor ?? null,
-  );
-  const storeName = detectStore(result.observations);
+  const columnReview = priceColumn !== undefined;
+  const printedTotal = extractPrintedTotal(result.observations, columnReview);
+  if (columnReview && !printedTotal) throw new Error("Column review requires a printed total");
+  const parsedLines = parseReceiptLines(result.observations.filter((observation) => !observation.totalRecovery), priceColumn);
+  const storeName = columnStoreName ?? detectStore(result.observations);
 
   const lines: ReceiptLineCandidate[] = parsedLines.map((line, sequence) => {
     if (line.charge.minor === undefined) throw new Error(`OCR could not determine the amount for ${line.rawText}`);
-    const confidence = line.label.confidence === undefined ? undefined : Math.min(
-      line.charge.incomplete ? 0.35 : 0.98,
-      Math.max(0.3, line.label.confidence),
-      Math.max(0.3, line.charge.confidence),
-    );
+    const observedConfidences = [line.label.confidence, line.charge.confidence, line.countConfidence]
+      .filter((value): value is number => value !== undefined);
+    const confidence = observedConfidences.length > 0 ? Math.min(...observedConfidences) : undefined;
     const productId = line.role === "stock" ? provisionalProductId(storeName, line.rawText) : undefined;
     const amount = { minor: line.charge.minor, currency: "EUR" as const };
+    const mass = line.grams ? { value: line.grams / 1000, unit: "kg" as const } : undefined;
     return {
       id: `line-${sequence + 1}`,
       sequence: sequence + 1,
       rawText: line.rawText,
       role: line.role,
       paidAmount: amount,
-      acquisitionQuantity: line.role === "stock" ? { value: line.explicitCount ?? 1, unit: "piece" } : undefined,
-      packageQuantity: line.role === "stock" ? packageQuantity(line.rawText) : undefined,
+      acquisitionQuantity: mass ?? (line.role === "stock" && (!columnReview || line.explicitCount !== undefined)
+        ? { value: line.explicitCount ?? 1, unit: "piece" } : undefined),
+      packageQuantity: line.role === "stock" ? parsePackageLabel(line.rawText, "receipt")?.total : undefined,
       explicitCount: line.explicitCount,
       productId,
-      priceBasis: line.role === "stock" ? { kind: "line", paid: amount } : undefined,
-      confidence,
-      sourceRegion: sourceRegion(line.label),
+      priceBasis: mass ? { kind: "mass", paid: amount, quantity: mass }
+        : line.role === "stock" ? { kind: "line", paid: amount } : undefined,
+      confidence: columnReview ? Math.min(confidence ?? 0, 0.2) : confidence,
+      sourceRegion: {
+        ...sourceRegion(line.label),
+        ...(result.provider === "android-mlkit-latin" && line.priceBox
+          ? { price: sourceRegion(line.priceBox) } : {}),
+      },
     };
   });
 
   const computed = lines.reduce((sumValue, line) => sumValue + line.paidAmount.minor, 0);
+  // On tilted Android scans the total can align with the last label.
+  // Never subtract a suspected total or invent a replacement price.
+  const last = lines.at(-1);
+  if (result.provider === "android-mlkit-latin" && !printedTotal && last
+    && last.paidAmount.minor > 0 && computed === 2 * last.paidAmount.minor) {
+    const footer = findReceiptTotalLabel(result.observations);
+    const repeated = footer && result.observations.filter((o) =>
+      o.x > footer.observation.x + footer.observation.width
+      && Math.abs(middleY(o) - middleY(footer.observation)) <= 0.03
+      && /^\d+[,.] *\d{2}$/.test(o.text.trim())
+      && parseSingleMoney(o.text).minor === last.paidAmount.minor);
+    if (repeated && repeated.length >= 2) throw new Error("Possible printed total in the final item row");
+  }
   if (printedTotal && computed !== printedTotal.minor) {
     throw new Error(`OCR lines total ${computed} cents but printed total is ${printedTotal.minor} cents`);
   }
@@ -515,10 +754,36 @@ export function buildReceiptDraftFromOcrResult(result: NormalizedReceiptOcrResul
   return {
     id: draftId,
     storeName,
-    purchasedAt: printedPurchaseTime(result.observations) ?? parsedCaptureTime(result.capturedAt),
+    purchasedAt: confirmedPurchasedAt ?? printedPurchaseTime(result.observations) ?? parsedCaptureTime(result.capturedAt),
     currency: "EUR",
     printedTotal: printedTotal ? { minor: printedTotal.minor, currency: "EUR" } : null,
-    parser: { provider: result.provider, version: RECEIPT_OCR_PARSER_VERSION },
+    parser: {
+      provider: result.provider,
+      version: columnReview ? ANDROID_COLUMN_REVIEW_VERSION : result.provider === "android-mlkit-latin" ? "android-ordered-columns-v6" : RECEIPT_OCR_PARSER_VERSION,
+    },
     lines,
   };
+}
+
+// Diagnostic results deliberately have no draft, product IDs or approval state.
+export function previewReceiptPriceColumn(result: NormalizedReceiptOcrResult, priceColumn: number) {
+  if (!(priceColumn > 0 && priceColumn < 1)) throw new Error("Invalid receipt price column");
+  const printedTotal = extractPrintedTotal(result.observations, true);
+  if (!printedTotal) throw new Error("Column preview requires a printed total");
+  const lines = parseReceiptLines(result.observations.filter(o => !o.totalRecovery), priceColumn).map((line, index) => {
+    if (line.charge.minor === undefined) throw new Error("Missing price in column preview");
+    return {
+      sequence: index + 1,
+      rawText: line.rawText,
+      role: line.role,
+      paidAmount: { minor: line.charge.minor, currency: "EUR" as const },
+      acquisitionQuantity: line.grams ? { value: line.grams / 1000, unit: "kg" as const }
+        : line.role === "stock" && line.explicitCount !== undefined
+        ? { value: line.explicitCount, unit: "piece" as const } : undefined,
+    };
+  });
+  if (lines.reduce((sum, line) => sum + line.paidAmount.minor, 0) !== printedTotal.minor) {
+    throw new Error("Column preview does not reconcile");
+  }
+  return { lines, printedTotal };
 }

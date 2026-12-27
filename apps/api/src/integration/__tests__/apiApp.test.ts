@@ -57,6 +57,7 @@ const productionRouteTree = `├── /health (GET, HEAD)
 │   └── /retry (POST)
 ├── /receipt-drafts/manual (POST)
 ├── /receipt-drafts/from-image (POST)
+├── /receipt-drafts/from-observations (POST)
 ├── /receipt-drafts/:draftId (GET, HEAD)
 │   ├── /recovery-photos (POST, GET, HEAD)
 │   │   ├── /:photoId/detection (POST)
@@ -64,6 +65,7 @@ const productionRouteTree = `├── /health (GET, HEAD)
 │   │   └── /:photoId/candidates (POST)
 │   │       └── /:candidateId/assignment (PATCH)
 │   ├── /duplicate-review (PATCH)
+│   ├── /verified-prices (PATCH)
 │   ├── /lines/:lineId (PATCH)
 │   │   ├── /quantity (PATCH)
 │   │   └── /product (PATCH)
@@ -130,11 +132,30 @@ const productionRouteTree = `├── /health (GET, HEAD)
 ├── /lots/:lotId/movements (GET, HEAD)
 ├── /lots/:lotId/open (POST)
 ├── /lots/:lotId/printed-expiry (POST)
+├── /lots/:lotId/printed-label (POST)
 ├── /lots/:lotId/freshness-assessment (POST)
 ├── /lots/:lotId/relocate (POST)
 ├── /lots/:lotId/action (POST)
 └── /lots/:lotId/correct (POST)
 `;
+
+test("Linux without a server extractor retains native intake and excludes image and fixture routes", async () => {
+  const db = await createTestDatabase();
+  const app = await createFastifyApiApp(db, {
+    requiredMigrationNames,
+    routeDependencies: createNodeP1RouteDependencies({}, {}, "linux"),
+  });
+  try {
+    await app.ready();
+    assert.equal(app.printRoutes({ commonPrefix: false }),
+      productionRouteTree.replace("├── /receipt-drafts/from-image (POST)\n", ""));
+    assert.equal(app.hasRoute({ method: "POST", url: "/receipt-drafts/from-observations" }), true);
+    assert.equal(app.hasRoute({ method: "POST", url: "/receipt-drafts/from-image" }), false);
+    assert.equal(app.hasRoute({ method: "POST", url: "/receipt-drafts/from-fixture" }), false);
+  } finally {
+    await app.close();
+  }
+});
 
 test("production API composition preserves the route inventory and excludes fixture routes", async () => {
   const db = await createTestDatabase();

@@ -1,7 +1,7 @@
 import { isManualReceiptSource } from "./src/localDb/receiptSessionSource";
 import * as ImagePicker from "expo-image-picker";
 import { useEffect, useRef, useState } from "react";
-import { AppState, BackHandler } from "react-native";
+import { AppState, BackHandler, Platform } from "react-native";
 import type * as SQLite from "expo-sqlite";
 import type { AddStocktakeFoundItemRequest, ShoppingCommand, PreparationCommand, StocktakePhotoAnalysis } from "@groceries/contracts";
 import type { RecipeBatchIngredientOverride, RecipeDefinition, StocktakeSession, Unit } from "@groceries/domain";
@@ -103,10 +103,12 @@ import { createStocktakeObservationActions } from "./src/stocktake/stocktakeActi
 import { prepareStocktakeObservationImage } from "./src/stocktake/stocktakeObservationSource";
 import { HistoryScreen, StatisticsScreen } from "./src/screens/historyScreen";
 import { HouseholdTransferScreen } from "./src/screens/householdTransferScreen";
+import { previewSavedRecipes } from "./src/screens/recipeSuggestions";
 import { CookScreen, type CookRecipeDraft, type PreparedDishMealDraft } from "./src/screens/cookScreen";
 import { KitchenScreen } from "./src/screens/kitchenScreen";
 import { ProductDetailScreen } from "./src/screens/productDetailScreen";
 import { SessionScreen } from "./src/screens/sessionScreen";
+import { capturePackagePanel } from "./src/products/capturePackagePanel";
 import { useProductWorkflow } from "./src/products/productWorkflow";
 import {
   releaseRecoveryPhotoSource,
@@ -114,6 +116,7 @@ import {
   retainedRecoveryPhotoSourceAvailable,
 } from "./src/receipts/intake/recoveryMedia";
 import { ReceiptIntakeScreen } from "./src/screens/receiptIntakeScreen";
+import { recognizePrivateReceiptImage, recognizePrivateReceiptLabel } from "./modules/receipt-ocr";
 import { ReceiptReviewScreen } from "./src/screens/receiptReviewScreen";
 import { useReceiptReviewUiState } from "./src/receipts/review/receiptReviewUiState";
 import {
@@ -122,6 +125,7 @@ import {
   releaseNormalizedReceiptImageSource,
   releaseReceiptSource,
   retainReceiptSource,
+  digestRetainedReceiptSource,
   retainedReceiptSourceAvailable,
 } from "./src/receipts/intake/receiptSource";
 import { StocktakeScreen } from "./src/screens/stocktakeScreen";
@@ -150,12 +154,6 @@ function mobileRecipeId(name: string): string {
   return `mobile:${name.trim().slice(0, 193)}`;
 }
 
-function previewSavedRecipes(recipes: readonly RecipeSummary[]): Promise<RecipePreview[]> {
-  return Promise.all(
-    recipes.map((recipe) => previewRecipeVersion(recipe.id, recipe.version, recipe.servings)),
-  );
-}
-
 function sessionErrorMessage(reason: unknown): string {
   return reason instanceof Error ? reason.message : "Household session failed.";
 }
@@ -174,7 +172,7 @@ export default function App() {
   useEffect(() => {
     if (!requireAuthenticatedSessions) return;
     let active = true;
-    void loadMobileSession()
+    void loadMobileSession(Platform.OS === "android" && process.env.EXPO_PUBLIC_GROCERIES_OFFLINE_SESSION === "1")
       .then((session) => {
         if (!active) return;
         if (!session) {
@@ -231,6 +229,9 @@ export default function App() {
     }}
   />;
 }
+
+const nativeReceiptSubmissionEnabled = Platform.OS === "android"
+  && process.env.EXPO_PUBLIC_RECEIPT_OCR_SUBMISSION === "1";
 
 function HouseholdApp(props: {
   identity: MobileRequestIdentity;
@@ -292,6 +293,13 @@ function HouseholdApp(props: {
     analysis: StocktakePhotoAnalysis;
   } | null>(null);
   const [recipes, setRecipes] = useState<RecipeSummary[]>([]);
+  const [cookFocus, setCookFocus] = useState<{ lotId?: string; productId?: string }>({});
+  const [pantryPending, setPantryPending] = useState(false);
+  const [checkingRecipes, setCheckingRecipes] = useState(false);
+  const suggestionRun = useRef(0);
+  useEffect(() => {
+    if (screen === "cook") return () => { suggestionRun.current += 1; };
+  }, [screen]);
   const [recipeSuggestions, setRecipeSuggestions] = useState<RecipePreview[]>([]);
   const [preparedDishes, setPreparedDishes] = useState<PreparedDishSummary[]>([]);
   const [completedDishesNextCursor, setCompletedDishesNextCursor] = useState<string | null>(null);
@@ -344,6 +352,7 @@ function HouseholdApp(props: {
     searchGenericFood,
     selectGenericFood,
   } = useProductWorkflow<Screen>({
+    nextOperationId: operationId,
     initialReturnTo: "kitchen",
     runBusy: actionFeedback.runBusy,
     setMessage: actionFeedback.setMessage,
@@ -466,6 +475,7 @@ function HouseholdApp(props: {
         }
         setRecipePreview(null);
         setRecipeSuggestions([]);
+        setCheckingRecipes(false);
         setPreparationRecoveryNeeded(false);
       },
       setActiveSession: receiptState.setActiveSession,
@@ -608,6 +618,8 @@ function HouseholdApp(props: {
     releaseReceiptSource,
     retainRecoveryPhotoSource,
     releaseRecoveryPhotoSource,
+    recognizeReceiptImage: nativeReceiptSubmissionEnabled ? recognizePrivateReceiptImage : undefined,
+    digestReceiptSource: digestRetainedReceiptSource,
     nextOperationId: operationId,
     runBusy: actionFeedback.runBusy,
     reportError: actionFeedback.reportError,
@@ -805,18 +817,37 @@ function HouseholdApp(props: {
     });
   }
 
-  function openCookScreen(): void {
+  function startSuggestions(list: RecipeSummary[], known?: RecipePreview) {
+    const run = ++suggestionRun.current;
+    const generation = preparationReadGeneration.current;
+    const current = () => run === suggestionRun.current && generation === preparationReadGeneration.current;
+    const reusable = known && list.some(item => item.id === known.recipe.id
+      && item.version === known.recipe.version && item.servings === known.servings);
+    const remaining = reusable ? list.filter(item => item.id !== known.recipe.id) : list;
+    setRecipeSuggestions(reusable ? [known] : []);
+    setCheckingRecipes(remaining.length > 0);
+    void previewSavedRecipes(remaining, current, ready => {
+      setRecipeSuggestions(previous => [...previous, ...ready]);
+    }).then(() => {
+      if (current()) setCheckingRecipes(false);
+    });
+  }
+
+  function openCookScreen(focus: typeof cookFocus = {}): void {
+    setCookFocus(focus);
     completedDishesSearchRef.current = "";
     setCompletedDishesSearch("");
     loadCookScreen(false);
   }
 
-  function refreshCookScreen(): void {
-    loadCookScreen(true);
+  function refreshCookScreen(overrides?: RecipeBatchIngredientOverride[]): void {
+    loadCookScreen(true, overrides);
   }
 
-  function loadCookScreen(preserveRecipeDraft: boolean): void {
+  function loadCookScreen(preserveRecipeDraft: boolean, overrides?: RecipeBatchIngredientOverride[]): void {
     const loadId = ++cookScreenLoadId.current;
+    suggestionRun.current += 1;
+    setCheckingRecipes(true);
     preparedDishHistoryRequestId.current += 1;
     const completedRequestId = ++completedDishesPageRequestId.current;
     const completedSearch = completedDishesSearchRef.current;
@@ -841,11 +872,18 @@ function HouseholdApp(props: {
         if (loadId !== cookScreenLoadId.current) return;
         if (generation !== preparationReadGeneration.current) continue;
         const needsRecovery = queued.some((row) => row.kind === "preparation_command");
+        setPantryPending(queued.some(row => ["consume", "discard", "correction", "relocate_lot", "undo_movement",
+          "open_lot", "printed_expiry", "printed_label", "freshness_assessment", "stocktake_apply", "confirm_purchase", "preparation_command"].includes(row.kind)));
         setPreparationRecoveryNeeded(needsRecovery);
         await checkShoppingRecovery();
         if (loadId !== cookScreenLoadId.current) return;
         if (generation !== preparationReadGeneration.current) continue;
         if (needsRecovery) return;
+        if (preserveRecipeDraft) {
+          await household?.refreshRemote();
+          if (loadId !== cookScreenLoadId.current) return;
+          if (generation !== preparationReadGeneration.current) continue;
+        }
         const [nextRecipes, nextActiveDishes, nextHouseholdMembers, completedPageResult] = await Promise.all([
           fetchRecipes(),
           fetchPreparedDishes("active"),
@@ -873,11 +911,30 @@ function HouseholdApp(props: {
           setCompletedDishesPageError(completedPageResult.error);
         }
         setHouseholdMembers(nextHouseholdMembers);
-        const suggestions = await previewSavedRecipes(nextRecipes);
-        if (loadId !== cookScreenLoadId.current) return;
-        if (generation !== preparationReadGeneration.current) continue;
-        setRecipeSuggestions(suggestions);
+        const selected = preserveRecipeDraft && recipePreview && nextRecipes.some(item =>
+          item.id === recipePreview.recipe.id && item.version === recipePreview.recipe.version) ? recipePreview : null;
+        const custom = selected && (overrides?.length || nextRecipes.some(item =>
+          item.id === selected.recipe.id && item.servings !== selected.servings));
+        // A selected batch must be rechecked before it can be used. Other recipes
+        // can finish in the background without holding the entire screen busy.
+        startSuggestions(selected && !custom ? nextRecipes.filter(item => item.id !== selected.recipe.id) : nextRecipes);
+        if (selected) {
+          const batch = await previewRecipeVersion(selected.recipe.id, selected.recipe.version,
+            selected.servings, overrides).catch(() => null);
+          if (loadId !== cookScreenLoadId.current || generation !== preparationReadGeneration.current) return;
+          if (!batch) actionFeedback.setMessage("Could not refresh this batch. Review the recipe again.");
+          if (batch && !custom) setRecipeSuggestions(previous => [...previous, batch]);
+          setRecipePreview(batch);
+        } else {
+          setRecipePreview(null);
+        }
         return;
+      }
+    }).then(loaded => {
+      if (!loaded && loadId === cookScreenLoadId.current) {
+        setCheckingRecipes(false);
+        setRecipeSuggestions([]);
+        setRecipePreview(null);
       }
     });
   }
@@ -1200,7 +1257,10 @@ function HouseholdApp(props: {
         },
       );
       if (!result) return;
-      const success = `Imported ${result.insertedRecords} new records · ${result.existingRecords} already present.`;
+      const warning = result.legacyStocktakeEvidenceMissing
+        ? " This older backup omits reviewed finds and photo groupings. Recheck the stocktake before applying it."
+        : "";
+      const success = `Imported ${result.insertedRecords} new records · ${result.existingRecords} already present.${warning}`;
       if (!household) {
         actionFeedback.setMessage(success);
         return;
@@ -1218,22 +1278,25 @@ function HouseholdApp(props: {
   function previewSavedRecipe(recipe: RecipeSummary, overrides?: RecipeBatchIngredientOverride[]): void {
     void actionFeedback.runBusy(async () => {
       const generation = preparationReadGeneration.current;
-      const [definitions, preview] = await Promise.all([
+      const result = await Promise.all([
         fetchRecipeVersionGraph(recipe.id, recipe.version),
         overrides
           ? previewRecipeVersion(recipe.id, recipe.version, recipe.servings, overrides)
           : previewRecipeVersion(recipe.id, recipe.version, recipe.servings),
-      ]);
-      if (generation !== preparationReadGeneration.current) return;
+      ]).catch((error: unknown) => {
+        if (generation !== preparationReadGeneration.current) return null;
+        setRecipePreview(null);
+        if (!overrides) setRecipeSuggestions(current => current.filter(item => item.recipe.id !== recipe.id));
+        actionFeedback.reportError(error);
+        return null;
+      });
+      if (!result || generation !== preparationReadGeneration.current) return;
+      const [definitions, preview] = result;
       setRecipeDefinition(definitions[0] ?? null);
       setNestedRecipeDefinitions(definitions.slice(1));
       setRecipePreview(preview);
       if (!overrides) {
-        setRecipeSuggestions((current) => current.map((suggestion) =>
-          suggestion.recipe.id === preview.recipe.id && suggestion.recipe.version === preview.recipe.version
-            ? preview
-            : suggestion
-        ));
+        setRecipeSuggestions(current => [...current.filter(item => item.recipe.id !== preview.recipe.id), preview]);
       }
     });
   }
@@ -1310,18 +1373,8 @@ function HouseholdApp(props: {
       setRecipeDefinition(definitions[0] ?? saved.recipe);
       setNestedRecipeDefinitions(definitions.slice(1));
       setRecipePreview(preview);
-      let suggestionsRefreshed = true;
-      try {
-        const suggestions = await previewSavedRecipes(nextRecipes);
-        if (generation === preparationReadGeneration.current) setRecipeSuggestions(suggestions);
-        else suggestionsRefreshed = false;
-      } catch {
-        if (generation === preparationReadGeneration.current) setRecipeSuggestions([]);
-        suggestionsRefreshed = false;
-      }
-      actionFeedback.setMessage(
-        `Saved ${saved.recipe.name}.${suggestionsRefreshed ? "" : " Recipe suggestions need refresh."}`,
-      );
+      startSuggestions(nextRecipes, preview);
+      actionFeedback.setMessage(`Saved ${saved.recipe.name}.`);
     });
   }
 
@@ -1361,19 +1414,6 @@ function HouseholdApp(props: {
     if (dispatched.kind !== "preparation_command") throw new Error("Unexpected preparation replay result");
     setPreparationRecoveryNeeded(false);
     return true;
-  }
-
-  async function refreshPreparationSuggestions(): Promise<boolean> {
-    const generation = preparationReadGeneration.current;
-    try {
-      const suggestions = await previewSavedRecipes(recipes);
-      if (generation !== preparationReadGeneration.current) return false;
-      setRecipeSuggestions(suggestions);
-      return true;
-    } catch {
-      if (generation === preparationReadGeneration.current) setRecipeSuggestions([]);
-      return false;
-    }
   }
 
   function viewPreparedDishHistory(dish: PreparedDishSummary): void {
@@ -1430,19 +1470,19 @@ function HouseholdApp(props: {
       // Invalidate the consumed preview before optional reads, so a failed read
       // cannot cause a second cook based on the old selection.
       setRecipePreview(null);
-      let previewRefreshed = true;
+      let refreshed: RecipePreview | undefined;
       const generation = preparationReadGeneration.current;
       try {
         await household?.refreshRemote();
-        const refreshed = await previewRecipeVersion(command.recipeId, command.recipeVersion, command.request.servings);
-        if (generation === preparationReadGeneration.current) setRecipePreview(refreshed);
-        else previewRefreshed = false;
+        refreshed = await previewRecipeVersion(command.recipeId, command.recipeVersion, command.request.servings);
       } catch {
-        previewRefreshed = false;
+        // The cook committed. Keep the consumed preview cleared.
       }
-      const suggestionsRefreshed = await refreshPreparationSuggestions();
+      if (generation !== preparationReadGeneration.current) return;
+      if (refreshed) setRecipePreview(refreshed);
+      startSuggestions(recipes, refreshed);
       actionFeedback.setMessage(
-        `Cooked ${preview.recipe.name}.${previewRefreshed && suggestionsRefreshed ? "" : " Recipe previews need refresh."}`,
+        `Cooked ${preview.recipe.name}.${refreshed ? "" : " Recipe previews need refresh."}`,
       );
     });
   }
@@ -1517,9 +1557,9 @@ function HouseholdApp(props: {
         },
       })) return;
       await household?.refreshRemote().catch(() => undefined);
-      const suggestionsRefreshed = await refreshPreparationSuggestions();
+      startSuggestions(recipes);
       actionFeedback.setMessage(
-        `Recorded ${quantity} ${dish.unit} eaten from ${dish.outputProductName}.${suggestionsRefreshed ? "" : " Recipe suggestions need refresh."}`,
+        `Recorded ${quantity} ${dish.unit} eaten from ${dish.outputProductName}.`,
       );
     });
   }
@@ -1536,9 +1576,9 @@ function HouseholdApp(props: {
         },
       })) return;
       await household?.refreshRemote().catch(() => undefined);
-      const suggestionsRefreshed = await refreshPreparationSuggestions();
+      startSuggestions(recipes);
       actionFeedback.setMessage(
-        `Closed ${dish.outputProductName} and discarded the remainder.${suggestionsRefreshed ? "" : " Recipe suggestions need refresh."}`,
+        `Closed ${dish.outputProductName} and discarded the remainder.`,
       );
     });
   }
@@ -1570,6 +1610,18 @@ function HouseholdApp(props: {
       onLoadOlderRecordedUse={loadOlderHouseholdMovements}
       recipes={recipes}
       recipeSuggestions={recipeSuggestions}
+      pantryPending={pantryPending}
+      lotReview={inventoryActions ? {
+        onSavePrintedExpiry: inventoryActions.savePrintedExpiry,
+        onApplyCorrection: inventoryActions.applyStockCorrection,
+        onAssessFreshness: inventoryActions.assessLotFreshness,
+      } : undefined}
+      focusLotId={cookFocus.lotId}
+      focusProductId={cookFocus.productId}
+      onClearFocus={() => setCookFocus({})}
+      checkingRecipes={checkingRecipes}
+      failedRecipeIds={checkingRecipes ? [] : recipes.filter(recipe => !recipeSuggestions.some(item =>
+        item.recipe.id === recipe.id && item.recipe.version === recipe.version)).map(recipe => recipe.id)}
       preparedDishes={preparedDishes}
       completedDishesHasMore={completedDishesNextCursor !== null}
       completedDishesLoading={completedDishesPageLoading}
@@ -1654,7 +1706,8 @@ function HouseholdApp(props: {
       error={actionFeedback.error}
       onRefreshPrices={refreshProductPrices}
       onRefreshWebFacts={refreshProductWebFacts}
-      onSaveManualField={(field) => void saveManualProductFact(field)}
+      capturePanel={Platform.OS === "android" ? capturePackagePanel : undefined}
+      onSaveManualField={saveManualProductFact}
       onUsdaQueryChange={setUsdaQuery}
       onSearchGenericFood={searchGenericFood}
       onSelectGenericFood={selectGenericFood}
@@ -1719,8 +1772,9 @@ function HouseholdApp(props: {
       onRejectRecoveryEvidence={(photo, candidate) => receiptReviewActions
         ? receiptReviewActions.rejectRecoveryEvidence(photo, candidate)
         : Promise.resolve(false)}
-      onSaveReviewedAmount={(line, paidMinor, textEntryCharacters) => receiptReviewActions
-        ? receiptReviewActions.saveReviewedAmount(line, paidMinor, textEntryCharacters)
+      onVerifyPrices={receiptReviewActions?.verifyPrices}
+      onSaveReviewedAmount={(line, paidMinor, textEntryCharacters, reviewedRole) => receiptReviewActions
+        ? receiptReviewActions.saveReviewedAmount(line, paidMinor, textEntryCharacters, reviewedRole)
         : Promise.resolve()}
       onSaveReviewedQuantity={(line, correction, reviewRevision) => receiptReviewActions
         ? receiptReviewActions.saveReviewedQuantity(line, correction, reviewRevision)
@@ -1748,14 +1802,18 @@ function HouseholdApp(props: {
       databaseReady={Boolean(db)}
       message={actionFeedback.message}
       error={actionFeedback.error}
-      onAnalyze={() => receiptMediaActions?.analyzeReceipt()}
+      onAnalyze={(purchaseDay) => receiptMediaActions?.analyzeReceipt(purchaseDay)}
       onSubmitManual={(evidence) => receiptMediaActions?.submitManualPurchase(evidence)}
-      onCheckManualRecovery={() => receiptMediaActions?.checkManualRecovery() ?? Promise.resolve(false)}
+      onCheckManualRecovery={() => receiptMediaActions?.checkManualRecovery() ?? Promise.resolve(null)}
       onRetryManual={() => receiptState.session?.server_draft_id ? receiptReviewActions?.resumeReview() : receiptMediaActions?.retryManualPurchase()}
       onTakePhoto={() => receiptMediaActions?.takeReceipt()}
       onChooseImage={() => receiptMediaActions?.chooseReceipt()}
       onRestoreSource={() => receiptMediaActions?.chooseReceiptReplacement()}
       onBack={() => setScreen("kitchen")}
+      showLocalOcrQa={process.env.EXPO_PUBLIC_RECEIPT_OCR_QA === "1"}
+      onPreviewLocalOcr={recognizePrivateReceiptImage}
+      onCheckLocalLabel={recognizePrivateReceiptLabel}
+      requiresPurchaseDate={nativeReceiptSubmissionEnabled}
     />;
   }
 
@@ -1923,7 +1981,9 @@ function HouseholdApp(props: {
     onShowStatistics={openStatisticsScreen}
     onShowTransfer={() => setScreen("transfer")}
     onLogOut={props.identity.kind === "session" ? () => void logOut() : undefined}
-    onShowCook={openCookScreen}
+    onShowCook={() => openCookScreen()}
+    onShowCookForLot={item => openCookScreen({ lotId: item.lotId })}
+    onShowCookForProduct={item => openCookScreen({ productId: item.productId })}
     onShowRestock={() => {
       setShoppingReady(false);
       setScreen("restock");
@@ -1941,7 +2001,7 @@ function HouseholdApp(props: {
     onRelocateLot={(item, location) => void inventoryActions?.relocateLot(item, location)}
     onMarkOpened={(item) => void inventoryActions?.markLotOpened(item)}
     onExpiryInputChange={inventoryUiState.updateExpiryInput}
-    onSavePrintedExpiry={(item, date) => void inventoryActions?.savePrintedExpiry(item, date)}
+    onSavePrintedExpiry={(item, date, labelType) => void inventoryActions?.savePrintedExpiry(item, date, labelType)}
     onAssessFreshness={(item, assessment, note) => void inventoryActions?.assessLotFreshness(item, assessment, note)}
     onCorrectionInputChange={inventoryUiState.updateCorrectionInput}
     onApplyCorrection={(item, correctedRemaining) => void inventoryActions?.applyStockCorrection(item, correctedRemaining)}

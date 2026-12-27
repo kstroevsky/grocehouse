@@ -4,6 +4,7 @@ import { bytesToHex } from "@noble/hashes/utils.js";
 import type { ReceiptIntakeStatus } from "../../api";
 import { normalizeImageSourceToJpeg, releaseNormalizedImageSource } from "../../media/imageSource";
 import {
+  detectReceiptImageFormat,
   jpegReceiptFileName,
   receiptImageUploadDecision,
   type ReceiptImageContentType,
@@ -14,6 +15,33 @@ export interface PreparedReceiptImageUpload {
   originalName: string;
   contentType: ReceiptImageContentType;
   release(): void;
+}
+
+/** Hash the retained private bytes without loading a 25 MiB receipt into JS memory. */
+export function digestRetainedReceiptSource(uri: string): { sha256: string; sizeBytes: number; contentType: ReceiptImageContentType } {
+  const file = new File(uri);
+  if (!file.exists || !Number.isSafeInteger(file.size) || file.size <= 0 || file.size > 25 * 1024 * 1024) {
+    throw new Error("Retained receipt image is missing or exceeds the upload limit");
+  }
+  const sizeBytes = file.size;
+  const handle = file.open();
+  const digest = sha256.create();
+  try {
+    const format = detectReceiptImageFormat(handle.readBytes(Math.min(32, sizeBytes)));
+    if (format !== "jpeg" && format !== "png") throw new Error("Local receipt analysis requires a JPEG or PNG image.");
+    handle.offset = 0;
+    let remaining = sizeBytes;
+    while (remaining > 0) {
+      const chunk = handle.readBytes(Math.min(512 * 1024, remaining));
+      if (chunk.length === 0 || chunk.length > remaining) throw new Error("Retained receipt image was truncated");
+      digest.update(chunk);
+      remaining -= chunk.length;
+    }
+    if (file.size !== sizeBytes) throw new Error("Receipt image changed during hashing");
+    return { sha256: bytesToHex(digest.digest()), sizeBytes, contentType: format === "png" ? "image/png" : "image/jpeg" };
+  } finally {
+    handle.close();
+  }
 }
 
 function safeExtension(name: string, uri: string): string {
@@ -42,7 +70,11 @@ function receiptImageHeader(uri: string): Uint8Array {
 export async function normalizeReceiptImageSource(source: {
   uri: string;
   originalName: string;
-}): Promise<{ uri: string; originalName: string }> {
+}, preserveSupportedBytes = false): Promise<{ uri: string; originalName: string }> {
+  if (preserveSupportedBytes) {
+    const format = detectReceiptImageFormat(receiptImageHeader(source.uri));
+    if (format === "jpeg" || format === "png") return source;
+  }
   return {
     uri: await normalizeImageSourceToJpeg(source.uri),
     originalName: jpegReceiptFileName(source.originalName),

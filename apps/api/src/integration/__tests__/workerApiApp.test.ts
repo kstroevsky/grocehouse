@@ -1,3 +1,4 @@
+import { nativeReceiptBytes, nativeReceiptSubmission } from "../../testing/nativeReceiptFixture.js";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
@@ -94,7 +95,7 @@ async function authenticatedHarness() {
     access.memberId,
   ]);
   const session = await issueHouseholdSession(db, access, new Date(Date.now() + 60_000));
-  return { db, authorization: `Bearer ${session.token}` };
+  return { db, authorization: `Bearer ${session.token}`, expiresAt: session.expiresAt };
 }
 
 function receiptRequest(url: string, authorization: string, bytes: Buffer) {
@@ -342,6 +343,7 @@ test("Worker API preserves health and readiness payloads", async (context) => {
 
   const ready = await app.fetch(new Request("https://worker.example/ready"));
   assert.equal(ready.status, 200);
+  assert.equal(ready.headers.get("cache-control"), "no-store");
   assert.deepEqual(await ready.json(), {
     status: "ready",
     service: "groceries-api",
@@ -375,6 +377,7 @@ test("Worker readiness stays privacy-safe when the database is unavailable", asy
 
   const ready = await app.fetch(new Request("https://worker.example/ready"));
   assert.equal(ready.status, 503);
+  assert.equal(ready.headers.get("cache-control"), "no-store");
   const body = await ready.text();
   assert.deepEqual(JSON.parse(body), {
     status: "unavailable",
@@ -385,7 +388,7 @@ test("Worker readiness stays privacy-safe when the database is unavailable", asy
 });
 
 test("Worker API exposes the normal authenticated session and pantry routes", async (context) => {
-  const { db, authorization } = await authenticatedHarness();
+  const { db, authorization, expiresAt } = await authenticatedHarness();
   context.after(() => db.close());
   const app = createWorkerApiApp(db, {
     requiredMigrationNames,
@@ -399,7 +402,7 @@ test("Worker API exposes the normal authenticated session and pantry routes", as
     headers: { authorization },
   }));
   assert.equal(session.status, 200);
-  assert.deepEqual(await session.json(), access);
+  assert.deepEqual(await session.json(), { ...access, expiresAt });
 
   const pantry = await app.fetch(new Request("https://worker.example/pantry", {
     headers: { authorization },
@@ -408,7 +411,7 @@ test("Worker API exposes the normal authenticated session and pantry routes", as
   assert.deepEqual(await pantry.json(), { pantry: [] });
 });
 
-test("Worker API keeps receipt intake unavailable until an extractor is configured", async (context) => {
+test("Worker accepts authenticated native observations without an extractor", async (context) => {
   const { db, authorization } = await authenticatedHarness();
   context.after(() => db.close());
   const app = createWorkerApiApp(db, {
@@ -421,6 +424,19 @@ test("Worker API keeps receipt intake unavailable until an extractor is configur
     { headers: { authorization } },
   ));
   assert.equal(response.status, 404);
+  const request = (auth?: string) => {
+    const body = new FormData();
+    body.append("metadata", JSON.stringify(nativeReceiptSubmission()));
+    body.append("file", new Blob([new Uint8Array(nativeReceiptBytes)], { type: "image/png" }), "receipt.png");
+    return new Request("https://worker.example/receipt-drafts/from-observations", {
+      method: "POST", headers: auth ? { authorization: auth } : {}, body,
+    });
+  };
+  assert.equal((await app.fetch(request())).status, 401);
+  const accepted = await app.fetch(request(authorization));
+  const result = await accepted.text();
+  assert.equal(accepted.status, 200, result);
+  assert.equal(JSON.parse(result).draft.parser.provider, "android-mlkit-latin");
 });
 
 test("Worker API allows authenticated manual purchase without an extractor", async (context) => {

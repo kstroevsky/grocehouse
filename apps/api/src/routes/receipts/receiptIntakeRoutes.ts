@@ -1,4 +1,5 @@
 import {
+  androidReceiptObservationSubmissionSchema,
   createFixtureDraftRequestSchema,
   createManualReceiptDraftRequestSchema,
   type CreateManualReceiptDraftRequest,
@@ -8,7 +9,7 @@ import type { ReceiptDraft } from "@groceries/domain";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { AccessContext } from "../../household/accessContext.js";
 import type { ReceiptIntakeService } from "../../receipts/receiptExtraction.js";
-import { validateReceiptImageUpload } from "./receiptImageUpload.js";
+import { hasReceiptImageEnd, validateReceiptImageUpload } from "./receiptImageUpload.js";
 
 type ApiError = (statusCode: number, message: string) => Error & { statusCode: number };
 type FixtureDraftCreator = (
@@ -61,6 +62,7 @@ interface ReceiptIntakeRouteDependencies {
   accessFor(request: FastifyRequest): AccessContext;
   apiError: ApiError;
   receiptExtraction: ReceiptIntakeRoutesService;
+  enableImageIntake?: boolean;
   dispatchReceiptExtraction?: (access: AccessContext, intakeId: string) => Promise<void>;
   createFixtureDraft?: FixtureDraftCreator;
 }
@@ -97,11 +99,12 @@ export function registerReceiptIntakeRoutes(
     accessFor,
     apiError,
     receiptExtraction,
+    enableImageIntake = true,
     dispatchReceiptExtraction,
     createFixtureDraft,
   }: ReceiptIntakeRouteDependencies,
 ): void {
-  app.post<{ Querystring: { intakeId?: string | string[] } }>("/receipt-drafts/from-image", async (request, reply) => {
+  if (enableImageIntake) app.post<{ Querystring: { intakeId?: string | string[] } }>("/receipt-drafts/from-image", async (request, reply) => {
     const access = accessFor(request);
     const intakeId = typeof request.query.intakeId === "string" ? request.query.intakeId.trim() : undefined;
     if (!intakeId || intakeId.length < 8 || intakeId.length > 200) {
@@ -128,8 +131,60 @@ export function registerReceiptIntakeRoutes(
     return receiptIntakeResponse(reply, access, intakeId, receiptExtraction, dispatchReceiptExtraction);
   });
 
+  app.post("/receipt-drafts/from-observations", async (request) => {
+    const access = accessFor(request);
+    const nativeSubmit = receiptExtraction.acceptNativeObservations;
+    if (!nativeSubmit) throw apiError(503, "Native receipt submission is unavailable");
+    let metadata: unknown;
+    let image: { buffer: Buffer; filename: string; mimetype: string } | undefined;
+    // Exactly one bounded JSON metadata field, followed by one image. Ordering
+    // allows rejection before buffering unexpected file or duplicate evidence.
+    for await (const part of request.parts({
+      limits: { fields: 1, files: 1, parts: 2, fieldSize: 256 * 1024, fileSize: 25 * 1024 * 1024 },
+    })) {
+      if (part.type === "field") {
+        if (part.fieldname !== "metadata" || metadata !== undefined || typeof part.value !== "string") {
+          throw apiError(400, "Exactly one JSON metadata field is required");
+        }
+        if (part.valueTruncated || Buffer.byteLength(part.value, "utf8") > 256 * 1024 || part.value.length === 0) {
+          throw apiError(413, "Native receipt metadata exceeds size limit");
+        }
+        try {
+          metadata = JSON.parse(part.value);
+        } catch {
+          throw apiError(400, "Native receipt metadata must be valid JSON");
+        }
+      } else {
+        if (metadata === undefined || image || part.fieldname !== "file") {
+          throw apiError(400, "Receipt image must follow the metadata field");
+        }
+        const buffer = await part.toBuffer();
+        if (part.file.truncated) throw apiError(413, "Native receipt exceeds image size limit");
+        image = { buffer, filename: part.filename, mimetype: part.mimetype };
+      }
+    }
+    if (!image?.buffer.length || metadata === undefined) throw apiError(400, "Receipt metadata and image are required");
+    const parsed = androidReceiptObservationSubmissionSchema.safeParse(metadata);
+    if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "Invalid native receipt metadata");
+    const imageValidation = validateReceiptImageUpload(image.mimetype, image.buffer);
+    if (imageValidation !== "valid" || parsed.data.imageContentType !== image.mimetype) {
+      throw apiError(415, "Native receipt requires matching PNG or JPEG bytes");
+    }
+    if (!hasReceiptImageEnd(image.mimetype, image.buffer)) {
+      throw apiError(422, "Native receipt image is incomplete");
+    }
+    return { draft: await nativeSubmit(access, {
+      intakeId: parsed.data.intakeId,
+      originalName: image.filename,
+      contentType: image.mimetype,
+      buffer: image.buffer,
+      submission: parsed.data,
+    }) };
+  });
+
 
   app.post<{ Params: { intakeId: string } }>("/receipt-intakes/:intakeId/retry", async (request, reply) => {
+    if (!enableImageIntake) throw apiError(503, "Remote receipt extraction is not configured");
     const access = accessFor(request);
     const intakeId = request.params.intakeId.trim();
     if (!intakeId) throw apiError(400, "Receipt intake ID is required");

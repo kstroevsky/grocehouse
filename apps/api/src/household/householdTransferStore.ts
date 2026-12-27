@@ -5,8 +5,8 @@ import { fileURLToPath } from "node:url";
 
 import {
   createImportReader, createTransferMetadata, describeImport, descriptor, expectedChunkSize,
-  HOUSEHOLD_TRANSFER_MAX_ARCHIVE_BYTES, HOUSEHOLD_TRANSFER_SESSION_TTL_MS,
-  HouseholdTransferArchiveTooLargeError, HouseholdTransferSessionConflictError,
+  assertTransferSizeLimit, HOUSEHOLD_TRANSFER_SESSION_TTL_MS,
+  HouseholdTransferSessionConflictError,
   HouseholdTransferSessionNotFoundError, HouseholdTransferSessionValidationError,
   parseMetadata, SESSION_ID_PATTERN, sha256, validateArchiveIdentity, validateSessionId,
   type HouseholdTransferDirection, type HouseholdTransferImportStatus,
@@ -162,11 +162,7 @@ export function createLocalHouseholdTransferStore(
           for await (const buffer of Buffer.isBuffer(archive) ? [archive] : archive) {
             signal?.throwIfAborted();
             sizeBytes += buffer.length;
-            if (sizeBytes > HOUSEHOLD_TRANSFER_MAX_ARCHIVE_BYTES) {
-              throw new HouseholdTransferArchiveTooLargeError(
-                `Transfer archive exceeds the ${HOUSEHOLD_TRANSFER_MAX_ARCHIVE_BYTES} byte staging limit`,
-              );
-            }
+            assertTransferSizeLimit(sizeBytes);
             await file.writeFile(buffer);
             signal?.throwIfAborted();
             hash.update(buffer);

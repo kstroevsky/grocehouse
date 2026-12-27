@@ -2255,8 +2255,8 @@ test("discarding failed media operations removes durable rows before releasing r
     const actions = createMobileQueuedChangesActionsFromBindings({
       unresolvedRows: async () => [],
       enqueueOperation: async () => { throw new Error("unexpected telemetry enqueue"); },
-      discardFailedOperation: async (operationId) => {
-        await discardFailedOperation(testDatabase.database, access, operationId);
+      discardFailedOperation: async (operationId, reviewed) => {
+        await discardFailedOperation(testDatabase.database, access, operationId, reviewed);
         assert.equal(await outboxOperation(testDatabase.database, access, operationId), null);
         durableDiscards.add(operationId);
       },
@@ -2297,6 +2297,9 @@ test("discarding failed media operations removes durable rows before releasing r
 
       const releaseCountBeforeDiscard = releases.length;
       currentOperationId = media.operationId;
+      await assert.rejects(actions.discardFailedQueuedChange({ ...failed, attempts: failed.attempts - 1 }), /Review it again/);
+      assert.equal(releases.length, releaseCountBeforeDiscard);
+      assert.equal((await outboxOperation(testDatabase.database, access, media.operationId))?.state, "failed");
       await actions.discardFailedQueuedChange(failed);
       assert.equal(await outboxOperation(testDatabase.database, access, media.operationId), null);
       assert.equal(releases.length, releaseCountBeforeDiscard + 1);
@@ -2884,42 +2887,46 @@ test("separate production replay coordinators share the active SQLite queue drai
   }
 });
 
-test("unresolved same-draft quantity correction prevents enqueuing a new confirmation", async () => {
-  const temporary = temporaryDatabasePath();
-  const { database, close } = await openMigratedDatabase(temporary.filename);
-  try {
-    const quantityId = "quantity-before-confirmation";
-    const draftId = "quantity-draft";
-    await enqueueOperation(database, access, {
-      operationId: quantityId,
-      kind: "receipt_line_quantity",
-      payload: { draftId, lineId: "line", reviewRevision: 0, acquisitionQuantity: { value: 750, unit: "g" }, packageQuantity: null },
-    });
-    const confirmation = {
-      operationId: "confirm-quantity-draft",
-      kind: "confirm_purchase",
-      payload: { sessionId: "session", draftId, reviewRevision: 0, productMatchRevision: 0, lineIds: ["line"] },
-    };
-    const assertBlocked = async () => {
-      await assert.rejects(enqueueOperation(database, access, confirmation), /Resolve queued receipt review changes/);
-      assert.equal(await outboxOperation(database, access, confirmation.operationId), null);
-    };
-    await assertBlocked();
-    assert.equal(await markOperationSending(database, access, quantityId), true);
-    await assertBlocked();
-    await markOperationFailed(database, access, quantityId, "stale review");
-    await assertBlocked();
-    assert.deepEqual(await pendingOutbox(database, access), []);
-    await discardFailedOperation(database, access, quantityId);
-    assert.deepEqual(await pendingOutbox(database, access), []);
-    const queued = await enqueueOperation(database, access, confirmation);
-    assert.equal(queued.operation_id, confirmation.operationId);
-    assert.deepEqual(await enqueueOperation(database, access, confirmation), queued);
-  } finally {
-    close();
-    temporary.cleanup();
-  }
-});
+for (const kind of ["receipt_line_quantity", "receipt_price_check"] as const) {
+  test(`unresolved same-draft ${kind} prevents enqueuing a new confirmation`, async () => {
+    const temporary = temporaryDatabasePath();
+    const { database, close } = await openMigratedDatabase(temporary.filename);
+    try {
+      const editId = "quantity-before-confirmation";
+      const draftId = "quantity-draft";
+      await enqueueOperation(database, access, {
+        operationId: editId,
+        kind,
+        payload: kind === "receipt_price_check"
+          ? { draftId, reviewRevision: 0, lineIds: ["line", "second"], role: "stock", paidMinor: 100 }
+          : { draftId, lineId: "line", reviewRevision: 0, acquisitionQuantity: { value: 750, unit: "g" }, packageQuantity: null },
+      });
+      const confirmation = {
+        operationId: "confirm-quantity-draft",
+        kind: "confirm_purchase",
+        payload: { sessionId: "session", draftId, reviewRevision: 0, productMatchRevision: 0, lineIds: ["line"] },
+      };
+      const assertBlocked = async () => {
+        await assert.rejects(enqueueOperation(database, access, confirmation), /Resolve queued receipt review changes/);
+        assert.equal(await outboxOperation(database, access, confirmation.operationId), null);
+      };
+      await assertBlocked();
+      assert.equal(await markOperationSending(database, access, editId), true);
+      await assertBlocked();
+      await markOperationFailed(database, access, editId, "stale review");
+      await assertBlocked();
+      assert.deepEqual(await pendingOutbox(database, access), []);
+      await discardFailedOperation(database, access, editId);
+      assert.deepEqual(await pendingOutbox(database, access), []);
+      const queued = await enqueueOperation(database, access, confirmation);
+      assert.equal(queued.operation_id, confirmation.operationId);
+      assert.deepEqual(await enqueueOperation(database, access, confirmation), queued);
+    } finally {
+      close();
+      temporary.cleanup();
+    }
+  });
+}
 
 test("background review replay persists before clearance and survives restart after a SQLite write failure", async () => {
   const path = temporaryDatabasePath();
@@ -3373,9 +3380,17 @@ test("preparation commands survive lost responses, SQLite restarts and pending t
     return current.preparations[0]!;
   }
   try {
+    const preview = await app.inject({
+      method: "POST", url: `${recipeUrl}/preview`,
+      headers: accessHeaders, payload: { servings: 2 },
+    });
+    assert.equal(preview.statusCode, 200, preview.body);
+    const expectedEvidence = preview.json<{ preview: import("../../api").RecipePreview }>()
+      .preview.availability.demands[0]!.candidateLots[0]!.evidence;
+    assert.equal(typeof expectedEvidence, "string");
     const cooked = await exercise({ action: "cook", recipeId, recipeVersion: 1, request: {
       operationId: "durable-preparation-cook", eventAt: "2026-11-21T12:00:00.000Z", servings: 2,
-      inputs: [{ ingredientPath: ["flour"], lotId: "lot:durable-flour", expectedRemaining: 100, quantity: 100, unit: "g" }],
+      inputs: [{ ingredientPath: ["flour"], lotId: "lot:durable-flour", expectedRemaining: 100, expectedEvidence, quantity: 100, unit: "g" }],
       output: { displayName: "Two pancakes", quantity: 2, unit: "piece", location: "fridge" },
     } }, "response", true);
     assert.equal(cooked.remaining, 2);
@@ -3905,5 +3920,52 @@ test("Shopping V5 native archive restores SQLite and replays a lost committed ru
     }
   } finally {
     sourceLocal.close(); destination.close(); sourcePath.cleanup(); targetPath.cleanup();
+  }
+});
+
+test("printed label survives transfer, restart and response loss without a second observation", async context => {
+  const server = await createApiTestServer();
+  context.after(() => server.app.close());
+  const lot = await createConfirmedLot(server, "label-transfer");
+  const source = temporaryDatabasePath();
+  const destination = temporaryDatabasePath();
+  const from = await openMigratedDatabase(source.filename);
+  let to = await openMigratedDatabase(destination.filename);
+  const eventAt = "2026-11-26T02:05:00.000Z";
+  const operationId = "review-printed-label";
+  const payload = { lotId: lot.lotId, labelType: "use_by", date: "2030-12-01", expected: null };
+  try {
+    await enqueueOperation(from.database, access, { operationId, eventAt, kind: "printed_label", payload });
+    const operations = await snapshotHouseholdTransferPendingOutbox(from.database, access);
+    const decoder = await import(new URL("../../../../api/src/household/householdTransferPendingState.ts", import.meta.url).href);
+    assert.deepEqual(decoder.decodeHouseholdTransferPendingOperations(operations), operations);
+    const bad = serializeOutboxPayload({ ...payload, labelType: "guessed" });
+    assert.throws(() => decoder.decodeHouseholdTransferPendingOperations([{ ...operations[0]!, ...bad }]), /printed label/);
+    await restoreHouseholdTransferPendingOutbox(to.database, access, {
+      content: "mobile_outbox_v1", memberId: access.memberId, operations,
+    });
+    to.close();
+    to = await openMigratedDatabase(destination.filename);
+    const row = (await pendingOutbox(to.database, access))[0]!;
+    const transport = createMobileReplayTransport();
+    transport.recordPrintedExpiry = async args => {
+      const { lotId, operationId: id, eventAt: time, ...review } = args;
+      assert.deepEqual({ lotId, ...review }, payload);
+      assert.equal(id, operationId);
+      assert.equal(time, eventAt);
+      const response = await server.app.inject({ method: "POST", url: `/lots/${encodeURIComponent(lotId)}/printed-label`,
+        headers: accessHeaders, payload: { operationId: id, eventAt: time, review } });
+      assert.equal(response.statusCode, 200, response.body);
+      return response.json();
+    };
+    const first = await dispatchOutboxOperation(row, transport);
+    assert.equal(first.kind, "printed_label");
+    assert.deepEqual(await dispatchOutboxOperation(row, transport), first);
+    assert.equal((await server.db.query("SELECT id FROM stock_lot_evidence WHERE lot_id=$1", [lot.lotId])).rows.length, 1);
+  } finally {
+    from.close();
+    to.close();
+    source.cleanup();
+    destination.cleanup();
   }
 });

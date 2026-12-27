@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { ReceiptDraft } from "../../shared/model.js";
 import {
+  canVerifySingleReceiptItem,
   evaluateReceiptIntegrity,
   receiptIntegrityAllowsCompletion,
   receiptIntegrityReviewLineIds,
@@ -330,4 +331,40 @@ test("item sums detect aggregate overflow without rounding minor units", () => {
   const check = evaluateReceiptIntegrity(draft).find((integrityCheck) => integrityCheck.rule === "item_sum");
   assert.equal(check?.state, "fail");
   assert.equal(check?.evidence?.computedMinorExact, (BigInt(Number.MAX_SAFE_INTEGER) * 2n).toString());
+});
+
+test("column review holds non-stock amounts and does not infer a stock quantity from a saved price", () => {
+  const draft = structuredClone(basicReceipt);
+  const [stock, deposit] = [draft.lines[0]!, draft.lines[1]!];
+  assert.equal(receiptLineApprovalState(draft, deposit), "ready");
+  draft.parser = { provider: "android-mlkit-latin", version: "android-column-review-v7" };
+  assert.equal(receiptLineApprovalState(draft, deposit), "requires_review");
+  deposit.confidence = 0.99;
+  assert.equal(receiptLineApprovalState(draft, deposit), "requires_review");
+  deposit.confidence = 1;
+  assert.equal(receiptLineApprovalState(draft, deposit), "ready");
+  stock.confidence = 1;
+  stock.productId = "generic:product-a";
+  stock.priceBasis = { kind: "line", paid: stock.paidAmount };
+  assert.equal(receiptLineApprovalState(draft, stock), "unresolved_evidence");
+  stock.acquisitionQuantity = { value: 1, unit: "piece" };
+  assert.equal(receiptLineApprovalState(draft, stock), "ready");
+});
+
+test("one-item review is limited to positive unmeasured pending Android stock with an unknown count", () => {
+  const version = "android-column-review-v7";
+  const stock = basicReceipt.lines[0]!;
+  const pending = { ...stock, confidence: 0.2, priceBasis: { kind: "line" as const, paid: stock.paidAmount } };
+  assert.equal(canVerifySingleReceiptItem(version, pending), true);
+  assert.equal(canVerifySingleReceiptItem("android-role-review-v8", pending), true);
+  assert.equal(canVerifySingleReceiptItem("android-tilted-review-v9", pending), true);
+  assert.equal(canVerifySingleReceiptItem("manual-entry", pending), false);
+  const excluded: Partial<typeof stock>[] = [
+    { role: "other" }, { role: "deposit" }, { confidence: 1 }, { confirmationState: "confirmed" },
+    { priceBasis: undefined }, { paidAmount: { currency: "EUR", minor: 0 } },
+    { packageQuantity: { value: 500, unit: "g" } }, { explicitCount: 2 },
+    { acquisitionQuantity: { value: 1, unit: "piece" } }, { rawText: "Käse / kg" },
+    { rawText: "Lose Ware" }, { rawText: "Angebot 2x" },
+  ];
+  for (const fields of excluded) assert.equal(canVerifySingleReceiptItem(version, { ...pending, ...fields }), false);
 });

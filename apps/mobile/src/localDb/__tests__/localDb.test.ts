@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -7,6 +8,10 @@ import test from "node:test";
 import type { SQLiteDatabase } from "expo-sqlite";
 import type { StocktakeSession } from "@groceries/domain";
 import { eur } from "@groceries/domain";
+import { createNativeReceiptSubmission } from "../../receipts/intake/createNativeReceiptSubmission";
+import { dispatchOutboxOperation, serializeOutboxPayload } from "../../offline/outbox";
+import { createMobileReplayTransport } from "../../offline/outboxReplay";
+import type { NativeReceiptOcrResult } from "../../../modules/receipt-ocr/src/ReceiptOcr.types";
 import type { ReviewDraft } from "../../api";
 import type { PantryItem } from "../../api";
 import type { AccessContext } from "../../household/accessContext";
@@ -877,7 +882,13 @@ test("outbox persistence preserves scoped identity, retry transitions, and faile
     );
     await clearOperation(testDatabase.database, householdA, "stock-action-first");
     assert.deepEqual(await pendingOutbox(testDatabase.database, householdA), []);
-    await discardFailedOperation(testDatabase.database, householdA, "stock-action-second");
+    const reviewed = await outboxOperation(testDatabase.database, householdA, "stock-action-second");
+    assert.ok(reviewed);
+    for (const changed of [{ payload_hash: "stale" }, { kind: "discard" }, { attempts: reviewed.attempts + 1 }]) {
+      await assert.rejects(discardFailedOperation(testDatabase.database, householdA, "stock-action-second",
+        { ...reviewed, ...changed }), /Review it again/);
+    }
+    await discardFailedOperation(testDatabase.database, householdA, "stock-action-second", reviewed);
     assert.deepEqual((await pendingOutbox(testDatabase.database, householdA)).map((row) => row.operation_id), [
       "stock-action-third",
     ]);
@@ -1238,6 +1249,9 @@ test("failed receipt confirmation recovery is atomic and rotates only the review
     await markOperationSending(testDatabase.database, householdA, "confirm:draft-2");
     await markOperationFailed(testDatabase.database, householdA, "confirm:draft-2", "Revision conflict");
 
+    await assert.rejects(discardFailedOperation(testDatabase.database, householdA, "confirm:draft-2"), /confirmation/i);
+    assert.equal((await outboxOperation(testDatabase.database, householdA, "confirm:draft-2"))?.state, "failed");
+
     testDatabase.failNextRunContaining("UPDATE receipt_sessions");
     await assert.rejects(
       recoverFailedReceiptConfirmation(testDatabase.database, householdA, session.id),
@@ -1375,7 +1389,12 @@ test("failed image recovery atomically replaces its command and survives restart
     const imageId = `receipt-draft:${session.id}`;
     const recoveryId = `receipt-manual-recovery:${session.id}`;
     const expectedSource = { uri: session.source_uri, name: session.source_name };
-    const image = { operationId: imageId, kind: "receipt_draft_create", payload: { sessionId: session.id, uri: session.source_uri, originalName: session.source_name }, eventAt: "2026-12-02T10:00:00.000Z" };
+    const image = {
+      operationId: imageId,
+      kind: "receipt_draft_create",
+      payload: { sessionId: session.id, uri: session.source_uri, originalName: session.source_name },
+      eventAt: "2026-12-02T10:00:00.000Z",
+    };
     await enqueueOperation(source.database, householdA, image);
     await enqueueOperation(source.database, householdA, { operationId: "later", kind: "consume", payload: {}, eventAt: "2026-12-02T10:01:00.000Z" });
     await assert.rejects(queueManualReceiptRecovery(source.database, householdAOtherMember, session.id, manualEvidence, expectedSource));
@@ -1425,6 +1444,94 @@ test("failed image recovery atomically replaces its command and survives restart
     await markReceiptForReview(target.database, householdA, { sessionId: session.id, serverDraftId: "draft:canonical" });
     await assert.rejects(enqueueOperation(target.database, householdA, image));
   } finally { source.close(); target.close(); dbPath.cleanup(); }
+});
+
+
+test("failed native receipt recovery replaces its durable evidence atomically", async () => {
+  const h = await openMigratedDatabase();
+  try {
+    const session = await createReceiptSession(h.database, householdA, { uri: "file:///native.jpg", name: "native.jpg" });
+    const nativeSubmission = createNativeReceiptSubmission({
+      intakeId: session.id,
+      purchaseDay: "2026-12-02",
+      sourceSha256: "a".repeat(64),
+      sourceContentType: "image/jpeg",
+      sourceSizeBytes: 123,
+      native: {
+        engine: "mlkit-latin-bundled",
+        imageWidth: 1000,
+        imageHeight: 2000,
+        rotationDegrees: 0,
+        coordinateSystem: "mlkit-image-pixels",
+        lines: [{
+          id: "line-1",
+          text: "SUMME",
+          bounds: { left: 100, top: 1700, right: 400, bottom: 1800 },
+          corners: null,
+          confidence: null,
+          elements: [],
+        }],
+      } satisfies NativeReceiptOcrResult,
+    });
+    const imageId = `receipt-draft:${session.id}`;
+    await enqueueOperation(h.database, householdA, {
+      operationId: imageId,
+      kind: "receipt_native_create",
+      payload: { sessionId: session.id, uri: session.source_uri, originalName: session.source_name, nativeSubmission },
+      eventAt: "2026-12-02T10:00:00.000Z",
+    });
+    const operations = await snapshotHouseholdTransferPendingOutbox(h.database, householdA);
+    const original = operations[0]!;
+    const restored = await openMigratedDatabase();
+    try {
+      const uri = "file:///restored/native.jpg";
+      const rewritten = serializeOutboxPayload({ ...JSON.parse(original.payloadJson), uri });
+      const pending = { content: "mobile_outbox_v1" as const, memberId: householdA.memberId,
+        operations: [{ ...original, ...rewritten }] };
+      await assert.rejects(restoreHouseholdTransferPendingOutbox(restored.database, householdA, {
+        ...pending, operations: [{ ...original, kind: "receipt_draft_create" }],
+      }), /Image-only/);
+      assert.equal(await activeReceiptSession(restored.database, householdA), null);
+      await restoreHouseholdTransferPendingOutbox(restored.database, householdA, pending);
+      assert.equal((await activeReceiptSession(restored.database, householdA))?.source_uri, uri);
+      const row = (await outboxOperation(restored.database, householdA, imageId))!;
+      assert.equal(row.kind, "receipt_native_create");
+      let sends = 0;
+      const transport = createMobileReplayTransport({
+        fetchReceiptIntakeStatus: async () => ({
+          intakeId: session.id, state: "completed", draftId: "native-draft",
+          nativeFingerprint: createHash("sha256").update(JSON.stringify(nativeSubmission)).digest("hex"),
+          source: { originalName: "native.jpg", sha256: nativeSubmission.imageSha256 },
+        }),
+        fetchDraft: async (id) => ({ id } as ReviewDraft),
+        retryAcceptedReceiptIntake: async () => assert.fail("must not retry remote extraction"),
+        createImageDraft: async () => assert.fail("must not dispatch image-only"),
+        createNativeImageDraft: async (args) => {
+          assert.equal(args.uri, uri);
+          assert.deepEqual(args.submission, nativeSubmission);
+          if (++sends === 1) throw new Error("lost reply");
+          return { id: "native-draft" };
+        },
+      });
+      await assert.rejects(dispatchOutboxOperation(row, transport), /lost reply/);
+      const replay = await dispatchOutboxOperation({ ...row, attempts: 1 }, transport);
+      assert.equal(replay.kind, "receipt_draft_create");
+      assert.deepEqual(replay.result, { id: "native-draft" });
+      assert.equal(sends, 1);
+    } finally { restored.close(); }
+    await markOperationFailed(h.database, householdA, imageId, "Native OCR unresolved");
+    await assert.rejects(queueManualReceiptRecovery(h.database, householdA, session.id, manualEvidence, {
+      uri: "file:///other.jpg", name: session.source_name,
+    }), /changed/);
+    assert.ok(await outboxOperation(h.database, householdA, imageId));
+    await queueManualReceiptRecovery(h.database, householdA, session.id, manualEvidence, {
+      uri: session.source_uri, name: session.source_name,
+    });
+    assert.equal(await outboxOperation(h.database, householdA, imageId), null);
+    const recovery = await outboxOperation(h.database, householdA, `receipt-manual-recovery:${session.id}`);
+    assert.equal(recovery?.kind, "receipt_manual_intake_recover");
+    assert.equal((await activeReceiptSession(h.database, householdA))?.pending_manual_recovery, 1);
+  } finally { h.close(); }
 });
 
 

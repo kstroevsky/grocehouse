@@ -13,6 +13,10 @@ case "$TARGET_DEVICE" in
     SERIAL="${S23_SERIAL:?S23_SERIAL must be explicitly provided for s23-ultra}"
     EXPECTED_MODEL_PREFIX="SM-S918"
     ;;
+  s22-ultra)
+    SERIAL="${S22_ULTRA_SERIAL:?S22_ULTRA_SERIAL must be explicitly provided for s22-ultra}"
+    EXPECTED_MODEL_PREFIX="SM-S908"
+    ;;
   *)
     echo "Unknown TARGET_DEVICE=$TARGET_DEVICE" >&2
     exit 2
@@ -24,7 +28,7 @@ if [[ -z "$MODEL" ]]; then
   echo "Device $SERIAL is unavailable" >&2
   exit 3
 fi
-if [[ "$MODEL" == SM-S908* ]]; then
+if [[ "$MODEL" == SM-S908* && "$TARGET_DEVICE" != "s22-ultra" ]]; then
   echo "Refusing Samsung SM-S908 device" >&2
   exit 4
 fi
@@ -35,6 +39,10 @@ fi
 if [[ "$TARGET_DEVICE" == "s23-ultra" && "$MODEL" != "$EXPECTED_MODEL_PREFIX"* ]]; then
   echo "Serial $SERIAL resolved to $MODEL, expected $EXPECTED_MODEL_PREFIX*" >&2
   exit 6
+fi
+if [[ "$TARGET_DEVICE" == "s22-ultra" && "$MODEL" != "$EXPECTED_MODEL_PREFIX"* ]]; then
+  echo "Serial $SERIAL resolved to $MODEL, expected $EXPECTED_MODEL_PREFIX*" >&2
+  exit 7
 fi
 
 exec "$ADB" -s "$SERIAL" "$@"

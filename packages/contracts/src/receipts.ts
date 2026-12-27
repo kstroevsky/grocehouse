@@ -14,6 +14,14 @@ export const priceBasisSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("volume"), paid: moneySchema, quantity: quantitySchema }),
 ]);
 
+const sourceRegionSchema = z.object({
+  page: z.number().int().nonnegative(),
+  x: z.number().min(0).max(1),
+  y: z.number().min(0).max(1),
+  width: z.number().positive().max(1),
+  height: z.number().positive().max(1),
+});
+
 export const receiptLineCandidateSchema = z.object({
   id: z.string().min(1),
   sequence: z.number().int().nonnegative(),
@@ -24,6 +32,7 @@ export const receiptLineCandidateSchema = z.object({
   packageQuantity: quantitySchema.optional(),
   explicitCount: z.number().positive().optional(),
   priceBasis: priceBasisSchema.optional(),
+  sourceRegion: sourceRegionSchema.extend({ price: sourceRegionSchema.optional() }).optional(),
   productId: z.string().min(1).optional(),
   productResolution: z.enum([
     "retailer_alias",
@@ -132,7 +141,24 @@ export const resolveDuplicateReviewRequestSchema = z.object({
 
 export type ResolveDuplicateReviewRequest = z.infer<typeof resolveDuplicateReviewRequestSchema>;
 
+export const receiptPriceCheckCommandSchema = z.object({
+  draftId: z.string().min(1),
+  reviewRevision: z.number().int().nonnegative(),
+  role: z.enum(["stock", "deposit"]),
+  paidMinor: z.number().int().positive(),
+  lineIds: z.array(z.string().min(1)).min(2).max(6)
+    .refine((ids) => new Set(ids).size === ids.length, "Duplicate receipt row"),
+}).strict();
+
+export type ReceiptPriceCheckCommand = z.infer<typeof receiptPriceCheckCommandSchema>;
+
+export const receiptPriceCheckRequestSchema = receiptPriceCheckCommandSchema.omit({ draftId: true }).extend({
+  operationId: z.string().min(8),
+  eventAt: z.string().datetime().optional(),
+});
+
 export const updateDraftLineRequestSchema = z.object({
+  reviewedRole: z.enum(["stock", "deposit"]).optional(),
   paidMinor: z.number().int(),
   textEntryCharacters: z.number().int().nonnegative().max(64).optional(),
   ...receiptReviewMutationGuardShape,
@@ -141,6 +167,7 @@ export const updateDraftLineRequestSchema = z.object({
   { message: "operationId and reviewRevision must be provided together", path: ["operationId"] },
 );
 
+export type ReviewedReceiptRole = NonNullable<z.infer<typeof updateDraftLineRequestSchema>["reviewedRole"]>;
 export type UpdateDraftLineRequest = z.infer<typeof updateDraftLineRequestSchema>;
 
 const correctedReceiptQuantitySchema = quantitySchema.refine(({ value, unit }) =>
@@ -148,6 +175,7 @@ const correctedReceiptQuantitySchema = quantitySchema.refine(({ value, unit }) =
   "Quantity must be bounded and pieces must be whole numbers");
 
 const receiptLineQuantityCorrectionObject = z.object({
+  verifiedPaidMinor: z.number().int().positive().optional(),
   acquisitionQuantity: correctedReceiptQuantitySchema,
   packageQuantity: correctedReceiptQuantitySchema.nullable(),
 }).strict();
@@ -156,14 +184,18 @@ const validPackageQuantity = ({ acquisitionQuantity, packageQuantity }: z.infer<
   acquisitionQuantity.unit === "piece" || packageQuantity === null;
 const packageQuantityIssue = { message: "A measured total cannot also specify a package size", path: ["packageQuantity"] };
 
-export const receiptLineQuantityCorrectionSchema = receiptLineQuantityCorrectionObject.refine(validPackageQuantity, packageQuantityIssue);
+const validSingleItem = ({ verifiedPaidMinor, acquisitionQuantity, packageQuantity }: z.infer<typeof receiptLineQuantityCorrectionObject>) =>
+  verifiedPaidMinor === undefined || (acquisitionQuantity.unit === "piece" && acquisitionQuantity.value === 1 && packageQuantity === null);
+const singleItemIssue = { message: "Price verification requires one item without a package size", path: ["verifiedPaidMinor"] };
+
+export const receiptLineQuantityCorrectionSchema = receiptLineQuantityCorrectionObject.refine(validPackageQuantity, packageQuantityIssue).refine(validSingleItem, singleItemIssue);
 export type ReceiptLineQuantityCorrection = z.infer<typeof receiptLineQuantityCorrectionSchema>;
 
 export const receiptLineQuantityCommandSchema = receiptLineQuantityCorrectionObject.extend({
   draftId: z.string().min(1),
   lineId: z.string().min(1),
   reviewRevision: z.number().int().nonnegative(),
-}).refine(validPackageQuantity, packageQuantityIssue);
+}).refine(validPackageQuantity, packageQuantityIssue).refine(validSingleItem, singleItemIssue);
 
 export type ReceiptLineQuantityCommand = z.infer<typeof receiptLineQuantityCommandSchema>;
 
@@ -171,7 +203,7 @@ export const updateDraftLineQuantityRequestSchema = receiptLineQuantityCorrectio
   operationId: z.string().min(8),
   reviewRevision: z.number().int().nonnegative(),
   eventAt: z.string().datetime().optional(),
-}).refine(validPackageQuantity, packageQuantityIssue);
+}).refine(validPackageQuantity, packageQuantityIssue).refine(validSingleItem, singleItemIssue);
 
 export const updateDraftPrintedTotalRequestSchema = z.object({
   printedTotalMinor: z.number().int().nonnegative(),
@@ -273,13 +305,7 @@ export const receiptRecoveryCandidateRequestSchema = z.object({
   barcode: z.string().trim().min(1).max(64).optional(),
   packQuantity: quantitySchema.optional(),
   productId: z.string().min(1).optional(),
-  sourceRegion: z.object({
-    page: z.number().int().nonnegative(),
-    x: z.number().min(0).max(1),
-    y: z.number().min(0).max(1),
-    width: z.number().positive().max(1),
-    height: z.number().positive().max(1),
-  }).optional(),
+  sourceRegion: sourceRegionSchema.optional(),
   confidence: z.number().min(0).max(1).optional(),
 });
 

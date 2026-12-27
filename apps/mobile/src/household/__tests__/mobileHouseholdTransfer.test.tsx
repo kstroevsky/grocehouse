@@ -1,6 +1,8 @@
+import { createNativeReceiptSubmission } from "../../receipts/intake/createNativeReceiptSubmission";
+import { serializeOutboxPayload } from "../../offline/outbox";
 import { Buffer } from "node:buffer";
 import { createHash } from "node:crypto";
-import { matchesAcceptedReceiptSource } from "../../receipts/intake/receiptSource";
+import { matchesAcceptedReceiptSource, normalizeReceiptImageSource } from "../../receipts/intake/receiptSource";
 import * as ExpoFileSystem from "expo-file-system";
 import { NativeModules } from "react-native";
 import {
@@ -331,7 +333,7 @@ function mediaTransferPendingState() {
 
 function mediaObject(
   operationId: string,
-  kind: "receipt_draft_create" | "receipt_recovery_photo_upload" | "receipt_manual_intake_recover",
+  kind: "receipt_native_create" | "receipt_draft_create" | "receipt_recovery_photo_upload" | "receipt_manual_intake_recover",
   bytesBase64: string,
 ) {
   const bytes = Buffer.from(bytesBase64, "base64");
@@ -588,6 +590,25 @@ test("failed pending export upload cleans its temporary input and preserves orig
   expect([...fileSystem.__files.keys()].some((candidate) => candidate.includes("household-transfer-exports"))).toBe(false);
 });
 
+test("a size rejection releases the stale export snapshot while keeping the pending photo", async () => {
+  const checkStaged = prepareStagedExport();
+  const operation = mediaTransferPendingState().operations[0]!;
+  const uri = JSON.parse(operation.payloadJson).uri as string;
+  const bytes = Uint8Array.from([7, 8, 9]);
+  fileSystem.__files.set(uri, bytes);
+  pickDirectory.mockResolvedValueOnce(new ExpoFileSystem.Directory("file:///exports"));
+  const onAttemptChange = jest.fn(async (_attempt: HouseholdTransferImportAttempt | null) => {});
+  const rejected = new ApiRequestError("This backup exceeds the 128 MiB transfer limit.", 413);
+  finalizeExportInput.mockRejectedValueOnce(rejected);
+
+  await expect(exportHouseholdTransferArchive([operation], { previousAttempt: null, onAttemptChange }))
+    .rejects.toBe(rejected);
+  expect(onAttemptChange).toHaveBeenLastCalledWith(null);
+  expect(checkStaged().pendingOperations).toEqual([operation]);
+  expect(fileSystem.__files.get(uri)).toEqual(bytes);
+  expect(fetchExportChunk).not.toHaveBeenCalled();
+});
+
 test("interrupted media export resumes retained input and skips already uploaded chunks", async () => {
   prepareStagedExport();
   const operation = mediaTransferPendingState().operations[0]!;
@@ -746,10 +767,16 @@ test("pending manual purchase transfers its exact evidence without requiring rec
   expect([...fileSystem.__files.keys()].some(uri => uri.includes("receipt-sources"))).toBe(false);
 });
 
-test("pending manual recovery transfers its evidence and retained source into the destination receipt directory", async () => {
+test.each(["receipt_manual_intake_recover", "receipt_native_create"] as const)(
+  "%s transfers its evidence and retained source into the destination receipt directory", async (kind) => {
   const stagedInput = prepareStagedExport();
   const sessionId = "receipt-session-transfer";
-  const operationId = `receipt-manual-recovery:${sessionId}`;
+  const sourceHash = createHash("sha256").update(Buffer.from([7, 8, 9])).digest("hex");
+  // The staged archive uses the harness digest. Its nested receipt has real bytes.
+  jest.mocked(createSha256Digest)
+    .mockReturnValueOnce({ update: jest.fn(), hex: () => digest })
+    .mockReturnValueOnce({ update: jest.fn(), hex: () => sourceHash });
+  const operationId = kind === "receipt_native_create" ? `receipt-draft:${sessionId}` : `receipt-manual-recovery:${sessionId}`;
   const uri = "file:///documents/receipt-sources/manual-recovery-source.jpg";
   const evidence = {
     lines: [{ label: "Apple", paidMinor: 199, quantity: { unit: "piece", value: 1 } }],
@@ -757,19 +784,31 @@ test("pending manual recovery transfers its evidence and retained source into th
     purchasedAt: "2026-11-26T01:10:00.000Z",
     storeName: "Market",
   };
-  const payload = { evidence, originalName: "receipt.jpg", sessionId, uri };
-  const payloadJson = JSON.stringify(payload);
+  const payload = {
+    originalName: "receipt.jpg", sessionId, uri,
+    ...(kind === "receipt_native_create" ? { nativeSubmission: createNativeReceiptSubmission({
+      intakeId: sessionId, purchaseDay: "2026-11-26", sourceSha256: sourceHash,
+      sourceSizeBytes: 3, sourceContentType: "image/jpeg",
+      native: {
+        engine: "mlkit-latin-bundled", imageWidth: 100, imageHeight: 100,
+        rotationDegrees: 0, coordinateSystem: "mlkit-image-pixels",
+        lines: [{ id: "one", text: "Apple", confidence: 0, corners: null,
+          bounds: { left: 0, top: 10, right: 40, bottom: 20 }, elements: [] }],
+      },
+    }) } : { evidence }),
+  };
+  const { payloadJson } = serializeOutboxPayload(payload);
   const pendingState = {
     ...transferPendingState(),
     operations: [{
       ...transferPendingState().operations[0]!,
       operationId,
-      kind: "receipt_manual_intake_recover",
+      kind,
       payloadJson,
       payloadHash: pendingPayloadDigest(payloadJson),
     }],
   };
-  const media = mediaObject(operationId, "receipt_manual_intake_recover", "BwgJ");
+  const media = { ...mediaObject(operationId, kind, "BwgJ"), sha256: sourceHash };
   fileSystem.__files.set(uri, Uint8Array.from([7, 8, 9]));
   pickDirectory.mockResolvedValueOnce(new ExpoFileSystem.Directory("file:///exports"));
   finalizeExportInput.mockResolvedValueOnce({
@@ -795,7 +834,7 @@ test("pending manual recovery transfers its evidence and retained source into th
   const restore = jest.fn(async () => {});
   await importHouseholdTransferArchive(attempt, jest.fn(async () => {}), restore);
   const destinationUri = `file:///documents/receipt-sources/transfer-${encodeURIComponent(operationId)}-${pendingMedia[0]!.sha256}.jpg`;
-  const destinationPayloadJson = JSON.stringify({ ...payload, uri: destinationUri });
+  const destinationPayloadJson = serializeOutboxPayload({ ...payload, uri: destinationUri }).payloadJson;
   expect(restore).toHaveBeenCalledWith({
     ...pendingState,
     operations: [{ ...pendingState.operations[0], payloadJson: destinationPayloadJson, payloadHash: pendingPayloadDigest(destinationPayloadJson) }],
@@ -825,9 +864,9 @@ test("new import retains its durable archive when session setup fails and resume
 
   createImport.mockResolvedValueOnce(importStatus("recovered", [0]));
   uploadImportChunk.mockResolvedValueOnce({ index: 0, sizeBytes: 3, sha256: digest });
-  finalizeImport.mockResolvedValueOnce({ insertedRecords: 1, existingRecords: 0 });
+  finalizeImport.mockResolvedValueOnce({ insertedRecords: 1, existingRecords: 0, legacyStocktakeEvidenceMissing: true });
   await expect(importHouseholdTransferArchive(attempt, onAttemptChange)).resolves.toEqual({
-    insertedRecords: 1, existingRecords: 0,
+    insertedRecords: 1, existingRecords: 0, legacyStocktakeEvidenceMissing: true,
   });
   expect(pickFile).toHaveBeenCalledTimes(1);
   expect(fetchImport).not.toHaveBeenCalled();
@@ -1420,4 +1459,15 @@ test("accepted receipt provenance checks real bytes across chunk boundaries", ()
   expect(matchesAcceptedReceiptSource(uri, source)).toBe(false);
   fileSystem.__files.delete(uri);
   expect(matchesAcceptedReceiptSource(uri, source)).toBe(false);
+});
+
+test.each([
+  ["png", [137, 80, 78, 71, 13, 10, 26, 10]],
+  ["jpg", [255, 216, 255, 224]],
+] as const)("native intake preserves %s bytes based on signature", async (_, signature) => {
+  const source = { uri: "file:///picked", originalName: "receipt.bin" };
+  const bytes = Uint8Array.from([...signature, ...new Array(64).fill(0)]);
+  fileSystem.__files.set(source.uri, bytes);
+  await expect(normalizeReceiptImageSource(source, true)).resolves.toEqual(source);
+  expect(fileSystem.__files.get(source.uri)).toEqual(bytes);
 });

@@ -1,4 +1,4 @@
-import { parseShoppingCommand, parsePreparationCommand, receiptLineQuantityCommandSchema, receiptPurchaseDateCommandSchema } from "@groceries/contracts";
+import { printedLabelCommandSchema, receiptPriceCheckCommandSchema, nativeReceiptCommandSchema, parseShoppingCommand, parsePreparationCommand, receiptLineQuantityCommandSchema, receiptPurchaseDateCommandSchema } from "@groceries/contracts";
 import type { SQLiteDatabase } from "expo-sqlite";
 import type { AccessContext } from "../household/accessContext";
 import {
@@ -42,11 +42,13 @@ const TRANSFERABLE_OUTBOX_KINDS = new Set([
   "preparation_command",
   "shopping_command",
   "receipt_draft_create",
+  "receipt_native_create",
   "receipt_manual_draft_create",
   "receipt_manual_intake_recover",
   "confirm_purchase",
   "receipt_duplicate_review",
   "receipt_line_amount",
+  "receipt_price_check",
   "receipt_line_quantity",
   "receipt_printed_total",
   "receipt_purchase_date",
@@ -68,6 +70,7 @@ const TRANSFERABLE_OUTBOX_KINDS = new Set([
   "undo_movement",
   "open_lot",
   "printed_expiry",
+  "printed_label",
   "freshness_assessment",
 ]);
 
@@ -92,6 +95,21 @@ function validateTransferOperation(operation: HouseholdTransferPendingOperation)
     parsed = JSON.parse(operation.payloadJson);
   } catch {
     throw new Error(`Pending operation ${operation.operationId} has invalid payload JSON`);
+  }
+  if (operation.kind === "printed_label" && !printedLabelCommandSchema.safeParse(parsed).success) {
+    throw new Error("Invalid pending printed label review");
+  }
+  if (operation.kind === "receipt_native_create") {
+    const command = nativeReceiptCommandSchema.safeParse(parsed);
+    if (!command.success || operation.operationId !== `receipt-draft:${command.data.sessionId}`) {
+      throw new Error("Invalid pending native receipt evidence");
+    }
+  }
+  if (operation.kind === "receipt_draft_create" && parsed && Object.hasOwn(parsed, "nativeSubmission")) {
+    throw new Error("Image-only receipt cannot contain native evidence");
+  }
+  if (operation.kind === "receipt_price_check" && !receiptPriceCheckCommandSchema.safeParse(parsed).success) {
+    throw new Error("Invalid pending receipt price check");
   }
   if (operation.kind === "receipt_line_quantity" && !receiptLineQuantityCommandSchema.safeParse(parsed).success) {
     throw new Error(`Pending operation ${operation.operationId} has invalid quantity correction`);
@@ -140,7 +158,7 @@ function transferredReceiptSession(operation: HouseholdTransferPendingOperation)
     return { operationId: operation.operationId, sessionId: payload.sessionId, uri: payload.uri,
       originalName: payload.originalName, updatedAt: operation.createdAt };
   }
-  if (operation.kind !== "receipt_draft_create") return null;
+  if (operation.kind !== "receipt_draft_create" && operation.kind !== "receipt_native_create") return null;
   const payload = JSON.parse(operation.payloadJson) as Partial<ReceiptDraftCreatePayload>;
   if (
     typeof payload.sessionId !== "string"
@@ -345,6 +363,9 @@ export async function enqueueOperation(
   const serialized = serializeOutboxPayload(args.payload);
   const createdAt = new Date().toISOString();
   const now = args.eventAt ?? createdAt;
+  if (args.kind === "printed_label" && !printedLabelCommandSchema.safeParse(args.payload).success) {
+    throw new Error("Invalid printed label review");
+  }
   if (args.kind === "preparation_command" && !parsePreparationCommand(args.payload, args.operationId, now)) {
     throw new Error("Invalid preparation command");
   }
@@ -364,7 +385,7 @@ export async function enqueueOperation(
     AND NOT EXISTS (
       SELECT 1 FROM outbox_items
        WHERE household_id=? AND member_id=?
-         AND kind IN ('receipt_duplicate_review', 'receipt_line_amount', 'receipt_line_quantity',
+         AND kind IN ('receipt_duplicate_review', 'receipt_line_amount', 'receipt_price_check', 'receipt_line_quantity',
            'receipt_printed_total', 'receipt_product_resolution', 'receipt_barcode_lookup',
            'receipt_external_product_choose', 'receipt_recovery_assignment', 'receipt_recovery_rejection',
            'receipt_recovery_photo_upload')
@@ -375,7 +396,7 @@ export async function enqueueOperation(
     `INSERT INTO outbox_items(
       household_id,member_id,operation_id,kind,payload_json,payload_hash,event_at,state,attempts,last_error,created_at
     ) SELECT ?,?,?,?,?,?,?,'pending',0,NULL,?
-       WHERE (? <> 'receipt_draft_create' OR (
+       WHERE (? NOT IN ('receipt_draft_create','receipt_native_create') OR (
          NOT EXISTS (SELECT 1 FROM outbox_items WHERE household_id=? AND member_id=? AND operation_id='receipt-manual-recovery:' || substr(?, 15))
          AND NOT EXISTS (SELECT 1 FROM receipt_sessions WHERE household_id=? AND member_id=? AND id=substr(?, 15) AND server_draft_id IS NOT NULL)
        ))${confirmationGuard}${commandGuard}`,
@@ -557,10 +578,15 @@ export async function discardFailedOperation(
   db: SQLiteDatabase,
   access: AccessContext,
   operationId: string,
+  expected?: Pick<OutboxRow, "kind" | "payload_hash" | "attempts">,
 ): Promise<void> {
   await db.withExclusiveTransactionAsync(async (transaction) => {
     const row = await outboxOperation(transaction, access, operationId);
     if (!row || row.state !== "failed") throw new Error(`Failed operation ${operationId} is no longer available for recovery`);
+    if (row.kind === "confirm_purchase") throw new Error("Use receipt confirmation recovery for this change.");
+    if (expected && (row.kind !== expected.kind || row.payload_hash !== expected.payload_hash || row.attempts !== expected.attempts)) {
+      throw new Error("The queued operation was updated. Review it again before discarding.");
+    }
     if (row.kind === "receipt_manual_intake_recover") {
       // A malformed local command can be discarded, but the original intake
       // must remain recoverable in case a previous request committed remotely.

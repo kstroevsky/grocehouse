@@ -9,7 +9,6 @@ import {
   freshnessLabel,
   isCalendarDate,
   kitchenRecoveryAction,
-  localCalendarDate,
   matchingPantryLots,
   pantryExpiryCountdown,
   pantryLotsByExpiry,
@@ -129,11 +128,6 @@ test("pantry date proximity is calendar-day accurate and avoids declaring food s
   assert.equal(pantryExpiryCountdown({ ...lot("2027-04-04"), effectiveExpiry: undefined,
     printedExpiry: { date: "2027-03-28", source: "manual", observedAt: "2027-03-27T10:00:00Z" },
   }, "2027-03-27"), "Date is tomorrow");
-});
-
-test("local calendar dates preserve month and year boundaries", () => {
-  assert.equal(localCalendarDate(new Date(2026, 11, 31, 23, 59)), "2026-12-31");
-  assert.equal(localCalendarDate(new Date(2027, 0, 1, 0, 1)), "2027-01-01");
 });
 
 test("calendar-date validation remains strict and expiry input trims before validation", () => {

@@ -1,8 +1,10 @@
+import { invalidReviewReferences, reviewColumns, reviewTables, validateStocktakeReview, type ReviewTable } from "./stocktakeTransfer.js";
 import type { Database, DatabaseSession } from "../db/client.js";
 import { LEGACY_HOUSEHOLD_ID, LEGACY_MEMBER_ID } from "./accessContext.js";
 import type { ReceiptMediaStore } from "../receipts/receiptMediaStore.js";
 import { canonicalJson } from "../canonicalJson.js";
 import {
+  backupFieldOwner,
   HOUSEHOLD_BACKUP_TABLES,
   type HouseholdBackupRow,
   type HouseholdBackupTable,
@@ -34,11 +36,16 @@ export interface HouseholdBackupImportResult {
 }
 
 export interface HouseholdTransferImportResult extends HouseholdBackupImportResult {
+  legacyStocktakeEvidenceMissing?: true;
   insertedByTable: HouseholdBackupImportResult["insertedByTable"] & {
     stocktake_observations: number;
+    stocktake_photo_proposals: number;
+    stocktake_found_items: number;
   };
   existingByTable: HouseholdBackupImportResult["existingByTable"] & {
     stocktake_observations: number;
+    stocktake_photo_proposals: number;
+    stocktake_found_items: number;
   };
 }
 
@@ -278,13 +285,17 @@ async function existingRow(
 ): Promise<HouseholdBackupRow | undefined> {
   const schema = HOUSEHOLD_BACKUP_V1_TABLE_SCHEMAS[table];
   const where = schema.primaryKey.map((column, index) => `${quoteIdentifier(column)}=$${index + 1}`).join(" AND ");
-  const columns = schema.columns.map(quoteIdentifier).join(",");
+  const columns = (table === "enrichment_fields" ? [...schema.columns, "household_id"] : schema.columns).map(quoteIdentifier).join(",");
   const result = await db.query<{ data: HouseholdBackupRow }>(
     `SELECT to_jsonb(existing_v1) AS data
        FROM (SELECT ${columns} FROM ${quoteIdentifier(table)} WHERE ${where}) existing_v1`,
     primaryKeyValues(table, row),
   );
-  return result.rows[0]?.data;
+  const existing = result.rows[0]?.data;
+  if (table === "enrichment_fields" && existing?.provider === "manual" && existing.household_id === null) {
+    existing.household_id = existing.provider_record_id;
+  }
+  return existing;
 }
 
 async function insertRow(
@@ -293,7 +304,8 @@ async function insertRow(
   row: HouseholdBackupRow,
   liveSchema: LiveTableSchema,
 ): Promise<void> {
-  const columns = HOUSEHOLD_BACKUP_V1_TABLE_SCHEMAS[table].columns;
+  const frozen = HOUSEHOLD_BACKUP_V1_TABLE_SCHEMAS[table].columns;
+  const columns = table === "enrichment_fields" ? [...frozen, "household_id"] : frozen;
   const placeholders = columns.map((column, index) => {
     const type = liveSchema.columnTypes.get(column);
     return type === "json" || type === "jsonb"
@@ -475,12 +487,14 @@ async function importHouseholdBackupTransaction(
           throw new HouseholdBackupSchemaError(`Backup ${table} contains a duplicate primary key`);
         }
         seenPrimaryKeys.add(key);
+        const restored = table === "enrichment_fields"
+          ? { ...row, household_id: backupFieldOwner(row, backup.householdId) } : row;
         const existing = await existingRow(tx, table, row);
         if (!existing) {
-          missingRows.push(row);
+          missingRows.push(restored);
           continue;
         }
-        if (canonicalJson(existing) !== canonicalJson(row)) {
+        if (canonicalJson(existing) !== canonicalJson(restored)) {
           throw new HouseholdBackupImportConflictError(
             `Backup ${table} conflicts with existing ${primaryKeyLabel(table, row)}`,
           );
@@ -488,6 +502,23 @@ async function importHouseholdBackupTransaction(
         existingByTable[table] += 1;
       }
       missing.set(table, missingRows);
+    }
+
+    // Check both the incoming set and other IDs already in the catalog.
+    const codes = missing.get("products")?.flatMap(row => typeof row.barcode === "string" ? [row.barcode] : []);
+    if (codes?.length) {
+      const conflicts = await tx.query(`
+        WITH incoming AS (
+          SELECT code, product_global_gtin(code) AS gtin FROM unnest($1::text[]) AS code
+        )
+        SELECT 1 FROM incoming i
+        WHERE EXISTS (SELECT 1 FROM products p WHERE p.barcode=i.code OR product_global_gtin(p.barcode)=i.gtin)
+        UNION ALL
+        SELECT 1 FROM incoming GROUP BY gtin, CASE WHEN gtin IS NULL THEN code END HAVING count(*) > 1
+        LIMIT 1`, [codes]);
+      if (conflicts.rows.length) {
+        throw new HouseholdBackupImportConflictError("Different product IDs share a barcode. Review before importing.");
+      }
     }
 
     // Confirmed receipt candidates reference operation intents. Preserve the
@@ -520,12 +551,43 @@ export async function importHouseholdBackup(db: Database, backup: HouseholdBacku
   });
 }
 
+async function importReviewRows(tx: DatabaseSession, table: ReviewTable, rows: HouseholdBackupRow[]) {
+  const columns = reviewColumns[table].join(",");
+  const input = `jsonb_populate_recordset(NULL::${table}, $1::jsonb)`;
+  const same = reviewColumns[table].map(column => `stored.${column} IS NOT DISTINCT FROM src.${column}`).join(" AND ");
+  const identity = table === "stocktake_found_items"
+    ? "stored.id=src.id"
+    : "stored.session_id=src.session_id AND stored.proposal_id=src.proposal_id";
+  let inserted = 0;
+  for (let start = 0; start < rows.length; start += 64) {
+    const batch = rows.slice(start, start + 64);
+    const params = [JSON.stringify(batch)];
+    const result = await tx.query(
+      `INSERT INTO ${table} (${columns}) SELECT ${columns} FROM ${input} ON CONFLICT DO NOTHING RETURNING 1`,
+      params,
+    );
+    inserted += result.rows.length;
+    if (result.rows.length === batch.length) continue;
+    // A conflict may be on an alternate active-item key. Only exact replays are safe.
+    const conflict = await tx.query(
+      `SELECT 1 FROM ${input} src WHERE NOT EXISTS (
+         SELECT 1 FROM ${table} stored WHERE ${identity} AND ${same}
+       ) LIMIT 1`, params,
+    );
+    if (conflict.rows.length) throw new HouseholdBackupImportConflictError(`Backup ${table} conflicts with existing review`);
+  }
+  return inserted;
+}
+
 export async function importHouseholdTransferBackup(
   db: Database,
   mediaStore: ReceiptMediaStore,
   backup: HouseholdTransferBackup,
   archive?: HouseholdTransferImportReader,
 ): Promise<HouseholdTransferImportResult> {
+  const review = backup.formatVersion === 6
+    ? validateStocktakeReview(backup.householdId, backup.tables, backup.recordCounts)
+    : { stocktake_photo_proposals: [], stocktake_found_items: [] };
   const logical = householdTransferLogicalBackup(backup);
   const stocktakeObservations = householdTransferStocktakeObservations(backup);
   // Validate all objects before external writes. Content-addressed media may be
@@ -551,21 +613,28 @@ export async function importHouseholdTransferBackup(
   return db.transaction(async (tx) => {
     await tx.exec("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE");
     await tx.query("SELECT id FROM households WHERE id=$1 FOR UPDATE", [logical.householdId]);
-    let observationCounts = { inserted: 0, existing: 0 };
-    const baseResult = await importHouseholdBackupTransaction(tx, logical, async () => {
-      observationCounts = await importStocktakeObservations(tx, stocktakeObservations);
+    const inserted = { stocktake_observations: 0, stocktake_photo_proposals: 0, stocktake_found_items: 0 };
+    const existing = { ...inserted };
+    const base = await importHouseholdBackupTransaction(tx, logical, async () => {
+      const observations = await importStocktakeObservations(tx, stocktakeObservations);
+      inserted.stocktake_observations = observations.inserted;
+      existing.stocktake_observations = observations.existing;
+      for (const table of reviewTables) {
+        inserted[table] = await importReviewRows(tx, table, review[table]);
+        existing[table] = review[table].length - inserted[table];
+      }
+      if (backup.formatVersion === 6 && logical.tables.stocktake_sessions.length
+        && await invalidReviewReferences(tx, logical.householdId, logical.tables.stocktake_sessions.map(row => row.id))) {
+        throw new HouseholdBackupImportConflictError("Backup conflicts with existing stocktake evidence");
+      }
     });
     return {
-      insertedRecords: baseResult.insertedRecords + observationCounts.inserted,
-      existingRecords: baseResult.existingRecords + observationCounts.existing,
-      insertedByTable: {
-        ...baseResult.insertedByTable,
-        stocktake_observations: observationCounts.inserted,
-      },
-      existingByTable: {
-        ...baseResult.existingByTable,
-        stocktake_observations: observationCounts.existing,
-      },
+      ...(backup.formatVersion < 6 && logical.tables.stocktake_sessions.length
+        ? { legacyStocktakeEvidenceMissing: true as const } : {}),
+      insertedRecords: base.insertedRecords + Object.values(inserted).reduce((a, b) => a + b),
+      existingRecords: base.existingRecords + Object.values(existing).reduce((a, b) => a + b),
+      insertedByTable: { ...base.insertedByTable, ...inserted },
+      existingByTable: { ...base.existingByTable, ...existing },
     };
   });
 }

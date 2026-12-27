@@ -1,13 +1,14 @@
-import type { ReceiptDraft } from "@groceries/domain";
+import { productPackageSignature } from "../products/productAliases.js";
+import { packageDeclarations, parsePackageLabel, type Quantity, type ReceiptDraft } from "@groceries/domain";
 import { operationStorageId } from "../household/accessContext.js";
 import type { Database, DatabaseSession } from "../db/client.js";
 import { lockOperationKey, payloadHash, readExistingOperation } from "../operationIntents.js";
 import {
-  lookupExactOpenFoodFactsProduct,
+  fetchCatalogCandidate,
   loadProductDetail,
   persistOpenFoodFactsProduct,
 } from "../products/productCatalog.js";
-import { normalizeGtin } from "../products/productData.js";
+import { globalGtin, normalizeGtin, ProductIdentityError } from "../products/productData.js";
 import { loadDraft } from "./receiptDraftPersistence.js";
 
 function apiError(statusCode: number, message: string): Error & { statusCode: number } {
@@ -19,8 +20,11 @@ interface UnresolvedProductLineRow extends Record<string, unknown> {
   status: string;
   confirmation_state: "pending" | "confirmed";
   store_name: string;
+  raw_text: string;
   role: string;
   product_id: string | null;
+  package_quantity: number | string | null;
+  package_unit: Quantity["unit"] | null;
 }
 
 export function isProvisionalProductId(productId: string | null | undefined): boolean {
@@ -41,7 +45,7 @@ export async function requireUnresolvedProductLine(
   if (draft.rows[0].status === "confirmed") throw apiError(409, "Confirmed receipt lines cannot be changed");
 
   const result = await tx.query<UnresolvedProductLineRow>(
-    `SELECT l.id, d.status, l.confirmation_state, d.store_name, l.role, l.product_id
+    `SELECT l.id, d.status, l.confirmation_state, d.store_name, l.raw_text, l.role, l.product_id, l.package_quantity, l.package_unit
        FROM receipt_line_candidates l
        JOIN receipt_drafts d ON d.id=l.draft_id
       WHERE d.id=$1 AND d.household_id=$2 AND l.id=$3`,
@@ -140,10 +144,17 @@ export async function resolveDraftLineWithBarcode(
     });
   }
 
-  let lookup: Awaited<ReturnType<typeof lookupExactOpenFoodFactsProduct>>;
+  // Check scope after replaying any already-committed operation.
   try {
-    lookup = await lookupExactOpenFoodFactsProduct(db, barcode);
+    barcode = globalGtin(barcode);
   } catch (error) {
+    throw apiError(422, error instanceof Error ? error.message : "Check the package manually.");
+  }
+  let lookup: Awaited<ReturnType<typeof fetchCatalogCandidate>>;
+  try {
+    lookup = await fetchCatalogCandidate(db, barcode);
+  } catch (error) {
+    if (error instanceof ProductIdentityError) throw error;
     throw apiError(502, error instanceof Error ? error.message : "Open Food Facts lookup failed");
   }
 
@@ -178,7 +189,25 @@ export async function resolveDraftLineWithBarcode(
       }
     }
 
-    await requireUnresolvedProductLine(tx, householdId, draftId, lineId);
+    const line = await requireUnresolvedProductLine(tx, householdId, draftId, lineId);
+    if (lookup.product) {
+      const expected = line.package_unit && line.package_quantity != null
+        ? productPackageSignature({ value: Number(line.package_quantity), unit: line.package_unit }) : "";
+      const actual = productPackageSignature(lookup.product.packageQuantity);
+      const receiptPack = parsePackageLabel(line.raw_text, "receipt");
+      const catalogPack = packageDeclarations(lookup.product.quantityText ?? "").net;
+      // A corrected total supersedes printed evidence. A plain total alone
+      // does not establish that the package contains exactly one item.
+      const conflictingCounts = receiptPack?.count && catalogPack?.count
+        && productPackageSignature(receiptPack.total) === expected && receiptPack.count !== catalogPack.count;
+      if (expected && actual && (expected !== actual || conflictingCounts)) {
+        throw apiError(409, "The catalog package differs from the receipt. Check the quantity or select a product manually.");
+      }
+      const markets = lookup.product.marketTags;
+      if (source === "barcode" && markets?.length && !markets.includes("en:germany")) {
+        throw apiError(409, "German market unconfirmed. Verify the package and explicitly choose the product from search.");
+      }
+    }
     if (guard) {
       await tx.query(
         `INSERT INTO operation_intents
@@ -205,7 +234,7 @@ export async function resolveDraftLineWithBarcode(
 
     let product: Awaited<ReturnType<typeof loadProductDetail>> | undefined;
     if (lookup.product) {
-      const persisted = await persistOpenFoodFactsProduct(tx, lookup.product);
+      const persisted = await persistOpenFoodFactsProduct(tx, lookup.product, lookup.fetchedAt);
       await tx.query(
         `UPDATE receipt_line_candidates
             SET product_id=$1, product_resolution=$2

@@ -1,9 +1,6 @@
-import { convertQuantity, normalizeQuantity, type ConversionStatus, type PriceBasis } from "@groceries/domain";
+import { normalizeQuantity, type ConversionStatus, type PriceBasis } from "@groceries/domain";
 import type { DatabaseSession } from "../db/client.js";
-import {
-  loadEffectiveEnrichmentFields,
-  type EffectiveEnrichmentFieldRow,
-} from "../products/effectiveEnrichment.js";
+import { NUTRIENTS, loadNutrition, nutritionContribution } from "../products/nutritionEvidence.js";
 import { loadProductConversionSettings } from "../products/productConversions.js";
 
 type StockUnit = "piece" | "g" | "ml";
@@ -52,37 +49,9 @@ export interface PreparationEvidenceSnapshot {
   };
 }
 
-export const NUTRIENTS: ReadonlyArray<{
-  key: NutritionKey;
-  unit: "kcal" | "g";
-  aliases: readonly string[];
-}> = [
-  { key: "energyKcal", unit: "kcal", aliases: ["energy-kcal_100g", "energy_kcal_100g"] },
-  { key: "proteinG", unit: "g", aliases: ["proteins_100g", "protein_100g"] },
-  { key: "fatG", unit: "g", aliases: ["fat_100g"] },
-  { key: "carbohydrateG", unit: "g", aliases: ["carbohydrates_100g", "carbohydrate_100g"] },
-];
-
 function jsonValue<T>(value: T | string | null): T | null {
   if (value === null) return null;
   return typeof value === "string" ? JSON.parse(value) as T : value;
-}
-
-function finiteNumber(value: unknown): number | undefined {
-  if (typeof value === "number" && Number.isFinite(value)) return value;
-  if (typeof value === "string" && value.trim()) {
-    const parsed = Number(value);
-    if (Number.isFinite(parsed)) return parsed;
-  }
-  return undefined;
-}
-
-function nutrientValue(nutriments: Record<string, unknown>, aliases: readonly string[]): number | undefined {
-  for (const alias of aliases) {
-    const value = finiteNumber(nutriments[alias]);
-    if (value !== undefined) return value;
-  }
-  return undefined;
 }
 
 function combineStatus(a: ConversionStatus, b: ConversionStatus): ConversionStatus {
@@ -177,7 +146,7 @@ export async function buildPreparationEvidenceSnapshot(
 ): Promise<PreparationEvidenceSnapshot> {
   const lots = await loadEvidenceLots(db, householdId, inputs.map((input) => input.lotId));
   const productIds = [...new Set(inputs.map((input) => lots.get(input.lotId)?.product_id).filter((id): id is string => Boolean(id)))];
-  const nutrimentFields = await loadEffectiveEnrichmentFields(db, householdId, productIds, "nutriments");
+  const nutrimentFields = await loadNutrition(db, householdId, productIds);
 
   const costInputs: Array<Record<string, unknown>> = [];
   const nutritionInputs: Array<Record<string, unknown>> = [];
@@ -192,54 +161,33 @@ export async function buildPreparationEvidenceSnapshot(
     costInputs.push(cost);
     if (cost.status !== "exact") allCostsKnown = false;
 
-    const field: EffectiveEnrichmentFieldRow | undefined = nutrimentFields.get(lot.product_id);
-    const fieldValue = field?.value_json;
-    const nutriments = typeof fieldValue === "string"
-      || (fieldValue !== null && typeof fieldValue === "object" && !Array.isArray(fieldValue))
-      ? jsonValue<Record<string, unknown>>(fieldValue as Record<string, unknown> | string)
-      : null;
     const settings = await loadProductConversionSettings(db, householdId, lot.product_id);
-    const mass = convertQuantity({ value: input.quantity, unit: input.unit }, "g", settings.edges);
-    const nutrientValues: Record<string, unknown> = {};
-
-    for (const nutrient of NUTRIENTS) {
-      const per100g = nutriments ? nutrientValue(nutriments, nutrient.aliases) : undefined;
-      const known = per100g !== undefined && mass.output !== undefined;
-      const status: ConversionStatus = known ? mass.status : "incomplete";
-      const contribution = known ? per100g * mass.output!.value / 100 : null;
-      nutrientValues[nutrient.key] = {
-        value: contribution,
-        unit: nutrient.unit,
-        status,
-        ...(per100g !== undefined ? { sourcePer100g: per100g } : {}),
-      };
-
+    const { evidence, converted, nutrients } = nutritionContribution(
+      nutrimentFields.get(lot.product_id), { value: input.quantity, unit: input.unit }, settings.edges,
+    );
+    const used = new Set<string>();
+    for (const nutrient of nutrients) {
       const total = totals[nutrient.key];
-      if (contribution !== null) total.knownValue += contribution;
-      total.status = combineStatus(total.status, status);
+      if (nutrient.value !== null) {
+        total.knownValue += nutrient.value;
+        for (const id of nutrient.sourceIds) used.add(id);
+      }
+      total.status = combineStatus(total.status, nutrient.status);
       total.value = total.status === "incomplete" ? null : total.knownValue;
     }
 
+    const basis = {
+      value: converted?.output?.value ?? null, unit: evidence.basisUnit,
+      status: converted?.status ?? "incomplete", path: converted?.path ?? [],
+    };
     nutritionInputs.push({
-      lotId: input.lotId,
-      productId: lot.product_id,
-      quantity: input.quantity,
-      unit: input.unit,
-      massBasis: mass.output
-        ? { value: mass.output.value, unit: mass.output.unit, status: mass.status, path: mass.path }
-        : { value: null, unit: "g", status: "incomplete", path: mass.path },
-      nutrients: nutrientValues,
-      ...(field ? {
-        source: {
-          enrichmentFieldId: field.id,
-          provider: field.provider,
-          providerRecordId: field.provider_record_id,
-          fetchedAt: field.fetched_at instanceof Date ? field.fetched_at.toISOString() : new Date(field.fetched_at).toISOString(),
-          confidence: field.confidence === null ? null : Number(field.confidence),
-          userOverride: field.user_override,
-          basis: { quantity: 100, unit: "g" },
-        },
-      } : { source: null }),
+      ...input, productId: lot.product_id,
+      ...(evidence.basisUnit === "g" ? { massBasis: basis } : { nutritionBasis: basis }),
+      nutrients: Object.fromEntries(nutrients.map(n => [n.key, {
+        ...n, ...(n.per100 !== null && evidence.basisUnit === "g" ? { sourcePer100g: n.per100 } : {}),
+      }])),
+      sources: evidence.sources,
+      source: used.size === 1 ? evidence.sources.find(s => used.has(s.enrichmentFieldId)) : null,
     });
   }
 

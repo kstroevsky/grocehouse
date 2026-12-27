@@ -14,12 +14,5 @@ export function registerTestP1Routes(
   db: Database,
   dependencies: Omit<P1RouteDependencyOverrides, "fixtureReceipts"> = {},
 ) {
-  const routes = createNodeP1RouteDependencies({ ...dependencies, fixtureReceipts: receiptFixtures });
-  // Fixture intake shares the image route group. Tests without an OCR provider
-  // must still register it, but image extraction requires an explicit test double.
-  if (!routes.receiptExtractor && !routes.receiptExtractorIdentity) {
-    routes.receiptExtractor = async () => { throw new Error("Provide a receipt extractor for image intake tests"); };
-    routes.receiptExtractorIdentity = { provider: "test-only", parserVersion: "unconfigured" };
-  }
-  registerP1Routes(app, db, routes);
+  registerP1Routes(app, db, createNodeP1RouteDependencies({ ...dependencies, fixtureReceipts: receiptFixtures }));
 }

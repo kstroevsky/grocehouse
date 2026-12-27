@@ -2,6 +2,7 @@ import {
   createManualReceiptDraftRequestSchema,
   parsePreparationCommand,
   parseShoppingCommand,
+  type ReviewedReceiptRole,
   type ShoppingCommand,
   type PreparationCommand,
   receiptReviewControlPressActionSchema,
@@ -12,8 +13,14 @@ import {
   type StockActionEvidence,
   type CreateManualReceiptDraftRequest,
   type ReceiptReviewControlPressAction,
+  receiptPriceCheckCommandSchema,
+  type ReceiptPriceCheckCommand,
   type ReceiptLineQuantityCommand,
   type ReceiptPurchaseDateCommand,
+  type AndroidReceiptObservationSubmission,
+  nativeReceiptCommandSchema,
+  printedLabelCommandSchema,
+  type PrintedLabelCommand,
 } from "@groceries/contracts";
 import { manualReceiptOperationId, manualReceiptRecoveryOperationId, isManualReceiptSource } from "../localDb/receiptSessionSource";
 import type { StocktakeSession } from "@groceries/domain";
@@ -52,6 +59,7 @@ export interface ReceiptDraftCreatePayload {
   sessionId: string;
   uri: string;
   originalName: string;
+  nativeSubmission?: AndroidReceiptObservationSubmission;
 }
 
 export type ManualReceiptEvidence = Omit<CreateManualReceiptDraftRequest, "operationId">;
@@ -166,6 +174,7 @@ export interface ReceiptDuplicateReviewPayload {
 }
 
 export interface ReceiptLineAmountPayload {
+  reviewedRole?: ReviewedReceiptRole;
   draftId: string;
   lineId: string;
   paidMinor: number;
@@ -245,10 +254,12 @@ export interface ReceiptReviewControlPressPayload {
 
 const RECEIPT_WORK_OUTBOX_KINDS = new Set([
   "receipt_draft_create",
+  "receipt_native_create",
   "receipt_manual_draft_create",
   "receipt_manual_intake_recover",
   "confirm_purchase",
   "receipt_duplicate_review",
+  "receipt_price_check",
   "receipt_line_amount",
   "receipt_line_quantity",
   "receipt_printed_total",
@@ -274,6 +285,7 @@ export type ReplayDispatchResult =
   | { kind: "receipt_manual_draft_create"; result: unknown; payload: ManualReceiptDraftCreatePayload }
   | { kind: "receipt_manual_intake_recover"; result: unknown; payload: ManualReceiptRecoveryPayload }
   | { kind: "receipt_duplicate_review"; result: unknown; payload: ReceiptDuplicateReviewPayload }
+  | { kind: "receipt_price_check"; result: unknown; payload: ReceiptPriceCheckCommand }
   | { kind: "receipt_line_amount"; result: unknown; payload: ReceiptLineAmountPayload }
   | { kind: "receipt_line_quantity"; result: unknown; payload: ReceiptLineQuantityCommand }
   | { kind: "receipt_printed_total"; result: unknown; payload: ReceiptPrintedTotalPayload }
@@ -295,6 +307,7 @@ export type ReplayDispatchResult =
   | { kind: "lot_relocation"; result: unknown; payload: RelocateLotPayload }
   | { kind: "undo_movement"; result: unknown; payload: UndoMovementPayload }
   | { kind: "open_lot"; result: unknown; payload: OpenLotPayload }
+  | { kind: "printed_label"; result: unknown; payload: PrintedLabelCommand }
   | { kind: "printed_expiry"; result: unknown; payload: PrintedExpiryPayload }
   | { kind: "freshness_assessment"; result: unknown; payload: FreshnessAssessmentPayload };
 
@@ -308,6 +321,7 @@ export interface ReplayTransport {
   createManualReceiptDraft(args: CreateManualReceiptDraftRequest): Promise<unknown>;
   recoverFailedReceiptIntake(intakeId: string, args: CreateManualReceiptDraftRequest): Promise<unknown>;
   resolveDuplicateReview(args: ReceiptDuplicateReviewPayload & { operationId: string; eventAt: string }): Promise<unknown>;
+  verifyReceiptPrices(args: ReceiptPriceCheckCommand & { operationId: string; eventAt: string }): Promise<unknown>;
   updateDraftLineAmount(args: ReceiptLineAmountPayload & { operationId: string; eventAt: string }): Promise<unknown>;
   updateDraftLineQuantity(args: ReceiptLineQuantityCommand & { operationId: string; eventAt: string }): Promise<unknown>;
   updateDraftPrintedTotal(args: ReceiptPrintedTotalPayload & { operationId: string; eventAt: string }): Promise<unknown>;
@@ -329,7 +343,7 @@ export interface ReplayTransport {
   relocateLot?(args: RelocateLotPayload & { operationId: string; eventAt: string }): Promise<unknown>;
   undoMovement(args: UndoMovementPayload & { operationId: string; eventAt: string }): Promise<unknown>;
   openLot(args: OpenLotPayload & { operationId: string; eventAt: string }): Promise<unknown>;
-  recordPrintedExpiry(args: PrintedExpiryPayload & { operationId: string; eventAt: string }): Promise<unknown>;
+  recordPrintedExpiry(args: (PrintedExpiryPayload | PrintedLabelCommand) & { operationId: string; eventAt: string }): Promise<unknown>;
   recordFreshnessAssessment(
     args: FreshnessAssessmentPayload & { operationId: string; eventAt: string },
   ): Promise<unknown>;
@@ -518,12 +532,25 @@ export async function dispatchOutboxOperation(
     const result = await transport.recoverFailedReceiptIntake(command.sessionId, { ...command.evidence, operationId: row.operation_id });
     return { kind: "receipt_manual_intake_recover", result, payload: command };
   }
-  if (row.kind === "receipt_draft_create") {
+  if (row.kind === "receipt_draft_create" || row.kind === "receipt_native_create") {
     const command: ReceiptDraftCreatePayload = {
       sessionId: requiredString(payload, "sessionId", row.operation_id),
       uri: requiredString(payload, "uri", row.operation_id),
       originalName: requiredString(payload, "originalName", row.operation_id),
     };
+    if ((row.kind === "receipt_native_create") !== Object.prototype.hasOwnProperty.call(payload, "nativeSubmission")) {
+      throw new InvalidOutboxOperationError("Receipt operation type does not match native OCR evidence");
+    }
+    if (row.kind === "receipt_native_create") {
+      const parsed = nativeReceiptCommandSchema.safeParse(payload);
+      if (!parsed.success || row.operation_id !== `receipt-draft:${command.sessionId}`) {
+        throw new InvalidOutboxOperationError(`Outbox operation ${row.operation_id} has invalid native OCR evidence`);
+      }
+      command.nativeSubmission = parsed.data.nativeSubmission;
+    }
+    if (Object.keys(payload).some((key) => !["sessionId", "uri", "originalName", "nativeSubmission"].includes(key))) {
+      throw new InvalidOutboxOperationError(`Outbox operation ${row.operation_id} has unexpected receipt fields`);
+    }
     const result = await transport.createReceiptDraft({
       ...command,
       operationId: row.operation_id,
@@ -567,13 +594,25 @@ export async function dispatchOutboxOperation(
     return { kind: "receipt_duplicate_review", result, payload: command };
   }
 
+  if (row.kind === "receipt_price_check") {
+    const parsed = receiptPriceCheckCommandSchema.safeParse(payload);
+    if (!parsed.success) throw new InvalidOutboxOperationError("Invalid receipt price check");
+    const result = await transport.verifyReceiptPrices({ ...parsed.data, operationId: row.operation_id, eventAt: row.event_at });
+    return { kind: "receipt_price_check", result, payload: parsed.data };
+  }
+
   if (row.kind === "receipt_line_amount") {
     const paidMinor = requiredNumber(payload, "paidMinor", row.operation_id);
     if (!Number.isInteger(paidMinor)) {
       throw new InvalidOutboxOperationError(`Outbox operation ${row.operation_id} has invalid paidMinor`);
     }
     const textEntryCharacters = optionalTextEntryCharacters(payload, row.operation_id);
+    const { reviewedRole } = payload;
+    if (reviewedRole !== undefined && reviewedRole !== "deposit" && reviewedRole !== "stock") {
+      throw new InvalidOutboxOperationError("Invalid receipt role choice");
+    }
     const command: ReceiptLineAmountPayload = {
+      ...(reviewedRole ? { reviewedRole } : {}),
       draftId: requiredString(payload, "draftId", row.operation_id),
       lineId: requiredString(payload, "lineId", row.operation_id),
       paidMinor,
@@ -922,6 +961,15 @@ export async function dispatchOutboxOperation(
       eventAt: row.event_at,
     });
     return { kind: "open_lot", result, payload: command };
+  }
+
+  if (row.kind === "printed_label") {
+    const command = printedLabelCommandSchema.safeParse(payload);
+    if (!command.success) throw new InvalidOutboxOperationError("Invalid printed label review");
+    const result = await transport.recordPrintedExpiry({
+      ...command.data, operationId: row.operation_id, eventAt: row.event_at,
+    });
+    return { kind: "printed_label", result, payload: command.data };
   }
 
   if (row.kind === "printed_expiry") {

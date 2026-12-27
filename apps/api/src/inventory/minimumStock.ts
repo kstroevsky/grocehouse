@@ -244,7 +244,7 @@ function deriveNeed(
   edges: readonly QuantityConversionEdge[],
   refresh: { operationId: string; eventAt: string },
 ): MinimumNeed | null {
-  const coverageConversions = lots.map((lot) => ({
+  const coverageConversions = lots.filter(lot => !lot.checkDate).map((lot) => ({
     lot,
     conversion: convertQuantity(lot.remaining, rule.minimum.unit, [...edges]),
   }));
@@ -254,7 +254,7 @@ function deriveNeed(
   );
   if (compatibleCoverage >= rule.minimum.value) return null;
 
-  const hasIncompleteStock = coverageConversions.some((item) => item.conversion.status === "incomplete");
+  const hasIncompleteStock = lots.some(lot => lot.checkDate) || coverageConversions.some((item) => item.conversion.status === "incomplete");
   const target = rule.target ?? rule.minimum;
   const targetUnit = preferredShoppingUnit ?? rule.minimum.unit;
   const sourceQuantity = { value: target.value - compatibleCoverage, unit: rule.minimum.unit };

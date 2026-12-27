@@ -103,8 +103,9 @@ function copyDemand(demand: RecipeProductDemand): RecipeProductDemand {
 }
 
 function copyAvailability(availability: RecipeDemandAvailability): RecipeDemandAvailability {
+  const { reviewLots: _reviewLots, ...recorded } = availability;
   return {
-    ...availability,
+    ...recorded,
     ingredientPath: [...availability.ingredientPath],
     required: { ...availability.required },
     available: { ...availability.available },

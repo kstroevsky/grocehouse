@@ -349,6 +349,7 @@ test("authenticated session mode derives access from bearer session state", asyn
   });
   assert.equal(sessionIdentity.statusCode, 200, sessionIdentity.body);
   assert.deepEqual(sessionIdentity.json(), {
+    expiresAt: expiresAt.toISOString(),
     householdId: householdOne,
     memberId: memberA,
   });
@@ -1089,7 +1090,7 @@ test("monthly receipt spending uses UTC purchase dates, zero buckets and househo
   assert.equal((await readMonthly(accessC)).products.some((entry) => entry.displayName?.startsWith("Statistics product")), false);
 });
 
-test("alias learning and alias rejection stay household-scoped", async (context) => {
+test("conflicting receipt history blocks automatic alias matching only in the affected household", async (context) => {
   const { app, db } = await createHarness();
   context.after(() => app.close());
   const label = "KGold.getr.Tomaten #1";
@@ -1126,6 +1127,30 @@ test("alias learning and alias rejection stay household-scoped", async (context)
     { action: "match", productId: globalProductId, source: "manual" },
   );
   assert.equal((await confirmDraft(app, accessC, h2Seed, "alias-global-confirm-2")).statusCode, 200);
+
+  // The new alias and the original purchase refer to different products in household one.
+  const ambiguous = await createDraft(app, accessB, "alias-conflict-0001", "kaufland");
+  const held = stockLine(ambiguous, label);
+  assert.match(held.productId ?? "", /^fixture:/);
+  assert.notEqual(held.productResolution, "retailer_alias");
+  assert.notEqual(held.productResolution, "receipt_history");
+
+  const unambiguous = await createDraft(app, accessC, "alias-conflict-0002", "kaufland");
+  assert.equal(stockLine(unambiguous, label).productId, globalProductId);
+  assert.equal(stockLine(unambiguous, label).productResolution, "retailer_alias");
+});
+
+test("rejecting an unambiguous retailer alias affects only the rejecting household", async (context) => {
+  const { app, db } = await createHarness();
+  context.after(() => app.close());
+  const label = "KGold.getr.Tomaten #1";
+  const globalProductId = await insertGlobalProduct(db, "gtin:0400000000002");
+  for (const access of [accessA, accessC]) {
+    const draft = await createDraft(app, access, "alias-seed-0001", "kaufland");
+    const matched = await setLineProduct(app, access, draft, stockLine(draft, label),
+      { action: "match", productId: globalProductId, source: "manual" });
+    assert.equal((await confirmDraft(app, access, matched, "alias-seed-confirm")).statusCode, 200);
+  }
 
   const h1Repeat = await createDraft(app, accessA, "alias-reject-0001", "kaufland");
   const h1RepeatLine = stockLine(h1Repeat, label);

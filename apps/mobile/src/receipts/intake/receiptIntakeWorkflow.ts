@@ -1,4 +1,8 @@
+import type { ReceiptLineCandidate } from "@groceries/domain";
 import { ReceiptIntakePendingError, type ReviewDraft, type ReceiptIntakeStatus } from "../../api";
+import { androidReceiptObservationSubmissionSchema, nativeReceiptCommandSchema, readAndroidItemPairs, readAndroidPaymentEvidence, readAndroidReceiptTotal, readAndroidSavings, readKilogramRows } from "@groceries/contracts";
+import type { RecoveryCropRegion } from "./recoveryCrop";
+import type { NativeReceiptOcrResult } from "../../../modules/receipt-ocr/src/ReceiptOcr.types";
 import type {
   ManualReceiptEvidence,
   OutboxRecord,
@@ -9,6 +13,112 @@ import type {
 import { canonicalPayloadJson } from "../../offline/outbox";
 import type { ReceiptSessionRow, reconcileReceiptDraftSession } from "../../localDb";
 import { isManualReceiptSource, manualReceiptOperationId, manualReceiptRecoveryOperationId } from "../../localDb/receiptSessionSource";
+import { createNativeReceiptSubmission, nativeReceiptFingerprint, verifiedPurchaseDay } from "./createNativeReceiptSubmission";
+
+// A marker is a prompt to check the original, never a currency assignment.
+// Product names can contain codes ("BIO PLN") or OCR errors ("$PAR").
+function nonEuroMarker(lines: readonly { text: string }[]) {
+  for (const { text } of lines) {
+    const value = text.trim();
+    const header = /(?:^|\s)(?:VAT|TOTAL|PAGAR)\s+(R\$|£|\$)$/.exec(value);
+    if (header) return header[1];
+    const symbol = /(?:^|[\s:@/(-])([£$])\s*\d+[.,]\d{2}\b/.exec(value);
+    if (symbol) return symbol[1];
+    if (/^TOTAL CHF:?$/i.test(value)) return "CHF";
+    const code = /\b(GBP|PLN|SEK|DKK|NOK|CHF|USD|CAD|AUD|CZK|RON|HUF|BGN)\b/.exec(value);
+    if (!code) continue;
+    const before = value.slice(0, code.index).trim();
+    const after = value.slice(code.index + code[0].length).trim();
+    if ((!before && !after) || (/\d[.,]\d{2}$/.test(before) && /^(?:\/kg)?$/i.test(after))
+      || (/^(?:SUMA|TOTAL|BELOPP:)?$/i.test(before) && /^\d+[.,]\d{2}$/.test(after))) return code[0];
+  }
+}
+
+// Retain the user-entered calendar day, never the transport-only noon time.
+// Suggested charges, quantities and roles stay out of the manual command.
+function recoveryEvidence(session: ReceiptSessionRow, image: OutboxRecord, intake: ReceiptIntakeStatus): ManualRecoveryCheck {
+  if (image.kind !== "receipt_native_create" || !intake.nativeFingerprint
+    || image.operation_id !== `receipt-draft:${session.id}`) return { rows: [] };
+  let payload: unknown;
+  try {
+    payload = JSON.parse(image.payload_json);
+  } catch {
+    return { rows: [] };
+  }
+  const parsed = nativeReceiptCommandSchema.safeParse(payload);
+  if (!parsed.success || parsed.data.sessionId !== session.id || parsed.data.uri !== session.source_uri
+    || parsed.data.originalName !== session.source_name) return { rows: [] };
+  const saved = parsed.data.nativeSubmission;
+  if (saved.imageSha256 !== intake.source?.sha256 || saved.imageSizeBytes !== intake.source.sizeBytes
+    || nativeReceiptFingerprint(saved) !== intake.nativeFingerprint) return { rows: [] };
+  const region = (box: { left: number; top: number; right: number; bottom: number }) => ({
+    page: 0, x: box.left / saved.imageWidth, y: box.top / saved.imageHeight,
+    width: (box.right - box.left) / saved.imageWidth, height: (box.bottom - box.top) / saved.imageHeight,
+  });
+  const native = { ...saved, coordinateSystem: "mlkit-image-pixels" as const };
+  const pairs = readAndroidItemPairs(native, "recovery");
+  const marker = nonEuroMarker(saved.lines);
+  const weights = pairs.length && !marker ? readKilogramRows(saved.lines) : [];
+  const rows = pairs.map(({ name, price, unclearPrice, quantity, adjustment = quantity?.possibleReduction }, index) => {
+    // Include a nearby calculation in the photo only. Never transfer OCR
+    // grams, rates or units to the editable purchase.
+    const weight = !quantity && !adjustment ? weights.find(w => w.currency === "EUR" && w.charge === price) : undefined;
+    const box = weight?.line.bounds;
+    const unit = weight?.unit?.bounds;
+    const adjacent = box && box.left >= name.bounds.left && box.left < name.bounds.right
+      && box.top >= name.bounds.top + (name.bounds.bottom - name.bounds.top) / 2
+      && !saved.lines.some(l => {
+        if (l === name || l === price || l === weight.line || l === weight.unit || !l.bounds) return false;
+        const center = (l.bounds.top + l.bounds.bottom) / 2;
+        return center > name.bounds.bottom && center < box.bottom;
+      });
+    return {
+      sequence: index + 1, rawText: name.text, unclearPrice,
+      sourceRegion: { ...region(name.bounds), price: region(price.bounds) },
+      ...(adjacent && { weightRegion: region({ ...box, right: unit?.right ?? box.right,
+        top: Math.min(box.top, unit?.top ?? box.top), bottom: Math.max(box.bottom, unit?.bottom ?? box.bottom) }) }),
+      ...(quantity && { checkQuantity: true }),
+      ...(adjustment && { discount: {
+        sequence: index + 1, rawText: adjustment.name.text,
+        sourceRegion: { ...region(adjustment.name.bounds), price: region(adjustment.price.bounds) },
+      } }),
+    };
+  });
+  const savings = readAndroidSavings(native);
+  const check: ManualRecoveryCheck = { purchaseDay: saved.purchasedAt.slice(0, 10), rows };
+  if (marker) check.nonEuroMarker = marker;
+  const payment = readAndroidPaymentEvidence(native, "preview");
+  if (payment) {
+    check.payment = payment.map(({ name, price }, index) => ({
+      sequence: index + 1, rawText: name.text,
+      sourceRegion: { ...region(name.bounds), price: region(price.bounds) },
+    }));
+  } else if (rows.length && !readAndroidReceiptTotal(native, "preview")) check.missingTotal = true;
+  if (savings) {
+    const evidence = savings.kind === "basket"
+      ? [savings.gross, ...savings.reductions, savings.paid]
+      : [savings.gross, ...savings.reductions];
+    check.savings = {
+      kind: savings.kind,
+      strips: evidence.map(({ name, price }, index) => ({
+        sequence: index + 1, rawText: name.text,
+        sourceRegion: { ...region(name.bounds), price: region(price.bounds) },
+      })),
+    };
+  }
+  return check;
+}
+
+type RecoveryStrip = Pick<ReceiptLineCandidate, "sequence" | "rawText" | "sourceRegion">;
+
+export interface ManualRecoveryCheck {
+  purchaseDay?: string;
+  missingTotal?: boolean;
+  payment?: RecoveryStrip[];
+  nonEuroMarker?: string;
+  savings?: { kind: "basket" | "stack"; strips: RecoveryStrip[] };
+  rows: (RecoveryStrip & { unclearPrice: boolean; checkQuantity?: boolean; weightRegion?: RecoveryCropRegion; discount?: RecoveryStrip })[];
+}
 
 export interface ReceiptImageAsset {
   uri: string;
@@ -32,7 +142,7 @@ export interface ReceiptSessionTransition {
 type ReceiptIntakeOperation =
   | {
       operationId: string;
-      kind: "receipt_draft_create";
+      kind: "receipt_draft_create" | "receipt_native_create";
       payload: ReceiptDraftCreatePayload;
     }
   | {
@@ -62,7 +172,9 @@ export interface ReceiptIntakeWorkflowRuntime {
   createManualSession(evidence: ManualReceiptEvidence): Promise<ReceiptSessionRow>;
   createSession(source: { uri: string; name: string }): Promise<ReceiptSessionRow>;
   replaceSessionSource(sessionId: string, source: { uri: string; name: string }): Promise<ReceiptSessionRow>;
-  normalizeReceiptImage(source: { uri: string; originalName: string }): Promise<{ uri: string; originalName: string }>;
+  normalizeReceiptImage(source: { uri: string; originalName: string }, preserveSupportedBytes?: boolean): Promise<{ uri: string; originalName: string }>;
+  recognizeReceiptImage?(uri: string): Promise<NativeReceiptOcrResult>;
+  digestReceiptSource?(uri: string): { sha256: string; sizeBytes: number; contentType: "image/png" | "image/jpeg" };
   releaseNormalizedReceiptImage(uri: string): void;
   retainReceiptSource(source: { uri: string; name: string }): { uri: string; name: string };
   releaseReceiptSource(uri: string): void;
@@ -101,11 +213,11 @@ export function createReceiptIntakeWorkflow(runtime: ReceiptIntakeWorkflowRuntim
     const normalized = await runtime.normalizeReceiptImage({
       uri: asset.uri,
       originalName: asset.fileName ?? fallbackName,
-    });
+    }, Boolean(runtime.recognizeReceiptImage));
     try {
       return runtime.retainReceiptSource({ uri: normalized.uri, name: normalized.originalName });
     } finally {
-      runtime.releaseNormalizedReceiptImage(normalized.uri);
+      if (normalized.uri !== asset.uri) runtime.releaseNormalizedReceiptImage(normalized.uri);
     }
   }
 
@@ -300,7 +412,7 @@ export function createReceiptIntakeWorkflow(runtime: ReceiptIntakeWorkflowRuntim
     }
   }
 
-  async function checkManualRecovery(): Promise<boolean> {
+  async function checkManualRecovery(): Promise<ManualRecoveryCheck | null> {
     const session = runtime.currentSession();
     if (!session || isManualReceiptSource(session.source_uri) || session.status !== "selected" || session.server_draft_id) {
       throw new Error("Select a receipt image before recovering its failed analysis.");
@@ -314,7 +426,7 @@ export function createReceiptIntakeWorkflow(runtime: ReceiptIntakeWorkflowRuntim
     }
     const operationId = `receipt-draft:${session.id}`;
     const image = await runtime.outboxOperation(operationId);
-    if (!image || image.kind !== "receipt_draft_create" || image.state === "sending") {
+    if (!image || (image.kind !== "receipt_draft_create" && image.kind !== "receipt_native_create") || image.state === "sending") {
       throw new Error("Receipt analysis must finish before manual recovery can be queued.");
     }
     const current = runtime.currentSession();
@@ -332,16 +444,17 @@ export function createReceiptIntakeWorkflow(runtime: ReceiptIntakeWorkflowRuntim
       if (draft.status !== "confirmed" && runtime.activeSessionId() === session.id) {
         runtime.setMessage("Receipt analysis completed on the server. Review its lines before confirming.");
       }
-      return false;
+      return null;
     }
-    if (image.payload_json !== canonicalPayloadJson({ sessionId: session.id, uri: session.source_uri, originalName: session.source_name })) {
+    if (image.kind === "receipt_draft_create" && image.payload_json !== canonicalPayloadJson({ sessionId: session.id, uri: session.source_uri, originalName: session.source_name })) {
       throw new Error("The selected receipt image differs from the original analysis source. Retry the original analysis before manual recovery.");
     }
     // The recovery endpoint verifies the retained server media. Verify the local copy too when it still exists.
-    if (runtime.receiptSourceAvailable(session.source_uri) && !runtime.matchesAcceptedReceiptSource(session.source_uri, intake.source)) {
+    const local = runtime.receiptSourceAvailable(session.source_uri);
+    if (local && !runtime.matchesAcceptedReceiptSource(session.source_uri, intake.source)) {
       throw new Error("The retained image could not be verified against the receipt accepted by the server. Restore the accepted image before manual recovery.");
     }
-    return true;
+    return local ? recoveryEvidence(session, image, intake) : { rows: [] };
   }
 
   async function submitManualPurchase(evidence: ManualReceiptEvidence): Promise<void> {
@@ -377,7 +490,7 @@ export function createReceiptIntakeWorkflow(runtime: ReceiptIntakeWorkflowRuntim
     );
   }
 
-  async function analyzeReceipt(): Promise<void> {
+  async function analyzeReceipt(purchaseDay?: string): Promise<void> {
     const session = runtime.currentSession();
     if (!session || isManualReceiptSource(session.source_uri)) return;
     const sessionId = session.id;
@@ -392,34 +505,81 @@ export function createReceiptIntakeWorkflow(runtime: ReceiptIntakeWorkflowRuntim
       originalName: session.source_name,
     };
     const existing = await runtime.outboxOperation(operationId);
-    if (
-      existing?.kind === "receipt_draft_create"
-      && existing.payload_json !== canonicalPayloadJson(payload)
-    ) {
-      if (existing.state === "sending") {
-        runtime.setMessage("Receipt analysis is already in progress.");
-        return;
-      }
-      let acceptedDraft: ReviewDraft | null;
+    let savedAttemptNotice: string | null = null;
+    if (existing?.kind === "receipt_draft_create" || existing?.kind === "receipt_native_create") {
+      let savedPayload: unknown;
       try {
-        acceptedDraft = await runtime.retryAcceptedReceiptIntake(sessionId);
-      } catch (reason) {
-        if (reason instanceof ReceiptIntakePendingError) {
-          showPendingReceiptIntake(sessionId, reason.intake);
+        savedPayload = JSON.parse(existing.payload_json) as unknown;
+      } catch {
+        throw new Error("The saved receipt analysis is invalid. Use manual receipt recovery.");
+      }
+      if (!savedPayload || typeof savedPayload !== "object" || Array.isArray(savedPayload)) {
+        throw new Error("The saved receipt analysis is invalid. Use manual receipt recovery.");
+      }
+      const saved = savedPayload as Record<string, unknown>;
+      if ((existing.kind === "receipt_native_create") !== Object.prototype.hasOwnProperty.call(saved, "nativeSubmission")) {
+        throw new Error("The queued receipt type does not match its saved evidence.");
+      }
+      if (existing.kind === "receipt_native_create") {
+        const parsedSubmission = androidReceiptObservationSubmissionSchema.safeParse(saved.nativeSubmission);
+        if (!parsedSubmission.success || saved.sessionId !== sessionId
+          || saved.uri !== session.source_uri || saved.originalName !== session.source_name
+          || parsedSubmission.data.intakeId !== sessionId) {
+          throw new Error("The saved OCR attempt no longer matches this receipt image. Use manual recovery or start a new receipt.");
+        }
+        const submission = parsedSubmission.data;
+        const currentDigest = runtime.digestReceiptSource?.(session.source_uri);
+        if (currentDigest && (currentDigest.sha256 !== submission.imageSha256
+          || currentDigest.sizeBytes !== submission.imageSizeBytes)) {
+          throw new Error("The retained receipt image changed after OCR. Use manual receipt recovery.");
+        }
+        payload.nativeSubmission = submission;
+        const savedPurchaseDay = submission.purchasedAt.slice(0, 10);
+        if (purchaseDay?.trim() && purchaseDay.trim() !== savedPurchaseDay) {
+          savedAttemptNotice = `The saved OCR attempt keeps its original purchase date, ${savedPurchaseDay}.`;
+        }
+      } else if (existing.payload_json !== canonicalPayloadJson(payload)) {
+        if (existing.state === "sending") {
+          runtime.setMessage("Receipt analysis is already in progress.");
           return;
         }
-        throw reason;
+        let acceptedDraft: ReviewDraft | null;
+        try {
+          acceptedDraft = await runtime.retryAcceptedReceiptIntake(sessionId);
+        } catch (reason) {
+          if (reason instanceof ReceiptIntakePendingError) {
+            showPendingReceiptIntake(sessionId, reason.intake);
+            return;
+          }
+          throw reason;
+        }
+        if (acceptedDraft) {
+          await applyReconciledDraft(session, existing, acceptedDraft);
+          return;
+        }
+        await runtime.replaceQueuedReceiptDraftSource(operationId, payload);
       }
-      if (acceptedDraft) {
-        await applyReconciledDraft(session, existing, acceptedDraft);
-        return;
+    } else if (!existing && runtime.recognizeReceiptImage && runtime.digestReceiptSource) {
+      if (!purchaseDay?.trim()) {
+        throw new Error("Enter the purchase date shown on the receipt before analysis.");
       }
-      await runtime.replaceQueuedReceiptDraftSource(operationId, payload);
+      verifiedPurchaseDay(purchaseDay.trim());
+      const native = await runtime.recognizeReceiptImage(session.source_uri);
+      if (runtime.activeSessionId() !== sessionId || runtime.currentSession()?.source_uri !== session.source_uri) return;
+      const sourceDigest = runtime.digestReceiptSource(session.source_uri);
+      payload.nativeSubmission = createNativeReceiptSubmission({
+        intakeId: sessionId,
+        purchaseDay: purchaseDay.trim(),
+        sourceContentType: sourceDigest.contentType,
+        sourceSha256: sourceDigest.sha256,
+        sourceSizeBytes: sourceDigest.sizeBytes,
+        native,
+      });
     }
 
     const queued = await runtime.enqueueOperation({
       operationId,
-      kind: "receipt_draft_create",
+      kind: payload.nativeSubmission ? "receipt_native_create" : "receipt_draft_create",
       payload,
     });
     await runtime.refreshLocal();
@@ -439,14 +599,15 @@ export function createReceiptIntakeWorkflow(runtime: ReceiptIntakeWorkflowRuntim
       const remaining = await runtime.outboxOperation(operationId);
       if (runtime.activeSessionId() !== sessionId) return;
       runtime.setMessage(
-        remaining?.state === "failed"
+        `${remaining?.state === "failed"
           ? "Receipt analysis needs review before it can be tried again."
-          : "Receipt image retained locally and analysis queued for retry.",
+          : "Receipt image retained locally and analysis queued for retry."}${savedAttemptNotice ? ` ${savedAttemptNotice}` : ""}`,
       );
       return;
     }
     if (dispatched.kind !== "receipt_draft_create") throw new Error("Unexpected receipt analysis replay result");
     const nextDraft = dispatched.result as ReviewDraft;
+    if (savedAttemptNotice) runtime.setMessage(savedAttemptNotice);
     if (
       runtime.activeSessionId() === sessionId
       && runtime.activeDraftId() === nextDraft.id

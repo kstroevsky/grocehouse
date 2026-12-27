@@ -1,3 +1,4 @@
+import { nativeReceiptCommandSchema } from "@groceries/contracts";
 import { Directory, File, Paths } from "expo-file-system";
 import { NativeModules } from "react-native";
 import {
@@ -46,6 +47,7 @@ interface HouseholdTransferExportRecovery {
 }
 
 export interface HouseholdTransferImportOutcome {
+  legacyStocktakeEvidenceMissing?: true;
   insertedRecords: number;
   existingRecords: number;
 }
@@ -212,7 +214,7 @@ function validateExportSession(transfer: HouseholdTransferSession): void {
 }
 
 function pendingMediaKind(value: string): value is HouseholdTransferPendingMediaKind {
-  return value === "receipt_draft_create" || value === "receipt_manual_intake_recover" || value === "receipt_recovery_photo_upload";
+  return value === "receipt_draft_create" || value === "receipt_native_create" || value === "receipt_manual_intake_recover" || value === "receipt_recovery_photo_upload";
 }
 
 function pendingMediaPayload(operation: HouseholdTransferPendingOperation): {
@@ -247,7 +249,7 @@ function writePendingMediaObject(
   kind: HouseholdTransferPendingMediaKind,
   write: (text: string) => void,
 ): void {
-  const { uri } = pendingMediaPayload(operation);
+  const { uri, payload } = pendingMediaPayload(operation);
   const file = new File(uri);
   const expectedSizeBytes = file.size;
   if (!file.exists || !Number.isSafeInteger(expectedSizeBytes) || expectedSizeBytes <= 0) {
@@ -286,7 +288,16 @@ function writePendingMediaObject(
     handle.close();
   }
 
-  write(`",${JSON.stringify({ sha256: digest.hex(), sizeBytes }).slice(1)}`);
+  const sha256 = digest.hex();
+  if (kind === "receipt_native_create") verifyNativeMedia(payload, sha256, sizeBytes);
+  write(`",${JSON.stringify({ sha256, sizeBytes }).slice(1)}`);
+}
+
+function verifyNativeMedia(payload: unknown, sha256: string, sizeBytes: number): void {
+  const { nativeSubmission } = nativeReceiptCommandSchema.parse(payload);
+  if (nativeSubmission.imageSha256 !== sha256 || nativeSubmission.imageSizeBytes !== sizeBytes) {
+    throw new Error("Transferred image does not match native receipt evidence");
+  }
 }
 
 function exportInputDirectory() {
@@ -318,7 +329,9 @@ async function stageExportWithPendingMedia(
     const write = (text: string) => {
       const bytes = encoder.encode(text);
       sizeBytes += bytes.length;
-      if (sizeBytes > MAX_EXPORT_INPUT_BYTES) throw new Error("Pending export input exceeds the transfer size limit");
+      if (sizeBytes > MAX_EXPORT_INPUT_BYTES) {
+        throw new Error("Pending changes exceed the 128 MiB transfer limit. Keep the original installation and photos.");
+      }
       handle.writeBytes(bytes);
       digest.update(bytes);
     };
@@ -400,6 +413,14 @@ async function createExportWithPendingMedia(
       }
     }
     return { transfer: await finalizeHouseholdTransferExportInput(status.sessionId), fileUri: attempt.fileUri };
+  } catch (error) {
+    // A definite size rejection needs a fresh snapshot after pending work changes.
+    // Keep the durable queue, originals and any interrupted or ambiguous attempt.
+    if (recovery && error instanceof ApiRequestError && error.status === 413) {
+      await recovery.onAttemptChange(null);
+      releaseExportInput(attempt.fileUri);
+    }
+    throw error;
   } finally {
     if (!recovery) releaseExportInput(attempt.fileUri);
   }
@@ -527,6 +548,7 @@ function materializePendingMedia(
         throw new Error(`Transferred pending media for ${operation.operationId} has an invalid size`);
       }
       const { payload, originalName } = pendingMediaPayload(operation);
+      if (operation.kind === "receipt_native_create") verifyNativeMedia(payload, object.sha256, object.sizeBytes);
       const temporary = extractPendingMediaToFile(archive, object);
       let materialized: ReturnType<typeof materializeTransferredReceiptSource> |
         ReturnType<typeof materializeTransferredRecoveryPhotoSource>;
@@ -740,5 +762,9 @@ export async function importHouseholdTransferArchive(
   }
   await onAttemptChange(null);
   releaseImportArchive(attempt.fileUri);
-  return { insertedRecords: result.insertedRecords, existingRecords: result.existingRecords };
+  return {
+    insertedRecords: result.insertedRecords,
+    existingRecords: result.existingRecords,
+    ...(result.legacyStocktakeEvidenceMissing ? { legacyStocktakeEvidenceMissing: true } : {}),
+  };
 }

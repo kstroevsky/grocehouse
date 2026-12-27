@@ -24,6 +24,7 @@ export interface RecipeFreshCookInput {
   ingredientPath: string[];
   lotId: string;
   expectedRemaining: number;
+  expectedEvidence?: string;
   quantity: number;
   unit: NormalizedQuantity["unit"];
 }

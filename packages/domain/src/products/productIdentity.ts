@@ -23,6 +23,13 @@ export function normalizeRetailerScope(value: string): string {
   return normalized;
 }
 
+// The OCR fallback is shared by unrelated shops. It cannot identify a
+// retailer for learned matches, history, suggestions or rejections.
+export function productAliasScope(storeName: string) {
+  const scope = normalizeRetailerScope(storeName);
+  return scope === "unknown store" ? "" : scope;
+}
+
 export function provisionalProductId(storeName: string, rawLabel: string): string {
   const scope = normalizeRetailerScope(storeName);
   const label = normalizeProductAliasLabel(rawLabel);

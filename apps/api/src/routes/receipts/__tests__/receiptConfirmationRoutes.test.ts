@@ -195,3 +195,74 @@ test("confirmation skips products without a reliable GTIN identity", async (cont
   assert.equal(response.statusCode, 200, response.body);
   assert.deepEqual(lookups, []);
 });
+
+test("full confirmation rejects a low-confidence stock line with explicit or omitted lineIds", async (context) => {
+  const { app, db } = await createTestServer();
+  context.after(() => app.close());
+
+  const validDraft = await createDraft(app);
+  const validControl = await app.inject({
+    method: "POST",
+    url: `/receipt-drafts/${encodeURIComponent(validDraft.id)}/confirm`,
+    payload: confirmationPayload(validDraft, "confirm-low-confidence-valid-control"),
+  });
+  assert.equal(validControl.statusCode, 200, validControl.body);
+  const purchases = await db.query<{ count: number }>(
+    "SELECT count(*)::int AS count FROM purchases WHERE receipt_draft_id=$1",
+    [validDraft.id],
+  );
+  assert.equal(purchases.rows[0]?.count, 1);
+
+  for (const includeLineIds of [true, false]) {
+    const draft = await createDraft(app);
+    const stockLine = draft.lines.find((line) => line.role === "stock");
+    assert.ok(stockLine);
+    await db.query(
+      "UPDATE receipt_line_candidates SET confidence=$1 WHERE id=$2 AND draft_id=$3",
+      [0.2, stockLine.id, draft.id],
+    );
+
+    const refreshedResponse = await app.inject({
+      method: "GET",
+      url: `/receipt-drafts/${encodeURIComponent(draft.id)}`,
+    });
+    assert.equal(refreshedResponse.statusCode, 200, refreshedResponse.body);
+    const refreshed = refreshedResponse.json<{ draft: ReviewedDraft }>().draft;
+    assert.equal(refreshed.lines.find((line) => line.id === stockLine.id)?.confidence, 0.2);
+
+    const before = await db.query<Record<string, number>>(
+      `SELECT
+         (SELECT count(*)::int FROM products) AS products,
+         (SELECT count(*)::int FROM purchases) AS purchases,
+         (SELECT count(*)::int FROM purchase_lines) AS purchase_lines,
+         (SELECT count(*)::int FROM stock_lots) AS stock_lots,
+         (SELECT count(*)::int FROM stock_movements) AS stock_movements,
+         (SELECT count(*)::int FROM price_observations) AS price_observations,
+         (SELECT count(*)::int FROM product_aliases) AS product_aliases,
+         (SELECT count(*)::int FROM operation_intents) AS operation_intents`,
+    );
+    const response = await app.inject({
+      method: "POST",
+      url: `/receipt-drafts/${encodeURIComponent(draft.id)}/confirm`,
+      payload: {
+        ...confirmationPayload(refreshed, `confirm-low-confidence-${includeLineIds}`),
+        ...(includeLineIds ? { lineIds: refreshed.lines.map((line) => line.id) } : {}),
+      },
+    });
+    assert.equal(response.statusCode, 409, response.body);
+    assert.match(response.body, new RegExp(`${stockLine.id} \\(requires_review\\)`));
+
+    const after = await db.query<Record<string, number>>(
+      `SELECT
+         (SELECT count(*)::int FROM products) AS products,
+         (SELECT count(*)::int FROM purchases) AS purchases,
+         (SELECT count(*)::int FROM purchase_lines) AS purchase_lines,
+         (SELECT count(*)::int FROM stock_lots) AS stock_lots,
+         (SELECT count(*)::int FROM stock_movements) AS stock_movements,
+         (SELECT count(*)::int FROM price_observations) AS price_observations,
+         (SELECT count(*)::int FROM product_aliases) AS product_aliases,
+         (SELECT count(*)::int FROM operation_intents) AS operation_intents`,
+    );
+    assert.deepEqual(after.rows, before.rows);
+  }
+});

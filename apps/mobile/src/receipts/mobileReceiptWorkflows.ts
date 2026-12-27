@@ -33,6 +33,7 @@ import {
   type ReceiptSessionRow,
 } from "../localDb";
 import type { ReplayDispatchResult } from "../offline/outbox";
+import type { NativeReceiptOcrResult } from "../../modules/receipt-ocr/src/ReceiptOcr.types";
 import { queuedChangeLabel } from "../offline/queuedChangesWorkflow";
 import { createReceiptConfirmationWorkflow } from "./review/receiptConfirmationWorkflow";
 import {
@@ -109,7 +110,9 @@ export interface MobileReceiptWorkflowState {
   setScreen(screen: "intake" | "review" | "kitchen"): void;
   receiptSourceAvailable: import("./intake/receiptIntakeWorkflow").ReceiptIntakeWorkflowRuntime["receiptSourceAvailable"];
   matchesAcceptedReceiptSource: import("./intake/receiptIntakeWorkflow").ReceiptIntakeWorkflowRuntime["matchesAcceptedReceiptSource"];
-  normalizeReceiptImage(source: { uri: string; originalName: string }): Promise<{ uri: string; originalName: string }>;
+  normalizeReceiptImage(source: { uri: string; originalName: string }, preserveSupportedBytes?: boolean): Promise<{ uri: string; originalName: string }>;
+  recognizeReceiptImage?(uri: string): Promise<NativeReceiptOcrResult>;
+  digestReceiptSource?(uri: string): { sha256: string; sizeBytes: number; contentType: "image/png" | "image/jpeg" };
   releaseNormalizedReceiptImage(uri: string): void;
   retainReceiptSource(source: { uri: string; name: string }): { uri: string; name: string };
   releaseReceiptSource(uri: string): void;
@@ -192,6 +195,8 @@ export function createMobileReceiptWorkflowsFromBindings(
     queueManualRecovery: data.queueManualRecovery,
     replaceSessionSource: data.replaceSessionSource,
     normalizeReceiptImage: state.normalizeReceiptImage,
+    recognizeReceiptImage: state.recognizeReceiptImage,
+    digestReceiptSource: state.digestReceiptSource,
     releaseNormalizedReceiptImage: state.releaseNormalizedReceiptImage,
     retainReceiptSource: state.retainReceiptSource,
     releaseReceiptSource: state.releaseReceiptSource,

@@ -1,11 +1,12 @@
-import { normalizeGtin } from "@groceries/contracts";
-import type { Quantity } from "@groceries/domain";
+import { globalGtin } from "@groceries/contracts";
+import { normalizeQuantity, packageDeclarations, type Quantity } from "@groceries/domain";
 
-export { normalizeGtin } from "@groceries/contracts";
+export { globalGtin, normalizeGtin } from "@groceries/contracts";
 export type { BarcodeType } from "@groceries/contracts";
 
 type Fetcher = (input: string | URL, init?: RequestInit) => Promise<Response>;
 
+export const OPEN_FOOD_FACTS_SEARCH_CACHE_PROVIDER = "openfoodfacts_search_v5";
 const OPEN_FOOD_FACTS_BASE = "https://world.openfoodfacts.org";
 const OPEN_FOOD_FACTS_SEARCH_BASE = "https://search.openfoodfacts.org";
 const OPEN_PRICES_BASE = "https://prices.openfoodfacts.org/api/v1";
@@ -29,6 +30,12 @@ interface OpenFoodFactsSearchResponse {
   hits?: Record<string, unknown>[];
 }
 
+// An incompatible response needs manual review. Retrying it as a network
+// failure can otherwise block the ordered mobile outbox indefinitely.
+export class ProductIdentityError extends Error {
+  readonly statusCode = 422;
+}
+
 export interface OpenFoodFactsProduct {
   barcode: string;
   displayName: string;
@@ -37,6 +44,10 @@ export interface OpenFoodFactsProduct {
   quantityText?: string;
   packageQuantity?: Quantity;
   ingredients?: string;
+  ingredientLanguage?: string;
+  traces?: string;
+  traceTags?: string[];
+  labelClaims?: string;
   allergens?: string;
   allergenTags?: string[];
   nutriments?: Record<string, unknown>;
@@ -117,6 +128,16 @@ function stringValue(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() ? value.trim() : undefined;
 }
 
+export function labelText(value: unknown): string | undefined {
+  const text = stringValue(value);
+  return text && !/^(?:[a-z]{2}:)?(?:unknown|unbekannt|inconnu|n\/a)$/i.test(text) ? text : undefined;
+}
+
+function labelTags(value: unknown): string[] | undefined {
+  const tags = stringArray(value)?.filter(tag => labelText(tag));
+  return tags?.length ? tags : undefined;
+}
+
 function numberValue(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined;
 }
@@ -149,7 +170,7 @@ function httpUrl(value: unknown): string | undefined {
   if (!raw || raw.length > WEB_SOURCE_URL_MAX_CHARS) return undefined;
   try {
     const url = new URL(raw);
-    if (url.protocol !== "http:" && url.protocol !== "https:") return undefined;
+    if (url.username || url.password || (url.protocol !== "http:" && url.protocol !== "https:")) return undefined;
     url.hash = "";
     return url.toString();
   } catch {
@@ -255,15 +276,26 @@ function extractPer100gNutriments(content: string): Record<string, number> | und
   return Object.keys(nutriments).length > 0 ? nutriments : undefined;
 }
 
+export function sameTradeItem(value: string, expected: string): boolean {
+  try {
+    return globalGtin(value) === globalGtin(expected);
+  } catch {
+    return false;
+  }
+}
+
 function contentContainsExactGtin(content: string, expectedBarcode: string): boolean {
-  for (const candidate of content.match(/\d(?:[\s-]?\d){7,17}/g) ?? []) {
+  let found = false;
+  for (const candidate of content.match(/\d(?:[ \t-]?\d){7,17}/g) ?? []) {
     try {
-      if (normalizeGtin(candidate) === expectedBarcode) return true;
+      const code = globalGtin(candidate);
+      if (code !== expectedBarcode) return false;
+      found = true;
     } catch {
-      // Ignore numeric text that is not a valid GTIN.
+      // Numeric text alone is not product evidence.
     }
   }
-  return false;
+  return found;
 }
 
 function extractExactWebFacts(content: string): ExactWebProductFact[] {
@@ -325,42 +357,54 @@ function matchesSearchTokens(product: OpenFoodFactsProduct, tokens: string[]): b
   )));
 }
 
-function parsePackageQuantity(product: Record<string, unknown>): Quantity | undefined {
+// Conflicting evidence blocks selection. Missing evidence leaves the amount unknown.
+function parsePackageQuantity(product: Record<string, unknown>): Quantity | ProductIdentityError | undefined {
   const value = numberValue(product.product_quantity);
   const unit = stringValue(product.product_quantity_unit)?.toLowerCase();
-  if (value && value > 0 && unit && ["piece", "g", "kg", "ml", "l"].includes(unit)) {
-    return { value, unit: unit as Quantity["unit"] };
+  const structured = value && value > 0 && unit && ["piece", "g", "kg", "ml", "l"].includes(unit)
+    ? { value, unit: unit as Quantity["unit"] } : undefined;
+  const text = stringValue(product.quantity);
+  if (!text) return structured;
+  const { net: parsed, review } = packageDeclarations(text);
+  if (review === "drained_exceeds_net") {
+    return new ProductIdentityError("Drained weight exceeds the net package weight. Check the label before selecting manually.");
   }
-
-  const quantityText = stringValue(product.quantity);
-  if (!quantityText) return undefined;
-  const multipack = quantityText.match(/(\d+)\s*[x×]\s*(\d+(?:[,.]\d+)?)\s*(kg|g|ml|l)\b/i);
-  const single = quantityText.match(/(\d+(?:[,.]\d+)?)\s*(kg|g|ml|l)\b/i);
-  const match = multipack ?? single;
-  if (!match) return undefined;
-  const amountText = multipack ? multipack[2] : single?.[1];
-  const unitText = multipack ? multipack[3] : single?.[2];
-  if (!amountText || !unitText) return undefined;
-  const count = multipack?.[1] ? Number(multipack[1]) : 1;
-  const amount = Number(amountText.replace(",", ".")) * count;
-  if (!Number.isFinite(amount) || amount <= 0) return undefined;
-  return { value: amount, unit: unitText.toLowerCase() as Quantity["unit"] };
+  // Never substitute a structured amount for ambiguous text (range, serving,
+  // drained weight, or nested multiplier).
+  if (!parsed) return undefined;
+  const { total } = parsed;
+  if (!structured) return total;
+  const a = normalizeQuantity(structured);
+  const b = normalizeQuantity(total);
+  if (a.unit === b.unit && a.value.toPrecision(12) === b.value.toPrecision(12)) return structured;
+  const each = parsed.each && normalizeQuantity(parsed.each);
+  const question = each && each.unit === a.unit && each.value.toPrecision(12) === a.value.toPrecision(12)
+    ? "Is the smaller amount for one item? Check the package before selecting manually."
+    : "Check the package before selecting manually.";
+  return new ProductIdentityError(
+    `Package label totals ${total.value} ${total.unit}, but the catalog lists ${structured.value} ${structured.unit}. ${question}`,
+  );
 }
 
-function mapOpenFoodFactsProduct(product: Record<string, unknown>, requestedBarcode: string): OpenFoodFactsProduct | null {
+function mapOpenFoodFactsProduct(product: Record<string, unknown>, requestedBarcode: string): OpenFoodFactsProduct | ProductIdentityError | null {
   const returnedBarcode = stringValue(product.code);
-  if (!returnedBarcode || returnedBarcode !== requestedBarcode) return null;
+  if (!returnedBarcode || !sameTradeItem(returnedBarcode, requestedBarcode)) return null;
   const displayName = stringValue(product.product_name_de)
     ?? stringValue(product.product_name)
     ?? stringValue(product.product_name_en);
   if (!displayName) return null;
 
+  const packageQuantity = parsePackageQuantity(product);
+  if (packageQuantity instanceof ProductIdentityError) return packageQuantity;
   const nutriments = objectValue(product.nutriments);
   const lastModifiedSeconds = numberValue(product.last_modified_t);
   const lastModified = lastModifiedSeconds
     ? new Date(lastModifiedSeconds * 1000).toISOString()
     : stringValue(product.last_modified);
   const novaGroup = numberValue(product.nova_group);
+  const german = labelText(product.ingredients_text_de);
+  const ingredients = german ?? labelText(product.ingredients_text);
+  const language = stringValue(product.lang);
 
   return {
     barcode: requestedBarcode,
@@ -368,11 +412,15 @@ function mapOpenFoodFactsProduct(product: Record<string, unknown>, requestedBarc
     brand: textValue(product.brands),
     marketTags: stringArray(product.countries_tags),
     quantityText: stringValue(product.quantity),
-    packageQuantity: parsePackageQuantity(product),
-    ingredients: stringValue(product.ingredients_text_de) ?? stringValue(product.ingredients_text),
-    allergens: stringValue(product.allergens),
-    allergenTags: stringArray(product.allergens_tags),
-    nutriments,
+    packageQuantity,
+    ingredients,
+    ingredientLanguage: german ? "de" : ingredients && language && /^[a-z]{2}$/.test(language) ? language : undefined,
+    allergens: labelText(product.allergens),
+    allergenTags: labelTags(product.allergens_tags),
+    traces: labelText(product.traces),
+    traceTags: labelTags(product.traces_tags),
+    labelClaims: labelText(product.labels),
+    nutriments: nutriments && { ...nutriments, nutrition_data_per: stringValue(product.nutrition_data_per) },
     imageUrl: stringValue(product.image_front_url) ?? stringValue(product.image_url),
     categories: stringArray(product.categories_tags),
     nutriScore: stringValue(product.nutriscore_grade),
@@ -393,9 +441,14 @@ const PRODUCT_FIELDS = [
   "product_quantity_unit",
   "ingredients_text",
   "ingredients_text_de",
+  "lang",
+  "traces",
+  "traces_tags",
+  "labels",
   "allergens",
   "allergens_tags",
   "nutriments",
+  "nutrition_data_per",
   "image_front_url",
   "image_url",
   "categories_tags",
@@ -405,19 +458,38 @@ const PRODUCT_FIELDS = [
   "last_modified",
 ].join(",");
 
+// One retry for transient read failures within the original timeout.
+// Leave longer or date-based Retry-After instructions to a later user request.
+async function readOpenFoodFacts(fetcher: Fetcher, url: string, options: RequestInit) {
+  const response = await fetcher(url, options);
+  if (![429, 502, 503, 504].includes(response.status)) return response;
+  const retryAfter = response.headers.get("retry-after");
+  if (retryAfter !== null && !/^[01]$/.test(retryAfter)) return response;
+  await response.body?.cancel();
+  const delay = retryAfter === "1" || response.status === 429 ? 1000 : 350;
+  await new Promise(resolve => setTimeout(resolve, delay));
+  options.signal?.throwIfAborted();
+  return fetcher(url, options);
+}
+
 export async function lookupOpenFoodFactsProduct(
   rawBarcode: string,
   fetcher: Fetcher = fetch,
 ): Promise<OpenFoodFactsProduct | null> {
-  const barcode = normalizeGtin(rawBarcode);
+  const barcode = globalGtin(rawBarcode);
   const url = `${OPEN_FOOD_FACTS_BASE}/api/v3/product/${encodeURIComponent(barcode)}.json?fields=${encodeURIComponent(PRODUCT_FIELDS)}`;
-  const response = await fetcher(url, requestOptions());
+  const response = await readOpenFoodFacts(fetcher, url, requestOptions());
   if (response.status === 404) return null;
   if (!response.ok) throw new Error(`Open Food Facts returned HTTP ${response.status}`);
   const body = await response.json() as OpenFoodFactsResponse;
   const found = body.status === 1 || body.status === "success" || body.result?.id === "product_found";
-  if (!found || !body.product) return null;
-  return mapOpenFoodFactsProduct(body.product, barcode);
+  if (!found && body.result?.id === "product_not_found") return null;
+  const product = found && body.product && mapOpenFoodFactsProduct(body.product, barcode);
+  if (product instanceof ProductIdentityError) throw product;
+  if (!product || (body.code !== undefined && !sameTradeItem(body.code, barcode))) {
+    throw new ProductIdentityError("Open Food Facts returned unverified product data. Check the package or select manually.");
+  }
+  return product;
 }
 
 export async function searchOpenFoodFactsProducts(
@@ -425,16 +497,17 @@ export async function searchOpenFoodFactsProducts(
   fetcher: Fetcher = fetch,
 ): Promise<OpenFoodFactsProduct[]> {
   const query = rawQuery.trim();
+  if (/^[\d\s-]+$/.test(query)) throw new Error("Use a product name or brand, or scan the barcode separately.");
   if (query.length < 2 || query.length > 100) throw new Error("Enter at least two characters to search products.");
   const tokens = normalizedSearchTokens(query);
   if (tokens.length === 0) throw new Error("Enter a product name or brand to search.");
-  const response = await fetcher(`${OPEN_FOOD_FACTS_SEARCH_BASE}/search`, {
+  const response = await readOpenFoodFacts(fetcher, `${OPEN_FOOD_FACTS_SEARCH_BASE}/search`, {
     ...requestOptions(),
     method: "POST",
     headers: { ...requestOptions().headers, "content-type": "application/json" },
     body: JSON.stringify({
       q: buildOpenFoodFactsSearchQuery(tokens),
-      fields: ["code", "product_name", "product_name.de", "product_name.en", "brands", "quantity"],
+      fields: ["code", "product_name", "product_name.de", "product_name.en", "brands", "quantity", "product_quantity", "product_quantity_unit"],
       page_size: 30,
       langs: ["de", "en"],
       boost_phrase: true,
@@ -442,19 +515,20 @@ export async function searchOpenFoodFactsProducts(
   });
   if (!response.ok) throw new Error(`Open Food Facts search returned HTTP ${response.status}`);
   const body = await response.json() as OpenFoodFactsSearchResponse;
+  if (!Array.isArray(body.hits)) throw new Error("Invalid Open Food Facts search response");
   const products: OpenFoodFactsProduct[] = [];
-  for (const candidate of body.hits ?? []) {
+  for (const candidate of recordArray(body.hits)) {
     const rawBarcode = stringValue(candidate.code);
     if (!rawBarcode) continue;
     let barcode: string;
     try {
-      barcode = normalizeGtin(rawBarcode);
+      barcode = globalGtin(rawBarcode);
     } catch {
       continue;
     }
     const mapped = mapOpenFoodFactsProduct(candidate, barcode);
     if (
-      mapped
+      mapped && !(mapped instanceof ProductIdentityError)
       && matchesSearchTokens(mapped, tokens)
       && !products.some((product) => product.barcode === mapped.barcode)
     ) {
@@ -464,27 +538,43 @@ export async function searchOpenFoodFactsProducts(
   return products;
 }
 
+export function usablePrice(item: OpenPriceObservation, barcode: string): boolean {
+  return !!item.id.trim() && !!item.productCode && sameTradeItem(item.productCode, barcode)
+    && Number.isFinite(item.price) && item.price > 0 && /^[A-Z]{3}$/.test(item.currency)
+    && (item.date === undefined || (/^\d{4}-\d{2}-\d{2}$/.test(item.date) && Number.isFinite(Date.parse(item.date))
+      && new Date(item.date).toISOString().slice(0, 10) === item.date))
+    && (item.receiptQuantity === undefined || (Number.isFinite(item.receiptQuantity) && item.receiptQuantity > 0))
+    && (item.pricePer === undefined || /^(UNIT|KILOGRAM|LITER)$/i.test(item.pricePer)
+      || packageQuantityFromText(item.pricePer) !== undefined);
+}
+
 export async function fetchOpenPrices(
   rawBarcode: string,
   fetcher: Fetcher = fetch,
 ): Promise<OpenPriceObservation[]> {
-  const barcode = normalizeGtin(rawBarcode);
+  const barcode = globalGtin(rawBarcode);
   const params = new URLSearchParams({ product_code: barcode, type: "PRODUCT", size: "20", order_by: "-date" });
   const response = await fetcher(`${OPEN_PRICES_BASE}/prices?${params}`, requestOptions());
   if (!response.ok) throw new Error(`Open Prices returned HTTP ${response.status}`);
   const body = await response.json() as { items?: Record<string, unknown>[] };
-  return (body.items ?? []).flatMap((item) => {
+  if (!Array.isArray(body.items)) throw new Error("Invalid Open Prices response");
+  return recordArray(body.items).flatMap((item) => {
     const id = item.id;
+    if (typeof id === "number" && (!Number.isSafeInteger(id) || id <= 0)) return [];
     const price = numberValue(item.price);
     const currency = stringValue(item.currency);
     const productCode = stringValue(item.product_code);
-    if (productCode && productCode !== barcode) return [];
+    if (item.duplicate_of != null || (item.type !== undefined && item.type !== "PRODUCT")) return [];
+    if (!productCode || !sameTradeItem(productCode, barcode)) return [];
+    if (item.receipt_quantity != null && numberValue(item.receipt_quantity) === undefined) return [];
+    if (item.price_per != null && !stringValue(item.price_per)) return [];
+    if (item.date != null && !stringValue(item.date)) return [];
     if ((typeof id !== "number" && typeof id !== "string") || price === undefined || !currency) return [];
     const location = objectValue(item.location);
     const proof = objectValue(item.proof);
-    return [{
+    const observation = {
       id: String(id),
-      productCode,
+      productCode: barcode,
       productName: stringValue(item.product_name),
       price,
       currency,
@@ -492,9 +582,10 @@ export async function fetchOpenPrices(
       pricePer: stringValue(item.price_per),
       receiptQuantity: numberValue(item.receipt_quantity),
       storeName: stringValue(location?.osm_name) ?? stringValue(location?.osm_display_name),
-      location,
-      proof,
-    }];
+      location: stringValue(location?.osm_name) ? { osm_name: stringValue(location?.osm_name) } : undefined,
+      proof: typeof proof?.id === "number" || typeof proof?.id === "string" ? { id: proof.id } : undefined,
+    };
+    return usablePrice(observation, barcode) ? [observation] : [];
   });
 }
 
@@ -548,7 +639,7 @@ export async function fetchExactWebProductSources(
   rawBarcode: string,
   fetcher: Fetcher = fetch,
 ): Promise<ExactWebProductSource[]> {
-  const barcode = normalizeGtin(rawBarcode);
+  const barcode = globalGtin(rawBarcode);
   const searchResponse = await fetcher(KEENABLE_SEARCH_URL, {
     ...keenableRequestOptions(),
     method: "POST",

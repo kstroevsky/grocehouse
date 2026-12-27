@@ -13,6 +13,7 @@ import {
   provisionalProductId,
   normalizeRetailerScope,
   resolveProductAliasesWithStats,
+  suggestReceiptAliases,
 } from "../products/productAliases.js";
 import {
   type AccessContext,
@@ -168,6 +169,9 @@ export async function loadDraft(
       sourceRegion: jsonValue<ReceiptLineCandidate["sourceRegion"]>(line.source_region),
     })),
   };
+  if (draft.parser.provider === "android-mlkit-latin" && draft.status !== "confirmed") {
+    await suggestReceiptAliases(db, householdId, draft.storeName, draft.lines);
+  }
   draft.integrityChecks = evaluateReceiptIntegrity(draft);
   return draft;
 }

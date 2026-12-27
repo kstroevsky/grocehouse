@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react-native";
 import { eur, type ReceiptLineCandidate, type RecipeDefinition, type StocktakeSession } from "@groceries/domain";
-import { AppState, ScrollView, SectionList, View } from "react-native";
+import { AppState, Image, ScrollView, SectionList, View } from "react-native";
 import type { MovementItem, PantryItem, PreparedDishDetail, PreparedDishSummary, PriceHistoryItem, ProductDetail, RecipePreview, ReviewDraft, ShoppingIntent } from "../../api";
 import type { OutboxRow, ReceiptSessionRow } from "../../localDb";
 import type { OutboxRecord } from "../../offline/outbox";
@@ -136,7 +136,11 @@ function recipeSuggestionPreview(
         available: { value: missing === null ? 0 : 2 - missing, unit: "piece" },
         missing: missing === null ? null : { value: missing, unit: "piece" },
         status: missing === null ? "incomplete" : "exact",
-        candidateLots: [],
+        candidateLots: missing === 0 ? [{
+          lotId: "lot-1",
+          remaining: { value: 2, unit: "piece", dimension: "count" },
+          conversion: { status: "exact", input: { value: 2, unit: "piece" }, output: { value: 2, unit: "piece" }, path: [] },
+        }] : [],
         conversionGapLotIds: missing === null ? ["lot-unresolved"] : [],
       }],
     },
@@ -422,7 +426,11 @@ test("cook saves a pantry recipe and renders stock-aware preview evidence", () =
               available: { value: 2, unit: "piece" },
               missing: { value: 0, unit: "piece" },
               status: "exact",
-              candidateLots: [],
+              candidateLots: [{
+                lotId: "lot-1",
+                remaining: { value: 2, unit: "piece", dimension: "count" },
+                conversion: { status: "exact", input: { value: 2, unit: "piece" }, output: { value: 2, unit: "piece" }, path: [] },
+              }],
               conversionGapLotIds: [],
             },
             {
@@ -995,9 +1003,9 @@ test("cook ranks stock-aware saved recipe suggestions and previews a selection",
 
   expect(rankRecipeSuggestions(suggestions).map((preview) => preview.recipe.id)).toEqual([
     "recipe-ready",
+    "recipe-unresolved",
     "recipe-small-gap",
     "recipe-large-gap",
-    "recipe-unresolved",
   ]);
 
   render(
@@ -1037,6 +1045,85 @@ test("cook ranks stock-aware saved recipe suggestions and previews a selection",
     name: "Small gap",
     servings: 1,
   });
+});
+
+test("Kitchen review targets the selected lot, cancels cleanly and refreshes without cooking", () => {
+  const preview = recipeSuggestionPreview("meal", "Dinner", 0);
+  const first = { ...pantryItem(1), location: "Fridge" };
+  const second = { ...first, lotId: "other", location: "Door" };
+  const demand = preview.availability.demands[0]!;
+  demand.candidateLots.push({ ...demand.candidateLots[0]!, lotId: second.lotId, checkDate: true });
+  const lotReview = { onApplyCorrection: jest.fn(), onAssessFreshness: jest.fn() };
+  const onRefreshCook = jest.fn();
+  const onCookRecipe = jest.fn();
+  const props = {
+    pantry: [first, second], movements: [], recipes: [], preparedDishes: [], preview,
+    selectedRecipeId: "meal", busy: false, message: null, error: null, lotReview, onRefreshCook,
+    onSaveRecipe: jest.fn(), onPreviewRecipe: jest.fn(), onAddMissingToShopping: jest.fn(),
+    onCookRecipe, onEatPreparedDish: jest.fn(), onClosePreparedDish: jest.fn(),
+    onFreezePreparedDish: jest.fn(), onBack: jest.fn(),
+  };
+  const view = render(<CookScreen {...props} />);
+  const button = (name: RegExp) => screen.getByRole("button", { name });
+  const check = () => button(/Check Pantry item 1 in Kitchen · Door/);
+  fireEvent.changeText(screen.getByLabelText("Recipe name"), "Unfinished stew");
+  fireEvent.press(check());
+  fireEvent.changeText(screen.getByLabelText("Actual remaining quantity for Pantry item 1"), "0");
+  fireEvent.press(button(/Cancel and return/));
+  expect(lotReview.onApplyCorrection).not.toHaveBeenCalled();
+  expect(onRefreshCook).not.toHaveBeenCalled();
+  fireEvent.press(check());
+  const set = button(/Set actual remaining/);
+  expect(set).toBeDisabled();
+  fireEvent.changeText(screen.getByLabelText("Actual remaining quantity for Pantry item 1"), "0");
+  fireEvent.press(set);
+  expect(lotReview.onApplyCorrection).toHaveBeenCalledWith(second, 0);
+  view.rerender(<CookScreen {...props} pantry={[first]} />);
+  fireEvent.press(button(/Return and refresh/));
+  expect(onRefreshCook).toHaveBeenCalledTimes(1);
+  expect(onCookRecipe).not.toHaveBeenCalled();
+  expect(screen.getByLabelText("Recipe name").props.value).toBe("Unfinished stew");
+  view.rerender(<CookScreen {...props} pantryPending />);
+  expect(check()).toBeDisabled();
+  expect(screen.getByText("Resolve queued changes in Kitchen")).toBeTruthy();
+  fireEvent.press(button(/Review queued changes in Kitchen/));
+  expect(props.onBack).toHaveBeenCalledTimes(1);
+});
+
+test("Cook prioritizes only drawn use-soon lots and falls back when a spare lot is selected", () => {
+  const ordinary = recipeSuggestionPreview("a", "Apple", 0);
+  const preferred = recipeSuggestionPreview("z", "Zucchini", 0);
+  const needed = preferred.availability.demands[0]!;
+  needed.productId = "product-2";
+  const first = needed.candidateLots[0]!;
+  first.lotId = "lot-2";
+  first.useSoon = true;
+  needed.candidateLots.push({ ...first, lotId: "spare", useSoon: false });
+  const marked = { ...pantryItem(2), remaining: 2, freshnessAssessment: {
+    assessment: "use_soon" as const, assessedAt: "2026-01-01T10:00:00Z",
+  } };
+  const previews = [ordinary, preferred];
+  const clear = jest.fn();
+  const view = (focusLotId?: string) => <CookScreen
+    pantry={[pantryItem(1), marked, { ...marked, lotId: "spare", freshnessAssessment: undefined }]}
+    movements={[]} recipes={previews.map(item => ({ ...item.recipe, servings: 1 }))}
+    recipeSuggestions={previews} focusLotId={focusLotId} onClearFocus={clear}
+    preparedDishes={[]} preview={null} selectedRecipeId={null} busy={false} message={null} error={null}
+    onSaveRecipe={jest.fn()} onPreviewRecipe={jest.fn()} onAddMissingToShopping={jest.fn()}
+    onCookRecipe={jest.fn()} onEatPreparedDish={jest.fn()} onClosePreparedDish={jest.fn()}
+    onFreezePreparedDish={jest.fn()} onBack={jest.fn()}
+  />;
+  const mounted = render(view());
+  expect(screen.getAllByRole("button", { name: /^Preview / })[0]).toBe(
+    screen.getByRole("button", { name: "Preview Zucchini" }));
+  expect(screen.getByText("Uses Pantry item 2 marked use soon")).toBeTruthy();
+  mounted.rerender(view("lot-2"));
+  expect(screen.queryByRole("button", { name: "Preview Apple" })).toBeNull();
+  mounted.rerender(view("spare"));
+  expect(screen.getByText(/No proposed draw for Pantry item 2.*alternative only/)).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Preview Apple" })).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Show all recipes" }));
+  expect(clear).toHaveBeenCalledTimes(1);
 });
 
 test("cook searches saved recipes across suggested and fallback previews", () => {
@@ -2081,7 +2168,7 @@ test("cook makes estimated stock conversions visible before committing", () => {
     />,
   );
 
-  expect(screen.getByText("Estimated stock conversion · 2× ≈ 200 g")).toBeTruthy();
+  expect(screen.getByText("Estimated stock conversion · 1× ≈ 100 g · package label")).toBeTruthy();
 });
 
 test("cook re-previews and commits reviewed amounts for multiple ingredients", () => {
@@ -2308,6 +2395,8 @@ test("cook re-previews stored substitutions before committing batch-specific ing
     quantity: { value: 0.75, unit: "piece" as const },
   };
   const baseProps = {
+    lotReview: { onApplyCorrection: jest.fn(), onAssessFreshness: jest.fn() },
+    onRefreshCook: jest.fn(),
     pantry,
     movements: [],
     recipes: [{ id: recipeDefinition.id, version: recipeDefinition.version, name: recipeDefinition.name, servings: 1 }],
@@ -2333,6 +2422,7 @@ test("cook re-previews stored substitutions before committing batch-specific ing
     screen.getByLabelText("Actual amount used for Pantry item 1 (ingredient-1)"),
     "1.5",
   );
+  expect(screen.getByText("Saved amount · 0.5× · package label")).toBeTruthy();
   fireEvent.press(screen.getByRole("button", { name: "Substitute · Pantry item 2 · estimated" }));
   expect(screen.getByRole("button", { name: "Cook Substitution bowl" })).toBeDisabled();
   fireEvent.press(screen.getByRole("button", { name: "Update preview with ingredient choices" }));
@@ -2346,6 +2436,11 @@ test("cook re-previews stored substitutions before committing batch-specific ing
   view.rerender(<CookScreen {...baseProps} preview={substitutedPreview} />);
   expect(screen.getByRole("button", { name: "Substitute · Pantry item 2 · estimated ✓" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "Cook Substitution bowl" })).toBeEnabled();
+  fireEvent.press(screen.getByRole("button", { name: /Check Pantry item 2 in Kitchen/ }));
+  fireEvent.press(screen.getByRole("button", { name: "Mark Pantry item 2 to use soon" }));
+  expect(baseProps.lotReview.onAssessFreshness).toHaveBeenCalledWith(pantry[1], "use_soon", undefined);
+  fireEvent.press(screen.getByRole("button", { name: "Return and refresh recipe" }));
+  expect(baseProps.onRefreshCook).toHaveBeenCalledWith([selectionOverride]);
 
   fireEvent.changeText(
     screen.getByLabelText("Actual amount used for Pantry item 2 (ingredient-1)"),
@@ -3089,7 +3184,7 @@ test("kitchen opens movement history for the selected lot without changing stock
 test("kitchen refreshes its attention count when the app resumes after midnight", () => {
   // Keep React Native's timers real. Only the calendar clock needs to advance.
   jest.useFakeTimers({
-    now: new Date(2027, 0, 1, 23, 58),
+    now: new Date("2027-01-01T22:58:00Z"),
     doNotFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "setImmediate", "clearImmediate", "requestAnimationFrame", "cancelAnimationFrame", "queueMicrotask", "nextTick", "performance"],
   });
   const listenerSpy = jest.spyOn(AppState, "addEventListener");
@@ -3102,7 +3197,7 @@ test("kitchen refreshes its attention count when the app resumes after midnight"
     expect(screen.getByText("0 of 1 pantry lots need attention")).toBeTruthy();
     const onChange = listenerSpy.mock.calls.find(([event]) => event === "change")?.[1];
     expect(onChange).toBeDefined();
-    jest.setSystemTime(new Date(2027, 0, 2, 0, 1));
+    jest.setSystemTime(new Date("2027-01-01T23:01:00Z"));
     act(() => { onChange?.("active"); });
     expect(screen.getByText("1 of 1 pantry lots need attention")).toBeTruthy();
   } finally {
@@ -4130,7 +4225,7 @@ test("product detail keeps barcode-dependent refresh disabled and exposes error 
   expect(screen.getByText("Pack count · Unknown")).toBeTruthy();
   expect(screen.getByText("Ingredients · Unknown")).toBeTruthy();
   expect(screen.getByText("Allergens · Unknown")).toBeTruthy();
-  expect(screen.getByText("Nutrition per 100 g · Unknown")).toBeTruthy();
+  expect(screen.getByText("Nutrition coverage · Unknown")).toBeTruthy();
   expect(screen.getByText("No saved product facts yet.")).toBeTruthy();
   expect(screen.getByText("No public price observations saved.")).toBeTruthy();
   expect(screen.getByText("No external product fields have been saved yet.")).toBeTruthy();
@@ -4166,11 +4261,72 @@ test("product detail keeps barcode-dependent refresh disabled and exposes error 
   expect(onBack).toHaveBeenCalledTimes(1);
 });
 
+test("product detail separates net content, drained weight and servings from the number of packs", () => {
+  const props = {
+    busy: false, usdaQuery: "", usdaCandidates: [], message: null, error: null,
+    onRefreshPrices: jest.fn(), onRefreshWebFacts: jest.fn(), onSaveManualField: jest.fn(),
+    onUsdaQueryChange: jest.fn(), onSearchGenericFood: jest.fn(), onSelectGenericFood: jest.fn(), onBack: jest.fn(),
+  };
+  const detail = (value: string): ProductDetail => ({
+    ...packagedProductDetail(),
+    fields: [{ fieldName: "quantity_text", value, provider: "openfoodfacts", providerRecordId: "4006381333931",
+      fetchedAt: "2026-11-30T12:00:00.000Z", userOverride: false }],
+  });
+  const view = render(<ProductDetailScreen {...props} detail={detail("400 g; Abtropfgewicht 240 g; 3 Portionen")} />);
+  expect(screen.getByText("Net content · 400 g")).toBeTruthy();
+  expect(screen.getByText("Drained weight · 240 g")).toBeTruthy();
+  expect(screen.getByText("Declared servings · 3")).toBeTruthy();
+  expect(screen.getByText("Pack count · Unknown")).toBeTruthy();
+  view.rerender(<ProductDetailScreen {...props} detail={detail("4 servings")} />);
+  expect(screen.getByText("Package quantity · Unknown")).toBeTruthy();
+  expect(screen.getByText("Declared servings · 4")).toBeTruthy();
+  view.rerender(<ProductDetailScreen {...props} detail={detail("6 × 90 g")} />);
+  expect(screen.getByText("Pack count · Known")).toBeTruthy();
+  expect(screen.getByText("Net content · 540 g")).toBeTruthy();
+  const changed = detail("6 × 90 g");
+  changed.fields.push(
+    { ...changed.fields[0]!, fieldName: "package_quantity", value: { value: 90, unit: "g" } },
+    { ...changed.fields[0]!, fieldName: "pack_count", value: 3 },
+  );
+  view.rerender(<ProductDetailScreen {...props} detail={changed} />);
+  expect(screen.getByText("Package quantity · Check label")).toBeTruthy();
+  expect(screen.getByText("Pack count · Check label")).toBeTruthy();
+
+  const label = detail("400 g");
+  const base = label.fields[0]!;
+  label.fields.push(
+    { ...base, fieldName: "ingredients", value: "Hafer", language: "de", sourceDate: "2026-11-29T12:00:00Z", decision: "accepted" },
+    { ...base, fieldName: "allergens", value: "en:unknown", decision: "unknown" },
+    { ...base, fieldName: "traces", value: "May contain nuts", decision: "accepted" },
+    { ...base, fieldName: "label_claims", value: "Gluten-free, Organic", decision: "accepted" },
+    { ...base, fieldName: "last_catalog_change", value: ["package", "ingredients"] },
+  );
+  view.rerender(<ProductDetailScreen {...props} detail={label} />);
+  expect(screen.getByText("Check your package")).toBeTruthy();
+  expect(screen.getByText(/catalog changed for package size or count, ingredients/)).toBeTruthy();
+  expect(screen.getByText(/Language de · Source updated/)).toBeTruthy();
+  expect(screen.getByText("Allergens · Unknown")).toBeTruthy();
+  expect(screen.getByText("Precautionary traces · Known")).toBeTruthy();
+  expect(screen.getByText("Label claims")).toBeTruthy();
+  expect(screen.getByText(/does not establish that a product is allergen-free/)).toBeTruthy();
+});
+
 test("product detail surfaces saved package and nutrition facts with their source", () => {
   render(
     <ProductDetailScreen
       detail={{
         ...packagedProductDetail("4006381333931"),
+        nutrition: {
+          basisUnit: "g",
+          components: [
+            { key: "energyKcal", unit: "kcal", per100: 64, decision: "accepted", sourceIds: ["label"] },
+            { key: "proteinG", unit: "g", per100: 3.4, decision: "accepted", sourceIds: ["label"] },
+            { key: "fatG", unit: "g", per100: null, decision: "missing", sourceIds: [] },
+            { key: "carbohydrateG", unit: "g", per100: null, decision: "missing", sourceIds: [] },
+          ],
+          sources: [{ enrichmentFieldId: "label", provider: "stocktake_label", providerRecordId: "stocktake-1:label-1:proposal-1",
+            fetchedAt: "2026-11-30T13:00:00.000Z", confidence: 0.9, userOverride: false, basis: { quantity: 100, unit: "g" } }],
+        },
         fields: [
           {
             fieldName: "quantity_text",
@@ -4215,19 +4371,38 @@ test("product detail surfaces saved package and nutrition facts with their sourc
     />,
   );
 
-  expect(screen.getByText("Package quantity")).toBeTruthy();
-  expect(screen.getAllByText("500 ml").length).toBeGreaterThan(0);
+  expect(screen.queryByText("500 ml")).toBeNull();
   expect(screen.getByText("Pack count")).toBeTruthy();
   expect(screen.getAllByText("2").length).toBeGreaterThan(0);
   expect(screen.getByText("Nutrition")).toBeTruthy();
-  expect(screen.getByText("Package quantity · Known")).toBeTruthy();
+  expect(screen.getByText("Package quantity · Unknown")).toBeTruthy();
   expect(screen.getByText("Pack count · Known")).toBeTruthy();
   expect(screen.getByText("Ingredients · Unknown")).toBeTruthy();
   expect(screen.getByText("Allergens · Unknown")).toBeTruthy();
   expect(screen.getByText("Nutrition per 100 g · Partial · 2/4 core fields")).toBeTruthy();
+  expect(screen.getByText("Protein · 3.4 g · stocktake_label")).toBeTruthy();
   expect(screen.getAllByText(/energy-kcal_100g/).length).toBeGreaterThan(0);
-  expect(screen.getAllByText(/keenable/).length).toBeGreaterThan(0);
+  expect(screen.queryByText(/keenable/)).toBeNull();
   expect(screen.getAllByText(/stocktake_label .* confidence 88%/).length).toBeGreaterThan(0);
+});
+
+test("generic USDA references remain separate from food facts and cached web suggestions cannot prefill corrections", () => {
+  const field = { provider: "usda_fooddata_central", fetchedAt: "2026-11-30T12:00:00.000Z", userOverride: false };
+  render(<ProductDetailScreen
+    detail={{ product: { id: "oats", kind: "generic", displayName: "Oats" }, publicPrices: [], fields: [
+      { ...field, fieldName: "usda_description", value: "Rolled oats" },
+      { ...field, fieldName: "usda_nutrients", value: [{ name: "Protein", value: 4 }] },
+      { ...field, fieldName: "ingredients", value: "Unreviewed text", provider: "keenable", userOverride: true },
+    ] }}
+    busy={false} usdaQuery="" usdaCandidates={[]} message={null} error={null}
+    onRefreshPrices={jest.fn()} onRefreshWebFacts={jest.fn()} onSaveManualField={jest.fn()}
+    onUsdaQueryChange={jest.fn()} onSearchGenericFood={jest.fn()} onSelectGenericFood={jest.fn()} onBack={jest.fn()}
+  />);
+  expect(screen.getByText("Saved reference · Rolled oats")).toBeTruthy();
+  expect(screen.getByText(/does not change pantry or recipe nutrition/)).toBeTruthy();
+  expect(screen.getByText("Nutrition coverage · Unknown")).toBeTruthy();
+  expect(screen.getByLabelText("Ingredients")).toHaveProp("value", "");
+  expect(screen.queryByText("Unreviewed text")).toBeNull();
 });
 
 test("product fact coverage suppresses conflicting provider values and honors manual overrides", () => {
@@ -4236,6 +4411,19 @@ test("product fact coverage suppresses conflicting provider values and honors ma
     <ProductDetailScreen
       detail={{
         ...detail,
+        nutrition: {
+          basisUnit: "g",
+          components: [
+            { key: "energyKcal", unit: "kcal", per100: null, decision: "conflict", sourceIds: ["off", "label"] },
+            { key: "proteinG", unit: "g", per100: 3.4, decision: "accepted", sourceIds: ["off", "label"] },
+            { key: "fatG", unit: "g", per100: 1.5, decision: "accepted", sourceIds: ["off", "label"] },
+            { key: "carbohydrateG", unit: "g", per100: 8.2, decision: "accepted", sourceIds: ["off", "label"] },
+          ],
+          sources: ["openfoodfacts", "stocktake_label"].map((provider, i) => ({
+            enrichmentFieldId: i ? "label" : "off", provider, providerRecordId: null,
+            fetchedAt: "2026-11-30T12:00:00.000Z", confidence: null, userOverride: false, basis: { quantity: 100, unit: "g" },
+          })),
+        },
         fields: [
           {
             fieldName: "quantity_text",
@@ -4270,7 +4458,7 @@ test("product fact coverage suppresses conflicting provider values and honors ma
             userOverride: false,
           },
           {
-            fieldName: "ingredients",
+            fieldName: "ingredients", decision: "superseded",
             value: "Milk",
             provider: "openfoodfacts",
             providerRecordId: "4006381333931",
@@ -4278,7 +4466,7 @@ test("product fact coverage suppresses conflicting provider values and honors ma
             userOverride: false,
           },
           {
-            fieldName: "ingredients",
+            fieldName: "ingredients", decision: "override",
             value: "Oats",
             provider: "manual",
             providerRecordId: "household:legacy",
@@ -4286,7 +4474,7 @@ test("product fact coverage suppresses conflicting provider values and honors ma
             userOverride: true,
           },
           {
-            fieldName: "allergens",
+            fieldName: "allergens", decision: "accepted",
             value: "Milk",
             provider: "openfoodfacts",
             providerRecordId: "4006381333931",
@@ -4334,20 +4522,23 @@ test("product fact coverage suppresses conflicting provider values and honors ma
     />,
   );
 
-  expect(screen.getByText("Package quantity · Unknown")).toBeTruthy();
+  expect(screen.getByText("Package quantity · Known")).toBeTruthy();
   expect(screen.getByText("Pack count · Known")).toBeTruthy();
   expect(screen.getByText("Ingredients · Known")).toBeTruthy();
-  expect(screen.getByText("Allergens · Unknown")).toBeTruthy();
-  expect(screen.getByText("Nutrition per 100 g · Unknown")).toBeTruthy();
+  expect(screen.getByText("Allergens · Known")).toBeTruthy();
+  expect(screen.getByText("Nutrition per 100 g · Partial · 3/4 core fields")).toBeTruthy();
+  expect(screen.getByText(/Energy · Sources disagree/)).toBeTruthy();
+  expect(screen.getByText(/Protein · 3.4 g · openfoodfacts, stocktake_label/)).toBeTruthy();
   expect(screen.getByText("Unknown means no usable saved evidence is available for that fact.")).toBeTruthy();
 });
 
-test("product detail saves manual ingredients, allergens, and partial per-100g nutrition", () => {
-  const onSaveManualField = jest.fn();
+test("product detail saves manual ingredients, allergens, and partial per-100g nutrition", async () => {
+  const onSaveManualField = jest.fn(async () => false);
   render(
     <ProductDetailScreen
       detail={{
         ...packagedProductDetail("4006381333931"),
+        manualRevisions: { ingredients: "a".repeat(64), allergens: "b".repeat(64), nutriments: "c".repeat(64) },
         fields: [{
           fieldName: "ingredients",
           value: "Oats",
@@ -4376,25 +4567,35 @@ test("product detail saves manual ingredients, allergens, and partial per-100g n
   expect(ingredientsInput.props.value).toBe("Oats");
   fireEvent.changeText(ingredientsInput, "Oats, water");
   fireEvent.press(screen.getByRole("button", { name: "Save ingredients" }));
-  expect(onSaveManualField).toHaveBeenNthCalledWith(1, { fieldName: "ingredients", value: "Oats, water" });
+  expect(onSaveManualField).toHaveBeenNthCalledWith(1, { fieldName: "ingredients", value: "Oats, water", expectedRevision: "a".repeat(64) });
 
   expect(screen.getByRole("button", { name: "Save allergens" })).toBeDisabled();
   fireEvent.changeText(screen.getByLabelText("Allergens"), "Milk");
   fireEvent.press(screen.getByRole("button", { name: "Save allergens" }));
-  expect(onSaveManualField).toHaveBeenNthCalledWith(2, { fieldName: "allergens", value: "Milk" });
+  expect(onSaveManualField).toHaveBeenNthCalledWith(2, { fieldName: "allergens", value: "Milk", expectedRevision: "b".repeat(64) });
 
   expect(screen.getByRole("button", { name: "Save nutrition" })).toBeDisabled();
   fireEvent.changeText(screen.getByLabelText("Energy kcal per 100 g"), "42,5");
   fireEvent.changeText(screen.getByLabelText("Protein per 100 g"), "3.2");
-  fireEvent.press(screen.getByRole("button", { name: "Save nutrition" }));
+  await act(async () => fireEvent.press(screen.getByRole("button", { name: "Save nutrition" })));
   expect(onSaveManualField).toHaveBeenNthCalledWith(3, {
-    fieldName: "nutriments",
+    fieldName: "nutriments", expectedRevision: "c".repeat(64),
     value: {
       "energy-kcal_100g": 42.5,
       proteins_100g: 3.2,
-      fat_100g: null,
-      carbohydrates_100g: null,
     },
+  });
+  expect(screen.getByLabelText("Protein per 100 g")).toHaveProp("value", "3.2");
+  fireEvent.press(screen.getByLabelText("Discard nutrition changes"));
+  fireEvent.press(screen.getByLabelText("Mark Fat unknown"));
+  await act(async () => fireEvent.press(screen.getByLabelText("Save nutrition")));
+  expect(onSaveManualField).toHaveBeenLastCalledWith({
+    fieldName: "nutriments", expectedRevision: "c".repeat(64), value: { fat_100g: "unknown" },
+  });
+  fireEvent.press(screen.getByLabelText("Use sources for Fat"));
+  await act(async () => fireEvent.press(screen.getByLabelText("Save nutrition")));
+  expect(onSaveManualField).toHaveBeenLastCalledWith({
+    fieldName: "nutriments", expectedRevision: "c".repeat(64), value: { fat_100g: "clear" },
   });
 });
 
@@ -4475,9 +4676,206 @@ test("receipt intake offers source recovery and blocks analysis when retained me
   expect(onAnalyze).not.toHaveBeenCalled();
 });
 
+test("receipt intake submits the explicitly edited Android purchase date", () => {
+  const onAnalyze = jest.fn();
+  render(
+    <ReceiptIntakeScreen
+      onSubmitManual={jest.fn()}
+      onRetryManual={jest.fn()}
+      session={receiptSessionForRender()}
+      sourceAvailable
+      requiresPurchaseDate
+      busy={false}
+      databaseReady
+      message={null}
+      error={null}
+      onAnalyze={onAnalyze}
+      onTakePhoto={jest.fn()}
+      onChooseImage={jest.fn()}
+      onRestoreSource={jest.fn()}
+      onBack={jest.fn()}
+    />,
+  );
+
+  expect(screen.getByText(/Check the printed receipt date/)).toBeTruthy();
+  fireEvent.changeText(screen.getByLabelText("Purchase date"), "2026-11-12");
+  fireEvent.press(screen.getByRole("button", { name: "Analyze receipt" }));
+  expect(onAnalyze).toHaveBeenCalledWith("2026-11-12");
+});
+
+test("receipt intake keeps the local OCR preview hidden by default", () => {
+  render(
+    <ReceiptIntakeScreen
+      onSubmitManual={jest.fn()}
+      onRetryManual={jest.fn()}
+      session={receiptSessionForRender()}
+      sourceAvailable
+      busy={false}
+      databaseReady
+      message={null}
+      error={null}
+      onAnalyze={jest.fn()}
+      onTakePhoto={jest.fn()}
+      onChooseImage={jest.fn()}
+      onRestoreSource={jest.fn()}
+      onBack={jest.fn()}
+      onPreviewLocalOcr={jest.fn()}
+    />,
+  );
+
+  expect(screen.queryByRole("button", { name: "Preview local OCR (QA)" })).toBeNull();
+});
+
+test("receipt intake QA preview shows native text and geometry without submitting a purchase", async () => {
+  const session = receiptSessionForRender();
+  const onAnalyze = jest.fn();
+  const onPreviewLocalOcr = jest.fn(async () => ({
+    engine: "mlkit-latin-bundled" as const,
+    imageWidth: 1200,
+    imageHeight: 1800,
+    rotationDegrees: 0,
+    coordinateSystem: "mlkit-image-pixels" as const,
+    lines: [{
+      id: "line-1",
+      text: "Bio Äpfel",
+      bounds: { left: 100, top: 120, right: 310, bottom: 150 },
+      corners: null,
+      confidence: 0.91,
+      elements: [{
+        id: "line-1-element-1",
+        text: "Bio",
+        bounds: { left: 100, top: 120, right: 160, bottom: 150 },
+        corners: null,
+        confidence: 0.94,
+      }],
+    }],
+  }));
+
+  render(
+    <ReceiptIntakeScreen
+      onSubmitManual={jest.fn()}
+      onRetryManual={jest.fn()}
+      session={session}
+      sourceAvailable
+      busy={false}
+      databaseReady
+      message={null}
+      error={null}
+      onAnalyze={onAnalyze}
+      onTakePhoto={jest.fn()}
+      onChooseImage={jest.fn()}
+      onRestoreSource={jest.fn()}
+      onBack={jest.fn()}
+      showLocalOcrQa
+      onPreviewLocalOcr={onPreviewLocalOcr}
+    />,
+  );
+
+  await act(async () => {
+    fireEvent.press(screen.getByRole("button", { name: "Preview local OCR (QA)" }));
+  });
+
+  expect(onPreviewLocalOcr).toHaveBeenCalledWith(session.source_uri);
+  expect(screen.getByText("Local OCR preview (QA only)")).toBeTruthy();
+  expect(screen.getByText("This local preview is read-only. It does not create a receipt draft or change stock.")).toBeTruthy();
+  expect(screen.getByText("Bio Äpfel")).toBeTruthy();
+  expect(screen.getByText("Line box 100, 120, 310, 150 · confidence 0.91")).toBeTruthy();
+  expect(screen.getByText(/1 positioned parser observations · 0 unresolved geometry\/amount issues · parser cannot reconcile receipt/)).toBeTruthy();
+  expect(screen.getByText("↳ Bio · box 100, 120, 160, 150 · confidence 0.94")).toBeTruthy();
+  expect(onAnalyze).not.toHaveBeenCalled();
+});
+
+test("receipt intake keeps parser status with a full native OCR result", async () => {
+  const nativeLines = Array.from({ length: 130 }, (_, index) => ({
+    id: `native-${index}`,
+    text: `Unmatched receipt line ${index}`,
+    bounds: { left: 20, top: index * 10, right: 700, bottom: index * 10 + 9 },
+    corners: null,
+    confidence: null,
+    elements: [],
+  }));
+  const onPreviewLocalOcr = jest.fn(async () => ({
+    engine: "mlkit-latin-bundled" as const,
+    coordinateSystem: "mlkit-image-pixels" as const,
+    imageWidth: 1200,
+    imageHeight: 1800,
+    rotationDegrees: 0,
+    lines: nativeLines,
+  }));
+  render(<ReceiptIntakeScreen
+    session={receiptSessionForRender()}
+    sourceAvailable
+    busy={false}
+    databaseReady
+    message={null}
+    error={null}
+    onAnalyze={jest.fn()}
+    onSubmitManual={jest.fn()}
+    onRetryManual={jest.fn()}
+    onTakePhoto={jest.fn()}
+    onChooseImage={jest.fn()}
+    onRestoreSource={jest.fn()}
+    onBack={jest.fn()}
+    showLocalOcrQa
+    onPreviewLocalOcr={onPreviewLocalOcr}
+  />);
+
+  await act(async () => fireEvent.press(screen.getByRole("button", { name: "Preview local OCR (QA)" })));
+  expect(screen.getByText(/mlkit-latin-bundled · 1200 × 1800 px · rotation 0° · 130 lines/)).toBeTruthy();
+  expect(screen.getByText(/130 positioned parser observations · 0 unresolved geometry\/amount issues/)).toBeTruthy();
+  expect(screen.getByText("Unmatched receipt line 129")).toBeTruthy();
+});
+
+test("receipt intake ignores a local OCR result after its source changes", async () => {
+  const session = receiptSessionForRender();
+  const result = {
+    engine: "mlkit-latin-bundled" as const,
+    imageWidth: 1200,
+    imageHeight: 1800,
+    rotationDegrees: 0,
+    coordinateSystem: "mlkit-image-pixels" as const,
+    lines: [],
+  };
+  let resolvePreview: ((value: typeof result) => void) | undefined;
+  const onPreviewLocalOcr = jest.fn(() => new Promise<typeof result>((resolve) => {
+    resolvePreview = resolve;
+  }));
+  const props = {
+    onSubmitManual: jest.fn(),
+    onRetryManual: jest.fn(),
+    sourceAvailable: true,
+    busy: false,
+    databaseReady: true,
+    message: null,
+    error: null,
+    onAnalyze: jest.fn(),
+    onTakePhoto: jest.fn(),
+    onChooseImage: jest.fn(),
+    onRestoreSource: jest.fn(),
+    onBack: jest.fn(),
+    showLocalOcrQa: true,
+    onPreviewLocalOcr,
+  };
+  const view = render(<ReceiptIntakeScreen {...props} session={session} />);
+
+  fireEvent.press(screen.getByRole("button", { name: "Preview local OCR (QA)" }));
+  await waitFor(() => expect(onPreviewLocalOcr).toHaveBeenCalledWith(session.source_uri));
+
+  const replacement = {
+    ...session,
+    source_uri: `${session.source_uri}.replacement`,
+    source_name: "replacement-receipt.jpg",
+  };
+  view.rerender(<ReceiptIntakeScreen {...props} session={replacement} />);
+  await act(async () => resolvePreview?.(result));
+
+  expect(screen.queryByText("Local OCR preview (QA only)")).toBeNull();
+  expect(screen.queryByText("Recognizing the retained image on this device…")).toBeNull();
+});
+
 test("failed receipt manual entry follows preflight and stays bound to its retained source", async () => {
   const session = receiptSessionForRender();
-  const check = jest.fn(async () => false);
+  const check = jest.fn(async (): Promise<{ rows: never[]; nonEuroMarker?: string } | null> => null);
   const props = {
     onSubmitManual: jest.fn(), onRetryManual: jest.fn(), session,
     sourceAvailable: true, busy: false, databaseReady: true, message: null, error: null,
@@ -4490,11 +4888,15 @@ test("failed receipt manual entry follows preflight and stays bound to its retai
   });
   expect(check).toHaveBeenCalledTimes(1);
   expect(screen.queryByLabelText("Store name")).toBeNull();
-  check.mockResolvedValueOnce(true);
+  check.mockResolvedValueOnce({ rows: [], nonEuroMarker: "SEK" });
   await act(async () => {
     fireEvent.press(screen.getByRole("button", { name: "Enter failed receipt manually" }));
   });
   expect(screen.getByLabelText("Store name")).toBeTruthy();
+  expect(screen.getByText(/The receipt may show SEK.*does not convert amounts/)).toBeTruthy();
+  expect(screen.getByText(/Only enter a verified euro amount/)).toBeTruthy();
+  expect(screen.getByLabelText("Paid total")).toHaveProp("value", "");
+  expect(screen.getByLabelText("Item 1 paid amount")).toHaveProp("value", "");
   expect(screen.getByLabelText("Selected receipt image").props.source).toEqual({ uri: session.source_uri });
   expect(screen.queryByRole("button", { name: "Choose another receipt image" })).toBeNull();
 
@@ -4507,11 +4909,12 @@ test("failed receipt manual entry follows preflight and stays bound to its retai
   expect(screen.getByRole("button", { name: "Restore receipt image" })).toBeEnabled();
 
   view.rerender(<ReceiptIntakeScreen {...props} />);
-  check.mockResolvedValueOnce(true);
+  check.mockResolvedValueOnce({ rows: [] });
   await act(async () => {
     fireEvent.press(screen.getByRole("button", { name: "Enter failed receipt manually" }));
   });
   expect(screen.getByLabelText("Store name")).toBeTruthy();
+  expect(screen.queryByText(/The receipt may show/)).toBeNull();
   view.rerender(<ReceiptIntakeScreen {...props} session={{ ...session, source_uri: "file:///replacement.jpg", source_name: "replacement.jpg" }} />);
   expect(screen.queryByLabelText("Store name")).toBeNull();
   expect(screen.getByText("replacement.jpg")).toBeTruthy();
@@ -4794,6 +5197,98 @@ test("receipt review offers source recovery instead of rendering a broken retain
   expect(onRestoreSource).toHaveBeenCalledTimes(1);
 });
 
+function reviewScreenProps() {
+  return {
+    draft: readyReceiptDraft(),
+    sourceUri: "file:///receipt.jpg",
+    sourceAvailable: true,
+    busy: false,
+    savedOffline: false,
+    error: null,
+    productOptions: [],
+    showProductMatching: false,
+    matchingLineId: null,
+    productSearch: "",
+    productDetail: null,
+    recoveryPhotos: [],
+    recoveryUpload: null,
+    confirmationNeedsRecovery: false,
+    onToggleProductMatching: jest.fn(),
+    onProductSearchChange: jest.fn(),
+    onToggleMatch: jest.fn(),
+    onCreateProduct: jest.fn(),
+    onCreateGenericProduct: jest.fn(),
+    onMatchProduct: jest.fn(),
+    onRejectProduct: jest.fn(),
+    onBarcodeLookup: jest.fn(async () => {}),
+    onSearchExternal: jest.fn(async () => []),
+    onChooseExternal: jest.fn(),
+    onImportExternalForRecovery: jest.fn(async () => null),
+    onOpenProductDetail: jest.fn(),
+    onChooseRecoveryPhoto: jest.fn(),
+    onTakeRecoveryPhoto: jest.fn(),
+    onRetryRecoveryUpload: jest.fn(async () => true),
+    onRefreshRecoveryEvidence: jest.fn(async () => true),
+    onPollRecoveryEvidence: jest.fn(async () => true),
+    onRetryRecoveryDetection: jest.fn(async () => true),
+    onAssignRecoveryEvidence: jest.fn(async () => true),
+    onRejectRecoveryEvidence: jest.fn(async () => true),
+    onSaveReviewedAmount: jest.fn(async () => {}),
+    onSaveReviewedQuantity: jest.fn(async () => true),
+    onSavePrintedTotal: jest.fn(async () => {}),
+    onSavePurchaseDate: jest.fn(async () => {}),
+    onDecideDuplicate: jest.fn(),
+    onRecoverConfirmation: jest.fn(),
+    onConfirmPurchase: jest.fn(),
+    onRefreshReview: jest.fn(),
+    onRestoreSource: jest.fn(),
+    onBack: jest.fn(),
+  };
+}
+
+test("receipt review explains when a retailer match cannot be learned", () => {
+  const props = reviewScreenProps();
+  const view = render(<ReceiptReviewScreen {...props} draft={{ ...props.draft, storeName: "Unknown store" }} />);
+  expect(screen.getByText(/The store is unknown.*search saved products or Open Food Facts/)).toBeTruthy();
+  view.rerender(<ReceiptReviewScreen {...props} draft={{ ...props.draft, storeName: "Market" }} />);
+  expect(screen.getByText(/reuse confirmed matches from this retailer/)).toBeTruthy();
+  expect(screen.queryByText(/The store is unknown/)).toBeNull();
+});
+
+test("price evidence follows the first held row only after server reconciliation", async () => {
+  const size = jest.spyOn(Image, "getSize").mockImplementation(async () => ({ width: 1000, height: 1600 }));
+  const draft = readyReceiptDraft();
+  draft.parser = { provider: "android-mlkit-latin", version: "android-column-review-v7" };
+  const milk = { ...draft.lines[0]!, confidence: 0.2 };
+  const bread = { ...milk, sequence: 2, id: "bread", rawText: "Bread" };
+  draft.printedTotal = eur(398);
+  draft.lines = [milk, bread];
+  const props = { ...reviewScreenProps(), draft };
+  const view = render(<ReceiptReviewScreen {...props} />);
+  try {
+    expect(screen.queryByText(/Check prices/)).toBeNull();
+    expect(size).not.toHaveBeenCalled();
+    const box = { page: 0, x: 0.1, y: 0.4, width: 0.3, height: 0.02 };
+    const sourceRegion = { ...box, price: { ...box, x: 0.7, width: 0.1 } };
+    const withBoxes = { ...draft, lines: [{ ...milk, sourceRegion }, { ...bread, sourceRegion }] };
+    await act(async () => view.rerender(<ReceiptReviewScreen {...props} draft={withBoxes} />));
+    expect(screen.getByText("Row 1 · 2 left to check")).toBeTruthy();
+    fireEvent.press(screen.getByRole("button", { name: "Check prices · 2 left" }));
+    expect(props.onSaveReviewedAmount).not.toHaveBeenCalled();
+    fireEvent.press(screen.getByRole("button", { name: "Save Whole milk amount" }));
+    expect(props.onSaveReviewedAmount).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("Row 1 · 2 left to check")).toBeTruthy();
+    const next = { ...withBoxes, reviewRevision: 2,
+      lines: [{ ...withBoxes.lines[0]!, confidence: 1 }, withBoxes.lines[1]!] };
+    view.rerender(<ReceiptReviewScreen {...props} draft={next} />);
+    expect(screen.getByText("Row 2 · 1 left to check")).toBeTruthy();
+    expect(size).toHaveBeenCalledTimes(1);
+    view.rerender(<ReceiptReviewScreen {...props} draft={next} sourceAvailable={false} />);
+    expect(screen.queryByText(/Check prices/)).toBeNull();
+    expect(props.onConfirmPurchase).not.toHaveBeenCalled();
+  } finally { size.mockRestore(); }
+});
+
 test("receipt review polls while visible, pauses in background, and stops on completion or unmount", async () => {
   jest.useFakeTimers({
     doNotFake: ["setImmediate", "clearImmediate", "queueMicrotask", "nextTick", "performance", "requestAnimationFrame", "cancelAnimationFrame"],
@@ -4813,52 +5308,7 @@ test("receipt review polls while visible, pauses in background, and stops on com
     detection: { state: "in_progress" as const },
     candidates: [],
   };
-  const props = {
-    draft: readyReceiptDraft(),
-    sourceUri: "file:///receipt.jpg",
-    sourceAvailable: true,
-    busy: false,
-    savedOffline: false,
-    error: null,
-    productOptions: [],
-    showProductMatching: false,
-    matchingLineId: null,
-    productSearch: "",
-    productDetail: null,
-    recoveryPhotos: [pendingPhoto],
-    recoveryUpload: null,
-    confirmationNeedsRecovery: false,
-    onToggleProductMatching: jest.fn(),
-    onProductSearchChange: jest.fn(),
-    onToggleMatch: jest.fn(),
-    onCreateProduct: jest.fn(),
-    onCreateGenericProduct: jest.fn(),
-    onMatchProduct: jest.fn(),
-    onRejectProduct: jest.fn(),
-    onBarcodeLookup: jest.fn(async () => {}),
-    onSearchExternal: jest.fn(async () => []),
-    onChooseExternal: jest.fn(),
-    onImportExternalForRecovery: jest.fn(async () => null),
-    onOpenProductDetail: jest.fn(),
-    onChooseRecoveryPhoto: jest.fn(),
-    onTakeRecoveryPhoto: jest.fn(),
-    onRetryRecoveryUpload: jest.fn(async () => true),
-    onRefreshRecoveryEvidence: jest.fn(async () => true),
-    onPollRecoveryEvidence,
-    onRetryRecoveryDetection: jest.fn(async () => true),
-    onAssignRecoveryEvidence: jest.fn(async () => true),
-    onRejectRecoveryEvidence: jest.fn(async () => true),
-    onSaveReviewedAmount: jest.fn(async () => {}),
-    onSaveReviewedQuantity: jest.fn(async () => true),
-    onSavePrintedTotal: jest.fn(async () => {}),
-    onSavePurchaseDate: jest.fn(async () => {}),
-    onDecideDuplicate: jest.fn(),
-    onRecoverConfirmation: jest.fn(),
-    onConfirmPurchase: jest.fn(),
-    onRefreshReview: jest.fn(),
-    onRestoreSource: jest.fn(),
-    onBack: jest.fn(),
-  };
+  const props = { ...reviewScreenProps(), recoveryPhotos: [pendingPhoto], onPollRecoveryEvidence };
   let mounted: ReturnType<typeof render> | undefined;
   let pendingView: ReturnType<typeof render> | undefined;
   try {
@@ -5597,4 +6047,361 @@ test("quantity editor preserves its revision and input through unsuccessful save
   expect(screen.queryByLabelText("Correct quantity for Whole milk")).toBeNull();
   rerender(<ReceiptQuantityEditor {...props} line={{ ...line, role: "deposit" }} />);
   expect(screen.queryByLabelText("Correct quantity for Whole milk")).toBeNull();
+});
+
+test("a late deposit crop cannot annotate a replacement receipt", async () => {
+  const session = receiptSessionForRender();
+  const observation = (text: string, left: number, top: number) => ({
+    id: `${left}-${top}`, text, confidence: 1, elements: [],
+    bounds: { left, top, right: left + 150, bottom: top + 40 },
+    corners: [{ x: left, y: top }, { x: left + 150, y: top },
+      { x: left + 150, y: top + 40 }, { x: left, y: top + 40 }],
+  });
+  const result = {
+    engine: "mlkit-latin-bundled" as const, imageWidth: 1000, imageHeight: 1600,
+    rotationDegrees: 0, coordinateSystem: "mlkit-image-pixels" as const,
+    lines: [
+      observation("EUR", 750, 300),
+      observation("Pfandartikel", 100, 400), observation("0,25", 750, 400),
+      observation("Pfardartikel", 100, 500), observation("0,25", 750, 500),
+      observation("SUMME", 100, 700), observation("0,50", 750, 700),
+    ],
+  };
+  let finish!: (value: string) => void;
+  const check = jest.fn(() => new Promise<string>((resolve) => { finish = resolve; }));
+  const props = {
+    onSubmitManual: jest.fn(), onRetryManual: jest.fn(), sourceAvailable: true,
+    busy: false, databaseReady: true, message: null, error: null, onAnalyze: jest.fn(),
+    onTakePhoto: jest.fn(), onChooseImage: jest.fn(), onRestoreSource: jest.fn(), onBack: jest.fn(),
+    showLocalOcrQa: true, onPreviewLocalOcr: async () => result, onCheckLocalLabel: check,
+  };
+  const view = render(<ReceiptIntakeScreen {...props} session={session} />);
+  fireEvent.press(screen.getByRole("button", { name: "Preview local OCR (QA)" }));
+  await waitFor(() => expect(check).toHaveBeenCalledWith(session.source_uri, expect.any(Array)));
+  view.rerender(<ReceiptIntakeScreen {...props} session={{ ...session, source_uri: "file:///replacement.jpg" }} />);
+  await act(async () => finish("Pfandartikel"));
+  expect(screen.queryByText(/Crop reads/)).toBeNull();
+  expect(screen.queryByText(/provisional purchase lines/)).toBeNull();
+  expect(props.onAnalyze).not.toHaveBeenCalled();
+});
+
+test("repeated prices require distinct loaded evidence and explicit checks on the current draft", async () => {
+  const size = jest.spyOn(Image, "getSize").mockImplementation(async () => ({ width: 1000, height: 1600 }));
+  const draft = readyReceiptDraft();
+  draft.parser = { provider: "android-mlkit-latin", version: "android-column-review-v7" };
+  draft.lines = ["Milk", "Bread", "Jam", "Deposit", "Tea"].map((rawText, i) => {
+    const box = { page: 0, x: 0.1, y: 0.2 + i * 0.1, width: 0.3, height: 0.02 };
+    return { ...draft.lines[0]!, id: rawText, rawText, sequence: i + 1,
+      role: i === 3 ? "deposit" : "stock", confidence: i === 4 ? 1 : 0.2,
+      sourceRegion: { ...box, price: { ...box, x: 0.7, width: 0.1 } } };
+  });
+  draft.printedTotal = eur(995);
+  const props = { ...reviewScreenProps(), draft, onVerifyPrices: jest.fn(async () => true) };
+  const button = (name: string | RegExp) => screen.getByRole("button", { name });
+  const compare = "Compare repeated prices";
+  const view = render(<ReceiptReviewScreen {...props} sourceAvailable={false} />);
+  try {
+    expect(screen.queryByText(compare)).toBeNull();
+    view.rerender(<ReceiptReviewScreen {...props} savedOffline />);
+    expect(screen.queryByText(compare)).toBeNull();
+    const shared = draft.lines.map((line) => ({ ...line, sourceRegion: draft.lines[0]!.sourceRegion }));
+    view.rerender(<ReceiptReviewScreen {...props} draft={{ ...draft, lines: shared }} />);
+    expect(screen.queryByText(compare)).toBeNull();
+    await act(async () => view.rerender(<ReceiptReviewScreen {...props} />));
+    fireEvent.changeText(screen.getByLabelText("Amount for Milk"), "2,00");
+    expect(screen.queryByText(compare)).toBeNull();
+    fireEvent.changeText(screen.getByLabelText("Amount for Milk"), "1,99");
+    fireEvent.press(button("Correct quantity for Tea"));
+    expect(screen.queryByText(compare)).toBeNull();
+    fireEvent.press(button("Cancel quantity correction"));
+    async function openPrices() {
+      await act(async () => fireEvent.press(button(compare)));
+      expect(screen.queryByText("Back to prices")).toBeNull();
+      for (const label of screen.getAllByText("Loading receipt image…")) {
+        fireEvent(label, "layout", { nativeEvent: { layout: { width: 310 } } });
+      }
+      const boxes = screen.getAllByRole("checkbox");
+      expect(boxes).toHaveLength(3);
+      for (const box of boxes) expect(box.props.accessibilityState).toMatchObject({ checked: false, disabled: true });
+      for (const image of screen.getAllByLabelText(/Receipt image for row/)) fireEvent(image, "load");
+      return boxes;
+    }
+    const boxes = await openPrices();
+    fireEvent.press(button("Enlarge price for row 2"));
+    expect(screen.getByLabelText("Enlarged price for row 2")).toBeTruthy();
+    expect(screen.getByLabelText("Receipt image for row 2, Bread")).toBeTruthy();
+    expect(button("Verify 0 selected prices")).toBeDisabled();
+    fireEvent.press(button("Hide enlarged price for row 2"));
+    expect(screen.queryByLabelText("Enlarged price for row 2")).toBeNull();
+    fireEvent.press(boxes[0]!);
+    expect(button("Verify 1 selected prices")).toBeDisabled();
+    fireEvent.press(boxes[1]!);
+    fireEvent(screen.getByLabelText("Receipt image for row 2, Bread"), "error");
+    expect(button("Verify 1 selected prices")).toBeDisabled();
+    expect(boxes[1]).toBeDisabled();
+    await act(async () => view.rerender(<ReceiptReviewScreen {...props} draft={{ ...draft, reviewRevision: 2 }} />));
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    const fresh = await openPrices();
+    fireEvent.press(fresh[2]!);
+    fireEvent.press(fresh[1]!);
+    fireEvent.press(fresh[1]!);
+    fireEvent.press(fresh[0]!);
+    expect(props.onVerifyPrices).not.toHaveBeenCalled();
+    fireEvent.press(button("Verify 2 selected prices"));
+    expect(props.onVerifyPrices).toHaveBeenCalledTimes(1);
+    expect(props.onVerifyPrices).toHaveBeenCalledWith({
+      draftId: draft.id, reviewRevision: 2, role: "stock", paidMinor: 199, lineIds: ["Milk", "Jam"],
+    });
+    expect(props.onConfirmPurchase).not.toHaveBeenCalled();
+    expect(props.onSaveReviewedQuantity).not.toHaveBeenCalled();
+
+    const secondDeposit = { ...draft.lines[3]!, id: "another-deposit", sequence: 6,
+      sourceRegion: { ...draft.lines[3]!.sourceRegion!, price: { ...draft.lines[3]!.sourceRegion!.price!, y: 0.8 } } };
+    const multiple = { ...draft, reviewRevision: 3, printedTotal: eur(1194), lines: [...draft.lines, secondDeposit] };
+    await act(async () => view.rerender(<ReceiptReviewScreen {...props} draft={multiple} />));
+    fireEvent.press(button(compare));
+    expect(button(/1,99.*3 items/)).toBeTruthy();
+    await act(async () => fireEvent.press(button(/1,99.*2 deposits/)));
+    expect(screen.getAllByRole("checkbox")).toHaveLength(2);
+    fireEvent.press(button("Back to prices"));
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    expect(props.onVerifyPrices).toHaveBeenCalledTimes(1);
+  } finally { size.mockRestore(); }
+});
+
+test("failed receipt shows one photo match at a time and copies only a deliberately chosen name", async () => {
+  const size = jest.spyOn(Image, "getSize").mockImplementation(async () => ({ width: 1000, height: 1600 }));
+  const rows = ["Milk", "Tea"].map((rawText, i) => {
+    const box = { page: 0, x: 0.1, y: 0.2 + i * 0.2, width: 0.3, height: 0.04 };
+    return { rawText, sequence: i + 1, unclearPrice: i === 1,
+      weightRegion: i === 1 ? { ...box, y: box.y + 0.05, width: 0.5 } : undefined, sourceRegion: { ...box, price: { ...box, x: 0.7, width: 0.1 } } };
+  });
+  const session = receiptSessionForRender();
+  const props = {
+    session, sourceAvailable: true, busy: false, databaseReady: true, message: null, error: null,
+    onSubmitManual: jest.fn(), onRetryManual: jest.fn(), onAnalyze: jest.fn(), onTakePhoto: jest.fn(),
+    onChooseImage: jest.fn(), onRestoreSource: jest.fn(), onBack: jest.fn(), onPreviewLocalOcr: jest.fn(),
+    onCheckManualRecovery: jest.fn(async () => ({ purchaseDay: "2025-01-03", rows, missingTotal: true })),
+  };
+  const button = (name: string) => screen.getByRole("button", { name });
+  const field = (name: string) => screen.getByLabelText(name);
+  const layout = () => fireEvent(screen.getByText("Loading receipt image…"), "layout",
+    { nativeEvent: { layout: { width: 310 } } });
+  const view = render(<ReceiptIntakeScreen {...props} />);
+  try {
+    await act(async () => fireEvent.press(button("Enter failed receipt manually")));
+    expect(screen.getByText(/No verified total. These matches may omit items/)).toBeTruthy();
+    for (const key of ["name", "quantity", "paid amount"]) expect(field("Item 1 " + key)).toHaveProp("value", "");
+    expect(field("Purchase date and time")).toHaveProp("value", "2025-01-03 ");
+    expect(field("Paid total")).toHaveProp("value", "");
+    expect(screen.queryByText(/Check the weight × price per kg/)).toBeNull();
+    expect(button("Previous receipt match")).toBeDisabled();
+    layout();
+    expect(screen.queryByText(/Use name/)).toBeNull();
+    fireEvent(field("Receipt image for row 1, Milk"), "error");
+    expect(screen.queryByText(/Use name/)).toBeNull();
+    await act(async () => fireEvent.press(button("Next receipt match")));
+    expect(screen.getByText(/Check the weight × price per kg/)).toBeTruthy();
+    expect(button("Next receipt match")).toBeDisabled();
+    layout();
+    expect(screen.queryByText(/Use name/)).toBeNull();
+    expect(screen.queryByText("Enlarge price")).toBeNull();
+    expect(screen.getByText(/Nearby prices are hard to read/)).toBeTruthy();
+    expect(screen.queryByLabelText("Enlarged price for row 2")).toBeNull();
+    fireEvent(field("Receipt image for row 2, Tea"), "load");
+    expect(field("Enlarged price for row 2").props.source).toEqual({ uri: session.source_uri });
+    expect(field("Item 1 paid amount")).toHaveProp("value", "");
+    await act(async () => fireEvent.press(button("Previous receipt match")));
+    expect(screen.queryByLabelText("Enlarged price for row 2")).toBeNull();
+    await act(async () => fireEvent.press(button("Next receipt match")));
+    layout();
+    fireEvent(field("Receipt image for row 2, Tea"), "load");
+    fireEvent.changeText(field("Item 1 name"), "Edited name");
+    expect(screen.queryByText(/Use name/)).toBeNull();
+    fireEvent.changeText(field("Item 1 name"), "");
+    fireEvent.press(button("Use name “Tea”"));
+    expect(field("Item 1 name")).toHaveProp("value", "Tea");
+    expect(screen.getByText("Unit: piece")).toBeTruthy();
+    expect(field("Item 1 quantity")).toHaveProp("value", "");
+    expect(field("Item 1 paid amount")).toHaveProp("value", "");
+    fireEvent.changeText(field("Store name"), "Market");
+    fireEvent.changeText(field("Item 1 paid amount"), "1,89");
+    fireEvent.press(button("Review manual purchase"));
+    expect(props.onSubmitManual).not.toHaveBeenCalled();
+    expect(screen.getByText(/Enter a valid local purchase date/)).toBeTruthy();
+    fireEvent.changeText(field("Purchase date and time"), "2025-01-03 14:55");
+    fireEvent.press(button("Review manual purchase"));
+    expect(props.onSubmitManual).not.toHaveBeenCalled();
+    expect(screen.getByText(/positive quantity and paid amount/)).toBeTruthy();
+    fireEvent.changeText(field("Item 1 quantity"), "2");
+    fireEvent.press(button("Add item"));
+    expect(field("Item 2 quantity")).toHaveProp("value", "");
+    await act(async () => fireEvent.press(button("Show receipt matches for item 2")));
+    expect(screen.queryByLabelText("Receipt image for row 2, Tea")).toBeNull();
+    expect(screen.queryByText(/Use name/)).toBeNull();
+    fireEvent.press(button("Remove item 2"));
+    view.rerender(<ReceiptIntakeScreen {...props} sourceAvailable={false} />);
+    expect(screen.queryByText(/receipt matches/)).toBeNull();
+    fireEvent.press(button("Review manual purchase"));
+    expect(props.onSubmitManual).toHaveBeenCalledTimes(1);
+    expect(props.onSubmitManual).toHaveBeenCalledWith({
+      storeName: "Market", purchasedAt: new Date("2025-01-03T14:55").toISOString(), printedTotalMinor: null,
+      lines: [{ label: "Tea", quantity: { value: 2, unit: "piece" }, paidMinor: 189 }],
+    });
+    expect(props.onPreviewLocalOcr).not.toHaveBeenCalled();
+    expect(props.onAnalyze).not.toHaveBeenCalled();
+  } finally { size.mockRestore(); }
+});
+
+test("discounted recovery shows both printed rows before copying the name and never fills in money",
+  () => checkDiscountRecovery(false));
+test("quantity discounts require both images and leave quantity and amounts blank",
+  () => checkDiscountRecovery(true));
+
+async function checkDiscountRecovery(checkQuantity: boolean) {
+  const size = jest.spyOn(Image, "getSize").mockImplementation(async () => ({ width: 1000, height: 1600 }));
+  const strip = (rawText: string, y: number) => {
+    const box = { page: 0, x: 0.1, y, width: 0.32, height: 0.035 };
+    return { rawText, sequence: 1, sourceRegion: { ...box, price: { ...box, x: 0.7, width: 0.1 } } };
+  };
+  const label = checkQuantity ? "Mengenvorteil" : "App Preis / Rabatt";
+  const rows = [{ ...strip("Pesto", 0.2), unclearPrice: false, checkQuantity, discount: strip(label, 0.26) }];
+  const submit = jest.fn();
+  try {
+    render(<ReceiptIntakeScreen session={receiptSessionForRender()} sourceAvailable busy={false} databaseReady
+      message={null} error={null} onAnalyze={jest.fn()} onChooseImage={jest.fn()} onTakePhoto={jest.fn()}
+      onSubmitManual={submit} onRetryManual={jest.fn()} onRestoreSource={jest.fn()} onBack={jest.fn()}
+      onCheckManualRecovery={async () => ({ rows, missingTotal: checkQuantity })} />);
+    await act(async () => fireEvent.press(screen.getByText("Enter failed receipt manually")));
+    expect(screen.getByText("Price before discount")).toBeTruthy();
+    expect(screen.getByText(checkQuantity ? "Possible quantity discount" : "Item discount")).toBeTruthy();
+    if (checkQuantity) {
+      expect(screen.getByText(/Check the count × unit price/)).toBeTruthy();
+      expect(screen.getByText(/No verified total/)).toBeTruthy();
+    }
+    for (const label of screen.getAllByText("Loading receipt image…")) {
+      fireEvent(label, "layout", { nativeEvent: { layout: { width: 310 } } });
+    }
+    fireEvent(screen.getByLabelText("Receipt image for row 1, Pesto"), "load");
+    expect(screen.queryByText(/Use name/)).toBeNull();
+    const discount = screen.getByLabelText("Receipt image for row 1, " + label);
+    fireEvent(discount, "load");
+    fireEvent.press(screen.getByLabelText("Enlarge discount for row 1"));
+    expect(screen.getByLabelText("Enlarged discount for row 1")).toBeTruthy();
+    fireEvent.press(screen.getByText("Use name “Pesto”"));
+    expect(screen.getByLabelText("Item 1 name")).toHaveProp("value", "Pesto");
+    for (const field of ["Item 1 quantity", "Item 1 paid amount", "Paid total"]) {
+      expect(screen.getByLabelText(field)).toHaveProp("value", "");
+    }
+    fireEvent.changeText(screen.getByLabelText("Item 1 name"), "");
+    fireEvent(discount, "error");
+    expect(screen.queryByText(/Use name/)).toBeNull();
+    expect(submit).not.toHaveBeenCalled();
+  } finally { size.mockRestore(); }
+}
+
+test("basket savings remain separate from item fields and never default a product or total", async () => {
+  const size = jest.spyOn(Image, "getSize").mockImplementation(async () => ({ width: 1000, height: 1600 }));
+  const strips = ["TOTAL", "TOTAL SAVINGS", "TOTAL TO PAY"].map((rawText, i) => {
+    const box = { page: 0, x: 0.1, y: 0.3 + i * 0.12, width: 0.32, height: 0.03 };
+    return { rawText, sequence: i + 1, sourceRegion: { ...box, price: { ...box, x: 0.75, width: 0.12 } } };
+  });
+  const submit = jest.fn();
+  try {
+    render(<ReceiptIntakeScreen session={receiptSessionForRender()} sourceAvailable busy={false} databaseReady
+      message={null} error={null} onAnalyze={jest.fn()} onChooseImage={jest.fn()} onTakePhoto={jest.fn()}
+      onSubmitManual={submit} onRetryManual={jest.fn()} onRestoreSource={jest.fn()} onBack={jest.fn()}
+      onCheckManualRecovery={async () => ({ rows: [], savings: { kind: "basket", strips } })} />);
+    await act(async () => fireEvent.press(screen.getByText("Enter failed receipt manually")));
+    expect(screen.getByText("Basket savings")).toBeTruthy();
+    expect(screen.queryByText(/Show receipt matches/)).toBeNull();
+    await act(async () => fireEvent.press(screen.getByText("Check savings rows")));
+    for (const image of screen.getAllByText("Loading receipt image…")) {
+      fireEvent(image, "layout", { nativeEvent: { layout: { width: 310 } } });
+    }
+    for (const strip of strips) {
+      fireEvent(screen.getByLabelText(`Receipt image for row ${strip.sequence}, ${strip.rawText}`), "load");
+    }
+    expect(screen.queryByText(/Use name/)).toBeNull();
+    fireEvent.press(screen.getByText("Hide savings rows"));
+    for (const field of ["Item 1 name", "Item 1 quantity", "Item 1 paid amount", "Paid total"]) {
+      expect(screen.getByLabelText(field)).toHaveProp("value", "");
+    }
+    expect(submit).not.toHaveBeenCalled();
+  } finally { size.mockRestore(); }
+});
+
+test("payment comparison works without product matches and leaves manual entry blank", async () => {
+  const size = jest.spyOn(Image, "getSize").mockImplementation(async () => ({ width: 1000, height: 1600 }));
+  const payment = ["Total CHF", "Visa"].map((rawText, i) => {
+    const box = { page: 0, x: 0.1, y: 0.5 + i * 0.12, width: 0.32, height: 0.03 };
+    return { rawText, sequence: i + 1, sourceRegion: { ...box, price: { ...box, x: 0.75, width: 0.12 } } };
+  });
+  const submit = jest.fn();
+  try {
+    render(<ReceiptIntakeScreen session={receiptSessionForRender()} sourceAvailable busy={false} databaseReady
+      message={null} error={null} onAnalyze={jest.fn()} onChooseImage={jest.fn()} onTakePhoto={jest.fn()}
+      onSubmitManual={submit} onRetryManual={jest.fn()} onRestoreSource={jest.fn()} onBack={jest.fn()}
+      onCheckManualRecovery={async () => ({ rows: [], nonEuroMarker: "CHF", payment })} />);
+    await act(async () => fireEvent.press(screen.getByText("Enter failed receipt manually")));
+    await act(async () => fireEvent.press(screen.getByText("Compare total and payment")));
+    expect(screen.getByText(/receipt may show CHF/)).toBeTruthy();
+    for (const image of screen.getAllByText("Loading receipt image…")) {
+      fireEvent(image, "layout", { nativeEvent: { layout: { width: 310 } } });
+    }
+    for (const strip of payment) {
+      fireEvent(screen.getByLabelText(`Receipt image for row ${strip.sequence}, ${strip.rawText}`), "load");
+    }
+    fireEvent.press(screen.getByText("Hide payment rows"));
+    for (const field of ["Item 1 name", "Item 1 quantity", "Item 1 paid amount", "Paid total"]) {
+      expect(screen.getByLabelText(field)).toHaveProp("value", "");
+    }
+    expect(submit).not.toHaveBeenCalled();
+  } finally { size.mockRestore(); }
+});
+
+test("a single total strip does not imply a matching payment or prefill the purchase", async () => {
+  const size = jest.spyOn(Image, "getSize").mockImplementation(async () => ({ width: 1000, height: 1600 }));
+  const box = { page: 0, x: 0.1, y: 0.6, width: 0.32, height: 0.03 };
+  const payment = [{ rawText: "TOTA(A)L", sequence: 1, sourceRegion: { ...box, price: { ...box, x: 0.75, width: 0.12 } } }];
+  const submit = jest.fn();
+  try {
+    render(<ReceiptIntakeScreen session={receiptSessionForRender()} sourceAvailable busy={false} databaseReady
+      message={null} error={null} onAnalyze={jest.fn()} onChooseImage={jest.fn()} onTakePhoto={jest.fn()}
+      onSubmitManual={submit} onRetryManual={jest.fn()} onRestoreSource={jest.fn()} onBack={jest.fn()}
+      onCheckManualRecovery={async () => ({ rows: [], payment })} />);
+    await act(async () => fireEvent.press(screen.getByText("Enter failed receipt manually")));
+    expect(screen.queryByText("Compare total and payment")).toBeNull();
+    await act(async () => fireEvent.press(screen.getByText("Check printed total")));
+    fireEvent(screen.getByText("Loading receipt image…"), "layout", { nativeEvent: { layout: { width: 310 } } });
+    fireEvent(screen.getByLabelText("Receipt image for row 1, TOTA(A)L"), "load");
+    fireEvent.press(screen.getByText("Hide printed total"));
+    expect(screen.getByLabelText("Paid total")).toHaveProp("value", "");
+    expect(submit).not.toHaveBeenCalled();
+  } finally { size.mockRestore(); }
+});
+
+test("Kitchen clarifies a printed date only after explicit package review", () => {
+  const item = { ...pantryItem(1), printedExpiry: { date: "2020-05-01", source: "manual_entry", observedAt: "2019-01-01T00:00Z" } };
+  const props = kitchenProps({ pantry: [item] });
+  const view = render(<KitchenScreen {...props} />);
+  const button = (name: RegExp) => screen.getByRole("button", { name });
+  expect(screen.getByText(/type unknown/)).toBeTruthy();
+  fireEvent.press(button(/Review printed label/));
+  expect(button(/Save printed expiry/)).toBeDisabled();
+  fireEvent.press(button(/Mindestens haltbar bis/));
+  fireEvent.press(button(/Cancel label review/));
+  expect(props.onSavePrintedExpiry).not.toHaveBeenCalled();
+  fireEvent.press(button(/Review printed label/));
+  fireEvent.press(button(/Zu verbrauchen bis/));
+  fireEvent.press(button(/Save printed expiry/));
+  expect(props.onSavePrintedExpiry).toHaveBeenCalledWith(item, "2020-05-01", "use_by");
+  view.rerender(<KitchenScreen {...props} pantry={[{ ...item,
+    printedExpiry: { ...item.printedExpiry, labelType: "use_by", revision: 1 },
+    freshnessAssessment: { assessment: "fresh", assessedAt: new Date().toISOString() },
+  }]} />);
+  expect(screen.getByText(/Do not eat or cook/)).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /Mark Pantry item 1 to use soon/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: /Mark Pantry item 1 as fresh/ })).toBeNull();
+  expect(screen.getByRole("button", { name: /Mark Pantry item 1 as spoiled/ })).toBeTruthy();
 });

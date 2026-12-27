@@ -157,6 +157,7 @@ export function createOutboxReplayApplication<
 
     if (
       dispatched.kind === "receipt_duplicate_review"
+      || dispatched.kind === "receipt_price_check"
       || dispatched.kind === "receipt_line_amount"
       || dispatched.kind === "receipt_printed_total"
       || dispatched.kind === "receipt_purchase_date"

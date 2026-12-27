@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { LEGACY_HOUSEHOLD_ID } from "../../household/accessContext.js";
+import { persistHouseholdProductOverride } from "../manualProductFields.js";
+import { loadNutrition } from "../nutritionEvidence.js";
 import { createTestDatabase } from "../../db/testDatabase.js";
 import {
+  fetchCatalogCandidate,
   loadProductDetail,
   loadProducts,
   persistOpenFoodFactsProduct,
+  persistProductEnrichmentField,
   persistOpenPrices,
   readLookupCache,
   requireAccessibleProduct,
@@ -421,4 +425,173 @@ test("public product detail preserves numeric and nullable price behavior for ex
   assert.equal(price.pricePer, null);
   assert.equal("receiptQuantity" in price, false);
   assert.equal(price.storeName, null);
+});
+
+test("equivalent retail codes share one product and a price cannot migrate to a different product", async context => {
+  const db = await createTestDatabase();
+  context.after(() => db.close());
+  const save = (code: string) => db.transaction(tx => persistOpenFoodFactsProduct(tx, { barcode: code, displayName: "Example" }));
+  const a = await save("0036000291452");
+  const b = await save("036000291452");
+  assert.equal(a.id, b.id);
+  await assert.rejects(save("22160195"), /retailer|local/i);
+  const c = await save(barcode);
+  const price = { id: "public-a", price: 2, currency: "EUR" };
+  await persistOpenPrices(db, a.id, "036000291452", [price, { ...price, id: "public-b", productCode: "036000291452" }]);
+  await persistOpenPrices(db, c.id, barcode, [{ ...price, id: "public-b", productCode: barcode }]);
+  assert.equal((await loadProductDetail(db, LEGACY_HOUSEHOLD_ID, a.id))?.publicPrices.length, 1);
+  assert.equal((await loadProductDetail(db, LEGACY_HOUSEHOLD_ID, c.id))?.publicPrices.length, 0);
+});
+
+test("private barcode collisions cannot leak product details or receive shared enrichment", async context => {
+  const db = await createTestDatabase();
+  context.after(() => db.close());
+  await db.query(
+    "INSERT INTO products(id,kind,display_name,barcode,owner_household_id) VALUES('private','packaged','Private', $1,$2)",
+    [barcode, LEGACY_HOUSEHOLD_ID],
+  );
+  await assert.rejects(db.transaction(tx => persistOpenFoodFactsProduct(tx, openFoodFactsProduct())),
+    /Conflicting catalog identity/);
+  assert.equal((await db.query("SELECT 1 FROM enrichment_fields WHERE product_id='private'")).rows.length, 0);
+});
+
+test("global imports refuse to guess between a legacy barcode and a conflicting generated ID", async context => {
+  const db = await createTestDatabase();
+  context.after(() => db.close());
+  await db.query(`INSERT INTO products(id,kind,display_name,barcode) VALUES
+    ('first','packaged','First','036000291452'),('gtin:036000291452','packaged','Second',NULL)`);
+  await assert.rejects(db.transaction(tx => persistOpenFoodFactsProduct(tx,
+    openFoodFactsProduct({ barcode: "036000291452" }))), /Conflicting catalog identity/);
+  assert.equal((await db.query("SELECT id FROM products")).rows.length, 2);
+});
+
+test("historical web-only facts cannot supply operational nutrition", async context => {
+  const db = await createTestDatabase();
+  context.after(() => db.close());
+  const product = await db.transaction(tx => persistOpenFoodFactsProduct(tx,
+    openFoodFactsProduct({ nutriments: undefined })));
+  await assert.rejects(persistProductEnrichmentField(db, LEGACY_HOUSEHOLD_ID, product.id, {
+    fieldName: "nutriments", value: { proteins_100g: 5 }, provider: "keenable",
+    providerRecordId: "https://example.test/other", fetchedAt: "2026-01-03T00:00:00Z",
+  }), /stocktake label/);
+  await db.query(`INSERT INTO enrichment_fields(id,product_id,field_name,value_json,provider,fetched_at)
+    VALUES('historical-web',$1,'nutriments','{"proteins_100g":5}','keenable',now())`, [product.id]);
+  const result = await loadNutrition(db, LEGACY_HOUSEHOLD_ID, [product.id]);
+  assert.equal(result.has(product.id), false);
+  await persistProductEnrichmentField(db, LEGACY_HOUSEHOLD_ID, product.id, {
+    fieldName: "nutriments", value: { proteins_100g: 7 }, provider: "stocktake_label",
+    providerRecordId: "label", fetchedAt: "2026-01-03T00:00:00Z",
+  });
+  const own = await loadNutrition(db, LEGACY_HOUSEHOLD_ID, [product.id]);
+  assert.equal(own.get(product.id)?.components.find(n => n.key === "proteinG")?.per100, 7);
+  const other = await loadNutrition(db, "other", [product.id]);
+  assert.equal(other.has(product.id), false);
+  assert.ok((await loadProductDetail(db, "other", product.id))?.fields.every(field => field.fieldName !== "nutriments"));
+});
+
+test("refreshing an older padded catalog row retains its provider identity and history", async context => {
+  const db = await createTestDatabase();
+  context.after(() => db.close());
+  const padded = "0036000291452";
+  const id = "gtin:" + padded;
+  await db.query("INSERT INTO products(id,kind,display_name,barcode) VALUES($1,'packaged','Existing',$2)", [id, padded]);
+  await db.query(`INSERT INTO enrichment_fields
+    (id,product_id,field_name,value_json,provider,provider_record_id,fetched_at,user_override)
+    VALUES($1,$2,'brand','"Before"'::jsonb,'openfoodfacts',$3,'2020-01-01',false)`,
+    [`enrichment:off:${id}:brand`, id, padded]);
+  const result = await db.transaction(tx => persistOpenFoodFactsProduct(tx,
+    openFoodFactsProduct({ barcode: "036000291452", brand: "After" })));
+  assert.equal(result.id, id);
+  const fields = await db.query("SELECT provider_record_id, value_json FROM enrichment_fields WHERE field_name='brand'");
+  assert.deepEqual(fields.rows, [{ provider_record_id: padded, value_json: "After" }]);
+});
+
+test("concurrent equivalent lookups share a read and recover after provider failure", async context => {
+  const db = await createTestDatabase();
+  context.after(() => db.close());
+  let calls = 0;
+  context.mock.method(globalThis, "fetch", async () => {
+    calls++;
+    if (calls === 1) return new Response(null, { status: 429, headers: { "Retry-After": "60" } });
+    return new Response(null, { status: calls === 2 ? 503 : 404 });
+  });
+  const readPair = () => ["036000291452", "0036000291452"].map(code => fetchCatalogCandidate(db, code));
+  for (const result of await Promise.allSettled(readPair())) {
+    assert.equal(result.status, "rejected");
+    assert.match(result.reason.message, /HTTP 429/);
+  }
+  assert.equal(calls, 1);
+  const [a, b] = await Promise.all(readPair());
+  assert.ok(a && b);
+  assert.deepEqual(a, b);
+  assert.equal(a.product, null);
+  assert.equal(a.cacheHit, false);
+  assert.equal(calls, 3);
+  assert.deepEqual(await fetchCatalogCandidate(db, a.barcode), { ...a, cacheHit: true });
+  assert.equal(calls, 3);
+});
+
+test("catalog omissions keep prior evidence inspectable without reviving it on a delayed response", async context => {
+  const db = await createTestDatabase();
+  context.after(() => db.close());
+  const old = "2026-01-01T00:00:00Z";
+  const recent = "2026-02-01T00:00:00Z";
+  const original = openFoodFactsProduct({ lastModified: old, nutriments: { nutrition_data_per: "100g", proteins_100g: 5 } });
+  const item = await db.transaction(tx => persistOpenFoodFactsProduct(tx, original, old));
+  const read = () => loadProductDetail(db, LEGACY_HOUSEHOLD_ID, item.id);
+  assert.equal((await read())?.nutrition.components.find(n => n.key === "proteinG")?.per100, 5);
+  await db.transaction(tx => persistOpenFoodFactsProduct(tx,
+    { ...original, lastModified: recent, nutriments: undefined, ingredients: undefined }, recent));
+  await db.transaction(tx => persistOpenFoodFactsProduct(tx, original, "2026-03-01T00:00:00Z"));
+  await db.transaction(tx => persistOpenFoodFactsProduct(tx, { ...original, lastModified: recent }, old));
+  const detail = await read();
+  assert.ok(detail);
+  assert.ok(detail.nutrition.components.every(n => n.per100 === null));
+  assert.equal(detail.fields.find(f => f.fieldName === "nutriments")?.stale, true);
+  assert.equal(detail.fields.find(f => f.fieldName === "ingredients")?.stale, true);
+  assert.equal((await loadNutrition(db, LEGACY_HOUSEHOLD_ID, [item.id])).has(item.id), false);
+});
+
+test("catalog changes flag known differences without claiming reformulation or changing manual evidence", async context => {
+  const db = await createTestDatabase();
+  context.after(() => db.close());
+  const original = openFoodFactsProduct({
+    ingredients: "Oats, Milk", ingredientLanguage: "en", allergens: "Milk", traces: "May contain nuts",
+    labelClaims: "Organic", lastModified: "2026-01-01T00:00:00Z",
+    quantityText: "6 × 90 g", packageQuantity: { value: 540, unit: "g" },
+    nutriments: { nutrition_data_per: "100g", proteins_100g: 5, fat_100g: 0 },
+  });
+  const save = (product: OpenFoodFactsProduct, day: number) => db.transaction(tx =>
+    persistOpenFoodFactsProduct(tx, product, `2026-01-0${day}T00:00:00Z`));
+  const { id } = await save(original, 1);
+  const fields = async () => (await loadProductDetail(db, LEGACY_HOUSEHOLD_ID, id))!.fields;
+  const notice = async () => (await fields()).find(f => f.fieldName === "last_catalog_change");
+  assert.equal(await notice(), undefined);
+  const same = { ...original, ingredients: " OATS,  milk ", packageQuantity: { value: 0.54, unit: "kg" as const } };
+  await save(same, 2);
+  assert.equal(await notice(), undefined);
+  const changed = { ...original, ingredients: "Oats, Milk, Sugar", quantityText: "3 × 180 g",
+    nutriments: { ...original.nutriments, fat_100g: 2 }, lastModified: "2026-01-03T00:00:00Z" };
+  await persistHouseholdProductOverride(db, LEGACY_HOUSEHOLD_ID, id, "ingredients", "Reviewed local ingredients");
+  await save(changed, 3);
+  assert.deepEqual((await notice())?.value, ["package", "ingredients", "nutrition"]);
+  await save(changed, 4);
+  await save(original, 5);
+  assert.equal((await notice())?.fetchedAt, "2026-01-03T00:00:00.000Z");
+  assert.equal((await notice())?.stale, undefined);
+  const manual = (await fields()).find(f => f.fieldName === "ingredients" && f.userOverride);
+  assert.equal(manual?.value, "Reviewed local ingredients");
+  assert.equal(manual?.decision, "override");
+  const ingredients = (await fields()).find(f => f.fieldName === "ingredients" && !f.userOverride);
+  assert.equal(ingredients?.decision, "superseded");
+  assert.equal(ingredients?.language, "en");
+  assert.equal(ingredients?.sourceDate, changed.lastModified);
+  assert.equal(ingredients?.value, changed.ingredients);
+  await persistProductEnrichmentField(db, LEGACY_HOUSEHOLD_ID, id, {
+    fieldName: "allergens", provider: "stocktake_label", value: "Soy", providerRecordId: "label", fetchedAt: "2026-01-04T00:00:00Z",
+  });
+  assert.deepEqual((await fields()).filter(f => f.fieldName === "allergens").map(f => f.decision), ["conflict", "conflict"]);
+  assert.equal((await fields()).find(f => f.fieldName === "traces")?.decision, "accepted");
+  assert.equal((await fields()).find(f => f.fieldName === "label_claims")?.value, "Organic");
+  assert.equal((await loadProductDetail(db, "other", id))?.fields.find(f => f.fieldName === "allergens")?.decision, "accepted");
 });

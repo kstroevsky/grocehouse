@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { evaluateReceiptIntegrity, type ReceiptDraft } from "@groceries/domain";
+import { ANDROID_TILTED_REVIEW_VERSION, ANDROID_ROLE_REVIEW_VERSION, buildAndroidColumnReview, buildReceiptDraftFromOcrResult, evaluateReceiptIntegrity, isSuspectedReceiptDeposit, type ReceiptDraft } from "@groceries/domain";
+import { requiresTaggedEuroColumn, requiresTotalLayout, isKilogramCalculation, isPieceContinuation, reconstructAndroidPriceColumn, canonicalNormalizedReceiptOcrJson, type AndroidReceiptObservationSubmission } from "@groceries/contracts";
 import type { AccessContext } from "../household/accessContext.js";
 import { householdScopedId } from "../household/accessContext.js";
 import type { Database, DatabaseSession } from "../db/client.js";
@@ -9,6 +10,7 @@ export const RECEIPT_EXTRACTION_MAX_INFERENCE_TIMEOUT_MS = 300_000;
 export const RECEIPT_EXTRACTION_STALE_AFTER_MS = RECEIPT_EXTRACTION_MAX_INFERENCE_TIMEOUT_MS + 60_000;
 
 interface ReceiptIntakeRow extends Record<string, unknown> {
+  native_fingerprint?: string | null;
   id: string;
   client_intake_id: string;
   source_id: string;
@@ -48,7 +50,12 @@ export interface ReceiptImageIntakeInput {
   buffer: Buffer;
 }
 
+export interface ReceiptNativeIntakeInput extends ReceiptImageIntakeInput {
+  submission: AndroidReceiptObservationSubmission;
+}
+
 export interface ReceiptIntakeStatus {
+  nativeFingerprint?: string;
   intakeId: string;
   state: "pending" | "processing" | "failed" | "completed";
   attempts: number;
@@ -67,6 +74,7 @@ export interface ReceiptIntakeStatus {
 
 export interface ReceiptIntakeService {
   acceptImageIntake(access: AccessContext, input: ReceiptImageIntakeInput): Promise<void>;
+  acceptNativeObservations?(access: AccessContext, input: ReceiptNativeIntakeInput): Promise<ReceiptDraft>;
   readIntake(householdId: string, intakeId: string): Promise<ReceiptIntakeStatus>;
   ensureIntake(householdId: string, intakeId: string): Promise<void>;
   extractAcceptedReceipt(access: AccessContext, intakeId: string): Promise<ReceiptDraft>;
@@ -91,7 +99,7 @@ export interface ReceiptExtractionServiceDependencies {
   db: Database;
   mediaStore: ReceiptMediaStore;
   strategies: ReceiptExtractionStrategy[];
-  processingOwner: string;
+  processingOwner: string | (() => string);
   loadDraft: LoadDraft;
   persistExtractedDraft: PersistExtractedDraft;
 }
@@ -106,6 +114,7 @@ function iso(value: string | Date): string {
 
 function receiptIntakeResponse(row: ReceiptIntakeRow): ReceiptIntakeStatus {
   return {
+    ...(row.native_fingerprint ? { nativeFingerprint: row.native_fingerprint } : {}),
     intakeId: row.client_intake_id,
     state: row.state,
     attempts: Number(row.attempt_count),
@@ -132,7 +141,10 @@ async function loadReceiptIntake(
     `SELECT i.id, i.client_intake_id, i.source_id, i.draft_id, i.state, i.attempt_count,
             i.last_error, i.processing_owner, i.processing_started_at, i.created_at,
             i.updated_at, i.completed_at, s.original_name, s.sha256,
-            s.media_storage_key, s.media_content_type, s.media_size_bytes
+            s.media_storage_key, s.media_content_type, s.media_size_bytes,
+            (SELECT provider_model FROM receipt_extraction_attempts a
+              WHERE a.household_id=i.household_id AND a.intake_id=i.id
+                AND a.attempt_number=1 AND a.provider='android-mlkit-latin') AS native_fingerprint
        FROM receipt_intakes i
        JOIN receipt_sources s ON s.id=i.source_id AND s.household_id=i.household_id
       WHERE i.household_id=$1 AND i.client_intake_id=$2`,
@@ -160,7 +172,8 @@ async function acceptReceiptImageIntake(
   mediaStore: ReceiptMediaStore,
   access: AccessContext,
   args: { intakeId: string; originalName: string; contentType: string; buffer: Buffer },
-): Promise<ReceiptIntakeRow> {
+  commitNativeAttempt?: (tx: DatabaseSession) => Promise<boolean>,
+): Promise<boolean> {
   const sourceId = householdScopedId("source", access.householdId, args.intakeId);
   const draftId = householdScopedId("draft", access.householdId, args.intakeId);
   const intakeStorageId = householdScopedId("intake", access.householdId, args.intakeId);
@@ -204,6 +217,9 @@ async function acceptReceiptImageIntake(
     if (accepted.media_storage_key !== media.storageKey) {
       throw apiError(409, "intakeId is already bound to different retained source media");
     }
+    // Commit the source and immutable attempt together. A concurrent image
+    // retry must never see an unclaimed native intake.
+    if (commitNativeAttempt) return commitNativeAttempt(tx);
     const existingDraft = await tx.query<{ id: string } & Record<string, unknown>>(
       `SELECT id FROM receipt_drafts WHERE id=$1 AND household_id=$2`,
       [draftId, access.householdId],
@@ -216,9 +232,8 @@ async function acceptReceiptImageIntake(
           WHERE id=$2 AND household_id=$3`,
         [now, intakeStorageId, access.householdId],
       );
-      return requireReceiptIntake(tx, access.householdId, args.intakeId);
     }
-    return accepted;
+    return true;
   });
 }
 
@@ -243,6 +258,15 @@ async function claimReceiptExtraction(
     const row = locked.rows[0];
     if (!row) throw apiError(404, "Receipt intake was not found");
     if (row.state === "completed") return { row, alreadyCompleted: true };
+    if (Number(row.attempt_count) > 0) {
+      const last = await tx.query<{ provider: string | null } & Record<string, unknown>>(
+        `SELECT provider FROM receipt_extraction_attempts
+          WHERE intake_id=$1 ORDER BY attempt_number DESC LIMIT 1`, [row.id],
+      );
+      if (last.rows[0]?.provider === "android-mlkit-latin") {
+        throw apiError(409, "Native intake requires the existing manual recovery flow");
+      }
+    }
     const now = new Date().toISOString();
     if (row.state === "processing") {
       const startedAt = row.processing_started_at ? new Date(row.processing_started_at).getTime() : Number.NaN;
@@ -633,6 +657,143 @@ export function createReceiptExtractionService({
     await acceptReceiptImageIntake(db, mediaStore, access, input);
   }
 
+  async function acceptNativeObservations(access: AccessContext, input: ReceiptNativeIntakeInput): Promise<ReceiptDraft> {
+    const submission = input.submission;
+    const sourceSha256 = createHash("sha256").update(input.buffer).digest("hex");
+    if (input.intakeId !== submission.intakeId || sourceSha256 !== submission.imageSha256
+      || input.buffer.length !== submission.imageSizeBytes) {
+      throw apiError(422, "Native receipt source digest or size does not match the retained image");
+    }
+    // JSON.stringify of the validated schema's field order is the canonical
+    // UTF-8 byte stream. Transport retries, filenames and local URIs are absent.
+    const normalizedBytes = canonicalNormalizedReceiptOcrJson(submission.normalized);
+    const observationSha256 = createHash("sha256").update(normalizedBytes, "utf8").digest("hex");
+    if (submission.observationSha256 !== observationSha256) {
+      throw apiError(422, "Native receipt observation digest does not match its contents");
+    }
+    const fingerprint = createHash("sha256").update(JSON.stringify(submission), "utf8").digest("hex");
+
+    const draftId = householdScopedId("draft", access.householdId, input.intakeId);
+    let interpreted: ReceiptDraft | undefined;
+    const requiresColumn = (submission.version >= 6 && submission.lines.some(isPieceContinuation))
+      || (submission.version >= 7 && submission.lines.some(isKilogramCalculation))
+      || (submission.version >= 8 && requiresTotalLayout(submission.lines, submission.version))
+      || (submission.version >= 9 && requiresTaggedEuroColumn(submission.lines));
+    if (!submission.issues.length && !requiresColumn) {
+      try {
+        interpreted = buildReceiptDraftFromOcrResult(submission.normalized, draftId, submission.purchasedAt);
+      } catch {
+        // Fall through to guarded reconstruction or retained manual recovery.
+      }
+    }
+    if (!interpreted && (submission.version !== 1 && submission.version !== 2)) {
+      try {
+        const column = reconstructAndroidPriceColumn({ ...submission, coordinateSystem: "mlkit-image-pixels" }, submission.version);
+        if (column?.reviewable && submission.issues.every((issue) =>
+          issue.reason !== "missing-bounds" || issue.lineId === column.footerReferenceId)) {
+          const candidate = buildAndroidColumnReview(column.result, column.priceColumn, draftId, submission.purchasedAt,
+            "storeName" in column && typeof column.storeName === "string" ? column.storeName : undefined);
+          if (column.tiltedTotal !== undefined && candidate.printedTotal?.minor !== column.tiltedTotal) {
+            throw new Error("Projected total differs from the card payment");
+          }
+          interpreted = candidate;
+          if (submission.version >= 4) {
+            const lines = interpreted.lines;
+            const suspects = lines.filter((line) => isSuspectedReceiptDeposit(line, lines));
+            if (suspects.length === 1) {
+              // No product, alias, quantity or stock effect until explicit classification.
+              const suspect = suspects[0]!;
+              interpreted.parser.version = ANDROID_ROLE_REVIEW_VERSION;
+              interpreted.lines = lines.map((line) => line !== suspect ? line : {
+                id: line.id, sequence: line.sequence, rawText: line.rawText, role: "other",
+                paidAmount: line.paidAmount, sourceRegion: line.sourceRegion, confidence: 0,
+              });
+            }
+          }
+          if (column.tiltedTotal !== undefined) interpreted.parser.version = ANDROID_TILTED_REVIEW_VERSION;
+        }
+      } catch {
+        // Inconsistent columns, quantities or totals require manual recovery.
+      }
+    }
+    if (interpreted) {
+      // Client confidence alone never authorizes stock.
+      interpreted.lines = interpreted.lines.map((line) => ({
+        ...line, confidence: Math.min(line.confidence ?? 0, 0.2),
+      }));
+      const lines = interpreted.lines;
+      if (!lines.length || lines.some((line) => isSuspectedReceiptDeposit(line, lines))) interpreted = undefined;
+    }
+
+    const accepted = await acceptReceiptImageIntake(db, mediaStore, access, input, async (tx) => {
+      const locked = await tx.query<ReceiptIntakeRow>(
+        `SELECT i.id, i.client_intake_id, i.source_id, i.draft_id, i.state, i.attempt_count,
+                i.last_error, i.processing_owner, i.processing_started_at, i.created_at,
+                i.updated_at, i.completed_at, s.original_name, s.sha256,
+                s.media_storage_key, s.media_content_type, s.media_size_bytes
+           FROM receipt_intakes i
+           JOIN receipt_sources s ON s.id=i.source_id AND s.household_id=i.household_id
+          WHERE i.household_id=$1 AND i.client_intake_id=$2
+          FOR UPDATE OF i`,
+        [access.householdId, input.intakeId],
+      );
+      const row = locked.rows[0];
+      if (!row || row.sha256 !== sourceSha256) throw apiError(409, "Receipt intake source identity changed");
+      const attempts = await tx.query<{
+        provider: string | null;
+        provider_model: string | null;
+        state: string;
+      } & Record<string, unknown>>(
+        `SELECT provider, provider_model, state FROM receipt_extraction_attempts
+          WHERE household_id=$1 AND intake_id=$2 ORDER BY attempt_number DESC LIMIT 1`,
+        [access.householdId, row.id],
+      );
+      const prior = attempts.rows[0];
+      if (prior) {
+        if (Number(row.attempt_count) === 1 && prior.provider === "android-mlkit-latin"
+          && prior.provider_model === fingerprint) {
+          if (prior.state === "completed" && row.state === "completed") return true;
+          if (prior.state === "failed") throw apiError(422, "Native receipt needs manual recovery");
+        }
+        throw apiError(409, "Receipt intake already has a different recognition attempt");
+      }
+      if (row.state !== "pending" || Number(row.attempt_count) !== 0) {
+        throw apiError(409, "Receipt intake is already being reviewed or processed");
+      }
+      const now = new Date().toISOString();
+      const successful = interpreted !== undefined;
+      if (interpreted) {
+        await persistExtractedDraft(tx, access, input.intakeId, row.source_id, row.sha256, interpreted);
+      }
+      await tx.query(
+        `INSERT INTO receipt_extraction_attempts
+          (id, household_id, intake_id, attempt_number, triggered_by_member_id,
+           state, provider, provider_model, parser_version, result_json, integrity_checks_json,
+           error_text, started_at, completed_at)
+         VALUES($1,$2,$3,1,$4,$5,'android-mlkit-latin',$6,$7,$8::jsonb,$9::jsonb,$10,$11,$11)`,
+        [
+          `${row.id}:attempt:1`, access.householdId, row.id, access.memberId,
+          successful ? "completed" : "failed", fingerprint,
+          interpreted?.parser.version ?? null,
+          JSON.stringify({ kind: `android-receipt-observations-v${submission.version}`, submission }),
+          interpreted ? JSON.stringify(evaluateReceiptIntegrity(interpreted)) : null,
+          successful ? null : "Native OCR requires manual recovery", now,
+        ],
+      );
+      await tx.query(
+        `UPDATE receipt_intakes
+            SET state=$1, attempt_count=1, last_error=$2,
+                updated_at=$3, completed_at=$4
+          WHERE id=$5 AND household_id=$6`,
+        [successful ? "completed" : "failed", successful ? null : "Native OCR requires manual recovery",
+          now, successful ? now : null, row.id, access.householdId],
+      );
+      return successful;
+    });
+    if (!accepted) throw apiError(422, "Native receipt needs manual recovery");
+    return loadDraft(db, draftId, access.householdId);
+  }
+
   async function readIntake(householdId: string, intakeId: string) {
     return readReceiptIntakeStatus(db, householdId, intakeId);
   }
@@ -652,7 +813,7 @@ export function createReceiptExtractionService({
       strategies,
       access,
       intakeId,
-      processingOwner,
+      typeof processingOwner === "function" ? processingOwner() : processingOwner,
       loadDraft,
       persistExtractedDraft,
     );
@@ -670,6 +831,7 @@ export function createReceiptExtractionService({
 
   return {
     acceptImageIntake,
+    acceptNativeObservations,
     readIntake,
     ensureIntake,
     extractAcceptedReceipt,

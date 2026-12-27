@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { PriceHistoryItem } from "../../api";
-import { euro, formatProductValue, isUnresolvedProductId, paidPriceChangeLabels, paidUnitPrice, paidUnitPriceLabel, priceBasisLabel, quantity } from "../displayFormatting";
+import { euro, formatProductValue, isUnresolvedProductId, paidPriceComparisons, paidPriceChangeLabels, paidUnitPrice, paidUnitPriceLabel, priceBasisLabel, quantity } from "../displayFormatting";
 
 function priceWithBasis(basis: PriceHistoryItem["basis"]): PriceHistoryItem {
   return {
@@ -22,6 +22,8 @@ test("receipt and inventory display formatting preserves existing locale and qua
   assert.equal(euro(1234), "12,34 €");
   assert.equal(quantity(2, "piece"), "2×");
   assert.equal(quantity(1.5, "kg"), "1.5 kg");
+  assert.equal(quantity(4.418, "kg"), "4.418 kg");
+  assert.equal(quantity(0.001, "kg"), "0.001 kg");
 });
 
 test("unresolved product ids preserve OCR and fixture placeholders", () => {
@@ -73,6 +75,9 @@ test("unit price requires valid comparable evidence from the original paid basis
     observedPrice({ kind: "line", paid }),
     observedPrice({ kind: "package", paid, packages: 2 }),
     observedPrice({ kind: "piece", paid, pieces: 0 }),
+    observedPrice({ kind: "piece", paid: { ...paid, minor: 2.5 }, pieces: 1 }),
+    observedPrice({ kind: "piece", paid: { ...paid, minor: -25 }, pieces: 1 }),
+    { ...observedPrice({ kind: "piece", paid: { ...paid, currency: "USD" as "EUR" }, pieces: 1 }), currency: "USD" as "EUR" },
     observedPrice({ kind: "piece", paid, pieces: -2 }),
     observedPrice({ kind: "mass", paid, quantity: { value: -1, unit: "g" } }),
     observedPrice({ kind: "mass", paid, quantity: { value: 1, unit: "ml" } }),
@@ -252,4 +257,23 @@ test("historical price changes distinguish unchanged and sub-tenth-percent diffe
   const labels = paidPriceChangeLabels([slightlyHigher, equal, old]);
   assert.match(labels.get("equal") ?? "", /unchanged$/);
   assert.match(labels.get("slightly-higher") ?? "", /less than 0\.1% higher$/);
+});
+
+test("a measured multipack total gives the same paid unit price in grams and kilograms", () => {
+  const paid = { minor: 486, currency: "EUR" as const };
+  for (const amount of [{ value: 1080, unit: "g" }, { value: 1.08, unit: "kg" }] as const) {
+    const item = { ...priceWithBasis({ kind: "mass", paid, quantity: amount }), paidMinor: 486 };
+    assert.deepEqual(paidUnitPrice(item), { minorPerUnit: 450, unit: "kg" });
+  }
+});
+
+test("the increase filter never promotes an arbitrary tied observation or zero baseline", () => {
+  const piece = (id: string, day: number, minor: number) => historyPrice(id,
+    `2026-11-0${day}T10:00:00Z`, { kind: "piece", paid: { minor, currency: "EUR" }, pieces: 1 });
+  const latest = piece("latest", 3, 125);
+  const cheaper = piece("z", 2, 100);
+  const dearer = piece("a", 2, 200);
+  assert.deepEqual([...paidPriceComparisons([latest, cheaper, dearer, piece("start", 1, 50)]).increases], []);
+  assert.deepEqual([...paidPriceComparisons([latest, piece("free", 1, 0)]).increases], []);
+  assert.deepEqual([...paidPriceComparisons([latest, cheaper, piece("same", 2, 100)]).increases], ["latest"]);
 });

@@ -1086,3 +1086,31 @@ test("shopping partial rule refresh distinguishes permanent conflict from ambigu
     assert.equal(events.some(event => event.startsWith("clear:")), false);
   }
 });
+
+test("price replay retains the same intent until the latest review can replace a lost reply", async () => {
+  const saved = { id: "draft-prices", reviewRevision: 2 } as Awaited<ReturnType<typeof import("../../api").fetchDraft>>;
+  const latest = { ...saved, reviewRevision: 3 };
+  const requests: unknown[] = [];
+  const command = { draftId: saved.id, reviewRevision: 1, paidMinor: 100, role: "stock", lineIds: ["a", "c"] };
+  const serialized = serializeOutboxPayload(command);
+  const queued = { ...row("prices-replay-1"), kind: "receipt_price_check", payload_json: serialized.payloadJson, payload_hash: serialized.payloadHash };
+  const transport = createMobileReplayTransport({
+    verifyReceiptPrices: async (request) => {
+      requests.push(request);
+      if (requests.length === 1) throw new Error("lost reply");
+      return saved;
+    },
+    fetchDraft: async () => {
+      if (requests.length === 2) throw new ApiRequestError("unavailable", 404);
+      if (requests.length === 3) return { ...saved, id: "another-draft" };
+      if (requests.length === 4) return { ...saved, reviewRevision: 1 };
+      return latest;
+    },
+  });
+  for (let attempts = 0; attempts < 4; attempts++) {
+    await assert.rejects(dispatchOutboxOperation({ ...queued, attempts }, transport), error => replayFailureState(error) === "pending");
+  }
+  const result = await dispatchOutboxOperation({ ...queued, attempts: 4 }, transport);
+  assert.deepEqual(result.result, latest);
+  assert.deepEqual(requests, Array(5).fill({ ...command, operationId: queued.operation_id, eventAt: queued.event_at }));
+});
