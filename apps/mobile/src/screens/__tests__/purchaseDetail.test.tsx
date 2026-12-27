@@ -127,3 +127,44 @@ test("price source reads support retry and ignore a response after collapse", as
   expect(screen.queryByText("1. STALE APPLES")).toBeNull();
   expect(fetchDetailMock).toHaveBeenCalledTimes(3);
 });
+
+test("purchase expansion checks signed lines without adding tax or tender a second time", async () => {
+  const purchase = detail("purchase-a", "APPLES");
+  const base = purchase.lines[0]!;
+  purchase.lines = ([
+    ["stock", 110], ["discount", -25], ["deposit", 25], ["deposit", -20], ["bag", 10],
+    ["tax", 7], ["tender", -100], ["total", 100],
+  ] as const).map(([role, paidMinor], i) => ({
+    ...base, role, paidMinor, sequence: i + 1, id: "line-" + i, sourceCandidateId: "candidate-" + i,
+  }));
+  purchase.purchase.lineCount = purchase.lines.length;
+  fetchDetailMock.mockResolvedValue(purchase);
+  render(showHistory());
+  fireEvent.press(screen.getAllByRole("button", { name: "View purchase lines" })[0]);
+  expect(await screen.findByText(/Confirmed lines add up to the recorded total · 1,00/)).toBeTruthy();
+  expect(fetchDetailMock).toHaveBeenCalledTimes(1);
+});
+
+test("a difference in confirmed lines can indicate a partial purchase", async () => {
+  const purchase = detail("purchase-b", "PARTIAL");
+  purchase.lines[0]!.paidMinor = 125;
+  fetchDetailMock.mockResolvedValue(purchase);
+  render(showHistory());
+  fireEvent.press(screen.getAllByRole("button", { name: "View purchase lines" })[1]);
+  expect(await screen.findByText(/Confirmed lines total 1,25.*0,75.*below the recorded total/)).toBeTruthy();
+  expect(screen.getByText(/Some lines may still be awaiting confirmation/)).toBeTruthy();
+});
+
+test("a paid price verifies its exact source, including the saved quantity basis", async () => {
+  const purchase = detail("purchase-a", "APPLES");
+  const basis = { kind: "piece", paid: { minor: 100, currency: "EUR" }, pieces: 2 } as const;
+  purchase.lines[0] = { ...purchase.lines[0]!, productId: price.productId, paidMinor: 100, priceBasis: basis };
+  fetchDetailMock.mockResolvedValue(purchase);
+  const view = render(showPriceHistory([{ ...price, basis }]));
+  fireEvent.press(screen.getByRole("button", { name: "View source purchase line for Apples" }));
+  expect(await screen.findByText("Product, paid amount and price basis match the saved line.")).toBeTruthy();
+  view.rerender(showPriceHistory([{ ...price, basis: { ...basis, pieces: 3 } }]));
+  expect(screen.getByText("Price basis differs from the saved line.")).toBeTruthy();
+  expect(screen.getByText("1. APPLES")).toBeTruthy();
+  expect(fetchDetailMock).toHaveBeenCalledTimes(1);
+});

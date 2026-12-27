@@ -22,6 +22,7 @@ import { fetchPurchaseDetail } from "../api";
 import { Button } from "../ui/appControls";
 import { styles } from "../ui/appStyles";
 import { euro, paidPriceChangeLabels, paidUnitPriceLabel, priceBasisLabel, quantity } from "../ui/displayFormatting";
+import { purchaseTotalCheck, priceSourceCheck } from "../ui/historyChecks";
 import { StatisticsOverview } from "../statistics/statisticsOverview";
 
 type HistoryItem = PurchaseItem | PriceHistoryItem | MovementItem;
@@ -237,7 +238,10 @@ function renderHistoryItem(
             {expandedDetail && !options.purchaseDetailLoading && !options.purchaseDetailError ? (
               expandedDetail.lines.length === 0
                 ? <Text style={styles.note}>No confirmed lines recorded.</Text>
-                : expandedDetail.lines.map(renderConfirmedPurchaseLine)
+                : <>
+                    <Text style={styles.note}>{purchaseTotalCheck(expandedDetail)}</Text>
+                    {expandedDetail.lines.map(renderConfirmedPurchaseLine)}
+                  </>
             ) : null}
           </View>
         ) : null}
@@ -279,7 +283,10 @@ function renderHistoryItem(
             {sourceDetail && !options.purchaseDetailLoading && !options.purchaseDetailError ? (
               <View>
                 <Text style={styles.note}>Source purchase · {sourceDetail.purchase.storeName} · {movementOccurredAtLabel(sourceDetail.purchase.purchasedAt) ?? sourceDetail.purchase.purchasedAt} · {euro(sourceDetail.purchase.printedTotalMinor)} total</Text>
-                {sourceLine ? renderConfirmedPurchaseLine(sourceLine) : <Text style={styles.error}>Confirmed source line unavailable.</Text>}
+                {sourceLine ? <>
+                  <Text style={styles.note}>{priceSourceCheck(item, sourceDetail, sourceLine)}</Text>
+                  {renderConfirmedPurchaseLine(sourceLine)}
+                </> : <Text style={styles.error}>Confirmed source line unavailable.</Text>}
               </View>
             ) : null}
           </View>
