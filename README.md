@@ -96,7 +96,12 @@ Run `pnpm worker:rehearse` with Docker running. It builds the Wrangler deploymen
 
 Add `--capacity` to run `pnpm worker:rehearse --capacity` with about 100 MB of synthetic originals. The [capacity check](scripts/transfer-capacity.mjs) relays one chunk at a time, removes only the synthetic originals and rows in the disposable fixture, restores them from the archive and checks each digest. It also checks that a sixteenth large original triggers HTTP 413 without leaving new staged objects. See the [local measurements](docs/product-planning/roadmap-audit-2026-12-27.md#v6-capacity-check).
 
-Wrangler starts [workerEntry.ts](apps/api/src/workerEntry.ts). Fastify must finish registering routes at module startup because its router generates functions. Each HTTP request gets its own database connection. The [Node HTTP bridge](https://developers.cloudflare.com/workers/runtime-apis/nodejs/http/) passes requests to the shared router. The Fastify injection adapter remains available for Node integration tests.
+Wrangler starts [workerEntry.ts](apps/api/src/workerEntry.ts). Fastify must finish registering routes at module startup because its router generates functions. Database connections are scoped to individual requests. The [Node HTTP bridge](https://developers.cloudflare.com/workers/runtime-apis/nodejs/http/) passes requests to the shared router. The Fastify injection adapter remains available for Node integration tests.
+
+For monitoring, use the exact paths below without query parameters. Both accept GET and HEAD.
+
+- `/health` checks the running HTTP router. It stays available during database outages.
+- `/ready` checks database access and the required migration names. A failed connection, failed query or missing migration returns 503 without database error details. Readiness responses disable HTTP caching. Check R2, queues, session revocation and write visibility separately.
 
 The installed workerd supports compatibility dates through 2026-11-17. Both rehearsals use that date locally. The deployment config targets 2026-11-28. Before the hosted pilot, replace the placeholder Hyperdrive ID in the deployment configuration and verify the binding has [query caching disabled](https://developers.cloudflare.com/hyperdrive/concepts/query-caching/). Session revocation and pantry reads after writes require current data. Verify the same scenarios against the intended HTTPS endpoint, managed PostgreSQL pool, R2 buckets and [deployed queues](docs/runbooks/receipt-extraction-queue-recovery.md). Local runs do not establish hosted behavior.
 

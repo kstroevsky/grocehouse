@@ -139,6 +139,8 @@ Explicit sync and recovery now distinguish pending or in-flight changes, failed 
 
 Local verification passed on disposable data using `pnpm worker:rehearse`, `node scripts/transfer-r2-rehearsal.mjs`, `pnpm db:recovery:verify` and `pnpm db:recovery:verify:pglite`. These checks covered authenticated restart and isolation, concurrent cooking replay, stale stock rejection, session revocation, transfer digest and isolation, queue recovery and quarantine, and recovery with missing or corrupt media.
 
+The bundled Worker rehearsal now also exercises an unavailable PostgreSQL database and a missing migration. The router stays live during connection failure. Readiness returns a generic 503 in both failure cases and recovers after migration restoration. See [monitoring and local verification](../../README.md#local-worker-rehearsal).
+
 The independent pilot remains open. The [Worker configuration](../../apps/api/wrangler.jsonc) still has a placeholder Hyperdrive ID. Verify a real binding with query caching disabled, the intended compatibility date, both R2 buckets and the queue chain on the authorized HTTPS deployment. Then measure accumulated-history transfer capacity and memory and complete household acceptance. The [local rehearsal](../../README.md#local-worker-rehearsal) does not establish those results.
 
 ### Technical research and decision records

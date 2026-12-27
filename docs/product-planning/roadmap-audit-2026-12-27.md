@@ -13,6 +13,12 @@ The [staged transfer test](../../apps/api/src/household/__tests__/householdTrans
 - Sampling workerd processes every 350 ms during the full local rehearsal observed a maximum individual process RSS of 179,232 KiB. This includes runtime overhead and other scenarios. It cannot establish isolate heap usage, the true peak or hosted capacity. The sample reused a single small image. Test realistic accumulated media on the target runtime before changing limits.
 - Upgrade the receiving API first. V2–V5 imports with sessions warn updated mobile clients about missing evidence. Only a fresh export from a source that still has the records can carry them forward. Logical V1 stays frozen. No migration is needed for the format change.
 
+## Hosted readiness follow-up
+
+A read-only Wrangler check on 27 December found an authenticated session. The configured pilot Worker was absent in the connected account. The inventory returned no matching pilot buckets or queues, and the checked-in Hyperdrive ID remains a placeholder. Recheck the intended account before provisioning. The plan requires PostgreSQL and leaves the provider open.
+
+The local bundle previously returned a 500 with the disposable database name when connection establishment failed. The [Worker rehearsal](../../scripts/worker-pilot-rehearsal.mjs) now checks an unreachable database name, a protected request during the outage, bodyless HEAD responses, a missing migration and subsequent recovery. The [monitoring endpoints](../../README.md#local-worker-rehearsal) distinguish process health from database readiness. Actual hosted routing, database pooling, cache policy, R2 and queue behavior still require verification.
+
 ## V6 capacity check
 
 The [optional local rehearsal](../../scripts/transfer-capacity.mjs) ran against the bundled Worker, PostgreSQL 18 and emulated R2. The capacity household contained synthetic receipt sources with random bytes, no pending operations and no purchases. These sizes exercise media transfer independently of OCR and household ledger growth.

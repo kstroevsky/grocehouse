@@ -64,7 +64,6 @@ try {
     }, ...observers],
     resourcePersistencePath: join(root, "storage"),
   }));
-  runtime = start();
   async function send(path, { token = first, body, method = body ? "POST" : "GET", status = 200 } = {}) {
     const headers = token ? { authorization: "Bearer " + token } : {};
     if (body && !(body instanceof FormData)) {
@@ -82,7 +81,25 @@ try {
     assert.equal(response.status, status, `${method} ${path}: ${text.slice(0, 250)}`);
     return JSON.parse(text);
   }
+  // Exercise connection establishment, which fails before the query in /ready.
+  runtime = start({ hyperdrives: { HYPERDRIVE: url.replace(/\/postgres$/, "/missing_pilot_database") } });
+  const unavailable = { status: "unavailable", service: "groceries-api", database: "postgres" };
+  assert.deepEqual(await send("/ready", { token: null, status: 503 }), unavailable);
+  assert.equal((await send("/health", { token: null })).status, "ok");
+  assert.deepEqual(await send("/pantry", { status: 503 }), unavailable);
+  for (const [path, status] of [["/health", 200], ["/ready", 503]]) {
+    const response = await runtime.dispatchFetch("https://localhost" + path, { method: "HEAD" });
+    assert.equal(response.status, status);
+    assert.equal(await response.text(), "");
+  }
+  await runtime.dispose();
+  runtime = start();
+  const migration = (await db.query("SELECT name FROM schema_migrations ORDER BY name DESC LIMIT 1")).rows[0].name;
+  await db.query("UPDATE schema_migrations SET name='pilot-omitted' WHERE name=$1", [migration]);
+  assert.deepEqual(await send("/ready", { token: null, status: 503 }), unavailable);
+  await db.query("UPDATE schema_migrations SET name=$1 WHERE name='pilot-omitted'", [migration]);
   assert.equal((await send("/ready", { token: null })).status, "ready");
+  console.log("PASS liveness during connection failure, private 503 and migration readiness recovery");
   await send("/pantry", { token: null, status: 401 });
   const identities = await Promise.all([first, outside, second].map(token => send("/session", { token })));
   assert.deepEqual(identities.map(item => item.memberId), ["member:legacy", "outside", "second"]);
