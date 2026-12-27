@@ -8,6 +8,9 @@ import { edekaReceipt } from "@groceries/testing";
 import { openDatabase } from "../../db/client.js";
 import { createTestDatabase } from "../../db/testDatabase.js";
 import { createApiApp } from "../../apiApp.js";
+import { createFastifyApiApp } from "../../fastifyApiApp.js";
+import { requiredMigrationNames } from "../../db/migrationManifest.js";
+import { createNodeP1RouteDependencies } from "../../p1NodeDependencies.js";
 import { createLocalReceiptMediaStore } from "../../receipts/receiptMediaStore.js";
 import { pngUploadBytes } from "../../testing/receiptImageFixtures.js";
 
@@ -135,7 +138,9 @@ const productionRouteTree = `├── /health (GET, HEAD)
 
 test("production API composition preserves the route inventory and excludes fixture routes", async () => {
   const db = await createTestDatabase();
-  const app = await createApiApp(db);
+  const app = await createApiApp(db, {
+    routeDependencies: createNodeP1RouteDependencies({}, {}, "darwin"),
+  });
 
   try {
     await app.ready();
@@ -385,5 +390,21 @@ test("production API composition enforces the 25 MiB receipt upload boundary", a
   } finally {
     await app.close();
     await rm(mediaRoot, { recursive: true, force: true });
+  }
+});
+
+test("Linux without server OCR supports manual intake without exposing image or test routes", async () => {
+  const db = await createTestDatabase();
+  const app = await createFastifyApiApp(db, {
+    requiredMigrationNames,
+    routeDependencies: createNodeP1RouteDependencies({}, {}, "linux"),
+  });
+  try {
+    await app.ready();
+    assert.equal(app.hasRoute({ method: "POST", url: "/receipt-drafts/manual" }), true);
+    assert.equal(app.hasRoute({ method: "POST", url: "/receipt-drafts/from-image" }), false);
+    assert.equal(app.hasRoute({ method: "POST", url: "/receipt-drafts/from-fixture" }), false);
+  } finally {
+    await app.close();
   }
 });
