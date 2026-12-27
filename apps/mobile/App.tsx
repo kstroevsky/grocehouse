@@ -1257,7 +1257,10 @@ function HouseholdApp(props: {
         },
       );
       if (!result) return;
-      const success = `Imported ${result.insertedRecords} new records · ${result.existingRecords} already present.`;
+      const warning = result.legacyStocktakeEvidenceMissing
+        ? " This older backup omits reviewed finds and photo groupings. Recheck the stocktake before applying it."
+        : "";
+      const success = `Imported ${result.insertedRecords} new records · ${result.existingRecords} already present.${warning}`;
       if (!household) {
         actionFeedback.setMessage(success);
         return;

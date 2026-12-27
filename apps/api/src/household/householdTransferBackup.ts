@@ -1,3 +1,4 @@
+import { invalidReviewReferences, reviewSql, reviewStreamRow, reviewTables, validateStocktakeReview, type ReviewTable } from "./stocktakeTransfer.js";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { PassThrough } from "node:stream";
@@ -29,7 +30,8 @@ import type { HouseholdTransferImportReader } from "./householdTransferStoreShar
 const HOUSEHOLD_TRANSFER_V2_FORMAT_VERSION = 2;
 const HOUSEHOLD_TRANSFER_V3_FORMAT_VERSION = 3;
 const HOUSEHOLD_TRANSFER_V4_FORMAT_VERSION = 4;
-export const HOUSEHOLD_TRANSFER_FORMAT_VERSION = 5;
+const HOUSEHOLD_TRANSFER_V5_FORMAT_VERSION = 5;
+export const HOUSEHOLD_TRANSFER_FORMAT_VERSION = 6;
 export const HOUSEHOLD_TRANSFER_MEDIA_CONTENT = "embedded_base64";
 export const HOUSEHOLD_TRANSFER_STOCKTAKE_OBSERVATION_TABLE = "stocktake_observations";
 export const HOUSEHOLD_TRANSFER_V3_STOCKTAKE_OBSERVATION_COLUMNS = [
@@ -47,10 +49,10 @@ export const HOUSEHOLD_TRANSFER_V3_STOCKTAKE_OBSERVATION_COLUMNS = [
   "created_by_member_id",
   "created_at",
 ] as const;
-export type HouseholdTransferTable =
+type LegacyTransferTable =
   | HouseholdBackupTable
   | typeof HOUSEHOLD_TRANSFER_STOCKTAKE_OBSERVATION_TABLE;
-export const HOUSEHOLD_TRANSFER_TABLES = Object.freeze([
+const LEGACY_TRANSFER_TABLES = Object.freeze([
   ...HOUSEHOLD_BACKUP_TABLES,
   HOUSEHOLD_TRANSFER_STOCKTAKE_OBSERVATION_TABLE,
 ] as const);
@@ -102,8 +104,8 @@ export interface HouseholdBackupV3 {
     content: typeof HOUSEHOLD_TRANSFER_MEDIA_CONTENT;
     objects: HouseholdTransferMediaObject[];
   };
-  recordCounts: Record<HouseholdTransferTable, number>;
-  tables: Record<HouseholdTransferTable, HouseholdBackupRow[]>;
+  recordCounts: Record<LegacyTransferTable, number>;
+  tables: Record<LegacyTransferTable, HouseholdBackupRow[]>;
 }
 
 export interface HouseholdBackupV4 {
@@ -116,13 +118,13 @@ export interface HouseholdBackupV4 {
     objects: HouseholdTransferMediaObject[];
   };
   pendingState: HouseholdTransferPendingState;
-  recordCounts: Record<HouseholdTransferTable, number>;
-  tables: Record<HouseholdTransferTable, HouseholdBackupRow[]>;
+  recordCounts: Record<LegacyTransferTable, number>;
+  tables: Record<LegacyTransferTable, HouseholdBackupRow[]>;
 }
 
 export interface HouseholdBackupV5 {
   kind: typeof HOUSEHOLD_BACKUP_KIND;
-  formatVersion: typeof HOUSEHOLD_TRANSFER_FORMAT_VERSION;
+  formatVersion: typeof HOUSEHOLD_TRANSFER_V5_FORMAT_VERSION;
   exportedAt: string;
   householdId: string;
   media: {
@@ -134,11 +136,22 @@ export interface HouseholdBackupV5 {
     content: typeof HOUSEHOLD_TRANSFER_MEDIA_CONTENT;
     objects: HouseholdTransferPendingMediaObject[];
   };
+  recordCounts: Record<LegacyTransferTable, number>;
+  tables: Record<LegacyTransferTable, HouseholdBackupRow[]>;
+}
+
+export const HOUSEHOLD_TRANSFER_TABLES = Object.freeze([
+  ...LEGACY_TRANSFER_TABLES, ...reviewTables,
+] as const);
+export type HouseholdTransferTable = typeof HOUSEHOLD_TRANSFER_TABLES[number];
+
+export interface HouseholdBackupV6 extends Omit<HouseholdBackupV5, "formatVersion"> {
+  formatVersion: typeof HOUSEHOLD_TRANSFER_FORMAT_VERSION;
   recordCounts: Record<HouseholdTransferTable, number>;
   tables: Record<HouseholdTransferTable, HouseholdBackupRow[]>;
 }
 
-export type HouseholdTransferBackup = HouseholdBackupV2 | HouseholdBackupV3 | HouseholdBackupV4 | HouseholdBackupV5;
+export type HouseholdTransferBackup = HouseholdBackupV2 | HouseholdBackupV3 | HouseholdBackupV4 | HouseholdBackupV5 | HouseholdBackupV6;
 
 export interface HouseholdTransferMediaBytes {
   storageKey: string;
@@ -227,9 +240,7 @@ function stocktakeObservationMediaReference(row: HouseholdBackupRow, index: numb
 }
 
 export function householdTransferStocktakeObservations(backup: HouseholdTransferBackup): HouseholdBackupRow[] {
-  return backup.formatVersion === HOUSEHOLD_TRANSFER_V3_FORMAT_VERSION
-    || backup.formatVersion === HOUSEHOLD_TRANSFER_V4_FORMAT_VERSION
-    || backup.formatVersion === HOUSEHOLD_TRANSFER_FORMAT_VERSION
+  return "stocktake_observations" in backup.tables
     ? backup.tables.stocktake_observations
     : [];
 }
@@ -610,22 +621,31 @@ async function createHouseholdTransferSnapshot(
   pendingState: HouseholdTransferPendingState,
   exportedAt = new Date(),
   pendingMedia: unknown = [],
-): Promise<HouseholdBackupV5> {
-  const { logical, stocktakeObservations } = await db.transaction(async (tx) => {
+): Promise<HouseholdBackupV6> {
+  const { logical, stocktakeObservations, proposals, items } = await db.transaction(async (tx) => {
     await tx.exec("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
-    const logical = await exportHouseholdBackupSnapshot(tx, householdId, exportedAt);
+    const logical = await exportHouseholdBackupSnapshot(tx, householdId, exportedAt, true);
     const stocktakeObservations = await queryStocktakeObservations(tx, householdId);
     validateStocktakeObservationRows(logical, stocktakeObservations, stocktakeObservations.length);
-    return { logical, stocktakeObservations };
+    const read = async (table: ReviewTable) =>
+      (await tx.query<{ data: HouseholdBackupRow }>(reviewSql(table), [householdId])).rows.map(row => row.data);
+    const proposals = await read("stocktake_photo_proposals");
+    const items = await read("stocktake_found_items");
+    return { logical, stocktakeObservations, proposals, items };
   });
   const tables = {
     ...logical.tables,
     stocktake_observations: stocktakeObservations,
-  } as Record<HouseholdTransferTable, HouseholdBackupRow[]>;
+    stocktake_photo_proposals: proposals,
+    stocktake_found_items: items,
+  };
   const recordCounts = {
     ...logical.recordCounts,
     stocktake_observations: stocktakeObservations.length,
-  } as Record<HouseholdTransferTable, number>;
+    stocktake_photo_proposals: proposals.length,
+    stocktake_found_items: items.length,
+  };
+  validateStocktakeReview(householdId, tables, recordCounts);
   return {
     kind: logical.kind,
     formatVersion: HOUSEHOLD_TRANSFER_FORMAT_VERSION,
@@ -683,8 +703,8 @@ async function openHouseholdTransferStreamSnapshot(
   signal?.throwIfAborted();
   if (!tx.openCursor) throw new Error("Database session does not support streaming cursors");
   await assertHouseholdTransferMediaReferencesMatch(tx, householdId, expectedMediaReferences, signal);
-  const householdSnapshot = await openHouseholdBackupStreamSnapshot(tx, householdId, signal);
-  let stocktakeCursor: DatabaseCursor<{ data: HouseholdBackupRow }> | undefined;
+  const householdSnapshot = await openHouseholdBackupStreamSnapshot(tx, householdId, signal, true);
+  const cursors: DatabaseCursor<{ data: HouseholdBackupRow }>[] = [];
   try {
     signal?.throwIfAborted();
     const stocktakeCountResult = await tx.query<{ count: string | number }>(
@@ -722,7 +742,10 @@ async function openHouseholdTransferStreamSnapshot(
       throw transferError("tables.stocktake_observations references data outside this backup");
     }
 
-    stocktakeCursor = await tx.openCursor<{ data: HouseholdBackupRow }>(
+    if (await invalidReviewReferences(tx, householdId)) {
+      throw transferError("Stocktake review references data outside this backup or a conflicting group");
+    }
+    const stocktakeCursor = await tx.openCursor<{ data: HouseholdBackupRow }>(
       `SELECT to_jsonb(row_data) AS data
          FROM (
            SELECT ${HOUSEHOLD_TRANSFER_V3_STOCKTAKE_OBSERVATION_COLUMNS.join(",")}
@@ -733,14 +756,30 @@ async function openHouseholdTransferStreamSnapshot(
       [householdId],
       { batchSize: 64 },
     );
+    cursors.push(stocktakeCursor);
+    const openReview = async (table: ReviewTable) => {
+      signal?.throwIfAborted();
+      const result = await tx.query<{ count: string }>(reviewSql(table, true), [householdId]);
+      const count = Number(result.rows[0]?.count);
+      if (!Number.isSafeInteger(count) || count < 0) throw transferError(`Invalid count for ${table}`);
+      const cursor = await tx.openCursor!<{ data: HouseholdBackupRow }>(reviewSql(table), [householdId], { batchSize: 64 });
+      cursors.push(cursor);
+      return { cursor, count };
+    };
+    const proposals = await openReview("stocktake_photo_proposals");
+    const items = await openReview("stocktake_found_items");
     signal?.throwIfAborted();
     const tableCursors: Record<HouseholdTransferTable, DatabaseCursor<{ data: HouseholdBackupRow }>> = {
       ...householdSnapshot.tableCursors,
       stocktake_observations: stocktakeCursor,
+      stocktake_photo_proposals: proposals.cursor,
+      stocktake_found_items: items.cursor,
     };
     const recordCounts: Record<HouseholdTransferTable, number> = {
       ...householdSnapshot.recordCounts,
       stocktake_observations: stocktakeCount,
+      stocktake_photo_proposals: proposals.count,
+      stocktake_found_items: items.count,
     };
 
     let closePromise: Promise<void> | undefined;
@@ -750,7 +789,7 @@ async function openHouseholdTransferStreamSnapshot(
       close() {
         closePromise ??= (async () => {
           const failures: unknown[] = [];
-          for (const close of [() => stocktakeCursor!.close(), householdSnapshot.close]) {
+          for (const close of [...cursors.map(cursor => () => cursor.close()), householdSnapshot.close]) {
             try {
               await close();
             } catch (error) {
@@ -767,7 +806,7 @@ async function openHouseholdTransferStreamSnapshot(
     };
   } catch (error) {
     const failures: unknown[] = [error];
-    if (stocktakeCursor) {
+    for (const stocktakeCursor of cursors) {
       try {
         await stocktakeCursor.close();
       } catch (closeError) {
@@ -786,7 +825,7 @@ async function openHouseholdTransferStreamSnapshot(
   }
 }
 
-async function* readTransferMedia(backup: HouseholdBackupV5, mediaStore: ReceiptMediaStore) {
+async function* readTransferMedia(backup: HouseholdBackupV6, mediaStore: ReceiptMediaStore) {
   for (const reference of mediaReferences(backup)) {
     const buffer = await mediaStore.read(reference.storageKey, reference.sha256);
     if (buffer.length !== reference.sizeBytes) throw transferError(`${reference.label} size does not match retained media`);
@@ -976,7 +1015,7 @@ export async function exportHouseholdTransferBackup(
   pendingState: HouseholdTransferPendingState,
   exportedAt = new Date(),
   pendingMedia: unknown = [],
-): Promise<HouseholdBackupV5> {
+): Promise<HouseholdBackupV6> {
   const backup = await createHouseholdTransferSnapshot(db, householdId, pendingState, exportedAt, pendingMedia);
   for await (const { reference, buffer } of readTransferMedia(backup, mediaStore)) {
     backup.media.objects.push({
@@ -1023,7 +1062,9 @@ async function* tableBytes(
     signal?.throwIfAborted();
     const row = table === "stocktake_observations"
       ? validateStocktakeObservationRow(data, count, { householdId })
-      : projectHouseholdBackupV1Row(table, data);
+      : table === "stocktake_photo_proposals" || table === "stocktake_found_items"
+        ? reviewStreamRow(table, data, householdId)
+        : projectHouseholdBackupV1Row(table, data);
     budget.accountValue(row, 3);
     if (count > 0) yield Buffer.from(",");
     yield* jsonBytes(row, signal);
@@ -1109,7 +1150,7 @@ async function writeTransferChunk(
   signal.throwIfAborted();
 }
 
-// Keep the V5 wire format byte-for-byte compatible with JSON.stringify(backup),
+// Keep the V6 wire format byte-for-byte compatible with JSON.stringify(backup),
 // while retaining only the current media chunk and one encoded slice at a time.
 export async function* streamHouseholdTransferBackup(
   db: Database,
@@ -1267,6 +1308,7 @@ export function decodeHouseholdTransferBackup(input: unknown, expectedHouseholdI
     root.formatVersion !== HOUSEHOLD_TRANSFER_V2_FORMAT_VERSION
     && root.formatVersion !== HOUSEHOLD_TRANSFER_V3_FORMAT_VERSION
     && root.formatVersion !== HOUSEHOLD_TRANSFER_V4_FORMAT_VERSION
+    && root.formatVersion !== HOUSEHOLD_TRANSFER_V5_FORMAT_VERSION
     && root.formatVersion !== HOUSEHOLD_TRANSFER_FORMAT_VERSION
   ) {
     throw transferError("formatVersion is unsupported");
@@ -1294,8 +1336,9 @@ export function decodeHouseholdTransferBackup(input: unknown, expectedHouseholdI
     return backup;
   }
 
-  assertExactKeys(tables, HOUSEHOLD_TRANSFER_TABLES, "tables");
-  assertExactKeys(recordCounts, HOUSEHOLD_TRANSFER_TABLES, "recordCounts");
+  const expected = root.formatVersion === HOUSEHOLD_TRANSFER_FORMAT_VERSION ? HOUSEHOLD_TRANSFER_TABLES : LEGACY_TRANSFER_TABLES;
+  assertExactKeys(tables, expected, "tables");
+  assertExactKeys(recordCounts, expected, "recordCounts");
   const logical = transferLogicalBackupFromRoot(root, expectedHouseholdId, tables, recordCounts);
   const rawObservations = tables.stocktake_observations;
   if (!Array.isArray(rawObservations)) throw transferError("tables.stocktake_observations must be an array");
@@ -1312,11 +1355,11 @@ export function decodeHouseholdTransferBackup(input: unknown, expectedHouseholdI
     recordCounts: {
       ...logical.recordCounts,
       stocktake_observations: stocktakeObservations.length,
-    } as Record<HouseholdTransferTable, number>,
+    } as Record<LegacyTransferTable, number>,
     tables: {
       ...logical.tables,
       stocktake_observations: stocktakeObservations,
-    } as Record<HouseholdTransferTable, HouseholdBackupRow[]>,
+    } as Record<LegacyTransferTable, HouseholdBackupRow[]>,
   };
   if (root.formatVersion === HOUSEHOLD_TRANSFER_V3_FORMAT_VERSION) {
     const backup: HouseholdBackupV3 = {
@@ -1348,13 +1391,28 @@ export function decodeHouseholdTransferBackup(input: unknown, expectedHouseholdI
   if (pendingMedia.content !== HOUSEHOLD_TRANSFER_MEDIA_CONTENT) {
     throw transferError("pendingMedia content mode is unsupported");
   }
-  const backup: HouseholdBackupV5 = {
+  const base: HouseholdBackupV5 = {
     ...common,
-    formatVersion: HOUSEHOLD_TRANSFER_FORMAT_VERSION,
+    formatVersion: HOUSEHOLD_TRANSFER_V5_FORMAT_VERSION,
     pendingState,
     pendingMedia: {
       content: HOUSEHOLD_TRANSFER_MEDIA_CONTENT,
       objects: decodeHouseholdTransferPendingMediaObjects(pendingMedia.objects, pendingState),
+    },
+  };
+  if (root.formatVersion === HOUSEHOLD_TRANSFER_V5_FORMAT_VERSION) {
+    validateHouseholdTransferMedia(base);
+    return base;
+  }
+  const review = validateStocktakeReview(logical.householdId, tables, recordCounts);
+  const backup: HouseholdBackupV6 = {
+    ...base,
+    formatVersion: HOUSEHOLD_TRANSFER_FORMAT_VERSION,
+    tables: { ...base.tables, ...review },
+    recordCounts: {
+      ...base.recordCounts,
+      stocktake_photo_proposals: review.stocktake_photo_proposals.length,
+      stocktake_found_items: review.stocktake_found_items.length,
     },
   };
   validateHouseholdTransferMedia(backup);
@@ -1365,10 +1423,7 @@ export function householdTransferPendingState(
   backup: HouseholdTransferBackup,
   expectedMemberId?: string,
 ): HouseholdTransferPendingState | null {
-  if (
-    backup.formatVersion !== HOUSEHOLD_TRANSFER_V4_FORMAT_VERSION
-    && backup.formatVersion !== HOUSEHOLD_TRANSFER_FORMAT_VERSION
-  ) return null;
+  if (!("pendingState" in backup)) return null;
   if (expectedMemberId && backup.pendingState.memberId !== expectedMemberId) {
     throw transferError("pendingState belongs to another member");
   }
@@ -1379,7 +1434,7 @@ export function householdTransferPendingMedia(
   backup: HouseholdTransferBackup,
   expectedMemberId?: string,
 ): HouseholdTransferPendingMediaObject[] {
-  if (backup.formatVersion !== HOUSEHOLD_TRANSFER_FORMAT_VERSION) return [];
+  if (!("pendingMedia" in backup)) return [];
   if (expectedMemberId && backup.pendingState.memberId !== expectedMemberId) {
     throw transferError("pendingMedia belongs to another member");
   }

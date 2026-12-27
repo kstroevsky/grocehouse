@@ -47,6 +47,7 @@ interface HouseholdTransferExportRecovery {
 }
 
 export interface HouseholdTransferImportOutcome {
+  legacyStocktakeEvidenceMissing?: true;
   insertedRecords: number;
   existingRecords: number;
 }
@@ -751,5 +752,9 @@ export async function importHouseholdTransferArchive(
   }
   await onAttemptChange(null);
   releaseImportArchive(attempt.fileUri);
-  return { insertedRecords: result.insertedRecords, existingRecords: result.existingRecords };
+  return {
+    insertedRecords: result.insertedRecords,
+    existingRecords: result.existingRecords,
+    ...(result.legacyStocktakeEvidenceMissing ? { legacyStocktakeEvidenceMissing: true } : {}),
+  };
 }

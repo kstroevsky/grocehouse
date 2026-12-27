@@ -220,12 +220,14 @@ const ownedField = `(
 )`;
 const exportableFields = `${ownedField} OR (e.household_id IS NULL AND NOT e.user_override
   AND e.provider NOT IN ('keenable','manual','stocktake_label','usda_fooddata_central'))`;
+const foundProducts = " UNION SELECT product_id FROM stocktake_found_items WHERE household_id=$1 AND product_id IS NOT NULL";
 const householdProductFacts = `SELECT product_id FROM enrichment_fields e WHERE ${ownedField}`;
 
 export async function exportHouseholdBackupSnapshot(
   db: DatabaseSession,
   householdId: string,
   exportedAt: Date,
+  includeFoundProducts = false,
 ): Promise<HouseholdBackupV1> {
   const tables = blankTables();
   for (const query of TABLE_QUERIES) {
@@ -237,7 +239,7 @@ export async function exportHouseholdBackupSnapshot(
   const productResult = await db.query<{ data: HouseholdBackupRow }>(
     `SELECT to_jsonb(p) AS data
        FROM products p
-      WHERE p.owner_household_id=$1 OR (p.owner_household_id IS NULL AND (p.id=ANY($2::text[]) OR p.id IN (${householdProductFacts})))
+      WHERE p.owner_household_id=$1 OR (p.owner_household_id IS NULL AND (p.id=ANY($2::text[]) OR p.id IN (${householdProductFacts}${includeFoundProducts ? foundProducts : ""})))
       ORDER BY p.id`,
     [householdId, productIds],
   );
@@ -352,6 +354,7 @@ export async function openHouseholdBackupStreamSnapshot(
   db: DatabaseSession,
   householdId: string,
   signal?: AbortSignal,
+  includeFoundProducts = false,
 ): Promise<HouseholdBackupStreamSnapshot> {
   signal?.throwIfAborted();
   if (!db.openCursor) throw new Error("Database session does not support streaming cursors");
@@ -366,7 +369,7 @@ export async function openHouseholdBackupStreamSnapshot(
     signal?.throwIfAborted();
     await db.query(
       `INSERT INTO ${productReferenceTable}(product_id)
-       SELECT DISTINCT product_id FROM (${productReferenceSql()}) referenced_products UNION ${householdProductFacts}`,
+       SELECT DISTINCT product_id FROM (${productReferenceSql()}) referenced_products UNION ${householdProductFacts}${includeFoundProducts ? foundProducts : ""}`,
       [householdId],
     );
     signal?.throwIfAborted();

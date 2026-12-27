@@ -845,9 +845,9 @@ test("new import retains its durable archive when session setup fails and resume
 
   createImport.mockResolvedValueOnce(importStatus("recovered", [0]));
   uploadImportChunk.mockResolvedValueOnce({ index: 0, sizeBytes: 3, sha256: digest });
-  finalizeImport.mockResolvedValueOnce({ insertedRecords: 1, existingRecords: 0 });
+  finalizeImport.mockResolvedValueOnce({ insertedRecords: 1, existingRecords: 0, legacyStocktakeEvidenceMissing: true });
   await expect(importHouseholdTransferArchive(attempt, onAttemptChange)).resolves.toEqual({
-    insertedRecords: 1, existingRecords: 0,
+    insertedRecords: 1, existingRecords: 0, legacyStocktakeEvidenceMissing: true,
   });
   expect(pickFile).toHaveBeenCalledTimes(1);
   expect(fetchImport).not.toHaveBeenCalled();

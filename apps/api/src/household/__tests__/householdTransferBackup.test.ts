@@ -32,6 +32,15 @@ const sourceId = "source:transfer";
 const legacyHouseholdId = "household:legacy";
 const legacyMemberId = "member:legacy";
 
+function withoutReviewTables(archive: unknown) {
+  const copy = JSON.parse(JSON.stringify(archive));
+  for (const section of [copy.tables, copy.recordCounts]) {
+    delete section.stocktake_found_items;
+    delete section.stocktake_photo_proposals;
+  }
+  return copy;
+}
+
 function emptyPendingState(targetMemberId = memberId) {
   return createHouseholdTransferPendingState(targetMemberId, []);
 }
@@ -249,7 +258,7 @@ test("full transfer backup restores retained receipt bytes into a separate insta
   )) stagedStreamParts.push(part);
   assert.deepEqual(Buffer.concat(stagedStreamParts), Buffer.from(JSON.stringify(exported), "utf8"));
 
-  assert.equal(exported.formatVersion, 5);
+  assert.equal(exported.formatVersion, 6);
   assert.deepEqual(exported.pendingState, pendingState);
   assert.deepEqual(exported.pendingMedia.objects, pendingMedia);
   assert.equal(exported.media.content, "embedded_base64");
@@ -266,7 +275,13 @@ test("full transfer backup restores retained receipt bytes into a separate insta
   assert.equal(exported.tables.stocktake_observations.length, 1);
   assert.equal(exported.recordCounts.stocktake_observations, 1);
 
-  const legacyV3WithObservation = JSON.parse(JSON.stringify(exported)) as {
+  const legacyV5 = withoutReviewTables(exported);
+  const decodedV5 = decodeHouseholdTransferBackup({ ...legacyV5, formatVersion: 5 }, householdId);
+  assert.deepEqual(householdTransferPendingMedia(decodedV5), exported.pendingMedia.objects);
+  assert.deepEqual(householdTransferPendingState(decodedV5), exported.pendingState);
+  assert.equal(householdTransferStocktakeObservations(decodedV5).length, 1);
+
+  const legacyV3WithObservation = withoutReviewTables(exported) as {
     formatVersion: number;
     pendingState?: unknown;
     pendingMedia?: unknown;
@@ -277,7 +292,7 @@ test("full transfer backup restores retained receipt bytes into a separate insta
   const decodedLegacyV3WithObservation = decodeHouseholdTransferBackup(legacyV3WithObservation, householdId);
   assert.equal(householdTransferStocktakeObservations(decodedLegacyV3WithObservation).length, 1);
 
-  const legacyV4 = JSON.parse(JSON.stringify(exported)) as {
+  const legacyV4 = withoutReviewTables(exported) as {
     formatVersion: number;
     pendingState: unknown;
     pendingMedia?: unknown;
@@ -1025,7 +1040,7 @@ test("full transfer backup keeps format-v2 archives importable", async (context)
     emptyPendingState(),
     new Date("2026-11-26T03:00:00Z"),
   );
-  const legacyV2 = JSON.parse(JSON.stringify(current)) as {
+  const legacyV2 = withoutReviewTables(current) as {
     formatVersion: number;
     pendingState?: unknown;
     pendingMedia?: unknown;
@@ -1072,7 +1087,7 @@ test("full transfer backup keeps format-v3 archives importable without pending m
     emptyPendingState(),
     new Date("2026-11-26T03:30:00Z"),
   );
-  const legacyV3 = JSON.parse(JSON.stringify(current)) as {
+  const legacyV3 = withoutReviewTables(current) as {
     formatVersion: number;
     pendingState?: unknown;
     pendingMedia?: unknown;
@@ -1478,7 +1493,7 @@ test("transfer preserves a failed intake with a reserved draft and pending manua
   }
 });
 
-test("V5 binds the pending native command to the original bytes and rejects downgraded payloads", () => {
+test("Transfer binds the pending native command to the original bytes and rejects downgraded payloads", () => {
   const nativeSubmission = nativeReceiptSubmission();
   const sessionId = nativeSubmission.intakeId;
   const payloadJson = canonicalJson({ sessionId, originalName: "receipt.png", uri: "file:///source.png", nativeSubmission });

@@ -1,6 +1,6 @@
 # Groceries app · planned architecture
 
-**Pilot status · 27 December 2026.** See the [27 December roadmap audit](roadmap-audit-2026-12-27.md) for the current implementation and release gates. V5 restores stocktake observations but omits reviewed found items and photo proposal bindings. Preserve the source installation and paired database/media recovery set. Treat this as a blocker for full household portability.
+**Pilot status · 27 December 2026.** See the [27 December roadmap audit](roadmap-audit-2026-12-27.md) for the current implementation and release gates. V6 restores reviewed stocktake finds and proposal bindings in local tests. V2–V5 omit them. Keep the source and paired recovery set until household transfer is verified on the target installation.
 
 Post-refactor reconciliation · 2026-11-25 · repository baseline `493f21e`. [Round-two verification](../round-2-verification.md)
 

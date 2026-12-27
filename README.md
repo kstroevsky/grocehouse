@@ -114,7 +114,7 @@ Receipt and recovery images selected on mobile are copied into app document stor
 
 ## Database and backups
 
-**Household transfer limitation.** V5 does not carry reviewed found items or photo overlap bindings. Preserve the original installation and paired recovery set before moving a household. See the [transfer audit](docs/product-planning/roadmap-audit-2026-12-27.md).
+**Household transfer.** V6 includes reviewed stocktake finds and photo overlap groups. Upgrade the receiving API before exporting. Use a fresh V6 export from the original household when possible. V2–V5 cannot recover those decisions. Keep the installation and paired database/media recovery set until the restored household is verified. See the [transfer audit](docs/product-planning/roadmap-audit-2026-12-27.md).
 
 Apply migration `033_global_gtin_identity.sql` before starting the updated API. It checks equivalent global barcode representations across product IDs. If `products_global_gtin_unique` fails, keep writers stopped and review the conflicting records against package evidence before retrying. Preserve both IDs and their histories. Never merge by name or price. Set `OPENFOODFACTS_CONTACT` to an operator contact for shared deployments.
 

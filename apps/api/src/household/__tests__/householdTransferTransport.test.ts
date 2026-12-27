@@ -1,3 +1,5 @@
+import { exportHouseholdTransferBackup } from "../householdTransferBackup.js";
+import { loadOpenStocktake } from "../../inventory/stocktakeRead.js";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
@@ -776,6 +778,10 @@ test("transfer finalize keeps v2 and v3 archives compatible without pending mobi
 
   for (const formatVersion of [2, 3] as const) {
     const legacy = structuredClone(current);
+    for (const section of [legacy.tables, legacy.recordCounts]) {
+      delete section.stocktake_found_items;
+      delete section.stocktake_photo_proposals;
+    }
     legacy.formatVersion = formatVersion;
     delete legacy.pendingState;
     if (formatVersion === 2) {
@@ -1281,7 +1287,7 @@ async function assertTransferredShoppingLedger(db: Database, command: ShoppingCo
   for (const row of rows.rows) assert.equal(new Date(row.event_at).toISOString(), command.request.eventAt);
 }
 
-test("Shopping V5 archive replays recipe ingredients with servings and overrides", async (context) => {
+test("Shopping archive replays recipe ingredients with servings and overrides", async (context) => {
   const { source, target, transfer } = await shoppingArchiveHarness(context);
   const productId = "product:shopping-v5-recipe-milk";
   const recipeId = "recipe:shopping-v5-milk";
@@ -1316,7 +1322,7 @@ test("Shopping V5 archive replays recipe ingredients with servings and overrides
   assert.deepEqual(await shoppingInventorySnapshot(target.db), before);
 });
 
-test("Shopping V5 archive replays a replacement linked to real depletion", async (context) => {
+test("Shopping archive replays a replacement linked to real depletion", async (context) => {
   const { source, target, transfer } = await shoppingArchiveHarness(context);
   const productId = "product:shopping-v5-eggs";
   const lotId = "lot:shopping-v5-eggs";
@@ -1351,7 +1357,7 @@ test("Shopping V5 archive replays a replacement linked to real depletion", async
   assert.deepEqual(await shoppingInventorySnapshot(target.db), before);
 });
 
-test("Shopping V5 archive replays resolution of an existing intent", async (context) => {
+test("Shopping archive replays resolution of an existing intent", async (context) => {
   const { source, target, transfer } = await shoppingArchiveHarness(context);
   const productId = "product:shopping-v5-resolve";
   await source.db.query("INSERT INTO products(id,kind,display_name,owner_household_id) VALUES($1,'generic','Bread',NULL)", [productId]);
@@ -1381,7 +1387,7 @@ test("Shopping V5 archive replays resolution of an existing intent", async (cont
   assert.deepEqual(await shoppingInventorySnapshot(target.db), before);
 });
 
-test("Shopping V5 archive replays an edit with its exact optimistic-lock timestamp", async (context) => {
+test("Shopping archive replays an edit with its exact optimistic-lock timestamp", async (context) => {
   const { source, target, transfer } = await shoppingArchiveHarness(context);
   const productId = "product:shopping-v5-edit";
   await source.db.query("INSERT INTO products(id,kind,display_name,owner_household_id) VALUES($1,'generic','Bread',NULL)", [productId]);
@@ -1412,7 +1418,7 @@ test("Shopping V5 archive replays an edit with its exact optimistic-lock timesta
   assert.deepEqual(await shoppingInventorySnapshot(target.db), before);
 });
 
-test("Shopping V5 archive removing a rule resolves its active minimum-stock intent", async (context) => {
+test("Shopping archive removing a rule resolves its active minimum-stock intent", async (context) => {
   const { source, target, transfer } = await shoppingArchiveHarness(context);
   const productId = "product:shopping-v5-remove-rule";
   await source.db.query("INSERT INTO products(id,kind,display_name,owner_household_id) VALUES($1,'generic','Milk',NULL)", [productId]);
@@ -1452,7 +1458,7 @@ test("Shopping V5 archive removing a rule resolves its active minimum-stock inte
   assert.deepEqual(await shoppingInventorySnapshot(target.db), before);
 });
 
-test("Shopping V5 archive refresh derives an unmet minimum-stock requirement", async (context) => {
+test("Shopping archive refresh derives an unmet minimum-stock requirement", async (context) => {
   const { source, target, transfer } = await shoppingArchiveHarness(context);
   const productId = "product:shopping-v5-refresh";
   await source.db.query("INSERT INTO products(id,kind,display_name,owner_household_id) VALUES($1,'generic','Milk',NULL)", [productId]);
@@ -1482,3 +1488,131 @@ test("Shopping V5 archive refresh derives an unmet minimum-stock requirement", a
   await assertTransferredShoppingLedger(target.db, command);
   assert.deepEqual(await shoppingInventorySnapshot(target.db), before);
 });
+
+for (const engine of ["PGlite", "PostgreSQL"]) {
+  const databaseUrl = engine === "PostgreSQL" ? process.env.GROCERIES_HOUSEHOLD_POSTGRES_URL : undefined;
+  const skip = engine === "PostgreSQL" && !databaseUrl ? "requires GROCERIES_HOUSEHOLD_POSTGRES_URL" : false;
+  test(`stocktake review survives staged transfer to ${engine} and Apply replay`, { skip }, async (context) => {
+    const root = await mkdtemp(join(tmpdir(), "stocktake-transfer-"));
+    const media = createLocalReceiptMediaStore(join(root, "photos"));
+    const source = await createTestServer({ routeDependencies: {
+      receiptMediaStore: media, householdTransferStore: createLocalHouseholdTransferStore(join(root, "source")),
+    } });
+    const target = await createTestServer({ databaseUrl, resetDatabase: !!databaseUrl, routeDependencies: {
+      receiptMediaStore: createLocalReceiptMediaStore(join(root, "restored")),
+      householdTransferStore: createLocalHouseholdTransferStore(join(root, "target")),
+    } });
+    context.after(async () => {
+      await source.app.close();
+      await target.app.close();
+      await rm(root, { recursive: true, force: true });
+    });
+    await seedAccess(source.db, true);
+    await seedAccess(target.db);
+    const bytes = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
+    const photo = await media.persist(bytes, sha256(bytes));
+    await source.db.query(`INSERT INTO stocktake_sessions(id,household_id,client_session_id,location_scope,state,created_by_member_id)
+      VALUES('session',$1,'client-session','pantry','open',$2),('foreign',$3,'client-session','pantry','open',$4)`,
+    [householdId, memberId, otherHouseholdId, otherMemberId]);
+    await source.db.query(`INSERT INTO stocktake_observations(id,household_id,session_id,client_observation_id,view_type,
+      media_storage_key,original_name,content_type,size_bytes,sha256,captured_at,created_by_member_id)
+      VALUES('photo',$1,'session','client-observation','overview',$2,'sample.png','image/png',$3,$4,now(),$5)`,
+    [householdId, photo.storageKey, bytes.length, sha256(bytes), memberId]);
+    await source.db.exec("INSERT INTO products(id,kind,display_name) VALUES('found-only','generic','Beans')");
+    const add = (app: typeof source.app, proposal: string) => app.inject({
+      method: "POST", url: "/stocktakes/client-session/found-items", headers: headers(),
+      payload: { clientItemId: "client-" + proposal, sourceProposalId: proposal, displayName: "Beans",
+        productId: "found-only", countedQuantity: 2, unit: "piece", evidenceObservationIds: ["client-observation"] },
+    });
+    assert.equal((await add(source.app, "old")).statusCode, 200);
+    assert.equal((await source.app.inject({
+      method: "DELETE", url: "/stocktakes/client-session/found-items/client-old", headers: headers(),
+    })).statusCode, 200);
+    await source.db.exec(`INSERT INTO stocktake_photo_proposals(session_id,proposal_id,overlap_group_id)
+      VALUES('session','beans','group-a'),('session','same-beans','group-a'),('foreign','beans','private')`);
+    const first = await add(source.app, "beans");
+    assert.equal(first.statusCode, 200, first.body);
+    assert.equal((await add(source.app, "same-beans")).statusCode, 409);
+    const exported = await source.app.inject({
+      method: "POST", url: "/household/transfer/exports", headers: headers(), payload: { pendingOperations: [] },
+    });
+    assert.equal(exported.statusCode, 200, exported.body);
+    const bytesOut = await readExportArchive(source.app, exported.json().transfer);
+    const archive = JSON.parse(bytesOut.toString());
+    const snapshot = await exportHouseholdTransferBackup(source.db, media, householdId, archive.pendingState, new Date(archive.exportedAt));
+    assert.equal(bytesOut.toString(), JSON.stringify(snapshot));
+    assert.equal(archive.recordCounts.stocktake_found_items, 2);
+    assert.equal(archive.recordCounts.stocktake_photo_proposals, 2);
+    assert.deepEqual(snapshot.tables.products.map(p => p.id), ["found-only"]);
+    async function restore(value: unknown) {
+      const staged = await stageImportArchive(target.app, Buffer.from(JSON.stringify(value)));
+      return target.app.inject({
+        method: "POST", url: `/household/transfer/imports/${staged.sessionId}/finalize`, headers: headers(),
+      });
+    }
+    for (const patch of [
+      { household_id: otherHouseholdId }, { session_id: "foreign" }, { evidence_observation_ids: ["photo"] },
+      { product_id: "absent" }, { counted_quantity: -1 }, { overlap_group_id: null }, { extra: true },
+    ]) {
+      const bad = structuredClone(snapshot);
+      Object.assign(bad.tables.stocktake_found_items.find(r => !r.removed_at)!, patch);
+      assert.equal((await restore(bad)).statusCode, 400);
+    }
+    assert.equal((await target.db.query("SELECT id FROM stocktake_sessions")).rows.length, 0);
+    const duplicate = structuredClone(snapshot);
+    duplicate.tables.stocktake_photo_proposals.push(duplicate.tables.stocktake_photo_proposals[0]!);
+    assert.equal((await restore(duplicate)).statusCode, 400);
+    duplicate.recordCounts.stocktake_photo_proposals++;
+    assert.equal((await restore(duplicate)).statusCode, 400);
+    const legacy = JSON.parse(bytesOut.toString());
+    legacy.formatVersion = 5;
+    for (const section of [legacy.tables, legacy.recordCounts]) {
+      delete section.stocktake_found_items;
+      delete section.stocktake_photo_proposals;
+    }
+    assert.equal((await restore({ ...legacy, formatVersion: 6 })).statusCode, 400);
+    const partial = await restore(legacy);
+    assert.equal(partial.json().result.legacyStocktakeEvidenceMissing, true);
+    await target.db.exec("INSERT INTO stocktake_photo_proposals VALUES ('session','same-beans','other')");
+    assert.equal((await restore(archive)).statusCode, 409);
+    assert.deepEqual((await target.db.query("SELECT proposal_id FROM stocktake_photo_proposals")).rows,
+      [{ proposal_id: "same-beans" }]);
+    await target.db.exec("DELETE FROM stocktake_photo_proposals WHERE session_id='session'");
+    // A pre-binding item must not acquire a different group from the destination.
+    await target.db.exec("INSERT INTO stocktake_photo_proposals VALUES ('session','beans','other')");
+    const preBinding = structuredClone(snapshot);
+    preBinding.tables.stocktake_photo_proposals = [];
+    preBinding.recordCounts.stocktake_photo_proposals = 0;
+    assert.equal((await restore(preBinding)).statusCode, 409);
+    assert.equal((await target.db.query("SELECT id FROM stocktake_found_items")).rows.length, 0);
+    await target.db.exec("DELETE FROM stocktake_photo_proposals WHERE session_id='session'");
+    const imported = await restore(archive);
+    assert.equal(imported.statusCode, 200, imported.body);
+    assert.equal(imported.json().result.legacyStocktakeEvidenceMissing, undefined);
+    assert.equal(imported.json().result.insertedByTable.stocktake_found_items, 2);
+    assert.equal((await restore(archive)).json().result.insertedRecords, 0);
+    const conflict = structuredClone(snapshot);
+    conflict.tables.stocktake_found_items[0]!.counted_quantity = 9;
+    conflict.tables.stocktake_photo_proposals.push({ session_id: "session", proposal_id: "extra", overlap_group_id: null });
+    conflict.recordCounts.stocktake_photo_proposals++;
+    assert.equal((await restore(conflict)).statusCode, 409);
+    assert.equal((await target.db.query("SELECT proposal_id FROM stocktake_photo_proposals")).rows.length, 2);
+    assert.deepEqual(await loadOpenStocktake(target.db, householdId), await loadOpenStocktake(source.db, householdId));
+    assert.equal((await add(target.app, "same-beans")).statusCode, 409);
+    await source.db.exec("UPDATE stocktake_found_items SET session_id='foreign' WHERE removed_at IS NOT NULL");
+    await assert.rejects(exportHouseholdTransferBackup(source.db, media, householdId, archive.pendingState), /stocktake review/);
+    const invalid = await source.app.inject({
+      method: "POST", url: "/household/transfer/exports", headers: headers(), payload: { pendingOperations: [] },
+    });
+    assert.ok(invalid.statusCode >= 400 && !invalid.json().transfer);
+    const movements = async () => (await target.db.query("SELECT quantity FROM stock_movements")).rows;
+    assert.deepEqual(await movements(), []);
+    for (let i = 0; i < 2; i++) {
+      const applied = await target.app.inject({
+        method: "POST", url: "/stocktakes/client-session/apply", headers: headers(), payload: { operationId: "apply-stocktake-a" },
+      });
+      assert.equal(applied.statusCode, 200, applied.body);
+      assert.deepEqual((await movements()).map(row => Number(row.quantity)), [2]);
+    }
+  });
+}

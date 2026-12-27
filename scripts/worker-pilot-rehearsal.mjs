@@ -149,6 +149,17 @@ try {
   assert.equal(remaining.pantry[0].remaining, 1);
   console.log("PASS stale lot rejection and concurrent cooking replay");
 
+  await db.exec(`INSERT INTO stocktake_sessions(id,household_id,client_session_id,location_scope,state,created_by_member_id)
+    VALUES('review','household:legacy','review-session','pantry','open','member:legacy');
+    INSERT INTO stocktake_photo_proposals(session_id,proposal_id,overlap_group_id)
+    SELECT 'review','proposal-' || n,'group-' || (n / 2) FROM generate_series(0,8191) n`);
+  const image = new FormData();
+  image.append("file", new Blob([nativeReceiptBytes], { type: "image/png" }), "stocktake.png");
+  await send("/stocktakes/review-session/observations?observationId=photo-001&viewType=overview", { body: image });
+  const found = n => ({ clientItemId: "reviewed-" + n, sourceProposalId: "proposal-" + n,
+    displayName: "Beans", countedQuantity: 2, unit: "piece", evidenceObservationIds: ["photo-001"] });
+  await send("/stocktakes/review-session/found-items", { body: found(0) });
+
   const { transfer } = await send("/household/transfer/exports", { body: { pendingOperations: [] } });
   await runtime.dispose();
   runtime = start();
@@ -164,12 +175,32 @@ try {
   assert.equal(archive.length, transfer.sizeBytes);
   assert.equal(createHash("sha256").update(archive).digest("hex"), transfer.sha256);
   const backup = JSON.parse(archive.toString("utf8"));
-  assert.equal(backup.formatVersion, 5);
+  assert.equal(backup.formatVersion, 6);
   assert.equal(backup.media.objects.length, 1);
   assert.deepEqual(Buffer.from(backup.media.objects[0].bytesBase64, "base64"), nativeReceiptBytes);
   assert.equal(backup.tables.purchases.length, 1);
   assert.equal(backup.tables.recipe_preparations.length, 1);
   assert.equal(backup.tables.stock_lot_evidence.length, 1);
+  assert.equal(backup.recordCounts.stocktake_photo_proposals, 8192);
+  assert.equal(backup.tables.stocktake_found_items[0].overlap_group_id, "group-0");
+  // Remove only the synthetic review in this disposable database and recover it from R2.
+  await db.exec("DELETE FROM stocktake_found_items WHERE session_id='review'; DELETE FROM stocktake_photo_proposals WHERE session_id='review'");
+  const staged = await send("/household/transfer/imports", { body: { sizeBytes: archive.length, sha256: transfer.sha256 } });
+  const importPath = "/household/transfer/imports/" + staged.transfer.sessionId;
+  assert.ok(chunks.length > 1);
+  for (const [index, chunk] of chunks.entries()) {
+    if (index === 1) {
+      await runtime.dispose();
+      runtime = start();
+      assert.deepEqual((await send(importPath)).transfer.receivedChunkIndexes, [0]);
+    }
+    await send(importPath + "/chunks/" + index, { method: "PUT", body: { bytesBase64: chunk.toString("base64") } });
+  }
+  const reviewImport = await send(importPath + "/finalize", { method: "POST" });
+  assert.equal(reviewImport.result.insertedRecords, 8193);
+  assert.equal((await send(importPath + "/finalize", { method: "POST" })).result.insertedRecords, 0);
+  await send("/stocktakes/review-session/found-items", { body: found(1), status: 409 });
+  console.log("PASS stocktake review restore and duplicate protection", archive.length, "archive bytes");
   await revokeHouseholdSession(db, second);
   await send("/pantry", { token: second, status: 401 });
   assert.deepEqual(await send("/pantry"), remaining);
