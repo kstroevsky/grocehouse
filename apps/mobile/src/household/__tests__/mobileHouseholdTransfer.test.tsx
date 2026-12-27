@@ -2,7 +2,7 @@ import { createNativeReceiptSubmission } from "../../receipts/intake/createNativ
 import { serializeOutboxPayload } from "../../offline/outbox";
 import { Buffer } from "node:buffer";
 import { createHash } from "node:crypto";
-import { matchesAcceptedReceiptSource, normalizeReceiptImageSource } from "../../receipts/intake/receiptSource";
+import { matchesAcceptedReceiptSource, normalizeReceiptImageSource, retainReceiptSource } from "../../receipts/intake/receiptSource";
 import * as ExpoFileSystem from "expo-file-system";
 import { NativeModules } from "react-native";
 import {
@@ -1470,4 +1470,20 @@ test.each([
   fileSystem.__files.set(source.uri, bytes);
   await expect(normalizeReceiptImageSource(source, true)).resolves.toEqual(source);
   expect(fileSystem.__files.get(source.uri)).toEqual(bytes);
+});
+
+test("an incomplete private copy is discarded without deleting the user's receipt", () => {
+  const uri = "file:///picked.jpg";
+  const bytes = Uint8Array.from([255, 216, 255, 224, 1, 2, 3]);
+  fileSystem.__files.set(uri, bytes);
+  const copy = jest.spyOn(ExpoFileSystem.File.prototype, "copy").mockImplementationOnce(destination => {
+    fileSystem.__files.set(destination.uri, bytes.slice(0, 4));
+  });
+  try {
+    expect(() => retainReceiptSource({ uri, name: "picked.jpg" })).toThrow("could not be copied completely");
+    expect([...fileSystem.__files.keys()]).toEqual([uri]);
+    expect(fileSystem.__files.get(uri)).toEqual(bytes);
+  } finally {
+    copy.mockRestore();
+  }
 });

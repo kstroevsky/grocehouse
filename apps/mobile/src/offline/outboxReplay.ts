@@ -1,4 +1,4 @@
-import { nativeReceiptFingerprint } from "../receipts/intake/createNativeReceiptSubmission";
+import { matchesNativeIntake } from "../receipts/intake/createNativeReceiptSubmission";
 import {
   ApiRequestError,
   createShoppingIntent,
@@ -218,9 +218,7 @@ export function createMobileReplayTransport(
             throw error;
           });
         if (intake) {
-          const fingerprint = nativeReceiptFingerprint(nativeSubmission);
-          if (intake.intakeId !== sessionId || intake.nativeFingerprint !== fingerprint
-            || intake.source?.sha256 !== nativeSubmission.imageSha256) {
+          if (intake.intakeId !== sessionId || !matchesNativeIntake(nativeSubmission, intake)) {
             throw new InvalidOutboxOperationError("Accepted receipt differs from queued native evidence");
           }
           if (intake.state === "failed") throw new InvalidOutboxOperationError("Native receipt needs manual recovery");

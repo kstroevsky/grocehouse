@@ -110,8 +110,19 @@ export function retainReceiptSource(source: { uri: string; name: string }): { ur
   directory.create({ idempotent: true, intermediates: true });
   const retainedName = `receipt-${Date.now()}-${Math.random().toString(36).slice(2, 10)}${safeExtension(source.name, source.uri)}`;
   const retained = new File(directory, retainedName);
-  new File(source.uri).copy(retained);
-  return { uri: retained.uri, name: source.name };
+  const input = new File(source.uri);
+  const size = input.size;
+  if (retained.exists) throw new Error("Receipt copy already exists. Please try again.");
+  try {
+    input.copy(retained);
+    if (!retained.exists || !retained.size || (size > 0 && retained.size !== size)) {
+      throw new Error("Receipt image could not be copied completely.");
+    }
+    return { uri: retained.uri, name: source.name };
+  } catch (error) {
+    releaseReceiptSource(retained.uri);
+    throw error;
+  }
 }
 
 export function materializeTransferredReceiptSource(source: {

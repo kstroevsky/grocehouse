@@ -6,11 +6,21 @@ import {
 } from '@groceries/contracts';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
+import type { ReceiptIntakeStatus } from '../../api';
 import type { NativeReceiptOcrElement, NativeReceiptOcrResult } from '../../../modules/receipt-ocr/src/ReceiptOcr.types';
 
 // Both replay and recovery fingerprint the parsed submission in schema order.
 export function nativeReceiptFingerprint(submission: AndroidReceiptObservationSubmission): string {
   return bytesToHex(sha256(new TextEncoder().encode(JSON.stringify(submission))));
+}
+
+export function matchesNativeIntake(submission: AndroidReceiptObservationSubmission, intake: ReceiptIntakeStatus): boolean {
+  const source = intake.source;
+  return intake.intakeId === submission.intakeId
+    && source?.sha256 === submission.imageSha256
+    && source.sizeBytes === submission.imageSizeBytes
+    && (source.contentType === undefined || source.contentType === submission.imageContentType)
+    && intake.nativeFingerprint === nativeReceiptFingerprint(submission);
 }
 
 /** The user supplies a calendar day. Noon UTC preserves the chosen day across

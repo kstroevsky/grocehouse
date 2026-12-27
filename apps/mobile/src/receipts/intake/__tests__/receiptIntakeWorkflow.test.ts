@@ -231,6 +231,30 @@ test("starting a receipt retains its source, switches the active session, and re
   assert.equal(h.calls.refreshed, 1);
 });
 
+test("a missing server draft reuses the saved upload without another JPEG conversion", async () => {
+  const h = harness();
+  const old = receiptSession("session-old", "file:///saved.png", "receipt.png");
+  h.runtime.normalizeReceiptImage = async (source, preserve) => {
+    assert.equal(preserve, true);
+    return source;
+  };
+  await createReceiptIntakeWorkflow(h.runtime).recoverMissingDraft(old);
+  assert.deepEqual(h.calls.retainedReceiptSources, [{ uri: old.source_uri, name: old.source_name }]);
+  assert.deepEqual(h.calls.releasedNormalizedReceiptSources, []);
+  assert.deepEqual(h.calls.releasedReceiptSources, []);
+  assert.equal(h.runtime.currentSession()?.id, "session-new");
+});
+
+test("recovery rolls back only the new copy if a replacement session cannot be saved", async () => {
+  const h = harness();
+  const old = h.runtime.currentSession()!;
+  h.runtime.createSession = async () => { throw new Error("storage full"); };
+  await assert.rejects(createReceiptIntakeWorkflow(h.runtime).recoverMissingDraft(old), /storage full/);
+  assert.equal(h.runtime.currentSession(), old);
+  assert.deepEqual(h.calls.releasedReceiptSources, ["file://retained/receipt.jpg"]);
+  assert.deepEqual(h.calls.transitions, ["begin", "restore"]);
+});
+
 test("converted intake identifies the JPEG copy and leaves the selected file alone", async () => {
   const h = harness();
   h.runtime.normalizeReceiptImage = async () => ({ uri: "file://temporary.jpg", originalName: "receipt.jpg" });

@@ -13,7 +13,7 @@ import type {
 import { canonicalPayloadJson } from "../../offline/outbox";
 import type { ReceiptSessionRow, reconcileReceiptDraftSession } from "../../localDb";
 import { isManualReceiptSource, manualReceiptOperationId, manualReceiptRecoveryOperationId } from "../../localDb/receiptSessionSource";
-import { createNativeReceiptSubmission, nativeReceiptFingerprint, verifiedPurchaseDay } from "./createNativeReceiptSubmission";
+import { createNativeReceiptSubmission, matchesNativeIntake, verifiedPurchaseDay } from "./createNativeReceiptSubmission";
 
 // A marker is a prompt to check the original, never a currency assignment.
 // Product names can contain codes ("BIO PLN") or OCR errors ("$PAR").
@@ -49,8 +49,7 @@ function recoveryEvidence(session: ReceiptSessionRow, image: OutboxRecord, intak
   if (!parsed.success || parsed.data.sessionId !== session.id || parsed.data.uri !== session.source_uri
     || parsed.data.originalName !== session.source_name) return { rows: [] };
   const saved = parsed.data.nativeSubmission;
-  if (saved.imageSha256 !== intake.source?.sha256 || saved.imageSizeBytes !== intake.source.sizeBytes
-    || nativeReceiptFingerprint(saved) !== intake.nativeFingerprint) return { rows: [] };
+  if (!matchesNativeIntake(saved, intake)) return { rows: [] };
   const region = (box: { left: number; top: number; right: number; bottom: number }) => ({
     page: 0, x: box.left / saved.imageWidth, y: box.top / saved.imageHeight,
     width: (box.right - box.left) / saved.imageWidth, height: (box.bottom - box.top) / saved.imageHeight,
@@ -210,11 +209,12 @@ export function createReceiptIntakeWorkflow(runtime: ReceiptIntakeWorkflowRuntim
   async function normalizedReceiptSource(
     asset: ReceiptImageAsset,
     fallbackName: string,
+    origin: "picker" | "retained" = "picker",
   ) {
     const normalized = await runtime.normalizeReceiptImage({
       uri: asset.uri,
       originalName: asset.fileName ?? fallbackName,
-    }, Boolean(runtime.recognizeReceiptImage));
+    }, origin === "retained" || Boolean(runtime.recognizeReceiptImage));
     try {
       const retained = runtime.retainReceiptSource({ uri: normalized.uri, name: normalized.originalName });
       return { retained, converted: normalized.uri !== asset.uri };
@@ -223,13 +223,13 @@ export function createReceiptIntakeWorkflow(runtime: ReceiptIntakeWorkflowRuntim
     }
   }
 
-  async function startReceiptSession(asset: ReceiptImageAsset): Promise<void> {
+  async function startReceiptSession(asset: ReceiptImageAsset, origin: "picker" | "retained" = "picker"): Promise<void> {
     const session = runtime.currentSession();
     if (session && isManualReceiptSource(session.source_uri)) {
       throw new Error("Finish the active manual purchase first.");
     }
     if (session?.pending_manual_recovery) throw new Error("Finish the queued manual recovery first.");
-    const { retained, converted } = await normalizedReceiptSource(asset, `receipt-${runtime.now()}.jpg`);
+    const { retained, converted } = await normalizedReceiptSource(asset, `receipt-${runtime.now()}.jpg`, origin);
     const previous = runtime.beginSessionTransition();
     let next: ReceiptSessionRow;
     try {
@@ -253,7 +253,8 @@ export function createReceiptIntakeWorkflow(runtime: ReceiptIntakeWorkflowRuntim
     }
 
     if (runtime.receiptSourceAvailable(session.source_uri)) {
-      await startReceiptSession({ uri: session.source_uri, fileName: session.source_name });
+      // This image has already passed through intake. Avoid a second lossy conversion.
+      await startReceiptSession({ uri: session.source_uri, fileName: session.source_name }, "retained");
       runtime.setMessage("The server no longer has this receipt review. A new session is ready from the saved image. Analyze it again and re-enter any corrections.");
       return;
     }
