@@ -14,6 +14,7 @@ import type {
   ShoppingIntent,
 } from "../api";
 import { estimateShoppingCost, hasReceiptPaidEvidence, shoppingPrices, type ShoppingCost } from "../shopping/shoppingCost";
+import { ShoppingSuggestions } from "../shopping/shoppingSuggestions";
 import type { ShoppingResolution } from "../shopping/shoppingActions";
 import { Button, SmallButton } from "../ui/appControls";
 import { styles } from "../ui/appStyles";
@@ -237,12 +238,6 @@ function resolvedShoppingLabel(resolution: ShoppingIntent["resolution"]): string
   return "Dismissed";
 }
 
-function recurringTimingLabel(status: RecurringShoppingSuggestion["evidence"]["timingStatus"]): string {
-  if (status === "due") return "Due based on purchase history";
-  if (status === "upcoming") return "Upcoming based on purchase history";
-  return "Needs more interval history";
-}
-
 interface UnitPrice {
   minorPerUnit: number;
   unit: "kg" | "l";
@@ -303,47 +298,6 @@ interface RecentPurchase {
   active: boolean;
   repeatPrice?: PriceHistoryItem;
   previousComparablePrice?: PriceHistoryItem;
-}
-
-interface ShoppingCompanion {
-  productId: string;
-  productName: string;
-  boughtWithName: string;
-  pairSessionCount: number;
-  sourceSessionCount: number;
-}
-
-function shoppingCompanions(
-  activeProductIds: ReadonlySet<string>,
-  catalogProductIds: ReadonlySet<string>,
-  recurringSuggestions: readonly RecurringShoppingSuggestion[],
-): ShoppingCompanion[] {
-  const companions = new Map<string, ShoppingCompanion>();
-  for (const suggestion of recurringSuggestions) {
-    if (!activeProductIds.has(suggestion.productId)) continue;
-    for (const pair of suggestion.evidence.coPurchases) {
-      if (pair.pairSessionCount < 2 || activeProductIds.has(pair.productId) || !catalogProductIds.has(pair.productId)) {
-        continue;
-      }
-      const existing = companions.get(pair.productId);
-      if (existing && (existing.pairSessionCount > pair.pairSessionCount
-        || (existing.pairSessionCount === pair.pairSessionCount
-          && existing.sourceSessionCount <= suggestion.evidence.shoppingSessionCount))) {
-        continue;
-      }
-      companions.set(pair.productId, {
-        productId: pair.productId,
-        productName: pair.productName,
-        boughtWithName: suggestion.productName,
-        pairSessionCount: pair.pairSessionCount,
-        sourceSessionCount: suggestion.evidence.shoppingSessionCount,
-      });
-    }
-  }
-  return [...companions.values()].sort((left, right) =>
-    right.pairSessionCount - left.pairSessionCount
-    || left.productName.localeCompare(right.productName)
-    || left.productId.localeCompare(right.productId));
 }
 
 function RuleEditor(props: {
@@ -690,7 +644,6 @@ export function RestockScreen(props: {
   const [visibleProductCount, setVisibleProductCount] = useState(8);
   const [externalSearch, setExternalSearch] = useState<{ query: string; products: ExternalProductCandidate[] } | null>(null);
   const [visibleExternalCount, setVisibleExternalCount] = useState(8);
-  const [visibleCompanionCount, setVisibleCompanionCount] = useState(4);
   const [visibleRecentPurchaseCount, setVisibleRecentPurchaseCount] = useState(6);
   const [externalSearching, setExternalSearching] = useState(false);
   const [externalSearchError, setExternalSearchError] = useState<string | null>(null);
@@ -791,11 +744,6 @@ export function RestockScreen(props: {
     : filteredIntents;
   const activeProductIds = new Set(props.intents.map((intent) => intent.productId));
   const productsById = new Map(props.products.map((product) => [product.id, product]));
-  const companions = shoppingCompanions(
-    activeProductIds,
-    new Set(productsById.keys()),
-    props.recurringSuggestions,
-  );
   const recentPurchaseByProduct = new Map<string, RecentPurchase>();
   const recentPurchases: RecentPurchase[] = [];
   const orderedPrices = [...props.prices].sort((left, right) => (
@@ -1520,56 +1468,8 @@ export function RestockScreen(props: {
           />
         ) : null}
 
-        {companions.length > 0 ? (
-          <Text style={styles.sectionTitle}>Frequently bought together</Text>
-        ) : null}
-        {companions.slice(0, visibleCompanionCount).map((companion) => (
-          <View style={styles.card} key={companion.productId}>
-            <Text style={styles.itemName}>{companion.productName}</Text>
-            <Text style={styles.note}>
-              Bought with {companion.boughtWithName} in {companion.pairSessionCount} of {companion.sourceSessionCount} confirmed shopping sessions
-            </Text>
-            <Button
-              label={`Add ${companion.productName} from purchase history`}
-              secondary
-              disabled={!canAdd}
-              onPress={() => addProduct(companion.productId)}
-            />
-          </View>
-        ))}
-        {companions.length > visibleCompanionCount ? (
-          <Button
-            label="Show more frequently bought together"
-            secondary
-            disabled={props.busy}
-            onPress={() => setVisibleCompanionCount((count) => count + 4)}
-          />
-        ) : null}
-
-        <Text style={styles.sectionTitle}>Recurring suggestions</Text>
-        {props.recurringSuggestions.length === 0 ? <Text style={styles.empty}>No recurring purchase suggestions yet.</Text> : null}
-        {props.recurringSuggestions.map((suggestion) => {
-          const active = activeProductIds.has(suggestion.productId) || suggestion.activeShoppingIntentIds.length > 0;
-          return (
-            <View style={styles.card} key={suggestion.productId}>
-              <Text style={styles.itemName}>{suggestion.productName}</Text>
-              <Text style={styles.strong}>{recurringTimingLabel(suggestion.evidence.timingStatus)}</Text>
-              <Text style={styles.note}>
-                Evidence · {suggestion.evidence.shoppingSessionCount} confirmed shopping sessions
-              </Text>
-              <Text style={styles.note}>Last purchase · {suggestion.evidence.lastPurchasedAt.slice(0, 10)}</Text>
-              {suggestion.evidence.typicalIntervalDays === null ? null : (
-                <Text style={styles.note}>Typical interval · {suggestion.evidence.typicalIntervalDays} days</Text>
-              )}
-              <Button
-                label={active ? `${suggestion.productName} already on shopping list` : `Add ${suggestion.productName} from recurring suggestion`}
-                secondary
-                disabled={!canAdd || active}
-                onPress={() => addProduct(suggestion.productId)}
-              />
-            </View>
-          );
-        })}
+        <ShoppingSuggestions suggestions={props.recurringSuggestions} activeProductIds={activeProductIds}
+          products={productsById} busy={props.busy} canAdd={canAdd} addProduct={addProduct} />
 
         <Text style={styles.sectionTitle}>Minimums</Text>
         {editors.length === 0 ? <Text style={styles.empty}>Add pantry stock before setting a restock minimum.</Text> : null}

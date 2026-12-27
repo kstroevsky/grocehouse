@@ -545,6 +545,11 @@ test("Shopping offers confirmed co-purchases of active items with a durable add 
 
   expect(screen.getByText("Frequently bought together")).toBeTruthy();
   expect(screen.getByText("Bought with Whole milk in 3 of 4 confirmed shopping sessions")).toBeTruthy();
+  fireEvent.press(screen.getByLabelText("Hide shopping suggestions"));
+  expect(screen.queryByText("Frequently bought together")).toBeNull();
+  expect(screen.queryByLabelText("Add Eggs from purchase history")).toBeNull();
+  fireEvent.press(screen.getByLabelText("Show all shopping suggestions"));
+  expect(props.onAddProduct).not.toHaveBeenCalled();
   expect(screen.queryByRole("button", { name: "Add Yogurt from purchase history" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Add Archived from purchase history" })).toBeNull();
   fireEvent.press(screen.getByRole("button", { name: "Set optional details" }));
@@ -2115,6 +2120,38 @@ test("Shopping estimates the visible list from receipt prices and shows partial 
   fireEvent.press(screen.getByLabelText("Hide shopping cost estimate"));
   expect(screen.queryByText(/Estimated total/)).toBeNull();
   expect(props.onEdit).not.toHaveBeenCalled();
+  expect(props.onResolve).not.toHaveBeenCalled();
+  expect(props.onRefresh).not.toHaveBeenCalled();
+});
+
+test("Shopping can show only due unlisted suggestions or hide assistance without changing the list", () => {
+  const props = baseProps();
+  const due: RecurringShoppingSuggestion = {
+    ...recurringSuggestion, evidence: { ...recurringSuggestion.evidence, timingStatus: "due",
+      nextExpectedAt: "2026-11-28T12:00:00Z", typicalIntervalDays: 6 },
+  };
+  const milk = { ...due, productId: intent.productId, productName: intent.productName };
+  const upcoming = { ...recurringSuggestion, productId: "product-eggs", productName: "Eggs" };
+  const flagged = { ...due, productId: "tea", productName: "Tea", activeShoppingIntentIds: ["tea-request"] };
+  const suggestions = [milk, due, upcoming, flagged];
+  const view = render(<RestockScreen {...props} recurringSuggestions={suggestions} />);
+  expect(screen.getByText("Upcoming based on purchase history")).toBeTruthy();
+  fireEvent.press(screen.getByLabelText("Show due suggestions only"));
+  expect(screen.getByRole("button", { name: "Show due suggestions only", selected: true })).toBeTruthy();
+  expect(screen.getByLabelText("Add Yogurt from recurring suggestion")).toBeTruthy();
+  expect(screen.queryByText("Upcoming based on purchase history")).toBeNull();
+  expect(screen.queryByLabelText("Tea already on shopping list")).toBeNull();
+  expect(screen.queryByLabelText("Whole milk already on shopping list")).toBeNull();
+  expect(screen.getByText(/2026-11-28.*2026-11-29/)).toBeTruthy();
+  view.rerender(<RestockScreen {...props} recurringSuggestions={[milk, upcoming, flagged]} />);
+  expect(screen.getByText("No due suggestions outside your list.")).toBeTruthy();
+  fireEvent.press(screen.getByLabelText("Hide shopping suggestions"));
+  expect(screen.queryByText("Recurring suggestions")).toBeNull();
+  expect(screen.getByLabelText("Mark Whole milk bought")).toBeTruthy();
+  expect(screen.getByText("Minimums")).toBeTruthy();
+  fireEvent.press(screen.getByLabelText("Show all shopping suggestions"));
+  expect(screen.getByText("Upcoming based on purchase history")).toBeTruthy();
+  expect(props.onAddProduct).not.toHaveBeenCalled();
   expect(props.onResolve).not.toHaveBeenCalled();
   expect(props.onRefresh).not.toHaveBeenCalled();
 });
