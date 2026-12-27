@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { startTransactionPool } from "./worker-transaction-pool.mjs";
 import { openDatabase } from "../apps/api/src/db/client.ts";
 import { runMigrations } from "../apps/api/src/db/migrationRunner.ts";
 import { issueHouseholdSession, revokeHouseholdSession } from "../apps/api/src/household/sessionAccess.ts";
@@ -21,6 +22,7 @@ const { Miniflare, convertV4MiniflareOptions } = createRequire(requireApi.resolv
 const docker = (...args) => execFileSync("docker", args, { encoding: "utf8" }).trim();
 const root = await mkdtemp(join(tmpdir(), "grocehouse-pilot-"));
 const password = randomUUID();
+const pooled = process.argv.includes("--pooled");
 let container, db, runtime;
 try {
   execFileSync("pnpm", ["exec", "wrangler", "deploy", "--dry-run", "--outdir", root], {
@@ -28,7 +30,8 @@ try {
   });
   const config = JSON.parse(await readFile(join(api, "wrangler.jsonc"), "utf8"));
   const script = await readFile(join(root, "workerEntry.js"), "utf8");
-  container = docker("run", "--rm", "-d", "-p", "127.0.0.1::5432", "-e", "POSTGRES_PASSWORD=" + password, "postgres:18-alpine");
+  container = docker("run", "--rm", "-d", "-p", "127.0.0.1::5432",
+    ...(pooled ? ["-p", "127.0.0.1::6432"] : []), "-e", "POSTGRES_PASSWORD=" + password, "postgres:18-alpine");
   const endpoint = docker("port", container, "5432/tcp");
   assert.match(endpoint, /^127\.0\.0\.1:\d+$/);
   const port = endpoint.split(":").at(-1);
@@ -44,6 +47,7 @@ try {
   }
   db = await openDatabase(url);
   await runMigrations(db);
+  const workerUrl = pooled ? await startTransactionPool(container, db) : url;
   await db.exec(`INSERT INTO households(id,display_name) VALUES('other','Other');
     INSERT INTO members(id,display_name) VALUES('second','Second'),('outside','Outside');
     INSERT INTO household_memberships(household_id,member_id) VALUES('household:legacy','second'),('other','outside')`);
@@ -58,7 +62,7 @@ try {
   const start = (options = {}, observers = []) => new Miniflare(convertV4MiniflareOptions({
     workers: [{
       name: config.name, modules: true, script, compatibilityDate, compatibilityFlags: config.compatibility_flags,
-      hyperdrives: { HYPERDRIVE: url },
+      hyperdrives: { HYPERDRIVE: workerUrl },
       r2Buckets: Object.fromEntries(config.r2_buckets.map(b => [b.binding, b.bucket_name])),
       ...options,
     }, ...observers],
@@ -94,6 +98,14 @@ try {
   }
   await runtime.dispose();
   runtime = start();
+  if (pooled) {
+    // A successful probe alone cannot tell whether the Worker bypassed the pool.
+    await db.exec("REVOKE SELECT ON schema_migrations FROM pilot_runtime");
+    assert.deepEqual(await send("/ready", { token: null, status: 503 }), unavailable);
+    await db.exec("GRANT SELECT ON schema_migrations TO pilot_runtime");
+    assert.equal((await send("/ready", { token: null })).status, "ready");
+    console.log("PASS Worker uses the restricted pool login");
+  }
   const migration = (await db.query("SELECT name FROM schema_migrations ORDER BY name DESC LIMIT 1")).rows[0].name;
   await db.query("UPDATE schema_migrations SET name='pilot-omitted' WHERE name=$1", [migration]);
   assert.deepEqual(await send("/ready", { token: null, status: 503 }), unavailable);

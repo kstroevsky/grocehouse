@@ -141,6 +141,8 @@ Local verification passed on disposable data using `pnpm worker:rehearse`, `node
 
 The bundled Worker rehearsal now also exercises an unavailable PostgreSQL database and a missing migration. The router stays live during connection failure. Readiness returns a generic 503 in both failure cases and recovers after migration restoration. See [monitoring and local verification](../../README.md#local-worker-rehearsal).
 
+The [transaction pool rehearsal](roadmap-audit-2026-12-27.md#transaction-pooling) passed the Worker workflows with a restricted PostgreSQL login and session state cleared after each transaction. Keep direct migration credentials separate from the Worker login.
+
 The independent pilot remains open. The [Worker configuration](../../apps/api/wrangler.jsonc) still has a placeholder Hyperdrive ID. Verify a real binding with query caching disabled, the intended compatibility date, both R2 buckets and the queue chain on the authorized HTTPS deployment. Then measure accumulated-history transfer capacity and memory and complete household acceptance. The [local rehearsal](../../README.md#local-worker-rehearsal) does not establish those results.
 
 ### Technical research and decision records

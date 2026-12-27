@@ -19,6 +19,12 @@ A read-only Wrangler check on 27 December found an authenticated session. The co
 
 The local bundle previously returned a 500 with the disposable database name when connection establishment failed. The [Worker rehearsal](../../scripts/worker-pilot-rehearsal.mjs) now checks an unreachable database name, a protected request during the outage, bodyless HEAD responses, a missing migration and subsequent recovery. The [monitoring endpoints](../../README.md#local-worker-rehearsal) distinguish process health from database readiness. Actual hosted routing, database pooling, cache policy, R2 and queue behavior still require verification.
 
+### Transaction pooling
+
+The [optional pool rehearsal](../../scripts/worker-transaction-pool.mjs) used PostgreSQL 18 and PgBouncer 1.26.1 with two server connections. It forces [session reset after each transaction](https://www.pgbouncer.org/config.html#server_reset_query_always). A holdable cursor yielded a row inside a transaction and failed with PostgreSQL code `34000` after commit. This checks that the test can detect reliance on session state. The Worker login could neither create permanent tables in the public schema nor update migration records. Revoking its read access to migration records made readiness return 503. Restoring access returned readiness to 200.
+
+The bundled Worker passed authenticated intake, restart, concurrent cooking, V6 review transfer and replay, duplicate protection, session revocation and queue recovery under these conditions. Keep migration access separate from runtime access. Streaming export needs temporary table access. Check the same flows with the intended [Hyperdrive transaction pool](https://developers.cloudflare.com/hyperdrive/concepts/connection-pooling/) before household use. The local reset policy deliberately stresses session assumptions and does not model hosted latency, query caching or provider limits.
+
 ## V6 capacity check
 
 The [optional local rehearsal](../../scripts/transfer-capacity.mjs) ran against the bundled Worker, PostgreSQL 18 and emulated R2. The capacity household contained synthetic receipt sources with random bytes, no pending operations and no purchases. These sizes exercise media transfer independently of OCR and household ledger growth.
@@ -29,6 +35,8 @@ The [optional local rehearsal](../../scripts/transfer-capacity.mjs) ran against 
 | Restore after removing the synthetic source rows and objects | Finalization took 14.762 s. All 15 rows were inserted and every recovered object matched its original size and SHA-256. These timings exclude the relay. The mobile request timeout is 20 s per call. |
 | 16 originals | Base64 alone needs 135,750,784 bytes. The rejection and staging cleanup check took 10.607 s before the early size check and 0.535 s afterward. Both returned HTTP 413 with no extra staged keys. A regression test verifies rejection before the first byte or retained read, shared references counted once, and pending objects counted separately. |
 | Memory | At 350 ms sampling intervals, maximum observed local workerd process RSS reached 458,448 KiB during export, 561,280 KiB during restore and 661,824 KiB over the whole run. The process also runs the emulator and storage. RSS cannot isolate Worker heap usage or establish a hosted limit. |
+
+The pooled repeat with `pnpm worker:rehearse --pooled --capacity` transferred 127,278,057 bytes in 243 chunks and restored all 95,449,770 original bytes. Export took 2.437 s, finalization 6.476 s and the oversize rejection and cleanup check 0.590 s. The runs were independent local samples. They do not establish a performance advantage from pooling.
 
 Keep the 128 MiB limit. Verify server request duration, isolate memory, accumulated household metadata and real mobile transfer on the target deployment. A household above the limit still needs the paired database and original media recovery set. An older archive or a smaller partial export cannot replace it.
 
