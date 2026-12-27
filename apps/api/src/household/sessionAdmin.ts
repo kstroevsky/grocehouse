@@ -1,25 +1,35 @@
 import { openDatabase } from "../db/client.js";
+import { registerHouseholdMember, revokeMemberSessions } from "./memberAdmin.js";
 import { issueHouseholdSession } from "./sessionAccess.js";
 
-function usage(): never {
-  throw new Error("Usage: pnpm --filter @groceries/api session:issue -- <household-id> <member-id> <ttl-hours>");
+const [command, ...args] = process.argv.slice(2);
+if (args[0] === "--") args.shift();
+const [householdId, memberId, value, householdName] = args;
+const expected = command === "create" ? 4 : command === "revoke" ? 2 : 3;
+if (!householdId || !memberId || args.length !== expected || !["create", "add", "issue", "revoke"].includes(command ?? "")) {
+  throw new Error([
+    "household:create -- <household-id> <member-id> <member-name> <household-name>",
+    "household:add-member -- <household-id> <member-id> <member-name>",
+    "session:issue -- <household-id> <member-id> <ttl-hours>",
+    "session:revoke-member -- <household-id> <member-id>",
+  ].join("\n"));
 }
-
-const [command, separatorOrHouseholdId, ...remainingArgs] = process.argv.slice(2);
-const [householdId, memberId, ttlHoursRaw] = separatorOrHouseholdId === "--"
-  ? remainingArgs
-  : [separatorOrHouseholdId, ...remainingArgs];
-if (command !== "issue" || !householdId || !memberId || !ttlHoursRaw) usage();
-const ttlHours = Number(ttlHoursRaw);
-if (!Number.isInteger(ttlHours) || ttlHours < 1 || ttlHours > 720) {
-  throw new Error("Session TTL must be an integer from 1 to 720 hours");
-}
-
+const access = { householdId, memberId };
 const db = await openDatabase();
 try {
-  const expiresAt = new Date(Date.now() + ttlHours * 60 * 60 * 1000);
-  const session = await issueHouseholdSession(db, { householdId, memberId }, expiresAt);
-  process.stdout.write(`${JSON.stringify({ householdId, memberId, ...session })}\n`);
+  if (command === "issue") {
+    const hours = Number(value);
+    if (!Number.isInteger(hours) || hours < 1 || hours > 720) {
+      throw new Error("Session TTL must be an integer from 1 to 720 hours");
+    }
+    const session = await issueHouseholdSession(db, access, new Date(Date.now() + hours * 3_600_000));
+    console.log(JSON.stringify({ ...access, ...session }));
+  } else if (command === "revoke") {
+    console.log(JSON.stringify({ ...access, revoked: await revokeMemberSessions(db, access) }));
+  } else {
+    await registerHouseholdMember(db, access, value!, householdName);
+    console.log(JSON.stringify(access));
+  }
 } finally {
   await db.close();
 }

@@ -2,6 +2,7 @@ import { accessHeaders, getMobileAccessContext, type AccessContext } from "./acc
 
 export interface MobileSessionIdentity extends AccessContext {
   token: string;
+  expiresAt?: string;
 }
 
 export type MobileRequestIdentity =

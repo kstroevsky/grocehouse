@@ -302,6 +302,7 @@ test("household transfer presents export, import resume, and feedback actions", 
   const onBack = jest.fn();
   const view = render(
     <HouseholdTransferScreen
+      memberId="member:legacy"
       busy={false}
       message={null}
       error={null}
@@ -322,6 +323,7 @@ test("household transfer presents export, import resume, and feedback actions", 
 
   view.rerender(
     <HouseholdTransferScreen
+      memberId="member:legacy"
       busy={false}
       message="Imported 2 new records."
       error={null}
