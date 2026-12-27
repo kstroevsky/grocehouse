@@ -80,6 +80,8 @@ Tracked native sources currently cover Android. The mobile package exposes both 
 | `USDA_FDC_API_KEY` | API | Optional USDA FoodData Central provider credential. |
 | `OPENFOODFACTS_CONTACT` | API | Optional contact string used in Open Food Facts requests. |
 | `EXPO_PUBLIC_API_BASE_URL` | Mobile | Defaults to `http://127.0.0.1:4310` for local development. Release mobile code rejects configured non-loopback `http://` endpoints. Use `https://` for remote release endpoints. |
+| `EXPO_PUBLIC_RECEIPT_OCR_SUBMISSION` | Android | Set to `1` only with v20-compatible readers to enable native receipt submissions. Existing queued commands retain their replay path. |
+| `EXPO_PUBLIC_GROCERIES_OFFLINE_SESSION` | Android | Set to `1` to allow a previously validated, unexpired session for this API base to start after a network failure or timeout. |
 | `EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS` | Mobile | Set to `true` to require an authenticated household session before mounting household state. This is only a mode flag and must never contain a credential. |
 | `EXPO_PUBLIC_GROCERIES_HOUSEHOLD_ID` | Mobile | Legacy development household identifier used only when authenticated sessions are disabled. Configure it together with the member identifier. |
 | `EXPO_PUBLIC_GROCERIES_MEMBER_ID` | Mobile | Legacy development member identifier used only when authenticated sessions are disabled. Configure it together with the household identifier. |
@@ -111,6 +113,8 @@ Receipt and recovery images selected on mobile are copied into app document stor
 `apps/mobile/src/localDb/__tests__/fixtures/v2-source-history.sql` freezes a schema-and-queue sample derived from Git commit `f824df82223a6094c13e0c7a5f477c478083532d`, where the mobile database schema was version `2`. Treat it as source-history characterization evidence. Because the application is pre-beta, earlier installed builds are not a supported compatibility target. Preserve migration and replay tests that protect current durable data, and establish an explicit installed-client support horizon before beta or any release that promises upgrade compatibility.
 
 ## Database and backups
+
+**Household transfer limitation.** V5 does not carry reviewed found items or photo overlap bindings. Preserve the original installation and paired recovery set before moving a household. See the [transfer audit](docs/product-planning/roadmap-audit-2026-12-27.md).
 
 Apply migration `033_global_gtin_identity.sql` before starting the updated API. It checks equivalent global barcode representations across product IDs. If `products_global_gtin_unique` fails, keep writers stopped and review the conflicting records against package evidence before retrying. Preserve both IDs and their histories. Never merge by name or price. Set `OPENFOODFACTS_CONTACT` to an operator contact for shared deployments.
 
