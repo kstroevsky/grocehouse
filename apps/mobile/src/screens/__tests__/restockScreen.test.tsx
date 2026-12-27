@@ -2088,3 +2088,33 @@ test("invalid and restricted identifiers cannot drive automatic Shopping matches
     expect(screen.queryByRole("button", { name: /Find and add barcode|Add Local pack/ })).toBeNull();
   }
 });
+
+test("Shopping estimates the visible list from receipt prices and shows partial coverage without changing requests", () => {
+  const props = baseProps();
+  const prices = [
+    priceHistoryItem({ productId: intent.productId, paidMinor: 250,
+      basis: { kind: "piece", paid: { minor: 250, currency: "EUR" }, pieces: 2 } }),
+    priceHistoryItem({ id: "yogurt", purchaseLineId: "yogurt-line" }),
+  ];
+  const yogurt: ShoppingIntent = { ...intent, id: "yogurt", productId: "product-yogurt", productName: "Yogurt" };
+  const view = render(<RestockScreen {...props} intents={[intent, yogurt]} prices={prices} />);
+  expect(screen.queryByText(/Estimated subtotal/)).toBeNull();
+  fireEvent.press(screen.getByLabelText("Estimate shopping cost"));
+  expect(screen.getByText(/Estimated subtotal · 3,75.*€/)).toBeTruthy();
+  expect(screen.getByText(/1 of 2 visible items priced/)).toBeTruthy();
+  expect(screen.getByText(/Estimated cost · 3,75.*€/)).toBeTruthy();
+  expect(screen.getByText(/Excluded · No comparable unit price/)).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Filter shopping list" }));
+  fireEvent.changeText(screen.getByLabelText("Filter shopping list"), "yogurt");
+  expect(screen.getByText("No estimate available")).toBeTruthy();
+  expect(screen.queryByText(/Estimated subtotal/)).toBeNull();
+  fireEvent.changeText(screen.getByLabelText("Filter shopping list"), "milk");
+  expect(screen.getByText(/Estimated total · 3,75.*€/)).toBeTruthy();
+  view.rerender(<RestockScreen {...props} intents={[{ ...intent, quantity: { value: 4, unit: "piece" } }, yogurt]} prices={prices} />);
+  expect(screen.getByText(/Estimated total · 5,00.*€/)).toBeTruthy();
+  fireEvent.press(screen.getByLabelText("Hide shopping cost estimate"));
+  expect(screen.queryByText(/Estimated total/)).toBeNull();
+  expect(props.onEdit).not.toHaveBeenCalled();
+  expect(props.onResolve).not.toHaveBeenCalled();
+  expect(props.onRefresh).not.toHaveBeenCalled();
+});
